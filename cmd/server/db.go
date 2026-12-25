@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -917,6 +918,12 @@ type PacketResult struct {
 
 // QueryPackets returns paginated, filtered packets as transmissions (matching Node.js shape).
 func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
+	return db.QueryPacketsContext(context.Background(), q)
+}
+
+// QueryPacketsContext is QueryPackets under ctx: when ctx ends, the running
+// statement is interrupted and ctx's error returned (#1697).
+func (db *DB) QueryPacketsContext(ctx context.Context, q PacketQuery) (*PacketResult, error) {
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
@@ -936,11 +943,8 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 
 	// Count transmissions (not observations)
 	var total int
-	if len(where) == 0 {
-		db.conn.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&total)
-	} else {
-		countSQL := fmt.Sprintf("SELECT COUNT(*) FROM transmissions t %s", w)
-		db.conn.QueryRow(countSQL, args...).Scan(&total)
+	if err := db.conn.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM transmissions t %s", w), args...).Scan(&total); err != nil {
+		return nil, err
 	}
 
 	// #1345: order by ingest id, NOT first_seen. PR #1233 made first_seen=rxTime,
@@ -957,7 +961,7 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 	copy(qArgs, args)
 	qArgs = append(qArgs, q.Limit, q.Offset)
 
-	rows, err := db.conn.Query(querySQL, qArgs...)
+	rows, err := db.conn.QueryContext(ctx, querySQL, qArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -970,12 +974,21 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 			packets = append(packets, p)
 		}
 	}
+	if err := rows.Err(); err != nil { // interrupted mid-page: not a whole answer
+		return nil, err
+	}
 
 	return &PacketResult{Packets: packets, Total: total}, nil
 }
 
 // QueryGroupedPackets groups by hash (transmissions) — queries transmissions table directly for performance.
 func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
+	return db.QueryGroupedPacketsContext(context.Background(), q)
+}
+
+// QueryGroupedPacketsContext is QueryGroupedPackets under ctx, as
+// QueryPacketsContext (#1697).
+func (db *DB) QueryGroupedPacketsContext(ctx context.Context, q PacketQuery) (*PacketResult, error) {
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
@@ -989,10 +1002,8 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 
 	// Count total transmissions (fast — queries transmissions directly, not a VIEW)
 	var total int
-	if len(where) == 0 {
-		db.conn.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&total)
-	} else {
-		db.conn.QueryRow(fmt.Sprintf("SELECT COUNT(*) FROM transmissions t %s", w), args...).Scan(&total)
+	if err := db.conn.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM transmissions t %s", w), args...).Scan(&total); err != nil {
+		return nil, err
 	}
 
 	// Build grouped query using transmissions table with correlated subqueries.
@@ -1053,7 +1064,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 	copy(qArgs, args)
 	qArgs = append(qArgs, q.Limit, q.Offset)
 
-	rows, err := db.conn.Query(querySQL, qArgs...)
+	rows, err := db.conn.QueryContext(ctx, querySQL, qArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1107,6 +1118,9 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 			}
 		}
 		packets = append(packets, row)
+	}
+	if err := rows.Err(); err != nil { // interrupted mid-page: not a whole answer
+		return nil, err
 	}
 
 	return &PacketResult{Packets: packets, Total: total}, nil

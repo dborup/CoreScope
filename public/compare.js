@@ -350,7 +350,7 @@ if (typeof window !== 'undefined') {
       renderActiveControls();
     } catch (e) {
       document.getElementById('compareControls').innerHTML =
-        '<div class="text-muted" style="padding:20px">Error loading observers: ' + escapeHtml(e.message) + '</div>';
+        '<div class="text-muted compare-error" style="padding:20px">Error loading observers: ' + escapeHtml(e.message) + '</div>';
     }
   }
 
@@ -506,7 +506,7 @@ if (typeof window !== 'undefined') {
       currentView = 'summary';
       renderComparison();
     } catch (e) {
-      content.innerHTML = '<div class="text-muted" style="padding:40px">Error: ' + escapeHtml(e.message) + '</div>';
+      content.innerHTML = '<div class="text-muted compare-error" style="padding:40px">Error: ' + escapeHtml(e.message) + '</div>';
     }
   }
 
@@ -899,7 +899,7 @@ if (typeof window !== 'undefined') {
       return;
     }
     if (refError) {
-      content.innerHTML = '<div class="text-muted" style="padding:40px">Error: ' + escapeHtml(refError) + '</div>';
+      content.innerHTML = '<div class="text-muted compare-error" style="padding:40px">Error: ' + escapeHtml(refError) + '</div>';
       return;
     }
     if (!refResult) {
