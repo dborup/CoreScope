@@ -1083,7 +1083,7 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		observerID := parts[2]
 		name, _ := msg["origin"].(string)
 		iata := parts[1]
-		meta := extractObserverMeta(msg)
+		meta := roleFromItsSource(extractObserverMeta(msg), cfg, source.Name)
 		// A replayed status message is the broker handing us the observer's
 		// last published snapshot — it is not evidence the observer is alive
 		// now. Stamping last_seen from it resurrects dead observers, so the
@@ -1752,6 +1752,26 @@ func extractObserverMeta(msg map[string]interface{}) *ObserverMeta {
 	if !hasData {
 		return nil
 	}
+	return meta
+}
+
+// roleFromItsSource drops a status's role when it may not decide the
+// stored one. A Scout says "exitnode" only on MeshView's own connection; on
+// a connection to another service the firmware reports what it is built
+// into ("repeater", "room_server", "companion"), and a second slot that
+// points at MeshView sends no role. So, with the gateway on and
+// gateway.sources listing MeshView's sources, a status through any other
+// source keeps the stored role unless it says "exitnode" (any case) or "",
+// and a device can always withdraw the mark itself. Without the gateway, or
+// with no sources listed, every source counts as before.
+func roleFromItsSource(meta *ObserverMeta, cfg *Config, source string) *ObserverMeta {
+	if meta == nil || meta.Role == nil || !cfg.GatewayEnabled() || len(cfg.Gateway.Sources) == 0 || cfg.Gateway.HasSource(source) {
+		return meta
+	}
+	if r := *meta.Role; r == "" || strings.EqualFold(r, "exitnode") {
+		return meta
+	}
+	meta.Role = nil
 	return meta
 }
 
