@@ -450,9 +450,15 @@
   function ignore() {}
   // myFailed (#1685): a My Mesh change that did not reach the account goes
   // the favorites' way (writeRefused): a refused one is taken back in this
-  // browser at once (MyNodes.revert), only that node's.
+  // browser at once (MyNodes.revert), only that node's, and only while it is
+  // the last change made to that node here: a late refusal never undoes a
+  // newer one (myLast: node key -> number of its last change).
+  var myLast = {};
+  var myChanges = 0;
   function myFailed(op, entry) {
-    return function (out) { writeRefused(out, function () { MyNodes.revert(op, entry); }); };
+    var k = String(entry.pubkey).toLowerCase();
+    var n = myLast[k] = ++myChanges;
+    return function (out) { writeRefused(out, function () { if (myLast[k] === n) MyNodes.revert(op, entry); }); };
   }
   function myFullText(max) {
     return 'List full. ' + (max > 0 ? 'Your account keeps at most ' + max + ' node' + (max === 1 ? '' : 's') + ' in My Mesh. ' : '') + 'Remove one to add another.';

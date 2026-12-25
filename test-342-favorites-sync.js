@@ -861,6 +861,41 @@ async function coldStart(o) {
     }
   });
 
+  await check('#1685: a late refusal leaves a newer change to the same node alone', async () => {
+    const env = await signedInMyMesh();
+    const realFetch = env.ctx.fetch;
+    let refuse, held = new Promise(r => { refuse = r; }), first = true;
+    env.ctx.fetch = (url, init) => {
+      if (url === '/api/account/my-nodes' && first) {
+        first = false;
+        return held.then(() => ({ status: 500, ok: false, json: () => Promise.resolve({ error: 'internal error' }) }));
+      }
+      return realFetch(url, init);
+    };
+    env.routes.applied = { status: 'queued' }; // the newer changes are not read back yet
+    env.ctx.MyNodes.add(X, 'New');
+    env.ctx.MyNodes.remove(X);
+    env.ctx.MyNodes.add(X, 'New');
+    await ticks();
+    refuse();
+    await ticks();
+    assert.match(notice(env), NOT_SAVED_RE, 'the refusal is said');
+    assert.equal(env.ctx.MyNodes.has(X), true, 'the newer add stays');
+  });
+
+  await check('#1685: after a lost reply or a refusal the next account read is adopted', async () => {
+    const Y = '9a'.repeat(32);
+    for (const status of ['lost', 500]) {
+      const env = await signedInMyMesh();
+      env.routes.write = { status };
+      env.ctx.MyNodes.add(X, 'New');
+      await ticks();
+      env.routes.account = { status: 200, body: accountBody({ myNodes: [Y] }) };
+      await env.ctx.Account.refresh();
+      assert.deepEqual(myKeys(env), [Y], String(status));
+    }
+  });
+
   // Review of PR 1684: three small additions.
 
   await check('#1685: a double tap on a card\'s remove while the account read is pending sends one remove', async () => {
