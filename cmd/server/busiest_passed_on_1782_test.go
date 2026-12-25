@@ -535,3 +535,35 @@ func TestPassedOnFailedPassForcedOncePerWalk(t *testing.T) {
 		t.Errorf("after a good pass: pending %v, busiest %+v", ov.BusiestPending, ov.BusiestRepeaters)
 	}
 }
+
+// The load ends before the resolver and node snapshot are ready: the loop
+// keeps retrying (#1785 review: a missing timer Reset would never fire
+// again, and the lists would say "Still counting" for good).
+func TestAreaTrafficLoopRetriesWhenNotReadyAtLoad(t *testing.T) {
+	var ready atomic.Bool
+	var builds atomic.Int32
+	built := make(chan struct{}, 4)
+	build := func() areaTrafficTry {
+		builds.Add(1)
+		if !ready.Load() {
+			return areaTrafficNotReady
+		}
+		built <- struct{}{}
+		return areaTrafficBuilt
+	}
+	loaded, stop := make(chan struct{}), make(chan struct{})
+	defer close(stop)
+	go runAreaTrafficLoop(build, time.Hour, 50*time.Millisecond, loaded, stop)
+	close(loaded)
+	for deadline := time.Now().Add(5 * time.Second); builds.Load() < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no try at the load's end")
+		}
+	}
+	ready.Store(true)
+	select {
+	case <-built:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no retry after a load that ended before the walk was ready")
+	}
+}

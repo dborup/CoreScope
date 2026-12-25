@@ -73,7 +73,7 @@
   var HEARD_HELP = 'Heard: how often we saw these two repeaters hear each other. Not the amount of traffic carried.';
   var AREA_NOTE = 'Areas come from each repeater\'s advertised position.';
   var PACKETS_HELP = 'Packets: flood packets we saw go from a repeater in one area straight to a repeater in the other, each counted once however many observers heard it.';
-  var NOT_COUNTED_YET = 'Traffic across the borders is not counted yet. It is counted every 15 minutes.';
+  var NOT_COUNTED_YET = 'Traffic across the borders is not counted yet. It is counted once the server has loaded its data, then every 15 minutes.';
   // #1036 M3: the pair filter (pairs= in the hash), all first. Short words
   // (review F3), so the three fit one line on a 360 px phone; the group is
   // labelled "Show pairs".

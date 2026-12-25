@@ -171,6 +171,10 @@ type Config struct {
 	// embedded. Read from the canonical key dagi.enabled only.
 	Dagi *DagiConfig `json:"dagi,omitempty"`
 
+	// NodeBadges switches the #1780 repeater badges (GET
+	// /api/analytics/node-badges). Missing means on; they also need DAGI.
+	NodeBadges *NodeBadgesConfig `json:"nodeBadges,omitempty"`
+
 	// ScopeCheck configures the #1035 scope check; publicList switches the
 	// Scope Audit Location list (GET /api/scope-check) to API-key only.
 	ScopeCheck *ScopeCheckConfig `json:"scopeCheck,omitempty"`

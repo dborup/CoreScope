@@ -123,6 +123,8 @@ type areaCutGraph struct {
 	main int32 // the largest component; -1 when there is none
 	// counts[l][code] is an area's {repeaters, separate}.
 	counts [dagiLayerCount]map[string][2]int
+	// at is each key's feature index per layer (by cp.keys' index).
+	at [][dagiLayerCount]int32
 }
 
 // buildAreaCuts is every layer's cuts over the placed links (M1's filtered
@@ -145,7 +147,7 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 			}
 		}
 	}
-	g = &areaCutGraph{cp: cp, main: cp.largestComp()}
+	g = &areaCutGraph{cp: cp, main: cp.largestComp(), at: at}
 	mainSize := 0
 	if g.main >= 0 {
 		mainSize = int(cp.compSize(g.main))

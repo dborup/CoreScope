@@ -527,6 +527,18 @@
     return C ? C.meterEl(doc, c.meter, c.key, { cls: 'mnc-meter' }) : null;
   }
 
+  // #1780: the repeater badges' one line under the header (NodeBadges,
+  // one request per page load for every card); hidden without any.
+  function badgesSlot(doc, c, card) {
+    var B = c.deps.badges;
+    if (!B || c.role !== 'repeater') return;
+    var slot = el(doc, 'div', 'mnc-badges');
+    slot.hidden = true;
+    slot.setAttribute('data-mnc-badges-slot', '');
+    card.appendChild(slot);
+    B.fill(slot, c.key, 'line');
+  }
+
   function buildCard(doc, c) {
     var card = el(doc, 'div', 'my-node-card');
     card.setAttribute('data-key', c.key);
@@ -549,6 +561,7 @@
     var ev = c.ev;
     card.className = 'my-node-card ' + ev.status + (ev.quiet ? ' quiet' : '') + ' evidence-' + ev.source + (c.observer ? ' is-observer' : '');
     card.appendChild(header(doc, c, statusDot(doc, ev), c.name));
+    badgesSlot(doc, c, card);
     card.appendChild(el(doc, 'div', 'mnc-status-text', ev.text + (ev.statusAt ? ' · ' + (ev.quiet ? 'last heard ' : '') + c.deps.timeAgo(ev.statusAt) : '')));
     var meter = meterBlock(doc, c);
     if (meter) card.appendChild(meter);
@@ -686,7 +699,7 @@
           }
         });
       }
-      var skip = function (t) { return t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.mnc-evidence') || t.closest('.mnc-reach') || t.closest('.mnc-meter') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
+      var skip = function (t) { return t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.node-badges-line') || t.closest('.mnc-evidence') || t.closest('.mnc-reach') || t.closest('.mnc-meter') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
       card.addEventListener('click', function (e) {
         var rm = e.target.closest('.mnc-remove');
         if (rm) { e.stopPropagation(); if (on.remove) on.remove(key); return; }

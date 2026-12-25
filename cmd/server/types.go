@@ -1890,6 +1890,10 @@ type ClientConfigResponse struct {
 	// "Find your area" (#1039) hides on false without fetching the 29 KB
 	// /api/config/dagi.
 	Dagi bool `json:"dagi"`
+	// NodeBadges is whether GET /api/analytics/node-badges answers (#1780):
+	// Dagi and nodeBadges.enabled (missing: on). The node page and My Mesh
+	// ask nothing on false.
+	NodeBadges bool `json:"nodeBadges"`
 	// DagiGapLinks is dagi.gapLinks (the same as /api/config/dagi's
 	// gapLinks), present only when Dagi is true and a link is set. The Home
 	// recruiting card (#1034 M3) decides from it whether to show, again

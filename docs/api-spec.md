@@ -61,6 +61,7 @@
 - [GET /api/analytics/dagi-links](#get-apianalyticsdagi-links)
 - [GET /api/analytics/dagi-links/cuts](#get-apianalyticsdagi-linkscuts)
 - [Busiest repeaters (dagi-area, network-digest)](#busiest-repeaters-dagi-area-network-digest)
+- [GET /api/analytics/node-badges](#get-apianalyticsnode-badges)
 - [GET /api/analytics/automatic-senders](#get-apianalyticsautomatic-senders)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
 - [GET /api/analytics/growth/timelapse.gif](#get-apianalyticsgrowthtimelapsegif)
@@ -3901,6 +3902,66 @@ they have the same order and numbers.
 
 ---
 
+## GET /api/analytics/node-badges
+
+Every repeater's badges (#1780), in one answer the node page and My Mesh
+fetch once. Built from the answers the Areas (DAGI) tab serves, so the
+numbers are theirs: the traffic of
+[`/api/analytics/dagi-links`](#get-apianalyticsdagi-links) (`links`), the
+cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
+(`depends`, the layer-free `cutOff`), the busiest repeaters of
+`/api/analytics/dagi-area` (`busiest`) and the bridge score of
+`/api/nodes` (`hub`). Hidden and blacklisted repeaters never get a badge.
+404 with DAGI off or `nodeBadges.enabled` false.
+
+### Response `200`
+
+```jsonc
+{
+  "linksBuiltAt": "2026-12-25T05:00:03Z",   // the graph behind depends; absent before it is built
+  "trafficBuiltAt": "2026-12-25T05:00:00Z", // the traffic walk behind links; absent before it ran
+  "areasAt": "2026-12-25T05:01:00Z",        // the DAGI pass behind busiest and hub
+  "rules": { "linkMinPackets": 100, "minCutOff": 3, "kommuneMinActive": 3, "kommuneMinPassedOn": 50,
+             "leadPercent": 10, "leadPasses": 2, "hubMinScore": 0.05, "hubLead": 1.5,
+             "hubKeepScore": 0.04, "hubKeepLead": 1.3 },
+  "nodes": [                                // repeaters with a badge, by pubkey
+    { "pubkey": string,                     // lower case
+      "badges": [                           // links, hub, busiest, depends; each at most once
+        { "kind": "links",
+          "area": { "layer": "region", "param": "dkregion", "code": "1081", "name": "Region Nordjylland" }, // its own side
+          "other": { "code": "1082", "name": "Region Midtjylland" },
+          "share": 0.95,                    // of the packets that crossed (busiestShare)
+          "packets": 1234,
+          "hours": 168,                     // the traffic walk's window; absent when unlimited
+          "also": [ { "area": {…}, "other": {…}, "share": 0.6, "packets": 300 } ] }, // other pairs, same order
+        { "kind": "hub", "area": { "layer": "kommune", "param": "kommune", "code": "0851", "name": "Aalborg" }, "score": 0.123 },
+        { "kind": "busiest", "area": {…}, "passedOn": 812 },  // last 24 h (#1782)
+        { "kind": "depends", "area": {…}, "cutOff": 41 }     // area: the finest one whose cut list names it
+      ] }
+  ]
+}
+```
+
+- `links`: the busiest carrier of a region or landsdel pair with at least
+  `linkMinPackets` crossing packets; none when that carrier is hidden
+  (never the second). Region before landsdel, then most packets.
+- `hub`: highest bridge score of every repeater in the kommune (hidden ones
+  included: a hidden leader means none), at least `hubMinScore` and
+  `hubLead` times the next; the holder keeps it down to `hubKeepScore` and
+  `hubKeepLead` times the next. Needs `kommuneMinActive` active repeaters.
+- `busiest`: the kommune's busiest list holder with at least
+  `kommuneMinPassedOn`; another takes it when `leadPercent` ahead on
+  `leadPasses` scheduled DAGI passes in a row (a pass forced by a blacklist
+  change never counts). Needs `kommuneMinActive`.
+- After a restart `busiest` and `hub` are absent until the first DAGI pass
+  and the first bridge-score pass that began after the startup load: never
+  from part of the data. `busiest` also needs the first traffic walk, which
+  counts `passedOn`. `/api/config/client` carries `nodeBadges`, so a
+  client asks nothing when the badges are off.
+- `depends`: cuts at least `minCutOff` repeaters off the main network.
+- `area.param` and `area.code` make the Areas (DAGI) tab's deep link
+  `#/analytics?tab=dagi-areas&<param>=<code>`.
+
 ## GET /api/analytics/automatic-senders
 
 Channel message streams that arrive at a steady rhythm, such as bots and
@@ -4949,6 +5010,7 @@ When the site configures media milestones, the optional `growth.events` field co
   "estimatedPositions": { "enabled": boolean, "observers": boolean }, // default: true; operator policy (observers follows enabled unless set, #1122)
   "hiddenNamePrefixes": string[],        // #1023 M4; the hidden-name prefixes the server enforces, [] when off
   "dagi":               boolean,         // #1039; whether the DAGI endpoints answer (dagi.enabled and the embedded asset)
+  "nodeBadges":         boolean,         // #1780; whether /api/analytics/node-badges answers (dagi and nodeBadges.enabled)
   "dagiGapLinks": {                      // #1034 M3; omitted unless dagi is true and dagi.gapLinks sets a link
     "observerGuideUrl": string,          // optional; the same links as GET /api/config/dagi's gapLinks
     "hardwareUrl":      string           // optional
