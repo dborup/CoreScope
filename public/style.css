@@ -9777,3 +9777,50 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .req-an-table th.req-an-num { width: 80px; }
   .req-an-sort, .req-an-switch-btn { min-height: 44px; }
 }
+
+/* #1645 M2 — Analytics › Automatic senders (public/analytics-automatic-senders.js).
+   A table at desktop; at 640 px and below each row becomes a card, so
+   nothing scrolls sideways. Colours only from variables. */
+.as-an { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.as-title { margin: 0; font-size: 18px; }
+.as-intro, .as-how p, .as-note { font-size: 13px; margin: 0; max-width: 72ch; }
+.as-intro, .as-how p, .as-scope, .as-coverage { color: var(--text-muted); }
+.as-how summary { cursor: pointer; font-size: 13px; color: var(--link-color); min-height: 32px; display: flex; align-items: center; }
+.as-how summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.as-warn { color: var(--text); border-left: 3px solid var(--status-yellow); padding-left: 8px; }
+.as-filter { display: flex; flex-wrap: wrap; gap: 8px; }
+.as-filter-btn, .as-toggle, .as-run-btn { min-height: 36px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.as-filter-btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); font-weight: 600; }
+.as-filter-btn:focus-visible, .as-toggle:focus-visible, .as-run-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.as-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.as-table th, .as-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.as-table thead th { color: var(--text-muted); font-weight: 600; overflow-wrap: normal; }
+.as-table .as-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.as-table a { color: var(--link-color); }
+.as-code { font-family: var(--mono, monospace); }
+.as-sub { display: block; color: var(--text-muted); font-size: 12px; }
+.as-muted { color: var(--text-muted); }
+.as-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--text-muted); vertical-align: middle; }
+.as-dot-on { background: var(--status-green); }
+.as-more { text-align: right; }
+.as-detail { scroll-margin-bottom: calc(var(--bottom-nav-reserve, 0px) + 8px); }
+.as-detail td { background: var(--surface-1, var(--card-bg)); }
+.as-detail-body p { margin: 0 0 6px; }
+.as-runs-title { color: var(--text-muted); font-size: 12px; }
+.as-runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.as-run-btn { width: 100%; text-align: left; }
+.as-run[aria-current="true"] .as-run-btn { border-color: var(--accent); font-weight: 600; }
+@media (max-width: 640px) {
+  .as-table thead { display: none; }
+  .as-table, .as-table tbody, .as-table tr, .as-table td { display: block; width: 100%; box-sizing: border-box; }
+  .as-table tr.as-row { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin-top: 8px; background: var(--card-bg); }
+  .as-table tr.as-row td { border: 0; padding: 2px 0; text-align: left; }
+  .as-table tr.as-row td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--text-muted); }
+  .as-table tr.as-row .as-channel { font-weight: 600; }
+  .as-table .as-num { white-space: normal; }
+  .as-sub { display: inline; margin-left: 4px; }
+  .as-table tr.as-detail td { border: 1px solid var(--border); border-top: 0; border-radius: 0 0 8px 8px; padding: 8px; }
+  .as-filter-btn, .as-toggle, .as-run-btn { min-height: 44px; }
+  .as-toggle { width: 100%; }
+}
+/* /#1645 M2 */

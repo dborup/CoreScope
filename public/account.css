@@ -320,6 +320,9 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 .acct-fav-keys { margin: 0 0 8px; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
 .acct-fav-keys code { font-family: var(--mono, ui-monospace, monospace); overflow-wrap: anywhere; }
 .acct-fav-row { margin-top: 0; }
+/* #1685: the notice's role="status" region, there and empty from load so
+   a screen reader announces the first notice; it takes no room. */
+.fav-notice-region { position: fixed; left: 0; bottom: 0; width: 0; height: 0; overflow: visible; }
 .fav-notice {
   position: fixed;
   left: 50%;
