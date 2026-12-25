@@ -766,7 +766,9 @@
    * zoom range and every ramp colour is a CSS variable. Otherwise, and by
    * default, the elevation toggle draws the server-coloured tiles as since
    * #792. The toggle, its hash parameter, storage key, pane, opacity,
-   * legend and credit are the elevation entry's either way. */
+   * legend and credit are the elevation entry's either way; #1124 M3 adds
+   * the range and step controls to the canvas layer's legend
+   * (public/elevation-range.js), so without the flag nothing changes. */
   var ELEVATION_RAW_FLAG = 'mc-elevation-raw';
 
   function _elevationRawFlag() {
@@ -799,7 +801,45 @@
     if (!e || e.minZoom !== cfg.minZoom || e.maxZoom !== cfg.maxNativeZoom) return null;
     var stops = R.stopsFromCSS(cfg.legendM, _cssVar);
     if (!stops) return null;
-    return R.layer(cfg.url, Object.assign({}, opts, { layers: e.id, styles: e.style }), R.rampTable(stops));
+    var lut = R.rampTable(stops);
+    var layer = R.layer(cfg.url, Object.assign({}, opts, { layers: e.id, styles: e.style }), lut);
+    // #1124 M3: the range and steps the legend's controls choose.
+    if (layer && window.ElevationRange) {
+      window.ElevationRange.attach(layer, { stops: stops, fixedLut: lut, read: _readElevationRange, write: _saveElevationRange });
+    }
+    return layer;
+  }
+
+  /* #1124 M3 — the elevation range and steps as elev= in the address and
+   * kept in this browser (public/elevation-range.js formats and parses
+   * them). As for an overlay's on/off, a valid link value wins and is kept;
+   * otherwise the kept value; the default writes neither. */
+  function _readElevationRange() {
+    var E = window.ElevationRange, hv = null, stored = null;
+    try { hv = _hashParts().params.get(E.HASH_PARAM); } catch (_) {}
+    if (hv != null && E.parseState(hv)) {
+      try { if (window.localStorage) window.localStorage.setItem(E.STORAGE_KEY, hv); } catch (_) {}
+      return hv;
+    }
+    try { stored = window.localStorage && window.localStorage.getItem(E.STORAGE_KEY); } catch (_) {}
+    return stored;
+  }
+
+  // replaceState, so the SPA router does not re-run on the hash rewrite.
+  function _saveElevationRange(s) {
+    var E = window.ElevationRange;
+    try {
+      if (s == null) window.localStorage.removeItem(E.STORAGE_KEY);
+      else window.localStorage.setItem(E.STORAGE_KEY, s);
+    } catch (_) {}
+    try {
+      var h = _hashParts();
+      if (s == null) {
+        if (!h.params.has(E.HASH_PARAM)) return;
+        h.params.delete(E.HASH_PARAM);
+      } else h.params.set(E.HASH_PARAM, s);
+      _writeHash(h);
+    } catch (_) {}
   }
 
   /* #792 — the elevation legend under its toggle: a bar of the ramp's
@@ -1086,7 +1126,11 @@
       decorate: function (map, cfg, labelEl) {
         var doc = labelEl.ownerDocument || document;
         if (!labelEl.parentNode) return;
-        var legend = buildElevationLegend(doc, cfg.legendM);
+        // #1124 M3: the canvas layer's legend carries its range controls.
+        var layer = map._mcElevationLayer, E = window.ElevationRange;
+        var legend = layer && layer._mcRange && E
+          ? E.buildLegend(doc, layer._mcRange, function (d) { return buildElevationLegend(d, cfg.legendM); })
+          : buildElevationLegend(doc, cfg.legendM);
         _followElevationLegend(map, legend);
         labelEl.parentNode.insertBefore(legend, labelEl.nextSibling);
       }
@@ -1249,6 +1293,9 @@
    * keeps its layers until it is next built. */
   function forgetMapLayerPrefs() {
     var prefs = OVERLAYS.concat([ORTHO_PREF]);
+    // #1124 M3: the elevation range chosen in the elevation legend.
+    var E = window.ElevationRange;
+    if (E) prefs.push({ storageKey: E.STORAGE_KEY, hashParam: E.HASH_PARAM });
     prefs.forEach(function (o) {
       try { if (window.localStorage) window.localStorage.removeItem(o.storageKey); } catch (_) {}
     });
