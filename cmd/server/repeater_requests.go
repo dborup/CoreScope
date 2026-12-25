@@ -34,6 +34,8 @@ type RepeaterRequestStats struct {
 	DistinctRequesters int           `json:"distinctRequesters"`
 	Requesters         []Requester   `json:"requesters"`
 	Incomplete         bool          `json:"incomplete"`
+	// #1769: what the routes say about which node was asked.
+	Receiver RequestReceiverEvidence `json:"receiver"`
 }
 
 type RequestPeer struct {
@@ -90,6 +92,10 @@ type requestSnapshot struct {
 	repeaters     [256]int
 	unlisted      [256]bool
 	exits         map[string]bool
+	// #1769: the window's resolved last hops, and the first_seen of the
+	// nodes a ruling out can concern (requestFirstSeen).
+	hopFacts  map[uint32]requestHopFact
+	firstSeen map[string]int64
 }
 
 // Request counters outlive packet-store evictions. Use the #509 verified
@@ -193,7 +199,7 @@ func (s *Server) requestSnapshot() (*requestSnapshot, error) {
 		if p := cached(); p != nil {
 			return p, nil
 		}
-		nodes, _, ok := s.store.getCachedNodesAndPMOK()
+		nodes, pm, ok := s.store.getCachedNodesAndPMOK()
 		if !ok {
 			return nil, errors.New("node snapshot unavailable")
 		}
@@ -228,6 +234,10 @@ func (s *Server) requestSnapshot() (*requestSnapshot, error) {
 		if err := p.markUnlisted(s.db); err != nil {
 			return nil, err
 		}
+		// The published graph only (nil before its first build): never wait
+		// for a build here.
+		p.hopFacts = requestHopFacts(p.totals, pm, s.neighborGraph.Load())
+		p.requestFirstSeen(nodes)
 		for _, keys := range p.peers {
 			slices.Sort(keys)
 		}
@@ -399,11 +409,14 @@ func (s *Server) handleNodeRequests(w http.ResponseWriter, r *http.Request) {
 		Ambiguous: p.ambiguous(pk, key[0], hidden), SharedPrefix: []RequestPeer{},
 		DistinctRequesters: v.distinct(), Requesters: make([]Requester, 0, len(v.top)), Incomplete: v.incomplete,
 	}
+	others := make([]string, 0, len(p.peers[key[0]]))
 	for _, other := range p.peers[key[0]] {
 		if other != pk && visible(other) {
 			out.SharedPrefix = append(out.SharedPrefix, p.nodes[other])
+			others = append(others, other)
 		}
 	}
+	out.Receiver = p.receiverEvidence(pk, v, others, vis, s.neighborGraph.Load())
 	out.Percentile = p.percentile(v.requests, hidden)
 	for _, rank := range v.top {
 		row := Requester{Prefix: hex.EncodeToString([]byte{rank.src}), Requests: rank.requests}

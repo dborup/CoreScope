@@ -8675,6 +8675,42 @@ func (pm *prefixMap) resolve(hop string) *nodeInfo {
 	return &candidates[0]
 }
 
+// relayCandidates is the nodes a path hop can name: every repeater or room
+// with the prefix, less the listener-only nodes.
+//
+// Issue #1290: drop observer-known listener-only nodes from the
+// candidate set. By firmware contract a node that advertises
+// `repeat:off` in its MQTT /status will never relay a packet, so it
+// cannot legitimately be a hop in someone else's path. Filtering
+// here shrinks ambiguous candidate sets without affecting any
+// upstream caller (the returned shape and confidence labels are
+// preserved; only no_match becomes more likely when the only
+// matching prefix belonged to a listener). Empty pm.nonRelay
+// preserves the pre-#1290 behavior exactly (back-compat).
+func (pm *prefixMap) relayCandidates(hop string) []nodeInfo {
+	candidates := pm.m[strings.ToLower(hop)]
+	if len(pm.nonRelay) > 0 && len(candidates) > 0 {
+		filtered := candidates[:0:0]
+		for i := range candidates {
+			if _, isListener := pm.nonRelay[strings.ToLower(candidates[i].PublicKey)]; isListener {
+				continue
+			}
+			filtered = append(filtered, candidates[i])
+		}
+		candidates = filtered
+	}
+	return candidates
+}
+
+// uniqueRelay is the one node a hop names, or nil when it names none or
+// several: resolveWithContext's "unique_prefix" case, without its guesses.
+func (pm *prefixMap) uniqueRelay(hop string) *nodeInfo {
+	if c := pm.relayCandidates(hop); len(c) == 1 {
+		return &c[0]
+	}
+	return nil
+}
+
 // resolveWithContext resolves a hop prefix using the neighbor affinity graph
 // for disambiguation when multiple candidates match. It applies a 4-tier
 // priority:
@@ -8699,27 +8735,7 @@ func (pm *prefixMap) resolve(hop string) *nodeInfo {
 // (e.g., the originator, observer, or adjacent hops in the path).
 // graph may be nil, in which case tier-1 is skipped.
 func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, graph *NeighborGraph) (*nodeInfo, string, float64) {
-	h := strings.ToLower(hop)
-	candidates := pm.m[h]
-	// Issue #1290: drop observer-known listener-only nodes from the
-	// candidate set. By firmware contract a node that advertises
-	// `repeat:off` in its MQTT /status will never relay a packet, so it
-	// cannot legitimately be a hop in someone else's path. Filtering
-	// here shrinks ambiguous candidate sets without affecting any
-	// upstream caller (the returned shape and confidence labels are
-	// preserved; only no_match becomes more likely when the only
-	// matching prefix belonged to a listener). Empty pm.nonRelay
-	// preserves the pre-#1290 behavior exactly (back-compat).
-	if len(pm.nonRelay) > 0 && len(candidates) > 0 {
-		filtered := candidates[:0:0]
-		for i := range candidates {
-			if _, isListener := pm.nonRelay[strings.ToLower(candidates[i].PublicKey)]; isListener {
-				continue
-			}
-			filtered = append(filtered, candidates[i])
-		}
-		candidates = filtered
-	}
+	candidates := pm.relayCandidates(hop)
 	if len(candidates) == 0 {
 		return nil, "no_match", 0
 	}

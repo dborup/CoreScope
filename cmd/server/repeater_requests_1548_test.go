@@ -82,6 +82,27 @@ func req1548Scenario(t testing.TB) (*Server, *Config, *httptest.ResponseRecorder
 	return s, cfg, nil, get
 }
 
+// req1548WithoutReceiver checks that a node page answer ends with the
+// #1769 receiver block, exactly, with every request unknown (these
+// scenarios have no route evidence), and returns the answer without it:
+// everything before the block stays byte for byte.
+func req1548WithoutReceiver(t testing.TB, pk, body string) string {
+	t.Helper()
+	got := strings.TrimSpace(body)
+	var v struct {
+		Requests uint32 `json:"requests"`
+	}
+	if err := json.Unmarshal([]byte(got), &v); err != nil {
+		t.Fatalf("%s: %v: %s", pk, err, got)
+	}
+	block := fmt.Sprintf(`,"receiver":{"couldBeThisNode":0,"probablyOtherNode":0,"unknown":%d,"incomplete":false}}`, v.Requests)
+	if !strings.HasSuffix(got, block) {
+		t.Errorf("%s: the answer does not end with %s: %s", pk, block, got)
+		return got
+	}
+	return strings.TrimSuffix(got, block) + "}"
+}
+
 // The node page's answer is fixed byte for byte across the #1548 refactor
 // of its naming rule. Captured on master a9c9c3b46.
 func TestNodeRequestsUnchanged1548(t *testing.T) {
@@ -91,7 +112,7 @@ func TestNodeRequestsUnchanged1548(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatalf("%s: %d %s", pk, w.Code, w.Body.String())
 		}
-		if got := strings.TrimSpace(w.Body.String()); got != req1548Golden[pk] {
+		if got := req1548WithoutReceiver(t, pk, w.Body.String()); got != req1548Golden[pk] {
 			t.Errorf("%s changed:\n got %s\nwant %s", pk, got, req1548Golden[pk])
 		}
 	}
