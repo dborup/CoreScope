@@ -153,11 +153,11 @@ func TestRepeaterRequestsConfig1335(t *testing.T) {
 		section string
 		want    RepeaterRequestStatsConfig
 	}{
-		{`{}`, RepeaterRequestStatsConfig{true, 7, 100}},
-		{`{"repeaterRequestStats":{"enabled":false,"windowDays":14,"listRequestersFromPerDay":0.5}}`, RepeaterRequestStatsConfig{false, 14, 0.5}},
-		{`{"repeaterRequestStats":{"enabled":null,"windowDays":1.5,"listRequestersFromPerDay":-1}}`, RepeaterRequestStatsConfig{true, 7, 100}},
-		{`{"repeaterRequestStats":{"windowDays":15,"listRequestersFromPerDay":null}}`, RepeaterRequestStatsConfig{true, 7, 100}},
-		{`{"repeaterRequestStats":{"WindowDays":2,"listRequestersFromPerDay":0}}`, RepeaterRequestStatsConfig{true, 7, 0}},
+		{`{}`, RepeaterRequestStatsConfig{true, 7, 100, 50}},
+		{`{"repeaterRequestStats":{"enabled":false,"windowDays":14,"listRequestersFromPerDay":0.5}}`, RepeaterRequestStatsConfig{false, 14, 0.5, 50}},
+		{`{"repeaterRequestStats":{"enabled":null,"windowDays":1.5,"listRequestersFromPerDay":-1}}`, RepeaterRequestStatsConfig{true, 7, 100, 50}},
+		{`{"repeaterRequestStats":{"windowDays":15,"listRequestersFromPerDay":null}}`, RepeaterRequestStatsConfig{true, 7, 100, 50}},
+		{`{"repeaterRequestStats":{"WindowDays":2,"listRequestersFromPerDay":0}}`, RepeaterRequestStatsConfig{true, 7, 0, 50}},
 	} {
 		cfg, _ := loadConfigLogged(t, tc.section)
 		if got := cfg.repeaterRequestStatsConfig(); got != tc.want {
@@ -167,7 +167,7 @@ func TestRepeaterRequestsConfig1335(t *testing.T) {
 }
 
 func TestRepeaterRequestsWindow1335(t *testing.T) {
-	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}, Analytics: &AnalyticsConfig{LoRaPreset: &LoRaPresetConfig{SF: 10}}}
+	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1, 0}, Analytics: &AnalyticsConfig{LoRaPreset: &LoRaPresetConfig{SF: 10}}}
 	s, h := requestServer(t, cfg)
 	c := s.store.exitHint
 	for _, hour := range []int{-24, 1, -23, 0} {
@@ -230,7 +230,7 @@ func TestRepeaterRequestsWindow1335(t *testing.T) {
 func TestRepeaterRequestsIndependent1335(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		for _, stats := range []bool{false, true} {
-			cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{stats, 2, 1}, ExitNodeHint: &ExitNodeHintConfig{Enabled: on, WindowDays: 1}}
+			cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{stats, 2, 1, 0}, ExitNodeHint: &ExitNodeHintConfig{Enabled: on, WindowDays: 1}}
 			s, h := requestServer(t, cfg)
 			c := s.store.exitHint
 			if (c == nil) != (!on && !stats) || (c.stats() != nil) != on || (c.snapshot() != nil) != on {
@@ -281,7 +281,7 @@ func TestRepeaterRequestsRolesVisibility1335(t *testing.T) {
 func TestRepeaterRequestsNames1335(t *testing.T) {
 	for _, mode := range []string{"threshold", "below", "no login", "different destination", "unknown", "blacklisted", "observer blacklist", "hint", "collision", "hidden collision", "live rename"} {
 		t.Run(mode, func(t *testing.T) {
-			cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 100}, HiddenNamePrefixes: []string{"private"}}
+			cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 100, 0}, HiddenNamePrefixes: []string{"private"}}
 			if mode == "observer blacklist" {
 				cfg.ObserverBlacklist = []string{eh1282Exit}
 			}
@@ -364,7 +364,7 @@ func TestRepeaterRequestsNames1335(t *testing.T) {
 }
 
 func TestRepeaterRequestsCaps1335(t *testing.T) {
-	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}})
+	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1, 0}})
 	c := s.store.exitHint
 	// Every source byte, the last one twice. Ties sort by source byte.
 	for i := range 257 {
@@ -482,7 +482,7 @@ func BenchmarkRepeaterRequestsEndpoint1335(b *testing.B) {
 // A newer hidden advert is authoritative before the nodes row catches up.
 // Neither a warm response nor the list of collision partners can bypass it.
 func TestRepeaterRequestsPendingAdvert1335(t *testing.T) {
-	cfg := &Config{HiddenNamePrefixes: []string{"private"}, RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}}
+	cfg := &Config{HiddenNamePrefixes: []string{"private"}, RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1, 0}}
 	s, h := requestServer(t, cfg)
 	s.store.config = cfg
 	requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
@@ -631,7 +631,7 @@ func TestRepeaterRequestsCandidateLimit1335(t *testing.T) {
 		{"unrelated overflow", 1, 512},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}})
+			s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1, 0}})
 			c := s.store.exitHint
 			requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
 			// All candidate logins fit the request's timing; this test is

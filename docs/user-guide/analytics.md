@@ -253,7 +253,19 @@ Two buttons pick the table:
 
 Each table shows the 50 prefixes with the most requests; the line above it says how many there are in all. The column headers sort the rows shown. A node's name links to the **Requests from the mesh** section of its page, except for a node hidden by its name (below), which is shown as text.
 
-**Names** follow the rule of the node page: the whole period counted, at least 100 requests a day for that sender and receiver (`listRequestersFromPerDay`), and a login before the first request. A name is a best guess, never proof. A node page lists only its ten busiest senders, so this tab can name a sender that no node page shows. A sender row gets a probable name only when every receiver where a name is found gives the same one; the line under the name says for how many of its receiver prefixes and how many of its requests it holds. When names differ between receivers, each receiver in **Asks most** shows its own. A change to who is hidden shows on the next visit.
+**Names** follow the rule of the node page: the whole period counted, at least 100 requests a day for that sender and receiver (`listRequestersFromPerDay`), and a login before the first request. A name is a best guess, never proof. A node page lists only its ten busiest senders, so this tab can name a sender that no node page shows. A sender row gets a probable name only when every receiver where a name is found gives the same one, and when those receivers account for at least half of the row's requests (`nameMinSharePercent`). Several nodes can share one prefix, so a name found for a small part of a row would read as if that node sent it all. The line under the name says for how many of its receiver prefixes and how many of its requests it holds. When names differ between receivers, or cover too little of the row, each of the five receivers in **Asks most** shows its own. A name found only at a receiver outside those five is then not on this tab; that receiver's node page shows it if the receiver has a node page, the sender is among its ten busiest, and the sender is not hidden by its name. A change to who is hidden shows on the next visit.
+
+What decides a name (settings in `repeaterRequestStats`, see [Configuration](configuration.md#repeater-request-statistics)):
+
+| Condition | Default | Applies to |
+|-----------|---------|------------|
+| The whole period counted, for the network as a whole | — | every name |
+| A login before the first request | — | each sender and receiver |
+| `windowDays`: the period | 7 days | each sender and receiver |
+| `listRequestersFromPerDay`: requests a day | 100 | each sender and receiver |
+| `nameMinSharePercent`: share of the row's requests | 50 % | the sender row |
+| All receivers that give a name agree, and none of them finds more than one possible sender | — | the sender row |
+| At most 32 receivers, besides the sender's five busiest, are asked often enough to be named | — | the sender row |
 
 **Hidden nodes.** This tab is the one place on the site where a node hidden by its name (`hiddenNamePrefixes`, `🚫` by default) is still named, by the same rule as any other node, and listed behind its prefix. The tab shows who spends airtime asking other people's nodes, and renaming a node should not hide that. Its name is plain text without a link, because its node page stays hidden. A node the operator has blocked (`nodeBlacklist` or `observerBlacklist`) is never named or listed here; its prefix still keeps its row and its count, and still counts as shared. See [Hidden nodes](configuration.md#hidden-nodes).
 

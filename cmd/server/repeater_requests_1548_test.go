@@ -43,7 +43,7 @@ func req1548Login(c *exitHintCounter, key, dest string, at time.Time) {
 //     asks 13 50 times. 20 → 14 falls outside 14's top ten.
 func req1548Scenario(t testing.TB) (*Server, *Config, *httptest.ResponseRecorder, func(path string) *httptest.ResponseRecorder) {
 	t.Helper()
-	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 100}, HiddenNamePrefixes: []string{"private"}}
+	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 100, 0}, HiddenNamePrefixes: []string{"private"}}
 	cfg.SetNodeBlacklist([]string{req1548Hidden, req1548Secret})
 	s, h := requestServer(t, cfg)
 	requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
@@ -337,7 +337,7 @@ func TestRequestAnalyticsNameOverReceivers1548(t *testing.T) {
 }
 
 func TestRequestAnalyticsCaps1548(t *testing.T) {
-	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}})
+	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1, 0}})
 	c := s.store.exitHint
 	for i := range 256 {
 		eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req(fmt.Sprintf("%02x", i), fmt.Sprintf("%02x", 255-i)), eh1282Now, eh1282Other))
@@ -366,7 +366,7 @@ func TestRequestAnalyticsCaps1548(t *testing.T) {
 }
 
 func TestRequestAnalyticsDisabled1548(t *testing.T) {
-	_, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{false, 1, 1}})
+	_, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{false, 1, 1, 0}})
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/requests", nil))
 	if w.Code != 404 {
@@ -655,7 +655,7 @@ func TestRequestAnalyticsIncompleteReceiver1548(t *testing.T) {
 // N1 (M4, M5, M6): pairs outside a receiver's top ten. Eleven keys at one
 // pair withhold its names; a pair at exactly the naming rate names.
 func TestRequestAnalyticsPairKeys1548(t *testing.T) {
-	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}})
+	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1, 0}})
 	requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
 	c := s.store.exitHint
 	at := eh1282Now.Add(-10 * time.Minute)
@@ -699,7 +699,7 @@ func TestRequestAnalyticsPairKeys1548(t *testing.T) {
 // Only pairs with a login are kept beyond a sender's busiest receivers,
 // at most requestSenderKeyed of them; past that the row name is withheld.
 func TestRequestAnalyticsKeptPairsCapped1548(t *testing.T) {
-	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}})
+	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0, 0}})
 	requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
 	c := s.store.exitHint
 	at := eh1282Now.Add(-10 * time.Minute)
