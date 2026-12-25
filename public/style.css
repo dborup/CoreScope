@@ -1851,8 +1851,11 @@ a.obs-relays-name { color: var(--link-color); }
 .obs-relays-graph { margin-top: 12px; min-width: 0; }
 .obs-relays-graph-toggle { min-height: 44px; }
 .obs-relays-graph-body { margin-top: 8px; min-width: 0; }
-/* rtl: the box starts scrolled to its right end, where the observer (or node) is. */
-.obs-relays-graph-box { direction: rtl; max-width: 100%; max-height: 70vh; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); }
+/* rtl: the box starts scrolled to its right end, where the observer (or node) is.
+ * Sideways only: a sideways swipe stops at the box's end, but a vertical one
+ * goes on to the page once the box has nothing left to scroll that way (PR
+ * review F1; on a phone the box can fill most of the screen). */
+.obs-relays-graph-box { direction: rtl; max-width: 100%; max-height: 70vh; overflow: auto; overscroll-behavior-x: contain; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); }
 .obs-relays-graph-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .obs-relays-graph-svg { display: block; direction: ltr; }
 .obs-relays-graph-svg text { font-size: 12px; fill: var(--text); }

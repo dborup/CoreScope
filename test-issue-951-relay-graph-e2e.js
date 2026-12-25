@@ -22,7 +22,11 @@
 //     Observers, the row, the detail button, "Show as a graph"): the button
 //     sits under the list, 44 px tall; the drawing scrolls in its own box
 //     and the page never scrolls sideways.
-//  4. The node page card at 1280x800 and 375x560: the graph of the real
+//  4. 375x560 touch, the real answer and a 60-repeater answer: a vertical
+//     swipe that starts on the drawing scrolls the box to its end and then
+//     the page on; a sideways swipe moves the box, never the page (raw CDP
+//     touch events; PR review F1).
+//  5. The node page card at 1280x800 and 375x560: the graph of the real
 //     GET /api/nodes/{pubkey}/relays answer with the node on the right and
 //     its links leaving it. No fixture node reaches the list's 50-packet
 //     minimum (below it the section shows a note and no rows, and so no
@@ -86,6 +90,21 @@ function routed(hours) {
     rules: { dependency_min_sole_share: 0.2, dependency_min_packets: 50, dependency_min_sender_areas: 2, min_edge_count: 3 },
     nodes, edges,
   };
+}
+
+// tall60: 60 named repeaters in 5 hop distances of 12, each on one link
+// to the next hop nearer the observer: at the drawing's cap, and taller
+// than a phone screen.
+function tall60() {
+  const nodes = [], edges = [];
+  for (let i = 0; i < 60; i++) {
+    const layer = 1 + Math.floor(i / 12);
+    nodes.push({ key: key('b' + String(i).padStart(3, '0')), prefix: 'B' + String(i).padStart(3, '0'), name: 'Hop ' + layer + ' relay ' + (i % 12), role: 'repeater',
+      lat: 56, lon: 10, resolved: true, layer, packets: 300 - i, share: 0.3, sole_packets: 5, sole_share: 0.01, sender_areas: 3, dependency: false });
+  }
+  nodes.forEach((n, i) => edges.push({ from: n.key, to: n.layer === 1 ? A : nodes[i - 12].key, count: 200 - i }));
+  const r = routed(24);
+  return Object.assign(r, { nodes, edges, totals: Object.assign({}, r.totals, { withheld_hops: 0 }) });
 }
 
 // graphState: what the drawing shows, read from the page.
@@ -307,6 +326,89 @@ function expectedNodes(resp) {
       await page.locator('[data-testid="obs-relays-graph-box"]').evaluate(e => { e.scrollLeft = -e.scrollWidth; e.scrollLeft = 0; e.scrollBy(-400, 0); });
       assert.equal(await page.evaluate(() => window.scrollX), 0);
       await shot(page, '951-m3-375-' + scheme);
+      await ctx.close();
+    });
+  }
+
+  // F1 (PR review): a vertical swipe that starts on the drawing must move
+  // the page on once the box has nothing left to scroll that way, while a
+  // sideways swipe still never moves the page. Real touch events through
+  // the browser's input pipeline (CDP Input.dispatchTouchEvent).
+  for (const [label, routedResp] of [['the real answer', null], ['60 repeaters', tall60()]]) {
+    await step('375x560 touch, ' + label + ': a vertical swipe on the drawing scrolls the page on, a sideways one never does', async () => {
+      const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true });
+      const page = await ctx.newPage();
+      if (routedResp) {
+        await page.route('**/api/observers/*/relays*', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(routedResp) }));
+      }
+      await page.goto(BASE + '/?r=' + Date.now() + '#/observers/' + A + '?section=relays&relaysGraph=1', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('svg.obs-relays-graph-svg', { timeout: 20000 });
+      const cdp = await ctx.newCDPSession(page);
+      // place: the box near the top of the screen, so a swipe on it has page left to scroll.
+      await page.evaluate(() => {
+        const box = document.querySelector('[data-testid="obs-relays-graph-box"]');
+        const nav = document.querySelector('.top-nav');
+        window.scrollBy(0, box.getBoundingClientRect().top - (nav ? nav.getBoundingClientRect().bottom : 0) - 20);
+      });
+      // where: a point on the box's visible part, and the scroll positions.
+      const where = () => page.evaluate(() => {
+        const box = document.querySelector('[data-testid="obs-relays-graph-box"]');
+        const nav = document.querySelector('.top-nav');
+        const bar = document.querySelector('.bottom-nav');
+        const r = box.getBoundingClientRect();
+        const top = Math.max(r.top, nav ? nav.getBoundingClientRect().bottom : 0);
+        const bottom = Math.min(r.bottom, bar && bar.getClientRects().length ? bar.getBoundingClientRect().top : innerHeight);
+        const x = r.left + r.width / 2, y = (top + bottom) / 2;
+        const hit = bottom - top > 40 ? document.elementFromPoint(x, y) : null;
+        return { x, y, visible: bottom - top, onBox: !!hit && box.contains(hit), scrollY: window.scrollY, scrollX: window.scrollX,
+          room: document.documentElement.scrollHeight - innerHeight - window.scrollY, pageWidth: document.documentElement.scrollWidth,
+          boxTop: box.scrollTop, boxMaxTop: box.scrollHeight - box.clientHeight, boxLeft: box.scrollLeft };
+      });
+      // swipe: a finger from p moved by (dx, dy) in 16 steps, as raw touch
+      // events (headless Chromium ignores a synthesized touch scroll
+      // gesture), then wait until the scroll (and any fling) has stopped.
+      const swipe = async (p, dx, dy) => {
+        const pt = (i) => [{ x: Math.round(p.x + dx * i / 16), y: Math.round(p.y + dy * i / 16) }];
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(0) });
+        for (let i = 1; i <= 16; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(i) });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        const pos = () => page.evaluate(() => { const b = document.querySelector('[data-testid="obs-relays-graph-box"]'); return [scrollX, scrollY, b.scrollLeft, b.scrollTop].join(); });
+        for (let last = '', i = 0; i < 30; i++) {
+          await page.waitForTimeout(100);
+          const now = await pos();
+          if (now === last) break;
+          last = now;
+        }
+      };
+
+      const before = await where();
+      assert.ok(before.onBox, 'the swipe starts on the drawing: ' + JSON.stringify(before));
+      assert.ok(before.room > 200, 'the page has room to scroll below the drawing: ' + JSON.stringify(before));
+      if (routedResp) assert.ok(before.boxMaxTop > 0, 'the 60-repeater box scrolls vertically: ' + JSON.stringify(before));
+      // Swipes up (the content goes up), each starting on the drawing,
+      // until the page has moved on or the drawing has left the screen.
+      let s = before;
+      const swipes = [];
+      for (let i = 0; i < 5 && s.onBox && s.scrollY - before.scrollY <= 100; i++) {
+        await swipe(s, 0, -160);
+        s = await where();
+        swipes.push({ scrollY: s.scrollY, boxTop: s.boxTop });
+      }
+      const trace = JSON.stringify({ before, swipes });
+      assert.ok(s.scrollY - before.scrollY > 100, 'the page did not scroll on: ' + trace);
+      if (routedResp) assert.ok(s.boxTop >= before.boxMaxTop - 1, 'the box scrolled to its end first: ' + trace);
+      assert.equal(s.scrollX, 0, 'the page scrolled sideways');
+
+      // A sideways swipe on the box moves the box, never the page, even past its end.
+      const side = await where();
+      assert.ok(side.onBox, 'the sideways swipe starts on the drawing: ' + JSON.stringify(side));
+      for (let i = 0; i < 3; i++) await swipe(side, 250, 0);
+      const end = await where();
+      assert.ok(end.boxLeft < side.boxLeft - 50, 'the box scrolled sideways: ' + JSON.stringify([side, end]));
+      assert.equal(end.scrollX, 0, 'the page scrolled sideways');
+      assert.ok(end.pageWidth <= 375, 'the page is wider than the screen: ' + end.pageWidth);
+      console.log('    box scrollTop ' + before.boxTop + ' → ' + s.boxTop + ', page scrollY ' + before.scrollY + ' → ' + s.scrollY
+        + ' (' + swipes.length + ' swipes); sideways: box scrollLeft ' + side.boxLeft + ' → ' + end.boxLeft + ', page scrollX ' + end.scrollX);
       await ctx.close();
     });
   }
