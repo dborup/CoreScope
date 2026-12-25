@@ -408,6 +408,26 @@ The limits are fixed on the server for now.
 
 Sources: CoreScope's server (`cmd/server/relay_graph.go`, `relay_graph_route.go`) and `public/observer-relays.js`; MeshCore `src/Mesh.cpp` (`routeRecvPacket`: a flood forwarder appends its hash to the path).
 
+## Remote access to your repeater
+
+On sites whose operator has turned on the gateway (`gateway.enabled`, off by default), a repeater's node page has a **Remote access** section for you when your account is a verified owner of it. The site sends packets to the repeater through an observer that offers remote access and hears it, directly or through one repeater in between. It sends only through observers on nodes your account owns; without one, the section says so and links to your account page to link one.
+
+- **Through observer** picks the route. The best one is picked for you; **Own route…** lets you choose the observer and the repeater in between yourself. **No route offered** means no observer that offers remote access has heard the repeater lately.
+- **Ping** reads the repeater's clock. **Guest status** logs in as a guest, with a blank password, and shows its **Status** and **Sensors**. No password is sent, and a guest login writes nothing to the repeater, unless its admin password is blank: then the page warns you and stops. Set an admin password on the repeater and tap **I have set an admin password**.
+- **Admin console** (only when the operator set it up): **Open the admin console** opens it in this tab, on its own address, signed in with your account. There you work out your admin key from your admin passkey, check who is admin on the repeater, send it commands and remove keys. On the account page, a node's **Admin keys and access list** shows what your admin console reported: **Your admin keys** and the **Last access list**.
+- Remote access needs a secure (https) connection and a current browser.
+- A site admin may ping any repeater and read its guest status; the section then says so, and each send is logged as a site admin's.
+
+### Background telemetry
+
+When the operator has also turned on telemetry, **Background telemetry** at the end of **Remote access** lets the site ask your repeater for its readings on its own: its status (battery, noise floor, airtime, packets) about every hour, its sensors every few hours, and once a day its firmware version, its clock and the repeaters it hears directly.
+
+1. Give the site's key read access on the repeater: run the command the section shows on the repeater (`setperm <key> 1`).
+2. Pick the **Route**. Tick the box under it if the site may switch to the best other route when this one stops answering; it does not switch back by itself, and **Go back** returns to your route.
+3. Tap **Turn on**. The first request goes out within a minute. **Turn off** stops it.
+
+The readings then show in the [Telemetry](nodes.md#telemetry) section of the node page for everyone, unless the site does not show them to the public: then only you see them, and the section says so. An observer's page lists the repeaters it is asked through, with its load in the last hour. The site's administrator can hide a repeater's graphs from the public under **Tools › Node Owners** (**Hide the graphs**); its verified owners still see them.
+
 ## Who sees what
 
 | What | Public (everyone) | Owners of the node | Administrator |

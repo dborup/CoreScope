@@ -21,7 +21,7 @@ Click the **▶** arrow on a grouped row to expand it and see all observations o
 - **Rpt** — how many observations the packet has
 - **Details** — the sender, or what the packet says when it can be read
 
-There are also columns for the packet's hash, size and scope. On a narrow screen some columns are hidden: tap **+N hidden** to show them. The signal numbers (SNR, RSSI) are not in the list. They are in the [packet detail](#packet-detail).
+There are also columns for the observer's region, the packet's hash, size, hash size (**HB**) and scope. On a narrow screen some columns are hidden: tap **+N hidden** to show them. The signal numbers (SNR, RSSI) are not in the list. They are in the [packet detail](#packet-detail).
 
 ## Filters
 
@@ -58,6 +58,14 @@ The first line shows adverts heard with an SNR (signal-to-noise ratio) over 5 dB
 On a phone the filter bar is hidden. Add the filter to the site's address instead, for example `https://<your site>/#/packets?filter=margin%20%3C%203`. **Group by Hash** is under **Filters ▾**.
 
 See the filter bar's help tooltip for all supported fields and operators.
+
+## When the list does not load
+
+A line above the table says what went wrong, and the rows loaded before stay on screen:
+
+- "The server is busy. Trying again in N s…" when the server asks the page to wait. The page tries once by itself.
+- "Packets could not be loaded." (or "The list could not be updated." when earlier rows are shown) with a **Try again** button.
+- "Some older packets could not be read, so the list may leave some out." when the server sent only part of the answer.
 
 ## Packet detail
 
@@ -151,9 +159,11 @@ Under Observer, Path and Time the row shows the first observation in that order.
 
 ## Display options
 
-- **Hex hashes** — toggle to show packet hashes in hex format
+- **Hex Paths** — show the raw hex hash prefixes in the Path column instead of the node names
+- **Full Names** — show node names in full in the Observer and Path columns instead of shortening them
+- **Columns ▾** — show or hide table columns
 - **Panel resize** — drag the detail pane border to resize it
-- **Keyboard shortcuts** — press `Esc` to close the detail pane
+- Press `Esc` to close the detail pane
 
 ## Tips
 
