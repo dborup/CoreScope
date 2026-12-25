@@ -29,10 +29,12 @@ echo "════════════════════════�
 echo ""
 echo "── Unit Tests ──"
 run test-packet-filter.js
+run test-node-relays.js
 run test-link-margin.js
 run test-observer-score-check.js
 run test-issue-1397-m2-observer-score-data.js
 run test-observer-relays.js
+run test-issue-1686-observer-relays-retry.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
@@ -121,6 +123,7 @@ run test-channel-decrypt-insecure-context.js
 run test-channel-qr.js
 run test-channel-qr-wiring.js
 run test-channel-issue-1087.js
+run test-issue-1326-channel-suggestions.js
 run test-issue-1409-no-encrypted-flood.js
 run test-analytics-channels-integration.js
 run test-analytics-foreign-traffic-tab.js
@@ -417,6 +420,7 @@ run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
 run test-analytics-dagi-links.js
+run test-issue-1037-dagi-power.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js

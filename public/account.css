@@ -150,6 +150,8 @@
 .acct-owner-toggle[aria-expanded="true"] .acct-chevron { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) { .acct-chevron { transition: none; } }
 .acct-owner-card > .acct-owner-warn { margin: 0 0 8px; }
+/* #1037 M3: the owner's power-source hint (a request, not a warning) */
+.acct-owner-card > .acct-owner-hint { margin: 0 0 8px; font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
 .acct-owner-panel { padding: 0 0 8px; }
 .acct-owner-actions { list-style: none; margin: 0 0 4px; padding: 0; }
 .acct-owner-action-item { border-top: 1px solid var(--border); }

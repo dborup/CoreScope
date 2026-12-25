@@ -1334,8 +1334,12 @@
   // The parts of the full node page and of the side pane that fill in after
   // a request and that a re-render of the same node keeps until their answer
   // comes (paths, clock skew). Neighbors render again from their cache in
-  // the same task.
-  const FULL_NODE_LATE_PARTS = ['fullPathsSection', 'node-clock-skew'];
+  // the same task. The relays card (#951 M2) is kept with its answer, its
+  // open state and its window.
+  const FULL_NODE_LATE_PARTS = ['fullPathsSection', 'node-clock-skew', 'node-relays'];
+  // ?section= values that name a section by another id (#951 M2: the
+  // owner's ?section=relays is the card #node-relays).
+  const SECTION_ALIASES = { relays: 'node-relays' };
   const PANE_LATE_PARTS = ['pathsSection', 'node-clock-skew'];
 
   // What a render of the full node page or the side pane (`view`) keeps
@@ -1554,6 +1558,8 @@
           <div id="fullPathsContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading paths…</div></div>
         </div>
 
+        <div class="node-full-card node-relays" id="node-relays"></div>
+
         <div class="node-full-card skew-detail-section" id="node-clock-skew" style="display:none"></div>
 
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
@@ -1670,6 +1676,9 @@
       // reaches it through the deep-link scroll below, which holds on until
       // the card is shown (#1106).
       if (window.NodeScopeCheck) window.NodeScopeCheck.mount(document.getElementById('node-scope-check'), n);
+      // #951 M2: "Where this node's traffic goes", asked only when opened
+      // or on ?section=relays (a kept card is left as it is).
+      if (window.NodeRelays) window.NodeRelays.mount(document.getElementById('node-relays'), n.public_key, { api: api, win: window, doc: document });
 
       bindNodeAdverts(document.getElementById('node-packets'));
 
@@ -1681,7 +1690,8 @@
       // place while the late parts of the page come in (#1106).
       const hashParams = location.hash.split('?')[1] || '';
       const urlParams = new URLSearchParams(hashParams);
-      const scrollTarget = urlParams.get('section') || (urlParams.has('highlight') ? 'node-packets' : null);
+      const linked = urlParams.get('section');
+      const scrollTarget = (linked && SECTION_ALIASES[linked]) || linked || (urlParams.has('highlight') ? 'node-packets' : null);
       if (scrollTarget && document.getElementById(scrollTarget)) {
         scheduleDeepLinkScroll(pubkey + '|' + scrollTarget, scrollTarget);
       }

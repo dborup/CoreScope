@@ -159,3 +159,34 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("got ts=%d sender=%q msg=%q", ts, sender, msg)
 	}
 }
+
+// VerifyMAC (#1326 M3c) checks only the 2-byte MAC, by the same rule
+// Decrypt uses, and rejects malformed input.
+func TestVerifyMAC(t *testing.T) {
+	key := DeriveKey("#gilleleje")
+	padded := make([]byte, 32)
+	copy(padded, []byte{0x01, 0x00, 0x00, 0x00, 0x00, 'h', 'i'})
+	ct := testECBEncrypt(t, key, padded)
+	mac := testComputeMAC(key, ct)
+	if !VerifyMAC(key, mac, ct) {
+		t.Fatal("valid MAC rejected")
+	}
+	if VerifyMAC(DeriveKey("#skanderborg"), mac, ct) {
+		t.Fatal("another channel's key accepted")
+	}
+	bad := []byte{mac[0] ^ 1, mac[1]}
+	for what, ok := range map[string]bool{
+		"wrong mac":      VerifyMAC(key, bad, ct),
+		"short key":      VerifyMAC(key[:15], mac, ct),
+		"short mac":      VerifyMAC(key, mac[:1], ct),
+		"empty data":     VerifyMAC(key, mac, nil),
+		"unaligned data": VerifyMAC(key, mac, ct[:17]),
+	} {
+		if ok {
+			t.Errorf("%s accepted", what)
+		}
+	}
+	if _, ok := Decrypt(key, mac, ct); !ok {
+		t.Fatal("Decrypt disagrees with VerifyMAC")
+	}
+}
