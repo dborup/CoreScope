@@ -10,6 +10,10 @@ package main
 //     postnummer and kommune come from its logged position through this
 //     server's DAGI index (the Areas cards' rule); an entry's area is the
 //     one most of its silent members are in;
+//   - serves with each entry its explanation (#1389 M2): the reasons that
+//     explain it away, which the ingestor found when it logged it
+//     (cmd/ingestor/silence_explain.go). An explained entry is still
+//     served and can be scored;
 //   - queues an admin's verdict on an entry for the ingestor:
 //     POST /api/admin/silence-groups/{id}/verdict {"verdict": "real-cut" |
 //     "false-alarm" | ""} answers 202 {requestId}. The server never writes
@@ -92,6 +96,39 @@ type SilenceGroup struct {
 	VerdictAt       string               `json:"verdictAt,omitempty"`
 	Members         []SilenceGroupMember `json:"members"`
 	StillHeardNodes []SilenceGroupMember `json:"stillHeardNodes"`
+	// Explained (M2): a reason explains the entry away. It is still served
+	// and can be scored like any other.
+	Explained bool `json:"explained"`
+	// Explanation (M2) is what the ingestor found when it logged the entry;
+	// absent when it was logged before M2 or its observers could not be
+	// read (not checked).
+	Explanation *SilenceGroupExplanation `json:"explanation,omitempty"`
+}
+
+// SilenceGroupExplanation is silencetrial.Explanation as served (#1389 M2).
+type SilenceGroupExplanation struct {
+	// Reasons explain the entry away: observer-quiet | one-packet |
+	// thin-coverage | network-wide; [] when none does.
+	Reasons []string `json:"reasons"`
+	// QuietObservers heard members and went quiet with them.
+	QuietObservers []SilenceGroupQuietObserver `json:"quietObservers"`
+	// QuietOnlyMembers is how many members only quiet observers heard.
+	QuietOnlyMembers int `json:"quietOnlyMembers"`
+	// CannotTell: the group stands only on those members, and one of their
+	// observers is near it (or of unknown position), so it may be down in
+	// the same cut; the entry stays a candidate.
+	CannotTell bool `json:"cannotTell"`
+	// NearbyObservers delivered within observerLookbackHours before the
+	// silence, within observerKm of a member.
+	NearbyObservers int `json:"nearbyObservers"`
+}
+
+// SilenceGroupQuietObserver is one observer that went quiet with members.
+type SilenceGroupQuietObserver struct {
+	Observer     string `json:"observer"`
+	LastPacketAt string `json:"lastPacketAt"`
+	Near         bool   `json:"near"` // within observerKm of a member, or of unknown position
+	OnlyMembers  int    `json:"onlyMembers"`
 }
 
 // SilenceGroupArea is a DAGI area.
@@ -229,10 +266,50 @@ func (s *Server) readSilenceStatus(r *http.Request, resp *SilenceGroupsResponse)
 	return nil
 }
 
+// silenceExplanationColumn is the explanation column, or NULL for a log an
+// M1 build wrote, which has none until the ingestor's next start with the
+// trial on (#1389 M2).
+func (s *Server) silenceExplanationColumn(r *http.Request) (string, error) {
+	var n int
+	err := s.db.conn.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM pragma_table_info('silence_groups') WHERE name = 'explanation'`).Scan(&n)
+	if err != nil || n == 0 {
+		return "NULL", err
+	}
+	return "explanation", nil
+}
+
+// silenceExplanation turns a stored explanation into the served one; nil for
+// none (not checked) or one that does not parse. Unknown reasons are dropped.
+func silenceExplanation(raw sql.NullString) *SilenceGroupExplanation {
+	if !raw.Valid {
+		return nil
+	}
+	var x silencetrial.Explanation
+	if err := json.Unmarshal([]byte(raw.String), &x); err != nil {
+		return nil
+	}
+	out := &SilenceGroupExplanation{Reasons: []string{}, QuietObservers: []SilenceGroupQuietObserver{},
+		QuietOnlyMembers: x.QuietOnlyMembers, CannotTell: x.CannotTell, NearbyObservers: x.NearbyObservers}
+	for _, reason := range x.Reasons {
+		if silencetrial.ValidReason(reason) {
+			out.Reasons = append(out.Reasons, reason)
+		}
+	}
+	for _, q := range x.QuietObservers {
+		out.QuietObservers = append(out.QuietObservers, SilenceGroupQuietObserver{Observer: q.Observer,
+			LastPacketAt: silenceTime(q.LastPacketAt), Near: q.Near, OnlyMembers: q.OnlyMembers})
+	}
+	return out
+}
+
 func (s *Server) readSilenceGroups(r *http.Request, limit int) ([]SilenceGroup, error) {
 	ctx := r.Context()
+	explanation, err := s.silenceExplanationColumn(r)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.conn.QueryContext(ctx, `SELECT id, kind, state, opened_at, since, ended_at, COALESCE(end_reason, ''),
-		repeaters, sites, still_heard, spread_sec, verdict, verdict_at
+		repeaters, sites, still_heard, spread_sec, verdict, verdict_at, `+explanation+`
 		FROM silence_groups ORDER BY opened_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -243,11 +320,14 @@ func (s *Server) readSilenceGroups(r *http.Request, limit int) ([]SilenceGroup, 
 		var g SilenceGroup
 		var id, opened, since int64
 		var ended, verdictAt sql.NullInt64
+		var expl sql.NullString
 		if err := rows.Scan(&id, &g.Kind, &g.State, &opened, &since, &ended, &g.EndReason,
-			&g.Repeaters, &g.Sites, &g.StillHeard, &g.SpreadSec, &g.Verdict, &verdictAt); err != nil {
+			&g.Repeaters, &g.Sites, &g.StillHeard, &g.SpreadSec, &g.Verdict, &verdictAt, &expl); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		g.Explanation = silenceExplanation(expl)
+		g.Explained = g.Explanation != nil && len(g.Explanation.Reasons) > 0
 		g.ID, g.OpenedAt, g.Since = strconv.FormatInt(id, 10), silenceTime(opened), silenceTime(since)
 		g.EndedAt, g.VerdictAt = silenceTimeOpt(ended), silenceTimeOpt(verdictAt)
 		g.Members, g.StillHeardNodes = []SilenceGroupMember{}, []SilenceGroupMember{}
