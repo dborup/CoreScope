@@ -639,8 +639,13 @@ test('static: no HTML strings, no storage, no CLI and no message frames in the M
     const src = fs.readFileSync(path.join(__dirname, 'public', f), 'utf8');
     const code = src.replace(/^\s*\/\/.*$/gm, '');
     assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML|document\.write/.test(code), f + ' builds HTML from strings');
+    assert.ok(!/CMD_SEND_TXT_MSG|CMD_SYNC_NEXT_MESSAGE|TXT_CLI_DATA|cliAllowed|onMessage/.test(code), f + ' still has CLI or message code');
+    // #1154 M2 lifts the rest for account-oneclick.js only: its verified
+    // flow keeps a restore record and names the CLI lines it gives the
+    // owner (test-1154-verified-oneclick.js checks that file's limits).
+    if (f === 'account-oneclick.js') continue;
     assert.ok(!/localStorage|sessionStorage|indexedDB/.test(code), f + ' keeps something in the browser');
-    assert.ok(!/CMD_SEND_TXT_MSG|CMD_SYNC_NEXT_MESSAGE|TXT_CLI_DATA|cliAllowed|'set name|'advert'|onMessage/.test(code), f + ' still has CLI or message code');
+    assert.ok(!/'set name|'advert'/.test(code), f + ' still has CLI code');
   }
   assert.ok(!fs.existsSync(path.join(__dirname, 'public', 'remote-cli.js')), 'remote-cli.js is gone');
   const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');

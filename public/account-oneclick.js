@@ -14,6 +14,12 @@
 // the verified proof) stays, and is the only one offered when the browser
 // cannot do this.
 //
+// #1154 M2 adds runVerifiedLink: the manual proof done for the owner over
+// the same admin login (the code in the name, one advert, the name put
+// back), with a restore record in localStorage. Its rules are above it. The
+// page does not call it yet (M3 server config, M4 the page); runLink, which
+// changes nothing on the node, is unchanged.
+//
 //   runLink(deps)    the flow; deps = { session, api: {linkAdminLogin(pubkey,
 //                    perms, fwLevel) → {requestId}, waitApplied(requestId) →
 //                    the write's last status}, node: {pubkey, name, role},
@@ -111,12 +117,16 @@
     step('logout', ok ? 'done' : 'failed');
   }
 
-  async function runLink(d) {
-    var step = d.onStep || noop, warn = d.onWarn || noop;
+  function errText(e) { return (e && e.message) || ''; }
+
+  // loginStep: the password checks and the admin login, shared by runLink,
+  // runVerifiedLink and restoreNow. It takes the password off d. Returns
+  // { login } for an admin login, else { result } (a guest is logged out).
+  async function loginStep(d, step, warn) {
     var s = d.session;
     var pw = takePassword(d);
     var refusal = NL().passwordRefusal(pw);
-    if (refusal) return { outcome: refusal };
+    if (refusal) return { result: { outcome: refusal } };
     if (NL().passwordWarning(pw)) warn('long-password');
     step('login', 'active');
     var login;
@@ -127,28 +137,336 @@
       login = await loggingIn;
     } catch (e) {
       step('login', 'failed');
-      return { outcome: 'error', message: (e && e.message) || '' };
+      return { result: { outcome: 'error', message: errText(e) } };
     }
     if (!login.ok) {
       step('login', 'failed');
-      return login.reason === 'companion-refused' ? { outcome: login.reason, code: login.code } : { outcome: login.reason || 'error' };
+      return { result: login.reason === 'companion-refused' ? { outcome: login.reason, code: login.code } : { outcome: login.reason || 'error' } };
     }
     if (!login.isAdmin) {
       step('login', 'failed');
       await logoutStep(s, step);
-      return { outcome: 'guest' };
+      return { result: { outcome: 'guest' } };
     }
     step('login', 'done');
-    await logoutStep(s, step);
+    return { login: login };
+  }
+
+  // linkStep asks MeshView for the self-reported link and waits for the
+  // ingestor to apply it.
+  async function linkStep(d, perms, fwLevel, step) {
     step('link', 'active');
     var res;
-    try { res = await d.api.linkAdminLogin(d.node.pubkey, login.perms, login.fwLevel); } catch (e) {
+    try { res = await d.api.linkAdminLogin(d.node.pubkey, perms, fwLevel); } catch (e) {
       step('link', 'failed');
       return { outcome: 'link-error', message: linkErrorText(e) };
     }
     var r = writeStatus(await d.api.waitApplied(res && res.requestId));
     step('link', r.outcome === 'linked' ? 'done' : 'failed');
     return r;
+  }
+
+  async function runLink(d) {
+    var step = d.onStep || noop, warn = d.onWarn || noop;
+    var li = await loginStep(d, step, warn);
+    if (li.result) return li.result;
+    await logoutStep(d.session, step);
+    return linkStep(d, li.login.perms, li.login.fwLevel, step);
+  }
+
+  // ── The verified flow (#1154 M2) ──────────────────────────────────────
+  //
+  // runVerifiedLink(deps) does the manual proof for the owner, over the same
+  // admin login (plan on #1154 §3.1, approved 2026-12-07): it reads the
+  // node's exact name, puts MeshView's link code in it, sends one advert,
+  // waits for MeshView to prove the link from that signed advert (the
+  // ingestor's MethodManual path: the link is verified), and gives the node
+  // its own name back. deps = { session, cli, api: {issueCode(pubkey) → the
+  // 202 of POST /api/account/links, linkStatus(requestId) → GET
+  // /api/account/links/requests/{id}, linkAdminLogin, waitApplied}, node:
+  // {pubkey, name, role}, password, waitSeconds, clock, storage,
+  // onStep(id, state), onWarn(kind), onCountdown(secondsLeft) }. cli is a
+  // NodeCli channel on the logged-in session's transport (node-cli.js).
+  //
+  // The one promise: the node gets its own name back, or the result says
+  // exactly which lines put it back (restoreLines), and a record in storage
+  // keeps saying so after the page closes:
+  //   - from the first `set name` on, the restore runs in a finally, also
+  //     when that line got no answer (the name may have changed) and when
+  //     a line throws (the link dropped);
+  //   - the restore writes the exact `get name` value read before, never
+  //     the heard name (cut to 23 bytes on air) or the code name;
+  //   - each of RESTORE_ATTEMPTS is `set name <name>` then `get name`: the
+  //     restore counts only when the node reads back its own name. A bare
+  //     "OK" is never trusted (review N1 on PR #1210: a late "OK" to the
+  //     code rename can answer a lost restore line);
+  //   - the record { pubkey, originalName, startedAt } is written before
+  //     the first `set name` and removed only once the name is confirmed.
+  //     It holds no password and no code. Storage that throws (private
+  //     mode) is ignored; the result then says recorded: false;
+  //   - Restore now (restoreNow) logs in again and runs only the restore.
+  // The code is used only after the ingestor has stored it (the request
+  // reads "pending"): an advert heard before that proves nothing. The plan
+  // did not list this wait; without it a fast advert would be wasted.
+  // The code advert is sent once: a resend is more airtime. The restore
+  // advert follows a confirmed restore; the node stamps adverts with
+  // getCurrentTimeUnique (src/MeshCore.h:119), so it is newer than the
+  // code advert and the ingestor applies it (#1048/#1050, ts > last).
+  // When MeshView did not hear the advert in time, the result carries
+  // fallback {perms, fwLevel}: linkSelfReported(deps, fallback) links by
+  // the admin login already done, on the owner's tap, never on its own.
+  // The admin password goes only into the login frame (loginStep).
+
+  var RESTORE_KEY = 'meshcore-oneclick-restore';
+  var MAX_RESTORE_RECORDS = 8;
+  var RESTORE_ATTEMPTS = 3;
+  var POLL_MS = 5000;
+  var REGISTER_POLL_MS = 2000;
+  var REGISTER_WAIT_MS = 60000;
+  var WAIT_DEFAULT_S = 180, WAIT_MIN_S = 60, WAIT_MAX_S = 900;
+
+  function AL() { return root.AccountLinks; }
+
+  // waitSeconds: the configured wait for MeshView, bounded 60–900 s
+  // (accounts.oneClickVerified.waitSeconds, M3); 180 when unset or bad.
+  function waitSeconds(v) {
+    var n = Number(v);
+    if (v == null || !isFinite(n) || n <= 0) return WAIT_DEFAULT_S;
+    return Math.min(Math.max(Math.round(n), WAIT_MIN_S), WAIT_MAX_S);
+  }
+
+  function realClock() {
+    return { now: function () { return Date.now(); },
+      setTimeout: function (fn, ms) { return root.setTimeout(fn, ms); },
+      clearTimeout: function (id) { root.clearTimeout(id); } };
+  }
+  function sleep(clock, ms) { return new Promise(function (r) { clock.setTimeout(r, ms); }); }
+
+  // ── The restore record ────────────────────────────────────────────────
+
+  function storageOf(d) {
+    if (d && d.storage !== undefined) return d.storage;
+    try { return root.localStorage; } catch (e) { return null; }
+  }
+  function validRecord(r) {
+    return !!r && typeof r === 'object' && /^[0-9a-f]{64}$/.test(r.pubkey) && typeof r.originalName === 'string' && r.originalName.length > 0 &&
+      typeof r.startedAt === 'number';
+  }
+  // restoreRecords: the nodes whose name may still carry a link code.
+  function restoreRecords(st) {
+    var list;
+    try { list = JSON.parse(st.getItem(RESTORE_KEY)); } catch (e) { return []; }
+    if (!Array.isArray(list)) return [];
+    return list.filter(validRecord).map(function (r) { return { pubkey: r.pubkey, originalName: r.originalName, startedAt: r.startedAt }; });
+  }
+  function restoreRecord(st, pubkey) {
+    var pk = String(pubkey || '').toLowerCase();
+    return restoreRecords(st).filter(function (r) { return r.pubkey === pk; })[0] || null;
+  }
+  function writeRecords(st, list) {
+    try {
+      if (list.length) st.setItem(RESTORE_KEY, JSON.stringify(list));
+      else st.removeItem(RESTORE_KEY);
+      return true;
+    } catch (e) { return false; }
+  }
+  function putRecord(st, rec) {
+    var list = restoreRecords(st).filter(function (r) { return r.pubkey !== rec.pubkey; });
+    list.push(rec);
+    while (list.length > MAX_RESTORE_RECORDS) list.shift();
+    return writeRecords(st, list);
+  }
+  // dismissRestoreRecord: the owner closed the warning, or the name is back.
+  function dismissRestoreRecord(st, pubkey) {
+    var pk = String(pubkey || '').toLowerCase();
+    var list = restoreRecords(st);
+    var left = list.filter(function (r) { return r.pubkey !== pk; });
+    return left.length === list.length || writeRecords(st, left);
+  }
+
+  // ── Steps ─────────────────────────────────────────────────────────────
+
+  // tempName: the server's suggestedName (the heard name shortened to the
+  // on-air budget, plus the code); the bare code when `set name` would
+  // refuse it (CommonCLI.cpp:22-28) or the channel's allowlist would.
+  function tempName(issued, pk) {
+    var n = (issued && Array.isArray(issued.nodes) ? issued.nodes : []).filter(function (x) { return x && String(x.pubkey).toLowerCase() === pk; })[0];
+    var x = n && typeof n.suggestedName === 'string' ? n.suggestedName : '';
+    var NC = root.NodeCli;
+    if (!x || AL().cliNameProblem(x) || (NC && !NC.allowedCli('set name ' + x))) x = String(issued.code || '');
+    return x;
+  }
+
+  function nodeState(st, pk) {
+    var n = st && Array.isArray(st.nodes) ? st.nodes.filter(function (x) { return x && String(x.pubkey).toLowerCase() === pk; })[0] : null;
+    return n ? n.status : '';
+  }
+
+  // waitRegistered polls until the ingestor stored the code: 'pending', or
+  // { error } when it refused the request, or 'timeout'.
+  async function waitRegistered(api, id, pk, clock) {
+    var end = clock.now() + REGISTER_WAIT_MS;
+    for (;;) {
+      var st = null;
+      try { st = await api.linkStatus(id); } catch (e) { st = null; }
+      if (st && st.status === 'error') return { error: st.error || '' };
+      var ns = nodeState(st, pk);
+      if (ns === 'pending') return 'pending';
+      if (ns) return { error: '' }; // expired or refused before the advert
+      if (clock.now() >= end) return 'timeout';
+      await sleep(clock, REGISTER_POLL_MS);
+    }
+  }
+
+  // waitLinked polls every POLL_MS until the node is linked, refused or
+  // expired, or the window ends ('timeout').
+  async function waitLinked(api, id, pk, clock, ms, tick) {
+    var end = clock.now() + ms;
+    for (;;) {
+      var st = null;
+      try { st = await api.linkStatus(id); } catch (e) { st = null; }
+      var ns = nodeState(st, pk);
+      if (ns === 'linked') return 'linked';
+      if (ns === 'refused' || ns === 'expired') return ns;
+      if (st && st.status === 'error') return 'refused';
+      var left = end - clock.now();
+      if (left <= 0) return 'timeout';
+      tick(Math.ceil(left / 1000));
+      await sleep(clock, Math.min(POLL_MS, left));
+    }
+  }
+
+  // restoreName: up to RESTORE_ATTEMPTS of `set name <original>` confirmed
+  // by `get name`, then one `advert`. Never throws.
+  async function restoreName(cli, original, st, pk, step) {
+    step('restore', 'active');
+    var ok = false;
+    for (var i = 0; i < RESTORE_ATTEMPTS && !ok; i++) {
+      try {
+        await cli.setName(original);
+        var g = await cli.getName();
+        ok = !!g && g.ok === true && g.name === original;
+      } catch (e) { ok = false; }
+    }
+    var lines = ['set name ' + original, 'advert'];
+    if (!ok) {
+      step('restore', 'failed');
+      return { restored: false, originalName: original, restoreLines: lines };
+    }
+    var sent = false;
+    try { var a = await cli.advert(); sent = !!a && a.ok === true; } catch (e) { sent = false; }
+    dismissRestoreRecord(st, pk);
+    step('restore', 'done');
+    var r = { restored: true, originalName: original, advertSent: sent };
+    if (!sent) r.restoreLines = ['advert'];
+    return r;
+  }
+
+  // proveSteps: the code name, the advert and the wait. The node may carry
+  // the code from its first line on.
+  async function proveSteps(d, cx, step) {
+    var set = await d.cli.setName(cx.tempName);
+    if (!set || !set.ok) {
+      step('rename', 'failed');
+      return { outcome: set && set.reason === 'bad-chars' ? 'set-name-refused' : 'set-name-failed', reason: set && set.reason };
+    }
+    step('rename', 'done');
+    step('advert', 'active');
+    var adv = await d.cli.advert();
+    if (!adv || !adv.ok) {
+      step('advert', 'failed');
+      return { outcome: 'advert-failed', reason: adv && adv.reason };
+    }
+    step('advert', 'done');
+    step('wait', 'active');
+    var w = await waitLinked(d.api, cx.requestId, cx.pk, cx.clock, waitSeconds(d.waitSeconds) * 1000, d.onCountdown || noop);
+    if (w === 'linked') { step('wait', 'done'); return { outcome: 'verified' }; }
+    step('wait', 'failed');
+    if (w === 'timeout') return { outcome: 'not-heard', fallback: { perms: cx.login.perms, fwLevel: cx.login.fwLevel } };
+    return { outcome: 'link-refused', status: w };
+  }
+
+  // verifiedSteps: steps 2–8 of the plan. cx collects what the caller
+  // reports even when a step throws.
+  async function verifiedSteps(d, cx, step) {
+    step('name', 'active');
+    var got = await d.cli.getName();
+    if (!got || !got.ok) { step('name', 'failed'); return { outcome: 'name-unread', reason: got && got.reason }; }
+    var original = got.name;
+    if (AL().cliNameProblem(original)) { step('name', 'failed'); return { outcome: 'name-bad-chars', originalName: original }; }
+    step('name', 'done');
+    step('rename', 'active');
+    var issued;
+    try { issued = await d.api.issueCode(cx.pk); } catch (e) {
+      step('rename', 'failed');
+      return { outcome: 'code-refused', message: AL().issueError(e) };
+    }
+    cx.requestId = issued && issued.requestId;
+    var reg = await waitRegistered(d.api, cx.requestId, cx.pk, cx.clock);
+    if (reg !== 'pending') {
+      step('rename', 'failed');
+      return reg === 'timeout' ? { outcome: 'code-unconfirmed' } : { outcome: 'code-refused', message: reg.error || AL().issueError({}) };
+    }
+    cx.tempName = tempName(issued, cx.pk);
+    cx.originalName = original;
+    cx.recorded = putRecord(cx.storage, { pubkey: cx.pk, originalName: original, startedAt: cx.clock.now() });
+    try {
+      return await proveSteps(d, cx, step);
+    } finally {
+      cx.restore = await restoreName(d.cli, original, cx.storage, cx.pk, step);
+    }
+  }
+
+  async function runVerifiedLink(d) {
+    var step = d.onStep || noop, warn = d.onWarn || noop;
+    var li = await loginStep(d, step, warn);
+    if (li.result) return li.result;
+    var cx = { pk: String(d.node.pubkey).toLowerCase(), clock: d.clock || realClock(), storage: storageOf(d), login: li.login,
+      requestId: null, tempName: null, originalName: null, recorded: null, restore: null };
+    var res;
+    try { res = await verifiedSteps(d, cx, step); } catch (e) { res = { outcome: 'error', message: errText(e) }; }
+    if (cx.restore) {
+      for (var k in cx.restore) res[k] = cx.restore[k];
+      res.tempName = cx.tempName;
+      res.recorded = cx.recorded;
+    }
+    await logoutStep(d.session, step);
+    res.drained = drainedOf(d.cli);
+    return res;
+  }
+
+  function drainedOf(cli) {
+    try { return typeof cli.drained === 'function' ? cli.drained() : []; } catch (e) { return []; }
+  }
+
+  // restoreNow: "Restore now" from the warning. It logs in again (a new
+  // password tap) and runs only the restore, from the record.
+  async function restoreNow(d) {
+    var step = d.onStep || noop, warn = d.onWarn || noop;
+    var st = storageOf(d);
+    var pk = String(d.node.pubkey).toLowerCase();
+    var rec = restoreRecord(st, pk);
+    if (!rec) { takePassword(d); return { outcome: 'nothing-to-restore' }; }
+    var lines = ['set name ' + rec.originalName, 'advert'];
+    var li = await loginStep(d, step, warn);
+    if (li.result) {
+      li.result.restored = false;
+      li.result.originalName = rec.originalName;
+      li.result.restoreLines = lines;
+      return li.result;
+    }
+    var back = await restoreName(d.cli, rec.originalName, st, pk, step);
+    await logoutStep(d.session, step);
+    var res = { outcome: back.restored ? 'restored' : 'restore-failed' };
+    for (var k in back) res[k] = back[k];
+    res.drained = drainedOf(d.cli);
+    return res;
+  }
+
+  // linkSelfReported: the fallback button after 'not-heard'.
+  function linkSelfReported(d, fallback) {
+    if (!fallback || typeof fallback !== 'object') return Promise.resolve({ outcome: 'error' });
+    return linkStep(d, fallback.perms, fallback.fwLevel, d.onStep || noop);
   }
 
   // outcomeText: the result in the owner's words.
@@ -516,6 +834,14 @@
 
   root.AccountOneClick = {
     runLink: runLink,
+    runVerifiedLink: runVerifiedLink,
+    restoreNow: restoreNow,
+    linkSelfReported: linkSelfReported,
+    restoreRecords: restoreRecords,
+    restoreRecord: restoreRecord,
+    dismissRestoreRecord: dismissRestoreRecord,
+    waitSeconds: waitSeconds,
+    MAX_RESTORE_RECORDS: MAX_RESTORE_RECORDS,
     outcomeText: outcomeText,
     resultText: resultText,
     linkErrorText: linkErrorText,
