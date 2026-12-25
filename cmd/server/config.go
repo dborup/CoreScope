@@ -523,6 +523,14 @@ type Config struct {
 	KnownChannelsURL string `json:"knownChannelsUrl,omitempty"`
 	// Refresh interval in milliseconds. 0/missing => default 24h.
 	KnownChannelsRefreshMs int64 `json:"knownChannelsRefreshMs,omitempty"`
+
+	// MeshguideChatsPath (#1326 M3) points at the operator's nightly copy
+	// of meshguide.dk's /api/chats.json; its hand-made rows join
+	// /api/known-channels. Empty (the default) is off. A relative path
+	// resolves against the config file's directory (MeshguideChatsFile).
+	MeshguideChatsPath string `json:"meshguideChatsPath,omitempty"`
+	// meshguideChatsFile is MeshguideChatsPath resolved at load.
+	meshguideChatsFile string
 }
 
 // CustomizerConfig holds operator-side knobs for the in-app customizer modal.
@@ -1078,6 +1086,7 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 		cfg.RegionGroups = normalizeRegionGroups(cfg.RegionGroups, cfg.logf)
 		applyCORSEnv(cfg)
 		cfg.loadHashRegionsFile(p)
+		cfg.meshguideChatsFile = regionutil.ResolvePath(strings.TrimSpace(cfg.MeshguideChatsPath), p)
 		return cfg, nil
 	}
 	cfg := newDefaultConfig()

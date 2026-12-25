@@ -2682,24 +2682,15 @@ func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
 	return (q.Since != "" && q.Since < bound) || (q.Until != "" && q.Until < bound)
 }
 
-// evictedNeedsSQLLocked says whether q may select evicted packets and
-// SQLite can answer it as memory would. A node= query cannot: memory's node
-// filter (byNode) matches the node as sender, destPubKey/srcPubKey or
-// resolved relay, SQLite's only transmissions.from_pubkey, so SQLite would
-// drop most of the node's packets. Such a query stays in memory and its
-// answer is marked partial (#1653). Caller holds s.mu.
-func (s *PacketStore) evictedNeedsSQLLocked(q PacketQuery) bool {
-	return q.Node == "" && s.evictedMayMatchLocked(q)
-}
-
 // windowNeedsSQL says whether q's window may select packets that are not in
 // memory: before the oldest loaded packet, or in the range eviction removed
-// (#1533, not for node=). QueryPackets and QueryGroupedPackets both decide
-// with it (#1653).
+// (#1533). QueryPackets and QueryGroupedPackets both decide with it
+// (#1653), node= included: SQLite's node filter selects what byNode lists
+// (nodePacketClause, #1672, #1707).
 func (s *PacketStore) windowNeedsSQL(q PacketQuery) bool {
 	s.mu.RLock()
 	oldest := s.oldestLoaded
-	evicted := s.evictedNeedsSQLLocked(q)
+	evicted := s.evictedMayMatchLocked(q)
 	s.mu.RUnlock()
 	return evicted || (oldest != "" && ((q.Since != "" && q.Since < oldest) ||
 		(q.Until != "" && q.Until < oldest)))
@@ -2754,8 +2745,7 @@ func (s *PacketStore) QueryPacketsContext(ctx context.Context, q PacketQuery) (*
 // queryPacketsInMemory answers q from the packets in memory. partial says
 // the window is known not to be all in memory and SQLite failed, so the
 // answer may leave packets out, and is marked so (#1533). Without it, nil
-// says an eviction has just removed packets q may select: read SQLite. A
-// node= query is answered instead, marked partial (evictedNeedsSQLLocked).
+// says an eviction has just removed packets q may select: read SQLite.
 func (s *PacketStore) queryPacketsInMemory(q PacketQuery, partial bool) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 	filters := s.preparePacketFilters(q)
@@ -2763,7 +2753,7 @@ func (s *PacketStore) queryPacketsInMemory(q PacketQuery, partial bool) *PacketR
 	var jobs []resolvedPathJob
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 	if s.evictedMayMatchLocked(q) {
-		if !partial && q.Node == "" {
+		if !partial {
 			return nil
 		}
 		partial = true
@@ -2890,8 +2880,7 @@ func (s *PacketStore) QueryGroupedPacketsContext(ctx context.Context, q PacketQu
 // known says the window is known not to be all in memory and SQLite failed,
 // so the store's packets are the best answer there is; it is marked partial,
 // as QueryPackets marks its own (#1533). Without it, nil says an eviction
-// has just removed packets q may select: read SQLite (#1653). A node= query
-// is answered instead, marked partial (evictedNeedsSQLLocked).
+// has just removed packets q may select: read SQLite (#1653).
 // A cached result needs no such check: eviction drops the cache, and a
 // result snapshotted before an eviction is never cached (cacheGroupedPackets),
 // so the partial flag cached with it still holds.
@@ -2940,7 +2929,7 @@ func (s *PacketStore) queryGroupedInMemory(q PacketQuery, known bool) *PacketRes
 	s.mu.RLock()
 	partial := known
 	if s.evictedMayMatchLocked(q) {
-		if !known && q.Node == "" {
+		if !known {
 			s.mu.RUnlock()
 			return nil
 		}
