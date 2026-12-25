@@ -353,7 +353,12 @@ func TestPacketsSQLFallbackLimitKeepsPoolFree1697(t *testing.T) {
 	}
 
 	cancel() // the clients go away: the running fallbacks are interrupted
+	left := time.Now()
 	wg.Wait()
+	// Long before the 20 s deadline: it is the client that ends the query.
+	if d := time.Since(left); d > 8*time.Second {
+		t.Fatalf("the fallbacks ran on for %v after their clients left", d)
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for store.db.conn.Stats().InUse != 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -366,7 +371,7 @@ func TestPacketsSQLFallbackLimitKeepsPoolFree1697(t *testing.T) {
 	}
 }
 
-// The Packets page's own windows (15 min to 24 h, all in memory) never
+// Windows that memory holds (here the Packets page's shorter ones) never
 // take a limiter slot and are not affected by a full limiter or by any
 // deadline. The fixture holds 40 minutes, so its windows stay inside that.
 func TestPacketsInMemoryWindowSkipsLimits1697(t *testing.T) {

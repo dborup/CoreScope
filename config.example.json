@@ -813,7 +813,7 @@
   "packetsSqlFallback": {
     "timeoutSeconds": 8,
     "maxConcurrent": 2,
-    "_comment": "#1697: limits on GET /api/packets when its since/until window reaches packets no longer in memory and is read from SQLite. timeoutSeconds (above 0, at most 60): the query is interrupted after this long and the answer comes from memory with partial: true. maxConcurrent (1 or 2): at most this many such reads at once, so at least two of the four read connections stay free; a further request waits up to 1 s for a slot, then gets 429 with Retry-After. The Packets page's own windows are in memory and never reach either limit. Invalid values use the defaults shown. Restart the server after changing these settings."
+    "_comment": "#1697: limits on GET /api/packets when its since/until window reaches packets no longer in memory and is read from SQLite. timeoutSeconds (above 0, at most 60): the query is interrupted after this long and the answer comes from memory with partial: true. maxConcurrent (1 or 2): at most this many such reads at once, so these reads never take more than two of the four read connections; a further request waits up to 1 s for a slot, then gets 429 with Retry-After. The Packets page asks for at most 24 hours (3 hours on a phone). While memory holds that, it never reaches either limit; with less in memory (a low retentionHours, the first hours after a hot start, or a low maxMemoryMB) it can. Invalid values use the defaults shown. Restart the server after changing these settings."
   },
   "runtime": {
     "maxMemoryMB": 0,

@@ -25,13 +25,14 @@ import (
 //     then comes from memory with partial: true, as when SQLite fails.
 //   - A concurrency limit, the same bounded-wait limiter as cold Reach
 //     reports (reachColdLimiter, #341): at most maxConcurrent fallbacks run at
-//     once, so with the default of 2 at least two connections stay free for
-//     everything else. A request that finds the limit reached waits up to
+//     once, so with the default of 2 they never hold more than two of the
+//     four connections (cold Reach has its own two). A request that finds the limit reached waits up to
 //     packetsSQLQueueWait for a slot, then is refused with 429 and
 //     Retry-After.
 //
-// A window inside memory (the Packets page asks for at most 24 h) never
-// reaches either limit.
+// A window inside memory never reaches either limit. The Packets page asks
+// for at most 24 h, which can reach further back than memory when little is
+// kept or loaded.
 
 // PacketsSQLFallbackConfig is config.json's packetsSqlFallback section.
 type PacketsSQLFallbackConfig struct {

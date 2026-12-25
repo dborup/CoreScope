@@ -398,9 +398,9 @@ A packet list whose `since`/`until` reaches further back than memory is read fro
 | Field | Default | Description |
 |-------|---------|-------------|
 | `packetsSqlFallback.timeoutSeconds` | `8` | The database read is stopped after this many seconds (above 0, at most 60), and the answer comes from memory, marked `partial`. |
-| `packetsSqlFallback.maxConcurrent` | `2` | At most this many such reads at once (1 or 2), so at least two of the server's four database connections stay free for everything else. A further request waits up to 1 second for a turn, then gets `429` with `Retry-After`. |
+| `packetsSqlFallback.maxConcurrent` | `2` | At most this many such reads at once (1 or 2), so these reads never take more than two of the server's four database connections. Cold Reach reports have a limit of their own (two). A further request waits up to 1 second for a turn, then gets `429` with `Retry-After`. |
 
-The Packets page asks for at most 24 hours (3 hours on a phone), which is in memory, so it never reaches either limit. Invalid values use the defaults. Restart the server after changing them.
+The Packets page asks for at most 24 hours (3 hours on a phone). While memory holds that, it never reaches either limit; with less in memory (a low `retentionHours`, the first hours after a hot start, or a low `maxMemoryMB`) it can. Invalid values use the defaults. Restart the server after changing them.
 
 ## Timestamps
 
