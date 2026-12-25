@@ -21,6 +21,10 @@ package main
 //     advertised position, no point-in-polygon test, no estimated
 //     position). One without a position or outside every kommune breaks
 //     the chain too;
+//   - two placed repeaters further apart than M1's maxKm (areaLinkMaxKm,
+//     by M1's haversineKm) are no hop: M1 never counts such a link, and on
+//     live data the hop is mostly a hash collision or a wrong position.
+//     Counted as tooFar; the packet's other hop pairs still count;
 //   - a blacklisted repeater breaks the chain, as M1 withholds its links
 //     (counted as withheld). A hidden repeater is counted like any other
 //     and never named: the merge (buildAreaLinks) applies the serve-time
@@ -80,15 +84,19 @@ type AreaTrafficTotals struct {
 	// Packets are unique flood packets with at least one hop pair.
 	Packets  int `json:"packets"`
 	HopPairs int `json:"hopPairs"`
-	// Placed: both hops named and in a kommune. Then, in this order of
-	// rules: OneByte (a 1-byte hash, never named), Withheld (a blacklisted
-	// repeater), Unresolved (a 2- or 3-byte hash that fits no relay or
-	// several), Unplaced (named, without a position or outside Denmark).
+	// Placed: both hops named, in a kommune and at most M1's maxKm
+	// (areaLinkMaxKm) apart. Then, in this order of rules: OneByte (a
+	// 1-byte hash, never named), Withheld (a blacklisted repeater),
+	// Unresolved (a 2- or 3-byte hash that fits no relay or several),
+	// Unplaced (named, without a position or outside Denmark), TooFar
+	// (both placed, further apart than maxKm: never counted, as M1 never
+	// counts such a link).
 	Placed      int     `json:"placed"`
 	OneByte     int     `json:"oneByte"`
 	Withheld    int     `json:"withheld"`
 	Unresolved  int     `json:"unresolved"`
 	Unplaced    int     `json:"unplaced"`
+	TooFar      int     `json:"tooFar"`
 	PlacedShare float64 `json:"placedShare"` // Placed / HopPairs, 3 decimals
 	// CrossingPackets: unique packets that crossed a border of this layer.
 	CrossingPackets int `json:"crossingPackets"`
@@ -195,6 +203,40 @@ type trRepAcc struct {
 	copies           int32
 }
 
+// trafficPos is a placed repeater's position, with the cosine of its
+// latitude for hopTooFar's bound (one math.Cos per repeater per walk).
+type trafficPos struct{ lat, lon, cosLat float64 }
+
+func newTrafficPos(lat, lon float64) trafficPos {
+	return trafficPos{lat: lat, lon: lon, cosLat: math.Cos(lat * math.Pi / 180)}
+}
+
+// trKmPerDeg is haversineKm's length of one degree of a meridian.
+var trKmPerDeg = haversineKm(0, 0, 1, 0)
+
+// trBoundSlackKm keeps the bounds clear of float rounding: within it of
+// maxKm, haversineKm decides.
+const trBoundSlackKm = 1e-6
+
+// hopTooFar reports whether two placed repeaters are further apart than
+// M1's maxKm by M1's haversineKm. Two exact bounds skip its trig when they
+// settle the answer: the latitude difference alone is never longer than
+// the great circle (so the hop is too far when it is), and a path along a
+// meridian and then a parallel is never shorter (so the hop is short when
+// that path is). On real paths most hops are well under 120 km and take
+// the second bound. O(1), no allocation.
+func hopTooFar(a, b trafficPos) bool {
+	dLat, dLon := math.Abs(a.lat-b.lat), math.Abs(a.lon-b.lon)
+	lower := dLat * trKmPerDeg
+	if lower > areaLinkMaxKm+trBoundSlackKm {
+		return true
+	}
+	if upper := (dLat + dLon*math.Max(math.Min(a.cosLat, b.cosLat), 0)) * trKmPerDeg; upper < areaLinkMaxKm-trBoundSlackKm {
+		return false
+	}
+	return haversineKm(a.lat, a.lon, b.lat, b.lon) > areaLinkMaxKm
+}
+
 // copyAreaTrafficTxs copies one header per transmission under the read
 // lock: O(transmissions), no observation is copied.
 func (s *PacketStore) copyAreaTrafficTxs() []trafficTx {
@@ -224,9 +266,11 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 	if in.r != nil {
 		nNodes = len(in.r.nodes)
 	}
-	// place[i]: 0 not looked up, 1 placed (at[i]), 2 unplaced, 3 withheld.
+	// place[i]: 0 not looked up, 1 placed (at[i], pos[i]), 2 unplaced,
+	// 3 withheld.
 	place := make([]uint8, nNodes)
 	at := make([][dagiLayerCount]int32, nNodes)
+	pos := make([]trafficPos, nNodes) // a placed repeater's position
 	classify := func(tok string) (class, idx int32) {
 		if len(tok) < 4 {
 			return trHopOneByte, -1
@@ -243,7 +287,7 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			if in.blacklisted != nil && in.blacklisted(in.r.pks[idx]) {
 				place[idx] = 3
 			} else if p, ok := in.dagi.nodes[in.r.nodes[idx].PublicKey]; ok && placedEverywhere(p.at) {
-				place[idx], at[idx] = 1, p.at
+				place[idx], at[idx], pos[idx] = 1, p.at, newTrafficPos(p.lat, p.lon)
 			}
 		}
 		switch place[idx] {
@@ -344,6 +388,11 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 					continue
 				case x < 0 || y < 0:
 					tot.Unplaced++
+					continue
+				case hopTooFar(pos[x], pos[y]):
+					// M1's rule: a link over maxKm is never counted,
+					// and a hop that long is no more plausible.
+					tot.TooFar++
 					continue
 				}
 				tot.Placed++

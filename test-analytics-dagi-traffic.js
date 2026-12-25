@@ -45,8 +45,8 @@ function answer(over) {
           top: [{ node: null, hidden: true, packets: 4, soleShare: 1 }] }) },
     ],
     isolated: [], doubtful: [], doubtfulCrossing: 0,
-    traffic: { builtAt: '2026-12-25T12:00:00Z', hours: 168, packets: 500, hopPairs: 1000, placed: 860, oneByte: 110, withheld: 5,
-      unresolved: 15, unplaced: 10, placedShare: 0.86, crossingPackets: 44, pairsLinksOnly: 1, pairsTrafficOnly: 1 },
+    traffic: { builtAt: '2026-12-25T12:00:00Z', hours: 168, packets: 500, hopPairs: 1000, placed: 856, oneByte: 110, withheld: 5,
+      unresolved: 15, unplaced: 10, tooFar: 4, placedShare: 0.856, crossingPackets: 44, pairsLinksOnly: 1, pairsTrafficOnly: 1 },
   }, over || {});
 }
 
@@ -108,7 +108,7 @@ test('a share that rounds to 0 or 100 % says under 1 % or over 99 %', () => {
   assert.strictEqual(T.pct(0.996), 'over 99 %');
   assert.strictEqual(T.pct(1), '100 %');
   assert.strictEqual(T.pct(0.62), '62 %');
-  assert(/^Under 1 % of the 2,498 hops/.test(T.placedText({ hopPairs: 2498, placed: 8, placedShare: 0.003 })), 'a sentence starts upper-case');
+  assert(/^8 of the 2,498 hops on flood paths could be placed \(under 1 %\)/.test(T.placedText({ hopPairs: 2498, placed: 8, placedShare: 0.003 }, 120)));
 });
 
 test('the regioner line names linked pairs only, never a traffic-only pair as "0 links"', () => {
@@ -119,8 +119,12 @@ test('the regioner line names linked pairs only, never a traffic-only pair as "0
 
 test('the panel line counts the crossings and what share of the hops was placed, never guessed', () => {
   const t = answer().traffic;
-  const s = T.trafficIntro(t, 'landsdel', 'the last 7 days');
-  assert(/^44 packets crossed a landsdel border in the last 7 days\. 86 % of the 1,000 hops on flood paths could be placed/.test(s), s);
+  const s = T.trafficIntro(t, 'landsdel', 'the last 7 days', 120);
+  assert(/^44 packets crossed a landsdel border in the last 7 days\. 856 of the 1,000 hops on flood paths could be placed \(86 %\): /.test(s), s);
+  assert(/with a position in Denmark, at most 120 km apart\./.test(s), s);
+  // #1036 review F1: a hop longer than the link rules allow is not placed, and the line says how many.
+  assert(/4 between repeaters more than 120 km apart, which no link counts either/.test(s), s);
+  assert(!/more than 120 km/.test(T.trafficIntro(Object.assign({}, t, { tooFar: 0 }), 'landsdel', 'x', 120)), 'a bucket of 0 is not listed');
   assert(/110 with a 1-byte hash, which we never place/.test(s), s);
   assert(/15 with a hash that fits no repeater or several/.test(s) && /10 with a repeater without a position/.test(s) && /5 with a hidden repeater/.test(s), s);
   assert.strictEqual(T.trafficIntro(null, 'landsdel', 'x'), T.NOT_COUNTED_YET);

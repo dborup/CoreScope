@@ -9,6 +9,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -23,8 +24,31 @@ func trNode(place, prefix string) nodeInfo {
 	n := nodeInfo{PublicKey: prefix + strings.Repeat("0", 64-len(prefix)), Name: "T " + place + " " + prefix, Role: "repeater"}
 	if p, ok := areaLinkPlaces[place]; ok {
 		n.Lat, n.Lon, n.HasGPS = p[0], p[1], true
+	} else if p, ok := trPlaces[place]; ok {
+		n.Lat, n.Lon, n.HasGPS = p[0], p[1], true
 	}
 	return n
+}
+
+// trPlaces are places of the traffic tests only, beside areaLinkPlaces.
+var trPlaces = map[string][2]float64{
+	"stevns": {55.40, 12.28}, // Stevns, Vest- og Sydsjælland: 119.45 km from Odense
+}
+
+// trCode is p's area code at layer l (a links layer).
+func trCode(p DagiPlace, l DagiLayer) string {
+	switch l {
+	case DagiRegion:
+		return p.Region.Code
+	case DagiLandsdel:
+		return p.Landsdel.Code
+	}
+	return p.Kommune.Code
+}
+
+// trBuckets is the sum of every bucket of tot: it equals HopPairs.
+func trBuckets(tot AreaTrafficTotals) int {
+	return tot.Placed + tot.OneByte + tot.Withheld + tot.Unresolved + tot.Unplaced + tot.TooFar
 }
 
 // trTx is one transmission with one observation per path, all on route
@@ -153,12 +177,12 @@ func TestAreaTrafficNeverGuesses(t *testing.T) {
 		trTx(RouteFlood, trPath("bb02", "1107")),         // no position
 		trTx(RouteFlood, trPath("bb02", "ff06")),         // abroad
 		trTx(RouteFlood, trPath("bb02", "9999")),         // unknown
-		trTx(RouteFlood, trPath("bb0200", "220801")),     // 3-byte, unique: Nyborg → København
+		trTx(RouteFlood, trPath("cc0300", "220801")),     // 3-byte, unique: Slagelse → København
 		trTx(RouteFlood, trPath("bb02", "1107", "cc03")), // a gap is not bridged
 	})
 	s := buildAreaTraffic(in)
 	tot := s.totals
-	if tot.OneByte != 1 || tot.Unresolved != 2 || tot.Unplaced != 4 || tot.Placed != 1 || tot.HopPairs != 8 {
+	if tot.OneByte != 1 || tot.Unresolved != 2 || tot.Unplaced != 4 || tot.Placed != 1 || tot.TooFar != 0 || tot.HopPairs != 8 || trBuckets(tot) != tot.HopPairs {
 		t.Errorf("totals = %+v", tot)
 	}
 	if tot.Packets != 7 {
@@ -168,11 +192,129 @@ func TestAreaTrafficNeverGuesses(t *testing.T) {
 	if p := trFind(s, DagiKommune, ny.Kommune.Code, sl.Kommune.Code); p != nil {
 		t.Errorf("Nyborg–Slagelse bridged over an unplaced hop: %+v", p)
 	}
-	if p := trFind(s, DagiKommune, ny.Kommune.Code, kbh.Kommune.Code); p == nil || p.packets != 1 {
+	if p := trFind(s, DagiKommune, sl.Kommune.Code, kbh.Kommune.Code); p == nil || p.packets != 1 {
 		t.Errorf("the 3-byte crossing = %+v", p)
 	}
 	if s.crossing[DagiKommune] != 1 {
 		t.Errorf("kommune crossing packets = %d, want 1", s.crossing[DagiKommune])
+	}
+}
+
+// M1's rule that a link over areaLinkMaxKm (120 km) is never counted holds
+// for a hop pair too: two placed repeaters further apart make no crossing
+// (on live data such a hop is mostly a hash collision or a wrong
+// position) and are counted as tooFar, so the buckets still add up. The
+// distance is M1's haversineKm between the two advertised positions.
+// A repeater without a position cannot be judged: its hop pairs stay
+// unplaced (the area needs the position before the distance can), as in
+// M1, where unpositioned comes before doubtful. The packet's other hop
+// pairs still count.
+func TestAreaTrafficTooFar(t *testing.T) {
+	km := func(a, b [2]float64) float64 { return haversineKm(a[0], a[1], b[0], b[1]) }
+	ap, tp := areaLinkPlaces, trPlaces
+	// The distances this test rests on.
+	if d := km(ap["skagen"], ap["slagelse"]); d <= areaLinkMaxKm {
+		t.Fatalf("Skagen–Slagelse is %.1f km", d)
+	}
+	if d := km(ap["kbh"], ap["roenne"]); d <= areaLinkMaxKm {
+		t.Fatalf("København–Rønne is %.1f km", d)
+	}
+	if d := km(ap["nyborg"], ap["kbh"]); d <= areaLinkMaxKm || d > areaLinkMaxKm+1 {
+		t.Fatalf("Nyborg–København is %.1f km, want just over %v", d, areaLinkMaxKm)
+	}
+	if d := km(ap["odense"], tp["stevns"]); d >= areaLinkMaxKm || d < areaLinkMaxKm-1 {
+		t.Fatalf("Odense–Stevns is %.1f km, want just under %v", d, areaLinkMaxKm)
+	}
+	nodes := append(trNodes(), trNode("skagen", "5a09"), trNode("stevns", "5b0a"))
+	in := trInput(t, nodes, []trafficTx{
+		trTx(RouteFlood, trPath("5a09", "cc03")),         // Skagen → Slagelse, 262 km
+		trTx(RouteFlood, trPath("220801", "220802")),     // København → Rønne, 149 km (3-byte hops)
+		trTx(RouteFlood, trPath("bb02", "220801")),       // Nyborg → København, 120.3 km: just over
+		trTx(RouteFlood, trPath("aa01", "5b0a")),         // Odense → Stevns, 119.4 km: just under
+		trTx(RouteFlood, trPath("5a09", "1107")),         // Skagen → no position: unplaced, not too far
+		trTx(RouteFlood, trPath("5a09", "cc03", "bb02")), // the far hop drops, Slagelse → Nyborg counts
+	})
+	s := buildAreaTraffic(in)
+	tot := s.totals
+	if tot.HopPairs != 7 || tot.TooFar != 4 || tot.Placed != 2 || tot.Unplaced != 1 || trBuckets(tot) != tot.HopPairs {
+		t.Errorf("totals = %+v", tot)
+	}
+	if tot.PlacedShare != 0.286 {
+		t.Errorf("placed share = %v, want 0.286 (2 of 7)", tot.PlacedShare)
+	}
+	if tot.Packets != 6 {
+		t.Errorf("packets = %d, want 6", tot.Packets)
+	}
+	sk, sl, ny, od, kbh, ro := alPlace(t, "skagen"), alPlace(t, "slagelse"), alPlace(t, "nyborg"), alPlace(t, "odense"), alPlace(t, "kbh"), alPlace(t, "roenne")
+	st := dagiTestIndex(t).Lookup(tp["stevns"][0], tp["stevns"][1])
+	for _, l := range areaLinkLayers {
+		code := func(p DagiPlace) string { return trCode(p, l) }
+		if p := trFind(s, l, code(sk), code(sl)); p != nil {
+			t.Errorf("%v: Skagen–Slagelse counted: %+v", l, p)
+		}
+		if l != DagiRegion { // both in Hovedstaden
+			if p := trFind(s, l, code(kbh), code(ro)); p != nil {
+				t.Errorf("%v: København–Rønne counted: %+v", l, p)
+			}
+		}
+		if p := trFind(s, l, code(ny), code(kbh)); p != nil {
+			t.Errorf("%v: Nyborg–København (just over) counted: %+v", l, p)
+		}
+	}
+	// Fyn ↔ Vest- og Sydsjælland: Odense → Stevns (just under) and the
+	// third packet's Slagelse → Nyborg, one each way.
+	if code := od.Landsdel.Code; code != ny.Landsdel.Code || st.Landsdel.Code != sl.Landsdel.Code {
+		t.Fatalf("landsdele: Odense %s, Nyborg %s, Stevns %s, Slagelse %s", code, ny.Landsdel.Code, st.Landsdel.Code, sl.Landsdel.Code)
+	}
+	p := trFind(s, DagiLandsdel, od.Landsdel.Code, st.Landsdel.Code)
+	if p == nil || p.packets != 2 || p.ab+p.ba != 2 || p.ab != 1 {
+		t.Errorf("Fyn–Vest- og Sydsjælland = %+v, want 2 packets, one each way", p)
+	}
+	if s.crossing[DagiLandsdel] != 2 {
+		t.Errorf("landsdel crossing packets = %d, want 2", s.crossing[DagiLandsdel])
+	}
+}
+
+// hopTooFar's bounds only skip work: it answers as haversineKm > maxKm
+// does, for random pairs over Denmark and beyond, and for pairs bisected to
+// within a millimetre of 120 km in every direction (where the bounds must
+// leave the call to haversineKm).
+func TestHopTooFarMatchesHaversine(t *testing.T) {
+	r := rand.New(rand.NewSource(120))
+	check := func(a, b trafficPos) {
+		t.Helper()
+		want := haversineKm(a.lat, a.lon, b.lat, b.lon) > areaLinkMaxKm
+		if got := hopTooFar(a, b); got != want {
+			t.Fatalf("hopTooFar(%+v, %+v) = %v, haversineKm %.9f km", a, b, got, haversineKm(a.lat, a.lon, b.lat, b.lon))
+		}
+	}
+	for i := 0; i < 200000; i++ {
+		a := newTrafficPos(53+r.Float64()*6, 6+r.Float64()*10)
+		b := newTrafficPos(a.lat+(r.Float64()-0.5)*4, a.lon+(r.Float64()-0.5)*6)
+		check(a, b)
+	}
+	for i := 0; i < 2000; i++ {
+		a := newTrafficPos(54.5+r.Float64()*3.3, 8+r.Float64()*7)
+		dir := r.Float64() * 2 * math.Pi
+		if i < 8 { // due north, east, south, west and between
+			dir = float64(i) * math.Pi / 4
+		}
+		at := func(f float64) trafficPos { // f degrees of latitude along dir
+			return newTrafficPos(a.lat+f*math.Cos(dir), a.lon+f*math.Sin(dir)/a.cosLat)
+		}
+		lo, hi := 0.0, 4.0
+		for k := 0; k < 80; k++ {
+			mid := (lo + hi) / 2
+			if b := at(mid); haversineKm(a.lat, a.lon, b.lat, b.lon) > areaLinkMaxKm {
+				hi = mid
+			} else {
+				lo = mid
+			}
+		}
+		check(a, at(lo))
+		check(a, at(hi))
+		check(a, at(lo*0.99999))
+		check(a, at(hi*1.00001))
 	}
 }
 
@@ -299,10 +441,10 @@ func TestAreaTrafficWalkHoldsNoStoreLock(t *testing.T) {
 // ones; the totals say how many of each and what share was placed.
 func TestAreaLinksMergeTraffic(t *testing.T) {
 	nodes := trNodes()
-	// Links: Odense–Slagelse (Fyn–Vest- og Sydsjælland). Traffic: Nyborg →
-	// København (Fyn–Byen København), no link.
+	// Links: Odense–Slagelse (Fyn–Vest- og Sydsjælland). Traffic: Korsør →
+	// København (Vest- og Sydsjælland–Byen København), no link.
 	edges := []*NeighborEdge{{NodeA: nodes[0].PublicKey, NodeB: nodes[2].PublicKey, Count: 30}}
-	tin := trInput(t, nodes, []trafficTx{trTx(RouteFlood, trPath("bb0200", "220801")), trTx(RouteFlood, `["aa","bb"]`)})
+	tin := trInput(t, nodes, []trafficTx{trTx(RouteFlood, trPath("dd0400", "220801")), trTx(RouteFlood, `["aa","bb"]`)})
 	traffic := buildAreaTraffic(tin)
 	in := areaLinkInput{edges: edges, nodes: nodes, dagi: tin.dagi, hours: 168, builtAt: tin.builtAt, traffic: traffic}
 	land := buildAreaLinks(in, defaultAreaLinkOpts()).layers[DagiLandsdel].resp
@@ -310,7 +452,7 @@ func TestAreaLinksMergeTraffic(t *testing.T) {
 	if len(land.Pairs) != 2 {
 		t.Fatalf("pairs = %+v", land.Pairs)
 	}
-	linked, onlyTraffic := alFind(land, fyn, vs), alFind(land, fyn, kbh)
+	linked, onlyTraffic := alFind(land, fyn, vs), alFind(land, vs, kbh)
 	if linked == nil || linked.Links != 1 || linked.Traffic == nil || linked.Traffic.Packets != 0 {
 		t.Errorf("linked pair = %+v", linked)
 	}
@@ -321,15 +463,15 @@ func TestAreaLinksMergeTraffic(t *testing.T) {
 		t.Error("the traffic-only pair is listed before the linked one")
 	}
 	tr := onlyTraffic.Traffic
-	// Nyborg and the København repeater carried one packet each: the tie
+	// Korsør and the København repeater carried one packet each: the tie
 	// goes to the lower key (220801…), named with its own landsdel.
 	if tr.Busiest == nil || tr.Busiest.Pubkey != nodes[6].PublicKey || tr.BusiestPackets != 1 || tr.BusiestShare != 1 || tr.BusiestSoleShare != 1 || tr.Repeaters != 2 {
 		t.Fatalf("traffic = %+v", tr)
 	}
-	if tr.Busiest.Area.Code != kbh || len(tr.Top) != 2 || tr.Top[1].Node == nil || tr.Top[1].Node.Area.Code != fyn {
+	if tr.Busiest.Area.Code != kbh || len(tr.Top) != 2 || tr.Top[1].Node == nil || tr.Top[1].Node.Area.Code != vs {
 		t.Errorf("busiest area = %+v, top %+v", tr.Busiest.Area, tr.Top)
 	}
-	if (tr.AToB == 1) != (onlyTraffic.A.Code == fyn) || tr.AToB+tr.BToA != 1 {
+	if (tr.AToB == 1) != (onlyTraffic.A.Code == vs) || tr.AToB+tr.BToA != 1 {
 		t.Errorf("direction a→b %d b→a %d (a = %s)", tr.AToB, tr.BToA, onlyTraffic.A.Code)
 	}
 	tt := land.Traffic
@@ -406,13 +548,13 @@ func TestAreaLinksMergeTrafficHidden(t *testing.T) {
 // area= keeps the traffic-only pairs that touch the area.
 func TestAreaLinksForAreaKeepsTrafficOnly(t *testing.T) {
 	nodes := trNodes()
-	tin := trInput(t, nodes, []trafficTx{trTx(RouteFlood, trPath("bb0200", "220801"))})
+	tin := trInput(t, nodes, []trafficTx{trTx(RouteFlood, trPath("dd0400", "220801"))})
 	in := areaLinkInput{nodes: nodes, dagi: tin.dagi, hours: 168, builtAt: tin.builtAt, traffic: buildAreaTraffic(tin)}
 	snap := buildAreaLinks(in, defaultAreaLinkOpts())
-	fyn := alPlace(t, "nyborg").Landsdel
-	resp := snap.forArea(DagiLandsdel, *fyn, defaultAreaLinkOpts())
+	vs := alPlace(t, "korsoer").Landsdel
+	resp := snap.forArea(DagiLandsdel, *vs, defaultAreaLinkOpts())
 	if len(resp.Pairs) != 1 || resp.Pairs[0].Traffic == nil || resp.Pairs[0].Traffic.Packets != 1 || resp.Crossing != 0 {
-		t.Errorf("Fyn = %+v", resp)
+		t.Errorf("Vest- og Sydsjælland = %+v", resp)
 	}
 }
 
@@ -521,11 +663,19 @@ func TestAreaTrafficDeterministic(t *testing.T) {
 // transmissions with obs observations each of 2 to 7 hops: neighbouring
 // keys, so a path stays local, with one in eight hops a 1-byte hash.
 func trSynthetic(t testing.TB, n, txs, obs int) areaTrafficInput {
+	return trSyntheticBox(t, n, txs, obs, 54.6, 3.1)
+}
+
+// trSyntheticBox is trSynthetic with the repeaters' latitudes in
+// [lat0, lat0+latSpan]. With a span of 1° every hop is under M1's 120 km
+// (at most 111 km north-south, a few km east-west), so no hop is too far
+// and every placed hop pair does the crossing work.
+func trSyntheticBox(t testing.TB, n, txs, obs int, lat0, latSpan float64) areaTrafficInput {
 	r := rand.New(rand.NewSource(1036))
 	nodes := make([]nodeInfo, n)
 	for i := range nodes {
 		nodes[i] = nodeInfo{PublicKey: fmt.Sprintf("%04x%060x", i+1, i), Name: fmt.Sprintf("N%d", i), Role: "repeater",
-			Lat: 54.6 + r.Float64()*3.1, Lon: 8.1 + r.Float64()*4.5, HasGPS: i%10 != 0}
+			Lat: lat0 + r.Float64()*latSpan, Lon: 8.1 + r.Float64()*4.5, HasGPS: i%10 != 0}
 	}
 	sortNodesByLon(nodes)
 	list := make([]trafficTx, txs)
@@ -576,6 +726,21 @@ func BenchmarkAreaTrafficBuild1M(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		buildAreaTraffic(trBenchIn)
+	}
+}
+
+var trBenchLocalOnce sync.Once
+var trBenchLocalIn areaTrafficInput
+
+// The same 1M observations with every hop under 120 km (trSyntheticBox,
+// a 1° band of latitude): the distance check runs on every placed hop pair
+// and none is skipped as too far, so this is the walk's worst case for it.
+func BenchmarkAreaTrafficBuild1MLocal(b *testing.B) {
+	trBenchLocalOnce.Do(func() { trBenchLocalIn = trSyntheticBox(b, 1700, 333334, 3, 55.0, 1.0) })
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		buildAreaTraffic(trBenchLocalIn)
 	}
 }
 

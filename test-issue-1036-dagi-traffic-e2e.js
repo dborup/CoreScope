@@ -160,7 +160,8 @@ async function run(browser, base, phone, theme) {
     const packets = (await rows.locator('summary .analytics-dagi-links-packets').allTextContents()).map((s) => s.trim());
     assert.deepEqual(packets, ['no packets seen', '4 packets']);
     const intro = (await page.locator(panel + ' .analytics-dagi-links-traffic-intro').textContent()).trim();
-    assert.match(intro, new RegExp('^4 packets crossed a landsdel border in ' + WIN + '\\. (?:\\d+|Under 1) % of the [\\d,]+ hops on flood paths could be placed: '));
+    assert.match(intro, new RegExp('^4 packets crossed a landsdel border in ' + WIN + '\\. [\\d,]+ of the [\\d,]+ hops on flood paths could be placed \\((?:\\d+|under 1|over 99) %\\): '));
+    assert.match(intro, /at most 120 km apart\./);
     assert.match(intro, /with a 1-byte hash, which we never place/);
     // The regioner line names links only: Sjælland → Hovedstaden has packets, no link.
     assert.equal((await page.locator(panel + ' .analytics-dagi-links-region').textContent()).trim(), 'Between regioner: Region Syddanmark ↔ Region Sjælland (1 link).');

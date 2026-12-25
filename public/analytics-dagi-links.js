@@ -222,23 +222,28 @@
     return s;
   }
 
-  /** The panel's traffic line: the layer's crossings and the share placed. */
-  function trafficIntro(t, layerNoun, win) {
+  /** The panel's traffic line: the layer's crossings and the share
+   *  placed. maxKm: the link rules' longest link (rules.maxKm). */
+  function trafficIntro(t, layerNoun, win, maxKm) {
     if (!t) return NOT_COUNTED_YET;
-    return plural(t.crossingPackets, 'packet', 'packets') + ' crossed a ' + layerNoun + ' border in ' + win + '. ' + placedText(t);
+    return plural(t.crossingPackets, 'packet', 'packets') + ' crossed a ' + layerNoun + ' border in ' + win + '. ' + placedText(t, maxKm);
   }
 
-  /** What share of the hops could be placed, and why the rest could not. */
-  function placedText(traffic) {
+  /** How many of the hops could be placed, and why the rest could not.
+   *  A hop longer than maxKm (#1036 review F1) is not placed, as the link
+   *  rules never count such a link. */
+  function placedText(traffic, maxKm) {
     var pairs = Number(traffic.hopPairs) || 0;
     if (!pairs) return 'No flood packet with two or more hops was seen.';
+    var km = fmtInt(maxKm) + ' km';
     var parts = [];
     if (Number(traffic.oneByte)) parts.push(fmtInt(traffic.oneByte) + ' with a 1-byte hash, which we never place');
     if (Number(traffic.unresolved)) parts.push(fmtInt(traffic.unresolved) + ' with a hash that fits no repeater or several');
     if (Number(traffic.unplaced)) parts.push(fmtInt(traffic.unplaced) + ' with a repeater without a position, or outside Denmark');
     if (Number(traffic.withheld)) parts.push(fmtInt(traffic.withheld) + ' with a hidden repeater');
-    var share = pct(traffic.placedShare);
-    var s = share.charAt(0).toUpperCase() + share.slice(1) + ' of the ' + plural(pairs, 'hop', 'hops') + ' on flood paths could be placed: both repeaters known by a 2- or 3-byte hash that fits only one, with a position in Denmark.';
+    if (Number(traffic.tooFar)) parts.push(fmtInt(traffic.tooFar) + ' between repeaters more than ' + km + ' apart, which no link counts either');
+    var s = fmtInt(traffic.placed) + ' of the ' + plural(pairs, 'hop', 'hops') + ' on flood paths could be placed (' + pct(traffic.placedShare) +
+      '): both repeaters known by a 2- or 3-byte hash that fits only one, with a position in Denmark, at most ' + km + ' apart.';
     if (parts.length) s += ' Not placed: ' + parts.join(', ') + '.';
     return s;
   }
@@ -493,7 +498,7 @@
       var win = windowText(land.hours);
       body.appendChild(make(doc, 'p', 'analytics-dagi-links-intro', 'Radio links between repeaters in different landsdele, seen in ' + win + '. ' +
         plural(land.crossing, 'link crosses', 'links cross') + ' a landsdel border.'));
-      body.appendChild(make(doc, 'p', 'analytics-dagi-links-traffic-intro', trafficIntro(land.traffic, 'landsdel', win)));
+      body.appendChild(make(doc, 'p', 'analytics-dagi-links-traffic-intro', trafficIntro(land.traffic, 'landsdel', win, (land.rules || {}).maxKm)));
       body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-links-help', HEARD_HELP + (land.traffic ? ' ' + PACKETS_HELP : '')));
       body.appendChild(make(doc, 'p', 'analytics-dagi-links-region', regionLine(region)));
       var pairs = Array.isArray(land.pairs) ? land.pairs : [];
