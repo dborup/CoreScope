@@ -324,7 +324,7 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/backup":         {Summary: "Download SQLite backup", Description: "Streams a consistent SQLite snapshot of the analyzer DB (VACUUM INTO). Response is application/octet-stream with attachment filename corescope-backup-<unix>.db.", Tag: "admin", Auth: true},
 
 		// Packets
-		"GET /api/packets": {Summary: "List packets", Description: "Returns decoded packets with filtering, sorting, and pagination. Without groupByHash, a since/until window that reaches packets no longer in memory (never loaded, or evicted and not passed by afterId) is read from the database; if that fails, the in-memory answer carries partial: true (#1533).", Tag: "packets",
+		"GET /api/packets": {Summary: "List packets", Description: "Returns decoded packets with filtering, sorting, and pagination. since and until go by when a packet was first heard, bounds not included: one first heard before since and heard again later is left out (#1692). Without groupByHash, a since/until window that reaches packets no longer in memory (never loaded, or evicted and not passed by afterId) is read from the database; if that fails, the in-memory answer carries partial: true (#1533). The database read stops after packetsSqlFallback.timeoutSeconds (default 8) with the same partial answer, and at most packetsSqlFallback.maxConcurrent (default 2) run at once: a further one waits up to 1 s, then gets 429 with Retry-After (#1697).", Tag: "packets",
 			QueryParams: append([]paramMeta{
 				{Name: "limit", Description: "Max packets to return", Type: "integer"},
 				{Name: "offset", Description: "Rows to skip (default 0). Negative or unparseable values use 0. Past the end: an empty page.", Type: "integer"},
@@ -342,6 +342,11 @@ func routeDescriptions() map[string]routeMeta {
 			}, dagiParamMetas("Only ADVERT packets whose sender is in it; an unknown code is ignored, as an unknown area is. With a DAGI filter the response carries dagi.unpositionedHidden.")...),
 			Errors: []routeError{
 				{Status: "400", Description: "Invalid filter: malformed or repeated excludeTypes, excludeTypes combined with nodes, a nodes list over its bounds (50 distinct entries, 100 comma-separated entries, 4096 characters; #335), a maxObservations that is not a positive integer, or an afterId that is not a non-negative integer or is combined with nodes or groupByHash (#1502)."},
+				{Status: "429", Description: "Too many database fallbacks at once (packetsSqlFallback.maxConcurrent, #1697). Retry after the indicated delay.",
+					Headers: map[string]openAPIHeader{"Retry-After": {
+						Description: "Seconds to wait before retrying. Matches retryAfter in the JSON body.",
+						Schema:      &openAPISchema{Type: "integer"},
+					}}},
 			}},
 		"GET /api/packets/{id}":       {Summary: "Get packet detail", Description: "Each observation carries snr, rssi and score: the firmware's packet score, 0-1000, null when the observer's software sent none or sends a constant one (client_version starting with meshcore-dev/meshcore-ha, which reports 1000 for every packet; its snr and rssi are kept) (#1397; POST /api/packets/observations carries it too).", Tag: "packets"},
 		"GET /api/packets/timestamps": {Summary: "Get packet timestamp ranges", Tag: "packets"},
@@ -1941,6 +1946,7 @@ func componentSchemas() map[string]interface{} {
 				"hops":                {Type: "integer", Description: "Hop tokens on flood paths."},
 				"unresolved_hops":     {Type: "integer", Description: "Of them, not named."},
 				"one_byte_packets":    {Type: "integer", Description: "Packets with 1-byte hop hashes, which are never named."},
+				"skipped_copies":      {Type: "integer", Description: "Node mode: flood copies left out because the node cannot be named on them (another route, a 1-byte hash, a shared prefix). Left out when 0."},
 				"withheld_hops":       {Type: "integer", Description: "Hidden repeaters left out."},
 				"withheld_dependency": {Type: "boolean", Description: "One of the withheld repeaters met the dependency rule."},
 				"truncated":           {Type: "boolean", Description: "A cap cut the observations read, the rows or the edges."},

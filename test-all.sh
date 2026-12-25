@@ -40,6 +40,7 @@ run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
 run test-clear-filters.js
 run test-issue-147-packets-url-detail-params.js
+run test-issue-1711-packets-load-status.js
 run test-issue-96-hide-control.js
 run test-issue-180-packets-detail-close.js
 run test-aging.js
@@ -107,6 +108,7 @@ run test-issue-259-nodes-esc-listener.js
 run test-issue-282-pktesc-listener.js
 run test-881-packets-init-race.js
 run test-1578-packets-live-tie.js
+run test-issue-1692-live-window.js
 run test-issue-1547-row-observation.js
 run test-issue-282-comment-guards.js
 run test-issue-314-chscroll-listener.js
