@@ -2990,12 +2990,13 @@
             <div id="vcrMode" class="vcr-mode vcr-mode-live"><span class="vcr-live-dot"></span> LIVE</div>
           </div>
           <div class="vcr-scope-btns" role="radiogroup" aria-label="Timeline scope">
-            <button class="vcr-scope-btn active" data-scope="3600000" role="radio" aria-checked="true" aria-label="Scope 1 hour">1h</button>
-            <button class="vcr-scope-btn" data-scope="21600000" role="radio" aria-checked="false" aria-label="Scope 6 hours">6h</button>
+            <button class="vcr-scope-btn vcr-scope-btn--touch-overflow active" data-scope="3600000" role="radio" aria-checked="true" aria-label="Scope 1 hour">1h</button>
+            <button class="vcr-scope-btn vcr-scope-btn--touch-overflow" data-scope="21600000" role="radio" aria-checked="false" aria-label="Scope 6 hours">6h</button>
             <button class="vcr-scope-btn vcr-scope-btn--overflow" data-scope="43200000" role="radio" aria-checked="false" aria-label="Scope 12 hours">12h</button>
             <button class="vcr-scope-btn vcr-scope-btn--overflow" data-scope="86400000" role="radio" aria-checked="false" aria-label="Scope 24 hours">24h</button>
             <!-- #1234: at ≤640px buttons marked .vcr-scope-btn--overflow are
-                 hidden and surfaced via this More dropdown instead. -->
+                 hidden and surfaced via this More dropdown instead; on a
+                 touch phone .vcr-scope-btn--touch-overflow too (#1565). -->
             <div class="vcr-scope-more-wrap" data-vcr-scope-more-wrap>
               <button type="button" class="vcr-scope-btn vcr-scope-more" data-vcr-scope-more
                       aria-haspopup="true" aria-expanded="false" aria-controls="vcrScopeMoreMenu"
@@ -4178,19 +4179,36 @@
 
     // #1234: VCR scope "More ▾" overflow dropdown. At ≤640px, scope buttons
     // tagged .vcr-scope-btn--overflow (12h, 24h) are hidden via CSS and
-    // surfaced through this menu. Clicking a menu item proxies the click
-    // to the underlying hidden button so the existing scope handler runs.
+    // surfaced through this menu; on a touch phone 1h and 6h
+    // (.vcr-scope-btn--touch-overflow) too, so the bar's buttons have room
+    // for a 44 px touch area each (#1565). Clicking a menu item proxies the
+    // click to the underlying hidden button so the existing scope handler runs.
     (function wireVcrScopeMore() {
       var moreBtn = document.querySelector('[data-vcr-scope-more]');
       var menu = document.getElementById('vcrScopeMoreMenu');
       if (!moreBtn || !menu) return;
-      var overflowBtns = Array.from(document.querySelectorAll('.vcr-scope-btn--overflow'));
+      var coarse = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
+      // The button names the active scope when it is only in the menu, to a
+      // screen reader too (its radio is hidden then).
+      function syncLabel() {
+        var a = document.querySelector('.vcr-scope-btn[data-scope].active');
+        var label = window.LiveReplayPages.scopeMoreLabel(a && {
+          text: a.textContent,
+          overflow: a.classList.contains('vcr-scope-btn--overflow'),
+          touchOverflow: a.classList.contains('vcr-scope-btn--touch-overflow'),
+        }, !!(coarse && coarse.matches));
+        moreBtn.textContent = label;
+        moreBtn.setAttribute('aria-label', label === 'More ▾' ? 'More timeline scopes'
+          : 'Timeline scope ' + a.textContent + ', more scopes');
+      }
+      var menuBtns = Array.from(document.querySelectorAll('.vcr-scope-btn--touch-overflow, .vcr-scope-btn--overflow'));
       // Populate menu from overflow buttons (preserves label + scope).
       menu.innerHTML = '';
-      overflowBtns.forEach(function (src) {
+      menuBtns.forEach(function (src) {
         var item = document.createElement('button');
         item.type = 'button';
-        item.className = 'vcr-scope-more-item';
+        item.className = 'vcr-scope-more-item' +
+          (src.classList.contains('vcr-scope-btn--touch-overflow') ? ' vcr-scope-more-item--touch' : '');
         item.setAttribute('role', 'menuitem');
         item.setAttribute('data-scope', src.dataset.scope);
         item.textContent = src.textContent;
@@ -4198,11 +4216,12 @@
           src.click(); // delegate to original handler — keeps single source of truth
           menu.setAttribute('hidden', '');
           moreBtn.setAttribute('aria-expanded', 'false');
-          // Reflect the chosen scope on the More button label so the user sees feedback.
-          moreBtn.textContent = item.textContent + ' ▾';
         });
         menu.appendChild(item);
       });
+      // After the scope handler above, from the menu or the bar.
+      document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(function (b) { b.addEventListener('click', syncLabel); });
+      syncLabel();
       moreBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         var open = !menu.hasAttribute('hidden');
