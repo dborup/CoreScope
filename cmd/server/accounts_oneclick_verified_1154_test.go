@@ -58,16 +58,19 @@ func TestOneClickVerified1154_NameCarriesCode(t *testing.T) {
 	other := e.signedInAs(linkSecondCompanion, accOtherAID, "e000000000000009")
 	live, gone := e.now.Add(time.Hour).UnixMilli(), e.now.Add(-time.Millisecond).UnixMilli()
 	nodes := []struct{ pk, name string }{
-		{pk789("1"), "Hilltop 7KX9QM"},    // my pending code, a whole token
-		{pk789("2"), "Club 4MNP2R"},       // my proven code (the restore failed)
-		{pk789("3"), "Mast"},              // my pending code, but the name was restored
-		{pk789("4"), "Shared 9ZZZZ9"},     // the other account's pending code, a node we both own
-		{pk789("5"), "Tower7KX9QN"},       // my code glued to a word: not a whole token
-		{pk789("6"), "Ridge 7KX9QNX"},     // my code with a trailing letter: not a whole token
-		{pk789("7"), "Old 3PQR8T"},        // my pending code, ran out
-		{pk789("8"), "Pier 8HJK2M"},       // my code issued for node 9, not this one
-		{pk789("9"), "Bay"},               // has the code node 8 carries
-		{pk789("c"), "Quay 5TVW3X Annex"}, // my pending code in the middle
+		{pk789("1"), "Hilltop 7KX9QM"},              // my pending code, a whole token
+		{pk789("2"), "Club 4MNP2R"},                 // my proven code (the restore failed)
+		{pk789("3"), "Mast"},                        // my pending code, but the name was restored
+		{pk789("4"), "Shared 9ZZZZ9"},               // the other account's pending code, a node we both own
+		{pk789("5"), "Tower7KX9QN"},                 // my code glued to a word: not a whole token
+		{pk789("6"), "Ridge 7KX9QNX"},               // my code with a trailing letter: not a whole token
+		{pk789("7"), "Old 3PQR8T"},                  // my pending code, ran out
+		{pk789("8"), "Pier 8HJK2M"},                 // my code issued for node 9, not this one
+		{pk789("9"), "Bay"},                         // has the code node 8 carries
+		{pk789("c"), "Quay 5TVW3X Annex"},           // my pending code in the middle
+		{pk789("d"), "Weir 6HJK4P"},                 // my pending code, in its last millisecond
+		{pk789("e"), "Lock 7LMN5Q"},                 // a sign-in code of mine, not a link code
+		{pk789("f"), "Windmill on the hill 2WXY6R"}, // 27 bytes: past the 23 of a node with a position
 	}
 	for i, n := range nodes {
 		e.addNode(n.pk, n.name, "repeater", true)
@@ -86,9 +89,17 @@ func TestOneClickVerified1154_NameCarriesCode(t *testing.T) {
 	e.proof1154(9, accAID, pk789("c"), "5TVW3X", "pending", live)
 	e.proof1154(10, accAID, pk789("3"), "6EFG7H", "expired", live) // a swept code never counts
 
+	e.proof1154(11, accAID, pk789("d"), "6HJK4P", "pending", e.now.UnixMilli())
+	e.proof1154(12, accAID, pk789("e"), "7LMN5Q", "pending", live)
+	if _, err := e.srv.db.conn.Exec(`UPDATE account_proofs SET kind = 'identity' WHERE code = '7LMN5Q'`); err != nil {
+		t.Fatal(err)
+	}
+	e.proof1154(13, accAID, pk789("f"), "2WXY6R", "pending", live)
+
 	got := carriesByNode(e.account1154(tok))
 	want := map[string]bool{pk789("1"): true, pk789("2"): true, pk789("3"): false, pk789("4"): false, pk789("5"): false,
-		pk789("6"): false, pk789("7"): false, pk789("8"): false, pk789("9"): false, pk789("c"): true}
+		pk789("6"): false, pk789("7"): false, pk789("8"): false, pk789("9"): false, pk789("c"): true,
+		pk789("d"): true, pk789("e"): false, pk789("f"): true}
 	if len(got) != len(want) {
 		t.Fatalf("links %v", got)
 	}
