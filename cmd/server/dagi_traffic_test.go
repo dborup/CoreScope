@@ -830,13 +830,19 @@ func BenchmarkAreaTrafficBuild1MLocal(b *testing.B) {
 }
 
 // The walk over 1M observations stays far under the 15-minute cadence: the
-// bound is 3 s (best of 3), 15 s with -race. It catches a walk that grows
-// with pairs × packets or allocates per hop.
+// bound is 3 s (best of 3). It catches a walk that grows with pairs × packets
+// or allocates per hop. CI runs with -race and atomic coverage, which together
+// make the full walk about 30 times slower (over 30 s on a runner), so with
+// -race it walks a tenth of the observations with a 15 s bound.
 func TestAreaTrafficBuildBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("budget test")
 	}
-	in := trSynthetic(t, 1700, 333334, 3)
+	txs, budget := 333334, 3*time.Second
+	if raceBuild {
+		txs, budget = 33334, 15*time.Second
+	}
+	in := trSynthetic(t, 1700, txs, 3)
 	best := time.Hour
 	for i := 0; i < 3; i++ {
 		start := time.Now()
@@ -845,11 +851,7 @@ func TestAreaTrafficBuildBudget(t *testing.T) {
 			best = d
 		}
 	}
-	t.Logf("area traffic walk over 1M observations: %v", best)
-	budget := 3 * time.Second
-	if raceBuild {
-		budget = 15 * time.Second
-	}
+	t.Logf("area traffic walk over %d observations: %v", txs*3, best)
 	if best > budget {
 		t.Errorf("walk took %v, budget %v", best, budget)
 	}
