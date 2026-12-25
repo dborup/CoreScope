@@ -8020,6 +8020,99 @@ console.log('\n=== analytics.js: Collision Risk badge classes, Appearances class
   });
 }
 
+// ===== analytics.js: Collision Risk pairs (#1786) =====
+console.log('\n=== analytics.js: Collision Risk names the closest pair and the neighbours a pair shares (#1786) ===');
+{
+  const ctx = makeSandbox();
+  const listEl = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'collisionList' ? listEl : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const render = ctx.window._analyticsRenderCollisionsFromServer;
+  const k = (t) => t.padEnd(64, '0');
+  const node = (t, name, lat, lon) => ({ public_key: k(t), name, role: 'repeater', hash_size: 1, lat: lat || 0, lon: lon || 0 });
+  const pair = (a, b, dist, common, adj) => ({ a: k(a), b: k(b), dist_km: dist, common_neighbors: common, are_neighbors: adj });
+  const pairsText = () => {
+    const m = listEl.innerHTML.match(/<div class="collision-pairs[^"]*"[^>]*>((?:<div>[\s\S]*?<\/div>)+)<\/div>/);
+    return m ? m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() : null;
+  };
+  const group49 = () => ({ prefix: '49', byte_size: 1, appearances: 3, classification: 'local', with_coords: 3, max_dist_km: 365,
+    min_dist_km: 1.0, closest_pair: [k('4911'), k('4932')], max_common_neighbors: 8, pair_count: 3,
+    nodes: [node('4911', 'Alpha', 55.67, 12.56), node('4932', 'Bravo', 55.68, 12.56), node('4999', 'Charlie', 52.39, 13.06)],
+    pairs: [pair('4911', '4932', 1.0, 8, true), pair('4932', '4999', 365, null, null), pair('4911', '4999', 366, null, null)] });
+
+  test('#1786 the row names the closest pair, its distance and the neighbours it shares', () => {
+    render({ collisions: [group49()] }, 1);
+    const t = pairsText();
+    assert.ok(t, 'a pair line in the row');
+    assert.ok(/Alpha ↔ Bravo/.test(t), t);
+    assert.ok(/1\.0 km/.test(t), t);
+    assert.ok(/8 neighbours in common/.test(t), t);
+    assert.ok(/neighbours of each other/.test(t), t);
+    assert.ok(!/Closest:/.test(t), 'one line when the closest pair is also the top pair: ' + t);
+  });
+
+  test('#1786 a top pair that is not the closest: both are named', () => {
+    const g = group49();
+    g.closest_pair = [k('4932'), k('4999')]; g.min_dist_km = 0.4;
+    render({ collisions: [g] }, 1);
+    const t = pairsText();
+    assert.ok(/Alpha ↔ Bravo/.test(t) && /Closest: Bravo ↔ Charlie, 400 m/.test(t), t);
+  });
+
+  test('#1786 unknown is said as unknown, never 0', () => {
+    render({ collisions: [{ prefix: 'E5', byte_size: 1, appearances: 2, classification: 'incomplete', with_coords: 0, max_dist_km: 0,
+      min_dist_km: null, closest_pair: null, max_common_neighbors: null, pair_count: 1,
+      nodes: [node('e511', 'India'), node('e522', 'Juliet')], pairs: [pair('e511', 'e522', null, null, null)] }] }, 1);
+    const t = pairsText();
+    assert.ok(/India ↔ Juliet/.test(t), t);
+    assert.ok(/distance unknown/.test(t) && /neighbours unknown/.test(t), t);
+    assert.ok(!/\b0 neighbours/.test(t), t);
+  });
+
+  test('#1786 a known zero says none in common', () => {
+    const g = group49();
+    g.max_common_neighbors = 0; g.pairs[0] = pair('4911', '4932', 1.0, 0, false);
+    render({ collisions: [g] }, 1);
+    assert.ok(/no neighbours in common/.test(pairsText()), pairsText());
+  });
+
+  test('#1786 names are escaped', () => {
+    const g = group49();
+    g.nodes[0].name = '<img src=x onerror=alert(1)>';
+    render({ collisions: [g] }, 1);
+    assert.ok(!/<img/.test(listEl.innerHTML), 'raw HTML from a node name');
+    assert.ok(/&lt;img/.test(listEl.innerHTML));
+  });
+
+  test('#1786 an older server without pairs: no pair line', () => {
+    const g = group49();
+    delete g.pairs; delete g.closest_pair; delete g.max_common_neighbors;
+    render({ collisions: [g] }, 1);
+    assert.strictEqual(pairsText(), null);
+  });
+
+  test('#1786 the legend says the label follows the closest pair and how the list is ordered', () => {
+    render({ collisions: [group49()] }, 1);
+    const legend = listEl.innerHTML.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+    assert.ok(/closest pair/i.test(legend), legend);
+    assert.ok(/Distant[^.]*every pair/i.test(legend), legend);
+    assert.ok(/neighbours in common/i.test(legend), legend);
+    assert.ok(/Unknown[^.]*neighbours in common/i.test(legend), 'where a group without positions goes: ' + legend);
+  });
+
+  test('#1786 the badges describe the closest pair, not all nodes', () => {
+    render({ collisions: [group49()] }, 1);
+    assert.ok(!/All nodes within/.test(listEl.innerHTML), 'old Local title');
+    assert.ok(/Closest pair within/.test(listEl.innerHTML));
+  });
+}
+
 // ===== analytics.js: matrix tooltip size tags, list focus fallback (#1598) =====
 console.log('\n=== analytics.js: matrix tooltip names carry the path size, focus kept when Show all goes (#1598) ===');
 {

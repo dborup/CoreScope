@@ -166,14 +166,17 @@ At the top:
   - For 3 bytes there is no grid: the 16.7 million prefixes are too many to draw. The cards and the Collision Risk list are still shown.
   - Click a cell to see the nodes, each with a tag for its own path size, as in the Collision Risk list. The tooltip by the cell, which on a phone is what you see after a tap, gives the size in brackets, for example "Rooftop (2-byte)". Above the grid, cards show **Nodes tracked**, **Using N-byte ID**, **Prefix space used** and **Prefix collisions**. **Prefix space used** and **Prefix collisions** leave out hidden and blacklisted nodes, as the grid and the list do. **Prefix collisions** is the number of rows in the Collision Risk list, and selecting it takes you there.
 - **Collision Risk:** the prefixes that collide, worst first. A line under the title says which repeaters the chosen size counts.
+  - **Order:** rows whose pairs share the most first-hop neighbours come first: two repeaters that hear the same nodes both forward a packet meant for that prefix, and a path through one reads the same as a path through the other. Then rows by their closest pair, nearest first; rows without a known distance come last.
+  - Under the names, a row shows its best pair (the most neighbours in common, then the nearest): its distance, how many first-hop neighbours the two have in common, and **neighbours of each other** when they are. When that is not the closest pair, a second line names the closest pair. Neighbours come from the neighbour graph, unambiguous links only, with its default thresholds; a repeater without such a link has no neighbour data, and its pairs say **neighbours unknown** rather than 0. A repeater without a position, or at 0,0, has no distance: **distance unknown**.
   - A long list shows the first 25 rows, with "25 of N" and a **Show all N** button; **Show fewer** folds it again. The list stays open when the theme or the distance unit changes. The **Prefix collisions** card always shows the full number.
   - Columns: **Prefix**, **Appearances** (1- and 2-byte only), **Max Distance**, **Assessment** and **Colliding Nodes**. Each colliding node has a tag with its own path size (**1-byte**, **2-byte** or **3-byte**). When a row holds a repeater set to a larger size than the view, the assessment says **Clashes only on N-byte paths**: those repeaters collide only when a packet uses that path size.
   - On a phone, **Appearances** is left out (it equals the number of names in the row) and **Colliding Nodes** gets a line of its own under each row.
-  - The assessment uses the distance between the colliding nodes:
-    - **Local**: within 50 km. They share a radio neighbourhood, so this is most likely a real collision on paths of the chosen size.
-    - **Regional**: 50–200 km apart. At the edge of LoRa range.
-    - **Distant**: more than 200 km apart. Probably separate meshes, or traffic bridged over the internet.
-    - **Unknown**: not enough positions to tell.
+  - The assessment uses the closest pair of colliding nodes that both have a position, so one far member no longer makes a close pair look distant. The **Max Distance** column still shows the two farthest members.
+    - **Local**: the closest pair is within 50 km. They share a radio neighbourhood, so this is most likely a real collision on paths of the chosen size.
+    - **Regional**: the closest pair is 50–200 km apart. At the edge of LoRa range.
+    - **Distant**: every pair with known positions is more than 200 km apart. Probably separate meshes, or traffic bridged over the internet.
+    - **Unknown**: fewer than two positions, so no distance. Such a row is still ordered by its neighbours in common, so a pair that hears the same nodes is near the top even without positions.
+  - Hidden and blacklisted nodes are left out of the pairs, the distances and the neighbour counts, as they are left out of the names.
   - The distances follow your distance unit (see [Distance](#distance)).
 
 A collision means a path hop could belong to more than one repeater. If you see local collisions, consider a larger hash size on the affected repeaters.

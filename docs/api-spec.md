@@ -4222,36 +4222,82 @@ rendering or when a render runs past 60 s).
 
 ## GET /api/analytics/hash-collisions
 
-Hash collision analysis — packets where the same hash was used by multiple different nodes (ambiguous routing).
+Repeaters that share a hash prefix, per path hash size (1, 2 and 3 bytes).
+Each size counts the repeaters set to that size or a larger one, by their
+first bytes. The default (unscoped) answer comes from the analytics
+recomputer; scoped answers are cached per scope.
 
 ### Query Parameters
 
 | Param    | Type   | Default | Description                         |
 |----------|--------|---------|-------------------------------------|
 | `region` | string | —       | Comma-separated IATA codes          |
-| `area`   | string | —       | Area key — restricts to packets from nodes in the area |
+| `area`   | string | —       | Area key — restricts to nodes in the area (the DAGI params `kommune`, `landsdel`, `dkregion`, `postnr` too) |
 
 ### Response `200`
 
 ```jsonc
 {
-  "collisions": [
-    {
-      "hash":     string,           // hop hex prefix that collides
-      "count":    number,           // number of distinct nodes sharing this prefix
-      "nodes": [
+  "inconsistent_nodes": [ /* collision node, see below */ ],
+  "by_size": {
+    "1": {
+      "stats": {
+        "total_nodes": number, "nodes_for_byte": number, "using_this_size": number,
+        "unique_prefixes": number, "collision_count": number,
+        "space_size": number, "pct_used": number
+      },
+      "collisions": [
         {
-          "pubkey": string,
-          "name":   string | null,
-          "count":  number          // observation count for this node
+          "prefix":         string,   // upper-case hex, 2 × byte_size characters
+          "byte_size":      number,
+          "appearances":    number,   // members (= nodes.length)
+          "nodes": [ { "public_key": string, "name": string, "role": string,
+                       "lat": number, "lon": number, "hash_size": number,
+                       "hash_size_inconsistent": boolean, "hash_sizes_seen"?: [number] } ],
+          "max_dist_km":    number,   // the two farthest positioned members; 0 with fewer than 2
+          "classification": string,   // "local" | "regional" | "distant" | "incomplete", by min_dist_km
+          "with_coords":    number,   // members with a position (0,0 is none)
+          // #1786:
+          "min_dist_km":    number | null,     // closest pair with a known distance
+          "closest_pair":   [string, string] | null, // its two keys
+          "max_common_neighbors": number | null,  // most first-hop neighbours a pair shares; null: no pair has neighbour data
+          "pairs": [                            // at most 5, best first
+            { "a": string, "b": string,         // keys, a < b
+              "dist_km": number | null,         // null: a member has no position
+              "common_neighbors": number | null,// null: a member has no neighbour data
+              "are_neighbors": boolean | null }
+          ],
+          "pair_count":     number    // all pairs: m × (m − 1) / 2
         }
-      ]
-    }
-  ],
-  "totalCollisions": number,
-  "affectedPackets": number
+      ],
+      "one_byte_cells": { "00": [ /* nodes */ ], … }   // 1-byte only
+      // "two_byte_cells": { "AB": { "group_nodes", "two_byte_map", "max_collision", "collision_count" } }  // 2-byte only
+    },
+    "2": { … }, "3": { … }
+  }
 }
 ```
+
+**Pairs (#1786).** A member has neighbour data when the neighbour graph holds
+an unambiguous edge of it that passes the graph's default thresholds
+(`min_count` 5, `min_score` 0.1, as `/api/analytics/neighbor-graph`); a
+pair of two such members gets `common_neighbors` (the keys both have as
+first-hop neighbours) and `are_neighbors`. `classification` follows
+`min_dist_km`: under 50 km `local`, under 200 km `regional`, else `distant`
+(every pair with a known distance is far apart); `incomplete` without a known
+distance. Pairs are ranked by `common_neighbors` (unknown as 0, most first),
+then `dist_km` (unknown last), then by keys; `pairs` holds the first 5 and
+the pairs left out rank lower. `min_dist_km`, `closest_pair`,
+`max_common_neighbors` and `pair_count` cover every pair. `collisions` is
+ordered by `max_common_neighbors` (null as 0, most first), then
+`min_dist_km` (null last), then `appearances` (most first), then `prefix`.
+
+**Hidden identities.** Hidden and blacklisted nodes are left out of every
+node list; a collision left with fewer than two nodes is not listed. A
+collision with a hidden member or a hidden first-hop neighbour has its pairs,
+`min_dist_km`, `max_dist_km`, `with_coords`, `classification` and neighbour
+counts redone without it, and the list is ordered again. The `stats` counts
+other than `unique_prefixes` keep counting every node.
 
 ---
 
