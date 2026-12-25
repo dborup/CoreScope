@@ -1,0 +1,10 @@
+{
+ "port": 18080,
+ "dbPath": "meshcore.db",
+ "mqttSources": [{"name": "local", "broker": "mqtt://127.0.0.1:18883", "topics": ["meshcore/#"]}],
+ "estimatedPositions": {"enabled": false},
+ "dagi": {"enabled": false},
+ "exitNodeHint": {"enabled": false},
+ "repeaterRequestStats": {"enabled": false},
+ "decodeBackfill": {"disabled": true}
+}

@@ -225,6 +225,7 @@ run test-1170-account-a11y.js
 run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
 run test-1154-node-cli.js
+run test-1154-verified-oneclick.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js
@@ -321,6 +322,7 @@ run test-issue-734-customizer-overlays.js
 run test-issue-792-elevation-overlay.js
 run test-issue-860-elevation-ramp.js
 run test-issue-1124-elevation-raw.js
+run test-issue-1124-elevation-range.js
 run test-issue-738-foreign-fill-ui.js
 run test-issue-941-predicted-reach.js
 run test-issue-959-popup-actions.js
