@@ -138,20 +138,18 @@ message CacheConfigResponse {
   optional int32 node_detail = 2 [json_name = "nodeDetail"];
   optional int32 node_health = 3 [json_name = "nodeHealth"];
   optional int32 node_list = 4 [json_name = "nodeList"];
-  optional int32 bulk_health = 5 [json_name = "bulkHealth"];
-  optional int32 network_status = 6 [json_name = "networkStatus"];
   optional int32 observers = 7;
   optional int32 channels = 8;
   optional int32 channel_messages = 9 [json_name = "channelMessages"];
   optional int32 analytics_rf = 10 [json_name = "analyticsRF"];
-  optional int32 analytics_topology = 11 [json_name = "analyticsTopology"];
-  optional int32 analytics_channels = 12 [json_name = "analyticsChannels"];
   optional int32 analytics_hash_sizes = 13 [json_name = "analyticsHashSizes"];
-  optional int32 analytics_subpaths = 14 [json_name = "analyticsSubpaths"];
-  optional int32 analytics_subpath_detail = 15 [json_name = "analyticsSubpathDetail"];
   optional int32 node_analytics = 16 [json_name = "nodeAnalytics"];
   optional int32 node_search = 17 [json_name = "nodeSearch"];
   optional int32 invalidation_debounce = 18 [json_name = "invalidationDebounce"];
+  // #1747: nothing reads these cacheTTL keys; the route still passes them
+  // through from an old config.json.
+  reserved 5, 6, 11, 12, 14, 15;
+  reserved "bulk_health", "network_status", "analytics_topology", "analytics_channels", "analytics_subpaths", "analytics_subpath_detail";
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
