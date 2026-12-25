@@ -680,3 +680,39 @@ func TestSilenceWindowStartsWhenTheRuleIsMet1389(t *testing.T) {
 		t.Fatalf("want aaaa, cccc and bbbb logged at 176, got %+v", f.opened)
 	}
 }
+
+// Second review N1: the first member is heard again while its group is
+// pending. The rest of the event, overdue a little later, still joins it.
+func TestSilencePendingGroupGrowsAfterItsSeedIsHeard1389(t *testing.T) {
+	f, ns := stScene(t, nil)
+	ns[0].resumeAt = 150 // aaaa, the seed, is back
+	f.node("xxxx", 1.6, 0, 5).stopAt = 110
+	f.run(300)
+	if len(f.opened) != 1 || memberKeys(f.opened[0]) != "bbbb,cccc,xxxx" {
+		t.Fatalf("want one group of bbbb, cccc and xxxx, got %+v", f.opened)
+	}
+}
+
+// Second review N2: enough members but one site left when the window is
+// over: one house is never an area.
+func TestSilencePendingGroupWithOneSiteLeftIsDropped1389(t *testing.T) {
+	f, ns := stScene(t, nil)
+	f.node("xxxx", 0.2, 0, 5).stopAt = 100 // a third one at the first site
+	ns[2].resumeAt = 150                    // cccc, the only one at the second site
+	f.run(300)
+	if len(f.opened) != 0 {
+		t.Fatalf("one site left, yet a group was logged: %s", memberKeys(f.opened[0]))
+	}
+}
+
+// Second review N3: a repeater last heard more than the window after the
+// first member does not join a pending group.
+func TestSilencePendingGroupKeepsTheWindow1389(t *testing.T) {
+	f, ns := stScene(t, nil)
+	ns[0].stopAt = 80 // overdue long before bbbb and cccc make it a group
+	f.node("xxxx", 1.6, 0, 5).stopAt = 115
+	f.run(300)
+	if len(f.opened) != 1 || memberKeys(f.opened[0]) != "aaaa,bbbb,cccc" {
+		t.Fatalf("want one group of aaaa, bbbb and cccc, got %+v", f.opened)
+	}
+}
