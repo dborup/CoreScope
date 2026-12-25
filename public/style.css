@@ -6666,16 +6666,10 @@ body[data-cb-preset="achromat"] {
 }
 .ch-suggest-add:hover, .ch-suggest-add:focus-visible { filter: brightness(1.1); }
 .ch-suggest-added { flex: 0 0 auto; font-size: 12px; font-weight: 600; color: var(--text-muted); padding: 4px 10px; }
-.ch-suggest-more {
-  display: block; width: 100%; min-height: 44px; padding: 8px 10px; cursor: pointer;
-  background: transparent; border: none; border-bottom: 1px solid var(--border);
-  color: var(--link-color); font-size: 13px; font-weight: 600; text-align: left;
-}
 /* Review N3: the check value explained in text, not only in a tooltip. */
 .ch-suggest-note { margin: 0; padding: 6px 10px 8px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
-.ch-section-suggested .ch-suggest-toggle { text-transform: none; font-size: 13px; letter-spacing: 0; }
+.ch-section-suggested .ch-section-header { text-transform: none; font-size: 13px; letter-spacing: 0; }
 @media (max-width: 767px) {
-  .ch-section-suggested .ch-suggest-toggle { min-height: 44px; }
   .ch-suggest-add { min-height: 44px; min-width: 64px; }
 }
 
