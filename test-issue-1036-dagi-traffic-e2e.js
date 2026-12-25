@@ -23,12 +23,14 @@
  *   2. The cold view=links deep link shows both pairs: the linked one says
  *      "no packets seen" beside its unchanged links summary, the other "no
  *      counted link" and "4 packets"; the traffic line gives 4 packets and
- *      the share placed; the filter counts 2/1/1. One request per layer.
+ *      the share placed; the filter counts 2/1/1, its three buttons on one
+ *      line (also at 360 px), with no empty cell. One request per layer.
  *   3. A tap on the traffic-only row says how many went each way and links
- *      the busiest repeater (44 px).
- *   4. A tap on "Traffic, no link" writes pairs=traffic-only and leaves one
+ *      the busiest repeater (44 px to hit) inside its sentence, with no
+ *      line taller than text.
+ *   4. A tap on "Traffic only" writes pairs=traffic-only and leaves one
  *      row, with no new request; a reload of that link keeps it; "All
- *      pairs" removes pairs=. A bad value (pairs=TRAFFIC-ONLY) shows all
+ *      pairs" ("All") removes pairs=. A bad value (pairs=TRAFFIC-ONLY) shows all
  *      pairs and leaves the address.
  *   5. A picked kommune (kommune=0370, Næstved) lists København with its
  *      packets on the card.
@@ -105,6 +107,58 @@ async function trafficAnswer(base) {
   throw new Error('no traffic in /api/analytics/dagi-links after 60 s');
 }
 
+/** Review F3: the filter's buttons share one line and fill the bar, so
+ *  there is no empty bordered cell. */
+async function filterOnOneLine(page, panel) {
+  const m = await page.locator(panel + ' .analytics-dagi-links-filter').evaluate((bar) => {
+    const bs = Array.from(bar.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+    const r = bar.getBoundingClientRect();
+    return { tops: bs.map((b) => Math.round(b.top)), lastRight: bs[bs.length - 1].right, barRight: r.right, barLeft: r.left, firstLeft: bs[0].left, width: window.innerWidth };
+  });
+  assert.equal(new Set(m.tops).size, 1, `the filter wraps at ${m.width} px: ${JSON.stringify(m)}`);
+  assert.ok(m.barRight - m.lastRight <= 1.5 && m.firstLeft - m.barLeft <= 1.5, `an empty cell in the filter at ${m.width} px: ${JSON.stringify(m)}`);
+}
+
+/** The touch area around an element's centre: how far a tap still hits it
+ *  (as test-issue-1730-touch-targets-e2e.js measures). */
+async function hitArea(page, sel) {
+  return page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getClientRects()[0];
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
+    const reach = (dx, dy) => { let n = 0; while (n < 80 && on(cx + dx * (n + 1), cy + dy * (n + 1))) n++; return n; };
+    return { h: reach(0, -1) + reach(0, 1) + 1, w: reach(-1, 0) + reach(1, 0) + 1 };
+  }, sel);
+}
+
+/** Review F4: whether the text right after the busiest repeater's link
+ *  (its ':') is on the link's line, and how tall the sentence is for its
+ *  lines of text. */
+async function sentenceFlow(page, sel) {
+  return page.evaluate((sel) => {
+    const p = document.querySelector(sel);
+    const a = p.querySelector('a');
+    const after = a.nextSibling;
+    const range = document.createRange();
+    range.setStart(after, 0);
+    range.setEnd(after, 1);
+    const colon = range.getBoundingClientRect();
+    const links = Array.from(a.getClientRects());
+    const last = links[links.length - 1];
+    const mid = (colon.top + colon.bottom) / 2;
+    range.selectNodeContents(p);
+    const tops = new Set(Array.from(range.getClientRects()).filter((r) => r.width > 0).map((r) => Math.round((r.top + r.bottom) / 2)));
+    // Rects of one line can differ by a pixel or two: count lines a text line apart.
+    const fontSize = parseFloat(getComputedStyle(p).fontSize);
+    const sorted = Array.from(tops).sort((x, y) => x - y);
+    let lines = 0, prev = -1e9;
+    for (const t of sorted) { if (t - prev > fontSize * 0.6) { lines++; prev = t; } }
+    return { colonOnLinkLine: mid > last.top && mid < last.bottom, height: p.getBoundingClientRect().height, lines, fontSize };
+  }, sel);
+}
+
 // The window in words: the suite's server keeps every packet it loads.
 const WIN = '(?:the last \\d+ days?|the packets this server holds)';
 
@@ -167,10 +221,17 @@ async function run(browser, base, phone, theme) {
     // The regioner line names links only: Sjælland → Hovedstaden has packets, no link.
     assert.equal((await page.locator(panel + ' .analytics-dagi-links-region').textContent()).trim(), 'Between regioner: Region Syddanmark ↔ Region Sjælland (1 link).');
     const btns = (await page.locator(panel + ' .analytics-dagi-links-filter button').allTextContents()).map((s) => s.trim());
-    assert.deepEqual(btns, ['All pairs (2)', 'Links, no traffic (1)', 'Traffic, no link (1)']);
+    assert.deepEqual(btns, ['All (2)', 'Links only (1)', 'Traffic only (1)']);
     assert.equal(await page.locator(panel + ' button[data-pairs="all"]').getAttribute('aria-pressed'), 'true');
     for (const box of await page.locator(panel + ' .analytics-dagi-links-filter button').evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect().height))) {
       assert.ok(box >= 44, `a filter button is ${box} px tall`);
+    }
+    // Review F3: the three filters stay on one line, also on a 360 px phone.
+    await filterOnOneLine(page, panel);
+    if (phone) {
+      await page.setViewportSize({ width: 360, height: 640 });
+      await filterOnOneLine(page, panel);
+      await page.setViewportSize({ width: 375, height: 560 });
     }
     await noSideways(page);
     await shot(page, `${tag}-view`);
@@ -186,13 +247,17 @@ async function run(browser, base, phone, theme) {
     assert.match(text, /Most packets carried by DK1036 Naestved: 100 % of them; it was the only way across for 100 %\. 2 repeaters carried packets across, counting the repeaters on both sides of the border\./);
     const a = box.locator('.analytics-dagi-links-busiest a');
     assert.equal(await a.getAttribute('href'), '#/nodes/' + NAESTVED);
-    const r = await a.evaluate((el) => { const b = el.getBoundingClientRect(); return [b.width, b.height]; });
-    assert.ok(r[0] >= 44 && r[1] >= 44, `the busiest link is ${r[0]}x${r[1]} px`);
+    // Review F4: the name flows in its sentence, with a 44 px touch area.
+    const hit = await hitArea(page, panel + ' .analytics-dagi-links-busiest a');
+    assert.ok(hit.w >= 44 && hit.h >= 44, `the busiest link is ${hit.w}x${hit.h} px to hit`);
+    const flow = await sentenceFlow(page, panel + ' .analytics-dagi-links-busiest');
+    assert.ok(flow.colonOnLinkLine, 'the text after the name starts a line of its own: ' + JSON.stringify(flow));
+    assert.ok(flow.height <= flow.lines * flow.fontSize * 1.6, 'a line of the sentence is taller than text: ' + JSON.stringify(flow));
     await noSideways(page);
     await shot(page, `${tag}-open`);
   });
 
-  await step(`${label}: "Traffic, no link" filters from the same answer, into the address; a reload keeps it`, async () => {
+  await step(`${label}: "Traffic only" filters from the same answer, into the address; a reload keeps it`, async () => {
     const n = links.length;
     await press(page, phone, panel + ' button[data-pairs="traffic-only"]');
     await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 1, panel + ' .analytics-dagi-links-pair');

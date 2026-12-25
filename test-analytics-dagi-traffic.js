@@ -160,7 +160,9 @@ test('the panel lists every pair with its packets beside the links, the busiest 
   assert(/Not the amount of traffic carried\. Packets: flood packets/.test(w.p.el.textContent));
   // The filter's buttons count each kind; all is pressed.
   const btns = byClass(w.p.el, 'analytics-dagi-view');
-  assert.deepStrictEqual(btns.map((b) => b.textContent), ['All pairs (3)', 'Links, no traffic (1)', 'Traffic, no link (1)']);
+  // #1036 review F3: short labels, so the three fit one line on a phone.
+  assert.deepStrictEqual(btns.map((b) => b.textContent), ['All (3)', 'Links only (1)', 'Traffic only (1)']);
+  assert.strictEqual(byClass(w.p.el, 'analytics-dagi-links-filter')[0].getAttribute('aria-label'), 'Show pairs');
   assert.deepStrictEqual(btns.map((b) => b.getAttribute('aria-pressed')), ['true', 'false', 'false']);
 });
 

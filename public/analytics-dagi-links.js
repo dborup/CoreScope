@@ -74,8 +74,10 @@
   var AREA_NOTE = 'Areas come from each repeater\'s advertised position.';
   var PACKETS_HELP = 'Packets: flood packets we saw go from a repeater in one area straight to a repeater in the other, each counted once however many observers heard it.';
   var NOT_COUNTED_YET = 'Traffic across the borders is not counted yet. It is counted every 15 minutes.';
-  // #1036 M3: the pair filter (pairs= in the hash), all first.
-  var PAIR_FILTERS = [['', 'All pairs'], ['links-only', 'Links, no traffic'], ['traffic-only', 'Traffic, no link']];
+  // #1036 M3: the pair filter (pairs= in the hash), all first. Short words
+  // (review F3), so the three fit one line on a 360 px phone; the group is
+  // labelled "Show pairs".
+  var PAIR_FILTERS = [['', 'All'], ['links-only', 'Links only'], ['traffic-only', 'Traffic only']];
   var LAYER_MANY = { region: 'regioner', landsdel: 'landsdele', kommune: 'kommuner' };
   var CARD_LAYERS = { region: 1, landsdel: 1, kommune: 1 };
 
