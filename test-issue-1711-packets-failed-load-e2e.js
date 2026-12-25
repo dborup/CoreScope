@@ -277,6 +277,8 @@ async function normalCount(vp, route) {
       ctl.fail = 500;
       await page.goto(BASE + '/#/packets', { waitUntil: 'load' });
       await waitFor(page, () => { const s = document.getElementById('packetsLoadStatus'); return s && s.dataset.kind === 'failed'; }, null, 'failed line');
+      // A keyboard user is on "Try again" when the first live packet redraws the line.
+      await page.focus('#packetsLoadRetry');
       const first = livePacket();
       ctl.send(first);
       await waitFor(page, (h) => !!document.querySelector('#pktBody tr[data-hash="' + h + '"]'), first.data.packet.hash, 'live row');
@@ -285,6 +287,8 @@ async function normalCount(vp, route) {
       assert(/older packets could not be loaded/i.test(s.text) && /new ones are shown as they arrive/i.test(s.text), 'text ' + s.text);
       assert(!/could not be loaded\.Try|loaded before/i.test(s.text), 'old text ' + s.text);
       assert(s.button && s.button.shown, 'Try again gone ' + JSON.stringify(s));
+      const focusId = await page.evaluate(() => document.activeElement && document.activeElement.id);
+      assert(focusId === 'packetsLoadRetry', 'the live packet took the focus from Try again: ' + focusId);
       assert(!s.emptyText, 'empty text with a live row: ' + s.emptyText);
       // The text changes once: a second packet leaves the line's nodes alone.
       await page.evaluate(() => { document.getElementById('packetsLoadStatus').firstChild.__e2e1711 = 1; });
