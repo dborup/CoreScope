@@ -274,7 +274,11 @@
   }
   function outcomeLine(scope) {
     var lines = scope.querySelectorAll('.acct-status');
-    for (var i = 0; i < lines.length; i++) if (String(lines[i].textContent || '').trim()) return lines[i];
+    // #1762: a line in a closed row cannot take focus, and says nothing new.
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].closest && lines[i].closest('details:not([open])')) continue;
+      if (String(lines[i].textContent || '').trim()) return lines[i];
+    }
     return null;
   }
 
@@ -470,7 +474,21 @@
   function myFailed(op, entry) {
     var k = String(entry.pubkey).toLowerCase();
     var n = myLast[k] = ++myChanges;
-    return function (out) { writeRefused(out, function () { if (myLast[k] === n) MyNodes.revert(op, entry); }); };
+    return function (out) {
+      writeRefused(out, function () {
+        if (myLast[k] !== n) return;
+        MyNodes.revert(op, entry);
+        redrawOwnedRows(); // #1762 review F1: an owned row's button says so again
+      });
+    };
+  }
+  // redrawOwnedRows draws the owned rows of an open Account page again from
+  // the list as it is now (their My Mesh buttons); focus stays on the same
+  // control of the same row (AccountLinks.redrawRows).
+  function redrawOwnedRows() {
+    var v = view;
+    var el = v && v.alive && state.account && page();
+    if (el && root.AccountLinks) root.AccountLinks.redrawRows(el, linkDeps(v, el));
   }
   function myFullText(max) {
     return 'List full. ' + (max > 0 ? 'Your account keeps at most ' + max + ' node' + (max === 1 ? '' : 's') + ' in My Mesh. ' : '') + 'Remove one to add another.';
@@ -779,7 +797,10 @@
       var el = page();
       if (!el || !el.querySelector('#acctLinksHost')) return;
       if (full) { if (JSON.stringify(state.account) !== before) renderAccount(); }
-      else if (linkSignature() !== offered || v.linksSyncing) renderLinks(el);
+      else {
+        if (linkSignature() !== offered || v.linksSyncing) renderLinks(el);
+        redrawFollow(el); // #1762: the list the account now holds
+      }
     });
   }
 
@@ -1291,12 +1312,134 @@
     refocus(el);
   }
 
-  // The signed-in account.
+  // The signed-in account (#1762): who is signed in and Sign out; the
+  // nodes the account owns ("You own", account-links.js); the My Mesh nodes
+  // it does not own ("You follow"), so no node stands twice; then the
+  // settings, each a short row that opens and shows its state when closed.
+  // The page is drawn again after every write: rows that are open stay
+  // open, and a row's body whose data did not change is kept as it is
+  // (with what is typed in it and the flow it shows).
+  var SETTINGS = [
+    { key: 'signin', icon: 'ph-key', title: 'Sign-in' },
+    { key: 'name', icon: 'ph-user-check', title: 'Display name' },
+    { key: 'favorites', icon: 'ph-star', title: 'Favorites on all devices' },
+    { key: 'notices', icon: 'ph-envelope-simple', title: 'Notices' },
+    { key: 'security', icon: 'ph-lock', title: 'Security' }
+  ];
+  // TAB_ROWS: the ?tab= of a link into the page and the row it opens.
+  var TAB_ROWS = { signin: 'signin', companions: 'signin', passkeys: 'signin', name: 'name', favorites: 'favorites', notices: 'notices', security: 'security' };
+  // tabRow: the row a ?tab= value opens, or '' (review F2: only TAB_ROWS'
+  // own names, so ?tab=constructor or __proto__ opens nothing).
+  function tabRow(t) {
+    return typeof t === 'string' && Object.prototype.hasOwnProperty.call(TAB_ROWS, t) ? TAB_ROWS[t] : '';
+  }
+
+  // ownedKeys: the lower-case keys of the nodes the account owns (any tier).
+  function ownedKeys(acc) {
+    var out = {};
+    ((acc && acc.links) || []).forEach(function (l) { if (l && l.pubkey) out[String(l.pubkey).toLowerCase()] = true; });
+    return out;
+  }
+  // followed is the My Mesh list without the owned nodes (#1762).
+  function followed(list, acc) {
+    var own = ownedKeys(acc);
+    return (list || []).filter(function (n) { return n && !own[String(n.pubkey).toLowerCase()]; });
+  }
+
+  // settingsState is each closed row's state and what needs an answer
+  // there ({text, attention}); pure, tested in Node.
+  function settingsState(acc, o) {
+    o = o || {};
+    var ids = (acc.identities || []).length;
+    var pks = (acc.passkeys || []).length;
+    var signin = ids + ' companion' + (ids === 1 ? '' : 's') + (o.passkeys ? ', ' + pks + ' passkey' + (pks === 1 ? '' : 's') : '');
+    var name = acc.displayName ? acc.displayName + (acc.showNamePublic ? ', shown publicly' : ', not shown publicly') : 'Not set';
+    var favOn = !!(acc.sync && acc.sync.favorites);
+    var AL = root.AccountLinks;
+    var ns = AL ? AL.noticeSummary(acc) : { text: '', attention: '' };
+    return {
+      signin: { text: signin, attention: o.companionCode ? 'Code waiting' : '' },
+      name: { text: name, attention: '' },
+      favorites: { text: favOn ? 'On, ' + (o.favCount || 0) : 'Off', attention: o.favOffer ? o.favOffer + ' to add' : '' },
+      notices: { text: ns.text, attention: ns.attention },
+      security: { text: '', attention: '' }
+    };
+  }
+
+  // tabAddress is the page's address with ?tab= (and &node=) set, the
+  // other parameters kept; tab '' drops both.
+  function tabAddress(hash, tab, node) {
+    var parts = String(hash || '').split('?');
+    var base = parts[0] || '#/account';
+    var keep = (parts[1] || '').split('&').filter(function (kv) { return kv && !/^(tab|node)=/.test(kv); });
+    if (tab) keep.push('tab=' + encodeURIComponent(tab));
+    if (tab && node) keep.push('node=' + encodeURIComponent(node));
+    return base + (keep.length ? '?' + keep.join('&') : '');
+  }
+  // setAddress puts an opened row in the address without a navigation
+  // (replaceState fires no hashchange), so the address can be shared.
+  // closing: drop the row's tab only while the address still names it.
+  function setAddress(tab, node, closing) {
+    var loc = root.location, h = root.history;
+    if (!loc || !h || typeof h.replaceState !== 'function') return;
+    var cur = hashParam('tab');
+    if (closing && ((tabRow(cur) || cur) !== tab || (node && hashParam('node').toLowerCase() !== String(node).toLowerCase()))) return;
+    var next = tabAddress(loc.hash, closing ? '' : tab, closing ? '' : node);
+    if (next !== loc.hash) h.replaceState(h.state, '', next);
+  }
+
+  function sprite(id, cls) {
+    return '<svg class="ph-icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#' + id + '"/></svg>';
+  }
+
+  function settingsRowHtml(r, st) {
+    return '<details class="acct-set" id="acct-row-' + r.key + '" data-row="' + r.key + '" data-testid="account-row-' + r.key + '">' +
+      '<summary class="acct-set-sum" data-testid="account-row-' + r.key + '-toggle">' + sprite(r.icon, 'acct-set-icon') +
+        '<span class="acct-set-title">' + esc(r.title) + '</span>' +
+        '<span class="acct-set-state" data-testid="account-row-' + r.key + '-state">' + esc(st.text) + '</span>' +
+        (st.attention ? '<span class="acct-unread acct-set-attn" data-testid="account-row-' + r.key + '-attention">' + esc(st.attention) + '</span>' : '') +
+        sprite('ph-caret-down', 'acct-chevron') +
+      '</summary><div class="acct-set-body"></div></details>';
+  }
+
+  function followHtml(acc) {
+    var all = MyNodes.list();
+    var nodes = followed(all, acc);
+    var max = (acc.limits && acc.limits.maxMyNodes) || 0;
+    var rows = nodes.map(function (n) {
+      return '<li class="acct-node acct-row-item"><a href="#/nodes/' + esc(encodeURIComponent(n.pubkey)) + '">' + esc(n.name || String(n.pubkey).slice(0, 12)) + '</a>' +
+        '<button type="button" class="btn btn-secondary acct-remove" data-key="' + esc(n.pubkey) + '" aria-label="Remove ' + esc(n.name || 'node') + ' from My Mesh">Remove</button></li>';
+    }).join('');
+    return '<div class="acct-section-head"><h2 class="acct-h2">You follow <span class="acct-muted" data-testid="account-follow-count">' + nodes.length + '</span></h2>' +
+        '<a class="acct-head-link" href="#/home">Open My Mesh →</a></div>' +
+      (rows ? '<ul class="acct-nodes acct-rows" data-testid="account-nodes">' + rows + '</ul>'
+            : '<p class="acct-muted" data-testid="account-follow-empty">' + (all.length ? 'Every node in My Mesh is one you own.' : 'No nodes yet.') + ' Add others from <a href="#/home">My Mesh</a>.</p>') +
+      '<p class="acct-muted acct-follow-total">My Mesh holds <span data-testid="account-node-count">' + all.length + (max ? ' / ' + max : '') + '</span> nodes, the ones you own too.</p>';
+  }
+
+  // redrawFollow draws "You follow" again (a node linked or a My Mesh
+  // change), nothing else.
+  function redrawFollow(el) {
+    var host = el && el.querySelector('#acct-follow');
+    if (host && state.account) host.innerHTML = followHtml(state.account);
+  }
+
   function renderAccount() {
     var el = page();
     var acc = state.account;
+    var v = view;
+    // Back on the account after a sign-out or another step of this visit:
+    // nothing of the earlier account page is kept (#1762).
+    if (!el.querySelector('[data-testid="account-signed-in"]')) { v.openRows = null; v.bodies = null; }
+    if (!v.openRows) {
+      // On arrival: the row the link names, and the one with a pending code.
+      v.openRows = {};
+      var want = tabRow(hashParam('tab'));
+      if (want) v.openRows[want] = true;
+      if (companionCodePending()) v.openRows.signin = true;
+    }
+    if (!v.bodies) v.bodies = {};
     var who = acc.identityName || 'your companion';
-    var nodes = MyNodes.list();
     var max = (acc.limits && acc.limits.maxMyNodes) || 0;
     var candidates = MyNodes.migrationCandidates();
     var banner = candidates.length && !MyNodes.migrationDismissed()
@@ -1305,30 +1448,104 @@
           (candidates.length === 1 ? 'is' : 'are') + ' not on your account. Add ' + (candidates.length === 1 ? 'it' : 'them') + '?</p>' +
           '<div class="acct-actions"><button type="button" class="btn btn-primary acct-migrate-add" data-testid="account-migrate-add">Add all</button>' +
           '<button type="button" class="btn btn-secondary acct-migrate-later" data-testid="account-migrate-later">Not now</button></div>' +
+          '<p class="acct-status" id="acctMigrateStatus" aria-live="polite"></p>' +
         '</div>'
       : '';
-    var rows = nodes.map(function (n) {
-      return '<li class="acct-node acct-row-item"><a href="#/nodes/' + esc(encodeURIComponent(n.pubkey)) + '">' + esc(n.name || String(n.pubkey).slice(0, 12)) + '</a>' +
-        '<button type="button" class="btn btn-secondary acct-remove" data-key="' + esc(n.pubkey) + '" aria-label="Remove ' + esc(n.name || 'node') + ' from My nodes">Remove</button></li>';
-    }).join('');
+    var F = root.Favorites;
+    var favPlan = F && acc.sync && acc.sync.favorites ? F.addAllPlan() : { send: [], left: [] };
+    var favCands = favPlan.send.length + favPlan.left.length;
+    var st = settingsState(acc, {
+      passkeys: !!(state.config && state.config.passkeys),
+      companionCode: companionCodePending(),
+      favCount: F ? F.stored().length : 0,
+      favOffer: F && favCands && !F.migrationDismissed() ? favCands : 0
+    });
+    var rowsHtml = SETTINGS.filter(function (r) { return r.key !== 'favorites' || F; }).map(function (r) { return settingsRowHtml(r, st[r.key]); }).join('');
+
+    // Keep the bodies that stay (moved, not rebuilt) and the focus in them.
+    var active = root.document.activeElement;
+    var kept = {};
+    SETTINGS.forEach(function (r) {
+      var b = v.bodies[r.key];
+      if (b && b.el && b.el.isConnected && b.sig && b.sig === bodySig(r.key, acc, v)) kept[r.key] = b.el;
+    });
+    for (var k in kept) if (kept[k].parentNode) kept[k].parentNode.removeChild(kept[k]);
+
     el.innerHTML =
       '<section class="acct-card" data-testid="account-signed-in">' +
-        '<h1>Your account</h1>' +
-        '<p>Signed in as <strong>' + esc(acc.displayName || who) + '</strong> <span class="acct-muted">(' + esc(acc.identityPrefix) + '…)</span>' +
-          (acc.signedInAt ? ' <span class="acct-muted">since ' + esc(dateText(acc.signedInAt)) + '</span>' : '') + '</p>' +
+        '<div class="acct-top">' +
+          '<div class="acct-top-text"><h1>Your account</h1>' +
+          '<p class="acct-who">Signed in as <strong>' + esc(acc.displayName || who) + '</strong> <span class="acct-muted">(' + esc(acc.identityPrefix) + '…)</span>' +
+            (acc.signedInAt ? ' <span class="acct-muted">since ' + esc(dateText(acc.signedInAt)) + '</span>' : '') + '</p></div>' +
+          '<button type="button" class="btn btn-secondary acct-signout" data-testid="account-sign-out">Sign out</button>' +
+        '</div>' +
         banner +
-        // #1617: every section has the same heading row, rows and spacing.
-        '<section class="acct-section acct-section-mynodes">' +
-          '<div class="acct-section-head"><h2 class="acct-h2">My nodes <span class="acct-muted" data-testid="account-node-count">' + nodes.length + (max ? ' / ' + max : '') + '</span></h2>' +
-            '<a class="acct-head-link" href="#/home">Open My Mesh →</a></div>' +
-          (rows ? '<ul class="acct-nodes acct-rows" data-testid="account-nodes">' + rows + '</ul>'
-                : '<p class="acct-muted">No nodes yet. Add them from <a href="#/home">My Mesh</a>.</p>') +
-        '</section>' +
-        favoritesSection(acc) +
         '<div class="acct-links-host" id="acctLinksHost"></div>' +
-        '<div class="acct-ids-host" id="acctIdsHost"></div>' +
+        '<section class="acct-section acct-section-mynodes" id="acct-follow" data-testid="account-follow">' + followHtml(acc) + '</section>' +
+        '<div class="acct-settings" data-testid="account-settings">' + rowsHtml + '</div>' +
+      '</section>';
+
+    // Each row's body: kept, or built and wired anew.
+    SETTINGS.forEach(function (r) {
+      var d = el.querySelector('#acct-row-' + r.key);
+      if (!d) return;
+      var slot = d.querySelector('.acct-set-body');
+      if (kept[r.key]) d.replaceChild(kept[r.key], slot);
+      else {
+        slot.setAttribute('data-body', r.key);
+        buildBody(r.key, slot, acc);
+        v.bodies[r.key] = { el: slot, sig: bodySig(r.key, acc, v) };
+      }
+      d.open = !!v.openRows[r.key];
+      d.addEventListener('toggle', function () {
+        if (!!v.openRows[r.key] === d.open) return; // drawn so, not toggled
+        v.openRows[r.key] = d.open;
+        setAddress(r.key, '', !d.open);
+      });
+    });
+    if (active && active !== root.document.body && el.contains(active) && root.document.activeElement !== active) {
+      try { active.focus({ preventScroll: true }); } catch (e) { /* gone */ }
+    }
+    wireAccount(el, max);
+    renderLinks(el);
+    if (!v.scrolledToRow) {
+      v.scrolledToRow = true;
+      var row = tabRow(hashParam('tab')) && el.querySelector('#acct-row-' + tabRow(hashParam('tab')));
+      if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'start' });
+    }
+    refocus(el);
+  }
+
+  function companionCodePending() {
+    var AI = root.AccountIdentities;
+    if (!AI) return false;
+    var p = null;
+    try { p = JSON.parse(root.sessionStorage.getItem(AI.PENDING_KEY) || 'null'); } catch (e) { p = null; }
+    return AI.pendingUsable(p, Date.now());
+  }
+
+  // bodySig: what a row's body is drawn from. The same signature keeps the
+  // body as it is; '' (or an outcome to show) builds it again.
+  function bodySig(key, acc, v) {
+    if (key === 'signin') {
+      // An outcome to show, or a redraw the row's own modules asked for
+      // (Close after a refused add): built again.
+      if (v.idFlash || v.pkFlash || v.signinStale) return '';
+      return JSON.stringify([acc.identities || [], acc.passkeys || [], acc.limits || {}, !!(state.config && state.config.passkeys), !!(state.config && state.config.signatureAdd)]);
+    }
+    if (key === 'name') return JSON.stringify([acc.displayName || '', !!acc.showNamePublic]);
+    return ''; // favorites, notices and security are drawn every time
+  }
+
+  function buildBody(key, body, acc) {
+    if (key === 'signin') {
+      if (view) view.signinStale = false;
+      body.innerHTML = '<div class="acct-ids-host" id="acctIdsHost"></div>';
+      renderIdentities(body);
+      renderMethods(body);
+    } else if (key === 'name') {
+      body.innerHTML =
         '<section class="acct-section acct-section-profile">' +
-        '<div class="acct-section-head"><h2 class="acct-h2">Display name</h2></div>' +
         '<form class="acct-profile" data-testid="account-profile">' +
           '<div class="acct-row"><label class="acct-sr" for="acctName">Display name</label>' +
             '<input id="acctName" class="input acct-input" maxlength="32" autocomplete="off" value="' + esc(acc.displayName || '') + '" placeholder="Optional">' +
@@ -1338,19 +1555,29 @@
           '<p class="acct-hint acct-muted" id="acctNamePublicHint">Off by default. When on, Analytics → Owners shows this name for you instead of a node contact. Set a name first.</p>' +
         '</form>' +
         '<p class="acct-status" id="acctStatus" aria-live="polite"></p>' +
-        '</section>' +
-        '<div class="acct-actions acct-danger-zone">' +
-          '<button type="button" class="btn btn-secondary acct-signout" data-testid="account-sign-out">Sign out</button>' +
+        '</section>';
+      wireProfile(body);
+    } else if (key === 'favorites') {
+      body.innerHTML = favoritesSection(acc);
+      wireFavorites(body);
+    } else if (key === 'notices') {
+      body.innerHTML = '<div class="acct-notices-host" id="acctNoticesHost"></div>';
+    } else if (key === 'security') {
+      body.innerHTML = '<div class="acct-actions acct-danger-zone">' +
           '<button type="button" class="btn btn-secondary acct-signout-all" data-testid="account-sign-out-all">Sign out everywhere</button>' +
           '<button type="button" class="btn btn-secondary acct-delete" data-testid="account-delete">Delete account</button>' +
-        '</div>' +
-      '</section>';
-    wireAccount(el, max);
-    wireFavorites(el);
-    renderLinks(el);
-    renderIdentities(el);
-    renderMethods(el);
-    refocus(el);
+        '</div>';
+      body.querySelector('.acct-signout-all').addEventListener('click', function () {
+        confirmStep(this, 'End every session of this account, on all devices?', 'Sign out everywhere', function () {
+          return call('POST', '/account/sign-out-all');
+        }, REVOKE_TEXT.signOutAll);
+      });
+      body.querySelector('.acct-delete').addEventListener('click', function () {
+        confirmStep(this, 'Delete your account and its My Mesh list? This browser keeps its own saved nodes.', 'Delete account', function () {
+          return call('DELETE', '/account');
+        }, REVOKE_TEXT.del);
+      });
+    }
   }
 
   // ── Favorites section (#342 M2) ──────────────────────────────────────
@@ -1458,7 +1685,8 @@
       box.checked = !on; // nothing changes until the owner confirms
       var F = root.Favorites;
       var n = on ? F.browserList().length : F.stored().length;
-      var c = openConfirm(el, box, on ? FAV_TEXT.confirmOn(n) : FAV_TEXT.confirmOff(n), on ? 'Turn on' : 'Turn off');
+      // One question at a time on the whole page (#1762 review): not only in this row.
+      var c = openConfirm(page() || el, box, on ? FAV_TEXT.confirmOn(n) : FAV_TEXT.confirmOff(n), on ? 'Turn on' : 'Turn off');
       if (on) { c.yes.classList.remove('acct-btn-danger'); c.yes.classList.add('btn-primary'); c.yes.classList.remove('btn-secondary'); }
       c.yes.addEventListener('click', function () {
         c.busy(true);
@@ -1507,6 +1735,7 @@
       waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); },
       refresh: function (outcome) {
         v.pkFlash = outcome || null;
+        v.signinStale = true;
         refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
       },
       confirmRemove: function (k, opener) {
@@ -1533,6 +1762,7 @@
       flash: flash,
       refresh: function (outcome) {
         v.idFlash = outcome || null;
+        v.signinStale = true;
         refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
       },
       poll: function (id, onUpdate) {
@@ -1572,7 +1802,19 @@
     var flash = v.linkFlash || null;
     v.linkFlash = null;
     v.linksSyncing = openWrites > 0;
-    root.AccountLinks.render(host, {
+    var d = linkDeps(v, el);
+    d.flash = flash && flash.where !== 'notices' ? flash : null;
+    d.noticesFlash = flash && flash.where === 'notices' ? flash : null;
+    root.AccountLinks.render(host, d);
+    // Once per visit: a redraw after a write keeps the place and the focus
+    // (#1617).
+    if (!v.scrolledToTab) { v.scrolledToTab = true; root.AccountLinks.scrollToTab(el); }
+  }
+
+  // linkDeps: what account-links.js draws the owned nodes and the notices
+  // with, for one visit (v) of the page.
+  function linkDeps(v, el) {
+    return {
       // view: one visit of the page; its open rows are kept across redraws
       // (#1617).
       view: v,
@@ -1581,7 +1823,26 @@
       adminConsole: adminConsole(),
       myNodeKeys: MyNodes.keys(),
       myNodesSyncing: v.linksSyncing,
-      flash: flash,
+      noticesHost: el.querySelector('#acctNoticesHost'),
+      // #1762: an owned node into or out of My Mesh, from its row.
+      onMyMesh: function (pubkey, name, add) {
+        if (add) {
+          if (MyNodes.add(pubkey, name) === false) favNotice(myFullText(state.account && state.account.limits && Number(state.account.limits.maxMyNodes)));
+        } else MyNodes.remove(pubkey);
+        if (view === v && v.alive && state.account) renderAccount();
+      },
+      onRowToggle: function (pubkey, on) { setAddress('links', pubkey, !on); },
+      // #1762: a code proven while the page is open: the node moves from
+      // "You follow" to "You own" with no full redraw.
+      onLinked: function () {
+        refreshAccount().then(function () {
+          if (view !== v || !v.alive || !state.account) return;
+          var e = page();
+          if (!e) return;
+          root.AccountLinks.redrawRows(e, linkDeps(v, e));
+          redrawFollow(e);
+        });
+      },
       refresh: function (outcome) {
         v.linkFlash = outcome || null;
         refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
@@ -1601,10 +1862,7 @@
       },
       stopPoll: function () { if (v.linkPoller) v.linkPoller.cancel(); },
       waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); }
-    });
-    // Once per visit: a redraw after a write keeps the place and the focus
-    // (#1617).
-    if (!v.scrolledToTab) { v.scrolledToTab = true; root.AccountLinks.scrollToTab(el); }
+    };
   }
 
   function wireAccount(el, max) {
@@ -1616,29 +1874,42 @@
         MyNodes.setAccount(state.account.identityPrefix, merged, max, identityIds(state.account), favoritesOn(state.account));
         MyNodes.dismissMigration();
         renderAccount();
-        showStatus({ text: 'Added. Your list is saved to your account.', kind: 'success' });
+        var e = page();
+        var line = e && e.querySelector('[data-testid="account-follow"] .acct-follow-total');
+        if (line) { line.insertAdjacentHTML('afterend', '<p class="acct-status" data-kind="success" aria-live="polite" data-testid="account-migrate-status">Added. Your list is saved to your account.</p>'); }
       }, function () {
         mig.disabled = false;
-        showStatus({ text: 'The nodes could not be added. Try again.', kind: 'error' });
+        var s0 = page() && page().querySelector('#acctMigrateStatus');
+        if (s0) { s0.textContent = 'The nodes could not be added. Try again.'; s0.setAttribute('data-kind', 'error'); }
       });
     });
     var later = el.querySelector('.acct-migrate-later');
     if (later) later.addEventListener('click', function () { MyNodes.dismissMigration(); renderAccount(); });
-    var list = el.querySelector('.acct-nodes');
-    if (list) list.addEventListener('click', function (e) {
+    // "You follow" is drawn again on its own (redrawFollow): one listener
+    // on its host.
+    var follow = el.querySelector('#acct-follow');
+    if (follow) follow.addEventListener('click', function (e) {
       var b = e.target.closest('.acct-remove');
       if (!b) return;
       MyNodes.remove(b.getAttribute('data-key'));
       renderAccount();
     });
-    // The display name and its owner-list opt-in (#1186) save together:
-    // Save or a tick. The saved state is shown once the ingestor applied
-    // it; that read also drops the server's owner list, so the name
-    // appears or goes at once.
+    el.querySelector('.acct-signout').addEventListener('click', function () {
+      call('DELETE', '/account/session').catch(function () {}).then(afterSignOut);
+    });
+  }
+
+  // wireProfile: the display name and its owner-list opt-in (#1186) save
+  // together: Save or a tick. The saved state is shown once the ingestor
+  // applied it; that read also drops the server's owner list, so the name
+  // appears or goes at once.
+  function wireProfile(el) {
     var profile = el.querySelector('.acct-profile');
     var nameInput = profile.querySelector('#acctName');
     var namePublic = profile.querySelector('#acctNamePublic');
     var profileSave = profile.querySelector('[data-testid="account-profile-save"]');
+    var statusLine = el.querySelector('#acctStatus');
+    function show(line) { statusLine.textContent = line.text; statusLine.setAttribute('data-kind', line.kind); }
     function nameChanged() {
       var empty = nameInput.value.trim() === '';
       namePublic.disabled = empty;
@@ -1658,7 +1929,7 @@
         if (v.alive) landFocus(el, revert || opener.disabled ? el.querySelector('#acctStatus') : opener);
       }
       profileSave.disabled = nameInput.disabled = namePublic.disabled = true;
-      showStatus({ text: 'Saving…', kind: 'info' });
+      show({ text: 'Saving…', kind: 'info' });
       call('POST', '/account/profile', body).then(function (res) {
         waitApplied(res && res.requestId, function () { return v.alive; }, function (st) {
           var out = root.AccountLinks ? root.AccountLinks.writeOutcome(st) : { ok: false, unknown: true, error: '' };
@@ -1666,13 +1937,18 @@
           if (out.ok) {
             state.account.displayName = body.displayName;
             state.account.showNamePublic = body.showNamePublic;
+            // The closed row says the new state, and the body is not
+            // drawn again for it (its signature follows).
+            if (v.bodies && v.bodies.name) v.bodies.name.sig = bodySig('name', state.account, v);
+            var stEl = page() && page().querySelector('[data-testid="account-row-name-state"]');
+            if (stEl) stEl.textContent = settingsState(state.account, {}).name.text;
           }
-          showStatus(o);
+          show(o);
           settle(o.revert);
         });
       }, function (er) {
         writeFailed(er);
-        showStatus({ text: er && er.status === 400 ? 'Use 1-32 printable characters.' : 'Could not save the name.', kind: 'error' });
+        show({ text: er && er.status === 400 ? 'Use 1-32 printable characters.' : 'Could not save the name.', kind: 'error' });
         settle(true);
       });
     }
@@ -1682,19 +1958,6 @@
       e.preventDefault();
       var a = root.document.activeElement;
       saveProfile(a && a !== profile && profile.contains(a) ? a : profileSave);
-    });
-    el.querySelector('.acct-signout').addEventListener('click', function () {
-      call('DELETE', '/account/session').catch(function () {}).then(afterSignOut);
-    });
-    el.querySelector('.acct-signout-all').addEventListener('click', function () {
-      confirmStep(this, 'End every session of this account, on all devices?', 'Sign out everywhere', function () {
-        return call('POST', '/account/sign-out-all');
-      }, REVOKE_TEXT.signOutAll);
-    });
-    el.querySelector('.acct-delete').addEventListener('click', function () {
-      confirmStep(this, 'Delete your account and its My nodes list? This browser keeps its own saved nodes.', 'Delete account', function () {
-        return call('DELETE', '/account');
-      }, REVOKE_TEXT.del);
     });
   }
 
@@ -1716,7 +1979,7 @@
     },
     del: {
       waiting: 'Deleting your account…',
-      done: 'Your account and its My nodes list are deleted.',
+      done: 'Your account and its My Mesh list are deleted.',
       failed: 'The account was not deleted. Sign in again and retry.'
     }
   };
@@ -1839,6 +2102,12 @@
     profileSaved: profileSaved,
     profileOutcome: profileOutcome,
     dateText: dateText,
+    // #1762
+    followed: followed,
+    settingsState: settingsState,
+    tabAddress: tabAddress,
+    TAB_ROWS: TAB_ROWS,
+    tabRow: tabRow,
     landFocus: landFocus,
     openConfirm: openConfirm,
     // #342 M2
