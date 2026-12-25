@@ -76,6 +76,10 @@ const (
 	accountKeyRecheck = 10 * time.Second
 	// identityPrefixLen is how much of the companion key the account sees.
 	identityPrefixLen = 8
+	// accountOptionalHeader: the page's own GET /api/account sends it as
+	// "1", and a missing or refused session is then 200 {"signedIn":false}
+	// instead of 401 (#1734).
+	accountOptionalHeader = "X-Account-Optional"
 )
 
 // AccountConfigResponse is GET /api/account/config. Enabled: the operator
@@ -101,6 +105,17 @@ type AccountConfigResponse struct {
 	// hand over to it (POST /api/account/console-handover).
 	// Absent otherwise.
 	AdminConsole bool `json:"adminConsole,omitempty"`
+	// SessionCookie (#1734): accounts are on and the request carried a
+	// session cookie, which the page cannot see (HttpOnly). Presence only,
+	// never checked: false lets a signed-out page skip GET /api/account.
+	// Always present, so a page can tell an older server (absent).
+	SessionCookie bool `json:"sessionCookie"`
+}
+
+// AccountSignedOutResponse is GET /api/account's answer to a missing or
+// refused session when the page asks with X-Account-Optional: 1 (#1734).
+type AccountSignedOutResponse struct {
+	SignedIn bool `json:"signedIn"`
 }
 
 // AccountLoginRequest is the body of POST /api/account/login.
@@ -592,6 +607,13 @@ func (s *Server) checkSessionRow(ctx context.Context, claims account.SessionClai
 
 // requireSession answers 401 (and clears a stale cookie) unless signed in.
 func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) (accountSession, bool) {
+	return s.checkedSession(w, r, false)
+}
+
+// checkedSession is requireSession; optional answers a missing or refused
+// session 200 {"signedIn":false} instead of 401 (#1734). Every other
+// failure answers as before.
+func (s *Server) checkedSession(w http.ResponseWriter, r *http.Request, optional bool) (accountSession, bool) {
 	sess, err := s.session(w, r)
 	if err == nil {
 		return sess, true
@@ -600,7 +622,11 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) (account
 		if _, cerr := r.Cookie(account.CookieName); cerr == nil {
 			clearSessionCookie(w, account.CookieName)
 		}
-		writeError(w, http.StatusUnauthorized, "not signed in")
+		if optional {
+			writeJSON(w, AccountSignedOutResponse{})
+		} else {
+			writeError(w, http.StatusUnauthorized, "not signed in")
+		}
 		return sess, false
 	}
 	if errors.Is(err, errAccountsUpgrading) {
@@ -629,7 +655,14 @@ func (s *Server) handleAccountConfig(w http.ResponseWriter, r *http.Request) {
 		SignatureAdd:     a.enabled && a.publicHost != "",
 		Passkeys:         a.enabled && a.passkeys != nil,
 		AdminConsole:     s.consoleSvc().enabled,
+		SessionCookie:    a.enabled && hasSessionCookie(r),
 	})
+}
+
+// hasSessionCookie: r carries a non-empty session cookie (not checked).
+func hasSessionCookie(r *http.Request) bool {
+	c, err := r.Cookie(account.CookieName)
+	return err == nil && c.Value != ""
 }
 
 // companionForLogin reads the node a sign-in names. ok is false for an
@@ -986,10 +1019,11 @@ func (s *Server) handleAccountSignOut(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// GET /api/account
+// GET /api/account. The page sends X-Account-Optional: 1 (#1734): signed
+// out is then 200 {"signedIn":false}; every other caller keeps the 401.
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	sess, ok := s.requireSession(w, r)
+	sess, ok := s.checkedSession(w, r, r.Header.Get(accountOptionalHeader) == "1")
 	if !ok {
 		return
 	}
