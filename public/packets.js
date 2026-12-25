@@ -1859,10 +1859,7 @@
           }
           // Re-sort, then evict oldest beyond the limit
           resortGroupedPackets();
-          if (packets.length > PACKET_LIMIT) {
-            const evicted = packets.splice(PACKET_LIMIT);
-            for (const p of evicted) { if (p.hash) hashIndex.delete(p.hash); }
-          }
+          for (const p of evictOldestGroups(packets, PACKET_LIMIT)) { if (p.hash) hashIndex.delete(p.hash); }
         } else {
           // Flat mode: prepend, then evict oldest beyond the limit
           packets = accepted.concat(packets);
@@ -4185,6 +4182,43 @@
     return compareTxId(b, a);
   }
 
+  // #1719: grouped rows past `limit` lose the oldest groups by the server's
+  // order (compareGroupedRows), whatever the sort column; the rest keep
+  // their order. Returns the evicted groups. By position, Time ascending
+  // dropped the newest group at once. A live batch adds a few groups: one
+  // pass keeps the k oldest in a small sorted array (newest of them first),
+  // so most groups cost one compare. It starts at the older end, so a list
+  // sorted by time fills the array with the oldest at once. Many at once
+  // sort a copy.
+  function evictOldestGroups(list, limit) {
+    const k = list.length - limit;
+    if (k <= 0) return [];
+    let drop;
+    if (k <= 16) {
+      const oldest = [];
+      const n = list.length, back = compareGroupedRows(list[n - 1], list[0]) > 0;
+      for (let j = 0; j < n; j++) {
+        const g = list[back ? n - 1 - j : j];
+        if (oldest.length === k && compareGroupedRows(g, oldest[0]) <= 0) continue;
+        let i = oldest.length === k ? 1 : 0;
+        while (i < oldest.length && compareGroupedRows(g, oldest[i]) > 0) i++;
+        if (oldest.length === k) { oldest.splice(i, 0, g); oldest.shift(); }
+        else oldest.splice(i, 0, g);
+      }
+      drop = new Set(oldest);
+    } else {
+      drop = new Set(list.slice().sort(compareGroupedRows).slice(limit));
+    }
+    const evicted = [];
+    let w = 0;
+    for (const g of list) {
+      if (drop.has(g)) evicted.push(g);
+      else list[w++] = g;
+    }
+    list.length = w;
+    return evicted;
+  }
+
   // Grouped rows after a live update: by the active sort column, or the
   // server's order when none is set.
   function resortGroupedPackets() {
@@ -6084,6 +6118,7 @@
       buildFlatRowHtml,
       _calcVisibleRange,
       _liveTopRow,
+      _evictOldestGroups: evictOldestGroups,
       _sameEntries,
       buildPacketsParams,
       buildPacketsQuery,
