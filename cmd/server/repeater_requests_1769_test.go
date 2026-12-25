@@ -382,9 +382,10 @@ func TestNodeRequestsReceiverOnlyOwnHop1769(t *testing.T) {
 // The thresholds of "well known" at their boundaries: 20 sightings over 3
 // visible neighbours, first seen 7 days ago.
 func TestNodeRequestsReceiverWellKnownBoundary1769(t *testing.T) {
-	graph := func(friendSightings int) *NeighborGraph {
+	// three neighbours heard `each` times, and a fourth when friendSightings > 0
+	graph := func(each, friendSightings int) *NeighborGraph {
 		g := NewNeighborGraph()
-		for range 5 {
+		for range each {
 			g.upsertEdge(requestTarget, req1769Hop1, "c3d4", "", nil, eh1282Now)
 			g.upsertEdge(requestTarget, req1769Friend(0), "f045", "", nil, eh1282Now)
 			g.upsertEdge(requestTarget, req1769Friend(1), "f145", "", nil, eh1282Now)
@@ -395,20 +396,23 @@ func TestNodeRequestsReceiverWellKnownBoundary1769(t *testing.T) {
 		g.upsertEdge(req1769Other, req1769Hop2, "e5f6", "", nil, eh1282Now)
 		return g
 	}
-	week := eh1282Now.Add(-requestRuleOutAge)
+	// a literal, not requestRuleOutAge: the guide promises "at least a week"
+	week := eh1282Now.Add(-7 * 24 * time.Hour)
 	for _, tc := range []struct {
 		name      string
+		each      int
 		sightings int
 		firstSeen time.Time
 		other     int
 	}{
-		{"20 sightings, 7 days", 5, week, 3},
-		{"19 sightings", 4, week, 0},
-		{"a second short of 7 days", 5, week.Add(time.Second), 0},
+		{"20 sightings, 7 days", 5, 5, week, 3},
+		{"exactly 3 neighbours", 7, 0, week, 3},
+		{"19 sightings", 5, 4, week, 0},
+		{"a second short of 7 days", 5, 5, week.Add(time.Second), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := req1769Setup(t, nil, tc.firstSeen.Format(time.RFC3339))
-			w.s.neighborGraph.Store(graph(tc.sightings))
+			w.s.neighborGraph.Store(graph(tc.each, tc.sightings))
 			w.feed("bb", "11", 3, `["e5f6"]`)
 			req1769Expect(t, w.get(t, requestTarget), 0, tc.other, 3-tc.other)
 		})
