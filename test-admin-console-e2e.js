@@ -1875,7 +1875,10 @@ async function main() {
       const summary = (pk) => block(pk).locator('[data-testid="account-admin-keys-summary"]').textContent();
       const noSideways = () => main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
       const cardsShown = async () => {
-        await block(hill).waitFor();
+        // #1762: an opened row is put in the address, so after Valley was
+        // opened a reload opens Valley's row, not Hill's; openBlock opens
+        // a closed row itself.
+        await block(hill).waitFor({ state: 'attached' });
         await shown(main);
       };
       await main.goto(base + '/#/account?tab=links&node=' + hill);

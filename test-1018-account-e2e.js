@@ -261,6 +261,8 @@ const pathOf = (u) => new URL(u).pathname;
       await page.waitForSelector('[data-testid="home-account"]', { timeout: 15000 });
       await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('[data-testid="account-signed-in"]', { timeout: 10000 });
+      // #1762: both sit in the Security row, closed on arrival.
+      await tapWhenSettled(page, '[data-testid="account-row-security-toggle"]');
       await tapWhenSettled(page, '[data-testid="' + v.btn + '"]');
       const yes = page.locator('[data-testid="account-confirm-yes"]');
       await yes.waitFor({ timeout: 5000 });

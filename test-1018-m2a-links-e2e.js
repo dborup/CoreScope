@@ -378,9 +378,12 @@ function accountBody(rec) {
       assert(rec.posts.some((x) => x.p.endsWith('/visibility') && x.body.showPublic === true && x.body.consent === 1), 'visibility posted with the owner-list consent (#1114 M2)');
       // A send that fails says so and gives the button back (review N8 K8).
       rec.failRead = true;
+      // #1762: the notices sit in the Notices row, closed at this
+      // address (?tab=links&node=…), with their own status line.
+      await tapWhenSettled(page, '[data-testid="account-row-notices-toggle"]');
       await tapWhenSettled(page, '[data-testid="account-notices-read"]');
-      await page.waitForFunction(() => /The notices were not marked read\. Try again/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 10000 });
-      assert(await page.locator('[data-testid="account-links-status"]').getAttribute('data-kind') === 'error', 'the failed mark read is an error');
+      await page.waitForFunction(() => /The notices were not marked read\. Try again/.test((document.querySelector('[data-testid="account-notices-status"]') || {}).textContent || ''), null, { timeout: 10000 });
+      assert(await page.locator('[data-testid="account-notices-status"]').getAttribute('data-kind') === 'error', 'the failed mark read is an error');
       assert(await page.locator('[data-testid="account-notices-read"]').isEnabled(), 'Mark all read can be tapped again');
       await tapWhenSettled(page, '[data-testid="account-notices-read"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="account-notices-read"]'), null, { timeout: 20000 });
@@ -485,7 +488,10 @@ function accountBody(rec) {
     await page.waitForFunction(() => /Every node is decided/.test((document.querySelector('[data-testid="account-link-status"]') || {}).textContent || ''), null, { timeout: 30000 });
     await tapWhenSettled(page, '[data-testid="account-link-done"]');
     await page.waitForSelector('[data-testid="account-owner-card"][data-pubkey="' + fixtureRepeater + '"]', { timeout: 10000 });
-    assert(/My nodes first/.test(await page.locator('[data-testid="account-link-flow"]').textContent()), 'an owned node is not offered again');
+    // #1762: the owned row shows as soon as the node is linked, before
+    // Done; wait for Done's redraw itself.
+    await page.waitForFunction(() => /My nodes first/.test((document.querySelector('[data-testid="account-link-flow"]') || {}).textContent || ''), null, { timeout: 10000 })
+      .catch(() => { throw new Error('an owned node is not offered again'); });
 
     // Leave it: offered again. #1617: open the node's row first.
     await tapWhenSettled(page, '[data-testid="account-owner-card"][data-pubkey="' + fixtureRepeater + '"] [data-testid="account-owner-toggle"]');
