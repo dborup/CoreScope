@@ -287,10 +287,17 @@ func visibleCollisionSize(p *hiddenPredicate, sd jsonObject) (jsonObject, bool) 
 		out[key] = v
 	}
 	if list, ok := sd["collisions"].([]collisionEntry); ok {
+		// #1786: a collision with a hidden member or neighbour is redone
+		// over what is left (pairs, distances, label), and the list is
+		// ordered again, so no number or position counts a hidden node.
+		var hiddenNbrs map[string]struct{}
+		if st, ok := sd["stats"].(collisionSizeStats); ok {
+			hiddenNbrs = hiddenCollisionNbrs(p, st.nbrs)
+		}
 		var kept []collisionEntry
 		for i, c := range list {
-			nodes := visibleOf(p, c.Nodes, hidesCollisionNode)
-			if len(nodes) == len(c.Nodes) {
+			nc, keep, changed := visibleCollisionEntry(p, c, hiddenNbrs)
+			if !changed {
 				if kept != nil {
 					kept = append(kept, c)
 				}
@@ -300,12 +307,12 @@ func visibleCollisionSize(p *hiddenPredicate, sd jsonObject) (jsonObject, bool) 
 				kept = make([]collisionEntry, i, len(list))
 				copy(kept, list[:i])
 			}
-			if len(nodes) >= 2 {
-				c.Nodes, c.Appearances = nodes, len(nodes)
-				kept = append(kept, c)
+			if keep {
+				kept = append(kept, nc)
 			}
 		}
 		if kept != nil {
+			sortCollisions(kept)
 			set("collisions", kept)
 		}
 	}

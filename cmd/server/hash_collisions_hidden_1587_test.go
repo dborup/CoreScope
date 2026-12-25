@@ -41,7 +41,7 @@ func TestHashCollisionsUniquePrefixesSkipHidden1587(t *testing.T) {
 	store.hashSizeInfoCache = info
 	store.hashSizeInfoAt = time.Now()
 	store.hashSizeInfoMu.Unlock()
-	cached := store.computeHashCollisions("", "")
+	cached := store.hashCollisionsOnly("", "")
 	before := jsonOf(t, cached)
 
 	cfg := &Config{HiddenNamePrefixes: []string{"🚫"}}

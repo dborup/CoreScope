@@ -2711,6 +2711,14 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 			if len(info.TransportedScopesRecent) > 0 {
 				node["transported_scopes_recent"] = info.TransportedScopesRecent
 			}
+			// #1787: another repeater or room server with the same first
+			// key byte(s) that hears the same nodes, from the
+			// hash-collisions recomputer's index (one map read); hidden
+			// nodes and neighbours left out, the hidden rule read only for
+			// a node that has partners. Absent when there is none.
+			if pp := s.store.PrefixPartnersFor(pubkey, s.hiddenIdentities); len(pp) > 0 {
+				node["prefix_partners"] = pp
+			}
 			// #672 4-axis usefulness (see handleNodes for the field
 			// contract). traffic_share_score keeps the raw per-axis
 			// Traffic value (#1456); the composite uses the
