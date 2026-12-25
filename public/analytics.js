@@ -362,6 +362,14 @@
       const dagiBtn = tabBtns.find(b => b.dataset.tab === 'dagi-areas');
       DagiFilter.enabled().then(function (on) { if (on && dagiBtn && dagiBtn.isConnected) dagiBtn.hidden = false; });
     }
+    // #1726: with request statistics off the Requests button goes once the
+    // client config says so. A deep link still opens the tab, which says so.
+    const requestsBtn = tabBtns.find(b => b.dataset.tab === 'requests');
+    if (requestsBtn && window.MeshConfigReady) {
+      window.MeshConfigReady.then(function () {
+        if (window.MC_REQUEST_STATS === false && requestsBtn.isConnected) requestsBtn.hidden = true;
+      }, function () { /* stays shown: the server's default */ });
+    }
     // #1114 M2: the Owners button shows once /api/account/config says owner
     // accounts are on. A deep link still opens the tab, which then says so.
     const ownersBtn = tabBtns.find(b => b.dataset.tab === 'owners');

@@ -1801,6 +1801,9 @@ type ClientConfigResponse struct {
 	MapDarkTileProvider string                 `json:"mapDarkTileProvider,omitempty"` // deprecated. TODO: remove after v3.5.0
 	Customizer          CustomizerClientConfig `json:"customizer"`
 	ClientRxCoverage    bool                   `json:"clientRxCoverage"`
+	// RequestStats is repeaterRequestStats.enabled (default on): off, the
+	// pages show no Requests tab or section and ask no /requests (#1726).
+	RequestStats bool `json:"requestStats"`
 	// Moments says whether the server emits #881 moments ({"type":"moment"}
 	// WebSocket frames, GET /api/moments). Omitted when moments are off.
 	Moments *MomentsClientConfig `json:"moments,omitempty"`

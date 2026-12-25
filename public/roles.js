@@ -981,6 +981,9 @@
     estimatedPositionsEnabled = !ep || ep.enabled !== false;
     observerPlacementEnabled = ep && typeof ep.observers === 'boolean' ? ep.observers : estimatedPositionsEnabled;
     window.MC_CLIENT_RX_COVERAGE = cfg.clientRxCoverage === true;
+    // #1726: request statistics are on unless the server says off (an
+    // older server does not say).
+    window.MC_REQUEST_STATS = cfg.requestStats !== false;
     // Coverage is opt-in: the nav link is NOT in static HTML (so the default-off
     // nav matches upstream and the nav-overflow tests). Inject it after Analytics
     // only when enabled, then nudge applyNavPriority (it re-runs on 'resize').
