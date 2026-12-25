@@ -6,7 +6,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
-const { SHARDS, CORE_SUITE, readManifest, expectedRuns, runContext } = require('./ci/e2e-manifest');
+const { PARTS, CORE_SUITE, readManifest, partSuites, partPort, expectedRuns, runContext } = require('./ci/e2e-manifest');
 
 function spawnLogged(command, args, options) {
   return new Promise((resolve, reject) => {
@@ -47,29 +47,29 @@ function suiteEnv(suite, baseEnv, leafletDir) {
 }
 
 async function runShard(options) {
-  const { root, manifestFile, shard } = options;
-  assert.ok(SHARDS.includes(shard), `invalid shard: ${shard}`);
+  const { root, manifestFile, part } = options;
+  assert.ok(PARTS.includes(part), `invalid part: ${part}`);
   const { manifest, manifestSha256 } = readManifest(manifestFile, root);
   const baseEnv = { ...process.env, ...options.env };
-  const expectedPort = String(13580 + shard);
-  assert.equal(baseEnv.E2E_PORT, expectedPort, 'shard server port must be distinct and pinned');
-  assert.equal(baseEnv.BASE_URL, `http://localhost:${expectedPort}`, 'shard BASE_URL must match its server');
-  const outputDir = options.outputDir || path.join(root, '.ci-e2e', `shard-${shard}`);
+  const expectedPort = String(partPort(part));
+  assert.equal(baseEnv.E2E_PORT, expectedPort, 'part server port must be distinct and pinned');
+  assert.equal(baseEnv.BASE_URL, `http://localhost:${expectedPort}`, 'part BASE_URL must match its server');
+  const outputDir = options.outputDir || path.join(root, '.ci-e2e', `shard-${part}`);
   fs.mkdirSync(outputDir, { recursive: true });
   const output = path.join(outputDir, 'e2e-output.txt');
   const liveness = path.join(outputDir, 'node-liveness-e2e-output.txt');
   const repeat = path.join(outputDir, 'slideover-repeat-output.txt');
   for (const log of [output, liveness, repeat]) fs.writeFileSync(log, '');
   const receipt = {
-    version: 1, shard, manifestSha256, status: 'failure',
+    version: 2, part, manifestSha256, status: 'failure',
     runContext: runContext(baseEnv),
     startedAt: new Date().toISOString(), completedAt: null, runs: [],
   };
   const runProcess = options.runProcess || spawnLogged;
-  const suites = manifest.suites.filter(suite => suite.shard === shard);
+  const suites = partSuites(manifest, part);
   const byFile = new Map(suites.map(suite => [suite.file, suite]));
   try {
-    for (const expected of expectedRuns(manifest, shard)) {
+    for (const expected of expectedRuns(manifest, part)) {
       const suite = byFile.get(expected.file);
       const label = expected.kind === 'repeat-gate' ? `${suite.file} (repeat-gate)` : suite.file;
       const firstRepeat = expected.kind === 'repeat-gate' && expected.iteration === 1;
@@ -108,16 +108,16 @@ async function main() {
   const manifestFile = process.env.E2E_MANIFEST || path.join(root, 'scripts/e2e-shards.json');
   if (process.argv[2] === '--validate') {
     const { manifest } = readManifest(manifestFile, root);
-    console.log(`E2E assignments: ${manifest.suites.length} suites across three non-empty shards`);
+    console.log(`E2E assignments: ${manifest.suites.length} suites across three shards, each in exactly one of the six non-empty parts ${PARTS.join(' ')}`);
     return;
   }
-  if (process.argv[2] === '--core-shard') {
+  if (process.argv[2] === '--core-part') {
     const { manifest } = readManifest(manifestFile, root);
-    console.log(manifest.suites.find(suite => suite.file === CORE_SUITE).shard);
+    console.log(PARTS.find(part => partSuites(manifest, part).some(suite => suite.file === CORE_SUITE)));
     return;
   }
   assert.equal(process.argv.length, 2, 'unexpected arguments');
-  await runShard({ root, manifestFile, shard: Number(process.env.E2E_SHARD) });
+  await runShard({ root, manifestFile, part: process.env.E2E_PART });
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
