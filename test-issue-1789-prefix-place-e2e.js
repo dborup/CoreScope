@@ -46,6 +46,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 function key(prefix, fill) { return (prefix + (fill || '0').repeat(64)).slice(0, 64).toLowerCase(); }
 const PLACE = key('5a', '1');
 const NOPOS_PLACE = key('5b', '1');
+const LONELY = key('5c', '1'); // a repeater with no position, heard by DD
 const X = key('ee', '2');
 const AA = key('aa', '3'), BB = key('bb', '3'), CC = key('cc', '3'), DD = key('dd', '3');
 const ts = new Date().toISOString();
@@ -55,6 +56,7 @@ function node(pk, name, role, lat, lon) {
 const NODES = [
   node(PLACE, 'Place Home', 'companion', 56.0, 10.0),
   node(NOPOS_PLACE, 'Unplaced Spot', 'companion', null, null),
+  node(LONELY, 'Lonely Repeater', 'repeater', null, null),
   node(X, 'Middle Companion', 'companion', 57.0, 10.0),
   node(AA, 'Near AA', 'repeater', 56.1, 10.0),
   node(BB, 'Far BB', 'repeater', 59.0, 10.0),
@@ -76,6 +78,7 @@ const GRAPH = {
     { source: X, target: DD, weight: 9, score: 1, bidirectional: true, avg_snr: null, ambiguous: false },
     { source: PLACE, target: 'prefix:bb', weight: 9, score: 1, bidirectional: true, avg_snr: null, ambiguous: true },
     { source: NOPOS_PLACE, target: AA, weight: 9, score: 1, bidirectional: true, avg_snr: null, ambiguous: false },
+    { source: LONELY, target: DD, weight: 9, score: 1, bidirectional: true, avg_snr: null, ambiguous: false },
   ],
   stats: { total_nodes: 3, total_edges: 3, ambiguous_edges: 1, avg_cluster_size: 1, rejected_edges_geo_far: 0 },
 };
@@ -86,7 +89,7 @@ async function newPage(browser, { phone, dark }) {
     : { viewport: { width: 1280, height: 800 } });
   await ctx.addInitScript(t => { try { localStorage.setItem('meshcore-theme', t); } catch (_) {} }, dark ? 'dark' : 'light');
   const page = await ctx.newPage();
-  const log = { graph: 0, search: 0, all: [], errors: [], graphFail: false };
+  const log = { graph: 0, search: 0, all: [], errors: [], graphFail: false, nodesFail: false };
   page.on('pageerror', e => log.errors.push(e.message));
   page.on('request', r => {
     const u = r.url();
@@ -95,6 +98,7 @@ async function newPage(browser, { phone, dark }) {
     if (u.includes('/api/nodes/search')) log.search++;
   });
   await page.route(/\/api\/nodes\?/, route => {
+    if (log.nodesFail) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"test"}' });
     const u = new URL(route.request().url());
     const list = u.searchParams.get('region') ? REGION_NODES : NODES;
     const offset = Number(u.searchParams.get('offset') || 0), limit = Number(u.searchParams.get('limit') || 500);
@@ -215,9 +219,18 @@ async function run(browser, mode) {
     assert(f.here === '1' && f.network === '0', JSON.stringify(f));
     const [r, far, unk] = f.counts.split(',').map(Number);
     assert(r + far + unk === REPEATERS, 'groups add up: ' + f.counts + ' vs ' + REPEATERS);
-    assert(far === 1 && unk === 1, f.counts);
+    assert(far === 1 && unk === 2, f.counts);
     const st = await page.locator('#ptPlaceStatus').textContent();
     assert(/not a radio calculation/.test(st), 'never a promise');
+    // Round 2: the status is the two numbers and the radio line; the rest
+    // sits in a closed "How it is judged".
+    const how = page.locator('#ptPlaceStatus details.pt-place-how');
+    assert(await how.count() === 1 && !(await how.evaluate(d => d.open)), 'How it is judged, closed');
+    assert(await page.locator('#ptPlaceStatus details.pt-place-how [data-pt-counts]').count() === 1, 'counts inside the detail');
+    assert(await page.isVisible('[data-pt-free-here]') && await page.isVisible('[data-pt-free-network]'), 'two numbers visible');
+    assert(!(await page.isVisible('[data-pt-counts]')), 'counts hidden until opened');
+    const intro = await page.locator('#ptGenIntro').textContent();
+    assert(!/zero current collisions/.test(intro) && /within reach/.test(intro), 'generator intro with a place: ' + intro);
   });
 
   await step(tag + ': check by place shows which rule made a repeater count', async () => {
@@ -231,7 +244,12 @@ async function run(browser, mode) {
     assert(/heard neighbour, 2 hops/.test(t), 'DD: ' + t);
     await check(page, 'CC', phone);
     t = await page.locator('[data-pt-place-tier="1"]').textContent();
-    assert(/No position known/.test(t) && !/Outside reach/.test(t) && /Free near here/.test(t), 'CC: ' + t);
+    assert(/No position known/.test(t) && !/Outside reach/.test(t), 'CC: ' + t);
+    // Round 2: held only by a repeater with no known distance: not judged,
+    // never the green "Free near here" (the generator treats it as taken).
+    assert(await page.getAttribute('[data-pt-place-tier="1"]', 'data-pt-verdict') === 'unjudged', 'CC verdict');
+    assert(/Not judged: 1 repeater with no known distance uses it/.test(t) && !/Free near here/.test(t), 'CC badge: ' + t);
+    assert(!(await page.locator('[data-pt-place-tier="1"] [data-pt-badge] use[href$="#ph-check-circle"]').count()), 'no check mark');
     await check(page, 'AA', phone);
     assert(await page.locator('[data-pt-group="reach"] [data-pt-reason="distance"]').count() === 1, 'AA counted by distance');
     const rd = await readable(page, '[data-pt-place-tier="1"] code');
@@ -245,7 +263,7 @@ async function run(browser, mode) {
     assert(await page.getAttribute('[data-pt-place-gen]', 'data-pt-place-gen') === 'BB', 'offered BB');
     const t = await page.locator('#ptGenResult').textContent();
     assert(/Also used outside reach/.test(t) && /Far BB/.test(t), 'far holder listed: ' + t);
-    assert(/1 of 256 1-byte prefixes are free near here/.test(t), t);
+    assert(/1 of 254 usable 1-byte prefixes are free near here/.test(t), t);
   });
 
   await step(tag + ': a shown generated prefix that is still free stays when the reach changes', async () => {
@@ -275,7 +293,28 @@ async function run(browser, mode) {
     assert(f.here === '0', JSON.stringify(f));
     const gen = await page.locator('#ptGenResult').textContent();
     assert(/No 1-byte prefix is free of the repeaters within reach/.test(gen), gen);
+    assert(/smaller reach/.test(gen), 'a smaller reach would help here (BB is in by distance): ' + gen);
     assert(log.graph === 1, 'the graph is asked once: ' + log.graph);
+  });
+
+  await step(tag + ': at the limit a row never contradicts its group (11.1 km outside a reach of 11)', async () => {
+    await page.fill('#ptReachInput', '11');
+    await page.focus('#ptReachInput');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /reach=11(&|$)/.test(location.hash));
+    await check(page, 'AA', phone);
+    const far = await page.locator('[data-pt-place-tier="1"] [data-pt-group="far"]').textContent();
+    assert(/Near AA/.test(far) && /11\.1 km/.test(far) && !/· 11 km/.test(far), 'AA outside: ' + far);
+    assert(await page.getAttribute('[data-pt-place-tier="1"]', 'data-pt-verdict') === 'free', 'AA free at reach 11');
+    await page.fill('#ptReachInput', '12');
+    await page.focus('#ptReachInput');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /reach=12(&|$)/.test(location.hash));
+    assert(await page.locator('[data-pt-place-tier="1"] [data-pt-group="reach"] [data-pt-reason="distance"]').count() === 1, 'AA in at 12');
+    await page.fill('#ptReachInput', '400');
+    await page.focus('#ptReachInput');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /reach=400/.test(location.hash));
   });
 
   if (phone) {
@@ -343,6 +382,36 @@ async function run(browser, mode) {
     await check(page, 'BB', phone);
     const t = await page.locator('[data-pt-place-tier="1"]').textContent();
     assert(/Not judged: the picked node has no position/.test(t) && !/No position known/.test(t), t);
+    // Round 2: not "Free near here" for a prefix nobody judged.
+    assert(await page.getAttribute('[data-pt-place-tier="1"]', 'data-pt-verdict') === 'unjudged', 'BB verdict, node without position');
+    assert(!/Free near here/.test(t), 'BB badge: ' + t);
+    // Round 2: no "smaller reach" when the reach field is off.
+    await page.check('input[name="ptGenSize"][value="1"]');
+    if (phone) await page.tap('#ptGenBtn'); else await page.click('#ptGenBtn');
+    const gen = await page.locator('#ptGenResult').textContent();
+    assert(/No 1-byte prefix is free/.test(gen) && !/smaller reach/.test(gen), 'empty generate, reach off: ' + gen);
+  });
+
+  await step(tag + ': a picked repeater with no position is the picked node, not an unheard neighbour of itself', async () => {
+    await open(page, '&near=' + LONELY);
+    await page.waitForSelector('[data-pt-free-here]');
+    await check(page, '5C', phone);
+    const reach = await page.locator('[data-pt-place-tier="1"] [data-pt-group="reach"]').textContent();
+    assert(/Lonely Repeater/.test(reach) && /the picked node/.test(reach), 'picked repeater in reach as itself: ' + reach);
+    const unk = await page.locator('[data-pt-place-tier="1"] [data-pt-group="unknown"]').textContent();
+    assert(!/Lonely Repeater/.test(unk), 'not under not judged: ' + unk);
+    assert(await page.getAttribute('[data-pt-place-tier="1"]', 'data-pt-verdict') === 'taken', '5C taken by the picked repeater');
+  });
+
+  await step(tag + ': a point in the address is rounded before the node list loads, also when it fails', async () => {
+    log.nodesFail = true;
+    try {
+      await page.goto('about:blank');
+      await page.goto(BASE + '/#/analytics?tab=prefix-tool&at=56.0001234,10.0004321', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#analyticsContent [role="alert"], [role="alert"]', { timeout: 20000 });
+      const h = decodeURIComponent(new URL(page.url()).hash);
+      assert(/at=56\.000,10\.000(&|$)/.test(h) && !/56\.0001234/.test(h), 'address after a failed load: ' + h);
+    } finally { log.nodesFail = false; }
   });
 
   await step(tag + ': no position and no neighbour graph: nothing near it is judged', async () => {
@@ -376,6 +445,44 @@ async function run(browser, mode) {
   await ctx.close();
 }
 
+// Round 2: on a phone, from a cold start by real taps, the Check input is
+// on the first screen as on master (the place card sits under the
+// generator), with and without a place in the address.
+async function firstScreen(browser) {
+  for (const [w, h] of [[375, 560], [360, 640]]) {
+    for (const withPlace of [false, true]) {
+      const tag = w + 'x' + h + ' cold' + (withPlace ? ' with a place' : '');
+      const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true, isMobile: true });
+      const page = await ctx.newPage();
+      await page.route(/\/api\/nodes\?/, route => route.fulfill({ contentType: 'application/json',
+        body: JSON.stringify({ nodes: NODES, total: NODES.length, counts: {}, limit: 500 }) }));
+      await page.route(/\/api\/analytics\/neighbor-graph/, route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(GRAPH) }));
+      await step(tag + ': the Check input is on the first screen', async () => {
+        await page.goto(BASE + '/#/analytics' + (withPlace ? '?near=' + PLACE : ''), { waitUntil: 'domcontentloaded' });
+        const tab = page.locator('.tab-btn[data-tab="prefix-tool"]');
+        await tab.waitFor({ timeout: 20000 });
+        await tab.scrollIntoViewIfNeeded();
+        await tab.tap();
+        await page.waitForSelector('#ptPlaceStatus p, #ptPlaceStatus [data-pt-free-here]', { timeout: 20000 });
+        const m = await page.evaluate(() => {
+          const r = document.getElementById('ptPrefixInput').getBoundingClientRect();
+          const nav = document.querySelector('[data-bottom-nav]');
+          return { top: r.top, h: r.height, navTop: nav ? nav.getBoundingClientRect().top : innerHeight, sy: scrollY };
+        });
+        assert(m.sy === 0, 'page scrolled: ' + m.sy);
+        assert(m.top + m.h / 2 <= m.navTop, 'Check input below the first screen: ' + JSON.stringify(m));
+        const place = await page.evaluate(() => {
+          const c = document.getElementById('ptPlace'), g = document.getElementById('ptGenerator');
+          return !!(c && g && (g.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING));
+        });
+        assert(place, 'the place card follows the generator');
+        if (withPlace) assert(new URLSearchParams(new URL(page.url()).hash.split('?')[1] || '').get('near') === PLACE, 'near kept');
+      });
+      await ctx.close();
+    }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH || undefined,
@@ -386,6 +493,8 @@ async function run(browser, mode) {
     await run(browser, { phone: false, dark: true, keyboard: true });
     await run(browser, { phone: true, dark: false });
     await run(browser, { phone: true, dark: true });
+    console.log('\n=== first screen on a phone (cold, real taps) ===');
+    await firstScreen(browser);
   } finally {
     await browser.close();
   }

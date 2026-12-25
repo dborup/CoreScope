@@ -284,6 +284,101 @@ test('near the place counts only blocked first bytes; the network counts all', (
   assert.strictEqual(s.reachCount + s.farCount + s.unknownCount, list.length);
 });
 
+console.log('\n=== round 2: the Check verdict ===');
+test('verdict: a repeater in reach makes the prefix taken', () => {
+  const c = PP.classify(list, { position: HERE, hops: null, reachKm: 50 });
+  const v = PP.verdict(PP.holders(c, 'AA', 1));
+  assert.strictEqual(v.kind, 'taken');
+  assert.strictEqual(v.count, 2);
+});
+test('verdict: held only outside reach is free here', () => {
+  const c = PP.classify(list, { position: HERE, hops: null, reachKm: 50 });
+  const v = PP.verdict(PP.holders(c, 'BB', 1));
+  assert.strictEqual(v.kind, 'free');
+});
+test('verdict: held only by a repeater with no known distance is not judged (never free)', () => {
+  const c = PP.classify(list, { position: HERE, hops: null, reachKm: 50 });
+  const v = PP.verdict(PP.holders(c, 'AA33', 2));
+  assert.strictEqual(v.kind, 'unjudged');
+  assert.strictEqual(v.count, 1);
+  // and the generator agrees: AA33 is blocked
+  assert.ok(PP.blocked(c, 2).has('AA33'));
+});
+test('verdict: a picked node with no position: a repeater not heard is not judged', () => {
+  const c = PP.classify(list, { position: null, hops: new Map([[near1.public_key, 1]]), reachKm: 50 });
+  assert.strictEqual(PP.verdict(PP.holders(c, 'BB', 1)).kind, 'unjudged');
+  assert.strictEqual(PP.verdict(PP.holders(c, 'AA00', 2)).kind, 'taken');
+});
+test('verdict: no holder at all is free', () => {
+  const c = PP.classify(list, { position: HERE, hops: null, reachKm: 50 });
+  assert.strictEqual(PP.verdict(PP.holders(c, '77', 1)).kind, 'free');
+});
+
+console.log('\n=== round 2: the reach limit ===');
+test('a repeater exactly at the reach is in reach (<=, not <)', () => {
+  const km = W.GeoDistance.haversineKm(HERE.lat, HERE.lon, near1.lat, near1.lon);
+  const c = PP.classify([near1], { position: HERE, hops: null, reachKm: km });
+  assert.strictEqual(c.reach.length, 1);
+  assert.strictEqual(c.reach[0].byDistance, true);
+});
+test('distanceText: an outside row never shows the reach itself', () => {
+  const fmt = W.GeoDistance.formatKm;
+  assert.strictEqual(PP.distanceText(11.12, 11, fmt), '11.1 km');
+  assert.strictEqual(PP.distanceText(11.04, 11, fmt), '11.04 km');
+  assert.strictEqual(PP.distanceText(5.04, 5, fmt), '5.04 km');
+  assert.strictEqual(PP.distanceText(1.0004, 1, fmt), 'just over 1 km');
+  assert.strictEqual(PP.distanceText(222.4, 50, fmt), '222 km');
+  assert.strictEqual(PP.distanceText(11.6, 11, fmt), '12 km');
+});
+test('distanceText: an in-reach row keeps the plain distance', () => {
+  const fmt = W.GeoDistance.formatKm;
+  assert.strictEqual(PP.distanceText(10.96, 11, fmt), '11 km');
+  assert.strictEqual(PP.distanceText(3.21, 11, fmt), '3.2 km');
+});
+test('the AA row 11.1 km away with reach 11 is outside and says 11.1 km', () => {
+  const c = PP.classify([near1], { position: HERE, hops: null, reachKm: 11 });
+  assert.strictEqual(c.far.length, 1);
+  assert.strictEqual(PP.distanceText(c.far[0].km, 11, W.GeoDistance.formatKm), '11.1 km');
+});
+
+console.log('\n=== round 2: the picked node itself ===');
+test('the picked node is in reach as itself, also with no position', () => {
+  const self = rep('AA44', null, null, 'picked-nopos', '5');
+  const c = PP.classify([self, far2], { position: null, hops: new Map(), reachKm: 50, selfKey: self.public_key.toUpperCase() });
+  assert.strictEqual(c.reach.length, 1);
+  assert.strictEqual(c.reach[0].self, true);
+  assert.strictEqual(c.unknown.length, 1);
+});
+test('the picked node with a position is in reach as itself (not by distance only)', () => {
+  const c = PP.classify(list, { position: HERE, hops: null, reachKm: 5, selfKey: near1.public_key });
+  const r = c.reach.find(x => x.node === near1);
+  assert.ok(r && r.self === true);
+});
+
+console.log('\n=== round 2: would a smaller reach help? ===');
+test('smallerReachHelps: yes when a distance-counted repeater blocks the last free prefixes', () => {
+  const nodes = [];
+  for (let i = 1; i < 255; i++) nodes.push(rep(i.toString(16).toUpperCase().padStart(2, '0'), 56.3, 10.0, 'n' + i));
+  const c = PP.classify(nodes, { position: HERE, hops: null, reachKm: 50 });
+  assert.strictEqual(PP.generate(1, PP.blocked(c, 1), Math.random).prefix, null);
+  assert.strictEqual(PP.smallerReachHelps(c, 1), true);
+});
+test('smallerReachHelps: no when only repeaters with no known distance block', () => {
+  const nodes = [];
+  for (let i = 1; i < 255; i++) nodes.push(rep(i.toString(16).toUpperCase().padStart(2, '0'), null, null, 'n' + i));
+  const c = PP.classify(nodes, { position: HERE, hops: null, reachKm: 50 });
+  assert.strictEqual(PP.smallerReachHelps(c, 1), false);
+});
+test('smallerReachHelps: no when only heard neighbours block', () => {
+  const nodes = [], hops = new Map();
+  for (let i = 1; i < 255; i++) {
+    const n = rep(i.toString(16).toUpperCase().padStart(2, '0'), 59.0, 10.0, 'n' + i);
+    nodes.push(n); hops.set(n.public_key, 1);
+  }
+  const c = PP.classify(nodes, { position: HERE, hops: hops, reachKm: 50 });
+  assert.strictEqual(PP.smallerReachHelps(c, 1), false);
+});
+
 console.log('\n=== performance ===');
 test('classify + blocked + summary on 3000 repeaters and 20000 edges stays under 100 ms', () => {
   const nodes = [];

@@ -653,7 +653,7 @@ Helps you pick a hash prefix for a new repeater, or check an existing one. It an
 
 ### Near a place
 
-Only the repeaters that hear the same senders matter: a prefix shared with a repeater 300 km away costs nothing on the air, one shared with the repeater on the next roof does. **Near a place** (optional) checks and generates against the repeaters within reach of a place, not against every repeater.
+Only the repeaters that hear the same senders matter: a prefix shared with a repeater 300 km away costs nothing on the air, one shared with the repeater on the next roof does. **Near a place** (optional, the last card of the tab, under the generator) checks and generates against the repeaters within reach of a place, not against every repeater.
 
 - **Node:** type a name or the start of a key and pick the node to stand next to. The list comes from the nodes the tab already has, so picking sends nothing to the server.
 - **Reach (km):** the distance that counts as near. The default is this site's hop distance limit (200 km unless the site sets another). Press Enter or leave the field to apply it.
@@ -663,15 +663,16 @@ A repeater counts as **in reach** when it is within the reach of the node, or wi
 
 With a place:
 
-- A summary shows how many first bytes (of the 254 that are not reserved) are free near the place, next to how many are free across all repeaters the filters leave in. It also counts the repeaters in reach, outside reach and with no position known.
-- **Check a Prefix** lists every repeater that uses the prefix, in three groups: **Within reach**, **Outside reach, nearest first**, and **No position known**. The prefix is **Free near here** when none is within reach.
-- **Generate Available Prefix** offers a 1-, 2- or 3-byte prefix that no repeater in reach uses, and lists the repeaters further away that use it. 00 and FF are still never offered.
+- The card shows how many first bytes (of the 254 usable ones: 00 and FF are left out) are free near the place, next to how many are free across all repeaters the filters leave in. **How it is judged** opens the rules in use and the counts of repeaters in reach, outside reach and with no position known.
+- **Check a Prefix** says that it checked near the place, and lists every repeater that uses the prefix, in three groups: **Within reach**, **Outside reach, nearest first**, and **No position known**. The prefix is **Free near here** when no repeater in reach uses it and none with an unknown distance does. When only repeaters with no known distance use it, it says **Not judged** instead. A distance right at the limit is shown with a decimal, so a repeater outside a reach of 11 km reads 11.1 km, not 11 km.
+- **Generate Available Prefix** offers a 1-, 2- or 3-byte prefix that no repeater in reach uses, and lists the repeaters further away that use it. 00 and FF are still never offered, and the count says how many of the usable prefixes are free near the place. When none is free, it suggests a smaller reach only when that could help.
 - A repeater with no position is never called near or far by distance. It counts as in reach only when it is a heard neighbour. Otherwise it is listed apart, and the generator does not offer its prefix, because its distance is not known.
+- The picked node is part of the place: a picked repeater counts as in reach itself, with or without a position.
 - The Region, Area and Denmark filters still apply: the place is checked against the repeaters inside them. A node the filters leave out cannot be picked.
 - When the picked node has no position, only heard neighbours count: the reach field is off, and the other repeaters are listed as **not judged** (the generator leaves their prefixes out). If the neighbour graph cannot be loaded either, nothing near the node can be judged, and the tool answers as without a place. For a node with a position, a graph that cannot be loaded leaves only distance.
 - A generated prefix that is still free stays on screen when you change the reach or the place.
 
-The place is part of the address: `&near=<public key>` for a node and `&reach=50` for a reach of 50 km. A point can be given as `&at=55.676,12.568`. It is rounded to three decimals (about 100 m) and never sent to the server. The tool has no map to pick a point on yet.
+The place is part of the address: `&near=<public key>` for a node and `&reach=50` for a reach of 50 km. A point can be given as `&at=55.676,12.568`. It is rounded to three decimals (about 100 m) as soon as the tab opens, even if loading then fails, and it is never sent to the server. The tool has no map to pick a point on yet.
 
 You can link straight to a check with `#/analytics?tab=prefix-tool&prefix=A3F1`, or to a generated prefix with `&generate=2`.
 

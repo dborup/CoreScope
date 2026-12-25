@@ -4541,6 +4541,14 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       return { value: inp.value, selection };
     }
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading prefix data…</div>';
+    // #1789: a point in the address is rounded (~100 m) before anything
+    // loads, so no failure below leaves the precise point there.
+    const PP0 = window.PrefixPlace;
+    if (PP0 && /[?&]at=/.test(location.hash)) {
+      const at0 = PP0.serializeState(PP0.parseState(new URLSearchParams(location.hash.split('?')[1] || '')))
+        .filter(kv => kv[0] === 'at');
+      history.replaceState(null, '', PP0.withParams(location.hash, at0));
+    }
 
     const rq = RegionFilter.regionQueryString() + _nodeScopeQs();
     const regionLabel = rq ? (new URLSearchParams(rq.slice(1)).get('region') || '') : '';
@@ -4816,7 +4824,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
           </div>
         </div>
       </div>
-${placeCard}
+
       <div class="analytics-card" id="ptChecker">
         <h3 style="margin-top:0">Check a Prefix</h3>
         <p class="text-muted" style="margin-top:0;font-size:0.9em">Enter a 1-byte (2 hex chars), 2-byte (4 hex chars), or 3-byte (6 hex chars) prefix — or paste a full public key.</p>
@@ -4831,7 +4839,7 @@ ${placeCard}
 
       <div class="analytics-card" id="ptGenerator">
         <h3 style="margin-top:0">Generate Available Prefix</h3>
-        <p class="text-muted" style="margin-top:0;font-size:0.9em">Find a prefix with zero current collisions.</p>
+        <p class="text-muted" id="ptGenIntro" style="margin-top:0;font-size:0.9em">Find a prefix with zero current collisions.</p>
         <p class="text-muted" style="margin:4px 0 10px;font-size:0.82em">
           <span aria-hidden="true"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-prohibit"/></svg></span>
           <strong>0x00 and 0xFF excluded</strong> as a first byte — the MeshCore firmware keygen routine re-rolls identities whose <code>pub_key[0]</code> is <code>00</code> or <code>FF</code>, so by convention you should not see those prefixes on real nodes (see
@@ -4859,7 +4867,8 @@ ${placeCard}
             Read the MeshCore FAQ on multi-byte support →
           </a>
         </div>
-      </div>`;
+      </div>
+${placeCard}`;
 
     // --- Helpers ---
     // extra: constant-text HTML after the entry (#1789: distance, reason).
@@ -4899,18 +4908,27 @@ ${placeCard}
       } else {
         ctx = { node: null, position: place.at, hops: null, reachKm };
       }
+      ctx.selfKey = ctx.node ? ctx.node.public_key : null;
       ctx.classified = PP.classify(nodes, ctx);
       placeCtx = ctx;
       return ctx;
     }
 
+    // The place in words (escaped): the node's name, or the rounded point.
+    function placeWhere(ctx) {
+      return ctx.node
+        ? `<strong>${esc(ctx.node.name || ctx.node.public_key.slice(0, 12))}</strong>`
+        : `a point on the map (${ctx.position.lat.toFixed(3)}, ${ctx.position.lon.toFixed(3)})`;
+    }
+
     // Why a repeater counts as in reach, or how far it is. Constant text.
     function placeReason(r, ctx) {
-      if (ctx.node && r.node === ctx.node) return ' <span class="text-muted" style="font-size:0.8em" data-pt-reason="picked">· the picked node</span>';
+      if (r.self) return ' <span class="text-muted" style="font-size:0.8em" data-pt-reason="picked">· the picked node</span>';
       const parts = [];
       if (r.byDistance) parts.push(`within ${ctx.reachKm} km (${fmtKm(r.km)})`);
       if (r.byNeighbours) parts.push(`heard neighbour, ${r.hops} hop${r.hops !== 1 ? 's' : ''}`);
-      if (!r.byDistance && r.km != null) parts.push(fmtKm(r.km));
+      // An outside row never shows the reach itself (11.1 km, not 11 km).
+      if (!r.byDistance && r.km != null) parts.push(PP.distanceText(r.km, ctx.reachKm, fmtKm));
       if (!parts.length) return '';
       return ` <span class="text-muted" style="font-size:0.8em" data-pt-reason="${r.byDistance ? 'distance' : ''}${r.byDistance && r.byNeighbours ? '+' : ''}${r.byNeighbours ? 'neighbours' : ''}">· ${parts.join(' · ')}</span>`;
     }
@@ -4938,6 +4956,8 @@ ${placeCard}
       const clearBtn = document.getElementById('ptPlaceClear');
       if (clearBtn) clearBtn.hidden = !(place.near || place.at);
       const ctx = activePlace();
+      const genIntro = document.getElementById('ptGenIntro');
+      if (genIntro) genIntro.textContent = ctx ? 'Find a prefix no repeater within reach of the place uses.' : 'Find a prefix with zero current collisions.';
       const reachInput = document.getElementById('ptReachInput');
       if (reachInput) reachInput.disabled = !!(ctx && ctx.node && !ctx.position);
       const announce = document.getElementById('ptPlaceAnnounce');
@@ -4956,9 +4976,7 @@ ${placeCard}
         return;
       }
       const s = PP.summary(ctx.classified, nodes);
-      const where = ctx.node
-        ? `<strong>${esc(ctx.node.name || ctx.node.public_key.slice(0, 12))}</strong>`
-        : `a point on the map (${ctx.position.lat.toFixed(3)}, ${ctx.position.lon.toFixed(3)})`;
+      const where = placeWhere(ctx);
       const rules = [];
       if (ctx.position) rules.push(`within ${ctx.reachKm} km of it`);
       if (ctx.node && graphState === 'ok') rules.push('heard within two hops of it in the neighbour graph');
@@ -4970,15 +4988,21 @@ ${placeCard}
       const unknownWords = ctx.position
         ? 'with no position known (counted as neither; the generator leaves their prefixes out)'
         : 'not judged (the picked node has no position; the generator leaves their prefixes out)';
+      // The two numbers and the radio line; the rest in "How it is judged"
+      // (kept open across redraws once the reader opened it).
+      const howOpen = !!st.querySelector('details.pt-place-how[open]');
       st.innerHTML = `
-        <p style="margin:0 0 6px">Near ${where}. A repeater counts as in reach when it is ${rules.join(', or ')}.${rq ? ' Repeaters the filters leave out are not checked.' : ''}</p>
-        ${notes.map(t => `<p class="text-muted" style="margin:0 0 6px">${t}</p>`).join('')}
         <div style="display:flex;gap:8px 16px;flex-wrap:wrap;margin:0 0 6px">
           <span data-pt-free-here="${s.freeHere}"><strong>${s.freeHere}</strong> of ${s.freeTotal} first bytes free near here</span>
           <span data-pt-free-network="${s.freeNetwork}" class="text-muted"><strong>${s.freeNetwork}</strong> of ${s.freeTotal} free across ${scopeWords}</span>
         </div>
-        <p class="text-muted" style="margin:0 0 6px" data-pt-counts="${s.reachCount},${s.farCount},${s.unknownCount}">${s.reachCount} in reach · ${s.farCount} outside reach · ${s.unknownCount} ${unknownWords}</p>
-        <p class="text-muted" style="margin:0;font-size:0.9em">"In reach" is distance or heard neighbours, not a radio calculation: a repeater inside it may not hear the place, and one outside it may.</p>`;
+        <p class="text-muted" style="margin:0 0 6px;font-size:0.9em">"In reach" is distance or heard neighbours, not a radio calculation: a repeater inside it may not hear the place, and one outside it may.</p>
+        <details class="pt-place-how"${howOpen ? ' open' : ''}>
+          <summary style="cursor:pointer">How it is judged</summary>
+          <p style="margin:6px 0">Near ${where}. A repeater counts as in reach when it is ${rules.join(', or ')}.${rq ? ' Repeaters the filters leave out are not checked.' : ''}</p>
+          ${notes.map(t => `<p class="text-muted" style="margin:0 0 6px">${t}</p>`).join('')}
+          <p class="text-muted" style="margin:0" data-pt-counts="${s.reachCount},${s.farCount},${s.unknownCount}">${s.reachCount} in reach · ${s.farCount} outside reach · ${s.unknownCount} ${unknownWords}</p>
+        </details>`;
       // One short line for screen readers, only when it changes.
       const said = `${s.freeHere} of ${s.freeTotal} first bytes free near here, ${s.reachCount} repeaters in reach.`;
       if (announce && announce.textContent !== said) announce.textContent = said;
@@ -5062,6 +5086,11 @@ ${placeCard}
       }
 
       const ctx = activePlace();
+      // The place card sits under the generator: say here that this answer
+      // is by place.
+      if (ctx) {
+        html += `<p class="text-muted" data-pt-checked-near style="font-size:0.85em;margin:0 0 10px">Checked near ${placeWhere(ctx)}${ctx.position ? `, reach ${ctx.reachKm} km` : ', by heard neighbours'}: change it under <em>Near a place</em> below.</p>`;
+      }
       tiers.forEach(({ b, prefix }) => {
         if (ctx) {
           // #1789: by place. Every holder is listed; only those in reach
@@ -5069,11 +5098,18 @@ ${placeCard}
           const h = PP.holders(ctx.classified, prefix, b, isFullKey ? input : null);
           const n = h.reach.length;
           const total = n + h.far.length + h.unknown.length;
-          const badge = n === 0
-            ? '<span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Free near here</span>'
-            : `<span style="font-weight:600"><svg class="ph-icon" aria-hidden="true" style="color:var(--status-red)"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> ${n} repeater${n !== 1 ? 's' : ''} in reach use${n === 1 ? 's' : ''} it</span>`;
+          // Free only when no repeater in reach and none with an unknown
+          // distance uses it (the generator's rule); a repeater with no
+          // known distance makes it "not judged", never green.
+          const v = PP.verdict(h);
+          const plural = (k, one, many) => (k === 1 ? one : many);
+          const badge = v.kind === 'free'
+            ? '<span data-pt-badge="free" style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Free near here</span>'
+            : v.kind === 'unjudged'
+              ? `<span data-pt-badge="unjudged" style="font-weight:600"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Not judged: ${v.count} ${plural(v.count, 'repeater', 'repeaters')} with no known distance ${plural(v.count, 'uses', 'use')} it</span>`
+              : `<span data-pt-badge="taken" style="font-weight:600"><svg class="ph-icon" aria-hidden="true" style="color:var(--status-red)"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> ${n} ${plural(n, 'repeater', 'repeaters')} in reach ${plural(n, 'uses', 'use')} it</span>`;
           html += `
-          <div data-pt-place-tier="${b}" data-pt-in-reach="${n}" style="margin-bottom:10px;padding:10px 14px;border:1px solid var(--border);border-radius:6px;background:var(--bg-secondary,var(--bg))">
+          <div data-pt-place-tier="${b}" data-pt-in-reach="${n}" data-pt-verdict="${v.kind}" style="margin-bottom:10px;padding:10px 14px;border:1px solid var(--border);border-radius:6px;background:var(--bg-secondary,var(--bg))">
             <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
               <code class="mono" style="font-weight:700">${prefix}</code>
               <span class="text-muted" style="font-size:0.82em">${b}-byte</span>
@@ -5196,7 +5232,12 @@ ${placeCard}
       const g = keep ? { prefix: keep, available: PP.availableCount(b, blockedSet) } : PP.generate(b, blockedSet, Math.random);
       if (!g.prefix) {
         const next = b < 3 ? (b + 1) + '-byte' : 'a different size';
-        genResultEl.innerHTML = `<p style="color:var(--status-red);margin:0">No ${b}-byte prefix is free of the repeaters within reach. Try ${next}, or a smaller reach.</p>`;
+        // A smaller reach is offered only when it could free a prefix: never
+        // with the reach field off, nor when heard neighbours or repeaters
+        // with no known distance block them all.
+        const smaller = ctx.position && PP.smallerReachHelps(ctx.classified, b) ? ', or a smaller reach' : '';
+        const unknownToo = ctx.classified.unknown.length ? ' or with no known distance' : '';
+        genResultEl.innerHTML = `<p style="color:var(--status-red);margin:0">No ${b}-byte prefix is free of the repeaters within reach${unknownToo}. Try ${next}${smaller}.</p>`;
         return;
       }
       const h = PP.holders(ctx.classified, g.prefix, b);
@@ -5209,7 +5250,7 @@ ${placeCard}
             <code class="mono" style="font-size:1.3em;font-weight:700;color:var(--status-green-text)">${g.prefix}</code>
             <span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No repeater in reach of the place uses this prefix</span>
           </div>
-          <div class="text-muted" style="font-size:0.85em;margin-top:6px">${g.available.toLocaleString()} of ${spaceSizes[b].toLocaleString()} ${b}-byte prefixes are free near here.</div>
+          <div class="text-muted" style="font-size:0.85em;margin-top:6px">${g.available.toLocaleString()} of ${(spaceSizes[b] - (window.PrefixReserved ? PrefixReserved.reservedCount(b) : 0)).toLocaleString()} usable ${b}-byte prefixes are free near here (first bytes 00 and FF are left out).</div>
           ${far}
           <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <button id="ptRegenBtn" style="padding:5px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Try another</button>

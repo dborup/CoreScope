@@ -10078,4 +10078,5 @@ a.node-badge { min-height: 24px; }
 @media (pointer: coarse) {
   .pt-place .pt-place-input, .pt-place .pt-place-btn { min-height: 44px; }
   .pt-place .node-filter-option { min-height: 44px; display: flex; align-items: center; }
+  .pt-place .pt-place-how > summary { min-height: 44px; display: flex; align-items: center; }
 }

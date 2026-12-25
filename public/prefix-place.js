@@ -167,9 +167,11 @@
     return String(a.node.name || a.node.public_key).localeCompare(String(b.node.name || b.node.public_key));
   }
 
-  /* classify(repeaters, { position, hops, reachKm })
+  /* classify(repeaters, { position, hops, reachKm, selfKey })
    *   position  { lat, lon } of the place, or null (a node without one)
    *   hops      Map(lower key -> 1|2) from twoHopNeighbours, or null
+   *   selfKey   the picked node's key, or null: that repeater is the place
+   *             itself, so it is in reach (row.self), position or not
    * -> { reach: [row], far: [row], unknown: [row] }, every repeater in
    *    exactly one (unknown: no distance, because the repeater or the
    *    place has no position, and not a heard neighbour); row = { node, key (upper), km|null, hops|null,
@@ -179,6 +181,7 @@
     var pos = opts && opts.position && hasPosition(opts.position) ? opts.position : null;
     var hops = (opts && opts.hops) || null;
     var reachKm = opts && opts.reachKm;
+    var selfKey = opts && opts.selfKey ? String(opts.selfKey).toUpperCase() : null;
     var G = geo();
     var out = { reach: [], far: [], unknown: [] };
     (repeaters || []).forEach(function (n) {
@@ -192,8 +195,9 @@
         hops: h != null ? h : null,
         byDistance: km != null && km <= reachKm,
         byNeighbours: h != null,
+        self: selfKey !== null && key.toUpperCase() === selfKey,
       };
-      if (row.byDistance || row.byNeighbours) out.reach.push(row);
+      if (row.self || row.byDistance || row.byNeighbours) out.reach.push(row);
       else if (km != null) out.far.push(row);
       else out.unknown.push(row);
     });
@@ -215,6 +219,42 @@
       far: classified.far.filter(keep),
       unknown: classified.unknown.filter(keep),
     };
+  }
+
+  // The Check verdict for the holders of one prefix (holders()): taken
+  // when a repeater in reach uses it; else not judged when one with no
+  // known distance does (the generator treats it as taken too, so it is
+  // never called free); else free here.
+  // -> { kind: 'taken' | 'unjudged' | 'free', count }
+  function verdict(h) {
+    if (h.reach.length) return { kind: 'taken', count: h.reach.length };
+    if (h.unknown.length) return { kind: 'unjudged', count: h.unknown.length };
+    return { kind: 'free', count: 0 };
+  }
+
+  // A row's distance as text. An outside row (km > reachKm) never shows the
+  // reach itself: "11 km" under "Outside reach" with a reach of 11 would
+  // contradict its group, so decimals are added until the text differs.
+  // fmt: GeoDistance.formatKm.
+  function distanceText(km, reachKm, fmt) {
+    var plain = fmt(km);
+    if (!(km > reachKm) || parseFloat(plain) !== reachKm) return plain;
+    for (var d = 1; d <= 3; d++) {
+      var t = km.toFixed(d);
+      if (Number(t) !== reachKm) return t + ' km';
+    }
+    return 'just over ' + reachKm + ' km';
+  }
+
+  // Would a smaller reach free a prefix of `bytes` bytes? Only when some
+  // prefix is blocked by distance alone: the picked node itself, heard
+  // neighbours and repeaters with no known distance stay at any reach.
+  function smallerReachHelps(classified, bytes) {
+    var w = bytes * 2;
+    var stay = new Set();
+    classified.unknown.forEach(function (r) { stay.add(r.key.slice(0, w)); });
+    classified.reach.forEach(function (r) { if (!r.byDistance || r.self || r.byNeighbours) stay.add(r.key.slice(0, w)); });
+    return availableCount(bytes, stay) > 0;
   }
 
   // The prefixes of `bytes` bytes the generator must not offer at this
@@ -297,6 +337,9 @@
     classify: classify,
     holders: holders,
     blocked: blocked,
+    verdict: verdict,
+    distanceText: distanceText,
+    smallerReachHelps: smallerReachHelps,
     availableCount: availableCount,
     generate: generate,
     freeFirstBytes: freeFirstBytes,
