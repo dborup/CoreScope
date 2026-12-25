@@ -112,7 +112,7 @@ each one is:
 |---|---|---|
 | U1 | Scout has downlink on by default, on MeshView's slot. Installing Scout is the owner's consent, and the switches on the device withdraw it (§8). | Decided; built in the Scout firmware. The flash page with the terms is not built. |
 | U2 | A Scout's status says its role, on MeshView's connection only (§6). | Decided; built in the Scout firmware. CoreScope reads the role (built). |
-| U3 | A second kind of command: MeshView asks a Scout to update its firmware. The message names no address, file, version or channel (§3, §5, §6). | Decided: MeshView may ask, through MeshView's connection only. The message and its answers are proposed and built in the Scout firmware. CoreScope does not send it (not built). |
+| U3 | A second kind of command: MeshView asks a Scout to update its firmware. The message names no address, file, version or channel (§3, §5, §6). | Decided: MeshView may ask, through MeshView's connection only. The message and its answers are proposed and built in the Scout firmware. CoreScope sends it in a small form, off by default (§9). |
 | U4 | A second switch on the device, for updates through MeshView. The two switches are independent, so a Scout can stay subscribed while downlink is off (§8). | Decided: the second switch, on by default, and that the two are independent. Proposed: that a Scout stays subscribed while downlink is off, and the switch's name. All built in the Scout firmware. |
 | U5 | Who may ask for an update and who sees what (§9), its threats (§13, T17 to T21) and how older parts meet it (§15). | Decided: the operator may ask, for one Scout or all, and an owner for their own; who sees what. Proposed: the link rule, the owner's door and the rest. Not built in CoreScope. |
 
@@ -255,7 +255,7 @@ It comes on the same topic as a packet command:
   on every build.
 - The size limit and the `version` rule are the packet command's. The update message stays inside
   v1 (§15).
-- Proposed for CoreScope (not built): it never sends a message with both, and sends the update
+- Built in CoreScope: it never sends a message with both, and sends the update
   message only to an observer whose status says `update: true` (§6, §9).
 
 ## 4. Packet rules
@@ -341,12 +341,11 @@ on reconnect.
 
 ### The update message (Scout only)
 
-*Status:* all of this part is built in the Scout firmware, except the rule for CoreScope in the
-last bullet, which is proposed and not built. Decided: only MeshView's connection starts an update,
-the Scout sets no limit of its own, it waits for the broker (10 s at most), and it sends no alert on
-the radio. Everything else is proposed: that it is no packet, the order of the checks and their
-reasons, the id memory, how the look and the update run, the second result and the rest of the
-timing.
+*Status:* all of this part is built in the Scout firmware, and the rule for CoreScope in the last
+bullet is built in CoreScope (§9). Decided: only MeshView's connection starts an update, the Scout
+sets no limit of its own, it waits for the broker (10 s at most), and it sends no alert on the
+radio. Everything else is proposed: that it is no packet, the order of the checks and their reasons,
+the id memory, how the look and the update run, the second result and the rest of the timing.
 
 It is no packet. It never meets the packet rules (§4), the budget (§7), the pending packets or the
 Dispatcher, and it is not counted in the packet statistics. It sends nothing on the radio: no alert
@@ -390,8 +389,7 @@ It passes these checks in this order, or is dropped with the first reason that f
   so it stops anything that is not yet flashing.
 - **No automatic retry.** The Scout does not try a failed download again by itself. A retained
   message is ignored.
-- *Proposed for CoreScope (not built):* as for every command, CoreScope is not to send the message
-  again by itself.
+- *Built in CoreScope:* as for every command, CoreScope does not send the message again by itself.
 
 ## 6. Result and status
 
@@ -1967,7 +1965,7 @@ built. T22 to T24 are background telemetry's, as built (§16).
 | T5 | CoreScope is compromised | It can send allowed packets within the devices' budgets, toward any target. It can also start updates on every Scout that takes them, within T17. It never has a node password or an admin key, and its one client key is MeshView's telemetry key (T24). It serves the pages that work with passwords and admin keys, though, the admin console's included, so those pages must be trusted, as for sign-in today. In phase 2 it can serve the console a script that takes the admin passkey's PRF result when the user unlocks, and with it every node key of that passkey (T14). |
 | T6 | A malicious observer | It sees only what it would hear on air. The browser trusts checked answers (§10), not results. |
 | T7 | A password leaks | A login carrying a password goes on air and becomes public: other observers upload it, the sending one does too with `mqtt.tx on`, and CoreScope stores and shows raw packets within retention. Its secrecy rests on static ECDH between the client key and the repeater's long-term key, so **either** private key plus a recorded packet reveals the password. Throwing the client key away gives no forward secrecy if the repeater's key leaks later. Answers: phase 1 sends no passwords; phase 2 sends none: the owner enrolls the browser's key with `setperm` from their own client, and the console refuses commands that set or show a password (§11); change the admin password if the repeater's private key is ever exposed. Firmware backups contain it. |
-| T8 | Privacy: who administers what | The audit log (§9) is rows in the database, with no route or page: the operator reads it from the database. It is kept for `logDays` (default 30, 1 to 3650). Commands carry no identity. Whether an account is shown its own entries is open (§16). Updates asked of a Scout (§9; decided, not built): only the operator sees who asked; a Scout's owner sees only the result of an update they asked for. |
+| T8 | Privacy: who administers what | The audit log (§9) is rows in the database. Its only route is the operator's list of update rows (§9); the rest the operator reads from the database. It is kept for `logDays` (default 30, 1 to 3650). Commands carry no identity. Whether an account is shown its own entries is open (§16). Updates asked of a Scout (§9): only the operator sees who asked; a site admin sees only its own requests; a Scout's owner is to see only the result of an update they asked for (not built). |
 | T9 | Admin entries pile up on a repeater | §11: one key per admin passkey and node, reused, so a replay can bring back only that key; the access list read when the owner checks and after each removal (since 2026-12-10 no longer before every session's commands, §0 Q5), with unknown entries flagged; removal confirmed only by that list; a move removes the old passkey's key only once the new one shows as admin |
 | T10 | Flood amplification | Floods only for `ANON_REQ`, at 4× budget cost, and once per 10 minutes per account and target |
 | T11 | An observer with downlink on loses its uploads on an older broker | Refusal detection (§8). Proposed: a Scout has downlink on by default, so the broker MeshView's slot points at has the rules first (§9). |
