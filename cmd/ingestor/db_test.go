@@ -749,11 +749,12 @@ func TestInsertTransmissionLateEarlierCopyKeepsFirstSeen1725(t *testing.T) {
 	defer s.Close()
 
 	base := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
-	first, second := base.Add(10*time.Minute), base.Add(8*time.Minute)
+	// Two steps back, a small one and a large one: neither lowers the time.
+	first, small, second := base.Add(10*time.Minute), base.Add(10*time.Minute-2*time.Second), base.Add(8*time.Minute)
 	for _, c := range []struct {
 		observer string
 		at       time.Time
-	}{{"obs-first", first}, {"obs-late", second}} {
+	}{{"obs-first", first}, {"obs-small-step", small}, {"obs-late", second}} {
 		if _, err := s.InsertTransmission(&PacketData{
 			RawHex:     "0A00D69F",
 			Timestamp:  c.at.Format(time.RFC3339),
@@ -786,8 +787,8 @@ func TestInsertTransmissionLateEarlierCopyKeepsFirstSeen1725(t *testing.T) {
 		obsTimes = append(obsTimes, ts)
 	}
 	rows.Close()
-	if len(obsTimes) != 2 || obsTimes[0] != first.Unix() || obsTimes[1] != second.Unix() {
-		t.Errorf("observation times = %v, want [%d %d]: each copy keeps its own time", obsTimes, first.Unix(), second.Unix())
+	if len(obsTimes) != 3 || obsTimes[0] != first.Unix() || obsTimes[1] != small.Unix() || obsTimes[2] != second.Unix() {
+		t.Errorf("observation times = %v, want [%d %d %d]: each copy keeps its own time", obsTimes, first.Unix(), small.Unix(), second.Unix())
 	}
 	if low := s.takeFirstSeenLow(); low != first.Format(time.RFC3339) {
 		t.Errorf("prune low-water mark = %q, want %s: only the written first_seen counts", low, first.Format(time.RFC3339))
