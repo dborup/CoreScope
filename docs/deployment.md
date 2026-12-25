@@ -610,11 +610,11 @@ hidden. (The ingestor also stops on a file it cannot decode, but it does not rea
 is logged as, e.g.:
 
 ```
-[config] fatal: config /app/config.json: wrong JSON type for field retention.packetDays at byte offset 412; the server does not start on a config.json it cannot use; fix the file and start again
+[config] fatal: config /app/config.json: wrong JSON type for field retention.packetDays at line 23, column 22 (byte offset 412); the server does not start on a config.json it cannot use; fix the file and start again
 ```
 
-The line names the file and the offending field or byte offset, never a
-value, so it is safe to paste into an issue. Unknown keys are still accepted.
+The line names the file, the offending field and where it is (line,
+column and byte offset), never a value, so it is safe to paste into an issue. Unknown keys are still accepted.
 No `config.json` at all still starts on the built-in defaults, and so does a
 file that holds only `{}`; an empty (0-byte) file stops the start.
 
