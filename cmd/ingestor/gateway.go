@@ -705,7 +705,9 @@ func (s *Store) ApplyGatewayResult(ctx context.Context, observer, source string,
 	// row holds what came through downlink_source, so a result through
 	// another source leaves it alone, as a status through another source
 	// does. The budget is advisory (the device keeps its own window), and
-	// the next status replaces it.
+	// the next status replaces it. If this process's clock steps back,
+	// later commands get an earlier published_at, so their results leave
+	// the budget until the next status starts afresh.
 	up, low := observerIDs(observer)
 	_, err = s.db.ExecContext(ctx, `UPDATE observers SET downlink_left_ms = ?, downlink_result_published_at = c.published_at
 		FROM (SELECT published_at FROM gateway_log WHERE id = ?) AS c
