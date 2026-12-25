@@ -230,6 +230,13 @@
 
   function AL() { return root.AccountLinks; }
 
+  // safe: a page callback that cannot throw into the flow. A UI bug in
+  // onStep must never skip the restore (review F3).
+  function safe(fn) {
+    if (typeof fn !== 'function') return noop;
+    return function (a, b) { try { fn(a, b); } catch (e) { /* page code; the flow goes on */ } };
+  }
+
   // waitSeconds: the configured wait for MeshView, bounded 60–900 s
   // (accounts.oneClickVerified.waitSeconds, M3); 180 when unset or bad.
   function waitSeconds(v) {
@@ -403,7 +410,7 @@
     }
     step('advert', 'done');
     step('wait', 'active');
-    var w = await waitLinked(d.api, cx.requestId, cx.pk, cx.clock, waitSeconds(d.waitSeconds) * 1000, d.onCountdown || noop);
+    var w = await waitLinked(d.api, cx.requestId, cx.pk, cx.clock, waitSeconds(d.waitSeconds) * 1000, safe(d.onCountdown));
     if (w === 'linked') { step('wait', 'done'); return { outcome: 'verified' }; }
     step('wait', 'failed');
     if (w === 'timeout') return { outcome: 'not-heard', fallback: { perms: cx.login.perms, fwLevel: cx.login.fwLevel } };
@@ -453,7 +460,7 @@
   }
 
   async function runVerifiedLink(d) {
-    var step = d.onStep || noop, warn = d.onWarn || noop;
+    var step = safe(d.onStep), warn = safe(d.onWarn);
     var prior = restoreRecord(storageOf(d), d.node.pubkey);
     if (prior) { takePassword(d); return pendingResult(prior); }
     var li = await loginStep(d, step, warn);
@@ -479,7 +486,7 @@
   // restoreNow: "Restore now" from the warning. It logs in again (a new
   // password tap) and runs only the restore, from the record.
   async function restoreNow(d) {
-    var step = d.onStep || noop, warn = d.onWarn || noop;
+    var step = safe(d.onStep), warn = safe(d.onWarn);
     var st = storageOf(d);
     var pk = String(d.node.pubkey).toLowerCase();
     var rec = restoreRecord(st, pk);

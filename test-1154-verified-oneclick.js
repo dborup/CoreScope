@@ -553,6 +553,30 @@ test('storage that throws (private mode): the flow still runs and restores; the 
   assert.deepStrictEqual(plain(O.restoreRecords(fakeStorage({ throws: true }))), []);
 });
 
+test('page callbacks that throw (review F3) never skip the restore: onStep at restore:active, on every step, onCountdown, onWarn', async () => {
+  const boom = () => { throw new Error('UI bug'); };
+  const cases = [
+    { name: 'onStep at restore:active', apply: (s) => { const o = s.deps.onStep; s.deps.onStep = (id, st) => { o(id, st); if (id === 'restore' && st === 'active') boom(); }; } },
+    { name: 'onStep always', apply: (s) => { s.deps.onStep = boom; } },
+    { name: 'onCountdown and onWarn', apply: (s) => { s.deps.onCountdown = boom; s.deps.onWarn = boom; s.deps.password = 'x'.repeat(16); }, expectLogin: 'x'.repeat(16) },
+  ];
+  for (const c of cases) {
+    const s = setup({ api: { hearMs: 12000 } });
+    c.apply(s);
+    const r = await s.clock.run(O.runVerifiedLink(s.deps));
+    assert.deepStrictEqual([r.outcome, r.restored, s.node.name], ['verified', true, 'Hilltop'], c.name);
+    assert.deepStrictEqual(lines(s), HAPPY, c.name);
+    assert.ok(!s.storage.map.has(KEY), c.name);
+    assert.strictEqual(s.session.logouts, 1, c.name);
+  }
+  const st = fakeStorage();
+  st.map.set(KEY, JSON.stringify([{ pubkey: NODE, originalName: 'Hilltop', startedAt: T0 }]));
+  const s = setup({ storage: st, node: { name: 'Hilltop ' + CODE } });
+  s.deps.onStep = boom;
+  const r = await s.clock.run(O.restoreNow(s.deps));
+  assert.deepStrictEqual([r.outcome, s.node.name], ['restored', 'Hilltop'], 'Restore now');
+});
+
 test('a logout that throws does not lose the result', async () => {
   const s = setup({ session: { logoutThrows: true } });
   const r = await s.clock.run(O.runVerifiedLink(s.deps));
