@@ -268,6 +268,11 @@ type Server struct {
 	stationAnalyticsAt    time.Time
 	stationAnalyticsGen   visibilityGen
 
+	// The per-area power join (#1037, dagi_power.go): dagiPowerTTL, rebuilt
+	// on a visibility, claim-epoch or area-pass change.
+	dagiPowerMu    sync.Mutex
+	dagiPowerCache *dagiPowerSnapshot
+
 	// The cached /api/analytics/owners pass (#1114 M1): ownerAnalyticsTTL,
 	// rebuilt on a visibility or claim-snapshot change (ownerAnalyticsKey).
 	ownerAnalyticsMu    sync.Mutex
@@ -955,6 +960,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ExitNodeHintSet:     s.cfg.exitNodeHintSet(),
 		Dagi:                s.dagiIndex() != nil,
 		DagiGapLinks:        s.dagiGapLinks(),
+		ChannelSuggestions:  s.meshguide != nil,
 		GatewayTelemetry:    s.gatewayTelemetrySvc().enabled,
 		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})

@@ -99,6 +99,9 @@ type AreaCut struct {
 	CutOffHere int          `json:"cutOffHere"` // of them in this area
 	// Areas is what it cuts off per area of the layer, by count, then code.
 	Areas []DagiAreaCount `json:"areas"`
+	// Power is the repeater's power-cut class (#1037 M3), unknown when its
+	// station is not shown; only on an area= answer with station details on.
+	Power string `json:"power,omitempty"`
 }
 
 // AreaNetwork is a component other than the largest.
@@ -305,6 +308,22 @@ func (s *areaLinksSnapshot) cutOffRepeaters(pk string) []string {
 	return out
 }
 
+// cutOffCount is how many repeaters removing the repeater with key pk cuts
+// off the largest network (cutOffRepeaters' length, without the list); 0
+// when it is in a separate network or has no placed link. For #1037 M3.
+func (s *areaLinksSnapshot) cutOffCount(pk string) int {
+	g := s.cutGraph
+	if g == nil {
+		return 0
+	}
+	keys := g.cp.keys
+	i := sort.SearchStrings(keys, pk)
+	if i >= len(keys) || keys[i] != pk || g.cp.comp[i] != g.main {
+		return 0
+	}
+	return g.cp.cutOffCount(int32(i))
+}
+
 // forAreaCuts is the layer's cuts kept to the area: its entry (with or
 // without cuts) and the separate networks with a repeater in it.
 func (s *areaLinksSnapshot) forAreaCuts(l DagiLayer, area DagiArea) AreaCutsResponse {
@@ -345,5 +364,7 @@ func (s *Server) handleAnalyticsDagiCuts(w http.ResponseWriter, r *http.Request)
 		writeJSONBytes(w, snap.layers[l].cutsJSON)
 		return
 	}
-	writeJSON(w, snap.forAreaCuts(l, area))
+	// #1037 M3: the listed cuts' power classes, joined per request (the
+	// claims change apart from the graph).
+	writeJSON(w, withCutPower(snap.forAreaCuts(l, area), s.dagiPower(r.Context(), nil)))
 }

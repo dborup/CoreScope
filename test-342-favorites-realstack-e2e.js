@@ -137,7 +137,9 @@ async function main() {
         await page.goto(base + '/#/nodes', { waitUntil: 'domcontentloaded' });
         for (const k of [K1, K2]) await page.waitForSelector(star(k), { state: 'attached' });
       };
-      return { ctx, page, press, star, pressed, nodes };
+      // The page's next read of the account (GET /api/account).
+      const accountRead = () => page.waitForResponse((res) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/account');
+      return { ctx, page, press, star, pressed, nodes, accountRead };
     };
 
     const A = await open({ width: 375, height: 560 }, true, 'light');
@@ -149,10 +151,17 @@ async function main() {
       await A.page.waitForFunction(() => /^On\./.test(document.querySelector('#acctFavStatus')?.textContent || ''));
       assert.ok(switchOn(), 'the ingestor did not turn it on');
       await A.nodes();
+      // A reads the account once when its star is confirmed and once when
+      // the account page opens. Both must be over before B stars node 2,
+      // or a slow A learns of it here.
+      const confirmed = A.accountRead();
       await A.press(A.star(K1));
       await A.pressed(K1, 'true');
       await waitFor('node 1 on the account', () => rows().includes(K1));
+      await confirmed;
+      const opened = A.accountRead();
       await A.page.goto(base + '/#/account', { waitUntil: 'domcontentloaded' });
+      await opened;
       await A.page.waitForFunction(() => /^1 \//.test(document.querySelector('[data-testid="account-fav-count"]')?.textContent || ''));
     });
 

@@ -27,16 +27,19 @@ func (s *Server) handleKnownChannels(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.meshguide != nil {
 		var keep func(MeshguideAreas) bool
+		var areaName string
 		if r.URL.Query().Has("area") {
 			var err error
-			if keep, err = meshguideAreaFilter(s.dagiIndex(), r.URL.Query().Get("area")); err != nil {
+			if keep, areaName, err = meshguideAreaFilter(s.dagiIndex(), r.URL.Query().Get("area")); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
 		}
 		// Built per request: O(rows + catalogue), a few hundred entries.
+		out := filterSnapshotByRegion(s.withMeshguide(r.Context(), snap, keep), region)
+		out.AreaName = areaName
 		w.Header().Set("Cache-Control", "public, max-age=300")
-		writeJSON(w, filterSnapshotByRegion(s.withMeshguide(r.Context(), snap, keep), region))
+		writeJSON(w, out)
 		return
 	}
 	if snap == nil {

@@ -504,7 +504,7 @@ func main() {
 	mgCtx, stopMeshguide := context.WithCancel(context.Background())
 	defer stopMeshguide()
 	if srv.meshguide = startMeshguideChats(mgCtx, cfg, store); srv.meshguide != nil {
-		log.Printf("[meshguide] channel suggestions on (file %s, checked every %s)", cfg.MeshguideChatsFile(), meshguideCheckInterval)
+		log.Printf("[meshguide] channel suggestions on (file %q, checked every %s)", cfg.MeshguideChatsFile(), meshguideCheckInterval)
 	}
 
 	// Steady-state repeater-enrichment recomputer (issue #1262).

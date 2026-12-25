@@ -44,6 +44,10 @@
  * few observers there, and how many links were left out (not placed,
  * hidden) that may be a second path. A hidden repeater is never named.
  *
+ * #1037 M3: with station details on, each listed repeater also gets its
+ * power class (cuts[].power, analytics-dagi-power.js) and the list a line
+ * "Power source known for N of the M repeaters listed".
+ *
  * Customizer (AGENTS.md rule 8): the rules (5 heard, 120 km, top 5, 3 cut
  * off) are server constants for now (dagi.links config later); the list
  * length is a display value for the customizer later.
@@ -207,15 +211,21 @@
       var e = (Array.isArray(r.areas) && r.areas[0]) || { repeaters: 0, separate: 0, cuts: [] };
       var nm = o.name || name(r.area) || o.code;
       var cuts = Array.isArray(e.cuts) ? e.cuts : [];
+      var P = window.AnalyticsDagiPower; // #1037 M3
+      var withPower = !!(P && P.cutsHavePower(cuts));
       if (cuts.length) {
         var ul = make(doc, 'ul', 'analytics-dagi-cuts-list');
         cuts.forEach(function (c) {
           var li = make(doc, 'li', 'analytics-dagi-cuts-item');
           li.appendChild(nodeLink(doc, c.repeater));
           li.appendChild(make(doc, 'p', 'analytics-dagi-cuts-text', dependsText(c, e, String(o.code), nm, win)));
+          if (P && withPower) li.appendChild(make(doc, 'p', 'analytics-dagi-cuts-power', P.cutPowerText(c)));
           ul.appendChild(li);
         });
         body.appendChild(ul);
+        // #1037 M3: how many of them have a known power source, always
+        // with the per-repeater lines.
+        if (P && withPower) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-power-summary', P.cutsPowerSummary(cuts)));
         var more = (Number(e.cutsTotal) || 0) - cuts.length;
         if (more > 0) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-more', plural(more, 'more repeater', 'more repeaters') + ' like these ' + (more === 1 ? 'is' : 'are') + ' not listed.'));
       }
@@ -431,6 +441,7 @@
   window.AnalyticsDagiLinks = {
     panel: panel,
     areaCard: areaCard,
+    windowText: windowText, // #1037 M3: the owner's hint says the same window
     _test: { windowText: windowText, pairSummary: pairSummary, notPlacedText: notPlacedText, isolatedText: isolatedText,
       regionLine: regionLine, rulesText: rulesText, HEARD_HELP: HEARD_HELP, AREA_NOTE: AREA_NOTE, FAILED: FAILED,
       dependsText: dependsText, separateText: separateText, noCutText: noCutText, cutsCaveat: cutsCaveat, CUTS_FAILED: CUTS_FAILED, FEW_OBSERVERS: FEW_OBSERVERS, FEW_OBSERVERS_NONE: FEW_OBSERVERS_NONE },

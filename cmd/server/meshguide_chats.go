@@ -300,6 +300,9 @@ type MeshguideStatus struct {
 	// meshguideRefusalReasons (never a path or an error text).
 	Refused     int64  `json:"refused,omitempty"`
 	LastRefusal string `json:"lastRefusal,omitempty"`
+	// LastRefusalAt is when LastRefusal happened. It stays after a later
+	// good load, so a reader compares it with LoadedAt (review of M3).
+	LastRefusalAt *time.Time `json:"lastRefusalAt,omitempty"`
 	// Usage describes the last usage pass (M3c); omitted before the first.
 	Usage *MeshguideUsageStatus `json:"usage,omitempty"`
 }
@@ -312,11 +315,12 @@ type meshguideSource struct {
 
 	cur atomic.Pointer[meshguideList]
 
-	mu          sync.Mutex // guards the fields below
-	lastMod     time.Time  // the version last read, accepted or refused
-	lastSize    int64
-	refused     int64
-	lastRefusal string
+	mu            sync.Mutex // guards the fields below
+	lastMod       time.Time  // the version last read, accepted or refused
+	lastSize      int64
+	refused       int64
+	lastRefusal   string
+	lastRefusalAt time.Time
 
 	// annotate adds to a new list before it is stored (the areas, M3b); an
 	// error is logged and the list is stored without.
@@ -353,10 +357,10 @@ func (m *meshguideSource) load() *meshguideList {
 func (m *meshguideSource) refuse(r *meshguideRefusal, mod time.Time, size int64) meshguideCheck {
 	m.mu.Lock()
 	m.refused++
-	m.lastRefusal = r.reason
+	m.lastRefusal, m.lastRefusalAt = r.reason, m.now().UTC()
 	m.lastMod, m.lastSize = mod, size
 	m.mu.Unlock()
-	log.Printf("[meshguide] %s refused, keeping the last good list: %v", m.path, r)
+	log.Printf("[meshguide] %q refused, keeping the last good list: %v", m.path, r)
 	return meshguideRefused
 }
 
@@ -404,14 +408,14 @@ func (m *meshguideSource) check() meshguideCheck {
 	l.FileModifiedAt, l.LoadedAt = mod.UTC(), m.now().UTC()
 	if m.annotate != nil {
 		if err := m.annotate(l); err != nil {
-			log.Printf("[meshguide] %s: no areas for the channels: %v", m.path, err)
+			log.Printf("[meshguide] %q: no areas for the channels: %v", m.path, err)
 		}
 	}
 	m.mu.Lock()
 	m.lastMod, m.lastSize = mod, size
 	m.mu.Unlock()
 	m.cur.Store(l)
-	log.Printf("[meshguide] loaded %s: %d channels (%d rows, %d generated left out, %d rejected)", m.path, len(l.Channels), l.Rows, l.Generated, l.Rejected)
+	log.Printf("[meshguide] loaded %q: %d channels (%d rows, %d generated left out, %d rejected)", m.path, len(l.Channels), l.Rows, l.Generated, l.Rejected)
 	if m.onLoad != nil {
 		m.onLoad(l)
 	}
@@ -427,6 +431,10 @@ func (m *meshguideSource) status() MeshguideStatus {
 	}
 	m.mu.Lock()
 	st.Refused, st.LastRefusal = m.refused, m.lastRefusal
+	if !m.lastRefusalAt.IsZero() {
+		at := m.lastRefusalAt
+		st.LastRefusalAt = &at
+	}
 	m.mu.Unlock()
 	if u := m.usage.Load(); u != nil {
 		st.Usage = u.status()
