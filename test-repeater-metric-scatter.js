@@ -77,6 +77,8 @@ const esc = s => s ? String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').repl
 const windowStub = { ROLE_COLORS: { repeater: '#3b82f6', room: '#a855f7' } };
 // Busiest Repeaters formats estimated airtime with the real ObserverAirtime.
 new Function('window', fs.readFileSync(path.join(__dirname, 'public', 'observer-airtime.js'), 'utf8'))(windowStub);
+// The rows and airtime cells live in busiest-repeaters.js, shared with Analytics › Airtime (#1805).
+new Function('window', fs.readFileSync(path.join(__dirname, 'public', 'busiest-repeaters.js'), 'utf8'))(windowStub);
 // index.html loads my-mesh-activity.js before analytics.js, so analytics.js reads the label from it with no fallback.
 new Function('window', fs.readFileSync(path.join(__dirname, 'public', 'my-mesh-activity.js'), 'utf8'))(windowStub);
 let _regionQS = '', _areaQS = '';

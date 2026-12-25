@@ -253,6 +253,8 @@
             <button class="tab-btn" data-tab="repeater-metrics">Repeater Metrics</button>
             <!-- #1548 — who asks the most, next to Repeater Metrics. -->
             <button class="tab-btn" data-tab="requests">Requests</button>
+            <!-- #1805 — what, who and where of the airtime, next to Requests. -->
+            <button class="tab-btn" data-tab="airtime">Airtime</button>
             <button class="tab-btn" data-tab="distance">Distance</button>
             <!-- #1111 M2b — long links in lifted conditions, next to Distance. -->
             <button class="tab-btn" data-tab="propagation">Propagation</button>
@@ -478,6 +480,8 @@
       // #1548: Requests is drawn on CSS variables only; a redraw would only
       // fetch the same answer again.
       if (_currentTab === 'requests') return;
+      // #1805: Airtime too (bars and flags are --accent/--text-muted classes).
+      if (_currentTab === 'airtime') return;
       // #1645 M2: Automatic senders is drawn on CSS variables only.
       if (_currentTab === 'automatic-senders') return;
       // #1038 M2: Growth colours are CSS classes on the --role-* tokens.
@@ -529,7 +533,9 @@
   // Channels takes neither, by design (see loadAnalytics). The Prefix Tool
   // has always sent the Area too, but keeps the Area control hidden as
   // before (pre-existing; the DAGI notice tells the truth there).
-  var AREA_FILTER_TABS = new Set(['overview', 'rf', 'topology', 'hashsizes', 'collisions', 'nodes', 'my-repeaters', 'repeater-metrics', 'clock-health', 'advert-intervals', 'prefix-tool']);
+  // Airtime (#1805): its Where part is Busiest Repeaters' node list; its
+  // other two parts say that the filters do not apply to them.
+  var AREA_FILTER_TABS = new Set(['overview', 'rf', 'topology', 'hashsizes', 'collisions', 'nodes', 'my-repeaters', 'repeater-metrics', 'airtime', 'clock-health', 'advert-intervals', 'prefix-tool']);
 
   // "&kommune=0751" once /api/config/dagi has checked the code, else ''.
   function _dagiQs() { return window.DagiFilter ? DagiFilter.queryString() : ''; }
@@ -717,6 +723,17 @@
     return values;
   }
 
+  // The time window picker's query fragment (#842), '' for All data.
+  function _windowQs() {
+    const twEl = document.getElementById('analyticsTimeWindow');
+    return twEl && twEl.value ? '&window=' + encodeURIComponent(twEl.value) : '';
+  }
+  // Overview's Relay Airtime Share request; Airtime (#1805) sends the same
+  // one, so both share one cached answer.
+  function _relayAirtimePath() {
+    return withQuery('/analytics/relay-airtime-share', RegionFilter.regionQueryString() + _nodeScopeQs() + _windowQs());
+  }
+
   async function loadAnalytics(startedAt = Date.now()) {
     if (_dagiPending) return;
     const gen = _loadGen;
@@ -725,9 +742,7 @@
       const rqs = RegionFilter.regionQueryString(); // "&region=..." or ""
       const aqs = _nodeScopeQs();                   // "&area=...&kommune=..." or ""
       // Time window picker (#842) — append &window=… when set.
-      const twEl = document.getElementById('analyticsTimeWindow');
-      const twVal = twEl ? twEl.value : '';
-      const tws = twVal ? '&window=' + encodeURIComponent(twVal) : '';
+      const tws = _windowQs();
       // Hash collisions describe node identities across the retained history.
       const baseQ = rqs + aqs;
       // RF, topology and hash-size packet counts use the selected window.
@@ -742,7 +757,7 @@
         api(withQuery('/analytics/topology', windowedQ), opts),
         api(withQuery('/analytics/channels', chanQ), opts),
         api(withQuery('/analytics/hash-collisions', baseQ), opts),
-        api(withQuery('/analytics/relay-airtime-share', windowedQ), { ttl: CLIENT_TTL.analyticsRF }).catch(() => ({ rows: [] })),
+        api(_relayAirtimePath(), { ttl: CLIENT_TTL.analyticsRF }).catch(() => ({ rows: [] })),
       ]);
       if (gen !== _loadGen) return;
       _analyticsData = { hashData, rfData, topoData, chanData, collisionData, airtimeData };
@@ -776,6 +791,18 @@
       }
       if (typeof makeColumnsResizable === 'function') makeColumnsResizable('#' + tbl.id, `meshcore-analytics-${tab}-${i}-col-widths`);
     });
+  }
+
+  // What Analytics › Airtime (#1805) needs from this page: the same cached
+  // calls as Overview and Busiest Repeaters, and the window's own words.
+  function _airtimeDeps() {
+    const tw = document.getElementById('analyticsTimeWindow');
+    return {
+      loadWhat: () => api(_relayAirtimePath(), { ttl: CLIENT_TTL.analyticsRF }),
+      loadWhere: _loadBusiestSources,
+      windowLabel: tw && tw.value && tw.selectedIndex >= 0 ? tw.options[tw.selectedIndex].text : '',
+      requestStatsOff: () => window.MC_REQUEST_STATS === false,
+    };
   }
 
   async function renderTab(tab) {
@@ -820,6 +847,9 @@
       case 'growth': if (window.AnalyticsGrowth) await AnalyticsGrowth.render(el, api, function () { return _currentTab === 'growth'; }); break;
       // #1548 — public/analytics-requests.js, one cached /analytics/requests.
       case 'requests': if (window.AnalyticsRequests) await AnalyticsRequests.render(el, api, function () { return _currentTab === 'requests'; }); break;
+      // #1805 — public/analytics-airtime.js: Overview's cached airtime share,
+      // the Requests tab's cached answer and Busiest Repeaters' node list.
+      case 'airtime': if (window.AnalyticsAirtime) await AnalyticsAirtime.render(el, api, function () { return _currentTab === 'airtime'; }, _airtimeDeps()); break;
       // #1645 M2 — public/analytics-automatic-senders.js, one cached /analytics/automatic-senders, none while off.
       case 'automatic-senders': if (window.AnalyticsAutomaticSenders) await AnalyticsAutomaticSenders.render(el, api, function () { return _currentTab === 'automatic-senders'; }); break;
     }
@@ -3593,44 +3623,23 @@
   }
 
   // === Busiest Repeaters — repeaters ranked by packets relayed ===
-  // relay_count_1h/24h come with every repeater/room row of /api/nodes
-  // (cmd/server/repeater_liveness.go): distinct non-advert packets in which
-  // the node was resolved as a path hop. A repeater that is also an observer
-  // reports its real TX airtime (RF Health), so it is left out by default;
-  // the list is for the repeaters we only see through paths.
+  // The rows and the seen-airtime cells come from public/busiest-repeaters.js,
+  // which Analytics › Airtime (#1805) uses too: relay counts and seen
+  // airtime from /api/nodes, a repeater that is also an observer left out
+  // unless included (it reports its real TX airtime under RF Health).
   const BUSIEST_DEFAULT_ROWS = 50;
 
-  // Sort key → [primary, secondary] row fields; the name breaks the last tie.
-  const BUSIEST_ORDER = { '24h': ['relay24h', 'relay1h'], '1h': ['relay1h', 'relay24h'], peak: ['estPeak', 'relay24h'] };
-
   // observerIds: lower-case observer ids, which are node public keys.
-  // est_airtime_* (#697 M2) are absent on an older server; such a row sorts
-  // last by airtime and shows a dash.
   function _busiestRepeaterRows(nodes, observerIds, sortKey, includeObservers) {
-    const [primary, secondary] = BUSIEST_ORDER[sortKey] || BUSIEST_ORDER['24h'];
-    const pct = v => (v == null || isNaN(Number(v)) ? null : Number(v));
-    const rank = v => (v == null ? -1 : v);
-    return nodes
-      .filter(n => (n.role === 'repeater' || n.role === 'room') && Number(n.relay_count_24h) > 0)
-      .map(n => ({
-        pk: n.public_key,
-        name: n.name || (n.public_key ? n.public_key.slice(0, 12) : '?'),
-        role: n.role,
-        relay1h: Number(n.relay_count_1h) || 0,
-        relay24h: Number(n.relay_count_24h) || 0,
-        estAvg: pct(n.est_airtime_pct_24h),
-        estPeak: pct(n.est_airtime_peak_pct),
-        observer: !!n.public_key && observerIds.has(String(n.public_key).toLowerCase()),
-      }))
-      .filter(r => includeObservers || !r.observer)
-      .sort((a, b) => (rank(b[primary]) - rank(a[primary])) || (rank(b[secondary]) - rank(a[secondary])) || a.name.localeCompare(b.name));
+    return window.BusiestRepeaters.rows(nodes, observerIds, sortKey, includeObservers);
   }
 
-  // A seen-airtime cell: a lower bound, so it reads "≥". Formatted and
-  // flagged like the observers' real TX airtime (ObserverAirtime, default
-  // 10% limit); the flag holds because a lower bound at the limit means the
-  // repeater is over it.
-  const BUSIEST_AIRTIME_TITLE = 'Seen airtime: LoRa time-on-air of the relayed packets the observers saw. A lower bound: on staging data the real airtime was about 1.5 to 2 times higher for well-observed repeaters and up to 50 times for others. Flagged when even the seen part is at or above the 10% duty-cycle limit.';
+  // A seen-airtime cell: "≥" and the flag at the limit, see busiest-repeaters.js.
+  function _busiestAirtimeCell(pct) {
+    const a = window.BusiestRepeaters.airtime(pct);
+    if (!a) return '<span class="text-muted">—</span>';
+    return `<span class="airtime-pct${a.over ? ' airtime-over' : ''}" title="${esc(window.BusiestRepeaters.AIRTIME_TITLE)}">${esc(a.text)}</span>`;
+  }
 
   // #716: the "Relayed" columns and the Home/My Mesh "All traffic" metric
   // (MyMeshActivity.traffic24h) both describe a repeater's 24h/1h traffic but
@@ -3639,14 +3648,6 @@
   // table's half of that; TRAFFIC_LABEL is read from MyMeshActivity (DRY)
   // so a rename of the Home label can't silently go stale here.
   const BUSIEST_RELAYED_TITLE = 'Relayed: distinct packets this repeater forwarded (it appears as a relay hop in the observed path). Adverts are not counted. Refreshed periodically, so it can lag a few minutes behind live traffic.';
-  function _busiestAirtimeCell(pct) {
-    const oa = window.ObserverAirtime;
-    if (pct == null || !oa) return '<span class="text-muted">—</span>';
-    const shown = oa.format(pct);
-    const text = pct > 0 && shown.charAt(0) !== '<' ? '≥' + shown : shown.replace('<', '&lt;');
-    return `<span class="airtime-pct${oa.isOver(pct) ? ' airtime-over' : ''}" title="${BUSIEST_AIRTIME_TITLE}">${text}</span>`;
-  }
-
   function renderBusiestRepeatersTable(rows, sortKey, limit) {
     if (!rows.length) {
       return '<div class="text-muted" style="padding:16px">No repeater in this view relayed a packet in the last 24 hours.</div>';
@@ -3662,7 +3663,7 @@
     let html = '<div class="analytics-table-scroll"><table class="analytics-table busiest-repeaters-table" data-testid="busiest-repeaters-table"><thead><tr>'
       + '<th scope="col" rowspan="2" style="text-align:right;width:3em">#</th><th scope="col" rowspan="2">Repeater</th>'
       + `<th scope="colgroup" colspan="2" style="text-align:center" title="${BUSIEST_RELAYED_TITLE}">Relayed</th>`
-      + `<th scope="colgroup" colspan="2" style="text-align:center" title="${BUSIEST_AIRTIME_TITLE}">Seen airtime</th></tr><tr>`
+      + `<th scope="colgroup" colspan="2" style="text-align:center" title="${esc(window.BusiestRepeaters.AIRTIME_TITLE)}">Seen airtime</th></tr><tr>`
       + countTh('24h', 'Relayed 24h') + countTh('1h', 'Relayed 1h')
       + '<th scope="col" style="text-align:right">24h</th>' + countTh('peak', 'Busiest hour') + '</tr></thead><tbody>';
     shown.forEach((r, i) => {
@@ -3683,19 +3684,25 @@
     return html;
   }
 
+  // The nodes and observers behind Busiest Repeaters, under the Region,
+  // Area and DAGI filters; Analytics › Airtime (#1805) makes the same two
+  // cached calls. The observer list only marks rows; without it every
+  // repeater is listed as a non-observer.
+  function _loadBusiestSources() {
+    const rq = RegionFilter.regionQueryString() + _nodeScopeQs();
+    return Promise.all([
+      fetchAllNodes('&sortBy=lastSeen' + rq, { ttl: CLIENT_TTL.nodeList }),
+      api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null),
+    ]);
+  }
+
   // Bumped per render; a superseded render drops its answer (#740 M3c F1).
   let _repeaterMetricsGen = 0;
   async function renderRepeaterMetricsTab(el) {
     const myGen = ++_repeaterMetricsGen;
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading repeater metrics…</div>';
     try {
-      const rq = RegionFilter.regionQueryString() + _nodeScopeQs();
-      // The observer list only marks rows in Busiest Repeaters; without it
-      // every repeater is listed as a non-observer.
-      const [resp, obsResp] = await Promise.all([
-        fetchAllNodes('&sortBy=lastSeen' + rq, { ttl: CLIENT_TTL.nodeList }),
-        api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null),
-      ]);
+      const [resp, obsResp] = await _loadBusiestSources();
       // A newer render (filter change, tab switch) owns the panel now.
       if (myGen !== _repeaterMetricsGen || _currentTab !== 'repeater-metrics') return;
       const nodes = resp.nodes || resp;
@@ -3717,8 +3724,7 @@
       let yKey = localStorage.getItem('meshcore-repeater-scatter-y') || 'usefulness';
       const opts = sel => REPEATER_METRIC_AXES.map(a => `<option value="${a.key}"${a.key === sel ? ' selected' : ''}>${esc(a.label)}</option>`).join('');
 
-      const observerIds = new Set(((obsResp && obsResp.observers) || [])
-        .map(o => String(o.id || '').toLowerCase()).filter(Boolean));
+      const observerIds = window.BusiestRepeaters.observerIds(obsResp);
       let [bSort, bObs, bLimit] = restoreViewParams([BUSIEST_SORT, BUSIEST_OBSERVERS, BUSIEST_LIMIT]);
       const observerRepeaters = _busiestRepeaterRows(nodes, observerIds, bSort, true).filter(r => r.observer).length;
 
