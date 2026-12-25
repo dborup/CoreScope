@@ -1212,13 +1212,14 @@
    * repeater badges (NodeBadges: one shared answer, started at route
    * entry). The slot stays hidden without any; only repeaters have them.
    */
-  function fillRepeaterBadges(root, n) {
+  function fillRepeaterBadges(root, n, inPane) {
     const slot = root && root.querySelector('[data-node-badges]');
     if (!slot || !window.NodeBadges || !n || String(n.role || '').toLowerCase() !== 'repeater') return;
     // Under 768 px the sentences fold behind one tap, the pills stay
     // under the name (review F3): the block that can still arrive late
-    // is one row of pills, not the whole list.
-    const narrow = !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
+    // is one row of pills, not the whole list. The side pane is as narrow
+    // on a wide screen, so it always folds.
+    const narrow = !!inPane || !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
     window.NodeBadges.fill(slot, n.public_key, narrow ? 'fold' : 'list');
   }
 
@@ -2767,7 +2768,7 @@
           ? previousRequests : null;
         redrawSlideOverBody(so, renderSlideOverBody(n), kept, (body) => {
           closeSheetOnLink(fillReplacementSlot(body, data));
-          fillRepeaterBadges(body, n);
+          fillRepeaterBadges(body, n, true);
           // #1549: "Open full detail →" stays on the nodes page as SlideOver
           // sees it, so the sheet does not close on the route change and
           // would cover the full page. A plain click closes it first.
@@ -2925,7 +2926,7 @@
         <div class="node-detail-section skew-detail-section" id="node-clock-skew" style="display:none"></div>
       </div>`;
     fillReplacementSlot(panel, data);
-    fillRepeaterBadges(panel, n);
+    fillRepeaterBadges(panel, n, true);
     restoreKeptParts(keep);
     bindNodeAdverts(document.getElementById('node-pane-adverts'));
 

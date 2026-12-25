@@ -957,3 +957,31 @@ func TestNodeBadgesRecomputerPassKind(t *testing.T) {
 		t.Errorf("pass kinds %v, want [false true] (Start scheduled, RecomputeNow forced)", kinds)
 	}
 }
+
+// #1780: the bridge loop runs a pass as soon as the startup load is done,
+// long before its next tick, so the hub is not kept waiting.
+func TestBridgeRecomputerRunsWhenLoaded(t *testing.T) {
+	bridgeRecompStartedMu.Lock()
+	was := bridgeRecompStarted
+	bridgeRecompStarted = false
+	bridgeRecompStartedMu.Unlock()
+	defer func() {
+		bridgeRecompStartedMu.Lock()
+		bridgeRecompStarted = was
+		bridgeRecompStartedMu.Unlock()
+	}()
+	w := newWorld1002(t, cfg1002())
+	w.store.startupLoadStarted.Store(true)
+	w.store.graph.Store(alSeedGraph(&NeighborEdge{NodeA: strings.ToLower(pk1002(n1002AarC)), NodeB: strings.ToLower(pk1002(n1002AarN)), Count: 50, LastSeen: time.Now(), Observers: map[string]bool{"o1": true, "o2": true}}))
+	stop := w.store.StartBridgeScoreRecomputer(time.Hour)
+	defer stop()
+	if w.store.bridgeScoreFull.Load() != nil {
+		t.Fatal("the prewarm during the load counted as full")
+	}
+	w.store.signalStartupLoadDone()
+	for end := time.Now().Add(5 * time.Second); w.store.bridgeScoreFull.Load() == nil; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no bridge pass after the load, before the next tick")
+		}
+	}
+}

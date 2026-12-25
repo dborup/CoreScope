@@ -240,8 +240,13 @@ async function step(name, fn) {
           const { ctx, page, errors } = await newCtx({ viewport: size.viewport, theme });
           try {
             await page.goto(BASE + '/#/nodes?node=' + D, { waitUntil: 'domcontentloaded' });
-            await page.waitForSelector('#nodesRight [data-node-badges]:not([hidden]) .node-badges-item', { timeout: 20000 });
-            const kinds = await page.$$eval('#nodesRight [data-node-badges]:not([hidden]) .node-badge', (p) => p.map((x) => x.dataset.kind));
+            // The pane is narrow on a wide screen too: the sentences start folded.
+            const fold = '#nodesRight [data-node-badges]:not([hidden]) .node-badges-fold';
+            await page.waitForSelector(fold + ' > summary', { timeout: 20000 });
+            assert.strictEqual(await page.$eval(fold, (d) => d.open), false, 'the pane starts folded');
+            await page.click(fold + ' > summary');
+            await page.waitForFunction((s) => document.querySelector(s).open, fold, { timeout: 5000 });
+            const kinds = await page.$$eval(fold + ' > summary .node-badge', (p) => p.map((x) => x.dataset.kind));
             assert.deepStrictEqual(kinds, ['links', 'hub', 'busiest', 'depends']);
             assert.match(await page.$eval('#nodesRight .node-badge-why', (x) => x.textContent), /^Carries 36% of the traffic heard between/);
             await shot(page, 'side-pane-' + size.name + '-' + theme);

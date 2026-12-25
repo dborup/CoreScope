@@ -270,7 +270,9 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
   await t('wired in: node page (page, side pane, slide-over) and My Mesh, the load at route entry', () => {
     const nodes = fs.readFileSync(path.join(__dirname, 'public/nodes.js'), 'utf8');
     assert.strictEqual((nodes.match(/data-node-badges hidden/g) || []).length, 3);
-    assert.strictEqual((nodes.match(/fillRepeaterBadges\((body|panel), n\)/g) || []).length, 3);
+    assert.strictEqual((nodes.match(/fillRepeaterBadges\(body, n\)/g) || []).length, 1, 'the full page');
+    // The slide-over and the side pane are narrow on a wide screen too: they always fold.
+    assert.strictEqual((nodes.match(/fillRepeaterBadges\((body|panel), n, true\)/g) || []).length, 2, 'slide-over and side pane');
     assert.match(nodes, /matchMedia\('\(max-width: 767px\)'\)/);
     assert.match(nodes, /narrow \? 'fold' : 'list'/);
     const init = nodes.slice(nodes.indexOf('function init(app, routeParam)'), nodes.indexOf('function init(app, routeParam)') + 1200);

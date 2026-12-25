@@ -61,6 +61,15 @@ func (s *PacketStore) StartBridgeScoreRecomputer(interval time.Duration) func() 
 	done := make(chan struct{})
 	bridgeRecompStartedMu.Unlock()
 
+	// #1780: one pass as soon as the startup load is done, so a hub does
+	// not wait for the next tick. Looked up before the prewarm: a load that
+	// ends during it still gets its pass. nil (never ready) when nothing is
+	// loading.
+	var loaded <-chan struct{}
+	if !s.startupLoaded() {
+		loaded = s.StartupLoadDone()
+	}
+
 	// Initial synchronous prewarm — see comment above.
 	recomputeBridgeScoresSafe(s)
 
@@ -71,6 +80,9 @@ func (s *PacketStore) StartBridgeScoreRecomputer(interval time.Duration) func() 
 		defer t.Stop()
 		for {
 			select {
+			case <-loaded:
+				loaded = nil
+				recomputeBridgeScoresSafe(s)
 			case <-t.C:
 				recomputeBridgeScoresSafe(s)
 			case <-stop:
