@@ -114,6 +114,14 @@ On repeater, room server and sensor pages (and in the narrow-screen slide-over),
 
 These are counts by the first two characters of a key, the *prefix*, not authenticated counts for individual nodes. If other nodes share the node's prefix, the section says so, and **How is this counted?** lists the visible ones. Airtime covers the observed requests and their relays with the configured LoRa preset, not every transmission on the mesh. Requests that no observer heard are not counted.
 
+When other nodes share the prefix and the routes say something about which of them was asked, the first line gives the prefix's count instead, for example "2,500 requests to prefix 86 in the last 2 days (1,250 a day), shared by 16 known nodes." The line under it splits those requests into three groups, the biggest first:
+
+- **Probably went to another node**: the request's route ends at a repeater that is a known neighbour of another node with the prefix and not of this one. This node is only ruled out once it was first heard at least a week ago and has at least 3 known neighbours, heard at least 20 times in all.
+- **Could have been for this node**: the route ends at a repeater that is a known neighbour of this node.
+- **The route does not tell**: everything else. That includes every request sent by flood or heard only on its last leg, which is often about half of them.
+
+A request sent along a known route carries the repeaters still ahead of it, so the last of them is next to the receiver. Each request is judged by its own route only, and a last repeater that could be more than one node does not count. The known neighbours are the links heard lately, so this is a best guess, never proof: a node that has moved can be judged wrong. The comparison then reads "Prefix 86 is asked more often than the prefixes of 97% of the repeaters here", and the other numbers in the section are for the whole prefix too.
+
 **Logins and similar** counts every anonymous request, because its kind is encrypted: a login that fails and a question for a repeater's regions, owner or clock look the same as a login that works. Such a request carries the sender's full key but only the receiver's prefix, so when several nodes share the prefix, which one it was meant for is not certain.
 
 If the server has not counted the whole period, a line says how many of its hours are fully counted, or that the server could not confirm it. An hour counts when the server loaded it at startup with a verified start, or starts after the server did (the hour it started in does not count). The daily numbers always divide by the full period, so they are probably too low until it is covered.

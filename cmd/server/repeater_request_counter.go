@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"math"
 	"math/bits"
@@ -91,6 +92,7 @@ type destinationTotals struct {
 	logins, responses uint32
 	sources           [4]uint64
 	incomplete        bool
+	hopsIncomplete    bool // #1769: a last hop did not fit requestMaxHops
 }
 
 type requestLogin struct {
@@ -107,6 +109,10 @@ type requestLogin struct {
 const (
 	requestClockTolerance  = time.Minute
 	requestMaxCarriedPairs = 256
+	// #1769: (sender byte, receiver byte, last hop) entries per hour, a
+	// quarter of the pairs. A live site had 37 pairs with a usable hop in
+	// 9 hours; a full cap keeps about 3.7 MB over a 7-day window.
+	requestMaxHops = exitHintMaxReqPairs / 4
 )
 
 type requestHour struct {
@@ -117,6 +123,10 @@ type requestHour struct {
 	// requestMaxCarriedPairs. Kept out of req, which the exit hint reads,
 	// so the hint keeps refusing them. Allocated on first use.
 	carried map[uint16]requestCounts
+	// #1769: requests per (pair << 32 | hop), see requestHopKey. Only the
+	// first usable hop of each counted REQ, at most requestMaxHops.
+	// Allocated on first use, so only while request stats are on.
+	hops map[uint64]uint32
 }
 
 func (b *requestHour) reset() {
@@ -124,6 +134,21 @@ func (b *requestHour) reset() {
 	clear(b.logins)
 	clear(b.firstRequest)
 	clear(b.carried)
+	clear(b.hops)
+}
+
+// recordHop counts one request's last hop, or marks dest incomplete when
+// the hour has no room for a new entry.
+func (b *requestHour) recordHop(pair uint16, hop uint32, total *destinationTotals) {
+	if b.hops == nil {
+		b.hops = make(map[uint64]uint32)
+	}
+	k := uint64(pair)<<32 | uint64(hop)
+	if _, seen := b.hops[k]; !seen && len(b.hops) >= requestMaxHops {
+		total.hopsIncomplete = true
+		return
+	}
+	b.hops[k]++
 }
 
 func (b *requestHour) carriedPairs() map[uint16]requestCounts {
@@ -192,6 +217,10 @@ const (
 	// (#1481), so its later observations find the same bucket. It shares
 	// route's byte, so StoreObs stays 168 bytes.
 	requestCarried requestRoute = 1 << 7
+	// #1769: the transmission's last hop has been counted, or did not fit.
+	// Also in route's byte.
+	requestHopSeen requestRoute = 1 << 6
+	requestFlags                = requestCarried | requestHopSeen
 )
 
 // Firmware appends a hop on flood and removes one on direct. A direct
@@ -203,16 +232,19 @@ type requestPath struct {
 	route              requestRoute
 }
 
-func (p requestPath) kind() requestRoute { return p.route &^ requestCarried }
+func (p requestPath) kind() requestRoute { return p.route &^ requestFlags }
 func (p requestPath) carried() bool      { return p.route&requestCarried != 0 }
+func (p requestPath) hopSeen() bool      { return p.route&requestHopSeen != 0 }
 func (p *requestPath) setKind(r requestRoute) {
-	p.route = p.route&requestCarried | r
+	p.route = p.route&requestFlags | r
 }
 
-func (p *requestPath) observe(tx *StoreTx, o *StoreObs) {
+// observe adds one observation and reports whether it was heard on a
+// direct route with a non-empty, well-formed path.
+func (p *requestPath) observe(tx *StoreTx, o *StoreObs) (directHops bool) {
 	rt, ok := observationRouteType(o, tx)
 	if !ok {
-		return
+		return false
 	}
 	n, valid := pathLenFast(o.PathJSON)
 	var length uint8
@@ -233,7 +265,76 @@ func (p *requestPath) observe(tx *StoreTx, o *StoreObs) {
 			}
 			p.long = max(p.long, length)
 		}
+		return valid && n > 0
 	}
+	return false
+}
+
+// #1769. A direct packet carries the hops still ahead of it, and each
+// repeater removes itself from the front (firmware Mesh.cpp,
+// removeSelfFromPath), so the last hop of a non-empty direct path is the
+// repeater next to the receiver, whichever observer heard it. A flood path
+// grows from the sender, and its last hop says nothing about the receiver.
+//
+// lastPathHop reads that hop from a path such as ["a1b2","c3d4"] without
+// allocating: requestHopKey of a 2- or 3-byte hop. A 1-byte hop names too
+// many nodes to count.
+func lastPathHop(path string) (uint32, bool) {
+	i := len(path) - 1
+	for i >= 0 && isJSONSpace(path[i]) {
+		i--
+	}
+	if i < 0 || path[i] != ']' {
+		return 0, false
+	}
+	i--
+	for i >= 0 && isJSONSpace(path[i]) {
+		i--
+	}
+	if i < 0 || path[i] != '"' {
+		return 0, false
+	}
+	end := i
+	i--
+	for i >= 0 && path[i] != '"' {
+		i--
+	}
+	if i < 0 {
+		return 0, false
+	}
+	digits := path[i+1 : end]
+	for i--; i >= 0 && isJSONSpace(path[i]); i-- {
+	}
+	if i < 0 || (path[i] != '[' && path[i] != ',') || (len(digits) != 4 && len(digits) != 6) {
+		return 0, false
+	}
+	var hop uint32
+	for j := 0; j < len(digits); j++ {
+		v := exitHintNibble(digits[j])
+		if v < 0 {
+			return 0, false
+		}
+		hop = hop<<4 | uint32(v)
+	}
+	return requestHopKey(hop, len(digits)/2), true
+}
+
+// requestHopKey packs a hop's size in bytes above its hash bytes.
+func requestHopKey(bytes uint32, size int) uint32 { return uint32(size)<<24 | bytes }
+
+// requestHopHex is the hop as the lower-case hex the prefix map uses.
+func requestHopHex(hop uint32) string {
+	size := int(hop >> 24)
+	if size < 2 || size > 3 {
+		return ""
+	}
+	const digits = "0123456789abcdef"
+	b := make([]byte, 2*size)
+	for i := len(b) - 1; i >= 0; i-- {
+		b[i] = digits[hop&0xf]
+		hop >>= 4
+	}
+	return string(b)
 }
 
 func (p requestPath) relays() uint32 {
@@ -253,13 +354,25 @@ func (b *exitHintBucket) observeRequest(tx *StoreTx, i int, src, dest byte, valu
 			next.route |= requestCarried
 		}
 	}
-	next.observe(tx, obs)
+	directHops := next.observe(tx, obs)
+	// #1769: count a request's first usable last hop once. A request
+	// whose pair did not fit is not in any pair, so it keeps no hop.
+	var hop uint32
+	if directHops && !full && !next.hopSeen() {
+		var ok bool
+		if hop, ok = lastPathHop(obs.PathJSON); ok {
+			next.route |= requestHopSeen
+		}
+	}
 	obs.requestPath = next
 	if i > 0 && prev == next {
 		return
 	}
 
 	total := b.destination(dest)
+	if next.hopSeen() && !prev.hopSeen() {
+		b.recordHop(uint16(src)<<8|uint16(dest), hop, total)
+	}
 	total.sources[src>>6] |= 1 << (src & 63)
 	total.incomplete = total.incomplete || full
 	delta := requestCounts{relays: next.relays() - prev.relays()}
@@ -268,7 +381,7 @@ func (b *exitHintBucket) observeRequest(tx *StoreTx, i int, src, dest byte, valu
 	}
 	// Count a mixed transmission once, under flood. A late flood replaces
 	// a previous direct classification without increasing the count.
-	if prev.route != next.route {
+	if prev.kind() != next.kind() {
 		switch next.kind() {
 		case requestFlood:
 			delta.flood = 1
@@ -318,6 +431,15 @@ type timedLogin struct {
 type requestSummary struct {
 	destinationTotals
 	top []rankedRequester
+	// #1769: the window's last hops to this byte, every sender together,
+	// by hop. A sub-slice of one array shared by all 256 receivers.
+	routes []requestHopCount
+}
+
+// requestHopCount is one last hop of a receiver byte over the window.
+type requestHopCount struct {
+	hop      uint32 // requestHopKey
+	requests uint32
 }
 
 func (v *destinationTotals) distinct() int {
@@ -393,6 +515,13 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 		v requestPairSummary
 	}
 	var buf []pair
+	// dest << 32 | hop, so that a sort groups by receiver and adds the
+	// senders of one hop up; at most requestMaxHops an hour.
+	type hopEntry struct {
+		k uint64
+		n uint32
+	}
+	var hops []hopEntry
 	h := exitHintFloorHour(now.Unix())
 	for i := range c.buckets {
 		c.mu.Lock()
@@ -404,6 +533,7 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 				sum.logins += v.logins
 				sum.responses += v.responses
 				sum.incomplete = sum.incomplete || v.incomplete
+				sum.hopsIncomplete = sum.hopsIncomplete || v.hopsIncomplete
 				for i, word := range v.sources {
 					sum.sources[i] |= word
 				}
@@ -416,6 +546,9 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 					first, known := b.firstRequest[k]
 					buf = append(buf, pair{k, requestPairSummary{v, first, known}})
 				}
+			}
+			for k, n := range b.hops {
+				hops = append(hops, hopEntry{(k>>32&0xff)<<32 | k&0xffffffff, n})
 			}
 		}
 		c.mu.Unlock()
@@ -461,6 +594,18 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 			return logged[pk>>6]&(1<<(pk&63)) != 0
 		})
 	}
+	if len(hops) > 0 {
+		slices.SortFunc(hops, func(a, b hopEntry) int { return cmp.Compare(a.k, b.k) })
+		keys, counts := make([]uint64, 0, len(hops)), make([]uint32, 0, len(hops))
+		for _, h := range hops {
+			if n := len(keys); n > 0 && keys[n-1] == h.k {
+				counts[n-1] += h.n
+				continue
+			}
+			keys, counts = append(keys, h.k), append(counts, h.n)
+		}
+		requestRoutes(&result, keys, counts)
+	}
 	for i := range result {
 		sum := &result[i]
 		slices.SortFunc(sum.top, rankedOrder)
@@ -490,6 +635,21 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 	}
 	senderKeys(&senders, logins)
 	return &result, &senders
+}
+
+// requestRoutes gives each receiver its last hops from keys, sorted and
+// distinct (dest << 32 | hop), in one allocation for all.
+func requestRoutes(result *[256]requestSummary, keys []uint64, counts []uint32) {
+	all := make([]requestHopCount, len(keys))
+	start := 0
+	for i, k := range keys {
+		dest := byte(k >> 32)
+		all[i] = requestHopCount{hop: uint32(k), requests: counts[i]}
+		if i+1 == len(keys) || byte(keys[i+1]>>32) != dest {
+			result[dest].routes = all[start : i+1 : i+1]
+			start = i + 1
+		}
+	}
 }
 
 // Attach the logins to each sender's kept pairs, not only to a
