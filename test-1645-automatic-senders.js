@@ -356,9 +356,9 @@ test('F1: a flood and a scoped sender on one channel and first repeater are two 
   // An older server sends no routeClass: the runs still group.
   eq(AS.groupEntries([entry({ id: ID(1) }), entry({ id: ID(2) })]).length, 1);
 });
-test('F1: "scoped" in plain words for tflood and tdirect, nothing otherwise', () => {
+test('F1: "scoped" in plain words for tflood and tdirect, "route unclear" for mixed and unknown (#1735 R1), nothing otherwise', () => {
   eq(['tflood', 'tdirect', 'flood', 'direct', 'mixed', 'unknown', undefined, 'TFLOOD'].map(rc => AS.routeText(entry({ routeClass: rc }))),
-    ['scoped', 'scoped', '', '', '', '', '', '']);
+    ['scoped', 'scoped', '', '', 'route unclear', 'route unclear', '', '']);
 });
 test('F1: Running counts running senders, not rows', () => {
   const m = AS.buildModel(withEntries([
@@ -443,7 +443,7 @@ test('N6: groups are sorted by the page, whatever order the API sends', () => {
     entry({ id: ID(3), channelHash: 'CC', lastSeen: T(2), running: true })]);
   eq(g.map(x => x.head.id), [ID(3), ID(2), ID(1)]);
 });
-test('N6: a name is cut by code points, never inside a surrogate pair', () => {
+test('N6: a name is cut by whole characters, never inside a surrogate pair', () => {
   const s = AS.senderList(entry({ senders: [{ name: '😀'.repeat(40), messages: 1 }] }))[0].name;
   eq(Array.from(s).length, 32);
   eq(s, '😀'.repeat(31) + '…');
@@ -461,6 +461,81 @@ test('N6: Running with a stopped run selected clears the selection and stays on 
   eq(st.hash, '#/analytics?tab=automatic-senders&asstate=running');
   eq(st.el.byClass('as-detail').length, 0);
   eq(st.el.byClass('as-filter-btn').filter(b => b.dataset.state === 'running')[0].getAttribute('aria-pressed'), 'true');
+});
+
+// ---- #1735: R1–R4 from the second review of PR 1698 ----
+test('#1735 R1: a mixed or unknown route is labelled, so it never reads as a second, unscoped sender', () => {
+  eq(['mixed', 'unknown'].map(rc => AS.routeText(entry({ routeClass: rc }))), ['route unclear', 'route unclear']);
+  // An older server sends no routeClass: no word, as before.
+  eq(AS.routeText(entry({})), '');
+  const guide = fs.readFileSync(path.join(__dirname, 'docs', 'user-guide', 'analytics.md'), 'utf8');
+  assert.ok(/\*\*route unclear\*\*/.test(guide), 'the guide explains route unclear');
+});
+test('#1735 R1: the mixed row and its More button say route unclear', async () => {
+  const st = await renderWith(withEntries([entry({ id: ID(1), running: true, routeClass: 'tflood' }),
+    entry({ id: ID(2), running: true, routeClass: 'mixed', lastSeen: T(9) })]));
+  const mixed = st.el.byClass('as-row').filter(r => r.dataset.id === ID(2))[0];
+  assert.ok(/route unclear/.test(mixed.byClass('as-channel')[0].textContent), texts(mixed));
+  assert.ok(/, route unclear$/.test(mixed.byClass('as-toggle')[0].getAttribute('aria-label')));
+});
+const BIDI = /[‪-‮⁦-⁩]/;
+test('#1735 R2: direction marks are removed from the channel name in the More button\'s name', async () => {
+  const names = ['#x⁩‮after-pdi', '‪a‫b‬c‭d‮e⁦f⁧g⁨h⁩i'];
+  for (const name of names) {
+    const st = await renderWith(withEntries([entry({ id: ID(1), channelName: name, routeClass: 'tflood' })]));
+    const label = st.el.byClass('as-toggle')[0].getAttribute('aria-label');
+    eq([(label.match(/⁨/g) || []).length, (label.match(/⁩/g) || []).length], [1, 1], JSON.stringify(label));
+    const inner = /⁨([^⁩]*)⁩/.exec(label)[1];
+    assert.ok(!BIDI.test(inner), JSON.stringify(inner));
+    assert.ok(/, scoped$/.test(label), 'the route word stays outside the isolate: ' + JSON.stringify(label));
+  }
+  // The name itself is otherwise kept: only the marks go.
+  const st = await renderWith(withEntries([entry({ id: ID(1), channelName: '#x⁩‮after-pdi' })]));
+  assert.ok(st.el.byClass('as-toggle')[0].getAttribute('aria-label').includes('⁨#xafter-pdi⁩'));
+});
+test('#1735 R2: the shown channel and sender names carry no direction marks either', async () => {
+  const st = await renderWith(withEntries([entry({ id: ID(1), channelName: '#x\u2069\u202Eafter-pdi' })]));
+  const texts = st.el.byTag('bdi').map((b) => b.textContent);
+  assert.ok(texts.includes('#xafter-pdi'), JSON.stringify(texts));
+  assert.ok(texts.every((t) => !BIDI.test(t)), JSON.stringify(texts));
+});
+test('#1735 R3: a long name is cut by whole characters, so a joined emoji stays whole', async () => {
+  const family = '\u{1F468}‍\u{1F469}‍\u{1F467}';
+  const name = '#' + 'a'.repeat(29) + family + 'tail';
+  const st = await renderWith(withEntries([entry({ id: ID(1), channelName: name, senders: [{ name, messages: 1 }] })]));
+  const want = '#' + 'a'.repeat(29) + family + '…';
+  eq(st.el.byClass('as-channel')[0].byTag('bdi')[0].textContent, want, 'the cell');
+  assert.ok(st.el.byClass('as-toggle')[0].getAttribute('aria-label').includes('⁨' + want + '⁩'), 'the label');
+  eq(AS.senderList(entry({ senders: [{ name, messages: 1 }] }))[0].name, want, 'a sender name');
+  // Cut one character earlier, the family is left out whole, never split.
+  const early = AS.senderList(entry({ senders: [{ name: '#' + 'a'.repeat(30) + family + 'tail', messages: 1 }] }))[0].name;
+  eq(early, '#' + 'a'.repeat(30) + '…');
+  // A name of at most 32 characters is kept as it is.
+  eq(AS.senderList(entry({ senders: [{ name: 'a'.repeat(31) + family, messages: 1 }] }))[0].name, 'a'.repeat(31) + family);
+});
+test('#1735 R3: without Intl.Segmenter a name is cut by code points, never inside a surrogate pair', () => {
+  const c2 = { console, Math, JSON, Object, Array, String, Number, Date, isFinite, URLSearchParams, Promise, setTimeout,
+    Intl: { DateTimeFormat: Intl.DateTimeFormat }, location: { hash: '' }, document: doc };
+  c2.window = c2;
+  vm.createContext(c2);
+  const p = path.join(__dirname, 'public', 'analytics-automatic-senders.js');
+  vm.runInContext(fs.readFileSync(p, 'utf8'), c2, { filename: p });
+  const name = '#' + 'a'.repeat(29) + '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}' + 'tail';
+  const got = c2.AnalyticsAutomaticSenders.senderList(entry({ senders: [{ name, messages: 1 }] }))[0].name;
+  eq(Array.from(got).length, 32);
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(got), 'no lone surrogate');
+});
+test('#1735 R4: a kept link opened while warming up says to reload; a found or a warm one does not', async () => {
+  const say = /Reload in a minute to open the linked run/;
+  const st = await renderWith(Object.assign({}, DATA, { warmingUp: true }), '#/analytics?tab=automatic-senders&as=' + ID(99));
+  assert.ok(say.test(texts(st.el)), texts(st.el));
+  eq(st.el.byClass('as-warn').filter(p => say.test(p.textContent)).length, 1, 'one note');
+  const found = await renderWith(Object.assign({}, DATA, { warmingUp: true }), '#/analytics?tab=automatic-senders&as=' + ID(5));
+  assert.ok(!say.test(texts(found.el)), 'the run is in the list and opens');
+  const none = await renderWith(Object.assign({}, DATA, { warmingUp: true }));
+  assert.ok(!say.test(texts(none.el)), 'no link');
+  const warm = await renderWith(DATA, '#/analytics?tab=automatic-senders&as=' + ID(99));
+  assert.ok(!say.test(texts(warm.el)), 'warm: the id is dropped');
 });
 
 // ---- 7. analytics.js wiring ----

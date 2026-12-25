@@ -236,7 +236,8 @@ async function main() {
       }
       // Tools: each names its seeded visible control and not the hidden node.
       for (const [p, control] of [['/api/analytics/gps-sanity', VIS_B], ['/api/observers/neighbors', VIS_A], ['/api/ping-scores', VIS_A]]) {
-        const body = await getReady(srv.base, p);
+        // Ping scores answer an empty board until their first background pass.
+        const body = await getReady(srv.base, p, { ready: (b) => p !== '/api/ping-scores' || JSON.parse(b).totalPings > 0 });
         assert(body.includes(control), p + ' lost its visible control: ' + body.slice(0, 400));
         assertClean(p, body);
       }
