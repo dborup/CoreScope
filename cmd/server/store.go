@@ -10178,7 +10178,11 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 				byNode[pk] = n
 			}
 			n.packets++
-			n.lastSeen = tx.FirstSeen
+			// The newest advert by time (#1807): ingest can be out of
+			// order, so the last one in the store need not be the newest.
+			if tx.FirstSeen > n.lastSeen {
+				n.lastSeen = tx.FirstSeen
+			}
 			// #1788: a zero-hop direct advert whose path byte is entirely
 			// zero declares no size (the sender's path_len = 0 wiped the
 			// size bits, MeshCore src/Mesh.cpp sendZeroHop); every other
@@ -10587,12 +10591,9 @@ func (s *PacketStore) computeHashCollisions(region, area string) (map[string]int
 		//   3 bytes to its first 2 bytes on a 2-byte path. The matrix cells,
 		//   the collision list and the stats share this set.
 		var nodesForByte []collisionNode
-		for _, cn := range allCNodes {
-			if cn.Role != "repeater" {
-				continue
-			}
-			if cn.HashSize >= bytes && cn.HashSize <= 3 {
-				nodesForByte = append(nodesForByte, cn)
+		for i := range allCNodes {
+			if inCollisionRisk(&allCNodes[i], bytes) {
+				nodesForByte = append(nodesForByte, allCNodes[i])
 			}
 		}
 

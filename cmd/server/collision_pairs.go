@@ -22,18 +22,37 @@ import (
 //
 //   - dist_km: between the two positions; unknown (null) when either has
 //     none (0,0 is none, as everywhere in the collision list);
-//   - common_neighbors: the first-hop neighbours both have in the
-//     neighbour graph; are_neighbors: whether they are each other's.
-//     A member has neighbour data when the graph holds at least one
-//     unambiguous edge of it that the graph did not have to guess (not
-//     Resolved) and that passes the neighbour graph's default thresholds;
-//     a pair without data for both says unknown (null), never 0.
+//   - common_neighbors: the first-hop neighbours both have in the stored
+//     neighbour edges; are_neighbors: whether they are each other's.
+//     A member has neighbour data when it has at least one such edge that
+//     is unambiguous, not guessed (not Resolved) and passes the minimums
+//     below; a pair without data for both says unknown (null), never 0.
+//
+// The stored neighbour edges (#1807) are PacketStore.graph: the
+// neighbor_edges rows the ingestor writes (cmd/ingestor/neighbor_builder.go),
+// loaded by loadNeighborEdgesFromDB. A row joins an advert's sender and
+// the first repeater of its path (or the observer, for a zero-hop advert),
+// an observer and the last repeater of a flood path, or two repeaters next
+// to each other in a path with 2- or 3-byte hashes; a hop is stored only
+// when its prefix names one known node. The last kind are real radio
+// neighbours too, so they count. The node page's Neighbors table and
+// /api/analytics/neighbor-graph are built live by other rules
+// (buildNeighborGraph), so their numbers can differ from these.
 //
 // The neighbour sets are built once per pass from the published graph
 // (immutable after the swap, #1287), and every group compares only its own
 // members: O(m^2 * d) per group of m members with d neighbours each, no
 // lock held. The pass keeps each member's neighbours so the hidden filter
 // can redo a group without a hidden node or neighbour when it is served.
+
+// inCollisionRisk says whether cn is a member of the Collision Risk list
+// for prefixes of the given size: a repeater (the role that forwards by
+// default, above) whose hash size is known and at least that size (#1218,
+// #1564: a repeater set to 2 or 3 bytes still answers to its first byte on
+// a 1-byte path). The #1787 prefix partners take the same members (#1807).
+func inCollisionRisk(cn *collisionNode, bytes int) bool {
+	return cn.Role == "repeater" && cn.HashSize >= bytes && cn.HashSize <= 3
+}
 
 // collisionPairCap is the most pairs a group lists, best first. The pairs
 // left out rank lower (fewer neighbours in common, then farther apart or
@@ -42,8 +61,10 @@ import (
 // Hardcoded for now (AGENTS rule 8: a customizer setting later if needed).
 const collisionPairCap = 5
 
-// The defaults of /api/analytics/neighbor-graph (handleNeighborGraph), so a
-// common neighbour is one that graph shows.
+// The minimum count and score an edge needs: the same numbers as the
+// defaults of /api/analytics/neighbor-graph (handleNeighborGraph), applied
+// to the stored edges, not to that graph (#1807). Score is count/100 for a
+// fresh edge (affinitySaturationCount), halving with age.
 const (
 	collisionNbrMinCount = 5
 	collisionNbrMinScore = 0.1

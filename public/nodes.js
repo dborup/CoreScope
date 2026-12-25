@@ -416,18 +416,20 @@
       renderPrefixPartners(n, table);
   }
 
-  // #1787: a repeater or room server that shares its first key byte (or
-  // first two bytes) with another one it hears the same nodes as, or is a
-  // neighbour of. The server names the partner with the most first-hop
+  // #1787: a repeater that shares its first key byte (or first two bytes)
+  // with another repeater it hears the same nodes as, or is a neighbour of;
+  // both in the Collision Risk list (#1807: known hash size; a room server
+  // forwards nothing by default). The server names the partner with the most first-hop
   // neighbours in common, then the nearest, and counts the others
   // (node.prefix_partners, hidden nodes left out). Nothing without one.
   function renderPrefixPartners(n, table) {
     const list = Array.isArray(n.prefix_partners) ? n.prefix_partners : [];
-    if (!list.length || (n.role !== 'repeater' && n.role !== 'room')) return '';
-    const hashIssues = '#/analytics?tab=collisions&section=collisionRiskSection';
+    if (!list.length || n.role !== 'repeater') return '';
     const own = String(n.public_key || '').toLowerCase();
     const lines = list.map(p => {
       const pk = String(p.public_key || '');
+      // Hash Issues opens at the line's own prefix size (#1807).
+      const hashIssues = `#/analytics?tab=collisions&bytes=${p.bytes === 2 ? 2 : 1}&section=collisionRiskSection`;
       const facts = [];
       if (p.dist_km != null) facts.push(formatDistance(p.dist_km) + ' away');
       if (p.common_neighbors != null) facts.push(`${p.common_neighbors} neighbour${p.common_neighbors === 1 ? '' : 's'} in common`);
@@ -441,7 +443,7 @@
         (facts.length ? ': ' + facts.join(' · ') : '') + more + '.' + apart +
         (p.others > 0 ? '' : ` <a href="${hashIssues}">Hash Issues</a>`) + '</div>';
     }).join('');
-    const label = '<span title="Another repeater or room server with the same first key bytes hears the same nodes: on paths of that size a hop through one reads the same as a hop through the other.">Prefix shared</span>';
+    const label = '<span title="Another repeater with the same first key bytes hears the same nodes: on paths of that size a hop through one reads the same as a hop through the other.">Prefix shared</span>';
     return table
       ? `<tr id="row-prefix-partners" data-prefix-partners><td>${label}</td><td>${lines}</td></tr>`
       : `<dt>${label}</dt><dd data-prefix-partners>${lines}</dd>`;

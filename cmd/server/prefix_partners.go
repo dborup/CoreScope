@@ -7,13 +7,14 @@ import (
 
 // Prefix partners on the node page (#1787).
 //
-// A repeater or room server whose first key byte (or first two bytes) is
-// shared by another repeater or room server that hears the same nodes: on
-// paths of that size a hop through one reads the same as a hop through the
-// other (Mesh.cpp matches a hop by key prefix in the packet's path hash
+// A repeater whose first key byte (or first two bytes) is shared by another
+// repeater that hears the same nodes: on paths of that size a hop through
+// one reads the same as a hop through the other (Mesh.cpp matches a hop by key prefix in the packet's path hash
 // size, whatever size the node itself sends with). "Hears the same nodes"
 // is a #1786 pair with a first-hop neighbour in common or whose two are
-// each other's neighbours, from rankCollisionPairs over the group.
+// each other's neighbours, from rankCollisionPairs over the group: in the
+// stored neighbour edges (collision_pairs.go, #1807), not the node page's
+// Neighbors table.
 //
 // The hash-collisions recomputer builds the index with its pass, from the
 // same neighbour sets, and publishes it; node detail looks the node up by
@@ -60,20 +61,24 @@ func isPrefixPartnerPair(p *collisionPair) bool {
 	return p.CommonNeighbors != nil && (*p.CommonNeighbors > 0 || (p.AreNeighbors != nil && *p.AreNeighbors))
 }
 
-// buildPrefixPartnerIndex groups the repeaters and room servers of nodes
-// by their first byte and their first two bytes, ranks each group's pairs
-// with rankCollisionPairs, and gives both nodes of every partner pair the
-// other. The ranked order carries over to each node's list.
+// buildPrefixPartnerIndex groups the nodes of the Collision Risk list
+// (inCollisionRisk: repeaters with a known hash size, at least the prefix
+// size; #1807) by their first byte and their first two bytes, ranks each
+// group's pairs with rankCollisionPairs, and gives both nodes of every
+// partner pair the other. The ranked order carries over to each node's
+// list. A room server is left out: its forwarding is off by default
+// (simple_room_server/MyMesh.cpp:671), so few hops go through one.
 func buildPrefixPartnerIndex(nodes []collisionNode, nbrSets map[string][]collisionNbr) prefixPartnerIndex {
 	idx := make(prefixPartnerIndex)
 	for _, bytes := range []int{1, 2} {
 		groups := make(map[string][]collisionNode)
-		for _, cn := range nodes {
-			if !isRepeaterOrRoom(cn.Role) || len(cn.PublicKey) < bytes*2 {
+		for i := range nodes {
+			cn := &nodes[i]
+			if !inCollisionRisk(cn, bytes) || len(cn.PublicKey) < bytes*2 {
 				continue
 			}
 			p := strings.ToUpper(cn.PublicKey[:bytes*2])
-			groups[p] = append(groups[p], cn)
+			groups[p] = append(groups[p], *cn)
 		}
 		for prefix, members := range groups {
 			if len(members) < 2 {

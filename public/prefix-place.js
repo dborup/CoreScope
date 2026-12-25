@@ -21,8 +21,9 @@
  *   near=<64-hex key>   a picked node
  *   at=<lat>,<lon>      a point, rounded to 3 decimals (~100 m) because it
  *                       can be somebody's home; it is never sent to a server
- *   reach=<km>          whole km; absent = the site's hop distance limit
- *                       (maxHopDist, in degrees, see hop-resolver.js)
+ *   reach=<km>          whole km; absent = 50 km, or the site's hop distance
+ *                       limit (maxHopDist, in degrees, see hop-resolver.js)
+ *                       when that is smaller (#1807)
  *
  * Pure, no DOM, no requests: test-issue-1789-prefix-place.js runs it in a
  * vm context. Dependencies: GeoDistance (geo-distance.js) and
@@ -36,6 +37,14 @@
   // distances, so 1 degree is taken as one degree of latitude.
   var DEFAULT_MAX_HOP_DIST_DEG = 1.8;
   var KM_PER_DEGREE = 111.32;
+  // The default reach (#1807): the hop distance limit is a sanity bound for
+  // hop resolution, 111 km or more on many sites, and as a "near" radius it
+  // takes in far more repeaters than hear a place. 50 km because, measured
+  // on 891 Danish repeaters, of the 154 same-first-byte pairs that share a
+  // heard neighbour or hear each other, 77 % lie within 30 km, 95 % within
+  // 50 km and 99 % within 111 km. Hardcoded for now (AGENTS rule 8: a
+  // customizer setting later if needed).
+  var DEFAULT_REACH_KM = 50;
   // reach bounds in km: cmd/server's maxHopDistLimit is 10 degrees.
   var REACH_MIN_KM = 1;
   var REACH_MAX_KM = 1113;
@@ -55,10 +64,17 @@
     return R ? R.reservedCount(b) : 0;
   }
 
-  function defaultReachKm(maxHopDistDeg) {
+  // The site's hop distance limit in whole km.
+  function siteReachKm(maxHopDistDeg) {
     var v = maxHopDistDeg;
     var deg = (typeof v === 'number' && isFinite(v) && v > 0) ? v : DEFAULT_MAX_HOP_DIST_DEG;
     return Math.round(deg * KM_PER_DEGREE);
+  }
+
+  // The reach without reach= in the address: 50 km, never above the site's
+  // own limit (#1807).
+  function defaultReachKm(maxHopDistDeg) {
+    return Math.max(REACH_MIN_KM, Math.min(DEFAULT_REACH_KM, siteReachKm(maxHopDistDeg)));
   }
 
   function roundCoord(v) {
@@ -310,11 +326,23 @@
 
   // The summary line: first bytes free at the place and in the whole list
   // (the network, or the region the filter picked), and the group sizes.
+  // heldOnlyUnknown (#1807): the usable first bytes no repeater in reach
+  // uses but one with no known distance does; freeHere leaves them out
+  // (blocked's careful rule), so freeHere + heldOnlyUnknown is the count
+  // free by distance and heard neighbours alone.
   function summary(classified, repeaters) {
     var all = new Set();
     (repeaters || []).forEach(function (n) { all.add(String(n.public_key || '').toUpperCase().slice(0, 2)); });
+    var inReach = new Set();
+    classified.reach.forEach(function (r) { inReach.add(r.key.slice(0, 2)); });
+    var onlyUnknown = new Set();
+    classified.unknown.forEach(function (r) {
+      var p = r.key.slice(0, 2);
+      if (!inReach.has(p) && !isReserved(p)) onlyUnknown.add(p);
+    });
     return {
       freeHere: freeFirstBytes(blocked(classified, 1)),
+      heldOnlyUnknown: onlyUnknown.size,
       freeNetwork: freeFirstBytes(all),
       freeTotal: SPACE[1] - reservedCount(1),
       reachCount: classified.reach.length,
@@ -327,6 +355,8 @@
     KM_PER_DEGREE: KM_PER_DEGREE,
     REACH_MIN_KM: REACH_MIN_KM,
     REACH_MAX_KM: REACH_MAX_KM,
+    DEFAULT_REACH_KM: DEFAULT_REACH_KM,
+    siteReachKm: siteReachKm,
     defaultReachKm: defaultReachKm,
     roundCoord: roundCoord,
     hasPosition: hasPosition,

@@ -1,5 +1,5 @@
-/* #1787: the node page of a repeater or room server says when another one
- * shares its first key byte (or first two bytes) and hears the same nodes:
+/* #1787: the node page of a repeater says when another repeater of the
+ * Collision Risk list (#1807) shares its first key byte (or first two bytes) and hears the same nodes:
  * one line under Hash Prefix, on the full page, the side pane and the
  * tablet preview (all three render renderHashPrefix). The server sends
  * node.prefix_partners (see cmd/server/prefix_partners.go); nothing is
@@ -53,6 +53,17 @@ test('several partners: the named one, then "and N more" linking to Hash Issues'
   assert.ok(/and 1 more\b/.test(one), one);
 });
 
+test('each line links Hash Issues at its own prefix size (#1807: bytes=2 on the 2-byte line)', () => {
+  const two = partner({ bytes: 2, prefix: '4932', public_key: k('493299'), name: 'Charlie', others: 3 });
+  const n = self({ public_key: k('493211'), prefix_partners: [partner({ public_key: k('4932aa') }), two] });
+  const html = line(n, true);
+  const lines = html.split('</div>');
+  const hrefs = l => (l.match(/href="#\/analytics\?[^"]*"/g) || []);
+  assert.ok(hrefs(lines[0]).length && hrefs(lines[0]).every(h => /[?&]bytes=1(&|")/.test(h)), lines[0]);
+  assert.ok(hrefs(lines[1]).length && hrefs(lines[1]).every(h => /[?&]bytes=2(&|")/.test(h)), lines[1]);
+  assert.ok(hrefs(lines[1]).every(h => /tab=collisions/.test(h) && /section=collisionRiskSection/.test(h)), lines[1]);
+});
+
 test('a single partner still links Hash Issues', () => {
   assert.ok(/href="#\/analytics\?tab=collisions/.test(line(self({ prefix_partners: [partner()] }), true)));
 });
@@ -75,6 +86,18 @@ test('nothing at all without partners, for companions, or from an older server',
     assert.ok(!/Shares the/.test(w._nodesRenderHashPrefix(n, true)));
   }
   assert.strictEqual(line(self({ role: 'companion', prefix_partners: [partner()] }), true), null);
+});
+
+test('a room server shows no line (#1807: Collision Risk members only; forwarding is off by default)', () => {
+  for (const role of ['room', 'room_server']) {
+    assert.strictEqual(line(self({ role, prefix_partners: [partner()] }), true), null, role);
+  }
+});
+
+test('the label names repeaters only (#1807)', () => {
+  const html = w._nodesRenderHashPrefix(self({ prefix_partners: [partner()] }), true);
+  const title = (html.match(/<span title="([^"]*)">Prefix shared/) || [])[1] || '';
+  assert.ok(/repeater/.test(title) && !/room/.test(title), title);
 });
 
 test('names are escaped', () => {
