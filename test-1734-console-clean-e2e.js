@@ -21,6 +21,9 @@
  *     shown as signed in, the console clean;
  *   - signed out in a second tab: the first tab's next read is "not
  *     signed in" (200) and signs it out; after a reload it asks nothing.
+ * #1745: the node page's clock-skew read asks with optional=1 and gets
+ * 200 {"noData":true} for this repeater without clock data (other callers
+ * keep the 404); no failing answer is left out of the clean check.
  * It prints the account and antenna requests per page (the PR's counts).
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_INGESTOR_BIN, FIXTURE_DB, PUBLIC_DIR,
@@ -87,22 +90,14 @@ function watch(page) {
 const isAccountRead = (r) => r === 'GET /api/account';
 const isAntenna = (r) => /^GET \/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(r);
 
-// NOT_1734: a third expected answer the node page shows as a console
-// error, found by this suite and not part of #1734: GET
-// /api/nodes/{pk}/clock-skew is 404 for a node with no clock data (this
-// seeded repeater has no packets). Left out here by name only, so any
-// other failing answer still fails the suite.
-const NOT_1734 = /^404 GET \/api\/nodes\/[0-9a-f]{64}\/clock-skew$/;
-const NOT_1734_CONSOLE = /status of 404 \(Not Found\)$/;
+const isClockSkew = (r) => /^GET \/api\/nodes\/[0-9a-f]{64}\/clock-skew$/.test(r);
 
+// #1745: no failing answer is left out any more; the node page's
+// clock-skew read (404 for a node without clock data) asks with
+// optional=1 and gets 200 {"noData":true}.
 function clean(w, what) {
-  const bad = w.bad.filter((b) => !NOT_1734.test(b));
-  assert.deepStrictEqual(bad, [], what + ': /api answers >= 400');
-  // Chromium's console line for a failed load names no URL; each one is
-  // matched to a left-out 404 above.
-  let skips = w.bad.length - bad.length;
-  const errors = w.errors.filter((e) => !(skips > 0 && NOT_1734_CONSOLE.test(e) && skips--));
-  assert.deepStrictEqual(errors, [], what + ': console errors');
+  assert.deepStrictEqual(w.bad, [], what + ': /api answers >= 400');
+  assert.deepStrictEqual(w.errors, [], what + ': console errors');
 }
 
 async function main() {
@@ -163,6 +158,12 @@ async function main() {
     await step('API: the terrain profile is off here, /antenna answers 503, and both configs say what the page needs', async () => {
       assert.strictEqual((await fetch(base + '/api/nodes/' + REP.pk + '/antenna')).status, 503);
       assert.strictEqual((await fetch(base + '/api/account')).status, 401, 'other callers keep the 401');
+      // #1745: other callers keep the clock-skew 404; the page's opt-in is 200.
+      const skewUrl = base + '/api/nodes/' + REP.pk + '/clock-skew';
+      assert.strictEqual((await fetch(skewUrl)).status, 404, 'other callers keep the clock-skew 404');
+      const opt = await fetch(skewUrl + '?optional=1');
+      assert.strictEqual(opt.status, 200);
+      assert.deepStrictEqual(await opt.json(), { noData: true });
       const ac = await (await fetch(base + '/api/account/config')).json();
       assert.strictEqual(ac.enabled, true);
       assert.strictEqual(ac.sessionCookie, false);
@@ -194,8 +195,16 @@ async function main() {
           await home(page);
           const onHome = w.since(0);
           const m = w.mark();
+          const skewAnswer = page.waitForResponse((r) => isClockSkew('GET ' + new URL(r.url()).pathname));
           await nodePage(page);
+          const sr = await skewAnswer;
           const onNode = w.since(m);
+          // #1745: one clock-skew read, as before, now 200 "no data".
+          assert.strictEqual(new URL(sr.url()).search, '?optional=1');
+          assert.strictEqual(sr.status(), 200);
+          assert.deepStrictEqual(await sr.json(), { noData: true });
+          assert.strictEqual(onNode.filter(isClockSkew).length, 1, 'clock-skew reads on the node page');
+          assert.strictEqual(await page.$eval('#node-clock-skew', (el) => el.style.display), 'none', 'the clock section stays hidden');
           counts.push({ size: size.label, who: 'signed out', page: 'Home', account: onHome.filter(isAccountRead).length,
             config: onHome.filter((r) => r === 'GET /api/account/config').length, antenna: onHome.filter(isAntenna).length, api: onHome.length });
           counts.push({ size: size.label, who: 'signed out', page: 'node', account: onNode.filter(isAccountRead).length,
