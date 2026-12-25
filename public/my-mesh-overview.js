@@ -368,6 +368,8 @@
     tools.setAttribute('aria-label', 'Shortcuts for ' + c.name);
     var copy = btn(doc, 'btn-primary node-action-chip mnc-short-url', null, 'short-url', c.key);
     copy.title = 'Short URL using an 8-char pubkey prefix — easier to send over the mesh (issue #772)';
+    // #1770: the role picks the link at copy time (home.js copyShortUrl).
+    if (c.role) copy.setAttribute('data-role', c.role);
     copy.appendChild(icon(doc, 'ph-broadcast'));
     copy.appendChild(el(doc, 'span', 'mnc-short-url-text', 'Copy short URL'));
     tools.appendChild(copy);

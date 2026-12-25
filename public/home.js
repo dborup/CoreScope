@@ -1139,10 +1139,12 @@
   }
 
   // #772 / #1303 M4: the card's Copy short URL, with the node page's
-  // "Copied!" feedback (text only, the button keeps its icon).
+  // "Copied!" feedback (text only, the button keeps its icon). #1770: the
+  // card's role (data-role, from the summary) picks the /p?node= link as on
+  // the node page; without one it is the plain link.
   function copyShortUrl(key, btn) {
     const text = btn.querySelector('.mnc-short-url-text');
-    window.copyToClipboard(NodeShare.shortURL(location, key), () => {
+    window.copyToClipboard(NodeShare.shortCopyURL(key, btn.getAttribute('data-role')), () => {
       if (!text) return;
       text.textContent = 'Copied!';
       setTimeout(() => { text.textContent = 'Copy short URL'; }, 2000);

@@ -67,7 +67,7 @@ The node's name and its badges:
 - **variable hash size** when its adverts were seen with different sizes. The link jumps to its adverts.
 - Its status, **Active** or **Stale**.
 
-Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
+Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh; when **Copy URL** gives a link with a preview card, so does this one, as `/p?node=` and the first 8 characters of the key), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
 
 Next comes a map with the node's position (when it has one), and a QR code that adds the node as a contact in the MeshCore app. When CoreScope estimated a position from its neighbours, the map shows that too, with a dashed marker.
 
@@ -241,4 +241,4 @@ Three keys in a row (a → b → c) give two notes, a → b and b → c. The lim
 
 - Sort by **Last Seen** to find the most recently active nodes, or by **First Seen** to find new ones.
 - Compare **Traffic share** and **Bridge score** to find repeaters that matter more than their traffic suggests.
-- Send a node to someone with **Copy short URL**; it is short enough for a mesh message.
+- Send a node to someone with **Copy short URL**; it is short enough for a mesh message. The same button on a **My Mesh** card gives the same link. Pasted into a chat, it shows the node's card when node sharing is on and the node is a repeater, room or sensor. If another node's key starts with the same 8 characters, the link opens a page that says so, and the chat shows the site's own card.
