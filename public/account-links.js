@@ -158,6 +158,27 @@
   // words for the co-owner rows and the notices.
   function badgeLabel(tier) { return tier === 'self_reported' ? 'Admin login' : 'Verified owner'; }
 
+  // keySet: MyNodes' keys as a Set of lower-case keys, built once per draw
+  // (review N3: no scan of the list per owned row).
+  function keySet(keys) {
+    var s = new Set();
+    if (Array.isArray(keys)) for (var i = 0; i < keys.length; i++) s.add(String(keys[i]).toLowerCase());
+    return s;
+  }
+  // inMyMesh: pubkey is in keys (a keySet, or MyNodes' keys), any case.
+  function inMyMesh(pubkey, keys) {
+    return (keys instanceof Set ? keys : keySet(keys)).has(String(pubkey || '').toLowerCase());
+  }
+
+  // noticeSummary is the closed Notices row's state (#1762): "None", the
+  // number of notices, and, when some are unread, "n new" to show beside it.
+  function noticeSummary(acc) {
+    var n = ((acc && acc.notices) || []).length;
+    var unread = Number(acc && acc.unreadNotices) || 0;
+    // Review N1: "2 notices", then "2 new" beside it.
+    return { text: n ? n + ' notice' + (n === 1 ? '' : 's') : 'None', unread: unread, attention: unread ? unread + ' new' : '' };
+  }
+
   // ownerCount: this account and its co-owners.
   function ownerCount(l) { return 1 + ((l && Array.isArray(l.coOwners)) ? l.coOwners.length : 0); }
 
@@ -281,7 +302,7 @@
   // give focus back to are kept here, for one visit of the page
   // (deps.view; a new visit starts closed). open holds only keys of the
   // account's links: it is pruned on every draw.
-  var rows = { view: null, open: {}, linkOpen: null, focus: null };
+  var rows = { view: null, open: {}, linkOpen: null, focus: null, ctx: null };
 
   function icon(id, cls) {
     var ns = 'http://www.w3.org/2000/svg';
@@ -342,7 +363,12 @@
     sec.id = 'acct-links';
     sec.setAttribute('data-testid', 'account-links');
     var head = el('div', 'acct-section-head');
-    head.appendChild(el('h2', 'acct-h2', 'Nodes you own'));
+    // #1762: "You own n"; the My Mesh nodes it does not own are "You follow".
+    var h2 = el('h2', 'acct-h2', 'You own ');
+    var count = el('span', 'acct-muted', String(links.length));
+    count.setAttribute('data-testid', 'account-own-count');
+    h2.appendChild(count);
+    head.appendChild(h2);
     var linkBtn = button('', 'btn btn-secondary acct-head-btn acct-link-toggle', 'account-link-toggle');
     linkBtn.appendChild(icon('ph-link'));
     linkBtn.appendChild(document.createTextNode(' Link a node'));
@@ -376,19 +402,61 @@
     linkBtn.addEventListener('click', function () { showLink(!rows.linkOpen); });
     sec.appendChild(panel);
 
-    if (links.length) {
-      var list = el('ul', 'acct-links-list acct-rows');
-      links.forEach(function (l) { list.appendChild(ownerCard(l, deps, line)); });
-      sec.appendChild(list);
-    } else {
-      sec.appendChild(el('p', 'acct-muted', 'No linked nodes yet.'));
-    }
+    var listHost = el('div', 'acct-owned-list');
+    sec.appendChild(listHost);
+    rows.ctx = { line: line };
+    drawRows(listHost, deps, line);
     sec.appendChild(line);
     host.appendChild(sec);
     if (pending) renderCode(flow, p, deps);
     else { writePending(null); renderPicker(flow, deps, line); }
-    host.appendChild(noticesSection(acc, deps, line));
+    // #1762: the notices live in their own settings row (deps.noticesHost).
+    var nHost = deps.noticesHost || host;
+    if (deps.noticesHost) nHost.textContent = '';
+    nHost.appendChild(noticesSection(acc, deps, line, !!deps.noticesHost));
     restoreFocus(sec);
+  }
+
+  // drawRows fills listHost with one row per owned node, or the line
+  // saying there is none.
+  function drawRows(listHost, deps, line) {
+    listHost.textContent = '';
+    var links = deps.account.links || [];
+    if (links.length) {
+      var list = el('ul', 'acct-links-list acct-rows');
+      var mesh = keySet(deps.myNodeKeys);
+      links.forEach(function (l) { list.appendChild(ownerCard(l, deps, line, mesh)); });
+      listHost.appendChild(list);
+    } else {
+      listHost.appendChild(el('p', 'acct-muted', 'No linked nodes yet.'));
+    }
+  }
+
+  // redrawRows draws only the owned rows and their count again, from a
+  // fresh account read (#1762: a code proven while the page is open moves
+  // the node from "You follow" to "You own" without touching the open
+  // link code, a form or the focus elsewhere). Open rows stay open.
+  function redrawRows(container, deps) {
+    var sec = container && container.querySelector('#acct-links');
+    var listHost = sec && sec.querySelector('.acct-owned-list');
+    if (!listHost || !rows.ctx) return false;
+    var a = document.activeElement;
+    var hadFocus = !!(a && listHost.contains(a));
+    // #1762 review: focus goes back to the same control of the same row.
+    var fCard = hadFocus && a.closest('[data-testid="account-owner-card"]');
+    if (fCard) keepFocus(fCard.getAttribute('data-pubkey'), a.getAttribute('data-testid') || 'account-owner-toggle');
+    var keep = {};
+    (deps.account.links || []).forEach(function (l) { if (rows.open[l.pubkey]) keep[l.pubkey] = true; });
+    rows.open = keep;
+    drawRows(listHost, deps, rows.ctx.line);
+    var c = sec.querySelector('[data-testid="account-own-count"]');
+    if (c) c.textContent = String((deps.account.links || []).length);
+    if (fCard) restoreFocus(sec);
+    else if (hadFocus) {
+      var first = listHost.querySelector('[data-testid="account-owner-toggle"]');
+      if (first) first.focus({ preventScroll: true });
+    }
+    return true;
   }
 
   // restoreFocus gives focus back to the row control that started the
@@ -457,7 +525,7 @@
   // (node page, Edit station data, the opt-in, Leave), then when and how
   // the node was linked, the co-owners and the admin console's reports.
   // The links are never inside the button.
-  function ownerCard(l, deps, line) {
+  function ownerCard(l, deps, line, mesh) {
     var li = el('li', 'acct-owner-card acct-row-item');
     li.setAttribute('data-testid', 'account-owner-card');
     li.setAttribute('data-pubkey', l.pubkey);
@@ -525,6 +593,19 @@
     edit.appendChild(icon('ph-pencil-simple', 'acct-owner-action-end'));
     action(edit);
     if (visibilityOffered(l)) action(visibilityControl(l, deps, line));
+    // #1762: the owned node's place in My Mesh, said and changed here (the
+    // "You follow" list leaves owned nodes out).
+    if (deps.onMyMesh) {
+      var inMesh = inMyMesh(l.pubkey, mesh || deps.myNodeKeys);
+      var mesh = button(inMesh ? 'Remove from My Mesh' : 'Add to My Mesh', 'acct-owner-action acct-owner-mymesh', 'account-owner-mymesh');
+      mesh.setAttribute('data-in-mesh', inMesh ? 'yes' : 'no');
+      mesh.setAttribute('aria-label', (inMesh ? 'In My Mesh. Remove ' : 'Not in My Mesh. Add ') + name + (inMesh ? ' from My Mesh' : ' to My Mesh'));
+      mesh.addEventListener('click', function () {
+        keepFocus(l.pubkey, 'account-owner-mymesh');
+        deps.onMyMesh(l.pubkey, l.name || '', !inMesh);
+      });
+      action(mesh);
+    }
     var leave = button('Leave this node', 'acct-owner-action acct-leave', 'account-leave');
     leave.setAttribute('aria-label', 'Leave ' + name + ': stop being an owner of it');
     // Moving on cancels the question: a tap elsewhere on the page, focus
@@ -590,7 +671,12 @@
       if (!on) cancelLeave();
     }
     show(!!rows.open[l.pubkey]);
-    toggle.addEventListener('click', function () { show(!rows.open[l.pubkey]); });
+    toggle.addEventListener('click', function () {
+      var on = !rows.open[l.pubkey];
+      show(on);
+      // #1762: an open row can be shared by its address.
+      if (deps.onRowToggle) deps.onRowToggle(l.pubkey, on);
+    });
     return li;
   }
 
@@ -736,8 +822,8 @@
     if (!cands.length) {
       // A My nodes change the server has not applied yet: the list follows
       // once it has (account.js re-reads the account then).
-      flow.appendChild(el('p', 'acct-muted', deps.myNodesSyncing ? 'Saving your My nodes list…'
-        : 'Add your repeaters and room servers to My nodes first (search on Home → My Mesh), then link them here.'));
+      flow.appendChild(el('p', 'acct-muted', deps.myNodesSyncing ? 'Saving your My Mesh list…'
+        : 'Add your repeaters and room servers to My Mesh first (search on Home → My Mesh), then link them here.'));
       return;
     }
     var want = hashParam('node');
@@ -800,6 +886,10 @@
     box.appendChild(el('p', 'acct-note', 'Still using the factory admin password “password”? Anyone in radio range can then take control of the node: change it with the command password <new>.'));
     var rows = el('ol', 'acct-link-rows');
     var chips = {};
+    // #1762: the nodes this page has seen linked; each one newly linked
+    // moves to "You own" at once (deps.onLinked).
+    var seen = {};
+    ((deps.account && deps.account.links) || []).forEach(function (l) { seen[String(l.pubkey).toLowerCase()] = true; });
     p.nodes.forEach(function (n) {
       var li = el('li', 'acct-link-row');
       li.setAttribute('data-testid', 'account-link-row');
@@ -850,13 +940,17 @@
         writePending(null);
         return;
       }
+      var linked = false;
       (st && st.nodes || []).forEach(function (n) {
         var ch = chips[n.pubkey];
         if (!ch) return;
         var c = chip(n.status, n.refusal);
         ch.textContent = c.text;
         ch.setAttribute('data-kind', c.kind);
+        var k = String(n.pubkey).toLowerCase();
+        if (n.status === 'linked' && !seen[k]) { seen[k] = true; linked = true; }
       });
+      if (linked && deps.onLinked) deps.onLinked();
       if (batchDone(st)) {
         writePending(null);
         status(line, 'Every node is decided. Remember to give each node its old name back, then send an advert.', 'success');
@@ -864,23 +958,33 @@
     });
   }
 
-  function noticesSection(acc, deps, line) {
+  // inRow (#1762): the section sits in the page's Notices row, whose
+  // summary names it and says how many are new; it has its own status line.
+  function noticesSection(acc, deps, line, inRow) {
     var sec = el('section', 'acct-section');
     sec.id = 'acct-notices';
     sec.setAttribute('data-testid', 'account-notices');
-    var head = el('div', 'acct-section-head');
-    var h = el('h2', 'acct-h2', 'Notices');
-    head.appendChild(h);
-    if (acc.unreadNotices) {
-      var dot = el('span', 'acct-unread', String(acc.unreadNotices) + ' new');
-      dot.setAttribute('data-testid', 'account-unread');
-      h.appendChild(document.createTextNode(' '));
-      h.appendChild(dot);
+    if (!inRow) {
+      var head = el('div', 'acct-section-head');
+      var h = el('h2', 'acct-h2', 'Notices');
+      head.appendChild(h);
+      if (acc.unreadNotices) {
+        var dot = el('span', 'acct-unread', String(acc.unreadNotices) + ' new');
+        dot.setAttribute('data-testid', 'account-unread');
+        h.appendChild(document.createTextNode(' '));
+        h.appendChild(dot);
+      }
+      sec.appendChild(head);
+    } else {
+      line = el('p', 'acct-status');
+      line.setAttribute('aria-live', 'polite');
+      line.setAttribute('data-testid', 'account-notices-status');
+      if (deps.noticesFlash && deps.noticesFlash.text) status(line, deps.noticesFlash.text, deps.noticesFlash.kind);
     }
-    sec.appendChild(head);
     var notes = acc.notices || [];
     if (!notes.length) {
       sec.appendChild(el('p', 'acct-muted', 'No notices. You are told here when an owner joins or leaves one of your nodes.'));
+      if (inRow) sec.appendChild(line);
       return sec;
     }
     var ul = el('ul', 'acct-notices acct-rows');
@@ -902,13 +1006,23 @@
       var mark = button('Mark all read', 'btn btn-secondary', 'account-notices-read');
       mark.addEventListener('click', function () {
         mark.disabled = true;
-        queueWrite(deps, line, { waiting: 'Marking the notices read…', done: '', failed: 'The notices were not marked read' }, function () {
+        var d = inRow ? withWhere(deps, 'notices') : deps;
+        queueWrite(d, line, { waiting: 'Marking the notices read…', done: '', failed: 'The notices were not marked read' }, function () {
           return deps.call('POST', '/account/notices/read', { noticeId: notes[0].id });
         }, function () { mark.disabled = false; }, function () { status(line, 'The notices were not marked read. Try again.', 'error'); });
       });
       sec.appendChild(mark);
     }
+    if (inRow) sec.appendChild(line);
     return sec;
+  }
+
+  // withWhere: deps whose refresh(flash) says where the outcome is shown.
+  function withWhere(deps, where) {
+    var d = {};
+    for (var k in deps) if (Object.prototype.hasOwnProperty.call(deps, k)) d[k] = deps[k];
+    d.refresh = function (flash) { deps.refresh(flash ? { text: flash.text, kind: flash.kind, where: where } : flash); };
+    return d;
   }
 
   function hashParam(name) {
@@ -958,6 +1072,9 @@
 
   root.AccountLinks = {
     render: render,
+    redrawRows: redrawRows,
+    noticeSummary: noticeSummary,
+    inMyMesh: inMyMesh,
     scrollToTab: scrollToTab,
     mountNodeOwners: mountNodeOwners,
     tierLabel: tierLabel,

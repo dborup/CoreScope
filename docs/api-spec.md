@@ -4972,7 +4972,10 @@ When the site configures media milestones, the optional `growth.events` field co
       "minObservations":        number,  // fewest adverts of a class the check uses, 3-20; default 3
       "tolerancePercent":       number,  // 0-50; default 10
       "sourceName":             string,  // who the recommendation is credited to; default "this server's admin"
-      "sourceUrl":              string   // absolute http(s) URL, or "" for no link; default ""
+      "sourceUrl":              string,  // absolute http(s) URL, or "" for no link; default ""
+      "zeroHopAllowOff":        true,    // #1773, optional: omitted unless true; never with zeroHopIntervalMinutes 0
+      "zeroHopSourceName":      string,  // #1773, optional: who the zero-hop line credits; omitted = sourceName and sourceUrl
+      "zeroHopSourceUrl":       string   // #1773, optional: absolute http(s) URL; omitted = no link (only sent with zeroHopSourceName)
     }
   }
 }
@@ -5006,6 +5009,18 @@ recommendation, in `config.json`; there is no customizer setting for it.
 A zero-hop advert is never relayed (`path_len` 0), so only observers in
 direct radio range hear one: with zero-hop recommended on, "no zero-hop
 adverts heard" is "not enough data", never a deviation.
+
+`zeroHopAllowOff` (#1773) lets zero-hop adverts be off or on at the
+interval: the line recommends "off or every 240 min", no zero-hop advert
+heard is "not in conflict" (so a node with zero-hop off and flood in order
+is "no deviation observed"), and the interval rule is unchanged: clearly
+shorter is a deviation with `set advert.interval 240`, irregular or too few
+adverts are "unknown". The zero-hop line credits `zeroHopSourceName`
+(linked to `zeroHopSourceUrl`, or no link) when it is sent, the shared
+source otherwise; the flood line always credits `sourceName`. A block
+without the three keys (an older server) is today's behaviour, and the
+server sends none of them while they are at their defaults, so such a
+block is byte for byte what it was.
 
 
 `hiddenNamePrefixes` (#1023 M4) is exactly the list `hiddenNamePrefixes`
