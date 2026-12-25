@@ -3,9 +3,11 @@ package main
 import (
 	"cmp"
 	"container/heap"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -19,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
 	"golang.org/x/sync/singleflight"
@@ -350,6 +353,12 @@ type PacketStore struct {
 	groupedCacheTotal int
 	// groupedCachePartial is the cached result's PacketResult.Partial (#1653).
 	groupedCachePartial bool
+	// #1697: the limiter of the SQLite fallbacks of QueryPackets and
+	// QueryGroupedPackets (runPacketSQL), sized on first use; packetSQL
+	// replaces db.queryPacketsSQL in tests.
+	sqlFallbackOnce sync.Once
+	sqlFallbackLim  reachColdLimiter
+	packetSQL       func(ctx context.Context, q PacketQuery, grouped bool) (*PacketResult, error)
 	// Short-lived cache for GetChannels (avoids repeated full scan + JSON unmarshal)
 	channelsCacheMu  sync.Mutex
 	channelsCacheKey string
@@ -1187,7 +1196,7 @@ func (s *PacketStore) Load() error {
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 	var obsRawHex sql.NullString
 	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
@@ -1281,7 +1290,7 @@ func (s *PacketStore) Load() error {
 				sharedStrs:     om.shared,
 				SNR:            obsSNR(snr, rssi, direction.String),
 				RSSI:           obsRSSI(rssi, direction.String),
-				Score:          nullIntPtr(score),
+				Score:          score.Ptr(),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
 				wireRoute:      wireRouteFromRawHex(obsRawHex.String),
@@ -1522,7 +1531,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 	var obsRawHex sql.NullString
 	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
@@ -1602,7 +1611,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				sharedStrs:     om.shared,
 				SNR:            obsSNR(snr, rssi, direction.String),
 				RSSI:           obsRSSI(rssi, direction.String),
-				Score:          nullIntPtr(score),
+				Score:          score.Ptr(),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
 				wireRoute:      wireRouteFromRawHex(obsRawHex.String),
@@ -2660,8 +2669,10 @@ const defaultPacketQueryLimit = 50
 // (for one whose FirstSeen does not parse: its observations, #1653), so a
 // query whose cursor is past that id, or whose since/until is at or after
 // that instant (rounded up to the second, the form FirstSeen is compared
-// in), misses none. A replay page cursor ahead of the playhead is the case
-// this catches: its since stays at the replay's start. Caller holds s.mu.
+// in), misses none. since/until select by the first time heard in memory
+// and in SQLite alike (#1692), so an evicted packet heard again later still
+// falls before the edge. A replay page cursor ahead of the playhead is the
+// case this catches: its since stays at the replay's start. Caller holds s.mu.
 func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
 	edge := s.analyticsHistory.evictedQueryFrom
 	if edge.IsZero() || q.AfterID >= s.evictedMaxID {
@@ -2674,24 +2685,15 @@ func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
 	return (q.Since != "" && q.Since < bound) || (q.Until != "" && q.Until < bound)
 }
 
-// evictedNeedsSQLLocked says whether q may select evicted packets and
-// SQLite can answer it as memory would. A node= query cannot: memory's node
-// filter (byNode) matches the node as sender, destPubKey/srcPubKey or
-// resolved relay, SQLite's only transmissions.from_pubkey, so SQLite would
-// drop most of the node's packets. Such a query stays in memory and its
-// answer is marked partial (#1653). Caller holds s.mu.
-func (s *PacketStore) evictedNeedsSQLLocked(q PacketQuery) bool {
-	return q.Node == "" && s.evictedMayMatchLocked(q)
-}
-
 // windowNeedsSQL says whether q's window may select packets that are not in
 // memory: before the oldest loaded packet, or in the range eviction removed
-// (#1533, not for node=). QueryPackets and QueryGroupedPackets both decide
-// with it (#1653).
+// (#1533). QueryPackets and QueryGroupedPackets both decide with it
+// (#1653), node= included: SQLite's node filter selects what byNode lists
+// (nodePacketClause, #1672, #1707).
 func (s *PacketStore) windowNeedsSQL(q PacketQuery) bool {
 	s.mu.RLock()
 	oldest := s.oldestLoaded
-	evicted := s.evictedNeedsSQLLocked(q)
+	evicted := s.evictedMayMatchLocked(q)
 	s.mu.RUnlock()
 	return evicted || (oldest != "" && ((q.Since != "" && q.Since < oldest) ||
 		(q.Until != "" && q.Until < oldest)))
@@ -2708,29 +2710,45 @@ func (s *PacketStore) sqlPacketQuery(q PacketQuery) PacketQuery {
 	return q
 }
 
-// QueryPackets returns filtered, paginated packets from memory, or from
-// SQLite when the window reaches packets that are not in memory.
+// QueryPackets is QueryPacketsContext for a caller with no request: a
+// refused fallback is answered from memory, marked partial.
 func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
+	result, err := s.QueryPacketsContext(context.Background(), q)
+	if err != nil {
+		return s.queryPacketsInMemory(q, true)
+	}
+	return result
+}
+
+// QueryPacketsContext returns filtered, paginated packets from memory, or
+// from SQLite when the window reaches packets that are not in memory. The
+// SQLite read runs under the #1697 limits (runPacketSQL): when it fails or
+// passes its deadline, the answer comes from memory, marked partial; when
+// the limit stays reached, the error is errPacketsSQLBusy; when ctx itself
+// ends (the client went away), ctx's error.
+func (s *PacketStore) QueryPacketsContext(ctx context.Context, q PacketQuery) (*PacketResult, error) {
 	q.Offset = max(q.Offset, 0)
 	if !s.windowNeedsSQL(q) {
 		if result := s.queryPacketsInMemory(q, false); result != nil {
-			return result
+			return result, nil
 		}
 		// Evicted between the check above and the read: SQLite has them.
 	}
-	result, err := s.db.QueryPackets(s.sqlPacketQuery(q))
+	result, err := s.runPacketSQL(ctx, q, false)
 	if err == nil {
-		return result
+		return result, nil
+	}
+	if errors.Is(err, errPacketsSQLBusy) || ctx.Err() != nil {
+		return nil, err // refused, or the client went away: no answer to build
 	}
 	log.Printf("[store] QueryPackets SQL fallback failed: %v — using in-memory", err)
-	return s.queryPacketsInMemory(q, true)
+	return s.queryPacketsInMemory(q, true), nil
 }
 
 // queryPacketsInMemory answers q from the packets in memory. partial says
 // the window is known not to be all in memory and SQLite failed, so the
 // answer may leave packets out, and is marked so (#1533). Without it, nil
-// says an eviction has just removed packets q may select: read SQLite. A
-// node= query is answered instead, marked partial (evictedNeedsSQLLocked).
+// says an eviction has just removed packets q may select: read SQLite.
 func (s *PacketStore) queryPacketsInMemory(q PacketQuery, partial bool) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 	filters := s.preparePacketFilters(q)
@@ -2738,7 +2756,7 @@ func (s *PacketStore) queryPacketsInMemory(q PacketQuery, partial bool) *PacketR
 	var jobs []resolvedPathJob
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 	if s.evictedMayMatchLocked(q) {
-		if !partial && q.Node == "" {
+		if !partial {
 			return nil
 		}
 		partial = true
@@ -2831,28 +2849,41 @@ func observationCapLen(page []*StoreTx, maxObs int) int {
 // QueryGroupedPackets returns transmissions grouped by hash (already 1:1),
 // from memory, or from SQLite when the window reaches packets that are not
 // in memory (windowNeedsSQL, #1653).
+// It is QueryGroupedPacketsContext for a caller with no request.
 func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
+	result, err := s.QueryGroupedPacketsContext(context.Background(), q)
+	if err != nil {
+		return s.queryGroupedInMemory(q, true)
+	}
+	return result
+}
+
+// QueryGroupedPacketsContext is QueryGroupedPackets with the SQLite read
+// under the #1697 limits, as QueryPacketsContext.
+func (s *PacketStore) QueryGroupedPacketsContext(ctx context.Context, q PacketQuery) (*PacketResult, error) {
 	q.Offset = max(q.Offset, 0)
 	if !s.windowNeedsSQL(q) {
 		if result := s.queryGroupedInMemory(q, false); result != nil {
-			return result
+			return result, nil
 		}
 		// Evicted between the check above and the read: SQLite has them.
 	}
-	result, err := s.db.QueryGroupedPackets(s.sqlPacketQuery(q))
+	result, err := s.runPacketSQL(ctx, q, true)
 	if err == nil {
-		return result
+		return result, nil
+	}
+	if errors.Is(err, errPacketsSQLBusy) || ctx.Err() != nil {
+		return nil, err // refused, or the client went away: no answer to build
 	}
 	log.Printf("[store] QueryGroupedPackets SQL fallback failed: %v — using in-memory", err)
-	return s.queryGroupedInMemory(q, true)
+	return s.queryGroupedInMemory(q, true), nil
 }
 
 // queryGroupedInMemory answers a grouped q from the packets in memory.
 // known says the window is known not to be all in memory and SQLite failed,
 // so the store's packets are the best answer there is; it is marked partial,
 // as QueryPackets marks its own (#1533). Without it, nil says an eviction
-// has just removed packets q may select: read SQLite (#1653). A node= query
-// is answered instead, marked partial (evictedNeedsSQLLocked).
+// has just removed packets q may select: read SQLite (#1653).
 // A cached result needs no such check: eviction drops the cache, and a
 // result snapshotted before an eviction is never cached (cacheGroupedPackets),
 // so the partial flag cached with it still holds.
@@ -2901,7 +2932,7 @@ func (s *PacketStore) queryGroupedInMemory(q PacketQuery, known bool) *PacketRes
 	s.mu.RLock()
 	partial := known
 	if s.evictedMayMatchLocked(q) {
-		if !known && q.Node == "" {
+		if !known {
 			s.mu.RUnlock()
 			return nil
 		}
@@ -3810,7 +3841,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 		var obsIDVal sql.NullInt64
 		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 		var snrVal, rssiVal sql.NullFloat64
-		var scoreVal sql.NullInt64
+		var scoreVal lora.StoredScore // #1742
 		var obsRawHex sql.NullString
 		var resolvedPath sql.NullString
 		var scopeName sql.NullString
@@ -3864,7 +3895,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			routeMask:    routeMask,
 			snr:          obsSNR(snrVal, rssiVal, direction.String),
 			rssi:         obsRSSI(rssiVal, direction.String),
-			score:        nullIntPtr(scoreVal),
+			score:        scoreVal.Ptr(),
 		}
 		if obsIDVal.Valid {
 			oid := int(obsIDVal.Int64)
@@ -4313,7 +4344,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 		var oid, txID int
 		var observerID, observerName, observerIATA, direction, pathJSON, ts sql.NullString
 		var snr, rssi sql.NullFloat64
-		var score sql.NullInt64
+		var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 		var obsRawHex sql.NullString
 		var resolvedPath sql.NullString
 		var routeMask sql.NullInt64
@@ -4344,7 +4375,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 				nullStrVal(observerIATA), nullStrVal(direction)),
 			snr:          obsSNR(snr, rssi, direction.String),
 			rssi:         obsRSSI(rssi, direction.String),
-			score:        nullIntPtr(score),
+			score:        score.Ptr(),
 			pathJSON:     nullStrVal(pathJSON),
 			rawHex:       nullStrVal(obsRawHex),
 			resolvedPath: decodePersistedRelayPath(nullStrVal(resolvedPath)), // outside s.mu
@@ -4757,6 +4788,8 @@ func (s *PacketStore) filterPacketsPrepared(q PacketQuery, f packetFilters) []*S
 		if filterHash != "" && tx.Hash != filterHash {
 			return false
 		}
+		// #1692: the first time heard, compared as SQLite compares
+		// first_seen (buildTransmissionWhere).
 		if hasSince && tx.FirstSeen <= q.Since {
 			return false
 		}

@@ -241,6 +241,12 @@ async function main() {
         const u = new URL(r.url()).pathname;
         requests.push(r.method() + ' ' + u);
       });
+      // #1734: the page asks /antenna only while the claims config says the
+      // terrain profile is on (antennaHeights); this server has it off.
+      await page.route(/\/api\/antenna-claims\/config$/, async (r) => {
+        const response = await r.fetch();
+        await r.fulfill({ response, json: Object.assign(await response.json(), { antennaHeights: true }) });
+      });
       await page.route(/\/api\/nodes\/[0-9a-f]{64}\/antenna$/, (r) => {
         const pk = r.request().url().split('/api/nodes/')[1].split('/')[0];
         const h = heights[pk];

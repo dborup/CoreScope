@@ -184,6 +184,91 @@ func TestObserverRoleRetained1247(t *testing.T) {
 	}
 }
 
+// A Scout says "exitnode" only on MeshView's own connection; on a
+// connection to another service the release firmware reports what it is
+// built into ("repeater", "room_server", "companion"). With the gateway on
+// and gateway.sources listing MeshView's sources, a status through any
+// other source does not overwrite the stored role with such a value: only
+// "exitnode" (any case) and "" count from there, so a device can always
+// withdraw the mark itself. Without the gateway, or with no sources listed,
+// every source counts as before.
+func TestObserverRoleFromAnotherSource(t *testing.T) {
+	const id = "obs-scout"
+	status := func(store *Store, cfg *Config, source string, retained bool, body string) {
+		t.Helper()
+		topic, payload := "meshcore/LAX/"+id+"/status", `{"origin":"`+id+`"`+body+`}`
+		m := liveStatusMsg(topic, payload)
+		if retained {
+			m = retainedStatusMsg(topic, payload)
+		}
+		handleMessage(store, "test", MQTTSource{Name: source}, m, nil, nil, cfg)
+	}
+	role := func(store *Store) string {
+		t.Helper()
+		r := readRole(t, store, id)
+		if !r.role.Valid {
+			return "NULL"
+		}
+		return r.role.String
+	}
+	gw := gatewayTestConfig()
+
+	t.Run("gateway on: another source keeps the stored exitnode", func(t *testing.T) {
+		store := newTestStore(t)
+		status(store, gw, gwSource, false, `,"role":"exitnode"`)
+		if _, err := store.db.Exec(`UPDATE observers SET role_seen_at = '2026-01-01T00:00:00Z' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []string{"repeater", "room_server", "companion", "Gateway-X"} {
+			status(store, gw, "other", false, `,"role":"`+v+`","noise_floor":-100`)
+			if got := role(store); got != "exitnode" {
+				t.Fatalf("after %q through another source: role %s, want exitnode kept", v, got)
+			}
+		}
+		status(store, gw, "other", true, `,"role":"repeater"`)
+		if got := role(store); got != "exitnode" {
+			t.Fatalf("after a retained repeater through another source: role %s, want exitnode kept", got)
+		}
+		if r := readRole(t, store, id); r.seenAt.String != "2026-01-01T00:00:00Z" {
+			t.Fatalf("role_seen_at = %q, want unchanged: the ignored role is not the device speaking here", r.seenAt.String)
+		}
+	})
+	t.Run("gateway on: exitnode and empty count from any source", func(t *testing.T) {
+		store := newTestStore(t)
+		status(store, gw, "other", false, `,"role":"ExitNode"`)
+		if got := role(store); got != "ExitNode" {
+			t.Fatalf("exitnode through another source: role %s, want it stored", got)
+		}
+		status(store, gw, "other", false, `,"role":""`)
+		if got := role(store); got != "NULL" {
+			t.Fatalf("empty through another source: role %s, want it cleared", got)
+		}
+	})
+	t.Run("gateway on: a listed source decides alone", func(t *testing.T) {
+		store := newTestStore(t)
+		status(store, gw, gwSource, false, `,"role":"exitnode"`)
+		status(store, gw, gwSource, false, `,"role":"repeater"`)
+		if got := role(store); got != "repeater" {
+			t.Fatalf("repeater through a listed source: role %s, want it stored", got)
+		}
+	})
+	noSources := gatewayTestConfig()
+	noSources.Gateway.Sources = nil
+	for _, c := range []struct {
+		name string
+		cfg  *Config
+	}{{"gateway off", &Config{}}, {"no sources listed", noSources}} {
+		t.Run(c.name+": every source counts as before", func(t *testing.T) {
+			store := newTestStore(t)
+			status(store, c.cfg, gwSource, false, `,"role":"exitnode"`)
+			status(store, c.cfg, "other", false, `,"role":"repeater"`)
+			if got := role(store); got != "repeater" {
+				t.Fatalf("role %s, want repeater", got)
+			}
+		})
+	}
+}
+
 // The migration adds both columns to an existing observers table whose rows
 // predate it, and leaves those rows unreported (NULL/NULL).
 func TestObserverRoleMigrationExistingDB1247(t *testing.T) {

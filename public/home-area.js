@@ -19,6 +19,12 @@
  * (DagiFilter.entryFor): short, non-digit and unknown codes never reach the
  * server. A street-postcode member (1200) is its group (1050) on the wire
  * and in every link; the card's title names the member the user typed.
+ * #1326 M5: with channel suggestions on, deps.channels is the area's one
+ * /api/known-channels?area= request, made alongside the area request; its
+ * groups become the card's channel list (view.channels). Without it, or
+ * when the list is not in CHANNELS_GRACE_MS after the area answer, the
+ * card is as before.
+ *
  * Nothing is stored: the lookup lives in the URL only, and it never
  * changes the site-wide DAGI filter (only an onward link does, as every
  * area link does).
@@ -52,6 +58,9 @@
     find: 'Find',
     kommune: 'kommune',
     postnummer: 'postnummer',
+    // #1326 M5: the card's channel list.
+    channels: 'Channels here',
+    national: 'Whole country:',
   };
 
   var MESSAGES = {
@@ -246,12 +255,65 @@
       if (loaded === false) return fail('error', code);
       var r = check();
       if (!r.ok) return r;
-      return Promise.resolve(deps.fetchArea(r.code, r.param)).then(function (resp) {
+      var area = Promise.resolve(deps.fetchArea(r.code, r.param));
+      var channels = areaChannels(deps, r);
+      return area.then(function (resp) {
         if (!resp || !resp.row || String(resp.row.code) !== r.code) return fail('error', code);
-        var links = typeof deps.links === 'function' ? deps.links() : deps.links;
-        return { ok: true, resolved: r, view: view(resp, r, links, deps.safeLink) };
+        return withinGrace(channels).then(function (groups) {
+          var links = typeof deps.links === 'function' ? deps.links() : deps.links;
+          return { ok: true, resolved: r, view: view(resp, r, links, deps.safeLink, groups) };
+        });
       });
     }).then(null, function () { return fail('error', code); });
+  }
+
+  /** #1326 M5: the Channels page's ?area= value of a resolved area (a
+   *  postnummer as its group key, as on the area request). */
+  function channelArea(code, param) {
+    return (param === KOMMUNE ? KOMMUNE : PARAM) + ':' + code;
+  }
+
+  /** The area's channel groups ({rows, national}) from deps.channels, the
+   *  one ?area= request, made alongside the area request; null without
+   *  deps.channels (suggestions off) or when it gives nothing or fails, so
+   *  the card shows without channels. */
+  function areaChannels(deps, r) {
+    if (typeof deps.channels !== 'function') return null;
+    return Promise.resolve().then(function () { return deps.channels(channelArea(r.code, r.param)); })
+      .then(function (g) { return g && typeof g === 'object' ? g : null; }, function () { return null; });
+  }
+
+  /** #1326 M5 review F2: how long the card waits for its channel list
+   *  once the area answer is in. A slower list is left out of this card
+   *  (never drawn later); the card is as without suggestions. Rule 8: a
+   *  constant for now. */
+  var CHANNELS_GRACE_MS = 1000;
+
+  /** The groups of p (areaChannels, which never rejects), or null when p is
+   *  null or has not settled within CHANNELS_GRACE_MS. */
+  function withinGrace(p) {
+    if (!p) return Promise.resolve(null);
+    var timer;
+    var late = new Promise(function (resolve) {
+      timer = setTimeout(function () { resolve(null); }, CHANNELS_GRACE_MS);
+    });
+    return Promise.race([p, late]).then(function (g) { clearTimeout(timer); return g; });
+  }
+
+  /** The card's channel list from the groups, or null. */
+  function channelsView(groups, resolved) {
+    if (!groups) return null;
+    var rows = Array.isArray(groups.rows) ? groups.rows : [];
+    var name = resolved.name || resolved.label;
+    return {
+      title: TEXT.channels,
+      rows: rows,
+      national: Array.isArray(groups.national) ? groups.national : [],
+      empty: rows.length ? '' : 'No local channel listed for ' + name + ' yet.',
+      nationalLabel: TEXT.national,
+      allText: 'All channels for ' + name + ' \u2192',
+      allHref: '#/channels?suggest=' + encodeURIComponent(channelArea(resolved.code, resolved.param)),
+    };
   }
 
   function fmtInt(n) {
@@ -265,8 +327,9 @@
 
   /** The card's view-model from one dagi-area answer. links: dagi.gapLinks
    *  ({observerGuideUrl, hardwareUrl}); a link is shown only when safeLink
-   *  passes it (no safeLink: no links). */
-  function view(resp, resolved, links, safeLink) {
+   *  passes it (no safeLink: no links). groups (#1326 M5): the area's
+   *  channels, {rows, national}, or null for no channel list. */
+  function view(resp, resolved, links, safeLink, groups) {
     var row = (resp && resp.row) || {};
     var l = links || {};
     var pop = row.population;
@@ -307,6 +370,7 @@
       // The population table's source, for its credit (shown with any
       // population, as on the Areas tab); null without a population.
       populationSource: pop != null && resp && resp.population && typeof resp.population === 'object' ? resp.population : null,
+      channels: channelsView(groups, resolved),
     };
   }
 
@@ -369,6 +433,8 @@
     lookup: lookup,
     lookupSel: lookupSel,
     view: view,
+    channelArea: channelArea,
+    CHANNELS_GRACE_MS: CHANNELS_GRACE_MS,
     links: links,
     shareSel: shareSel,
     hashCode: hashCode,

@@ -23,7 +23,9 @@ package main
 // Hops are named by the propagation resolver (propResolver.resolveRelay):
 // only a 2- or 3-byte hash that fits exactly one relay-capable node is
 // named. A 1-byte hash is never named. Unnamed hops are kept as their own
-// rows ("?AB12") and never flagged.
+// rows ("?AB12") and never flagged. The observer's own hop (an echo of its
+// own forward) is dropped wherever it stands; in the middle of a path that
+// joins its two neighbours by an edge that was not heard as one link.
 //
 // Node mode (M2, GET /api/nodes/{pubkey}/relays, opt.fromAnchor): the copies
 // are those of packets the node sent (its adverts) or relayed. Only the hops
@@ -97,6 +99,10 @@ type RelayTotals struct {
 	Hops               int `json:"hops"`            // hop tokens on flood paths
 	UnresolvedHops     int `json:"unresolved_hops"` // of them, not named
 	OneBytePackets     int `json:"one_byte_packets"`
+	// SkippedCopies (node mode) is how many flood copies were left out
+	// because the node cannot be named on them: another route, a 1-byte
+	// hash, or a prefix it shares.
+	SkippedCopies int `json:"skipped_copies,omitempty"`
 	// WithheldHops is how many hidden repeaters (or unnamed prefixes of a
 	// hidden key) were left out at serve time; WithheldDependency says one
 	// of them met the dependency rule.
@@ -329,6 +335,7 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 				}
 			}
 			if !seen {
+				g.Totals.SkippedCopies++
 				continue // node mode: not this node's traffic
 			}
 			g.Totals.Observations++
