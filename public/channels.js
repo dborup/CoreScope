@@ -2606,7 +2606,7 @@
   function loadSuggestArea(area) {
     if (_suggestAreaState && _suggestAreaState.area === area) return;
     _suggestAreaState = { area: area, name: '', entries: [] };
-    fetch('/api/known-channels?area=' + encodeURIComponent(area))
+    fetch('/api' + window.ChannelSuggestions.areaPath(area))
       .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
       .then(function (snap) {
         if (!_suggestAreaState || _suggestAreaState.area !== area) return;

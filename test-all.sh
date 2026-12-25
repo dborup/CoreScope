@@ -129,6 +129,7 @@ run test-channel-qr.js
 run test-channel-qr-wiring.js
 run test-channel-issue-1087.js
 run test-issue-1326-channel-suggestions.js
+run test-issue-1326-home-channels.js
 run test-issue-1409-no-encrypted-flood.js
 run test-analytics-channels-integration.js
 run test-analytics-foreign-traffic-tab.js
