@@ -19,6 +19,7 @@ import (
 	"github.com/meshcore-analyzer/dagi"
 	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/geofilter"
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/packetpath"
 	regionutil "github.com/meshcore-analyzer/regions"
 	"golang.org/x/sync/singleflight"
@@ -1756,7 +1757,7 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 		var txID, obsID int
 		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 		var snr, rssi sql.NullFloat64
-		var score sql.NullInt64
+		var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 
 		if err := rows.Scan(&txID, &obsID, &observerID, &observerName, &observerIATA, &direction,
 			&snr, &rssi, &score, &pathJSON, &obsTimestamp); err != nil {
@@ -1776,7 +1777,7 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_iata":   nullStr(observerIATA),
 			"snr":             floatPtrOrNil(obsSNR(snr, rssi, direction.String)),
 			"rssi":            floatPtrOrNil(obsRSSI(rssi, direction.String)),
-			"score":           nullInt(score),
+			"score":           intPtrOrNil(score.Ptr()),
 			"path_json":       nullStr(pathJSON),
 			"timestamp":       ts,
 		}
@@ -5276,35 +5277,6 @@ func (db *DB) QueryMultiNodePacketsHidden(pubkeys []string, limit, offset int, o
 }
 
 // --- Helpers ---
-
-func scanPacketRow(rows *sql.Rows) map[string]interface{} {
-	var id int
-	var rawHex, ts, obsID, obsName, direction, hash, pathJSON, decodedJSON, createdAt sql.NullString
-	var snr, rssi sql.NullFloat64
-	var score, routeType, payloadType, payloadVersion sql.NullInt64
-
-	if err := rows.Scan(&id, &rawHex, &ts, &obsID, &obsName, &direction, &snr, &rssi, &score, &hash, &routeType, &payloadType, &payloadVersion, &pathJSON, &decodedJSON, &createdAt); err != nil {
-		return nil
-	}
-	return map[string]interface{}{
-		"id":              id,
-		"raw_hex":         nullStr(rawHex),
-		"timestamp":       nullStr(ts),
-		"observer_id":     nullStr(obsID),
-		"observer_name":   nullStr(obsName),
-		"direction":       nullStr(direction),
-		"snr":             nullFloat(snr),
-		"rssi":            nullFloat(rssi),
-		"score":           nullInt(score),
-		"hash":            nullStr(hash),
-		"route_type":      nullInt(routeType),
-		"payload_type":    nullInt(payloadType),
-		"payload_version": nullInt(payloadVersion),
-		"path_json":       nullStr(pathJSON),
-		"decoded_json":    nullStr(decodedJSON),
-		"created_at":      nullStr(createdAt),
-	}
-}
 
 // scanNodeRow scans a node row. When hasDefaultScope is true the SELECT must
 // include default_scope as the last column.
