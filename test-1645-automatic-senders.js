@@ -519,6 +519,19 @@ test('#1735 R3: without Intl.Segmenter a name is cut by code points, never insid
   eq(Array.from(got).length, 32);
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(got), 'no lone surrogate');
 });
+test('#1735 R4: a kept link opened while warming up says to reload; a found or a warm one does not', async () => {
+  const say = /Reload in a minute to open the linked run/;
+  const st = await renderWith(Object.assign({}, DATA, { warmingUp: true }), '#/analytics?tab=automatic-senders&as=' + ID(99));
+  assert.ok(say.test(texts(st.el)), texts(st.el));
+  eq(st.el.byClass('as-warn').filter(p => say.test(p.textContent)).length, 1, 'one note');
+  const found = await renderWith(Object.assign({}, DATA, { warmingUp: true }), '#/analytics?tab=automatic-senders&as=' + ID(5));
+  assert.ok(!say.test(texts(found.el)), 'the run is in the list and opens');
+  const none = await renderWith(Object.assign({}, DATA, { warmingUp: true }));
+  assert.ok(!say.test(texts(none.el)), 'no link');
+  const warm = await renderWith(DATA, '#/analytics?tab=automatic-senders&as=' + ID(99));
+  assert.ok(!say.test(texts(warm.el)), 'warm: the id is dropped');
+});
+
 // ---- 7. analytics.js wiring ----
 const analyticsSrc = fs.readFileSync(path.join(__dirname, 'public', 'analytics.js'), 'utf8');
 test('analytics.js: the tab button is hidden until the client config says on', () => {

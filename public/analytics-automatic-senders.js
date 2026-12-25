@@ -227,6 +227,9 @@
     var coverage = from ? 'Seen since ' + fmt(from) + '. ' + restart : 'The server has not seen any data yet. ' + restart;
     var notes = [];
     if (d.warmingUp === true) notes.push('The server is still rebuilding this list after a restart, so it may be incomplete.');
+    // A linked run kept while warming up (resolveView) opens nothing yet:
+    // the page fetches once per visit, so say how to open it (#1735 R4).
+    if (d.warmingUp === true && view.id && !findRun(all, view.id)) notes.push('This link names a run that is not rebuilt yet. Reload in a minute to open the linked run.');
     if (d.truncated === true) notes.push('The list is full and every entry in it is running, so new ones are not added until one stops.');
     if (d.coverageReduced === true) notes.push('A capacity limit on the server cut some evidence, so a sender may be missing or show fewer messages.');
     var empty = '';
