@@ -4573,17 +4573,25 @@ func (db *DB) GetMaxObservationID() int {
 	return maxID
 }
 
-// GetObserverPacketCounts returns packetsLastHour for all observers (batch query).
+// GetObserverPacketCounts returns packetsLastHour for all observers (batch
+// query): observer id → observations newer than sinceEpoch, observers with
+// none left out.
+//
+// #1743: one range count per observer on the (observer_idx, timestamp)
+// index, so the cost is the window's rows, read from the index only, and
+// nothing is sorted. The former JOIN ... GROUP BY read the same rows through
+// the timestamp index and sorted them all in a temp B-tree (spilled to disk
+// at 240,000 rows: ~270 ms). Same rows, same answer.
 func (db *DB) GetObserverPacketCounts(sinceEpoch int64) map[string]int {
 	counts := make(map[string]int)
 	var rows *sql.Rows
 	var err error
 	if db.isV3() {
-		rows, err = db.conn.Query(`SELECT obs.id, COUNT(*) as cnt
-			FROM observations o
-			JOIN observers obs ON obs.rowid = o.observer_idx
-			WHERE o.timestamp > ?
-			GROUP BY obs.id`, sinceEpoch)
+		// Zero counts are dropped below, not by WHERE cnt > 0: SQLite
+		// would run the correlated count a second time for the filter.
+		rows, err = db.conn.Query(`SELECT obs.id, (SELECT COUNT(*) FROM observations o
+				WHERE o.observer_idx = obs.rowid AND o.timestamp > ?)
+			FROM observers obs`, sinceEpoch)
 	} else {
 		rows, err = db.conn.Query(`SELECT o.observer_id, COUNT(*) as cnt
 			FROM observations o
@@ -4598,9 +4606,32 @@ func (db *DB) GetObserverPacketCounts(sinceEpoch int64) map[string]int {
 		var id string
 		var cnt int
 		rows.Scan(&id, &cnt)
-		counts[id] = cnt
+		if cnt > 0 {
+			counts[id] = cnt
+		}
 	}
 	return counts
+}
+
+// GetObserverPacketCount is GetObserverPacketCounts(sinceEpoch)[id] for one
+// observer (#1743): the observer detail's packetsLastHour, one range count
+// on the (observer_idx, timestamp) index. id is matched as stored, as the
+// map key was.
+func (db *DB) GetObserverPacketCount(id string, sinceEpoch int64) int {
+	var n int
+	var err error
+	if db.isV3() {
+		err = db.conn.QueryRow(`SELECT COUNT(*) FROM observations
+			WHERE observer_idx = (SELECT rowid FROM observers WHERE id = ?) AND timestamp > ?`,
+			id, sinceEpoch).Scan(&n)
+	} else {
+		err = db.conn.QueryRow(`SELECT COUNT(*) FROM observations
+			WHERE observer_id = ? AND timestamp > ?`, id, sinceEpoch).Scan(&n)
+	}
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // GetNodeLocations returns a map of lowercase public_key → {lat, lon, role} for node geo lookups.

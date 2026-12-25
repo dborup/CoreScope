@@ -4490,13 +4490,8 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Compute packetsLastHour from observations
-	oneHourAgo := time.Now().Add(-1 * time.Hour).Unix()
-	pktCounts := s.db.GetObserverPacketCounts(oneHourAgo)
-	plh := 0
-	if c, ok := pktCounts[id]; ok {
-		plh = c
-	}
+	// packetsLastHour: this observer's count only (#1743), not every one's.
+	plh := s.db.GetObserverPacketCount(id, time.Now().Add(-1*time.Hour).Unix())
 
 	// One location lookup serves hasPosition (#1182) and the placement
 	// check; the detail still returns no lat/lon.
