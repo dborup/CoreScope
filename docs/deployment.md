@@ -1751,9 +1751,10 @@ LIMIT 20;
 
 A row or two right at the cutoff can still be benign: a trigger's
 `first_seen` is written once, at the first observation, while the
-transmission's own `first_seen` can later be lowered by a relayed copy that
-was received earlier, which can carry the transmission past the cutoff while
-the trigger's copy still reads as newer. Rows well inside the window, a
+transmission's own `first_seen` can later be lowered by the one-time
+content-hash merge (#215), which can carry the transmission past the cutoff
+while the trigger's copy still reads as newer. A later copy of a packet never
+lowers it (#1725). Rows well inside the window, a
 missing trigger for a stored score, or a damaged history DB are the real
 signals.
 
