@@ -114,6 +114,8 @@ type Server struct {
 	// #1036 M1: links between DAGI areas, built from the published graph
 	// (dagi_links.go).
 	areaLinksSnap atomic.Pointer[areaLinksSnapshot]
+	// areaTrafficSnap is the last traffic walk (#1036 M3, dagi_traffic.go).
+	areaTrafficSnap atomic.Pointer[areaTrafficSnapshot]
 
 	// #2073 node-detail advert route breakdown, per pubkey
 	// (node_advert_routes_cache.go).

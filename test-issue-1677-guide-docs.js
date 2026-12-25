@@ -136,7 +136,10 @@ test('a hidden repeater and an unknown hop are described as the code handles the
   // the caveat under "Depends on" gives their number for the whole site.
   const t = Links._test;
   assert.strictEqual(t.notPlacedText({ withheld: 4 }), '', 'the not-placed line counts hidden links');
-  const uses = read(LINKS_JS).replace(/\/\*[\s\S]*?\*\//g, '').match(/withheld/gi) || [];
+  // #1036 M3: the traffic line counts hops through a hidden repeater
+  // (traffic.withheld) and a row says when the busiest is hidden
+  // (busiestWithheld); neither is a link count.
+  const uses = read(LINKS_JS).replace(/\/\*[\s\S]*?\*\//g, '').replace(/traffic\.withheld|busiestWithheld/g, '').match(/withheld/gi) || [];
   assert.strictEqual(uses.length, 1, 'withheld is used in one place, the caveat');
   const caveat = t.cutsCaveat({ rules: { minHeard: 5, maxKm: 120 }, totals: { withheld: 4 } }, true, {});
   assert.ok(caveat.includes('Left out on the whole site: 4 links with a hidden repeater.'), caveat);
