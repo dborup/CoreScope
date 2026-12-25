@@ -596,7 +596,13 @@ for (const zh of [0, 240, 120, 60]) {
         assert.strictEqual(zline(zh, allowOff, obs).level, 'unknown', JSON.stringify(obs));
       }
       // Regular, but below minObservations.
-      assert.strictEqual(zline(zh, allowOff, est(2 * M, 2)).level, 'unknown');
+      const few = zline(zh, allowOff, est(2 * M, 2));
+      assert.strictEqual(few.level, 'unknown');
+      if (zh > 0) {
+        // With off allowed too: the interval rule's own reasons.
+        assert.strictEqual(few.text, 'Zero-hop: not enough data (2 adverts heard, 3 needed)');
+        assert.strictEqual(zline(zh, allowOff, { status: 'irregular', interval_s: null, samples: 6 }).text, 'Zero-hop: not enough data (no regular interval in 6 adverts)');
+      }
     });
   }
 }

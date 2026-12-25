@@ -204,6 +204,11 @@ func TestRecommendedAdvertsZeroHopSourceSecret1773(t *testing.T) {
 	if ra := cfg.RecommendedAdverts; ra == nil || ra.ZeroHopSourceName != "Zero" || ra.ZeroHopSourceURL != "" {
 		t.Fatalf("resolved %+v, want Zero with no link", ra)
 	}
+	// Only its name holds the secret: the clean URL goes with it.
+	body, _, cfg = clientConfigOverHTTP(t, `{"map": {`+srvKey+`}, "nodes": {"recommendedAdverts": {"enabled": true, "zeroHopSourceName": "`+K+`", "zeroHopSourceUrl": "https://zero.example/"}}}`)
+	if ra := cfg.RecommendedAdverts; ra == nil || ra.ZeroHopSourceName != "" || ra.ZeroHopSourceURL != "" || strings.Contains(body, "zeroHopSource") {
+		t.Fatalf("resolved %+v, want no zero-hop source", ra)
+	}
 }
 
 // The example config, the OpenAPI text and the docs name the new keys.
