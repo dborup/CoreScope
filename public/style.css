@@ -4620,6 +4620,23 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 @media (pointer: coarse) {
   .collision-show-all, .one-byte-show-all { min-height: 48px; } /* #1788: Hash Stats "Still on 1-byte" */
 }
+/* #1788 — Hash Stats "Still on 1-byte" on a phone: the Role column is left
+ * out and the role stands small under the name, and the cells may wrap, so
+ * Node, evidence, 1-byte adverts and Last advert fit without a sideways
+ * swipe. */
+.one-byte-role-inline { display: none; }
+@media (max-width: 640px) {
+  /* Not the 480 px floor of #206: it fits, like Busiest Repeaters. */
+  .analytics-table-scroll #oneByteTable { min-width: 0; }
+  #oneByteTable .one-byte-role-col { display: none; }
+  #oneByteTable .one-byte-role-inline { display: table; margin-top: 2px; font-size: 10px; }
+  #oneByteTable th, #oneByteTable td { padding: 8px 4px; white-space: normal; }
+  /* The resizer's inline header widths were measured with Role shown;
+   * here the content sets the widths, and the name takes what is left. */
+  #oneByteTable th { width: auto !important; }
+  #oneByteTable th:nth-child(n+3), #oneByteTable td:nth-child(n+3) { width: 1%; }
+  #oneByteTable .one-byte-name { overflow-wrap: anywhere; }
+}
 /* #716 — "24h"/"1h" became "Relayed 24h"/"Relayed 1h" so the columns say
  * what they count without relying on the group header above them; tighter
  * horizontal padding on a phone keeps the six columns fitting as before. */

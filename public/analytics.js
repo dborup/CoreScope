@@ -1944,9 +1944,14 @@
     function rowHtml(r) {
       var roleColor = (window.ROLE_COLORS || {})[r.role];
       var roleStyle = roleColor && window.aaBadgeStyle ? ' style="' + window.aaBadgeStyle(roleColor) + '"' : '';
+      var role = esc(r.role || 'unknown');
+      // On a phone the Role column is left out and the role stands small
+      // under the name (style.css, #oneByteTable); the copy is aria-hidden
+      // so a screen reader reads the role once, from the column.
       return '<tr class="clickable-row" data-action="navigate" data-value="#/nodes/' + encodeURIComponent(r.pubkey) + '" tabindex="0" role="row">' +
-        '<td class="one-byte-name"><strong>' + esc(r.name || r.pubkey.slice(0, 8)) + '</strong></td>' +
-        '<td><span class="badge"' + roleStyle + '>' + esc(r.role || 'unknown') + '</span></td>' +
+        '<td class="one-byte-name"><strong>' + esc(r.name || r.pubkey.slice(0, 8)) + '</strong>' +
+          '<span class="badge one-byte-role-inline"' + roleStyle + ' aria-hidden="true">' + role + '</span></td>' +
+        '<td class="one-byte-role-col"><span class="badge"' + roleStyle + '>' + role + '</span></td>' +
         '<td>' + evidenceHtml(r.status) + '</td>' +
         '<td>' + r.count.toLocaleString() + '</td>' +
         '<td>' + (r.lastAdvert ? timeAgo(r.lastAdvert) : '—') + '</td>' +
@@ -1962,7 +1967,7 @@
       // The scroll wrapper renderTab adds after a render is part of the
       // markup here, so a filter click's redraw keeps it.
       return '<div class="analytics-table-scroll"><table class="analytics-table" id="oneByteTable" style="margin-top:12px">' +
-          '<thead><tr><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Multi-byte evidence</th>' +
+          '<thead><tr><th scope="col">Node</th><th scope="col" class="one-byte-role-col">Role</th><th scope="col">Multi-byte evidence</th>' +
           '<th scope="col">1-byte adverts</th><th scope="col">Last advert</th></tr></thead>' +
           '<tbody>' + list.slice(0, ONE_BYTE_PREVIEW).map(rowHtml).join('') + '</tbody>' +
           (rest ? '<tbody id="oneByteMore" hidden></tbody>' : '') +

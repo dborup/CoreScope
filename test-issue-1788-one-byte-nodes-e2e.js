@@ -13,6 +13,11 @@
  *   API's suspected nodes, is deep-linked as ?obf= and survives a reload;
  *   evidence colours come from the theme; no sideways page scroll; on touch
  *   the buttons are at least 48 px tall.
+ * - Review round 2: at 375x560 and 360x640 the Role column is left out (the
+ *   role stands small under the name) and Node, evidence, 1-byte adverts and
+ *   Last advert lie inside the table's scroll wrapper, with no sideways swipe,
+ *   also with a 30-character name (the first row's name is replaced by one in
+ *   the browser); at 1280x800 the Role column is there.
  * - A switch to another tab drops ?obf=.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1788-one-byte-nodes-e2e.js
@@ -29,6 +34,9 @@ const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.SCREENSHOT_DIR || '';
 const HASH = '/#/analytics?tab=hashsizes';
 const SEL = '#oneByteSection';
+const API = '/api/analytics/hash-sizes';
+// 30 characters and no space: it must wrap inside its cell.
+const LONG_NAME = 'HilltopRepeaterAarhusNord-0001';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -49,11 +57,56 @@ async function newPage(browser, ctxOpts, theme) {
       ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
     } catch (_) {}
   }, theme);
+  // The real answer, with the first 1-byte node's name made 30 characters.
+  await ctx.route((url) => url.pathname === API, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    if (Array.isArray(body.oneByteNodes) && body.oneByteNodes.length) body.oneByteNodes[0] = Object.assign({}, body.oneByteNodes[0], { name: LONG_NAME });
+    return route.fulfill({ response: res, json: body });
+  });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   return { ctx, page, errors };
+}
+
+// Where the table's columns lie relative to its scroll wrapper.
+function tableFit(page) {
+  return page.evaluate((sel) => {
+    const wrap = document.querySelector(sel + ' .analytics-table-scroll');
+    const w = wrap.getBoundingClientRect();
+    const inside = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= w.left - 0.5 && r.right <= w.right + 0.5; };
+    const rows = Array.from(document.querySelectorAll(sel + ' #oneByteTable tbody:not([hidden]) tr'));
+    const out = [];
+    rows.forEach((tr, i) => {
+      [[1, 'Node'], [3, 'evidence'], [4, '1-byte adverts'], [5, 'Last advert']].forEach(([n, name]) => {
+        const td = tr.querySelector('td:nth-child(' + n + ')');
+        if (!inside(td) || td.scrollWidth > td.clientWidth + 1) out.push('row ' + i + ' ' + name);
+      });
+    });
+    const first = rows[0];
+    const inline = first.querySelector('.one-byte-role-inline');
+    return {
+      swipe: wrap.scrollWidth - wrap.clientWidth,
+      outside: out,
+      roleColumn: getComputedStyle(document.querySelector(sel + ' th.one-byte-role-col')).display,
+      roleInline: getComputedStyle(inline).display,
+      roleInlineText: inline.textContent,
+      roleCellText: first.querySelector('td.one-byte-role-col').textContent,
+      firstName: first.querySelector('td.one-byte-name strong').textContent,
+    };
+  }, SEL);
+}
+
+async function assertPhoneFit(page, label) {
+  const f = await tableFit(page);
+  assert.equal(f.roleColumn, 'none', label + ': Role column shown');
+  assert.notEqual(f.roleInline, 'none', label + ': no role under the name');
+  assert.equal(f.roleInlineText, f.roleCellText, label + ': the role under the name is not the row\'s role');
+  assert.deepEqual(f.outside, [], label + ': cells outside the wrapper or clipped');
+  assert.ok(f.swipe <= 1, label + ': the wrapper scrolls sideways by ' + f.swipe + ' px');
+  return f;
 }
 
 const waitForCard = (page) => page.waitForSelector(SEL + ' #oneByteTable tbody tr', { timeout: 30000 });
@@ -98,6 +151,20 @@ async function checkView(browser, api, label, ctxOpts, theme) {
       const cells = await page.$$eval(SEL + ' #oneByteTable tbody tr:first-child td', (tds) => tds.map((t) => t.textContent.trim()));
       assert.equal(cells[3], String(list[0].oneBytePackets), 'the first row\'s 1-byte adverts');
       assert.equal(await page.textContent(SEL + ' #oneByteCount'), '10 of ' + list.length);
+    });
+
+    await step(label + (width <= 640
+      ? ': no Role column, the role under the name; Node, evidence, 1-byte adverts and Last advert inside the wrapper with a 30-character name'
+      : ': the Role column is there, no role under the name'), async () => {
+      if (width <= 640) {
+        const f = await assertPhoneFit(page, 'first render');
+        assert.equal(f.firstName, LONG_NAME);
+      } else {
+        const f = await tableFit(page);
+        assert.notEqual(f.roleColumn, 'none');
+        assert.equal(f.roleInline, 'none');
+        assert.equal(f.firstName, LONG_NAME);
+      }
     });
 
     await step(label + ': "Show all ' + list.length + '" shows every row, "Show fewer" hides them again', async () => {
@@ -155,6 +222,7 @@ async function checkView(browser, api, label, ctxOpts, theme) {
       assert.ok(m.sw <= width + 1, 'page scrollWidth ' + m.sw + ' > ' + width);
       assert.ok(m.card <= width + 1, 'card right edge ' + m.card + ' > ' + width);
       if (touch) assert.ok(m.heights.every((h) => h >= 48), 'button heights ' + JSON.stringify(m.heights));
+      if (width <= 640) await assertPhoneFit(page, 'after a filter redraw');
       if (SHOTS) {
         await page.locator(SEL).scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(SHOTS, '1788-' + width + '-' + theme + '.png') });
@@ -212,6 +280,7 @@ async function checkView(browser, api, label, ctxOpts, theme) {
       await checkView(browser, api, '1280x800 ' + theme, { viewport: { width: 1280, height: 800 } }, theme);
       await checkView(browser, api, '375x560 ' + theme, { viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, theme);
     }
+    await checkView(browser, api, '360x640 light', { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, 'light');
 
     await step('a switch to another tab drops ?obf=', async () => {
       const { ctx, page } = await newPage(browser, { viewport: { width: 1280, height: 800 } }, 'light');

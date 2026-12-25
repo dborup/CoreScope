@@ -197,6 +197,51 @@ func TestOneByteNodeLeavesWhenNewerAdvertSaysTwoBytes1788(t *testing.T) {
 	}
 }
 
+// Review round 2: out-of-order ingest. The store holds the moved repeater's
+// newer 2-byte advert first and its older 1-byte advert last (late MQTT
+// delivery, chunked cold load). The badge orders adverts by time, so the
+// node is 2-byte: an adopter, not a 1-byte node, and counted under "2" in
+// distributionByRepeaters. A rule that takes the advert last in store order
+// gets all three wrong.
+func TestOneByteNodesIgnoreStoreOrder1788(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	newer := makeHashSizeAdvert(ob1788RepMoved, "Moved", now.Add(-time.Hour).Format(time.RFC3339)) // path byte 0x41: 2 bytes
+	older := makeHashSizeAdvert(ob1788RepMoved, "Moved", now.Add(-3*time.Hour).Format(time.RFC3339))
+	older.RawHex = "1101aa00" // path byte 0x01: 1 byte
+	older.Hash = "adv-moved-older"
+	// A repeater that stays on 1 byte, so the 1-byte figure is not trivially 0.
+	stay := makeHashSizeAdvert(ob1788Rep1Byte, "Stays", now.Add(-2*time.Hour).Format(time.RFC3339))
+	stay.RawHex = "1101aa00"
+	packets := []*StoreTx{newer, stay, older} // the older 1-byte advert is last
+	s := newTieOrderStore(packets)
+	s.byPayloadType[PayloadADVERT] = packets
+	s.nodeCache = []nodeInfo{
+		{PublicKey: ob1788RepMoved, Name: "Moved", Role: "repeater"},
+		{PublicKey: ob1788Rep1Byte, Name: "Stays", Role: "repeater"},
+	}
+
+	res := s.computeAnalyticsHashSizes("", "", TimeWindow{})
+	got := oneByteByPK(t, res)
+	if _, ok := got[ob1788RepMoved]; ok {
+		t.Error("oneByteNodes lists the moved repeater: its 1-byte advert is last in store order but older")
+	}
+	if _, ok := got[ob1788Rep1Byte]; !ok {
+		t.Error("oneByteNodes lost the repeater that stays on 1 byte")
+	}
+	adopter := false
+	for _, n := range res["multiByteNodes"].([]map[string]interface{}) {
+		if n["pubkey"] == ob1788RepMoved && n["hashSize"] == 2 {
+			adopter = true
+		}
+	}
+	if !adopter {
+		t.Errorf("multiByteNodes = %v, want the moved repeater at 2 bytes", res["multiByteNodes"])
+	}
+	if dr := res["distributionByRepeaters"].(map[string]int); dr["1"] != 1 || dr["2"] != 1 {
+		t.Errorf("distributionByRepeaters = %v, want 1:1 2:1", dr)
+	}
+}
+
 // A node the 7-day packet window knows nothing about takes its width from the
 // #807 last-known snapshot, as its badge does.
 func TestOneByteNodesUseLastKnownSize1788(t *testing.T) {

@@ -195,7 +195,9 @@ function parseRows(html) {
     const cells = [];
     const tdRe = /<td[^>]*>([\s\S]*?)<\/td>/g;
     let c;
-    while ((c = tdRe.exec(m[2]))) cells.push(strip(c[1]));
+    // What a screen reader reads: the aria-hidden copy of the role under
+    // the name (shown only on a phone) is left out.
+    while ((c = tdRe.exec(m[2]))) cells.push(strip(c[1].replace(/<span[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/g, '')));
     rows.push({ pubkey: decodeURIComponent(m[1]), cells, raw: m[2] });
   }
   return rows;
@@ -216,7 +218,7 @@ test('the card sits after the adopters and before Top Path Hops, with its five c
   const hops = html.indexOf('Top Path Hops');
   assert.ok(adopters >= 0 && card > adopters && hops > card, 'order adopters ' + adopters + ', card ' + card + ', hops ' + hops);
   const heads = [];
-  const re = /<th scope="col">([^<]*)<\/th>/g;
+  const re = /<th scope="col"(?: class="[^"]*")?>([^<]*)<\/th>/g;
   let m;
   const c = cardHtml(html);
   while ((m = re.exec(c))) heads.push(m[1]);
@@ -231,6 +233,19 @@ test('ten rows in the server order, each with its own cells', () => {
     const n = NODES[i];
     const label = { confirmed: 'Confirmed', suspected: 'Suspected', unknown: 'Unknown' }[statusOf(n.pubkey)];
     assert.deepStrictEqual(r.cells, [n.name, n.role, label, String(n.oneBytePackets), e.ctx.timeAgo(n.lastAdvert)], 'row ' + i);
+  });
+});
+
+test('on a phone the role can stand under the name: an aria-hidden copy in the Node cell, the Role column marked', () => {
+  const e = env();
+  const html = cardHtml(e.mount(answer()).el.innerHTML);
+  assert.ok(/<th scope="col" class="one-byte-role-col">Role<\/th>/.test(html), 'Role header not marked');
+  parseRows(html).forEach((r, i) => {
+    const td = /<td class="one-byte-name">([\s\S]*?)<\/td>/.exec(r.raw);
+    assert.ok(td, 'row ' + i + ': no Node cell');
+    const copy = /<span class="badge one-byte-role-inline"[^>]*aria-hidden="true">([^<]*)<\/span>/.exec(td[1]);
+    assert.ok(copy && copy[1] === NODES[i].role, 'row ' + i + ': role copy ' + (copy && copy[1]));
+    assert.ok(/<td class="one-byte-role-col">/.test(r.raw), 'row ' + i + ': Role cell not marked');
   });
 });
 
