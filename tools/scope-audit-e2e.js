@@ -126,9 +126,11 @@ module.exports = async function scopeAuditE2E({page, BASE, assert, test}) {
         assert(transportCalls.at(-1).searchParams.get('scope') === 'eu', 'scope change reaches the endpoint');
         assert(page.url().includes('sav=transport') && page.url().includes('region=SJC'), 'transport link is shareable');
         // A region chosen in the transport view reaches the shareable link even when the link had none.
+        // Leave the page first: a link that differs only after the # keeps the
+        // document, whose filter still holds SJC and may write it to the address.
         await page.evaluate(() => localStorage.removeItem('meshcore-region-filter'));
+        await page.goto('about:blank');
         await page.goto(`${BASE}/#/analytics?tab=scopes&sub=audit&sav=transport&swin=24h&scope=dk`, {waitUntil: 'domcontentloaded'});
-        await page.reload({waitUntil: 'domcontentloaded'});
         await page.waitForSelector('#scope-audit-rows tr');
         assert(!page.url().includes('region='), 'precondition: link without region');
         await page.waitForSelector('#analyticsRegionFilter [data-region="SJC"]', {state: 'attached'});
