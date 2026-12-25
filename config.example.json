@@ -810,6 +810,11 @@
     "_comment": "In-memory packet store. maxMemoryMB caps RAM usage. retentionHours: only packets younger than this are kept in memory (0 = unlimited). hotStartupHours: hours loaded synchronously at startup; background loader fills the remaining retentionHours window. 0 = disabled (loads full retentionHours synchronously, legacy behavior). Set to a positive value (e.g. 24) to reduce startup time on large DBs.",
     "_comment_gomemlimit": "On startup the server reads GOMEMLIMIT from the environment if set; otherwise it derives a Go runtime soft memory limit of maxMemoryMB * 1.5 and applies it via debug.SetMemoryLimit. This forces aggressive GC under cgroup pressure so the process self-throttles before the kernel SIGKILLs it. To override, set GOMEMLIMIT explicitly (e.g. GOMEMLIMIT=850MiB). See issue #836."
   },
+  "packetsSqlFallback": {
+    "timeoutSeconds": 8,
+    "maxConcurrent": 2,
+    "_comment": "#1697: limits on GET /api/packets when its since/until window reaches packets no longer in memory and is read from SQLite. timeoutSeconds (above 0, at most 60): the query is interrupted after this long and the answer comes from memory with partial: true. maxConcurrent (1 or 2): at most this many such reads at once, so at least two of the four read connections stay free; a further request waits up to 1 s for a slot, then gets 429 with Retry-After. The Packets page's own windows are in memory and never reach either limit. Invalid values use the defaults shown. Restart the server after changing these settings."
+  },
   "runtime": {
     "maxMemoryMB": 0,
     "_comment_runtime_maxMemoryMB": "Go soft memory limit (GOMEMLIMIT) in MiB applied via runtime/debug.SetMemoryLimit at startup. Precedence: GOMEMLIMIT env var > runtime.maxMemoryMB > packetStore.maxMemoryMB-derived (server only). 0 (default) preserves existing behavior. Set on memory-constrained deployments (2 GB Pi, 4 GB VMs) to trigger earlier GC and avoid container OOM-kill. Floor recommendation: ≥1.5× working set; setting below the working set causes a GC death-spiral. Applies to BOTH cmd/server and cmd/ingestor. See #1010."

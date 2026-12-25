@@ -391,6 +391,17 @@ Lower values = fresher data but more server load.
 
 > **Warning:** Leaving `retentionHours` at `0` on a large database will cause the server to OOM-kill itself on every cold start. The full packet history is loaded into memory at startup, with its per-packet indexes.
 
+### Packet history from the database
+
+A packet list whose `since`/`until` reaches further back than memory is read from the database. These reads can take seconds on a large database, so two limits apply:
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `packetsSqlFallback.timeoutSeconds` | `8` | The database read is stopped after this many seconds (above 0, at most 60), and the answer comes from memory, marked `partial`. |
+| `packetsSqlFallback.maxConcurrent` | `2` | At most this many such reads at once (1 or 2), so at least two of the server's four database connections stay free for everything else. A further request waits up to 1 second for a turn, then gets `429` with `Retry-After`. |
+
+The Packets page asks for at most 24 hours (3 hours on a phone), which is in memory, so it never reaches either limit. Invalid values use the defaults. Restart the server after changing them.
+
 ## Timestamps
 
 | Field | Default | Description |
