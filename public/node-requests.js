@@ -84,15 +84,18 @@
     if (!parts.every(validNumber) || parts[0] + parts[1] + parts[2] !== stats.requests || parts[0] + parts[1] === 0) return null;
     return r;
   }
+  // The biggest part first, so that a large "the route does not tell"
+  // is as plain as the other two; a tie keeps this order.
   function formatReceiver(r) {
-    const parts = [];
-    if (r.probablyOtherNode) parts.push(`At least ${whole.format(r.probablyOtherNode)} probably went to another node.`);
-    if (r.couldBeThisNode) parts.push(`${whole.format(r.couldBeThisNode)} could have been for this node.`);
-    if (r.unknown) parts.push(`For ${whole.format(r.unknown)} the route does not tell.`);
-    if (r.incomplete) parts.push('Not every route could be kept, so these numbers may be low.');
+    const parts = [
+      [r.probablyOtherNode, n => `${n} probably went to another node.`],
+      [r.couldBeThisNode, n => `${n} could have been for this node.`],
+      [r.unknown, n => `For ${n} the route does not tell.`],
+    ].filter(p => p[0] > 0).sort((a, b) => b[0] - a[0]).map(p => p[1](whole.format(p[0])));
+    if (r.incomplete) parts.push('Not every route could be kept; those requests are among the ones where the route does not tell.');
     return parts.join(' ');
   }
-  const ROUTE_HELP = 'A request sent along a known route carries the repeaters still ahead of it, and the last of them is next to the receiver. If that repeater is a known neighbour of another node with the prefix and not of this one, the request probably went to that node. This node is only ruled out once it was first heard at least a week ago and has several known neighbours. A route by flood, a request heard only on its last leg, or a last repeater that is unclear says nothing, unless the other requests from the same sender prefix all point the same way. A route can be old or wrong, so this is a best guess, never proof.';
+  const ROUTE_HELP = 'A request sent along a known route carries the repeaters still ahead of it, and the last of them is next to the receiver. If that repeater is a known neighbour of another node with the prefix and not of this one, the request probably went to that node. This node is only ruled out once it was first heard at least a week ago and has several known neighbours. Each request is judged by its own route only. A request by flood or heard only on its last leg says nothing, and a last repeater that could be more than one node does not count. The neighbours are the links heard lately, so a node that has moved can be judged wrong. This is a best guess, never proof.';
 
   // Pure formatting, shared by the full page and slide-over. Missing fields
   // never turn into zeroes. Partial history uses the API's full-window rates.

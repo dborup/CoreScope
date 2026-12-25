@@ -2,8 +2,9 @@
  * routes split the prefix's requests; the big number must read as the
  * prefix's. Real taps from a cold start through the nodes list, with a
  * contract-shaped /requests answer, at 1280x800, 375x560 and 360x640 in
- * light and dark; no evidence and an unshared prefix leave the page as
- * before; the real local endpoint's three counts add up. External requests
+ * light and dark; nearly all unknown at 1280x800 and 375x560 leads with
+ * the unknown part and fits; no evidence and an unshared prefix leave the
+ * page as before; the real local endpoint's three counts add up. External requests
  * are blocked in Chromium.
  */
 'use strict';
@@ -25,6 +26,8 @@ const sample = {
   receiver: { couldBeThisNode: 300, probablyOtherNode: 2000, unknown: 200, incomplete: false },
 };
 const noEvidence = { ...sample, receiver: { couldBeThisNode: 0, probablyOtherNode: 0, unknown: 2500, incomplete: false } };
+// About half of all real requests are heard only on their last leg.
+const mostlyUnknown = { ...sample, receiver: { couldBeThisNode: 1, probablyOtherNode: 0, unknown: 2499, incomplete: false } };
 const unshared = { ...sample, ambiguous: false, sharedPrefix: [], receiver: { couldBeThisNode: 2500, probablyOtherNode: 0, unknown: 0, incomplete: false } };
 
 (async () => {
@@ -98,12 +101,13 @@ const unshared = { ...sample, ambiguous: false, sharedPrefix: [], receiver: { co
           const root = page.locator(section);
           const contents = await text(page);
           for (const t of ['2,500 requests to prefix 86 in the last 2 days (1,250 a day), shared by 16 known nodes.',
-            'At least 2,000 probably went to another node. 300 could have been for this node. For 200 the route does not tell.',
+            '2,000 probably went to another node. 300 could have been for this node. For 200 the route does not tell.',
             'Prefix 86 is asked more often than the prefixes of 97% of the repeaters here.',
             'The other numbers here are for the whole prefix.', 'Who asks prefix 86']) {
             assert(contents.includes(t), 'missing ' + t + ' in ' + contents);
           }
           assert(!/Asked [\d,.]+ times a day/.test(contents), 'the prefix count reads as this node\'s own: ' + contents);
+          assert(!/at least/i.test(contents), 'no lower bound is claimed: ' + contents);
           assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
           // The split sits right under the number, before any list.
           const order = await root.evaluate(e => {
@@ -127,6 +131,18 @@ const unshared = { ...sample, ambiguous: false, sharedPrefix: [], receiver: { co
           }
         }, { width, height: heights[width], theme });
       }
+    }
+    for (const width of [1280, 375]) {
+      await check(`${width}x${heights[width]} nearly all unknown: the unknown part leads and fits`, async page => {
+        await page.goto(BASE + `/#/nodes/${repeater.public_key}?section=node-requests`);
+        const line = page.locator(section + ' .node-requests-receiver');
+        await line.waitFor();
+        assert.equal((await line.innerText()).replace(/\s+/g, ' ').trim(), 'For 2,499 the route does not tell. 1 could have been for this node.');
+        const box = await line.boundingBox();
+        assert(box && box.x >= 0 && box.x + box.width <= width, 'the split runs off the screen: ' + JSON.stringify(box));
+        const sideways = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        assert.equal(sideways, 0, 'sideways scroll');
+      }, { width, height: heights[width], answer: mostlyUnknown });
     }
     for (const [name, answer] of [['no evidence', noEvidence], ['a prefix that is not shared', unshared]]) {
       await check(`${name}: the page is as before`, async page => {

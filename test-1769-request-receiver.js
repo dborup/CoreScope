@@ -39,7 +39,8 @@ test('shared prefix with evidence: the number is the prefix\'s', () => {
   const v = NR.formatStats(stats());
   assert.equal(v.headline, '2,500 requests to prefix 86');
   assert.equal(v.total, 'in the last 2 days (1,250 a day), shared by 16 known nodes.');
-  assert.equal(v.receiver, 'At least 2,000 probably went to another node. 300 could have been for this node. For 200 the route does not tell.');
+  assert.equal(v.receiver, '2,000 probably went to another node. 300 could have been for this node. For 200 the route does not tell.');
+  assert.doesNotMatch(v.receiver, /at least/i, 'no lower bound is claimed');
   assert.doesNotMatch(v.headline + v.total, /Asked/, 'never "asked N times a day" for a shared prefix with evidence');
 });
 
@@ -49,23 +50,38 @@ test('percentile and rates belong to the prefix', () => {
   assert.equal(v.sharedNote, 'The other numbers here are for the whole prefix.');
   assert.equal(v.heading, 'Who asks prefix 86');
   assert.deepEqual([...v.facts], ['Logins and similar: 7 a day', 'Answers: 350 a day', 'Sent by flood: 25%', 'Airtime: about 42 s a day']);
-  assert.ok(v.help.some(p => /last of them is next to the receiver/.test(p) && /never proof/.test(p)), 'help explains the route evidence');
+  const route = v.help.find(p => /last of them is next to the receiver/.test(p));
+  assert.ok(route && /never proof/.test(route), 'help explains the route evidence');
+  assert.match(route, /could be more than one node does not count/);
+  assert.match(route, /links heard lately/);
+  assert.match(route, /has moved can be judged wrong/);
+  assert.doesNotMatch(route, /same sender prefix|point the same way/, 'no request follows another one');
 });
 
 test('only some parts present', () => {
   assert.equal(NR.formatStats(stats({ receiver: { couldBeThisNode: 0, probablyOtherNode: 2500, unknown: 0, incomplete: false } })).receiver,
-    'At least 2,500 probably went to another node.');
-  assert.equal(NR.formatStats(stats({ receiver: { couldBeThisNode: 1, probablyOtherNode: 0, unknown: 2499, incomplete: false } })).receiver,
-    '1 could have been for this node. For 2,499 the route does not tell.');
+    '2,500 probably went to another node.');
   const one = NR.formatStats(stats({ requests: 1, requestsPerDay: 0.5, receiver: { couldBeThisNode: 0, probablyOtherNode: 1, unknown: 0, incomplete: false } }));
   assert.equal(one.headline, '1 request to prefix 86');
-  assert.equal(one.receiver, 'At least 1 probably went to another node.');
+  assert.equal(one.receiver, '1 probably went to another node.');
   assert.equal(one.total, 'in the last 2 days (0.5 a day), shared by 16 known nodes.');
+});
+
+// About half of all real requests are heard only on their last leg: the
+// unknown part must be as easy to see as the others, so the biggest part
+// comes first.
+test('mostly unknown: the unknown part leads', () => {
+  assert.equal(NR.formatStats(stats({ receiver: { couldBeThisNode: 1, probablyOtherNode: 0, unknown: 2499, incomplete: false } })).receiver,
+    'For 2,499 the route does not tell. 1 could have been for this node.');
+  assert.equal(NR.formatStats(stats({ receiver: { couldBeThisNode: 300, probablyOtherNode: 900, unknown: 1300, incomplete: false } })).receiver,
+    'For 1,300 the route does not tell. 900 probably went to another node. 300 could have been for this node.');
+  assert.equal(NR.formatStats(stats({ receiver: { couldBeThisNode: 1250, probablyOtherNode: 0, unknown: 1250, incomplete: false } })).receiver,
+    '1,250 could have been for this node. For 1,250 the route does not tell.', 'a tie keeps the usual order');
 });
 
 test('incomplete evidence says so', () => {
   const v = NR.formatStats(stats({ receiver: { couldBeThisNode: 300, probablyOtherNode: 2000, unknown: 200, incomplete: true } }));
-  assert.match(v.receiver, / Not every route could be kept, so these numbers may be low\.$/);
+  assert.match(v.receiver, / Not every route could be kept; those requests are among the ones where the route does not tell\.$/);
 });
 
 test('shared only with nodes not listed here', () => {
