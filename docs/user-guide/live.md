@@ -26,11 +26,11 @@ When a packet arrives, the Live map animates the signal path:
 
 ### Realistic propagation
 
-Enable **Realistic Propagation** in the controls to buffer observations of the same packet and animate them simultaneously — showing how a single transmission ripples through the mesh.
+Turn on **Realistic** in the controls to buffer observations of the same packet and animate them simultaneously — showing how a single transmission ripples through the mesh.
 
-### Ghost hops
+### Inferred hops
 
-When enabled, intermediate relay hops are shown as faded markers even if they don't have known locations. Disable to show only nodes with GPS coordinates.
+With **Inferred Hops** on (the default), intermediate relay hops are shown as faded markers even if they don't have known locations. Disable to show only nodes with GPS coordinates.
 
 ## VCR mode
 
@@ -78,9 +78,9 @@ Customize → Display → **Live Map** sets, for this browser: **Replay speed** 
 
 ## Controls
 
-- **Favorites only** — show only packets from your claimed nodes
+- **⭐ Favorites** — the feed shows only packets that involve a node you starred or a node in **My Mesh** (as sender, observer or hop). The map markers stay.
 - **Multibyte only** — show only multibyte (≥2-byte path-hash) packets and hide single-byte traffic. Single-byte path hashes collide heavily at scale, so their paths are unreliable; enable this for a cleaner, more trustworthy live picture. Off by default; the choice is remembered.
-- **Matrix mode** — visual effect overlay (just for fun)
+- **Matrix** and **Rain** — visual effects (just for fun)
 
 - **Moments** — short cards for a new node, a repeater back online, a record link or the busiest repeater, when the operator has turned them on. See [Live Moments](moments.md).
 
@@ -91,5 +91,5 @@ While the last hour looks like a tropospheric opening (many long links at once, 
 ## Tips
 
 - Use VCR pause when you spot something interesting — then step through packet by packet
-- Realistic propagation mode is best for understanding multi-path reception
+- **Realistic** is best for understanding multi-path reception
 - The timeline sparkline shows traffic patterns — useful for spotting quiet periods or bursts

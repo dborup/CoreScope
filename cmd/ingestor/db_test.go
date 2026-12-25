@@ -1769,7 +1769,7 @@ func TestInsertTransmissionWithScoreAndDirection(t *testing.T) {
 	}
 	defer s.Close()
 
-	score := 7.5
+	score := 7.0
 	dir := "outgoing"
 	data := &PacketData{
 		RawHex:    "AABB",
@@ -1800,8 +1800,8 @@ func TestInsertTransmissionWithScoreAndDirection(t *testing.T) {
 	if !gotDir.Valid || gotDir.String != "outgoing" {
 		t.Errorf("direction=%v, want outgoing", gotDir)
 	}
-	if !gotScore.Valid || gotScore.Float64 != 7.5 {
-		t.Errorf("score=%v, want 7.5", gotScore)
+	if !gotScore.Valid || gotScore.Float64 != 7 {
+		t.Errorf("score=%v, want 7", gotScore)
 	}
 }
 

@@ -157,6 +157,22 @@ Showing all links adds `neighbors=all` to the page address, so a link to the pag
 
 The routes that packets took through this node, with how often each was seen and when last, and **View example packet →**. The **Path symbols** legend explains the marks on a hop, such as a warning when a hop's name is a best guess.
 
+### Where this node's traffic goes
+
+A closed card under **Paths Through This Node**. Open it to see which repeaters the packets this node sent or relayed went on through, in the last **24 h** or **7 d**. It works like [Repeaters your traffic depends on](owner-guide.md#repeaters-your-traffic-depends-on) on an observer's page, in the other direction: **Only way out (all copies went on through it)**, **Only way out, below the rule**, **Carried (had alternatives)** and the unnamed hops.
+
+- *Sent* counts only the node's own adverts: its other packets cannot be told apart from anyone else's.
+- A relayed copy counts only when its hash names this node without doubt. A line says how many copies were left out because the node could not be named on them (another route, or a hash it shares).
+- Packets heard only on direct routes are left out too, and a line says how many.
+
+The card asks the server only when you open it. Opening it adds `section=relays` to the address, and the 7-day window adds `relays=7d`.
+
+### Telemetry
+
+Only on sites with background telemetry on, and only for a repeater whose owner turned it on (see [Remote access to your repeater](owner-guide.md#background-telemetry)). It says when the last reading came, how often the repeater is asked and through which observer, and shows tiles with the newest readings, such as battery, **Transmit airtime** and **Uptime**. Under them: the firmware version (with a warning when it is too old to answer), its clock (with a warning when it is more than 10 minutes off, or when forwarding is turned off) and **Hears directly (measured by the repeater itself)**. **No readings yet.** means nothing has come back so far.
+
+**All graphs →** opens the Telemetry view (`#/nodes/<public key>/telemetry`): graphs for **Power**, **Load**, **Radio environment**, **Traffic** and **Errors**. Pick the period with **24 h**, **7 d** (the default), **30 d**, **90 d**, **180 d**, **365 d** or **All**, and move it with **Earlier**, **Later** and **Now**. **The readings as a table** holds the same values as numbers. The colours are in Customize › Theme.
+
 ### Clock skew
 
 How far the node's clock is off, over time, when the node has sent timestamps. **No Clock** means its clock was never set.
@@ -184,6 +200,9 @@ Add `?section=` to a node page link to open the page scrolled to one section:
 | Owners | `?section=node-owners` |
 | Antenna | `?section=node-antenna` |
 | Recommended scopes | `?section=node-scope-check` |
+| Where this node's traffic goes | `?section=relays` |
+| Telemetry | `?section=node-telemetry` |
+| Remote access | `?section=node-remote` |
 
 For example `#/nodes/<public key>?section=node-neighbors`. A section the node does not have is ignored. `?adverts=flood`, `?adverts=zero_hop`, `?adverts=mixed` or `?adverts=unknown` opens the Recent Adverts tab of that name, when that tab is there.
 

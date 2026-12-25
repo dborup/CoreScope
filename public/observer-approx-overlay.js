@@ -131,10 +131,12 @@
     return { line: v('--obs-approx-line') || role || 'currentColor', spread: v('--obs-approx-spread') || role || 'currentColor' };
   }
 
+  // #1751: a name in a label drops its direction marks (stripDirectionMarks,
+  // app.js); without app.js (unit tests) it is as given.
   function textEl(d, cls, text) {
     var el = d.createElement('span');
     el.className = cls;
-    el.textContent = text;
+    el.textContent = typeof window !== 'undefined' && typeof window.stripDirectionMarks === 'function' ? window.stripDirectionMarks(text) : text;
     return el;
   }
 

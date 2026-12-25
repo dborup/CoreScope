@@ -50,6 +50,7 @@
   var HINT_AFTER_MS = 2 * 60 * 1000;
   var REDEEM_WINDOW_MS = 10 * 60 * 1000;
 
+  // #1751: stays local and exact: the account's own text, and inputs such as the display name are saved back as read.
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 
   // ── Pure helpers ──────────────────────────────────────────────────────
