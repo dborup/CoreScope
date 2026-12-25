@@ -1,0 +1,635 @@
+package main
+
+// #1036 M3 — real traffic across DAGI area boundaries: the walk's rules
+// (once per packet, never a 1-byte or shared prefix, flood only, the
+// blacklist), the busiest repeater and its sole share, the merge into M1's
+// pairs (links without traffic and the reverse, hidden repeaters counted
+// but never named), the background build, the endpoint and the budget.
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// trNode is a repeater at one of areaLinkPlaces with a key that starts with
+// prefix (unique 2- and 3-byte prefixes unless a test shares them).
+func trNode(place, prefix string) nodeInfo {
+	n := nodeInfo{PublicKey: prefix + strings.Repeat("0", 64-len(prefix)), Name: "T " + place + " " + prefix, Role: "repeater"}
+	if p, ok := areaLinkPlaces[place]; ok {
+		n.Lat, n.Lon, n.HasGPS = p[0], p[1], true
+	}
+	return n
+}
+
+// trTx is one transmission with one observation per path, all on route
+// (RouteFlood, RouteDirect, ...).
+func trTx(route int, paths ...string) trafficTx {
+	tx := trafficTx{}
+	for _, p := range paths {
+		tx.observations = append(tx.observations, &StoreObs{PathJSON: p, wireRoute: uint8(route + 1)})
+	}
+	return tx
+}
+
+func trPath(hops ...string) string {
+	if len(hops) == 0 {
+		return "[]"
+	}
+	return `["` + strings.Join(hops, `","`) + `"]`
+}
+
+// The test network: Odense and Nyborg on Fyn (two kommuner), Slagelse and
+// Korsør in one kommune of Vest- og Sydsjælland, one repeater in Flensburg
+// (abroad), one without a position, and two that share the 2-byte prefix
+// 2208 (unique only at 3 bytes).
+func trNodes() []nodeInfo {
+	return []nodeInfo{
+		trNode("odense", "aa01"), trNode("nyborg", "bb02"), trNode("slagelse", "cc03"), trNode("korsoer", "dd04"),
+		trNode("flensburg", "ff06"), trNode("", "1107"), trNode("kbh", "220801"), trNode("roenne", "220802"),
+	}
+}
+
+func trInput(t testing.TB, nodes []nodeInfo, txs []trafficTx) areaTrafficInput {
+	t.Helper()
+	m := newDagiMembership(dagiTestIndex(t))
+	m.Refresh(nodes)
+	return areaTrafficInput{txs: txs, r: newPropResolver(nodes, nil, nil), dagi: m.Snapshot(), hours: 168,
+		builtAt: time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)}
+}
+
+// trFind is the snapshot's pair between the areas with codes a and b.
+func trFind(s *areaTrafficSnapshot, l DagiLayer, a, b string) *areaTrafficPair {
+	feats := s.idx.layers[l].features
+	for i := range s.layers[l] {
+		p := &s.layers[l][i]
+		ca, cb := feats[p.a].area.Code, feats[p.b].area.Code
+		if (ca == a && cb == b) || (ca == b && cb == a) {
+			return p
+		}
+	}
+	return nil
+}
+
+// One packet heard by three observers, two of them over the same
+// crossing, counts once per pair; its direction is the path's order.
+func TestAreaTrafficOncePerPacket(t *testing.T) {
+	in := trInput(t, trNodes(), []trafficTx{
+		trTx(RouteFlood, trPath("aa01", "bb02", "cc03"), trPath("bb02", "cc03"), trPath("aa01", "bb02", "dd04")),
+	})
+	s := buildAreaTraffic(in)
+	ny, sl := alPlace(t, "nyborg"), alPlace(t, "slagelse")
+	p := trFind(s, DagiLandsdel, ny.Landsdel.Code, sl.Landsdel.Code)
+	if p == nil || p.packets != 1 {
+		t.Fatalf("Fyn–Vest- og Sydsjælland = %+v, want 1 packet", p)
+	}
+	fynIsA := s.idx.layers[DagiLandsdel].features[p.a].area.Code == ny.Landsdel.Code
+	if (fynIsA && (p.ab != 1 || p.ba != 0)) || (!fynIsA && (p.ab != 0 || p.ba != 1)) {
+		t.Errorf("direction ab/ba = %d/%d, want Fyn → Sjælland only", p.ab, p.ba)
+	}
+	// Odense → Nyborg is a kommune crossing inside Fyn: counted once too.
+	if k := trFind(s, DagiKommune, alPlace(t, "odense").Kommune.Code, ny.Kommune.Code); k == nil || k.packets != 1 {
+		t.Errorf("Odense–Nyborg kommune pair = %+v", k)
+	}
+	if trFind(s, DagiLandsdel, alPlace(t, "odense").Landsdel.Code, ny.Landsdel.Code) != nil {
+		t.Error("a crossing inside one landsdel made a landsdel pair")
+	}
+	if s.totals.Packets != 1 || s.crossing[DagiLandsdel] != 1 || s.crossing[DagiKommune] != 1 {
+		t.Errorf("packets %d, crossing landsdel %d kommune %d", s.totals.Packets, s.crossing[DagiLandsdel], s.crossing[DagiKommune])
+	}
+	// Hop pairs: 2 + 1 + 2, all placed.
+	if s.totals.HopPairs != 5 || s.totals.Placed != 5 {
+		t.Errorf("hop pairs %d placed %d, want 5/5", s.totals.HopPairs, s.totals.Placed)
+	}
+}
+
+// Nyborg carried the packet on every copy that crossed (sole); Slagelse
+// on two of three.
+func TestAreaTrafficBusiestAndSole(t *testing.T) {
+	in := trInput(t, trNodes(), []trafficTx{
+		trTx(RouteFlood, trPath("bb02", "cc03"), trPath("bb02", "dd04"), trPath("bb02", "cc03")),
+		trTx(RouteFlood, trPath("aa01", "dd04")),
+	})
+	s := buildAreaTraffic(in)
+	p := trFind(s, DagiLandsdel, alPlace(t, "nyborg").Landsdel.Code, alPlace(t, "slagelse").Landsdel.Code)
+	if p == nil || p.packets != 2 || p.repeaters != 4 {
+		t.Fatalf("pair = %+v, want 2 packets over 4 repeaters", p)
+	}
+	if len(p.top) != 4 {
+		t.Fatalf("top = %+v", p.top)
+	}
+	byKey := map[string]areaTrafficRep{}
+	for _, r := range p.top {
+		byKey[r.pk[:4]] = r
+	}
+	if r := byKey["dd04"]; r.packets != 2 || r.sole != 1 {
+		t.Errorf("Korsør = %+v, want 2 packets, 1 sole", r)
+	}
+	if r := byKey["bb02"]; r.packets != 1 || r.sole != 1 {
+		t.Errorf("Nyborg = %+v, want 1 packet, 1 sole", r)
+	}
+	if r := byKey["cc03"]; r.packets != 1 || r.sole != 0 {
+		t.Errorf("Slagelse = %+v, want 1 packet, not sole", r)
+	}
+	// Ties by packets go to the lower key: Korsør (2) first, then
+	// Nyborg/Odense/Slagelse (1) by key.
+	if p.top[0].pk[:4] != "dd04" || p.top[1].pk[:4] != "aa01" {
+		t.Errorf("top order = %s, %s", p.top[0].pk[:4], p.top[1].pk[:4])
+	}
+}
+
+// A 1-byte hop, a shared 2-byte prefix, an unpositioned or foreign
+// repeater break the pair: nothing is guessed across them, and each is
+// counted in its bucket. A 3-byte hop that is unique is placed.
+func TestAreaTrafficNeverGuesses(t *testing.T) {
+	in := trInput(t, trNodes(), []trafficTx{
+		trTx(RouteFlood, `["aa","bb"]`),                  // 1-byte
+		trTx(RouteFlood, trPath("bb02", "2208")),         // shared prefix
+		trTx(RouteFlood, trPath("bb02", "1107")),         // no position
+		trTx(RouteFlood, trPath("bb02", "ff06")),         // abroad
+		trTx(RouteFlood, trPath("bb02", "9999")),         // unknown
+		trTx(RouteFlood, trPath("bb0200", "220801")),     // 3-byte, unique: Nyborg → København
+		trTx(RouteFlood, trPath("bb02", "1107", "cc03")), // a gap is not bridged
+	})
+	s := buildAreaTraffic(in)
+	tot := s.totals
+	if tot.OneByte != 1 || tot.Unresolved != 2 || tot.Unplaced != 4 || tot.Placed != 1 || tot.HopPairs != 8 {
+		t.Errorf("totals = %+v", tot)
+	}
+	if tot.Packets != 7 {
+		t.Errorf("packets = %d, want 7", tot.Packets)
+	}
+	ny, sl, kbh := alPlace(t, "nyborg"), alPlace(t, "slagelse"), alPlace(t, "kbh")
+	if p := trFind(s, DagiKommune, ny.Kommune.Code, sl.Kommune.Code); p != nil {
+		t.Errorf("Nyborg–Slagelse bridged over an unplaced hop: %+v", p)
+	}
+	if p := trFind(s, DagiKommune, ny.Kommune.Code, kbh.Kommune.Code); p == nil || p.packets != 1 {
+		t.Errorf("the 3-byte crossing = %+v", p)
+	}
+	if s.crossing[DagiKommune] != 1 {
+		t.Errorf("kommune crossing packets = %d, want 1", s.crossing[DagiKommune])
+	}
+}
+
+// Direct copies, bridge TX copies and zero- or one-hop paths count no hop
+// pair; a packet with only those is not in Packets.
+func TestAreaTrafficFloodOnly(t *testing.T) {
+	tx := trTx(RouteFlood, trPath("bb02", "cc03"))
+	tx.observations[0].Direction = "tx"
+	in := trInput(t, trNodes(), []trafficTx{
+		trTx(RouteDirect, trPath("bb02", "cc03")),
+		tx,
+		trTx(RouteFlood, trPath("bb02")),
+		trTx(RouteFlood, trPath()),
+		trTx(RouteFlood, `not json`),
+	})
+	s := buildAreaTraffic(in)
+	if s.totals.Packets != 0 || s.totals.HopPairs != 0 || len(s.layers[DagiKommune]) != 0 {
+		t.Errorf("totals %+v, kommune pairs %d", s.totals, len(s.layers[DagiKommune]))
+	}
+	// The same packet heard flood by one observer and direct by another
+	// counts its flood copy only.
+	mixed := trTx(RouteFlood, trPath("bb02", "cc03"))
+	mixed.observations = append(mixed.observations, &StoreObs{PathJSON: trPath("aa01", "cc03"), wireRoute: RouteDirect + 1})
+	s = buildAreaTraffic(trInput(t, trNodes(), []trafficTx{mixed}))
+	if s.totals.HopPairs != 1 || trFind(s, DagiKommune, alPlace(t, "odense").Kommune.Code, alPlace(t, "slagelse").Kommune.Code) != nil {
+		t.Errorf("direct copy counted: %+v", s.totals)
+	}
+}
+
+// A blacklisted repeater breaks the pair, as M1 withholds its links: the
+// hop pairs on either side are counted as withheld and no crossing
+// through it is counted.
+func TestAreaTrafficBlacklistWithheld(t *testing.T) {
+	nodes := trNodes()
+	in := trInput(t, nodes, []trafficTx{trTx(RouteFlood, trPath("aa01", "bb02", "cc03"))})
+	in.blacklisted = func(pk string) bool { return strings.HasPrefix(pk, "bb02") }
+	s := buildAreaTraffic(in)
+	if s.totals.Withheld != 2 || s.totals.Placed != 0 {
+		t.Errorf("totals = %+v, want 2 withheld", s.totals)
+	}
+	if len(s.layers[DagiKommune]) != 0 || len(s.layers[DagiLandsdel]) != 0 {
+		t.Errorf("a crossing through a blacklisted repeater was counted")
+	}
+	if strings.Contains(fmt.Sprintf("%+v", s.layers), "bb02") {
+		t.Error("the blacklisted key is in the snapshot")
+	}
+}
+
+// An echo of the same repeater twice in a row is no hop pair.
+func TestAreaTrafficEcho(t *testing.T) {
+	s := buildAreaTraffic(trInput(t, trNodes(), []trafficTx{trTx(RouteFlood, trPath("bb02", "bb02", "cc03"))}))
+	if s.totals.HopPairs != 1 || s.totals.Placed != 1 {
+		t.Errorf("totals = %+v", s.totals)
+	}
+}
+
+// Memory is bounded by area pairs: at most areaTrafficTopN repeaters are
+// kept per pair, and pairs are at most the layer's area pairs.
+func TestAreaTrafficBounded(t *testing.T) {
+	in := trSynthetic(t, 400, 4000, 3)
+	s := buildAreaTraffic(in)
+	for _, l := range areaLinkLayers {
+		n := len(s.idx.layers[l].features)
+		if len(s.layers[l]) > n*(n-1)/2 {
+			t.Errorf("%s: %d pairs for %d areas", l, len(s.layers[l]), n)
+		}
+		for _, p := range s.layers[l] {
+			if len(p.top) > areaTrafficTopN || p.repeaters < len(p.top) {
+				t.Fatalf("%s: top %d of %d repeaters", l, len(p.top), p.repeaters)
+			}
+		}
+	}
+	if len(s.layers[DagiKommune]) == 0 {
+		t.Fatal("the synthetic network crossed no kommune border")
+	}
+}
+
+// The walk runs on the copy without the store's lock: its input holds no
+// store, and it runs while ingest appends observations to the copied
+// transmissions under s.mu (as ingest does), with no data race (-race).
+func TestAreaTrafficWalkHoldsNoStoreLock(t *testing.T) {
+	ty := reflect.TypeOf(areaTrafficInput{})
+	for i := 0; i < ty.NumField(); i++ {
+		if f := ty.Field(i).Type; f == reflect.TypeOf(&PacketStore{}) || f == reflect.TypeOf(&sync.RWMutex{}) {
+			t.Fatalf("areaTrafficInput.%s reaches the store", ty.Field(i).Name)
+		}
+	}
+	store := NewPacketStore(nil, nil)
+	rt := RouteFlood
+	for i := 0; i < 2000; i++ {
+		store.packets = append(store.packets, &StoreTx{ID: i + 1, RouteType: &rt,
+			Observations: []*StoreObs{{PathJSON: trPath("bb02", "cc03")}}})
+	}
+	in := trInput(t, trNodes(), store.copyAreaTrafficTxs())
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() { // ingest: appends under the write lock while the walk runs
+		defer close(done)
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			store.mu.Lock()
+			tx := store.packets[n%len(store.packets)]
+			tx.Observations = append(tx.Observations, &StoreObs{PathJSON: trPath("aa01", "dd04")})
+			store.mu.Unlock()
+		}
+	}()
+	for i := 0; i < 5; i++ {
+		if s := buildAreaTraffic(in); s.totals.Packets != 2000 || s.totals.Placed != 2000 {
+			t.Fatalf("the walk saw observations past the copy: %+v", s.totals)
+		}
+	}
+	close(stop)
+	<-done
+}
+
+// --- the merge into M1's pairs -------------------------------------------
+
+// A pair with links and no traffic keeps traffic.packets 0; a pair with
+// traffic and no counted link is listed with links 0 after the linked
+// ones; the totals say how many of each and what share was placed.
+func TestAreaLinksMergeTraffic(t *testing.T) {
+	nodes := trNodes()
+	// Links: Odense–Slagelse (Fyn–Vest- og Sydsjælland). Traffic: Nyborg →
+	// København (Fyn–Byen København), no link.
+	edges := []*NeighborEdge{{NodeA: nodes[0].PublicKey, NodeB: nodes[2].PublicKey, Count: 30}}
+	tin := trInput(t, nodes, []trafficTx{trTx(RouteFlood, trPath("bb0200", "220801")), trTx(RouteFlood, `["aa","bb"]`)})
+	traffic := buildAreaTraffic(tin)
+	in := areaLinkInput{edges: edges, nodes: nodes, dagi: tin.dagi, hours: 168, builtAt: tin.builtAt, traffic: traffic}
+	land := buildAreaLinks(in, defaultAreaLinkOpts()).layers[DagiLandsdel].resp
+	fyn, vs, kbh := alPlace(t, "odense").Landsdel.Code, alPlace(t, "slagelse").Landsdel.Code, alPlace(t, "kbh").Landsdel.Code
+	if len(land.Pairs) != 2 {
+		t.Fatalf("pairs = %+v", land.Pairs)
+	}
+	linked, onlyTraffic := alFind(land, fyn, vs), alFind(land, fyn, kbh)
+	if linked == nil || linked.Links != 1 || linked.Traffic == nil || linked.Traffic.Packets != 0 {
+		t.Errorf("linked pair = %+v", linked)
+	}
+	if onlyTraffic == nil || onlyTraffic.Links != 0 || onlyTraffic.Traffic == nil || onlyTraffic.Traffic.Packets != 1 || onlyTraffic.Busiest != nil || len(onlyTraffic.Top) != 0 {
+		t.Fatalf("traffic-only pair = %+v", onlyTraffic)
+	}
+	if land.Pairs[0].Links != 1 {
+		t.Error("the traffic-only pair is listed before the linked one")
+	}
+	tr := onlyTraffic.Traffic
+	// Nyborg and the København repeater carried one packet each: the tie
+	// goes to the lower key (220801…), named with its own landsdel.
+	if tr.Busiest == nil || tr.Busiest.Pubkey != nodes[6].PublicKey || tr.BusiestPackets != 1 || tr.BusiestShare != 1 || tr.BusiestSoleShare != 1 || tr.Repeaters != 2 {
+		t.Fatalf("traffic = %+v", tr)
+	}
+	if tr.Busiest.Area.Code != kbh || len(tr.Top) != 2 || tr.Top[1].Node == nil || tr.Top[1].Node.Area.Code != fyn {
+		t.Errorf("busiest area = %+v, top %+v", tr.Busiest.Area, tr.Top)
+	}
+	if (tr.AToB == 1) != (onlyTraffic.A.Code == fyn) || tr.AToB+tr.BToA != 1 {
+		t.Errorf("direction a→b %d b→a %d (a = %s)", tr.AToB, tr.BToA, onlyTraffic.A.Code)
+	}
+	tt := land.Traffic
+	if tt == nil || tt.Packets != 2 || tt.HopPairs != 2 || tt.Placed != 1 || tt.OneByte != 1 || tt.PlacedShare != 0.5 ||
+		tt.CrossingPackets != 1 || tt.PairsLinksOnly != 1 || tt.PairsTrafficOnly != 1 || tt.BuiltAt != "2026-12-25T12:00:00Z" {
+		t.Errorf("traffic totals = %+v", tt)
+	}
+}
+
+// Linked pairs with equal links and heard sort by packets, also when no
+// traffic-only pair is added.
+func TestAreaLinksMergeSortsByPackets(t *testing.T) {
+	nodes := trNodes()
+	// Odense–Slagelse (Fyn–VS) and Korsør–København (VS–Byen København,
+	// about 100 km): one link each, heard 30 each; packets only on
+	// Fyn–VS, which the codes alone put after Byen København–VS.
+	edges := []*NeighborEdge{{NodeA: nodes[0].PublicKey, NodeB: nodes[2].PublicKey, Count: 30}, {NodeA: nodes[3].PublicKey, NodeB: nodes[6].PublicKey, Count: 30}}
+	tin := trInput(t, nodes, []trafficTx{trTx(RouteFlood, trPath("aa01", "cc03"))})
+	in := areaLinkInput{edges: edges, nodes: nodes, dagi: tin.dagi, hours: 168, builtAt: tin.builtAt, traffic: buildAreaTraffic(tin)}
+	land := buildAreaLinks(in, defaultAreaLinkOpts()).layers[DagiLandsdel].resp
+	if len(land.Pairs) != 2 || land.Traffic.PairsTrafficOnly != 0 || land.Pairs[1].Links != 1 {
+		t.Fatalf("pairs = %+v", land.Pairs)
+	}
+	first := land.Pairs[0]
+	if first.Traffic.Packets != 1 || first.A.Code != alPlace(t, "korsoer").Landsdel.Code || first.B.Code != alPlace(t, "odense").Landsdel.Code {
+		t.Errorf("first pair = %s–%s with %d packets, want Vest- og Sydsjælland–Fyn", first.A.Code, first.B.Code, first.Traffic.Packets)
+	}
+}
+
+// Before the first traffic build the links are served as M1 serves them,
+// with traffic null on the response and its pairs.
+func TestAreaLinksMergeNoTrafficYet(t *testing.T) {
+	nodes := trNodes()
+	edges := []*NeighborEdge{{NodeA: nodes[0].PublicKey, NodeB: nodes[2].PublicKey, Count: 30}}
+	in := alInput(t, nodes, edges)
+	land := buildAreaLinks(in, defaultAreaLinkOpts()).layers[DagiLandsdel]
+	if land.resp.Traffic != nil || len(land.resp.Pairs) != 1 || land.resp.Pairs[0].Traffic != nil {
+		t.Errorf("resp = %+v", land.resp)
+	}
+	if !strings.Contains(string(land.json), `"traffic":null`) {
+		t.Errorf("json has no traffic null: %s", land.json)
+	}
+}
+
+// A hidden repeater is counted (its packets stay in the pair, it is one of
+// the repeaters) but never named: when it is the busiest, busiest is null
+// and busiestWithheld is set; in the top list it has no node.
+func TestAreaLinksMergeTrafficHidden(t *testing.T) {
+	nodes := trNodes()
+	tin := trInput(t, nodes, []trafficTx{
+		trTx(RouteFlood, trPath("bb02", "cc03")), trTx(RouteFlood, trPath("bb02", "dd04")), trTx(RouteFlood, trPath("aa01", "cc03")),
+	})
+	traffic := buildAreaTraffic(tin)
+	in := areaLinkInput{nodes: nodes, dagi: tin.dagi, hours: 168, builtAt: tin.builtAt, traffic: traffic,
+		hidden: func(pk, name string) bool { return strings.HasPrefix(pk, "bb02") }}
+	snap := buildAreaLinks(in, defaultAreaLinkOpts())
+	land := snap.layers[DagiLandsdel]
+	p := alFind(land.resp, alPlace(t, "nyborg").Landsdel.Code, alPlace(t, "slagelse").Landsdel.Code)
+	if p == nil || p.Traffic == nil || p.Traffic.Packets != 3 || p.Traffic.Repeaters != 4 {
+		t.Fatalf("pair = %+v", p)
+	}
+	tr := p.Traffic
+	if tr.Busiest != nil || !tr.BusiestWithheld || tr.BusiestPackets != 2 {
+		t.Errorf("busiest = %+v withheld %v packets %d", tr.Busiest, tr.BusiestWithheld, tr.BusiestPackets)
+	}
+	if len(tr.Top) == 0 || tr.Top[0].Node != nil || !tr.Top[0].Hidden || tr.Top[0].Packets != 2 {
+		t.Errorf("top = %+v", tr.Top)
+	}
+	if strings.Contains(string(land.json), "bb02") || strings.Contains(string(land.json), nodes[1].Name) {
+		t.Errorf("the hidden repeater is named: %s", land.json)
+	}
+}
+
+// area= keeps the traffic-only pairs that touch the area.
+func TestAreaLinksForAreaKeepsTrafficOnly(t *testing.T) {
+	nodes := trNodes()
+	tin := trInput(t, nodes, []trafficTx{trTx(RouteFlood, trPath("bb0200", "220801"))})
+	in := areaLinkInput{nodes: nodes, dagi: tin.dagi, hours: 168, builtAt: tin.builtAt, traffic: buildAreaTraffic(tin)}
+	snap := buildAreaLinks(in, defaultAreaLinkOpts())
+	fyn := alPlace(t, "nyborg").Landsdel
+	resp := snap.forArea(DagiLandsdel, *fyn, defaultAreaLinkOpts())
+	if len(resp.Pairs) != 1 || resp.Pairs[0].Traffic == nil || resp.Pairs[0].Traffic.Packets != 1 || resp.Crossing != 0 {
+		t.Errorf("Fyn = %+v", resp)
+	}
+}
+
+// --- the background build and the endpoint --------------------------------
+
+// The seed server's store holds no packets: the build publishes an empty
+// snapshot, the links pick it up (traffic not null) without a request
+// building anything new, and DAGI off still answers 404.
+func TestAreaTrafficRecomputeAndEndpoint(t *testing.T) {
+	srv, router := newAreaLinksServer(t, dagiSeedConfig())
+	srv.recomputeAreaTraffic()
+	ts := srv.areaTrafficSnap.Load()
+	if ts == nil {
+		t.Fatal("no traffic snapshot after the build")
+	}
+	links := srv.areaLinksSnap.Load()
+	if links == nil || links.traffic != ts {
+		t.Fatal("the traffic build did not rebuild the links on it")
+	}
+	var resp AreaLinksResponse
+	w := dagiGet(t, router, "/api/analytics/dagi-links")
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Traffic == nil || resp.Traffic.Packets != 0 || resp.Traffic.PairsLinksOnly != 1 {
+		t.Errorf("traffic = %+v", resp.Traffic)
+	}
+	if srv.areaLinksSnap.Load() != links {
+		t.Error("the request rebuilt the links")
+	}
+	off, _ := newAreaLinksServer(t, dagiOff())
+	off.recomputeAreaTraffic()
+	if off.areaTrafficSnap.Load() != nil {
+		t.Error("a traffic build ran with DAGI off")
+	}
+}
+
+// Until the first walk ran, the loop tries again every retry; after it,
+// every interval.
+func TestAreaTrafficLoopRetriesUntilFirstBuild(t *testing.T) {
+	var mu sync.Mutex
+	var calls []time.Time
+	ready := 3
+	build := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, time.Now())
+		return len(calls) >= ready
+	}
+	stop := make(chan struct{})
+	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, stop)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		n := len(calls)
+		mu.Unlock()
+		if n >= ready || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // ten more retries' worth: none may come
+	close(stop)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != ready {
+		t.Errorf("builds = %d, want %d (retries until the first, then the hour)", len(calls), ready)
+	}
+}
+
+// The store copy is headers only (observation slices and route state), so
+// it costs O(transmissions) under the read lock, and it skips nothing the
+// walk needs.
+func TestAreaTrafficStoreCopy(t *testing.T) {
+	store := NewPacketStore(nil, nil)
+	rt := RouteFlood
+	for i := 0; i < 3; i++ {
+		tx := &StoreTx{ID: i + 1, RouteType: &rt}
+		tx.Observations = []*StoreObs{{PathJSON: trPath("bb02", "cc03")}}
+		store.packets = append(store.packets, tx)
+	}
+	txs := store.copyAreaTrafficTxs()
+	if len(txs) != 3 || len(txs[0].observations) != 1 || !txs[0].route.hasRouteType || txs[0].route.routeType != RouteFlood {
+		t.Fatalf("copy = %+v", txs)
+	}
+	// The flood rule falls back to the transmission's route type.
+	s := buildAreaTraffic(trInput(t, trNodes(), txs))
+	if s.totals.Packets != 3 || s.totals.Placed != 3 {
+		t.Errorf("totals = %+v", s.totals)
+	}
+}
+
+// Two builds of the same data give the same snapshot.
+func TestAreaTrafficDeterministic(t *testing.T) {
+	in := trSynthetic(t, 300, 3000, 3)
+	a, b := buildAreaTraffic(in), buildAreaTraffic(in)
+	if fmt.Sprintf("%+v %+v", a.totals, a.layers) != fmt.Sprintf("%+v %+v", b.totals, b.layers) {
+		t.Error("two builds differ")
+	}
+}
+
+// --- perf -----------------------------------------------------------------
+
+// trSynthetic is n repeaters spread over Denmark's bounding box with
+// unique 2-byte prefixes (one in ten without a position), and txs flood
+// transmissions with obs observations each of 2 to 7 hops: neighbouring
+// keys, so a path stays local, with one in eight hops a 1-byte hash.
+func trSynthetic(t testing.TB, n, txs, obs int) areaTrafficInput {
+	r := rand.New(rand.NewSource(1036))
+	nodes := make([]nodeInfo, n)
+	for i := range nodes {
+		nodes[i] = nodeInfo{PublicKey: fmt.Sprintf("%04x%060x", i+1, i), Name: fmt.Sprintf("N%d", i), Role: "repeater",
+			Lat: 54.6 + r.Float64()*3.1, Lon: 8.1 + r.Float64()*4.5, HasGPS: i%10 != 0}
+	}
+	sortNodesByLon(nodes)
+	list := make([]trafficTx, txs)
+	var sb strings.Builder
+	for i := range list {
+		start := r.Intn(n)
+		for k := 0; k < obs; k++ {
+			sb.Reset()
+			sb.WriteByte('[')
+			hops := 2 + r.Intn(6)
+			at := start
+			for h := 0; h < hops; h++ {
+				if h > 0 {
+					sb.WriteByte(',')
+				}
+				at = (at + 1 + r.Intn(5)) % n
+				if r.Intn(8) == 0 {
+					fmt.Fprintf(&sb, `"%s"`, nodes[at].PublicKey[:2])
+				} else {
+					fmt.Fprintf(&sb, `"%s"`, nodes[at].PublicKey[:4])
+				}
+			}
+			sb.WriteByte(']')
+			list[i].observations = append(list[i].observations, &StoreObs{PathJSON: sb.String(), wireRoute: RouteFlood + 1})
+		}
+	}
+	return trInput(t, nodes, list)
+}
+
+// sortNodesByLon orders nodes west to east, so neighbouring indices are
+// near each other and a synthetic path crosses a few borders, not many.
+func sortNodesByLon(nodes []nodeInfo) {
+	for i := 1; i < len(nodes); i++ {
+		for j := i; j > 0 && nodes[j].Lon < nodes[j-1].Lon; j-- {
+			nodes[j], nodes[j-1] = nodes[j-1], nodes[j]
+		}
+	}
+}
+
+var trBenchOnce sync.Once
+var trBenchIn areaTrafficInput
+
+// 1M observations (333,334 transmissions × 3) over 1,700 repeaters: about
+// a fifth of the live store's 4.69 M.
+func BenchmarkAreaTrafficBuild1M(b *testing.B) {
+	trBenchOnce.Do(func() { trBenchIn = trSynthetic(b, 1700, 333334, 3) })
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		buildAreaTraffic(trBenchIn)
+	}
+}
+
+// The walk over 1M observations stays far under the 15-minute cadence: the
+// bound is 3 s (best of 3), 15 s with -race. It catches a walk that grows
+// with pairs × packets or allocates per hop.
+func TestAreaTrafficBuildBudget(t *testing.T) {
+	if testing.Short() {
+		t.Skip("budget test")
+	}
+	in := trSynthetic(t, 1700, 333334, 3)
+	best := time.Hour
+	for i := 0; i < 3; i++ {
+		start := time.Now()
+		buildAreaTraffic(in)
+		if d := time.Since(start); d < best {
+			best = d
+		}
+	}
+	t.Logf("area traffic walk over 1M observations: %v", best)
+	budget := 3 * time.Second
+	if raceBuild {
+		budget = 15 * time.Second
+	}
+	if best > budget {
+		t.Errorf("walk took %v, budget %v", best, budget)
+	}
+}
+
+// M1's build with a traffic walk merged (the live-size graph, the 1M walk's
+// pairs): the merge is O(pairs) per layer.
+func BenchmarkAreaLinksBuildWithTraffic1x(b *testing.B) {
+	trBenchOnce.Do(func() { trBenchIn = trSynthetic(b, 1700, 333334, 3) })
+	in := alSynthetic(b, 1684, 4875)
+	in.traffic = buildAreaTraffic(trBenchIn)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		buildAreaLinks(in, defaultAreaLinkOpts())
+	}
+}
+
+// The part under the store's read lock: one header per transmission, for
+// 333,334 transmissions (the 1M-observation benchmark's store).
+func BenchmarkAreaTrafficStoreCopy(b *testing.B) {
+	store := NewPacketStore(nil, nil)
+	rt := RouteFlood
+	obs := []*StoreObs{{PathJSON: trPath("bb02", "cc03")}, {PathJSON: trPath("bb02", "cc03")}, {PathJSON: trPath("bb02", "cc03")}}
+	for i := 0; i < 333334; i++ {
+		store.packets = append(store.packets, &StoreTx{ID: i + 1, RouteType: &rt, Observations: obs})
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		store.copyAreaTrafficTxs()
+	}
+}

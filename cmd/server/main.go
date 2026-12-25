@@ -478,6 +478,12 @@ func main() {
 	defer close(stopNeighborGraphCache)
 	log.Printf("[neighbor-graph-cache] background recompute enabled (interval=%s)", ngInterval)
 
+	// #1036 M3: traffic across DAGI area borders, one walk every 15 min
+	// (nothing with DAGI off; the walk checks on every tick).
+	stopAreaTraffic := make(chan struct{})
+	srv.startAreaTrafficRecomputer(areaTrafficInterval, stopAreaTraffic)
+	defer close(stopAreaTraffic)
+
 	// Known-channels catalogue cache (issue #1323). OPT-IN: an empty
 	// cfg.KnownChannelsURL leaves srv.knownChannels nil and starts no
 	// background fetch. The /api/known-channels endpoint then serves an

@@ -8778,6 +8778,12 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-links-node { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; color: var(--link-color); }
 .analytics-dagi-links-status:empty { display: none; }
 .analytics-dagi-links-island { color: var(--text); }
+/* #1036 M3: traffic across the borders (packets beside the links) */
+.analytics-dagi-links-packets { color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.analytics-dagi-links-traffic { margin: 4px 0 8px; padding-left: 16px; color: var(--text); }
+.analytics-dagi-links-traffic .analytics-dagi-links-node { min-height: 44px; }
+.analytics-dagi-links-filter { margin: 8px 0 4px; }
+.analytics-dagi-links-filter .analytics-dagi-view { min-height: 44px; }
 /* #1036 M2: what a picked area depends on (the area card) */
 .analytics-dagi-cuts { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
 .analytics-dagi-cuts p { margin: 6px 0; overflow-wrap: anywhere; }

@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+/**
+ * E2E (#1036 M3): Analytics › Areas (DAGI) › "Links between areas" with the
+ * real traffic across the borders, on a real Go server.
+ *
+ * The suite starts its own server (CORESCOPE_SERVER_BIN) on a migrated copy
+ * of test-fixtures/e2e-fixture.db (or E2E_FIXTURE_DB), seeded with
+ * test-fixtures/seed-1036-dagi-links.sql (the M1 links: Nyborg ↔ Korsør is
+ * the one counted landsdel link, Fyn ↔ Vest- og Sydsjælland) and then
+ * test-fixtures/seed-1036-dagi-traffic.sql: 4 flood packets that went from
+ * a Næstved repeater straight to a København repeater (Vest- og
+ * Sydsjælland → Byen København, no link there), each heard by two
+ * observers, and 2 floods with 1-byte hops. Every seeded time is relative
+ * to now. The server walks the traffic in the background; the suite waits
+ * for the API to have it before it opens a page.
+ *
+ * Asserts, at 375x560 (touch, real taps) and 1280x800, light and dark:
+ *   1. The real API shape: landsdel traffic (crossingPackets 4, the 1-byte
+ *      hops counted and never placed), the linked pair with 0 packets, the
+ *      traffic-only pair with links 0, 4 packets, 0/4 by direction (in path
+ *      order) and the Næstved repeater as busiest; four copies of four
+ *      packets counted as four.
+ *   2. The cold view=links deep link shows both pairs: the linked one says
+ *      "no packets seen" beside its unchanged links summary, the other "no
+ *      counted link" and "4 packets"; the traffic line gives 4 packets and
+ *      the share placed; the filter counts 2/1/1. One request per layer.
+ *   3. A tap on the traffic-only row says how many went each way and links
+ *      the busiest repeater (44 px).
+ *   4. A tap on "Traffic, no link" writes pairs=traffic-only and leaves one
+ *      row, with no new request; a reload of that link keeps it; "All
+ *      pairs" removes pairs=.
+ *   5. A picked kommune (kommune=0370, Næstved) lists København with its
+ *      packets on the card.
+ *   6. No sideways scroll, no console errors.
+ *
+ * Usage:
+ *   (cd cmd/server && go build -o ../../corescope-server .)
+ *   (cd cmd/migrate && go build -o ../../corescope-migrate .)
+ *   CORESCOPE_SERVER_BIN=./corescope-server CORESCOPE_MIGRATE_BIN=./corescope-migrate \
+ *     node test-issue-1036-dagi-traffic-e2e.js
+ * Optional: E2E_PORT_BASE is the first port tried; E2E_FIXTURE_DB is the
+ * fixture to copy; SCREENSHOT_DIR writes screenshots.
+ */
+'use strict';
+
+const assert = require('assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
+const { tapWhenSettled } = require('./tests/e2e-tap');
+const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
+
+const SHOTS = process.env.SCREENSHOT_DIR || '';
+const SEEDS = ['test-fixtures/seed-1036-dagi-links.sql', 'test-fixtures/seed-1036-dagi-traffic.sql'];
+const NAESTVED = 'f1036a0100000000000000000000000000000000000000000000000000000001';
+const VSJ = '218538', KBH = '218528', FYN = '218540';
+
+let passed = 0;
+async function step(name, fn) {
+  await fn();
+  passed++;
+  console.log('  ✓ ' + name);
+}
+
+const hashParams = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
+
+async function noSideways(page) {
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.ok(over <= 0, `sideways scroll of ${over}px`);
+}
+
+function watchErrors(page) {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => {
+    if (m.type() !== 'error' || /favicon|ERR_ABORTED|net::/.test(m.text())) return;
+    errors.push(m.text() + ' @ ' + ((m.location() || {}).url || ''));
+  });
+  return errors;
+}
+
+async function press(page, phone, sel) {
+  if (phone) await tapWhenSettled(page, sel);
+  else await page.click(sel);
+}
+
+async function shot(page, name) {
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `1036-m3-${name}.png`), fullPage: true });
+}
+
+/** The landsdel answer once the traffic walk has run (it retries every
+ *  10 s until the node snapshot is up). */
+async function trafficAnswer(base) {
+  for (let i = 0; i < 120; i++) {
+    const r = await fetch(base + '/api/analytics/dagi-links?layer=landsdel');
+    if (r.ok) {
+      const body = await r.json();
+      if (body.traffic) return body;
+    }
+    await new Promise((res) => setTimeout(res, 500));
+  }
+  throw new Error('no traffic in /api/analytics/dagi-links after 60 s');
+}
+
+// The window in words: the suite's server keeps every packet it loads.
+const WIN = '(?:the last \\d+ days?|the packets this server holds)';
+
+const findPair = (resp, a, b) => resp.pairs.find((p) => (p.a.code === a && p.b.code === b) || (p.a.code === b && p.b.code === a));
+
+async function checkAPI(base) {
+  const land = await trafficAnswer(base);
+  await step('the API counts the traffic across the borders', async () => {
+    const t = land.traffic;
+    assert.equal(t.crossingPackets, 4, 'crossingPackets');
+    assert.ok(t.oneByte >= 2, 'the two 1-byte floods are counted: ' + JSON.stringify(t));
+    assert.ok(t.placed >= 8 && t.placedShare > 0 && t.placedShare < 1, JSON.stringify(t));
+    assert.equal(t.pairsLinksOnly, 1);
+    assert.equal(t.pairsTrafficOnly, 1);
+    const linked = findPair(land, VSJ, FYN);
+    assert.equal(linked.links, 1);
+    assert.equal(linked.traffic.packets, 0);
+    const only = findPair(land, KBH, VSJ);
+    assert.equal(only.links, 0);
+    assert.equal(only.a.code, KBH, 'a is the lower code');
+    assert.deepEqual([only.traffic.packets, only.traffic.aToB, only.traffic.bToA, only.traffic.repeaters], [4, 0, 4, 2]);
+    assert.equal(only.traffic.busiest.pubkey, NAESTVED);
+    assert.equal(only.traffic.busiestShare, 1);
+    assert.equal(land.pairs[0], linked, 'the linked pair comes first');
+    const region = await (await fetch(base + '/api/analytics/dagi-links?layer=region')).json();
+    assert.equal(region.traffic.crossingPackets, 4, 'Sjælland → Hovedstaden');
+  });
+}
+
+async function run(browser, base, phone, theme) {
+  const viewport = phone ? { width: 375, height: 560 } : { width: 1280, height: 800 };
+  const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone, baseURL: base, colorScheme: theme });
+  await ctx.addInitScript((t) => { try { localStorage.setItem('meshcore-theme', t); } catch (e) { /* none */ } }, theme);
+  const page = await ctx.newPage();
+  const errors = watchErrors(page);
+  const links = [];
+  page.on('request', (r) => {
+    if (/\/api\/analytics\/dagi-links\?/.test(r.url())) links.push(new URL(r.url()).search);
+  });
+  const label = `${phone ? '375x560' : '1280x800'} ${theme}`;
+  const tag = `${phone ? 'phone' : 'desktop'}-${theme}`;
+  const panel = '[data-testid="dagi-links"]';
+  const rows = page.locator(panel + ' .analytics-dagi-links-pair');
+
+  await step(`${label}: the links view shows packets beside the links, and the pair with traffic and no link`, async () => {
+    await page.goto('/#/analytics?tab=dagi-areas&view=links');
+    await page.waitForSelector(panel + ' .analytics-dagi-links-packets', { timeout: 20000 });
+    assert.deepEqual(links.slice().sort(), ['?layer=landsdel', '?layer=region']);
+    assert.equal(await rows.count(), 2);
+    const names = (await rows.locator('.analytics-dagi-links-name').allTextContents()).map((s) => s.trim());
+    assert.deepEqual(names, ['Vest- og Sydsjælland ↔ Fyn', 'Byen København ↔ Vest- og Sydsjælland']);
+    const metas = (await rows.locator('summary .analytics-dagi-links-meta').allTextContents()).map((s) => s.trim());
+    assert.deepEqual(metas, ['1 link · heard 6 times', 'no counted link']);
+    const packets = (await rows.locator('summary .analytics-dagi-links-packets').allTextContents()).map((s) => s.trim());
+    assert.deepEqual(packets, ['no packets seen', '4 packets']);
+    const intro = (await page.locator(panel + ' .analytics-dagi-links-traffic-intro').textContent()).trim();
+    assert.match(intro, new RegExp('^4 packets crossed a landsdel border in ' + WIN + '\\. (?:\\d+|Under 1) % of the [\\d,]+ hops on flood paths could be placed: '));
+    assert.match(intro, /with a 1-byte hash, which we never place/);
+    // The regioner line names links only: Sjælland → Hovedstaden has packets, no link.
+    assert.equal((await page.locator(panel + ' .analytics-dagi-links-region').textContent()).trim(), 'Between regioner: Region Syddanmark ↔ Region Sjælland (1 link).');
+    const btns = (await page.locator(panel + ' .analytics-dagi-links-filter button').allTextContents()).map((s) => s.trim());
+    assert.deepEqual(btns, ['All pairs (2)', 'Links, no traffic (1)', 'Traffic, no link (1)']);
+    assert.equal(await page.locator(panel + ' button[data-pairs="all"]').getAttribute('aria-pressed'), 'true');
+    for (const box of await page.locator(panel + ' .analytics-dagi-links-filter button').evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect().height))) {
+      assert.ok(box >= 44, `a filter button is ${box} px tall`);
+    }
+    await noSideways(page);
+    await shot(page, `${tag}-view`);
+  });
+
+  await step(`${label}: a tap on the traffic-only row says each way and links the busiest repeater`, async () => {
+    await press(page, phone, panel + ' .analytics-dagi-links-pair:nth-child(2) summary');
+    const box = rows.nth(1).locator('.analytics-dagi-links-traffic');
+    await box.waitFor({ state: 'visible' });
+    const text = (await box.textContent()).replace(/\s+/g, ' ');
+    assert.match(text, new RegExp('4 packets crossed in ' + WIN + ': Byen København → Vest- og Sydsjælland 0, Vest- og Sydsjælland → Byen København 4\\.'));
+    assert.match(text, /No link between them is counted/);
+    assert.match(text, /Most packets carried by DK1036 Naestved: 100 % of them; it was the only way across for 100 %\. 2 repeaters carried packets across\./);
+    const a = box.locator('.analytics-dagi-links-busiest a');
+    assert.equal(await a.getAttribute('href'), '#/nodes/' + NAESTVED);
+    const r = await a.evaluate((el) => { const b = el.getBoundingClientRect(); return [b.width, b.height]; });
+    assert.ok(r[0] >= 44 && r[1] >= 44, `the busiest link is ${r[0]}x${r[1]} px`);
+    await noSideways(page);
+    await shot(page, `${tag}-open`);
+  });
+
+  await step(`${label}: "Traffic, no link" filters from the same answer, into the address; a reload keeps it`, async () => {
+    const n = links.length;
+    await press(page, phone, panel + ' button[data-pairs="traffic-only"]');
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 1, panel + ' .analytics-dagi-links-pair');
+    assert.equal((await hashParams(page)).pairs, 'traffic-only');
+    assert.equal((await hashParams(page)).view, 'links');
+    assert.equal((await rows.locator('.analytics-dagi-links-name').textContent()).trim(), 'Byen København ↔ Vest- og Sydsjælland');
+    assert.equal(await page.locator(panel + ' button[data-pairs="traffic-only"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(links.length, n, 'a filter tap asked the server');
+    await page.reload();
+    await page.waitForSelector(panel + ' .analytics-dagi-links-pair', { timeout: 20000 });
+    assert.equal(await rows.count(), 1);
+    assert.equal(await page.locator(panel + ' button[data-pairs="traffic-only"]').getAttribute('aria-pressed'), 'true');
+    await press(page, phone, panel + ' button[data-pairs="links-only"]');
+    await page.waitForFunction((sel) => /Fyn/.test((document.querySelector(sel) || {}).textContent || ''), panel + ' .analytics-dagi-links-pair .analytics-dagi-links-name');
+    assert.equal((await hashParams(page)).pairs, 'links-only');
+    await press(page, phone, panel + ' button[data-pairs="all"]');
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 2, panel + ' .analytics-dagi-links-pair');
+    assert.ok(!('pairs' in await hashParams(page)), 'all pairs removes pairs=');
+    await noSideways(page);
+    await shot(page, `${tag}-filter`);
+  });
+
+  await step(`${label}: a picked Næstved lists København with its packets on the card`, async () => {
+    await page.goto('/#/analytics?tab=dagi-areas&kommune=0370');
+    await page.reload();
+    const card = page.locator('[data-testid="dagi-links-card"]');
+    await card.locator('.analytics-dagi-links-pair').first().waitFor({ timeout: 20000 });
+    const names = (await card.locator('.analytics-dagi-links-name').allTextContents()).map((s) => s.trim());
+    assert.deepEqual(names, ['København']);
+    assert.equal((await card.locator('.analytics-dagi-links-packets').first().textContent()).trim(), '4 packets');
+    assert.equal((await card.locator('summary .analytics-dagi-links-meta').first().textContent()).trim(), 'no counted link');
+    await noSideways(page);
+    await shot(page, `${tag}-kommune`);
+  });
+
+  assert.deepEqual(errors, [], 'console errors');
+  await ctx.close();
+}
+
+(async () => {
+  const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1036-m3-'));
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+  let server = null;
+  let browser = null;
+  try {
+    server = await startServer(serverBin, path.join(scratch, 'srv'), {}, SEEDS, {});
+    await checkAPI(server.base);
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+    for (const theme of ['light', 'dark']) {
+      await run(browser, server.base, true, theme);
+      await run(browser, server.base, false, theme);
+    }
+    console.log(`\n${passed} passed`);
+  } catch (e) {
+    console.error('  ✗ ' + (e && e.stack || e));
+    if (server) console.error(server.log().slice(-3000));
+    process.exitCode = 1;
+  } finally {
+    if (browser) await browser.close();
+    if (server) await stop(server.child);
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+})();
