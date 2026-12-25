@@ -189,6 +189,9 @@ type dagiAreaStats struct {
 	// card's list reads, so it lists what the counts counted.
 	members []dagiAreaMember
 	bySlot  [][]int32
+	// holders is each kommune's busiest holder after this pass (#1780,
+	// stepKommuneHolders), by kommune code; at most one per kommune.
+	holders map[string]kommuneHold
 }
 
 // DagiAreaTotals is national, from the same pass: visible nodes only.
@@ -695,6 +698,13 @@ func (db *DB) hasInactiveNodes() (bool, error) {
 // computeDagiAreaStats is one pass over every area; nil when DAGI is off.
 // Must not be called with s.mu held.
 func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
+	return s.computeDagiAreaStatsPass(now, false)
+}
+
+// computeDagiAreaStatsPass is computeDagiAreaStats; forced is true for a
+// pass that was asked for (RecomputeNow) rather than scheduled (#1780).
+func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagiAreaStats {
+	loaded := s.startupLoaded() // at the start: a pass that began on part of the data never seeds
 	m := s.dagiMembership()
 	if m == nil {
 		return nil
@@ -739,6 +749,9 @@ func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
 	st.lockHeld = time.Since(t0)
 	st.rows, st.members, st.bySlot = b.finish()
 	st.totals, st.busiest = b.totals, b.busiest
+	s.dagiHoldMu.Lock()
+	st.holders = s.nextKommuneHolders(st, loaded, forced)
+	s.dagiHoldMu.Unlock()
 	t1 := time.Now()
 	st.distanceRows = b.gapDistances(st.table.geom, m.idx.quantum) // #1034, outside the lock
 	st.gapDistance = time.Since(t1)

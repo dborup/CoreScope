@@ -839,6 +839,10 @@
       "_comment": "#1034: the recruiting links the Areas (DAGI) gap list shows next to an area without a repeater or observer: an observer guide and hardware recommendations. The Home page recruiting card (#1034 M3) shows only when DAGI is on and at least one of these is set. Each is an absolute http(s) URL or a path on this site (e.g. /observer/); empty or left out = no link (the default). A bad value logs a warning and is left out. Served on GET /api/config/dagi as gapLinks and on GET /api/config/client as dagiGapLinks (absent when none). Requires a server restart."
     }
   },
+  "nodeBadges": {
+    "enabled": true,
+    "_comment": "#1780: the repeater badges on the node page and on My Mesh (GET /api/analytics/node-badges): Links two regions or landsdele (carried the most of at least 100 packets that crossed), Main hub in its kommune (highest bridge score, at least 0.05 and 1.5 times the next; kept down to 0.04 and 1.3 times), Busiest in its kommune (at least 3 active repeaters there and 50 packets relayed in 24 h; kept until another is 10% ahead on two passes) and N repeaters depend on it (cuts at least 3 off the main network). The limits are fixed for now. Omit this section or enabled to keep the default (true); only the exact key nodeBadges.enabled is read. false answers 404 and shows no badge. Requires dagi.enabled. Requires a server restart."
+  },
   "scopeCheck": {
     "publicList": true,
     "meshguideUrl": "https://meshguide.dk/#/defaults/region-scopes",

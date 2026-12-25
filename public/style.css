@@ -10025,3 +10025,50 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .as-toggle { width: 100%; }
 }
 /* /#1645 M2 */
+
+/* #1780: repeater badges (node-badges.js). Colours are theme variables:
+   the label is --text on the light accent tint, which keeps at least
+   4.5:1 in light and dark. Depends looks like the others on purpose. */
+.node-badges-slot[hidden], .mnc-badges[hidden] { display: none; }
+.node-badges { list-style: none; margin: 6px 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.node-badges-item { min-width: 0; }
+.node-badge {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.4;
+  color: var(--text); background: var(--accent-bg); border: 1px solid var(--accent-border);
+  text-decoration: none; overflow-wrap: anywhere;
+}
+.node-badge .ph-icon { flex: none; width: 14px; height: 14px; color: var(--accent-strong); }
+a.node-badge:hover, a.node-badge:focus-visible { border-color: var(--accent); text-decoration: underline; }
+a.node-badge { min-height: 24px; }
+.node-badge-why { font-size: 12px; color: var(--text-muted); margin: 2px 0 0 2px; overflow-wrap: anywhere; }
+/* My Mesh: one line; the full list opens with a tap. When the second pill
+   would be cut, one whole pill and "+N" (node-badges.js fitLine sets
+   is-one). */
+.mnc-badges { margin: 2px 0 4px; min-width: 0; }
+.node-badge-more-narrow { display: none; }
+.node-badges-line > summary.is-one .node-badge-2nd,
+.node-badges-line > summary.is-one .node-badge-more-wide { display: none; }
+.node-badges-line > summary.is-one .node-badge-more-narrow { display: inline; }
+/* The node page under 768 px: the pills wrap under the name, the
+   sentences open with a tap. */
+.node-badges-fold { margin: 6px 0 8px; }
+.node-badges-fold > summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; cursor: pointer; list-style: none; min-height: 24px;
+}
+.node-badges-fold > summary::-webkit-details-marker { display: none; }
+.node-badges-fold > summary .node-badges-caret { width: 14px; height: 14px; color: var(--text-muted); transition: transform 0.15s; }
+.node-badges-fold[open] > summary .node-badges-caret { transform: rotate(180deg); }
+.node-badges-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.node-badges-whys { margin-top: 6px; }
+.node-badge-name { font-size: 12px; color: var(--text); }
+.node-badge-area { display: inline-flex; align-items: center; min-height: 24px; font-size: 12px; color: var(--accent-strong); }
+.node-badges-line > summary {
+  display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; min-width: 0;
+  cursor: pointer; list-style: none; min-height: 24px;
+}
+.node-badges-line > summary::-webkit-details-marker { display: none; }
+.node-badges-line > summary .node-badge { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.node-badges-line > summary .node-badge-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-badge-more { flex: none; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.node-badges-line > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }

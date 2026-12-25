@@ -482,6 +482,7 @@
     const relayed = (n.role === 'repeater' || n.role === 'room')
       ? '<dt>Last Relayed</dt><dd>' + renderRelayActivity(n) + '</dd>' : '';
     return '<div class="node-replacement-slot"></div>' +
+      '<div class="node-badges-slot" data-node-badges hidden></div>' +
       '<dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px">' +
         '<dt>Name</dt><dd>' + escapeHtml(name || '—') + '</dd>' +
         '<dt>Role</dt><dd>' + escapeHtml((n.role || '').toString() || '—') + '</dd>' +
@@ -1009,6 +1010,9 @@
       }
     }
     directNode = routeParam || null;
+    // #1780: the badges' one request starts with the route, beside the
+    // node's own, so they are usually in at the first drawing.
+    if (window.NodeBadges) window.NodeBadges.load();
     if (packetCountHelpCleanup) packetCountHelpCleanup();
     packetCountHelpCleanup = setupPacketCountHelp(app);
 
@@ -1201,6 +1205,22 @@
     const el = window.NodeReplacement.render(data && data.replacement, { doc: document, formatDate: formatAbsoluteTimestamp });
     if (el) slot.appendChild(el);
     return el;
+  }
+
+  /**
+   * #1780: fills the [data-node-badges] slot under root with the node's
+   * repeater badges (NodeBadges: one shared answer, started at route
+   * entry). The slot stays hidden without any; only repeaters have them.
+   */
+  function fillRepeaterBadges(root, n, inPane) {
+    const slot = root && root.querySelector('[data-node-badges]');
+    if (!slot || !window.NodeBadges || !n || String(n.role || '').toLowerCase() !== 'repeater') return;
+    // Under 768 px the sentences fold behind one tap, the pills stay
+    // under the name (review F3): the block that can still arrive late
+    // is one row of pills, not the whole list. The side pane is as narrow
+    // on a wide screen, so it always folds.
+    const narrow = !!inPane || !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
+    window.NodeBadges.fill(slot, n.public_key, narrow ? 'fold' : 'list');
   }
 
   /**
@@ -1468,6 +1488,7 @@
           ${dupSection}
           <div class="node-replacement-slot"></div>
           <div style="margin:4px 0 6px">${renderNodeBadges(n, roleColor)}</div>
+          <div class="node-badges-slot" data-node-badges hidden></div>
           ${renderHashInconsistencyWarning(n)}
           <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:6px">${n.public_key}</div>
           <div class="node-full-actions">
@@ -1569,6 +1590,7 @@
 
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
       fillReplacementSlot(body, nodeData);
+      fillRepeaterBadges(body, n);
       restoreKeptParts(keep);
       // Keep the one requests snapshot (including a pending fetch) across a
       // same-node redraw. Insert it before layout/scroll restoration.
@@ -2746,6 +2768,7 @@
           ? previousRequests : null;
         redrawSlideOverBody(so, renderSlideOverBody(n), kept, (body) => {
           closeSheetOnLink(fillReplacementSlot(body, data));
+          fillRepeaterBadges(body, n, true);
           // #1549: "Open full detail →" stays on the nodes page as SlideOver
           // sees it, so the sheet does not close on the route change and
           // would cover the full page. A plain click closes it first.
@@ -2851,6 +2874,7 @@
         <div class="node-detail-actions"></div>
         ${renderStatusExplanation(n)}
         <div class="node-replacement-slot"></div>
+        <div class="node-badges-slot" data-node-badges hidden></div>
 
         ${(hasLoc || hasEstLoc) ? `<div class="node-map-qr-wrap">
           <div class="node-map-container node-detail-map" id="nodeMap" style="border-radius:8px;overflow:hidden;"></div>
@@ -2902,6 +2926,7 @@
         <div class="node-detail-section skew-detail-section" id="node-clock-skew" style="display:none"></div>
       </div>`;
     fillReplacementSlot(panel, data);
+    fillRepeaterBadges(panel, n, true);
     restoreKeptParts(keep);
     bindNodeAdverts(document.getElementById('node-pane-adverts'));
 
