@@ -50,7 +50,8 @@ test('config: only the JSON true switches it on, even with every value present',
 
 test('config: casts the server values at the boundary', () => {
   assert.deepStrictEqual(plain(RA.config({ enabled: true, zeroHopIntervalMinutes: '120', floodIntervalHours: 48, minObservations: 5, tolerancePercent: 15, sourceName: 'Guide', sourceUrl: 'https://guide.example/x' })),
-    { zeroHopIntervalMinutes: 120, floodIntervalHours: 48, floodIntervalMinHours: 48, floodIntervalMaxHours: 48, minObservations: 5, tolerancePercent: 15, sourceName: 'Guide', sourceUrl: 'https://guide.example/x' });
+    { zeroHopIntervalMinutes: 120, floodIntervalHours: 48, floodIntervalMinHours: 48, floodIntervalMaxHours: 48, minObservations: 5, tolerancePercent: 15, sourceName: 'Guide', sourceUrl: 'https://guide.example/x',
+      zeroHopAllowOff: false, zeroHopSourceName: 'Guide', zeroHopSourceUrl: 'https://guide.example/x' });
 });
 
 test('config: missing or unusable numbers mean no check, never a guessed default', () => {
@@ -509,6 +510,125 @@ test('range: zero-hop keeps one value', () => {
   const z = line(RA.verdict(iv(est(66 * H, 5), est(2 * M, 20)), range(), 'repeater', DONE), 'zero_hop');
   assert.strictEqual(z.recommended, 'every 240 min');
   assert.strictEqual(z.command, 'set advert.interval 240');
+});
+
+// ── #1773: zero-hop "off or every N min", with its own source ──
+// zeroHopAllowOff: with an interval set, zero-hop adverts off are fine too.
+// zeroHopSourceName / zeroHopSourceUrl: who the zero-hop line credits; an
+// older server (or a config without them) sends neither: the shared source.
+console.log('\n=== recommended-adverts.js: zero-hop off or an interval (#1773) ===');
+const zcfg = (zh, allowOff, extra) => RA.config(Object.assign({}, OWNER, { zeroHopIntervalMinutes: zh }, allowOff ? { zeroHopAllowOff: true } : {}, extra || {}));
+const FLOOD_OK = est(47 * H, 5);
+const zline = (zh, allowOff, obs) => line(RA.verdict(iv(FLOOD_OK, obs), zcfg(zh, allowOff), 'repeater', DONE), 'zero_hop');
+
+test('config: a block without the #1773 keys (an older server) is today\'s', () => {
+  const c = RA.config(CFG);
+  assert.strictEqual(c.zeroHopAllowOff, false);
+  assert.strictEqual(c.zeroHopSourceName, 'meshguide.dk');
+  assert.strictEqual(c.zeroHopSourceUrl, 'https://meshguide.dk/#/defaults');
+  const v = RA.verdict(iv(est(66 * H, 5), NONE), c, 'repeater', DONE);
+  assert.deepStrictEqual(plain(line(v, 'zero_hop').source), plain(v.source));
+});
+
+test('config: only the JSON true allows off; with zero-hop off it adds nothing', () => {
+  for (const zeroHopAllowOff of ['true', 1, 'yes', {}, null, false]) {
+    assert.strictEqual(zcfg(240, false, { zeroHopAllowOff }).zeroHopAllowOff, false, JSON.stringify(zeroHopAllowOff));
+  }
+  assert.strictEqual(zcfg(240, true).zeroHopAllowOff, true);
+  assert.strictEqual(zcfg(0, true).zeroHopAllowOff, false);
+});
+
+test('config: the zero-hop source is its own name and link, or the shared pair', () => {
+  const both = RA.config(Object.assign({}, CFG, { zeroHopSourceName: ' Zero guide ', zeroHopSourceUrl: 'https://zero.example/x' }));
+  assert.strictEqual(both.zeroHopSourceName, 'Zero guide');
+  assert.strictEqual(both.zeroHopSourceUrl, 'https://zero.example/x');
+  // A name without a URL is text only: never the shared URL.
+  const nameOnly = RA.config(Object.assign({}, CFG, { zeroHopSourceName: 'Zero guide' }));
+  assert.strictEqual(nameOnly.zeroHopSourceName, 'Zero guide');
+  assert.strictEqual(nameOnly.zeroHopSourceUrl, '');
+  // The shared URL rule: absolute http(s) or no link.
+  for (const url of ['javascript:alert(1)', '//zero.example', ' https://x.dk', 7]) {
+    assert.strictEqual(RA.config(Object.assign({}, CFG, { zeroHopSourceName: 'Zero', zeroHopSourceUrl: url })).zeroHopSourceUrl, '', String(url));
+  }
+  // No usable name: the shared pair, whatever URL came with it.
+  for (const zeroHopSourceName of ['', '   ', 7, null]) {
+    const c = RA.config(Object.assign({}, CFG, { zeroHopSourceName, zeroHopSourceUrl: 'https://zero.example/' }));
+    assert.strictEqual(c.zeroHopSourceName, 'meshguide.dk', String(zeroHopSourceName));
+    assert.strictEqual(c.zeroHopSourceUrl, 'https://meshguide.dk/#/defaults');
+  }
+});
+
+// Each interval with the switch off and on: off, 240, 120 and 60 minutes.
+for (const zh of [0, 240, 120, 60]) {
+  for (const allowOff of [false, true]) {
+    const name = 'zero-hop ' + (zh || 'off') + (allowOff ? ', off allowed' : '') + ': ';
+    const either = allowOff && zh > 0;
+    test(name + 'the recommendation and the fix', () => {
+      const z = zline(zh, allowOff, NONE);
+      assert.strictEqual(z.recommended, zh === 0 ? 'off' : (either ? 'off or every ' : 'every ') + zh + ' min');
+      assert.strictEqual(z.command, 'set advert.interval ' + zh);
+    });
+    test(name + 'no adverts heard', () => {
+      const z = zline(zh, allowOff, NONE);
+      if (zh === 0 || either) {
+        assert.strictEqual(z.level, 'ok');
+        assert.strictEqual(z.text, 'No zero-hop adverts heard — not in conflict with the recommendation');
+      } else {
+        assert.strictEqual(z.level, 'unknown');
+        assert.ok(z.text.startsWith('Zero-hop: not enough data (no adverts heard'), z.text);
+      }
+    });
+    test(name + 'a regular interval at the recommendation, and clearly shorter', () => {
+      if (zh === 0) {
+        assert.strictEqual(zline(zh, allowOff, est(240 * M, 5)).level, 'warn');
+        return;
+      }
+      const at = zline(zh, allowOff, est(zh * M, 5));
+      assert.strictEqual(at.level, 'ok');
+      assert.strictEqual(at.text, 'Zero-hop advert about every ' + RA.fmtInterval(zh * M) + ' (observed) — not in conflict with the recommendation');
+      const shorter = zline(zh, allowOff, est(2 * M, 20));
+      assert.strictEqual(shorter.level, 'warn');
+      assert.strictEqual(shorter.text, 'Zero-hop advert about every 2 min (observed) — more often than recommended');
+      assert.strictEqual(shorter.command, 'set advert.interval ' + zh);
+    });
+    test(name + 'irregular or too few adverts stay unknown', () => {
+      for (const obs of [{ status: 'irregular', interval_s: null, samples: 6 }, { status: 'too_few', samples: 1 }]) {
+        assert.strictEqual(zline(zh, allowOff, obs).level, 'unknown', JSON.stringify(obs));
+      }
+      // Regular, but below minObservations.
+      assert.strictEqual(zline(zh, allowOff, est(2 * M, 2)).level, 'unknown');
+    });
+  }
+}
+
+test('zero-hop off allowed: off with flood in order says "no deviation observed"', () => {
+  const v = RA.verdict(iv(FLOOD_OK, NONE), zcfg(240, true), 'repeater', DONE);
+  assert.strictEqual(v.status, 'ok');
+  assert.strictEqual(v.summary, 'Advert settings: no deviation observed');
+  // Without the switch the same node is "not enough data", as before.
+  assert.strictEqual(RA.verdict(iv(FLOOD_OK, NONE), zcfg(240, false), 'repeater', DONE).summary, 'Advert settings: not enough data');
+});
+
+test('zero-hop off allowed: clearly shorter still differs, and is only "may differ" while provisional', () => {
+  const v = RA.verdict(iv(FLOOD_OK, est(2 * M, 20)), zcfg(240, true), 'repeater', DONE);
+  assert.strictEqual(v.summary, 'Advert settings: 1 differs from recommended');
+  const p = RA.verdict(iv(FLOOD_OK, est(2 * M, 20)), zcfg(240, true), 'repeater', { status: 'pending' });
+  assert.strictEqual(line(p, 'zero_hop').level, 'maybe');
+});
+
+test('html: the zero-hop line credits its own source, the flood line the shared one', () => {
+  const h = RA.html(RA.verdict(iv(FLOOD_OK, NONE), RA.config(Object.assign({}, CFG, { zeroHopIntervalMinutes: 240, zeroHopAllowOff: true, zeroHopSourceName: 'Zero guide', zeroHopSourceUrl: 'https://zero.example/x' })), 'repeater', DONE));
+  assert.ok(h.includes('data-class="zero_hop"') && h.includes('Recommended by <a href="https://zero.example/x" target="_blank" rel="noopener noreferrer">Zero guide</a>: off or every 240 min · <code>set advert.interval 240</code>'), h);
+  assert.ok(h.includes('Recommended by <a href="https://meshguide.dk/#/defaults" target="_blank" rel="noopener noreferrer">meshguide.dk</a>: every 66 h'), h);
+});
+
+test('html: a zero-hop name without a URL is text only, never the shared link; markup is escaped', () => {
+  const h = RA.html(RA.verdict(iv(FLOOD_OK, NONE), RA.config(Object.assign({}, CFG, { zeroHopSourceName: '<img src=x onerror=alert(1)>"' })), 'repeater', DONE));
+  assert.ok(!h.includes('<img'));
+  assert.ok(h.includes('Recommended by &lt;img src=x onerror=alert(1)&gt;&quot;: off'), h);
+  assert.strictEqual((h.match(/<a href="https:\/\/meshguide.dk/g) || []).length, 1, 'only the flood line links the shared source');
+  const q = RA.html(RA.verdict(iv(FLOOD_OK, NONE), RA.config(Object.assign({}, CFG, { zeroHopSourceName: 'Z', zeroHopSourceUrl: 'https://z.dk/?a="b"&c' })), 'repeater', DONE));
+  assert.ok(q.includes('href="https://z.dk/?a=&quot;b&quot;&amp;c"'));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
