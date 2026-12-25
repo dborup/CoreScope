@@ -649,6 +649,7 @@
   let _onDragManagerResize = null;
   let _feedResizeHandlers = null;
   let _moreMenuDocClickHandler = null;
+  let _scopeCoarseHandler = null; // #1565 { mql, fn }: the scope label follows the pointer
   let _timelineScrubHandlers = null;
   // #839 — Live's data-theme MutationObserver, the DragManager's media-query
   // listener and an open feed card's outside-click listener: none of them
@@ -4166,6 +4167,12 @@
     updateVCRUI();
 
     // Scope buttons (#1234: exclude .vcr-scope-more which is the dropdown trigger)
+    // #1565 — the markup marks 1h; a return visit marks the scope destroy() kept.
+    document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(b => {
+      const on = parseInt(b.dataset.scope) === VCR.timelineScope;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
     document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-checked', 'false'); });
@@ -4189,9 +4196,12 @@
       if (!moreBtn || !menu) return;
       var coarse = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
       // The button names the active scope when it is only in the menu, to a
-      // screen reader too (its radio is hidden then).
+      // screen reader too (its radio is hidden then), and the menu marks it.
       function syncLabel() {
         var a = document.querySelector('.vcr-scope-btn[data-scope].active');
+        menu.querySelectorAll('.vcr-scope-more-item').forEach(function (it) {
+          it.setAttribute('aria-checked', a && it.dataset.scope === a.dataset.scope ? 'true' : 'false');
+        });
         var label = window.LiveReplayPages.scopeMoreLabel(a && {
           text: a.textContent,
           overflow: a.classList.contains('vcr-scope-btn--overflow'),
@@ -4209,19 +4219,40 @@
         item.type = 'button';
         item.className = 'vcr-scope-more-item' +
           (src.classList.contains('vcr-scope-btn--touch-overflow') ? ' vcr-scope-more-item--touch' : '');
-        item.setAttribute('role', 'menuitem');
+        item.setAttribute('role', 'menuitemradio');
         item.setAttribute('data-scope', src.dataset.scope);
         item.textContent = src.textContent;
         item.addEventListener('click', function () {
           src.click(); // delegate to original handler — keeps single source of truth
-          menu.setAttribute('hidden', '');
-          moreBtn.setAttribute('aria-expanded', 'false');
+          closeMenu(false);
         });
         menu.appendChild(item);
       });
+      // Closes the menu. The focus goes back to its button (always, or when
+      // it was in the menu), not to <body> (#1565).
+      function closeMenu(focusBack) {
+        var inMenu = menu.contains(document.activeElement);
+        menu.setAttribute('hidden', '');
+        moreBtn.setAttribute('aria-expanded', 'false');
+        if (focusBack || inMenu) moreBtn.focus();
+      }
       // After the scope handler above, from the menu or the bar.
       document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(function (b) { b.addEventListener('click', syncLabel); });
       syncLabel();
+      // 1h and 6h leave or join the bar when the primary pointer changes;
+      // removed in destroy().
+      if (coarse && coarse.addEventListener) {
+        if (_scopeCoarseHandler) _scopeCoarseHandler.mql.removeEventListener('change', _scopeCoarseHandler.fn);
+        coarse.addEventListener('change', syncLabel);
+        _scopeCoarseHandler = { mql: coarse, fn: syncLabel };
+      }
+      // Escape closes the menu; the window's Escape (leave fullscreen) does
+      // not also act on it.
+      moreBtn.parentElement.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape' || menu.hasAttribute('hidden')) return;
+        e.preventDefault();
+        closeMenu(true);
+      });
       moreBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         var open = !menu.hasAttribute('hidden');
@@ -7883,6 +7914,7 @@
     if (_onTileProviderChanged) { window.removeEventListener('mc-tile-provider-changed', _onTileProviderChanged); _onTileProviderChanged = null; }
     if (_themeObs) { _themeObs.disconnect(); _themeObs = null; }
     if (_dragMediaHandlers) { _dragMediaHandlers.mql.removeEventListener('change', _dragMediaHandlers.fn); _dragMediaHandlers = null; }
+    if (_scopeCoarseHandler) { _scopeCoarseHandler.mql.removeEventListener('change', _scopeCoarseHandler.fn); _scopeCoarseHandler = null; }
     if (_feedCardDismiss) { document.removeEventListener('click', _feedCardDismiss); _feedCardDismiss = null; }
     if (_onDragManagerResize) { window.removeEventListener('resize', _onDragManagerResize); _onDragManagerResize = null; }
     liveDragMgr = null;

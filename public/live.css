@@ -1332,6 +1332,8 @@ body.kiosk .live-node-detail:not(.hidden) ~ .live-kiosk-exit { display: none; }
     cursor: pointer;
   }
   .vcr-scope-more-item:hover { background: color-mix(in srgb, var(--text) 12%, transparent); }
+  /* #1565: the current scope, as .vcr-scope-btn.active marks it on the bar. */
+  .vcr-scope-more-item[aria-checked="true"] { background: var(--accent-strong); color: var(--text-on-accent); font-weight: 600; }
   /* #203 — bottom-sheet node detail on mobile */
   .live-node-detail { width: 100%; right: 0; left: 0; top: auto; bottom: 0; max-height: 60dvh; border-radius: 16px 16px 0 0; overflow-y: auto; z-index: 1050; }
   .live-node-detail.hidden { transform: translateY(100%); }
@@ -2147,36 +2149,33 @@ input.live-node-filter-input:focus {
 }
 
 /* #1565 — Live on a touch phone: each replay control is 44 px to hit, on
-   the one row the bar keeps (#1244). A button still looks as before: the
-   rest of its box is a transparent border, and its ring an inset shadow
-   (as #1730 did for the packet sheet's close). The boxes stand side by
-   side, so no area reaches into a neighbour or the timeline. For the room,
-   1h and 6h move into the scope menu, whose button names the scope
-   (live.js), and the bar gives up its left padding and the gaps up to the
-   clock: the buttons' borders keep them apart and off the screen's edge,
-   and the timeline keeps more than its 40 px. Only the bar's buttons
-   (.vcr-btn is used elsewhere on Live too). A mouse, at any width,
-   changes nothing (test-issue-1565-live-vcr-touch-e2e.js). */
+   the one row the bar keeps (#1244). A button keeps the box and style it
+   has with a mouse; a 6 px margin around it makes a 44 px square, and an
+   invisible ::after pad fills that square, corners included, so all of it
+   takes the tap (the #1730 pad pattern). The squares stand side by side,
+   so no pad reaches into a neighbour or the timeline. For the room, 1h and
+   6h move into the scope menu, whose button names the scope (live.js), and
+   the bar gives up its left padding and the gaps up to the clock: the
+   margins keep the buttons apart and off the screen's edge, and the
+   timeline keeps more than its 40 px. Only the bar's buttons (.vcr-btn is
+   used elsewhere on Live too). A mouse, at any width, changes nothing
+   (test-issue-1565-live-vcr-touch-e2e.js). */
 @media (max-width: 640px) and (pointer: coarse) {
   .vcr-bar { padding-left: 0; gap: 0; }
   .vcr-bar > .vcr-controls { gap: 0; }
   .vcr-lcd { margin-left: 4px; }
   .vcr-scope-btn--touch-overflow { display: none !important; }
   .vcr-scope-more-item--touch { display: block; }
-  .vcr-bar .vcr-btn, .vcr-scope-more {
-    min-width: var(--tap-target-min, 44px); min-height: var(--tap-target-min, 44px);
-    border: 6px solid transparent;
-    background-clip: padding-box;
-    box-shadow: inset 0 0 0 1px var(--border);
-  }
-  /* A tap leaves :hover on; its background shorthand would fill the box. */
-  .vcr-bar .vcr-btn:hover, .vcr-scope-more:hover { background-clip: padding-box; }
-  /* The inner radius is the one a mouse sees: 6 px, 4 px for the scope.
-     4 px at the sides holds the widest label ("0.25x") in 32 px. */
-  .vcr-bar .vcr-btn { padding-left: 4px; padding-right: 4px; border-radius: 12px; }
-  .vcr-scope-more { border-radius: 10px; }
-  /* LIVE keeps its 38 px look in a 44 px box: 3 px at the sides. */
-  .vcr-bar .vcr-live-btn { padding-left: 6px; padding-right: 6px; border-left-width: 3px; border-right-width: 3px; border-radius: 9px / 12px; }
+  /* 32 px button + 2 x 6 px = 44 px (--tap-target-min). */
+  .vcr-bar .vcr-btn, .vcr-scope-more { position: relative; margin: 6px; }
+  /* The pad covers the margin: 6 px plus the 1 px border it starts inside. */
+  .vcr-bar .vcr-btn::after, .vcr-scope-more::after { content: ''; position: absolute; inset: -7px; }
+  /* 3 px plus the border at the sides holds the widest label ("0.25x") in 32 px. */
+  .vcr-bar .vcr-btn { padding-left: 3px; padding-right: 3px; }
+  .vcr-scope-more { min-width: 32px; }
+  /* LIVE is 38 px wide: 3 px at its sides make its 44 px. */
+  .vcr-bar .vcr-live-btn { padding-left: 6px; padding-right: 6px; margin-left: 3px; margin-right: 3px; }
+  .vcr-bar .vcr-live-btn::after { left: -4px; right: -4px; }
   .vcr-scope-more-item { min-height: var(--tap-target-min, 44px); }
 }
 
