@@ -6052,6 +6052,51 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   }
 }
 
+/* #1730 — the controls the release walk (#1726) measured under 40 px on a
+   phone. Touch only: a mouse keeps every size. A control whose look should
+   stay gets its area invisibly (a transparent border, padding taken back by
+   a negative margin, or a pad); where the neighbours are closer than that,
+   the area stops at them, and no row of a list gets taller
+   (test-issue-1730-touch-targets-e2e.js). */
+@media (pointer: coarse) {
+  /* Packet detail sheet: a 44 px button that still draws its 32 px circle
+     where it was (6 px transparent border, ring as an inset shadow). */
+  .mobile-sheet-close {
+    top: 0 !important; right: 4px !important;
+    width: var(--tap-target-min) !important; height: var(--tap-target-min) !important;
+    border: 6px solid transparent !important;
+    background-clip: padding-box !important;
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  /* "Show raw bytes": 41 px, and the text and the sheet's height stay. It
+     reaches up into the 12 px gap under the action buttons and down to the
+     bottom nav, which the sheet's end clears by 2 px. */
+  .detail-technical > summary { padding: 16px 0 8px; margin: -10px 0 -2px; }
+  /* "Path symbols": the text keeps its dotted line. The pad reaches up to
+     the top bar (Packets: 35 px between it and the table header) and stops
+     4 px above the first path on a node page. */
+  .path-symbols-legend > summary { position: relative; }
+  .path-symbols-legend > summary::after { content: ""; position: absolute; top: -17px; bottom: -8px; left: -8px; right: 0; }
+  .observers-page .page-header .btn-secondary { min-height: var(--tap-target-min); }
+  /* The taller buttons would push the list down, so on a phone Refresh goes
+     beside "Compare selected" instead of on a line of its own. */
+  @media (max-width: 640px) {
+    .observers-page .page-header { flex-flow: row wrap; align-items: center; justify-content: center; }
+    .observers-page .page-header h2 { flex: 1 0 100%; text-align: center; margin: 0; }
+    .observers-page .page-header .obs-refresh-spacer { display: none; }
+  }
+  /* "N without position" is with .obs-position-stat (#1182's test reads those rules in order). */
+  /* 46 + the group's border = the 48 px time-range select beside it. */
+  .observer-detail-page .compare-with-group select.time-range-select { min-height: 46px; }
+  .hash-byte-btn, #ptCheckBtn, #ptGenBtn, #perfReset, #perfRefresh { min-height: var(--tap-target-min); }
+  /* A node link alone in a table cell takes a tap anywhere in the cell. The
+     rows (36-62 px) stay as they are. No such cell holds another control
+     (the pad would cover it); a descendant :has() guard for that doubled
+     the style time of the Nodes tab, so there is none. */
+  .analytics-page td:has(> a.analytics-link:only-of-type) { position: relative; }
+  .analytics-page td > a.analytics-link:only-of-type::after { content: ""; position: absolute; inset: 0; }
+}
+
 /* #630-5: Analytics tabs — horizontal scroll on small screens */
 @media (max-width: 640px) {
   .analytics-tabs {
@@ -9254,6 +9299,9 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-position-none { color: var(--obs-position-none); font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; }
 .obs-position-stat { color: var(--obs-position-none); text-decoration: none; font-weight: 600; }
 .obs-position-stat:hover, .obs-position-stat:focus-visible { text-decoration: underline; }
+/* #1730: 41 px to hit on touch; the negative margin keeps the summary's
+   rows as they are (the touch rules of #1730 are near --tap-target-min). */
+@media (pointer: coarse) { .obs-position-stat { padding: 12px 0; margin: -12px 0; } }
 .obs-position-chip {
   display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 2px 10px;
   border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); color: var(--text);
