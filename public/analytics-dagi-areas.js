@@ -1591,7 +1591,8 @@
       var Links = deps.links || window.AnalyticsDagiLinks;
       if (!Links) return Promise.resolve();
       if (!view.links) {
-        view.links = Links.panel({ doc: doc, fetch: fetchFn });
+        // #1036 M3: the pair filter lives in the hash (pairs=).
+        view.links = Links.panel({ doc: doc, fetch: fetchFn, getHash: deps.getHash || locationHash, setHash: setHash, urlState: deps.urlState || window.URLState });
         view.linksSlot.appendChild(view.links.el);
       }
       return view.links.load();

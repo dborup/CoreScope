@@ -628,6 +628,9 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 - Shows which landsdele have a radio link between a repeater in one and a repeater in the other, and names the pairs of regioner with one.
 - Each row is a pair of landsdele: links, how often they were heard, and the busiest repeater. Open it for the links themselves.
 - Heard counts how often two repeaters were seen hearing each other. It is not the traffic carried.
+- **Packets** next to each row are the real traffic: flood packets seen going from a repeater in one landsdel straight to a repeater in the other, each counted once however many observers heard it. Open a row to see how many went each way and which repeater carried the most. A pair with packets but no counted link is listed too.
+- A line above the rows says how many of the hops could be placed. Only hops with a 2- or 3-byte hash that fits one repeater with a position count, between repeaters at most 120 km apart; 1-byte hashes never do.
+- Buttons above the rows pick **All** pairs, **Links only** (links, no traffic) or **Traffic only** (traffic, no counted link) (`pairs=links-only` or `pairs=traffic-only` in the link).
 - Only links between two repeaters with their own position count, heard at least 5 times and at most 120 km apart. Longer ones are listed as unlikely, and never counted.
 - A picked kommune, landsdel or region gets a **Links to neighbouring kommuner** card (or landsdele, or regioner) under its overview.
 - Under **Depends on**, that card lists the critical repeaters: those that every counted link from 3 or more other repeaters went through. With few observers near, a second path may exist that nobody heard.

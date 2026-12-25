@@ -435,6 +435,7 @@ run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
 run test-analytics-dagi-links.js
+run test-analytics-dagi-traffic.js
 run test-issue-1037-dagi-power.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js
