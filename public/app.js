@@ -1522,6 +1522,16 @@ function escapeHtml(s) {
   return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
+/* #1751: the same marks out of a name that is written with textContent, a
+   title or document.title, where escapeHtml does not apply. Display only:
+   pass the exact name wherever it is read back or compared. escapeHtml keeps
+   its own copy of the pattern because tests run it alone. */
+function stripDirectionMarks(s) {
+  if (s == null) return '';
+  var t = String(s);
+  return /[‪-‮⁦-⁩]/.test(t) ? t.replace(/[‪-‮⁦-⁩]/g, '') : t;
+}
+
 /* Global debounce */
 function debounce(fn, ms) {
   let t;

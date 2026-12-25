@@ -193,7 +193,7 @@
     if (!textEl) return;
     var days = window.MC_PACKET_RETENTION_DAYS || 0;
     var tz = typeof getTimestampTimezone === 'function' ? getTimestampTimezone() : 'local';
-    var info = channelHeaderInfo(name, count, oldestIso, suffix, days, tz);
+    var info = channelHeaderInfo(plainName(name), count, oldestIso, suffix, days, tz);
     textEl.textContent = info.text;
     textEl.title = info.title; // '' clears it
   }
@@ -665,9 +665,18 @@
     return palette[hashCode(String(name)) % palette.length];
   }
 
-  function escapeHtml(str) {
+  // #1751: the shared escapeHtml and stripDirectionMarks of app.js, which
+  // also drop a name's direction marks for display. Pass exact=true for an
+  // attribute that is read back and compared (a channel hash is the name of a
+  // hashtag channel). The bodies below only run where app.js is not loaded,
+  // as in the unit tests that load channels.js alone.
+  function escapeHtml(str, exact) {
+    if (typeof window.escapeHtml === 'function' && window.escapeHtml !== escapeHtml) return window.escapeHtml(str, exact === true);
     if (!str) return '';
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function plainName(str) {
+    return typeof window.stripDirectionMarks === 'function' ? window.stripDirectionMarks(str) : (str == null ? '' : String(str));
   }
 
   function truncate(str, len) {
@@ -685,10 +694,12 @@
 
   function highlightMentions(text) {
     if (!text) return '';
-    return escapeHtml(text).replace(/@\[([^\]]+)\]/g, function(_, name) {
+    // #1751: escaped with the marks so data-node looks up the exact name;
+    // the visible text drops them (data-node is base64, it has none).
+    return plainName(escapeHtml(text, true).replace(/@\[([^\]]+)\]/g, function(_, name) {
       const safeId = btoa(encodeURIComponent(name));
       return '<span class="ch-mention ch-sender-link" tabindex="0" role="button" data-node="' + safeId + '">@' + name + '</span>';
-    });
+    }));
   }
 
   let regionChangeHandler = null;
@@ -1417,7 +1428,7 @@
       _shareModalTrigger = document.activeElement;
       var safeName = _truncateForQr(displayName);
       var title = document.getElementById('chShareModalTitle');
-      if (title) title.textContent = 'Share: ' + safeName;
+      if (title) title.textContent = 'Share: ' + plainName(safeName);
       var qrHolder = document.getElementById('chShareQr');
       var keyField = document.getElementById('chShareKey');
       var fieldsWrap = shareModalEl.querySelectorAll('.ch-share-field-group');
@@ -1447,7 +1458,7 @@
       if (!shareModalEl) return;
       _shareModalTrigger = document.activeElement;
       var title = document.getElementById('chShareModalTitle');
-      if (title) title.textContent = 'Share: ' + displayName;
+      if (title) title.textContent = 'Share: ' + plainName(displayName);
       var qrHolder = document.getElementById('chShareQr');
       if (qrHolder) {
         qrHolder.innerHTML = '';
@@ -2342,7 +2353,7 @@
   function renderUnreadBadge(ch) {
     if (!(ch.unread && ch.unread > 0)) return '';
     const count = escapeHtml(String(ch.unread));
-    return '<span class="ch-unread-badge" data-unread-channel="' + escapeHtml(ch.hash) + '" title="' + count + ' new" aria-label="' + count + ' unread">' + (ch.unread > 99 ? '99+' : count) + '</span>';
+    return '<span class="ch-unread-badge" data-unread-channel="' + escapeHtml(ch.hash, true) + '" title="' + count + ' new" aria-label="' + count + ' unread">' + (ch.unread > 99 ? '99+' : count) + '</span>';
   }
 
   // #1034 PR1: render a single channel row (used by all sidebar sections).
@@ -2437,7 +2448,7 @@
     const menuOpen = openRowMenuHash === ch.hash;
     const menuBtn = managesLocalKey
       ? '<span class="ch-icon-btn ch-row-menu-btn" role="button" tabindex="0"'
-        + ' data-row-menu="' + escapeHtml(ch.hash) + '"'
+        + ' data-row-menu="' + escapeHtml(ch.hash, true) + '"'
         + ' aria-haspopup="menu" aria-expanded="' + (menuOpen ? 'true' : 'false') + '" aria-controls="chRowMenu"'
         + ' title="Channel actions"'
         + ' aria-label="Actions for ' + escapeHtml(name) + '">'
@@ -2447,13 +2458,13 @@
     const sharedBadge = isShared ? ' <span class="ch-shared-badge" title="Shared channel approved for everyone on this site">Shared</span>' : '';
     const unreadBadge = renderUnreadBadge(ch);
 
-    return `<button class="ch-item${sel}${encClass}" data-hash="${escapeHtml(ch.hash)}"${borderStyle} type="button" role="option" aria-selected="${selectedHash === ch.hash ? 'true' : 'false'}" aria-label="${escapeHtml(name)}"${isEncrypted ? ' data-encrypted="true"' : ''}${managesLocalKey ? ' data-user-added="true"' : ''}${isShared ? ' data-shared="true"' : ''}>
+    return `<button class="ch-item${sel}${encClass}" data-hash="${escapeHtml(ch.hash, true)}"${borderStyle} type="button" role="option" aria-selected="${selectedHash === ch.hash ? 'true' : 'false'}" aria-label="${escapeHtml(name)}"${isEncrypted ? ' data-encrypted="true"' : ''}${managesLocalKey ? ' data-user-added="true"' : ''}${isShared ? ' data-shared="true"' : ''}>
       <div class="ch-badge" style="background:${color}" aria-hidden="true">${badgeIcon ? badgeIcon : escapeHtml(abbr)}</div>
       <div class="ch-item-body">
         <div class="ch-item-top">
           <span class="ch-item-name">${escapeHtml(name)}</span>${sharedBadge}${userBadge}${unreadBadge ? ' ' + unreadBadge : ''}
-          <span class="ch-color-dot" data-channel="${escapeHtml(ch.hash)}"${dotStyle} title="Change channel color" aria-label="Change color for ${escapeHtml(name)}"></span>${chColor ? '<span class="ch-color-clear" data-channel="' + escapeHtml(ch.hash) + '" title="Clear color" aria-label="Clear color for ' + escapeHtml(name) + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></span>' : ''}
-          <span class="ch-item-time" data-channel-hash="${escapeHtml(ch.hash)}">${time}</span>
+          <span class="ch-color-dot" data-channel="${escapeHtml(ch.hash, true)}"${dotStyle} title="Change channel color" aria-label="Change color for ${escapeHtml(name)}"></span>${chColor ? '<span class="ch-color-clear" data-channel="' + escapeHtml(ch.hash, true) + '" title="Clear color" aria-label="Clear color for ' + escapeHtml(name) + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></span>' : ''}
+          <span class="ch-item-time" data-channel-hash="${escapeHtml(ch.hash, true)}">${time}</span>
         </div>
         <div class="ch-item-preview">${escapeHtml(preview)}</div>
       </div>${menuBtn}
@@ -2502,7 +2513,7 @@
     // abbr may be a Phosphor sprite (HTML) or plain text — detect & emit raw vs escaped.
     const isHtmlAbbr = typeof abbr === 'string' && abbr.startsWith('<svg');
     const sel = selectedHash === ch.hash ? ' selected' : '';
-    return '<button type="button" class="ch-row' + sel + '" data-hash="' + escapeHtml(ch.hash) +
+    return '<button type="button" class="ch-row' + sel + '" data-hash="' + escapeHtml(ch.hash, true) +
       '" role="option" aria-selected="' + (selectedHash === ch.hash ? 'true' : 'false') +
       '" aria-label="' + escapeHtml(name) + '">' +
       '<div class="ch-avatar ch-row-avatar" style="background:' + color +
@@ -2749,17 +2760,16 @@
   function renderKnownChannelRow(entry) {
     // entry: {channel, description, region, regionName, key?}
     // The catalogue comes from a third-party URL: every field is escaped.
-    function escCatalogue(v) {
-      return String(v).replace(/[<>&"]/g, function (c) { return ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'})[c]; });
-    }
+    // #1751: the name in the data attributes (read back to add the channel)
+    // keeps its marks; the visible name drops them.
     var chName = String(entry.channel || '').toLowerCase();
-    var safeName = escCatalogue(chName);
-    var desc = escCatalogue(entry.description || '');
-    var region = escCatalogue(String(entry.region || '').toUpperCase());
+    var safeName = escapeHtml(chName, true);
+    var desc = escapeHtml(String(entry.description || ''));
+    var region = escapeHtml(String(entry.region || '').toUpperCase());
     return '' +
       '<div class="ch-channel ch-channel-catalogue" data-known-channel="' + safeName + '">' +
         '<div class="ch-channel-info">' +
-          '<div class="ch-channel-name">' + safeName + '</div>' +
+          '<div class="ch-channel-name">' + escapeHtml(chName) + '</div>' +
           '<div class="ch-channel-sub">' + region + (desc ? ' · ' + desc : '') + '</div>' +
         '</div>' +
         '<button type="button" class="ch-known-add-btn" data-action="ch-known-add" data-channel="' + safeName + '" title="Add to my channels">+ Add</button>' +
@@ -3272,6 +3282,8 @@
   window._channelsDeduplicateAndMergeForTest = deduplicateAndMerge;
   window._channelsLoadChannelsForTest = loadChannels;
   window._channelsRenderChannelRowForTest = renderChannelRow;
+  window._channelsRenderChannelRowMobileForTest = renderChannelRowMobile;
+  window._channelsSetChannelHeaderForTest = setChannelHeader;
   window._channelsRowMenuNextIndexForTest = rowMenuNextIndex;
   window._channelsRowMenuItemsForTest = ROW_MENU_ITEMS;
   window._channelsTickChannelTimesForTest = tickChannelTimes;
