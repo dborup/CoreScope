@@ -830,7 +830,7 @@ claimed-nodes lookups do not.
       "postnummer": { "code": string, "name": string } | undefined,
       "kommune":    { "code": string, "name": string }
     } | undefined,
-    "prefix_partners": [              // #1787; repeaters and rooms only, absent when there is none
+    "prefix_partners": [              // #1787; repeaters only, absent when there is none
       { "bytes": 1 | 2, "prefix": string,           // upper-case hex
         "public_key": string, "name": string,       // the partner named
         "dist_km": number | null, "common_neighbors": number | null, "are_neighbors": boolean | null,
@@ -865,9 +865,9 @@ claimed-nodes lookups do not.
 }
 ```
 
-**Prefix partners (#1787).** On a repeater or room server, `prefix_partners`
+**Prefix partners (#1787).** On a repeater, `prefix_partners`
 lists, per prefix size (the first byte, the first two bytes), another
-repeater or room server with the same first bytes that has a first-hop
+repeater with the same first bytes that has a first-hop
 neighbour in common with it or is its neighbour: a #1786 pair (see
 [hash-collisions](#get-apianalyticshash-collisions)), from the neighbour
 graph's unambiguous edges that it did not have to guess (`resolved` edges
@@ -876,7 +876,11 @@ neighbours in common, then the nearest, then by key; `others` counts the
 rest. It is read by key from the index the hash-collisions recompute builds
 (every 5 minutes by default), never computed per request, and is absent
 before the first recompute. Hidden and blacklisted nodes are neither named
-nor counted, and hidden neighbours are not counted.
+nor counted, and hidden neighbours are not counted. Both nodes are members of
+the [hash-collisions](#get-apianalyticshash-collisions) list for that size
+(#1807): repeaters whose hash size is known and at least the prefix size. A
+room server has forwarding off by default in the firmware, so it is in
+neither, and a node of unknown size is in neither.
 
 #### Node place
 

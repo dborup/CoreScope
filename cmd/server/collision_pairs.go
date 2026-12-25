@@ -35,6 +35,15 @@ import (
 // lock held. The pass keeps each member's neighbours so the hidden filter
 // can redo a group without a hidden node or neighbour when it is served.
 
+// inCollisionRisk says whether cn is a member of the Collision Risk list
+// for prefixes of the given size: a repeater (the role that forwards by
+// default, above) whose hash size is known and at least that size (#1218,
+// #1564: a repeater set to 2 or 3 bytes still answers to its first byte on
+// a 1-byte path). The #1787 prefix partners take the same members (#1807).
+func inCollisionRisk(cn *collisionNode, bytes int) bool {
+	return cn.Role == "repeater" && cn.HashSize >= bytes && cn.HashSize <= 3
+}
+
 // collisionPairCap is the most pairs a group lists, best first. The pairs
 // left out rank lower (fewer neighbours in common, then farther apart or
 // with no distance); pair_count says how many there are, and min_dist_km,

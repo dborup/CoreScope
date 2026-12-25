@@ -1,5 +1,5 @@
-/* #1787: the node page of a repeater or room server says when another one
- * shares its first key byte (or first two bytes) and hears the same nodes:
+/* #1787: the node page of a repeater says when another repeater of the
+ * Collision Risk list (#1807) shares its first key byte (or first two bytes) and hears the same nodes:
  * one line under Hash Prefix, on the full page, the side pane and the
  * tablet preview (all three render renderHashPrefix). The server sends
  * node.prefix_partners (see cmd/server/prefix_partners.go); nothing is
@@ -75,6 +75,18 @@ test('nothing at all without partners, for companions, or from an older server',
     assert.ok(!/Shares the/.test(w._nodesRenderHashPrefix(n, true)));
   }
   assert.strictEqual(line(self({ role: 'companion', prefix_partners: [partner()] }), true), null);
+});
+
+test('a room server shows no line (#1807: Collision Risk members only; forwarding is off by default)', () => {
+  for (const role of ['room', 'room_server']) {
+    assert.strictEqual(line(self({ role, prefix_partners: [partner()] }), true), null, role);
+  }
+});
+
+test('the label names repeaters only (#1807)', () => {
+  const html = w._nodesRenderHashPrefix(self({ prefix_partners: [partner()] }), true);
+  const title = (html.match(/<span title="([^"]*)">Prefix shared/) || [])[1] || '';
+  assert.ok(/repeater/.test(title) && !/room/.test(title), title);
 });
 
 test('names are escaped', () => {

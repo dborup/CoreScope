@@ -10591,12 +10591,9 @@ func (s *PacketStore) computeHashCollisions(region, area string) (map[string]int
 		//   3 bytes to its first 2 bytes on a 2-byte path. The matrix cells,
 		//   the collision list and the stats share this set.
 		var nodesForByte []collisionNode
-		for _, cn := range allCNodes {
-			if cn.Role != "repeater" {
-				continue
-			}
-			if cn.HashSize >= bytes && cn.HashSize <= 3 {
-				nodesForByte = append(nodesForByte, cn)
+		for i := range allCNodes {
+			if inCollisionRisk(&allCNodes[i], bytes) {
+				nodesForByte = append(nodesForByte, allCNodes[i])
 			}
 		}
 
