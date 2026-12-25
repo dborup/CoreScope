@@ -37,12 +37,31 @@ func req1769Counter(t testing.TB) *exitHintCounter {
 	return c
 }
 
-// req1769Hops is dest's kept evidence in the window: "src/hop" → requests.
+// req1769Hops is dest's evidence as the hour buckets keep it, summed over
+// every bucket: "src/hop" → requests.
 func req1769Hops(c *exitHintCounter, dest byte) map[string]uint32 {
+	out := map[string]uint32{}
+	for i := range c.buckets {
+		for k, n := range c.buckets[i].hops {
+			if byte(k>>32) == dest {
+				out[fmt.Sprintf("%02x/%s", byte(k>>40), requestHopHex(uint32(k)))] += n
+			}
+		}
+	}
+	return out
+}
+
+// req1769Routes is dest's evidence in the window, as the snapshot reads
+// it: hop → requests, over every sender.
+func req1769Routes(t *testing.T, c *exitHintCounter, dest byte) map[string]uint32 {
+	t.Helper()
 	totals, _ := c.requestWindow(c.now(), 0)
 	out := map[string]uint32{}
 	for _, h := range totals[dest].routes {
-		out[fmt.Sprintf("%02x/%s", h.src, requestHopHex(h.hop))] = h.requests
+		if _, dup := out[requestHopHex(h.hop)]; dup {
+			t.Fatalf("hop %s listed twice for one receiver: %+v", requestHopHex(h.hop), totals[dest].routes)
+		}
+		out[requestHopHex(h.hop)] = h.requests
 	}
 	return out
 }
@@ -113,13 +132,27 @@ func TestRequestLastHopCountsPerPairAndHop1769(t *testing.T) {
 	eh1282Feed(c, req1769Tx("bb", "11", RouteDirect, `[]`))
 	eh1282Feed(c, req1769Tx("aa", "22", RouteDirect, `["c3d4"]`))
 	req1769Want(t, c, 0x11, map[string]uint32{"aa/c3d4": 3, "aa/e5f6": 1, "bb/c3d4": 1})
-	totals, _ := c.requestWindow(eh1282Now, 0)
-	pairs := map[byte]uint32{}
-	for _, h := range totals[0x11].routes {
-		pairs[h.src] = h.pairRequests
+	// The window adds every sender's requests per hop.
+	if got := fmt.Sprint(req1769Routes(t, c, 0x11)); got != "map[c3d4:4 e5f6:1]" {
+		t.Fatalf("window hops %s, want c3d4:4 e5f6:1", got)
 	}
-	if pairs[0xaa] != 4 || pairs[0xbb] != 2 {
-		t.Fatalf("pair requests %v, want aa:4 bb:2", pairs)
+}
+
+// A request whose pair did not fit the hour's pair cap is counted, but
+// keeps no hop: it stays unknown.
+func TestRequestLastHopPairCap1769(t *testing.T) {
+	c := req1769Counter(t)
+	for i := range exitHintMaxReqPairs {
+		eh1282Feed(c, req1769Tx(fmt.Sprintf("%02x", i&0xff), fmt.Sprintf("%02x", i>>8), RouteDirect, `[]`))
+	}
+	eh1282Feed(c, req1769Tx("aa", "20", RouteDirect, `["c3d4"]`))
+	totals, _ := c.requestWindow(eh1282Now, 0)
+	if v := totals[0x20]; v.requests != 1 || !v.incomplete {
+		t.Fatalf("requests %d incomplete %v, want one counted request over the pair cap", v.requests, v.incomplete)
+	}
+	req1769Want(t, c, 0x20, map[string]uint32{})
+	if len(totals[0x20].routes) != 0 {
+		t.Fatalf("a request over the pair cap kept a hop: %+v", totals[0x20].routes)
 	}
 }
 
@@ -301,8 +334,7 @@ func TestNodeRequestsReceiverEvidence1769(t *testing.T) {
 	w.feed("ff", "11", 1, `[]`)                                                   // the last leg
 	w.feed("aa", "22", 5, `["e5f6"]`)                                             // another receiver byte
 	eh1282Feed(w.s.store.exitHint, req1769Tx("ab", "11", RouteFlood, `["c3d4"]`)) // flood: nothing
-	// The pairs aa and bb have evidence that all points one way, so their
-	// requests without a hop of their own follow it.
+	// The same senders without a usable hop of their own: unknown.
 	w.feed("aa", "11", 2, `[]`)
 	w.feed("bb", "11", 1, `["c3"]`)
 
@@ -310,29 +342,77 @@ func TestNodeRequestsReceiverEvidence1769(t *testing.T) {
 	if got.Requests != 16 {
 		t.Fatalf("requests %d, want 16", got.Requests)
 	}
-	req1769Expect(t, got, 6, 4, 6)
+	req1769Expect(t, got, 4, 3, 9)
 
 	// For the other node the same routes read the other way round. The
 	// other node has a single neighbour, so it is never ruled out.
 	got = w.get(t, req1769Other)
-	req1769Expect(t, got, 4, 0, 12)
+	req1769Expect(t, got, 3, 0, 13)
 }
 
-func TestNodeRequestsReceiverMixedPair1769(t *testing.T) {
-	w := req1769Setup(t, nil, "2026-01-01T00:00:00Z")
-	w.feed("aa", "11", 2, `["c3d4"]`)
-	w.feed("aa", "11", 1, `["e5f6"]`)
-	w.feed("aa", "11", 3, `[]`) // the pair's evidence disagrees: these stay unknown
-	got := w.get(t, requestTarget)
-	req1769Expect(t, got, 2, 1, 3)
+// Only a request with a usable last hop of its own is "could be this
+// node" or "probably another node". One routed request never decides for
+// the other requests from its sender byte: a sender byte is shared by
+// many companions, and one owner may look after two nodes with one byte.
+func TestNodeRequestsReceiverOnlyOwnHop1769(t *testing.T) {
+	t.Run("1 routed + 99 by flood", func(t *testing.T) {
+		w := req1769Setup(t, nil, "2026-01-01T00:00:00Z")
+		w.feed("bb", "11", 1, `["e5f6"]`)
+		for range 99 {
+			eh1282Feed(w.s.store.exitHint, req1769Tx("bb", "11", RouteFlood, `["e5f6"]`))
+		}
+		req1769Expect(t, w.get(t, requestTarget), 0, 1, 99)
+	})
+	t.Run("1 routed + 50 by a hop two repeaters share", func(t *testing.T) {
+		w := req1769Setup(t, nil, "2026-01-01T00:00:00Z")
+		w.feed("bb", "11", 1, `["e5f6"]`)
+		w.feed("bb", "11", 50, `["dd00"]`)
+		req1769Expect(t, w.get(t, requestTarget), 0, 1, 50)
+	})
+	t.Run("the last leg, a 1-byte hop and a hop next to nobody", func(t *testing.T) {
+		w := req1769Setup(t, nil, "2026-01-01T00:00:00Z")
+		w.feed("aa", "11", 2, `["c3d4"]`)
+		w.feed("aa", "11", 3, `[]`)
+		w.feed("aa", "11", 4, `["c3"]`)
+		w.feed("aa", "11", 5, `["b0b0"]`) // a neighbour of no node with the prefix
+		req1769Expect(t, w.get(t, requestTarget), 2, 0, 12)
+	})
+}
 
-	// A hop that says nothing also keeps the pair from being followed.
-	w = req1769Setup(t, nil, "2026-01-01T00:00:00Z")
-	w.feed("aa", "11", 2, `["c3d4"]`)
-	w.feed("aa", "11", 1, `["b0b0"]`) // a neighbour of no node with the prefix
-	w.feed("aa", "11", 3, `[]`)
-	got = w.get(t, requestTarget)
-	req1769Expect(t, got, 2, 0, 4)
+// The thresholds of "well known" at their boundaries: 20 sightings over 3
+// visible neighbours, first seen 7 days ago.
+func TestNodeRequestsReceiverWellKnownBoundary1769(t *testing.T) {
+	graph := func(friendSightings int) *NeighborGraph {
+		g := NewNeighborGraph()
+		for range 5 {
+			g.upsertEdge(requestTarget, req1769Hop1, "c3d4", "", nil, eh1282Now)
+			g.upsertEdge(requestTarget, req1769Friend(0), "f045", "", nil, eh1282Now)
+			g.upsertEdge(requestTarget, req1769Friend(1), "f145", "", nil, eh1282Now)
+		}
+		for range friendSightings {
+			g.upsertEdge(requestTarget, req1769Friend(2), "f245", "", nil, eh1282Now)
+		}
+		g.upsertEdge(req1769Other, req1769Hop2, "e5f6", "", nil, eh1282Now)
+		return g
+	}
+	week := eh1282Now.Add(-requestRuleOutAge)
+	for _, tc := range []struct {
+		name      string
+		sightings int
+		firstSeen time.Time
+		other     int
+	}{
+		{"20 sightings, 7 days", 5, week, 3},
+		{"19 sightings", 4, week, 0},
+		{"a second short of 7 days", 5, week.Add(time.Second), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := req1769Setup(t, nil, tc.firstSeen.Format(time.RFC3339))
+			w.s.neighborGraph.Store(graph(tc.sightings))
+			w.feed("bb", "11", 3, `["e5f6"]`)
+			req1769Expect(t, w.get(t, requestTarget), 0, tc.other, 3-tc.other)
+		})
+	}
 }
 
 // A node that is new, rarely heard or without neighbour data is never
@@ -441,8 +521,8 @@ func TestNodeRequestsReceiverHidden1769(t *testing.T) {
 	req1769Expect(t, w.get(t, requestTarget), 2, 3, 0)
 }
 
-// The cap's mark reaches the API, and a pair is not followed while
-// evidence may be missing.
+// The cap's mark reaches the API; a request whose hop did not fit stays
+// unknown.
 func TestNodeRequestsReceiverIncomplete1769(t *testing.T) {
 	w := req1769Setup(t, nil, "2026-01-01T00:00:00Z")
 	w.feed("aa", "11", 2, `["c3d4"]`)
@@ -511,6 +591,9 @@ func TestRequestLastHopAcrossHours1769(t *testing.T) {
 		eh1282Feed(c, tx)
 	}
 	req1769Want(t, c, 0x11, map[string]uint32{"aa/c3d4": 3})
+	if got := fmt.Sprint(req1769Routes(t, c, 0x11)); got != "map[c3d4:3]" {
+		t.Fatalf("window hops %s, want c3d4:3", got)
+	}
 }
 
 // uniqueRelay names a hop only when exactly one relaying node has it:

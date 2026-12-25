@@ -8675,29 +8675,6 @@ func (pm *prefixMap) resolve(hop string) *nodeInfo {
 	return &candidates[0]
 }
 
-// resolveWithContext resolves a hop prefix using the neighbor affinity graph
-// for disambiguation when multiple candidates match. It applies a 4-tier
-// priority:
-//
-//	(1) "neighbor_affinity"           — graph score vs context nodes,
-//	                                    requires affinity ≥3× runner-up and
-//	                                    affinityMinObservations
-//	(2) "geo_proximity"               — geographic proximity to GPS context
-//	                                    centroid (only fires when at least
-//	                                    one context node has GPS)
-//	(3) "gps_preference"              — among GPS-having candidates, pick
-//	                                    highest ObservationCount; lex-pubkey
-//	                                    tiebreak for determinism
-//	(4) "observation_count_fallback"  — no GPS available; pick highest
-//	                                    ObservationCount; lex-pubkey tiebreak
-//
-// (Pre-PR #1197/#1198 the tier-3 step was first-GPS-wins and tier-4 was
-// first-slice-element. Both now use observation count + lex tiebreak; the
-// returned method label was renamed accordingly.)
-//
-// contextPubkeys are pubkeys of nodes that provide context for disambiguation
-// (e.g., the originator, observer, or adjacent hops in the path).
-// graph may be nil, in which case tier-1 is skipped.
 // relayCandidates is the nodes a path hop can name: every repeater or room
 // with the prefix, less the listener-only nodes.
 //
@@ -8734,6 +8711,29 @@ func (pm *prefixMap) uniqueRelay(hop string) *nodeInfo {
 	return nil
 }
 
+// resolveWithContext resolves a hop prefix using the neighbor affinity graph
+// for disambiguation when multiple candidates match. It applies a 4-tier
+// priority:
+//
+//	(1) "neighbor_affinity"           — graph score vs context nodes,
+//	                                    requires affinity ≥3× runner-up and
+//	                                    affinityMinObservations
+//	(2) "geo_proximity"               — geographic proximity to GPS context
+//	                                    centroid (only fires when at least
+//	                                    one context node has GPS)
+//	(3) "gps_preference"              — among GPS-having candidates, pick
+//	                                    highest ObservationCount; lex-pubkey
+//	                                    tiebreak for determinism
+//	(4) "observation_count_fallback"  — no GPS available; pick highest
+//	                                    ObservationCount; lex-pubkey tiebreak
+//
+// (Pre-PR #1197/#1198 the tier-3 step was first-GPS-wins and tier-4 was
+// first-slice-element. Both now use observation count + lex tiebreak; the
+// returned method label was renamed accordingly.)
+//
+// contextPubkeys are pubkeys of nodes that provide context for disambiguation
+// (e.g., the originator, observer, or adjacent hops in the path).
+// graph may be nil, in which case tier-1 is skipped.
 func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, graph *NeighborGraph) (*nodeInfo, string, float64) {
 	candidates := pm.relayCandidates(hop)
 	if len(candidates) == 0 {

@@ -431,18 +431,15 @@ type timedLogin struct {
 type requestSummary struct {
 	destinationTotals
 	top []rankedRequester
-	// #1769: the window's last hops to this byte, by sender byte, then
-	// hop. A sub-slice of one array shared by all 256 receivers.
+	// #1769: the window's last hops to this byte, every sender together,
+	// by hop. A sub-slice of one array shared by all 256 receivers.
 	routes []requestHopCount
 }
 
-// requestHopCount is one (sender byte, last hop) of a receiver byte over
-// the window, next to all of that (sender, receiver) pair's requests.
+// requestHopCount is one last hop of a receiver byte over the window.
 type requestHopCount struct {
-	src          byte
-	hop          uint32 // requestHopKey
-	requests     uint32
-	pairRequests uint32
+	hop      uint32 // requestHopKey
+	requests uint32
 }
 
 func (v *destinationTotals) distinct() int {
@@ -518,8 +515,8 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 		v requestPairSummary
 	}
 	var buf []pair
-	// dest << 40 | src << 32 | hop, so that a sort groups by receiver;
-	// at most requestMaxHops an hour.
+	// dest << 32 | hop, so that a sort groups by receiver and adds the
+	// senders of one hop up; at most requestMaxHops an hour.
 	type hopEntry struct {
 		k uint64
 		n uint32
@@ -551,8 +548,7 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 				}
 			}
 			for k, n := range b.hops {
-				pair := k >> 32
-				hops = append(hops, hopEntry{(pair&0xff)<<40 | (pair>>8)<<32 | k&0xffffffff, n})
+				hops = append(hops, hopEntry{(k>>32&0xff)<<32 | k&0xffffffff, n})
 			}
 		}
 		c.mu.Unlock()
@@ -608,7 +604,7 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 			}
 			keys, counts = append(keys, h.k), append(counts, h.n)
 		}
-		requestRoutes(&result, pairs, keys, counts)
+		requestRoutes(&result, keys, counts)
 	}
 	for i := range result {
 		sum := &result[i]
@@ -642,14 +638,14 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 }
 
 // requestRoutes gives each receiver its last hops from keys, sorted and
-// distinct (dest << 40 | src << 32 | hop), in one allocation for all.
-func requestRoutes(result *[256]requestSummary, pairs map[uint16]requestPairSummary, keys []uint64, counts []uint32) {
+// distinct (dest << 32 | hop), in one allocation for all.
+func requestRoutes(result *[256]requestSummary, keys []uint64, counts []uint32) {
 	all := make([]requestHopCount, len(keys))
 	start := 0
 	for i, k := range keys {
-		dest, src := byte(k>>40), byte(k>>32)
-		all[i] = requestHopCount{src: src, hop: uint32(k), requests: counts[i], pairRequests: pairs[uint16(src)<<8|uint16(dest)].requests}
-		if i+1 == len(keys) || byte(keys[i+1]>>40) != dest {
+		dest := byte(k >> 32)
+		all[i] = requestHopCount{hop: uint32(k), requests: counts[i]}
+		if i+1 == len(keys) || byte(keys[i+1]>>32) != dest {
 			result[dest].routes = all[start : i+1 : i+1]
 			start = i + 1
 		}

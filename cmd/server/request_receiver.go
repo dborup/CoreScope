@@ -19,10 +19,11 @@ type RequestReceiverEvidence struct {
 	// The last hop is a known neighbour of another listed node with the
 	// prefix and not of this one, which is well known enough to rule out.
 	ProbablyOtherNode uint32 `json:"probablyOtherNode"`
-	// No usable route, or a route that says nothing about this node.
+	// No usable last hop of its own, or one that says nothing about this
+	// node.
 	Unknown uint32 `json:"unknown"`
-	// Some last hops did not fit the hourly cap, so requests without a hop
-	// of their own are not given their pair's evidence.
+	// Some last hops did not fit the hourly cap; those requests count as
+	// unknown.
 	Incomplete bool `json:"incomplete"`
 }
 
@@ -57,35 +58,46 @@ func (p *requestSnapshot) requestFirstSeen(nodes []nodeInfo) {
 	}
 }
 
-// requestHopFact is what the snapshot knows of one last hop.
+// requestHopFact is what the snapshot knows of a last hop that names a
+// node.
 type requestHopFact struct {
-	pk         string              // the one repeater or room server it names, else ""
+	pk         string              // the one repeater or room server it names
 	neighbours map[string]struct{} // that node's resolved neighbours
 }
 
 // requestHopFacts resolves each distinct last hop of the window once per
 // snapshot, by the prefix map's candidates (uniqueRelay): only a hop that
-// names exactly one known repeater or room server counts. Hidden nodes are resolved like any
-// other, so a hidden twin makes a hop ambiguous instead of wrong; whether a
-// node may be shown is decided per request.
+// names exactly one known repeater or room server counts, and only such a
+// hop is kept. A hop that is not kept says nothing. Hidden nodes are
+// resolved like any other, so a hidden twin makes a hop ambiguous instead
+// of wrong; whether a node may be shown is decided per request.
 func requestHopFacts(totals *[256]requestSummary, pm *prefixMap, graph *NeighborGraph) map[uint32]requestHopFact {
+	if pm == nil {
+		return nil
+	}
 	var facts map[uint32]requestHopFact
+	var nameless map[uint32]struct{} // resolved to nothing; dropped with the build
 	for i := range totals {
 		for _, h := range totals[i].routes {
 			if _, done := facts[h.hop]; done {
 				continue
 			}
+			if _, done := nameless[h.hop]; done {
+				continue
+			}
+			n := pm.uniqueRelay(requestHopHex(h.hop))
+			if n == nil {
+				if nameless == nil {
+					nameless = make(map[uint32]struct{})
+				}
+				nameless[h.hop] = struct{}{}
+				continue
+			}
 			if facts == nil {
 				facts = make(map[uint32]requestHopFact)
 			}
-			var fact requestHopFact
-			if pm != nil {
-				if n := pm.uniqueRelay(requestHopHex(h.hop)); n != nil {
-					fact.pk = strings.ToLower(n.PublicKey)
-					fact.neighbours = resolvedNeighbours(graph, fact.pk)
-				}
-			}
-			facts[h.hop] = fact
+			pk := strings.ToLower(n.PublicKey)
+			facts[h.hop] = requestHopFact{pk: pk, neighbours: resolvedNeighbours(graph, pk)}
 		}
 	}
 	return facts
@@ -139,60 +151,41 @@ func (p *requestSnapshot) wellKnown(pk string, vis requestVisibility, graph *Nei
 	return neighbours >= requestRuleOutNeighbours && sightings >= requestRuleOutSightings
 }
 
-// receiverEvidence classifies each kept last hop for pk: could be this
-// node (pk is a neighbour of the hop), probably another node (a visible
-// other node with the prefix is, pk is not, and pk is well known), or
-// nothing. A hop that names a hidden or blacklisted node says nothing, and
-// only visible nodes can be "another node": no count can then depend on a
-// node the page may not show. A pair's requests without usable evidence of
-// their own follow its evidence only if all of it points the same way.
-// graph is the published neighbour graph, read per request so that the
-// 30 s snapshot never keeps a replaced graph alive.
+// receiverEvidence classifies each request by its own last hop for pk:
+// could be this node (pk is a neighbour of the hop), probably another node
+// (a visible other node with the prefix is, pk is not, and pk is well
+// known), or unknown. A request without a usable last hop of its own is
+// always unknown: one routed request says nothing of the others from its
+// sender byte, which many companions share. A hop that names a hidden or
+// blacklisted node says nothing, and only visible nodes can be "another
+// node": no count can then depend on a node the page may not show. graph
+// is the published neighbour graph, read per request so that the 30 s
+// snapshot never keeps a replaced graph alive.
 func (p *requestSnapshot) receiverEvidence(pk string, sum *requestSummary, others []string, vis requestVisibility, graph *NeighborGraph) RequestReceiverEvidence {
 	out := RequestReceiverEvidence{Incomplete: sum.hopsIncomplete}
 	ruleOut := len(others) > 0 && len(sum.routes) > 0 && p.wellKnown(pk, vis, graph)
 	var could, other uint64
-	for start := 0; start < len(sum.routes); {
-		end := start + 1
-		for end < len(sum.routes) && sum.routes[end].src == sum.routes[start].src {
-			end++
+	for _, h := range sum.routes {
+		fact, named := p.hopFacts[h.hop]
+		if !named || !vis.visible(fact.pk) {
+			continue
 		}
-		pair := sum.routes[start:end]
-		start = end
-		var pc, po, usable uint32
-		for _, h := range pair {
-			fact := p.hopFacts[h.hop]
-			if fact.pk == "" || !vis.visible(fact.pk) {
-				continue
-			}
-			usable += h.requests
-			if _, near := fact.neighbours[pk]; near {
-				pc += h.requests
-				continue
-			}
-			if !ruleOut {
-				continue
-			}
-			for _, o := range others {
-				if _, near := fact.neighbours[o]; near {
-					po += h.requests
-					break
-				}
+		if _, near := fact.neighbours[pk]; near {
+			could += uint64(h.requests)
+			continue
+		}
+		if !ruleOut {
+			continue
+		}
+		for _, o := range others {
+			if _, near := fact.neighbours[o]; near {
+				other += uint64(h.requests)
+				break
 			}
 		}
-		if requests := pair[0].pairRequests; usable > 0 && usable <= requests && !sum.hopsIncomplete {
-			switch rest := requests - usable; usable {
-			case pc:
-				pc += rest
-			case po:
-				po += rest
-			}
-		}
-		could += uint64(pc)
-		other += uint64(po)
 	}
-	// By construction could + other <= requests; clamp all the same, so the
-	// three always add up.
+	// Each request keeps at most one hop, so could + other <= requests;
+	// clamp all the same, so the three always add up.
 	total := uint64(sum.requests)
 	could = clampUint64(could, total)
 	other = clampUint64(other, total-could)

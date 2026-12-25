@@ -1215,11 +1215,12 @@ ambiguous. They never add a name or key to the list.
   `sharedPrefix` is and this one is not, and `unknown` otherwise. A node
   is ruled out only when it is well known: at least 3 visible resolved
   neighbours with at least 20 sightings together, and a `first_seen` at
-  least 7 days old. The other requests of a sender and receiver byte pair
-  follow the pair's usable hops only if all of them point the same way.
+  least 7 days old. Only a REQ with a usable last hop of its own can be
+  `couldBeThisNode` or `probablyOtherNode`; every other REQ is `unknown`.
   Each hour keeps at most 512 sender byte, receiver byte and hop
-  entries; past that, `receiver.incomplete` is true and no pair is
-  followed. Evidence, never proof: a route can be old or wrong.
+  entries; past that, `receiver.incomplete` is true and the REQs whose
+  hop did not fit are `unknown`. Evidence, never proof: the neighbour
+  graph holds the links heard lately, and a route can be old or wrong.
 
 The `repeaterRequestStats` configuration defaults to `enabled: true`,
 `windowDays: 7` (whole days from 1 to 14),

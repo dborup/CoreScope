@@ -149,3 +149,47 @@ func BenchmarkRequestHopsWorstCase1769(b *testing.B) {
 		})
 	}
 }
+
+// The snapshot's worst case the cap allows: every hour of the 7-day
+// window holds requestMaxHops entries, each with a hop of its own (3-byte
+// hops, none of them a known node). Cold builds through the node page and
+// the heap the snapshot keeps for its 30 s; "no-hops" feeds the same REQs
+// with empty direct paths.
+func BenchmarkRequestSnapshotWorstCase1769(b *testing.B) {
+	for _, withHops := range []bool{true, false} {
+		name := map[bool]string{true: "hops", false: "no-hops"}[withHops]
+		b.Run(name, func(b *testing.B) {
+			s, h := requestServer(b, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 7, 100, 0}})
+			c := s.store.exitHint
+			direct := RouteDirect
+			for hour := range 168 {
+				at := eh1282Now.Add(-time.Duration(hour) * time.Hour)
+				for i := range requestMaxHops {
+					tx := eh1282Tx(PayloadREQ, eh1282Req(fmt.Sprintf("%02x", i&0xff), fmt.Sprintf("%02x", 0x11+i>>8)), at, eh1282Other)
+					tx.RouteType = &direct
+					tx.Observations[0].PathJSON = `[]`
+					if withHops {
+						tx.Observations[0].PathJSON = fmt.Sprintf(`["%06x"]`, 0x800000+hour*requestMaxHops+i)
+					}
+					eh1282Feed(c, tx)
+				}
+			}
+			requestGET(b, h, requestTarget, 200)
+			var before, after runtime.MemStats
+			c.requests.Store(nil)
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			requestGET(b, h, requestTarget, 200)
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+			retained := float64(int64(after.HeapAlloc) - int64(before.HeapAlloc))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				c.requests.Store(nil)
+				requestGET(b, h, requestTarget, 200)
+			}
+			b.ReportMetric(retained, "snapshot-B")
+		})
+	}
+}
