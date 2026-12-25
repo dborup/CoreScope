@@ -10073,3 +10073,9 @@ a.node-badge { min-height: 24px; }
 .node-badges-line > summary .node-badge-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-badge-more { flex: none; font-size: 12px; font-weight: 600; color: var(--text-muted); }
 .node-badges-line > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+/* #1789 Prefix Tool › Near a place: touch targets on a phone. */
+@media (pointer: coarse) {
+  .pt-place .pt-place-input, .pt-place .pt-place-btn { min-height: 44px; }
+  .pt-place .node-filter-option { min-height: 44px; display: flex; align-items: center; }
+}

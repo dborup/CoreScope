@@ -651,6 +651,28 @@ Helps you pick a hash prefix for a new repeater, or check an existing one. It an
   - 00 and FF are never offered as a first byte. The repeater firmware treats them as reserved: when it makes a new key that starts with one of them, it makes another.
 - The tool counts repeaters only. The Region, Area and Denmark filters apply: the counts, the check and the generator see only the repeaters inside them. With a Region filter on, the open Network Overview names the region. To check all repeaters, pick **All** in the Region filter. The Area control is hidden on this tab, so clear an area on another tab.
 
+### Near a place
+
+Only the repeaters that hear the same senders matter: a prefix shared with a repeater 300 km away costs nothing on the air, one shared with the repeater on the next roof does. **Near a place** (optional) checks and generates against the repeaters within reach of a place, not against every repeater.
+
+- **Node:** type a name or the start of a key and pick the node to stand next to. The list comes from the nodes the tab already has, so picking sends nothing to the server.
+- **Reach (km):** the distance that counts as near. The default is this site's hop distance limit (200 km unless the site sets another). Press Enter or leave the field to apply it.
+- **Clear place** goes back to the tool without a place.
+
+A repeater counts as **in reach** when it is within the reach of the node, or within two hops of the node in the [Neighbor Graph](#neighbor-graph) (heard neighbours). This is distance or heard neighbours, not a radio calculation: a repeater inside the reach may not hear the place, and one outside may. Each repeater in the results says which of the two made it count, or how far away it is.
+
+With a place:
+
+- A summary shows how many first bytes (of the 254 that are not reserved) are free near the place, next to how many are free across all repeaters the filters leave in. It also counts the repeaters in reach, outside reach and with no position known.
+- **Check a Prefix** lists every repeater that uses the prefix, in three groups: **Within reach**, **Outside reach, nearest first**, and **No position known**. The prefix is **Free near here** when none is within reach.
+- **Generate Available Prefix** offers a 1-, 2- or 3-byte prefix that no repeater in reach uses, and lists the repeaters further away that use it. 00 and FF are still never offered.
+- A repeater with no position is never called near or far by distance. It counts as in reach only when it is a heard neighbour. Otherwise it is listed apart, and the generator does not offer its prefix, because its distance is not known.
+- The Region, Area and Denmark filters still apply: the place is checked against the repeaters inside them. A node the filters leave out cannot be picked.
+- When the picked node has no position, only heard neighbours count: the reach field is off, and the other repeaters are listed as **not judged** (the generator leaves their prefixes out). If the neighbour graph cannot be loaded either, nothing near the node can be judged, and the tool answers as without a place. For a node with a position, a graph that cannot be loaded leaves only distance.
+- A generated prefix that is still free stays on screen when you change the reach or the place.
+
+The place is part of the address: `&near=<public key>` for a node and `&reach=50` for a reach of 50 km. A point can be given as `&at=55.676,12.568`. It is rounded to three decimals (about 100 m) and never sent to the server. The tool has no map to pick a point on yet.
+
 You can link straight to a check with `#/analytics?tab=prefix-tool&prefix=A3F1`, or to a generated prefix with `&generate=2`.
 
 The hash size is set in each node's firmware settings.
