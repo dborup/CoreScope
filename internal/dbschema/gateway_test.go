@@ -46,12 +46,48 @@ func TestGatewaySchemaAddsCliToAnOlderMigration(t *testing.T) {
 	}
 }
 
+// A database migrated before the ingestor kept the publish time of the last
+// result that moved an observer's budget has the seven observer columns;
+// the next start adds downlink_result_published_at, empty on the rows
+// there, and keeps the stored state. It is the ingestor's own: it is not
+// one of GatewayObserverColumns, which the server reads.
+func TestGatewaySchemaAddsResultPublishedAtToAnOlderMigration(t *testing.T) {
+	db := minimalDB(t)
+	for _, col := range GatewayObserverColumns {
+		if col == "downlink_result_published_at" {
+			t.Fatal("downlink_result_published_at is among the columns the server reads")
+		}
+		if _, err := db.Exec(`ALTER TABLE observers ADD COLUMN ` + col + ` ` + gatewayObserverColumnTypes[col]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO observers (id, downlink_state, downlink_left_ms, downlink_source) VALUES ('X', 'on', 30000, 'gw')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureGateway(db); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	var left int
+	var at sql.NullInt64
+	if err := db.QueryRow(`SELECT downlink_state, downlink_left_ms, downlink_result_published_at FROM observers WHERE id = 'X'`).
+		Scan(&state, &left, &at); err != nil {
+		t.Fatal(err)
+	}
+	if state != "on" || left != 30000 || at.Valid {
+		t.Fatalf("state %q left %d result published_at %v after the migration", state, left, at)
+	}
+	if err := EnsureGateway(db); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+}
+
 func TestGatewaySchemaApplied(t *testing.T) {
 	db := minimalDB(t)
 	if err := Apply(db, nil); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	for _, col := range GatewayObserverColumns {
+	for _, col := range append(append([]string(nil), GatewayObserverColumns...), "downlink_result_published_at") {
 		has, err := TableHasColumn(db, "observers", col)
 		if err != nil || !has {
 			t.Errorf("observers.%s missing (%v)", col, err)
