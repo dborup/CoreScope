@@ -1087,16 +1087,19 @@
    the hit area grows, an invisible box centred on the control, never the
    card: a taller control pushes the cards over the #262 and #304 height caps
    (as J4 found for "Node page"). No `display` here, so [hidden] still hides
-   a button (PR #1382 review F-1). */
+   a button (PR #1382 review F-1). The health panel's "+ Add to My Mesh"
+   (34 px tall) gets its 44 px the same way (#1715). */
 @media (max-width: 640px), (pointer: coarse) {
   .mnc-reach > summary { min-height: 44px; }
   .mnc-btn,
   .mnc-evidence > summary,
   .rec-adverts > summary,
-  .mnc-remove { position: relative; }
+  .mnc-remove,
+  .health-claim { position: relative; }
   .mnc-btn::before,
   .mnc-evidence > summary::before,
-  .rec-adverts > summary::before {
+  .rec-adverts > summary::before,
+  .health-claim::before {
     content: ""; position: absolute; left: 0; right: 0; top: 50%;
     height: 44px; transform: translateY(-50%);
   }

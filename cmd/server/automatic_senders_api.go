@@ -48,6 +48,7 @@ type AutomaticSenderEntry struct {
 	ChannelHash   string                `json:"channelHash"`            // hex, e.g. "7F"
 	ChannelName   string                `json:"channelName,omitempty"`  // only if a message since the detection decrypted here
 	HeardDirectly bool                  `json:"heardDirectly"`          // no path: no first repeater
+	RouteClass    string                `json:"routeClass"`             // the stream key's route class: tflood/tdirect are scoped
 	FirstHop      string                `json:"firstHop,omitempty"`     // prefix as heard, e.g. "68CE"
 	FirstHopNode  *AutomaticSenderNode  `json:"firstHopNode,omitempty"` // unique and visible only
 	PeriodSec     int                   `json:"periodSec"`
@@ -180,7 +181,7 @@ func (s *Server) buildAutomaticSendersBase(snap *asSnapshot) *asBase {
 			continue
 		}
 		out := AutomaticSenderEntry{ID: e.ID, ChannelHash: asHashHex(e.Channel), ChannelName: e.ChanName,
-			HeardDirectly: e.Direct, FirstHop: e.hopHex(), PeriodSec: int(e.Period.Round(time.Second) / time.Second),
+			HeardDirectly: e.Direct, RouteClass: e.Route.String(), FirstHop: e.hopHex(), PeriodSec: int(e.Period.Round(time.Second) / time.Second),
 			JitterSec: e.Jitter.Seconds(), Messages: e.Messages, TypicalBytes: e.Typical, Since: asTime(e.Since),
 			LastSeen: asTime(e.LastSeen), Running: e.Running, Breaks: e.Breaks, SamplePackets: []string{}}
 		if !e.Running {

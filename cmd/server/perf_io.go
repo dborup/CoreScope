@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/meshcore-analyzer/channelregistry/silencetrial"
 	"github.com/meshcore-analyzer/perfio"
 )
 
@@ -500,6 +501,10 @@ func (s *Server) handlePerfWriteSources(w http.ResponseWriter, r *http.Request) 
 	// (#1340) under .writer_perf so operators can see when a
 	// component (e.g. neighbor_builder) is starving the writer.
 	// Empty map when the ingestor is too old to publish this field.
+	// The hidden trial log (#1389) is never named on a public answer; the
+	// ingestor leaves its writes out, and this drops them from a stats
+	// file an earlier build wrote.
+	delete(st.WriterPerf, silencetrial.WriterComponent)
 	if len(st.WriterPerf) > 0 {
 		out["writer_perf"] = st.WriterPerf
 	} else {

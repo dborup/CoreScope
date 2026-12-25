@@ -429,7 +429,8 @@ type asEntry struct {
 	channel    byte
 	hopW       uint8
 	hop        [anomaly.MaxHopWidth]byte
-	direct     bool // no path: heard directly
+	direct     bool               // no path: heard directly
+	route      anomaly.RouteClass // the stream key's route class
 	period     time.Duration
 	jitter     time.Duration
 	messages   int
@@ -803,7 +804,7 @@ func (w *asWorker) activate(c *anomaly.Candidate, key string) {
 		w.remove(victim)
 	}
 	e := &asEntry{id: c.EventID, key: key, episode: c.EventID, period: period, jitter: jitter, messages: n,
-		since: since, lastSeen: at, running: true}
+		since: since, lastSeen: at, running: true, route: c.Key.RouteClass}
 	if ch := c.Key.Channel.Bytes(); len(ch) == 1 {
 		e.channel = ch[0]
 	}
@@ -907,6 +908,7 @@ type asEntryView struct {
 	Channel    byte
 	ChanName   string
 	Direct     bool
+	Route      anomaly.RouteClass
 	HopW       uint8
 	Hop        [anomaly.MaxHopWidth]byte
 	Period     time.Duration
@@ -954,7 +956,7 @@ func (w *asWorker) snapshot(queueDrops uint64) *asSnapshot {
 	s.entries = make([]asEntryView, 0, len(w.entries))
 	for _, e := range w.entries {
 		v := asEntryView{ID: e.id, Key: e.key, Channel: e.channel, ChanName: e.chanName, Direct: e.direct,
-			HopW: e.hopW, Hop: e.hop, Period: e.period, Jitter: e.jitter, Messages: e.messages, Since: e.since,
+			Route: e.route, HopW: e.hopW, Hop: e.hop, Period: e.period, Jitter: e.jitter, Messages: e.messages, Since: e.since,
 			LastSeen: e.lastSeen, Running: e.running, StoppedAt: e.stoppedAt, Breaks: e.breaks, SendersCut: e.sendersCut}
 		best := -1
 		for size, n := range e.sizes {
