@@ -76,7 +76,6 @@ type Store struct {
 
 	stmtGetTxByHash            *sql.Stmt
 	stmtInsertTransmission     *sql.Stmt
-	stmtUpdateTxFirstSeen      *sql.Stmt
 	stmtOrTxRouteMask          *sql.Stmt
 	stmtInsertRouteMaskChange  *sql.Stmt
 	stmtBumpTxLastSeen         *sql.Stmt
@@ -933,7 +932,7 @@ func applySchema(db *sql.DB) error {
 func (s *Store) prepareStatements() error {
 	var err error
 
-	s.stmtGetTxByHash, err = s.db.Prepare("SELECT id, first_seen, route_mask FROM transmissions WHERE hash = ?")
+	s.stmtGetTxByHash, err = s.db.Prepare("SELECT id, route_mask FROM transmissions WHERE hash = ?")
 	if err != nil {
 		return err
 	}
@@ -942,11 +941,6 @@ func (s *Store) prepareStatements() error {
 		INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, channel_hash, scope_name, from_pubkey, last_seen, route_mask)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
-	if err != nil {
-		return err
-	}
-
-	s.stmtUpdateTxFirstSeen, err = s.db.Prepare("UPDATE transmissions SET first_seen = ? WHERE id = ?")
 	if err != nil {
 		return err
 	}
@@ -1263,17 +1257,17 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 
 	// Check for existing transmission
 	var existingID int64
-	var existingFirstSeen string
 	var existingMask sql.NullInt64
 	routeBit := packetpath.RouteMaskBit(data.RouteType)
-	err := s.stmtGetTxByHash.QueryRow(hash).Scan(&existingID, &existingFirstSeen, &existingMask)
+	err := s.stmtGetTxByHash.QueryRow(hash).Scan(&existingID, &existingMask)
 	if err == nil {
-		// Existing transmission
+		// Existing transmission. first_seen is never lowered (#1725): the
+		// server's store reads it once, when it ingests the row, and does
+		// not read it again before a restart. Copies are stamped with this
+		// process's clock in arrival order (BuildPacketData, #1370), so a
+		// later copy is earlier only when the host clock stepped back; it
+		// keeps that time on its own observation row.
 		txID = existingID
-		if rxTime < existingFirstSeen {
-			_, _ = s.stmtUpdateTxFirstSeen.Exec(rxTime, txID)
-			s.noteFirstSeen(rxTime)
-		}
 	} else {
 		// New transmission
 		isNew = true

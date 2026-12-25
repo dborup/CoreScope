@@ -735,39 +735,62 @@ func TestInsertTransmissionEmptyTimestamp(t *testing.T) {
 	}
 }
 
-func TestInsertTransmissionEarlierFirstSeen(t *testing.T) {
+// TestInsertTransmissionLateEarlierCopyKeepsFirstSeen1725: the first copy is
+// stamped 10 min, a second observer's copy stamped 8 min is inserted later
+// (in production: the host clock stepped back between them). first_seen
+// stays at 10 min, the value the server's store read when it ingested the
+// row (#1725); the second copy keeps its own time on its observation, and
+// the prune's low-water mark is not moved by it.
+func TestInsertTransmissionLateEarlierCopyKeepsFirstSeen1725(t *testing.T) {
 	s, err := OpenStore(tempDBPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 
-	// Insert with later timestamp
-	data := &PacketData{
-		RawHex:    "0A00D69F",
-		Timestamp: "2026-03-25T12:00:00Z",
-		Hash:      "firstseen12345678",
-		RouteType: 2,
-	}
-	if _, err := s.InsertTransmission(data); err != nil {
-		t.Fatal(err)
-	}
-
-	// Insert again with earlier timestamp
-	data2 := &PacketData{
-		RawHex:    "0A00D69F",
-		Timestamp: "2026-03-25T06:00:00Z", // earlier
-		Hash:      "firstseen12345678",    // same hash
-		RouteType: 2,
-	}
-	if _, err := s.InsertTransmission(data2); err != nil {
-		t.Fatal(err)
+	base := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
+	first, second := base.Add(10*time.Minute), base.Add(8*time.Minute)
+	for _, c := range []struct {
+		observer string
+		at       time.Time
+	}{{"obs-first", first}, {"obs-late", second}} {
+		if _, err := s.InsertTransmission(&PacketData{
+			RawHex:     "0A00D69F",
+			Timestamp:  c.at.Format(time.RFC3339),
+			Hash:       "latecopy17250000",
+			RouteType:  2,
+			ObserverID: c.observer,
+			PathJSON:   "[]",
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	var firstSeen string
-	s.db.QueryRow("SELECT first_seen FROM transmissions WHERE hash = ?", data.Hash).Scan(&firstSeen)
-	if firstSeen != "2026-03-25T06:00:00Z" {
-		t.Errorf("first_seen=%s, want 2026-03-25T06:00:00Z (earlier timestamp)", firstSeen)
+	if err := s.db.QueryRow("SELECT first_seen FROM transmissions WHERE hash = ?", "latecopy17250000").Scan(&firstSeen); err != nil {
+		t.Fatal(err)
+	}
+	if want := first.Format(time.RFC3339); firstSeen != want {
+		t.Errorf("first_seen = %s, want %s: a later copy must not lower it", firstSeen, want)
+	}
+	var obsTimes []int64
+	rows, err := s.db.Query("SELECT timestamp FROM observations ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var ts int64
+		if err := rows.Scan(&ts); err != nil {
+			t.Fatal(err)
+		}
+		obsTimes = append(obsTimes, ts)
+	}
+	rows.Close()
+	if len(obsTimes) != 2 || obsTimes[0] != first.Unix() || obsTimes[1] != second.Unix() {
+		t.Errorf("observation times = %v, want [%d %d]: each copy keeps its own time", obsTimes, first.Unix(), second.Unix())
+	}
+	if low := s.takeFirstSeenLow(); low != first.Format(time.RFC3339) {
+		t.Errorf("prune low-water mark = %q, want %s: only the written first_seen counts", low, first.Format(time.RFC3339))
 	}
 }
 
