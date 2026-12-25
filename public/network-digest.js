@@ -33,7 +33,11 @@
   var dagiHandler = null;   // DagiFilter.onChange listener while mounted
   var dagiEl = null;        // the control's container while mounted
 
-  function escapeHtml(s) {
+  // #1751: the shared escapeHtml of app.js, which also drops a name's
+  // direction marks; exact=true keeps them for a value that is read back.
+  // The body below only runs without app.js, as in unit tests.
+  function escapeHtml(s, exact) {
+    if (typeof window !== 'undefined' && typeof window.escapeHtml === 'function') return window.escapeHtml(s, exact === true);
     return s == null ? '' : String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
@@ -278,7 +282,7 @@
     var isOpen = hasNodes && !!expandedAreas[a.label];
     var arrow = hasNodes ? (isOpen ? ' ▾' : ' ▸') : '';
     var header =
-      '<div class="area-breakdown-row" data-area-label="' + escapeHtml(a.label) + '" style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);cursor:' + (hasNodes ? 'pointer' : 'default') + '">' +
+      '<div class="area-breakdown-row" data-area-label="' + escapeHtml(a.label, true) + '" style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);cursor:' + (hasNodes ? 'pointer' : 'default') + '">' +
         '<span class="badge-region">' + escapeHtml(a.label) + '</span>' +
         '<span>' + a.count + ' new node' + (a.count === 1 ? '' : 's') + arrow + '</span>' +
       '</div>';
