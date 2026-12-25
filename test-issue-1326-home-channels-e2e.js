@@ -359,6 +359,31 @@ async function main() {
       await ctx.close();
     });
 
+    // Review F3: the meshguide file not loaded (the server's answer for a
+    // missing or refused file) or a malformed answer: no list at all, never
+    // "No local channel".
+    await step('file not loaded, or a malformed answer: no list at all', async () => {
+      const variants = {
+        missing: (b) => ({ ...b, entries: [], meshguide: { loadedAt: '0001-01-01T00:00:00Z', fileModifiedAt: '0001-01-01T00:00:00Z', rows: 0, kept: 0, generated: 0, rejected: 0, refused: 1, lastRefusal: 'missing' } }),
+        malformed: (b) => ({ ...b, entries: { a: 1 } }),
+      };
+      for (const [name, change] of Object.entries(variants)) {
+        const { ctx, page, known, errors } = await open(browser, srv.base, PHONES[0], '#/home?findKommune=0265', {
+          areaRoute: async (route) => {
+            const res = await route.fetch();
+            await route.fulfill({ response: res, body: JSON.stringify(change(await res.json())) });
+          },
+        });
+        await waitCard(page, 'Roskilde (kommune)');
+        await page.waitForTimeout(800);
+        assert.equal(await page.locator(LIST).count(), 0, name + ': no list');
+        assert.equal(await page.locator('#homeAreaCard .ch-suggest-empty').count(), 0, name + ': no empty text');
+        assert.deepEqual(known, [AREA_REQ], name);
+        assert.deepEqual(errors, [], name);
+        await ctx.close();
+      }
+    });
+
     await step('off: the card as before, no /api/known-channels request, the same DOM without the list', async () => {
       for (const c of [DESKTOP, PHONES[0]]) {
         const on = await open(browser, srv.base, c, '#/home?findKommune=0265');

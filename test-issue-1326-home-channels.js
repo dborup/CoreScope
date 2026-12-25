@@ -13,6 +13,9 @@
  *     fails, the card's view is exactly as before (no channels);
  *   - the card's texts: "Channels here", the empty text, "All channels for
  *     <name> →" linking to the Channels page's ?suggest=;
+ *   - areaGroups: no list unless the answer says the meshguide file is
+ *     loaded (review F3), the empty text only for a loaded file with no
+ *     local channel;
  *   - the card waits at most CHANNELS_GRACE_MS for its list once the area
  *     answer is in; a later list is never drawn (review F2);
  *   - the DOM: rows with a "+ Add" link to #/channels?add=, "Added" for a
@@ -96,6 +99,20 @@ test('forArea: at most 8 rows (national apart); nothing for no entries', () => {
   same(g.national.map((e) => e.channel), ['#dk']);
   same(CS.forArea(undefined), { rows: [], national: [] });
   same(CS.forArea([]), { rows: [], national: [] });
+});
+
+// Review F3: the answer's meshguide state, as cmd/server serves it.
+const LOADED = { loadedAt: '2026-12-01T10:00:00Z', rows: 30, kept: 27 };
+const MISSING = { loadedAt: '0001-01-01T00:00:00Z', rows: 0, kept: 0, refused: 1, lastRefusal: 'missing' };
+
+test('areaGroups: no list unless the meshguide file is loaded; a loaded file with none is an empty list', () => {
+  same(CS.areaGroups({ entries: [sjl, dk, odense], meshguide: LOADED }), CS.forArea([sjl, dk, odense]));
+  same(CS.areaGroups({ entries: [], meshguide: LOADED }), { rows: [], national: [] });
+  for (const snap of [null, undefined, 'x', {}, { entries: [] }, { entries: [sjl, dk] },
+    { entries: [], meshguide: MISSING }, { entries: [], meshguide: null },
+    { entries: { a: 1 }, meshguide: LOADED }, { entries: 'x', meshguide: LOADED }]) {
+    assert.strictEqual(CS.areaGroups(snap), null, JSON.stringify(snap));
+  }
 });
 
 /* ---------- HomeArea.lookup with deps.channels ---------- */

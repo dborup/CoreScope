@@ -203,6 +203,16 @@
     return out;
   }
 
+  // areaGroups(snap) → forArea of an ?area= answer, or null (no list) when
+  // the answer does not say the meshguide file is loaded (a missing or
+  // refused file answers entries: [] with kept 0) or its entries are not a
+  // list (review F3): "No local channel" is only for a loaded file.
+  function areaGroups(snap) {
+    var mg = snap && snap.meshguide;
+    if (!mg || !(Number(mg.kept) > 0) || !Array.isArray(snap.entries)) return null;
+    return forArea(snap.entries);
+  }
+
   // buildAreaList(doc, opts) → the card's "Channels here" section. opts:
   // title, titleId (the heading's id, which labels the section), rows,
   // national, empty (the text when rows is empty),
@@ -345,6 +355,7 @@
     areaPath: areaPath,
     addHref: addHref,
     forArea: forArea,
+    areaGroups: areaGroups,
     buildAreaList: buildAreaList
   };
 })(window);

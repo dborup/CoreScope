@@ -689,11 +689,13 @@
     // #1326 M5: the area's channels, the Channels page's ?area= request,
     // only while the client config says the server has suggestions; off,
     // nothing is requested and the card is as before. The card waits for
-    // it, so a 503 fails at once (the card shows without the list) instead
-    // of riding out the warm-up retries of up to a minute.
+    // it at most HomeArea.CHANNELS_GRACE_MS after the area answer, so a 503
+    // fails at once (the card shows without the list) instead of riding out
+    // the warm-up retries of up to a minute. No list unless the answer says
+    // the meshguide file is loaded (areaGroups).
     channels: (area) => (window.MC_CHANNEL_SUGGESTIONS === true && window.ChannelSuggestions
       ? api(ChannelSuggestions.areaPath(area), { ttl: AREA_TTL_MS, retry503: false })
-        .then((snap) => ChannelSuggestions.forArea(snap && snap.entries))
+        .then(ChannelSuggestions.areaGroups)
       : null),
     links: () => DagiFilter.gapLinks(),
     // The Areas tab's URL check (analytics-dagi-areas.js loads after this
