@@ -1083,6 +1083,8 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 		if err := cfg.applyCanonicalKeys(configkey.New(data, log.Printf)); err != nil {
 			return nil, configFileError(p, "%s", describeConfigDecodeError(err))
 		}
+		// #1747: name the top-level keys nothing reads. Never fatal.
+		configkey.LogUnread(data, cfg.logf)
 		cfg.NormalizeTimestampConfig()
 		cfg.migrateDeprecatedConfig()
 		cfg.extractTypedMapBlocks()

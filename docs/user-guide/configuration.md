@@ -2,6 +2,8 @@
 
 CoreScope is configured via `config.json` in the server's working directory. Copy `config.example.json` to get started.
 
+At start, the server and the ingestor each log one line naming the top-level keys in `config.json` that neither of them reads, for example `https` or `defaultRegion` from an older configuration (no line when there are none). Such a key does nothing and never stops the start; you can remove it. The line names keys only, never their values.
+
 ## Core settings
 
 | Field | Default | Description |
@@ -424,7 +426,7 @@ Initial map center and zoom level.
 }
 ```
 
-Named regions for the region filter dropdown. The `defaultRegion` field in older configurations does nothing.
+Named regions for the region filter dropdown. The `defaultRegion` field in older configurations does nothing; the start-up log names it.
 
 ## Cache TTL
 
@@ -592,7 +594,7 @@ The log is a plain file. The server still never writes to SQLite.
 
 CoreScope itself serves plain HTTP. For HTTPS, put a reverse proxy in front of it; the Docker image has Caddy for that, which gets and renews the certificate by itself. See [TLS / HTTPS](../deployment.md#tls--https) in the deployment guide.
 
-The keys `https.cert` and `https.key` in older configurations do nothing. You can remove them.
+The `https` block (`https.cert` and `https.key`) in older configurations does nothing, and the start-up log names it. You can remove it.
 
 ## Geographic filtering
 
