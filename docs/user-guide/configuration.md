@@ -2,6 +2,8 @@
 
 CoreScope is configured via `config.json` in the server's working directory. Copy `config.example.json` to get started.
 
+At start, the server and the ingestor each log one line naming the top-level keys in `config.json` that neither of them reads, for example `https`, `defaultRegion` or `logLevel` from an older configuration (no line when there are none). Such a key does nothing and never stops the start; you can remove it. The line names keys only, never their values, each in quotes and cut to 64 characters, and at most 20 of them before it gives the count of the rest. A key nested inside a section (such as an old `cacheTTL.bulkHealth`) is not named.
+
 ## Core settings
 
 | Field | Default | Description |
@@ -427,7 +429,7 @@ Initial map center and zoom level.
 }
 ```
 
-Named regions for the region filter dropdown. The `defaultRegion` field in older configurations does nothing.
+Named regions for the region filter dropdown. The `defaultRegion` field in older configurations does nothing; the start-up log names it.
 
 ## Cache TTL
 
@@ -595,7 +597,7 @@ The log is a plain file. The server still never writes to SQLite.
 
 CoreScope itself serves plain HTTP. For HTTPS, put a reverse proxy in front of it; the Docker image has Caddy for that, which gets and renews the certificate by itself. See [TLS / HTTPS](../deployment.md#tls--https) in the deployment guide.
 
-The keys `https.cert` and `https.key` in older configurations do nothing. You can remove them.
+The `https` block (`https.cert` and `https.key`) in older configurations does nothing, and the start-up log names it. You can remove it.
 
 ## Geographic filtering
 
@@ -709,6 +711,7 @@ Server settings for the **Exit node** label on observers; the values shown are t
 | `enabled` | `true` | Counts requests and serves them. With `false` the two lists are not served. |
 | `windowDays` | `7` | Days counted, 1 to 14. |
 | `listRequestersFromPerDay` | `100` | A sender prefix shows a node name only when it sends at least this many requests a day and has logged in to the receiver; otherwise only the prefix and count show. `0` or more. |
+| `nameMinSharePercent` | `50` | Analytics › Requests puts a name on a sender row only when the receivers that give it account for at least this share of the row's requests, exactly at the limit included. A whole number from 0 to 100; `0` names the row whenever those receivers agree. Below the limit each of the five receivers in **Asks most** shows its own name. Node pages are not affected. |
 
 Invalid values use the defaults. Restart the server after changing them.
 

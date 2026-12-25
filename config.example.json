@@ -108,11 +108,6 @@
     "clientIPHeader": "",
     "_comment_clientIPHeader": "Optional header with the client address set by a CDN, e.g. CF-Connecting-IP. Believed ONLY when the request comes from an address in webSocket.trustedProxies, the same rule as X-Forwarded-For; from anyone else it is ignored. Sent as several header lines, only the last one is read (the one the proxy added). Without it, the client is resolved like the per-IP limits: X-Forwarded-For from a trusted proxy, walked from the right."
   },
-  "https": {
-    "cert": "/path/to/cert.pem",
-    "key": "/path/to/key.pem",
-    "_comment": "Not used: the server has no TLS of its own, and these two paths do nothing. Put a reverse proxy in front for HTTPS; the Docker image has Caddy for that."
-  },
   "branding": {
     "siteName": "CoreScope",
     "tagline": "Real-time MeshCore LoRa mesh network analyzer",
@@ -637,7 +632,8 @@
     "enabled": true,
     "windowDays": 7,
     "listRequestersFromPerDay": 100,
-    "_comment": "#1335: public GET /api/nodes/{pubkey}/requests for repeaters, room servers and sensors. One count per first key byte over windowDays (1-14), independent of exitNodeHint. A sender byte needs at least listRequestersFromPerDay REQs per day (non-negative) and a login to this destination byte to show a visible node name. Otherwise only the prefix and count appear. Invalid values use the defaults shown. Restart the server after changing these settings."
+    "nameMinSharePercent": 50,
+    "_comment": "#1335: public GET /api/nodes/{pubkey}/requests for repeaters, room servers and sensors. One count per first key byte over windowDays (1-14), independent of exitNodeHint. A sender byte needs at least listRequestersFromPerDay REQs per day (non-negative) and a login to this destination byte to show a visible node name. Otherwise only the prefix and count appear. #1765: a sender row of Analytics > Requests shows its probable name only when the receivers that name it account for at least nameMinSharePercent of the row's requests (a whole number, 0-100; 0 shows it whenever those receivers agree); below that, each receiver shows its own name. Invalid values use the defaults shown. Restart the server after changing these settings."
   },
   "automaticSenders": {
     "enabled": false,
@@ -688,7 +684,6 @@
     "maxMedianAnonGapSec": null,
     "_comment": "#1282: an observer 'behaves like an exit node' (a hint, never the role) when, over the last windowDays days (1-14): its own node role is in roles; at least minLoginsHeardByOthers ANON_REQs carry its key and were heard by another observer (their dest bytes are its session destinations); it sends at least minSessionReqPerDay session REQs per day present (REQs from its first byte to a session destination, counted once per transmission whoever heard them, its own uploads included; only the logins must be heard by another observer); they fall in at least minActiveHours distinct UTC hours of the day (0-24); optionally at least minAnonReqPerDay logins per day and a median gap between logins of at most maxMedianAnonGapSec seconds. null turns a condition off. A device-reported role or an observerRoleRules match hides the hint. /api/observers serves role_hint and the measurements in role_hint_basis. An unusable member logs one warning and keeps its default. Widening roles to repeater or room is not recommended: the repeater and room observer builds send a neighbors scope query as ANON_REQs that are not logins, and those would count as logins. The values shown are the defaults. Requires a server restart."
   },
-  "defaultRegion": "SJC",
   "mapDefaults": {
     "center": [
       37.45,
@@ -758,18 +753,12 @@
     "nodeDetail": 300,
     "nodeHealth": 300,
     "nodeList": 90,
-    "bulkHealth": 600,
-    "networkStatus": 600,
     "observers": 300,
     "channels": 15,
     "channelMessages": 10,
     "analyticsRF": 1800,
     "_comment_analyticsRF": "TTL (seconds) for the shared analytics result cache. Backs /api/analytics/rf, /api/analytics/topology, /api/analytics/distance, /api/analytics/hash-sizes, /api/analytics/channels, /api/analytics/subpaths. Default 60s if unset (#1239) — distance analytics is viewed live during active analysis, so the default smooths cold-miss churn without freezing data. Lower with care; sub-15s values can cause repeated multi-second cold computes during heavy ingest.",
-    "analyticsTopology": 1800,
-    "analyticsChannels": 1800,
     "analyticsHashSizes": 3600,
-    "analyticsSubpaths": 3600,
-    "analyticsSubpathDetail": 3600,
     "nodeAnalytics": 60,
     "nodeSearch": 10,
     "invalidationDebounce": 30,
@@ -809,10 +798,9 @@
   },
   "packetStore": {
     "maxMemoryMB": 1024,
-    "estimatedPacketBytes": 450,
     "retentionHours": 168,
     "hotStartupHours": 0,
-    "_comment": "In-memory packet store. estimatedPacketBytes is not used. maxMemoryMB caps RAM usage. retentionHours: only packets younger than this are kept in memory (0 = unlimited). hotStartupHours: hours loaded synchronously at startup; background loader fills the remaining retentionHours window. 0 = disabled (loads full retentionHours synchronously, legacy behavior). Set to a positive value (e.g. 24) to reduce startup time on large DBs.",
+    "_comment": "In-memory packet store. maxMemoryMB caps RAM usage. retentionHours: only packets younger than this are kept in memory (0 = unlimited). hotStartupHours: hours loaded synchronously at startup; background loader fills the remaining retentionHours window. 0 = disabled (loads full retentionHours synchronously, legacy behavior). Set to a positive value (e.g. 24) to reduce startup time on large DBs.",
     "_comment_gomemlimit": "On startup the server reads GOMEMLIMIT from the environment if set; otherwise it derives a Go runtime soft memory limit of maxMemoryMB * 1.5 and applies it via debug.SetMemoryLimit. This forces aggressive GC under cgroup pressure so the process self-throttles before the kernel SIGKILLs it. To override, set GOMEMLIMIT explicitly (e.g. GOMEMLIMIT=850MiB). See issue #836."
   },
   "packetsSqlFallback": {
@@ -877,7 +865,6 @@
     "gzip": false,
     "websocket": false,
     "level": 6,
-    "minSizeBytes": 1024,
     "contentTypes": [
       "application/json",
       "application/javascript",
@@ -888,7 +875,7 @@
       "image/svg+xml"
     ]
   },
-  "_comment_compression": "Opt-in HTTP gzip middleware + WebSocket permessage-deflate. Both default to false — enable ONLY when your upstream reverse proxy is NOT already compressing. gzip: enables the gzipMiddleware wrapper around the HTTP handler. websocket: sets gorilla websocket Upgrader.EnableCompression. level: gzip compression level 1..9 (1=BestSpeed, 9=BestCompression, default 6). minSizeBytes: advisory minimum response size below which compression would not pay off. contentTypes: MIME allow-list — only responses with these Content-Type values are compressed. Already-compressed types (image/*, video/*, audio/*, application/zip, application/x-gzip, application/pdf, application/octet-stream) are always skipped, as are responses whose handler already set Content-Encoding. Omit contentTypes to use the built-in default allow-list.",
+  "_comment_compression": "Opt-in HTTP gzip middleware + WebSocket permessage-deflate. Both default to false — enable ONLY when your upstream reverse proxy is NOT already compressing. gzip: enables the gzipMiddleware wrapper around the HTTP handler. websocket: sets gorilla websocket Upgrader.EnableCompression. level: gzip compression level 1..9 (1=BestSpeed, 9=BestCompression, default 6). contentTypes: MIME allow-list — only responses with these Content-Type values are compressed. Already-compressed types (image/*, video/*, audio/*, application/zip, application/x-gzip, application/pdf, application/octet-stream) are always skipped, as are responses whose handler already set Content-Encoding. Omit contentTypes to use the built-in default allow-list.",
   "clientRegions": { "enabled": false },
   "_comment_clientRegions": "Opt-in declared-region reports (#126): a mobile companion asks a repeater in direct range which regions it lets flood and relays the answer on meshcore/client/<pubkey>/regions; each answer is kept as a report in client_declared_regions with its collector, reported time, ingest time and the repeater's own clock. Default OFF and independent of clientRxCoverage. SINGLE FLAG, BOTH PROCESSES: it gates the ingest write path and GET /api/nodes/{pubkey}/declared-regions (404 when off), which serves reports without collector keys or positions. The clientRxCoverage.sources allowlist and observerBlacklist apply to this topic too. TRUST: requires a broker ACL binding meshcore/client/{pubkey}/regions to that publisher; target and regions are the collector's claim, never authoritative. Retention: retention.clientRegionsDays. Erasure: admin delete-client-rx also deletes the reports a key collected. See docs/client-regions.md.",
   "clientRxCoverage": { "enabled": false },
@@ -950,7 +937,6 @@
   ],
   "_comment_hashRegions": "Region names for scope matching on transport-route packets. Key = SHA256('#name')[:16]. Add any region names used by nodes in your network.",
   "_comment_hashRegionsPath": "OPTIONAL path to an external JSON file holding region names as a plain array, e.g. [\"dk\", \"dk-aarhus\"] (issue #360). Omitted or empty (the default) = inline hashRegions only, exactly as before; there is no auto-discovered default file. When set, the effective set is the UNION of the inline hashRegions list above and the file, normalized the same way ('#' prefix added, whitespace trimmed, blank entries dropped) and deduplicated after normalization. Set it when the region list is large and machine-maintained: a real deployment carries ~1100 names, which is a third of config.json once hashChannels and areas are counted, and moving it out makes the rest reviewable. SINGLE KEY, BOTH PROCESSES: the ingestor (which derives one HMAC key per region) and the server (which reports unknown scopes in Observer Neighbors and unusedRegions in /api/scope-stats) read it through the same loader, so they cannot disagree about which scopes are configured. A RELATIVE path resolves against the directory holding THIS config.json, never the process working directory, so both processes find the same file. Env override: HASH_REGIONS_PATH, which wins over this key. If the path is set but the file is missing or not a JSON array of strings, the error is logged and the inline hashRegions list is used; on the ingestor's SIGHUP reload the previous keys are kept instead. A SIGHUP re-reads the file, so adding a region needs no restart. Names are case-sensitive: \"#dk\" and \"#DK\" are different scopes with different keys.",
-  "_comment_defaultRegion": "IATA code shown by default in region filters.",
   "_comment_mapDefaults": "Initial map center [lat, lon] and zoom level.",
   "_comment_regions": "IATA code → display name mapping for the region filter UI. Each key is a 3-letter IATA code that an observer is tagged with (resolved priority: MQTT payload `region` field > topic-derived region > mqttSources.region). Observers without an IATA tag will not appear under any region filter — only under 'All Regions'. The region filter dropdown shows one entry per code listed here PLUS any extra IATA codes the server discovers from observers at runtime (so you can omit codes here and they will still be selectable, just labelled with the bare IATA code instead of a friendly name). Selecting 'All Regions' (or no region) returns results from every observer including those with no IATA tag; selecting one or more codes restricts results to packets observed by observers tagged with those codes. The reserved value 'All' (case-insensitive) is treated as 'no filter' on the server, so the URL ?region=All behaves identically to omitting the param. Issue #770.",
 

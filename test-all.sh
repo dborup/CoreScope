@@ -90,6 +90,7 @@ run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
 run test-1548-requests-analytics.js
+run test-1765-request-name-share.js
 run test-1726-request-stats-off.js
 run test-release-walk.js
 run test-1645-automatic-senders.js
@@ -141,6 +142,7 @@ run test-analytics-foreign-traffic-tab.js
 run test-scope-audit.js
 run test-1370-scope-audit-evidence.js
 run test-issue-1045-message-hash-scope.js
+run test-issue-1764-hygiene-view.js
 run test-1455-scope-audit-background.js
 run test-1469-scope-transport-background.js
 run test-analytics-nodes-without-scope.js
@@ -224,6 +226,7 @@ run test-1170-account-a11y.js
 run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
 run test-1154-node-cli.js
+run test-1154-verified-oneclick.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js
@@ -432,6 +435,7 @@ run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
 run test-analytics-dagi-links.js
+run test-analytics-dagi-traffic.js
 run test-issue-1037-dagi-power.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js

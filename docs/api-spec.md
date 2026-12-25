@@ -1201,8 +1201,10 @@ ambiguous. They never add a name or key to the list.
   sender counts still include every valid REQ.
 
 The `repeaterRequestStats` configuration defaults to `enabled: true`,
-`windowDays: 7` (whole days from 1 to 14), and
-`listRequestersFromPerDay: 100` (non-negative). It works independently
+`windowDays: 7` (whole days from 1 to 14),
+`listRequestersFromPerDay: 100` (non-negative) and
+`nameMinSharePercent: 50` (a whole number from 0 to 100, used only by
+`GET /api/analytics/requests`). It works independently
 of `exitNodeHint`. Changes require a server restart. A disabled endpoint,
 hidden or unknown node, invalid key or unsupported role returns `404`.
 Unavailable node or visibility data returns `503`.
@@ -3589,7 +3591,12 @@ apply.
   login before the pair's first request by a named node that this answer
   may show (see Visibility). A row's
   `name` is given only when every pair that the rule names, at all of the
-  sender's receivers, names this one key. Beyond its five busiest
+  sender's receivers, names this one key, and those pairs' requests are
+  at least `repeaterRequestStats.nameMinSharePercent` (default 50) percent
+  of the row's `requests`, exactly at the limit included; `0` drops this
+  condition. Below it the row has no `name`, and each pair in
+  `topReceivers` keeps its own `sender`; a pair beyond the five busiest
+  is not listed here. Beyond its five busiest
   receivers a sender keeps at most 32 pairs that have a login and reach
   the naming rate; a sender with more gets no row `name` (its
   `topReceivers` keep theirs). The node page lists only a receiver's ten
@@ -4986,17 +4993,11 @@ Returns the raw `cacheTTL` object from `config.json`, or `{}` if not set:
   "nodeDetail":           number | undefined,
   "nodeHealth":           number | undefined,
   "nodeList":             number | undefined,
-  "bulkHealth":           number | undefined,
-  "networkStatus":        number | undefined,
   "observers":            number | undefined,
   "channels":             number | undefined,
   "channelMessages":      number | undefined,
   "analyticsRF":          number | undefined,
-  "analyticsTopology":    number | undefined,
-  "analyticsChannels":    number | undefined,
   "analyticsHashSizes":   number | undefined,
-  "analyticsSubpaths":    number | undefined,
-  "analyticsSubpathDetail": number | undefined,
   "nodeAnalytics":        number | undefined,
   "nodeSearch":           number | undefined,
   "invalidationDebounce": number | undefined
