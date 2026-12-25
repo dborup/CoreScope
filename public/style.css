@@ -6541,6 +6541,37 @@ body[data-cb-preset="achromat"] {
 .ch-section-empty { padding: 8px 12px; font-size: 12px; color: var(--text-muted); font-style: italic; }
 .ch-section-caret { display: inline-block; width: 10px; }
 
+/* #1326 M4: suggested channels (public/channel-suggestions.js). */
+.ch-suggest-row {
+  display: flex; align-items: center; gap: 8px;
+  min-height: 44px; padding: 6px 10px; border-bottom: 1px solid var(--border);
+}
+.ch-suggest-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ch-suggest-name { font-weight: 700; font-size: 14px; color: var(--text); overflow-wrap: anywhere; }
+.ch-suggest-sub,
+.ch-suggest-usage,
+.ch-suggest-method { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.ch-suggest-method { font-style: italic; }
+.ch-suggest-add {
+  flex: 0 0 auto; min-height: 32px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+  background: var(--accent-strong); color: var(--text-on-accent); border: none;
+  font-size: 13px; font-weight: 600; touch-action: manipulation;
+}
+.ch-suggest-add:hover, .ch-suggest-add:focus-visible { filter: brightness(1.1); }
+.ch-suggest-added { flex: 0 0 auto; font-size: 12px; font-weight: 600; color: var(--text-muted); padding: 4px 10px; }
+.ch-suggest-more {
+  display: block; width: 100%; min-height: 44px; padding: 8px 10px; cursor: pointer;
+  background: transparent; border: none; border-bottom: 1px solid var(--border);
+  color: var(--link-color); font-size: 13px; font-weight: 600; text-align: left;
+}
+/* Review N3: the check value explained in text, not only in a tooltip. */
+.ch-suggest-note { margin: 0; padding: 6px 10px 8px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.ch-section-suggested .ch-suggest-toggle { text-transform: none; font-size: 13px; letter-spacing: 0; }
+@media (max-width: 767px) {
+  .ch-section-suggested .ch-suggest-toggle { min-height: 44px; }
+  .ch-suggest-add { min-height: 44px; min-width: 64px; }
+}
+
 /* ── Filter UX (issue #966) ────────────────────────────────────────────── */
 .fux-bar { display: flex; gap: 6px; margin-top: 4px; align-items: center; flex-wrap: wrap; position: relative; }
 .fux-help-btn,
@@ -8773,6 +8804,18 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-cuts-item .analytics-dagi-links-node { display: flex; width: fit-content; }
 .analytics-dagi-cuts-item .analytics-dagi-cuts-text { margin: 0; }
 .analytics-dagi-cuts-separate { color: var(--text); }
+.analytics-dagi-cuts-item .analytics-dagi-cuts-power { margin: 2px 0 0; color: var(--text-muted); }
+/* #1037 M1: the power block of a picked area's overview (text only: no
+   colour or share before the server says enough) */
+.analytics-dagi-power { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.analytics-dagi-power-title { margin: 0 0 6px; font-size: 14px; color: var(--text); }
+.analytics-dagi-power p { margin: 6px 0; overflow-wrap: anywhere; }
+.analytics-dagi-power-known { color: var(--text); }
+.analytics-dagi-power-classes { margin: 6px 0; padding-left: 20px; color: var(--text); }
+.analytics-dagi-power-stations { margin: 6px 0; padding: 0; list-style: none; }
+.analytics-dagi-power-station { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; border-bottom: 1px solid var(--border); }
+.analytics-dagi-power-name { display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
+.analytics-dagi-power-class { color: var(--text-muted); }
 .analytics-dagi-sort-select { display: none; align-items: center; gap: 6px; color: var(--text-muted); }
 .analytics-dagi-sort-select select { min-height: 36px; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
 .analytics-dagi-table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
@@ -9759,3 +9802,50 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .req-an-table th.req-an-num { width: 80px; }
   .req-an-sort, .req-an-switch-btn { min-height: 44px; }
 }
+
+/* #1645 M2 — Analytics › Automatic senders (public/analytics-automatic-senders.js).
+   A table at desktop; at 640 px and below each row becomes a card, so
+   nothing scrolls sideways. Colours only from variables. */
+.as-an { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.as-title { margin: 0; font-size: 18px; }
+.as-intro, .as-how p, .as-note { font-size: 13px; margin: 0; max-width: 72ch; }
+.as-intro, .as-how p, .as-scope, .as-coverage { color: var(--text-muted); }
+.as-how summary { cursor: pointer; font-size: 13px; color: var(--link-color); min-height: 32px; display: flex; align-items: center; }
+.as-how summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.as-warn { color: var(--text); border-left: 3px solid var(--status-yellow); padding-left: 8px; }
+.as-filter { display: flex; flex-wrap: wrap; gap: 8px; }
+.as-filter-btn, .as-toggle, .as-run-btn { min-height: 36px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.as-filter-btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); font-weight: 600; }
+.as-filter-btn:focus-visible, .as-toggle:focus-visible, .as-run-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.as-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.as-table th, .as-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.as-table thead th { color: var(--text-muted); font-weight: 600; overflow-wrap: normal; }
+.as-table .as-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.as-table a { color: var(--link-color); }
+.as-code { font-family: var(--mono, monospace); }
+.as-sub { display: block; color: var(--text-muted); font-size: 12px; }
+.as-muted { color: var(--text-muted); }
+.as-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--text-muted); vertical-align: middle; }
+.as-dot-on { background: var(--status-green); }
+.as-more { text-align: right; }
+.as-detail { scroll-margin-bottom: calc(var(--bottom-nav-reserve, 0px) + 8px); }
+.as-detail td { background: var(--surface-1, var(--card-bg)); }
+.as-detail-body p { margin: 0 0 6px; }
+.as-runs-title { color: var(--text-muted); font-size: 12px; }
+.as-runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.as-run-btn { width: 100%; text-align: left; }
+.as-run[aria-current="true"] .as-run-btn { border-color: var(--accent); font-weight: 600; }
+@media (max-width: 640px) {
+  .as-table thead { display: none; }
+  .as-table, .as-table tbody, .as-table tr, .as-table td { display: block; width: 100%; box-sizing: border-box; }
+  .as-table tr.as-row { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin-top: 8px; background: var(--card-bg); }
+  .as-table tr.as-row td { border: 0; padding: 2px 0; text-align: left; }
+  .as-table tr.as-row td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--text-muted); }
+  .as-table tr.as-row .as-channel { font-weight: 600; }
+  .as-table .as-num { white-space: normal; }
+  .as-sub { display: inline; margin-left: 4px; }
+  .as-table tr.as-detail td { border: 1px solid var(--border); border-top: 0; border-radius: 0 0 8px 8px; padding: 8px; }
+  .as-filter-btn, .as-toggle, .as-run-btn { min-height: 44px; }
+  .as-toggle { width: 100%; }
+}
+/* /#1645 M2 */

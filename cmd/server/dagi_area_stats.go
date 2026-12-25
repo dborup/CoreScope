@@ -314,6 +314,9 @@ type DagiAreaOverviewResponse struct {
 	Totals           DagiAreaTotals       `json:"totals"`
 	// Population is as in the comparison (#1034).
 	Population *DagiPopulationSource `json:"population,omitempty"`
+	// Power is the area's power block (#1037 M1, dagi_power.go); absent
+	// with station details off.
+	Power *DagiAreaPower `json:"power,omitempty"`
 }
 
 // dagiAreaNode is one visible node of a pass and its slot per layer (-1:
@@ -899,6 +902,9 @@ func (s *Server) handleAnalyticsDagiArea(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		if resp, ok := st.overview(DagiLayer(l), key); ok {
+			if p := s.dagiPower(r.Context(), st); p != nil {
+				resp.Power = p.forSlot(st.table.slotOf[l][key], resp.Row.Repeaters)
+			}
 			writeJSON(w, resp)
 			return
 		}

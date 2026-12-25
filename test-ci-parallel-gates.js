@@ -18,11 +18,13 @@ assert.ok(count === 3 || count === 4, 'Go server must have three or four measure
 const goJobs = ['go-shards-check', ...Array.from({ length: count }, (_, i) => `go-server-${i + 1}`),
   'go-ingestor', 'go-libraries', 'js-test', 'script-test'];
 const go = job('go-test');
-const shards = [1, 2, 3].map(number => job(`e2e-test-${number}`));
+// #1694: six E2E jobs, two parts per manifest shard.
+const PARTS = ['1a', '1b', '2a', '2b', '3a', '3b'];
+const shards = PARTS.map(part => job(`e2e-test-${part}`));
 const report = job('e2e-report');
 const image = job('image-check');
 const publish = job('build-and-publish');
-for (const [name, body] of [...goJobs.map(name => [name, job(name)]), ['image', image], ...shards.map((body, index) => [`E2E shard ${index + 1}`, body])]) {
+for (const [name, body] of [...goJobs.map(name => [name, job(name)]), ['image', image], ...shards.map((body, index) => [`E2E part ${PARTS[index]}`, body])]) {
   assert.ok(!/^    needs:/m.test(body), `${name} must start independently`);
 }
 assert.ok(go.includes(`    needs: [${goJobs.join(', ')}]\n`), 'Go coverage must depend on every Go shard and split job');
@@ -51,7 +53,9 @@ for (let number = 1; number <= count; number++) {
   if (number > 1) assert.match(body, /^    steps: \*go-server-shard-steps$/m);
 }
 for (const [index, shard] of shards.entries()) {
-  assert.match(shard, new RegExp(`^      E2E_SHARD: '${index + 1}'$`, 'm'));
+  assert.match(shard, new RegExp(`^    name: "🎭 Playwright E2E Tests \\(${index + 1}/6, part ${PARTS[index]}\\)"$`, 'm'));
+  assert.match(shard, new RegExp(`^      E2E_PART: '${PARTS[index]}'$`, 'm'));
+  assert.doesNotMatch(shard, /E2E_SHARD/);
   assert.match(shard, new RegExp(`^      E2E_PORT: '${13581 + index}'$`, 'm'));
   assert.match(shard, new RegExp(`^      BASE_URL: http://localhost:${13581 + index}$`, 'm'));
 }
@@ -59,15 +63,25 @@ assert.match(shards[0], /^    steps: &e2e-shard-steps$/m);
 for (const shard of shards.slice(1)) assert.match(shard, /^    steps: \*e2e-shard-steps$/m);
 assert.match(shards[0], /node scripts\/run-e2e-shard\.js --validate/);
 assert.match(shards[0], /node scripts\/run-e2e-shard\.js\n/);
-assert.match(shards[0], /name: e2e-shard-\$\{\{ env\.E2E_SHARD \}\}\n          overwrite: true\n/);
-assert.match(shards[0], /github\.event_name == 'push' && steps\.shard-meta\.outputs\.core_shard == env\.E2E_SHARD/);
-assert.match(report, /^    needs: \[e2e-test-1, e2e-test-2, e2e-test-3\]$/m);
+assert.match(shards[0], /name: e2e-shard-\$\{\{ env\.E2E_PART \}\}\n          overwrite: true\n/);
+assert.match(shards[0], /github\.event_name == 'push' && steps\.shard-meta\.outputs\.core_part == env\.E2E_PART/);
+assert.ok(report.includes(`    needs: [${PARTS.map(part => `e2e-test-${part}`).join(', ')}]\n`), 'report must wait for all six parts');
+for (const part of PARTS) assert.ok(report.includes(`      E2E_${part.toUpperCase()}_RESULT: \${{ needs.e2e-test-${part}.result }}\n`), `report must bind part ${part}`);
 assert.match(report, /^    if: \*full-ci-guard$/m);
+// Execute the report's own gate loop: every one of the six parts must pass.
+const reportGate = report.match(/      - name: Require every E2E part to succeed\n        run: \|\n((?:^          .*\n)+)/m);
+assert.ok(reportGate, 'e2e-report needs its explicit six-part gate');
+const partKeys = PARTS.map(part => `E2E_${part.toUpperCase()}_RESULT`);
+const partPositive = Object.fromEntries(partKeys.map(key => [key, 'success']));
+for (const values of [partPositive, ...partKeys.flatMap(key => ['failure', 'skipped', 'cancelled', ''].map(value => ({ ...partPositive, [key]: value })))]) {
+  const result = spawnSync('bash', ['-e', '-c', reportGate[1].replace(/^          /gm, '')], { env: { ...process.env, ...values }, encoding: 'utf8' });
+  assert.equal(result.status, Object.values(values).every(value => value === 'success') ? 0 : 1, `e2e-report gate ${JSON.stringify(values)}`);
+}
 assert.match(report, /node scripts\/report-e2e-shards\.js/);
 assert.match(report, /name: e2e-badges\n          overwrite: true\n/);
 assert.match(image, /docker compose .* build/);
 assert.match(publish, /^    name: "🏗️ Build & Publish Docker Image"$/m);
-const prerequisites = [...goJobs, 'go-test', 'e2e-test-1', 'e2e-test-2', 'e2e-test-3', 'e2e-report', 'image-check'];
+const prerequisites = [...goJobs, 'go-test', ...PARTS.map(part => `e2e-test-${part}`), 'e2e-report', 'image-check'];
 assert.ok(publish.includes(`    needs: [${prerequisites.join(', ')}]\n`), 'stable gate must require every split job');
 assert.match(publish, /^    if: \*full-ci-guard$/m);
 assert.match(publish, /github\.repository == 'Kpa-clawbot\/CoreScope'/);
@@ -80,7 +94,7 @@ assert.ok(script, 'missing gate script');
 const bash = script[1].replace(/^          /gm, '');
 const goKeys = ['GO_GUARD_RESULT', ...Array.from({ length: count }, (_, i) => `GO_SERVER_${i + 1}_RESULT`),
   'GO_INGESTOR_RESULT', 'GO_LIBRARIES_RESULT', 'JS_RESULT', 'SCRIPTS_RESULT'];
-const keys = [...goKeys, 'GO_RESULT', 'E2E_1_RESULT', 'E2E_2_RESULT', 'E2E_3_RESULT', 'E2E_REPORT_RESULT', 'IMAGE_RESULT'];
+const keys = [...goKeys, 'GO_RESULT', ...PARTS.map(part => `E2E_${part.toUpperCase()}_RESULT`), 'E2E_REPORT_RESULT', 'IMAGE_RESULT'];
 const expectedBindings = prerequisites;
 for (const [index, key] of keys.entries()) {
   assert.ok(required[1].includes(`${key}: \${{ needs.${expectedBindings[index]}.result }}`), `missing needs binding for ${key}`);

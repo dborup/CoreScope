@@ -18,11 +18,18 @@
  * least 150 px, values on a line under the track) and that desktop
  * (1280x800) keeps the 80px / 1fr / 180px dumbbell grid.
  *
+ * On a freshly started server the distance index is built lazily (202
+ * building, #1011) and rf/topology/channels warm up (503, #1659); the page
+ * then shows a retry state. The suite first waits until those endpoints
+ * answer with data (tests/e2e-api-ready.js), so it does not depend on an
+ * earlier suite having warmed the server (#1694 review F1).
+ *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-analytics-phone-overflow-e2e.js
  */
 'use strict';
 const { chromium } = require('playwright');
+const { waitForAnalytics } = require('./tests/e2e-api-ready');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 let failures = 0;
@@ -105,6 +112,7 @@ async function desktop(browser) {
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
   });
   console.log(`\n=== Analytics phone overflow (#1180 finding 7) against ${BASE} ===`);
+  await waitForAnalytics(BASE);
   await walk(browser, 375, 560, 'light');
   await walk(browser, 360, 640, 'dark');
   await desktop(browser);

@@ -1167,6 +1167,9 @@
   function init(app, routeParam) {
     var _initUrlParams = getHashParams();
     var _pendingNode = _initUrlParams.get('node');
+    var suggestGen = ++_suggestGen;
+    _suggestOn = false;
+    _pendingAdd = null;
 
     app.innerHTML = `<div class="ch-layout">
       <div class="ch-sidebar" aria-label="Channel list">
@@ -1620,6 +1623,8 @@
       renderChannelList();
       if (routeParam) await selectChannel(routeParam);
       if (_pendingNode && _pendingNode.length < 200) await showNodeDetail(_pendingNode);
+      // #1326 M4: after the list, so the suggestions never replace "Loading channels…".
+      if (suggestGen === _suggestGen) startSuggestions(suggestGen, _initUrlParams.get('add'), _initUrlParams.get('suggest'));
     });
 
     // #1454 — customizer flips the "show encrypted channels" toggle, which
@@ -2203,6 +2208,13 @@
 
   function destroy() {
     if (window.ChannelProposals) window.ChannelProposals.unmount();
+    // #1326 M4: the fetched suggestions stay for the page session.
+    _suggestGen++;
+    _suggestOn = false;
+    _pendingAdd = null;
+    _suggestArea = '';
+    _suggestShowAll = false;
+    _suggestOpen = null;
     // #314: the message pane's scroll listener goes with the page.
     if (_chScrollEl) _chScrollEl.removeEventListener('scroll', onChMessagesScroll);
     _chScrollEl = null;
@@ -2546,6 +2558,7 @@
         __knownChannelsErrorAt = 0;
         __knownChannelsLoading = false;
         renderChannelList();
+        if (_suggestOn) handlePendingAdd();
       })
       .catch(function (err) {
         __knownChannelsError = String(err && err.message || err);
@@ -2553,11 +2566,152 @@
         __knownChannels = [];
         __knownChannelsLoading = false;
         renderChannelList();
+        if (_suggestOn) handlePendingAdd();
       });
+  }
+
+  // #1326 M4: suggested channels. On only while the client config says the
+  // server has meshguide rows (channelSuggestions); off, nothing below runs
+  // and the page is as before. The rows are the /api/known-channels entries
+  // with source "meshguide" (one request per page session, the loader
+  // above); ?suggest=<area> adds one ?area= request for that area's rows,
+  // and ?add=<name> adds a listed suggestion once.
+  var _suggestOn = false;
+  var _suggestGen = 0;          // bumped by init/destroy: a late config answer is dropped
+  var _suggestArea = '';        // the ?suggest= area, as ?area= takes it
+  var _suggestAreaState = null; // {area, name, entries} of the last area asked for
+  var _pendingAdd = null;       // the ?add= value, until the suggestions are known
+  var _suggestShowAll = false;  // the phone's "Show all N" was tapped
+  var _suggestOpen = null;      // the block's open state in this page view (null: not shown yet)
+  var SUGGEST_PHONE_ROWS = 3;   // rows the phone shows before "Show all N" (rule 8: a constant for now)
+
+  function startSuggestions(gen, addParam, suggestParam) {
+    Promise.resolve(window.MeshConfigReady).then(function () {
+      if (gen !== _suggestGen || window.MC_CHANNEL_SUGGESTIONS !== true || !window.ChannelSuggestions) return;
+      _suggestOn = true;
+      _pendingAdd = addParam;
+      _suggestArea = window.ChannelSuggestions.parseSuggest(suggestParam);
+      if (_suggestArea) loadSuggestArea(_suggestArea);
+      if (__knownChannels !== null && !__knownChannelsError) {
+        renderChannelList();
+        handlePendingAdd();
+      } else {
+        loadKnownChannels();
+        // In the error backoff no fetch starts: drop add= now.
+        if (!__knownChannelsLoading) handlePendingAdd();
+      }
+    });
+  }
+
+  function loadSuggestArea(area) {
+    if (_suggestAreaState && _suggestAreaState.area === area) return;
+    _suggestAreaState = { area: area, name: '', entries: [] };
+    fetch('/api/known-channels?area=' + encodeURIComponent(area))
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
+      .then(function (snap) {
+        if (!_suggestAreaState || _suggestAreaState.area !== area) return;
+        _suggestAreaState.name = snap && typeof snap.areaName === 'string' ? snap.areaName : '';
+        _suggestAreaState.entries = snap && Array.isArray(snap.entries) ? snap.entries : [];
+        if (_suggestOn) renderChannelList();
+      })
+      .catch(function () {
+        // The block stays as the full list; a later visit asks again.
+        if (_suggestAreaState && _suggestAreaState.area === area) _suggestAreaState = null;
+      });
+  }
+
+  function currentSuggestions() {
+    return (_suggestOn && Array.isArray(__knownChannels)) ? window.ChannelSuggestions.split(__knownChannels).suggestions : [];
+  }
+
+  // Acts on ?add= once: a name in the suggestion list is added (and opened)
+  // through the same path as typing it; anything else is ignored. add= is
+  // dropped from the hash either way, so Back and reload do not add again.
+  function handlePendingAdd() {
+    if (_pendingAdd == null || !Array.isArray(__knownChannels)) return;
+    var raw = _pendingAdd;
+    _pendingAdd = null;
+    var params = getHashParams();
+    params.delete('add');
+    var q = params.toString();
+    var path = String(location.hash || '').split('?')[0];
+    history.replaceState(null, '', q ? path + '?' + q : path);
+    var name = window.ChannelSuggestions.pickAdd(raw, currentSuggestions());
+    if (name) addUserChannel(name, '');
+  }
+
+  // The "Suggested channels" block, or null when there is nothing to show.
+  function buildSuggestedBlock(ownCount, phone) {
+    var CS = window.ChannelSuggestions;
+    var rows = currentSuggestions();
+    if (!rows.length) return null;
+    var title = 'Suggested channels';
+    var limit = phone && !_suggestShowAll ? SUGGEST_PHONE_ROWS : 0;
+    var open;
+    if (_suggestArea && _suggestAreaState) {
+      var o = CS.order(rows, _suggestAreaState.entries);
+      rows = o.area.concat(o.rest);
+      if (_suggestAreaState.name) title = 'Suggested for ' + _suggestAreaState.name;
+      if (limit) limit = Math.max(limit, o.area.length);
+      // Open on the first build; after that as the visitor left it.
+      if (_suggestOpen === null) _suggestOpen = true;
+      open = _suggestOpen;
+    } else {
+      // Decided once per page view, so adding a channel does not fold the
+      // block under the visitor's finger.
+      if (_suggestOpen === null) {
+        var stored = null;
+        try { stored = localStorage.getItem('ch-suggested-collapsed'); } catch (e) { /* private mode */ }
+        _suggestOpen = CS.isOpen(stored, ownCount);
+      }
+      open = _suggestOpen;
+    }
+    var added = new Set();
+    try {
+      var keys = ChannelDecrypt.getStoredKeys() || {};
+      Object.keys(keys).forEach(function (k) { added.add(k); });
+    } catch (e) { /* no stored keys */ }
+    return CS.buildBlock(document, {
+      title: title, rows: rows, added: added, open: open, limit: limit, formatAgo: timeAgo,
+      onToggle: function (isOpenNow) {
+        _suggestOpen = isOpenNow;
+        if (_suggestArea) return; // an area link's state is not the saved preference
+        try { localStorage.setItem('ch-suggested-collapsed', isOpenNow ? 'false' : 'true'); } catch (e) { /* quota */ }
+      },
+      onShowAll: function () { _suggestShowAll = true; }
+    });
+  }
+
+  // After a suggestion's "+ Add", the focus goes to the opened channel: its
+  // selected row on desktop, the header on a phone, where the detail view
+  // covers the list. Left alone when nothing opened or the visitor has
+  // already moved the focus on (#1326 review N1).
+  function focusOpenedChannel() {
+    var active = document.activeElement;
+    if (!selectedHash || (active && active !== document.body && active.isConnected)) return;
+    var target = null;
+    if (!isMobileChannels()) {
+      document.querySelectorAll('#chList [data-hash]').forEach(function (r) {
+        if (!target && r.getAttribute('data-hash') === selectedHash) target = r;
+      });
+    }
+    if (!target) {
+      target = document.querySelector('#chHeader .ch-header-text');
+      if (target && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+    }
+    if (target) try { target.focus(); } catch (e) { /* noop */ }
+  }
+
+  // The catalogue section lists the catalogue alone while suggestions are
+  // on (the meshguide rows are in their own block); else every entry.
+  function knownCatalogueEntries() {
+    if (!Array.isArray(__knownChannels)) return __knownChannels;
+    return _suggestOn ? window.ChannelSuggestions.split(__knownChannels).catalogue : __knownChannels;
   }
   function renderKnownChannelsSection() {
     var collapsed = localStorage.getItem('ch-known-collapsed') !== 'false';
-    var count = (__knownChannels && Array.isArray(__knownChannels)) ? __knownChannels.length : 0;
+    var cat = knownCatalogueEntries();
+    var count = (cat && Array.isArray(cat)) ? cat.length : 0;
     // Lazy-render: if collapsed, emit an empty body — the rows are only
     // built when the user expands (toggle handler populates in place).
     // Avoids burning DOM for a 1000+ entry catalogue that's never seen.
@@ -2586,10 +2740,11 @@
     if (__knownChannelsError) {
       return '<div class="ch-section-empty">Catalogue unavailable</div>';
     }
-    if (__knownChannels.length === 0) {
+    var cat = knownCatalogueEntries();
+    if (cat.length === 0) {
       return '<div class="ch-section-empty">No catalogue entries</div>';
     }
-    return __knownChannels.map(renderKnownChannelRow).join('');
+    return cat.map(renderKnownChannelRow).join('');
   }
   function renderKnownChannelRow(entry) {
     // entry: {channel, description, region, regionName, key?}
@@ -2653,7 +2808,9 @@
         e.preventDefault();
         var name = addBtn.getAttribute('data-channel');
         if (name && typeof addUserChannel === 'function') {
-          addUserChannel(name, '');
+          var adding = addUserChannel(name, '');
+          // #1326 review N1: the list is rebuilt, so the button is gone.
+          if (addBtn.classList.contains('ch-suggest-add')) Promise.resolve(adding).then(focusOpenedChannel);
         }
       }
     });
@@ -2663,13 +2820,23 @@
   function renderChannelList() {
     const el = document.getElementById('chList');
     if (!el) return;
-    if (channels.length === 0) { el.innerHTML = '<div class="ch-empty">No channels found</div>'; return; }
+    const ownCount = channels.filter(c => c.userAdded === true && c.shared !== true).length;
+    if (channels.length === 0) {
+      el.innerHTML = '<div class="ch-empty">No channels found</div>';
+      // #1326 M4: suggestions also show when the list is empty.
+      const emptyBlock = _suggestOn ? buildSuggestedBlock(0, isMobileChannels()) : null;
+      if (emptyBlock) { el.appendChild(emptyBlock); bindKnownChannelsHandlers(); }
+      return;
+    }
 
     // #1367: mobile gets a flat chat-app list (no sections, no inline actions).
     if (isMobileChannels()) {
       const sortByActivity = (a, b) => (b.lastActivityMs || 0) - (a.lastActivityMs || 0);
       const sorted = channels.slice().sort(sortByActivity);
       el.innerHTML = sorted.map(renderChannelRowMobile).join('');
+      // #1326 M4: the suggestions sit above the flat list on phones.
+      const phoneBlock = _suggestOn ? buildSuggestedBlock(ownCount, true) : null;
+      if (phoneBlock) { el.insertBefore(phoneBlock, el.firstChild); bindKnownChannelsHandlers(); }
       return;
     }
 
@@ -2694,6 +2861,9 @@
       </div>`
       );
     }
+    // #1326 M4: the suggestions sit above Network; the block is built with
+    // createElement and put in this slot after the innerHTML below.
+    if (_suggestOn) sections.push('<div id="chSuggestedSlot"></div>');
     sections.push(
       `<div class="ch-section ch-section-network" data-section="network">
         <div class="ch-section-header">Network</div>
@@ -2715,8 +2885,15 @@
     // #1323: Known channels (catalogue) section — community-maintained
     // hashtag list, fetched once per page-load from /api/known-channels
     // and rendered with a one-click "Add to my channels" button.
-    sections.push(renderKnownChannelsSection());
+    // #1326 M4: with suggestions on, the catalogue section shows only when
+    // the catalogue has entries of its own.
+    if (!_suggestOn || (knownCatalogueEntries() || []).length) sections.push(renderKnownChannelsSection());
     el.innerHTML = sections.join('');
+    const slot = _suggestOn ? document.getElementById('chSuggestedSlot') : null;
+    if (slot) {
+      const block = buildSuggestedBlock(ownCount, false);
+      if (block) slot.parentNode.replaceChild(block, slot); else slot.parentNode.removeChild(slot);
+    }
     bindKnownChannelsHandlers();
 
     // Toggle expand/collapse for the Encrypted section.
