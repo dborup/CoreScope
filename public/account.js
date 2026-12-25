@@ -381,7 +381,7 @@
       return refreshAccount();
     }, function () {
       state.config = {};
-      state.configFailed = true; // readForStar boots again (#342 M2 review F2)
+      state.configFailed = true; // readAccountOnce boots again (#342 M2 review F2)
       return null; // offline or an older server: keep what MyNodes has
     }).then(function (r) { state.booted = true; return r; });
     return state.boot;
@@ -393,7 +393,6 @@
       // While a My nodes change is queued the server's list is behind this
       // browser's: keep MyNodes, the re-read after the last one adopts it.
       if (!openWrites) MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes, identityIds(acc), favoritesOn(acc));
-      MyNodes.setWriter(writer);
       if (!openWrites) adoptFavorites(acc);
       if (!openWrites && favRedraw) redrawStars();
       return acc;
@@ -412,7 +411,6 @@
 
   function signedOut() {
     state.account = null;
-    MyNodes.setWriter(null);
     MyNodes.clearAccount();
     // #342 M2: the account's favorites leave this browser; its own stars stay.
     if (root.Favorites) root.Favorites.clearAccount();
@@ -440,10 +438,20 @@
     });
   }
   function ignore() {}
+  // writer is registered once, at load (#1670): a page whose account read
+  // failed, or another tab's sign-in, still reaches it. Without the
+  // account read on this page it changes nothing yet (sendOrRead).
   var writer = {
-    add: function (entry) { sendMyNodes({ op: 'add', nodes: [toServerNode(entry)] }).catch(ignore); },
-    remove: function (pubkey) { sendMyNodes({ op: 'remove', pubkey: String(pubkey).toLowerCase() }).catch(ignore); }
+    add: function (entry) {
+      return sendOrRead(function () { sendMyNodes({ op: 'add', nodes: [toServerNode(entry)] }).catch(ignore); },
+        function () { MyNodes.add(entry.pubkey, entry.name); });
+    },
+    remove: function (pubkey) {
+      return sendOrRead(function () { sendMyNodes({ op: 'remove', pubkey: String(pubkey).toLowerCase() }).catch(ignore); },
+        function () { MyNodes.remove(pubkey); });
+    }
   };
+  if (root.MyNodes && root.MyNodes.setWriter) root.MyNodes.setWriter(writer);
 
   // ── Favorites on the account (#342 M2) ────────────────────────────────
 
@@ -465,8 +473,9 @@
     return 'Not saved to your account. ' + r.charAt(0).toUpperCase() + r.slice(1) + (/[.!?]$/.test(r) ? '' : '.');
   }
   function favFullText(max) { return 'Your account keeps at most ' + max + ' favorites. Remove one to star another.'; }
-  // favNotice shows a line on whatever page the star was clicked, for a
-  // few seconds. One element, built with DOM calls; nothing per row.
+  // favNotice shows a line on whatever page the star (or My Mesh change,
+  // #1670) was made, for a few seconds. One element, built with DOM
+  // calls; nothing per row.
   function favNotice(text) {
     var doc = root.document;
     if (!doc || !doc.body) return;
@@ -519,39 +528,42 @@
       throw err;
     });
   }
-  // favRead: one account read for every star set while the account was not
-  // read on this page (coalesced: a burst of taps costs one GET). When the
-  // config could not be read at boot, boot runs again, so the account page
-  // knows accounts are on once the server can be reached.
-  var favRead = null;
-  function readForStar() {
-    if (!favRead) {
+  // accountRead: one account read for every star or My Mesh change made
+  // while the account was not read on this page (coalesced: a burst of
+  // taps costs one GET). When the config could not be read at boot, boot
+  // runs again, so the account page knows accounts are on once the server
+  // can be reached.
+  var accountRead = null;
+  function readAccountOnce() {
+    if (!accountRead) {
       var p;
       if (state.configFailed) { state.configFailed = false; state.boot = null; p = boot(); }
       else p = state.booted || !state.boot ? refreshAccount() : state.boot;
-      favRead = p.then(function () { favRead = null; }, function () { favRead = null; });
+      accountRead = p.then(function () { accountRead = null; }, function () { accountRead = null; });
     }
-    return favRead;
+    return accountRead;
   }
-  // favSend (review F2): with the account read on this page the change is
-  // sent. Without (boot still running, or the account API could not be
-  // reached at boot) nothing changes yet (false): the account is read
-  // first, then the change is made again through Favorites, in the store
-  // that is current then (the account's, or this browser's own after a
-  // sign-out); while the account still cannot be reached the page says it
-  // was not saved.
-  function favSend(op, pubkey) {
-    if (state.account) { sendFavorites(op, pubkey).catch(ignore); return true; }
-    readForStar().then(function () {
-      var F = root.Favorites;
-      if (state.account || !MyNodes.signedIn()) {
-        if (op === 'add') F.add(pubkey); else F.remove(pubkey);
-      } else {
-        favNotice(favNoticeText(FAV_UNREACHABLE));
-      }
-      redrawStars();
+  // sendOrRead (review F2 of #342, #1670): with the account read on this
+  // page the change is sent (send) and true comes back. Without (boot
+  // still running, or the account API could not be reached at boot)
+  // nothing changes yet (false): the account is read first, then the
+  // change is made again (redo, through Favorites or MyNodes), in the
+  // store that is current then (the account's, or this browser's own
+  // after a sign-out); while the account still cannot be reached the page
+  // says it was not saved. after (optional) runs once that is done.
+  function sendOrRead(send, redo, after) {
+    if (state.account) { send(); return true; }
+    readAccountOnce().then(function () {
+      if (state.account || !MyNodes.signedIn()) redo();
+      else favNotice(favNoticeText(FAV_UNREACHABLE));
+      if (after) after();
     });
     return false;
+  }
+  function favSend(op, pubkey) {
+    return sendOrRead(function () { sendFavorites(op, pubkey).catch(ignore); }, function () {
+      if (op === 'add') root.Favorites.add(pubkey); else root.Favorites.remove(pubkey);
+    }, redrawStars);
   }
   var favWriter = {
     add: function (pubkey) { return favSend('add', pubkey); },
