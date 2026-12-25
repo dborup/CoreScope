@@ -110,7 +110,7 @@ func TestConsoleData_NeverPassesTheDeniedRoutes(t *testing.T) {
 		"/api/debug/affinity", "/api/backup", "/api/dropped-packets",
 		"/api/perf", "/api/perf/io", "/api/perf/reset",
 		"/api/docs", "/api/spec",
-		"/api/gateway/tx",
+		"/api/gateway/tx", "/api/gateway/update/" + strings.Repeat("B0", 32),
 		// A path that is not as written, or an encoded slash: never passed on.
 		"/api/nodes/../admin/check", "/api/nodes//x", "/api/nodes/./x", "/api/admin%2Fcheck", "/api/nodes%2Fx",
 	} {

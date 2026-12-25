@@ -36,12 +36,24 @@ type updEnv struct {
 // updates, heard 30 s ago.
 func newUpdEnv(t *testing.T, mod func(*gateway.Config)) *updEnv {
 	t.Helper()
-	e := newGwEnv(t, func(c *gateway.Config) {
+	return updatesOn(t, newGwEnv(t, withUpdatesOn(mod)))
+}
+
+// withUpdatesOn is mod with gateway.updates on first.
+func withUpdatesOn(mod func(*gateway.Config)) func(*gateway.Config) {
+	return func(c *gateway.Config) {
 		c.Updates = &gateway.UpdatesConfig{Enabled: gwOn()}
 		if mod != nil {
 			mod(c)
 		}
-	})
+	}
+}
+
+// updatesOn gives e, whose config has gateway.updates on, what newUpdEnv
+// adds: the update migration, an update queue in a temp dir and
+// gwTestObserver a Scout that offers updates, heard 30 s ago.
+func updatesOn(t *testing.T, e *gwEnv) *updEnv {
+	t.Helper()
 	e.srv.db.hasGatewayUpdateFlag.forceTrue()
 	q := channelregistry.NewQueue(gateway.UpdateQueueDir(filepath.Join(t.TempDir(), "meshcore.db")))
 	u := &updEnv{gwEnv: e, u: newGatewayUpdateService(e.g, q)}
@@ -268,12 +280,61 @@ func TestGatewayUpdateAdmin_TheSwitches(t *testing.T) {
 // may go again). Each window ends at its length, as the ingestor's reads
 // do: there the request is queued.
 func TestGatewayUpdateAdmin_RefusesWhatTheIngestorWould(t *testing.T) {
+	for name, c := range updDoorCases() {
+		u := newUpdEnv(t, nil)
+		c.setup(u)
+		w, ref, id := u.ask(gwTestObserver, accountAdminKey)
+		c.check(t, u, name, w, ref, id)
+	}
+	// A path that is no key.
+	u := newUpdEnv(t, nil)
+	for _, p := range []string{"xyz", strings.Repeat("G0", 32), gwTestObserver[:62]} {
+		if w, _, _ := u.ask(p, accountAdminKey); w.Code != http.StatusBadRequest {
+			t.Fatalf("observer %q: %d", p, w.Code)
+		}
+	}
+}
+
+// updDoorCase is one Scout's state and what a door answers for it: the
+// operator's and the site admin's share these checks (gatewayUpdateAsk).
+type updDoorCase struct {
+	setup  func(u *updEnv)
+	code   int
+	reason string
+}
+
+// check asserts the answer and the queue: one request with the answer's id
+// when accepted, none otherwise; a 429 says when the limit's window ends.
+func (c updDoorCase) check(t *testing.T, u *updEnv, name string, w *httptest.ResponseRecorder, ref GatewayRefusal, id string) {
+	t.Helper()
+	if w.Code != c.code || ref.Reason != c.reason {
+		t.Fatalf("%s: %d %s", name, w.Code, w.Body)
+	}
+	q := u.queuedUpdates()
+	if c.code == http.StatusAccepted {
+		if len(q) != 1 || q[0].RequestID != id {
+			t.Fatalf("%s: queued %+v", name, q)
+		}
+		return
+	}
+	if len(q) != 0 {
+		t.Fatalf("%s: queued %+v", name, q)
+	}
+	if c.code == http.StatusTooManyRequests {
+		// The limit's window from the start: 6 h less the time since.
+		ra, _ := strconv.Atoi(w.Header().Get("Retry-After"))
+		var started int64
+		u.srv.db.conn.QueryRow(`SELECT started_at FROM gateway_log WHERE id = ?`, updID(1)).Scan(&started)
+		if want := started + 6*3600 - u.clock.Unix(); int64(ra) != want {
+			t.Fatalf("%s: Retry-After %d, want %d", name, ra, want)
+		}
+	}
+}
+
+// updDoorCases is every Scout state a door checks, as the ingestor does.
+func updDoorCases() map[string]updDoorCase {
 	now := func(u *updEnv) int64 { return u.clock.Unix() }
-	for name, c := range map[string]struct {
-		setup  func(u *updEnv)
-		code   int
-		reason string
-	}{
+	return map[string]updDoorCase{
 		"no such observer": {func(u *updEnv) {
 			u.srv.db.conn.Exec(`DELETE FROM observers WHERE id = ?`, gwTestObserver)
 		}, http.StatusConflict, gwReasonObserver},
@@ -338,39 +399,6 @@ func TestGatewayUpdateAdmin_RefusesWhatTheIngestorWould(t *testing.T) {
 			u.addRow(updRow{id: updID(1), observer: strings.Repeat("C1", 32), status: gateway.StatusStarted, created: now(u) - 60,
 				exp: now(u) - 30, published: now(u) - 60, result: now(u) - 55, started: now(u) - 55})
 		}, http.StatusAccepted, ""},
-	} {
-		u := newUpdEnv(t, nil)
-		c.setup(u)
-		w, ref, id := u.ask(gwTestObserver, accountAdminKey)
-		if w.Code != c.code || ref.Reason != c.reason {
-			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
-		}
-		q := u.queuedUpdates()
-		if c.code == http.StatusAccepted {
-			if len(q) != 1 || q[0].RequestID != id {
-				t.Fatalf("%s: queued %+v", name, q)
-			}
-			continue
-		}
-		if len(q) != 0 {
-			t.Fatalf("%s: queued %+v", name, q)
-		}
-		if c.code == http.StatusTooManyRequests {
-			// The limit's window from the start: 6 h less the time since.
-			ra, _ := strconv.Atoi(w.Header().Get("Retry-After"))
-			var started int64
-			u.srv.db.conn.QueryRow(`SELECT started_at FROM gateway_log WHERE id = ?`, updID(1)).Scan(&started)
-			if want := started + 6*3600 - now(u); int64(ra) != want {
-				t.Fatalf("%s: Retry-After %d, want %d", name, ra, want)
-			}
-		}
-	}
-	// A path that is no key.
-	u := newUpdEnv(t, nil)
-	for _, p := range []string{"xyz", strings.Repeat("G0", 32), gwTestObserver[:62]} {
-		if w, _, _ := u.ask(p, accountAdminKey); w.Code != http.StatusBadRequest {
-			t.Fatalf("observer %q: %d", p, w.Code)
-		}
 	}
 }
 
@@ -515,8 +543,9 @@ func TestGatewayUpdateAdmin_TheList(t *testing.T) {
 		t.Fatalf("Scouts, newest status first: %v", order)
 	}
 	heard := now - 5
-	want := GatewayUpdateScout{ID: gwTestObserver, Name: "Bench", IATA: "XXX", Source: gwTestSource, State: gateway.StateOn, Update: true,
-		Model: "Heltec V3", FirmwareVersion: "scout-1.4.0 (b120)", At: now - 30, HeardAt: &heard, Askable: true}
+	want := GatewayUpdateScout{GatewayUpdateScoutView: GatewayUpdateScoutView{ID: gwTestObserver, Name: "Bench", IATA: "XXX",
+		State: gateway.StateOn, Update: true, Model: "Heltec V3", FirmwareVersion: "scout-1.4.0 (b120)", At: now - 30, HeardAt: &heard,
+		Askable: true}, Source: gwTestSource}
 	g := byID[gwTestObserver]
 	if g.HeardAt == nil || *g.HeardAt != heard {
 		t.Fatalf("heardAt %+v", g)

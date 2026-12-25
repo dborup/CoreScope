@@ -741,6 +741,10 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// answers with a reason while the gateway or updates are off.
 	r.Handle("/api/admin/gateway/update", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayUpdates))).Methods("GET")
 	r.Handle("/api/admin/gateway/update/{observer}", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayUpdate))).Methods("POST")
+	// A site admin's read of one Scout and its door, on the main listener
+	// only: the admin console's listener denies both (consoleDataDenied).
+	r.HandleFunc("/api/gateway/update/{observer}", s.handleGatewayUpdateScout).Methods("GET")
+	r.HandleFunc("/api/gateway/update/{observer}", s.handleGatewayUpdate).Methods("POST")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")

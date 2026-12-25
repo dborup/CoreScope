@@ -296,6 +296,11 @@ var publicParamRoutes = map[string]string{
 	"POST /api/admin/gateway/telemetry/{pubkey}/visibility": paramMeshID,
 	// The operator asks a Scout to update: its observer key.
 	"POST /api/admin/gateway/update/{observer}": paramMeshID,
+	// A site admin's read of one Scout and its door: the observer key.
+	// ?request={id} on the read is a query, answered only for the
+	// session's own requests.
+	"GET /api/gateway/update/{observer}":  paramMeshID,
+	"POST /api/gateway/update/{observer}": paramMeshID,
 }
 
 // capabilityParamNames only back the lists up: a parameter by one of these

@@ -140,10 +140,20 @@ func (s *Server) gatewayClosedTo(ctx context.Context, g *gatewayService, aid str
 // gateway.allowCompanions closes the gateway to aid, and 500 when that
 // cannot be read. It reports whether it answered.
 func (s *Server) gatewayClosed(w http.ResponseWriter, r *http.Request, g *gatewayService, aid string) bool {
+	return s.gatewayClosedFor(w, r, g, aid, false)
+}
+
+// gatewayClosedFor is gatewayClosed; for a send (write) its 500 carries
+// queued: false, as every 5xx a send route writes before it queues.
+func (s *Server) gatewayClosedFor(w http.ResponseWriter, r *http.Request, g *gatewayService, aid string, write bool) bool {
 	closed, err := s.gatewayClosedTo(r.Context(), g, aid)
 	if err != nil {
 		log.Printf("[gateway] allowCompanions check failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not check the account")
+		if write {
+			writeNotQueued(w, http.StatusInternalServerError, "could not check the account")
+		} else {
+			writeError(w, http.StatusInternalServerError, "could not check the account")
+		}
 		return true
 	}
 	if closed {
@@ -286,14 +296,7 @@ func gatewayFail(w http.ResponseWriter, what string, err error) {
 // or "") from a checked session, and queues it.
 func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, via string) {
 	// gatewayClosed's rule, with the send route's own 500.
-	closed, err := s.gatewayClosedTo(r.Context(), g, sess.claims.AccountID)
-	if err != nil {
-		log.Printf("[gateway] allowCompanions check failed: %v", err)
-		writeNotQueued(w, http.StatusInternalServerError, "could not check the account")
-		return
-	}
-	if closed {
-		writeError(w, http.StatusNotFound, "not found")
+	if s.gatewayClosedFor(w, r, g, sess.claims.AccountID, true) {
 		return
 	}
 	a := s.accountsSvc()
