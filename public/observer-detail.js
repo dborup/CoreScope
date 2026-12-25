@@ -976,6 +976,9 @@ window.ObserverDetailNaiveBanner = {
         refill();
       },
       onRetry: refill,
+      // #951 M3: the graph's open state is ?relaysGraph=1.
+      graphOpen: R.graphFromHash(location.hash),
+      onGraph: function (open) { writeSectionHash(R.graphHash(location.hash, open)); },
     }));
     if (hadFocus) focusRelaysWindow(region);
   }

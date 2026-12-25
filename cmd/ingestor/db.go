@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/meshcore-analyzer/channelregistry/silencetrial"
 	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/packetpath"
@@ -76,7 +77,6 @@ type Store struct {
 
 	stmtGetTxByHash            *sql.Stmt
 	stmtInsertTransmission     *sql.Stmt
-	stmtUpdateTxFirstSeen      *sql.Stmt
 	stmtOrTxRouteMask          *sql.Stmt
 	stmtInsertRouteMaskChange  *sql.Stmt
 	stmtBumpTxLastSeen         *sql.Stmt
@@ -148,6 +148,11 @@ type Store struct {
 	// pubkey -> rxTime of the last last_seen write. Guarded by writerMu,
 	// which InsertTransmission holds for its whole body.
 	relayTouched map[string]time.Time
+
+	// heardBy is the hidden trial log's list of the observers that last
+	// heard each node (#1389, silence_heard_by.go); nil unless the trial
+	// is on.
+	heardBy silenceHeardByRef
 
 	// advertState holds the newest applied advert per pubkey (#1048),
 	// see advert_apply.go.
@@ -933,7 +938,7 @@ func applySchema(db *sql.DB) error {
 func (s *Store) prepareStatements() error {
 	var err error
 
-	s.stmtGetTxByHash, err = s.db.Prepare("SELECT id, first_seen, route_mask FROM transmissions WHERE hash = ?")
+	s.stmtGetTxByHash, err = s.db.Prepare("SELECT id, route_mask FROM transmissions WHERE hash = ?")
 	if err != nil {
 		return err
 	}
@@ -942,11 +947,6 @@ func (s *Store) prepareStatements() error {
 		INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, channel_hash, scope_name, from_pubkey, last_seen, route_mask)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
-	if err != nil {
-		return err
-	}
-
-	s.stmtUpdateTxFirstSeen, err = s.db.Prepare("UPDATE transmissions SET first_seen = ? WHERE id = ?")
 	if err != nil {
 		return err
 	}
@@ -1178,7 +1178,10 @@ func hopsTransmitted(payloadType, routeType int) bool {
 //
 // Never inserts: the UPDATE matches an existing row or does nothing.
 // Never rewinds: the last_seen guard makes out-of-order ingest a no-op.
-func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime string) {
+//
+// observerID is the observation's observer; while the hidden trial log is
+// on (#1389) each write also notes it as one that heard the node.
+func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime, observerID string) {
 	if len(pubkeys) == 0 || s.stmtTouchNodeLastSeen == nil {
 		return
 	}
@@ -1197,6 +1200,7 @@ func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime string) {
 	if len(s.relayTouched) >= relayTouchedMaxEntries {
 		s.compactRelayTouched(ts)
 	}
+	heardBy := s.silenceHeardBy()
 	for _, pk := range pubkeys {
 		if pk == "" {
 			continue
@@ -1214,6 +1218,9 @@ func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime string) {
 		s.relayTouched[pk] = ts
 		if n, _ := res.RowsAffected(); n > 0 {
 			s.Stats.RelayTouches.Add(n)
+			if heardBy != nil {
+				heardBy.note(pk, observerID, ts)
+			}
 		}
 	}
 }
@@ -1263,17 +1270,17 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 
 	// Check for existing transmission
 	var existingID int64
-	var existingFirstSeen string
 	var existingMask sql.NullInt64
 	routeBit := packetpath.RouteMaskBit(data.RouteType)
-	err := s.stmtGetTxByHash.QueryRow(hash).Scan(&existingID, &existingFirstSeen, &existingMask)
+	err := s.stmtGetTxByHash.QueryRow(hash).Scan(&existingID, &existingMask)
 	if err == nil {
-		// Existing transmission
+		// Existing transmission. first_seen is never lowered (#1725): the
+		// server's store reads it once, when it ingests the row, and does
+		// not read it again before a restart. Copies are stamped with this
+		// process's clock in arrival order (BuildPacketData, #1370), so a
+		// later copy is earlier only when the host clock stepped back; it
+		// keeps that time on its own observation row.
 		txID = existingID
-		if rxTime < existingFirstSeen {
-			_, _ = s.stmtUpdateTxFirstSeen.Exec(rxTime, txID)
-			s.noteFirstSeen(rxTime)
-		}
 	} else {
 		// New transmission
 		isNew = true
@@ -1362,7 +1369,7 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	snr, rssi := lora.ReceptionSignal(direction, data.SNR, data.RSSI)
 	obsArgs := []interface{}{
 		txID, observerIdx, data.Direction,
-		snr, rssi, data.Score,
+		snr, rssi, storedScore(data.Score),
 		data.PathJSON, epochTs, nilIfEmpty(data.RawHex),
 		nilIfEmpty(resolvedJSON),
 	}
@@ -1392,7 +1399,7 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		// still touched, as confirmedRelayKey counts it on the server.
 		// That node is alive at rxTime either way (PR #899).
 		if pathHopsTransmitted(data) {
-			s.touchRelayNodesLocked(resolvedPubkeys(resolvePath(hops, prefixIdx)), rxTime)
+			s.touchRelayNodesLocked(resolvedPubkeys(resolvePath(hops, prefixIdx)), rxTime, data.ObserverID)
 		}
 		// #1690: bump transmissions.last_seen so cold-load can filter on
 		// effective recency. Conditional `last_seen < ?` so we never go
@@ -2274,6 +2281,19 @@ type PacketData struct {
 	Region            string // observer region: payload > topic > source config (#788)
 	Foreign           bool   // true when ADVERT GPS lies outside configured geofilter (#730)
 	FromPubkey        string // pubkey of the originating node, for exact-match attribution (#1143)
+}
+
+// storedScore is the observations.score value of a reported score: the
+// whole number 0..1000 the firmware reports, or NULL for anything else
+// (#1742, lora.ReportedScore).
+func storedScore(v *float64) interface{} {
+	if v == nil {
+		return nil
+	}
+	if n, ok := lora.ReportedScore(*v); ok {
+		return int64(n)
+	}
+	return nil
 }
 
 // nilIfEmpty returns nil for empty strings (for nullable DB columns).
@@ -3228,7 +3248,9 @@ func (s *Store) WriterStatsSnapshot() map[string]WriterStatsSnapshot {
 func recordWriterTiming(component string, wait, hold time.Duration, queryForLog string) {
 	waitMs := float64(wait.Nanoseconds()) / 1e6
 	holdMs := float64(hold.Nanoseconds()) / 1e6
-	writerStatsAgg.get(component).record(waitMs, holdMs)
+	if !unlistedWriterComponents[component] {
+		writerStatsAgg.get(component).record(waitMs, holdMs)
+	}
 	if holdMs > getSlowWriterThresholdMs() {
 		q := queryForLog
 		if len(q) > 200 {
@@ -3237,6 +3259,13 @@ func recordWriterTiming(component string, wait, hold time.Duration, queryForLog 
 		log.Printf("[db-slow-writer] component=%s duration=%.1fms query=%s", component, holdMs, q)
 	}
 }
+
+// unlistedWriterComponents still take writerMu, so the wait the others see
+// stays true, but their timings are never published: the hidden trial log
+// of likely power cuts (#1389) must not show on the public
+// /api/perf/write-sources. Its slow writes are still logged. Read-only
+// after init.
+var unlistedWriterComponents = map[string]bool{silencetrial.WriterComponent: true}
 
 // writerMu serialises every wrapped writer call so the wait the next
 // caller sees is the wait the perf snapshot can attribute. The

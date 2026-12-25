@@ -4638,6 +4638,79 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     }
   });
 
+  test('_liveTopRow (#1719, PR 1676 F2): a large set of moved packets reads no index outside the new list', () => {
+    // After a long hidden tab the set can hold tens of thousands of packets
+    // and the drawn ones are gone: the search must stay inside the list.
+    const old = pk(2000);
+    const fresh = pk(2000).map(p => ({ hash: 'n' + p.hash }));
+    const moved = new Set(fresh);
+    const outside = [];
+    const counted = new Proxy(fresh, { get(t, k) {
+      if (typeof k === 'string' && /^-?\d+$/.test(k) && (+k < 0 || +k >= t.length)) outside.push(+k);
+      return t[k];
+    } });
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    assert.strictEqual(_liveTopRow(old, off, 1000, counted, off, moved), null);
+    assert.strictEqual(outside.length, 0, outside.length + ' reads outside [0, ' + fresh.length + '), e.g. ' + outside.slice(0, 3).join(','));
+  });
+
+  test('_liveTopRow (#1719, PR 1676 F2): the top packet near the end of a long list is still found with a large set', () => {
+    const old = pk(50);
+    const fresh = old.slice(5).concat(pk(5).map(p => ({ hash: 'n' + p.hash })));
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    const moved = new Set(fresh.slice(45));
+    for (let i = 0; i < 40000; i++) moved.add({});
+    assert.strictEqual(_liveTopRow(old, off, 47.5, fresh, off, moved), 42.5);
+  });
+
+  // --- #1719 (PR 1676 F6): grouped rows past PACKET_LIMIT lose the oldest
+  // groups, whatever the sort; by position, Time ascending dropped the
+  // newest group at once ---
+  const _evictOldestGroups = pktCtx.window._packetsTestAPI._evictOldestGroups;
+  const grp = (hash, s, id) => ({ hash, id, latest: '2026-12-25T10:00:' + String(s).padStart(2, '0') + '.000Z' });
+  test('_evictOldestGroups (#1719): Time ascending at the limit keeps the new group and drops the oldest', () => {
+    const list = [grp('a', 1, 1), grp('b', 2, 2), grp('c', 3, 3), grp('new', 9, 4)]; // ascending
+    const evicted = _evictOldestGroups(list, 3);
+    assert.deepStrictEqual([...evicted].map(g => g.hash), ['a']);
+    assert.deepStrictEqual(list.map(g => g.hash), ['b', 'c', 'new'], 'the order of the rest is kept');
+  });
+  test('_evictOldestGroups (#1719): another sort column drops the oldest, not the last rows', () => {
+    // Sorted by size: the last rows are the smallest, not the oldest.
+    const list = [grp('old', 1, 1), grp('x', 5, 2), grp('y', 6, 3), grp('z', 7, 4), grp('older', 0, 5)];
+    const evicted = _evictOldestGroups(list, 3);
+    assert.deepStrictEqual([...evicted].map(g => g.hash).sort(), ['old', 'older']);
+    assert.deepStrictEqual(list.map(g => g.hash), ['x', 'y', 'z']);
+  });
+  test('_evictOldestGroups (#1719): Time descending (the default) still drops the last, oldest rows', () => {
+    const list = [grp('new2', 9, 6), grp('new1', 8, 5), grp('c', 3, 3), grp('b', 2, 2), grp('a', 1, 1)];
+    assert.deepStrictEqual([..._evictOldestGroups(list, 3)].map(g => g.hash).sort(), ['a', 'b']);
+    assert.deepStrictEqual(list.map(g => g.hash), ['new2', 'new1', 'c']);
+  });
+  test('_evictOldestGroups (#1719): a tie in time drops the older transmission (lower id), as the server orders', () => {
+    const list = [grp('hi', 5, 9), grp('lo', 5, 3), grp('new', 6, 10)];
+    assert.deepStrictEqual([..._evictOldestGroups(list, 2)].map(g => g.hash), ['lo']);
+  });
+  test('_evictOldestGroups (#1719): under the limit nothing goes; many at once (a hidden tab) still the oldest', () => {
+    const small = [grp('a', 1, 1)];
+    assert.strictEqual(_evictOldestGroups(small, 3).length, 0);
+    assert.strictEqual(small.length, 1);
+    const many = Array.from({ length: 200 }, (_, i) => grp('g' + i, i % 60, i)).reverse();
+    const evicted = _evictOldestGroups(many, 100);
+    assert.strictEqual(many.length, 100);
+    const kept = new Set(many);
+    const oldestKept = many.reduce((m, g) => (m === null || g.latest < m.latest || (g.latest === m.latest && g.id < m.id)) ? g : m, null);
+    for (const g of evicted) {
+      assert.ok(!kept.has(g));
+      assert.ok(g.latest < oldestKept.latest || (g.latest === oldestKept.latest && g.id < oldestKept.id), g.hash + ' evicted but newer than ' + oldestKept.hash);
+    }
+  });
+  test('_evictOldestGroups (#1719): the grouped live handler evicts through it', () => {
+    const src = fs.readFileSync('public/packets.js', 'utf8');
+    const ws = src.slice(src.indexOf('wsHandler = debouncedOnWS'), src.indexOf('function destroy()'));
+    assert.ok(/evictOldestGroups\(packets, PACKET_LIMIT\)/.test(ws), 'the live handler uses evictOldestGroups');
+    assert.ok(!/packets\.splice\(PACKET_LIMIT\)/.test(ws), 'no eviction by position');
+  });
+
   test('_liveTopRow (#1641): too many live packets to tell what moved (a hidden tab rendered nothing): nothing is kept', () => {
     const old = pk(30);
     const off = cumulativeRowOffsets(old.map(() => 1));
@@ -5002,14 +5075,14 @@ console.log('\n=== channels.js: formatHashHex (issue #465) ===');
 
   test('packets array is trimmed to PACKET_LIMIT after WS update in grouped mode', () => {
     assert.ok(src.includes('packets.length > PACKET_LIMIT'),
-      'grouped mode must check packets length against PACKET_LIMIT');
-    assert.ok(src.includes('packets.splice(PACKET_LIMIT)'),
-      'grouped mode must splice packets to PACKET_LIMIT');
+      'flat mode must check packets length against PACKET_LIMIT');
+    assert.ok(src.includes('evictOldestGroups(packets, PACKET_LIMIT)'),
+      'grouped mode must evict the oldest groups past PACKET_LIMIT (#1719)');
   });
 
   test('evicted packets are removed from hashIndex', () => {
-    assert.ok(/const evicted = packets\.splice\(PACKET_LIMIT\)[\s\S]{0,200}hashIndex\.delete\(p\.hash\)/.test(src),
-      'after splice, evicted entries must be deleted from hashIndex');
+    assert.ok(/evictOldestGroups\(packets, PACKET_LIMIT\)\) \{ if \(p\.hash\) hashIndex\.delete\(p\.hash\)/.test(src),
+      'evicted entries must be deleted from hashIndex');
   });
 
   test('packets array is trimmed to PACKET_LIMIT after WS update in flat mode', () => {
@@ -5160,6 +5233,25 @@ console.log('\n=== nodes.js: full node page re-render (nodeViewKeep / fullPathsH
     await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
     assert.strictEqual(container.style.display, '');
     assert.ok(container.innerHTML.length > 0, 'section filled');
+  });
+
+  // #1745: the page asks with optional=1 (no data is 200 {"noData":true},
+  // not a 404 in the console), once, with the same cache time as before.
+  test('loadClockSkewInto #1745: asks /clock-skew?optional=1 once, ttl 30 s', async () => {
+    const ctx = makeNodesSandbox();
+    const calls = [];
+    ctx.api = (p, o) => { calls.push([p, o && o.ttl]); return Promise.resolve({ noData: true }); };
+    await ctx.window._nodesLoadClockSkewInto(skewSection('aa11', { display: 'none' }), 'aa11');
+    assert.deepStrictEqual(calls, [['/nodes/aa11/clock-skew?optional=1', 30000]]);
+  });
+
+  test('loadClockSkewInto #1745: a {"noData":true} answer hides the section', async () => {
+    const ctx = makeNodesSandbox();
+    ctx.api = () => Promise.resolve({ noData: true });
+    const container = skewSection('aa11', { display: '' });
+    await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+    assert.strictEqual(container.style.display, 'none');
+    assert.strictEqual(container.innerHTML, '<div>old skew</div>', 'nothing drawn');
   });
 
   // #1589: the answer comes after the reader moved on to another node.

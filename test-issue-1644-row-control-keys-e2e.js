@@ -183,7 +183,7 @@ async function nodeSteps(browser, w, h, touch) {
     try {
       const before = (await nodeState(page, key)).pressed;
       const star = page.locator('#nodesBody .fav-star[data-fav="' + key + '"]');
-      await star.scrollIntoViewIfNeeded();
+      // tap and click scroll by themselves and try again when a redraw replaces the row.
       if (touch) await star.tap(); else await star.click();
       await page.waitForTimeout(300);
       const s = await nodeState(page, key);
@@ -277,7 +277,6 @@ async function run() {
       const { ctx, page } = await openObservers(browser, w, h, touch);
       try {
         const box = page.locator('#obsTable tbody tr[data-observer-id] input[data-compare-select]').first();
-        await box.scrollIntoViewIfNeeded();
         if (touch) await box.tap(); else await box.click();
         await page.waitForTimeout(300);
         let s = await state(page);

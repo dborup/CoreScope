@@ -1846,6 +1846,35 @@ a.obs-relays-name { color: var(--link-color); }
 .obs-relays-retry { margin-top: 8px; min-height: 44px; }
 .obs-relays-retry[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .obs-relays .obs-dn-note { overflow-wrap: anywhere; }
+/* #951 M3: the relay graph (relay-graph.js), drawn on a press. It scrolls in
+ * its own box and never widens the page; existing theme colours only. */
+.obs-relays-graph { margin-top: 12px; min-width: 0; }
+.obs-relays-graph-toggle { min-height: 44px; }
+.obs-relays-graph-body { margin-top: 8px; min-width: 0; }
+/* rtl: the box starts scrolled to its right end, where the observer (or node) is.
+ * Sideways only: a sideways swipe stops at the box's end, but a vertical one
+ * goes on to the page once the box has nothing left to scroll that way (PR
+ * review F1; on a phone the box can fill most of the screen). */
+.obs-relays-graph-box { direction: rtl; max-width: 100%; max-height: 70vh; overflow: auto; overscroll-behavior-x: contain; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); }
+.obs-relays-graph-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.obs-relays-graph-svg { display: block; direction: ltr; }
+.obs-relays-graph-svg text { font-size: 12px; fill: var(--text); }
+.obs-relays-graph-svg text.obs-relays-graph-col { font-size: 11px; fill: var(--text-muted); }
+.obs-relays-graph-edge { fill: none; stroke: var(--accent); stroke-opacity: 0.65; }
+.obs-relays-graph-edge-unknown { stroke: var(--text-muted); stroke-dasharray: 4 3; }
+.obs-relays-graph-arrow { fill: var(--accent); fill-opacity: 0.65; }
+.obs-relays-graph-arrow-unknown { fill: var(--text-muted); }
+.obs-relays-graph-node rect { fill: var(--card-bg); stroke: var(--border); stroke-width: 1; }
+a.obs-relays-graph-node text { fill: var(--link-color); }
+a.obs-relays-graph-node:focus { outline: none; }
+a.obs-relays-graph-node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
+.obs-relays-graph-unknown rect { stroke: var(--text-muted); stroke-dasharray: 4 3; }
+.obs-relays-graph-svg .obs-relays-graph-unknown text { fill: var(--text-muted); }
+.obs-relays-graph-dep rect { stroke: var(--warning); stroke-width: 3; }
+.obs-relays-graph-anchor rect { fill: var(--accent-strong); stroke: var(--accent-strong); }
+.obs-relays-graph-svg .obs-relays-graph-anchor text { fill: var(--text-on-accent); font-weight: 600; }
+.obs-relays-graph-note, .obs-relays-graph-legend { font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
+.obs-relays-graph-links { font-size: 12px; margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 /* #951 M2: the node page's card (node-relays.js), closed until opened. */
 .node-relays-toggle { cursor: pointer; min-height: 44px; padding: 10px 0; box-sizing: border-box; font-weight: 600; font-size: 15px; }
 .node-relays-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -4996,6 +5025,11 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 .dagi-notice[hidden] { display: none; }
 /* #740 M3c: on Analytics the notice lines up with the filters above it. */
 .analytics-header .dagi-notice { padding: 0 0 8px; }
+/* #1711: Packets' load line (partial answer, busy, failed + Try again).
+   The text wraps on a phone instead of scrolling the page sideways. */
+.packets-load-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; overflow-wrap: anywhere; }
+.packets-load-status[hidden] { display: none; }
+.packets-load-status[data-kind="failed"] { color: var(--text); font-size: 13px; }
 @media (max-width: 600px) {
   .dagi-backdrop:not([hidden]) {
     display: block; position: fixed; inset: 0; z-index: var(--z-modal-backdrop); background: var(--shadow);
@@ -5313,6 +5347,8 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   gap: var(--space-sm); margin-bottom: var(--space-sm);
 }
 .compare-page .page-header h2 { font-size: var(--fs-lg); margin: 0; }
+/* #1711: an error text holds the request path (long keys); it wraps. */
+.compare-error { overflow-wrap: anywhere; }
 
 .compare-breadcrumbs {
   font-size: var(--fs-sm);
@@ -6043,6 +6079,51 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
     height: max(100%, var(--tap-target-min));
     transform: translate(-50%, -50%);
   }
+}
+
+/* #1730 — the controls the release walk (#1726) measured under 40 px on a
+   phone. Touch only: a mouse keeps every size. A control whose look should
+   stay gets its area invisibly (a transparent border, padding taken back by
+   a negative margin, or a pad); where the neighbours are closer than that,
+   the area stops at them, and no row of a list gets taller
+   (test-issue-1730-touch-targets-e2e.js). */
+@media (pointer: coarse) {
+  /* Packet detail sheet: a 44 px button that still draws its 32 px circle
+     where it was (6 px transparent border, ring as an inset shadow). */
+  .mobile-sheet-close {
+    top: 0 !important; right: 4px !important;
+    width: var(--tap-target-min) !important; height: var(--tap-target-min) !important;
+    border: 6px solid transparent !important;
+    background-clip: padding-box !important;
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  /* "Show raw bytes": 41 px, and the text and the sheet's height stay. It
+     reaches up into the 12 px gap under the action buttons and down to the
+     bottom nav, which the sheet's end clears by 2 px. */
+  .detail-technical > summary { padding: 16px 0 8px; margin: -10px 0 -2px; }
+  /* "Path symbols": the text keeps its dotted line. The pad reaches up to
+     the top bar (Packets: 35 px between it and the table header) and stops
+     4 px above the first path on a node page. */
+  .path-symbols-legend > summary { position: relative; }
+  .path-symbols-legend > summary::after { content: ""; position: absolute; top: -17px; bottom: -8px; left: -8px; right: 0; }
+  .observers-page .page-header .btn-secondary { min-height: var(--tap-target-min); }
+  /* The taller buttons would push the list down, so on a phone Refresh goes
+     beside "Compare selected" instead of on a line of its own. */
+  @media (max-width: 640px) {
+    .observers-page .page-header { flex-flow: row wrap; align-items: center; justify-content: center; }
+    .observers-page .page-header h2 { flex: 1 0 100%; text-align: center; margin: 0; }
+    .observers-page .page-header .obs-refresh-spacer { display: none; }
+  }
+  /* "N without position" is with .obs-position-stat (#1182's test reads those rules in order). */
+  /* 46 + the group's border = the 48 px time-range select beside it. */
+  .observer-detail-page .compare-with-group select.time-range-select { min-height: 46px; }
+  .hash-byte-btn, #ptCheckBtn, #ptGenBtn, #perfReset, #perfRefresh { min-height: var(--tap-target-min); }
+  /* A node link alone in a table cell takes a tap anywhere in the cell. The
+     rows (36-62 px) stay as they are. No such cell holds another control
+     (the pad would cover it); a descendant :has() guard for that doubled
+     the style time of the Nodes tab, so there is none. */
+  .analytics-page td:has(> a.analytics-link:only-of-type) { position: relative; }
+  .analytics-page td > a.analytics-link:only-of-type::after { content: ""; position: absolute; inset: 0; }
 }
 
 /* #630-5: Analytics tabs — horizontal scroll on small screens */
@@ -9241,6 +9322,9 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-position-none { color: var(--obs-position-none); font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; }
 .obs-position-stat { color: var(--obs-position-none); text-decoration: none; font-weight: 600; }
 .obs-position-stat:hover, .obs-position-stat:focus-visible { text-decoration: underline; }
+/* #1730: 41 px to hit on touch; the negative margin keeps the summary's
+   rows as they are (the touch rules of #1730 are near --tap-target-min). */
+@media (pointer: coarse) { .obs-position-stat { padding: 12px 0; margin: -12px 0; } }
 .obs-position-chip {
   display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 2px 10px;
   border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); color: var(--text);
@@ -9777,3 +9861,50 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .req-an-table th.req-an-num { width: 80px; }
   .req-an-sort, .req-an-switch-btn { min-height: 44px; }
 }
+
+/* #1645 M2 — Analytics › Automatic senders (public/analytics-automatic-senders.js).
+   A table at desktop; at 640 px and below each row becomes a card, so
+   nothing scrolls sideways. Colours only from variables. */
+.as-an { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.as-title { margin: 0; font-size: 18px; }
+.as-intro, .as-how p, .as-note { font-size: 13px; margin: 0; max-width: 72ch; }
+.as-intro, .as-how p, .as-scope, .as-coverage { color: var(--text-muted); }
+.as-how summary { cursor: pointer; font-size: 13px; color: var(--link-color); min-height: 32px; display: flex; align-items: center; }
+.as-how summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.as-warn { color: var(--text); border-left: 3px solid var(--status-yellow); padding-left: 8px; }
+.as-filter { display: flex; flex-wrap: wrap; gap: 8px; }
+.as-filter-btn, .as-toggle, .as-run-btn { min-height: 36px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.as-filter-btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); font-weight: 600; }
+.as-filter-btn:focus-visible, .as-toggle:focus-visible, .as-run-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.as-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.as-table th, .as-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.as-table thead th { color: var(--text-muted); font-weight: 600; overflow-wrap: normal; }
+.as-table .as-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.as-table a { color: var(--link-color); }
+.as-code { font-family: var(--mono, monospace); }
+.as-sub { display: block; color: var(--text-muted); font-size: 12px; }
+.as-muted { color: var(--text-muted); }
+.as-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--text-muted); vertical-align: middle; }
+.as-dot-on { background: var(--status-green); }
+.as-more { text-align: right; }
+.as-detail { scroll-margin-bottom: calc(var(--bottom-nav-reserve, 0px) + 8px); }
+.as-detail td { background: var(--surface-1, var(--card-bg)); }
+.as-detail-body p { margin: 0 0 6px; }
+.as-runs-title { color: var(--text-muted); font-size: 12px; }
+.as-runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.as-run-btn { width: 100%; text-align: left; }
+.as-run[aria-current="true"] .as-run-btn { border-color: var(--accent); font-weight: 600; }
+@media (max-width: 640px) {
+  .as-table thead { display: none; }
+  .as-table, .as-table tbody, .as-table tr, .as-table td { display: block; width: 100%; box-sizing: border-box; }
+  .as-table tr.as-row { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin-top: 8px; background: var(--card-bg); }
+  .as-table tr.as-row td { border: 0; padding: 2px 0; text-align: left; }
+  .as-table tr.as-row td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--text-muted); }
+  .as-table tr.as-row .as-channel { font-weight: 600; }
+  .as-table .as-num { white-space: normal; }
+  .as-sub { display: inline; margin-left: 4px; }
+  .as-table tr.as-detail td { border: 1px solid var(--border); border-top: 0; border-radius: 0 0 8px 8px; padding: 8px; }
+  .as-filter-btn, .as-toggle, .as-run-btn { min-height: 44px; }
+  .as-toggle { width: 100%; }
+}
+/* /#1645 M2 */

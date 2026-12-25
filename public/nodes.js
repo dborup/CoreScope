@@ -2,6 +2,11 @@
 'use strict';
 
 (function () {
+  // #1751: a name written with textContent drops its direction marks
+  // (stripDirectionMarks, app.js); without app.js (unit tests) it is as given.
+  function plainName(s) {
+    return typeof stripDirectionMarks === 'function' ? stripDirectionMarks(s) : (s == null ? '' : String(s));
+  }
   let nodes = [];
 
   // #1480: only the browser's own My Mesh list is copied. The account's
@@ -1404,7 +1409,7 @@
       const n = nodeWithHealthActivity(nodeData.node, (healthData && healthData.stats) || {}, nodeData.recentAdverts || []);
       const adverts = (nodeData.recentAdverts || []).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
       const title = document.querySelector('.node-full-title');
-      if (title) title.textContent = n.name || pubkey.slice(0, 12);
+      if (title) title.textContent = plainName(n.name || pubkey.slice(0, 12));
 
       // Same "real fix" convention as GetNodesForAreaAnalytics on the
       // backend: some nodes advertise (0,0) as a "no GPS lock yet"
@@ -2056,7 +2061,9 @@
   async function loadClockSkewInto(container, pubkey) {
     if (!container) return;
     try {
-      var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew', { ttl: 30000 });
+      // #1745: optional=1 answers a node without clock data 200
+      // {"noData":true} (no severity: hidden below), not a 404.
+      var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew?optional=1', { ttl: 30000 });
       // #1589: dropped once the view shows another node, or this section
       // is no longer in it.
       if (!viewShowsNode(container, pubkey)) return;
@@ -2753,7 +2760,7 @@
         if (viewSeq !== detailViewSeq || selectedKey !== pubkey || !so.isConnected) return;
         const n = (data && data.node) || data || {};
         const titleEl = document.querySelector('.slide-over-title');
-        if (titleEl) titleEl.textContent = n.name || n.advert_name || (n.public_key ? n.public_key.slice(0, 10) : 'Node');
+        if (titleEl) titleEl.textContent = plainName(n.name || n.advert_name || (n.public_key ? n.public_key.slice(0, 10) : 'Node'));
         const applies = !!(window.NodeRequests && window.NodeRequests.applies(n));
         const kept = applies && previousRequests && previousRequests.dataset.node === n.public_key
           ? previousRequests : null;

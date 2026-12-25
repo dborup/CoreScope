@@ -350,6 +350,12 @@ type Config struct {
 	// Map the same way; the browser receives only the `coverage` block.
 	Coverage CoverageConfig `json:"-"`
 
+	// SilenceGroupsEnabled is silenceGroups.enabled (#1389 M1), the hidden
+	// trial log of likely power cuts, read by its canonical key only. The
+	// ingestor runs the trial; the server only serves the log to an admin.
+	// Never part of any client or public answer.
+	SilenceGroupsEnabled bool `json:"-"`
+
 	// keys reads the loaded file by exact-case keys (#884); nil for a
 	// Config that did not come from LoadConfig.
 	keys *configkey.Doc
@@ -479,6 +485,8 @@ type Config struct {
 	// #1335: resolved independently of exitNodeHint even though both
 	// features read the same hourly ring.
 	RepeaterRequestStats *RepeaterRequestStatsConfig `json:"-"`
+	// PacketsSQLFallback limits /api/packets' SQLite fallbacks (#1697).
+	PacketsSQLFallback *PacketsSQLFallbackConfig `json:"-"`
 
 	// #1645: the automaticSenders section (automatic_senders_config.go),
 	// read by canonical keys at startup only. nil when absent or not an
@@ -999,14 +1007,24 @@ func newDefaultConfig() *Config { return &Config{Port: 3000} }
 
 // describeConfigDecodeError summarizes why a candidate file failed to
 // decode. It reports the error *category* and where in the file it sits --
-// never the file's content: the rejected file is exactly the one that may
-// carry map.dhm's token (#694). Field names are part of the schema, not of
-// the data, so naming the offending key is safe and is what makes the line
-// actionable.
-func describeConfigDecodeError(err error) string {
+// the line and column (#1736: a byte offset alone cannot be found by hand in
+// a config.json of about 1,000 lines) and the byte offset -- never the
+// file's content: the rejected file is exactly the one that may carry
+// map.dhm's token (#694). Field names are part of the schema, not of the
+// data, so naming the offending key is safe and is what makes the line
+// actionable. data is the decoded file; nil when err comes from decoding a
+// piece of it, whose offset is no place in the file (byte offset only).
+func describeConfigDecodeError(err error, data []byte) string {
+	at := func(offset int64) string {
+		if data == nil {
+			return fmt.Sprintf("byte offset %d", offset)
+		}
+		line, col := configkey.Position(data, offset)
+		return fmt.Sprintf("line %d, column %d (byte offset %d)", line, col, offset)
+	}
 	var syntaxErr *json.SyntaxError
 	if errors.As(err, &syntaxErr) {
-		return fmt.Sprintf("invalid JSON at byte offset %d", syntaxErr.Offset)
+		return "invalid JSON at " + at(syntaxErr.Offset)
 	}
 	var typeErr *json.UnmarshalTypeError
 	if errors.As(err, &typeErr) {
@@ -1014,14 +1032,14 @@ func describeConfigDecodeError(err error) string {
 		if field == "" {
 			field = "(document root)"
 		}
-		return fmt.Sprintf("wrong JSON type for field %s at byte offset %d", field, typeErr.Offset)
+		return fmt.Sprintf("wrong JSON type for field %s at %s", field, at(typeErr.Offset))
 	}
 	return "it could not be decoded as JSON"
 }
 
 // configFileError is the error for a config.json that exists but cannot be
-// used (#1527). The reason names the file, and the field or byte offset,
-// never a value.
+// used (#1527). The reason names the file, and the field or the place
+// (line, column, byte offset), never a value.
 func configFileError(path, format string, args ...interface{}) error {
 	return fmt.Errorf("config %s: %s; the server does not start on a config.json it cannot use; fix the file and start again",
 		path, fmt.Sprintf(format, args...))
@@ -1070,10 +1088,11 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 		}
 		cfg := newDefaultConfig()
 		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, configFileError(p, "%s", describeConfigDecodeError(err))
+			return nil, configFileError(p, "%s", describeConfigDecodeError(err, data))
 		}
 		if err := cfg.applyCanonicalKeys(configkey.New(data, log.Printf)); err != nil {
-			return nil, configFileError(p, "%s", describeConfigDecodeError(err))
+			// The error is from decoding the map or tiles member alone.
+			return nil, configFileError(p, "%s", describeConfigDecodeError(err, nil))
 		}
 		cfg.NormalizeTimestampConfig()
 		cfg.migrateDeprecatedConfig()
@@ -1357,6 +1376,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.Accounts.ApplyGates(keys.On)
 	c.Gateway.ApplyGates(keys.On)
 	c.ChannelProposals.ApplyGates(keys.On)
+	c.SilenceGroupsEnabled = keys.On("silenceGroups", "enabled")
 	if c.Privacy != nil {
 		c.Privacy.Enabled = keys.On("privacy", "enabled")
 	}
@@ -1399,6 +1419,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.ObserverScore = readObserverScoreConfig(keys, c.logf)
 	c.ExitNodeHint = readExitNodeHintConfig(keys, c.logf)
 	c.RepeaterRequestStats = readRepeaterRequestStatsConfig(keys, c.logf)
+	c.PacketsSQLFallback = readPacketsSQLFallbackConfig(keys, c.logf)
 	c.AutomaticSenders = readAutomaticSendersConfig(keys, c.logf)
 	if c.Compression != nil {
 		c.Compression.GZip = keys.On("compression", "gzip")

@@ -610,11 +610,11 @@ hidden. (The ingestor also stops on a file it cannot decode, but it does not rea
 is logged as, e.g.:
 
 ```
-[config] fatal: config /app/config.json: wrong JSON type for field retention.packetDays at byte offset 412; the server does not start on a config.json it cannot use; fix the file and start again
+[config] fatal: config /app/config.json: wrong JSON type for field retention.packetDays at line 23, column 22 (byte offset 412); the server does not start on a config.json it cannot use; fix the file and start again
 ```
 
-The line names the file and the offending field or byte offset, never a
-value, so it is safe to paste into an issue. Unknown keys are still accepted.
+The line names the file, the offending field and where it is (line,
+column and byte offset), never a value, so it is safe to paste into an issue. Unknown keys are still accepted.
 No `config.json` at all still starts on the built-in defaults, and so does a
 file that holds only `{}`; an empty (0-byte) file stops the start.
 
@@ -1751,9 +1751,10 @@ LIMIT 20;
 
 A row or two right at the cutoff can still be benign: a trigger's
 `first_seen` is written once, at the first observation, while the
-transmission's own `first_seen` can later be lowered by a relayed copy that
-was received earlier, which can carry the transmission past the cutoff while
-the trigger's copy still reads as newer. Rows well inside the window, a
+transmission's own `first_seen` can later be lowered by the one-time
+content-hash merge (#215), which can carry the transmission past the cutoff
+while the trigger's copy still reads as newer. A later copy of a packet never
+lowers it (#1725). Rows well inside the window, a
 missing trigger for a stored score, or a damaged history DB are the real
 signals.
 

@@ -345,6 +345,34 @@ func TestRelayGraph_AnchorHopSeenAgain_1689(t *testing.T) {
 	}
 }
 
+// The observer's own hop alone, first, last and in two hash sizes, each in
+// two copies so the cached lookup runs too: the same graph as without it
+// (#1719, PR 1691 review nit 4).
+func TestRelayGraph_AnchorHopEveryPosition_1719(t *testing.T) {
+	opt := relayOpts()
+	opt.anchorKey = propKey("d0d0")
+	opt.anchorID = "D0D0" + strings.Repeat("0", 60)
+	for _, tc := range []struct{ name, with, without string }{
+		{"alone", `["D0D0"]`, `[]`},
+		{"twice alone", `["D0D0","D0D0"]`, `[]`},
+		{"first", `["D0D0","A1B2"]`, `["A1B2"]`},
+		{"last", `["A1B2","D0D0"]`, `["A1B2"]`},
+		{"two hash sizes", `["D0D000","A1B2","D0D0"]`, `["A1B2"]`},
+		{"lower case, 3 bytes", `["d0d000","A1B2"]`, `["A1B2"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			with := buildRelayGraph([]relayObs{relayFlood(1, 1, tc.with), relayFlood(2, 2, tc.with)}, relayTestResolver(), opt)
+			without := buildRelayGraph([]relayObs{relayFlood(1, 1, tc.without), relayFlood(2, 2, tc.without)}, relayTestResolver(), opt)
+			if relayNodeOf(with, "d0d0") != nil || with.Totals.UnresolvedHops != 0 || with.Totals.Packets != 2 {
+				t.Fatalf("nodes %+v totals %+v", with.Nodes, with.Totals)
+			}
+			if !reflect.DeepEqual(with.Nodes, without.Nodes) || !reflect.DeepEqual(with.Edges, without.Edges) {
+				t.Errorf("with the own hop:\n%+v %+v\nwithout:\n%+v %+v", with.Nodes, with.Edges, without.Nodes, without.Edges)
+			}
+		})
+	}
+}
+
 // A path that is not a plain array of strings is skipped, not half-read.
 func TestRelayGraph_BadPathSkipped_951(t *testing.T) {
 	g := buildRelayGraph([]relayObs{relayFlood(1, 1, `["A1B2",`), relayFlood(2, 2, `["C3D4"]`)}, relayTestResolver(), relayOpts())

@@ -751,14 +751,26 @@ func (s *Store) ApplyGatewayResult(ctx context.Context, observer, source string,
 	// published_at is stamped before the publish, so the decision came
 	// later; a status's left_ms was measured before its downlink_at. Both
 	// are this process's clock: a result whose command was published no
-	// earlier than the stored status is newer than it. The row holds what
-	// came through downlink_source, so a result through another source
-	// leaves it alone, as a status through another source does.
+	// earlier than the stored status is newer than it. Two results are
+	// ordered the same way: downlink_result_published_at is the
+	// published_at of the result that last moved the budget, and an older
+	// one leaves it. In one second they cannot be ordered, so the later to
+	// arrive wins, as it did before the column. A status sets it back to
+	// NULL and starts afresh. A command no broker got has no published_at:
+	// both comparisons are then NULL and its result leaves the budget. The
+	// row holds what came through downlink_source, so a result through
+	// another source leaves it alone, as a status through another source
+	// does. The budget is advisory (the device keeps its own window), and
+	// the next status replaces it. If this process's clock steps back,
+	// later commands get an earlier published_at, so their results leave
+	// the budget until the next status starts afresh.
 	up, low := observerIDs(observer)
-	_, err = s.db.ExecContext(ctx, `UPDATE observers SET downlink_left_ms = ?
+	_, err = s.db.ExecContext(ctx, `UPDATE observers SET downlink_left_ms = ?, downlink_result_published_at = c.published_at
+		FROM (SELECT published_at FROM gateway_log WHERE id = ?) AS c
 		WHERE id IN (?, ?) AND downlink_state IS NOT NULL AND downlink_source = ?
-		AND downlink_at <= (SELECT published_at FROM gateway_log WHERE id = ?)`,
-		r.LeftMs, up, low, source, r.ID)
+		AND downlink_at <= c.published_at
+		AND (downlink_result_published_at IS NULL OR downlink_result_published_at <= c.published_at)`,
+		r.LeftMs, r.ID, up, low, source)
 	return true, err
 }
 
@@ -772,10 +784,13 @@ func (s *Store) OwnsVerifiedLink(ctx context.Context, accountID, pubkey string) 
 }
 
 // UpdateObserverDownlink stores an observer's reported downlink object and
-// the source it came through. Only live statuses call it.
+// the source it came through. Only live statuses call it. Its left_ms is
+// the budget now, so no result is compared with an earlier one until a
+// result moves it again (ApplyGatewayResult).
 func (s *Store) UpdateObserverDownlink(id, source string, d *gateway.DownlinkStatus, at time.Time) error {
 	_, err := s.db.Exec(`UPDATE observers SET downlink_v = ?, downlink_state = ?, downlink_budget_ms = ?,
-		downlink_left_ms = ?, downlink_at = ?, downlink_source = ?, downlink_cli = ?, downlink_update = ? WHERE id = ?`,
+		downlink_left_ms = ?, downlink_at = ?, downlink_source = ?, downlink_cli = ?, downlink_update = ?,
+		downlink_result_published_at = NULL WHERE id = ?`,
 		d.V, d.State, d.BudgetMs, d.LeftMs, at.Unix(), source, boolInt(d.CLI), boolInt(d.Update), id)
 	return err
 }
@@ -786,7 +801,8 @@ func (s *Store) UpdateObserverDownlink(id, source string, d *gateway.DownlinkSta
 func (s *Store) ClearObserverDownlink(key, source string) error {
 	up, low := observerIDs(key)
 	_, err := s.db.Exec(`UPDATE observers SET downlink_v = NULL, downlink_state = NULL, downlink_budget_ms = NULL,
-		downlink_left_ms = NULL, downlink_at = NULL, downlink_source = NULL, downlink_cli = NULL, downlink_update = NULL
+		downlink_left_ms = NULL, downlink_at = NULL, downlink_source = NULL, downlink_cli = NULL, downlink_update = NULL,
+		downlink_result_published_at = NULL
 		WHERE id IN (?, ?) AND downlink_source = ?`, up, low, source)
 	return err
 }

@@ -107,7 +107,7 @@ function loadPage(opts) {
     querySelectorAll: (sel) => (sel === '.detail-obs-row' ? [obsRow] : []),
   });
   const location = {
-    _hash: '#/packets',
+    _hash: opts.hash || '#/packets',
     get hash() { return this._hash; },
     set hash(v) { this._hash = v; },
     search: '', pathname: '/', href: 'http://localhost/', origin: 'http://localhost',
@@ -155,7 +155,9 @@ function loadPage(opts) {
       setItem: (k, v) => { storage[k] = String(v); }, removeItem: (k) => { delete storage[k]; },
     },
     location,
-    history: { state: null, replaceState: (_s, _t, url) => { urls.push(url); location._hash = url; }, pushState: noop },
+    // The entry's state is kept like a browser keeps it (#1735): opts.state
+    // is what Back, Forward or a reload hands back.
+    history: { state: opts.state === undefined ? null : opts.state, replaceState: (st, _t, url) => { ctx.history.state = st; if (url !== undefined) { urls.push(url); location._hash = url; } }, pushState: noop },
     CustomEvent: class CustomEvent {},
     api,
     invalidateApiCache: noop,
@@ -294,7 +296,8 @@ async function copyLink(s) {
   assert.ok(handlers.length >= 1, 'the Copy Link button is wired');
   handlers[handlers.length - 1]();
   assert.strictEqual(calls.length, 1);
-  return calls[0].obs;
+  // A cold ?obs= open hands the id over as a number (#1735 reloads).
+  return calls[0].obs == null ? null : String(calls[0].obs);
 }
 
 for (const [width, action] of [[1200, 'toggle-select'], [375, 'select-hash']]) {
@@ -312,6 +315,74 @@ for (const [width, action] of [[1200, 'toggle-select'], [375, 'select-hash']]) {
     assert.strictEqual(await copyLink(s), null, 'opened from the row again');
   });
 }
+
+// ── #1735: Copy Link after Back, Forward and reload ─────────────────────
+// A row open writes ?obs=<the row's observation> and marks the entry in
+// history.state. Back, Forward and a reload hand the entry's state back,
+// so the detail opens on the row's observation again and Copy Link still
+// hands out the share link. A pasted ?obs= link has no state: a pick.
+// The same page opened again at an entry's address and state, as Back,
+// Forward or a reload does.
+async function openAt(opts) {
+  const r = loadPage(opts);
+  r.el('mobileDetailSheet').querySelector = () => r.el('sheetContent');
+  r.page.init(r.app, HASH);
+  await settle();
+  assert.deepStrictEqual(r.errors, [], 'init ran without errors');
+  return r;
+}
+function reopen(s, width) {
+  return openAt({ width, hash: s.urls[s.urls.length - 1], state: s.ctx.history.state });
+}
+for (const [width, action] of [[1200, 'toggle-select'], [375, 'select-hash']]) {
+  test('#1735 at ' + width + ' px: a row open survives Back/reload: the row\'s observation, and Copy Link the share link', async () => {
+    const s = await start({ width });
+    s.el('mobileDetailSheet').querySelector = () => s.el('sheetContent');
+    await clickRow(s, { action, value: HASH, hash: HASH, entryIdx: '0' });
+    assert.strictEqual(lastObs(s).obs, '42');
+    assert.strictEqual(s.ctx.history.state && s.ctx.history.state.packetsRowObs, '42', 'the entry is marked as a row open');
+    const r = await reopen(s, width);
+    assert.strictEqual(lastObs(r).obs, '42', 'the detail opens on the row\'s observation again: ' + lastObs(r).url);
+    assert.strictEqual(await copyLink(r), null, 'Copy Link hands out the share link');
+    // And once more (Forward after Back, a second reload).
+    const r2 = await reopen(r, width);
+    assert.strictEqual(lastObs(r2).obs, '42');
+    assert.strictEqual(await copyLink(r2), null);
+  });
+  test('#1735 at ' + width + ' px: an observation picked after the row open is a pick after a reload', async () => {
+    const s = await start({ width });
+    s.el('mobileDetailSheet').querySelector = () => s.el('sheetContent');
+    await clickRow(s, { action, value: HASH, hash: HASH, entryIdx: '0' });
+    const pick = s.obsRow.listeners.click;
+    pick[pick.length - 1]();
+    await settle();
+    assert.strictEqual(lastObs(s).obs, '43');
+    assert.ok(!(s.ctx.history.state && 'packetsRowObs' in s.ctx.history.state), 'the row mark is gone: ' + JSON.stringify(s.ctx.history.state));
+    const r = await reopen(s, width);
+    assert.strictEqual(lastObs(r).obs, '43');
+    assert.strictEqual(await copyLink(r), '43', 'Copy Link names the picked observation');
+  });
+  test('#1735 at ' + width + ' px: a pasted ?obs= link (no state) still counts as a pick', async () => {
+    const r = await openAt({ width, hash: '#/packets/' + HASH + '?obs=42' });
+    assert.strictEqual(lastObs(r).obs, '42');
+    assert.strictEqual(await copyLink(r), '42');
+    assert.ok(!(r.ctx.history.state && 'packetsRowObs' in r.ctx.history.state), 'a pasted link is not marked');
+  });
+}
+test('#1735: a mark for another observation than the address names is a pick', async () => {
+  const r = await openAt({ hash: '#/packets/' + HASH + '?obs=43', state: { packetsRowObs: '42' } });
+  assert.strictEqual(lastObs(r).obs, '43');
+  assert.strictEqual(await copyLink(r), '43');
+});
+test('#1735: the row mark keeps the entry\'s other state (the View Path modal mark, #180)', async () => {
+  const s = await start({ state: { packetPathModal: 'e1' } });
+  await clickRow(s, { action: 'toggle-select', value: HASH, hash: HASH, entryIdx: '0' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(s.ctx.history.state)), { packetPathModal: 'e1', packetsRowObs: '42' });
+  const pick = s.obsRow.listeners.click;
+  pick[pick.length - 1]();
+  await settle();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(s.ctx.history.state)), { packetPathModal: 'e1' });
+});
 
 // ── Part 3: the First heard order (the default) ─────────────────────────
 // What the row shows and lists: its header id, and the children's ids.

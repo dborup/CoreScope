@@ -190,6 +190,17 @@ Auto-approval uses the same name validation, global submission rate limit, queue
 
 An administrator can also revoke a previously approved channel (see [Channels](channels.md#revoking-an-approved-channel)) — this undoes the decryption going forward and takes the channel out of the channel list, but never deletes messages already decoded while it was approved (they return with the channel if it is approved again; a name the ingestor decrypts through its built-in/config list is never hidden). The channel also stays out of the list while the name is re-suggested (pending) or that re-suggestion is rejected; only an approval lists it again. Once the row is pruned by `retentionDays`, a channel whose messages are still stored shows in the list again. A revoked row is retained and pruned by the same `retentionDays` rule as a rejected one (counted from when it was revoked, not when it was first submitted); an approved row is still never pruned. Revoking introduces no new configuration of its own — it reuses the `maxPending`/`maxApproved`/`retentionDays`/`submissionsPerHour` limits above.
 
+### Channel suggestions from meshguide.dk
+
+`meshguideChatsPath` (default `""`, off) adds the public chats that meshguide.dk lists to the Channels page as **Suggested channels**. Set it to the path of a copy of `https://meshguide.dk/api/chats.json` that your own nightly job keeps up to date; the server never downloads it. A relative path is read from the directory that holds `config.json`.
+
+- Have the job download to a temporary file in the same directory and rename it over the old one, so the server never reads a half-written file.
+- The server checks the file every 10 minutes. A file that is too large, in the wrong shape, or much smaller than the last good copy is refused, and the last good list stays. `GET /api/known-channels` reports the state under `meshguide`.
+- Only meshguide's own hand-made chats are suggested, not its generated postal-code rooms. Each row needs a valid `#name` and a position in Denmark; at most 200 rows are kept.
+- A channel hidden because its shared-channel approval was revoked is never suggested.
+
+Leave it empty and nothing is read and nothing runs. Restart the server after changing it.
+
 ## Owner antenna heights
 
 `antennaClaims` lets a node's owner set its antenna height for path profiles. The owner gets a 6-character code on the node page, puts it into the node's advert name and sends an advert; the advert's signature proves control of the node. Owners follow [Setting your node's antenna height](antenna-height-claims.md). The server and the ingestor read the same block; changing it requires a restart of both.
@@ -306,13 +317,62 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 
 **What is stored.** `accounts` (a random account id, an optional display name, whether the owner chose to show that name on the public owner list (#1186, off by default), the session generation, the first and last sign-in times, and whether the owner turned on **Keep my favorites on my account** (#342, off by default)), `account_identities` (#1129: the account's companions, each with a random id, its public key, an optional label and when it was added and last signed in), `account_proofs` (one row per sign-in or link code, deleted a day after it ran out) `account_my_nodes` (the list) and `account_favorites` (#342: the public key of each node the owner starred and when, kept only while that switch is on; turning it off, deleting the account and the 24-month inactivity rule delete them). No IP address or user agent. The companion key is never served publicly; the account itself sees its first 8 characters.
 
-**Node links (#1018 M2a).** An owner links a repeater or room server from `#/account?tab=links`: one code covers up to `maxNodesPerCode` nodes, and each node is proven by its own advert carrying the code, exactly as a sign-in is (a new, signature-valid advert that is newer than the last one applied for the node, so a late copy of an old advert never proves anything). A code lives 24 hours; each node can have at most 4 waiting codes, all accounts together. `account_node_links` holds the links (who, which node, when, the proof advert's hash, and when and why a link ended), `account_notices` the notices to the other owners (at most 200 per account, deleted after 180 days) and `link_objections` the objections (the note is shown to the administrator only). Ended links and decided objections are kept 180 days for the administrator. The public node page shows "N verified owners" only after one of them opted in, and never who they are. The administrator's view is **Tools → Node owners** (`GET /api/admin/account-links`, `X-API-Key`): each link with the account id, the display name and the full keys of the account's companions, and the open objections, with **Remove** and **Uphold** / **Dismiss**.
+**Node links (#1018 M2a).** An owner links a repeater or room server from `#/account?tab=links`: one code covers up to `maxNodesPerCode` nodes, and each node is proven by its own advert carrying the code, exactly as a sign-in is (a new, signature-valid advert that is newer than the last one applied for the node, so a late copy of an old advert never proves anything). A code lives 24 hours; each node can have at most 4 waiting codes, all accounts together. `account_node_links` holds the links (who, which node, when, the proof advert's hash, and when and why a link ended), `account_notices` the notices to the other owners (at most 200 per account, deleted after 180 days) and `link_objections` the objections (the note is shown to the administrator only). Ended links and decided objections are kept 180 days for the administrator. The public node page shows "N verified owners" only after one of them opted in, and never who they are. The administrator's view is **Tools → Node Owners** (`GET /api/admin/account-links`, `X-API-Key`): each link with the account id, the display name and the full keys of the account's companions, and the open objections, with **Remove** and **Uphold** / **Dismiss**.
 
 **Sign-in with Bluetooth or USB (#1170 M2, replacing #1018 M1b).** With `companionSignIn.enabled` on, in Chrome, Edge and Brave an owner whose companion is **already on an account** can sign in without renaming: the browser asks for a challenge (`POST /api/account/login/challenge`), reads the companion's key over Web Bluetooth or Web Serial, has the companion sign the challenge with its own key (`CMD_SIGN_START` / `CMD_SIGN_DATA` / `CMD_SIGN_FINISH`, companion firmware v1.4.0 or newer) and sends the key and the signature back (`POST /api/account/login/signed`). The server checks the ed25519 signature and that the companion is on an account and not blacklisted, then sets the same session cookie as a code sign-in. The server writes nothing itself (#1283): the only thing it queues is the `signin-touch` described at the end of this paragraph, at most one per companion per day, and a refused sign-in queues nothing. An unknown companion, a blacklisted one and a bad signature all get the same answer; a companion that is on no account yet proves itself once with the code in its name. The challenge is ASCII text: the fixed prefix `CoreScope-login-v1`, the host of `branding.publicBaseUrl` (never taken from a request header), a 128-bit random nonce and the expiry, one per line. It is kept in the server's memory only, works once and for 2 minutes (fixed), and is forgotten on a restart. A challenge is charged to `loginsPerHour` and `loginsPerMinutePerIP` like a code; at most `maxPendingLogins` challenges are live at once. With the setting off, both routes answer 404. **`branding.publicBaseUrl` is required.** Without a valid one, signing in and adding a companion by signature are off (their routes answer 404, and the server logs a warning at startup), because `Host` and `Origin` are chosen by the client and cannot bind a challenge to this site. **The site must also be opened at the `publicBaseUrl` host** (the same name and port as in the address bar; a default `:443` or `:80` may be left out of either): the challenge names that host and the browser refuses to sign a challenge for another one. Opening the site by IP address or under another name makes the sign-in fail with the host-mismatch message; passkeys have the same rule. The code in the name keeps working. Adding another companion by signature (#1129) works the same way while signed in, with the prefix `CoreScope-addid-v1` and the companion's key in the challenge; that companion must have been heard on air (a known companion) and must not be blacklisted. If your reverse proxy sends a `Permissions-Policy` header, it must allow `bluetooth` and `serial` for the site itself, or the buttons do nothing. One limit to know before you switch it on: the host binding stops a signature made for one site from being replayed on another, but not a live relay. A companion signs whatever it is given, so a hostile page that gets an owner to connect their companion to it through the browser's own device picker could fetch a challenge from this site and have it signed. A signature sign-in keeps the account's last sign-in fresh like a passkey sign-in does (a `signin-touch` queued to the ingestor at most once per companion per day), so it counts for `inactiveMonths`, and the same touch moves that companion's own "Last sign-in" on `#/account`.
 
 **Passkeys (#1170 M1).** With `passkeys.enabled`, the account page gets **Login methods**: each companion's on-air proof, and the account's passkeys with their names and when they were created and last used. An owner adds a passkey only while signed in, and removing one ends every session of the account, like removing a companion. **Sign in with passkey** on `#/account` mints the same session as any other sign-in. It names the account's oldest companion that is not blacklisted, and an account whose companions are all blacklisted cannot sign in with a passkey either. The server runs both WebAuthn ceremonies itself with `github.com/go-webauthn/webauthn`: user verification is required, attestation is `none`, the authenticator's relying party id must be the host of `branding.publicBaseUrl` (checked byte for byte), and the browser's origin must be its scheme and host (the library compares them case-insensitively, treats a default port `:443` or `:80` as absent and ignores any path), and each challenge lives in the server's memory for 2 minutes and works once. Like the other writes, a new passkey is stored by the ingestor in `account_passkeys`: the credential id, the COSE public key, the sign counter, the backup flags, a random user handle (never the account id or a key), its name and when it was created and last used. A sign-in writes nothing, except that the server queues one update per passkey per day (last used and the counter) and, at most once per account per day, the account's last sign-in (so an account that only uses passkeys is not deleted as inactive). A refused sign-in queues neither. Passkey sign-in options are charged to `loginsPerMinutePerIP` and to their own hourly window of `loginsPerHour` size, not to the window the code and companion sign-ins share: they only hold a challenge in memory (at most `maxPendingLogins`), so a script that spends them blocks passkey sign-ins for up to an hour but never the companion. Adding one is charged to `writesPerHour` and `writesPerHourPerAccount`. The passkey's provider (for example the platform's password manager) learns that an account on this site exists, and stores the passkey under the name "`siteName` account, added `<date>`" (never the account's display name or a companion's name); a password manager of the owner's own choice or a hardware security key avoids that. The page says so next to the button.
 
 **Customizer.** None of these are visitor preferences; they stay operator settings in `config.json` (rule 8: a later milestone may expose display-only values).
+
+## Gateway downlink
+
+`gateway` lets a signed-in owner send a ready-made packet to a node they own, through an observer that offers downlink on a node they also own (`siteAdminAccounts` below is the exception): **Ping** and **Guest status** on the node page, and optional background telemetry. It is off unless `gateway.enabled` is `true` **and** owner accounts are on. The server and the ingestor read the same block; restart both after a change. The full design is in [the gateway downlink spec](../specs/gateway-downlink.md), and [Deployment](../deployment.md) covers the broker.
+
+> **Warning:** the broker of each source in `gateway.sources` must let no one but CoreScope publish to `meshcore/downlink/+`. An observer sends what arrives there. Never name a source on the bundled Mosquitto, which lets any client publish.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `false` | Turns the gateway on. Read by its exact spelling. |
+| `sources` | `[]` | The `mqttSources` (by name) whose broker carries downlink. |
+| `allowCompanions` | `[]` | When it lists companion public keys, the gateway is open only to the accounts of those companions; to every other account it looks off. A list of only invalid keys closes it to everyone. Meant for a test instance. |
+| `siteAdminAccounts` | `[]` | Account ids of the site's admins. They may send Ping and Guest status to any repeater, through any observer that offers downlink, within the same limits. Never CLI, never through the admin console; the log marks each such send. |
+| `allowCli` | `false` | Lets CLI commands through, only from the admin console and through the account's own observer. No effect without `adminConsole.listen`. Leave it off unless your owners need the console's commands. |
+| `adminConsole.listen` | `""` | The admin console (`adminConsole`) gets its own address, for example `127.0.0.1:18092`. Never the site's own port. Empty: no console. |
+| `adminConsole.origin` | `""` | The console's exact public address, a host name of its own under the host of `branding.publicBaseUrl` (which must be set), with the same scheme. Never change it once admin keys exist. |
+| `adminConsole.sessionHours` | `8` | How long a console sign-in lasts. At most 24. |
+| `adminIdleMinutes` | `10` | How long an unlocked admin key stays unlocked without a command. 1 to 60. |
+| `removeWaitSeconds` | `6` | How long the console waits after its last permission change before it reads the access list again. 5 to 60. |
+| `adminKeysMax` | `20` | Console keys kept per account and node. At most 100. |
+| `accountPerHour` | `60` | Commands per account per hour. At most 600. |
+| `accountBurst` | `10` | Commands one account may send in a burst. At most 100. |
+| `cliPerHour` | `30` | CLI commands per account per hour, on top of `accountPerHour`. At most 600. |
+| `floodLoginMinutes` | `10` | One flood login per account and node in this many minutes. 1 to 1440. |
+| `instancePerHour` | `600` | Commands for the whole site per hour. At most 10000. |
+| `observerSpacingSeconds` | `3` | Least time between two commands through one observer. 1 to 600. |
+| `observerFreshMinutes` | `15` | An observer is offered only while its last downlink status is this recent. 1 to 1440. |
+| `logDays` | `30` | Days the command log is kept. It holds who sent what kind of command to which node through which observer and how it went, never the payload. 1 to 3650. |
+| `maxHops` | `1` | Most repeaters between the observer and the node, 0 to 4. `0` sends direct only. |
+| `ownRouteNeedsEvidence` | `false` | When `true`, an owner's own route is taken only when each of its links has evidence, as an offered route's links do. |
+
+**Background telemetry** (`gateway.telemetry`) is off unless `gateway.telemetry.enabled` is `true` and the gateway is on. A verified owner turns it on for a repeater on its node page and grants the site's telemetry key read access on the repeater. Only routes through the owner's own observers are offered; if they stop owning that observer, collecting pauses until they link it again. The ingestor asks the repeater for its status and sensors on a timer, and the readings are shown in the node page's **Telemetry** section for everyone. The ingestor makes the key `gateway-telemetry.key` next to the database on its first start; keep it with the database's backups.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `telemetry.enabled` | `false` | Turns background telemetry on. Read by its exact spelling. |
+| `telemetry.intervalMinutes` | `60` | Time between two requests to one repeater. At least 15 (a smaller value counts as 15), at most 10080. |
+| `telemetry.status` | `true` | Each turn asks for the status (battery, airtime, noise floor, packets). With `false` every turn asks the sensors. |
+| `telemetry.sensorsHours` | `3` | With the status on, the sensors are asked every this many hours. 1 to 168. |
+| `telemetry.dailyHours` | `24` | How often the firmware version, the neighbours and the clock are asked. 1 to 168. |
+| `telemetry.retentionDays` | `3650` | Days readings are kept. A larger value is cut to 3650. About 3.7 MB a year per repeater at the defaults. |
+| `telemetry.instancePerHour` | `200` | Telemetry requests for the whole site per hour, apart from the owners' limits. At most 10000. |
+| `telemetry.observerPerHour` | `20` | Telemetry requests per observer per hour. At most 600. |
+| `telemetry.backoffAfter` | `3` | Unanswered requests in a row before a repeater is asked less often. At most 100. |
+| `telemetry.backoffHours` | `6` | Then, hours between two requests. At most 168, and never shorter than `intervalMinutes`. |
+| `telemetry.switchHours` | `24` | With the owner's automatic switch on, the least time between two moves to another route. 1 to 168. |
+| `telemetry.adminCanHide` | `false` | Lets the admin hide a repeater's graphs from its public node page (**Tools › Node Owners › Telemetry**). Its verified owners still see them. |
+
+In both tables a value out of range is the default, except `retentionDays` and `intervalMinutes`, as their rows say.
 
 ## Recommended advert settings
 
@@ -364,7 +424,7 @@ Initial map center and zoom level.
 }
 ```
 
-Named regions for the region filter dropdown. The `defaultRegion` field sets which region is selected by default.
+Named regions for the region filter dropdown. The `defaultRegion` field in older configurations does nothing.
 
 ## Cache TTL
 
@@ -381,15 +441,40 @@ All values in seconds. Controls how long the server caches API responses:
 
 Lower values = fresher data but more server load.
 
+## List limits
+
+`listLimits` caps how many rows one API answer may return, for the site's own pages and for any other client. Lower them on a small machine; raise them for a large mesh. A value of `0` or below is the default.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `listLimits.packetsMax` | `10000` | Most packets one packet list answer returns. |
+| `listLimits.nodesMax` | `2000` | Most nodes one node list answer returns. |
+| `listLimits.analyticsMax` | `200` | Most rows one analytics list returns. |
+| `listLimits.channelMessagesMax` | `500` | Most messages one channel answer returns. |
+| `listLimits.bulkHealthMax` | `200` | Most nodes one bulk health answer returns. Kept apart from `nodesMax`, since each row costs much more. |
+| `listLimits.expandedObservationsMax` | `20000` | Most observations a client may ask for with `maxObservations` on a packet list with `expand=observations`. It applies only to requests that send `maxObservations`. |
+
+Restart the server after changing them.
+
 ## Packet store
 
 | Field | Default | Description |
 |-------|---------|-------------|
 | `packetStore.maxMemoryMB` | `1024` | Maximum RAM for in-memory packet store |
-| `packetStore.estimatedPacketBytes` | `450` | Estimated bytes per packet (for memory budgeting) |
 | `packetStore.retentionHours` | `0` | Only load packets younger than N hours on startup and keep them in memory. **Set this on any instance with a large DB.** `0` = unlimited (loads full DB history — causes OOM on cold start when the DB has hundreds of thousands of paths). Recommended: same as `retention.packetDays × 24` (e.g. `168` for 7 days). |
 
 > **Warning:** Leaving `retentionHours` at `0` on a large database will cause the server to OOM-kill itself on every cold start. The full packet history is loaded into memory at startup, with its per-packet indexes.
+
+### Packet history from the database
+
+A packet list whose `since`/`until` reaches further back than memory is read from the database. These reads can take seconds on a large database, so two limits apply:
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `packetsSqlFallback.timeoutSeconds` | `8` | The database read is stopped after this many seconds (above 0, at most 60), and the answer comes from memory, marked `partial`. |
+| `packetsSqlFallback.maxConcurrent` | `2` | At most this many such reads at once (1 or 2), so these reads never take more than two of the server's four database connections. Cold Reach reports have a limit of their own (two). A further request waits up to 1 second for a turn, then gets `429` with `Retry-After`. |
+
+The Packets page asks for at most 24 hours (3 hours on a phone). While memory holds that, it never reaches either limit; with less in memory (a low `retentionHours`, the first hours after a hot start, or a low `maxMemoryMB`) it can. Invalid values use the defaults. Restart the server after changing them.
 
 ## Timestamps
 
@@ -450,6 +535,10 @@ Display). Full reference, including every range, in [Live Moments](moments.md).
 | `moments.maxPerMinute` | `6` | Global rate limit (burst 3) |
 | `moments.historySize` | `50` | Moments kept for `/api/moments` (in memory) |
 
+## Growth milestones
+
+`growth.events` puts dated markers, such as a news article about the mesh, on the **Growth** tab of Analytics, in the map's time machine and on monthly share cards. Each entry has a `date` (YYYY-MM-DD), a short `label` and an optional HTTPS `url`. Empty (the default): no markers. See [Growth milestones](../growth-events.md) for the rules and an example. Restart the server after changing it.
+
 ## Access log
 
 An optional HTTP access log written by the server itself (#1283). Use it when no reverse proxy in front of CoreScope keeps one, for example a CDN that talks straight to the server port. It is **off by default**: with it off there is no file and no extra goroutine.
@@ -501,14 +590,9 @@ The log is a plain file. The server still never writes to SQLite.
 
 ## HTTPS
 
-```json
-"https": {
-  "cert": "/path/to/cert.pem",
-  "key": "/path/to/key.pem"
-}
-```
+CoreScope itself serves plain HTTP. For HTTPS, put a reverse proxy in front of it; the Docker image has Caddy for that, which gets and renews the certificate by itself. See [TLS / HTTPS](../deployment.md#tls--https) in the deployment guide.
 
-Provide cert and key paths to enable HTTPS.
+The keys `https.cert` and `https.key` in older configurations do nothing. You can remove them.
 
 ## Geographic filtering
 
@@ -612,6 +696,33 @@ Server settings for the **Exit node** label on observers; the values shown are t
 | `maxMedianAnonGapSec` | `null` | Largest median gap between logins, in seconds |
 
 `null` turns a condition off. An unusable value logs one warning and keeps its default. The hint is counted in memory; nothing is written to the database. The browser reads these values from the server, so the observer page's **Exit-node hint** table shows this site's thresholds. Neither setting is in the customizer yet.
+
+## Repeater request statistics
+
+`repeaterRequestStats` feeds **Requests from the mesh** on the node page of a repeater, room server or sensor, and the **Requests** tab of Analytics. It counts the requests nodes send each other over the mesh. A request carries only the first byte of the sender's and the receiver's key, so each row is a prefix, not a proven node.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `true` | Counts requests and serves them. With `false` the two lists are not served. |
+| `windowDays` | `7` | Days counted, 1 to 14. |
+| `listRequestersFromPerDay` | `100` | A sender prefix shows a node name only when it sends at least this many requests a day and has logged in to the receiver; otherwise only the prefix and count show. `0` or more. |
+
+Invalid values use the defaults. Restart the server after changing them.
+
+## Automatic senders
+
+`automaticSenders` adds the **Automatic senders** tab to Analytics: channel messages that arrive at a steady rhythm, such as weather or ping bots. Off by default; while off nothing runs and the tab is not shown. It works on live traffic in memory and is rebuilt from the packet store after a restart. A steady rhythm is not proof of anything.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `false` | Turns the detector and the tab on. |
+| `excludeChannels` | `["#wardriving"]` | Channels never listed: a `"#name"` or two hex digits (the channel's 1-byte hash). One entry also leaves out the other channels that share its hash, about 1 in 256. |
+| `windowDays` | `7` | How long a stopped entry stays listed, 1 to 14 (and no longer than the packet store holds). |
+| `maxEntries` | `500` | Most entries listed, 1 to 5000. |
+| `mergeGapHours` | `6` | A sender that starts again within this many hours keeps its entry. 0 to 48. |
+| `eventTime` | `"median"` | The time of a message: `median` or `earliest` of its observations. |
+
+`rule` holds the detector's values (`rule.minPeriod`, `rule.maxPeriod`, `rule.burstGap`, `rule.jitterAbs`, `rule.jitterRel`, `rule.maxMissing`, `rule.minPulses`, `rule.historyLen`, `rule.minCoverage`, `rule.maxJitterFraction`, `rule.maxChance`, `rule.endAfterMissedPulses`, `rule.endAfterQuiet`) and `limits` the memory bounds (`limits.maxKeys`, `limits.stateTtl`, `limits.dedupHorizon`, `limits.maxDedupIds`, `limits.reorderDelay`, `limits.maxReorderBuffer`, `limits.settle`, `limits.maxPendingTx`, `limits.maxObsPerTx`, `limits.finalizedHorizon`, `limits.maxFinalizedIds`, `limits.queue`). The values in `config.example.json` are the defaults and were tested on real traffic; leave them unless you test again. Times are written like `"1m"`, `"15s"` or `"48h"`. When a limit cuts evidence, the answer says `coverageReduced`. An unusable value logs one warning and keeps its default. Restart the server after changing them.
 
 ## Areas
 

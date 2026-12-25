@@ -49,7 +49,12 @@
   }
   let _analyticsData = {};
   const sf = (v, d) => (v != null ? v.toFixed(d) : '–'); // safe toFixed
-  function esc(s) { return s ? String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;') : ''; }
+  // #1751: hands off to the shared escapeHtml of app.js, which also drops a
+  // name's direction marks (esc(s, true) keeps them for a value that is read
+  // back); the rest only runs without app.js. One line with the signature
+  // esc(s), and '' for every falsy value, because test-xss-escape-sinks.js
+  // lifts it by that shape and pins esc(null) === ''.
+  function esc(s) { if (!s) return ''; if (typeof window !== 'undefined' && typeof window.escapeHtml === 'function') return window.escapeHtml(s, arguments[1] === true); return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
   // #381: the badge shown next to a coordinate that came from the static
   // IATA/region-code centroid fallback, not the observer's own real node
@@ -264,6 +269,9 @@
             <button class="tab-btn" data-tab="scopes">Scopes</button>
             <button class="tab-btn" data-tab="foreign-traffic">Foreign Traffic</button>
             <button class="tab-btn" data-tab="wardriving">Wardriving</button>
+            <!-- #1645 M2 — channel messages at a steady rhythm; shown only
+                 while /api/config/client says automaticSenders is on. -->
+            <button class="tab-btn" data-tab="automatic-senders" hidden>Automatic senders</button>
             <button class="tab-btn" data-tab="areas">Areas</button>
             <button class="tab-btn" data-tab="hardware">Hardware</button>
             <button class="tab-btn" data-tab="power">Power cut</button>
@@ -362,6 +370,14 @@
       const dagiBtn = tabBtns.find(b => b.dataset.tab === 'dagi-areas');
       DagiFilter.enabled().then(function (on) { if (on && dagiBtn && dagiBtn.isConnected) dagiBtn.hidden = false; });
     }
+    // #1726: with request statistics off the Requests button goes once the
+    // client config says so. A deep link still opens the tab, which says so.
+    const requestsBtn = tabBtns.find(b => b.dataset.tab === 'requests');
+    if (requestsBtn && window.MeshConfigReady) {
+      window.MeshConfigReady.then(function () {
+        if (window.MC_REQUEST_STATS === false && requestsBtn.isConnected) requestsBtn.hidden = true;
+      }, function () { /* stays shown: the server's default */ });
+    }
     // #1114 M2: the Owners button shows once /api/account/config says owner
     // accounts are on. A deep link still opens the tab, which then says so.
     const ownersBtn = tabBtns.find(b => b.dataset.tab === 'owners');
@@ -369,6 +385,15 @@
       api('/account/config', { ttl: 60000 }).then(function (c) {
         if (c && c.enabled === true && ownersBtn.isConnected) ownersBtn.hidden = false;
       }).catch(function () { /* stays hidden */ });
+    }
+    // #1645 M2: the Automatic senders button shows once /api/config/client
+    // says the feature is on (roles.js). Off: no button, and a deep link
+    // makes no request (public/analytics-automatic-senders.js).
+    const asBtn = tabBtns.find(b => b.dataset.tab === 'automatic-senders');
+    if (asBtn) {
+      Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
+        if (window.MC_AUTOMATIC_SENDERS === true && asBtn.isConnected) asBtn.hidden = false;
+      });
     }
     setAreaFilterVisibility(_currentTab);
     _regionChangeHandler = RegionFilter.onChange(reloadForFilters);
@@ -453,6 +478,8 @@
       // #1548: Requests is drawn on CSS variables only; a redraw would only
       // fetch the same answer again.
       if (_currentTab === 'requests') return;
+      // #1645 M2: Automatic senders is drawn on CSS variables only.
+      if (_currentTab === 'automatic-senders') return;
       // #1038 M2: Growth colours are CSS classes on the --role-* tokens.
       if (_currentTab === 'growth') return;
       renderTab(_currentTab);
@@ -480,8 +507,9 @@
     resetAnalyticsLoad();
     // Areas (DAGI) ignores region, area and window (#1002), and so does the
     // network-wide Propagation (#1111 M2b) and Growth (#1038 M2) tabs: no refetch.
-    // Requests (#1548) counts the whole mesh over its own window too.
-    if (_currentTab !== 'requests' && _currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
+    // Requests (#1548) counts the whole mesh over its own window too, and
+    // Automatic senders (#1645) lists the whole mesh.
+    if (_currentTab !== 'requests' && _currentTab !== 'automatic-senders' && _currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;
@@ -594,6 +622,9 @@
     // #1548 — the Requests tab's table and its order
     // (public/analytics-requests.js URL_PARAMS).
     'requests': ['rtable', 'rsort'],
+    // #1645 M2 — the Automatic senders tab's selected run and filter
+    // (public/analytics-automatic-senders.js URL_PARAMS).
+    'automatic-senders': ['as', 'asstate'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
@@ -787,6 +818,8 @@
       case 'growth': if (window.AnalyticsGrowth) await AnalyticsGrowth.render(el, api, function () { return _currentTab === 'growth'; }); break;
       // #1548 — public/analytics-requests.js, one cached /analytics/requests.
       case 'requests': if (window.AnalyticsRequests) await AnalyticsRequests.render(el, api, function () { return _currentTab === 'requests'; }); break;
+      // #1645 M2 — public/analytics-automatic-senders.js, one cached /analytics/automatic-senders, none while off.
+      case 'automatic-senders': if (window.AnalyticsAutomaticSenders) await AnalyticsAutomaticSenders.render(el, api, function () { return _currentTab === 'automatic-senders'; }); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
@@ -4776,7 +4809,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         <div id="ptGenResult"></div>
         <div style="margin-top:14px;padding:10px 14px;border:1px solid var(--accent);border-radius:6px;background:var(--bg-secondary,var(--bg));font-size:0.88em">
           <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-book-open"/></svg> <strong>New to multi-byte prefixes?</strong>
-          <a href="https://github.com/meshcore-dev/MeshCore/blob/main/docs/faq.md#39-q-what-is-multi-byte-support--what-do-1-byte-2-byte-3-byte-adverts-and-messages-mean"
+          <a href="https://github.com/meshcore-dev/MeshCore/blob/main/docs/faq.md#39-q-what-is-multibyte-support-what-do-1-byte-2-byte-3-byte-adverts-and-messages-mean"
             target="_blank" rel="noopener noreferrer" style="color:var(--link-color);margin-left:4px">
             Read the MeshCore FAQ on multi-byte support →
           </a>
@@ -5985,7 +6018,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       var controlsHtml = geoFilterButtons(noScopeFilter, 'geo-filter') +
         '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 10px">' +
         roleButtons +
-        '<input type="text" id="noScopeSearch" placeholder="Search by name or key…" value="' + esc(noScopeFilter.q) + '" ' +
+        '<input type="text" id="noScopeSearch" placeholder="Search by name or key…" value="' + esc(noScopeFilter.q, true) + '" ' +
           'style="margin-left:4px;padding:4px 8px;background:var(--card-bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:0.85em;min-width:180px">' +
         '</div>';
 
@@ -7335,7 +7368,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     // an exact range (e.g. one session); omitted, it covers the whole
     // window for that sender.
     function senderTriggerHtml(sender, since, until) {
-      var attrs = 'data-wd-sender="' + esc(sender) + '"';
+      var attrs = 'data-wd-sender="' + esc(sender, true) + '"'; // #1751: sent back as sender=
       if (since) attrs += ' data-wd-since="' + esc(since) + '"';
       if (until) attrs += ' data-wd-until="' + esc(until) + '"';
       return '<button type="button" ' + attrs + ' aria-expanded="false" style="background:none;border:none;padding:0;margin:0;font:inherit;color:var(--link-color);cursor:pointer">' + esc(sender) + '</button>';

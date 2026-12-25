@@ -1008,6 +1008,42 @@
 .home-area-share-status { display: block; min-height: 1.2em; margin-top: 4px; font-size: .8rem; color: var(--text-muted); }
 .home-area-card .dagi-credit,
 .home-area-card .analytics-dagi-pop-credit { margin: 10px 0 0; font-size: .75rem; color: var(--text-muted); }
+/* #1326 M5: the area's channels (ChannelSuggestions.buildAreaList); the
+   rows share the Channels page's .ch-suggest-* styles in style.css. */
+.home-area-card .ch-suggest-area { margin-top: 14px; }
+.home-area-card .ch-suggest-area-title { margin: 0 0 4px; font-size: .9rem; color: var(--text); }
+.home-area-card .ch-suggest-row { padding: 6px 0; }
+.home-area-card .ch-suggest-empty { margin: 4px 0; font-size: .85rem; color: var(--text-muted); }
+.home-area-card .ch-suggest-note { padding: 6px 0 0; }
+.home-area-card .ch-suggest-add-link {
+  display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box; text-decoration: none;
+}
+.home-area-card .ch-suggest-national {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px;
+  margin-top: 6px; font-size: .85rem;
+}
+.home-area-card .ch-suggest-national-label { color: var(--text-muted); }
+.home-area-card .ch-suggest-national-name {
+  display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box;
+  min-height: var(--tap-target-min, 44px); min-width: var(--tap-target-min, 44px); padding: 0 4px;
+  color: var(--link-color); font-weight: 600; cursor: pointer; list-style: none;
+}
+.home-area-card .ch-suggest-national-name::-webkit-details-marker { display: none; }
+/* The two-tap menu's own marker: closed ▸, open ▾. Decoration only (review
+   N2): the empty alt text keeps it out of the name, as <details> announces
+   open and closed; a browser without alt text keeps the first content. */
+.home-area-card .ch-suggest-national-name::before { content: '\25B8'; content: '\25B8' / ''; font-size: .8em; }
+.home-area-card .ch-suggest-national-item[open] > .ch-suggest-national-name::before { content: '\25BE'; content: '\25BE' / ''; }
+/* Open, the item takes the whole line: its usage and "+ Add" under the name. */
+.home-area-card .ch-suggest-national-item[open] { flex-basis: 100%; }
+.home-area-card .ch-suggest-national-menu {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 0 6px 16px;
+}
+.home-area-card .ch-suggest-all {
+  display: inline-flex; align-items: center; min-height: var(--tap-target-min, 44px);
+  color: var(--link-color); font-size: .9rem; font-weight: 600;
+}
 /* In the hero, under My Mesh: the search's column (.home-search-wrap),
    centred, with the hero's own side padding, and read left to right. */
 .home-hero .home-area {
@@ -1087,16 +1123,19 @@
    the hit area grows, an invisible box centred on the control, never the
    card: a taller control pushes the cards over the #262 and #304 height caps
    (as J4 found for "Node page"). No `display` here, so [hidden] still hides
-   a button (PR #1382 review F-1). */
+   a button (PR #1382 review F-1). The health panel's "+ Add to My Mesh"
+   (34 px tall) gets its 44 px the same way (#1715). */
 @media (max-width: 640px), (pointer: coarse) {
   .mnc-reach > summary { min-height: 44px; }
   .mnc-btn,
   .mnc-evidence > summary,
   .rec-adverts > summary,
-  .mnc-remove { position: relative; }
+  .mnc-remove,
+  .health-claim { position: relative; }
   .mnc-btn::before,
   .mnc-evidence > summary::before,
-  .rec-adverts > summary::before {
+  .rec-adverts > summary::before,
+  .health-claim::before {
     content: ""; position: absolute; left: 0; right: 0; top: 50%;
     height: 44px; transform: translateY(-50%);
   }

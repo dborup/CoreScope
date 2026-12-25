@@ -981,6 +981,9 @@
     estimatedPositionsEnabled = !ep || ep.enabled !== false;
     observerPlacementEnabled = ep && typeof ep.observers === 'boolean' ? ep.observers : estimatedPositionsEnabled;
     window.MC_CLIENT_RX_COVERAGE = cfg.clientRxCoverage === true;
+    // #1726: request statistics are on unless the server says off (an
+    // older server does not say).
+    window.MC_REQUEST_STATS = cfg.requestStats !== false;
     // Coverage is opt-in: the nav link is NOT in static HTML (so the default-off
     // nav matches upstream and the nav-overflow tests). Inject it after Analytics
     // only when enabled, then nudge applyNavPriority (it re-runs on 'resize').
@@ -1102,6 +1105,9 @@
     // Gateway telemetry — a repeater's public Telemetry section (node-telemetry.js)
     // asks for readings only while the server collects them.
     window.MC_GATEWAY_TELEMETRY = cfg.gatewayTelemetry === true;
+    // #1645 M2 — Analytics › Automatic senders shows, and asks its
+    // endpoint, only while the server has automaticSenders.enabled on.
+    window.MC_AUTOMATIC_SENDERS = cfg.automaticSenders === true;
     if (typeof window.MC_initTileRegistry === 'function') window.MC_initTileRegistry(true);
     if (cfg.snrThresholds) Object.assign(SNR_THRESHOLDS, cfg.snrThresholds);
     // #1397: the SF and SNR threshold the packet view's link margin uses.

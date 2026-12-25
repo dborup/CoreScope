@@ -37,6 +37,12 @@
  *      sender (checked through the API, so the check is not vacuous), and
  *      the preview page of the copied link holds none of them, while it
  *      names the payload type;
+ *   3b. #1735, 1440 (clicks) and 375x560 (taps): a detail opened from a
+ *      list row writes the row's ?obs=, and Copy Link hands out the share
+ *      link after another page and Back, Forward and Back, a reload, and
+ *      View Path opened and closed; another observation picked after the
+ *      row hands out its ?obs= link, also after a reload and Back; the
+ *      row's ?obs= link pasted into a new tab counts as a pick;
  *   7. on a second, real server with share.packets.enabled off: no share
  *      block in /api/config/client, both Copy links hand out the plain
  *      links, the card is 404, and an existing /p?packet= link still lands
@@ -107,10 +113,23 @@ async function stop(child) {
   clearTimeout(timer);
 }
 
+// #1735: the fixture GRP_TXT is heard once, so this suite's own copy gets
+// a second observation of it, by another observer one second later: its
+// detail then has another observation to pick after a row open (3b).
+function secondObservation(db) {
+  const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, q], { encoding: 'utf8' }).trim();
+  sql('INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp) ' +
+    'SELECT o.transmission_id, (SELECT rowid FROM observers WHERE rowid <> o.observer_idx ORDER BY rowid LIMIT 1), 4.5, -97, \'["51"]\', o.timestamp + 1 ' +
+    "FROM observations o JOIN transmissions t ON t.id = o.transmission_id WHERE t.hash = '" + GRP + "' ORDER BY o.id LIMIT 1");
+  const n = sql("SELECT count(*) FROM observations o JOIN transmissions t ON t.id = o.transmission_id WHERE t.hash = '" + GRP + "'");
+  assert.equal(Number(n), 2, 'the fixture GRP_TXT is not heard twice after the seed');
+}
+
 async function startServer(serverBin, dir, shareOn) {
   const db = path.join(dir, 'fixture.db');
   fs.copyFileSync(process.env.E2E_FIXTURE_DB || path.join(ROOT, 'test-fixtures/e2e-fixture.db'), db);
   execFileSync(requiredFile('CORESCOPE_MIGRATE_BIN'), ['-db', db], { stdio: 'pipe' });
+  if (shareOn) secondObservation(db);
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
     mqtt: { brokers: [] },
     share: { packets: { enabled: shareOn } },
@@ -341,6 +360,94 @@ async function main() {
         assert.equal(rec.documents.length, 1, 'documents: ' + rec.documents.join(', '));
         assert.deepEqual(rec.errors, []);
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '812-m4-viewpath-landing-' + label + '.png') });
+      });
+      await ctx.close();
+    }
+
+    // ── 3b. #1735: a row open keeps the share link across Back, Forward
+    //        and reload; a pick after it, or a pasted ?obs= link, does not ─
+    for (const phone of [false, true]) {
+      const label = phone ? '375x560' : '1440';
+      const { ctx, page, rec } = await cold({ phone });
+      const hashNow = async () => withoutPinnedWindow(await page.evaluate(() => location.hash));
+      const obsInUrl = async () => new URLSearchParams((await hashNow()).split('?')[1] || '').get('obs');
+      // The detail is open on <hash> with Copy Link wired (a WebSocket
+      // refresh may redraw it: press() retries).
+      const detailOpen = (hash) => page.waitForSelector(COPY(hash), { state: 'visible', timeout: 15000 });
+      const hash = GRP;
+      let rowObs = null;
+      await step(label + ' #1735: a row open, then another page and Back: the row’s ?obs=, and Copy Link the share link', async () => {
+        // The list filtered to the fixture GRP_TXT (heard twice here).
+        await page.goto(BASE + '/#/packets?hash=' + GRP);
+        const row = '#pktTable tbody tr[data-action][data-hash="' + GRP + '"]';
+        await page.waitForSelector(row, { timeout: 15000 });
+        await press(page, row, phone);
+        await detailOpen(hash);
+        rowObs = await obsInUrl();
+        assert(rowObs, 'the row open writes ?obs=: ' + await hashNow());
+        assert.equal(await copyWith(page, COPY(hash), phone), BASE + '/p?packet=' + hash, 'right after the row open');
+        if (phone) await press(page, '[data-bottom-nav-tab="channels"]', true);
+        else await page.evaluate(() => { location.hash = '#/channels'; }); // a nav link's navigation
+        await page.waitForFunction(() => location.hash.startsWith('#/channels'), null, { timeout: 10000 });
+        await page.goBack({ waitUntil: 'domcontentloaded' });
+        await detailOpen(hash);
+        assert.equal(await obsInUrl(), rowObs, 'Back keeps the row’s observation');
+        assert.equal(await copyWith(page, COPY(hash), phone), BASE + '/p?packet=' + hash, 'after Back');
+      });
+      await step(label + ' #1735: Forward then Back, and a reload, keep it', async () => {
+        await page.goForward({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => location.hash.startsWith('#/channels'), null, { timeout: 10000 });
+        await page.goBack({ waitUntil: 'domcontentloaded' });
+        await detailOpen(hash);
+        assert.equal(await copyWith(page, COPY(hash), phone), BASE + '/p?packet=' + hash, 'after Forward and Back');
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await detailOpen(hash);
+        assert.equal(await obsInUrl(), rowObs, 'a reload keeps the row’s observation');
+        assert.equal(await copyWith(page, COPY(hash), phone), BASE + '/p?packet=' + hash, 'after a reload');
+      });
+      await step(label + ' #1735: View Path opened and closed, then a reload: still the share link', async () => {
+        await press(page, '[data-view-path="' + hash + '"]', phone);
+        await page.waitForSelector('#packetPathModal', { timeout: 10000 });
+        await page.waitForFunction(() => {
+          const st = document.getElementById('packetPathStatus');
+          return st && st.textContent && !/Loading/.test(st.textContent);
+        }, null, { timeout: 10000 });
+        await page.waitForTimeout(400);
+        await press(page, '#packetPathClose', phone);
+        await page.waitForSelector('#packetPathModal', { state: 'detached', timeout: 5000 });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await detailOpen(hash);
+        assert.equal(await copyWith(page, COPY(hash), phone), BASE + '/p?packet=' + hash);
+      });
+      await step(label + ' #1735: another observation picked after the row: ?obs= link, also after a reload and Back', async () => {
+        const other = await page.evaluate(cur => {
+          const r = Array.from(document.querySelectorAll('.detail-obs-row[data-obs-id]')).find(tr => tr.dataset.obsId !== cur && tr.getClientRects().length);
+          return r ? r.dataset.obsId : null;
+        }, rowObs);
+        assert(other, 'no other observation row in the detail');
+        await press(page, '.detail-obs-row[data-obs-id="' + other + '"]', phone);
+        await page.waitForFunction(o => new URLSearchParams(location.hash.split('?')[1] || '').get('obs') === o, other, { timeout: 5000 });
+        await detailOpen(hash);
+        assert.equal(await copyWith(page, COPY(hash), phone), PLAIN + '?obs=' + other, 'picked');
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await detailOpen(hash);
+        assert.equal(await copyWith(page, COPY(hash), phone), PLAIN + '?obs=' + other, 'picked, after a reload');
+        if (phone) await press(page, '[data-bottom-nav-tab="channels"]', true);
+        else await page.evaluate(() => { location.hash = '#/channels'; });
+        await page.waitForFunction(() => location.hash.startsWith('#/channels'), null, { timeout: 10000 });
+        await page.goBack({ waitUntil: 'domcontentloaded' });
+        await detailOpen(hash);
+        assert.equal(await copyWith(page, COPY(hash), phone), PLAIN + '?obs=' + other, 'picked, after Back');
+      });
+      await step(label + ' #1735: the row’s ?obs= link pasted into a new tab counts as a pick', async () => {
+        const tab = await ctx.newPage();
+        tab.on('pageerror', e => rec.errors.push(String(e)));
+        await tab.goto(PLAIN + '?obs=' + rowObs);
+        await tab.waitForSelector(COPY(hash), { state: 'visible', timeout: 15000 });
+        assert.equal(await copyWith(tab, COPY(hash), phone), PLAIN + '?obs=' + rowObs);
+        await tab.close();
+        assert.deepEqual(rec.errors, []);
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1735-copy-link-' + label + '.png') });
       });
       await ctx.close();
     }

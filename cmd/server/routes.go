@@ -569,6 +569,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/region-scopes/reject", s.requireAPIKey(s.handleRegionScopeDecision(channelregistry.OpScopeReject))).Methods("POST")
 	r.Handle("/api/admin/region-scopes/revoke", s.requireAPIKey(s.handleRegionScopeDecision(channelregistry.OpScopeRevoke))).Methods("POST")
 	r.Handle("/api/admin/region-scopes/requests/{id}", s.requireAPIKey(http.HandlerFunc(s.handleRegionScopeRequestStatus))).Methods("GET")
+	// #1389 M1: the hidden trial log of likely power cuts. Admin only, and
+	// to anyone else exactly an unknown path (silence_groups_admin.go).
+	s.registerSilenceGroupsAdmin(r)
 	r.Handle("/api/debug/affinity", s.requireAPIKey(http.HandlerFunc(s.handleDebugAffinity))).Methods("GET")
 	r.Handle("/api/dropped-packets", s.requireAPIKey(http.HandlerFunc(s.handleDroppedPackets))).Methods("GET")
 	r.Handle("/api/backup", s.requireAPIKey(http.HandlerFunc(s.handleBackup))).Methods("GET")
@@ -837,7 +840,15 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 		// Normalize key outside lock (no shared state needed)
 		key := r.URL.Path
 		if route := mux.CurrentRoute(r); route != nil {
-			if tmpl, err := route.GetPathTemplate(); err == nil {
+			if route.GetName() == silenceGroupsRouteName {
+				// Hidden (#1389): a non-admin's 404 counts as the API
+				// fallback's unknown path; an admin's request is not
+				// counted at all, so no 200 or 202 ever shows here.
+				if tracked.Status() != http.StatusNotFound {
+					return
+				}
+				key = "/api/"
+			} else if tmpl, err := route.GetPathTemplate(); err == nil {
 				key = muxBraceParam.ReplaceAllString(tmpl, ":$1")
 			}
 		}
@@ -948,6 +959,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Tiles:               s.cfg.Tiles,
 		Customizer:          CustomizerClientConfig{DisabledTabs: disabledTabs, OneByteHopsDefault: s.cfg.OneByteHopsDefault()},
 		ClientRxCoverage:    s.cfg.ClientRxCoverageEnabled(),
+		RequestStats:        s.cfg.repeaterRequestStatsConfig().Enabled,
 		Moments:             s.cfg.momentsClientConfig(),
 		Kiosk:               s.cfg.kioskClientConfig(),
 		Seasonal:            s.cfg.seasonalClientConfig(),
@@ -973,6 +985,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		DagiGapLinks:        s.dagiGapLinks(),
 		ChannelSuggestions:  s.meshguide != nil,
 		GatewayTelemetry:    s.gatewayTelemetrySvc().enabled,
+		AutomaticSenders:    s.store != nil && s.store.autoSenders != nil,
 		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})
 }
@@ -1824,13 +1837,13 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		if s.store != nil {
 			result = s.store.QueryMultiNodePackets(cleaned,
 				lim, queryOffset(r),
-				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
+				order, utcWindowBound(r.URL.Query().Get("since")), utcWindowBound(r.URL.Query().Get("until")))
 		} else {
 			var hidden *hiddenPredicate
 			if hidden, err = s.hiddenRows(); err == nil {
 				result, err = s.db.QueryMultiNodePacketsHidden(cleaned,
 					lim, queryOffset(r),
-					order, r.URL.Query().Get("since"), r.URL.Query().Get("until"), hidden.sqlKeys())
+					order, utcWindowBound(r.URL.Query().Get("since")), utcWindowBound(r.URL.Query().Get("until")), hidden.sqlKeys())
 			}
 		}
 		if err != nil {
@@ -1849,8 +1862,8 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		Offset:             queryOffset(r),
 		Observer:           r.URL.Query().Get("observer"),
 		Hash:               r.URL.Query().Get("hash"),
-		Since:              r.URL.Query().Get("since"),
-		Until:              r.URL.Query().Get("until"),
+		Since:              utcWindowBound(r.URL.Query().Get("since")),
+		Until:              utcWindowBound(r.URL.Query().Get("until")),
 		Region:             r.URL.Query().Get("region"),
 		Node:               r.URL.Query().Get("node"),
 		Channel:            r.URL.Query().Get("channel"),
@@ -1921,9 +1934,16 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		var result *PacketResult
 		var err error
 		if s.store != nil {
-			result = s.store.QueryGroupedPackets(q)
+			result, err = s.store.QueryGroupedPacketsContext(r.Context(), q)
 		} else {
 			result, err = s.db.QueryGroupedPackets(q)
+		}
+		if errors.Is(err, errPacketsSQLBusy) {
+			writePacketsSQLBusy429(w)
+			return
+		}
+		if r.Context().Err() != nil {
+			return // the client went away
 		}
 		if err != nil {
 			writeError(w, 500, err.Error())
@@ -1938,9 +1958,16 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	var result *PacketResult
 	var err error
 	if s.store != nil {
-		result = s.store.QueryPackets(q)
+		result, err = s.store.QueryPacketsContext(r.Context(), q)
 	} else {
 		result, err = s.db.QueryPackets(q)
+	}
+	if errors.Is(err, errPacketsSQLBusy) {
+		writePacketsSQLBusy429(w)
+		return
+	}
+	if r.Context().Err() != nil {
+		return // the client went away
 	}
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -1951,6 +1978,24 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	result.Offset = q.Offset
 	result.Dagi = dagiInfo
 	writeJSON(w, result)
+}
+
+// utcWindowBound writes a since/until bound that carries a zone offset in
+// UTC. The window is compared as text with first_seen, which is UTC with a
+// "Z", in memory and in SQLite alike (#1692), so "12:00+02:00" would else
+// count as 12:00 UTC. A bound with "Z", or not in RFC 3339, is unchanged.
+func utcWindowBound(v string) string {
+	if v == "" || strings.HasSuffix(v, "Z") {
+		return v
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return v
+	}
+	if strings.Contains(v, ".") {
+		return t.UTC().Format("2006-01-02T15:04:05.000Z")
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func (s *Server) handlePacketTimestamps(w http.ResponseWriter, r *http.Request) {
@@ -3447,6 +3492,13 @@ func (s *Server) handleNodeHopAnalytics(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, result)
 }
 
+// NodeClockSkewNoData is GET /api/nodes/{pubkey}/clock-skew's answer for a
+// node without clock data when the caller asks with optional=1, as the
+// node page does (#1745); every other caller keeps the 404.
+type NodeClockSkewNoData struct {
+	NoData bool `json:"noData"`
+}
+
 func (s *Server) handleNodeClockSkew(w http.ResponseWriter, r *http.Request) {
 	pubkey := mux.Vars(r)["pubkey"]
 	// #1023 M3: a hidden node's section answers like its detail.
@@ -3460,6 +3512,12 @@ func (s *Server) handleNodeClockSkew(w http.ResponseWriter, r *http.Request) {
 	}
 	result := s.store.GetNodeClockSkew(pubkey)
 	if result == nil {
+		// #1745: the node page opts in, so an ordinary node page has no
+		// failed request. Hidden nodes answered 404 above, as before.
+		if r.URL.Query().Get("optional") == "1" {
+			writeJSON(w, NodeClockSkewNoData{NoData: true})
+			return
+		}
 		writeError(w, 404, "No clock skew data for this node")
 		return
 	}
@@ -4475,13 +4533,8 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Compute packetsLastHour from observations
-	oneHourAgo := time.Now().Add(-1 * time.Hour).Unix()
-	pktCounts := s.db.GetObserverPacketCounts(oneHourAgo)
-	plh := 0
-	if c, ok := pktCounts[id]; ok {
-		plh = c
-	}
+	// packetsLastHour: this observer's count only (#1743), not every one's.
+	plh := s.db.GetObserverPacketCount(id, time.Now().Add(-1*time.Hour).Unix())
 
 	// One location lookup serves hasPosition (#1182) and the placement
 	// check; the detail still returns no lat/lon.

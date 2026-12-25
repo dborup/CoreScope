@@ -1532,6 +1532,18 @@ function makeSandbox(apiImpl) {
     '#/packets/deadbeef?timeWindow=60&obs=123&viewPath=1',
     async (ctx) => { await ctx.window.PacketPathMap.open('deadbeef'); ctx.window.PacketPathMap.close(); },
     '#/packets/deadbeef?timeWindow=60&obs=123', 1);
+  // #1735: packets.js marks a row open in the entry's state; closing the
+  // modal drops ?viewPath=1 but keeps that mark, so Copy Link after a
+  // reload still hands out the share link.
+  await viewPathCase('close() keeps the entry\'s row mark in history.state (#1735)',
+    '#/packets/deadbeef?obs=123&viewPath=1',
+    async (ctx) => {
+      ctx.history.state = { packetsRowObs: '123' };
+      await ctx.window.PacketPathMap.open('deadbeef');
+      ctx.window.PacketPathMap.close();
+      assert.strictEqual(ctx.history.state && ctx.history.state.packetsRowObs, '123', 'state: ' + JSON.stringify(ctx.history.state));
+    },
+    '#/packets/deadbeef?obs=123', 1);
   await viewPathCase('open() on a cold-loaded ?viewPath=1 link keeps it while the modal is shown (#147)',
     '#/packets/deadbeef?obs=123&viewPath=1',
     async (ctx) => { await ctx.window.PacketPathMap.open('deadbeef'); },

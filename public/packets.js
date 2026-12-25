@@ -750,6 +750,16 @@
         return o && o.iata ? {...p, observer_iata: o.iata} : p;
       });
   }
+  // #1692: whether a live row belongs in a window of the last `windowMin`
+  // minutes. /api/packets selects since= by a packet's first time heard,
+  // from memory and from SQLite alike (first_seen > since, as strings), so
+  // the live list keeps a row by the same rule: a packet first heard before
+  // the window and heard again inside it stays out, as it would on reload.
+  function liveInWindow(p, windowMin, nowMs) {
+    if (!(windowMin > 0)) return true;
+    const t = p.first_seen || p.timestamp;
+    return !t || t > new Date(nowMs - windowMin * 60000).toISOString();
+  }
   // Plain observer name without the trailing IATA — used when the IATA is
   // rendered separately as a badge (so the cell doesn't show "Name (SJC) SJC").
   function obsNameOnly(id) {
@@ -908,6 +918,17 @@
   let memberScopes = null;
   // #740 M3b: the server's count of nodes no DAGI filter can include.
   let dagiHidden = 0;
+  // #1711: the status line's kind after the last load (null, 'partial',
+  // 'busy', 'failed') and the one automatic retry a 429 waits for.
+  let loadStatusKind = null;
+  let busyRetryTimer = null;
+  // #1711: whether a list answer arrived on this visit; the input of
+  // the last failed load, so the first live packet after it can redraw the
+  // line once (loadFailure.live); and whether "Try again" took the keyboard
+  // focus, so the next line (or the table) gets it back.
+  let hadAnswer = false;
+  let loadFailure = null;
+  let focusAfterRetry = false;
   let packetsPaused = false;
   let pauseBuffer = [];
   let observers = [];
@@ -1045,6 +1066,29 @@
     cb.style.display = active ? '' : 'none';
   }
 
+  // #1735: a detail opened from a list row writes ?obs=<the row's
+  // observation>, which is not a pick: Copy Link hands out the share link
+  // (#812 M4, #1547). The entry's history.state remembers that, so Back,
+  // Forward and a reload, which hand an entry's state back, keep both the
+  // row's observation and the share link. A pasted ?obs= link has no state
+  // and stays a pick.
+  // withRowObs: the entry's state with the row mark set to rowObs, or
+  // removed (no rowObs); the entry's other keys (packet-path-map.js's
+  // modal mark, #180) are kept, and an unchanged state is the same object.
+  function withRowObs(state, rowObs) {
+    var cur = state && typeof state === 'object' ? state : null;
+    var want = rowObs != null && rowObs !== '' ? String(rowObs) : null;
+    if ((cur ? cur.packetsRowObs : undefined) === (want === null ? undefined : want)) return state;
+    var next = {};
+    if (cur) for (var k in cur) if (k !== 'packetsRowObs') next[k] = cur[k];
+    if (want !== null) next.packetsRowObs = want;
+    return Object.keys(next).length ? next : null;
+  }
+  // rowObsOf: the observation the entry's state marks as a row open, or null.
+  function rowObsOf(state) {
+    return state && typeof state === 'object' && typeof state.packetsRowObs === 'string' ? state.packetsRowObs : null;
+  }
+
   // The only writer of the packets list URL #/packets… in packets.js (#147).
   // Filter params come from buildPacketsQuery; the packet-detail params it
   // does not own are added after them: ?obs= (selected observation) while a
@@ -1061,10 +1105,11 @@
   //   #/packets?hash=<hash> or #/packets/<hash>, a new list query or a new
   //   selection. That re-runs init(), whose cold-load call here writes the
   //   restored filters back; the previous packet's ?obs= does not apply.
-  // detail (optional): { subpath: '/<hash|id>' or '', obs: id or null } when
-  // the caller changes the selection or closes the detail (Clear Filters,
-  // #180); without it the current subpath and ?obs= are kept (filter
-  // changes, cold load).
+  // detail (optional): { subpath: '/<hash|id>' or '', obs: id or null,
+  // rowObs: obs when it is the list row's, not a pick (#1735) } when the
+  // caller changes the selection or closes the detail (Clear Filters,
+  // #180); without it the current subpath, ?obs= and the row mark are
+  // kept (filter changes, cold load).
   function updatePacketsUrl(detail) {
     var cur = String(location.hash || '');
     // The packets list route: #/packets, #/packets/…, #/packets?…, or no
@@ -1092,8 +1137,10 @@
     }
     if (keep.length) query += (query ? '&' : '?') + keep.join('&');
     // Keeps the entry's history.state: packet-path-map.js marks the entry
-    // its modal opened on there (#180).
-    history.replaceState(history.state, '', '#/packets' + subpath + query);
+    // its modal opened on there (#180). A selection sets or clears the row
+    // mark (#1735).
+    var state = detail ? withRowObs(history.state, subpath && detail.obs ? detail.rowObs : null) : history.state;
+    history.replaceState(state, '', '#/packets' + subpath + query);
     updateClearFiltersVisibility();
   }
 
@@ -1487,6 +1534,99 @@
     el.hidden = !text;
   }
 
+  // #1711 — what the line above the table says after a load. A complete
+  // answer clears it; a partial one (the server could not read some packets
+  // that left its memory, PacketResult.Partial) says so quietly. A first 429
+  // waits for Retry-After and tries once by itself; anything else, or a
+  // second 429, offers "Try again". Rows of an earlier answer stay on screen,
+  // and the text says so. The text never carries the error message: it holds
+  // the request path, which on a phone is one unbreakable string.
+  const LOAD_PARTIAL_TEXT = 'Some older packets could not be read, so the list may leave some out.';
+  const RETRY_AFTER_FALLBACK_S = 5;
+  const RETRY_AFTER_CAP_S = 30;
+  function packetsRetryDelayMs(raw) {
+    let s = RETRY_AFTER_FALLBACK_S;
+    if (typeof raw === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(raw) && parseFloat(raw) > 0) s = parseFloat(raw);
+    return Math.min(s, RETRY_AFTER_CAP_S) * 1000;
+  }
+  function packetsLoadOutcome(o) {
+    const e = o.error;
+    if (!e) return o.partial ? { kind: 'partial', text: LOAD_PARTIAL_TEXT } : { kind: null, text: '' };
+    const busy = e.status === 429;
+    if (busy && !o.autoRetried) {
+      const delayMs = packetsRetryDelayMs(e.retryAfter);
+      return { kind: 'busy', text: 'The server is busy. Trying again in ' + Math.ceil(delayMs / 1000) + ' s…', delayMs };
+    }
+    // shownRows: rows on screen when the load failed. hadAnswer: one of
+    // them came from a list answer, not only from the live feed. live: live
+    // packets have arrived since the failure.
+    const why = busy ? ', because the server is busy' : '';
+    let text;
+    if (o.shownRows && o.hadAnswer) text = 'The list could not be updated' + why + '. It shows the packets loaded before' + (o.live ? ' and new ones as they arrive.' : '.');
+    else if (o.shownRows || o.live) text = 'Older packets could not be loaded' + why + '. New ones are shown as they arrive.';
+    else text = 'Packets could not be loaded' + why + '.';
+    return { kind: 'failed', text, retry: true };
+  }
+  // The empty table's text. "No packets loaded" only when the failed load is
+  // why there is nothing: once live packets are in the list, a client
+  // filter that hides them says so as usual.
+  function packetsEmptyText(o) {
+    if ((o.loadKind === 'failed' || o.loadKind === 'busy') && !o.loaded) return 'No packets loaded';
+    if (o.myNodes) return 'No packets from your claimed/favorited nodes';
+    if (o.mine) return 'No packets from or to your node';
+    if (o.emptiedByControl) return 'No packets found (CONTROL packets are hidden)';
+    return 'No packets found';
+  }
+  // Built with createElement/textContent; the button is the page's usual
+  // "Try again" (as #978's notice and the account pages). The element is a
+  // role=status live region from the page's first draw, so its role never
+  // changes with its text. After "Try again" the focus goes to the new
+  // button, or to the table when the list loaded (the button is gone).
+  function renderLoadStatus(outcome) {
+    loadStatusKind = outcome.kind;
+    const el = document.getElementById('packetsLoadStatus');
+    if (!el) return;
+    // The button may also have the focus when a live packet redraws the line.
+    const refocus = (focusAfterRetry || (document.activeElement || {}).id === 'packetsLoadRetry') && outcome.kind !== 'busy';
+    if (refocus) focusAfterRetry = false;
+    el.textContent = '';
+    if (!outcome.kind) {
+      el.hidden = true; delete el.dataset.kind;
+      const table = refocus && document.getElementById('pktTable');
+      if (table) { table.tabIndex = -1; table.focus({ preventScroll: true }); }
+      return;
+    }
+    el.dataset.kind = outcome.kind;
+    const text = document.createElement('span');
+    text.textContent = outcome.text;
+    el.appendChild(text);
+    if (outcome.retry) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'packetsLoadRetry';
+      btn.className = 'btn btn-secondary';
+      btn.textContent = 'Try again';
+      btn.addEventListener('click', function () {
+        focusAfterRetry = document.activeElement === btn;
+        loadFailure = null; // the retry's answer decides the line now
+        btn.disabled = true;
+        loadPackets();
+      });
+      el.appendChild(btn);
+      el.hidden = false;
+      if (refocus) btn.focus();
+      return;
+    }
+    el.hidden = false;
+  }
+
+  // #1711: the first live packet after a failed load changes the
+  // line once, so it says that new packets are shown; later ones do nothing.
+  function noteLiveAfterFailure() {
+    loadFailure.live = true;
+    renderLoadStatus(packetsLoadOutcome(loadFailure));
+  }
+
   // Incremental path (WS/poll): resolve only remaining heuristic hops.
   // #165 — "already resolved" means resolved for THIS packet's observer. A
   // bare-key check let a second observer reuse the first one's pick.
@@ -1554,6 +1694,7 @@
   let _docColMenuCloseHandler = null;
 
   let directObsId = null;
+  let directObsFromRow = false;
 
   // #282 (1): the packets list view's Escape-to-close-the-detail-panel handler.
   // It used to be a fresh `pktEsc` closure registered inside renderLeft(), the
@@ -1637,6 +1778,9 @@
     // the auto-opened detail below (#147: it used to be parsed from
     // routeParam, which never carries the query).
     directObsId = _initUrlParams.get('obs');
+    // #1735: this entry opened that observation from a list row (Back,
+    // Forward or a reload hand its state back), so it is not a pick.
+    directObsFromRow = directObsId != null && rowObsOf(history.state) === directObsId;
     // Shareable "View Path" link (?viewPath=1) -- packet-path-map.js's
     // "Copy link" button builds #/packets/<hash>?viewPath=1, so a shared
     // link reopens the exact same modal instead of leaving the recipient
@@ -1715,8 +1859,10 @@
     if (directPacketHash) {
       const h = directPacketHash;
       const obsTarget = directObsId;
+      const obsFromRow = directObsFromRow;
       directPacketHash = null;
       directObsId = null;
+      directObsFromRow = false;
       try {
         const data = await api(`/packets/${h}`);
         if (gen === initGeneration && data?.packet) {
@@ -1727,7 +1873,7 @@
               expandedHashes.add(h);
               const obsPacket = {...data.packet, observer_id: obs.observer_id, observer_name: obs.observer_name, snr: obs.snr, rssi: obs.rssi, path_json: obs.path_json, resolved_path: obs.resolved_path, direction: obs.direction, timestamp: obs.timestamp, first_seen: obs.timestamp};
               clearParsedCache(obsPacket);
-              selectPacket(obs.id, h, {packet: obsPacket, observations: data.observations}, obs.id);
+              selectPacket(obs.id, h, {packet: obsPacket, observations: data.observations}, obs.id, obsFromRow);
             } else {
               selectPacket(data.packet.id, h, data);
             }
@@ -1816,12 +1962,7 @@
         // Excluded live traffic must not consume the bounded matching page.
         if (hideControl && p.payload_type === PAYLOAD_TYPE_CONTROL) return false;
         // Respect time window filter — drop packets outside the selected window
-        const windowMin = savedTimeWindowMin;
-        if (windowMin > 0) {
-          const cutoff = new Date(Date.now() - windowMin * 60000).toISOString();
-          const pktTime = p.latest || p.timestamp || p.first_seen;
-          if (pktTime && pktTime < cutoff) return false;
-        }
+        if (!liveInWindow(p, savedTimeWindowMin, Date.now())) return false;
         if (filters.type) { const types = filters.type.split(',').map(Number); if (!types.includes(p.payload_type)) return false; }
         if (filters.observer) { const obsSet = new Set(filters.observer.split(',')); if (!obsSet.has(p.observer_id) && !(p._children && p._children.some(c => obsSet.has(String(c.observer_id))))) return false; }
         if (RegionFilter.getRegionParam()) {
@@ -1859,10 +2000,7 @@
           }
           // Re-sort, then evict oldest beyond the limit
           resortGroupedPackets();
-          if (packets.length > PACKET_LIMIT) {
-            const evicted = packets.splice(PACKET_LIMIT);
-            for (const p of evicted) { if (p.hash) hashIndex.delete(p.hash); }
-          }
+          for (const p of evictOldestGroups(packets, PACKET_LIMIT)) { if (p.hash) hashIndex.delete(p.hash); }
         } else {
           // Flat mode: prepend, then evict oldest beyond the limit
           packets = accepted.concat(packets);
@@ -1870,6 +2008,7 @@
           for (const p of accepted) noteLiveMoved(p); // #1641
         }
         totalCount += accepted.length;
+        if (loadFailure && !loadFailure.live) noteLiveAfterFailure();
         // Coalesce WS-triggered renders via rAF (#396)
         scheduleWSRender();
       });
@@ -1957,6 +2096,11 @@
     if (_wsRafId) { cancelAnimationFrame(_wsRafId); _wsRafId = null; }
     _wsRenderDirty = false;
     removeViewPathLoadError(); // #978
+    clearTimeout(busyRetryTimer); busyRetryTimer = null; // #1711
+    loadStatusKind = null;
+    hadAnswer = false;
+    loadFailure = null;
+    focusAfterRetry = false;
     _displayPackets = [];
     _rowCounts = [];
     _rowCountsDirty = false;
@@ -2063,8 +2207,13 @@
     return params;
   }
 
-  async function loadPackets() {
+  // #1711: AUTO_RETRY marks the one retry after a 429 (loadPackets is also
+  // an event handler, so its argument is otherwise an Event or undefined).
+  const AUTO_RETRY = {};
+  async function loadPackets(how) {
     const generation = ++packetLoadGeneration;
+    const autoRetried = how === AUTO_RETRY;
+    clearTimeout(busyRetryTimer); busyRetryTimer = null;
     const requestGrouped = groupByHash;
     syncAreaMembers();
     const container = document.getElementById('pktLeft');
@@ -2100,6 +2249,7 @@
       for (const p of packets) { if (p.hash) hashIndex.set(p.hash, p); }
       totalCount = data.total || packets.length;
       dagiHidden = data.dagi ? Number(data.dagi.unpositionedHidden) || 0 : 0;
+      const partial = data.partial === true;
 
       // When ungrouped, flatten observations inline (single API call, no N+1)
       if (!requestGrouped) {
@@ -2174,13 +2324,30 @@
       }
 
       sortPacketsArray();
+      loadStatusKind = null; // before the rows: the empty-list text reads it
+      hadAnswer = true;
+      loadFailure = null;
       renderLeft();
       renderDagiNotice();
+      renderLoadStatus(packetsLoadOutcome({ error: null, partial }));
     } catch (e) {
       if (generation !== packetLoadGeneration) return;
       console.error('Failed to load packets:', e);
-      const tbody = document.getElementById('pktBody');
-      if (tbody) tbody.innerHTML = '<tr><td colspan="' + _getColCount() + '" class="text-center" style="padding:24px;color:var(--error,#ef4444)"><div role="alert" aria-live="polite">Failed to load packets. Please try again.</div></td></tr>';
+      // #1711: the rows shown stay (a filter change that fails keeps the
+      // last answer); a first load draws the page around an empty table, so
+      // the filters and the message are there to try again from.
+      const failure = { error: e, shownRows: filtersBuilt ? packets.length : 0, hadAnswer, autoRetried };
+      const outcome = packetsLoadOutcome(failure);
+      loadFailure = outcome.kind === 'failed' ? failure : null;
+      loadStatusKind = outcome.kind;
+      if (!filtersBuilt) { packets = []; hashIndex = new Map(); totalCount = 0; renderLeft(); }
+      renderLoadStatus(outcome);
+      if (outcome.kind === 'busy') {
+        busyRetryTimer = setTimeout(function () {
+          busyRetryTimer = null;
+          if (generation === packetLoadGeneration) loadPackets(AUTO_RETRY);
+        }, outcome.delayMs);
+      }
     } finally {
       // Always signal data-loaded — even on error — so E2E tests can proceed.
       var pktContainer = document.getElementById('pktLeft') || document.getElementById('pktBody');
@@ -2335,6 +2502,7 @@
         </div>
       </div>
       <div id="packetsDagiNotice" class="dagi-notice" role="status" hidden></div>
+      <div id="packetsLoadStatus" class="dagi-notice packets-load-status" role="status" hidden></div>
       <div class="path-symbols-legend-wrapper">${(window.HopDisplay && HopDisplay.renderPathSymbolsLegend) ? HopDisplay.renderPathSymbolsLegend() : ''}</div>
       <div class="table-fluid-wrap"><table class="data-table${showFullNames ? ' pkt-full-names' : ''}" id="pktTable">
         <thead><tr>
@@ -2539,13 +2707,16 @@
     // Server-side filter: /api/packets?channel=<hash>. Triggers loadPackets()
     // (not just renderTableRows) so the filter applies before pagination.
     const channelSel = document.getElementById('fChannel');
+    // #1751: an option's text drops a name's direction marks; its value,
+    // which the filter reads back, keeps the exact name.
+    const optText = (s) => (typeof stripDirectionMarks === 'function' ? stripDirectionMarks(s) : s);
     if (channelSel) {
       if (filters.channel) {
         // Pre-seed an option so the current filter shows as selected even
         // before the channels list arrives. Replaced when populateChannels resolves.
         const opt = document.createElement('option');
         opt.value = filters.channel;
-        opt.textContent = filters.channel;
+        opt.textContent = optText(filters.channel);
         opt.selected = true;
         channelSel.appendChild(opt);
       }
@@ -2571,7 +2742,7 @@
           if (!v) continue;
           const opt = document.createElement('option');
           opt.value = v;
-          opt.textContent = ch.name || v;
+          opt.textContent = optText(ch.name || v);
           if (v === filters.channel) { opt.selected = true; matched = true; }
           channelSel.appendChild(opt);
         }
@@ -2580,7 +2751,7 @@
         if (filters.channel && !matched) {
           const opt = document.createElement('option');
           opt.value = filters.channel;
-          opt.textContent = filters.channel;
+          opt.textContent = optText(filters.channel);
           opt.selected = true;
           channelSel.appendChild(opt);
         }
@@ -3079,7 +3250,7 @@
           <td class="col-hashsize mono"${_grpHashSizeTitle}>${groupHashBytes}</td>
           <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(groupTypeName || '')}">${p.payload_type != null ? `<span class="badge badge-${groupTypeClass}">${groupTypeName}</span>${transportBadge(p.route_type, p.scope_name)}` : '—'}</td>
           <td class="col-scope">${scopeCellHtml(p.route_type, p.scope_name)}</td>
-          <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(headerObserverId) || '')}">${isSingle ? obsCellName(headerObserverId, 16) + obsIataBadge(p) : obsCellName(headerObserverId, 10) + groupedObserverIataBadgesHtml(p)}</td>
+          <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(headerObserverId) || '', true)}">${isSingle ? obsCellName(headerObserverId, 16) + obsIataBadge(p) : obsCellName(headerObserverId, 10) + groupedObserverIataBadgesHtml(p)}</td>
           <td class="col-path"><span class="path-hops">${groupPathStr}</span></td>
           <td class="col-rpt">${p.observation_count > 1 ? '<span class="badge badge-obs" title="Seen ' + p.observation_count + ' times"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ' + p.observation_count + '</span>' : (isSingle ? '' : p.count)}</td>
           <td class="col-details"><span class="col-details-clip">${mineMaybeHtml(p)}${getDetailPreview(getParsedDecoded(p))}</span></td>
@@ -3118,7 +3289,7 @@
               <td class="col-hashsize mono"${_cHashSizeTitle}>${childHashBytes}</td>
               <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(typeName || '')}"><span class="badge badge-${typeClass}">${typeName}</span>${transportBadge(c.route_type, c.scope_name)}</td>
               <td class="col-scope">${scopeCellHtml(c.route_type, c.scope_name)}</td>
-              <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(c.observer_id) || '')}">${obsCellName(c.observer_id, 16)}${obsIataBadge(c)}</td>
+              <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(c.observer_id) || '', true)}">${obsCellName(c.observer_id, 16)}${obsIataBadge(c)}</td>
               <td class="col-path"><span class="path-hops">${childPathStr}</span></td>
               <td class="col-rpt"></td>
               <td class="col-details"><span class="col-details-clip">${getDetailPreview(getParsedDecoded(c))}</span></td>
@@ -3170,7 +3341,7 @@
         <td class="col-hashsize mono"${_flatHashSizeTitle}>${hashBytes}</td>
         <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(typeName || '')}"><span class="badge badge-${typeClass}">${typeName}</span>${transportBadge(p.route_type, p.scope_name)}</td>
         <td class="col-scope">${scopeCellHtml(p.route_type, p.scope_name)}</td>
-        <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(p.observer_id) || '')}">${obsCellName(p.observer_id, 16)}${obsIataBadge(p)}</td>
+        <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(p.observer_id) || '', true)}">${obsCellName(p.observer_id, 16)}${obsIataBadge(p)}</td>
         <td class="col-path"><span class="path-hops">${pathStr}</span></td>
         <td class="col-rpt"></td>
         <td class="col-details"><span class="col-details-clip">${mineMaybeHtml(p)}${detail}</span></td>
@@ -3654,13 +3825,16 @@
     }
     // Rows below the top that are drawn: bounded, never a scan per packet.
     const last = Math.min(oldEntries.length, lo + VSCROLL_BUFFER);
-    const reach = moved.size;
+    // Only indices inside the new list: after a long hidden tab the set can
+    // be far larger than the list (#1719).
+    const n = newEntries.length;
     for (let j = lo; j < last; j++) {
       const entry = oldEntries[j];
       if (moved.has(entry)) continue;
+      const reach = Math.min(moved.size, Math.max(j, n - 1 - j));
       for (let d = 0; d <= reach; d++) {
-        if (newEntries[j + d] === entry) return top + newOffsets[j + d] - oldOffsets[j];
-        if (d && newEntries[j - d] === entry) return top + newOffsets[j - d] - oldOffsets[j];
+        if (j + d < n && newEntries[j + d] === entry) return top + newOffsets[j + d] - oldOffsets[j];
+        if (d && j - d >= 0 && j - d < n && newEntries[j - d] === entry) return top + newOffsets[j - d] - oldOffsets[j];
       }
     }
     return null;
@@ -4182,6 +4356,43 @@
     return compareTxId(b, a);
   }
 
+  // #1719: grouped rows past `limit` lose the oldest groups by the server's
+  // order (compareGroupedRows), whatever the sort column; the rest keep
+  // their order. Returns the evicted groups. By position, Time ascending
+  // dropped the newest group at once. A live batch adds a few groups: one
+  // pass keeps the k oldest in a small sorted array (newest of them first),
+  // so most groups cost one compare. It starts at the older end, so a list
+  // sorted by time fills the array with the oldest at once. Many at once
+  // sort a copy.
+  function evictOldestGroups(list, limit) {
+    const k = list.length - limit;
+    if (k <= 0) return [];
+    let drop;
+    if (k <= 16) {
+      const oldest = [];
+      const n = list.length, back = compareGroupedRows(list[n - 1], list[0]) > 0;
+      for (let j = 0; j < n; j++) {
+        const g = list[back ? n - 1 - j : j];
+        if (oldest.length === k && compareGroupedRows(g, oldest[0]) <= 0) continue;
+        let i = oldest.length === k ? 1 : 0;
+        while (i < oldest.length && compareGroupedRows(g, oldest[i]) > 0) i++;
+        if (oldest.length === k) { oldest.splice(i, 0, g); oldest.shift(); }
+        else oldest.splice(i, 0, g);
+      }
+      drop = new Set(oldest);
+    } else {
+      drop = new Set(list.slice().sort(compareGroupedRows).slice(limit));
+    }
+    const evicted = [];
+    let w = 0;
+    for (const g of list) {
+      if (drop.has(g)) evicted.push(g);
+      else list[w++] = g;
+    }
+    list.length = w;
+    return evicted;
+  }
+
   // Grouped rows after a live update: by the active sort column, or the
   // server's order when none is set.
   function resortGroupedPackets() {
@@ -4424,7 +4635,7 @@
         list = applyObserverFilter(list, filters, groupByHash, hashOnly);
         return filters._packetFilter ? list.filter(filters._packetFilter) : list;
       });
-      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center text-muted" style="padding:24px">' + (filters.myNodes ? 'No packets from your claimed/favorited nodes' : _mineFiltered ? 'No packets from or to your node' : emptiedByControl ? 'No packets found (CONTROL packets are hidden)' : 'No packets found') + '</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center text-muted" style="padding:24px">' + packetsEmptyText({ loadKind: loadStatusKind, loaded: packets.length, myNodes: filters.myNodes, mine: _mineFiltered, emptiedByControl }) + '</td></tr>';
       // Restore scroll position after DOM rebuild (#431)
       if (scrollContainer) scrollContainer.scrollTop = savedScrollTop;
       return;
@@ -4650,7 +4861,7 @@
     selectedId = id;
     selectedObservationId = obsRowId || null;
     observationPicked = !!obsRowId && !fromRow;
-    updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId });
+    updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId, rowObs: fromRow ? selectedObservationId : null });
     const isMobileNow = window.innerWidth <= 640;
     // #1168 review note: this branch is intentionally narrower than nodes.js /
     // observers.js. On packets, ≤640 falls through to the legacy mobile bottom
@@ -6041,6 +6252,7 @@
       scopeDetailHtml,
       sortGroupChildren,
       livePackets,
+      liveInWindow,
       getPathHopCount,
       adoptBestObservation,
       mergeLiveObservation,
@@ -6081,9 +6293,13 @@
       buildFlatRowHtml,
       _calcVisibleRange,
       _liveTopRow,
+      _evictOldestGroups: evictOldestGroups,
       _sameEntries,
       buildPacketsParams,
       buildPacketsQuery,
+      packetsLoadOutcome,
+      packetsEmptyText,
+      packetsRetryDelayMs,
       normalizeTimeWindow,
       applyObserverFilter,
       readHideControlPref,
