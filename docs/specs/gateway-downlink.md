@@ -95,7 +95,7 @@ sections named carry the detail.
 | Q7 | **2-byte path hashes on every packet with no hops.** Repeaters before firmware 1.14.0 cannot answer (§14, §15). |
 | Q8 | **More from the repeaters.** The status every hour, the sensors every 3 hours, and the firmware version, the neighbours and the clock once a day. The background round never logs in (§1, §7, §16). |
 | Q9 | **The telemetry view.** Readings are kept for years, in a series table, a readings table and a daily summary. A period API serves them, a Telemetry view and five tiles on the node page show them, the node page names the Scout, and the Scout's own page lists its repeaters (§16). |
-| Q10 | **A Scout is closed to other accounts.** An account's commands go only through an observer whose node that account has an active verified link to: pings, guest status, logins and CLI, and the background telemetry it turns on too. Telemetry turned on through an observer the account no longer owns is paused, not dropped: nothing is sent for it, the owner's page says so, and it goes on once the account links that node again. Turning it off still works. The automatic switch moves it only to an observer the account owns (§9, §16). The pages offer only those observers: the observer list, the routes and the hops call carry only the account's own (§9, §16). |
+| Q10 | **A Scout is closed to other accounts.** An account's commands go only through an observer whose node that account has an active verified link to: pings, guest status, logins and CLI, and the background telemetry it turns on too. Telemetry turned on through an observer the account no longer owns is paused, not dropped: nothing is sent for it, the owner's page says so, and it goes on once the account links that node again. Turning it off still works. The automatic switch moves it only to an observer the account owns (§9, §16). The pages offer only those observers: the observer list, the routes and the hops call carry only the account's own (§9, §16). **One exception, the site admin** (`gateway.siteAdminAccounts`): its Ping and Guest status (`REQ`, `ANON_REQ`, `PATH`) may go to any repeater, through any observer that offers downlink, on the main listener only, never CLI and never through the console. The same limits hold, the audit log marks each such send, and the pages offer it every observer for Ping and Guest status, those not its own marked `siteAdmin`; its background telemetry still goes only through its own (§9). |
 
 **Changes from v4: Scout** (2026-12-15). Scout is MeshView's own build of the observer firmware.
 These rows are not built, tested and running as the rows above are. The status column says how far
@@ -765,6 +765,25 @@ A membership lookup that fails denies access, though not in the same words as a 
 | The ingestor, before it sends or turns telemetry on | `gateway_closed` | `gateway_closed` |
 | The ingestor's telemetry round | the account's repeaters skipped | the whole round skipped |
 
+**The site admin** (`gateway.siteAdminAccounts`, Q10). An account the list names may send Ping and
+Guest status, `REQ`, `ANON_REQ` and `PATH`, to any repeater, its own or not, through any observer
+that offers downlink, its own, another account's or one nobody owns. Only on the main listener: on
+the console's it is an account like any other. Never CLI, so it cannot send a command that changes
+a repeater's settings. The node page sends no password; the server cannot see whether an encrypted
+login carries one, so a login with a password is the one thing the page, not the server, keeps out.
+Such a login matters: one with a repeater's admin password, the firmware's default included, gets
+admin reads such as the repeater's access list, and the repeater keeps that key as an admin until
+its owner removes it. The server cannot stop that; only the page does.
+Every other rule holds as for anyone: the target must be a repeater the site does not hide, the
+observer must offer downlink now, a route with hops must pass its checks, and the same limits
+charge it. While the gateway is on and open to it, `GET /api/account` carries
+`gatewaySiteAdmin: true`; for anyone else it is absent. The node page then shows Remote access on
+every repeater; on one the account does not own, with a line saying so and that each send is logged
+as a site admin's, and with no background telemetry and no admin console button, which stay the
+owners'. On a repeater it owns, the background telemetry block offers only its own observers and
+routes, leaving out those marked `siteAdmin`. An empty or missing list means no site admin. The list holds account ids, not keys, since
+the exception belongs to an account.
+
 **Where the checks run.** The server stays read-only. It checks a request, then writes a queue file
 (`gateway-requests/` next to the database; telemetry opt-ins go to `gateway-telemetry-requests/`).
 The ingestor checks a command again, logs it, publishes it, and replaces the file with a result
@@ -790,9 +809,9 @@ about a later check: a non-owner of the target learns nothing about the observer
 | 403 | `cli_disabled` | for `TXT_MSG` (CLI): `allowCli` is on and an admin console is configured |
 | 403 | `cli_console_only` | for CLI: it came through the admin console's listener (§10) |
 | 422 | `target_mismatch` | the destination hash equals the first byte of `target` |
-| 403 | `not_verified_owner` | the account has an **active, verified** link to `target`: the node's own signed advert carried the link code, which proves control of the node. `self_reported` links do not count |
+| 403 | `not_verified_owner` | the account has an **active, verified** link to `target`: the node's own signed advert carried the link code, which proves control of the node. `self_reported` links do not count. A site admin's `REQ`, `ANON_REQ` or `PATH` on the main listener is not refused here (Q10) |
 | 422 | `target_not_repeater` | the target's adverts call it a repeater (`role` in `nodes`, ignoring case and surrounding spaces). A room server keeps a guest login in flash and answers it in another layout, and companions and sensors are not built for remote access. A node missing from `nodes` is refused too, and so is one the site hides (the node and observer blacklists, `hiddenNamePrefixes`), the same way, before any limit is charged |
-| 403 | `observer_not_owned` | the account has an active verified link to the observer's node, whose key is the observer's. This holds for every kind of command and for the telemetry an account turns on (Q10) |
+| 403 | `observer_not_owned` | the account has an active verified link to the observer's node, whose key is the observer's. This holds for every kind of command and for the telemetry an account turns on (Q10), except a site admin's, as above |
 | 409 | `observer_unavailable` | the observer reported `downlink.state: "on"` with `v` 1 within `observerFreshMinutes`, through a source in `sources`, and is not in `observerBlacklist` |
 | 409 | `observer_no_cli` | for CLI: the observer's status says `cli: true` (§6); unknown reads as false |
 | 422 | `hop_invalid` | a packet with hops has 2-byte path hashes and, without `own`, exactly one hop, whose bytes are `hops[0].prefix` of a route `GET /api/gateway/routes/{pubkey}` offers for the target through the observer now. With `own: true` the offered routes are not looked at: the path must pass the checks of the owner's own route instead (§16), up to `gateway.maxHops` hops. Any other shape with hops is refused too. A packet without hops is not checked for a route, `own` or not |
@@ -813,7 +832,11 @@ checks' 500 and 503 (accounts being upgraded) do not carry the marker and read t
   check (§10); the main session does not work there, nor the console's on the main listener. A
   request through the console is marked `via: "console"` in the queue file and in `gateway_log.via`
   (NULL for the main listener and for telemetry). A request through the console that is not CLI
-  meets phase 1's rules only.
+  meets phase 1's rules only. A site admin's request that needs the exception (a target or an
+  observer the account has no link to) is marked `siteAdmin: true` in the queue file and
+  `gateway_log.site_admin` 1 (NULL otherwise). The ingestor skips its two link checks only when its
+  own `siteAdminAccounts` names the account and the packet is not CLI; a file so marked from the
+  console is malformed (`bad_request`), and the mark on a refused row stays.
 - **The one-byte target binding.** The destination hash is one byte, so the target check binds the
   packet to a prefix, not to a node. Every node's public key is public, so the verified owner of a
   `4f…` node can build packets for **any** node whose key starts with `4f` (about 1 in 256), and
@@ -839,7 +862,7 @@ checks' 500 and 503 (accounts being upgraded) do not carry the marker and read t
   (everyone's together, also when a limiter's table is full of other accounts).
 
 **`GET /api/gateway/observers`** answers `{observers, spacing_ms, own_scouts}`: the observers on
-nodes the account owns (Q10) that reported downlink in the last `observerFreshMinutes`, newest
+nodes the account owns (Q10), or every observer for a site admin on the main listener (each not on a node it owns marked `siteAdmin: true`, left out otherwise), that reported downlink in the last `observerFreshMinutes`, newest
 first, each with `id`, `name`, `iata`, `v`, `state`, `budget_ms`, `left_ms`, `at`, `cli` and `usable`, and `spacing_ms`
 (`observerSpacingSeconds`) once for the list. The source is not shown. At most 500 are read, and
 blacklisted observers are dropped after that, so fewer may come back. `cli` comes from `observers.downlink_cli`, read
@@ -894,7 +917,10 @@ results, never as packets.
 
 **Observer state** is the last live status message that carried a valid `downlink` object, came
 through a source in `sources`, and whose `origin_id` is the observer of its topic. It is stored on
-the observer row (`downlink_*` columns) with the time and the source it came through. A live status
+the observer row (`downlink_*` columns) with the time and the source it came through. A result's
+`left_ms` replaces the stored `left_ms` only when the result came through that source and its
+command was published no earlier than that status arrived. A Scout keeps results while its slot is
+offline and stamps `at` when it sends them, so `at` does not date `left_ms`. A live status
 from the same observer, through the same source, without a valid `downlink` object clears the state
 at once (§6: no object means no support). That is what an observer sends when its owner turns
 downlink off, so commands stop at the next status instead of after `observerFreshMinutes`. A Scout
@@ -927,6 +953,7 @@ outside its range is the default, except where the range says otherwise:
 | `adminConsole.sessionHours` | 8 | 1–24 | How long a console session lasts; it is not renewed |
 | `sources` | — | — | The `mqttSources` names whose broker carries downlink |
 | `allowCompanions` | — | — | Companion public keys. When set, only their accounts may use the gateway; to every other account it is off (above) |
+| `siteAdminAccounts` | — | — | Account ids of the site's admins: Ping and Guest status to any repeater through any observer, on the main listener, never CLI (Q10, above). Unset or empty: none |
 | `accountPerHour` | 60 | 1–600 | Browser packets per account an hour |
 | `accountBurst` | 10 | 1–100 | How many of those the server takes at once |
 | `cliPerHour` | 30 | 1–600 | CLI packets per account an hour, on top of `accountPerHour` (§11) |
@@ -959,10 +986,10 @@ has the rules of its section; every write needs the listener's write check (abov
 
 | Route | Listener | Who may call it | What it does |
 |---|---|---|---|
-| `POST /api/gateway/tx` | main, console | a signed-in account, or the console session, with a verified link to the target | Queues a packet (above) |
+| `POST /api/gateway/tx` | main, console | a signed-in account, or the console session, with a verified link to the target; on main, a site admin for any repeater too (Q10) | Queues a packet (above) |
 | `GET /api/gateway/observers` | main, console | a signed-in account, or the console session | The observers that offer downlink (above) |
-| `GET /api/gateway/routes/{pubkey}` | main, console | a signed-in account, or the console session, with a verified link to the node | The routes to the node through observers that offer downlink, direct or through one repeater in between (§16) |
-| `GET /api/gateway/hops/{pubkey}` | main, console | a signed-in account, or the console session, with a verified link to the node | What a picker of the owner's own route needs: the observers, the repeaters and the evidence between them (§16) |
+| `GET /api/gateway/routes/{pubkey}` | main, console | a signed-in account, or the console session, with a verified link to the node; on main, a site admin too (Q10) | The routes to the node through observers that offer downlink, direct or through one repeater in between (§16) |
+| `GET /api/gateway/hops/{pubkey}` | main, console | a signed-in account, or the console session, with a verified link to the node; on main, a site admin too (Q10) | What a picker of the owner's own route needs: the observers, the repeaters and the evidence between them (§16) |
 | `POST /api/account/console-handover` | main | a signed-in account, by a top-level navigation from the main app | The hand-over to the console (§10) |
 | `GET /api/account/nodes/{pubkey}/admin-keys` | main | a signed-in account with a verified link to the node | The account's reported admin keys and last access list (§11) |
 | `POST /api/gateway/telemetry` | main | a signed-in account with a verified link to the repeater | Turns telemetry on or off (§16) |
@@ -2095,7 +2122,12 @@ it off while the build still knows the message.
 
   **Revisited 2026-12-24 (Q10):** an account's commands go only through an observer it owns, and
   so does the telemetry it turns on. Another account's Scout is no longer a way to reach a
-  chosen-prefix node.
+  chosen-prefix node. The site admin's exception (`siteAdminAccounts`) reaches every repeater
+  through every observer, within the account and instance limits and each observer's budget. An
+  admin account that is taken over can send no CLI, so it cannot change a repeater's settings; it
+  reads what the logins it can make read. The server cannot see whether a login carries a
+  password, and a blank login to a repeater whose admin password is blank is an admin login that
+  the repeater saves in its ACL; the node page stops after one, the API does not.
 
 ### Still open
 
@@ -2219,7 +2251,9 @@ repeater at most. The owner may also set a route of their own through a chain of
 own route, below).
 - **The routes.** `GET /api/gateway/routes/{pubkey}` (§9) answers a verified owner of the node
   `{target, routes: [{observer, observerName, iata, leftMs, cli, snr, hops}]}`, at most 40, never
-  null. A route is an observer on a node the account owns (Q10) that offers downlink now (the rules
+  null. A route is an observer on a node the account owns (Q10), or any observer for a site admin
+  on the main listener (who may ask for any repeater; a route through an observer not on a node it
+  owns is marked `siteAdmin: true`), that offers downlink now (the rules
   of `POST /api/gateway/tx`) and either heard the node's own transmissions (`hops` empty: direct)
   or heard M's. Routes through other observers are left out before the 40 are counted. `hops` is the
   repeaters in between in order from the observer, a list for any number of them and never null;
@@ -2242,9 +2276,10 @@ own route, below).
   below. `hop` with `on` is the repeaters in between: each one's prefix (4 hex, any case) run
   together in order from the observer, one to four of them, or the server answers 400. Without
   `own`, the observer through `hop` must be a route the routes call offers now, or the server
-  refuses with `hop_invalid`. Without `hop` the repeater is asked directly. The ingestor checks the
-  route again when it applies the request, at a switch, and before every send (the checks of the
-  owner's own route, below): a route that no longer passes sends
+  refuses with `hop_invalid`; only the routes through that one observer are counted, so the
+  routes call's cap of 40 does not leave it out. Without `hop` the repeater is asked directly.
+  The ingestor checks the route again when it applies the request, at a switch, and before every
+  send (the checks of the owner's own route, below): a route that no longer passes sends
   nothing and stores `hop_invalid` as the row's last error. One route per repeater per instance;
   the telemetry key's saved path on the repeater is one path.
 - **PATH on a route through repeaters in between.** The firmware sends a DIRECT packet on through
@@ -2298,7 +2333,8 @@ prefixes, or none.
   the target's or the observer's prefix, and none comes twice, since a repeater drops a packet it
   has already sent on; none is hidden by the identity rule (the node and observer blacklists, a
   hidden node or observer name), read for the one repeater under the prefix by its key, its node
-  name, its observer name and, while its node name is empty, the name it had in `inactive_nodes` (as
+  name, the name of every observer whose id is its key in any case (an observer's id is stored as
+  its topic spells it) and, while its node name is empty, the name it had in `inactive_nodes` (as
   the rule reads a node that came back without a name). A prefix MeshView knows no repeater under is
   refused (decided on 2026-12-17): it may be two repeaters. Every refusal is
   `hop_invalid` with one message, so a hidden repeater reads as an unknown one.
@@ -2320,7 +2356,7 @@ prefixes, or none.
 - **The hops call.** `GET /api/gateway/hops/{pubkey}` answers a verified owner of the node, on the
   main listener and the console's, with what a picker needs in one call, not one per step:
   `{target, maxHops, needsEvidence, observers, repeaters, links}`, each list never null.
-  - `observers`: each on a node the account owns (Q10) that offers downlink now, as the routes call has them
+  - `observers`: each on a node the account owns (Q10), or each for a site admin on the main listener (marked `siteAdmin: true` when not on a node it owns), that offers downlink now, as the routes call has them
     (`observer, observerName, iata, leftMs, cli`), with `heardTarget` and `snr` (it heard the node
     directly, Heard By) and `hears`, the repeaters it heard directly itself, `{prefix, snr}`,
     strongest first: the first link.
@@ -2331,7 +2367,7 @@ prefixes, or none.
   - `links`: `{a, b, evidence, snr, evidenceAt}`, the strongest evidence that two of them hear
     each other, an edge of the neighbour graph that is not ambiguous or a neighbour list.
   - It answers 404 to an account `allowCompanions` leaves out and `not_verified_owner` to anyone
-    but a verified owner. The part that is the same for every node and every account is kept 10
+    but a verified owner or, on the main listener, a site admin. The part that is the same for every node and every account is kept 10
     seconds; the account's observers are picked from it on each call. At a site's
     size (2000 repeaters, 6000 graph edges, 150K observations) it was measured at 13 to 19 ms
     built and under 2 ms from what is kept; its test fails over 1 s or 200 ms.

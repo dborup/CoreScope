@@ -455,6 +455,22 @@ test('a refused POST and a final status end the step with their text', async () 
   assert.deepStrictEqual(drops, ['budget']);
 });
 
+test('a refusal tells the caller its reason (onRefused), the POST\u2019s or the gateway\u2019s result; one with none does not', async () => {
+  const seen = [];
+  let r = rig({ http: { status: 403, body: { error: 'no', reason: 'observer_not_owned' } } });
+  r.deps.onRefused = (reason) => seen.push(reason);
+  assert.strictEqual((await r.tr.send(new Uint8Array([1]), anyAnswer, () => {})).status, 'http_403');
+  r = rig({ http: { status: 503, body: { error: 'full' } } });
+  r.deps.onRefused = (reason) => seen.push(reason);
+  await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});
+  r = rig({ onPost: (rr, id) => setImmediate(() => rr.result(id, 'refused', 'observer_not_owned')) });
+  r.deps.onRefused = (reason) => seen.push(reason);
+  await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});
+  assert.deepStrictEqual(seen, ['observer_not_owned', 'observer_not_owned'], 'the POST\u2019s, none, the result\u2019s');
+  r = rig({ http: { status: 403, body: { reason: 'observer_not_owned' } } });
+  assert.strictEqual((await r.tr.send(new Uint8Array([1]), anyAnswer, () => {})).status, 'http_403', 'without onRefused');
+});
+
 test('a command the observer reports sent tells the caller (onSent), once; no other status does', async () => {
   let sent = 0;
   let r = rig({ onPost: (rr, id) => setImmediate(() => { rr.result(id, 'published'); rr.result(id, 'sent'); }) });
@@ -934,6 +950,20 @@ test('noOwnScout: a listed observer, a quiet own Scout, or none; and the two tex
   assert.strictEqual(MS.noOwnScout(null), 'none');
   assert.strictEqual(MS.NO_OWN_SCOUT, 'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access.');
   assert.strictEqual(MS.OWN_SCOUT_QUIET, 'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. Check that it is on and online.');
+});
+
+test('ownOnly: a gateway list without the entries offered only as a site admin', () => {
+  const own = { id: 'B0' }, other = { id: 'C1', siteAdmin: true }, odd = { id: 'D2', siteAdmin: 'yes' };
+  assert.deepStrictEqual(MS.ownOnly([own, other, odd]), [own, odd], 'only siteAdmin true leaves');
+  assert.deepStrictEqual(MS.ownOnly([other]), []);
+  assert.deepStrictEqual(MS.ownOnly([null, own]), [own], 'a hole is dropped');
+  assert.deepStrictEqual(MS.ownOnly(undefined), []);
+  assert.deepStrictEqual(MS.ownOnly('B0'), [], 'not a list');
+  const list = [own, other];
+  MS.ownOnly(list);
+  assert.strictEqual(list.length, 2, 'the list itself is left as it was');
+  // With only others' Scouts, noOwnScout of what is left says none.
+  assert.strictEqual(MS.noOwnScout({ observers: MS.ownOnly([other]), own_scouts: 0 }), 'none');
 });
 
 // A test whose promise never settles would let Node exit 0 without a summary.

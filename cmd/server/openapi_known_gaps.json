@@ -10,7 +10,6 @@
     "/api/docs",
     "/api/dropped-packets",
     "/api/healthz",
-    "/api/known-channels",
     "/api/nodes/clock-skew",
     "/api/nodes/resolve",
     "/api/nodes/{pubkey}/battery",

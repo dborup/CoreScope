@@ -5,7 +5,10 @@
  * clock) and guest status and telemetry, sent through an observer that heard
  * the repeater directly (docs/specs/gateway-downlink.md §10). No password is
  * ever sent: the login is blank, so a repeater with a guest password set
- * simply does not answer it.
+ * simply does not answer it. A site admin (the account answer's
+ * gatewaySiteAdmin) gets Ping and Guest status on every repeater, with a
+ * line that says so, and no telemetry or console for one it does not own
+ * (§9, Q10).
  *
  * Server contract (cmd/server/gateway.go):
  *   GET  /api/gateway/observers → {observers: [{id, name, iata, v, state, budget_ms, left_ms, at, usable}], spacing_ms}
@@ -50,6 +53,8 @@
   // The picker's last option, the owner's own route.
   var OWN = 'own';
   var OWN_DETAIL = 'Pick the observer and the repeaters in between below, in order from the observer. Ping and Guest status go along that route.';
+  // A site admin on a repeater it does not own (gateway.siteAdminAccounts).
+  var SITE_ADMIN_TEXT = 'You do not own this repeater. As a site admin you may still ping it and read its guest status through any observer that offers remote access; MeshView logs each send as a site admin\u2019s.';
   // Whether this page can offer an own route: both modules loaded.
   function ownOffered() { return !!(root.OwnRoute && root.OwnRoutePicker && typeof root.OwnRoutePicker.create === 'function'); }
 
@@ -429,22 +434,31 @@
   // with the key the reader picks, details who hears whom per route key
   // (routeDetails), noOwn the gateway's list empty (MS.noOwnScout: 'none'
   // or 'quiet'): the account has no Scout of its own that offers remote
-  // access now (the list has only those).
+  // access now (the list has only those), siteAdmin a site admin on a
+  // repeater it does not own.
   function render(view, cands, spacingMs, pick) {
     pick = pick || {};
     var s = view.section;
     s.textContent = '';
     s.classList.add('nr-section');
     s.appendChild(el('h4', null, 'Remote access'));
-    s.appendChild(el('p', 'nr-hint',
-      'Ping this repeater, or log in as a guest to read its status and sensors, through an observer that hears it, directly or through a repeater in between. ' +
-      'No password is sent, and a guest login writes nothing to the repeater\u2019s flash, unless its admin password is blank: then this page warns you and stops.'));
+    // With no Scout of its own there is nothing to press, so no intro.
+    if (!pick.noOwn) {
+      s.appendChild(el('p', 'nr-hint',
+        'Ping this repeater, or log in as a guest to read its status and sensors, through an observer that hears it, directly or through a repeater in between. ' +
+        'No password is sent, and a guest login writes nothing to the repeater\u2019s flash, unless its admin password is blank: then this page warns you and stops.'));
+    }
+    if (pick.siteAdmin) {
+      var admin = el('p', 'nr-hint', SITE_ADMIN_TEXT);
+      admin.setAttribute('data-testid', 'node-remote-site-admin');
+      s.appendChild(admin);
+    }
     // No Scout of its own: one line, and no picker, since an own route
     // goes through an own observer too.
     if (pick.noOwn) {
       var noOwn = el('p', 'nr-hint text-muted', pick.noOwn === 'quiet' ? MS.OWN_SCOUT_QUIET : MS.NO_OWN_SCOUT + ' To use one, ');
       if (pick.noOwn !== 'quiet') {
-        var link = el('a', null, 'link its node to your account');
+        var link = el('a', 'nr-link', 'link its node to your account');
         link.setAttribute('href', '#/account?tab=links');
         noOwn.appendChild(link);
         noOwn.appendChild(document.createTextNode('.'));
@@ -621,6 +635,7 @@
       status.textContent = text;
       status.setAttribute('data-kind', kind || '');
     }
+    view.say = say;
     function setBusy(busy) {
       select.disabled = busy;
       pingBtn.disabled = busy || !hasRoute();
@@ -631,16 +646,28 @@
     // offered, and the own route's picker may not have one yet.
     setBusy(view.busy);
     // The keys this repeater saved as admins, kept until the owner says its
-    // admin password is set. Outside the results, so a ping keeps it.
+    // admin password is set. Outside the results, so a ping keeps it. A site
+    // admin on a repeater it does not own cannot do the owner's steps (they
+    // need CLI): its warning is for the owner, with no button, so Guest
+    // status stays off for that repeater while the tab keeps the list.
     function showBlankAdmin(keys, fresh) {
       view.blankAdmin = true;
       warnBox.textContent = '';
       warnBox.hidden = false;
+      var owner = !pick.siteAdmin;
       warnBox.appendChild(el('p', null, (fresh ? 'This repeater gave' : 'Earlier in this browser tab, this repeater gave') +
-        ' admin access to a login with no password: its admin password is blank, so anyone in radio range can change its settings. Set an admin password on it.'));
-      warnBox.appendChild(el('p', null, (keys.length === 1 ? 'It saved a throwaway key from this site as an admin. Remove it'
-        : 'It saved ' + keys.length + ' throwaway keys from this site as admins. Remove them') + ' on the repeater with:'));
+        ' admin access to a login with no password: its admin password is blank, so anyone in radio range can change its settings. ' +
+        (owner ? 'Set an admin password on it.' : 'You do not own this repeater: tell its owner to set an admin password on it.')));
+      var saved = keys.length === 1 ? 'It saved a throwaway key from this site as an admin. '
+        : 'It saved ' + keys.length + ' throwaway keys from this site as admins. ';
+      warnBox.appendChild(el('p', null, saved + (owner ? (keys.length === 1 ? 'Remove it' : 'Remove them') + ' on the repeater with:'
+        : 'Its owner can remove ' + (keys.length === 1 ? 'it' : 'them') + ' on the repeater with:')));
       keys.forEach(function (k) { warnBox.appendChild(el('code', 'nr-cmd', 'setperm ' + k + ' 0')); });
+      if (!owner) {
+        warnBox.appendChild(el('p', null, 'Guest status is off for this repeater: each new login would save one more admin key in it. This browser tab keeps the list until you close it.'));
+        setBusy(view.busy);
+        return;
+      }
       warnBox.appendChild(el('p', null, 'Guest status is off here until then: each new page would save one more admin key. This browser tab keeps the list until you close it.'));
       var done = el('button', 'btn btn-secondary nr-btn', 'I have set an admin password');
       done.type = 'button';
@@ -689,6 +716,9 @@
           // option the dropped command went through.
           onDrop: function (reason) { onDrop(reason, select.value); },
           onSent: function () { onSent(select.value); },
+          // The account no longer owns the observer picked: the list is
+          // read again once the command has ended (run).
+          onRefused: function (reason) { if (reason === 'observer_not_owned') view.stale = true; },
         });
       }
       return view.session;
@@ -703,6 +733,10 @@
       }).then(function () {
         view.busy = false;
         setBusy(false);
+        if (view.stale && view.alive && typeof view.reload === 'function') {
+          view.stale = false;
+          view.reload({ text: status.textContent, kind: status.getAttribute('data-kind') || '' });
+        }
       });
     }
     var known = blankAdminKeys(store, view.pubkey);
@@ -761,7 +795,9 @@
   // runs once it shows.
   // routesAsked: the routes call's answer the section asked (a Promise of
   // {status, body}), handed on so the block asks it no second time.
-  function mountTelemetry(view, cands, closed, onShown, routesAsked, noOwn) {
+  // note: {text, kind} the block says at once (its refusal, kept over a
+  // redraw).
+  function mountTelemetry(view, cands, closed, onShown, routesAsked, noOwn, note) {
     var NT = root.NodeTelemetry;
     if (!NT || typeof NT.mount !== 'function') return;
     var host = el('div', 'nt-block');
@@ -793,6 +829,10 @@
       onState: view.onTelemetry,
       closed: closed === true,
       noOwn: noOwn === true,
+      note: note,
+      // Refused because the account no longer owns that observer: the
+      // section is drawn again from a fresh list, the refusal kept.
+      onObserverNotOwned: function (n) { if (typeof view.reload === 'function') view.reload(null, n); },
       onShown: onShown,
       routes: routesAsked ? function () { return routesAsked; } : undefined,
     });
@@ -921,15 +961,21 @@
       mountConsole(view, false);
       show();
     }
+    var siteAdmin = false;
     // boot() gives null while accounts are off or the reader is signed out.
     root.Account.boot().then(function (acc) {
       if (!alive()) return null;
       var verified = !!acc && (acc.links || []).some(function (l) { return l && upper(l.pubkey) === upper(pubkey) && l.tier === 'verified'; });
-      if (!verified) {
+      // A site admin may ping any repeater and read its guest status; its
+      // telemetry and the console stay its owners'.
+      siteAdmin = !verified && !!acc && acc.gatewaySiteAdmin === true;
+      if (!verified && !siteAdmin) {
         whyOnly();
         return null;
       }
       var secure = root.isSecureContext !== false;
+      var cryptoOk = false;
+      view.reload = reload;
       return Promise.all([getJSON('/api/gateway/observers'), secure ? MC.selfTest(root.crypto) : false]).then(function (got) {
         var res = got[0];
         if (!alive()) return;
@@ -943,17 +989,47 @@
           return;
         }
         if (res.status !== 200 || !res.body) return;
-        // The routes through a repeater in between, asked once
-        // the gateway answered: a failed or refused read leaves the direct
-        // ones. The telemetry block gets the same answer.
+        cryptoOk = got[1];
+        return routed(res);
+      });
+      // The routes through a repeater in between, asked once the gateway
+      // answered: a failed or refused read leaves the direct ones. The
+      // telemetry block gets the same answer. Then the section is drawn.
+      function routed(res, note, telNote) {
         var routesAsked = getJSON('/api/gateway/routes/' + encodeURIComponent(pubkey.toLowerCase())).catch(function () { return { status: 0, body: null }; });
         return routesAsked.then(function (rr) {
           if (!alive()) return;
           var routes = rr && rr.status === 200 && rr.body && Array.isArray(rr.body.routes) ? rr.body.routes : [];
-          drawn(res, got[1], routes, routesAsked);
+          if (note || telNote) unmount();
+          drawn(res, cryptoOk, routes, routesAsked, telNote);
+          if (note && note.text && typeof view.say === 'function') view.say(note.text, note.kind);
         });
-      });
-      function drawn(res, cryptoOk, routes, routesAsked) {
+      }
+      // What a redraw replaces: the session (its key with it), the
+      // telemetry block and the own-route picker.
+      function unmount() {
+        if (view.session) view.session.destroy();
+        view.session = null;
+        if (view.telemetry) view.telemetry.destroy();
+        view.telemetry = null;
+        if (view.own && typeof view.own.destroy === 'function') view.own.destroy();
+        view.own = null;
+        view.say = null;
+      }
+      // Drawn again from a fresh read of the observers, after CoreScope
+      // said the account no longer owns the observer a command or the
+      // telemetry block went through (observer_not_owned): the pickers
+      // then offer only what it may use now. note is said again in the
+      // section, telNote in the telemetry block. One at a time.
+      function reload(note, telNote) {
+        if (view.reloading || !alive()) return;
+        view.reloading = true;
+        getJSON('/api/gateway/observers').then(function (res) {
+          if (!alive() || res.status !== 200 || !res.body) return null;
+          return routed(res, note || { text: '' }, telNote);
+        }).catch(function () { /* the section stays as it was */ }).then(function () { view.reloading = false; });
+      }
+      function drawn(res, cryptoOk, routes, routesAsked, telNote) {
         var cands = MS.candidates(res.body.observers, opts.directObservers, routes);
         var noOwn = MS.noOwnScout(res.body);
         if (!cryptoOk) {
@@ -964,10 +1040,15 @@
             : 'This browser cannot do the encryption remote access needs (Ed25519 and X25519 in WebCrypto). A current Chrome, Edge, Firefox or Safari can.'));
         } else {
           render(view, cands, Math.max(0, num(res.body.spacing_ms) || 0),
-            { route: opts.route, onRoute: opts.onRoute, details: routeDetails(routes), noOwn: noOwn });
+            { route: opts.route, onRoute: opts.onRoute, details: routeDetails(routes), noOwn: noOwn, siteAdmin: siteAdmin });
         }
-        mountConsole(view, true);
-        mountTelemetry(view, cands, false, undefined, routesAsked, noOwn !== '');
+        mountConsole(view, !siteAdmin);
+        // Telemetry goes only through the account's own Scouts: those a
+        // site admin is offered as such carry Ping and Guest status only.
+        // node-telemetry.js leaves them out of its routes and hops too.
+        var ownObs = MS.ownOnly(res.body.observers);
+        if (!siteAdmin) mountTelemetry(view, MS.candidates(ownObs, opts.directObservers, routes), false, undefined, routesAsked,
+          MS.noOwnScout({ observers: ownObs, own_scouts: res.body.own_scouts }) !== '', telNote);
         show();
       }
     }).catch(function () { /* no section */ });

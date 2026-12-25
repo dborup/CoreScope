@@ -220,6 +220,9 @@ type Server struct {
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
 	// when nil the /api/known-channels endpoint returns an empty snapshot.
 	knownChannels *knownChannelsCache
+	// meshguide is the meshguide chat list (#1326 M3); nil when
+	// meshguideChatsPath is unset.
+	meshguide *meshguideSource
 
 	// Ping-score highscore/leaderboard cache, refreshed by
 	// StartPingScoresRecomputer (see ping_scores.go).
@@ -476,6 +479,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-area/nodes", s.handleAnalyticsDagiAreaNodes).Methods("GET") // #1230
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET")          // #1002 M2
 	r.HandleFunc("/api/analytics/dagi-links", s.handleAnalyticsDagiLinks).Methods("GET")          // #1036 M1
+	r.HandleFunc("/api/analytics/dagi-links/cuts", s.handleAnalyticsDagiCuts).Methods("GET")      // #1036 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET")         // #1017 M7
 	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")             // #1114 M1
@@ -587,6 +591,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/{pubkey}/neighbors", s.handleNodeNeighbors).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/requests", s.handleNodeRequests).Methods("GET")
 	r.HandleFunc("/api/analytics/requests", s.handleRequestAnalytics).Methods("GET") // #1548
+	// #1645: 404 (as an unknown API path) unless automaticSenders.enabled.
+	r.HandleFunc("/api/analytics/automatic-senders", s.handleAutomaticSenders).Methods("GET")
 	// #811 M3: the node share card; 404 unless share.nodes.enabled.
 	r.HandleFunc("/api/nodes/{pubkey}/card.png", s.handleNodeCard).Methods("GET")
 	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET")        // #1030 M2

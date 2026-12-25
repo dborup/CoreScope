@@ -634,6 +634,44 @@
     "listRequestersFromPerDay": 100,
     "_comment": "#1335: public GET /api/nodes/{pubkey}/requests for repeaters, room servers and sensors. One count per first key byte over windowDays (1-14), independent of exitNodeHint. A sender byte needs at least listRequestersFromPerDay REQs per day (non-negative) and a login to this destination byte to show a visible node name. Otherwise only the prefix and count appear. Invalid values use the defaults shown. Restart the server after changing these settings."
   },
+  "automaticSenders": {
+    "enabled": false,
+    "excludeChannels": ["#wardriving"],
+    "windowDays": 7,
+    "maxEntries": 500,
+    "mergeGapHours": 6,
+    "eventTime": "median",
+    "rule": {
+      "minPeriod": "1m",
+      "maxPeriod": "1h",
+      "burstGap": "15s",
+      "jitterAbs": "10s",
+      "jitterRel": 0.02,
+      "maxMissing": 2,
+      "minPulses": 8,
+      "historyLen": 32,
+      "minCoverage": 0.6,
+      "maxJitterFraction": 0.5,
+      "maxChance": 0.01,
+      "endAfterMissedPulses": 3,
+      "endAfterQuiet": "60m"
+    },
+    "limits": {
+      "maxKeys": 20000,
+      "stateTtl": "48h",
+      "dedupHorizon": "6h",
+      "maxDedupIds": 200000,
+      "reorderDelay": "60s",
+      "maxReorderBuffer": 4096,
+      "settle": "30s",
+      "maxPendingTx": 10000,
+      "maxObsPerTx": 512,
+      "finalizedHorizon": "6h",
+      "maxFinalizedIds": 200000,
+      "queue": 65536
+    },
+    "_comment": "#1645: GET /api/analytics/automatic-senders lists channel messages (GRP_TXT) that arrive at a steady rhythm, found by the #474 round-3 periodic rule (the rule values shown are that validated round; do not tune them without a new blind round). Off by default: no worker, no queue, no memory, and the endpoint answers like an unknown API path. The rule runs in server memory on live traffic and is rebuilt from the packet store after a restart (nothing is persisted). An observer whose clock runs further ahead than limits.settle (default 30 s) can give an entry another 'id' and 'since' after a restart, and past limits.reorderDelay (default 60 s) one message less. excludeChannels: \"#name\" or two hex digits; a name is hashed to its 1-byte channel hash, so one entry also excludes about 1 in 256 other channels. windowDays (1-14, also capped by what the store holds): how long a stopped entry stays. maxEntries (1-5000). mergeGapHours (0-48): a restart of the same key within this joins its entry. eventTime: median (default) or earliest observation time of a transmission. rule durations are Go durations (\"1m\", \"60m\"). limits bound every map; when one cuts evidence the answer says coverageReduced. maxObsPerTx (default 512) is the observations kept per message: one message on a busy mesh is heard 200 times and more. An unusable member logs one warning and keeps its default; values that together do not form a valid detector reset rule and limits to the defaults. A steady rhythm is not proof of anything: weather and ping bots are listed too. Requires a server restart."
+  },
   "exitNodeHint": {
     "enabled": true,
     "windowDays": 7,
@@ -815,6 +853,8 @@
   "knownChannelsUrl": "",
   "knownChannelsRefreshMs": 86400000,
   "_comment_knownChannels": "Issue #1323. OPT-IN community-maintained hashtag-channels catalogue. Empty string (default) = DISABLED: no background HTTP fetch is started and GET /api/known-channels returns an empty snapshot. To enable, set knownChannelsUrl to a pinned-SHA URL such as \"https://raw.githubusercontent.com/marcelverdult/meshcore-channels/072bc25b6fc983aa2aa7e9d399a97a5f4899ea71/channels-by-country.json\". The URL should point at the channels-by-country.json shape: {generated_at, license, countries:{cc:[{channel,description,key?}]}}. Always pin to a specific commit SHA (not the moving 'main' branch) so a hostile or compromised future upstream commit cannot be silently fetched by your deployment; periodically bump the pin after reviewing upstream diffs. Fetched in the background every knownChannelsRefreshMs (default 86400000 = 24h). Stored in-memory only — no DB, no disk cache. Surfaced over GET /api/known-channels?region=XX. Cache is fail-soft: a failed refresh keeps the last-known snapshot in place. No credentials are sent.",
+  "meshguideChatsPath": "",
+  "_comment_meshguideChatsPath": "Issue #1326. OPTIONAL channel suggestions from meshguide.dk's public chat list. Empty string (default) = OFF: no file is read, nothing runs in the background and GET /api/known-channels answers exactly as without it. Set it to the path of a copy of https://meshguide.dk/api/chats.json that YOUR OWN nightly job keeps up to date; this server never fetches it. The copy must be meshguide's file unchanged, shape {\"chats\":[{\"key\",\"name\",\"scope\",\"localChat\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[lon,lat]}}]}. RENAME RULE: the job writes the download to a temporary file in the same directory and renames it over the old one, so the server never sees a half-written file (as a second guard it reads no file changed less than 5 s ago). A RELATIVE path resolves against the directory holding THIS config.json, like hashRegionsPath. The server checks the file's modification time and size every 10 minutes (of the target, if the path is a symlink; a symlink pointed at another file of the same time and size is not noticed, so rename a new file over the path instead). Only the hand-made rows are suggested: a row named #dk followed by 1 to 4 digits is one of meshguide's generated postnummer rooms and is left out. Every row is checked (name ^#[a-z0-9-]{1,31}$, place at most 40 characters with no control or format character, scope ^[a-z0-9-]{0,31}$, a position in Denmark, at most 200 rows kept) and a bad row is dropped and counted. A file over 1 MB, not in this shape, empty, over 1000 rows, mostly bad rows, or keeping fewer than half the rows of the last good version is refused and the last good list stays (a restart takes any valid file); GET /api/known-channels reports the state under meshguide. The file's key field is meshguide's id, never a channel key: only the key derived from a public #name is ever used. Channels hidden by a revoked proposal are never suggested.",
   "batteryThresholds": {
     "lowMv": 3300,
     "criticalMv": 3000,
