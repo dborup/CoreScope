@@ -141,7 +141,7 @@ const flat = s => s.replace(/\s+/g, ' ');
   try {
     for (const [width, height] of [[1280, 800], [375, 560]]) {
       for (const theme of ['light', 'dark']) {
-        await check(`${width}x${height} ${theme}: cold taps, one row per channel and first repeater, runs, one request`, async (page, calls) => {
+        await check(`${width}x${height} ${theme}: cold taps, one row per sender or channel and first repeater, runs, one request`, async (page, calls) => {
           await openAnalytics(page);
           await page.waitForSelector('#analyticsTabs [data-tab="automatic-senders"]:not([hidden])');
           await tap(page, '#analyticsTabs [data-tab="automatic-senders"]');
@@ -159,7 +159,7 @@ const flat = s => s.replace(/\s+/g, ' ');
           const ee = flat(await root.locator(`tr.as-row[data-id="${ID(5)}"]`).innerText());
           for (const t of ['hash EE', 'F9EA5E', '59 min', '75', 'in 5 runs', 'running, 1 break']) assert(ee.includes(t), 'missing ' + t + ' in ' + ee);
           const wx = flat(await root.locator(`tr.as-row[data-id="${ID(9)}"]`).innerText());
-          for (const t of ['#weather', 'RPT-Hill', '(68CE)', '30 min']) assert(wx.includes(t), 'missing ' + t + ' in ' + wx);
+          for (const t of ['#weather', 'from WX-Station', 'RPT-Hill', '(68CE)', '30 min']) assert(wx.includes(t), 'missing ' + t + ' in ' + wx);
           assert(flat(await root.locator(`tr.as-row[data-id="${ID(7)}"]`).innerText()).includes('heard directly'));
           assert.equal(await root.locator(`a[href="#/nodes/${key('68', 'ce')}"]`).count(), 1);
           assert(!/\bbot\b/i.test(flat(await root.locator('table').innerText())), 'a row calls its sender a bot');

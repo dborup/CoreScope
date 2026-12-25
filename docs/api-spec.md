@@ -3971,6 +3971,8 @@ belongs to the stream of that sender name on its channel (#1794), whichever
 repeater relayed it first; any other message belongs to the stream of its
 channel hash byte, route class and first repeater prefix as heard, and one
 heard directly (no path) to its own. Each message belongs to one stream. A
+message decrypted only later (a channel key added since) keeps its stream
+until a restart rebuilds the list, so a rebuilt list can differ there. A
 steady rhythm is not proof of anything: weather and ping bots are listed too. No query parameters; the region, area and time filters do not
 apply. `503` on a metadata error.
 

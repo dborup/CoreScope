@@ -120,10 +120,12 @@ func (h Hop) encode() string {
 	return fmt.Sprintf("%d:%s", h.w, hex.EncodeToString(h.b[:h.w]))
 }
 
-// Origin is an optional, opaque sender identity a caller can attach to an
+// Origin is an optional sender identity a caller can attach to an
 // event when it knows who sent the transmission (for CoreScope: the first 8
 // bytes of SHA-256 of the sender name of a channel message it decrypted).
-// The library only compares it for equality; it never learns a name. The
+// The library only compares it for equality; it never learns a name. It is
+// no secret: the hash has no salt, so that a restart gives the same key, and
+// whoever guesses a name can confirm it. The
 // zero Origin means "unknown sender". See StreamKeyOf for what it changes.
 type Origin [8]byte
 

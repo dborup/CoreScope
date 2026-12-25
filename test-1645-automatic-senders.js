@@ -141,7 +141,7 @@ const DATA = {
 console.log('\n=== #1645 M2: Automatic senders ===');
 
 // ---- 1. grouping ----
-test('one row per channel and first repeater, newest run leads', () => {
+test('one row per stream (here a channel and first repeater), newest run leads', () => {
   const g = AS.groupEntries(DATA.entries);
   eq(g.map(x => x.head.id), [ID(5), ID(9), ID(7), ID(8)], 'running rows first, then by last seen');
   const ee = g[0];
@@ -372,6 +372,24 @@ test('F1: a flood and a scoped sender on one channel and first repeater are two 
   eq(g.map(x => x.runs.length), [1, 1]);
   // An older server sends no routeClass: the runs still group.
   eq(AS.groupEntries([entry({ id: ID(1) }), entry({ id: ID(2) })]).length, 1);
+});
+test('#1799 review F3: a row says its one sender name under the channel; none without a name or with several', async () => {
+  const st = await renderWith(withEntries([
+    entry({ id: ID(1), running: true, channelName: '#bots', senders: [{ name: '\u202EOne<b>', messages: 9 }] }),
+    entry({ id: ID(2), groupId: ID(2), channelName: '#bots', senders: [{ name: 'Two', messages: 9 }], lastSeen: T(9) }),
+    entry({ id: ID(3), channelHash: '7F', firstHop: '0101', senders: [{ name: 'A', messages: 5 }, { name: 'B', messages: 4 }], lastSeen: T(8) }),
+    entry({ id: ID(4), channelHash: '33', lastSeen: T(7) }),
+  ]));
+  const rows = st.el.byClass('as-row');
+  eq(rows.map(r => r.byClass('as-from').map(f => f.textContent)), [['from One<b>'], ['from Two'], [], []]);
+  eq(rows[0].byClass('as-from')[0].byTag('bdi').length, 1);
+  const label = i => rows[i].byClass('as-toggle')[0].getAttribute('aria-label');
+  eq(label(0), 'Show details and runs of \u2068#bots\u2069 from \u2068One<b>\u2069');
+  eq(label(3), 'Show details and runs of \u2068hash 33\u2069');
+});
+test('#1799 review F1: the rule text says what a shared or a changed name does', () => {
+  const t = AS.ruleText(DATA.rule);
+  assert.ok(/same name on one channel count as one/.test(t) && /changes its name starts a new row/.test(t), t);
 });
 test('F1: "scoped" in plain words for tflood and tdirect, "route unclear" for mixed and unknown (#1735 R1), nothing otherwise', () => {
   eq(['tflood', 'tdirect', 'flood', 'direct', 'mixed', 'unknown', undefined, 'TFLOOD'].map(rc => AS.routeText(entry({ routeClass: rc }))),
