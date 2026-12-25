@@ -142,6 +142,7 @@ run test-analytics-foreign-traffic-tab.js
 run test-scope-audit.js
 run test-1370-scope-audit-evidence.js
 run test-issue-1045-message-hash-scope.js
+run test-issue-1764-hygiene-view.js
 run test-1455-scope-audit-background.js
 run test-1469-scope-transport-background.js
 run test-analytics-nodes-without-scope.js
@@ -219,6 +220,7 @@ run test-1018-companion-link.js
 run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
 run test-1617-account-rows.js
+run test-1762-account-page.js
 run test-1129-companions.js
 run test-1170-passkeys.js
 run test-1170-account-a11y.js
@@ -275,6 +277,7 @@ run test-issue-790-profile-compact.js
 run test-issue-721-move-endpoints.js
 run test-issue-727-share-link.js
 run test-issue-811-node-share-handoff.js
+run test-issue-1770-short-link-card.js
 run test-issue-812-packet-share-handoff.js
 run test-issue-812-viewpath-share-handoff.js
 run test-issue-1030-m1-area-share-handoff.js
@@ -435,6 +438,7 @@ run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
 run test-analytics-dagi-links.js
+run test-analytics-dagi-traffic.js
 run test-issue-1037-dagi-power.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js

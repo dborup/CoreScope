@@ -339,3 +339,42 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
   box-shadow: 0 4px 12px var(--shadow);
 }
 .fav-notice[hidden] { display: none; }
+/* #1762 — the account page: who is signed in with Sign out on one line,
+ * "You own", "You follow", then the settings as short rows that open
+ * (<details>), each with its state on the right when closed. */
+.acct-top { display: flex; align-items: flex-start; gap: 12px; }
+.acct-top-text { flex: 1 1 auto; min-width: 0; }
+.acct-top-text h1 { margin-bottom: 2px; }
+.acct-who { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.acct-top .acct-signout { flex: none; }
+.acct-follow-total { font-size: 13px; margin: 6px 0 0; }
+.acct-settings { margin-top: 16px; border-top: 1px solid var(--border); }
+.acct-set { border-bottom: 1px solid var(--border); }
+.acct-set-sum {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 4px 0;
+  cursor: pointer;
+  list-style: none;
+  font-size: 15px;
+  -webkit-tap-highlight-color: transparent;
+}
+.acct-set-sum::-webkit-details-marker { display: none; }
+.acct-set-sum::marker { content: ''; }
+.acct-set-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.acct-set-icon { flex: none; color: var(--text-muted); }
+.acct-set-title { flex: 1 1 auto; min-width: 0; font-weight: 600; }
+.acct-set-state { flex: 0 1 auto; min-width: 0; font-size: 13px; color: var(--text-muted); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+.acct-set-attn { flex: none; }
+.acct-set[open] > .acct-set-sum .acct-chevron { transform: rotate(180deg); }
+.acct-set-body { padding: 0 0 12px; }
+.acct-set-body > :first-child { margin-top: 0; }
+.acct-set-body .acct-danger-zone { margin-top: 0; padding-top: 0; border-top: 0; }
+/* Review N4: the notices in their row: no second line and strip under the
+ * summary, and no room kept for a status line with nothing to say (it
+ * stays in the page, so what it says later is still read out). */
+.acct-notices-host > .acct-section { margin-top: 0; padding-top: 0; border-top: 0; }
+.acct-notices-host .acct-notices { margin-top: 0; }
+.acct-notices-host .acct-status:empty { min-height: 0; margin: 0; }

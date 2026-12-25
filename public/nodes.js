@@ -1617,10 +1617,11 @@
 
       // Copy short URL — issue #772. Uses an 8-char pubkey prefix; the
       // backend resolves it to the canonical pubkey when unambiguous.
-      const shortUrl = window.NodeShare.shortURL(location, n.public_key);
+      // #1770: a /p?node= prefix link with a card under Copy URL's rule,
+      // read at copy time.
       document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
         const btn = document.getElementById('copyShortUrlBtn');
-        window.copyToClipboard(shortUrl, () => {
+        window.copyToClipboard(window.NodeShare.shortCopyURL(n.public_key, n.role), () => {
           btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
           setTimeout(() => btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL', 2000);
         });

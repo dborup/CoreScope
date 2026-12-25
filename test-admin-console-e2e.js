@@ -1874,12 +1874,17 @@ async function main() {
         lis.map((li) => [li.textContent, li.getAttribute('data-flag')]));
       const summary = (pk) => block(pk).locator('[data-testid="account-admin-keys-summary"]').textContent();
       const noSideways = () => main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
-      const cardsShown = async () => {
-        await block(hill).waitFor();
+      // first: right after the goto to ?tab=links&node=<Hill>, whose address
+      // opens Hill's row, so its block is seen (review F5a). #1762: an
+      // opened row is put in the address, so after Valley was opened a
+      // reload opens Valley's row, not Hill's; openBlock opens a closed
+      // row itself.
+      const cardsShown = async (first) => {
+        await block(hill).waitFor({ state: first ? 'visible' : 'attached' });
         await shown(main);
       };
       await main.goto(base + '/#/account?tab=links&node=' + hill);
-      await cardsShown();
+      await cardsShown(true);
       assert.deepStrictEqual([await block(hill).count(), await block(valley).count(), await block(selfOnly).count()], [1, 1, 0],
         'verified repeaters only: none on the self-reported link');
       assert.strictEqual(await block(hill).evaluate((d) => d.open), false, 'closed');

@@ -16,7 +16,8 @@
  * Asserts:
  *   1. 1440: Nodes → search → a repeater's row opens the side pane, whose
  *      Copy URL hands out /p?node=<pk>; Details → the node page's Copy URL
- *      hands out the same link; Copy short URL stays a #/nodes/ prefix link;
+ *      hands out the same link; Copy short URL hands out /p?node=<prefix>
+ *      (#1770, test-issue-1770-short-link-card-e2e.js);
  *      a companion (no card) gets the plain #/nodes/<pk> link in both places;
  *   2. 1440: the customizer's Display tab shows Share previews with the
  *      switch; turned off by a click, Copy URL hands out the plain link
@@ -256,8 +257,8 @@ async function main() {
         assert.equal(await copyWith(page, '#copyUrlBtn', false), SHARE);
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '811-m4-node-page-1440.png') });
       });
-      await step('1440: Copy short URL stays the #/nodes/<prefix> link', async () => {
-        assert.equal(await copyWith(page, '#copyShortUrlBtn', false), BASE + '/#/nodes/' + REPEATER.slice(0, 8));
+      await step('1440: Copy short URL hands out the /p?node=<prefix> link (#1770)', async () => {
+        assert.equal(await copyWith(page, '#copyShortUrlBtn', false), BASE + '/p?node=' + REPEATER.slice(0, 8));
       });
       await page.goto(BASE + '/');
       await step('1440: a companion gets the plain link, in the side pane and on its page', async () => {
