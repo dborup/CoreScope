@@ -23,7 +23,9 @@ package main
 // Hops are named by the propagation resolver (propResolver.resolveRelay):
 // only a 2- or 3-byte hash that fits exactly one relay-capable node is
 // named. A 1-byte hash is never named. Unnamed hops are kept as their own
-// rows ("?AB12") and never flagged.
+// rows ("?AB12") and never flagged. The observer's own hop (an echo of its
+// own forward) is dropped wherever it stands; in the middle of a path that
+// joins its two neighbours by an edge that was not heard as one link.
 //
 // Node mode (M2, GET /api/nodes/{pubkey}/relays, opt.fromAnchor): the copies
 // are those of packets the node sent (its adverts) or relayed. Only the hops
