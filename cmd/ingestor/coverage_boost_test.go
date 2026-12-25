@@ -980,7 +980,7 @@ func TestHandleMessageRawLowercaseScore(t *testing.T) {
 	store, source := newTestContext(t)
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
-	payload := []byte(`{"raw":"` + rawHex + `","score":3.5}`)
+	payload := []byte(`{"raw":"` + rawHex + `","score":35}`)
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
 	handleMessage(store, "test", source, msg, nil, nil, &Config{})
 
@@ -988,8 +988,28 @@ func TestHandleMessageRawLowercaseScore(t *testing.T) {
 	if err := store.db.QueryRow("SELECT score FROM observations LIMIT 1").Scan(&score); err != nil {
 		t.Fatal(err)
 	}
-	if score == nil || *score != 3.5 {
-		t.Errorf("score=%v, want 3.5", score)
+	if score == nil || *score != 35 {
+		t.Errorf("score=%v, want 35", score)
+	}
+}
+
+// #1742: a score with decimals is not one the firmware reports; the
+// observation is stored, without a score.
+func TestHandleMessageRawFractionalScore1742(t *testing.T) {
+	store, source := newTestContext(t)
+
+	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
+	payload := []byte(`{"raw":"` + rawHex + `","score":3.5}`)
+	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
+	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+
+	var n int
+	var score *float64
+	if err := store.db.QueryRow("SELECT COUNT(*), MAX(score) FROM observations").Scan(&n, &score); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || score != nil {
+		t.Errorf("%d observations, score=%v; want 1, no score", n, score)
 	}
 }
 

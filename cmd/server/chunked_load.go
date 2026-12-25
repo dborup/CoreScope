@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/meshcore-analyzer/dbconfig"
+	"github.com/meshcore-analyzer/lora"
 )
 
 // dbLoadConfig is the server-package alias for dbconfig.LoadConfig (#1009).
@@ -665,7 +666,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 	var obsRawHex sql.NullString
 	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
@@ -763,7 +764,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 				sharedStrs:     om.shared,
 				SNR:            obsSNR(snr, rssi, direction.String),
 				RSSI:           obsRSSI(rssi, direction.String),
-				Score:          nullIntPtr(score),
+				Score:          score.Ptr(),
 				PathJSON:       obsPJ,
 				// obs.RawHex deliberately NOT stored: it duplicates the parent
 				// tx.RawHex (same content hash ⇒ same frame) and enrichObs falls
