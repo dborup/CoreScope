@@ -7,9 +7,9 @@
  *
  * Kinds, in the server's order: links (carried the most traffic between
  * two regioner or landsdele), hub (highest bridge score in its kommune),
- * busiest (relayed the most in its kommune), depends (others have their
- * only known link through it). Wording (#1780): "busiest", never "best";
- * "known link"; depends is a responsibility, not a prize, so it is drawn
+ * busiest (most packets passed on by another repeater, in its kommune),
+ * depends (others have their only known link through it). Wording (#1780):
+ * "busiest", never "best"; "known link"; depends is a responsibility, not a prize, so it is drawn
  * like the others, neither green nor red.
  *
  * The answer (review F3, F6, F7):
@@ -115,7 +115,7 @@
         return 'More of the mesh’s shortest routes go through this repeater than through any other in ' + nameOf(b.area) +
           ' (bridge score ' + ((Number(b.score) || 0) * 100).toFixed(1) + '%).';
       case 'busiest':
-        return 'Relayed ' + num(b.relayed) + ' packets in the last 24 hours. No other repeater shown in ' + nameOf(b.area) +
+        return num(b.passedOn) + ' of the packets it repeated in the last 24 hours were passed on by another repeater. No other repeater shown in ' + nameOf(b.area) +
           ' has been clearly busier.';
       case 'depends': {
         var n = Number(b.cutOff) || 0;

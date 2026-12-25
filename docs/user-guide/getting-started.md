@@ -66,7 +66,7 @@ The answer shows the area's name and population, then:
 - **Observers heard**: the area's observers that heard something in the last 24 hours, out of all of them.
 - **Heard, 24 h** and **Relayed, 24 h**: the transmissions heard in the area, and relayed by its nodes, in the last 24 hours.
 
-The answer also lists the busiest repeaters and notes what the area is missing, such as "No observer here yet".
+The answer also lists the busiest repeaters, by packets another repeater passed on in the last 24 hours, and notes what the area is missing, such as "No observer here yet".
 
 On a site that suggests channels (the same suggestions as on the **Channels** page), the answer also shows **Channels here**, above the links: the channels for that area, town channels first, then regional ones, at most 8, each with its place, scope and how much it was used. **+ Add** opens the channel on the **Channels** page and adds it to your channels. **Whole country:** lists the national channels; tap a name to see its use and **+ Add**. A channel you already have reads **Added**. **All channels for …** opens the **Channels** page with that area's channels first.
 

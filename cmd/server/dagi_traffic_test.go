@@ -408,7 +408,8 @@ func TestAreaTrafficWalkHoldsNoStoreLock(t *testing.T) {
 		store.packets = append(store.packets, &StoreTx{ID: i + 1, RouteType: &rt,
 			Observations: []*StoreObs{{PathJSON: trPath("bb02", "cc03")}}})
 	}
-	in := trInput(t, trNodes(), store.copyAreaTrafficTxs())
+	txs, _ := store.copyAreaTrafficTxs(time.Time{})
+	in := trInput(t, trNodes(), txs)
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() { // ingest: appends under the write lock while the walk runs
@@ -631,7 +632,7 @@ func TestAreaTrafficLoopRetriesUntilFirstBuild(t *testing.T) {
 		return areaTrafficNotReady
 	}
 	stop := make(chan struct{})
-	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, stop)
+	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, nil, stop)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		mu.Lock()
@@ -664,7 +665,7 @@ func TestAreaTrafficLoopWaitsAfterPanic(t *testing.T) {
 		return areaTrafficFailed
 	}
 	stop := make(chan struct{})
-	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, stop)
+	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, nil, stop)
 	time.Sleep(60 * time.Millisecond) // a dozen retries' worth: none may come
 	close(stop)
 	mu.Lock()
@@ -721,7 +722,7 @@ func TestAreaTrafficStoreCopy(t *testing.T) {
 		tx.Observations = []*StoreObs{{PathJSON: trPath("bb02", "cc03")}}
 		store.packets = append(store.packets, tx)
 	}
-	txs := store.copyAreaTrafficTxs()
+	txs, _ := store.copyAreaTrafficTxs(time.Time{})
 	if len(txs) != 3 || len(txs[0].observations) != 1 || !txs[0].route.hasRouteType || txs[0].route.routeType != RouteFlood {
 		t.Fatalf("copy = %+v", txs)
 	}
@@ -882,6 +883,6 @@ func BenchmarkAreaTrafficStoreCopy(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.copyAreaTrafficTxs()
+		store.copyAreaTrafficTxs(time.Time{})
 	}
 }

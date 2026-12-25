@@ -146,8 +146,8 @@ function answer() {
     const { ctx, page, areaReqs } = await cold({ width: 375, height: 560 }, true, 'light');
     const fixtureNode = (await (await page.request.get(BASE + '/api/nodes?limit=1&role=repeater')).json()).nodes[0];
     const body = answer();
-    body.busiestRepeaters = [{ publicKey: fixtureNode.public_key, name: fixtureNode.name || 'repeater', relayed: 1204 },
-      { publicKey: 'cd'.repeat(32), name: 'Second repeater', relayed: 980 }];
+    body.busiestRepeaters = [{ publicKey: fixtureNode.public_key, name: fixtureNode.name || 'repeater', relayed: 1204, passedOn: 1100 },
+      { publicKey: 'cd'.repeat(32), name: 'Second repeater', relayed: 980, passedOn: 870 }];
     await ctx.route(/\/api\/analytics\/dagi-area\?/, (route) => route.fulfill({ json: body }));
     // #1002 M2: the comparison under the card comes from the same pass, so
     // its national totals are the overview's.

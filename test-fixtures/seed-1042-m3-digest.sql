@@ -5,8 +5,8 @@
 -- (71, 72, 74, 75, 76, 7c, 7e, 82, 83, 85).
 --
 -- Østjylland (landsdel 218546, around Aarhus):
---   71.. E2E Aarhus Busy One    repeater, new 1 day ago, relays 4 packets
---   72.. E2E Aarhus Busy Two    repeater, relays 3 packets
+--   71.. E2E Aarhus Busy One    repeater, new 1 day ago, relays 4 packets, all passed on
+--   72.. E2E Aarhus Busy Two    repeater, relays 4 packets, 3 passed on
 --   74.. E2E Aarhus Quiet Rptr  repeater, last heard 4 days ago (silent 1 day ago)
 --   75.. E2E Aarhus Quiet Room  room, last heard 3.5 days ago (silent 12 h ago)
 --   76.. E2E Aarhus Phone       companion, last heard 2 days ago (counted only)
@@ -52,21 +52,24 @@ INSERT INTO node_changes (public_key, change_type, old_value, new_value, detecte
   ('8510420300000000000000000000000000000000000000000000000000000015', 'role', 'companion', 'repeater',
    strftime('%Y-%m-%dT%H:%M:%SZ','now','-6 days'));
 
--- Three channel packets relayed 71 -> 72 and one more relayed by 71 alone, in
--- the last hour (the DAGI pass's busiest list covers 24 h). Header 0x15:
--- flood GRP_TXT; the path byte gives the hop count, 1-byte hashes.
+-- Three channel packets relayed 71 -> 72 -> an unknown repeater and one more
+-- relayed 71 -> 72, in the last hour (the DAGI pass's busiest list covers
+-- 24 h). Header 0x15: flood GRP_TXT; path byte 0x43 / 0x42 is 3 / 2 hops of
+-- 2-byte hashes (#1782: the busiest list counts a packet for a repeater only
+-- when another hop follows it on a 2- or 3-byte path, so 71 has 4 passed
+-- on and 72 has 3; e2e0 fits no node, so it is a hop nobody is named for).
 INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, channel_hash)
-  SELECT '15027172aabb' || printf('%02x', n) || '00112233445566778899', lower(hex(randomblob(8))),
+  SELECT '154371107210e2e0aabb' || printf('%02x', n) || '00112233445566778899', lower(hex(randomblob(8))),
          strftime('%Y-%m-%dT%H:%M:%SZ','now','-' || n || ' minutes'), 1, 5, 0,
          '{"type":"CHAN","channel":"#test","text":"e2e 1042 m3 ' || n || '"}', '#test'
   FROM (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3);
 INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp, resolved_path)
-  SELECT id, 1, 'rx', 6.5, -93, 0, '["71","72"]', CAST(strftime('%s','now') AS INTEGER) - 60,
-         '["7110420300000000000000000000000000000000000000000000000000000001","7210420300000000000000000000000000000000000000000000000000000002"]'
-  FROM transmissions WHERE raw_hex LIKE '15027172aabb%';
+  SELECT id, 1, 'rx', 6.5, -93, 0, '["7110","7210","e2e0"]', CAST(strftime('%s','now') AS INTEGER) - 60,
+         '["7110420300000000000000000000000000000000000000000000000000000001","7210420300000000000000000000000000000000000000000000000000000002",null]'
+  FROM transmissions WHERE raw_hex LIKE '154371107210e2e0aabb%';
 INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, channel_hash)
-  VALUES ('150171aabbff00112233445566778899', lower(hex(randomblob(8))), strftime('%Y-%m-%dT%H:%M:%SZ','now','-5 minutes'), 1, 5, 0,
+  VALUES ('154271107210aabbff00112233445566778899', lower(hex(randomblob(8))), strftime('%Y-%m-%dT%H:%M:%SZ','now','-5 minutes'), 1, 5, 0,
           '{"type":"CHAN","channel":"#test","text":"e2e 1042 m3 solo"}', '#test');
 INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp, resolved_path)
-  VALUES (last_insert_rowid(), 1, 'rx', 6.0, -95, 0, '["71"]', CAST(strftime('%s','now') AS INTEGER) - 300,
-          '["7110420300000000000000000000000000000000000000000000000000000001"]');
+  VALUES (last_insert_rowid(), 1, 'rx', 6.0, -95, 0, '["7110","7210"]', CAST(strftime('%s','now') AS INTEGER) - 300,
+          '["7110420300000000000000000000000000000000000000000000000000000001","7210420300000000000000000000000000000000000000000000000000000002"]');

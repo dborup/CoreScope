@@ -71,7 +71,7 @@ A repeater can also have **badges** that say what it means for the mesh around i
 
 - **Links Nordjylland and Midtjylland**: of the packets that crossed between two regions (or two landsdele), this repeater carried the most. The sentence gives its share and the period counted. Only pairs with at least 100 packets count.
 - **Main hub in Aalborg**: more of the mesh's shortest routes go through it than through any other repeater in its kommune, clearly ahead of the next one.
-- **Busiest in Aalborg**: it relayed the most packets in its kommune in the last 24 hours (at least 50, in a kommune with at least 3 active repeaters).
+- **Busiest in Aalborg**: it had the most packets passed on by another repeater in its kommune in the last 24 hours (at least 50, in a kommune with at least 3 active repeaters).
 - **41 repeaters depend on it**: those repeaters have their only known link to the rest of the mesh through this one. That is not a prize: a second path would help there.
 
 Badges follow the measured traffic and need no owner link. They change slowly: the holder of Busiest or Main hub keeps it until another repeater is clearly ahead. After a server restart, Busiest and Main hub stay away until the server has loaded all its packets and counted them once; they never come from part of the data. On a phone and in the side pane the badges sit under the name; tap them to read what they mean. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.

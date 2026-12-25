@@ -854,19 +854,26 @@
 
     if (v.nearest) card.appendChild(areaEl('p', 'home-area-nearest', v.nearest));
 
-    if (v.repeaters.length) {
+    // #1782: ranked by packets another repeater passed on; before the
+    // first traffic count the box says so instead of a list.
+    if (v.repeaters.length || v.repeatersPending) {
       const box = areaEl('div', 'home-area-repeaters');
-      box.appendChild(areaEl('h4', '', 'Busiest repeaters'));
-      const ol = areaEl('ol', '');
-      v.repeaters.forEach((b) => {
-        const li = areaEl('li', '');
-        const a = areaEl('a', 'home-area-repeater', b.name);
-        a.href = b.href;
-        li.appendChild(a);
-        li.appendChild(areaEl('span', 'home-area-relayed', b.relayed));
-        ol.appendChild(li);
-      });
-      box.appendChild(ol);
+      box.appendChild(areaEl('h4', '', HomeArea.TEXT.busiestTitle));
+      box.appendChild(areaEl('p', 'home-area-repeaters-note', HomeArea.TEXT.busiestNote));
+      if (v.repeaters.length) {
+        const ol = areaEl('ol', '');
+        v.repeaters.forEach((b) => {
+          const li = areaEl('li', '');
+          const a = areaEl('a', 'home-area-repeater', b.name);
+          a.href = b.href;
+          li.appendChild(a);
+          li.appendChild(areaEl('span', 'home-area-relayed', b.count));
+          ol.appendChild(li);
+        });
+        box.appendChild(ol);
+      } else {
+        box.appendChild(areaEl('p', 'home-area-repeaters-note', v.repeatersPending));
+      }
       card.appendChild(box);
     }
 

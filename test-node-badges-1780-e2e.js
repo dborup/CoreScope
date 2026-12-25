@@ -52,11 +52,11 @@ function fixture(keys) {
   const links = (share, l, o, packets) => ({ kind: 'links', area: l, other: o, share, packets, hours: 168 });
   return {
     linksBuiltAt: '2026-12-25T05:00:00Z', trafficBuiltAt: '2026-12-25T05:00:00Z', areasAt: '2026-12-25T05:01:00Z',
-    rules: { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinRelayed: 50, leadPercent: 10, leadPasses: 2, hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3 },
+    rules: { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinPassedOn: 50, leadPercent: 10, leadPasses: 2, hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3 },
     nodes: [
       { pubkey: a, badges: [links(0.95, NJ, MJ, 1234), { kind: 'depends', area: AAL, cutOff: 41 }] },
-      { pubkey: b, badges: [{ kind: 'hub', area: AAL, score: 0.123 }, { kind: 'busiest', area: AAL, relayed: 812 }] },
-      { pubkey: d, badges: [links(0.36, VSS, KBH, 400), { kind: 'hub', area: AAL, score: 0.2 }, { kind: 'busiest', area: AAL, relayed: 90 }, { kind: 'depends', area: VSS, cutOff: 3 }] },
+      { pubkey: b, badges: [{ kind: 'hub', area: AAL, score: 0.123 }, { kind: 'busiest', area: AAL, passedOn: 812 }] },
+      { pubkey: d, badges: [links(0.36, VSS, KBH, 400), { kind: 'hub', area: AAL, score: 0.2 }, { kind: 'busiest', area: AAL, passedOn: 90 }, { kind: 'depends', area: VSS, cutOff: 3 }] },
     ].sort((x, y) => (x.pubkey < y.pubkey ? -1 : 1)),
   };
 }
@@ -181,7 +181,7 @@ async function step(name, fn) {
           await openWhys();
           const wB = await whys();
           assert.match(wB[0], /shortest routes go through this repeater than through any other in Aalborg \(bridge score 12\.3%\)/);
-          assert.match(wB[1], /^Relayed 812 packets in the last 24 hours\./);
+          assert.match(wB[1], /^812 of the packets it repeated in the last 24 hours were passed on by another repeater\./);
           await shot(page, 'node-page-hub-busiest-' + size.name + '-' + theme);
 
           // C: no badge, no block.

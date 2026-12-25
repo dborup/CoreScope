@@ -75,8 +75,8 @@ func nbSetKommune(t *testing.T, st *dagiAreaStats, code string, active int, busi
 	st.rows[si].busiest = busiest
 }
 
-func rep(pk string, relayed int) DagiAreaRepeater {
-	return DagiAreaRepeater{PublicKey: pk, Name: "R " + pk[:4], Relayed: relayed}
+func rep(pk string, passedOn int) DagiAreaRepeater {
+	return DagiAreaRepeater{PublicKey: pk, Name: "R " + pk[:4], PassedOn: passedOn}
 }
 
 func nbKey(c byte) string { return strings.Repeat(string(c), 64) }
@@ -302,7 +302,7 @@ func TestNodeBadgesBusiestThresholds(t *testing.T) {
 			t.Errorf("%s: %+v", tc.name, got)
 			continue
 		}
-		if tc.badge && (got[0].Kind != nodeBadgeBusiest || got[0].Relayed != tc.relayed || got[0].Area.Code != "0751" || got[0].Area.Name != "Aarhus" || got[0].Area.Param != "kommune") {
+		if tc.badge && (got[0].Kind != nodeBadgeBusiest || got[0].PassedOn != tc.relayed || got[0].Area.Code != "0751" || got[0].Area.Name != "Aarhus" || got[0].Area.Param != "kommune") {
 			t.Errorf("%s: %+v", tc.name, got[0])
 		}
 	}
@@ -362,10 +362,10 @@ func TestNodeBadgesBusiestAcrossPasses(t *testing.T) {
 	}
 	aarC, aarN := strings.ToLower(pk1002(n1002AarC)), strings.ToLower(pk1002(n1002AarN))
 	resp := nbGet(t, w)
-	if got := nbBadges(resp, aarC); nbKinds(got) != "busiest" || got[0].Relayed != 100 {
+	if got := nbBadges(resp, aarC); nbKinds(got) != "busiest" || got[0].PassedOn != 100 {
 		t.Fatalf("pass 1: %+v", resp.Nodes)
 	}
-	if ov := w.overview("kommune=0751"); ov.BusiestRepeaters[0].Relayed != 100 || ov.Row.ActiveRepeaters < nodeBadgeKommuneMinActive {
+	if ov := w.overview("kommune=0751"); ov.BusiestRepeaters[0].PassedOn != 100 || ov.Row.ActiveRepeaters < nodeBadgeKommuneMinActive {
 		t.Fatalf("the Areas tab: %+v active %d", ov.BusiestRepeaters, ov.Row.ActiveRepeaters)
 	}
 	for i := 0; i < 110; i++ {
@@ -374,7 +374,7 @@ func TestNodeBadgesBusiestAcrossPasses(t *testing.T) {
 	if resp = nbGet(t, w); nbBadges(resp, aarC) == nil || nbBadges(resp, aarN) != nil {
 		t.Fatalf("pass 2 (+10 %% once): %+v", resp.Nodes)
 	}
-	if resp = nbGet(t, w); nbBadges(resp, aarC) != nil || nbBadges(resp, aarN)[0].Relayed != 110 {
+	if resp = nbGet(t, w); nbBadges(resp, aarC) != nil || nbBadges(resp, aarN)[0].PassedOn != 110 {
 		t.Fatalf("pass 3 (+10 %% twice): %+v", resp.Nodes)
 	}
 }
@@ -391,13 +391,14 @@ func TestNodeBadgesBusiestHiddenAndBlacklist(t *testing.T) {
 	for i := 0; i < 60; i++ {
 		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
 	}
+	w.passRelays()
 	w2 := w.get("/api/analytics/node-badges")
 	if strings.Contains(strings.ToLower(w2.Body.String()), strings.ToLower(pk1002(n1002Prefix))) || strings.Contains(w2.Body.String(), "200") {
 		t.Fatalf("the hidden repeater shows: %s", w2.Body.String())
 	}
 	aarC := strings.ToLower(pk1002(n1002AarC))
 	resp := nbGet(t, w)
-	if got := nbBadges(resp, aarC); len(got) != 1 || got[0].Relayed != 60 {
+	if got := nbBadges(resp, aarC); len(got) != 1 || got[0].PassedOn != 60 {
 		t.Fatalf("Aarhus C %+v: the busiest of the repeaters shown", got)
 	}
 	if b := w.overview("kommune=0751").BusiestRepeaters; b[0].PublicKey != pk1002(n1002AarC) {
@@ -522,6 +523,7 @@ func nbSeedAarhusV(t *testing.T, db *DB, now time.Time) {
 
 func nbGet(t *testing.T, w *world1002) NodeBadgesResponse {
 	t.Helper()
+	w.passRelays() // #1782: Busiest counts what the walk says was passed on
 	var resp NodeBadgesResponse
 	dagiGetJSON(t, w.router, "/api/analytics/node-badges", &resp)
 	return resp
@@ -581,7 +583,7 @@ func TestNodeBadgesEndpointGraphNotBuilt(t *testing.T) {
 	if nbKinds(nbBadges(resp, strings.ToLower(pk1002(n1002AarC)))) != "busiest" {
 		t.Errorf("busiest missing: %+v", resp.Nodes)
 	}
-	if resp.Rules.LinkMinPackets != 100 || resp.Rules.MinCutOff != 3 || resp.Rules.KommuneMinActive != 3 || resp.Rules.KommuneMinRelayed != 50 ||
+	if resp.Rules.LinkMinPackets != 100 || resp.Rules.MinCutOff != 3 || resp.Rules.KommuneMinActive != 3 || resp.Rules.KommuneMinPassedOn != 50 ||
 		resp.Rules.LeadPercent != 10 || resp.Rules.HubMinScore != 0.05 || resp.Rules.HubKeepLead != 1.3 {
 		t.Errorf("rules %+v", resp.Rules)
 	}
@@ -632,8 +634,8 @@ func TestNodeBadgesEndpointMatchesAreas(t *testing.T) {
 	if pair == nil || got[0].Share != pair.Traffic.BusiestShare || got[0].Packets != pair.Traffic.Packets || got[0].Share != 0.875 {
 		t.Errorf("links %+v, the tab %+v", got[0], pair)
 	}
-	if ov := w.overview("kommune=0751"); got[2].Relayed != ov.BusiestRepeaters[0].Relayed {
-		t.Errorf("busiest %d, the tab %d", got[2].Relayed, ov.BusiestRepeaters[0].Relayed)
+	if ov := w.overview("kommune=0751"); got[2].PassedOn != ov.BusiestRepeaters[0].PassedOn {
+		t.Errorf("busiest %d, the tab %d", got[2].PassedOn, ov.BusiestRepeaters[0].PassedOn)
 	}
 	for _, layer := range []string{"kommune", "landsdel", "region"} {
 		var cuts AreaCutsResponse
@@ -704,7 +706,7 @@ func TestNodeBadgesBusiestForcedPassDoesNotStep(t *testing.T) {
 		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
 	}
 	aarC, aarN := pk1002(n1002AarC), pk1002(n1002AarN)
-	holder := func(forced bool) string { return w.store.computeDagiAreaStatsPass(w.now, forced).holders["0751"].pk }
+	holder := func(forced bool) string { w.passRelays(); return w.store.computeDagiAreaStatsPass(w.now, forced).holders["0751"].pk }
 	if h := holder(false); h != aarC {
 		t.Fatalf("pass 1 holder %q", h)
 	}
@@ -735,6 +737,7 @@ func TestNodeBadgesBusiestRestartPartialSeed(t *testing.T) {
 	for i := 0; i < 60; i++ {
 		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
 	}
+	w.passRelays()
 	st := w.store.computeDagiAreaStatsPass(w.now, false) // pass 1 on part of the data
 	if st.holders != nil {
 		t.Fatalf("a pass on part of the data seeded %+v", st.holders)
@@ -746,13 +749,33 @@ func TestNodeBadgesBusiestRestartPartialSeed(t *testing.T) {
 		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarN)
 	}
 	w.store.signalStartupLoadDone()
+	w.passRelays()
 	st = w.store.computeDagiAreaStatsPass(w.now, true) // the post-load RecomputeNow, 60 s later
 	if h := st.holders["0751"].pk; h != pk1002(n1002AarN) {
 		t.Fatalf("holder after the load %q, want Aarhus N (200 relayed)", h)
 	}
 	got := nbBadges(buildNodeBadges(nodeBadgeInput{areas: st}), strings.ToLower(pk1002(n1002AarN)))
-	if len(got) != 1 || got[0].Relayed != 200 || st.rows[st.table.slotOf[DagiKommune]["0751"]].busiest[0].Relayed != 200 {
+	if len(got) != 1 || got[0].PassedOn != 200 || st.rows[st.table.slotOf[DagiKommune]["0751"]].busiest[0].PassedOn != 200 {
 		t.Errorf("badge %+v: must say what the Areas list of the same pass says", got)
+	}
+}
+
+// The post-load pass can run before the first traffic walk publishes: its
+// lists are empty, so it must not seed. Otherwise the forced pass the walk
+// brings would keep "no holder", and Busiest would wait for the next
+// scheduled pass (#1782 with #1780).
+func TestNodeBadgesBusiestSeedWaitsForWalk(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	for i := 0; i < 60; i++ {
+		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
+	}
+	w.store.passedOn.Store(nil)
+	if st := w.store.computeDagiAreaStatsPass(w.now, true); st.holders != nil {
+		t.Fatalf("a pass without the walk's counts seeded %+v", st.holders)
+	}
+	w.passRelays()
+	if h := w.store.computeDagiAreaStatsPass(w.now, true).holders["0751"].pk; h != pk1002(n1002AarC) {
+		t.Fatalf("holder after the walk %q, want Aarhus C at once", h)
 	}
 }
 
@@ -925,7 +948,7 @@ func BenchmarkStepKommuneHolders(b *testing.B) {
 	for i, si := range st.table.byLayer[DagiKommune] {
 		row := &st.rows[si]
 		for k := 0; k < dagiAreaTopRepeaters; k++ {
-			row.busiest = append(row.busiest, DagiAreaRepeater{PublicKey: nbKey(byte('a' + k)), Relayed: 500 - k*10 - i%7})
+			row.busiest = append(row.busiest, DagiAreaRepeater{PublicKey: nbKey(byte('a' + k)), PassedOn: 500 - k*10 - i%7})
 		}
 	}
 	prev := stepKommuneHolders(nil, st)

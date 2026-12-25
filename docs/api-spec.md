@@ -60,6 +60,7 @@
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
 - [GET /api/analytics/dagi-links](#get-apianalyticsdagi-links)
 - [GET /api/analytics/dagi-links/cuts](#get-apianalyticsdagi-linkscuts)
+- [Busiest repeaters (dagi-area, network-digest)](#busiest-repeaters-dagi-area-network-digest)
 - [GET /api/analytics/node-badges](#get-apianalyticsnode-badges)
 - [GET /api/analytics/automatic-senders](#get-apianalyticsautomatic-senders)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
@@ -3855,6 +3856,51 @@ Errors as `/api/analytics/dagi-links`.
 
 ---
 
+## Busiest repeaters (dagi-area, network-digest)
+
+`GET /api/analytics/dagi-area` returns an area's `busiestRepeaters`, and
+`GET /api/analytics/network-digest` returns `busiestRepeaters.repeaters` for
+its scope or the whole network. Both come from the same Areas (DAGI) pass, so
+they have the same order and numbers.
+
+```jsonc
+// dagi-area
+"busiestRepeaters": [        // at most 5
+  { "publicKey": string, "name": string,
+    "relayed": 1531,         // distinct transmissions it relayed in the pass's 24 h (every resolved relay hop)
+    "passedOn": 1222 }       // #1782: of the last 24 h, packets another repeater passed on after it
+],
+"busiestPending": true,      // #1782: only until the first traffic walk; the list is then []
+// network-digest
+"busiestRepeaters": { "windowFrom": string, "windowTo": string, "partialWindow": false,
+  "repeaters": [ /* as above */ ], "pending": true /* as busiestPending */ }
+```
+
+- **Order:** `passedOn`, then `relayed` (highest first), then name, then key.
+  A repeater with `passedOn` 0 is not listed (#1782).
+- **`passedOn`** counts a packet when, on one of its flood copies, the
+  repeater is named (a 2- or 3-byte hash that fits exactly one relay) and
+  another hop comes after it. That hop counts when it cannot be named too.
+  A packet counts once however many copies there are. An echo of the same
+  repeater is not a hop, and a repeater twice in one path counts once.
+  Direct copies, bridge copies and 1-byte paths never count. The repeater
+  that last relayed a copy before the observer heard it does not count for
+  that copy.
+- **A lower bound:** only routes that reached an observer are seen. A
+  repeater whose copies are heard by an observer at once can still be passed
+  on by repeaters nobody heard.
+- **When:** the 15-minute traffic walk counts `passedOn` (the same walk as the
+  traffic in [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links)).
+  Its 24 h can end up to 15 minutes before `windowTo`. The first walk runs
+  as soon as the startup load (including the hot-startup background fill)
+  has ended; until then the list is pending. The pass ranks only
+  repeaters visible at its own time: a blacklist or hidden-prefix change is
+  answered by a new pass.
+- The node page's relayed counts and the network-wide **Busiest Repeaters**
+  table (Analytics › Repeater Metrics, `relay_count_24h` on `/api/nodes`)
+  still count every packet a repeater relayed.
+
+---
 
 ## GET /api/analytics/node-badges
 
@@ -3875,7 +3921,7 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
   "linksBuiltAt": "2026-12-25T05:00:03Z",   // the graph behind depends; absent before it is built
   "trafficBuiltAt": "2026-12-25T05:00:00Z", // the traffic walk behind links; absent before it ran
   "areasAt": "2026-12-25T05:01:00Z",        // the DAGI pass behind busiest and hub
-  "rules": { "linkMinPackets": 100, "minCutOff": 3, "kommuneMinActive": 3, "kommuneMinRelayed": 50,
+  "rules": { "linkMinPackets": 100, "minCutOff": 3, "kommuneMinActive": 3, "kommuneMinPassedOn": 50,
              "leadPercent": 10, "leadPasses": 2, "hubMinScore": 0.05, "hubLead": 1.5,
              "hubKeepScore": 0.04, "hubKeepLead": 1.3 },
   "nodes": [                                // repeaters with a badge, by pubkey
@@ -3889,7 +3935,7 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
           "hours": 168,                     // the traffic walk's window; absent when unlimited
           "also": [ { "area": {…}, "other": {…}, "share": 0.6, "packets": 300 } ] }, // other pairs, same order
         { "kind": "hub", "area": { "layer": "kommune", "param": "kommune", "code": "0851", "name": "Aalborg" }, "score": 0.123 },
-        { "kind": "busiest", "area": {…}, "relayed": 812 },  // last 24 h
+        { "kind": "busiest", "area": {…}, "passedOn": 812 },  // last 24 h (#1782)
         { "kind": "depends", "area": {…}, "cutOff": 41 }     // area: the finest one whose cut list names it
       ] }
   ]
@@ -3904,12 +3950,13 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
   `hubLead` times the next; the holder keeps it down to `hubKeepScore` and
   `hubKeepLead` times the next. Needs `kommuneMinActive` active repeaters.
 - `busiest`: the kommune's busiest list holder with at least
-  `kommuneMinRelayed`; another takes it when `leadPercent` ahead on
+  `kommuneMinPassedOn`; another takes it when `leadPercent` ahead on
   `leadPasses` scheduled DAGI passes in a row (a pass forced by a blacklist
   change never counts). Needs `kommuneMinActive`.
 - After a restart `busiest` and `hub` are absent until the first DAGI pass
   and the first bridge-score pass that began after the startup load: never
-  from part of the data. `/api/config/client` carries `nodeBadges`, so a
+  from part of the data. `busiest` also needs the first traffic walk, which
+  counts `passedOn`. `/api/config/client` carries `nodeBadges`, so a
   client asks nothing when the badges are off.
 - `depends`: cuts at least `minCutOff` repeaters off the main network.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link

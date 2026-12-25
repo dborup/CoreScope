@@ -58,6 +58,19 @@ package main
 // areaTrafficTopN repeaters, so it is bounded by the number of area pairs
 // (at most 10 + 55 + 4,851).
 //
+// #1782: the same walk counts, per named repeater, the packets of the last
+// 24 h that another repeater passed on after it (countPassedOn), for the
+// busiest-repeaters lists the DAGI pass ranks (dagi_area_stats.go). It
+// rides here because this walk already has each flood copy's hops in path
+// order, named by the resolver, outside the lock; the DAGI pass's reverse
+// index has no positions. The rules are the walk's: flood only, per
+// observation, bridge copies skipped, 1-byte hops never named. A hop after
+// the repeater counts when it is a hop, also unnamed or unplaced: another
+// repeater carried the packet on, whoever it was, and nothing is guessed
+// about who. The store copy marks where the 24 h start (recent), so the
+// count adds O(hops) per recent flood copy and two int32 slices of the
+// node count; the area traffic still covers the whole store.
+//
 // Config for later (AGENTS.md rule 8): the interval and areaTrafficTopN as
 // server config dagi.links.
 
@@ -148,6 +161,24 @@ type areaTrafficInput struct {
 	blacklisted func(pk string) bool // lower-case key; nil: none
 	hours       int
 	builtAt     time.Time
+	// recent is the first of txs in the last dagiAreaWindow (passedFrom
+	// on): only those count for passedOn (#1782). 0: all of them.
+	recent     int
+	passedFrom time.Time
+}
+
+// passedOnCounts is one walk's "passed on" count per repeater (#1782):
+// the packets of the last 24 h (from .. builtAt) with a flood copy on
+// which the repeater is named and another hop comes after it. Keyed by
+// lower-case key; every named repeater, blacklisted and hidden ones too:
+// the DAGI pass that ranks them (dagi_area_stats.go) applies the
+// visibility of its own time, so a change of the blacklist or the hidden
+// prefixes is answered by that pass, never by this older walk. Bounded by
+// the node count. Never changed after the walk.
+type passedOnCounts struct {
+	builtAt time.Time
+	from    time.Time
+	byPK    map[string]int32
 }
 
 // areaTrafficRep is a repeater's count on one pair. pk is lower-case.
@@ -176,6 +207,7 @@ type areaTrafficSnapshot struct {
 	totals   AreaTrafficTotals // without the per-layer fields
 	crossing [dagiLayerCount]int
 	layers   [dagiLayerCount][]areaTrafficPair // region, landsdel, kommune: by (a, b)
+	passedOn *passedOnCounts                   // #1782; never nil
 }
 
 // Hop classes of the walk; a placed hop is its resolver index (>= 0).
@@ -238,21 +270,40 @@ func hopTooFar(a, b trafficPos) bool {
 }
 
 // copyAreaTrafficTxs copies one header per transmission under the read
-// lock: O(transmissions), no observation is copied.
-func (s *PacketStore) copyAreaTrafficTxs() []trafficTx {
+// lock: O(transmissions), no observation is copied. recent is the index in
+// the copy of the first transmission first seen at or after from (#1782):
+// s.packets is sorted by FirstSeen, so a binary search from one second
+// early (a fractional FirstSeen sorts before its whole second, as in
+// computeDagiAreaStats) and a parse of the few in that second.
+func (s *PacketStore) copyAreaTrafficTxs(from time.Time) (out []trafficTx, recent int) {
 	s.mu.RLock()
 	n := len(s.packets)
 	s.mu.RUnlock()
-	out := make([]trafficTx, 0, n+n/16) // sized outside the lock
+	out = make([]trafficTx, 0, n+n/16) // sized outside the lock
+	bound := from.Add(-time.Second).UTC().Format(time.RFC3339)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, tx := range s.packets {
+	cut := sort.Search(len(s.packets), func(i int) bool { return s.packets[i].FirstSeen >= bound })
+	for cut < len(s.packets) {
+		if t, err := parseAnyRFC3339(s.packets[cut].FirstSeen); err == nil && !t.Before(from) {
+			break
+		}
+		cut++
+	}
+	recent = -1
+	for i, tx := range s.packets {
+		if i == cut {
+			recent = len(out)
+		}
 		if len(tx.Observations) == 0 {
 			continue
 		}
 		out = append(out, trafficTx{observations: tx.Observations, route: snapshotTxRoute(tx)})
 	}
-	return out
+	if recent < 0 {
+		recent = len(out)
+	}
+	return out, recent
 }
 
 // buildAreaTraffic is one walk over in.txs. O(observations × hops) plus a
@@ -266,6 +317,10 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 	if in.r != nil {
 		nNodes = len(in.r.nodes)
 	}
+	// #1782: packets passed on per resolver index, and the last packet
+	// that counted for it (one count per packet, however many copies).
+	passed := make([]int32, nNodes)
+	passedAt := make([]int32, nNodes)
 	// place[i]: 0 not looked up, 1 placed (at[i], pos[i]), 2 unplaced,
 	// 3 withheld.
 	place := make([]uint8, nNodes)
@@ -347,8 +402,9 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 		}
 	}
 
-	for _, tx := range in.txs {
+	for ti, tx := range in.txs {
 		pktStamp++
+		recent := ti >= in.recent
 		touchedP, touchedR = touchedP[:0], touchedR[:0]
 		counted := false
 		for _, o := range tx.observations {
@@ -367,6 +423,9 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			}
 			if it.bad || len(hops) < 2 {
 				continue
+			}
+			if recent {
+				countPassedOn(ids, passed, passedAt, pktStamp)
 			}
 			cpStamp++
 			for k := 1; k < len(hops); k++ {
@@ -447,6 +506,12 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			}
 		}
 	}
+	snap.passedOn = &passedOnCounts{builtAt: snap.builtAt, from: in.passedFrom, byPK: map[string]int32{}}
+	for i, n := range passed {
+		if n > 0 {
+			snap.passedOn.byPK[in.r.pks[i]] = n
+		}
+	}
 	if tot.HopPairs > 0 {
 		tot.PlacedShare = math.Round(float64(tot.Placed)/float64(tot.HopPairs)*1000) / 1000
 	}
@@ -487,6 +552,34 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 		})
 	}
 	return snap
+}
+
+// countPassedOn counts one flood copy's hops for passedOn (#1782). ids
+// are the copy's hops in path order: the resolver index of a named
+// repeater (a 2- or 3-byte hash that fits one relay), -1 for a hop that
+// cannot be named. A named repeater counts when another hop comes after
+// it; that hop need not be named: it is still a repeater that carried the
+// packet on. An echo (the same index again) is no hop after it, and a
+// repeater twice in one path counts once (passedAt holds the packet).
+//
+// The hops after position k hold one that is not ids[k] exactly when k is
+// before the path's final run of one repeater (the run's start, last): if
+// that run is another repeater it is after k; if it is ids[k], the hop
+// before the run is another one and after k. A trailing unnamed hop is a
+// run of its own. O(hops), no allocation.
+func countPassedOn(ids, passed, passedAt []int32, pkt int32) {
+	last := len(ids) - 1
+	if ids[last] >= 0 {
+		for last > 0 && ids[last-1] == ids[last] {
+			last--
+		}
+	}
+	for _, id := range ids[:last] {
+		if id >= 0 && passedAt[id] != pkt {
+			passedAt[id] = pkt
+			passed[id]++
+		}
+	}
 }
 
 // pairsFor is the layer's traffic pairs by feature pair, or nil
@@ -545,8 +638,11 @@ func (t *areaTrafficSnapshot) totalsFor(l DagiLayer) *AreaTrafficTotals {
 // outside the lock, then the links rebuilt on it, so a request normally
 // reads a finished build (one that raced it with the older walk rebuilds
 // once more, about 2 ms).
-// Not ready with DAGI off or before the node snapshot and the resolver
-// are; failed when the walk panicked.
+// Not ready with DAGI off, before the startup load (LoadChunked and the
+// hot-startup background fill) has ended, or before the node snapshot and
+// the resolver are; failed when the walk panicked. #1782 review F1: a walk
+// over a partly loaded store would publish its passed-on counts (and its
+// area traffic) as if they covered the whole 24 h, until the next walk.
 func (s *Server) recomputeAreaTraffic() (try areaTrafficTry) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -555,6 +651,11 @@ func (s *Server) recomputeAreaTraffic() (try areaTrafficTry) {
 		}
 	}()
 	if s.store == nil || s.dagiIndex() == nil {
+		return areaTrafficNotReady
+	}
+	select {
+	case <-s.store.StartupLoadDone():
+	default:
 		return areaTrafficNotReady
 	}
 	dagi := s.store.dagiSnapshot()
@@ -566,12 +667,15 @@ func (s *Server) recomputeAreaTraffic() (try areaTrafficTry) {
 		return areaTrafficNotReady
 	}
 	start := time.Now()
-	in := areaTrafficInput{txs: s.store.copyAreaTrafficTxs(), r: res, dagi: dagi, hours: int(s.store.retentionHours), builtAt: start}
+	from := start.Add(-dagiAreaWindow)
+	txs, recent := s.store.copyAreaTrafficTxs(from)
+	in := areaTrafficInput{txs: txs, r: res, dagi: dagi, hours: int(s.store.retentionHours), builtAt: start, recent: recent, passedFrom: from}
 	if s.cfg != nil && s.cfg.HasNodeBlacklist() {
 		in.blacklisted = s.cfg.IsBlacklisted
 	}
 	snap := buildAreaTraffic(in)
 	s.areaTrafficSnap.Store(snap)
+	s.store.passedOn.Store(snap.passedOn) // #1782: the DAGI pass ranks by it
 	s.areaLinks()
 	log.Printf("[dagi-traffic] build ok in %v: %d packets, %d of %d hop pairs placed, %d too far", time.Since(start).Round(time.Millisecond), snap.totals.Packets, snap.totals.Placed, snap.totals.HopPairs, snap.totals.TooFar)
 	return areaTrafficBuilt
@@ -615,14 +719,20 @@ func (s *Server) startAreaTrafficRecomputer(interval time.Duration, stop <-chan 
 	if interval <= 0 {
 		interval = areaTrafficInterval
 	}
-	go runAreaTrafficLoop(s.recomputeAreaTraffic, interval, areaTrafficRetry, stop)
+	var loaded <-chan struct{}
+	if s.store != nil {
+		loaded = s.store.StartupLoadDone()
+	}
+	go runAreaTrafficLoop(s.recomputeAreaTraffic, interval, areaTrafficRetry, loaded, stop)
 	return true
 }
 
 // runAreaTrafficLoop calls build now and every interval; until build first
 // reports built, every retry instead, unless the last try failed (a
-// panic), which waits the interval too.
-func runAreaTrafficLoop(build func() areaTrafficTry, interval, retry time.Duration, stop <-chan struct{}) {
+// panic), which waits the interval too. When loaded closes (the startup
+// load ended) before a walk was built, it builds at once (#1782 review
+// F1), not a retry later. loaded may be nil.
+func runAreaTrafficLoop(build func() areaTrafficTry, interval, retry time.Duration, loaded <-chan struct{}, stop <-chan struct{}) {
 	last := build()
 	done := last == areaTrafficBuilt
 	next := func() time.Duration {
@@ -639,6 +749,16 @@ func runAreaTrafficLoop(build func() areaTrafficTry, interval, retry time.Durati
 			last = build()
 			done = done || last == areaTrafficBuilt
 			t.Reset(next())
+		case <-loaded:
+			loaded = nil // a closed channel would fire every turn
+			if !done {
+				if !t.Stop() {
+					<-t.C
+				}
+				last = build()
+				done = last == areaTrafficBuilt
+				t.Reset(next())
+			}
 		case <-stop:
 			return
 		}

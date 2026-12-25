@@ -615,7 +615,7 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 **The picked area:**
 - Cards for its nodes by role, how many are active and quiet, new nodes, observers, repeaters per 100 km², average hops, and packets heard and relayed in 24 hours.
 - Click a card to list those nodes.
-- Charts of the packets heard and relayed per hour, and the busiest repeaters.
+- Charts of the packets heard and relayed per hour, and the busiest repeaters: ranked by packets another repeater passed on in the last 24 hours, so an end station next to an observer does not come first (see [Area filter](area-filter.md)). The **Busiest Repeaters** table under Repeater Metrics still ranks by every packet relayed.
 - **Digest for this area →** opens the network digest for it.
 
 **Compare:**
