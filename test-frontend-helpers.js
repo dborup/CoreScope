@@ -5235,6 +5235,25 @@ console.log('\n=== nodes.js: full node page re-render (nodeViewKeep / fullPathsH
     assert.ok(container.innerHTML.length > 0, 'section filled');
   });
 
+  // #1745: the page asks with optional=1 (no data is 200 {"noData":true},
+  // not a 404 in the console), once, with the same cache time as before.
+  test('loadClockSkewInto #1745: asks /clock-skew?optional=1 once, ttl 30 s', async () => {
+    const ctx = makeNodesSandbox();
+    const calls = [];
+    ctx.api = (p, o) => { calls.push([p, o && o.ttl]); return Promise.resolve({ noData: true }); };
+    await ctx.window._nodesLoadClockSkewInto(skewSection('aa11', { display: 'none' }), 'aa11');
+    assert.deepStrictEqual(calls, [['/nodes/aa11/clock-skew?optional=1', 30000]]);
+  });
+
+  test('loadClockSkewInto #1745: a {"noData":true} answer hides the section', async () => {
+    const ctx = makeNodesSandbox();
+    ctx.api = () => Promise.resolve({ noData: true });
+    const container = skewSection('aa11', { display: '' });
+    await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+    assert.strictEqual(container.style.display, 'none');
+    assert.strictEqual(container.innerHTML, '<div>old skew</div>', 'nothing drawn');
+  });
+
   // #1589: the answer comes after the reader moved on to another node.
   for (const [label, answer] of [['with severity', { severity: 'warning', recentMedianSkewSec: 120, samples: [] }], ['without severity', {}]]) {
     test('loadClockSkewInto #1589: a late answer ' + label + ' leaves a view of another node alone', async () => {

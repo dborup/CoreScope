@@ -286,7 +286,7 @@ async function waitColdLoad(page) {
         await page.waitForSelector('#nodesRight #node-clock-skew summary');
         const r = await page.evaluate(async () => {
           const real = window.api;
-          window.api = (path, opts) => (/\/clock-skew$/.test(path) ? Promise.resolve({}) : real(path, opts));
+          window.api = (path, opts) => (/\/clock-skew(\?|$)/.test(path) ? Promise.resolve({}) : real(path, opts));
           const box = document.querySelector('#nodesRight');
           const skew = () => box.querySelector('#node-clock-skew');
           const summary = skew().querySelector('summary');

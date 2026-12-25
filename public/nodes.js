@@ -2035,7 +2035,9 @@
   async function loadClockSkewInto(container, pubkey) {
     if (!container) return;
     try {
-      var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew', { ttl: 30000 });
+      // #1745: optional=1 answers a node without clock data 200
+      // {"noData":true} (no severity: hidden below), not a 404.
+      var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew?optional=1', { ttl: 30000 });
       // #1589: dropped once the view shows another node, or this section
       // is no longer in it.
       if (!viewShowsNode(container, pubkey)) return;
