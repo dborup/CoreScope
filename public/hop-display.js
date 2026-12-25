@@ -3,7 +3,13 @@
 'use strict';
 
 window.HopDisplay = (function() {
-  function escapeHtml(s) {
+  // #1751: the shared escapeHtml of app.js, which also drops a name's
+  // direction marks for display; exact=true keeps them for data-conflict,
+  // which the popover reads back. index.html loads app.js after this file, so
+  // it is looked up per call. The body below only runs without app.js, as in
+  // the unit tests that load hop-display.js alone.
+  function escapeHtml(s, exact) {
+    if (typeof window.escapeHtml === 'function') return window.escapeHtml(s, exact === true);
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   }
 
@@ -104,7 +110,7 @@ window.HopDisplay = (function() {
   // The yellow "N candidates" button. pick is the inferred answer, or null for
   // a resolve() hop, and rides along in data-conflict for the popover.
   function conflictButton(h, conflicts, globalFallback, pick, count, label) {
-    const conflictData = escapeHtml(JSON.stringify({ h, conflicts, globalFallback, pick }));
+    const conflictData = escapeHtml(JSON.stringify({ h, conflicts, globalFallback, pick }), true);
     return ` <button class="hop-conflict-btn status-warn" data-conflict='${conflictData}' onclick="event.preventDefault();event.stopPropagation();HopDisplay._showFromBtn(this)" title="${escapeHtml(label)}"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>${count}</button>`;
   }
 

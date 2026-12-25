@@ -41,10 +41,16 @@
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var KEY_RE = /^[0-9a-f]{64}$/;
 
+  // #1751: all text here is display only, so a name drops its direction
+  // marks (stripDirectionMarks, app.js); without app.js (unit tests) it is
+  // drawn as given.
+  function plain(text) {
+    return typeof root.stripDirectionMarks === 'function' ? root.stripDirectionMarks(text) : String(text);
+  }
   function el(doc, tag, cls, text) {
     var e = doc.createElement(tag);
     if (cls) e.className = cls;
-    if (text != null) e.textContent = String(text);
+    if (text != null) e.textContent = plain(text);
     return e;
   }
   function icon(doc, glyph, cls) {
@@ -257,7 +263,7 @@
       preview.forEach(function (o, i) {
         if (i) line.appendChild(doc.createTextNode(', '));
         var n = el(doc, 'span', 'mnc-observer-name', H.observerName(o));
-        n.title = H.observerName(o);
+        n.title = plain(H.observerName(o));
         line.appendChild(n);
       });
     } else {

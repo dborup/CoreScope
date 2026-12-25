@@ -34,6 +34,8 @@ run test-link-margin.js
 run test-observer-score-check.js
 run test-issue-1397-m2-observer-score-data.js
 run test-observer-relays.js
+run test-layered-layout.js
+run test-relay-graph.js
 run test-issue-1686-observer-relays-retry.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js
@@ -46,6 +48,8 @@ run test-issue-180-packets-detail-close.js
 run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
+run test-issue-1740-bidi-marks.js
+run test-issue-1751-direction-marks.js
 run test-issue-1480-account-favorites.js
 run test-342-favorites-sync.js
 run test-1734-expected-errors.js
@@ -316,6 +320,7 @@ run test-issue-734-customizer-overlays.js
 run test-issue-792-elevation-overlay.js
 run test-issue-860-elevation-ramp.js
 run test-issue-1124-elevation-raw.js
+run test-issue-1124-elevation-range.js
 run test-issue-738-foreign-fill-ui.js
 run test-issue-941-predicted-reach.js
 run test-issue-959-popup-actions.js

@@ -50,8 +50,11 @@
   };
   var FALLBACK_LABEL = 'Not found';
 
-  // One line, no control characters, bounded length.
+  // One line, no control characters, bounded length. #1751: and no direction
+  // marks of a name (stripDirectionMarks, app.js, which index.html loads
+  // after this file, so it is looked up per call).
   function clean(s) {
+    if (typeof root.stripDirectionMarks === 'function') s = root.stripDirectionMarks(s);
     s = String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
     return s.length > MAX_LABEL ? s.slice(0, MAX_LABEL - 1) + '…' : s;
   }
