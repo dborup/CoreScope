@@ -388,6 +388,8 @@ In both tables a value out of range is the default, except `retentionDays` and `
 | `minObservations` | `3` | Fewest adverts of a class the check uses, 3–20. |
 | `tolerancePercent` | `10` | How much shorter than recommended an observed interval may be and still not count as a deviation, 0–50. |
 | `sourceName`, `sourceUrl` | this server's admin, no link | Who the recommendation is credited to, and an absolute http(s) link or `""`. |
+| `zeroHopAllowOff` | `false` | With `true`, zero-hop adverts off are fine too: the card says "off or every 240 min" (#1773). No effect while `zeroHopIntervalMinutes` is `0`; the server logs a note. |
+| `zeroHopSourceName`, `zeroHopSourceUrl` | `""` (the shared source) | Who the zero-hop recommendation is credited to, and its absolute http(s) link or `""` (no link). A name without a link is shown as text, never with the shared link. A link without a name is ignored with a warning. |
 
 ```json
 "nodes": {
@@ -402,7 +404,7 @@ In both tables a value out of range is the default, except `retentionDays` and `
 
 - **Single value or range.** `floodIntervalHours` alone means min = max, so existing configs are unchanged. With both forms set, the range wins and the server logs a warning. An unusable range (one bound missing, out of 3–168, `0`, or min above max) is ignored with a warning, and `floodIntervalHours` (or its default) applies.
 - **What the check can claim.** Missed receptions make an observed interval look longer, never shorter. A flood interval clearly shorter than the minimum (more than `tolerancePercent` shorter, with at least `minObservations` adverts) is a deviation, e.g. "Flood advert about every 23 h (observed) — more often than recommended", with the fix `set flood.advert.interval 47`: the minimum, the smallest change that brings the node into the range. Inside the range, and longer than the maximum, it says only "not in conflict with the recommendation": a longer interval cannot be proven. With min = max the text is the single-value one, e.g. "every 47 h".
-- **Zero-hop** keeps one value.
+- **Zero-hop** is one value, `0` (off) or an interval. With `zeroHopAllowOff`, both off and that interval are fine. No zero-hop advert heard is then "not in conflict", so a node with zero-hop off and flood in order says "no deviation observed". A zero-hop interval clearly shorter than recommended is still a deviation, with the fix `set advert.interval 240`. A few adverts with no regular interval stay unknown: a boot or a manual `advert.zerohop` also sends one.
 - A bad value logs a warning and takes its default. Changing the block needs a server restart.
 
 ## Map defaults
