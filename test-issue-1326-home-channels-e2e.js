@@ -19,7 +19,7 @@
  *   3. Desktop 1280x800, #/home?findKommune=0265: the same list; the
  *      national "#dk" opens on the first click and adds on the second.
  *   4. "All channels for Roskilde →" opens Channels with "Suggested for
- *      Roskilde".
+ *      Roskilde" and Roskilde's rows only (#1791).
  *   5. Lolland (no local channel): the empty text and the national line.
  *   6. Off (the client config without channelSuggestions): the card shows,
  *      no /api/known-channels request, and its DOM equals the "on" card's
@@ -301,9 +301,10 @@ async function main() {
       const { ctx, page, errors } = await open(browser, srv.base, DESKTOP, '#/home?findKommune=0265');
       await page.waitForSelector(`${LIST} .ch-suggest-all`, { state: 'visible', timeout: 15000 });
       await page.click(`${LIST} .ch-suggest-all`);
-      await page.waitForFunction(() => /Suggested for Roskilde/.test((document.querySelector('#chList .ch-suggest-toggle') || {}).textContent || ''), null, { timeout: 15000 });
-      const first = await page.$$eval('#chList .ch-section-suggested .ch-suggest-row', rs => rs.map(r => r.getAttribute('data-suggest-channel')));
-      assert.equal(first[0], '#dk-sjaelland');
+      await page.waitForFunction(() => /Suggested for Roskilde/.test((document.querySelector('#chList .ch-section-suggested .ch-section-header') || {}).textContent || ''), null, { timeout: 15000 });
+      const rows = await page.$$eval('#chList .ch-section-suggested .ch-suggest-row', rs => rs.map(r => r.getAttribute('data-suggest-channel')));
+      // #1791: Roskilde's rows only, not the whole list.
+      assert.deepEqual(rows, ['#dk-sjaelland', '#danmark', '#dk']);
       assert.deepEqual(errors, []);
       await ctx.close();
     });

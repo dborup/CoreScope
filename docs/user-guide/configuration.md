@@ -194,7 +194,7 @@ An administrator can also revoke a previously approved channel (see [Channels](c
 
 ### Channel suggestions from meshguide.dk
 
-`meshguideChatsPath` (default `""`, off) adds the public chats that meshguide.dk lists to the Channels page as **Suggested channels**. Set it to the path of a copy of `https://meshguide.dk/api/chats.json` that your own nightly job keeps up to date; the server never downloads it. A relative path is read from the directory that holds `config.json`.
+`meshguideChatsPath` (default `""`, off) lets the site suggest the public chats that meshguide.dk lists: in the **Channels here** part of the Home area answer, and on the Channels page as **Suggested for <area>** when a link names an area (**All channels for …**). A plain visit to Channels shows no suggestions. Set it to the path of a copy of `https://meshguide.dk/api/chats.json` that your own nightly job keeps up to date; the server never downloads it. A relative path is read from the directory that holds `config.json`.
 
 - Have the job download to a temporary file in the same directory and rename it over the old one, so the server never reads a half-written file.
 - The server checks the file every 10 minutes. A file that is too large, in the wrong shape, or much smaller than the last good copy is refused, and the last good list stays. `GET /api/known-channels` reports the state under `meshguide`.

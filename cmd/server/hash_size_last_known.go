@@ -222,6 +222,21 @@ func (s *PacketStore) StartLastKnownAdvertRecomputer(interval time.Duration) fun
 	}
 }
 
+// badgeHashSize is the hash size the node badge shows (the node API's
+// hash_size): the newest size-declaring advert in the 7-day packet window
+// (EnrichNodeWithHashSize), else the remembered #807 size
+// (EnrichNodeWithLastKnownHashSize). 0 means unknown. Analytics → Hash Sizes
+// uses it so its per-node figures follow the badge (#1788).
+func badgeHashSize(info *hashSizeNodeInfo, lastKnown int) int {
+	if info != nil {
+		return info.HashSize
+	}
+	if lastKnown > 0 {
+		return lastKnown
+	}
+	return 0
+}
+
 // EnrichNodeWithLastKnownHashSize fills hash_size from the remembered size
 // when the window left it empty. It never touches hash_size_inconsistent or
 // hash_sizes_seen. size 0 means unknown.

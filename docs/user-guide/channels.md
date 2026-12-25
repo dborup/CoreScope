@@ -25,14 +25,14 @@ The list header holds the **+ Add** button and, when the site has two or more re
 
 ### Suggested channels
 
-On sites whose operator loaded a channel list from meshguide.dk (see [Configuration](configuration.md#channel-suggestions-from-meshguidedk)), a **Suggested channels (N)** block sits above **Network**, and on a phone above the list. It is open while you have added no channel yourself; click its header to fold it, and the browser remembers that. Each row shows:
+On sites whose operator loaded a channel list from meshguide.dk (see [Configuration](configuration.md#channel-suggestions-from-meshguidedk)), the Channels page can suggest the channels of one Danish area. A plain visit to Channels shows no suggestions. A link that names an area, such as `#/channels?suggest=kommune:0101` (where **All channels for …** in the Home area answer goes), shows a **Suggested for <area> (N)** block above **Network**, and on a phone above the list. It holds only that area's channels: town channels first, then regional ones, then the national ones. An area with no channels shows one line saying so. Each row shows:
 
 - the channel name, its place (or **Whole country**) and its scope;
 - how much it is used here, for example "12 messages in 7 days · last heard 2h ago", or **No messages heard here yet** or **Not counted yet**;
 - how it was counted: **Counted from decoded messages**, **Counted by check value** (the message's check value matches the key of that name; nothing is decrypted), or both;
 - **+ Add**, which adds the channel to My Channels and opens it, or **Added** when you already have it.
 
-On a phone the block shows 3 rows; **Show all N** shows the rest. A link such as `#/channels?suggest=kommune:0101` opens the block as **Suggested for <area>**, with the channels of that Danish area first, and `&add=<name>` adds one of the suggested channels at once.
+A link with `?add=<name>` (with or without `suggest=`) adds one of the suggested channels at once.
 
 Each row shows the channel name, how long ago it was last active, and a preview of the last message ("sender: text").
 

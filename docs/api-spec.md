@@ -2108,7 +2108,7 @@ picks it, as a hop or as an alternative. It is left out of the node lists of
 `/api/nodes/:pubkey/neighbors` (also as an ambiguous neighbour's candidate),
 `/api/analytics/neighbor-graph`, `/api/analytics/topology`,
 `/api/analytics/distance` (`topHops`, `topPaths`), `/api/analytics/hash-sizes`
-(`multiByteNodes`, `multiByteCapability`), `/api/analytics/hash-collisions`
+(`multiByteNodes`, `oneByteNodes`, `multiByteCapability`), `/api/analytics/hash-collisions`
 (a collision left with one node is no longer listed), `/api/analytics/hop-depth`
 (`unscopedByRepeater`), `/api/scope-stats` (repeaters and originating nodes
 per region, bridges, scope adoption per area), `/api/nodes/clock-skew`,
@@ -3303,6 +3303,15 @@ Hash size analysis across the network. The time window limits `total`,
 `distribution`, `hourly` and `topHops`. Repeater and adopter statistics
 cover the retained history within the applicable geographic filters.
 
+A node's hash size in `distributionByRepeaters`, `multiByteNodes` and
+`oneByteNodes` is the one its node badge shows, the node API's `hash_size`
+(#1788): the size declared by its newest advert in the last 7 days, else the
+size the database remembers (#807). A zero-hop direct advert whose path byte
+is `0x00` declares no size (the firmware's `sendZeroHop` writes
+`path_len = 0`); a zero-hop flood advert does (`sendFlood` writes the size
+with a zero hop count). A node whose size is unknown is counted under `"0"`
+in `distributionByRepeaters` and is in neither list.
+
 ### Query Parameters
 
 | Param    | Type   | Default | Description                         |
@@ -3334,17 +3343,39 @@ cover the retained history within the applicable geographic filters.
       "pubkey": string | null
     }
   ],
+  "distributionByRepeaters": {   // unique repeaters by hash size
+    "1": number, "2": number, "3": number,
+    "0": number                 // only when some repeater's size is unknown
+  },
   "multiByteNodes": [
     {
       "name":     string,
       "hashSize": number,
       "packets":  number,
       "lastSeen": string (ISO),
-      "pubkey":   string | null
+      "pubkey":   string | null,
+      "role":     string
+    }
+  ],
+  "oneByteNodes": [             // #1788: nodes whose hash size is 1
+    {
+      "pubkey":         string,
+      "name":           string,
+      "role":           string,  // "" when the node list does not know it
+      "oneBytePackets": number,  // own adverts declaring 1 byte, in the window
+      "lastAdvert":     string (ISO)  // newest advert, retained history
     }
   ]
 }
 ```
+
+`oneByteNodes` is sorted by `oneBytePackets`, most first, then by `pubkey`.
+It spans the retained history like `distributionByRepeaters`, so a node with
+no 1-byte advert in the window is listed with `oneBytePackets: 0`. The
+repeaters in it (role containing `repeater`) are as many as
+`distributionByRepeaters["1"]` for the same window and filters. Hidden and
+blacklisted identities are left out of `multiByteNodes` and `oneByteNodes`
+but are still counted in `distributionByRepeaters`.
 
 ---
 
@@ -3966,10 +3997,14 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
 
 Channel message streams that arrive at a steady rhythm, such as bots and
 beacons. Off by default (`automaticSenders.enabled`); while off it answers
-`404` like an unknown path. A stream is the channel hash byte, the route class
-and the first repeater prefix as heard; a stream heard directly (no path) is
-its own. A steady rhythm is not proof of anything: weather and ping bots are
-listed too. No query parameters; the region, area and time filters do not
+`404` like an unknown path. A message decrypted here with a sender name
+belongs to the stream of that sender name on its channel (#1794), whichever
+repeater relayed it first; any other message belongs to the stream of its
+channel hash byte, route class and first repeater prefix as heard, and one
+heard directly (no path) to its own. Each message belongs to one stream. A
+message decrypted only later (a channel key added since) keeps its stream
+until a restart rebuilds the list, so a rebuilt list can differ there. A
+steady rhythm is not proof of anything: weather and ping bots are listed too. No query parameters; the region, area and time filters do not
 apply. `503` on a metadata error.
 
 ### Response `200`
@@ -3986,11 +4021,14 @@ apply. `503` on a metadata error.
   "entries": [                 // running first, then by lastSeen, newest first
     {
       "id": string,
+      "groupId": string,         // id of the oldest entry of the same stream key: its runs share it (one row)
       "channelHash": "7F",
       "channelName": "#weather", // only when a message was decrypted here
       "heardDirectly": false,
       "routeClass": "flood",     // flood, tflood, direct, tdirect, mixed or unknown; tflood and tdirect are scoped
-      "firstHop": "68CE",        // the prefix as heard; absent when heard directly
+      "firstHop": "68CE",        // the prefix as heard; absent when heard directly. On a sender's
+                                 // stream: the first repeater (and its routeClass, heardDirectly)
+                                 // of most of its messages since the detection
       "firstHopNode": { "publicKey": string, "name": string }, // only one visible repeater with that prefix
       "periodSec": 1800, "jitterSec": 4.2,
       "messages": 40,            // the chain that got it listed and every message after

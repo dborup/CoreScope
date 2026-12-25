@@ -120,6 +120,20 @@ func (h Hop) encode() string {
 	return fmt.Sprintf("%d:%s", h.w, hex.EncodeToString(h.b[:h.w]))
 }
 
+// Origin is an optional sender identity a caller can attach to an
+// event when it knows who sent the transmission (for CoreScope: the first 8
+// bytes of SHA-256 of the sender name of a channel message it decrypted).
+// The library only compares it for equality; it never learns a name. It is
+// no secret: the hash has no salt, so that a restart gives the same key, and
+// whoever guesses a name can confirm it. The
+// zero Origin means "unknown sender". See StreamKeyOf for what it changes.
+type Origin [8]byte
+
+// IsZero reports whether o is the zero (unknown) Origin.
+func (o Origin) IsZero() bool { return o == Origin{} }
+
+func (o Origin) encode() string { return hex.EncodeToString(o[:]) }
+
 // MaxChannelHashLen bounds the opaque channel hash. MeshCore uses 1 byte
 // today; the type allows up to 4 so a wider hash does not change the API.
 const MaxChannelHashLen = 4
