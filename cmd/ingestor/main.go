@@ -207,6 +207,10 @@ func main() {
 	stopScopeApprovals := scopeApprovals.Start()
 	defer stopScopeApprovals()
 
+	// The hidden trial log of likely power cuts (#1389 M1): off unless
+	// silenceGroups.enabled; a minute ticker, never work per packet.
+	defer startSilenceTrial(cfg, store)()
+
 	// Subscribe-early + buffer (#1608): the MQTT subscription is brought up
 	// before startup maintenance so no packets are missed while the single
 	// SQLite writer is blocked (e.g. a large CREATE INDEX migration). Received
@@ -1319,6 +1323,10 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			decision, uerr := store.UpsertAdvertNode(decoded.Payload.PubKey, decoded.Payload.Name, role, decoded.Payload.Lat, decoded.Payload.Lon, pktData.Timestamp, decoded.Payload.Timestamp, isNew || err != nil)
 			if uerr != nil {
 				log.Printf("MQTT [%s] node upsert error: %v", tag, uerr)
+			} else {
+				// #1389: the hidden trial log notes who heard it (a no-op
+				// unless the trial is on).
+				store.noteSilenceHeardBy(decoded.Payload.PubKey, pktData.ObserverID, pktData.Timestamp)
 			}
 			if foreign {
 				if err := store.MarkNodeForeign(decoded.Payload.PubKey); err != nil {

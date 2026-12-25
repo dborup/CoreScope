@@ -350,6 +350,12 @@ type Config struct {
 	// Map the same way; the browser receives only the `coverage` block.
 	Coverage CoverageConfig `json:"-"`
 
+	// SilenceGroupsEnabled is silenceGroups.enabled (#1389 M1), the hidden
+	// trial log of likely power cuts, read by its canonical key only. The
+	// ingestor runs the trial; the server only serves the log to an admin.
+	// Never part of any client or public answer.
+	SilenceGroupsEnabled bool `json:"-"`
+
 	// keys reads the loaded file by exact-case keys (#884); nil for a
 	// Config that did not come from LoadConfig.
 	keys *configkey.Doc
@@ -1359,6 +1365,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.Accounts.ApplyGates(keys.On)
 	c.Gateway.ApplyGates(keys.On)
 	c.ChannelProposals.ApplyGates(keys.On)
+	c.SilenceGroupsEnabled = keys.On("silenceGroups", "enabled")
 	if c.Privacy != nil {
 		c.Privacy.Enabled = keys.On("privacy", "enabled")
 	}
