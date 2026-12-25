@@ -240,6 +240,12 @@ async function main() {
       page.on('request', (r) => { if (r.url().includes('/api/')) requests.push(new URL(r.url()).pathname); });
       // The owner height (the terrain profile is off here) and the photo
       // files (none on disk) are answered in the browser.
+      // #1734: the page asks /antenna only while the claims config says the
+      // terrain profile is on (antennaHeights); this server has it off.
+      await page.route(/\/api\/antenna-claims\/config$/, async (r) => {
+        const response = await r.fetch();
+        await r.fulfill({ response, json: Object.assign(await response.json(), { antennaHeights: true }) });
+      });
       await page.route(new RegExp('/api/nodes/' + REP.ver.pk + '/antenna$'), (r) =>
         r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(OWNER_H) }));
       let jpeg = null;

@@ -1419,15 +1419,27 @@
     return view.station;
   }
 
+  // antennaServed: GET /antenna answers, as GET /api/antenna-claims/config
+  // says (#1734, antennaHeights: the terrain profile is on; off it is 503).
+  // An unread config or an older server that does not say: asked.
+  function antennaServed(c) {
+    return !(c && c.antennaHeights === false);
+  }
+
   // loadAntenna asks GET /antenna once per view, for the height line and
   // the station card (#1306); a save clears it like view.station. Null
   // without an answer; the status of a refused one is view.antennaStatus.
+  // It asks nothing while the claims config says the terrain profile is
+  // off: the server's 503, as before (#1734).
   function loadAntenna(n, view) {
     if (!view.antenna) {
       view.antennaStatus = 0;
-      view.antenna = request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/antenna').then(null, function (err) {
-        view.antennaStatus = (err && err.status) || 0;
-        return null;
+      view.antenna = loadConfig().then(function () {
+        if (!antennaServed(configAnswer)) { view.antennaStatus = 503; return null; }
+        return request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/antenna').then(null, function (err) {
+          view.antennaStatus = (err && err.status) || 0;
+          return null;
+        });
       });
     }
     return view.antenna;
@@ -3685,6 +3697,8 @@
     adminParts: adminParts,
     reviewReasons: reviewReasons,
     currentHeight: currentHeight,
+    antennaServed: antennaServed,
+    loadAntenna: loadAntenna,
     hasPosition: hasPosition,
     popupStation: popupStation,
     POPUP_STATION_MAX: POPUP_STATION_MAX,
