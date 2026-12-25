@@ -513,8 +513,9 @@
     const lastHeard = n.last_heard || n.last_seen;
     const relayed = (n.role === 'repeater' || n.role === 'room')
       ? '<dt>Last Relayed</dt><dd>' + renderRelayActivity(n) + '</dd>' : '';
-    return '<div class="node-replacement-slot"></div>' +
-      '<div class="node-badges-slot" data-node-badges hidden></div>' +
+    // #1792: the badges first, right under the sheet's title (the name).
+    return '<div class="node-badges-slot" data-node-badges hidden></div>' +
+      '<div class="node-replacement-slot"></div>' +
       '<dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px">' +
         '<dt>Name</dt><dd>' + escapeHtml(name || '—') + '</dd>' +
         '<dt>Role</dt><dd>' + escapeHtml((n.role || '').toString() || '—') + '</dd>' +
@@ -621,23 +622,25 @@
     return { status, statusLabel, statusTooltip, statusAge, explanation, roleColor, role };
   }
 
-  // #1127: the owner badge (owner-badge.js). The header line holds the
-  // badge, the public owner name and, apart from it, the contact (#1301);
-  // a repeater or room with no owner gets the claim link instead, shown
-  // only once accounts are known to be on.
+  // #1127: the owner badge (owner-badge.js). The header line under the
+  // name holds the badge, the public owner name and, apart from it, the
+  // contact (#1301); '' without an owner.
   function renderOwnerHeader(n) {
     var ob = window.OwnerBadge;
-    if (!ob) return '';
-    var html = ob.tier(n) ? ob.header(n) + ' ' + ob.note(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') +
-      (ob.ownerContact(n) ? ' ' + ob.ownerContact(n) : '') : '';
-    if (!html) {
-      var claim = ob.claimLink(n);
-      return claim ? '<div class="owner-line owner-claim-line" hidden>' + claim + '</div>' : '';
-    }
-    return '<div class="owner-line">' + html + '</div>';
+    if (!ob || !ob.tier(n)) return '';
+    return '<div class="owner-line">' + ob.header(n) + ' ' + ob.note(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') +
+      (ob.ownerContact(n) ? ' ' + ob.ownerContact(n) : '') + '</div>';
   }
 
-  // The claim line sits in the header, above the reader. Once boot has
+  // A repeater or room with no owner gets the claim link instead, at the
+  // bottom of the top card under a thin line (#1792: most visitors do not
+  // own the node), shown only once accounts are known to be on.
+  function renderOwnerClaim(n) {
+    var claim = window.OwnerBadge ? window.OwnerBadge.claimLink(n) : '';
+    return claim ? '<div class="owner-line owner-claim-line node-claim-line" hidden>' + claim + '</div>' : '';
+  }
+
+  // The claim line sits in the top card, above the reader. Once boot has
   // settled it is set in the caller's task (#1396): a re-render puts the
   // reader's scrollTop back at its end, and a line shown a microtask later
   // grew the page above them, so scroll anchoring moved the page under a
@@ -696,6 +699,49 @@
     if (!n.hash_size_inconsistent) return '';
     const sizes = Array.isArray(n.hash_sizes_seen) ? n.hash_sizes_seen : [];
     return `<div style="font-size:11px;color:var(--text-muted);margin:-2px 0 6px;padding:6px 10px;background:var(--surface-2);border-radius:4px;border-left:3px solid var(--status-yellow)">Adverts show varying hash sizes (<strong>${sizes.join('-byte, ')}-byte</strong>). This is a <a href="https://github.com/meshcore-dev/MeshCore/commit/fcfdc5f" target="_blank" style="color:var(--link-color)">known bug</a> where automatic adverts ignore the configured multibyte path setting. Fixed in <a href="https://github.com/meshcore-dev/MeshCore/releases/tag/repeater-v1.14.1" target="_blank" style="color:var(--link-color)">repeater v1.14.1</a>.</div>`;
+  }
+
+  // #1792: the full node page's top card, in reading order: the name (with
+  // the owner line when the node has an owner), the repeater badges (#1780,
+  // filled by fillRepeaterBadges), the duplicate-name and replaced-hardware
+  // notes, the role chips, the hash warning, the public key, the buttons
+  // and, for a node without an owner, the claim line last.
+  // parts: { roleColor, dupBadge, dupSection }.
+  function renderFullTopCard(n, parts) {
+    return `<div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
+          <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${parts.dupBadge}</div>
+          ${renderOwnerHeader(n)}
+          <div class="node-badges-slot" data-node-badges hidden></div>
+          ${parts.dupSection}
+          <div class="node-replacement-slot"></div>
+          <div class="node-detail-chips" style="margin:4px 0 6px">${renderNodeBadges(n, parts.roleColor)}</div>
+          ${renderHashInconsistencyWarning(n)}
+          <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:6px">${n.public_key}</div>
+          <div class="node-full-actions">
+            <button class="btn-primary node-action-chip" id="copyUrlBtn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
+            <button class="btn-primary node-action-chip" id="copyShortUrlBtn" title="Short URL using an 8-char pubkey prefix — easier to send over the mesh (issue #772)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL</button>
+            <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
+            <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
+            <a href="#/observers/${encodeURIComponent(n.public_key.toUpperCase())}" class="btn-primary node-action-chip" title="View this pubkey as an observer"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> Observer →</a>
+          </div>
+          ${renderOwnerClaim(n)}
+        </div>`;
+  }
+
+  // #1792: the side pane's head: the name, the repeater badges right under
+  // it, then the role chips with the buttons, the status line and the
+  // replaced-hardware note.
+  function renderPaneTop(n, roleColor, dupBadge) {
+    return `<div class="node-detail-name">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
+        <div class="node-badges-slot" data-node-badges hidden></div>
+        <div class="node-detail-role">${renderNodeBadges(n, roleColor)}
+          <button class="btn-primary node-action-chip node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}" style="margin-left:8px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
+          <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
+          <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
+        </div>
+        <div class="node-detail-actions"></div>
+        ${renderStatusExplanation(n)}
+        <div class="node-replacement-slot"></div>`;
   }
 
   // ─── Neighbor section helpers ───────────────────────────────────────────────
@@ -1514,23 +1560,7 @@
       // the old section is detached, even if its scroll event is pending.
       if (keep && antennaClaimView && antennaClaimView.pubkey === n.public_key) antennaClaimView.captureEditScroll();
       body.innerHTML = `
-        <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
-          <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
-          ${renderOwnerHeader(n)}
-          ${dupSection}
-          <div class="node-replacement-slot"></div>
-          <div style="margin:4px 0 6px">${renderNodeBadges(n, roleColor)}</div>
-          <div class="node-badges-slot" data-node-badges hidden></div>
-          ${renderHashInconsistencyWarning(n)}
-          <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:6px">${n.public_key}</div>
-          <div class="node-full-actions">
-            <button class="btn-primary node-action-chip" id="copyUrlBtn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
-            <button class="btn-primary node-action-chip" id="copyShortUrlBtn" title="Short URL using an 8-char pubkey prefix — easier to send over the mesh (issue #772)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL</button>
-            <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
-            <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
-            <a href="#/observers/${encodeURIComponent(n.public_key.toUpperCase())}" class="btn-primary node-action-chip" title="View this pubkey as an observer"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> Observer →</a>
-          </div>
-        </div>
+        ${renderFullTopCard(n, { roleColor, dupBadge, dupSection })}
 
         <div class="node-top-row">
           ${(hasLoc || hasEstLoc) ? `<div class="node-map-wrap"><div id="nodeFullMap" class="node-detail-map" style="height:100%;min-height:200px;border-radius:8px;overflow:hidden"></div></div>` : ''}
@@ -2897,16 +2927,7 @@
     panel.innerHTML = `
       <button class="panel-close-btn" title="Close detail pane (Esc)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
       <div class="node-detail">
-        <div class="node-detail-name">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
-        <div class="node-detail-role">${renderNodeBadges(n, roleColor)}
-          <button class="btn-primary node-action-chip node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}" style="margin-left:8px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
-        </div>
-        <div class="node-detail-actions"></div>
-        ${renderStatusExplanation(n)}
-        <div class="node-replacement-slot"></div>
-        <div class="node-badges-slot" data-node-badges hidden></div>
+        ${renderPaneTop(n, roleColor, dupBadge)}
 
         ${(hasLoc || hasEstLoc) ? `<div class="node-map-qr-wrap">
           <div class="node-map-container node-detail-map" id="nodeMap" style="border-radius:8px;overflow:hidden;"></div>
@@ -3190,6 +3211,8 @@
   window._nodesRenderTrafficShare = renderTrafficShare;
   window._nodesRenderHashPrefix = renderHashPrefix;
   window._nodesRenderSlideOverBody = renderSlideOverBody;
+  window._nodesRenderFullTopCard = renderFullTopCard;
+  window._nodesRenderPaneTop = renderPaneTop;
   window._nodesRenderExamplePacketLink = renderExamplePacketLink;
   window._nodesComputeDisplayOrder = computeDisplayOrder;
   window._nodesSortArrow = function(col) {

@@ -68,7 +68,7 @@ The answer shows the area's name and population, then:
 
 The answer also lists the busiest repeaters, by packets another repeater passed on in the last 24 hours, and notes what the area is missing, such as "No observer here yet".
 
-On a site that suggests channels (the same suggestions as on the **Channels** page), the answer also shows **Channels here**, above the links: the channels for that area, town channels first, then regional ones, at most 8, each with its place, scope and how much it was used. **+ Add** opens the channel on the **Channels** page and adds it to your channels. **Whole country:** lists the national channels; tap a name to see its use and **+ Add**. A channel you already have reads **Added**. **All channels for …** opens the **Channels** page with that area's channels first.
+On a site that suggests channels from meshguide.dk, the answer also shows **Channels here**, above the links: the channels for that area, town channels first, then regional ones, at most 8, each with its place, scope and how much it was used. **+ Add** opens the channel on the **Channels** page and adds it to your channels. **Whole country:** lists the national channels; tap a name to see its use and **+ Add**. A channel you already have reads **Added**. **All channels for …** opens the **Channels** page with all of that area's channels.
 
 The page address changes to `#/home?postnr=8000`, or `#/home?findKommune=0265` for a kommune, so you can bookmark the answer. `findKommune` belongs to this box only: it does not filter other pages. Links under it open the **Map**, **Live**, **Nodes** and **Area analytics** pages filtered to that area. **Share** copies a link to the area; on a phone or tablet it opens the share sheet instead.
 

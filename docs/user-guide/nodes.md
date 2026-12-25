@@ -58,7 +58,9 @@ The node page (`#/nodes/<public key>`) has everything CoreScope knows about one 
 
 ### Header
 
-The node's name and its badges:
+From the top: the node's name (with the **Verified owner** or **Owner** badge when someone owns it, see the [Owner guide](owner-guide.md)), the repeater badges described below, the role and status badges, the public key and the buttons.
+
+The role and status badges:
 
 - The **role** (REPEATER, ROOM, COMPANION, SENSOR).
 - Its **hash prefix**: the first bytes of its public key, as they appear in packet paths.
@@ -74,9 +76,11 @@ A repeater can also have **badges** that say what it means for the mesh around i
 - **Busiest in Aalborg**: it had the most packets passed on by another repeater in its kommune in the last 24 hours (at least 50, in a kommune with at least 3 active repeaters).
 - **41 repeaters depend on it**: those repeaters have their only known link to the rest of the mesh through this one. That is not a prize: a second path would help there.
 
-Badges follow the measured traffic and need no owner link. They change slowly: the holder of Busiest or Main hub keeps it until another repeater is clearly ahead. After a server restart, Busiest and Main hub stay away until the server has loaded all its packets and counted them once; they never come from part of the data. On a phone and in the side pane the badges sit under the name; tap them to read what they mean. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.
+Badges follow the measured traffic and need no owner link. They change slowly: the holder of Busiest or Main hub keeps it until another repeater is clearly ahead. After a server restart, Busiest and Main hub stay away until the server has loaded all its packets and counted them once; they never come from part of the data. They sit right under the name, on the node page, in the side pane and in the panel that slides in; on a phone and in the side pane, tap them to read what they mean. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.
 
 Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh; when **Copy URL** gives a link with a preview card, so does this one, as `/p?node=` and the first 8 characters of the key), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
+
+On a repeater or room server with no owner, the last line of the header, under a thin line, is **Is this your node? Claim it** (only when the site has accounts turned on). It opens the claim steps on your account page.
 
 Next comes a map with the node's position (when it has one), and a QR code that adds the node as a contact in the MeshCore app. When CoreScope estimated a position from its neighbours, the map shows that too, with a dashed marker.
 
