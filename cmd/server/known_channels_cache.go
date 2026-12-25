@@ -69,6 +69,9 @@ type KnownChannelsSnapshot struct {
 	// Meshguide is the meshguide file's state; omitted when
 	// meshguideChatsPath is unset (#1326 M3).
 	Meshguide *MeshguideStatus `json:"meshguide,omitempty"`
+	// AreaName is the DAGI name of the ?area= asked for (#1326 M4), for the
+	// Channels page's "Suggested for <name>"; omitted without area.
+	AreaName string `json:"areaName,omitempty"`
 }
 
 // upstreamPayload mirrors the channels-by-country.json shape.

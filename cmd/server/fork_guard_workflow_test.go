@@ -242,7 +242,7 @@ func TestForkGuardLeavesTestJobsRunning(t *testing.T) {
 	}
 	goJobs = append(goJobs, "go-ingestor", "go-libraries", "js-test", "script-test")
 	goKeys = append(goKeys, "GO_INGESTOR_RESULT", "GO_LIBRARIES_RESULT", "JS_RESULT", "SCRIPTS_RESULT")
-	for _, name := range append(append([]string{}, goJobs...), "e2e-test-1", "e2e-test-2", "e2e-test-3", "image-check") {
+	for _, name := range append(append([]string{}, goJobs...), "e2e-test-1a", "e2e-test-1b", "e2e-test-2a", "e2e-test-2b", "e2e-test-3a", "e2e-test-3b", "image-check") {
 		job := workflowJob(t, deploy, name)
 		heavy := strings.HasPrefix(name, "go-server-") || strings.HasPrefix(name, "e2e-test-")
 		if cond := jobIf(job); heavy && !fullCIGuard(t, deploy, cond) {
@@ -265,8 +265,8 @@ func TestForkGuardLeavesTestJobsRunning(t *testing.T) {
 	}{
 		{"go-test", "Require all Go and split checks", "Checkout code", goJobs, goKeys},
 		{"build-and-publish", "Require tests and image validation", "Checkout code",
-			append(append([]string{}, goJobs...), "go-test", "e2e-test-1", "e2e-test-2", "e2e-test-3", "e2e-report", "image-check"),
-			append(append([]string{}, goKeys...), "GO_RESULT", "E2E_1_RESULT", "E2E_2_RESULT", "E2E_3_RESULT", "E2E_REPORT_RESULT", "IMAGE_RESULT")},
+			append(append([]string{}, goJobs...), "go-test", "e2e-test-1a", "e2e-test-1b", "e2e-test-2a", "e2e-test-2b", "e2e-test-3a", "e2e-test-3b", "e2e-report", "image-check"),
+			append(append([]string{}, goKeys...), "GO_RESULT", "E2E_1A_RESULT", "E2E_1B_RESULT", "E2E_2A_RESULT", "E2E_2B_RESULT", "E2E_3A_RESULT", "E2E_3B_RESULT", "E2E_REPORT_RESULT", "IMAGE_RESULT")},
 	} {
 		job := workflowJob(t, deploy, c.job)
 		if !fullCIGuard(t, deploy, jobIf(job)) {
@@ -361,22 +361,26 @@ func TestForkGuardCount(t *testing.T) {
 }
 
 // A single shared steps anchor prevents fixtures or setup from silently
-// diverging between shards. The alias jobs may vary only their local port
-// and shard identity, never their preparation or suite runner.
+// diverging between parts. The alias jobs may vary only their local port
+// and part identity, never their preparation or suite runner. #1694: the
+// three manifest shards run as six jobs, two parts each.
 func TestE2EShardsShareFixtureSteps(t *testing.T) {
 	deploy := readWorkflow(t, deployWorkflowRel)
-	first := workflowJob(t, deploy, "e2e-test-1")
+	first := workflowJob(t, deploy, "e2e-test-1a")
 	if !strings.Contains(first, "    steps: &e2e-shard-steps\n") {
-		t.Fatal("shard 1 must declare the shared E2E steps anchor")
+		t.Fatal("part 1a must declare the shared E2E steps anchor")
 	}
 	for _, c := range []struct{ job, shard, port string }{
-		{"e2e-test-1", "1", "13581"},
-		{"e2e-test-2", "2", "13582"},
-		{"e2e-test-3", "3", "13583"},
+		{"e2e-test-1a", "1a", "13581"},
+		{"e2e-test-1b", "1b", "13582"},
+		{"e2e-test-2a", "2a", "13583"},
+		{"e2e-test-2b", "2b", "13584"},
+		{"e2e-test-3a", "3a", "13585"},
+		{"e2e-test-3b", "3b", "13586"},
 	} {
 		job := workflowJob(t, deploy, c.job)
 		for _, want := range []string{
-			"      E2E_SHARD: '" + c.shard + "'\n",
+			"      E2E_PART: '" + c.shard + "'\n",
 			"      E2E_PORT: '" + c.port + "'\n",
 			"      BASE_URL: http://localhost:" + c.port + "\n",
 			"    timeout-minutes: 150\n",
@@ -385,11 +389,11 @@ func TestE2EShardsShareFixtureSteps(t *testing.T) {
 				t.Errorf("%s must contain %q", c.job, want)
 			}
 		}
-		if c.shard != "1" && !strings.HasSuffix(strings.TrimSpace(job), "steps: *e2e-shard-steps") {
+		if c.shard != "1a" && !strings.HasSuffix(strings.TrimSpace(job), "steps: *e2e-shard-steps") {
 			t.Errorf("%s must use the identical shared steps, without overrides", c.job)
 		}
 	}
-	assertInOrder(t, "e2e-test-1", first, []string{
+	assertInOrder(t, "e2e-test-1a", first, []string{
 		"bash scripts/prepare-e2e-fixture.sh test-fixtures/e2e-fixture.db\n",
 		"./corescope-server -port \"$E2E_PORT\" -db test-fixtures/e2e-fixture.db -public public-instrumented &",
 		"node scripts/run-e2e-shard.js\n",
@@ -428,13 +432,13 @@ func assertInOrder(t *testing.T, name, src string, markers []string) {
 
 func TestE2ECoverageRunsOnCoreShardOnly(t *testing.T) {
 	deploy := readWorkflow(t, deployWorkflowRel)
-	first := workflowJob(t, deploy, "e2e-test-1")
-	if !strings.Contains(first, "node scripts/run-e2e-shard.js --core-shard") {
+	first := workflowJob(t, deploy, "e2e-test-1a")
+	if !strings.Contains(first, "node scripts/run-e2e-shard.js --core-part") {
 		t.Error("coverage owner must be identified from the checked-in manifest")
 	}
-	const condition = "if: success() && github.event_name == 'push' && steps.shard-meta.outputs.core_shard == env.E2E_SHARD"
+	const condition = "if: success() && github.event_name == 'push' && steps.shard-meta.outputs.core_part == env.E2E_PART"
 	if !strings.Contains(first, condition) {
-		t.Error("coverage collection must stay push-only and run once on the core suite's shard")
+		t.Error("coverage collection must stay push-only and run once on the core suite's part")
 	}
 	if strings.Contains(first, "Generate frontend coverage badges") {
 		t.Error("per-shard badges must not replace the aggregate badge summary")

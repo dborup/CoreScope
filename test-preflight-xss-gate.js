@@ -170,12 +170,21 @@ for (const c of cases.filter(c => c.expect === 1 && !c.tests)) {
 
 // --diff (the CI step) scans the added lines of public/ and admin-console/
 // (the gateway admin console, served on its own) and of nothing else.
-// Each case is a throwaway git repo: an empty base commit, then one commit
-// adding the bad-1 sink at each given path; the gate runs --diff <base>.
-function diffGate(rels) {
+// Each case is a throwaway git repo: a base commit (README plus the clean
+// files in opts.base), then one commit that git-mv's each [from, to] in
+// opts.moves, appends the bad-1 sink to each path in rels and calls
+// opts.change; the gate runs --diff <base> (or opts.against). Rename detection and path quoting are forced on (as env
+// config, which the gate's own git -c / flags override), so the rename and
+// non-ASCII cases do not depend on the caller's git config (#1683).
+const CLEAN_LINES = Array.from({ length: 30 }, (_, i) => `var keep${i} = ${i}; // clean line`);
+const CLEAN = CLEAN_LINES.join('\n') + '\n';
+function diffGate(rels, opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xss-diff-'));
   const env = Object.assign({}, process.env, {
     XSS_ALLOWLIST: path.resolve(__dirname, 'scripts/check-xss-sinks.allowlist.txt'),
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: 'diff.renames', GIT_CONFIG_VALUE_0: 'true',
+    GIT_CONFIG_KEY_1: 'core.quotePath', GIT_CONFIG_VALUE_1: 'true',
   });
   for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'PREFLIGHT_TEST_FILES', 'PREFLIGHT_PR_BODY', 'PREFLIGHT_PR_LABELS']) delete env[k];
   const git = (...args) => {
@@ -188,16 +197,30 @@ function diffGate(rels) {
     git('init', '-q');
     fs.writeFileSync(path.join(dir, 'README'), 'base\n');
     git('add', 'README');
+    for (const rel of opts.base || []) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), CLEAN);
+      git('add', rel);
+    }
+    for (const [rel, target] of opts.links || []) {
+      fs.symlinkSync(target, path.join(dir, rel));
+      git('add', rel);
+    }
     git('commit', '-q', '-m', 'base');
     const base = git('rev-parse', 'HEAD');
+    for (const [from, to] of opts.moves || []) {
+      fs.mkdirSync(path.dirname(path.join(dir, to)), { recursive: true });
+      git('mv', from, to);
+    }
     const sink = fs.readFileSync(path.join(FIXTURE_DIR, 'bad-1-template-literal.js'));
     for (const rel of rels) {
       fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-      fs.writeFileSync(path.join(dir, rel), sink);
+      fs.appendFileSync(path.join(dir, rel), sink);
       git('add', rel);
     }
+    if (opts.change) opts.change({ dir, git, sink, env });
     git('commit', '-q', '-m', 'sinks');
-    return spawnSync('bash', [SCRIPT, '--diff', base], { cwd: dir, env, encoding: 'utf8' });
+    return spawnSync('bash', [SCRIPT, '--diff', opts.against || base], { cwd: dir, env, encoding: 'utf8' });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -212,16 +235,81 @@ const diffCases = [
     rels: ['public/nodes.js', 'admin-console/session.js', 'tools/x.js'], expect: 1,
     flagged: ['public/nodes.js:6:', 'admin-console/session.js:6:'], notFlagged: ['tools/x.js'] },
   { label: '--diff scans nothing outside public/ and admin-console/',
-    rels: ['tools/x.js', 'cmd/admin-console/x.js'], expect: 0, flagged: [], notFlagged: ['tools/x.js', 'cmd/admin-console/x.js'] },
+    rels: ['tools/x.js', 'cmd/admin-console/x.js', 'public-x/x.js', 'admin-consoles/x.js'], expect: 0, flagged: [],
+    notFlagged: ['tools/x.js', 'cmd/admin-console/x.js', 'public-x/x.js', 'admin-consoles/x.js'] },
+  // #1683: a rename (status R) and a quoted non-ASCII path used to be skipped.
+  { label: '--diff flags a sink added to a renamed file',
+    base: ['public/old.js'], moves: [['public/old.js', 'public/new.js']],
+    rels: ['public/new.js'], expect: 1, flagged: [`public/new.js:${CLEAN_LINES.length + 6}:`] },
+  { label: '--diff flags a sink added to a file moved into scope',
+    base: ['tools/console.js'], moves: [['tools/console.js', 'admin-console/console.js']],
+    rels: ['admin-console/console.js'], expect: 1, flagged: [`admin-console/console.js:${CLEAN_LINES.length + 6}:`] },
+  { label: '--diff passes a pure rename of a clean file',
+    base: ['public/old.js'], moves: [['public/old.js', 'public/renamed.js']],
+    rels: [], expect: 0, flagged: [] },
+  { label: '--diff flags a sink in a file with a non-ASCII name',
+    rels: ['public/nøde-ü.js'], expect: 1, flagged: ['public/nøde-ü.js:6:'] },
+  // git quotes these names whatever core.quotePath says.
+  { label: '--diff flags a sink in files with a quote, a backslash and a line break in the name',
+    rels: ['public/a"b.js', 'public/a\\b.js', 'public/a\nb.js'], expect: 1,
+    flagged: ['public/a"b.js:6:', 'public/a\\b.js:6:', 'public/a?b.js:6:'] },
+  // Written to the index, since macOS refuses such a file name on disk.
+  { label: '--diff flags a sink in a file whose name is not valid UTF-8',
+    rels: [], expect: 1, flagged: [], says: /public\/.{1,4}\.js:6:/,
+    change: ({ dir, git, sink, env }) => {
+      fs.writeFileSync(path.join(dir, 'blob'), sink);
+      const id = git('hash-object', '-w', 'blob');
+      const r = spawnSync('git', ['update-index', '-z', '--index-info'], { cwd: dir, env,
+        input: Buffer.concat([Buffer.from(`100644 ${id}\tpublic/`), Buffer.from([0xff]), Buffer.from('.js\0')]) });
+      if (r.status !== 0) throw new Error('update-index: ' + r.stderr);
+    } },
+  { label: '--diff flags a sink in a file with a NUL byte, which git calls binary',
+    rels: [], expect: 1, flagged: ['public/nul.js:7:'],
+    change: ({ dir, git, sink }) => {
+      fs.mkdirSync(path.join(dir, 'public'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'public/nul.js'), Buffer.concat([Buffer.from('// \0\n'), sink]));
+      git('add', 'public/nul.js');
+    } },
+  { label: '--diff flags a sink that .gitattributes marks as binary',
+    rels: ['public/x.js'], expect: 1, flagged: ['public/x.js:6:'],
+    change: ({ dir, git }) => {
+      fs.writeFileSync(path.join(dir, '.gitattributes'), 'public/*.js -diff\n');
+      git('add', '.gitattributes');
+    } },
+  { label: '--diff flags a sink in a file that replaces a symlink',
+    base: ['public/real.js'], links: [['public/link.js', 'real.js']],
+    rels: [], expect: 1, flagged: ['public/link.js:6:'],
+    change: ({ dir, git, sink }) => {
+      fs.rmSync(path.join(dir, 'public/link.js'));
+      fs.writeFileSync(path.join(dir, 'public/link.js'), sink);
+      git('add', 'public/link.js');
+    } },
+  // #1702: the static server also serves .mjs, .htm and .svg (an SVG can
+  // hold a <script>), and an upper-case extension; each one is scanned.
+  { label: '--diff flags a sink added in a .mjs module',
+    rels: ['public/mod.mjs'], expect: 1, flagged: ['public/mod.mjs:6:'] },
+  { label: '--diff flags a sink added in a .htm page',
+    rels: ['admin-console/page.htm'], expect: 1, flagged: ['admin-console/page.htm:6:'] },
+  { label: '--diff flags a sink added in an .svg image',
+    rels: ['public/img/x.svg'], expect: 1, flagged: ['public/img/x.svg:6:'] },
+  { label: '--diff flags sinks in files with upper- or mixed-case extensions',
+    rels: ['public/A.JS', 'public/B.MJS', 'public/C.HTML', 'public/D.HTM', 'public/E.SVG', 'admin-console/f.Js'], expect: 1,
+    flagged: ['public/A.JS:6:', 'public/B.MJS:6:', 'public/C.HTML:6:', 'public/D.HTM:6:', 'public/E.SVG:6:', 'admin-console/f.Js:6:'] },
+  { label: '--diff still leaves other extensions under public/ alone',
+    rels: ['public/x.json', 'public/x.css', 'public/x.jsx', 'public/x.svgz', 'public/x.js.map', 'public/x.htmlx'], expect: 0, flagged: [],
+    notFlagged: ['public/x.json', 'public/x.css', 'public/x.jsx', 'public/x.svgz', 'public/x.js.map', 'public/x.htmlx'] },
+  { label: '--diff fails when it cannot compare with the base',
+    rels: ['public/x.js'], against: 'no-such-base', expect: 2, flagged: [] },
 ];
 
 for (const c of diffCases) {
   let res;
-  try { res = diffGate(c.rels); } catch (e) { console.error(`FAIL: ${c.label} — ${e.message}`); failed++; continue; }
+  try { res = diffGate(c.rels, c); } catch (e) { console.error(`FAIL: ${c.label} — ${e.message}`); failed++; continue; }
   const out = res.stdout || '';
   const problems = [];
   if (res.status !== c.expect) problems.push(`expected exit ${c.expect}, got ${res.status}`);
   for (const f of c.flagged) if (!out.includes('❌ ' + f)) problems.push(`${f} not flagged`);
+  if (c.says && !c.says.test(out)) problems.push(`${c.says} not in the output`);
   for (const f of c.notFlagged || []) if (out.includes(f)) problems.push(`${f} scanned`);
   if (problems.length) {
     console.error(`FAIL: ${c.label}: ${problems.join('; ')}`);
@@ -230,6 +318,29 @@ for (const c of diffCases) {
     failed++;
   } else {
     console.log(`PASS: ${c.label} (exit ${res.status})`);
+  }
+}
+
+// #1702: --diff now scans .svg, so every SVG already shipped under public/
+// and admin-console/ must pass the gate as a whole file (a later edit puts
+// its lines in the diff). None of them holds a script, an on* handler or a
+// link today.
+const svgs = spawnSync('git', ['ls-files', '-z', '--', 'public', 'admin-console'], { cwd: __dirname, encoding: 'utf8' })
+  .stdout.split('\0').filter(f => /\.svg$/i.test(f));
+if (svgs.length === 0) {
+  console.error('FAIL: no SVG found under public/ (git ls-files)');
+  failed++;
+}
+for (const rel of svgs) {
+  const env = Object.assign({}, process.env, { XSS_ALLOWLIST: path.resolve(__dirname, 'scripts/check-xss-sinks.allowlist.txt') });
+  for (const k of ['PREFLIGHT_TEST_FILES', 'PREFLIGHT_PR_BODY', 'PREFLIGHT_PR_LABELS']) delete env[k];
+  const res = spawnSync('bash', [SCRIPT, '--file', path.join(__dirname, rel)], { env, encoding: 'utf8' });
+  if (res.status !== 0) {
+    console.error(`FAIL: ${rel} — expected the gate to pass it, got exit ${res.status}`);
+    console.error('  stdout:', (res.stdout || '').trim());
+    failed++;
+  } else {
+    console.log(`PASS: ${rel} passes the gate`);
   }
 }
 

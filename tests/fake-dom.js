@@ -42,10 +42,18 @@ class El extends Target {
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
   set textContent(v) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this._text = String(v); }
   get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
   appendChild(c) {
     if (c.tagName === '#FRAGMENT') { c.children.slice().forEach((k) => this.appendChild(k)); return c; } // moves its children, as the DOM does
     if (c.parentNode) c.parentNode.removeChild(c);
     c.parentNode = this; this.children.push(c); return c;
+  }
+  insertBefore(c, ref) {
+    if (ref == null) return this.appendChild(c);
+    if (c.parentNode) c.parentNode.removeChild(c);
+    const i = this.children.indexOf(ref);
+    if (i === -1) throw new Error('insertBefore: ref is not a child');
+    c.parentNode = this; this.children.splice(i, 0, c); return c;
   }
   removeChild(c) { const i = this.children.indexOf(c); if (i !== -1) this.children.splice(i, 1); c.parentNode = null; return c; }
   contains(o) { for (let n = o; n; n = n.parentNode) if (n === this) return true; return false; }

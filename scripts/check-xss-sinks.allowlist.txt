@@ -1,6 +1,7 @@
 # Node-controlled identifiers — when interpolated into an HTML sink in
-# public/**/*.{js,html}, they MUST be wrapped in escapeHtml() / escapeAttr()
-# / safeEsc() (or the diff must justify an opt-out per check-xss-sinks.sh).
+# public/**/*.{js,html} or admin-console/**/*.{js,html}, they MUST be wrapped
+# in escapeHtml() / escapeAttr() / safeEsc() (or the diff must justify an
+# opt-out per check-xss-sinks.sh).
 #
 # Derived from PR #1537 (10 sinks) + post-#1537 audit (TRACE-1, OBS-1, ANL-1).
 # One identifier per line. `#` starts a comment. Blank lines OK.

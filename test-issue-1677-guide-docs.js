@@ -85,6 +85,7 @@ console.log('\n📄 #1677 — the user guide covers v0.2.14\n');
 
 // ── Links between areas (#1036 M1) ───────────────────────────────────────
 const LINKS_GO = 'cmd/server/dagi_links.go';
+const CUTS_GO = 'cmd/server/dagi_cuts.go';
 const LINKS_JS = 'public/analytics-dagi-links.js';
 const Links = load(LINKS_JS).AnalyticsDagiLinks;
 
@@ -130,11 +131,31 @@ test('the sentences the guide quotes are what the page draws', () => {
 
 test('a hidden repeater and an unknown hop are described as the code handles them', () => {
   const p = linksPara();
-  // Hidden ends are counted as withheld, which the page never shows.
   assert.ok(/tot\.Withheld\+\+/.test(read(LINKS_GO)));
-  assert.ok(!/withheld/i.test(read(LINKS_JS).replace(/\/\*[\s\S]*?\*\//g, '')), 'the page now shows withheld links');
+  // Hidden ends are counted as withheld. The links themselves never say so;
+  // the caveat under "Depends on" gives their number for the whole site.
+  const t = Links._test;
+  assert.strictEqual(t.notPlacedText({ withheld: 4 }), '', 'the not-placed line counts hidden links');
+  const uses = read(LINKS_JS).replace(/\/\*[\s\S]*?\*\//g, '').match(/withheld/gi) || [];
+  assert.strictEqual(uses.length, 1, 'withheld is used in one place, the caveat');
+  const caveat = t.cutsCaveat({ rules: { minHeard: 5, maxKm: 120 }, totals: { withheld: 4 } }, true, {});
+  assert.ok(caveat.includes('Left out on the whole site: 4 links with a hidden repeater.'), caveat);
+  has(p, 'how many links have a hidden repeater, for the whole site and without a name');
   has(p, 'hidden node');
   has(p, 'shares a hop prefix');
+});
+
+test('the guide describes "Depends on" with the rules of the code (#1036 M2)', () => {
+  const p = linksPara();
+  const t = Links._test;
+  const minCut = goConst(CUTS_GO, 'areaCutMinCutOff'), topN = goConst(CUTS_GO, 'areaCutMaxPerArea');
+  assert.deepStrictEqual([minCut, topN], [3, 20], 'the constants moved: update the guide');
+  has(p, '**Depends on**');
+  has(p, 'from ' + minCut + ' or more other repeaters');
+  has(p, 'Up to ' + topN + ' are listed');
+  has(p, t.FEW_OBSERVERS.replace(/^A repeater can look critical only because we have few observers there: /, ''));
+  has(section(ANALYTICS, 'Areas (DAGI)', 2), '**Depends on**');
+  has(section(ANALYTICS, 'Areas (DAGI)', 2), 'from ' + minCut + ' or more other repeaters');
 });
 
 test('analytics.md names the links view and links to its full description', () => {

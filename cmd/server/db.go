@@ -1245,10 +1245,9 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 		}
 	}
 	if q.Node != "" {
-		pk := db.resolveNodePubkey(q.Node)
-		// #1143: exact-match on dedicated from_pubkey column.
-		where = append(where, "t.from_pubkey = ?")
-		args = append(args, pk)
+		clause, nodeArgs := db.nodePacketClause(db.resolveNodePubkey(q.Node))
+		where = append(where, clause)
+		args = append(args, nodeArgs...)
 	}
 	if q.Channel != "" {
 		// channel_hash column is indexed for payload_type = 5; filter is exact match.
@@ -1295,6 +1294,37 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 		args = append(args, hiddenKeysJSON(q.HiddenSenders))
 	}
 	return where, args
+}
+
+// nodePacketClause selects the transmissions the store's byNode index lists
+// under pk (#1672), so a node filter answers the same from SQLite as from
+// memory:
+//   - sent: the indexed from_pubkey, which the ingestor fills from the
+//     decoded pubKey (#1143);
+//   - addressed: the full sender key an ANON_REQ (payload type 7) carries as
+//     srcPubKey, the only key field besides pubKey that the decoder writes;
+//   - relayed: a hop of any observation's resolved_path. The ingestor writes
+//     null for a hop it could not resolve (#1560), so an ambiguous prefix
+//     lists no node here either. The exact quoted key is matched, never a
+//     prefix of it. pk may be the raw query value: only hex goes into the
+//     needle, because a value with a quote in it could match a hop of a
+//     hidden node that the caller's check of the value did not see.
+//
+// json_valid guards json_extract against a malformed row, as hiddenSQLClause
+// does. An observation written before the ingestor persisted resolved_path
+// (NULL column) is not matched as a relay: memory resolves its path_json on
+// unique prefixes at load, which SQL cannot repeat.
+func (db *DB) nodePacketClause(pk string) (string, []interface{}) {
+	parts := []string{
+		"t.from_pubkey = ?",
+		"(t.payload_type = 7 AND CASE WHEN json_valid(t.decoded_json) THEN json_extract(t.decoded_json, '$.srcPubKey') END = ?)",
+	}
+	args := []interface{}{pk, pk}
+	if db.hasResolvedPath() && isHexLower(pk) {
+		parts = append(parts, `EXISTS (SELECT 1 FROM observations o WHERE o.transmission_id = t.id AND instr(o.resolved_path, ?) > 0)`)
+		args = append(args, `"`+pk+`"`)
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
 // areaMembersJSON encodes an area member set as a sorted JSON array for
