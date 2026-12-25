@@ -173,6 +173,23 @@ const cardHTML = (page, dropList) => page.evaluate((drop) => {
   return c.outerHTML;
 }, dropList);
 
+// The card's shape: its children, stats and onward links.
+const cardShape = (page) => page.evaluate(() => {
+  const c = document.getElementById('homeAreaCard');
+  return {
+    children: [...c.children].map(e => e.tagName.toLowerCase() + '.' + e.className),
+    stats: [...c.querySelectorAll('.home-area-stat')].map(e => e.dataset.stat),
+    links: [...c.querySelectorAll('.home-area-links [data-link]')].map(e => e.dataset.link),
+  };
+});
+// Roskilde's card on this fixture, as master draws it without channels.
+const OFF_SHAPE = {
+  children: ['div.home-area-head', 'dl.home-area-stats', 'ul.home-area-gaps', 'p.home-area-unpositioned',
+    'nav.home-area-links', 'span.home-area-share-status', 'div.dagi-credit', 'p.analytics-dagi-pop-credit text-muted'],
+  stats: ['repeaters', 'companions', 'rooms', 'observers', 'heard', 'relayed'],
+  links: ['map', 'live', 'nodes', 'analytics', 'share'],
+};
+
 async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1326-m5-'));
@@ -217,6 +234,11 @@ async function main() {
         await bigEnough(page, `${LIST} .ch-suggest-add, ${LIST} .ch-suggest-national-name, ${LIST} .ch-suggest-all`);
         await noOverflow(page, w);
         await shot(page, `phone-${w}x${h}`, LIST);
+        // Review N5: the national menu's "+ Add #dk", once a tap opens it.
+        await tap(page, natSel('#dk') + ' summary');
+        await page.waitForSelector(natSel('#dk') + ' .ch-suggest-add', { state: 'visible' });
+        await bigEnough(page, natSel('#dk') + ' .ch-suggest-add');
+        await noOverflow(page, w);
         await tap(page, rowSel('#dk-sjaelland') + ' .ch-suggest-add');
         await page.waitForFunction(() => {
           const l = document.querySelector('.ch-layout');
@@ -298,9 +320,12 @@ async function main() {
         const off = await open(browser, srv.base, c, '#/home?findKommune=0265', { off: true });
         await page0(off.page);
         await off.page.waitForTimeout(1000);
-        assert.equal(await off.page.$(LIST), null, 'no channel list');
+        assert.equal(await off.page.locator(LIST).count(), 0, 'no channel list');
         assert.deepEqual(off.known, []);
         assert.equal(await cardHTML(off.page, false), want);
+        // Review N4: pinned to the card as master (#1326 M4) draws it, so a
+        // change made in both modes still fails here.
+        assert.deepEqual(await cardShape(off.page), OFF_SHAPE);
         assert.deepEqual(off.errors, []);
         await off.ctx.close();
       }
@@ -311,7 +336,7 @@ async function main() {
       const { ctx, page, known, errors } = await open(browser, srv.base, PHONES[0], '#/home?findKommune=0265', { dagiOff: true });
       await page.waitForSelector('#chooseNew, .home-chooser', { timeout: 15000 });
       await page.waitForTimeout(1500);
-      assert.equal(await page.$('#homeArea'), null);
+      assert.equal(await page.locator('#homeArea').count(), 0, 'no area block');
       assert.deepEqual(known, []);
       assert.deepEqual(errors, []);
       await ctx.close();

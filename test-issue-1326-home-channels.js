@@ -279,11 +279,19 @@ test('buildAreaList: a hostile place or scope is text, never markup', () => {
   assert.strictEqual(b.all().filter((e) => e.tagName === 'IMG').length, 0);
 });
 
+// A test that never settles (a lookup waiting forever) empties the event
+// loop and Node would exit 0 without the summary: fail instead.
+let current = null;
+process.on('exit', () => {
+  if (current !== null) { console.error('  ✗ ' + current + '\n    never settled'); process.exitCode = 1; }
+});
 (async () => {
   for (const [name, fn] of queue) {
+    current = name;
     try { await fn(); passed++; console.log('  ✓ ' + name); }
     catch (e) { failed++; console.error('  ✗ ' + name + '\n    ' + (e && e.stack || e)); }
   }
+  current = null;
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exit(1);
 })();
