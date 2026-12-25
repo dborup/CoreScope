@@ -196,5 +196,82 @@ test('without app.js (channels.js alone) rows still escape HTML as before', () =
   assert.strictEqual(textEl.textContent, '#x — 1 messages');
 });
 
+// ---------------------------------------------------------------------------
+console.log('\n=== #1751: Packets path hops (hop-display.js) ===');
+
+function loadHopDisplay(withApp) {
+  const noop = () => {};
+  const popovers = [];
+  const win = Object.assign({ scrollX: 0, scrollY: 0, innerWidth: 1280 }, shared(withApp));
+  const ctx = {
+    window: win, console,
+    document: { addEventListener: noop, querySelector: () => null,
+      createElement: () => { const el = { style: {}, innerHTML: '' }; popovers.push(el); return el; },
+      body: { appendChild: noop } },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/hop-display.js', 'utf8'), ctx, { filename: 'public/hop-display.js' });
+  return { HD: win.HopDisplay, popovers };
+}
+
+const HOP_NAME = 'Rep' + RLO + 'eater' + PDI;
+
+test('a resolved hop: the name and its title hold no mark', () => {
+  const { HD } = loadHopDisplay(true);
+  const html = HD.renderHop('ab', { name: HOP_NAME, pubkey: 'ab'.repeat(32) });
+  assert.ok(!MARK_RE.test(html), html);
+  assert.ok(html.includes('>Repeater</a>'), html);
+  const trunc = HD.renderHop('ab', { name: HOP_NAME }, { truncate: 4, link: false });
+  assert.ok(!MARK_RE.test(trunc), trunc);
+});
+
+test('an inferred hop (packet detail) holds no mark', () => {
+  const { HD } = loadHopDisplay(true);
+  const html = HD.renderHop('ab', { name: HOP_NAME, pubkey: 'ab'.repeat(32), confidence: 0.95, candidates: [] });
+  assert.ok(!MARK_RE.test(html) && html.includes('>Repeater</a>'), html);
+});
+
+test('the candidates button keeps the exact names in data-conflict, the popover shows none', () => {
+  const { HD, popovers } = loadHopDisplay(true);
+  const conflicts = [{ name: HOP_NAME, pubkey: 'ab'.repeat(32), regional: true }, { name: 'Other' + LRI, pubkey: 'ac'.repeat(32), regional: true }];
+  const html = HD.renderHop('ab', { name: HOP_NAME, conflicts });
+  const m = /data-conflict='([^']*)'/.exec(html);
+  assert.ok(m, 'data-conflict present');
+  const data = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+  assert.strictEqual(data.conflicts[0].name, HOP_NAME, 'read back exactly');
+  assert.ok(!MARK_RE.test(html.replace(/data-conflict='[^']*'/, '')), 'no mark outside data-conflict: ' + html);
+  HD._showConflictPopover({ getBoundingClientRect: () => ({ bottom: 0, left: 0 }) }, data.h, data.conflicts, false, null);
+  const pop = popovers[popovers.length - 1].innerHTML;
+  assert.ok(pop.includes('>Repeater</span>') && !MARK_RE.test(pop), pop);
+});
+
+test('without app.js (hop-display.js alone) hops still escape HTML as before', () => {
+  const { HD } = loadHopDisplay(false);
+  const html = HD.renderHop('ab', { name: '<b>x</b>' }, { link: false });
+  assert.ok(html.includes('&lt;b&gt;x&lt;/b&gt;'), html);
+});
+
+test('30,000 path rows of 4 hops are not slower with the shared escapeHtml than with the old local copy', () => {
+  const shared = loadHopDisplay(true).HD, local = loadHopDisplay(false).HD;
+  const rows = [];
+  for (let i = 0; i < 30000; i++) {
+    const hops = [];
+    for (let k = 0; k < 4; k++) {
+      const h = ((i * 7 + k * 13) % 256).toString(16).padStart(2, '0');
+      hops.push([h, { name: 'Repeater ' + h + (i % 50 === 0 ? ' ‮evil' : ' Ålborg 📡'), pubkey: h.repeat(32) }]);
+    }
+    rows.push(hops);
+  }
+  const run = (HD) => { let n = 0; for (const r of rows) n += r.map(([h, e]) => HD.renderHop(h, e, { badge: false })).join('→').length; return n; };
+  run(shared); run(local); // warm up
+  let bestShared = Infinity, bestLocal = Infinity;
+  for (let r = 0; r < 5; r++) { // interleaved, so a busy machine slows both alike
+    let t0 = process.hrtime.bigint(); run(local); bestLocal = Math.min(bestLocal, Number(process.hrtime.bigint() - t0) / 1e6);
+    t0 = process.hrtime.bigint(); run(shared); bestShared = Math.min(bestShared, Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  console.log('     30,000 rows: shared ' + bestShared.toFixed(1) + ' ms, old local copy ' + bestLocal.toFixed(1) + ' ms (best of 5)');
+  assert.ok(bestShared <= bestLocal * 1.25, 'shared ' + bestShared.toFixed(1) + ' ms vs local ' + bestLocal.toFixed(1) + ' ms');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
