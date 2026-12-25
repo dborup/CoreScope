@@ -372,7 +372,16 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 | `telemetry.switchHours` | `24` | With the owner's automatic switch on, the least time between two moves to another route. 1 to 168. |
 | `telemetry.adminCanHide` | `false` | Lets the admin hide a repeater's graphs from its public node page (**Tools › Node Owners › Telemetry**). Its verified owners still see them. |
 
-In both tables a value out of range is the default, except `retentionDays` and `intervalMinutes`, as their rows say.
+**Scout updates** (`gateway.updates`) are off unless `gateway.updates.enabled` is `true` and the gateway is on. The site's operator (**Tools › Node Owners › Scout updates**, with the API key) or a site admin (on the Scout's node page) can then ask one Scout at a time to update its firmware. The Scout installs what its own `ota update` would: CoreScope names no build, channel or address. CoreScope logs each request and shows what became of it.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `updates.enabled` | `false` | Turns Scout updates on. Read by its exact spelling. It also needs the gateway on. |
+| `updates.perScoutHours` | `6` | At most one update a Scout answered `started` in this many hours; an answer that started nothing does not count. 1 to 168. |
+| `updates.confirmMinutes` | `12` | How long a new build counts as updated, not confirmed, from its first status. 1 to 60. |
+| `updates.noNewVersionMinutes` | `30` | An update with no outcome this long after `started` is "no new version seen". 15 to 60. |
+
+In all three tables a value out of range is the default, except `retentionDays` and `intervalMinutes`, as their rows say.
 
 ## Recommended advert settings
 
