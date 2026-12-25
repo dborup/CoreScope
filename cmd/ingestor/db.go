@@ -1375,7 +1375,7 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	snr, rssi := lora.ReceptionSignal(direction, data.SNR, data.RSSI)
 	obsArgs := []interface{}{
 		txID, observerIdx, data.Direction,
-		snr, rssi, data.Score,
+		snr, rssi, storedScore(data.Score),
 		data.PathJSON, epochTs, nilIfEmpty(data.RawHex),
 		nilIfEmpty(resolvedJSON),
 	}
@@ -2287,6 +2287,19 @@ type PacketData struct {
 	Region            string // observer region: payload > topic > source config (#788)
 	Foreign           bool   // true when ADVERT GPS lies outside configured geofilter (#730)
 	FromPubkey        string // pubkey of the originating node, for exact-match attribution (#1143)
+}
+
+// storedScore is the observations.score value of a reported score: the
+// whole number 0..1000 the firmware reports, or NULL for anything else
+// (#1742, lora.ReportedScore).
+func storedScore(v *float64) interface{} {
+	if v == nil {
+		return nil
+	}
+	if n, ok := lora.ReportedScore(*v); ok {
+		return int64(n)
+	}
+	return nil
 }
 
 // nilIfEmpty returns nil for empty strings (for nullable DB columns).

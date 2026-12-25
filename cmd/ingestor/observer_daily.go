@@ -179,7 +179,8 @@ func (s *Store) scanObserverDay(ctx context.Context, dayStart int64, keys map[in
 		}
 		for rows.Next() {
 			var observer, hexLen sql.NullInt64
-			var snr, rssi, score sql.NullFloat64
+			var snr, rssi sql.NullFloat64
+			var score lora.StoredScore // #1742: the server's rule; a bad score is none
 			var direction sql.NullString
 			if err := rows.Scan(&observer, &snr, &rssi, &direction, &score, &hexLen); err != nil {
 				rows.Close()
@@ -210,12 +211,12 @@ func (s *Store) scanObserverDay(ctx context.Context, dayStart int64, keys map[in
 			a.snr = append(a.snr, snr.Float64)
 			if score.Valid && snr.Float64 < 0 {
 				a.lowSNR++
-				if score.Float64 == 1000 {
+				if score.Score == 1000 {
 					a.lowSNR1000++
 				}
 			}
 			if score.Valid && hexLen.Valid {
-				if thr, ok := lora.InferThreshold(snr.Float64, score.Float64, int(hexLen.Int64/2)); ok {
+				if thr, ok := lora.InferThreshold(snr.Float64, float64(score.Score), int(hexLen.Int64/2)); ok {
 					a.threshold = append(a.threshold, thr)
 				}
 			}
