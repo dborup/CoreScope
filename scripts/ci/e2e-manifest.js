@@ -113,23 +113,24 @@ function readManifest(file, root) {
   };
 }
 
-// Splits each shard in two parts from the listed times: longest first onto
-// the lighter part (on a tie the part with fewer suites, then a), file name
-// as the tie-break, so every job computes the same split.
+// Splits each shard in two contiguous parts (#1694 review N1): walk the
+// shard in manifest order and cut where the running sum of the listed times
+// is nearest half the shard's total (the earlier cut on a tie). Part a is a
+// prefix of the shard, so a new suite only moves the cut: every suite keeps
+// its predecessors, and an order dependency between neighbours stays in one
+// part unless the cut falls between them. Every job computes the same cut.
 function partAssignment(manifest) {
   const weight = suite => (suite.meanSeconds || 0) + (suite.repeatSeconds || 0);
   const partOf = new Map();
   for (const shard of SHARDS) {
-    const bins = [{ part: `${shard}a`, seconds: 0, count: 0 }, { part: `${shard}b`, seconds: 0, count: 0 }];
-    const sorted = manifest.suites.filter(suite => suite.shard === shard)
-      .sort((a, b) => weight(b) - weight(a) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-    for (const suite of sorted) {
-      const [first, second] = bins;
-      const bin = second.seconds < first.seconds || (second.seconds === first.seconds && second.count < first.count) ? second : first;
-      bin.seconds += weight(suite);
-      bin.count += 1;
-      partOf.set(suite.file, bin.part);
+    const suites = manifest.suites.filter(suite => suite.shard === shard);
+    const half = suites.reduce((total, suite) => total + weight(suite), 0) / 2;
+    let cut = 1, nearest = Infinity, running = 0;
+    for (let i = 0; i < suites.length - 1; i++) {
+      running += weight(suites[i]);
+      if (Math.abs(running - half) < nearest) { nearest = Math.abs(running - half); cut = i + 1; }
     }
+    suites.forEach((suite, i) => partOf.set(suite.file, `${shard}${i < cut ? 'a' : 'b'}`));
   }
   return partOf;
 }

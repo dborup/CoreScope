@@ -105,8 +105,8 @@ function rebalanceManifest({ manifest, root, inputs, keepShards = false }) {
       ...keptMetadata,
       generatedBy: 'scripts/rebalance-e2e-shards.js',
       method: keepShards
-        ? 'Mean suite seconds (plus repeat-gate seconds) from the e2e-shard-*/result.json receipts of green CI runs; every suite stays in its shard (--keep-shards); unmeasured suites keep their old meanSeconds. Each CI job splits its shard in two parts from these times.'
-        : 'Mean suite seconds (plus repeat-gate seconds) from the e2e-shard-*/result.json receipts of green CI runs; longest first onto the lightest shard; unmeasured suites keep their old meanSeconds. Order inside a shard follows the previous manifest. Each CI job splits its shard in two parts from these times.',
+        ? 'Mean suite seconds (plus repeat-gate seconds) from the e2e-shard-*/result.json receipts of green CI runs; every suite stays in its shard (--keep-shards); unmeasured suites keep their old meanSeconds. Each CI job splits its shard in two contiguous parts from these times.'
+        : 'Mean suite seconds (plus repeat-gate seconds) from the e2e-shard-*/result.json receipts of green CI runs; longest first onto the lightest shard; unmeasured suites keep their old meanSeconds. Order inside a shard follows the previous manifest. Each CI job splits its shard in two contiguous parts from these times.',
       projectedSeconds,
       sourceRuns: inputs.map(input => path.basename(path.resolve(input))),
     },

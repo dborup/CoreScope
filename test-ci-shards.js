@@ -30,13 +30,14 @@ function fixture(t) {
   for (const [file, source] of Object.entries(scripts)) fs.writeFileSync(path.join(root, file), source);
   const manifest = {
     version: 1, exclusions: [], suites: [
-      // Parts (#1694): 1a liveness, 1b alpha; 2a delta, 2b core + probe;
-      // 3a slide-over, 3b gamma.
+      // Parts (#1694, contiguous cut nearest half of each shard's time):
+      // 1a liveness, 1b alpha; 2a delta, 2b core + probe; 3a slide-over,
+      // 3b gamma.
       { file: 'test-node-liveness-e2e.js', shard: 1, env: {}, output: 'node-liveness', meanSeconds: 3 },
       { file: 'test-alpha-e2e.js', shard: 1, env: { BASE_URL: '$BASE_URL' }, output: 'e2e', meanSeconds: 1 },
+      { file: 'test-delta-e2e.js', shard: 2, env: { BASE_URL: '$BASE_URL' }, output: 'e2e', meanSeconds: 6 },
       { file: 'test-e2e-playwright.js', shard: 2, env: { BASE_URL: '$BASE_URL' }, output: 'e2e', meanSeconds: 5 },
       { file: 'test-probe-e2e.js', shard: 2, env: { BASE_URL: '$BASE_URL', CHROMIUM_REQUIRE: '1' }, output: 'e2e', meanSeconds: 2 },
-      { file: 'test-delta-e2e.js', shard: 2, env: { BASE_URL: '$BASE_URL' }, output: 'e2e', meanSeconds: 6 },
       { file: 'test-slideover-1056-e2e.js', shard: 3, env: { BASE_URL: '$BASE_URL' }, output: 'e2e', repeatGate: 3, meanSeconds: 1, repeatSeconds: 3 },
       { file: 'test-gamma-e2e.js', shard: 3, env: { BASE_URL: '$BASE_URL' }, output: 'e2e', meanSeconds: 2 },
     ],
@@ -78,14 +79,14 @@ test('guard validates current assignments and rejects newly added browser files'
 test('guard rejects duplicate assignments, missing assignments, invalid shards and traversal', t => {
   const f = fixture(t);
   for (const change of [
-    manifest => manifest.suites.push({ ...manifest.suites[3], shard: 1 }),
+    manifest => manifest.suites.push({ ...manifest.suites[4], shard: 1 }),
     manifest => { manifest.suites = manifest.suites.filter(suite => suite.file !== 'test-probe-e2e.js'); },
-    manifest => { manifest.suites[3].shard = 4; },
-    manifest => { manifest.suites[3].file = '../test-probe-e2e.js'; },
-    manifest => { manifest.suites[3].file = '/tmp/test-probe-e2e.js'; },
+    manifest => { manifest.suites[4].shard = 4; },
+    manifest => { manifest.suites[4].file = '../test-probe-e2e.js'; },
+    manifest => { manifest.suites[4].file = '/tmp/test-probe-e2e.js'; },
     manifest => { manifest.suites[5].repeatGate = 2; },
-    manifest => { manifest.suites[3].output = 'node-liveness'; },
-    manifest => { manifest.suites[3].env.BASE_URL = '$(touch forbidden)'; },
+    manifest => { manifest.suites[4].output = 'node-liveness'; },
+    manifest => { manifest.suites[4].env.BASE_URL = '$(touch forbidden)'; },
     manifest => manifest.exclusions.push({ file: 'test-probe-e2e.js', reason: 'a new file must not receive an ad-hoc exclusion' }),
   ]) {
     const mutated = structuredClone(f.manifest);
@@ -109,7 +110,7 @@ test('manifest cannot override the pinned local BASE_URL', t => {
   const f = fixture(t);
   for (const target of ['https://staging.invalid', 'https://production.invalid', 'http://localhost:13581']) {
     const manifest = structuredClone(f.manifest);
-    manifest.suites[3].env.BASE_URL = target;
+    manifest.suites[4].env.BASE_URL = target;
     assert.throws(() => validateManifest(manifest, f.root), /BASE_URL/);
   }
 });
@@ -299,7 +300,7 @@ test('valid earlier-attempt successes carry over, but wrong run/head or future a
 
 // ── #1694: six CI jobs, two parts per shard ─────────────────────────────
 
-test('#1694 each shard splits in two parts, longest first onto the lighter part, deterministically', t => {
+test('#1694 each shard splits in two contiguous parts, cut nearest half its listed time (review N1)', t => {
   const f = fixture(t);
   const partOf = partAssignment(f.manifest);
   assert.deepEqual(Object.fromEntries(partOf), {
@@ -307,18 +308,62 @@ test('#1694 each shard splits in two parts, longest first onto the lighter part,
     'test-delta-e2e.js': '2a', 'test-e2e-playwright.js': '2b', 'test-probe-e2e.js': '2b',
     'test-slideover-1056-e2e.js': '3a', 'test-gamma-e2e.js': '3b',
   });
-  // A part keeps manifest order, not weight order.
   assert.deepEqual(partSuites(f.manifest, '2b').map(suite => suite.file), ['test-e2e-playwright.js', 'test-probe-e2e.js']);
-  // Same input in another order gives the same split.
-  const shuffled = { ...f.manifest, suites: [...f.manifest.suites].reverse() };
-  assert.deepEqual(Object.fromEntries(partAssignment(shuffled)), Object.fromEntries(partOf));
-  // Suites without times still fill both parts (fewer suites wins a tie).
+  // The cut follows manifest order, not weight: with shard 2 listed as
+  // core 5, probe 2, delta 6 (half 6.5) the cut after probe (7) is nearest,
+  // so part a is the prefix core + probe. Longest-first would put delta
+  // alone in 2a.
+  const reordered = structuredClone(f.manifest);
+  const delta = reordered.suites.splice(reordered.suites.findIndex(suite => suite.file === 'test-delta-e2e.js'), 1)[0];
+  reordered.suites.splice(reordered.suites.findIndex(suite => suite.file === 'test-probe-e2e.js') + 1, 0, delta);
+  assert.deepEqual(partSuites(reordered, '2a').map(suite => suite.file), ['test-e2e-playwright.js', 'test-probe-e2e.js']);
+  assert.deepEqual(partSuites(reordered, '2b').map(suite => suite.file), ['test-delta-e2e.js']);
+  // Two cuts equally near half: the earlier one wins. Shard 3 becomes
+  // alpha 2, slide-over 1 + 3, gamma 2 (half 4): after alpha 2 and after
+  // slide-over 6 are both 2 away.
+  const tie = structuredClone(f.manifest);
+  Object.assign(tie.suites.find(suite => suite.file === 'test-alpha-e2e.js'), { shard: 3, meanSeconds: 2 });
+  assert.deepEqual(partSuites(tie, '3a').map(suite => suite.file), ['test-alpha-e2e.js']);
+  assert.deepEqual(partSuites(tie, '3b').map(suite => suite.file), ['test-slideover-1056-e2e.js', 'test-gamma-e2e.js']);
+  // Suites without times still fill both parts: the first suite is part a.
   const untimed = structuredClone(f.manifest);
   for (const suite of untimed.suites) { delete suite.meanSeconds; delete suite.repeatSeconds; }
   assert.equal(validateManifest(untimed, f.root), untimed);
+  assert.deepEqual(partSuites(untimed, '2a').map(suite => suite.file), ['test-delta-e2e.js']);
   assert.deepEqual(PARTS.map(part => partPort(part)), [13581, 13582, 13583, 13584, 13585, 13586]);
   assert.throws(() => partPort('4a'), /invalid part/);
   assert.throws(() => partSuites(f.manifest, '1'), /invalid part/);
+});
+
+test('#1694 review N1: on the repo manifest part a is a prefix of its shard and a new suite only moves the cut', () => {
+  const root = __dirname;
+  const { manifest } = require('./scripts/ci/e2e-manifest').readManifest(path.join(root, 'scripts/e2e-shards.json'), root);
+  const weight = suite => (suite.meanSeconds || 0) + (suite.repeatSeconds || 0);
+  for (const shard of [1, 2, 3]) {
+    const files = manifest.suites.filter(suite => suite.shard === shard).map(suite => suite.file);
+    const a = partSuites(manifest, `${shard}a`).map(suite => suite.file);
+    assert.deepEqual(a, files.slice(0, a.length), `part ${shard}a is the first ${a.length} suites of shard ${shard}`);
+  }
+  // Add one suite of the shard's median weight at the end, in the middle and
+  // at the start of each shard. Only suites next to the cut change part: the
+  // moved suites weigh at most half the new suite plus the largest suite.
+  for (const shard of [1, 2, 3]) {
+    const suites = manifest.suites.filter(suite => suite.shard === shard);
+    const weights = suites.map(weight).sort((x, y) => x - y);
+    const median = weights[Math.floor(weights.length / 2)];
+    const largest = weights[weights.length - 1];
+    const before = partAssignment(manifest);
+    for (const at of [suites.length, Math.floor(suites.length / 2), 0]) {
+      const index = manifest.suites.indexOf(suites[Math.min(at, suites.length - 1)]) + (at === suites.length ? 1 : 0);
+      const grown = { ...manifest, suites: [...manifest.suites] };
+      grown.suites.splice(index, 0, { file: 'test-added-e2e.js', shard, env: {}, output: 'e2e', meanSeconds: median });
+      const after = partAssignment(grown);
+      const moved = manifest.suites.filter(suite => before.get(suite.file) !== after.get(suite.file));
+      const movedSeconds = moved.reduce((total, suite) => total + weight(suite), 0);
+      assert.ok(moved.every(suite => suite.shard === shard), 'no suite of another shard moves');
+      assert.ok(movedSeconds <= median / 2 + largest, `shard ${shard}, new suite at ${at}: ${moved.length} suites (${movedSeconds.toFixed(1)} s) moved`);
+    }
+  }
 });
 
 test('#1694 validation refuses an empty part and invalid listed times', t => {
@@ -354,7 +399,7 @@ test('#1694 the repo manifest: every suite in exactly one of six non-empty parts
   for (const shard of [1, 2, 3]) {
     const [a, b] = [`${shard}a`, `${shard}b`].map(part => partSuites(manifest, part).reduce((total, suite) => total + weight(suite), 0));
     const largest = Math.max(...manifest.suites.filter(suite => suite.shard === shard).map(weight));
-    // Longest-first greedy: the two halves differ by at most one suite.
+    // The cut nearest half: the two halves differ by at most one suite.
     assert.ok(Math.abs(a - b) <= largest, `shard ${shard}: ${a} vs ${b} (largest suite ${largest})`);
   }
   const validate = spawnSync(process.execPath, ['scripts/run-e2e-shard.js', '--validate'], { cwd: root, encoding: 'utf8' });
