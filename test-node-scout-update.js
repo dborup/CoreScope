@@ -380,7 +380,27 @@ eq(T.capital(T.reasonText('updates_disabled')), 'Updates through MeshView are of
     const b2 = m2.section.one('node-scout-update-button');
     b2.click(); b2.click();
     await settle();
-    eq([m2.section.one('node-scout-update-result').textContent, b2.disabled], ['That did not work.', false], 'a POST that never came back: said, the button back on');
+    eq([m2.section.one('node-scout-update-result').textContent, b2.disabled],
+      ['The answer did not come back. The request may still have gone through; this shows where it stands in a moment.', false],
+      'a POST that never came back: no claim that it failed, the button back on');
+    // The request may be queued: read again a few times, the first after
+    // FIRST_MS, as the ingestor's row may come later; then stop.
+    eq([gets(s2).length, m2.timers.list.length, m2.timers.list[0] && m2.timers.list[0].ms], [1, 1, 1500], 'a POST that never came back: a read is put after it');
+    for (let i = 0; i < 3; i++) { m2.timers.fire(); await settle(); }
+    eq([gets(s2).length, m2.timers.list.length], [4, 0], 'a POST that never came back: three reads, then no more while nothing is open');
+    // When the row turns up open, it keeps reading as for any open request.
+    let open = false;
+    const s3 = server([['GET', '/api/gateway/update/', () => ({ status: 200, body: open ? scoutData({ mine: { id: MINE_ID, createdAt: NOW, status: 'published', publishedAt: NOW, resultAt: null, startedAt: null, outcomeAt: null, heardAt: NOW - 5 } }) : scoutData() })]]);
+    const m3 = mount(s3);
+    await settle();
+    const b3 = m3.section.one('node-scout-update-button');
+    b3.click(); b3.click();
+    await settle();
+    open = true;
+    m3.timers.fire(); await settle();
+    m3.timers.fire(); await settle();
+    m3.timers.fire(); await settle();
+    eq([gets(s3).length, m3.timers.list.length], [4, 1], 'a POST that never came back: the queued request found, still read while open');
   }
 
   console.log('-- the button off, with the reason --');

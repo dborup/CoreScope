@@ -44,6 +44,9 @@
   var KEY_RE = /^[0-9A-Fa-f]{64}$/;
   var ID_RE = /^[0-9a-f]{32}$/;
   var WHERE = 'below'; // where the Scout's answer shows (requestText)
+  // Reads after a POST whose answer was lost: FIRST_MS, then REFRESH_MS
+  // apart, long enough for the ingestor to log a queued request.
+  var LOST_READS = 3;
 
   function getJSON(url) {
     return fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } }).then(function (r) {
@@ -120,6 +123,9 @@
     var fmt = deps.fmt || fmtDate;
     var base = '/api/gateway/update/' + encodeURIComponent(pubkey.toUpperCase());
     var data = null, ui = null, posting = false;
+    // Reads still wanted after a POST whose answer never came back: the
+    // request may be queued, and its log row may come a moment later.
+    var recheck = 0;
     var pending = ID_RE.test(String(opts.requestID || '')) ? String(opts.requestID) : '';
 
     function alive() { return view.alive && view.section.isConnected; }
@@ -128,13 +134,14 @@
 
     refresh = T.refresher({
       read: read, alive: alive, doc: deps.doc, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout,
-      wanted: function () { return !!pending || (!!data && T.isOpen(data.mine, data)); },
+      wanted: function () { return !!pending || recheck > 0 || (!!data && T.isOpen(data.mine, data)); },
       onLimit: function () { note('Stopped refreshing after an hour. Reload the page to see where it stands.'); }
     });
 
     // One read of the Scout. Signed out, no site admin, or the gateway off
     // or closed to the account: no block, and no more reads.
     function read() {
+      if (recheck > 0) recheck--;
       var q = pending ? '?request=' + encodeURIComponent(pending) : '';
       return get(base + q).then(function (res) {
         if (!alive() || refresh.stopped()) return;
@@ -343,10 +350,14 @@
         settle();
         refresh.read();
       }, function () {
+        // No answer: the request may still have reached the server and be
+        // queued, so claim nothing and read a few times to show it.
         posting = false;
         if (!alive() || refresh.stopped()) return;
-        result(T.refusalText(null, data), 'error');
+        result('The answer did not come back. The request may still have gone through; this shows where it stands in a moment.', 'info');
         settle();
+        recheck = LOST_READS;
+        refresh.soon(T.FIRST_MS);
       });
     }
 
