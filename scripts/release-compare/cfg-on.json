@@ -1,0 +1,13 @@
+{
+ "port": 18080,
+ "dbPath": "meshcore.db",
+ "mqttSources": [{"name": "local", "broker": "mqtt://127.0.0.1:18883", "topics": ["meshcore/#"]}],
+ "moments": {"enabled": true},
+ "clientRxCoverage": {"enabled": true},
+ "clientRegions": {"enabled": true},
+ "compression": {"gzip": true, "websocket": true},
+ "share": {"nodes": {"enabled": true}, "packets": {"enabled": true}, "areas": {"enabled": true}, "growth": {"enabled": true}},
+ "nodes": {"recommendedAdverts": {"enabled": true}},
+ "live": {"seasonal": {"enabled": true}},
+ "automaticSenders": {"enabled": true}
+}
