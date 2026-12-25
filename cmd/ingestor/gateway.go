@@ -644,7 +644,7 @@ type gatewayLogEntry struct {
 	PublishedAt int64
 	Kind        string // "" for a browser's command, logKindTelemetry, gateway.LogKindUpdate
 	Via         string // gateway.ViaConsole, or "" for the main app's listener
-	SiteAdmin   bool   // marked as a site admin's (site_admin 1, else NULL)
+	SiteAdmin   bool   // the server's mark (site_admin 1, else NULL); a refused row keeps it
 	// FirmwareBefore is the build a Scout reported when its update was
 	// published (an update row only; "" stores NULL).
 	FirmwareBefore string
@@ -713,9 +713,9 @@ func observerIDs(key string) (string, string) { return strings.ToUpper(key), str
 // this observer through this source; later ones are ignored, except the
 // one more result an update the Scout answered started may get
 // (applyUpdateSecondResult). It also refreshes the observer's reported
-// budget. started is an update message's answer (§6): only such a row
-// takes it, and it sets the row's started_at, our clock, which the
-// per-Scout limit counts.
+// budget when the result is newer than the stored status (below). started
+// is an update message's answer (§6): only such a row takes it, and it
+// sets the row's started_at, our clock, which the per-Scout limit counts.
 func (s *Store) ApplyGatewayResult(ctx context.Context, observer, source string, r gateway.Result, now time.Time) (bool, error) {
 	onlyUpdate, startedAt := ``, sql.NullInt64{}
 	if r.Status == gateway.StatusStarted {
@@ -745,9 +745,20 @@ func (s *Store) ApplyGatewayResult(ctx context.Context, observer, source string,
 			return true, err
 		}
 	}
+	// left_ms is the budget when the observer decided the command, but a
+	// Scout keeps a result while its slot is offline and stamps "at" only
+	// when it sends it, so neither the arrival nor "at" dates left_ms.
+	// published_at is stamped before the publish, so the decision came
+	// later; a status's left_ms was measured before its downlink_at. Both
+	// are this process's clock: a result whose command was published no
+	// earlier than the stored status is newer than it. The row holds what
+	// came through downlink_source, so a result through another source
+	// leaves it alone, as a status through another source does.
 	up, low := observerIDs(observer)
-	_, err = s.db.ExecContext(ctx, `UPDATE observers SET downlink_left_ms = ? WHERE id IN (?, ?) AND downlink_state IS NOT NULL`,
-		r.LeftMs, up, low)
+	_, err = s.db.ExecContext(ctx, `UPDATE observers SET downlink_left_ms = ?
+		WHERE id IN (?, ?) AND downlink_state IS NOT NULL AND downlink_source = ?
+		AND downlink_at <= (SELECT published_at FROM gateway_log WHERE id = ?)`,
+		r.LeftMs, up, low, source, r.ID)
 	return true, err
 }
 

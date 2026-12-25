@@ -135,7 +135,7 @@ func (u *updateRig) updateRow(id string) updateRow {
 
 // updatePublished is what p was handed, oldest first. The tests read the
 // fake publisher only through it and never write its calls.
-func updatePublished(p *fakePublisher) []published { return p.calls }
+func updatePublished(p *fakePublisher) []published { return p.calls() }
 
 func (u *updateRig) published() int {
 	u.t.Helper()

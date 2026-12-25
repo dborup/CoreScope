@@ -340,6 +340,21 @@ func (p *channelProposalService) hideRevoked(ctx context.Context, resp *ChannelL
 	sort.Strings(resp.HiddenChannels)
 }
 
+// hiddenFolded is the set of hidden channels (hideRevoked's) in lower case,
+// for suggestion lists that must never offer them (#1326 M3); nil when
+// nothing is hidden or p is nil.
+func (p *channelProposalService) hiddenFolded(ctx context.Context) map[string]bool {
+	snap := p.snapshot(ctx)
+	if snap == nil || len(snap.hidden) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(snap.hidden))
+	for name := range snap.hidden {
+		out[strings.ToLower(name)] = true
+	}
+	return out
+}
+
 // approvedChannels returns the approved channels for GET /api/channels from a
 // short-lived cache. It returns a fresh slice the caller may keep; the cached
 // one is never handed out or mutated.

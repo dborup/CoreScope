@@ -550,6 +550,9 @@ type WardrivingStatsResponse struct {
 	AvgRSSI          *float64                     `json:"avgRssi,omitempty"`
 	Sessions         []WardrivingSession          `json:"sessions"`
 	GPSShares        []WardrivingGPSShare         `json:"gpsShares"`
+	// Discovery is the passive wardriving section (#1643). The cached copy
+	// is unfiltered; handleWardrivingStats serves visibleDiscovery of it.
+	Discovery *WardrivingDiscovery `json:"discovery"`
 }
 
 // WardrivingMessageObservation is one observer's reception of a single
@@ -559,6 +562,9 @@ type WardrivingMessageObservation struct {
 	ObserverName string  `json:"observerName"`
 	SNR          float64 `json:"snr"`
 	RSSI         float64 `json:"rssi"`
+	// observerPubkey is obs.id, the key the observer blacklist is
+	// matched against (#1648). Never serialised.
+	observerPubkey string
 }
 
 // WardrivingMessage is one individual #wardriving transmission from a

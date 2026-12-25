@@ -103,6 +103,20 @@ func TestGatewayTx_SiteAdminOnlyForTheListedAndOnlyRepeaters(t *testing.T) {
 	if code, ref, _ := e.sendTo(gwTestObserver, comp, gwPacket(t, gateway.PayloadReq, gateway.RouteDirect, destOf(t, comp))); code != http.StatusUnprocessableEntity || ref.Reason != gwReasonNotRepeater {
 		t.Fatalf("a companion: %d %+v", code, ref)
 	}
+	// A repeater the site hides, by name or by the node blacklist, reads to
+	// the admin as one it does not know.
+	hid := pk789("4")
+	e.addNode(hid, "Hill hidden", "repeater", true)
+	e.srv.cfg.SetHiddenNamePrefixes([]string{"Hill"})
+	if code, ref, _ := e.sendTo(gwTestObserver, hid, gwPacket(t, gateway.PayloadReq, gateway.RouteDirect, destOf(t, hid))); code != http.StatusUnprocessableEntity || ref.Reason != gwReasonNotRepeater {
+		t.Fatalf("a hidden name: %d %+v", code, ref)
+	}
+	e.srv.cfg.SetHiddenNamePrefixes(nil)
+	e.srv.cfg.SetNodeBlacklist([]string{strings.ToUpper(hid)})
+	if code, ref, _ := e.sendTo(gwTestObserver, hid, gwPacket(t, gateway.PayloadReq, gateway.RouteDirect, destOf(t, hid))); code != http.StatusUnprocessableEntity || ref.Reason != gwReasonNotRepeater {
+		t.Fatalf("blacklisted: %d %+v", code, ref)
+	}
+	e.srv.cfg.SetNodeBlacklist(nil)
 	if len(e.queued()) != 0 {
 		t.Fatalf("queued %d", len(e.queued()))
 	}

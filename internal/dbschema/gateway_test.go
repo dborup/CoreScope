@@ -2,12 +2,13 @@ package dbschema
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 )
 
 // A database migrated before phase 2 has the first six observer columns and
-// the log table; the next start adds downlink_cli (contract §6) and keeps the
-// stored state.
+// the log table; the next start adds downlink_cli (contract §6) and
+// ObserverIDNocaseIndex, and keeps the stored state.
 func TestGatewaySchemaAddsCliToAnOlderMigration(t *testing.T) {
 	db := minimalDB(t)
 	for _, col := range []string{"downlink_v", "downlink_state", "downlink_budget_ms", "downlink_left_ms", "downlink_at", "downlink_source"} {
@@ -38,6 +39,11 @@ func TestGatewaySchemaAddsCliToAnOlderMigration(t *testing.T) {
 	if gatewayObserverColumnTypes["downlink_cli"] != "INTEGER" {
 		t.Errorf("downlink_cli type %q", gatewayObserverColumnTypes["downlink_cli"])
 	}
+	var def string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ? AND tbl_name = 'observers'`,
+		ObserverIDNocaseIndex).Scan(&def); err != nil || !strings.Contains(def, "(id COLLATE NOCASE)") {
+		t.Fatalf("%s: %q (%v)", ObserverIDNocaseIndex, def, err)
+	}
 }
 
 func TestGatewaySchemaApplied(t *testing.T) {
@@ -60,7 +66,7 @@ func TestGatewaySchemaApplied(t *testing.T) {
 		}
 	}
 	for _, idx := range []string{"idx_gateway_log_seq", "idx_gateway_log_created", "idx_gateway_log_hash",
-		"idx_gateway_log_observer", "idx_gateway_log_account", "idx_gateway_log_update"} {
+		"idx_gateway_log_observer", "idx_gateway_log_account", "idx_gateway_log_update", ObserverIDNocaseIndex} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&n); err != nil || n != 1 {
 			t.Errorf("index %s missing", idx)

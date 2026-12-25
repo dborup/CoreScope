@@ -114,6 +114,9 @@ type Server struct {
 	neighborBuildMu sync.Mutex                    // serializes initial and background builds
 	neighborGraph   atomic.Pointer[NeighborGraph] // published snapshot; readers never lock
 	buildGraphFn    func() *NeighborGraph         // test seam: replaces the store scan in buildNeighborGraph
+	// #1036 M1: links between DAGI areas, built from the published graph
+	// (dagi_links.go).
+	areaLinksSnap atomic.Pointer[areaLinksSnapshot]
 
 	// #2073 node-detail advert route breakdown, per pubkey
 	// (node_advert_routes_cache.go).
@@ -214,9 +217,16 @@ type Server struct {
 	// state. Initialised lazily on first use; see node_reach.go.
 	reach reachState
 
+	// Cache of /api/observers/{id}/relays and /api/nodes/{pubkey}/relays
+	// (#951, relay_graph_route.go).
+	relays relayState
+
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
 	// when nil the /api/known-channels endpoint returns an empty snapshot.
 	knownChannels *knownChannelsCache
+	// meshguide is the meshguide chat list (#1326 M3); nil when
+	// meshguideChatsPath is unset.
+	meshguide *meshguideSource
 
 	// Ping-score highscore/leaderboard cache, refreshed by
 	// StartPingScoresRecomputer (see ping_scores.go).
@@ -472,6 +482,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-area", s.handleAnalyticsDagiArea).Methods("GET")
 	r.HandleFunc("/api/analytics/dagi-area/nodes", s.handleAnalyticsDagiAreaNodes).Methods("GET") // #1230
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET")          // #1002 M2
+	r.HandleFunc("/api/analytics/dagi-links", s.handleAnalyticsDagiLinks).Methods("GET")          // #1036 M1
+	r.HandleFunc("/api/analytics/dagi-links/cuts", s.handleAnalyticsDagiCuts).Methods("GET")      // #1036 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET")         // #1017 M7
 	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")             // #1114 M1
@@ -583,6 +595,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/{pubkey}/neighbors", s.handleNodeNeighbors).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/requests", s.handleNodeRequests).Methods("GET")
 	r.HandleFunc("/api/analytics/requests", s.handleRequestAnalytics).Methods("GET") // #1548
+	// #1645: 404 (as an unknown API path) unless automaticSenders.enabled.
+	r.HandleFunc("/api/analytics/automatic-senders", s.handleAutomaticSenders).Methods("GET")
 	// #811 M3: the node share card; 404 unless share.nodes.enabled.
 	r.HandleFunc("/api/nodes/{pubkey}/card.png", s.handleNodeCard).Methods("GET")
 	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET")        // #1030 M2
@@ -592,6 +606,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// catch-all /api/nodes/{pubkey} — mux matches in registration order, so
 	// reordering these below the catch-all would shadow them and break the route.
 	r.HandleFunc("/api/nodes/{pubkey}/reach", s.handleNodeReach).Methods("GET")
+	// #951 M2: where the node's traffic goes (relay_graph_route.go).
+	r.HandleFunc("/api/nodes/{pubkey}/relays", s.handleNodeRelays).Methods("GET")
 	// Reach leaderboard: every visible node's placement from the same degree
 	// snapshot as the /reach Rank card (reach_rank.go).
 	r.HandleFunc("/api/reach-rank", s.handleReachRank).Methods("GET")
@@ -661,6 +677,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/account/requests/{requestId}", capability(http.HandlerFunc(s.handleAccountRequestStatus))).Methods("GET")
 	r.HandleFunc("/api/account/my-nodes", s.handleAccountMyNodes).Methods("POST")
 	r.HandleFunc("/api/account/profile", s.handleAccountProfile).Methods("POST")
+	// Favorites on the account (#342 M2).
+	r.HandleFunc("/api/account/favorites", s.handleAccountFavorites).Methods("POST")
+	r.HandleFunc("/api/account/sync", s.handleAccountSync).Methods("POST")
 	r.HandleFunc("/api/account/sign-out-all", s.handleAccountSignOutAll).Methods("POST")
 	// Several companions per account (#1129).
 	r.HandleFunc("/api/account/identities", s.handleAccountIdentityAdd).Methods("POST")
@@ -729,6 +748,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// #1397 M5: the daily per-observer summary.
 	r.HandleFunc("/api/observers/{id}/daily", s.handleObserverDaily).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/neighbors", s.handleObserverNeighbors).Methods("GET")
+	r.HandleFunc("/api/observers/{id}/relays", s.handleObserverRelays).Methods("GET")
 	// #633 M3: every visible neighbour's SNR history in one request. A
 	// static path, registered before {pubkey} so it can never be read as
 	// a neighbour key.
@@ -5556,7 +5576,7 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 	if s.wardrivingStatsCache != nil {
 		if cached, ok := s.wardrivingStatsCache[cacheKey]; ok && time.Since(s.wardrivingStatsCachedAt[cacheKey]) < wardrivingStatsTTL {
 			s.wardrivingStatsMu.Unlock()
-			writeJSON(w, cached)
+			writeJSON(w, s.servedWardrivingStats(cached))
 			return
 		}
 	}
@@ -5579,6 +5599,12 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+
+	// #1648: "Coverage by Observer" lists no observer on the observer
+	// blacklist; the totals keep counting its traffic. That blacklist is
+	// fixed for the process lifetime (obsBlacklistSet), so the cached
+	// response is filtered once, before any placement work.
+	resp.Observers = visibleOf(s.hiddenIdentities(), resp.Observers, hidesWardrivingObserver)
 
 	// #1122 M3: an observer with no real position is shown at its
 	// postnummer before its IATA centroid.
@@ -5609,7 +5635,19 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 	s.wardrivingStatsCachedAt[cacheKey] = time.Now()
 	s.wardrivingStatsMu.Unlock()
 
-	writeJSON(w, resp)
+	writeJSON(w, s.servedWardrivingStats(resp))
+}
+
+// servedWardrivingStats is a shallow copy of a (possibly cached) wardriving
+// response with its discovery section named under the live hidden-node and
+// blacklist rules (#1643). The cached response is never written.
+func (s *Server) servedWardrivingStats(resp *WardrivingStatsResponse) *WardrivingStatsResponse {
+	if resp == nil || resp.Discovery == nil {
+		return resp
+	}
+	out := *resp
+	out.Discovery = visibleDiscovery(resp.Discovery, s.hiddenIdentities(), s.cfg)
+	return &out
 }
 
 // handleWardrivingSenderMessages is the drill-down behind the Wardriving
@@ -5656,6 +5694,14 @@ func (s *Server) handleWardrivingSenderMessages(w http.ResponseWriter, r *http.R
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
+	}
+	// #1648: a reception by an observer on the observer blacklist is not
+	// listed; the message and its path stay.
+	if s.cfg != nil && len(s.cfg.ObserverBlacklist) > 0 {
+		hidden := s.hiddenIdentities()
+		for i := range resp.Messages {
+			resp.Messages[i].Observations = visibleOf(hidden, resp.Messages[i].Observations, hidesWardrivingObservation)
+		}
 	}
 	writeJSON(w, resp)
 }

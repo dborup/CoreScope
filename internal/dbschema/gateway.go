@@ -28,6 +28,13 @@ var gatewayObserverColumnTypes = map[string]string{
 	"downlink_update":    "INTEGER",
 }
 
+// ObserverIDNocaseIndex is the index on observers(id COLLATE NOCASE). The
+// identity rule reads an observer's name by its node's key in any case
+// (gateway.SQLObserverNames), as ids are stored as their topics spell
+// them; the primary key's index compares bytes, so without this one each
+// read would scan observers.
+const ObserverIDNocaseIndex = "idx_observers_id_nocase"
+
 // EnsureGateway applies the gateway migration exactly as Apply does, for
 // tests that need it on a database without the rest of the schema. The
 // observers table must exist.
@@ -35,11 +42,11 @@ func EnsureGateway(rw *sql.DB) error {
 	return ensureGatewaySchema(rw, func(string, ...interface{}) {})
 }
 
-// ensureGatewaySchema adds the observer downlink columns and the gateway
-// audit log (§9). One row per command: who sent what where (packet header
-// fields only, never the payload), and what became of it. seq is bumped on
-// every status change, so the server can stream results by polling
-// seq > its cursor.
+// ensureGatewaySchema adds the observer downlink columns,
+// ObserverIDNocaseIndex and the gateway audit log (§9). One row per
+// command: who sent what where (packet header fields only, never the
+// payload), and what became of it. seq is bumped on every status change,
+// so the server can stream results by polling seq > its cursor.
 func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 	for _, col := range GatewayObserverColumns {
 		has, err := TableHasColumn(rw, "observers", col)
@@ -54,6 +61,12 @@ func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 			return err
 		}
 		logf("[dbschema] added %s column to observers", col)
+	}
+	// Made before the gateway tables the server probes for, so a server that
+	// reads observer names for the gateway finds it.
+	// PREFLIGHT: async=false reason="index on observers (~1k rows in prod): one pass over a small table, once"
+	if _, err := rw.Exec(`CREATE INDEX IF NOT EXISTS ` + ObserverIDNocaseIndex + ` ON observers(id COLLATE NOCASE)`); err != nil {
+		return fmt.Errorf("%s: %w", ObserverIDNocaseIndex, err)
 	}
 	if _, err := rw.Exec(`CREATE TABLE IF NOT EXISTS gateway_log (
 		id TEXT PRIMARY KEY,
@@ -93,7 +106,12 @@ func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 	}
 	// site_admin is 1 for a command the server marked as a site admin's
 	// (gateway.siteAdminAccounts, §9): to a repeater, or through an
-	// observer, the account has no link to. NULL otherwise.
+	// observer, the account has no link to. NULL otherwise. It records the
+	// server's claim, not how the command went out: the ingestor checks the
+	// account against its own list again and refuses the command when it is
+	// not there, and a refused row keeps the mark. Rarely, a link made
+	// between the two checks lets a marked command go out by ownership.
+	// Read it together with the row's status.
 	if err := addColumnIfMissing(rw, "gateway_log", "site_admin", "INTEGER", logf); err != nil {
 		return err
 	}

@@ -738,6 +738,41 @@ const kinds = (posts) => posts.map((p) => {
     await step('a site admin (' + tag + '): no page errors', async () => { assert(errors.length === 0, errors.join(' | ')); });
     await ctx.close();
   }
+  // A site admin on a repeater it does not own whose admin password is blank:
+  // the owner's steps (set a password, setperm) need CLI the site admin does
+  // not have, so the warning is for the owner, there is no "I have set an
+  // admin password" button, and Guest status stays off for that repeater.
+  {
+    const { ctx, page, rec, errors } = await newCtx({ viewport: { width: 375, height: 560 }, siteAdmin: true, console: true, fakeOpts: { admin: true } });
+    await step('a site admin\u2019s Guest status on a repeater with a blank admin password: a warning for its owner, no button, Guest status off', async () => {
+      await openNode(page);
+      await page.waitForSelector('[data-testid="node-remote-site-admin"]', { timeout: 20000 });
+      await page.waitForFunction(() => !document.querySelector('[data-testid="node-remote-guest"]').disabled, null, { timeout: 15000 });
+      await tapWhenSettled(page, '[data-testid="node-remote-guest"]');
+      await page.waitForSelector('[data-testid="node-remote-admin-warning"]', { timeout: 15000 });
+      await page.waitForTimeout(800);
+      assert(JSON.stringify(kinds(rec.posts)) === '["ANON_REQ/DIRECT"]', 'only the login went out: ' + kinds(rec.posts).join());
+      assert(rec.posts.every((x) => !('password' in x)), 'a password field');
+      const text = await page.textContent('[data-testid="node-remote-admin-warning"]');
+      assert(/You do not own this repeater: tell its owner/.test(text), text);
+      assert(!/I have set an admin password/.test(text), 'the owner\u2019s button text: ' + text);
+      assert(!(await page.$('[data-testid="node-remote-admin-done"]')), 'the owner\u2019s button is shown');
+      const cmd = await page.$eval('[data-testid="node-remote-admin-warning"] code', (e) => e.textContent);
+      assert(cmd === 'setperm ' + sentKey(rec.posts[0].tx) + ' 0', cmd);
+      assert(await page.$eval('[data-testid="node-remote-guest"]', (b) => b.disabled), 'Guest status on');
+      await page.$eval('[data-testid="node-remote-admin-warning"]', (e) => e.scrollIntoView({ block: 'center' }));
+      await shot(page, 'node-remote-site-admin-blank-admin');
+    });
+    await step('after a reload in the tab, the site admin still gets no button and Guest status stays off', async () => {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-testid="node-remote-admin-warning"]', { timeout: 20000 });
+      await page.waitForSelector('[data-testid="node-remote-site-admin"]', { timeout: 20000 });
+      assert(!(await page.$('[data-testid="node-remote-admin-done"]')), 'the owner\u2019s button is shown');
+      assert(await page.$eval('[data-testid="node-remote-guest"]', (b) => b.disabled), 'Guest status on');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await ctx.close();
+  }
   for (const vp of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) {
     const { ctx, page, rec } = await newCtx({ viewport: vp, noLink: true, console: true });
     await step('signed in, no link to it and no site admin (' + vp.width + 'px): no section, and the gateway is asked nothing', async () => {

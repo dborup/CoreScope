@@ -52,7 +52,7 @@ func TestGatewayAllowCompanions_QueuedWorkRefused(t *testing.T) {
 		strings.Repeat("d4", 16), gwAccount, companion)
 	send := func(label, wantStatus, wantReason string) {
 		t.Helper()
-		before := len(r.pub.calls)
+		before := len(r.pub.calls())
 		// Past the observer's spacing, and the observer still fresh.
 		r.clock = r.clock.Add(time.Minute)
 		r.observerOn(r.clock)
@@ -62,7 +62,7 @@ func TestGatewayAllowCompanions_QueuedWorkRefused(t *testing.T) {
 		if res.Status != wantStatus || res.Reason != wantReason {
 			t.Fatalf("%s: command %+v", label, res)
 		}
-		if published := len(r.pub.calls) - before; (wantStatus == gateway.StatusPublished) != (published == 1) {
+		if published := len(r.pub.calls()) - before; (wantStatus == gateway.StatusPublished) != (published == 1) {
 			t.Fatalf("%s: %d published", label, published)
 		}
 		if wantStatus == gateway.StatusRefused {

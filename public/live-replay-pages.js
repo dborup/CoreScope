@@ -28,6 +28,10 @@
  * leave out a packet stamped more than that second past the server's clock
  * (an observer clock that runs ahead).
  *
+ * Packets the server evicted from memory before their page was asked for
+ * are read from its database (#1533). When that fails the answer says
+ * partial: true, and the pager keeps it (pager.partial) for live.js to say.
+ *
  * Pure: no DOM, no globals besides window.LiveReplayPages. live.js wires it.
  */
 (function (root) {
@@ -77,7 +81,8 @@
     var first = opts.first || FIRST_PAGE;
     var page = opts.page || PAGE;
     var now = opts.now || Date.now;
-    var pager = { afterId: 0, until: null, done: false, inFlight: null, pages: 0 };
+    // partial: an answer said packets of the window are gone (#1533).
+    var pager = { afterId: 0, until: null, done: false, inFlight: null, pages: 0, partial: false };
     pager.next = function () {
       if (pager.inFlight) return pager.inFlight;
       if (pager.done) return Promise.resolve([]);
@@ -91,6 +96,7 @@
         var c = nextCursor(at, size, data);
         pager.afterId = c.afterId;
         pager.done = c.done;
+        if (data && data.partial) pager.partial = true;
         pager.pages++;
         pager.inFlight = null;
         return (data && data.packets) || [];

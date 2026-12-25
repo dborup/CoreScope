@@ -15,6 +15,7 @@ ARG TARGETARCH
 # Build server (pure-Go sqlite — no CGO needed, cross-compiles cleanly)
 WORKDIR /build/server
 COPY cmd/server/go.mod cmd/server/go.sum ./
+COPY internal/channel/ ../../internal/channel/
 COPY internal/geofilter/ ../../internal/geofilter/
 COPY internal/sigvalidate/ ../../internal/sigvalidate/
 COPY internal/packetpath/ ../../internal/packetpath/
@@ -26,6 +27,7 @@ COPY internal/brokerurl/ ../../internal/brokerurl/
 COPY internal/pprofbind/ ../../internal/pprofbind/
 COPY internal/mbcapqueue/ ../../internal/mbcapqueue/
 COPY internal/lora/ ../../internal/lora/
+COPY internal/anomaly/ ../../internal/anomaly/
 COPY internal/regions/ ../../internal/regions/
 COPY internal/dagi/ ../../internal/dagi/
 COPY internal/channelregistry/ ../../internal/channelregistry/

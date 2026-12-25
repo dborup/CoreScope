@@ -646,16 +646,28 @@
     // offered, and the own route's picker may not have one yet.
     setBusy(view.busy);
     // The keys this repeater saved as admins, kept until the owner says its
-    // admin password is set. Outside the results, so a ping keeps it.
+    // admin password is set. Outside the results, so a ping keeps it. A site
+    // admin on a repeater it does not own cannot do the owner's steps (they
+    // need CLI): its warning is for the owner, with no button, so Guest
+    // status stays off for that repeater while the tab keeps the list.
     function showBlankAdmin(keys, fresh) {
       view.blankAdmin = true;
       warnBox.textContent = '';
       warnBox.hidden = false;
+      var owner = !pick.siteAdmin;
       warnBox.appendChild(el('p', null, (fresh ? 'This repeater gave' : 'Earlier in this browser tab, this repeater gave') +
-        ' admin access to a login with no password: its admin password is blank, so anyone in radio range can change its settings. Set an admin password on it.'));
-      warnBox.appendChild(el('p', null, (keys.length === 1 ? 'It saved a throwaway key from this site as an admin. Remove it'
-        : 'It saved ' + keys.length + ' throwaway keys from this site as admins. Remove them') + ' on the repeater with:'));
+        ' admin access to a login with no password: its admin password is blank, so anyone in radio range can change its settings. ' +
+        (owner ? 'Set an admin password on it.' : 'You do not own this repeater: tell its owner to set an admin password on it.')));
+      var saved = keys.length === 1 ? 'It saved a throwaway key from this site as an admin. '
+        : 'It saved ' + keys.length + ' throwaway keys from this site as admins. ';
+      warnBox.appendChild(el('p', null, saved + (owner ? (keys.length === 1 ? 'Remove it' : 'Remove them') + ' on the repeater with:'
+        : 'Its owner can remove ' + (keys.length === 1 ? 'it' : 'them') + ' on the repeater with:')));
       keys.forEach(function (k) { warnBox.appendChild(el('code', 'nr-cmd', 'setperm ' + k + ' 0')); });
+      if (!owner) {
+        warnBox.appendChild(el('p', null, 'Guest status is off for this repeater: each new login would save one more admin key in it. This browser tab keeps the list until you close it.'));
+        setBusy(view.busy);
+        return;
+      }
       warnBox.appendChild(el('p', null, 'Guest status is off here until then: each new page would save one more admin key. This browser tab keeps the list until you close it.'));
       var done = el('button', 'btn btn-secondary nr-btn', 'I have set an admin password');
       done.type = 'button';

@@ -164,6 +164,10 @@ type PeriodicEvidence struct {
 	Chance       float64
 	SufficientAt time.Time // first time the evidence met every criterion
 	Alternatives []PeriodAlternative
+	// ChainStart is the time of the chain's first pulse (#1645: when a
+	// listed sender started). It is not written to JSON, so replay reports
+	// and the golden file stay byte-identical.
+	ChainStart time.Time `json:"-"`
 }
 
 // EpisodeSummary is attached to ended / not-confirmed / evicted candidates.

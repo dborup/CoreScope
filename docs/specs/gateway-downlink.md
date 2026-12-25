@@ -768,9 +768,12 @@ A membership lookup that fails denies access, though not in the same words as a 
 **The site admin** (`gateway.siteAdminAccounts`, Q10). An account the list names may send Ping and
 Guest status, `REQ`, `ANON_REQ` and `PATH`, to any repeater, its own or not, through any observer
 that offers downlink, its own, another account's or one nobody owns. Only on the main listener: on
-the console's it is an account like any other. Never CLI, so nothing it sends can change a
-repeater's settings. The node page sends no password; the server cannot see whether an encrypted
+the console's it is an account like any other. Never CLI, so it cannot send a command that changes
+a repeater's settings. The node page sends no password; the server cannot see whether an encrypted
 login carries one, so a login with a password is the one thing the page, not the server, keeps out.
+Such a login matters: one with a repeater's admin password, the firmware's default included, gets
+admin reads such as the repeater's access list, and the repeater keeps that key as an admin until
+its owner removes it. The server cannot stop that; only the page does.
 Every other rule holds as for anyone: the target must be a repeater the site does not hide, the
 observer must offer downlink now, a route with hops must pass its checks, and the same limits
 charge it. While the gateway is on and open to it, `GET /api/account` carries
@@ -914,7 +917,10 @@ results, never as packets.
 
 **Observer state** is the last live status message that carried a valid `downlink` object, came
 through a source in `sources`, and whose `origin_id` is the observer of its topic. It is stored on
-the observer row (`downlink_*` columns) with the time and the source it came through. A live status
+the observer row (`downlink_*` columns) with the time and the source it came through. A result's
+`left_ms` replaces the stored `left_ms` only when the result came through that source and its
+command was published no earlier than that status arrived. A Scout keeps results while its slot is
+offline and stamps `at` when it sends them, so `at` does not date `left_ms`. A live status
 from the same observer, through the same source, without a valid `downlink` object clears the state
 at once (§6: no object means no support). That is what an observer sends when its owner turns
 downlink off, so commands stop at the next status instead of after `observerFreshMinutes`. A Scout
@@ -2327,7 +2333,8 @@ prefixes, or none.
   the target's or the observer's prefix, and none comes twice, since a repeater drops a packet it
   has already sent on; none is hidden by the identity rule (the node and observer blacklists, a
   hidden node or observer name), read for the one repeater under the prefix by its key, its node
-  name, its observer name and, while its node name is empty, the name it had in `inactive_nodes` (as
+  name, the name of every observer whose id is its key in any case (an observer's id is stored as
+  its topic spells it) and, while its node name is empty, the name it had in `inactive_nodes` (as
   the rule reads a node that came back without a name). A prefix MeshView knows no repeater under is
   refused (decided on 2026-12-17): it may be two repeaters. Every refusal is
   `hop_invalid` with one message, so a hidden repeater reads as an unknown one.

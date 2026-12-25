@@ -23,6 +23,11 @@ func TestConfigSiteAdmin(t *testing.T) {
 		{"another account", &Config{SiteAdminAccounts: []string{b}}, a, false},
 		{"any case, spaces trimmed", &Config{SiteAdminAccounts: []string{" " + strings.ToUpper(a) + " "}}, a, true},
 		{"an empty account id is never one", &Config{SiteAdminAccounts: []string{"", " "}}, "", false},
+		// The whole id, nothing less and nothing more.
+		{"a blank entry never matches a real account", &Config{SiteAdminAccounts: []string{"", " ", "\t"}}, a, false},
+		{"a listed prefix is not the account", &Config{SiteAdminAccounts: []string{a[:31]}}, a, false},
+		{"the account is not a listed id's prefix", &Config{SiteAdminAccounts: []string{a}}, a[:31], false},
+		{"an extra character is another id", &Config{SiteAdminAccounts: []string{a + "0"}}, a, false},
 	}
 	for _, c := range cases {
 		if got := c.c.SiteAdmin(c.aid); got != c.want {
