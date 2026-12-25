@@ -73,7 +73,6 @@ type Config struct {
 	// localhost" and "nothing was configured at all" call for different
 	// advice. Unexported so it stays out of any JSON round-trip.
 	sourcesDefaulted   bool
-	LogLevel           string                  `json:"logLevel,omitempty"`
 	ChannelKeysPath    string                  `json:"channelKeysPath,omitempty"`
 	ChannelKeys        map[string]string       `json:"channelKeys,omitempty"`
 	HashChannels       []string                `json:"hashChannels,omitempty"`
@@ -635,6 +634,32 @@ func readDailyDagi(keys *configkey.Doc) *DagiConfig {
 	return &DagiConfig{Enabled: enabled}
 }
 
+// applyGates reads the opt-in gates by their canonical, exact-case keys
+// only, the same way as the server reads them (#884, #888).
+func (cfg *Config) applyGates(keys *configkey.Doc) {
+	cfg.AntennaClaims.ApplyGates(keys.On)
+	cfg.AntennaClaims.ApplyPhotoGate(keys.Bool)
+	cfg.Accounts.ApplyGates(keys.On)
+	cfg.Gateway.ApplyGates(keys.On)
+	cfg.ChannelProposals.ApplyGates(keys.On)
+	if cfg.ClientRxCoverage != nil {
+		cfg.ClientRxCoverage.Enabled = keys.On("clientRxCoverage", "enabled")
+	}
+	if cfg.ClientRegions != nil {
+		cfg.ClientRegions.Enabled = keys.On("clientRegions", "enabled")
+	}
+	// Always asked, so a variant spelling is warned about even
+	// without a canonical section.
+	on := keys.On("silenceGroups", "enabled")
+	if cfg.SilenceGroups != nil || on {
+		if cfg.SilenceGroups == nil {
+			cfg.SilenceGroups = &silencetrial.Settings{}
+		}
+		cfg.SilenceGroups.Enabled = on
+		cfg.SilenceGroups.Normalize(log.Printf)
+	}
+}
+
 // LoadConfig reads configuration from a JSON file, with env var overrides.
 // If the config file does not exist, sensible defaults are used (zero-config startup).
 func LoadConfig(path string) (*Config, error) {
@@ -665,27 +690,9 @@ func LoadConfig(path string) (*Config, error) {
 		cfg.Dagi = readDailyDagi(keys)
 		cfg.Areas = decoded.Areas.valueOrAbsent("areas")
 		cfg.HomeArea = decoded.HomeArea.valueOrAbsent("homeArea")
-		cfg.AntennaClaims.ApplyGates(keys.On)
-		cfg.AntennaClaims.ApplyPhotoGate(keys.Bool)
-		cfg.Accounts.ApplyGates(keys.On)
-		cfg.Gateway.ApplyGates(keys.On)
-		cfg.ChannelProposals.ApplyGates(keys.On)
-		if cfg.ClientRxCoverage != nil {
-			cfg.ClientRxCoverage.Enabled = keys.On("clientRxCoverage", "enabled")
-		}
-		if cfg.ClientRegions != nil {
-			cfg.ClientRegions.Enabled = keys.On("clientRegions", "enabled")
-		}
-		// Always asked, so a variant spelling is warned about even
-		// without a canonical section.
-		on := keys.On("silenceGroups", "enabled")
-		if cfg.SilenceGroups != nil || on {
-			if cfg.SilenceGroups == nil {
-				cfg.SilenceGroups = &silencetrial.Settings{}
-			}
-			cfg.SilenceGroups.Enabled = on
-			cfg.SilenceGroups.Normalize(log.Printf)
-		}
+		cfg.applyGates(keys)
+		// #1747: name the top-level keys nothing reads. Never fatal.
+		configkey.LogUnread(data, log.Printf)
 	}
 
 	// Env var overrides
