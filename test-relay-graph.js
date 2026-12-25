@@ -247,6 +247,45 @@ t('node mode: arrows leave the node, the anchor reads "this node"', () => {
   assert.ok(text(byTestId(d, 'obs-relays-graph-links')[0]).includes('this node → '));
 });
 
+// A lone UTF-16 surrogate: the browser draws a replacement glyph for it.
+const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+function boxText(r, k) {
+  const g = byTestId(G.drawing(r, {}, doc), 'obs-relays-graph-node').find(n => n.getAttribute('data-key') === k);
+  return byTag(g, 'text')[0].textContent;
+}
+
+t('a long name is cut by whole characters: an emoji at the cut stays whole (review F2)', () => {
+  const r = resp();
+  r.nodes[0].name = 'ABCDEFGHIJKLMNO\u{1F9A6}xyz';   // the otter is the 16th character, code units 16 and 17
+  const shown = boxText(r, key('aa11'));
+  assert.ok(!LONE.test(shown), 'half a surrogate pair: ' + JSON.stringify(shown));
+  assert.strictEqual(shown, 'ABCDEFGHIJKLMNO\u{1F9A6}…');
+  // 17 characters fit, even though they are 18 code units.
+  r.nodes[0].name = 'ABCDEFGHIJKLMNOP\u{1F9A6}';
+  assert.strictEqual(boxText(r, key('aa11')), 'ABCDEFGHIJKLMNOP\u{1F9A6}');
+  // A flag is one character of two code points: never split in two.
+  r.nodes[0].name = 'ABCDEFGHIJKLMNO\u{1F1E9}\u{1F1F0} Ebeltoft';
+  assert.strictEqual(boxText(r, key('aa11')), 'ABCDEFGHIJKLMNO\u{1F1E9}\u{1F1F0}…');
+  // The full name stays in the box's title.
+  const g = byTestId(G.drawing(r, {}, doc), 'obs-relays-graph-node').find(n => n.getAttribute('data-key') === key('aa11'));
+  assert.ok(byTag(g, 'title')[0].textContent.includes('\u{1F1E9}\u{1F1F0} Ebeltoft'));
+});
+
+t('without Intl.Segmenter a long name is still cut by code point, never inside a surrogate pair', () => {
+  const c2 = { window: {}, URLSearchParams, Math, Number, String, Array, Object, JSON, encodeURIComponent };
+  vm.createContext(c2);
+  vm.runInContext('delete Intl.Segmenter;', c2);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/observer-relays.js'), 'utf8'), c2);
+  vm.runInContext(LAYOUT_SRC, c2);
+  vm.runInContext(GRAPH_SRC, c2);
+  const r = resp();
+  r.nodes[0].name = 'ABCDEFGHIJKLMNO\u{1F9A6}xyz';
+  const g = byTestId(c2.window.RelayGraph.drawing(r, {}, doc), 'obs-relays-graph-node').find(n => n.getAttribute('data-key') === key('aa11'));
+  const shown = byTag(g, 'text')[0].textContent;
+  assert.ok(!LONE.test(shown), JSON.stringify(shown));
+  assert.strictEqual(shown, 'ABCDEFGHIJKLMNO\u{1F9A6}…');
+});
+
 t('no edge to draw: no panel at all', () => {
   assert.strictEqual(G.panel(resp({ edges: [] }), {}, doc), null);
   assert.strictEqual(G.panel(null, {}, doc), null);

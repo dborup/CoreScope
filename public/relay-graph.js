@@ -105,8 +105,25 @@
     return e;
   }
 
+  // chars: a name as the characters a reader sees (grapheme clusters, so a
+  // flag or an emoji with a modifier stays whole), or as code points where
+  // Intl.Segmenter is missing. Never UTF-16 units: half a surrogate pair is
+  // drawn as a replacement glyph (PR review F2).
+  var segmenter = null;
+  function chars(s) {
+    if (segmenter === null) {
+      segmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : false;
+    }
+    if (!segmenter) return Array.from(s);
+    return Array.from(segmenter.segment(s), function (x) { return x.segment; });
+  }
+
+  // short: a name cut to LABEL_CHARS characters for its box. A name of at
+  // most LABEL_CHARS UTF-16 units has no more characters than that.
   function short(s) {
-    return s.length > LABEL_CHARS ? s.slice(0, LABEL_CHARS - 1) + '…' : s;
+    if (s.length <= LABEL_CHARS) return s;
+    var c = chars(s);
+    return c.length > LABEL_CHARS ? c.slice(0, LABEL_CHARS - 1).join('') + '…' : s;
   }
 
   function nodeTitle(n) {
