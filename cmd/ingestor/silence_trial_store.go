@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS silence_groups (
 	still_heard INTEGER NOT NULL DEFAULT 0,
 	spread_sec  INTEGER NOT NULL DEFAULT 0,
 	verdict     TEXT    NOT NULL DEFAULT '',
-	verdict_at  INTEGER
+	verdict_at  INTEGER,
+	explanation TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_silence_groups_opened_at ON silence_groups(opened_at);
 CREATE TABLE IF NOT EXISTS silence_group_nodes (
@@ -162,6 +163,9 @@ func (r *silenceTrialRunner) Init(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, silenceTrialSchema); err != nil {
 			return err
 		}
+		if err := addSilenceExplanationColumn(ctx, tx); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE silence_groups SET state = ?, ended_at = ?, end_reason = ? WHERE state = ?`,
 			silencetrial.StateEnded, now.UnixMilli(), silencetrial.EndRestart, silencetrial.StateOpen)
 		return err
@@ -170,6 +174,20 @@ func (r *silenceTrialRunner) Init(ctx context.Context) error {
 		return fmt.Errorf("silence trial schema: %w", err)
 	}
 	return r.prune(ctx)
+}
+
+// addSilenceExplanationColumn gives a log an M1 build created the M2
+// column; its rows keep NULL, "not checked". Additive.
+func addSilenceExplanationColumn(ctx context.Context, tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('silence_groups') WHERE name = 'explanation'`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE silence_groups ADD COLUMN explanation TEXT`)
+	return err
 }
 
 // RunOnce is one tick: verdicts, the delta, the detector, the write.
@@ -184,6 +202,7 @@ func (r *silenceTrialRunner) RunOnce(ctx context.Context) {
 	}
 	r.seeded, r.lastRead = true, now
 	res := r.det.tick(rows, now)
+	r.explain(ctx, r.unexplained(res.Opened), now)
 	if err := r.write(ctx, res, now); err != nil {
 		log.Printf("[%s] write failed: %v", silenceTrialComponent, err)
 	}
@@ -195,6 +214,43 @@ func (r *silenceTrialRunner) RunOnce(ctx context.Context) {
 			log.Printf("[%s] prune failed: %v", silenceTrialComponent, err)
 		}
 	}
+}
+
+// explain works out the explanation of each entry opened at now (M2,
+// silence_explain.go). The observers are read once, and only when a group
+// opened. When they cannot be read the groups keep none (NULL, not
+// checked) and are still logged.
+func (r *silenceTrialRunner) explain(ctx context.Context, opened []*silenceEntry, now time.Time) {
+	var obs map[string]silenceObserverState
+	read, failed := false, false
+	for _, e := range opened {
+		if e.Kind == silencetrial.KindGroup && !read {
+			read = true
+			var err error
+			if obs, err = readSilenceObservers(ctx, r.store.db); err != nil {
+				log.Printf("[%s] observer read failed, entries logged unexplained: %v", silenceTrialComponent, err)
+				failed = true
+			}
+		}
+		if e.Kind == silencetrial.KindGroup && failed {
+			continue
+		}
+		x := explainSilenceEntry(e, obs, r.set, now)
+		e.Explanation = &x
+	}
+}
+
+// unexplained is the entries of this tick and those a failed write left
+// without an explanation (their observers could not be read then either;
+// review F3), which are explained again before they are retried.
+func (r *silenceTrialRunner) unexplained(opened []*silenceEntry) []*silenceEntry {
+	var out []*silenceEntry
+	for _, e := range r.pendingOpen {
+		if e.Explanation == nil {
+			out = append(out, e)
+		}
+	}
+	return append(out, opened...)
 }
 
 // write stores one tick, with any entries an earlier failed write left, in
@@ -210,9 +266,17 @@ func (r *silenceTrialRunner) write(ctx context.Context, res silenceTick, now tim
 	ids := make(map[*silenceEntry]int64, len(opens))
 	err := r.store.WriterTx(silenceTrialComponent, func(tx *sql.Tx) error {
 		for _, e := range opens {
-			out, err := tx.ExecContext(ctx, `INSERT INTO silence_groups (kind, state, opened_at, since, repeaters, sites, still_heard, spread_sec)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, e.Kind, silencetrial.StateOpen, e.OpenedAt.UnixMilli(), e.Since.UnixMilli(),
-				e.Repeaters, e.Sites, e.StillHeard, e.SpreadSec)
+			var explanation any // NULL: not checked
+			if e.Explanation != nil {
+				b, err := json.Marshal(e.Explanation)
+				if err != nil {
+					return err
+				}
+				explanation = string(b)
+			}
+			out, err := tx.ExecContext(ctx, `INSERT INTO silence_groups (kind, state, opened_at, since, repeaters, sites, still_heard, spread_sec, explanation)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, e.Kind, silencetrial.StateOpen, e.OpenedAt.UnixMilli(), e.Since.UnixMilli(),
+				e.Repeaters, e.Sites, e.StillHeard, e.SpreadSec, explanation)
 			if err != nil {
 				return err
 			}
