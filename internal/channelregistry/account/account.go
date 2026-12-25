@@ -531,6 +531,47 @@ type Config struct {
 	CompanionSignIn *CompanionSignInConfig `json:"companionSignIn,omitempty"`
 	// Passkeys (#1170 M1).
 	Passkeys *PasskeysConfig `json:"passkeys,omitempty"`
+	// OneClickVerified (#1154): the verified one-click link over
+	// Bluetooth/USB. Off by default; Enabled is read from the exact key
+	// accounts.oneClickVerified.enabled only (ApplyGates).
+	OneClickVerified *OneClickVerifiedConfig `json:"oneClickVerified,omitempty"`
+}
+
+// OneClickVerifiedConfig is accounts.oneClickVerified.
+type OneClickVerifiedConfig struct {
+	Enabled bool `json:"enabled"`
+	// WaitSeconds is how long the page waits for MeshView to hear the
+	// advert carrying the code before it restores the node's name.
+	// OneClickVerifiedWaitSeconds resolves it.
+	WaitSeconds int `json:"waitSeconds,omitempty"`
+}
+
+// Bounds of accounts.oneClickVerified.waitSeconds.
+const (
+	DefaultOneClickWaitSeconds = 180
+	MinOneClickWaitSeconds     = 60
+	MaxOneClickWaitSeconds     = 900
+)
+
+// OneClickVerifiedOn reports whether the verified one-click link is on.
+// It still needs accounts themselves to be on. Safe on nil.
+func (c *Config) OneClickVerifiedOn() bool {
+	return c != nil && c.OneClickVerified != nil && c.OneClickVerified.Enabled
+}
+
+// OneClickVerifiedWaitSeconds is the resolved wait: a value outside
+// MinOneClickWaitSeconds–MaxOneClickWaitSeconds, or unset, is
+// DefaultOneClickWaitSeconds (the section's rule: out of range is the
+// default). Safe on nil.
+func (c *Config) OneClickVerifiedWaitSeconds() int {
+	if c == nil || c.OneClickVerified == nil {
+		return DefaultOneClickWaitSeconds
+	}
+	v := c.OneClickVerified.WaitSeconds
+	if v < MinOneClickWaitSeconds || v > MaxOneClickWaitSeconds {
+		return DefaultOneClickWaitSeconds
+	}
+	return v
 }
 
 // CompanionSignInConfig is accounts.companionSignIn.
@@ -559,6 +600,11 @@ func (c *Config) ApplyGates(on func(path ...string) bool) {
 	c.CompanionSignIn = &CompanionSignInConfig{Enabled: on("accounts", "companionSignIn", "enabled")}
 	passkeys := on("accounts", "passkeys", "enabled")
 	c.Passkeys = &PasskeysConfig{Enabled: &passkeys}
+	oneClick := OneClickVerifiedConfig{Enabled: on("accounts", "oneClickVerified", "enabled")}
+	if c.OneClickVerified != nil {
+		oneClick.WaitSeconds = c.OneClickVerified.WaitSeconds
+	}
+	c.OneClickVerified = &oneClick
 }
 
 // Limits are the resolved limits.

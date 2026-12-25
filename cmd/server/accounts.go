@@ -110,6 +110,13 @@ type AccountConfigResponse struct {
 	// never checked: false lets a signed-out page skip GET /api/account.
 	// Always present, so a page can tell an older server (absent).
 	SessionCookie bool `json:"sessionCookie"`
+	// OneClickVerified (#1154): accounts are on and
+	// accounts.oneClickVerified.enabled, so the page offers the verified
+	// one-click link over Bluetooth/USB. OneClickVerifiedWaitSeconds is
+	// how long it waits for MeshView to hear the advert (resolved,
+	// 60–900, default 180), present whether the flow is on or not.
+	OneClickVerified            bool `json:"oneClickVerified"`
+	OneClickVerifiedWaitSeconds int  `json:"oneClickVerifiedWaitSeconds"`
 }
 
 // AccountSignedOutResponse is GET /api/account's answer to a missing or
@@ -261,6 +268,10 @@ type accountService struct {
 	// companionSignIn: accounts.companionSignIn.enabled, and accounts open
 	// (#1170 M2).
 	companionSignIn bool
+	// oneClickVerified: accounts.oneClickVerified.enabled, and accounts
+	// open (#1154); oneClickWait its resolved waitSeconds.
+	oneClickVerified bool
+	oneClickWait     int
 	// publicHost is the host of branding.publicBaseUrl, lowercase, that
 	// sign-in and add-companion challenges are bound to; "" turns both
 	// signature paths off (404), #1172 F1. Never taken from a request
@@ -343,6 +354,8 @@ func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
 	}
 	svc.enabled = ac.Requested() && strongKey && svc.queue != nil && db != nil
 	svc.companionSignIn = svc.enabled && ac.CompanionSignInOn()
+	svc.oneClickVerified = svc.enabled && ac.OneClickVerifiedOn()
+	svc.oneClickWait = ac.OneClickVerifiedWaitSeconds()
 	if ac.Requested() && !svc.enabled {
 		log.Printf("[accounts] WARNING: accounts.enabled is set but sign-in stays closed: " +
 			"it needs a strong apiKey (16+ characters, not a placeholder) and a database")
@@ -656,6 +669,9 @@ func (s *Server) handleAccountConfig(w http.ResponseWriter, r *http.Request) {
 		Passkeys:         a.enabled && a.passkeys != nil,
 		AdminConsole:     s.consoleSvc().enabled,
 		SessionCookie:    a.enabled && hasSessionCookie(r),
+
+		OneClickVerified:            a.oneClickVerified,
+		OneClickVerifiedWaitSeconds: a.oneClickWait,
 	})
 }
 
