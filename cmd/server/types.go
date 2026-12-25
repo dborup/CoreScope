@@ -1903,6 +1903,11 @@ type ClientConfigResponse struct {
 	// on (docs/specs/gateway-downlink.md): a repeater's page then asks
 	// for its public readings. Omitted while it is off, so no page asks.
 	GatewayTelemetry bool `json:"gatewayTelemetry,omitempty"`
+	// AutomaticSenders (#1645 M2) is true while automaticSenders.enabled
+	// is on, the same condition under which
+	// /api/analytics/automatic-senders answers. Omitted while it is off, so
+	// the Analytics tab stays hidden and no page asks the endpoint.
+	AutomaticSenders bool `json:"automaticSenders,omitempty"`
 	// LinkMargin (#1397, always present) is the SF the link margin assumes
 	// and its SNR threshold; the browser's margin is SNR minus it.
 	LinkMargin LinkMarginClientConfig `json:"linkMargin"`

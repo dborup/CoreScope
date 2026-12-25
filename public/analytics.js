@@ -264,6 +264,9 @@
             <button class="tab-btn" data-tab="scopes">Scopes</button>
             <button class="tab-btn" data-tab="foreign-traffic">Foreign Traffic</button>
             <button class="tab-btn" data-tab="wardriving">Wardriving</button>
+            <!-- #1645 M2 — channel messages at a steady rhythm; shown only
+                 while /api/config/client says automaticSenders is on. -->
+            <button class="tab-btn" data-tab="automatic-senders" hidden>Automatic senders</button>
             <button class="tab-btn" data-tab="areas">Areas</button>
             <button class="tab-btn" data-tab="hardware">Hardware</button>
             <button class="tab-btn" data-tab="power">Power cut</button>
@@ -378,6 +381,15 @@
         if (c && c.enabled === true && ownersBtn.isConnected) ownersBtn.hidden = false;
       }).catch(function () { /* stays hidden */ });
     }
+    // #1645 M2: the Automatic senders button shows once /api/config/client
+    // says the feature is on (roles.js). Off: no button, and a deep link
+    // makes no request (public/analytics-automatic-senders.js).
+    const asBtn = tabBtns.find(b => b.dataset.tab === 'automatic-senders');
+    if (asBtn) {
+      Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
+        if (window.MC_AUTOMATIC_SENDERS === true && asBtn.isConnected) asBtn.hidden = false;
+      });
+    }
     setAreaFilterVisibility(_currentTab);
     _regionChangeHandler = RegionFilter.onChange(reloadForFilters);
     _areaChangeHandler = AreaFilter.onChange(reloadForFilters);
@@ -461,6 +473,8 @@
       // #1548: Requests is drawn on CSS variables only; a redraw would only
       // fetch the same answer again.
       if (_currentTab === 'requests') return;
+      // #1645 M2: Automatic senders is drawn on CSS variables only.
+      if (_currentTab === 'automatic-senders') return;
       // #1038 M2: Growth colours are CSS classes on the --role-* tokens.
       if (_currentTab === 'growth') return;
       renderTab(_currentTab);
@@ -488,8 +502,9 @@
     resetAnalyticsLoad();
     // Areas (DAGI) ignores region, area and window (#1002), and so does the
     // network-wide Propagation (#1111 M2b) and Growth (#1038 M2) tabs: no refetch.
-    // Requests (#1548) counts the whole mesh over its own window too.
-    if (_currentTab !== 'requests' && _currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
+    // Requests (#1548) counts the whole mesh over its own window too, and
+    // Automatic senders (#1645) lists the whole mesh.
+    if (_currentTab !== 'requests' && _currentTab !== 'automatic-senders' && _currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;
@@ -602,6 +617,9 @@
     // #1548 — the Requests tab's table and its order
     // (public/analytics-requests.js URL_PARAMS).
     'requests': ['rtable', 'rsort'],
+    // #1645 M2 — the Automatic senders tab's selected run and filter
+    // (public/analytics-automatic-senders.js URL_PARAMS).
+    'automatic-senders': ['as', 'asstate'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
@@ -795,6 +813,8 @@
       case 'growth': if (window.AnalyticsGrowth) await AnalyticsGrowth.render(el, api, function () { return _currentTab === 'growth'; }); break;
       // #1548 — public/analytics-requests.js, one cached /analytics/requests.
       case 'requests': if (window.AnalyticsRequests) await AnalyticsRequests.render(el, api, function () { return _currentTab === 'requests'; }); break;
+      // #1645 M2 — public/analytics-automatic-senders.js, one cached /analytics/automatic-senders, none while off.
+      case 'automatic-senders': if (window.AnalyticsAutomaticSenders) await AnalyticsAutomaticSenders.render(el, api, function () { return _currentTab === 'automatic-senders'; }); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
