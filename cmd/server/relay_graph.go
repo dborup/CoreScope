@@ -99,6 +99,10 @@ type RelayTotals struct {
 	Hops               int `json:"hops"`            // hop tokens on flood paths
 	UnresolvedHops     int `json:"unresolved_hops"` // of them, not named
 	OneBytePackets     int `json:"one_byte_packets"`
+	// SkippedCopies (node mode) is how many flood copies were left out
+	// because the node cannot be named on them: another route, a 1-byte
+	// hash, or a prefix it shares.
+	SkippedCopies int `json:"skipped_copies,omitempty"`
 	// WithheldHops is how many hidden repeaters (or unnamed prefixes of a
 	// hidden key) were left out at serve time; WithheldDependency says one
 	// of them met the dependency rule.
@@ -331,6 +335,7 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 				}
 			}
 			if !seen {
+				g.Totals.SkippedCopies++
 				continue // node mode: not this node's traffic
 			}
 			g.Totals.Observations++

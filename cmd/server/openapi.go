@@ -1940,6 +1940,7 @@ func componentSchemas() map[string]interface{} {
 				"hops":                {Type: "integer", Description: "Hop tokens on flood paths."},
 				"unresolved_hops":     {Type: "integer", Description: "Of them, not named."},
 				"one_byte_packets":    {Type: "integer", Description: "Packets with 1-byte hop hashes, which are never named."},
+				"skipped_copies":      {Type: "integer", Description: "Node mode: flood copies left out because the node cannot be named on them (another route, a 1-byte hash, a shared prefix). Left out when 0."},
 				"withheld_hops":       {Type: "integer", Description: "Hidden repeaters left out."},
 				"withheld_dependency": {Type: "boolean", Description: "One of the withheld repeaters met the dependency rule."},
 				"truncated":           {Type: "boolean", Description: "A cap cut the observations read, the rows or the edges."},
