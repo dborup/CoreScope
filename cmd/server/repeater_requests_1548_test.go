@@ -91,7 +91,15 @@ func TestNodeRequestsUnchanged1548(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatalf("%s: %d %s", pk, w.Code, w.Body.String())
 		}
-		if got := strings.TrimSpace(w.Body.String()); got != req1548Golden[pk] {
+		got := strings.TrimSpace(w.Body.String())
+		// #1769 appends one field, with no route evidence here: all of the
+		// requests unknown. Everything before it stays byte for byte.
+		if i := strings.LastIndex(got, `,"receiver":{"couldBeThisNode":0,"probablyOtherNode":0,"unknown":`); i < 0 || !strings.HasSuffix(got, `,"incomplete":false}}`) {
+			t.Errorf("%s: no all-unknown receiver block at the end: %s", pk, got)
+		} else {
+			got = got[:i] + "}"
+		}
+		if got != req1548Golden[pk] {
 			t.Errorf("%s changed:\n got %s\nwant %s", pk, got, req1548Golden[pk])
 		}
 	}
