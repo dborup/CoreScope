@@ -5,18 +5,23 @@
 // after adding several slow suites:
 //
 //   gh run download <run-id> -R dborup/CoreScope -p 'e2e-shard-*' -D /tmp/e2e-run-<run-id>
-//   node scripts/rebalance-e2e-shards.js /tmp/e2e-run-<run-id> [/tmp/e2e-run-<other-id> ...]
+//   node scripts/rebalance-e2e-shards.js [--keep-shards] /tmp/e2e-run-<run-id> [/tmp/e2e-run-<other-id> ...]
 //
-// Each argument is one CI run: a directory holding e2e-shard-{1,2,3}/result.json.
-// Several runs are averaged per suite. Suites are assigned longest-first to the
-// lightest shard. A suite that no run measured keeps its old meanSeconds.
-// Suite order within a shard follows the existing manifest order.
+// Each argument is one CI run: a directory holding the receipts of all six
+// parts, e2e-shard-{1a,1b,2a,2b,3a,3b}/result.json, or of an older run's three
+// jobs, e2e-shard-{1,2,3}/result.json. Several runs are averaged per suite.
+// Suites are assigned longest-first to the lightest shard; --keep-shards only
+// updates the times and leaves every suite in its shard. A suite that no run
+// measured keeps its old meanSeconds. Suite order within a shard follows the
+// existing manifest order. Each CI job splits its shard in two parts from
+// these times (#1694, scripts/ci/e2e-manifest.js), so they decide the balance
+// of the six jobs too.
 'use strict';
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { SHARDS, validateManifest } = require('./ci/e2e-manifest');
+const { SHARDS, PARTS, validateManifest, partSuites } = require('./ci/e2e-manifest');
 
 const round3 = value => Math.round(value * 1000) / 1000;
 const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
@@ -26,7 +31,9 @@ function readTimingInputs(inputs) {
   const samples = new Map();
   for (const input of inputs) {
     const run = new Map();
-    for (const shard of SHARDS) {
+    // Six-part receipts (#1694) or the three-job receipts of an older run.
+    const layout = fs.existsSync(path.join(input, `e2e-shard-${PARTS[0]}`)) ? PARTS : SHARDS;
+    for (const shard of layout) {
       const file = path.join(input, `e2e-shard-${shard}`, 'result.json');
       assert.ok(fs.existsSync(file), `missing receipt ${file}`);
       const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -61,7 +68,7 @@ function planShards({ shards = SHARDS.length, weights }) {
   return { shardOf, projectedSeconds: bins.map(round3) };
 }
 
-function rebalanceManifest({ manifest, root, inputs }) {
+function rebalanceManifest({ manifest, root, inputs, keepShards = false }) {
   const { samples } = readTimingInputs(inputs);
   const old = manifest.suites;
   const measured = old.map(suite => {
@@ -76,15 +83,20 @@ function rebalanceManifest({ manifest, root, inputs }) {
   });
   const plan = planShards({ weights: measured.map(m => [m.suite.file, m.meanSeconds + m.repeatSeconds]) });
   const suites = measured.map(m => {
-    const next = { ...m.suite, shard: plan.shardOf.get(m.suite.file), meanSeconds: m.meanSeconds };
+    const shard = keepShards ? m.suite.shard : plan.shardOf.get(m.suite.file);
+    const next = { ...m.suite, shard, meanSeconds: m.meanSeconds };
     if (m.secondsByExecution) next.secondsByExecution = m.secondsByExecution;
     else delete next.secondsByExecution;
     if (m.repeatSeconds) next.repeatSeconds = m.repeatSeconds;
     return next;
   });
   // Stable order: shard by shard, original relative order inside a shard.
-  const ordered = [...suites].map((suite, index) => ({ suite, index }))
+  // --keep-shards keeps the manifest order as it is, so only times change.
+  const ordered = keepShards ? suites : [...suites].map((suite, index) => ({ suite, index }))
     .sort((a, b) => a.suite.shard - b.suite.shard || a.index - b.index).map(item => item.suite);
+  const weight = suite => suite.meanSeconds + (suite.repeatSeconds || 0);
+  const sum = list => round3(list.reduce((total, suite) => total + weight(suite), 0));
+  const projectedSeconds = SHARDS.map(shard => sum(ordered.filter(suite => suite.shard === shard)));
   // shardPredictions of the old baseline would be stale after a rebalance.
   const { shardPredictions, algorithm, ...keptMetadata } = manifest.metadata || {};
   const out = {
@@ -92,12 +104,15 @@ function rebalanceManifest({ manifest, root, inputs }) {
     metadata: {
       ...keptMetadata,
       generatedBy: 'scripts/rebalance-e2e-shards.js',
-      method: 'Mean suite seconds (plus repeat-gate seconds) from e2e-shard-N/result.json receipts of green CI runs; longest first onto the lightest shard; unmeasured suites keep their old meanSeconds. Order inside a shard follows the previous manifest.',
-      projectedSeconds: plan.projectedSeconds,
+      method: keepShards
+        ? 'Mean suite seconds (plus repeat-gate seconds) from the e2e-shard-*/result.json receipts of green CI runs; every suite stays in its shard (--keep-shards); unmeasured suites keep their old meanSeconds. Each CI job splits its shard in two contiguous parts from these times.'
+        : 'Mean suite seconds (plus repeat-gate seconds) from the e2e-shard-*/result.json receipts of green CI runs; longest first onto the lightest shard; unmeasured suites keep their old meanSeconds. Order inside a shard follows the previous manifest. Each CI job splits its shard in two contiguous parts from these times.',
+      projectedSeconds,
       sourceRuns: inputs.map(input => path.basename(path.resolve(input))),
     },
     suites: ordered,
   };
+  out.metadata.projectedPartSeconds = PARTS.map(part => sum(partSuites(out, part)));
   return validateManifest(out, root);
 }
 
@@ -113,15 +128,17 @@ function main(argv) {
   const root = process.cwd();
   let output = path.join(root, 'scripts/e2e-shards.json');
   const inputs = [];
+  let keepShards = false;
   for (let index = 0; index < argv.length; index++) {
     if (argv[index] === '--output') output = path.resolve(argv[++index]);
+    else if (argv[index] === '--keep-shards') keepShards = true;
     else inputs.push(argv[index]);
   }
-  assert.ok(inputs.length > 0, 'usage: rebalance-e2e-shards.js [--output file] <ci-run-dir>...');
+  assert.ok(inputs.length > 0, 'usage: rebalance-e2e-shards.js [--keep-shards] [--output file] <ci-run-dir>...');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'scripts/e2e-shards.json'), 'utf8'));
-  const out = rebalanceManifest({ manifest, root, inputs });
+  const out = rebalanceManifest({ manifest, root, inputs, keepShards });
   fs.writeFileSync(output, formatManifest(out));
-  console.log(`Wrote ${path.relative(root, output)}. Projected seconds per shard: ${out.metadata.projectedSeconds.join(' / ')}.`);
+  console.log(`Wrote ${path.relative(root, output)}. Projected seconds per shard: ${out.metadata.projectedSeconds.join(' / ')}; per part ${PARTS.join(' ')}: ${out.metadata.projectedPartSeconds.join(' / ')}.`);
 }
 
 if (require.main === module) {

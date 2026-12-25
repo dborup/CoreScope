@@ -54,6 +54,9 @@ const { spawn, execFileSync } = require('child_process');
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { requiredFile, freePort, stop, delay } = require('./tests/e2e-1055-live');
+// GETs a path until it answers with data (an index or a warm-up answers
+// 202/503 first) and returns the body.
+const { getReady } = require('./tests/e2e-api-ready');
 
 const ROOT = __dirname;
 const SHOTS = process.env.SCREENSHOT_DIR || '';
@@ -178,19 +181,6 @@ function assertClean(label, text) {
   for (const n of NEEDLES) assert(!text.includes(n), label + ' contains ' + JSON.stringify(n));
 }
 
-// GETs path until it answers 200 (an index or a warm-up answers 202/503
-// first) and returns the body.
-async function getReady(base, p) {
-  let last = '';
-  for (let n = 0; n < 150; n++) {
-    const r = await fetch(base + p);
-    last = r.status + ' ' + (await r.text());
-    if (r.status === 200) return last.slice(4);
-    await delay(200);
-  }
-  throw new Error(p + ' never answered 200: ' + last.slice(0, 300));
-}
-
 let passed = 0, failed = 0;
 async function step(name, fn) {
   try { await fn(); passed++; console.log('  ✓ ' + name); }
@@ -246,7 +236,8 @@ async function main() {
       }
       // Tools: each names its seeded visible control and not the hidden node.
       for (const [p, control] of [['/api/analytics/gps-sanity', VIS_B], ['/api/observers/neighbors', VIS_A], ['/api/ping-scores', VIS_A]]) {
-        const body = await getReady(srv.base, p);
+        // Ping scores answer an empty board until their first background pass.
+        const body = await getReady(srv.base, p, { ready: (b) => p !== '/api/ping-scores' || JSON.parse(b).totalPings > 0 });
         assert(body.includes(control), p + ' lost its visible control: ' + body.slice(0, 400));
         assertClean(p, body);
       }

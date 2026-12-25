@@ -6,6 +6,7 @@
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { unlockSiteAdmin } = require('./tests/e2e-site-admin');
+const { getReady, hasDistanceData } = require('./tests/e2e-api-ready');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const GO_BASE = process.env.GO_BASE_URL || '';  // e.g. https://analyzer.00id.net:82
@@ -1352,11 +1353,16 @@ async function run() {
   });
 
   await test('Analytics Distance tab renders content', async () => {
+    // A fresh server builds the distance index lazily (202 building, #1011)
+    // and the tab shows "Building the distance index…", which is longer than
+    // any text check: wait for the data, then for the drawn cards or tables
+    // (#1694 review F1).
+    await getReady(BASE, '/api/analytics/distance', { ready: hasDistanceData });
     await page.click('[data-tab="distance"]');
     await page.waitForFunction(() => {
       const c = document.getElementById('analyticsContent');
-      return c && (c.querySelector('.stat-card') || c.querySelector('.data-table') || c.textContent.trim().length > 20);
-    }, { timeout: 8000 });
+      return c && !c.querySelector('#distanceBuilding') && (c.querySelector('.stat-card') || c.querySelector('.data-table'));
+    }, { timeout: 15000 });
     const content = await page.$eval('#analyticsContent', el => el.textContent.trim());
     assert(content.length > 10, 'Distance tab should render content');
   });

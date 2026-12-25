@@ -29,7 +29,7 @@ function check(name, cond, info) {
   else { console.error('FAIL', name, info === undefined ? '' : info); fail++; }
 }
 
-const HEAVY = ['go-server-1', 'go-server-2', 'go-server-3', 'e2e-test-1', 'e2e-test-2', 'e2e-test-3'];
+const HEAVY = ['go-server-1', 'go-server-2', 'go-server-3', 'e2e-test-1a', 'e2e-test-1b', 'e2e-test-2a', 'e2e-test-2b', 'e2e-test-3a', 'e2e-test-3b'];
 const AGGREGATES = ['go-test', 'e2e-report', 'build-and-publish'];
 const LIGHT = ['go-shards-check', 'js-test', 'go-ingestor', 'go-libraries', 'script-test', 'image-check'];
 const ANCHOR = 'full-ci-guard';

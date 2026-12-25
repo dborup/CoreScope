@@ -3,6 +3,12 @@
 (function (root) {
   'use strict';
 
+  // enabled: request statistics are on, unless /api/config/client said off
+  // (#1726). Before it answers they count as on, the server's default.
+  function enabled() {
+    return !(root && root.MC_REQUEST_STATS === false);
+  }
+
   function applies(node) {
     return !!node && ['repeater', 'room', 'room_server', 'sensor'].includes(node.role);
   }
@@ -175,7 +181,7 @@
   // timestamp redraw keeps its one outstanding request and settled content.
   // A stale answer may fill its detached section, never a later node's view.
   function create(node, fetchStats) {
-    if (!applies(node) || !pubkeyForm.test(node.public_key || '')) return null;
+    if (!enabled() || !applies(node) || !pubkeyForm.test(node.public_key || '')) return null;
     const section = element('section', '', 'node-full-card node-requests');
     section.id = 'node-requests';
     section.dataset.node = node.public_key;
@@ -206,7 +212,7 @@
   }
 
   // rounded, percent and airtime are shared with Analytics › Requests (#1548).
-  const api = { applies, formatStats, create, rounded, percent, airtime };
+  const api = { applies, enabled, formatStats, create, rounded, percent, airtime };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.NodeRequests = api;
 })(typeof window !== 'undefined' ? window : null);

@@ -40,6 +40,7 @@ run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
 run test-clear-filters.js
 run test-issue-147-packets-url-detail-params.js
+run test-issue-1711-packets-load-status.js
 run test-issue-96-hide-control.js
 run test-issue-180-packets-detail-close.js
 run test-aging.js
@@ -84,6 +85,9 @@ run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
 run test-1548-requests-analytics.js
+run test-1726-request-stats-off.js
+run test-release-walk.js
+run test-1645-automatic-senders.js
 run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js
@@ -105,6 +109,7 @@ run test-issue-259-nodes-esc-listener.js
 run test-issue-282-pktesc-listener.js
 run test-881-packets-init-race.js
 run test-1578-packets-live-tie.js
+run test-issue-1692-live-window.js
 run test-issue-1547-row-observation.js
 run test-issue-282-comment-guards.js
 run test-issue-314-chscroll-listener.js
@@ -124,6 +129,7 @@ run test-channel-qr.js
 run test-channel-qr-wiring.js
 run test-channel-issue-1087.js
 run test-issue-1326-channel-suggestions.js
+run test-issue-1326-home-channels.js
 run test-issue-1409-no-encrypted-flood.js
 run test-analytics-channels-integration.js
 run test-analytics-foreign-traffic-tab.js
@@ -639,6 +645,7 @@ run test-telemetry-admin.js
 run test-test-all.js
 run test-ci-parallel-gates.js
 run test-ci-shards.js
+run test-api-ready-helper.js
 run test-ci-go-shards.js
 run test-ci-shard-rebalance.js
 # E2E fixture age: the shift, the audit's suite finder, CI's prep script (#1614)
