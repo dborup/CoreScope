@@ -1945,6 +1945,21 @@ a value above 0 together with `nodes` or `groupByHash=true` (those lists do not
 apply it; ignoring it would make a paging client loop). Live's replay pages
 with it.
 
+**Database fallback limits (#1697).** A `since`/`until` window that reaches
+packets no longer in memory is read from SQLite (raw list and
+`groupByHash=true`). That read stops after
+`packetsSqlFallback.timeoutSeconds` (default 8); the answer then comes from
+memory with `"partial": true`, as when the read fails. At most
+`packetsSqlFallback.maxConcurrent` (default 2) such reads run at once; a
+further one waits up to 1 s for a turn and is then refused:
+
+```json
+HTTP 429, Retry-After: 2
+{ "error": "too many packet history queries at once", "retryAfter": 2 }
+```
+
+A window inside memory never reaches either limit.
+
 The Packets page refetches when its type selection or Hide CONTROL checkbox
 changes, so excluded traffic cannot fill the fetched page. Live updates are
 still filtered locally. Pinned-hash views omit these exclusions so a direct

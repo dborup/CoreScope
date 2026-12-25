@@ -812,12 +812,16 @@ func maybeBoundReconnecting(s *SourceLivenessState, kind LivenessKind, threshold
 	// An alert from before edge does not stand in for this one: a stall on
 	// the lost connection, an earlier outage, or the WARN above when paho
 	// stopped trying after it.
+	// The hang and its edge are in whole seconds, as LastAlertUnix is: the
+	// limit carries millisecond jitter, and a WARN inside the second of
+	// moved + limit but before it must still be below the edge (#1719).
 	edge := since
 	moved := atomic.LoadInt64(&s.ReconnectingAttemptsMovedUnix)
-	if idle := now.Sub(time.Unix(moved, 0)); idle >= limit {
+	if limitSec := int64((limit + time.Second - 1) / time.Second); nowUnix-moved >= limitSec {
+		idle := now.Sub(time.Unix(moved, 0))
 		msg = fmt.Sprintf("MQTT [%s] WATCHDOG ESCALATION: no open connection to %s for %s (limit %s) and paho made %d connection attempts, none for %s, although it reports a retry — a forced reconnect cannot help here; restart the ingestor if this does not clear",
 			s.Tag, s.Broker, down.Round(time.Second), limit, made, idle.Round(time.Second))
-		edge = time.Unix(moved, 0).Add(limit).Unix()
+		edge = moved + limitSec
 	}
 	lastAlert := atomic.LoadInt64(&s.LastAlertUnix)
 	switch {

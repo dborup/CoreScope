@@ -172,7 +172,8 @@
 
   /** The caveat under the list: the thresholds, few observers (a listed
    *  repeater can look critical only because of them), and the links left
-   *  out (not placed, hidden) that may be a second path, or for repeaters
+   *  out (not placed, hidden) that may be a second path (with no cut
+   *  listed there is no first one, #1719: they may change it), or for repeaters
    *  in a separate network (e, the area's entry) the one that connects
    *  them. Those are counted for the whole site, not for the area. */
   function cutsCaveat(r, listed, e) {
@@ -185,7 +186,7 @@
     if (parts.length) {
       var sep = Number(e && e.separate) || 0, many = separateNetworks(r) > 1;
       s += ' Left out on the whole site: ' + parts.join(' and ') + '. Any of them may ' +
-        (!sep ? 'be a second path.' : listed || sep < (Number(e.repeaters) || 0) ? 'be a second path, or connect the separate ' + (many ? 'networks' : 'network') + ' to the main one.' : 'connect ' + (many ? 'these networks' : 'this network') + ' to the main one.');
+        (!sep ? (listed ? 'be a second path.' : 'change what is shown here.') : listed || sep < (Number(e.repeaters) || 0) ? 'be a second path, or connect the separate ' + (many ? 'networks' : 'network') + ' to the main one.' : 'connect ' + (many ? 'these networks' : 'this network') + ' to the main one.');
     }
     return s;
   }

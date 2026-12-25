@@ -196,6 +196,10 @@
       out.notes.push(count(t.direct_packets) + ' direct packet' + (t.direct_packets === 1 ? '' : 's')
         + " don't show where they came from and are left out.");
     }
+    if ((t.skipped_copies || 0) > 0) {
+      out.notes.push(count(t.skipped_copies) + (t.skipped_copies === 1 ? ' copy' : ' copies')
+        + ' on which this node could not be named (another route, or a hash it shares) are left out.');
+    }
     var maxPackets = resp && resp.window && resp.window.max_packets;
     if (t.truncated) {
       // truncated is also set by the observation and row caps, so the
