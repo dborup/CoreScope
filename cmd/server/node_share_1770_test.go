@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -115,6 +116,9 @@ func TestNodeShare1770_CardRouteStaysFullKeyOnly(t *testing.T) {
 	}
 }
 
+// The cache-bust stamp newIndexDoc takes from the clock.
+var assetVersion1770 = regexp.MustCompile(`\?v=\d+`)
+
 // One node or nothing: unknown, ambiguous, hidden, blacklisted and inactive
 // prefixes give the same status, headers and body; ambiguity counts hidden
 // nodes, and the answer does not show that they exist.
@@ -173,10 +177,12 @@ func TestNodeShare1770_OneNodeOrNothing(t *testing.T) {
 				}
 			}
 			// The same answer as an unknown key's in this env, and as every
-			// other case's (each env serves the same site document).
+			// other case's (each env serves the same site document but for
+			// its cache-bust second).
 			if u := refusalOf(e.get("/p?node=" + nsUnknown)); !reflect.DeepEqual(got, u) {
 				t.Errorf("differs from an unknown full key's answer: %d %v vs %d %v", got.code, got.header, u.code, u.header)
 			}
+			got.body = assetVersion1770.ReplaceAllString(got.body, "?v=")
 			if want == nil {
 				want = &got
 			} else if !reflect.DeepEqual(got, *want) {
@@ -187,6 +193,16 @@ func TestNodeShare1770_OneNodeOrNothing(t *testing.T) {
 				t.Errorf("an unrelated node's prefix is %d", w.Code)
 			}
 		})
+	}
+}
+
+// A malformed 8-character key in the snapshot equals the prefix, but it is no
+// node to share: the same refusal as an unknown one's.
+func TestNodeShare1770_MalformedKey(t *testing.T) {
+	e := newNodeShareEnv(t, true, nil)
+	e.addNode(t, "9b9b9b9b", "Malformed", "repeater", 56.2, 9.5)
+	if got, u := refusalOf(e.get("/p?node=9b9b9b9b")), refusalOf(e.get("/p?node="+nsUnknown)); got.code != 404 || !reflect.DeepEqual(got, u) {
+		t.Errorf("status %d, like an unknown key's: %t", got.code, reflect.DeepEqual(got, u))
 	}
 }
 
