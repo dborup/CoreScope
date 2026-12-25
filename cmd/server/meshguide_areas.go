@@ -221,14 +221,15 @@ func meshguidePostnummerKommuner(idx *dagiIndex, cov *meshguideCoverage, m []int
 // meshguideAreaFilter is the ?area= filter: kommune:<kommunekode>,
 // postnr:<postnummer>, landsdel:<landsdel id> or dkregion:<regionskode>.
 // It keeps the national channels, the channels of the area's kommuner and,
-// for a landsdel or region, the channels that cover it.
-func meshguideAreaFilter(idx *dagiIndex, area string) (func(MeshguideAreas) bool, error) {
+// for a landsdel or region, the channels that cover it. name is the area's
+// DAGI name, for the page's "Suggested for <name>" (#1326 M4).
+func meshguideAreaFilter(idx *dagiIndex, area string) (keep func(MeshguideAreas) bool, name string, err error) {
 	if idx == nil {
-		return nil, errors.New("area needs DAGI, which is off")
+		return nil, "", errors.New("area needs DAGI, which is off")
 	}
 	kind, code, ok := strings.Cut(area, ":")
 	if !ok || code == "" {
-		return nil, fmt.Errorf("area %q: want kommune:, postnr:, landsdel: or dkregion: and a code", area)
+		return nil, "", fmt.Errorf("area %q: want kommune:, postnr:, landsdel: or dkregion: and a code", area)
 	}
 	kl := &idx.layers[DagiKommune]
 	var kommuner []string // the area's kommune codes
@@ -236,22 +237,24 @@ func meshguideAreaFilter(idx *dagiIndex, area string) (func(MeshguideAreas) bool
 	var coversIn func(MeshguideAreas) []string
 	switch kind {
 	case "kommune":
-		if _, ok := kl.byCode[code]; !ok {
-			return nil, fmt.Errorf("unknown kommune %q", code)
+		k, ok := kl.byCode[code]
+		if !ok {
+			return nil, "", fmt.Errorf("unknown kommune %q", code)
 		}
-		kommuner = []string{code}
+		kommuner, name = []string{code}, kl.features[k].area.Name
 	case "postnr":
 		pl := &idx.layers[DagiPostnummer]
 		key, ok := pl.filterKey(code)
 		m := pl.members(key)
 		if !ok || len(m) == 0 {
-			return nil, fmt.Errorf("unknown postnummer %q", code)
+			return nil, "", fmt.Errorf("unknown postnummer %q", code)
 		}
+		name = pl.features[m[0]].area.Name
 		// Built at the first file load. Before any file loaded, the first
 		// postnr: request builds it here (~30 ms) under the cache's mutex.
 		cov, err := meshguideCoverageFor(idx)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		kommuner = meshguidePostnummerKommuner(idx, cov, m)
 	case "landsdel", "dkregion":
@@ -263,16 +266,16 @@ func meshguideAreaFilter(idx *dagiIndex, area string) (func(MeshguideAreas) bool
 		}
 		p, ok := idx.layers[layer].byCode[code]
 		if !ok {
-			return nil, fmt.Errorf("unknown %s %q", kind, code)
+			return nil, "", fmt.Errorf("unknown %s %q", kind, code)
 		}
-		covers = code
+		covers, name = code, idx.layers[layer].features[p].area.Name
 		for k, par := range idx.kommuneParent {
 			if par[parent] == p {
 				kommuner = append(kommuner, kl.features[k].area.Code)
 			}
 		}
 	default:
-		return nil, fmt.Errorf("area %q: want kommune:, postnr:, landsdel: or dkregion:", area)
+		return nil, "", fmt.Errorf("area %q: want kommune:, postnr:, landsdel: or dkregion:", area)
 	}
 	return func(a MeshguideAreas) bool {
 		if a.National || (covers != "" && slices.Contains(coversIn(a), covers)) {
@@ -284,5 +287,5 @@ func meshguideAreaFilter(idx *dagiIndex, area string) (func(MeshguideAreas) bool
 			}
 		}
 		return false
-	}, nil
+	}, name, nil
 }
