@@ -3,7 +3,9 @@ package configkey
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // serverKeys and ingestorKeys are the top-level config.json keys each
@@ -171,13 +173,42 @@ func Unread(raw []byte) []string {
 	return unread
 }
 
+// maxUnreadNames and maxUnreadNameRunes keep the start-up line short: a key
+// name is the operator's text and can be of any length or number.
+const (
+	maxUnreadNames     = 20
+	maxUnreadNameRunes = 64
+)
+
 // LogUnread writes one line to logf naming the keys Unread returns, and
 // nothing when there are none. It names keys, never their values: a value
-// may be a token. logf may be nil.
+// may be a token. Each name is quoted, so a line break or an escape
+// character in it cannot start a second line or reach the terminal, and cut
+// to maxUnreadNameRunes characters; after maxUnreadNames names the line
+// gives only the count of the rest. logf may be nil.
 func LogUnread(raw []byte, logf func(format string, args ...interface{})) {
 	unread := Unread(raw)
 	if len(unread) == 0 || logf == nil {
 		return
 	}
-	logf("[config] top-level keys that neither the server nor the ingestor reads, so they do nothing: %s", strings.Join(unread, ", "))
+	logf("[config] top-level keys that neither the server nor the ingestor reads, so they do nothing: %s", formatUnread(unread))
+}
+
+func formatUnread(names []string) string {
+	shown := names
+	if len(shown) > maxUnreadNames {
+		shown = shown[:maxUnreadNames]
+	}
+	quoted := make([]string, len(shown))
+	for i, n := range shown {
+		if utf8.RuneCountInString(n) > maxUnreadNameRunes {
+			n = string([]rune(n)[:maxUnreadNameRunes-1]) + "…"
+		}
+		quoted[i] = strconv.Quote(n)
+	}
+	line := strings.Join(quoted, ", ")
+	if rest := len(names) - len(shown); rest > 0 {
+		line += " and " + strconv.Itoa(rest) + " more"
+	}
+	return line
 }

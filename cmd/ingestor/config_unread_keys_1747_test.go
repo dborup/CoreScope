@@ -23,15 +23,14 @@ func exampleConfig1747(t *testing.T) []byte {
 	return raw
 }
 
-// ingestorDecodedUnused1747 are Config fields the ingestor decodes but never
-// uses, so the start-up line names them as doing nothing.
-var ingestorDecodedUnused1747 = map[string]bool{
-	"logLevel": true, // LogLevel: nothing reads it
-}
-
 // ingestorReads1747 lists the top-level keys the ingestor reads: its
 // Config's json tags, and the keys it asks for by exact key while it loads
 // the example.
+//
+// It sees only the reads that loading the example makes. A future configkey
+// read that runs only when some other section is present is missed unless
+// that section is in config.example.json; add the section to the example
+// (or the key to configkey.IngestorKeys by hand) when you add such a read.
 func ingestorReads1747(t *testing.T) map[string]bool {
 	t.Helper()
 	read := map[string]bool{}
@@ -39,7 +38,7 @@ func ingestorReads1747(t *testing.T) map[string]bool {
 	for i := 0; i < ct.NumField(); i++ {
 		f := ct.Field(i)
 		name := strings.Split(f.Tag.Get("json"), ",")[0]
-		if f.IsExported() && name != "" && name != "-" && !ingestorDecodedUnused1747[name] {
+		if f.IsExported() && name != "" && name != "-" {
 			read[name] = true
 		}
 	}
@@ -93,6 +92,7 @@ func TestIngestorLogsTopLevelKeysNothingReads1747(t *testing.T) {
 		"dbPath": "x.db",
 		"https": {"cert": "/secret-1747/cert.pem"},
 		"defaultRegion": "SECRET1747",
+		"logLevel": "debug",
 		"port": 3000,
 		"theme": {"accent": "#000"},
 		"_comment": "ok"
@@ -116,8 +116,10 @@ func TestIngestorLogsTopLevelKeysNothingReads1747(t *testing.T) {
 			lines = append(lines, l)
 		}
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "defaultRegion, https") {
-		t.Fatalf("want one line naming defaultRegion and https, got %q", lines)
+	// logLevel was documented once and never read (#1747 review F2): an old
+	// config that still sets it starts, and the line names it.
+	if len(lines) != 1 || !strings.Contains(lines[0], `"defaultRegion", "https", "logLevel"`) {
+		t.Fatalf("want one line naming defaultRegion, https and logLevel, got %q", lines)
 	}
 	for _, read := range []string{"port", "theme", "dbPath", "_comment"} {
 		if strings.Contains(lines[0], read) {

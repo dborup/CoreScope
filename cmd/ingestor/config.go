@@ -73,7 +73,6 @@ type Config struct {
 	// localhost" and "nothing was configured at all" call for different
 	// advice. Unexported so it stays out of any JSON round-trip.
 	sourcesDefaulted   bool
-	LogLevel           string                  `json:"logLevel,omitempty"`
 	ChannelKeysPath    string                  `json:"channelKeysPath,omitempty"`
 	ChannelKeys        map[string]string       `json:"channelKeys,omitempty"`
 	HashChannels       []string                `json:"hashChannels,omitempty"`

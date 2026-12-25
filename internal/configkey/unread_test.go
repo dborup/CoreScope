@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // #1747: the start-up line names the top-level keys that neither program
@@ -51,7 +52,7 @@ func TestLogUnreadWritesOneLineWithNamesNotValues1747(t *testing.T) {
 	if len(l) != 1 {
 		t.Fatalf("lines = %q, want one", l)
 	}
-	if !strings.Contains(l[0], "defaultRegion, https") {
+	if !strings.Contains(l[0], `"defaultRegion", "https"`) {
 		t.Fatalf("line %q must name defaultRegion and https, sorted", l[0])
 	}
 	if strings.Contains(l[0], "secret-1747") || strings.Contains(l[0], "/c") {
@@ -59,6 +60,49 @@ func TestLogUnreadWritesOneLineWithNamesNotValues1747(t *testing.T) {
 	}
 	if strings.Contains(l[0], "port") {
 		t.Fatalf("line %q names a key the server reads", l[0])
+	}
+}
+
+// A key name is the operator's text: it is quoted, so a line break or an
+// escape character cannot forge a second line or drive the terminal, and
+// capped, so a huge name or a huge number of names keeps the line short.
+func TestLogUnreadQuotesAndCapsNames1747(t *testing.T) {
+	long := strings.Repeat("é", 100000)
+	doc := `{"a\n2026/12/25 00:00:00 [config] forged": 1, "b\u001b[31mred": 2, "c` + long + `": 3}`
+	var l logged
+	LogUnread([]byte(doc), l.warn)
+	if len(l) != 1 {
+		t.Fatalf("lines = %q, want one", l)
+	}
+	line := l[0]
+	if strings.ContainsAny(line, "\n\r\x1b") {
+		t.Fatalf("line %q carries a raw line break or escape character", line)
+	}
+	for _, want := range []string{`"a\n2026/12/25 00:00:00 [config] forged"`, `"b\x1b[31mred"`, `"c` + strings.Repeat("é", 62) + `…"`} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("line %q lacks %s", line, want)
+		}
+	}
+	if n := utf8.RuneCountInString(line); n > 400 {
+		t.Fatalf("line is %d characters, want a capped name", n)
+	}
+
+	var keys []string
+	for i := 0; i < 25; i++ {
+		keys = append(keys, fmt.Sprintf(`"zz%02d": 0`, i))
+	}
+	l = nil
+	LogUnread([]byte("{"+strings.Join(keys, ",")+"}"), l.warn)
+	if len(l) != 1 {
+		t.Fatalf("lines = %q, want one", l)
+	}
+	if !strings.Contains(l[0], `"zz19" and 5 more`) || strings.Contains(l[0], `"zz20"`) {
+		t.Fatalf("line %q must name the first 20 keys and then the count of the rest", l[0])
+	}
+	l = nil
+	LogUnread([]byte("{"+strings.Join(keys[:20], ",")+"}"), l.warn)
+	if strings.Contains(l[0], "more") || !strings.HasSuffix(l[0], `"zz19"`) {
+		t.Fatalf("line %q names exactly 20 keys, so it needs no count", l[0])
 	}
 }
 

@@ -2,7 +2,7 @@
 
 CoreScope is configured via `config.json` in the server's working directory. Copy `config.example.json` to get started.
 
-At start, the server and the ingestor each log one line naming the top-level keys in `config.json` that neither of them reads, for example `https` or `defaultRegion` from an older configuration (no line when there are none). Such a key does nothing and never stops the start; you can remove it. The line names keys only, never their values.
+At start, the server and the ingestor each log one line naming the top-level keys in `config.json` that neither of them reads, for example `https`, `defaultRegion` or `logLevel` from an older configuration (no line when there are none). Such a key does nothing and never stops the start; you can remove it. The line names keys only, never their values, each in quotes and cut to 64 characters, and at most 20 of them before it gives the count of the rest. A key nested inside a section (such as an old `cacheTTL.bulkHealth`) is not named.
 
 ## Core settings
 

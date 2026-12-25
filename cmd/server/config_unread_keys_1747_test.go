@@ -48,6 +48,11 @@ func serverConfigTags1747() map[string]bool {
 
 // serverExactReads1747 lists the top-level keys the server asks for by exact
 // key while it loads doc.
+//
+// It sees only the reads that loading doc makes. A future configkey read
+// that runs only when some other section is present is missed unless that
+// section is in config.example.json; add the section to the example (or
+// the key to configkey.ServerKeys by hand) when you add such a read.
 func serverExactReads1747(t *testing.T, doc []byte) map[string]bool {
 	t.Helper()
 	cfg := newDefaultConfig()
@@ -62,41 +67,35 @@ func serverExactReads1747(t *testing.T, doc []byte) map[string]bool {
 	return keySet1747(keys.Requested())
 }
 
-// #1747: the shared server list holds every top-level key the server reads,
-// so the start-up line never names one of them.
-func TestServerKeyListCoversWhatTheServerReads1747(t *testing.T) {
+// #1747: the shared server list holds exactly the top-level keys the server
+// reads: a key it reads is never named at start as doing nothing, and a key
+// it stops reading is named again. The reads are the Config json tags plus
+// the exact-key reads made while loading the example (see
+// serverExactReads1747 for what that cannot see).
+func TestServerKeyListMatchesWhatTheServerReads1747(t *testing.T) {
 	list := keySet1747(configkey.ServerKeys())
 	read := serverConfigTags1747()
 	for k := range serverExactReads1747(t, exampleConfig1747(t)) {
 		read[k] = true
 	}
-	var missing []string
+	var missing, stale []string
 	for k := range read {
 		if !list[k] {
 			missing = append(missing, k)
 		}
 	}
-	sort.Strings(missing)
-	if len(missing) > 0 {
-		t.Fatalf("the server reads %q, but configkey.ServerKeys does not list them", missing)
-	}
-}
-
-// And the list holds nothing else, so a key the server stops reading is
-// named again.
-func TestServerKeyListHoldsOnlyWhatTheServerReads1747(t *testing.T) {
-	read := serverConfigTags1747()
-	for k := range serverExactReads1747(t, exampleConfig1747(t)) {
-		read[k] = true
-	}
-	var stale []string
-	for _, k := range configkey.ServerKeys() {
+	for k := range list {
 		if !read[k] {
 			stale = append(stale, k)
 		}
 	}
+	sort.Strings(missing)
+	sort.Strings(stale)
+	if len(missing) > 0 {
+		t.Errorf("the server reads %q, but configkey.ServerKeys does not list them", missing)
+	}
 	if len(stale) > 0 {
-		t.Fatalf("configkey.ServerKeys lists %q, which the server does not read", stale)
+		t.Errorf("configkey.ServerKeys lists %q, which the server does not read", stale)
 	}
 }
 
@@ -128,7 +127,7 @@ func TestServerLogsTopLevelKeysNothingReads1747(t *testing.T) {
 			lines = append(lines, l)
 		}
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "defaultRegion, https") {
+	if len(lines) != 1 || !strings.Contains(lines[0], `"defaultRegion", "https"`) {
 		t.Fatalf("want one line naming defaultRegion and https, got %q", lines)
 	}
 	if strings.Contains(buf.String(), "SECRET1747") || strings.Contains(buf.String(), "secret-1747") {
