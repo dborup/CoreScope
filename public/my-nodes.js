@@ -122,16 +122,21 @@
   }
 
   // add puts a node on the current list. Signed in, a full list (the
-  // account's maxMyNodes) refuses it and returns false.
+  // account's maxMyNodes) refuses it and returns false, and the writer
+  // sends it first: a writer that cannot send it now (writer.add returns
+  // false: the account was not read on this page; #1670) or no writer at
+  // all changes nothing and returns null, so a node never looks saved when
+  // it is not. account.js then reads the account and makes the change
+  // again, or says it was not saved (as favorites.js does for a star).
   function add(pubkey, name) {
     if (!pubkey || has(pubkey)) return true;
     var entry = { pubkey: pubkey, name: name || String(pubkey).slice(0, 12), addedAt: new Date().toISOString() };
     var st = accountState();
     if (st) {
       if (st.max && st.nodes.length >= st.max) return false;
+      if (!writer || writer.add(entry) === false) return null;
       st.nodes.push(entry);
       writeJSON(ACCOUNT_KEY, st);
-      if (writer && writer.add) writer.add(entry);
     } else {
       var l = localList();
       l.push(entry);
@@ -141,14 +146,15 @@
     return true;
   }
 
+  // remove takes a node off the current list, as add puts it on.
   function remove(pubkey) {
     var k = keyOf(pubkey);
     var keep = function (n) { return keyOf(n.pubkey) !== k; };
     var st = accountState();
     if (st) {
+      if (!writer || writer.remove(pubkey) === false) return;
       st.nodes = st.nodes.filter(keep);
       writeJSON(ACCOUNT_KEY, st);
-      if (writer && writer.remove) writer.remove(pubkey);
     } else {
       writeJSON(LOCAL_KEY, localList().filter(keep));
     }

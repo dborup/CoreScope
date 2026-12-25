@@ -43,8 +43,10 @@ const LOADED = 900; // below the phone's 1,000-packet cap, so each live packet a
 const LIVE = 5;
 // The browser rounds scrollTop to a whole px; the list keeps the place it
 // gave the packet, so rounding does not add up. Before the fix a packet moved
-// 30 to 44 px (a row, plus the anchoring) at each live packet.
-const MAX_MOVE = 1;
+// 30 to 44 px (a row, plus the anchoring) at each live packet. Two rounded
+// positions and a row height that is not a whole px can give a little over
+// 1 px (1.2 seen on CI).
+const MAX_MOVE = 2;
 
 let passed = 0, failed = 0;
 async function step(name, fn) {

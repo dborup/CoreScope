@@ -670,6 +670,11 @@
     panel.appendChild(buildBusiest(doc, resp.busiestRepeaters));
     card.appendChild(panel);
     if (parts) parts.panel = panel;
+    // #1037 M1: the power block (analytics-dagi-power.js), from the same
+    // answer; absent with station details off.
+    var P = window.AnalyticsDagiPower;
+    var power = P && P.powerBlock(doc, resp.power);
+    if (power) card.appendChild(power);
     return card;
   }
 
