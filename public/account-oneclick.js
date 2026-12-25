@@ -204,6 +204,9 @@
   //     the first `set name` and removed only once the name is confirmed.
   //     It holds no password and no code. Storage that throws (private
   //     mode) is ignored; the result then says recorded: false;
+  //   - a run does not start while a record for the node exists (outcome
+  //     restore-pending, nothing sent): the node may still carry the old
+  //     code, and `get name` would read that as its own name;
   //   - Restore now (restoreNow) logs in again and runs only the restore.
   // The code is used only after the ingestor has stored it (the request
   // reads "pending"): an advert heard before that proves nothing. The plan
@@ -417,8 +420,18 @@
     }
   }
 
+  // pendingResult: a record says the node may still carry a code from an
+  // earlier run. A new run would read that code name as the node's own and
+  // overwrite the only copy of the real one (review F1), so it stops before
+  // anything is sent; the page offers Restore now instead.
+  function pendingResult(rec) {
+    return { outcome: 'restore-pending', restored: false, originalName: rec.originalName, restoreLines: ['set name ' + rec.originalName, 'advert'] };
+  }
+
   async function runVerifiedLink(d) {
     var step = d.onStep || noop, warn = d.onWarn || noop;
+    var prior = restoreRecord(storageOf(d), d.node.pubkey);
+    if (prior) { takePassword(d); return pendingResult(prior); }
     var li = await loginStep(d, step, warn);
     if (li.result) return li.result;
     var cx = { pk: String(d.node.pubkey).toLowerCase(), clock: d.clock || realClock(), storage: storageOf(d), login: li.login,

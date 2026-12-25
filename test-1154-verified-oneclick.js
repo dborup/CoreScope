@@ -538,6 +538,26 @@ test('records: bounded, one per node, garbage ignored, dismiss removes one', asy
   assert.strictEqual(O.restoreRecords(st).length, O.MAX_RESTORE_RECORDS - 1);
 });
 
+test('a second start while a record exists (review F1): nothing is sent, the record keeps the exact name, the restore lines are given', async () => {
+  const st = fakeStorage();
+  const rec = JSON.stringify([{ pubkey: NODE, originalName: 'Hilltop', startedAt: T0 - 3600000 }]);
+  st.map.set(KEY, rec);
+  const s = setup({ storage: st, node: { name: 'Hilltop OLD9ZZ' } });
+  s.deps.node.pubkey = NODE.toUpperCase();
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored, r.originalName], ['restore-pending', false, 'Hilltop']);
+  assert.deepStrictEqual(plain(r.restoreLines), ['set name Hilltop', 'advert']);
+  assert.deepStrictEqual([lines(s).length, s.session.logins.length, s.api.calls.length], [0, 0, 0], 'nothing sent');
+  assert.strictEqual(s.deps.password, null, 'the password is taken off deps');
+  assert.strictEqual(st.map.get(KEY), rec, 'the record is untouched');
+  assert.strictEqual(s.node.name, 'Hilltop OLD9ZZ');
+  // Restore now then puts the exact name back.
+  s.deps.password = PW;
+  const back = await s.clock.run(O.restoreNow(s.deps));
+  assert.deepStrictEqual([back.outcome, s.node.name], ['restored', 'Hilltop']);
+  assert.ok(!st.map.has(KEY));
+});
+
 // ── 5. Restore now ──────────────────────────────────────────────────────
 
 test('Restore now: login, `set name <original>`, confirm, `advert`, logout; the record goes', async () => {
