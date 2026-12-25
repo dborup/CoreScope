@@ -31,8 +31,23 @@ package main
 // hidden-prefix generations; a request that sees a change waits for a new
 // pass first, so a newly hidden identity is never served from a stale one.
 //
-// #1042 M2 adds the national top 5 for the Network Digest: the same relay
-// counts over every visible repeater, the ones in no area too.
+// #1042 M2 adds the national top 5 for the Network Digest: the same
+// ranking over every visible repeater, the ones in no area too.
+//
+// #1782: the busiest lists rank by packets another repeater passed on
+// (DagiAreaRepeater.PassedOn), not by every packet relayed: a flood
+// repeater repeats all it hears, and an end station beside an observer is
+// heard doing so. The count comes from the traffic walk (dagi_traffic.go,
+// passedOnCounts), which has each flood copy's path in order; the reverse
+// index this pass reads has no positions. This pass owns the list: it
+// takes the walk's counts as they were at its start (PacketStore.passedOn)
+// and ranks only the repeaters visible now (relayBy, the same rule as
+// before), so the card, Home, the digest and the badge read one order and
+// one set of numbers, and a blacklist or hidden-prefix change is answered
+// by a new pass, never by an older walk. Before the first walk there are
+// no counts: the lists are empty and busiestPending says why. The walk
+// runs every 15 minutes, so its 24 h may end up to that much before
+// windowTo.
 //
 // Memory is fixed by the asset: one row per slot (two 24-int32 hour series
 // and at most five repeaters). The transient maps of a pass are bounded by
@@ -175,7 +190,10 @@ type dagiAreaStats struct {
 	totals      DagiAreaTotals
 	// busiest is the national top 5 (#1042 M2): every visible repeater,
 	// the ones in no area too.
-	busiest       []DagiAreaRepeater
+	busiest []DagiAreaRepeater
+	// passedOn is the walk's counts the lists were ranked by (#1782); nil:
+	// none yet, the lists are empty (pending).
+	passedOn      *passedOnCounts
 	blacklistGen  uint64
 	prefixGen     uint64
 	lockHeld      time.Duration // the transmission pass under s.mu.RLock
@@ -289,6 +307,10 @@ type DagiAreaRepeater struct {
 	PublicKey string `json:"publicKey"`
 	Name      string `json:"name"`
 	Relayed   int    `json:"relayed"` // distinct transmissions relayed in the window
+	// PassedOn is the packets of the last 24 h that another repeater
+	// passed on after it (#1782): what the list ranks by. A lower bound:
+	// only routes that reached an observer are seen.
+	PassedOn int `json:"passedOn"`
 }
 
 // DagiAreaOverviewResponse is GET /api/analytics/dagi-area.
@@ -311,7 +333,10 @@ type DagiAreaOverviewResponse struct {
 	HeardPerHour     [dagiAreaHours]int32 `json:"heardPerHour"`
 	RelayedPerHour   [dagiAreaHours]int32 `json:"relayedPerHour"`
 	BusiestRepeaters []DagiAreaRepeater   `json:"busiestRepeaters"`
-	Totals           DagiAreaTotals       `json:"totals"`
+	// BusiestPending: the traffic walk has not run yet since the start,
+	// so there is no passed-on count and BusiestRepeaters is empty (#1782).
+	BusiestPending bool           `json:"busiestPending,omitempty"`
+	Totals         DagiAreaTotals `json:"totals"`
 	// Population is as in the comparison (#1034).
 	Population *DagiPopulationSource `json:"population,omitempty"`
 	// Power is the area's power block (#1037 M1, dagi_power.go); absent
@@ -346,6 +371,7 @@ type dagiAreaBuilder struct {
 	from     time.Time // now - 24 h: hour 0 starts here
 	totals   DagiAreaTotals
 	busiest  []DagiAreaRepeater // national (#1042 M2)
+	passed   *passedOnCounts    // #1782; nil before the first walk
 
 	listed map[*dagiAreaNode]bool  // #1030 M2: visible listed observers
 	snap   *dagiMembershipSnapshot // #1034: candidate positions
@@ -361,6 +387,8 @@ type dagiAreaInput struct {
 	// roster is the listed observers' names by lower-case key (#1030 M2).
 	roster map[string]string
 	now    time.Time
+	// passed is the traffic walk's passed-on counts (#1782); nil: none yet.
+	passed *passedOnCounts
 	// returning reports which of the keys have an inactive_nodes row (a key
 	// seen before, pruned and back): not new. nil: none.
 	returning func(keys []string) map[string]bool
@@ -373,7 +401,7 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 		nodes: map[string]*dagiAreaNode{}, observer: map[string]dagiObserverVis{}, roster: in.roster,
 		heardAt: make([]int32, len(t.slots)), relayAt: make([]int32, len(t.slots)),
 		relays: map[*dagiAreaNode]int{}, seenObs: map[*dagiAreaNode]bool{}, listed: map[*dagiAreaNode]bool{},
-		from: in.now.Add(-dagiAreaWindow), snap: in.snap,
+		from: in.now.Add(-dagiAreaWindow), snap: in.snap, passed: in.passed,
 	}
 	byPK := make(map[string]*nodeInfo, len(in.nodes))
 	var hidden map[string]bool
@@ -577,9 +605,13 @@ func (b *dagiAreaBuilder) addTx(tx *StoreTx, relayHashes []uint64) {
 	}
 }
 
-// dagiRepeaterLess ranks busiest repeaters: most relayed first, then name,
-// then key, so equal counts keep a stable order.
+// dagiRepeaterLess ranks busiest repeaters: most passed on first (#1782),
+// then most relayed, then name, then key, so equal counts keep a stable
+// order.
 func dagiRepeaterLess(a, b DagiAreaRepeater) bool {
+	if a.PassedOn != b.PassedOn {
+		return a.PassedOn > b.PassedOn
+	}
 	if a.Relayed != b.Relayed {
 		return a.Relayed > b.Relayed
 	}
@@ -624,11 +656,21 @@ func (b *dagiAreaBuilder) finish() ([]dagiAreaCounts, []dagiAreaMember, [][]int3
 			}
 		}
 	}
-	for an, n := range b.relays {
+	// #1782: every visible relay identity (relayBy) that is a repeater
+	// with a packet passed on; relayed is this pass's own count.
+	var passed map[string]int32
+	if b.passed != nil {
+		passed = b.passed.byPK
+	}
+	for _, an := range b.relayBy {
 		if normalizeRole(an.n.Role) != "repeater" {
 			continue
 		}
-		r := DagiAreaRepeater{PublicKey: an.n.PublicKey, Name: an.n.Name, Relayed: n}
+		p := passed[strings.ToLower(an.n.PublicKey)]
+		if p <= 0 {
+			continue
+		}
+		r := DagiAreaRepeater{PublicKey: an.n.PublicKey, Name: an.n.Name, Relayed: b.relays[an], PassedOn: int(p)}
 		b.busiest = addBusiest(b.busiest, r)
 		for _, si := range an.slots {
 			if si >= 0 {
@@ -704,6 +746,7 @@ func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
 		blacklistGen: cfg.BlacklistGeneration(), prefixGen: cfg.HiddenNamePrefixesGeneration()}
 	nodes, _ := s.getCachedNodesAndPM()
 	snap := s.dagiSnapshot()
+	st.passedOn = s.passedOn.Load() // #1782
 	var obs ObserverReports
 	var roster map[string]string
 	if s.db != nil {
@@ -711,7 +754,7 @@ func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
 			obs, roster = observerReportsOf(listed), observerRoster(listed)
 		}
 	}
-	b := newDagiAreaBuilder(dagiAreaInput{idx: m.idx, snap: snap, nodes: nodes, cfg: cfg, obs: obs, roster: roster, now: now,
+	b := newDagiAreaBuilder(dagiAreaInput{idx: m.idx, snap: snap, nodes: nodes, cfg: cfg, obs: obs, roster: roster, now: now, passed: st.passedOn,
 		returning: func(keys []string) map[string]bool {
 			r, _ := s.db.inactiveNodeKeys(keys)
 			return r
@@ -825,7 +868,7 @@ func (st *dagiAreaStats) overview(l DagiLayer, key string) (DagiAreaOverviewResp
 		GeneratedAt: st.generatedAt.Format(time.RFC3339), WindowFrom: st.windowFrom.Format(time.RFC3339), WindowTo: st.windowTo.Format(time.RFC3339),
 		PartialWindow: st.partial, CoveredHours: st.windowTo.Sub(st.windowFrom).Hours(), Credit: st.idx.credit,
 		Row: st.row(si), HeardPerHour: c.heardPerHour, RelayedPerHour: c.relayedPerHour,
-		BusiestRepeaters: append([]DagiAreaRepeater{}, c.busiest...), Totals: st.totals, Population: st.populationSource(l),
+		BusiestRepeaters: append([]DagiAreaRepeater{}, c.busiest...), BusiestPending: st.passedOn == nil, Totals: st.totals, Population: st.populationSource(l),
 	}
 	if sl := &st.table.slots[si]; l == DagiKommune && sl.region != "" {
 		if ri, ok := st.idx.layers[DagiRegion].byCode[sl.region]; ok {
@@ -847,19 +890,26 @@ func (s *PacketStore) dagiAreaClock() time.Time {
 // GetDagiAreaStats is the recomputer's snapshot (a pass on request when the
 // recomputers are not running, as in tests). A snapshot computed before the
 // current blacklist or hidden-prefix generation is replaced first: one
-// request runs the pass, the ones queued behind it reuse it.
+// request runs the pass, the ones queued behind it reuse it. So is a pass
+// from before the first traffic walk once that walk is published (#1782):
+// its busiest lists are empty (pending), and the next cycle may be far.
+// Later walks are picked up by the next cycle.
 func (s *PacketStore) GetDagiAreaStats() *dagiAreaStats {
 	rc := s.recomputer(&s.recompDagiAreas)
 	if rc == nil {
 		return s.computeDagiAreaStats(s.dagiAreaClock())
 	}
+	stale := func(st *dagiAreaStats) bool {
+		return st == nil || st.blacklistGen != s.config.BlacklistGeneration() || st.prefixGen != s.config.HiddenNamePrefixesGeneration() ||
+			(st.passedOn == nil && s.passedOn.Load() != nil)
+	}
 	st, _ := rc.Load().(*dagiAreaStats)
-	if st != nil && st.blacklistGen == s.config.BlacklistGeneration() && st.prefixGen == s.config.HiddenNamePrefixesGeneration() {
+	if !stale(st) {
 		return st
 	}
 	s.dagiAreaFreshMu.Lock()
 	defer s.dagiAreaFreshMu.Unlock()
-	if st, _ = rc.Load().(*dagiAreaStats); st == nil || st.blacklistGen != s.config.BlacklistGeneration() || st.prefixGen != s.config.HiddenNamePrefixesGeneration() {
+	if st, _ = rc.Load().(*dagiAreaStats); stale(st) {
 		rc.RecomputeNow()
 		st, _ = rc.Load().(*dagiAreaStats)
 	}

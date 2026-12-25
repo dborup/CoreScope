@@ -978,6 +978,7 @@
 .home-area-repeaters ol { margin: 0; padding-left: 20px; }
 .home-area-repeaters li { margin: 2px 0; overflow-wrap: anywhere; }
 .home-area-repeater { color: var(--link-color); }
+.home-area-repeaters-note { margin: 0 0 6px; font-size: .8rem; color: var(--text-muted); }
 .home-area-relayed { margin-left: 6px; font-size: .8rem; color: var(--text-muted); }
 .home-area-gaps { margin: 12px 0 0; padding-left: 20px; color: var(--text); }
 .home-area-gaps li { margin: 2px 0; }

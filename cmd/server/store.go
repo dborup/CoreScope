@@ -309,6 +309,10 @@ type PacketStore struct {
 	recompDagiAreas          *analyticsRecomputer // #1002: nil while DAGI is off
 	dagiAreaFreshMu          sync.Mutex           // #1002: one recompute after a blacklist/prefix change
 	dagiAreaNow              func() time.Time     // #1002 test hook for the pass's clock; nil: time.Now
+	// passedOn is the last traffic walk's per-repeater "passed on" count
+	// (#1782, dagi_traffic.go), which the DAGI pass ranks by; nil before
+	// the first walk.
+	passedOn atomic.Pointer[passedOnCounts]
 	cacheHits                int64
 	cacheMisses              int64
 	// Rate-limited invalidation (fixes #533: caches cleared faster than hit)

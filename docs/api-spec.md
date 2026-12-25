@@ -60,6 +60,7 @@
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
 - [GET /api/analytics/dagi-links](#get-apianalyticsdagi-links)
 - [GET /api/analytics/dagi-links/cuts](#get-apianalyticsdagi-linkscuts)
+- [Busiest repeaters (dagi-area, network-digest)](#busiest-repeaters-dagi-area-network-digest)
 - [GET /api/analytics/automatic-senders](#get-apianalyticsautomatic-senders)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
 - [GET /api/analytics/growth/timelapse.gif](#get-apianalyticsgrowthtimelapsegif)
@@ -3829,6 +3830,50 @@ longer, unplaced, hidden or not seen may still be a second path.
 ```
 
 Errors as `/api/analytics/dagi-links`.
+
+---
+
+## Busiest repeaters (dagi-area, network-digest)
+
+`GET /api/analytics/dagi-area` returns an area's `busiestRepeaters`, and
+`GET /api/analytics/network-digest` returns `busiestRepeaters.repeaters` for
+its scope or the whole network. Both come from the same Areas (DAGI) pass, so
+they have the same order and numbers.
+
+```jsonc
+// dagi-area
+"busiestRepeaters": [        // at most 5
+  { "publicKey": string, "name": string,
+    "relayed": 1531,         // distinct transmissions it relayed in the pass's 24 h (every resolved relay hop)
+    "passedOn": 1222 }       // #1782: of the last 24 h, packets another repeater passed on after it
+],
+"busiestPending": true,      // #1782: only until the first traffic walk; the list is then []
+// network-digest
+"busiestRepeaters": { "windowFrom": string, "windowTo": string, "partialWindow": false,
+  "repeaters": [ /* as above */ ], "pending": true /* as busiestPending */ }
+```
+
+- **Order:** `passedOn`, then `relayed` (highest first), then name, then key.
+  A repeater with `passedOn` 0 is not listed (#1782).
+- **`passedOn`** counts a packet when, on one of its flood copies, the
+  repeater is named (a 2- or 3-byte hash that fits exactly one relay) and
+  another hop comes after it. That hop counts when it cannot be named too.
+  A packet counts once however many copies there are. An echo of the same
+  repeater is not a hop, and a repeater twice in one path counts once.
+  Direct copies, bridge copies and 1-byte paths never count. The repeater
+  that last relayed a copy before the observer heard it does not count for
+  that copy.
+- **A lower bound:** only routes that reached an observer are seen. A
+  repeater whose copies are heard by an observer at once can still be passed
+  on by repeaters nobody heard.
+- **When:** the 15-minute traffic walk counts `passedOn` (the same walk as the
+  traffic in [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links)).
+  Its 24 h can end up to 15 minutes before `windowTo`. The pass ranks only
+  repeaters visible at its own time: a blacklist or hidden-prefix change is
+  answered by a new pass.
+- The node page's relayed counts and the network-wide **Busiest Repeaters**
+  table (Analytics › Repeater Metrics, `relay_count_24h` on `/api/nodes`)
+  still count every packet a repeater relayed.
 
 ---
 

@@ -375,13 +375,14 @@
   }
 
   // #1040 M2 (owner decision 2): the area's busiest repeater of its 24 h;
-  // "—" alone until the area's numbers are read.
+  // "—" alone until the area's numbers are read. #1782: ranked by packets
+  // another repeater passed on; "counting" until the first traffic count.
   function areaBusiest(o) {
     var list = o && Array.isArray(o.busiestRepeaters) ? o.busiestRepeaters : [];
     var r = list[0] && typeof list[0] === 'object' ? list[0] : null;
-    if (!r) return { label: 'Busiest repeater (24 h)', value: '—', detail: overviewRow(o) ? 'none in 24 h' : '' };
+    if (!r) return { label: 'Busiest repeater (24 h)', value: '—', detail: !overviewRow(o) ? '' : o.busiestPending === true ? 'counting' : 'none in 24 h' };
     return { label: 'Busiest repeater (24 h)', value: nodeName(r),
-      detail: count(r.relayed) !== null ? fmtCount(r.relayed) + ' relays' : '' };
+      detail: count(r.passedOn) !== null ? fmtCount(r.passedOn) + ' passed on' : '' };
   }
 
   /* #1040 M2: the quiet line of an area kiosk, '' for none.

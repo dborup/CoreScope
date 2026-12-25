@@ -138,7 +138,7 @@ What the numbers mean:
 - **Packets relayed**: packets in the last 24 hours with at least one relay hop, resolved to a full key, on a node in the area.
 - **Avg hops, heard** and **Avg hops, relayed**: the mean path length of those two sets of packets. The relayed number uses the relay-based rule the Topology tab uses, so the two can differ.
 - **Repeaters / 100 km²**: the active repeaters with a position in the area (not degraded or silent) divided by the area's DAGI land area in units of 100 km², shown with two decimals (83 active repeaters on 8,649 km² is 0.96). The card and the table's cells say how it is computed when you hover them. The **Repeaters** number stays the total and names the inactive ones: "12 (3 inactive)". Kommuner, landsdele and regioner have a density; postnumre have none (most are under 20 km², so a single repeater would read as an extreme value), so a postnummer shows only its counts. Christiansø (0.35 km²) has no density.
-- **Busiest repeaters**: the five repeaters in the area that relayed the most packets in the last 24 hours.
+- **Busiest repeaters (packets passed on, 24 h)**: the five repeaters in the area with the most packets in the last 24 hours that another repeater passed on afterwards. Only packets that another repeater carried on count: on a path that reached an observer, another repeater comes after it. So a repeater at the edge of the mesh next to an observer, which repeats everything it hears, does not come first. The number is a lower bound, because only routes that reached an observer are seen, and paths with 1-byte hops never count. Packets relayed still counts every packet. For a few minutes after the server starts, the list says it is still counting. Home's **Find your area**, the Network Digest and the Live kiosk show the same list.
 
 The numbers cover the whole network and the last 24 hours: the Region and time-window filters do not apply to this tab, and it says so. If the server holds less than 24 hours of traffic, the tab says how many hours the packet numbers cover. Nodes without a position, and nodes outside Denmark, are in no area; the tab counts them below the card.
 
@@ -251,7 +251,7 @@ Returns one area's boundary rings (delta-encoded in `quantum` degrees) and the c
 GET /api/analytics/dagi-area?kommune=<code>   (or landsdel=, dkregion=, postnr=)
 ```
 
-Returns the Areas (DAGI) numbers for one area: `row` (the counts above), `heardPerHour` and `relayedPerHour` (24 hourly buckets, oldest first), `busiestRepeaters` (at most five), the national `totals` (nodes, unpositioned, outside Denmark), the window (`windowFrom`, `windowTo`, `partialWindow`, `coveredHours`), a kommune's `region` and the credit. Exactly one DAGI parameter is required (400 otherwise, and for an unknown code); 404 with DAGI off. `region`, `area` and `window` are ignored.
+Returns the Areas (DAGI) numbers for one area: `row` (the counts above), `heardPerHour` and `relayedPerHour` (24 hourly buckets, oldest first), `busiestRepeaters` (at most five, each with `publicKey`, `name`, `relayed` and `passedOn`, ranked by `passedOn`; `busiestPending` is true until the first traffic count), the national `totals` (nodes, unpositioned, outside Denmark), the window (`windowFrom`, `windowTo`, `partialWindow`, `coveredHours`), a kommune's `region` and the credit. Exactly one DAGI parameter is required (400 otherwise, and for an unknown code); 404 with DAGI off. `region`, `area` and `window` are ignored.
 
 ```
 GET /api/analytics/dagi-areas?layer=<kommune|landsdel|region|postnummer>
