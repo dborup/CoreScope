@@ -25,9 +25,9 @@ import (
 //   - common_neighbors: the first-hop neighbours both have in the
 //     neighbour graph; are_neighbors: whether they are each other's.
 //     A member has neighbour data when the graph holds at least one
-//     unambiguous edge of it that passes the neighbour graph's default
-//     thresholds; a pair without data for both says unknown (null),
-//     never 0.
+//     unambiguous edge of it that the graph did not have to guess (not
+//     Resolved) and that passes the neighbour graph's default thresholds;
+//     a pair without data for both says unknown (null), never 0.
 //
 // The neighbour sets are built once per pass from the published graph
 // (immutable after the swap, #1287), and every group compares only its own
@@ -80,8 +80,8 @@ func sortCollisionNbrs(l []collisionNbr) {
 }
 
 // collisionNeighbourSets returns every node's first-hop neighbours from the
-// unambiguous edges of g that pass the neighbour graph's default
-// thresholds, sorted by key; a node without such an edge has none (no
+// unambiguous, unguessed (not Resolved) edges of g that pass the neighbour
+// graph's default thresholds, sorted by key; a node without such an edge has none (no
 // data). names gives the node names by lower-case key.
 func collisionNeighbourSets(g *NeighborGraph, names map[string]string, now time.Time) map[string][]collisionNbr {
 	if g == nil {
@@ -89,7 +89,11 @@ func collisionNeighbourSets(g *NeighborGraph, names map[string]string, now time.
 	}
 	sets := make(map[string][]collisionNbr)
 	for _, e := range g.AllEdges() {
-		if e.Ambiguous || e.NodeA == "" || e.NodeB == "" || e.Count < collisionNbrMinCount || e.Score(now) < collisionNbrMinScore {
+		// A Resolved edge was ambiguous and given to a candidate by context
+		// (nearest position, shared neighbours): a guess, which for two
+		// same-prefix repeaters close together can hand the hop to one of
+		// the very pair compared (PR #1800 review).
+		if e.Ambiguous || e.Resolved || e.NodeA == "" || e.NodeB == "" || e.Count < collisionNbrMinCount || e.Score(now) < collisionNbrMinScore {
 			continue
 		}
 		a, b := strings.ToLower(e.NodeA), strings.ToLower(e.NodeB)

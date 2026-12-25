@@ -74,7 +74,7 @@ func BenchmarkComputeHashCollisionsPairs1786(b *testing.B) {
 	b.ResetTimer()
 	var res map[string]interface{}
 	for i := 0; i < b.N; i++ {
-		res = store.computeHashCollisions("", "")
+		res = store.hashCollisionsOnly("", "")
 	}
 	b.StopTimer()
 	one := res["by_size"].(map[string]interface{})["1"].(map[string]interface{})
@@ -89,7 +89,7 @@ func BenchmarkComputeHashCollisionsPairs1786(b *testing.B) {
 // companions that are neighbours of many repeaters blacklisted.
 func BenchmarkVisibleHashCollisionsPairs1786(b *testing.B) {
 	store, hide := pairsBench1786(b)
-	data := store.computeHashCollisions("", "")
+	data := store.hashCollisionsOnly("", "")
 	none := &Config{HiddenNamePrefixes: []string{"🚫"}}
 	some := &Config{HiddenNamePrefixes: []string{"🚫"}}
 	some.SetNodeBlacklist(hide)
@@ -112,7 +112,7 @@ func BenchmarkVisibleHashCollisionsPairs1786(b *testing.B) {
 // nothing hidden and with five nodes hidden (the case that redoes pairs).
 func BenchmarkPrefixPartnersFor1787(b *testing.B) {
 	store, hide := pairsBench1786(b)
-	_, idx := store.computeHashCollisionsAndPartners("", "")
+	_, idx := store.computeHashCollisions("", "")
 	store.prefixPartners.Store(&idx)
 	var keys []string
 	for k := range idx {

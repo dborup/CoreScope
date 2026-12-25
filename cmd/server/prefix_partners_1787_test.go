@@ -84,7 +84,7 @@ func newEnv1787(t *testing.T, cfg *Config) *env1787 {
 	store.config = cfg
 	store.graph.Store(g)
 	srv.store = store
-	_, idx := store.computeHashCollisionsAndPartners("", "")
+	_, idx := store.computeHashCollisions("", "")
 	store.prefixPartners.Store(&idx)
 	e.srv = srv
 	e.router = mux.NewRouter()
@@ -199,5 +199,27 @@ func TestPrefixPartnersIndexIsTheRecomputerPass1787(t *testing.T) {
 	e.srv.store.prefixPartners.Store(nil)
 	if pp, ok := e.partners(t, e.a); ok {
 		t.Errorf("no index yet: %+v, want no field (never computed per request)", pp)
+	}
+}
+
+// PR #1800 review: with analytics.pauseWhenIdle on, a node page reading
+// prefix_partners is a read of the hash-collisions recomputer's output, so
+// an idle recomputer is woken and the index does not go stale for a node
+// page nobody else refreshes. Companions never read it.
+func TestPrefixPartnersCountAsRead1787(t *testing.T) {
+	e := newEnv1787(t, nil)
+	rc := newAnalyticsRecomputer("hash-collisions", time.Hour, func() interface{} { return nil })
+	rc.pauseWhenIdle = true
+	e.srv.store.analyticsRecomputerMu.Lock()
+	e.srv.store.recompHashCollisions = rc
+	e.srv.store.analyticsRecomputerMu.Unlock()
+
+	e.partners(t, e.comp)
+	if rc.readSinceCompute.Load() {
+		t.Fatal("a companion's node page counted as a read")
+	}
+	e.partners(t, e.far) // a repeater without partners: the answer still comes from the index
+	if !rc.readSinceCompute.Load() {
+		t.Fatal("a repeater's node page did not count as a read of the hash-collisions recomputer")
 	}
 }

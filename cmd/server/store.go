@@ -10368,7 +10368,7 @@ func (s *PacketStore) GetAnalyticsHashCollisions(region, area string) map[string
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 
-	result := s.computeHashCollisions(region, area)
+	result, _ := s.computeHashCollisions(region, area) // the index is the recomputer's (#1787)
 
 	s.cacheMu.Lock()
 	putCachedResultLocked(s.collisionCache, cacheKey, &cachedResult{data: result, expiresAt: time.Now().Add(s.collisionCacheTTL)})
@@ -10446,15 +10446,10 @@ type twoByteCellInfo struct {
 	CollisionCount int                        `json:"collision_count"`
 }
 
-func (s *PacketStore) computeHashCollisions(region, area string) map[string]interface{} {
-	res, _ := s.computeHashCollisionsAndPartners(region, area)
-	return res
-}
-
-// computeHashCollisionsAndPartners is computeHashCollisions plus, for the
+// computeHashCollisions returns the collision analytics and, for the
 // unscoped pass, the #1787 prefix-partner index from the same neighbour
 // sets (nil for a region or area).
-func (s *PacketStore) computeHashCollisionsAndPartners(region, area string) (map[string]interface{}, prefixPartnerIndex) {
+func (s *PacketStore) computeHashCollisions(region, area string) (map[string]interface{}, prefixPartnerIndex) {
 	// Get all nodes from DB. A mid-scan failure degrades to an empty list
 	// here (best-effort analytics, not cached), same as the old deepest
 	// schema-failure case.

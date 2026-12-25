@@ -8046,7 +8046,7 @@ console.log('\n=== analytics.js: Collision Risk names the closest pair and the n
     nodes: [node('4911', 'Alpha', 55.67, 12.56), node('4932', 'Bravo', 55.68, 12.56), node('4999', 'Charlie', 52.39, 13.06)],
     pairs: [pair('4911', '4932', 1.0, 8, true), pair('4932', '4999', 365, null, null), pair('4911', '4999', 366, null, null)] });
 
-  test('#1786 the row names the closest pair, its distance and the neighbours it shares', () => {
+  test('#1786 the row names the best pair, its distance and the neighbours it shares', () => {
     render({ collisions: [group49()] }, 1);
     const t = pairsText();
     assert.ok(t, 'a pair line in the row');

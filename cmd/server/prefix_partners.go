@@ -177,8 +177,13 @@ func (e *prefixPartnerEntry) touchesHidden(p *hiddenPredicate) bool {
 // PrefixPartnersFor returns the #1787 lines of a node from the index the
 // last hash-collisions recompute published; nil before the first one.
 // hidden gives the request's hidden rule; it is called only when the node
-// has partners, so a node page without any pays one map read.
+// has partners, so a node page without any pays one map read. Every call
+// counts as a read of the hash-collisions recomputer for
+// analytics.pauseWhenIdle (#492), as the index is that pass's output.
 func (s *PacketStore) PrefixPartnersFor(pubkey string, hidden func() *hiddenPredicate) []NodePrefixPartner {
+	if rc := s.recomputer(&s.recompHashCollisions); rc != nil {
+		rc.markRead()
+	}
 	idx := s.prefixPartners.Load()
 	if idx == nil || len((*idx)[strings.ToLower(pubkey)]) == 0 {
 		return nil

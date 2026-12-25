@@ -870,7 +870,8 @@ lists, per prefix size (the first byte, the first two bytes), another
 repeater or room server with the same first bytes that has a first-hop
 neighbour in common with it or is its neighbour: a #1786 pair (see
 [hash-collisions](#get-apianalyticshash-collisions)), from the neighbour
-graph's unambiguous edges. Of several, it names the one with the most
+graph's unambiguous edges that it did not have to guess (`resolved` edges
+left out). Of several, it names the one with the most
 neighbours in common, then the nearest, then by key; `others` counts the
 rest. It is read by key from the index the hash-collisions recompute builds
 (every 5 minutes by default), never computed per request, and is absent
@@ -4297,7 +4298,10 @@ recomputer; scoped answers are cached per scope.
 ```
 
 **Pairs (#1786).** A member has neighbour data when the neighbour graph holds
-an unambiguous edge of it that passes the graph's default thresholds
+an unambiguous edge of it that passes the graph's default thresholds and that
+the graph did not resolve by a guess (an edge marked `resolved` was
+ambiguous and given to the nearest or best-fitting candidate, which for two
+same-prefix repeaters can be one of the very pair compared)
 (`min_count` 5, `min_score` 0.1, as `/api/analytics/neighbor-graph`); a
 pair of two such members gets `common_neighbors` (the keys both have as
 first-hop neighbours) and `are_neighbors`. `classification` follows

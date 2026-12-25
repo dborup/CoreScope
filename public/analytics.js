@@ -2737,7 +2737,7 @@
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</strong> ${t50}–${t200}: edge of LoRa range, possible atmospheric propagation &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong>: every pair &gt;${t200} apart, beyond 915MHz range — internet bridge, MQTT gateway, or separate networks &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown</strong>: fewer than two positions; listed by its neighbours in common like any other row.
-      Rows with the most first-hop neighbours in common (two repeaters that hear the same nodes) come first, then the closest pair. Neighbours come from the neighbour graph; "unknown" means it has no unambiguous link of a repeater.
+      Rows with the most first-hop neighbours in common (two repeaters that hear the same nodes) come first, then the closest pair. Neighbours come from the neighbour graph; "unknown" means it has no unambiguous link of a repeater (a link the graph had to guess does not count).
     </div>`;
     if (!rest.length) return null;
     return wireCollisionShowAll(el, () => rest.map(rowHtml), total);

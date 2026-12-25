@@ -3916,7 +3916,7 @@ func TestHashCollisionsOnlyRepeaters(t *testing.T) {
 	store.hashSizeInfoAt = time.Now()
 	store.hashSizeInfoMu.Unlock()
 
-	result := store.computeHashCollisions("", "")
+	result := store.hashCollisionsOnly("", "")
 
 	bySize, ok := result["by_size"].(map[string]interface{})
 	if !ok {
@@ -3991,7 +3991,7 @@ func TestHashCollisionsOneByteIncludesMultiBytePrefixRepeaters(t *testing.T) {
 	store.hashSizeInfoAt = time.Now()
 	store.hashSizeInfoMu.Unlock()
 
-	result := store.computeHashCollisions("", "")
+	result := store.hashCollisionsOnly("", "")
 	bySize := result["by_size"].(map[string]interface{})
 	size1 := bySize["1"].(map[string]interface{})
 

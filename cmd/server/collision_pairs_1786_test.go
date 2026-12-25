@@ -133,11 +133,18 @@ func TestRankCollisionPairsCap1786(t *testing.T) {
 
 func TestCollisionNeighbourSetsUnambiguousOnly1786(t *testing.T) {
 	a, b, c := pk1786("49", "a"), pk1786("49", "b"), pk1786("01", "c")
+	d, e := pk1786("02", "d"), pk1786("03", "e")
 	now := time.Now()
 	g := NewNeighborGraph()
 	for i := 0; i < 12; i++ {
 		g.upsertEdge(a, c, "01", "obs", nil, now)
+		g.upsertEdge(a, d, "02", "obs", nil, now) // made ambiguous below, both ends set
+		g.upsertEdge(a, e, "03", "obs", nil, now) // marked Resolved below (a guess)
 	}
+	g.MarkAmbiguous(a, d, true)
+	g.mu.Lock()
+	g.edges[makeEdgeKey(a, e)].Resolved = true
+	g.mu.Unlock()
 	for i := 0; i < 3; i++ { // too few sightings for the neighbour graph's default
 		g.upsertEdge(b, c, "01", "obs", nil, now)
 	}
@@ -149,7 +156,10 @@ func TestCollisionNeighbourSetsUnambiguousOnly1786(t *testing.T) {
 	g.mu.Unlock()
 	sets := collisionNeighbourSets(g, map[string]string{c: "C"}, now)
 	if got := sets[a]; len(got) != 1 || got[0].pk != c || got[0].name != "C" {
-		t.Errorf("a: %+v, want [c named C]", got)
+		t.Errorf("a: %+v, want [c named C] (no ambiguous, no resolved edge)", got)
+	}
+	if sets[d] != nil || sets[e] != nil {
+		t.Errorf("d: %+v, e: %+v; want no data (their only edges are ambiguous and resolved)", sets[d], sets[e])
 	}
 	if got := sets[b]; got != nil {
 		t.Errorf("b: %+v, want no data (only a weak and an ambiguous edge)", got)
@@ -260,7 +270,7 @@ func entry1786(t *testing.T, list []collisionEntry, prefix string) collisionEntr
 
 func TestHashCollisionsFarMemberCloseCommonPair1786(t *testing.T) {
 	s := newStore1786(t)
-	list := oneByte1786(t, s.store.computeHashCollisions("", ""))
+	list := oneByte1786(t, s.store.hashCollisionsOnly("", ""))
 	c := entry1786(t, list, "49")
 	if c.Classification != "local" {
 		t.Errorf("49: %s, want local (a and b are 1 km apart; only c is far)", c.Classification)
@@ -300,7 +310,7 @@ func TestHashCollisionsFarMemberCloseCommonPair1786(t *testing.T) {
 
 func TestHashCollisionsAllFarStaysDistant1786(t *testing.T) {
 	s := newStore1786(t)
-	c := entry1786(t, oneByte1786(t, s.store.computeHashCollisions("", "")), "C3")
+	c := entry1786(t, oneByte1786(t, s.store.hashCollisionsOnly("", "")), "C3")
 	if c.Classification != "distant" {
 		t.Errorf("C3: %s, want distant (every pair > 200 km)", c.Classification)
 	}
@@ -314,7 +324,7 @@ func TestHashCollisionsAllFarStaysDistant1786(t *testing.T) {
 
 func TestHashCollisionsNoPositions1786(t *testing.T) {
 	s := newStore1786(t)
-	c := entry1786(t, oneByte1786(t, s.store.computeHashCollisions("", "")), "E5")
+	c := entry1786(t, oneByte1786(t, s.store.hashCollisionsOnly("", "")), "E5")
 	if c.Classification != "incomplete" {
 		t.Errorf("E5: %s, want incomplete (no member has a position; 0,0 is none)", c.Classification)
 	}
@@ -334,7 +344,7 @@ func TestHashCollisionsNoPositions1786(t *testing.T) {
 func TestHashCollisionsGroupOrder1786(t *testing.T) {
 	s := newStore1786(t)
 	var got []string
-	for _, c := range oneByte1786(t, s.store.computeHashCollisions("", "")) {
+	for _, c := range oneByte1786(t, s.store.hashCollisionsOnly("", "")) {
 		got = append(got, c.Prefix)
 	}
 	// Most common neighbours first (49: 8, E5: 2), then by the closest pair
@@ -346,7 +356,7 @@ func TestHashCollisionsGroupOrder1786(t *testing.T) {
 
 func TestHashCollisionsHiddenPairs1786(t *testing.T) {
 	s := newStore1786(t)
-	cached := s.store.computeHashCollisions("", "")
+	cached := s.store.hashCollisionsOnly("", "")
 	before := jsonOf(t, cached)
 	cfg := &Config{HiddenNamePrefixes: []string{"🚫"}}
 	cfg.SetNodeBlacklist([]string{s.b})
@@ -404,7 +414,7 @@ func TestHashCollisionsPairJSON1786(t *testing.T) {
 			Collisions []map[string]json.RawMessage `json:"collisions"`
 		} `json:"by_size"`
 	}
-	if err := json.Unmarshal([]byte(jsonOf(t, s.store.computeHashCollisions("", ""))), &out); err != nil {
+	if err := json.Unmarshal([]byte(jsonOf(t, s.store.hashCollisionsOnly("", ""))), &out); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range out.BySize["1"].Collisions {
