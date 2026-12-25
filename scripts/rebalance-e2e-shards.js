@@ -16,6 +16,10 @@
 // existing manifest order. Each CI job splits its shard in two parts from
 // these times (#1694, scripts/ci/e2e-manifest.js), so they decide the balance
 // of the six jobs too.
+//
+// #1663: receipts of a run with E2E_PARALLEL above 1 are refused: the
+// planner weighs every suite as if it ran alone. Rebalance from a CI run on a
+// branch that sets E2E_PARALLEL to '1' in deploy.yml.
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -38,6 +42,13 @@ function readTimingInputs(inputs) {
       assert.ok(fs.existsSync(file), `missing receipt ${file}`);
       const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.equal(receipt.status, 'success', `${file} is not from a green shard`);
+      // #1663: side by side, a suite's duration includes waiting on its
+      // neighbour and the part ends sooner than its suites add up to. The
+      // planner weighs every suite as if it ran alone, so it would cut the
+      // parts wrongly. Until it models the overlap, only receipts of runs
+      // with one suite at a time are timing input.
+      assert.ok(receipt.parallel === undefined || receipt.parallel === 1,
+        `${file} ran parallelSafe suites ${receipt.parallel} at a time (E2E_PARALLEL=${receipt.parallel}); rebalance-e2e-shards.js weighs every suite as if it ran alone, so rebalance from the receipts of a CI run with E2E_PARALLEL '1' in deploy.yml`);
       for (const entry of receipt.runs) {
         assert.ok(Number.isFinite(entry.durationMs) && entry.durationMs >= 0, `invalid duration for ${entry.file} in ${file}`);
         if (!run.has(entry.file)) run.set(entry.file, { suite: 0, repeat: 0, seenSuite: false, seenRepeat: false });

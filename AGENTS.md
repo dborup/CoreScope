@@ -287,6 +287,7 @@ CI runs the `cmd/server` tests (with `-race` and coverage) in three jobs, `go-se
   gh run download <run-id> -p 'e2e-shard-*' -D /tmp/e2e-run-<run-id>
   node scripts/rebalance-e2e-shards.js [--keep-shards] /tmp/e2e-run-<run-id> [/tmp/e2e-run-<other-id> ...]
   ```
+- **Rebalance only from runs with one suite at a time (#1663).** The planner weighs every suite as if it ran alone, so it refuses receipts of a run with `E2E_PARALLEL` above 1 (`"parallel": 2` in `result.json`): side by side, a suite's time includes waiting on its neighbour and a part ends sooner than its suites add up to. To rebalance, run the full CI on a branch that sets `E2E_PARALLEL: '1'` in `deploy.yml` and use those receipts. Weighting `parallelSafe` suites by the overlap is a follow-up. The report's `partDurationsMs` is each part's wall time (receipt start to end), not the sum of its runs.
 
 ### Running suites side by side in a part (#1663)
 Inside each part, `scripts/run-e2e-shard.js` runs the suites named in the manifest's top-level `parallelSafe` list `E2E_PARALLEL` at a time (default 2). The workflow sets `E2E_PARALLEL` once, in the workflow-wide `env` of `deploy.yml`: `'1'` is the off switch and runs one suite at a time in manifest order, as before. Every other suite runs alone: first the alone suites, then the `parallelSafe` ones, then the slide-over repeat gate, one run at a time. Which part a suite lands in does not depend on the list.
@@ -296,7 +297,7 @@ Inside each part, `scripts/run-e2e-shard.js` runs the suites named in the manife
   - any port it opens is from `listen(0)` or counts up from `E2E_PORT_BASE` (in parallel the runner gives each slot its own `E2E_PORT_BASE`, 1000 ports apart). Fixed ports and fixed starting points such as `portFrom(13700)` run alone;
   - it has no `setup` step and writes no fixed `/tmp` path.
 - **To mark a suite:** add its filename to `parallelSafe` (keep the list sorted, one name per line), then run its part a few times with `E2E_PARALLEL=2`. A suite that fails even once beside another suite comes out of the list: a flaky CI is worse than a slow one.
-- Each parallel suite runs in its own process group and its output is written in one piece when it ends. The first failure starts no new suite and stops the running ones (SIGTERM to the group, SIGKILL after 5 s). Receipts list the runs in manifest order.
+- Each parallel suite runs in its own process group and its output is written in one piece when it ends, between `=== E2E SUITE: <file> ===` and `END` (pass), `FAILED` (failed by itself) or `STOPPED` (stopped by the runner). The pool starts the longest suites first, by `meanSeconds`. The first failure starts no new suite and stops the running ones (SIGTERM to the group, SIGKILL after 5 s). Receipts list the runs in manifest order.
 
 ### What Needs Tests
 - Parsers and decoders (packet-filter, decoder)

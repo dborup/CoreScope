@@ -102,7 +102,9 @@ function aggregateShards({ root, manifestFile, artifactsDir, outputDir = root, e
     suiteCount: manifest.suites.length,
     suitesRun,
     parts: PARTS,
-    partDurationsMs: receipts.map(receipt => receipt.runs.reduce((total, run) => total + run.durationMs, 0)),
+    // #1663: a part's wall time, from its receipt's start to its end. With
+    // suites side by side (E2E_PARALLEL) the sum of its runs is larger.
+    partDurationsMs: receipts.map(receipt => Date.parse(receipt.completedAt) - Date.parse(receipt.startedAt)),
     receipts,
   };
   fs.writeFileSync(path.join(outputDir, 'e2e-shards-report.json'), JSON.stringify(report, null, 2) + '\n');

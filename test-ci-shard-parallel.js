@@ -244,6 +244,12 @@ test('every suite runs exactly once, receipts keep the manifest order and the re
   const env = { ...process.env, ...Object.fromEntries(PARTS.map(part => [`E2E_${part.toUpperCase()}_RESULT`, 'success'])) };
   const report = aggregateShards({ root: f.root, manifestFile: f.manifestFile, artifactsDir: artifacts, outputDir: path.join(f.root, 'report'), env });
   assert.equal(report.status, 'success');
+  // A part's time is its wall time, from its receipt's start to its end, not
+  // the sum of its runs: side by side, that sum is larger.
+  const receipts = PARTS.map(part => f.receipt(part));
+  assert.deepEqual(report.partDurationsMs, receipts.map(receipt => Date.parse(receipt.completedAt) - Date.parse(receipt.startedAt)));
+  const sum1b = receipts[1].runs.reduce((total, run) => total + run.durationMs, 0);
+  assert.ok(report.partDurationsMs[1] < sum1b, `part 1b ran suites side by side: wall ${report.partDurationsMs[1]} ms, sum of runs ${sum1b} ms`);
   assert.equal((fs.readFileSync(path.join(f.root, 'report/e2e-output.txt'), 'utf8').match(/1 passed, 0 failed/g) || []).length, 5 + 1 + 2 + 1 + 3,
     'every ordinary run is in the combined log; liveness and repeat gate keep their own logs');
 });

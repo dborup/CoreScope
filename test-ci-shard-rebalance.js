@@ -119,6 +119,18 @@ test('#1663: rebalance keeps the parallelSafe list, its place and one suite per 
   assert.match(text, /\n  "parallelSafe": \[\n    "test-small-e2e\.js",\n    "test-big-e2e\.js"\n  \],\n/);
 });
 
+test('#1663: receipts of a run with suites side by side are refused until the planner models it', t => {
+  const f = fixture(t);
+  const file = path.join(f.runA, 'e2e-shard-2', 'result.json');
+  const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const parallel of [undefined, 1]) {
+    fs.writeFileSync(file, JSON.stringify({ ...receipt, parallel }));
+    assert.equal(readTimingInputs([f.runA]).samples.get('test-big-e2e.js').suite[0], 100, `parallel ${parallel} is accepted`);
+  }
+  fs.writeFileSync(file, JSON.stringify({ ...receipt, parallel: 2 }));
+  assert.throws(() => readTimingInputs([f.runA]), /e2e-shard-2\/result\.json ran parallelSafe suites 2 at a time \(E2E_PARALLEL=2\).*E2E_PARALLEL '1'/s);
+});
+
 test('receipts of a failed shard are refused as timing input', t => {
   const f = fixture(t);
   const file = path.join(f.runA, 'e2e-shard-1', 'result.json');
