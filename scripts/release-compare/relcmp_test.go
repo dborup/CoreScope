@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"crypto/aes"
 	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/hex"
@@ -88,8 +87,8 @@ func decodeRaw(t *testing.T, rawHex string) (route, ptype, hashSize int, hops in
 	return
 }
 
-func TestAdvertsAreSignedAndGrpTxtDecrypts(t *testing.T) {
-	adverts, chans := 0, 0
+func TestAdvertsAreSigned(t *testing.T) {
+	adverts, public := 0, 0
 	for _, m := range smallStream() {
 		var env packetEnvelope
 		json.Unmarshal(m.Payload, &env)
@@ -97,33 +96,30 @@ func TestAdvertsAreSignedAndGrpTxtDecrypts(t *testing.T) {
 			continue
 		}
 		_, ptype, _, _, p := decodeRaw(t, env.Raw)
-		switch ptype {
-		case ptADVERT:
+		switch {
+		case ptype == ptADVERT:
 			adverts++
-			ts := binary.LittleEndian.Uint32(p[32:36])
-			msg := append(append(append([]byte{}, p[:32]...), p[32:36]...), p[100:]...)
+			msg := append(append([]byte{}, p[:36]...), p[100:]...)
 			if !ed25519.Verify(p[:32], msg, p[36:100]) {
-				t.Fatalf("advert signature invalid (ts %d)", ts)
+				t.Fatalf("advert signature invalid (ts %d)", binary.LittleEndian.Uint32(p[32:36]))
 			}
-		case ptGRPTXT:
-			key, _ := hex.DecodeString(publicChannelKey)
-			if p[0] != grpTxtPayload(publicChannelKey, 0, "x", "y")[0] {
-				continue // the undecryptable channel
-			}
-			chans++
-			block, _ := aes.NewCipher(key)
-			ct := p[3:]
-			plain := make([]byte, len(ct))
-			for i := 0; i < len(ct); i += 16 {
-				block.Decrypt(plain[i:i+16], ct[i:i+16])
-			}
-			if !strings.Contains(string(plain[5:]), "Synth-") {
-				t.Fatalf("decrypted text %q", plain[5:])
-			}
+		case ptype == ptGRPTXT && p[0] == 0x11: // Public channel hash
+			public++
 		}
 	}
-	if adverts == 0 || chans == 0 {
-		t.Fatalf("adverts=%d chans=%d", adverts, chans)
+	if adverts == 0 || public == 0 {
+		t.Fatalf("adverts=%d public=%d", adverts, public)
+	}
+}
+
+// The frozen Public channel vector of cmd/ingestor/channel_hash_gate_1364_test.go,
+// generated independently of any CoreScope code from the firmware's
+// encryptThenMAC: channel hash byte, MAC over the ciphertext, AES-128-ECB.
+func TestGrpTxtMatchesGoldenVector(t *testing.T) {
+	want := strings.ToUpper("150011ec740086d5c3495d25db7f76495e0a3d5bee4a39e6043e3c99aea0ea65be798c7c22")
+	p := grpTxtPayload(publicChannelKey, 1700000000, "PublicGolden", "hello mesh")
+	if got := rawPacket(rtFlood, ptGRPTXT, 1, nil, p); got != want {
+		t.Fatalf("GRP_TXT\n got %s\nwant %s", got, want)
 	}
 }
 
