@@ -485,6 +485,8 @@ type Config struct {
 	// #1335: resolved independently of exitNodeHint even though both
 	// features read the same hourly ring.
 	RepeaterRequestStats *RepeaterRequestStatsConfig `json:"-"`
+	// PacketsSQLFallback limits /api/packets' SQLite fallbacks (#1697).
+	PacketsSQLFallback *PacketsSQLFallbackConfig `json:"-"`
 
 	// #1645: the automaticSenders section (automatic_senders_config.go),
 	// read by canonical keys at startup only. nil when absent or not an
@@ -1406,6 +1408,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.ObserverScore = readObserverScoreConfig(keys, c.logf)
 	c.ExitNodeHint = readExitNodeHintConfig(keys, c.logf)
 	c.RepeaterRequestStats = readRepeaterRequestStatsConfig(keys, c.logf)
+	c.PacketsSQLFallback = readPacketsSQLFallbackConfig(keys, c.logf)
 	c.AutomaticSenders = readAutomaticSendersConfig(keys, c.logf)
 	if c.Compression != nil {
 		c.Compression.GZip = keys.On("compression", "gzip")

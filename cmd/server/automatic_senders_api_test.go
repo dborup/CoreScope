@@ -260,7 +260,7 @@ func TestAutomaticSendersResponseShape1645(t *testing.T) {
 			full = e
 		}
 	}
-	if got := keys(full); got != "breaks,channelHash,channelName,firstHop,firstHopNode,heardDirectly,id,jitterSec,lastSeen,messages,periodSec,running,samplePackets,senders,since,stoppedAt,typicalBytes" {
+	if got := keys(full); got != "breaks,channelHash,channelName,firstHop,firstHopNode,heardDirectly,id,jitterSec,lastSeen,messages,periodSec,routeClass,running,samplePackets,senders,since,stoppedAt,typicalBytes" {
 		t.Errorf("entry keys %s", got)
 	}
 	var rule AutomaticSenderRule

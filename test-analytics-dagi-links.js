@@ -301,6 +301,14 @@ test('the caveat names few observers, the thresholds and the links left out (hid
   assert(/Any of them may be a second path\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 0 })));
 });
 
+test('no cut listed and no separate network: the caveat names no second path, as none is described (#1719, PR 1674 F6)', () => {
+  for (const e of [{ repeaters: 7, separate: 0 }, { repeaters: 0, separate: 0 }, undefined]) {
+    const s = T.cutsCaveat(cutsAnswer(), false, e);
+    assert(!/second path/.test(s), s);
+    assert(/Left out on the whole site: .*\. Any of them may change what is shown here\.$/.test(s), s);
+  }
+});
+
 test('more than four areas, and more cuts than listed, are counted in words', async () => {
   const areas = ['A', 'B', 'C', 'D', 'E', 'F'].map((n, i) => ({ area: { code: n, name: n }, count: 9 - i }));
   const cut = { repeater: node(PKS, 'X', GULD), cutOff: 39, cutOffHere: 9, areas: areas };

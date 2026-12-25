@@ -40,6 +40,7 @@ run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
 run test-clear-filters.js
 run test-issue-147-packets-url-detail-params.js
+run test-issue-1711-packets-load-status.js
 run test-issue-96-hide-control.js
 run test-issue-180-packets-detail-close.js
 run test-aging.js
@@ -84,6 +85,7 @@ run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
 run test-1548-requests-analytics.js
+run test-1645-automatic-senders.js
 run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js

@@ -83,7 +83,7 @@ async function run() {
     await click('#toggleLevel');
     await clickAll('.faq-q, .question, [class*="accordion"]', 5);
     await clickAll('.timeline-item', 5);
-    await clickAll('.health-claim', 2);
+    await clickAll('.health-claim:not([hidden])', 2);
     await clickAll('.card, .health-card', 3);
     await clickAll('.mnc-remove', 2);
 
