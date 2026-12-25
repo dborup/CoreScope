@@ -2632,6 +2632,7 @@
   var _gfClosingLine = null;
   var _gfLoaded = false; // true after initial server load
 
+  // #1751: stays local: operator text from the theme (textareas read back), no names from the mesh.
   function esc(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
   function escAttr(s) { return (s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 
