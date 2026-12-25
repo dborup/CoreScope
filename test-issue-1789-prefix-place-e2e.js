@@ -128,6 +128,8 @@ async function freeCounts(page) {
     here: document.querySelector('[data-pt-free-here]')?.dataset.ptFreeHere,
     network: document.querySelector('[data-pt-free-network]')?.dataset.ptFreeNetwork,
     counts: document.querySelector('[data-pt-counts]')?.dataset.ptCounts,
+    held: document.querySelector('[data-pt-held-unknown]')?.dataset.ptHeldUnknown,
+    headline: document.querySelector('[data-pt-free-here]')?.textContent.replace(/\s+/g, ' ').trim(),
     place: document.getElementById('ptPlaceStatus').dataset.place,
   }));
 }
@@ -210,11 +212,29 @@ async function run(browser, mode) {
     assert((await page.inputValue('#ptPlaceInput')) === 'Place Home', 'picker shows the name');
   });
 
+  await step(tag + ': without reach= the reach is 50 km, under the site limit; the headline splits off the unjudged first bytes (#1807)', async () => {
+    assert(!hashParams(page).has('reach'), 'no reach= yet');
+    assert((await page.inputValue('#ptReachInput')) === '50', 'default reach ' + await page.inputValue('#ptReachInput'));
+    const hint = (await page.locator('#ptReachHint').textContent()).replace(/\s+/g, ' ');
+    assert(/^Default 50 km \(this site's hop distance limit is \d+ km\)\.$/.test(hint), 'hint: ' + hint);
+    const rules = await page.locator('#ptPlaceStatus details.pt-place-how').textContent();
+    assert(/within 50 km of it/.test(rules), 'rules: ' + rules);
+    // In reach at 50 km: AA (11 km), the fillers (1 km), DD by neighbours.
+    // CC (no position) holds a first byte nobody in reach does; LONELY's 5C
+    // is held by a filler in reach too.
+    const f = await freeCounts(page);
+    assert(f.here === '1' && f.held === '1', JSON.stringify(f));
+    assert(f.headline === '1 first byte free near here · 1 more is held only by repeaters with no known position', 'headline: ' + f.headline);
+    const fits = await page.evaluate(() => { const el = document.querySelector('[data-pt-free-here]'); const b = el.getBoundingClientRect(); return b.right <= innerWidth + 0.5 && document.documentElement.scrollWidth <= innerWidth; });
+    assert(fits, 'the headline fits the width');
+  });
+
   await step(tag + ': the reach (Enter) is in the address; summary near here vs the network', async () => {
-    await page.fill('#ptReachInput', '50');
+    // 40, not the 50 km default (#1807), so the address keeps it.
+    await page.fill('#ptReachInput', '40');
     await page.focus('#ptReachInput');
     await page.keyboard.press('Enter');
-    await page.waitForFunction(() => /reach=50/.test(location.hash));
+    await page.waitForFunction(() => /reach=40/.test(location.hash));
     const f = await freeCounts(page);
     assert(f.here === '1' && f.network === '0', JSON.stringify(f));
     const [r, far, unk] = f.counts.split(',').map(Number);
@@ -278,7 +298,7 @@ async function run(browser, mode) {
     const after = await page.getAttribute('[data-pt-place-gen]', 'data-pt-place-gen');
     assert(before === after, 'kept ' + before + ', got ' + after);
     const said = await page.locator('#ptPlaceAnnounce').textContent();
-    assert(/first bytes free near here/.test(said), 'announce: ' + said);
+    assert(/first bytes? free near here, 1 more held only by repeaters with no known position/.test(said), 'announce: ' + said);
     await page.check('input[name="ptGenSize"][value="1"]');
     if (phone) await page.tap('#ptGenBtn'); else await page.click('#ptGenBtn');
     await page.waitForFunction(() => document.querySelector('[data-pt-place-gen]')?.dataset.ptPlaceGen === 'BB');
@@ -376,6 +396,10 @@ async function run(browser, mode) {
     const f = await freeCounts(page);
     const [r, far, unk] = f.counts.split(',').map(Number);
     assert(r === 1 && far === 0 && unk === REPEATERS - 1, JSON.stringify(f));
+    // #1807: AA (heard) is in reach; every other first byte is held only by
+    // repeaters with no known distance (the place has no position).
+    assert(f.here === '0' && f.held === '253', JSON.stringify(f));
+    assert(f.headline === '0 first bytes free near here · 253 more are held only by repeaters with no known distance', 'headline: ' + f.headline);
     assert(await page.isDisabled('#ptReachInput'), 'reach input disabled: no distance can count');
     const st = await page.locator('#ptPlaceStatus').textContent();
     assert(/no position: only heard neighbours count/.test(st) && /not judged \(the picked node has no position/.test(st), st);
@@ -434,6 +458,7 @@ async function run(browser, mode) {
     const f = await freeCounts(page);
     assert(f.counts === '1,1,0', 'region + place counts: ' + JSON.stringify(f));
     assert(f.network === '252' && f.here === '253', JSON.stringify(f));
+    assert(f.held === undefined && f.headline === '253 first bytes free near here', 'nothing unjudged: no second part: ' + JSON.stringify(f));
     await check(page, 'BB', phone);
     const t = await page.locator('[data-pt-place-tier="1"]').textContent();
     assert(/Free near here/.test(t) && /Far BB/.test(t), t);

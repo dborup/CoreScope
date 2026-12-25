@@ -50,11 +50,22 @@ const HERE = { lat: 56.0, lon: 10.0 };
 console.log('\n=== loads ===');
 test('PrefixPlace is exported on window', () => assert.ok(PP && typeof PP.classify === 'function'));
 
-console.log('\n=== default reach from maxHopDist (degrees) ===');
-test('unset maxHopDist gives the client default 1.8 deg = 200 km', () => assert.strictEqual(PP.defaultReachKm(undefined), 200));
-test('maxHopDist 0.9 deg gives 100 km', () => assert.strictEqual(PP.defaultReachKm(0.9), 100));
-test('invalid maxHopDist (0, -1, NaN, string) falls back to 200 km', () => {
-  [0, -1, NaN, '1.0', null].forEach(v => assert.strictEqual(PP.defaultReachKm(v), 200));
+console.log('\n=== default reach: 50 km, never above the site limit (maxHopDist, degrees; #1807) ===');
+test('unset maxHopDist (client default 1.8 deg = 200 km) gives 50 km', () => assert.strictEqual(PP.defaultReachKm(undefined), 50));
+test('maxHopDist 1.0 deg (111 km) gives 50 km', () => assert.strictEqual(PP.defaultReachKm(1.0), 50));
+test('maxHopDist 0.4 deg (45 km) gives the site limit, 45 km', () => assert.strictEqual(PP.defaultReachKm(0.4), 45));
+test('maxHopDist 0.2 deg (22 km) gives the site limit, 22 km', () => assert.strictEqual(PP.defaultReachKm(0.2), 22));
+test('the site limit itself is still known: siteReachKm', () => {
+  assert.strictEqual(PP.siteReachKm(undefined), 200);
+  assert.strictEqual(PP.siteReachKm(0.9), 100);
+  assert.strictEqual(PP.DEFAULT_REACH_KM, 50);
+});
+test('invalid maxHopDist (0, -1, NaN, string) falls back to the client default, so 50 km', () => {
+  [0, -1, NaN, '1.0', null].forEach(v => assert.strictEqual(PP.defaultReachKm(v), 50));
+});
+test('the maximum reach stays the server limit (10 deg)', () => assert.strictEqual(PP.REACH_MAX_KM, 1113));
+test('a reach in the address still wins over the default', () => {
+  assert.strictEqual(PP.parseState(new URLSearchParams('near=' + 'a'.repeat(64) + '&reach=150')).reach, 150);
 });
 
 console.log('\n=== the address: rounding and parsing ===');
@@ -282,6 +293,36 @@ test('near the place counts only blocked first bytes; the network counts all', (
   assert.strictEqual(s.farCount, 2);
   assert.strictEqual(s.unknownCount, 1);
   assert.strictEqual(s.reachCount + s.farCount + s.unknownCount, list.length);
+});
+
+console.log('\n=== #1807: the headline splits off the first bytes held only by unjudged repeaters ===');
+test('heldOnlyUnknown: first bytes no repeater in reach uses but one with no position does', () => {
+  const ccNopos = rep('CC', 0, 0, 'cc-no-pos', '5');
+  const ffNopos = rep('FF', 0, 0, 'ff-no-pos', '6'); // reserved: never counted
+  const l = list.concat([ccNopos, ffNopos]);
+  const c = PP.classify(l, { position: HERE, hops: null, reachKm: 50 });
+  const s = PP.summary(c, l);
+  // AA is held in reach (and by no-pos AA33 too: not "only"); CC only by a no-pos one.
+  assert.strictEqual(s.heldOnlyUnknown, 1);
+  assert.strictEqual(s.freeHere, 252);
+  // freeHere + heldOnlyUnknown = the first bytes free by distance alone.
+  const byDistance = PP.freeFirstBytes(new Set(c.reach.map(r => String(r.node.public_key).toUpperCase().slice(0, 2))));
+  assert.strictEqual(s.freeHere + s.heldOnlyUnknown, byDistance);
+});
+test('heldOnlyUnknown is 0 when every unjudged repeater shares a first byte with one in reach', () => {
+  const c = PP.classify(list, { position: HERE, hops: null, reachKm: 50 });
+  assert.strictEqual(PP.summary(c, list).heldOnlyUnknown, 0);
+});
+test('heldOnlyUnknown for a picked node without a position: everyone not heard is unjudged', () => {
+  const self = rep('5C', 0, 0, 'picked');
+  const heard = rep('DD', 57.0, 10.0, 'heard');
+  const l = [self, heard, near1, far2];
+  const hops = new Map([[String(heard.public_key).toLowerCase(), 1]]);
+  const c = PP.classify(l, { position: null, hops: hops, reachKm: 50, selfKey: String(self.public_key).toUpperCase() });
+  const s = PP.summary(c, l);
+  assert.deepStrictEqual(names(c.unknown).sort(), ['far-333km', 'near-11km']);
+  assert.strictEqual(s.heldOnlyUnknown, 2); // AA and BB
+  assert.strictEqual(s.freeHere, 250);      // 5C, DD, AA, BB
 });
 
 console.log('\n=== round 2: the Check verdict ===');

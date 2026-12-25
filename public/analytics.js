@@ -4856,7 +4856,9 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     // reach. The logic is prefix-place.js; a point never leaves the page.
     const PP = window.PrefixPlace || null;
     const place = PP ? PP.parseState(hashParams) : null;
+    // #1807: 30 km by default, never above the site's hop distance limit.
     const defaultReach = PP ? PP.defaultReachKm(window.MAX_HOP_DIST) : 0;
+    const siteReach = PP ? PP.siteReachKm(window.MAX_HOP_DIST) : 0;
     const placePicker = !!(PP && window.OwnPacketsPicker && window.OwnPackets);
     const placeCard = PP ? `
       <div class="analytics-card pt-place" id="ptPlace">
@@ -4881,7 +4883,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
           <button type="button" id="ptPlaceClear" class="pt-place-btn" hidden
             style="padding:6px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Clear place</button>
         </div>
-        <p id="ptReachHint" class="text-muted" style="font-size:0.8em;margin:6px 0 0">Default ${defaultReach} km: this site's hop distance limit.</p>
+        <p id="ptReachHint" class="text-muted" style="font-size:0.8em;margin:6px 0 0">Default ${defaultReach} km${defaultReach < siteReach ? ` (this site's hop distance limit is ${siteReach} km)` : ': this site\'s hop distance limit'}.</p>
         <div id="ptPlaceStatus" style="margin-top:10px;font-size:0.88em"></div>
         <p id="ptPlaceAnnounce" class="sr-only" aria-live="polite"></p>
       </div>` : '';
@@ -5147,9 +5149,17 @@ ${placeCard}`;
       // The two numbers and the radio line; the rest in "How it is judged"
       // (kept open across redraws once the reader opened it).
       const howOpen = !!st.querySelector('details.pt-place-how[open]');
+      // #1807: the careful count first; the first bytes it leaves out only
+      // because repeaters with no known position (or, for a picked node
+      // without one, no known distance) hold them, next to it; not shown
+      // when there are none.
+      const only = s.heldOnlyUnknown;
+      const onlyWords = only > 0
+        ? ` · <span data-pt-held-unknown="${only}">${only} more ${only === 1 ? 'is' : 'are'} held only by repeaters with no known ${ctx.position ? 'position' : 'distance'}</span>`
+        : '';
       st.innerHTML = `
         <div style="display:flex;gap:8px 16px;flex-wrap:wrap;margin:0 0 6px">
-          <span data-pt-free-here="${s.freeHere}"><strong>${s.freeHere}</strong> of ${s.freeTotal} first bytes free near here</span>
+          <span data-pt-free-here="${s.freeHere}"><strong>${s.freeHere}</strong> first byte${s.freeHere === 1 ? '' : 's'} free near here${onlyWords}</span>
           <span data-pt-free-network="${s.freeNetwork}" class="text-muted"><strong>${s.freeNetwork}</strong> of ${s.freeTotal} free across ${scopeWords}</span>
         </div>
         <p class="text-muted" style="margin:0 0 6px;font-size:0.9em">"In reach" is distance or heard neighbours, not a radio calculation: a repeater inside it may not hear the place, and one outside it may.</p>
@@ -5160,7 +5170,7 @@ ${placeCard}`;
           <p class="text-muted" style="margin:0" data-pt-counts="${s.reachCount},${s.farCount},${s.unknownCount}">${s.reachCount} in reach · ${s.farCount} outside reach · ${s.unknownCount} ${unknownWords}</p>
         </details>`;
       // One short line for screen readers, only when it changes.
-      const said = `${s.freeHere} of ${s.freeTotal} first bytes free near here, ${s.reachCount} repeaters in reach.`;
+      const said = `${s.freeHere} first byte${s.freeHere === 1 ? '' : 's'} free near here${only > 0 ? `, ${only} more held only by repeaters with no known ${ctx.position ? 'position' : 'distance'}` : ''}, ${s.reachCount} repeaters in reach.`;
       if (announce && announce.textContent !== said) announce.textContent = said;
     }
 
