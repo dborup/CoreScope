@@ -208,6 +208,25 @@ t('every drawn edge is a path with its width, and is listed as text', () => {
   assert.ok(items.some(s => s.includes('?EF')), items.join(' | '));
 });
 
+t('each arrow head is in its line\'s own colour: a dashed unnamed link gets the muted head (review F5)', () => {
+  const d = G.drawing(resp(), {}, doc);
+  const markers = {};
+  byTag(d, 'marker').forEach(m => { markers[m.getAttribute('id')] = m; });
+  const paths = byTestId(d, 'obs-relays-graph-edge');
+  let unknown = 0;
+  paths.forEach(p => {
+    const id = (p.getAttribute('marker-end').match(/^url\(#(.+)\)$/) || [])[1];
+    assert.ok(markers[id], 'the marker exists: ' + p.getAttribute('marker-end'));
+    const head = cls(byTag(markers[id], 'path')[0]);
+    const dashed = /obs-relays-graph-edge-unknown/.test(cls(p));
+    if (dashed) unknown++;
+    assert.strictEqual(/obs-relays-graph-arrow-unknown/.test(head), dashed, cls(p) + ' has head ' + head);
+    assert.ok(/obs-relays-graph-arrow/.test(head), head);
+  });
+  assert.strictEqual(unknown, 1, 'the ?EF link is dashed');
+  assert.strictEqual(byTag(d, 'marker').length, 2, 'one marker per line kind');
+});
+
 t('linkText words an edge with its count, the anchor in the answer\'s own words', () => {
   const r = resp();
   assert.strictEqual(G.linkText({ from: '?EF', to: OBS, count: 9 }, r), '?EF → this observer · seen 9 times');

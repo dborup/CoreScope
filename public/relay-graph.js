@@ -213,13 +213,18 @@
     box.setAttribute('aria-label', 'Relay graph: ' + count(drawnNodes) + ' repeater' + (drawnNodes === 1 ? '' : 's') + ', '
       + count(res.edges.length) + ' link' + (res.edges.length === 1 ? '' : 's') + '. The links are listed as text below.');
 
-    var marker = 'obsRelaysArrow' + (++seq);
     var s = svg(doc, 'svg', { class: 'obs-relays-graph-svg', width: res.width, height: res.height, viewBox: '0 0 ' + res.width + ' ' + res.height });
     var defs = svg(doc, 'defs');
-    // A fixed size: the default (strokeWidth units) would grow the head with the line.
-    var m = svg(doc, 'marker', { id: marker, viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 9, markerHeight: 9, markerUnits: 'userSpaceOnUse', orient: 'auto' });
-    m.appendChild(svg(doc, 'path', { d: 'M0,0 L8,4 L0,8 z', class: 'obs-relays-graph-arrow' }));
-    defs.appendChild(m);
+    // One arrow head per line kind, in the line's own colour (PR review F5;
+    // context-stroke is not in every browser yet). A fixed size: the
+    // default (strokeWidth units) would grow the head with the line.
+    var id = 'obsRelaysArrow' + (++seq);
+    var markers = { named: id, unknown: id + 'u' };
+    [['named', 'obs-relays-graph-arrow'], ['unknown', 'obs-relays-graph-arrow obs-relays-graph-arrow-unknown']].forEach(function (k) {
+      var m = svg(doc, 'marker', { id: markers[k[0]], viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 9, markerHeight: 9, markerUnits: 'userSpaceOnUse', orient: 'auto' });
+      m.appendChild(svg(doc, 'path', { d: 'M0,0 L8,4 L0,8 z', class: k[1] }));
+      defs.appendChild(m);
+    });
     s.appendChild(defs);
 
     res.columns.forEach(function (c) {
@@ -228,7 +233,8 @@
     var edgesG = svg(doc, 'g', { class: 'obs-relays-graph-edges' });
     res.edges.forEach(function (e) {
       var unknown = (nodes[e.from] && !nodes[e.from].resolved) || (nodes[e.to] && !nodes[e.to].resolved);
-      var p = svg(doc, 'path', { class: 'obs-relays-graph-edge' + (unknown ? ' obs-relays-graph-edge-unknown' : ''), d: e.d, 'stroke-width': e.width, 'marker-end': 'url(#' + marker + ')' });
+      var p = svg(doc, 'path', { class: 'obs-relays-graph-edge' + (unknown ? ' obs-relays-graph-edge-unknown' : ''), d: e.d, 'stroke-width': e.width,
+        'marker-end': 'url(#' + (unknown ? markers.unknown : markers.named) + ')' });
       p.setAttribute('data-testid', 'obs-relays-graph-edge');
       p.appendChild(svg(doc, 'title', null, linkText(e, resp, nodes)));
       edgesG.appendChild(p);

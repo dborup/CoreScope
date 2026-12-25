@@ -9,7 +9,8 @@
 //     graph is closed and not drawn until a click, asks the server nothing,
 //     draws every link of the answer and lists each one as text, puts the
 //     observer on the right (in view when it opens) and farther hops to the
-//     left, writes ?relaysGraph=1 without a history entry; a reload opens
+//     left, draws each arrow head in its line's colour, writes
+//     ?relaysGraph=1 without a history entry; a reload opens
 //     the same picture; closing drops the parameter.
 //  2. 1280x800, a routed answer over the caps (150 repeaters, 250 links,
 //     a hostile name, a dependency, 3 withheld hops, cut by the server):
@@ -199,6 +200,15 @@ function expectedNodes(resp) {
     assert.ok(anchor.left >= s.box.left - 0.5 && anchor.right <= s.box.right + 0.5, 'the observer is in view when the graph opens: ' + JSON.stringify([anchor, s.box]));
     assert.ok(s.nodes.filter(n => n.cls.includes('obs-relays-graph-unknown')).every(n => n.tag === 'g' && n.text.startsWith('?')), 'unnamed hashes are dashed boxes, no links');
     assert.ok(s.nodes.filter(n => n.tag === 'a').length > 0, 'named repeaters are links');
+    // Each arrow head is drawn in its own line's colour (review F5).
+    const heads = await page.evaluate(() => [...document.querySelectorAll('#obsRelaysRegion [data-testid="obs-relays-graph-edge"]')].map(p => {
+      const id = p.getAttribute('marker-end').replace(/^url\(#|\)$/g, '');
+      const head = document.getElementById(id).querySelector('path');
+      const ls = getComputedStyle(p), hs = getComputedStyle(head);
+      return { dashed: p.classList.contains('obs-relays-graph-edge-unknown'), line: ls.stroke + ' ' + ls.strokeOpacity, head: hs.fill + ' ' + hs.fillOpacity };
+    }));
+    assert.ok(heads.some(h => h.dashed) && heads.some(h => !h.dashed), 'both kinds of line: ' + JSON.stringify(heads.slice(0, 3)));
+    heads.forEach(h => assert.equal(h.head, h.line, 'arrow head colour vs line colour'));
     assert.match(s.hash, /relaysGraph=1/);
     assert.match(s.hash, /section=relays/);
     assert.equal(s.histLen, histLen, 'a history entry was added');

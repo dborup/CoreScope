@@ -1862,7 +1862,8 @@ a.obs-relays-name { color: var(--link-color); }
 .obs-relays-graph-svg text.obs-relays-graph-col { font-size: 11px; fill: var(--text-muted); }
 .obs-relays-graph-edge { fill: none; stroke: var(--accent); stroke-opacity: 0.65; }
 .obs-relays-graph-edge-unknown { stroke: var(--text-muted); stroke-dasharray: 4 3; }
-.obs-relays-graph-arrow { fill: var(--accent); }
+.obs-relays-graph-arrow { fill: var(--accent); fill-opacity: 0.65; }
+.obs-relays-graph-arrow-unknown { fill: var(--text-muted); }
 .obs-relays-graph-node rect { fill: var(--card-bg); stroke: var(--border); stroke-width: 1; }
 a.obs-relays-graph-node text { fill: var(--link-color); }
 a.obs-relays-graph-node:focus { outline: none; }
