@@ -273,6 +273,7 @@ What decides a name (settings in `repeaterRequestStats`, see [Configuration](con
 | `windowDays`: the period | 7 days | each sender and receiver |
 | `listRequestersFromPerDay`: requests a day | 100 | each sender and receiver |
 | `nameMinSharePercent`: share of the row's requests | 50 % | the sender row |
+| Request totals are not marked incomplete, unless `nameMinSharePercent` is `0` | — | the sender row; **Asks most** still shows each pair's own name when known |
 | All receivers that give a name agree, and none of them finds more than one possible sender | — | the sender row |
 | At most 32 receivers, besides the sender's five busiest, are asked often enough to be named | — | the sender row |
 

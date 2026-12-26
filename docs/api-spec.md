@@ -3672,7 +3672,9 @@ apply.
   sender's receivers, names this one key, and those pairs' requests are
   at least `repeaterRequestStats.nameMinSharePercent` (default 50) percent
   of the row's `requests`, exactly at the limit included; `0` drops this
-  condition. Below it the row has no `name`, and each pair in
+  condition. If the answer is `incomplete` and the threshold is above zero,
+  the row has no `name` because its request total may be too low. Below the
+  limit the row also has no `name`, and in either case each pair in
   `topReceivers` keeps its own `sender`; a pair beyond the five busiest
   is not listed here. Beyond its five busiest
   receivers a sender keeps at most 32 pairs that have a login and reach

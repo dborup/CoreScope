@@ -153,6 +153,9 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, vis r
 	for dest := range p.totals {
 		out.Incomplete = out.Incomplete || p.totals[dest].incomplete
 	}
+	// An incomplete denominator can inflate the share of named requests.
+	// A zero threshold does not use it, and pair names have their own rules.
+	allowRowName := !out.Incomplete || cfg.NameMinSharePercent == 0
 	var top []int
 	// A receiver row stays whoever holds the prefix; only who is listed
 	// for it follows the visibility.
@@ -191,16 +194,20 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, vis r
 		}
 		for _, rank := range v.top {
 			n := pairName(rank, rank.src)
-			claim(rank, n)
+			if allowRowName {
+				claim(rank, n)
+			}
 			row.TopReceivers = append(row.TopReceivers, RequestTopReceiver{Prefix: hex.EncodeToString([]byte{rank.src}), Requests: rank.requests, RequestPrefixNodes: nodes(rank.src), RequestPairName: n})
 		}
-		for _, rank := range v.keyed {
-			claim(rank, pairName(rank, rank.src))
-		}
-		// #1765: and only when those pairs carry enough of the row. Below
-		// that, each listed receiver still shows the name it gives.
-		if single && name.Pubkey != "" && requestNameShareEnough(name.Requests, row.Requests, cfg.NameMinSharePercent) {
-			row.Name = &name
+		if allowRowName {
+			for _, rank := range v.keyed {
+				claim(rank, pairName(rank, rank.src))
+			}
+			// #1765: only when those pairs carry enough of the row. Each
+			// listed receiver still shows the name it gives.
+			if single && name.Pubkey != "" && requestNameShareEnough(name.Requests, row.Requests, cfg.NameMinSharePercent) {
+				row.Name = &name
+			}
 		}
 		out.Senders.Rows = append(out.Senders.Rows, row)
 	}

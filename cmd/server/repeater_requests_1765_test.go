@@ -108,6 +108,29 @@ func TestRequestNameShareLimit1765(t *testing.T) {
 	}
 }
 
+func TestRequestAnalyticsIncompleteShare1772(t *testing.T) {
+	s, cfg, _, get := req1548Scenario(t)
+	c := s.store.exitHint
+	// An omitted pair anywhere can undercount the sender's denominator.
+	// Only the affected receiver loses its pair names, not receiver 11.
+	c.mu.Lock()
+	c.requestDropped[0x12] = exitHintFloorHour(eh1282Now.Unix())
+	c.mu.Unlock()
+	c.requests.Store(nil)
+	for _, percent := range []int{50, 0} {
+		req1765Share(cfg, percent)
+		a := req1548GET(t, get)
+		ef := req1548Sender(t, a, "ef")
+		if !a.Incomplete || (ef.Name != nil) != (percent == 0) {
+			t.Errorf("%d%%: incomplete=%t, sender row name=%+v", percent, a.Incomplete, ef.Name)
+		}
+		if len(ef.TopReceivers) != 2 || ef.TopReceivers[0].Prefix != "11" ||
+			ef.TopReceivers[0].Sender == nil || ef.TopReceivers[0].Sender.Pubkey != req1548OneSided {
+			t.Fatalf("%d%%: Asks most lost its independent pair attribution: %+v", percent, ef.TopReceivers)
+		}
+	}
+}
+
 // At 100 a row named by every one of its requests keeps its name: ef logs
 // in at 12 too and reaches the naming rate there.
 func TestRequestNameShareWhole1765(t *testing.T) {
