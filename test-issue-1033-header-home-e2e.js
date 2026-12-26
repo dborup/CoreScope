@@ -100,6 +100,7 @@ async function homeCase(browser, vp, theme, nodes) {
   const { ctx, page, errors } = await newPage(browser, vp, theme, { 'meshcore-my-nodes': mine, 'cs-theme-overrides': JSON.stringify(OVERRIDES) });
   await page.goto(BASE + '/#/home', { waitUntil: 'networkidle' });
   const tag = '[home ' + vp.name + ' ' + theme + '] ';
+  if (vp.name === 'phone') await tap(page, vp, '.mm-compact-toggle');
   await page.waitForSelector('.mnc-remove', { timeout: 10000 });
   assert.strictEqual((await page.locator('.home-hero h1').textContent()).trim(), 'My Mesh', tag + 'starts in My Mesh');
   let reloaded = false;

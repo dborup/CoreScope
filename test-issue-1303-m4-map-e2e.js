@@ -382,6 +382,7 @@ async function main() {
         const toggle = page.locator('.mm-map-toggle');
         assert((await toggle.boundingBox()).height >= 44, 'toggle 44 px');
         const c1 = card(page, K(1));
+        await tap(page, c1.locator('.mm-compact-toggle'), true);
         await tap(page, c1.locator('.mnc-reach summary'), true);
         eq(await c1.locator('.mnc-reach').evaluate((d) => d.open), true, 'a tap opens the disclosure');
         eq(await page.locator('#homeHealth.visible').count(), 0, 'and does not open the health panel');
@@ -430,6 +431,7 @@ async function main() {
       await openHome(page);
       eq(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the tablet reports a coarse pointer');
       const c1 = card(page, K(1));
+      await tap(page, c1.locator('.mm-compact-toggle'), true);
       await page.waitForSelector(`#myNodesGrid .my-node-card[data-key="${K(1)}"] .mnc-reach > summary`);
       const summary = await heights(c1.locator('.mnc-reach > summary'));
       eq(summary.length, 1);

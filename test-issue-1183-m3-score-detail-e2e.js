@@ -251,6 +251,7 @@ async function myMesh(page, base, theme, touch) {
   }, mmScore(LAG));
   assert.ok(band.bg.includes(band.want), 'the bar uses --obs-score-warn: ' + JSON.stringify(band));
   if (touch) await noSideScroll(page);
+  if (touch) await press(page, '.my-node-card[data-key="' + LAG + '"] .mm-compact-toggle', true);
   await shot(page, 'mymesh-' + tag);
 
   const hash = await page.evaluate(() => location.hash);
@@ -385,6 +386,7 @@ async function heldClock(browser, base) {
     assert.equal(await page.$$eval('[data-mnc-score-slot][aria-busy]', e => e.length), 0);
     assert.equal(page._api.filter(p => p === '/api/observers/clock-skew').length, 1, JSON.stringify(page._api));
     // The filled-in score still opens its breakdown, not the card's health.
+    await press(page, '.my-node-card[data-key="' + LAG + '"] .mm-compact-toggle', true);
     await press(page, mmScore(LAG), true);
     await page.waitForSelector(BD + '[open]', { timeout: 5000 });
     assert.equal(await page.$eval('#homeHealth', h => h.classList.contains('visible')), false);

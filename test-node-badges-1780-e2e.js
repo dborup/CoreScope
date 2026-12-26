@@ -261,6 +261,9 @@ async function step(name, fn) {
         try {
           await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
           const card = (k) => '.my-node-card[data-key="' + k + '"]';
+          if (size.touch) {
+            for (const k of [D, B]) await tapWhenSettled(page, card(k) + ' .mm-compact-toggle');
+          }
           await page.waitForSelector(card(D) + ' .mnc-badges:not([hidden]) summary', { timeout: 20000 });
           await page.waitForSelector(card(B) + ' .mnc-badges:not([hidden]) summary', { timeout: 20000 });
           await page.waitForSelector(card(C), { timeout: 20000 });

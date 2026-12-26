@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { openMyMeshCards } = require('./tests/e2e-my-mesh-card');
 const { SOURCE: SUMMARY_SOURCE } = require('./tests/e2e-my-mesh-summary.js');
 
 const ROOT = path.join(__dirname, 'public');
@@ -99,6 +100,11 @@ const varColor = (page, name) => page.evaluate(n => {
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       await render(page);
+      if (touch) await openMyMeshCards(page);
+      // Check the resting status border, not the observer-hover border left
+      // by Chromium's emulated tap or the transition in between.
+      await page.mouse.move(1, 1);
+      await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime)).map((a) => a.finished.catch(() => null))));
       const muted = await varColor(page, '--text-muted');
       const yellow = await varColor(page, '--status-yellow');
       const green = await varColor(page, '--status-green');

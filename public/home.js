@@ -1107,6 +1107,7 @@
       deps: overviewDeps(),
       view: state.view,
       sort: state.sort,
+      find: state.find,
       node: state.node,
       hidden: MyMeshSettings.hiddenColumns(settings.trends),
       wide: isWide(),
@@ -1120,6 +1121,7 @@
         // #1303 M3: the List view's keys.
         view: (v) => writeMyMeshState({ view: v }),
         sort: (s) => writeMyMeshState({ sort: s }),
+        find: (s) => writeMyMeshState({ find: s }),
         expand: (key) => writeMyMeshState({ node: key }),
       },
     });

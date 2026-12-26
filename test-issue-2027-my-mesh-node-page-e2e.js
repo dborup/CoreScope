@@ -467,6 +467,7 @@ function cardFor(page, pubkey) {
     await page.setViewportSize({ width: 320, height: 700 });
     await stub(page, '/nodes/' + encodeURIComponent(NORMAL_PK) + '/health', HEALTH_OK);
     await renderMyMesh(page, [NORMAL_PK]);
+    await cardFor(page, NORMAL_PK).locator('.mm-compact-toggle').click();
     const grid = page.locator('#myNodesGrid');
     const overflow = await grid.evaluate((el) => el.scrollWidth - el.clientWidth);
     assert.ok(overflow <= 1, 'my-nodes-grid must not overflow horizontally at 320px, got ' + overflow + 'px');

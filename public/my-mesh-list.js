@@ -356,6 +356,7 @@
 
     return {
       render: draw,
+      setSelection: function (newSort, key) { sort = newSort; expanded = key; },
       setHidden: setHidden,
       rowCount: function () { return rows.size; },
       row: function (key) { var r = rows.get(key); return r ? r.tr : null; },
