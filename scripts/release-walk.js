@@ -13,7 +13,8 @@
  * --root may be an exported release tree (git archive vX | tar -x) with its
  * binaries built in it, so the same walk runs on a release candidate or an
  * older tag. With --base it walks a server that is already running (the
- * "on" walk only; the server's own config decides what is on).
+ * "on" walk only; the server's own config decides what is on). HTTP
+ * redirects may change the URL but must stay on the selected hostname.
  *
  * Each walk runs at 375x560 (touch, isMobile) and 1280x800 (mouse), light
  * and dark, each in a cold browser context: Home as a new visitor, then the
@@ -49,6 +50,7 @@ const SETTLE_QUIET_MS = 1200;
 const SPINNER_MS = 10000;
 const MIN_TAP_PX = 40;
 const SKIP = Symbol('skip');
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 
 const ANALYTICS_TABS = ['overview', 'rf', 'topology', 'channels', 'hashsizes', 'collisions', 'subpaths', 'nodes',
   'my-repeaters', 'repeater-metrics', 'requests', 'distance', 'propagation', 'neighbor-graph', 'rf-health',
@@ -281,6 +283,7 @@ async function walkCombo(browser, base, w, size, theme, steps, results, outDir, 
     } catch (_) { /* about:blank has no storage */ }
   }, theme);
   const page = await ctx.newPage();
+  await watchRedirects(page, base);
   let log = [];
   const inflight = new Set();
   const origin = new URL(base).origin;
@@ -474,8 +477,52 @@ async function startStacks(args, tmp) {
   return { walks, stop: async () => { await procs.stopAll(); broker.close(); } };
 }
 
+function sameWalkHost(url, base) {
+  const parsed = new URL(url, base);
+  return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname === new URL(base).hostname;
+}
+
+const wrongHost = () => new Error('release-walk: redirect left the selected hostname (check --base)');
+
+// Playwright routes only the first request in a redirect chain. Inspect
+// Chromium's redirect response before following it instead, without changing
+// the shared tile stub or the rules for regular E2E suites.
+async function watchRedirects(page, base) {
+  const cdp = await page.context().newCDPSession(page);
+  let blocked = false;
+  cdp.on('Fetch.requestPaused', ({ requestId, request, responseStatusCode, responseHeaders }) => {
+    const location = REDIRECT_STATUS.has(responseStatusCode) && responseHeaders?.find(h => h.name.toLowerCase() === 'location');
+    let reject = false;
+    if (location) {
+      try { reject = !sameWalkHost(new URL(location.value, request.url), base); }
+      catch (_) { reject = true; }
+    }
+    if (reject) blocked = true;
+    const method = reject ? 'Fetch.failRequest' : 'Fetch.continueRequest';
+    const params = reject ? { requestId, errorReason: 'BlockedByClient' } : { requestId };
+    cdp.send(method, params).catch(() => { /* Page may close with an intercepted request pending. */ });
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ requestStage: 'Response' }] });
+  return () => blocked;
+}
+
+// The three fixture-discovery GETs use Node rather than Chromium, so apply
+// the same hostname check on each redirect before making the next request.
+async function fetchWalk(base, pathname) {
+  let url = new URL(base + pathname);
+  for (let i = 0; i <= 20; i++) {
+    const res = await fetch(url, { redirect: 'manual' });
+    const location = REDIRECT_STATUS.has(res.status) && res.headers.get('location');
+    if (!location) return res;
+    await res.body?.cancel();
+    url = new URL(location, url);
+    if (!sameWalkHost(url, base)) throw wrongHost();
+  }
+  throw new Error('release-walk: too many redirects');
+}
+
 async function ids(base) {
-  const j = async (p) => { try { const r = await fetch(base + p); return r.ok ? r.json() : null; } catch (e) { return null; } };
+  const j = async (p) => { try { const r = await fetchWalk(base, p); return r.ok ? r.json() : null; } catch (e) { return null; } };
   const nodes = await j('/api/nodes?limit=50');
   const list = nodes && (nodes.nodes || nodes);
   const rep = Array.isArray(list) ? (list.find((n) => n.role === 'repeater') || list[0]) : null;
@@ -499,7 +546,11 @@ async function ids(base) {
 async function checkApp(browser, base) {
   const page = await browser.newPage();
   try {
-    const response = await page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
+    const blocked = await watchRedirects(page, base);
+    let response;
+    try { response = await page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' }); }
+    catch (e) { if (blocked()) throw wrongHost(); throw e; }
+    if (response && !sameWalkHost(page.url(), base)) throw wrongHost();
     if (!response || !response.ok() || !(await page.locator('.top-nav, [data-bottom-nav]').count())) {
       throw new Error('release-walk: the first page is not the CoreScope app (check --base and app navigation)');
     }

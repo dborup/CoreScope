@@ -70,9 +70,14 @@ test('--base hostname is not stubbed, without permitting lookalikes or other hos
 
 test('the first page must show app navigation; empty and failed pages stop the walk', async () => {
   const href = 'http://mesh.test';
-  for (const [status, nav, expected] of [[200, 1, true], [200, 0, false], [404, 1, false]]) {
+  for (const [status, nav, final, error] of [
+    [200, 1, href], [200, 0, href, /first page is not the CoreScope app/],
+    [404, 1, href, /first page is not the CoreScope app/], [200, 1, 'http://other.test', /redirect left the selected hostname/],
+  ]) {
     let closed = 0;
     const page = {
+      context() { return { async newCDPSession() { return { on() {}, async send() {} }; } }; },
+      url() { return final; },
       async goto(url, opts) {
         assert.strictEqual(url, href + '/#/home');
         assert.strictEqual(opts.waitUntil, 'domcontentloaded');
@@ -86,8 +91,8 @@ test('the first page must show app navigation; empty and failed pages stop the w
       async close() { closed++; },
     };
     const browser = { async newPage() { return page; } };
-    if (expected) await checkApp(browser, href);
-    else await assert.rejects(checkApp(browser, href), /first page is not the CoreScope app/);
+    if (error) await assert.rejects(checkApp(browser, href), error);
+    else await checkApp(browser, href);
     assert.strictEqual(closed, 1, 'close the probe to keep tour contexts cold');
   }
 });
