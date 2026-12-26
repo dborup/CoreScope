@@ -3034,7 +3034,7 @@ func (s *PacketStore) cacheGroupedPackets(txs []*StoreTx, cacheKey string, evict
 // (#470). The SQL runs after it is released, as one batched read per page
 // (fetchResolvedPathsForObsIDs) rather than one per row.
 func (s *PacketStore) groupedPageWithRP(txs []*StoreTx, total, offset, limit int) *PacketResult {
-	support := s.db.currentScopeSupport()
+	support := currentScopeSupport(s.db)
 	var res *PacketResult
 	var ids []int
 	s.withRLock(func() {
@@ -3781,7 +3781,7 @@ func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int,
 // IngestNewFromDB loads new transmissions from SQLite into memory and returns
 // broadcast-ready maps plus the new max transmission ID.
 func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interface{}, int) {
-	support := s.db.currentScopeSupport()
+	support := currentScopeSupport(s.db)
 	if limit <= 0 {
 		limit = 100
 	}
@@ -4304,7 +4304,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 // The returned cursor belongs to this exact read batch (not the loaded maximum).
 // Any query, Scan or iteration failure leaves it at sinceObsID and merges nothing.
 func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string]interface{}, int) {
-	support := s.db.currentScopeSupport()
+	support := currentScopeSupport(s.db)
 	if limit <= 0 {
 		limit = 500
 	}
@@ -5398,7 +5398,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 // held. The jobs run only after unlocking. No mutable StoreTx is read by them.
 func (s *PacketStore) txToMapDeferredRP(tx *StoreTx, jobs *[]resolvedPathJob, includeObservations ...bool) map[string]interface{} {
 	m := txToMap(tx, includeObservations...)
-	m["scope_name"] = storeScopeNameValue(s.db.currentScopeSupport(), tx.ScopeName)
+	m["scope_name"] = storeScopeNameValue(currentScopeSupport(s.db), tx.ScopeName)
 	*jobs = append(*jobs, resolvedPathJob{forTx: true, txID: tx.ID, observations: slices.Clone(tx.Observations), set: func(rp []*string) { m["resolved_path"] = rp }})
 	// Also add resolved_path to observation sub-maps if present
 	if len(includeObservations) > 0 && includeObservations[0] {
@@ -7154,7 +7154,7 @@ func (s *PacketStore) GetEncryptedChannels(region string) []map[string]interface
 
 // GetChannelMessages returns deduplicated messages for a channel from in-memory packets.
 func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, region ...string) ([]map[string]interface{}, int) {
-	support := s.db.currentScopeSupport()
+	support := currentScopeSupport(s.db)
 	if limit <= 0 {
 		limit = 100
 	}

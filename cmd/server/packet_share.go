@@ -222,7 +222,7 @@ func (s *PacketStore) packetShareMeta(hash string) (packetShareMeta, bool) {
 	if tx.RouteType != nil {
 		m.RouteType = *tx.RouteType
 	}
-	m.Scope = s.db.currentScopeSupport().Label(tx.ScopeName)
+	m.Scope = currentScopeSupport(s.db).Label(tx.ScopeName)
 	if m.PayloadType == payloadTypeAdvert {
 		m.Decoded = tx.DecodedJSON
 	}

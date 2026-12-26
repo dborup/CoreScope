@@ -59,7 +59,7 @@ func (s *PacketStore) GetRepeaterRelayInfoMap(windowHours float64) map[string]Re
 }
 
 func (s *PacketStore) projectRelayScopes(cached map[string]RepeaterRelayInfo, published *repeaterRelaySnapshot) map[string]RepeaterRelayInfo {
-	set := s.db.currentScopeSupport()
+	set := currentScopeSupport(s.db)
 	if published != nil && published.scopeSupport == set {
 		return cached
 	}

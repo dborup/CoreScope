@@ -54,7 +54,7 @@ func (db *DB) refreshScopeSupport(ctx context.Context) *regions.ScopeSupport {
 }
 
 // currentScopeSupport is safe while a store lock or cursor is already held.
-func (db *DB) currentScopeSupport() *regions.ScopeSupport {
+func currentScopeSupport(db *DB) *regions.ScopeSupport {
 	if db == nil {
 		return nil
 	}
