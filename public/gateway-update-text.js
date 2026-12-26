@@ -150,6 +150,17 @@
     return { text: 'CoreScope lost track of the request. Refresh to see where it stands.', kind: 'info', done: true };
   }
 
+  // notQueued: whether a POST's answer that is no 202 with an id says
+  // nothing was queued, by the packet commands' rule (MeshSession.notQueued:
+  // a 4xx, or CoreScope's own 500 or 503 marked queued: false). Any other
+  // answer, a proxy's 502 say, may have come for a queued request. Without
+  // MeshSession only a 4xx counts.
+  function notQueued(status, body) {
+    var MS = root.MeshSession;
+    if (MS && typeof MS.notQueued === 'function') return MS.notQueued({ status: status, body: body });
+    return status >= 400 && status < 500;
+  }
+
   // refusalText is why the POST was refused, in words.
   function refusalText(err, data) {
     if (err && err.reason) return 'Not requested: ' + reasonText(err.reason, data) + '.';
@@ -187,6 +198,7 @@
 
     function cancel() {
       stopped = true;
+      again = false;
       if (timer) clearT(timer);
       timer = null;
       if (waiting && doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', onVisible);
@@ -246,7 +258,7 @@
 
   root.GatewayUpdateText = {
     reasonText: reasonText, capital: capital, num: num, hhmm: hhmm, notHeardSince: notHeardSince, isOpen: isOpen,
-    outcomeText: outcomeText, blockText: blockText, offText: offText, requestText: requestText, refusalText: refusalText,
+    outcomeText: outcomeText, blockText: blockText, offText: offText, requestText: requestText, refusalText: refusalText, notQueued: notQueued,
     stateText: stateText, refresher: refresher,
     REFRESH_MS: REFRESH_MS, FIRST_MS: FIRST_MS, MAX_POLLS: MAX_POLLS, LOST_READS: LOST_READS
   };

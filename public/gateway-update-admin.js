@@ -341,9 +341,9 @@
         posting = false;
         if (!deps.isAlive() || refresh.stopped()) return;
         if (err && (err.status === 401 || err.status === 403) && !err.reason) { cancel(); deps.onAuthError(err); return; }
-        if (!err || !err.status) {
-          // No answer: the request may still have reached the server and be
-          // queued, so claim nothing and look in the log a few times.
+        if (!err || !err.status || !T.notQueued(err.status, err.body)) {
+          // No answer, or one that may have come for a queued request (a
+          // proxy's 5xx): claim nothing and look in the log a few times.
           lost = { scout: String(s.id).toUpperCase(), before: {} };
           ((data && data.log) || []).forEach(function (r) { lost.before[r.id] = true; });
           recheck = T.LOST_READS;

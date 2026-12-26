@@ -67,6 +67,7 @@ const ctx = { window: {}, document: document, console: console, Date: Date };
 vm.createContext(ctx);
 // The words and the refresh are gateway-update-text.js's (shared with the
 // node page's block); the page loads it first.
+vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/mesh-session.js'), 'utf8'), ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/gateway-update-text.js'), 'utf8'), ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/gateway-update-admin.js'), 'utf8'), ctx);
 const GU = ctx.window.GatewayUpdateAdmin;
@@ -343,18 +344,27 @@ const gets = (s) => s.calls.filter((c) => c[0] === 'GET').length;
       'none in three looks: said, the button back on, no more reads');
     m.box.isConnected = false;
   }
-  {
-    // A refusal with a status is still a refusal.
+  for (const [label, err, lost] of [
+    // A 5xx that CoreScope did not mark queued: false may have come for a
+    // queued request (a proxy's 502 or 504): looked for as a lost answer.
+    ['a proxy\'s 502', { status: 502, message: 'Request failed (502)', body: null }, true],
+    ['a 504 with a JSON error of its own', { status: 504, message: 'Gateway Timeout', body: { error: 'Gateway Timeout' } }, true],
+    // CoreScope's own 503 and a 4xx refusal are refusals.
+    ['CoreScope\'s own 503, queued: false', { status: 503, message: 'busy', body: { error: 'busy', queued: false } }, false],
+    ['a 409 refusal', { status: 409, message: 'x', reason: 'update_in_progress', body: { error: 'x', reason: 'update_in_progress' } }, false],
+  ]) {
     const s = fakeSession([
       ['GET', '/admin/gateway/update', () => ({ data: listData() })],
-      ['POST', '/admin/gateway/update/', () => ({ err: { status: 503, message: 'busy' } })],
+      ['POST', '/admin/gateway/update/', () => ({ err })],
     ]);
     const m = mount(s);
     await settle();
     const btn = m.box.byTestId('gw-update-button')[0];
     btn.click(); btn.click();
     await settle();
-    eq(m.box.byTestId('gw-update-result')[0].getAttribute('data-kind'), 'error', 'a 503 reads as an error');
+    const res = m.box.byTestId('gw-update-result')[0];
+    eq([res.getAttribute('data-kind'), res.textContent.indexOf('did not come back') >= 0, btn.disabled],
+      lost ? ['info', true, true] : ['error', false, false], label + (lost ? ': looked for, the buttons off' : ': an error, the buttons back'));
     m.box.isConnected = false;
   }
 

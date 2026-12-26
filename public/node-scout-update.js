@@ -373,20 +373,24 @@
           settle();
           return;
         }
+        if (!T.notQueued(res && res.status, res && res.body)) { lost(); return; }
         result(T.refusalText({ status: res && res.status, reason: b.reason || '', message: b.error }, data), 'error');
         settle();
         refresh.read();
       }, function () {
-        // No answer: the request may still have reached the server and be
-        // queued, so claim nothing and read a few times to show it.
         posting = false;
         if (!alive() || refresh.stopped()) return;
-        lostBefore = (data && data.mine && data.mine.id) || '';
-        result('The answer did not come back. The request may still have gone through; this shows where it stands in a moment.', 'info');
-        settle();
-        recheck = T.LOST_READS;
-        refresh.soon(T.FIRST_MS);
+        lost();
       });
+    }
+    // No answer, or one that may have come for a queued request (a proxy's
+    // 5xx): claim nothing and read a few times to show where it stands.
+    function lost() {
+      lostBefore = (data && data.mine && data.mine.id) || '';
+      result('The answer did not come back. The request may still have gone through; this shows where it stands in a moment.', 'info');
+      settle();
+      recheck = T.LOST_READS;
+      refresh.soon(T.FIRST_MS);
     }
 
     // boot() gives null while accounts are off or the reader is signed

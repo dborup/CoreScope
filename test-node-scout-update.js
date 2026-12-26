@@ -74,7 +74,7 @@ const document = { createElement: (t) => new Node_(t) };
 
 const ctx = { window: {}, document: document, console: console, Date: Date, Promise: Promise };
 vm.createContext(ctx);
-for (const f of ['gateway-update-text.js', 'gateway-update-admin.js', 'node-scout-update.js']) {
+for (const f of ['mesh-session.js', 'gateway-update-text.js', 'gateway-update-admin.js', 'node-scout-update.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx);
 }
 const T = ctx.window.GatewayUpdateText;
@@ -196,6 +196,25 @@ eq(T.capital(T.reasonText('updates_disabled')), 'Updates through MeshView are of
     out.shift()();
     await settle();
     eq([out.length, order], [0, 2], 'and nothing more after it');
+    // cancel() drops a read() asked for while one was out.
+    const out6 = [];
+    let order6 = 0;
+    const r6 = T.refresher({
+      read: () => { order6++; return new Promise((res) => out6.push(res)); },
+      alive: () => true, wanted: () => false, doc, setTimeout: timers.set, clearTimeout: timers.clear,
+    });
+    r6.read();
+    r6.read();
+    r6.cancel();
+    out6.shift()();
+    await settle();
+    eq(order6, 1, 'cancel() drops the read asked for meanwhile');
+    r6.read();
+    await settle();
+    eq([order6, out6.length], [2, 1], 'and a later read() is one read');
+    out6.shift()();
+    await settle();
+    eq(order6, 2, 'with nothing queued behind it');
     // A read() for a section that is gone does nothing and stays stopped.
     let reads5 = 0;
     const r5 = T.refresher({ read: () => { reads5++; return Promise.resolve(); }, alive: () => false, wanted: () => true, doc, setTimeout: timers.set, clearTimeout: timers.clear });
@@ -469,6 +488,23 @@ eq(T.capital(T.reasonText('updates_disabled')), 'Updates through MeshView are of
     for (let i = 0; i < 3; i++) { m4.timers.fire(); await settle(); }
     eq([m4.hashes, m4.section.one('node-scout-update-result').textContent], [[], 'No request of yours shows up for this Scout. You can ask again.'],
       'a POST that never came back: the account\'s older request is not taken for it');
+    // A 5xx that CoreScope did not mark queued: false (a proxy's 502 or
+    // 504) may have come for a queued request: looked for as a lost answer.
+    // CoreScope's own 503 with queued: false is a refusal.
+    for (const [label, ans, lost] of [
+      ['a proxy\'s 502 without a body', { status: 502, body: null }, true],
+      ['a 504 with a JSON error of its own', { status: 504, body: { error: 'Gateway Timeout' } }, true],
+      ['CoreScope\'s own 503, queued: false', { status: 503, body: { error: 'busy', queued: false } }, false],
+    ]) {
+      const s6 = server([['GET', '/api/gateway/update/', () => ({ status: 200, body: scoutData() })], ['POST', '/api/gateway/update/', () => ans]]);
+      const m6 = mount(s6);
+      await settle();
+      const b6 = m6.section.one('node-scout-update-button');
+      b6.click(); b6.click();
+      await settle();
+      const line = m6.section.one('node-scout-update-result').textContent;
+      eq([line.indexOf('did not come back') >= 0, b6.disabled], [lost, lost], label + (lost ? ': looked for, the button off' : ': a refusal, the button back'));
+    }
     // Every look fails: say where to check, and the button is not off for good.
     let down = false;
     const s5 = server([['GET', '/api/gateway/update/', () => (down ? { status: 500, body: null } : { status: 200, body: scoutData() })]]);
