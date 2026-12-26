@@ -34,6 +34,8 @@ const memBreakdownNote = "Per-component *MB count string content + one Go string
 
 // Server holds shared state for route handlers.
 type Server struct {
+	wire wireCache
+
 	// accessLog is the HTTP access log (#1283); nil when it is off.
 	accessLog *accessLogger
 
@@ -612,9 +614,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/automatic-senders", s.handleAutomaticSenders).Methods("GET")
 	// #811 M3: the node share card; 404 unless share.nodes.enabled.
 	r.HandleFunc("/api/nodes/{pubkey}/card.png", s.handleNodeCard).Methods("GET")
-	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET")        // #1030 M2
+	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET")          // #1030 M2
 	r.HandleFunc("/api/analytics/growth/timelapse.gif", s.handleGrowthTimelapse).Methods("GET") // #1038 M6
-	r.HandleFunc("/api/analytics/growth/{month}/card.png", s.handleGrowthCard).Methods("GET") // #1038 M4
+	r.HandleFunc("/api/analytics/growth/{month}/card.png", s.handleGrowthCard).Methods("GET")   // #1038 M4
 	// Keep specific sub-routes (…/reach, …/rx-coverage) registered BEFORE the
 	// catch-all /api/nodes/{pubkey} — mux matches in registration order, so
 	// reordering these below the catch-all would shadow them and break the route.
@@ -648,7 +650,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/topology", s.handleAnalyticsTopology).Methods("GET")
 	r.HandleFunc("/api/analytics/channels", s.handleAnalyticsChannels).Methods("GET")
 	r.HandleFunc("/api/analytics/distance", s.handleAnalyticsDistance).Methods("GET")
-	r.HandleFunc("/api/analytics/propagation", s.handleAnalyticsPropagation).Methods("GET") // #1111 M1
+	r.HandleFunc("/api/analytics/propagation", s.handleAnalyticsPropagation).Methods("GET")        // #1111 M1
 	r.HandleFunc("/api/analytics/propagation/now", s.handleAnalyticsPropagationNow).Methods("GET") // #1111 M3
 	r.HandleFunc("/api/analytics/hash-sizes", s.handleAnalyticsHashSizes).Methods("GET")
 	r.HandleFunc("/api/analytics/hash-collisions", s.handleAnalyticsHashCollisions).Methods("GET")
@@ -776,6 +778,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/moments", s.handleMoments).Methods("GET")
 	r.HandleFunc("/api/analytics/node-changes", s.handleNodeChanges).Methods("GET")
 	r.HandleFunc("/api/analytics/network-digest", s.handleNetworkDigest).Methods("GET")
+	r.HandleFunc("/api/wire", s.handleWire).Methods("GET")
 	r.HandleFunc("/api/observers/{id}", s.handleObserverDetail).Methods("GET")
 	r.HandleFunc("/api/observers", s.handleObservers).Methods("GET")
 	r.HandleFunc("/api/traces/{hash}", s.handleTraces).Methods("GET")
@@ -956,6 +959,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Tiles:               s.cfg.Tiles,
 		Customizer:          CustomizerClientConfig{DisabledTabs: disabledTabs, OneByteHopsDefault: s.cfg.OneByteHopsDefault()},
 		ClientRxCoverage:    s.cfg.ClientRxCoverageEnabled(),
+		WireEnabled:         s.cfg.WireEnabled,
 		RequestStats:        s.cfg.repeaterRequestStatsConfig().Enabled,
 		Moments:             s.cfg.momentsClientConfig(),
 		Kiosk:               s.cfg.kioskClientConfig(),

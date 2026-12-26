@@ -1,0 +1,496 @@
+/* MeshView Wire — the read-only news feed (#1806 PR A). */
+'use strict';
+
+(function (root) {
+  var KINDS = ['new', 'back', 'role'];
+  var LABEL = { new: 'New', back: 'Back', role: 'Role' };
+  var ROLES = { repeater: 'repeater', room: 'room server', sensor: 'sensor' };
+  var POLL_MS = 60000;
+  var REQUEST_MS = 10000;
+  var MAX_LINES = 500;
+  var mount = null;
+
+  function isKommune(code) { return typeof code === 'string' && /^\d{4}$/.test(code); }
+
+  function parseState(hash) {
+    var sep = hash.indexOf('?');
+    var p = new URLSearchParams(sep === -1 ? '' : hash.slice(sep + 1));
+    var kinds = (p.get('kinds') || '').split(',');
+    if (kinds.some(function (kind) { return KINDS.indexOf(kind) === -1; })) kinds = KINDS;
+    return {
+      window: p.get('window') === '7d' ? '7d' : '24h',
+      kommune: isKommune(p.get('kommune')) ? p.get('kommune') : '',
+      kinds: KINDS.filter(function (kind) { return kinds.indexOf(kind) !== -1; }),
+      big: p.get('big') === '1',
+    };
+  }
+
+  function query(state) {
+    var p = new URLSearchParams();
+    p.set('window', state.window);
+    if (state.kommune) p.set('kommune', state.kommune);
+    p.set('kinds', state.kinds.join(','));
+    if (state.big) p.set('big', '1');
+    return p;
+  }
+
+  function stateHash(state) {
+    var p = query(state);
+    if (state.window === '24h') p.delete('window');
+    if (state.kinds.length === KINDS.length) p.delete('kinds');
+    return '#/wire' + (p.toString() ? '?' + p.toString() : '');
+  }
+
+  function describe(event, state) {
+    if (!event || KINDS.indexOf(event.kind) === -1 || typeof event.id !== 'string' ||
+        !event.id || typeof event.at !== 'string' || !Number.isFinite(Date.parse(event.at))) return null;
+    var kind = event.kind;
+    var text, href;
+    if (Number.isInteger(event.count) && event.count > 5) {
+      var words = kind === 'new' ? ' nodes heard for the first time' :
+        kind === 'back' ? ' nodes are back' : ' nodes changed role';
+      text = event.count + words;
+      if (isKommune(event.kommune)) {
+        href = '#/analytics?tab=dagi-areas&kommune=' + event.kommune;
+      } else {
+        text += ' (kommune unknown)';
+        href = stateHash({ window: state.window, kinds: [kind], kommune: '', big: state.big });
+      }
+    } else {
+      if (typeof event.publicKey !== 'string' || !/^[0-9a-f]{64}$/i.test(event.publicKey)) return null;
+      var name = typeof event.name === 'string' ? event.name : '';
+      if (root && typeof root.stripDirectionMarks === 'function') name = root.stripDirectionMarks(name);
+      name = name.trim();
+      name = name || event.publicKey.slice(0, 8) + '…';
+      href = '#/nodes/' + event.publicKey.toLowerCase();
+      if (kind === 'role') {
+        if (!Object.prototype.hasOwnProperty.call(ROLES, event.role)) return null;
+        text = name + ' is now a ' + ROLES[event.role];
+      } else if (kind === 'back') {
+        text = name + ' is back';
+        if (Number.isInteger(event.awayDays) && event.awayDays >= 0) {
+          text += ' after ' + event.awayDays + (event.awayDays === 1 ? ' day' : ' days');
+        }
+      } else {
+        text = name + ' heard for the first time';
+      }
+    }
+    return { id: event.id, at: event.at, kind: kind, big: event.big === true, text: text, href: href };
+  }
+
+  // Freezing arrivals must not freeze removals or changes to visible labels.
+  function splitSnapshot(previous, snapshot, hold) {
+    if (!hold) return { visible: snapshot, waiting: [] };
+    var known = new Set(previous.map(function (line) { return line.id; }));
+    var visible = [], waiting = [];
+    snapshot.forEach(function (line) { (known.has(line.id) ? visible : waiting).push(line); });
+    return { visible: visible, waiting: waiting };
+  }
+
+  function element(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function button(text, fn) {
+    var node = element('button', 'wire-button', text);
+    node.type = 'button';
+    node.addEventListener('click', fn);
+    return node;
+  }
+
+  function labelled(parent, text, control) {
+    var label = element('label', 'wire-option');
+    label.append(control, element('span', '', text));
+    parent.appendChild(label);
+    return label;
+  }
+
+  function selectOption(select, value, text) {
+    var option = element('option', '', text);
+    option.value = value;
+    select.appendChild(option);
+  }
+
+  function timeLabel(at, full) {
+    var when = new Date(at);
+    return full ? when.toLocaleString() : when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
+  function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+
+  function setStatus(v, message, retry, longer) {
+    setText(v.status, message);
+    if (!retry && document.activeElement === v.retry) v.status.focus({ preventScroll: true });
+    v.retry.hidden = !retry;
+    v.longer.hidden = !longer;
+    v.longer.href = stateHash(Object.assign({}, v.state, { window: '7d' }));
+  }
+
+  function isAtEnd(v) {
+    return v.scroller.scrollHeight - v.scroller.scrollTop - v.scroller.clientHeight <= 8;
+  }
+
+  function mountLine() {
+    var row = element('li', 'wire-row');
+    var link = element('a', 'wire-line');
+    var time = element('time');
+    var badge = element('span', 'wire-kind');
+    var message = element('span', 'wire-message');
+    link.append(time, badge, message);
+    row.appendChild(link);
+    return { row: row, link: link, time: time, badge: badge, message: message, line: null };
+  }
+
+  function patchLine(item, line) {
+    var prev = item.line;
+    if (!prev || prev.at !== line.at) {
+      item.time.dateTime = line.at;
+      item.time.textContent = timeLabel(line.at, false);
+      item.time.title = timeLabel(line.at, true);
+    }
+    if (!prev || prev.kind !== line.kind || prev.big !== line.big) {
+      item.badge.textContent = LABEL[line.kind] + (line.big ? ' · Big' : '');
+      item.row.classList.toggle('wire-big', line.big);
+    }
+    if (!prev || prev.text !== line.text) item.message.textContent = line.text;
+    if (!prev || prev.href !== line.href) item.link.href = line.href;
+    item.line = line;
+  }
+
+  function patchList(v, lines, follow) {
+    var keep = new Set(lines.map(function (line) { return line.id; }));
+    var top = v.scroller.getBoundingClientRect().top;
+    var anchor = follow ? null : v.visible.find(function (line) {
+      return keep.has(line.id) && v.rows.get(line.id).row.getBoundingClientRect().bottom > top;
+    });
+    var offset = anchor ? v.rows.get(anchor.id).row.getBoundingClientRect().top - top : 0;
+    var focused = document.activeElement;
+    var hadFocus = v.list.contains(focused);
+    v.rows.forEach(function (item, id) {
+      if (!keep.has(id)) { item.row.remove(); v.rows.delete(id); }
+    });
+    var cursor = v.list.firstElementChild;
+    lines.forEach(function (line) {
+      var item = v.rows.get(line.id);
+      if (!item) { item = mountLine(); v.rows.set(line.id, item); }
+      patchLine(item, line);
+      if (item.row !== cursor) v.list.insertBefore(item.row, cursor);
+      cursor = item.row.nextElementSibling;
+    });
+    v.visible = lines;
+    if (hadFocus && document.activeElement !== focused) {
+      (focused.isConnected ? focused : v.scroller).focus({ preventScroll: true });
+    }
+    if (follow) v.scroller.scrollTop = v.scroller.scrollHeight;
+    else if (anchor) v.scroller.scrollTop += v.rows.get(anchor.id).row.getBoundingClientRect().top - top - offset;
+  }
+
+  function draw(v, force) {
+    var scrolledAway = v.visible.length ? !isAtEnd(v) : v.holding;
+    var hold = !v.seedSnapshot && (v.paused || (!force && scrolledAway));
+    v.seedSnapshot = false;
+    var next = splitSnapshot(v.visible, v.snapshot, hold);
+    var known = new Set(v.visible.map(function (line) { return line.id; }));
+    var arriving = next.visible.filter(function (line) { return !known.has(line.id); });
+    v.holding = hold && next.waiting.length > 0;
+    patchList(v, next.visible, !hold);
+    if (!next.waiting.length && document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
+    v.arrivals.hidden = !next.waiting.length || v.paused;
+    if (next.waiting.length) setText(v.arrivals, next.waiting.length + (next.waiting.length === 1 ? ' new line' : ' new lines'));
+    if (v.announce.checked && v.hasHistory && arriving.length) {
+      v.announcement.textContent = arriving.slice(0, 5).map(function (line) { return line.text; }).join('. ') +
+        (arriving.length > 5 ? '. And ' + (arriving.length - 5) + ' more new lines.' : '');
+    } else setText(v.announcement, '');
+  }
+
+  function clearLines(v) {
+    v.snapshot = [];
+    patchList(v, [], false);
+    if (document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
+    v.arrivals.hidden = true;
+    v.announcement.textContent = '';
+    v.truncated.hidden = true;
+    v.hasHistory = false;
+    v.holding = false;
+  }
+
+  function stopTimer(v) { clearTimeout(v.timer); v.timer = null; }
+
+  function writeState(v) {
+    var hash = stateHash(v.state);
+    if (root.location.hash === hash) return;
+    try { root.history.replaceState(root.history.state, '', hash); } catch (_) { /* Safari throttles replaceState */ }
+  }
+
+  function syncControls(v) {
+    v.window.value = v.state.window;
+    v.big.checked = v.state.big;
+    v.kind.forEach(function (input, i) { input.checked = v.state.kinds.indexOf(KINDS[i]) !== -1; });
+    if (v.state.kommune && !Array.from(v.kommune.options).some(function (o) { return o.value === v.state.kommune; })) {
+      selectOption(v.kommune, v.state.kommune, v.state.kommune);
+    }
+    v.kommune.value = v.state.kommune;
+  }
+
+  function setDagi(v, enabled) {
+    v.kommuneLabel.hidden = !enabled;
+    v.credit.hidden = !enabled;
+    if (!enabled) return;
+    if (v.dagiLoaded) return;
+    v.dagiLoaded = true;
+    root.fetch('/api/config/dagi').then(function (response) {
+      if (!response.ok) throw new Error('DAGI directory unavailable');
+      return response.json();
+    }).then(function (config) {
+      if (mount !== v || v.kommuneLabel.hidden) { v.dagiLoaded = false; return; }
+      var layer = config.enabled && Array.isArray(config.layers) && config.layers.find(function (l) { return l && l.param === 'kommune'; });
+      if (!layer || !Array.isArray(layer.areas)) return;
+      v.kommune.replaceChildren();
+      selectOption(v.kommune, '', 'All kommuner');
+      var sort = new Intl.Collator('da');
+      layer.areas.filter(function (area) { return area && isKommune(area.code) && typeof area.name === 'string'; })
+        .sort(function (a, b) { return sort.compare(a.name, b.name); })
+        .forEach(function (area) { selectOption(v.kommune, area.code, area.name); });
+      if (typeof config.credit === 'string') setText(v.credit, config.credit);
+      syncControls(v);
+    }).catch(function () { v.dagiLoaded = false; });
+  }
+
+  function settle(v, page) {
+    if (!page || typeof page.enabled !== 'boolean') throw new Error('Invalid Wire answer');
+    if (!page.enabled) {
+      v.enabled = false;
+      v.controls.hidden = true;
+      v.scroller.hidden = true;
+      clearLines(v);
+      setStatus(v, 'The operator has not turned on MeshView Wire.');
+      return;
+    }
+    if (!Array.isArray(page.events)) throw new Error('Invalid Wire events');
+    v.enabled = true;
+    v.controls.hidden = false;
+    v.scroller.hidden = false;
+    v.scroller.classList.remove('wire-revalidating');
+    v.lastContact = Date.now();
+    v.hasDagi = page.dagi === true;
+    setDagi(v, v.hasDagi);
+    if (page.dagi !== true && v.state.kommune) {
+      v.state.kommune = '';
+      writeState(v);
+      syncControls(v);
+    }
+    var seen = new Set();
+    v.snapshot = page.events.slice(-MAX_LINES).map(function (event) { return describe(event, v.state); }).filter(function (line) {
+      if (!line || seen.has(line.id)) return false;
+      seen.add(line.id);
+      return true;
+    });
+    draw(v, false);
+    v.hasHistory = true;
+    v.truncated.hidden = page.truncated !== true;
+    setStatus(v, v.snapshot.length ? '' : 'Nothing new in this window.', false, !v.snapshot.length && v.state.window === '24h');
+  }
+
+  function fail(v, unreachable) {
+    clearLines(v);
+    v.scroller.classList.remove('wire-revalidating');
+    setStatus(v, unreachable && v.lastContact ? 'No contact since ' + timeLabel(v.lastContact, true) + '.' :
+      'Could not load MeshView Wire.', true);
+  }
+
+  async function load(v, replace) {
+    if (mount !== v || document.hidden || !v.started || v.enabled === false) return;
+    stopTimer(v);
+    if (v.request) {
+      if (replace) {
+        v.queued = true;
+        v.request.abort();
+      }
+      return;
+    }
+    if (!root.navigator.onLine) { fail(v, true); return; }
+    var request = new AbortController();
+    v.request = request;
+    var timeout = setTimeout(function () { request.abort(); }, REQUEST_MS);
+    var arrived = false;
+    try {
+      var response = await root.fetch('/api/wire?' + query(v.state), { cache: 'no-store', signal: request.signal });
+      arrived = true;
+      // The server can retire a municipality or switch DAGI off. Reset a
+      // rejected code and use the next, unfiltered answer as the snapshot.
+      if (response.status === 400 && v.state.kommune && !request.signal.aborted && mount === v) {
+        useState(v, Object.assign({}, v.state, { kommune: '' }), true);
+        return;
+      }
+      if (!response.ok) throw new Error('Wire HTTP ' + response.status);
+      var page = await response.json();
+      if (mount === v && !request.signal.aborted && !document.hidden) settle(v, page);
+    } catch (error) {
+      if (mount === v && !v.queued && !document.hidden) fail(v, !arrived || request.signal.aborted);
+    } finally {
+      clearTimeout(timeout);
+      v.request = null;
+      if (mount === v && !document.hidden) {
+        if (v.queued) { v.queued = false; load(v, false); }
+        else if (v.enabled !== false && root.navigator.onLine) v.timer = setTimeout(function () { load(v, false); }, POLL_MS);
+      }
+    }
+  }
+
+  function useState(v, state, write) {
+    if (v.hasDagi === false) state.kommune = '';
+    if (query(state).toString() === query(v.state).toString()) {
+      if (write) writeState(v);
+      syncControls(v);
+      return;
+    }
+    v.state = state;
+    if (write) writeState(v);
+    syncControls(v);
+    if (v.enabled === false) return;
+    clearLines(v);
+    v.seedSnapshot = true;
+    setStatus(v, 'Loading news…');
+    load(v, true);
+  }
+
+  function buildControls(v) {
+    var c = v.controls;
+    function change(next) { useState(v, Object.assign({}, v.state, next), true); }
+    v.window = element('select', 'wire-select');
+    selectOption(v.window, '24h', '24 hours');
+    selectOption(v.window, '7d', '7 days');
+    var windowLabel = labelled(c, 'Window', v.window);
+    windowLabel.classList.add('wire-select-option');
+    v.window.addEventListener('change', function () { change({ window: v.window.value }); });
+
+    v.kommune = element('select', 'wire-select');
+    selectOption(v.kommune, '', 'All kommuner');
+    v.kommuneLabel = labelled(c, 'Kommune', v.kommune);
+    v.kommuneLabel.classList.add('wire-select-option');
+    v.kommuneLabel.hidden = true;
+    v.kommune.addEventListener('change', function () { change({ kommune: v.kommune.value }); });
+
+    var kinds = element('fieldset', 'wire-kinds');
+    kinds.appendChild(element('legend', 'sr-only', 'Kinds of news'));
+    v.kind = KINDS.map(function (kind) {
+      var input = element('input');
+      input.type = 'checkbox';
+      labelled(kinds, LABEL[kind], input);
+      input.addEventListener('change', function () {
+        var checked = KINDS.filter(function (_kind, i) { return v.kind[i].checked; });
+        if (!checked.length) { input.checked = true; return; }
+        change({ kinds: checked });
+      });
+      return input;
+    });
+    c.appendChild(kinds);
+
+    v.big = element('input');
+    v.big.type = 'checkbox';
+    labelled(c, 'Big news only', v.big);
+    v.big.addEventListener('change', function () { change({ big: v.big.checked }); });
+
+    var pause = button('Pause', function () {
+      v.paused = !v.paused;
+      pause.setAttribute('aria-pressed', String(v.paused));
+      setText(pause, v.paused ? 'Resume' : 'Pause');
+      if (!v.paused) draw(v, true);
+      else v.arrivals.hidden = true;
+    });
+    pause.setAttribute('aria-pressed', 'false');
+    c.appendChild(pause);
+
+    v.announce = element('input');
+    v.announce.type = 'checkbox';
+    labelled(c, 'Announce new lines', v.announce);
+    v.announce.addEventListener('change', function () { v.announcement.textContent = ''; });
+  }
+
+  function init(app) {
+    var v = mount = { state: parseState(root.location.hash), rows: new Map(), snapshot: [], visible: [], paused: false, seedSnapshot: true };
+    var page = element('section', 'wire-page');
+    var title = element('h2', '', 'MeshView Wire');
+    v.controls = element('div', 'wire-controls');
+    v.status = element('p', 'wire-status', 'Loading news…');
+    v.status.tabIndex = -1;
+    v.retry = button('Try again', function () { load(v, false); });
+    v.retry.hidden = true;
+    v.longer = element('a', 'wire-button', 'View 7 days');
+    v.longer.hidden = true;
+    v.arrivals = button('New lines', function () { draw(v, true); });
+    v.arrivals.hidden = true;
+    v.truncated = element('p', 'wire-truncated', 'Showing the latest 500 lines. Earlier lines were omitted.');
+    v.truncated.hidden = true;
+    v.scroller = element('div', 'wire-scroll');
+    v.scroller.tabIndex = 0;
+    v.scroller.setAttribute('role', 'region');
+    v.scroller.setAttribute('aria-label', 'Mesh news');
+    v.list = element('ol', 'wire-list');
+    v.scroller.appendChild(v.list);
+    v.credit = element('small', 'wire-credit');
+    v.announcement = element('div', 'sr-only');
+    v.announcement.setAttribute('aria-live', 'polite');
+    buildControls(v);
+    syncControls(v);
+    var actions = element('div', 'wire-actions');
+    actions.append(v.status, v.retry, v.longer, v.arrivals);
+    page.append(title, v.controls, actions, v.truncated, v.scroller, v.credit, v.announcement);
+    app.replaceChildren(page);
+
+    v.reconnect = function () { v.hasHistory = false; load(v, false); };
+    v.offline = function () {
+      stopTimer(v);
+      if (v.request) v.request.abort();
+      if (v.started && v.enabled !== false) fail(v, true);
+    };
+    v.visibility = function () {
+      if (document.hidden) {
+        stopTimer(v);
+        v.scroller.classList.add('wire-revalidating');
+        setText(v.announcement, '');
+        if (v.request) v.request.abort();
+      } else {
+        v.hasHistory = false;
+        load(v, true);
+      }
+    };
+    v.pageshow = function (event) { if (event.persisted) v.visibility(); };
+    document.addEventListener('visibilitychange', v.visibility);
+    root.addEventListener('corescope:ws-open', v.reconnect);
+    root.addEventListener('online', v.reconnect);
+    root.addEventListener('offline', v.offline);
+    root.addEventListener('pageshow', v.pageshow);
+    Promise.resolve(root.MeshConfigReady).then(function () {
+      if (mount !== v) return;
+      v.started = true;
+      v.hasDagi = root.MC_DAGI === true;
+      if (root.MC_WIRE_ENABLED === false) { settle(v, { enabled: false }); return; }
+      if (!v.hasDagi && v.state.kommune) { v.state.kommune = ''; writeState(v); syncControls(v); }
+      load(v, false);
+    });
+  }
+
+  function destroy() {
+    var v = mount;
+    mount = null;
+    if (!v) return;
+    stopTimer(v);
+    if (v.request) v.request.abort();
+    document.removeEventListener('visibilitychange', v.visibility);
+    root.removeEventListener('corescope:ws-open', v.reconnect);
+    root.removeEventListener('online', v.reconnect);
+    root.removeEventListener('offline', v.offline);
+    root.removeEventListener('pageshow', v.pageshow);
+  }
+
+  if (typeof registerPage === 'function') registerPage('wire', {
+    init: init,
+    destroy: destroy,
+    update: function () { if (!mount) return false; useState(mount, parseState(root.location.hash), true); return true; },
+  });
+  if (typeof module !== 'undefined') module.exports = { parseState: parseState, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot };
+})(typeof window !== 'undefined' ? window : null);

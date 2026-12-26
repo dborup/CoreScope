@@ -1635,6 +1635,7 @@ registerPage('tools-landing', {
             '<a href="#/tools/new-nodes" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-rocket"/></svg> New Nodes</h3><p>Nodes seen on the mesh for the very first time, newest first, with their area.</p></a>' +
             '<a href="#/tools/node-changes" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-pulse"/></svg> Node Changes</h3><p>Audit log of role/name/position changes and nodes returning after being pruned for inactivity.</p></a>' +
             '<a href="#/tools/network-digest" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Network Digest</h3><p>Rolling-window summary of New Nodes and Node Changes activity -- what happened lately, at a glance.</p></a>' +
+            '<a href="#/wire" class="tools-card" data-wire-card hidden><h3>MeshView Wire</h3><p>Live news about infrastructure nodes.</p></a>' +
           '</div>' +
         '</div>' +
         '<div class="tools-section">' +
@@ -1667,6 +1668,12 @@ registerPage('tools-landing', {
     if (ownersCard && window.Account && window.Account.isOn) {
       window.Account.isOn().then(function (on) { if (on && ownersCard.isConnected) ownersCard.hidden = false; });
     }
+    var wireCard = container.querySelector('[data-wire-card]');
+    Promise.resolve(window.MeshConfigReady).then(function () {
+      if (!wireCard || !wireCard.isConnected) return;
+      if (window.MC_WIRE_ENABLED === true) wireCard.hidden = false;
+      else wireCard.remove();
+    });
   },
   destroy: function () {}
 });
@@ -1795,7 +1802,7 @@ function navigate() {
 
   // Update nav active state
   document.querySelectorAll('.nav-link[data-route]').forEach(el => {
-    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'node-owners-tool' || basePage === 'tools-landing')));
+    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'wire' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'node-owners-tool' || basePage === 'tools-landing')));
   });
   // Update "More" button to show active state if a low-priority page is selected
   var moreBtn = document.getElementById('navMoreBtn');
@@ -1827,7 +1834,8 @@ function navigate() {
   // #1039 M1: not for Home's ?postnr=, which is its own "Find your area"
   // lookup: it never sets (or saves) the site-wide filter. Home's other
   // DAGI params (?kommune=, …) still do.
-  if (window.DagiFilter) DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined);
+  // Wire owns its kommune filter and must not change the site-wide choice.
+  if (window.DagiFilter && basePage !== 'wire') DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined);
 
   // #1572 — defensive: ensure body.live-fullscreen is cleared whenever
   // we navigate to a non-live route. Live page's destroy() also clears
@@ -1841,7 +1849,7 @@ function navigate() {
 
   const app = document.getElementById('app');
   // Pages with fixed-height containers (maps, virtual-scroll, split-panels)
-  const fixedPages = { packets: 1, nodes: 1, map: 1, regions: 1, live: 1, channels: 1, 'audio-lab': 1 };
+  const fixedPages = { packets: 1, nodes: 1, map: 1, regions: 1, live: 1, wire: 1, channels: 1, 'audio-lab': 1 };
   app.classList.toggle('app-fixed', basePage in fixedPages);
 
   // Issue #1369: ?embed=1 chrome suppression for cross-domain iframe embeds.
