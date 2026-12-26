@@ -94,7 +94,11 @@ func (s *Server) getNeighborGraph() *NeighborGraph {
 	if g := s.neighborGraph.Load(); g != nil {
 		return g // a concurrent initial request or recomputer built it
 	}
+	loaded := s.store == nil || s.store.startupLoaded()
 	g := s.buildNeighborGraph(in)
+	if !loaded {
+		g.markPartial()
+	}
 	s.neighborGraph.Store(g)
 	return g
 }
@@ -112,7 +116,25 @@ func (s *Server) rebuildNeighborGraph() {
 	in := s.readNeighborBuildInputs()
 	s.neighborBuildMu.Lock()
 	defer s.neighborBuildMu.Unlock()
-	s.neighborGraph.Store(s.buildNeighborGraph(in))
+	loaded := s.store.startupLoaded() // at the start: a build that began on part of the data is partial
+	g := s.buildNeighborGraph(in)
+	if !loaded {
+		g.markPartial()
+	}
+	s.neighborGraph.Store(g)
+}
+
+func (g *NeighborGraph) isPartial() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.partial
+}
+
+// markPartial says the graph was built before the startup load ended.
+func (g *NeighborGraph) markPartial() {
+	g.mu.Lock()
+	g.partial = true
+	g.mu.Unlock()
 }
 
 // neighborBuildInputs is the part of a graph build that may query SQL: the

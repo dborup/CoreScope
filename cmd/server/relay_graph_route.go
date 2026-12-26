@@ -119,12 +119,14 @@ func (s *PacketStore) copyObserverRelayObs(id string, since time.Time) (out []re
 	return out, known
 }
 
-// relayResolver is the propagation index's resolver (one naming of hops for
-// both views), checked for freshness by propResolverFor: the index's
-// resolver as is when the node snapshot, hidden keys and visibility are
-// unchanged, else a new one. It reads no SQL (the inactive roster is the
-// one the ingest paths refreshed) and never holds s.mu; nil without a
-// usable node snapshot.
+// relayResolver names the hops of the packets in memory, for the relay
+// graphs and the area traffic walk. It is the propagation index's resolver
+// except that archived nodes too old to have relayed those packets, and
+// archived nodes that never relay, do not block the prefix of another node
+// (#1811). Cached: a new one only when the node snapshot, hidden keys,
+// visibility or the cutoff's day changed. It reads no SQL (the inactive
+// roster is the one the ingest paths refreshed); nil without a usable node
+// snapshot. The caller holds neither s.mu nor prop.mu.
 func (s *PacketStore) relayResolver() *propResolver {
 	ix := s.prop
 	if ix == nil {
@@ -134,9 +136,15 @@ func (s *PacketStore) relayResolver() *propResolver {
 	if !ok {
 		return nil
 	}
+	var oldest time.Time
+	s.mu.RLock()
+	if len(s.packets) > 0 { // sorted by FirstSeen
+		oldest, _ = parseAnyRFC3339(s.packets[0].FirstSeen)
+	}
+	s.mu.RUnlock()
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	return s.propResolverFor(pm.propNodes(nodes))
+	return s.propResolverYielding(pm.propNodes(nodes), propYieldCutoff(s.propNow(), oldest))
 }
 
 // observerRelayAnchor reports whether observer id is known (it has

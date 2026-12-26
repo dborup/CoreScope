@@ -88,7 +88,13 @@ async function api(base, url) {
 
 async function apiShape(base) {
   await step('the cuts endpoint lists Guldborgsund\'s one cut and Bornholm as a separate network', async () => {
-    const k = await api(base, '/api/analytics/dagi-links/cuts?layer=kommune');
+    // #1813: pending until the server has read every packet and walked them.
+    let k = await api(base, '/api/analytics/dagi-links/cuts?layer=kommune');
+    for (let i = 0; k.pending && i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      k = await api(base, '/api/analytics/dagi-links/cuts?layer=kommune');
+    }
+    assert.ok(!k.pending, 'the cuts are still pending after a minute');
     assert.equal(k.layer, 'kommune');
     assert.deepEqual(k.areas.map((a) => a.area.code), [GULD]);
     const g = k.areas[0];

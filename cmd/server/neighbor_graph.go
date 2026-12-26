@@ -144,6 +144,7 @@ type NeighborGraph struct {
 	edges   map[edgeKey]*NeighborEdge
 	byNode  map[string][]*NeighborEdge // pubkey → edges involving this node
 	builtAt time.Time
+	partial bool                            // built before the startup load ended (#1813)
 	logFn   func(prefix, msg string) // optional structured logging callback
 
 	// RejectedEdgesGeoFar counts edges dropped at build time because both
