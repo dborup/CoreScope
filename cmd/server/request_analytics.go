@@ -47,8 +47,9 @@ type RequestSenderRow struct {
 
 // The row's probable name: given only when every pair named by the
 // #1335 rule names this one key, and those pairs' requests are at least
-// repeaterRequestStats.nameMinSharePercent of the row's (#1765). It holds
-// only for those pairs' receivers and requests, never for the whole row.
+// repeaterRequestStats.nameMinSharePercent of its worst-case total
+// (#1765/#1772). It holds only for those pairs' receivers and requests,
+// never for the whole row.
 type RequestSenderName struct {
 	RequesterIdentity
 	Receivers int    `json:"receivers"`
@@ -153,9 +154,6 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, vis r
 	for dest := range p.totals {
 		out.Incomplete = out.Incomplete || p.totals[dest].incomplete
 	}
-	// An incomplete denominator can inflate the share of named requests.
-	// A zero threshold does not use it, and pair names have their own rules.
-	allowRowName := !out.Incomplete || cfg.NameMinSharePercent == 0
 	var top []int
 	// A receiver row stays whoever holds the prefix; only who is listed
 	// for it follows the visibility.
@@ -194,20 +192,17 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, vis r
 		}
 		for _, rank := range v.top {
 			n := pairName(rank, rank.src)
-			if allowRowName {
-				claim(rank, n)
-			}
+			claim(rank, n)
 			row.TopReceivers = append(row.TopReceivers, RequestTopReceiver{Prefix: hex.EncodeToString([]byte{rank.src}), Requests: rank.requests, RequestPrefixNodes: nodes(rank.src), RequestPairName: n})
 		}
-		if allowRowName {
-			for _, rank := range v.keyed {
-				claim(rank, pairName(rank, rank.src))
-			}
-			// #1765: only when those pairs carry enough of the row. Each
-			// listed receiver still shows the name it gives.
-			if single && name.Pubkey != "" && requestNameShareEnough(name.Requests, row.Requests, cfg.NameMinSharePercent) {
-				row.Name = &name
-			}
+		for _, rank := range v.keyed {
+			claim(rank, pairName(rank, rank.src))
+		}
+		// #1772: require the share even if every request this sender could
+		// have sent without a retained pair belongs in its total. The public
+		// counts and each listed receiver's name are unchanged.
+		if single && name.Pubkey != "" && requestNameShareEnough(name.Requests, uint64(row.Requests)+v.missingRequests, cfg.NameMinSharePercent) {
+			row.Name = &name
 		}
 		out.Senders.Rows = append(out.Senders.Rows, row)
 	}
@@ -241,8 +236,9 @@ func requestRoleRank(role string) int {
 }
 
 // requestNameShareEnough reports whether named requests are at least
-// percent of total (#1765), exactly at the limit included. In uint64 a
-// uint32 times 100 cannot overflow, and no division can round.
-func requestNameShareEnough(named, total uint32, percent int) bool {
-	return uint64(named)*100 >= uint64(percent)*uint64(total)
+// percent of total (#1765), exactly at the limit included. The total
+// includes up to 256 receivers' missing uint32 counts (#1772), so use
+// uint64 throughout the comparison and do not round by dividing.
+func requestNameShareEnough(named uint32, total uint64, percent int) bool {
+	return uint64(named)*100 >= uint64(percent)*total
 }

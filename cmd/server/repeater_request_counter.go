@@ -456,6 +456,8 @@ func (v *destinationTotals) distinct() int {
 type senderSummary struct {
 	requestCounts
 	receivers int
+	// Upper bound on this sender's requests whose pairs did not fit (#1772).
+	missingRequests uint64
 	// The sender's requestSenderReceivers busiest receivers, and the other
 	// pairs that reach the naming rate and have a login to name them by.
 	// src is the receiver here.
@@ -583,8 +585,10 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 		k := uint16(login.sender[0])<<8 | uint16(login.dest)
 		logged[k>>6] |= 1 << (k & 63)
 	}
+	var pairRequests [256]uint64
 	for k, v := range pairs {
 		sum := &result[byte(k)]
+		pairRequests[byte(k)] += uint64(v.requests)
 		sum.top = append(sum.top, rankedRequester{src: byte(k >> 8), requestCounts: v.requestCounts, firstRequest: v.firstRequest, timingKnown: v.timingKnown})
 		from := &senders[byte(k>>8)]
 		from.add(v.requestCounts)
@@ -608,6 +612,18 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 	}
 	for i := range result {
 		sum := &result[i]
+		// Receiver totals count requests even when their pair did not fit;
+		// sum every retained pair, not just the top ten shown. Any missing
+		// request could belong to any sender heard at this receiver.
+		if total := uint64(sum.requests); total > pairRequests[i] {
+			missing := total - pairRequests[i]
+			for word, sources := range sum.sources {
+				for sources != 0 {
+					senders[word*64+bits.TrailingZeros64(sources)].missingRequests += missing
+					sources &= sources - 1
+				}
+			}
+		}
 		slices.SortFunc(sum.top, rankedOrder)
 		if len(sum.top) > requesterLimit {
 			sum.top = slices.Clone(sum.top[:requesterLimit])

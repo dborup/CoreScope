@@ -55,9 +55,10 @@ func TestRequestNameShareConfig1765(t *testing.T) {
 // 290/1000*100 puts just below 29.
 func TestRequestNameShareEnough1765(t *testing.T) {
 	for _, tc := range []struct {
-		named, total uint32
-		percent      int
-		want         bool
+		named   uint32
+		total   uint64
+		percent int
+		want    bool
 	}{
 		{290, 1000, 29, true},
 		{289, 1000, 29, false},
@@ -69,6 +70,8 @@ func TestRequestNameShareEnough1765(t *testing.T) {
 		{149, 150, 100, false},
 		{math.MaxUint32, math.MaxUint32, 100, true},
 		{math.MaxUint32 - 1, math.MaxUint32, 100, false},
+		{math.MaxUint32, uint64(math.MaxUint32) + 1, 100, false},
+		{math.MaxUint32, uint64(math.MaxUint32) * 256, 1, false},
 		// Wrong if either product were kept in 32 bits.
 		{50_000_000, 100_000_000, 50, true},
 		{49_999_999, 100_000_000, 50, false},
@@ -108,26 +111,107 @@ func TestRequestNameShareLimit1765(t *testing.T) {
 	}
 }
 
-func TestRequestAnalyticsIncompleteShare1772(t *testing.T) {
+func TestRequestAnalyticsPairOverflow1772(t *testing.T) {
 	s, cfg, _, get := req1548Scenario(t)
 	c := s.store.exitHint
-	// An omitted pair anywhere can undercount the sender's denominator.
-	// Only the affected receiver loses its pair names, not receiver 11.
-	c.mu.Lock()
-	c.requestDropped[0x12] = exitHintFloorHour(eh1282Now.Unix())
-	c.mu.Unlock()
-	c.requests.Store(nil)
-	for _, percent := range []int{50, 0} {
-		req1765Share(cfg, percent)
-		a := req1548GET(t, get)
-		ef := req1548Sender(t, a, "ef")
-		if !a.Incomplete || (ef.Name != nil) != (percent == 0) {
-			t.Errorf("%d%%: incomplete=%t, sender row name=%+v", percent, a.Incomplete, ef.Name)
-		}
-		if len(ef.TopReceivers) != 2 || ef.TopReceivers[0].Prefix != "11" ||
-			ef.TopReceivers[0].Sender == nil || ef.TopReceivers[0].Sender.Pubkey != req1548OneSided {
-			t.Fatalf("%d%%: Asks most lost its independent pair attribution: %+v", percent, ef.TopReceivers)
-		}
+	at := eh1282Now.Add(-10 * time.Minute)
+	near, other := eh1282SynthID(0x73), eh1282SynthID(0x74)
+	for _, src := range []struct {
+		key            string
+		named, unnamed int
+	}{{near, 110, 105}, {other, 129, 43}} {
+		requestNode(t, s.db, src.key, "test sender", "companion")
+		req1548Login(c, src.key, "11", at.Add(-time.Minute))
+		req1548Send(c, src.key[:2], "11", src.named, at)
+		req1548Send(c, src.key[:2], "12", src.unnamed, at)
+	}
+	// 14 already has twelve retained pairs. Using its display top ten as
+	// the stored total would add three spurious requests to the bound.
+	req1548Send(c, "20", "15", 1, at)
+	b := &c.buckets[exitHintFloorHour(at.Unix())%int64(len(c.buckets))]
+	for i := range exitHintMaxReqPairs - len(b.req) {
+		req1548Send(c, fmt.Sprintf("%02x", i%64), fmt.Sprintf("%02x", 0x50+i/64), 1, at)
+	}
+	if got := len(b.req); got != exitHintMaxReqPairs {
+		t.Fatalf("pair table has %d entries, not the cap %d", got, exitHintMaxReqPairs)
+	}
+	// Both senders could have made every omitted request at 14 and 15,
+	// since the receiver's sources track even the refused pairs. 74 asked
+	// neither receiver, so its denominator does not grow.
+	req1548Send(c, "ef", "14", 4, at)
+	req1548Send(c, "73", "14", 2, at)
+	req1548Send(c, "ef", "15", 1, at)
+	req1548Send(c, "73", "15", 3, at)
+	if len(b.req) != exitHintMaxReqPairs || !b.totals[0x14].incomplete || !b.totals[0x15].incomplete {
+		t.Fatal("the cap must refuse the new pairs but still mark their receivers incomplete")
+	}
+	for _, test := range []struct {
+		percent  int
+		nameRows [3]bool
+	}{
+		{0, [3]bool{true, true, true}},
+		{50, [3]bool{true, false, true}},
+		{75, [3]bool{true, false, true}}, // ef: 120/(150+10); 74: 129/172
+		{76, [3]bool{false, false, false}},
+	} {
+		t.Run(fmt.Sprintf("%d%%", test.percent), func(t *testing.T) {
+			req1765Share(cfg, test.percent)
+			a := req1548GET(t, get)
+			if !a.Incomplete || req1548Receiver(t, a, "14").Requests != 84 || req1548Receiver(t, a, "15").Requests != 5 {
+				t.Fatal("the receiver totals must include the refused requests")
+			}
+			for i, sender := range []struct {
+				key          string
+				known, named uint32
+			}{{req1548OneSided, 150, 120}, {near, 215, 110}, {other, 172, 129}} {
+				row := req1548Sender(t, a, sender.key[:2])
+				if row.Requests != sender.known || row.Receivers != 2 {
+					t.Errorf("%s: public totals must not include the upper bound: %+v", row.Prefix, row)
+				}
+				if (row.Name != nil) != test.nameRows[i] || row.Name != nil && row.Name.Requests != sender.named {
+					t.Errorf("%s: name %+v, want present=%t with %d requests", row.Prefix, row.Name, test.nameRows[i], sender.named)
+				}
+				if len(row.TopReceivers) != 2 || row.TopReceivers[0].Prefix != "11" ||
+					row.TopReceivers[0].Sender == nil || row.TopReceivers[0].Sender.Pubkey != sender.key || row.TopReceivers[1].Sender != nil {
+					t.Errorf("%s: individual pair names changed: %+v", row.Prefix, row.TopReceivers)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestAnalyticsNonPairIncomplete1772(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		feed func(c *exitHintCounter)
+	}{
+		{"login cap", func(c *exitHintCounter) {
+			for i := range exitHintMaxAnonSenders {
+				req1548Login(c, eh1282SynthID(i), "12", eh1282Now.Add(-20*time.Minute))
+			}
+		}},
+		{"timestamp refusal", func(c *exitHintCounter) {
+			req1548Send(c, "ef", "12", 1, eh1282Now.Add(2*time.Hour))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, cfg, _, get := req1548Scenario(t)
+			test.feed(s.store.exitHint)
+			req1765Share(cfg, 80)
+			a := req1548GET(t, get)
+			if !a.Incomplete || req1548Receiver(t, a, "12").Requests != 280 {
+				t.Fatal("incompleteness must not change the stored request totals")
+			}
+			ef := req1548Sender(t, a, "ef")
+			if ef.Name == nil || ef.Name.Pubkey != req1548OneSided || ef.Name.Requests != 120 || ef.Requests != 150 {
+				t.Errorf("ef must still qualify at exactly 80%%: %+v", ef)
+			}
+			ab := req1548Sender(t, a, "ab")
+			if len(ab.TopReceivers) != 2 || ab.TopReceivers[0].Prefix != "11" || ab.TopReceivers[0].Sender == nil ||
+				ab.TopReceivers[1].Prefix != "12" || ab.TopReceivers[1].Sender != nil || ab.TopReceivers[1].SenderCandidates != nil {
+				t.Errorf("only the affected receiver should withhold its pair name: %+v", ab.TopReceivers)
+			}
+		})
 	}
 }
 
