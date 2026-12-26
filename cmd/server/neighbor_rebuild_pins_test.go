@@ -54,7 +54,7 @@ func TestRunNeighborGraphLoopRebuildPattern(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			runNeighborGraphLoop(ticks, stop, c.every, func(rebuild bool) { got <- rebuild })
+			runNeighborGraphLoop(ticks, nil, stop, c.every, func(rebuild bool) { got <- rebuild })
 		}()
 		for range c.want {
 			ticks <- time.Now()

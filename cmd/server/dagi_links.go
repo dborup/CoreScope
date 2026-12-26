@@ -170,6 +170,7 @@ type AreaLinkIsolated struct {
 
 // areaLink is one link of the filtered edge set: both ends placed
 // repeaters, A < B (lowercase pubkeys), with their feature index per layer.
+// In the cuts' network an end may be abroad: index -1 in every layer (#1813).
 type areaLink struct {
 	A, B  string
 	Heard int
@@ -186,6 +187,9 @@ type areaLinkInput struct {
 	hours   int
 	builtAt time.Time
 	traffic *areaTrafficSnapshot // #1036 M3; nil before the first walk
+	// cutsPending: the graph or the traffic walk does not cover the whole
+	// store yet, so no cut is reported (#1813).
+	cutsPending bool
 }
 
 // areaLinksSnapshot is one build; never changed after.
@@ -216,7 +220,7 @@ type areaLinksLayer struct {
 
 // filterAreaLinks applies the rules to every edge: the placed links (sorted),
 // the doubtful ones, the totals and the names of the nodes on either.
-func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful []areaLink, tot AreaLinkTotals, names map[string]string) {
+func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful, abroad []areaLink, tot AreaLinkTotals, names map[string]string) {
 	byKey := make(map[string]*nodeInfo, len(in.nodes))
 	for i := range in.nodes {
 		byKey[strings.ToLower(in.nodes[i].PublicKey)] = &in.nodes[i]
@@ -254,12 +258,13 @@ func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful []are
 		}
 		if !placedEverywhere(pa.at) || !placedEverywhere(pb.at) {
 			tot.Abroad++
+			if l := newAreaLink(a, b, e.Count, pa, pb); l.Km <= opt.MaxKm {
+				names[a], names[b] = na.Name, nb.Name
+				abroad = append(abroad, l)
+			}
 			continue
 		}
-		if a > b {
-			a, b, na, nb, pa, pb = b, a, nb, na, pb, pa
-		}
-		l := areaLink{A: a, B: b, Heard: e.Count, Km: haversineKm(pa.lat, pa.lon, pb.lat, pb.lon), At: [2][dagiLayerCount]int32{pa.at, pb.at}}
+		l := newAreaLink(a, b, e.Count, pa, pb)
 		names[a], names[b] = na.Name, nb.Name
 		if l.Km > opt.MaxKm {
 			tot.Doubtful++
@@ -276,7 +281,24 @@ func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful []are
 		}
 		return lessLink(doubtful[i], doubtful[j])
 	})
-	return placed, doubtful, tot, names
+	return placed, doubtful, abroad, tot, names
+}
+
+// newAreaLink is the link between repeaters a and b (lower case, any order)
+// at pa and pb. An end that is not in an area of every layer is in none.
+func newAreaLink(a, b string, heard int, pa, pb dagiNodePlace) areaLink {
+	if a > b {
+		a, b, pa, pb = b, a, pb, pa
+	}
+	at := [2][dagiLayerCount]int32{pa.at, pb.at}
+	for i := range at {
+		if !placedEverywhere(at[i]) {
+			for l := range at[i] {
+				at[i][l] = -1
+			}
+		}
+	}
+	return areaLink{A: a, B: b, Heard: heard, Km: haversineKm(pa.lat, pa.lon, pb.lat, pb.lon), At: at}
 }
 
 func lessLink(x, y areaLink) bool {
@@ -305,7 +327,7 @@ func placedEverywhere(at [dagiLayerCount]int32) bool {
 
 // buildAreaLinks is one build: the filter, then every layer's answer.
 func buildAreaLinks(in areaLinkInput, opt areaLinkOpts) *areaLinksSnapshot {
-	placed, doubtful, tot, names := filterAreaLinks(in, opt)
+	placed, doubtful, abroad, tot, names := filterAreaLinks(in, opt)
 	snap := &areaLinksSnapshot{dagi: in.dagi, edges: placed, traffic: in.traffic}
 	builtAt := in.builtAt
 	if builtAt.IsZero() {
@@ -317,7 +339,12 @@ func buildAreaLinks(in areaLinkInput, opt areaLinkOpts) *areaLinksSnapshot {
 		Rules:   AreaLinkRules{MinHeard: opt.MinHeard, MaxKm: opt.MaxKm, Roles: []string{areaLinkRole}},
 		Totals:  tot,
 	}
-	cuts, cutGraph := buildAreaCuts(in.dagi.idx, placed, names)
+	var cutLinks []areaLink // none while pending: no cut, no network
+	fromRoutes := 0
+	if !in.cutsPending {
+		cutLinks, fromRoutes = addRouteLinks(append(abroad, placed...), in, opt, names)
+	}
+	cuts, cutGraph := buildAreaCuts(in.dagi.idx, cutLinks, names)
 	snap.cutGraph = cutGraph
 	tm := newAreaTrafficMerge(in)
 	for _, l := range areaLinkLayers {
@@ -326,6 +353,7 @@ func buildAreaLinks(in areaLinkInput, opt areaLinkOpts) *areaLinksSnapshot {
 		ll.json = encodeJSONBytes(ll.resp)
 		c := cuts[l]
 		c.BuiltAt, c.Hours, c.Totals = base.BuiltAt, base.Hours, base.Totals
+		c.RouteLinks, c.Pending = fromRoutes, in.cutsPending
 		c.Rules = AreaCutRules{AreaLinkRules: base.Rules, MinCutOff: areaCutMinCutOff}
 		ll.cuts, ll.cutsJSON = c, encodeJSONBytes(c)
 		snap.layers[l] = ll
@@ -587,6 +615,7 @@ func (s *Server) areaLinks() *areaLinksSnapshot {
 	}
 	g.mu.RLock()
 	in.builtAt = g.builtAt
+	in.cutsPending = g.partial || traffic == nil
 	g.mu.RUnlock()
 	snap := buildAreaLinks(in, defaultAreaLinkOpts())
 	snap.graph, snap.gen, snap.keyEpoch = g, gen, epoch

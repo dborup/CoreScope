@@ -291,7 +291,7 @@ test('the caveat names few observers, the thresholds and the links left out (hid
   const none = T.cutsCaveat(cutsAnswer(), false);
   assert(none.indexOf(T.FEW_OBSERVERS_NONE) >= 0 && !/look critical/.test(none), none);
   assert(/fewer than 5 times or longer than 120 km/.test(s), s);
-  assert(/Left out on the whole site: 6 links that could not be placed and 2 links with a hidden repeater\. Any of them may be a second path\./.test(s), s);
+  assert(/Left out on the whole site: 5 links that could not be placed and 2 links with a hidden repeater\. Any of them may be a second path\./.test(s), s);
   assert(!/will|fail/i.test(s), s);
   const clean = T.cutsCaveat(cutsAnswer({ totals: { withheld: 0 } }), true);
   assert(!/Left out/.test(clean), clean);
@@ -307,6 +307,23 @@ test('no cut listed and no separate network: the caveat names no second path, as
     assert(!/second path/.test(s), s);
     assert(/Left out on the whole site: .*\. Any of them may change what is shown here\.$/.test(s), s);
   }
+});
+
+test('#1813: a repeater abroad that an area depends on says it is outside Denmark', () => {
+  const r = cutsAnswer(), e = r.areas[0];
+  const abroad = Object.assign({}, e.cuts[0], { repeater: { pubkey: PKS, name: 'SE-HEL', area: { code: '', name: '' } } });
+  assert(/ It is outside Denmark\./.test(T.dependsText(abroad, e, GULD.code, 'Guldborgsund', 'the last 7 days')));
+  assert(!/outside Denmark/.test(T.dependsText(e.cuts[0], e, GULD.code, 'Guldborgsund', 'the last 7 days')));
+});
+
+test('#1813: a pending cuts answer says so and claims nothing', async () => {
+  const r = cutsAnswer({ pending: true, areas: [{ area: GULD, repeaters: 0, separate: 0, cuts: [] }], repeaters: 0, mainRepeaters: 0 });
+  const fetch = (url) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(/\/cuts\?/.test(url) ? r : answer({ area: GULD, pairs: [] })) });
+  const c = L.areaCard({ doc: makeDoc(), fetch: fetch, layer: 'kommune', code: '0376', name: 'Guldborgsund' });
+  await c.load();
+  const dep = byClass(c.el, 'analytics-dagi-cuts')[0];
+  assert(textOf(dep).indexOf(T.CUTS_PENDING) >= 0, textOf(dep));
+  assert(!/no single repeater|has a counted link|few observers/i.test(textOf(dep)), textOf(dep));
 });
 
 test('more than four areas, and more cuts than listed, are counted in words', async () => {

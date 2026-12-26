@@ -642,7 +642,7 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 - Buttons above the rows pick **All** pairs, **Links only** (links, no traffic) or **Traffic only** (traffic, no counted link) (`pairs=links-only` or `pairs=traffic-only` in the link).
 - Only links between two repeaters with their own position count, heard at least 5 times and at most 120 km apart. Longer ones are listed as unlikely, and never counted.
 - A picked kommune, landsdel or region gets a **Links to neighbouring kommuner** card (or landsdele, or regioner) under its overview.
-- Under **Depends on**, that card lists the critical repeaters: those that every counted link from 3 or more other repeaters went through. With few observers near, a second path may exist that nobody heard.
+- Under **Depends on**, that card lists the critical repeaters: those that every counted link from 3 or more other repeaters went through. A counted link here is also two repeaters next to each other in the routes of at least 5 packets. With few observers near, a second path may exist that nobody heard.
 
 Notes under the table say how many nodes have no position, or are outside Denmark, and so count in no area. Postcodes have no density, because most are too small for a fair number.
 

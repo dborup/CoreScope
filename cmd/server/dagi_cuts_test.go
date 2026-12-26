@@ -328,7 +328,8 @@ func TestAreaCutsEmpty(t *testing.T) {
 // --- the endpoint -------------------------------------------------------
 
 func TestAreaCutsEndpoint(t *testing.T) {
-	_, router := newAreaLinksServer(t, dagiSeedConfig())
+	srv, router := newAreaLinksServer(t, dagiSeedConfig())
+	readyCuts(t, srv)
 	var resp AreaCutsResponse
 	dagiGetJSON(t, router, "/api/analytics/dagi-links/cuts", &resp)
 	// The seed: Aarhus N – Aarhus C – Odense, a chain of 3 (no cut of 3).
@@ -365,7 +366,8 @@ func TestAreaCutsEndpointDagiOff(t *testing.T) {
 // A blacklist change is never served from the older build.
 func TestAreaCutsEndpointFollowsBlacklist(t *testing.T) {
 	cfg := dagiSeedConfig()
-	_, router := newAreaLinksServer(t, cfg)
+	srv, router := newAreaLinksServer(t, cfg)
+	readyCuts(t, srv)
 	var before AreaCutsResponse
 	dagiGetJSON(t, router, "/api/analytics/dagi-links/cuts", &before)
 	cfg.SetNodeBlacklist(append(append([]string(nil), cfg.NodeBlacklist...), pkDagi("5")))
@@ -382,6 +384,7 @@ func TestAreaCutsEndpointFollowsBlacklist(t *testing.T) {
 // The graph tick builds the cuts with the links.
 func TestAreaCutsBuiltOnGraphTick(t *testing.T) {
 	srv, _ := newAreaLinksServer(t, dagiSeedConfig())
+	readyCuts(t, srv)
 	g := srv.neighborGraph.Load()
 	srv.buildGraphFn = func() *NeighborGraph { return g }
 	srv.recomputeNeighborGraphCacheTick(true)
@@ -443,7 +446,7 @@ func acChain(t testing.TB, n int) areaLinkInput {
 }
 
 func benchAreaCuts(b *testing.B, in areaLinkInput) {
-	placed, _, _, names := filterAreaLinks(in, defaultAreaLinkOpts())
+	placed, _, _, _, names := filterAreaLinks(in, defaultAreaLinkOpts())
 	b.ReportMetric(float64(len(placed)), "placed")
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -480,7 +483,7 @@ func TestAreaCutsBuildBudget(t *testing.T) {
 	}
 	for _, e := range []int{48750, 16840} {
 		in := acSynthetic(t, 16840, e)
-		placed, _, _, names := filterAreaLinks(in, defaultAreaLinkOpts())
+		placed, _, _, _, names := filterAreaLinks(in, defaultAreaLinkOpts())
 		best := time.Hour
 		var c [dagiLayerCount]AreaCutsResponse
 		for i := 0; i < 5; i++ {

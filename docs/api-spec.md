@@ -3871,7 +3871,13 @@ Single points of failure per area: the repeaters whose removal cuts at least
 `rules.minCutOff` of the area's repeaters off the largest radio network, and
 the separate networks. It uses the placed links of
 [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links) with the same rules
-and the same parameters (`layer`, `area`). A link that is heard less often,
+and the same parameters (`layer`, `area`), and the routes in the packets
+(#1813): two repeaters next to each other in the path of at least
+`rules.minHeard` flood packets, both placed and at most `rules.maxKm` apart. The
+15-minute traffic walk counts them. Repeaters abroad with a position are in the
+network too, as a way around; no count includes them, and a critical one has an
+empty `area`. After a restart the answer is `pending`, with
+nothing listed, until the graph and that walk cover every packet in memory. A link that is heard less often,
 longer, unplaced, hidden or not seen may still be a second path.
 
 ### Response `200`
@@ -3886,6 +3892,8 @@ longer, unplaced, hidden or not seen may still be a second path.
   "totals": { /* as dagi-links */ },
   "repeaters": 120,          // repeaters with a placed link
   "mainRepeaters": 110,      // of them in the largest network
+  "routeLinks": 2100,        // links only the packets' routes showed; not in totals
+  "pending": true,           // only while not every packet is read (#1813)
   "areas": [                 // areas with a cut, by their largest cutOffHere, then code; with area=: that area
     {
       "area": { "code": string, "name": string },
@@ -4019,7 +4027,8 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
   from part of the data. `busiest` also needs the first traffic walk, which
   counts `passedOn`. `/api/config/client` carries `nodeBadges`, so a
   client asks nothing when the badges are off.
-- `depends`: cuts at least `minCutOff` repeaters off the main network.
+- `depends`: cuts at least `minCutOff` repeaters off the main network. None
+  while the cuts are `pending`.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link
   `#/analytics?tab=dagi-areas&<param>=<code>`.
 

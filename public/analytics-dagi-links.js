@@ -43,6 +43,9 @@
  * the card always says a repeater can look like this only because we have
  * few observers there, and how many links were left out (not placed,
  * hidden) that may be a second path. A hidden repeater is never named.
+ * #1813: a counted link is also two repeaters next to each other in the
+ * routes of 5 or more packets; until the site has read its packets after a
+ * restart the answer is pending and the card says so.
  *
  * #1037 M3: with station details on, each listed repeater also gets its
  * power class (cuts[].power, analytics-dagi-power.js) and the list a line
@@ -68,6 +71,7 @@
   var CUTS_API = API + '/cuts';
   var FAILED = 'Could not load the links between areas. Try again in a moment.';
   var CUTS_FAILED = 'Could not load which repeaters this area depends on. Try again in a moment.';
+  var CUTS_PENDING = 'Not ready yet: the site is still reading its packets after a restart. Try again in a few minutes.';
   var FEW_OBSERVERS = 'A repeater can look critical only because we have few observers there: a second path may exist that no observer heard.';
   var FEW_OBSERVERS_NONE = 'With few observers there, a link may exist that no observer heard.';
   var HEARD_HELP = 'Heard: how often we saw these two repeaters hear each other. Not the amount of traffic carried.';
@@ -288,7 +292,8 @@
     var from = here === all ? 'all ' + fmtInt(here) + ' repeaters' : fmtInt(here) + ' of the ' + plural(all, 'repeater', 'repeaters');
     var s = 'Every counted link from ' + from + ' in ' + nm + ' to the rest of the network went through it in ' + win + '.';
     var ra = c.repeater && c.repeater.area;
-    if (ra && ra.code && ra.code !== code) s += ' It is in ' + name(ra) + '.';
+    if (ra && !ra.code) s += ' It is outside Denmark.'; // #1813
+    else if (ra && ra.code !== code) s += ' It is in ' + name(ra) + '.';
     var areas = Array.isArray(c.areas) ? c.areas : [];
     if ((Number(c.cutOff) || 0) > here && areas.length) {
       var shown = areas.slice(0, 4).map(function (a) { return name(a.area) + ' ' + fmtInt(a.count); });
@@ -329,7 +334,7 @@
   function cutsCaveat(r, listed, e) {
     var rules = (r && r.rules) || {}, t = (r && r.totals) || {};
     var s = 'Links heard fewer than ' + fmtInt(rules.minHeard) + ' times or longer than ' + fmtInt(rules.maxKm) + ' km are not counted. ' + (listed ? FEW_OBSERVERS : FEW_OBSERVERS_NONE);
-    var unplaced = (Number(t.unpositioned) || 0) + (Number(t.abroad) || 0) + (Number(t.ambiguous) || 0), hidden = Number(t.withheld) || 0;
+    var unplaced = (Number(t.unpositioned) || 0) + (Number(t.ambiguous) || 0), hidden = Number(t.withheld) || 0;
     var parts = [];
     if (unplaced) parts.push(plural(unplaced, 'link', 'links') + ' that could not be placed');
     if (hidden) parts.push(plural(hidden, 'link', 'links') + ' with a hidden repeater');
@@ -358,6 +363,7 @@
     d.draw = function (r, o) {
       status.textContent = '';
       body.textContent = '';
+      if (r.pending === true) { status.textContent = CUTS_PENDING; return; } // #1813
       var win = windowText(r.hours);
       var e = (Array.isArray(r.areas) && r.areas[0]) || { repeaters: 0, separate: 0, cuts: [] };
       var nm = o.name || name(r.area) || o.code;
@@ -660,7 +666,7 @@
     windowText: windowText, // #1037 M3: the owner's hint says the same window
     _test: { windowText: windowText, pairSummary: pairSummary, notPlacedText: notPlacedText, isolatedText: isolatedText,
       regionLine: regionLine, rulesText: rulesText, HEARD_HELP: HEARD_HELP, AREA_NOTE: AREA_NOTE, FAILED: FAILED,
-      dependsText: dependsText, separateText: separateText, noCutText: noCutText, cutsCaveat: cutsCaveat, CUTS_FAILED: CUTS_FAILED, FEW_OBSERVERS: FEW_OBSERVERS, FEW_OBSERVERS_NONE: FEW_OBSERVERS_NONE,
+      dependsText: dependsText, separateText: separateText, noCutText: noCutText, cutsCaveat: cutsCaveat, CUTS_FAILED: CUTS_FAILED, CUTS_PENDING: CUTS_PENDING, FEW_OBSERVERS: FEW_OBSERVERS, FEW_OBSERVERS_NONE: FEW_OBSERVERS_NONE,
       packetsSummary: packetsSummary, pairKind: pairKind, filterPairs: filterPairs, trafficLines: trafficLines, trafficIntro: trafficIntro, placedText: placedText,
       parseFilter: parseFilter, pct: pct, PACKETS_HELP: PACKETS_HELP, NOT_COUNTED_YET: NOT_COUNTED_YET },
   };
