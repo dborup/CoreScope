@@ -144,7 +144,7 @@ async function main() {
 
     const A = await open({ width: 375, height: 560 }, true, 'light');
     await step('browser A (375x560, taps) turns the switch on, stars node 1 and opens the account page', async () => {
-      await A.page.goto(base + '/#/account', { waitUntil: 'domcontentloaded' });
+      await A.page.goto(base + '/#/account?tab=favorites', { waitUntil: 'domcontentloaded' }); // #1762: the Favorites row
       await A.page.waitForSelector('[data-testid="account-favorites"]');
       await A.press('[data-testid="account-sync-favorites-label"]');
       await A.press('[data-testid="account-confirm-yes"]');
@@ -160,7 +160,7 @@ async function main() {
       await waitFor('node 1 on the account', () => rows().includes(K1));
       await confirmed;
       const opened = A.accountRead();
-      await A.page.goto(base + '/#/account', { waitUntil: 'domcontentloaded' });
+      await A.page.goto(base + '/#/account?tab=favorites', { waitUntil: 'domcontentloaded' }); // #1762: the Favorites row
       await opened;
       await A.page.waitForFunction(() => /^1 \//.test(document.querySelector('[data-testid="account-fav-count"]')?.textContent || ''));
     });

@@ -117,6 +117,13 @@ type Server struct {
 	// #1036 M1: links between DAGI areas, built from the published graph
 	// (dagi_links.go).
 	areaLinksSnap atomic.Pointer[areaLinksSnapshot]
+	// areaTrafficSnap is the last traffic walk (#1036 M3, dagi_traffic.go).
+	areaTrafficSnap atomic.Pointer[areaTrafficSnapshot]
+	// #1780: the node badges' encoded answer and the builds it came from
+	// (node_badges.go).
+	nodeBadgesSnap atomic.Pointer[nodeBadgesCache]
+	nodeBadgesMu   sync.Mutex           // one build at a time: it steps hubHolders
+	hubHolders     map[string]hubHolder // the hub per kommune code, at most one each
 
 	// #2073 node-detail advert route breakdown, per pubkey
 	// (node_advert_routes_cache.go).
@@ -489,6 +496,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET")          // #1002 M2
 	r.HandleFunc("/api/analytics/dagi-links", s.handleAnalyticsDagiLinks).Methods("GET")          // #1036 M1
 	r.HandleFunc("/api/analytics/dagi-links/cuts", s.handleAnalyticsDagiCuts).Methods("GET")      // #1036 M2
+	r.HandleFunc("/api/analytics/node-badges", s.handleAnalyticsNodeBadges).Methods("GET")        // #1780 M1
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET")         // #1017 M7
 	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")             // #1114 M1
@@ -982,6 +990,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ExitNodeHint:        s.cfg.exitNodeHintConfig(),
 		ExitNodeHintSet:     s.cfg.exitNodeHintSet(),
 		Dagi:                s.dagiIndex() != nil,
+		NodeBadges:          s.dagiIndex() != nil && s.cfg.NodeBadgesEnabled(),
 		DagiGapLinks:        s.dagiGapLinks(),
 		ChannelSuggestions:  s.meshguide != nil,
 		GatewayTelemetry:    s.gatewayTelemetrySvc().enabled,
@@ -2713,6 +2722,14 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 			if len(info.TransportedScopesRecent) > 0 {
 				node["transported_scopes_recent"] = info.TransportedScopesRecent
 			}
+			// #1787: another repeater or room server with the same first
+			// key byte(s) that hears the same nodes, from the
+			// hash-collisions recomputer's index (one map read); hidden
+			// nodes and neighbours left out, the hidden rule read only for
+			// a node that has partners. Absent when there is none.
+			if pp := s.store.PrefixPartnersFor(pubkey, s.hiddenIdentities); len(pp) > 0 {
+				node["prefix_partners"] = pp
+			}
 			// #672 4-axis usefulness (see handleNodes for the field
 			// contract). traffic_share_score keeps the raw per-axis
 			// Traffic value (#1456); the composite uses the
@@ -3769,6 +3786,7 @@ func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request
 		"hourly":                  []HashSizeHourly{},
 		"topHops":                 []HashSizeHop{},
 		"multiByteNodes":          []MultiByteNode{},
+		"oneByteNodes":            []OneByteNode{},
 	})
 }
 

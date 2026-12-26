@@ -276,15 +276,31 @@ test('view: busiest repeaters link to their node page; a missing population is b
   const s = load();
   await s.DF.enabled();
   const a = resp('8000');
-  a.busiestRepeaters = [{ publicKey: 'E1039A01' + '0'.repeat(56), name: '<b>rep</b>', relayed: 12 }, { publicKey: 'ab', name: '', relayed: 1 }];
+  a.busiestRepeaters = [{ publicKey: 'E1039A01' + '0'.repeat(56), name: '<b>rep</b>', relayed: 30, passedOn: 1222 }, { publicKey: 'ab', name: '', relayed: 1, passedOn: 1 }];
   delete a.row.population;
   const v = s.HA.view(a, s.HA.resolve('8000', s.DF.entryFor), null);
+  // #1782: the number is passedOn.
   same(v.repeaters, [
-    { name: '<b>rep</b>', href: '#/nodes/' + 'E1039A01' + '0'.repeat(56), relayed: '12 relayed' },
-    { name: 'ab', href: '#/nodes/ab', relayed: '1 relayed' },
+    { name: '<b>rep</b>', href: '#/nodes/' + 'E1039A01' + '0'.repeat(56), count: '1,222 passed on' },
+    { name: 'ab', href: '#/nodes/ab', count: '1 passed on' },
   ]);
+  assert.strictEqual(v.repeatersPending, '');
+  assert.strictEqual(s.HA.TEXT.busiestTitle, 'Busiest repeaters (packets passed on, 24 h)');
+  assert.strictEqual(s.HA.TEXT.busiestNote, 'Only packets another repeater carried on count. Only routes that reached an observer are seen.');
   assert.strictEqual(v.population, '');
   assert.strictEqual(v.populationSource, null, 'no population, no population credit');
+});
+
+test('#1782 view: before the first traffic count the list is empty and says why', async () => {
+  const s = load();
+  await s.DF.enabled();
+  const a = resp('8000');
+  a.busiestRepeaters = [];
+  a.busiestPending = true;
+  const v = s.HA.view(a, s.HA.resolve('8000', s.DF.entryFor), null);
+  same(v.repeaters, []);
+  assert.strictEqual(v.repeatersPending, s.HA.TEXT.busiestPending);
+  assert.ok(/loaded its data/.test(v.repeatersPending) && !/15 minutes/.test(v.repeatersPending), v.repeatersPending);
 });
 
 /* ---------- links, share, hash, storage ---------- */

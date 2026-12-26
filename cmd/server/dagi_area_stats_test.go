@@ -325,6 +325,7 @@ func TestDagiAreaTraffic(t *testing.T) {
 	// time must leave it out.
 	w.addTx(dagiAreaWindow+time.Second, 3, both, n1002AarC)
 	w.addTx(time.Hour+30*time.Minute, 6, []obs1002{obsNamed(n1002KbhK)}, n1002AarN)
+	w.passRelays()
 	ov := w.overview("kommune=0751")
 	r := ov.Row
 	if r.Heard != 3 || r.Relayed != 4 {
@@ -382,6 +383,7 @@ func TestDagiAreaBusiestTopFive(t *testing.T) {
 			w.addTx(time.Duration(k+1)*time.Minute, 1, nil, n)
 		}
 	}
+	w.passRelays()
 	b := w.overview("kommune=0751").BusiestRepeaters
 	names := []string{}
 	for _, r := range b {
@@ -399,6 +401,7 @@ func TestDagiAreaBusiestTopFive(t *testing.T) {
 			w2.addTx(time.Duration(k+1)*time.Minute, 1, nil, n)
 		}
 	}
+	w2.passRelays()
 	if b := w2.overview("kommune=0751").BusiestRepeaters; len(b) != 5 || b[0].Name != "zzHidden Aarhus" || b[4].Name != "Aarhus stale" {
 		t.Errorf("top five %+v", b)
 	}
@@ -411,6 +414,7 @@ func TestDagiAreaBusiestTieBreak(t *testing.T) {
 		w.addTx(time.Minute, 1, nil, n)
 		w.addTx(2*time.Minute, 1, nil, n)
 	}
+	w.passRelays()
 	names := []string{}
 	for _, r := range w.overview("kommune=0751").BusiestRepeaters {
 		names = append(names, r.Name)
@@ -433,6 +437,7 @@ func TestDagiAreaHiddenIdentities(t *testing.T) {
 	w.addTx(time.Hour, 2, []obs1002{obsNamed(n1002Black), obsNamed(n1002Prefix), obsNamed(n1002ObsBlack)}, n1002Black, n1002Prefix, n1002ObsBlack)
 	// A visible Frederiksberg node whose observer name is hidden.
 	w.addTx(time.Hour, 2, []obs1002{{node: n1002ObsName, name: "zzHidden observer"}})
+	w.passRelays()
 	r := w.overview("kommune=0751").Row
 	if r.Heard != 0 || r.Relayed != 0 || r.Observers != 0 {
 		t.Errorf("Aarhus heard %d relayed %d observers %d, want 0: only hidden identities", r.Heard, r.Relayed, r.Observers)

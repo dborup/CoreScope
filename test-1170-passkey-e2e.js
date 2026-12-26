@@ -168,7 +168,8 @@ async function main() {
       await step(`${run.label}: signed in with the companion, "Login methods" lists its on-air code`, async () => {
         await page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
         await signInSigned(api, me);
-        await page.goto(base + '/#/account', { waitUntil: 'domcontentloaded' });
+        // #1762: Login methods sit in the Sign-in row; its link opens it.
+        await page.goto(base + '/#/account?tab=signin', { waitUntil: 'domcontentloaded' });
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector('[data-testid="account-login-methods"]');
         const code = await page.locator('[data-testid="account-method-code"]').textContent();

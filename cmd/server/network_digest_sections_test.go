@@ -415,6 +415,7 @@ func newWorldM2(t *testing.T, cfg *Config) *world1002 {
 			w.addTx(time.Hour, 2, nil, relay)
 		}
 	}
+	w.passRelays()
 	return w
 }
 
@@ -428,7 +429,7 @@ func (w *world1002) digest(q string) NetworkDigest {
 func repeaterNames(list []DagiAreaRepeater) []string {
 	out := []string{}
 	for _, r := range list {
-		out = append(out, fmt.Sprintf("%s %d", r.Name, r.Relayed))
+		out = append(out, fmt.Sprintf("%s %d", r.Name, r.PassedOn))
 	}
 	return out
 }
@@ -541,6 +542,7 @@ func TestDagiAreaNationalBusiestTopFive(t *testing.T) {
 			w.addTx(time.Hour, 1, nil, relay)
 		}
 	}
+	w.passRelays()
 	st := w.store.GetDagiAreaStats()
 	if got := repeaterNames(st.busiest); !reflect.DeepEqual(got, []string{"No GPS 7", "Flensburg 6", "Christiansø 5", "Hvide Sande 4", "Kbh K 3"}) {
 		t.Errorf("national: %v", got)
@@ -556,6 +558,7 @@ func TestDagiAreaNationalBusiestTopFive(t *testing.T) {
 	w2 := newWorld1002(t, cfg)
 	w2.addTx(time.Hour, 1, nil, n1002NoGPS)
 	w2.addTx(time.Hour, 1, nil, n1002AarC)
+	w2.passRelays()
 	if got := repeaterNames(w2.store.GetDagiAreaStats().busiest); !reflect.DeepEqual(got, []string{"Aarhus C 1"}) {
 		t.Errorf("observer-blacklisted relay: %v", got)
 	}

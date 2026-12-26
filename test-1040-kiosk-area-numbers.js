@@ -125,7 +125,7 @@ const PK = (c) => c.repeat(64);
 const OVERVIEW = (row, busiest, extra) => Object.assign({
   layer: 'kommune', param: 'kommune', coveredHours: 24, partialWindow: false,
   row: Object.assign({ code: '0751', name: 'Aarhus', nodes: 2, active: 2, heard: 37 }, row || {}),
-  busiestRepeaters: busiest || [{ publicKey: PK('a'), name: 'DK1055 Aarhus C', relayed: 412 }],
+  busiestRepeaters: busiest || [{ publicKey: PK('a'), name: 'DK1055 Aarhus C', relayed: 412, passedOn: 300 }],
 }, extra || {});
 const link = (km, agoMs) => ({ id: 'l' + km, kind: 'record_link', at: NOW - agoMs, node: null,
   link: { a: { publicKey: PK('a'), name: 'Aarhus-Rpt' }, b: { publicKey: PK('b'), name: 'Far-Rpt' }, distanceKm: km } });
@@ -189,7 +189,7 @@ test('a row without a name uses the step label; a bad or missing active count is
 
 test('records: the busiest is the area\'s 24 h busiest repeater, not a Moments one; the link stays the moment', () => {
   const m = K.numbersModel(base({ dagi: OVERVIEW(), busiest: busy('Elsewhere', 60000), link: link(12.3, 60000) }));
-  assert.deepStrictEqual(plain(m.records.busiest), { label: 'Busiest repeater (24 h)', value: 'DK1055 Aarhus C', detail: '412 relays' });
+  assert.deepStrictEqual(plain(m.records.busiest), { label: 'Busiest repeater (24 h)', value: 'DK1055 Aarhus C', detail: '300 passed on' });
   assert.strictEqual(m.records.link.value, '12.3 km');
 });
 
@@ -201,9 +201,13 @@ test('records: no busy repeater in the area is "—", and so is a malformed list
 });
 
 test('records: a repeater without a name shows its key prefix; Moments off is still no records tile', () => {
-  const m = K.numbersModel(base({ dagi: OVERVIEW({}, [{ publicKey: PK('d'), name: '', relayed: 3 }]) }));
+  const m = K.numbersModel(base({ dagi: OVERVIEW({}, [{ publicKey: PK('d'), name: '', relayed: 9, passedOn: 3 }]) }));
   assert.strictEqual(m.records.busiest.value, 'dddddddd');
-  assert.strictEqual(m.records.busiest.detail, '3 relays');
+  assert.strictEqual(m.records.busiest.detail, '3 passed on');
+  // #1782: before the first traffic count the tile says so, not "none".
+  const p = OVERVIEW({}, []);
+  p.busiestPending = true;
+  assert.strictEqual(K.numbersModel(base({ dagi: p })).records.busiest.detail, 'counting');
   assert.strictEqual(K.numbersModel(base({ dagi: OVERVIEW(), momentsOn: false })).records, null);
 });
 

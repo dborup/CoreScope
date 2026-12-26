@@ -81,13 +81,14 @@ async function main() {
   console.log(`\n=== #1042 M3 regional Network Digest on ${BASE} ===\n`);
   const errors = [];
 
-  // The DAGI pass publishes the busiest list in the background: wait for it
-  // so every case sees the same answer.
+  // The DAGI pass publishes the busiest list in the background, after the
+  // first traffic walk (#1782; it retries every 10 s until the resolver is
+  // up): wait for it so every case sees the same answer.
   for (let n = 0; ; n++) {
     const r = await (await fetch(BASE + '/api/analytics/network-digest?landsdel=' + OST)).json();
     const names = r.busiestRepeaters ? r.busiestRepeaters.repeaters.map((x) => x.name) : [];
     if (names.includes('E2E Aarhus Busy One') && names.includes('E2E Aarhus Busy Two')) break;
-    assert(n < 150, 'the DAGI pass never ranked the seeded repeaters: ' + JSON.stringify(r.busiestRepeaters));
+    assert(n < 300, 'the DAGI pass never ranked the seeded repeaters: ' + JSON.stringify(r.busiestRepeaters));
     await delay(200);
   }
 
@@ -199,10 +200,11 @@ async function main() {
       const s = document.querySelector('[data-section="busiest"]');
       return { title: s.querySelector('h3').textContent, rows: Array.from(s.querySelectorAll('li')).map((li) => li.textContent) };
     });
-    assert.equal(busiest.title, 'Busiest repeaters — last 24 h');
+    assert.equal(busiest.title, 'Busiest repeaters — packets passed on, last 24 h');
     const rb = a.busiestRepeaters.repeaters;
-    assert.deepEqual(busiest.rows, rb.map((r, i) => (i + 1) + '.' + r.name + r.relayed + ' relayed'));
-    assert.deepEqual(rb.filter((r) => isSeed(r.name)).map((r) => r.name + ' ' + r.relayed), ['E2E Aarhus Busy One 4', 'E2E Aarhus Busy Two 3']);
+    assert.deepEqual(busiest.rows, rb.map((r, i) => (i + 1) + '.' + r.name + r.passedOn + ' passed on'));
+    // #1782: ranked by passed on; relayed keeps every resolved relay hop.
+    assert.deepEqual(rb.filter((r) => isSeed(r.name)).map((r) => r.name + ' ' + r.passedOn + '/' + r.relayed), ['E2E Aarhus Busy One 4/4', 'E2E Aarhus Busy Two 3/4']);
     const body = await page.evaluate(() => document.getElementById('app').textContent);
     assert(!/Hidden Quiet/.test(body), 'the hidden repeater is named');
     return a;

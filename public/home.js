@@ -120,6 +120,9 @@
   function setLevel(level) { localStorage.setItem(PREF_KEY, level); }
 
   function init(container) {
+    // #1780: the badges' one request starts with the route; the cards
+    // read it when they are drawn.
+    if (window.NodeBadges && getMyNodes().length) window.NodeBadges.load();
     if (!localStorage.getItem(PREF_KEY)) {
       showChooser(container);
     } else {
@@ -851,19 +854,26 @@
 
     if (v.nearest) card.appendChild(areaEl('p', 'home-area-nearest', v.nearest));
 
-    if (v.repeaters.length) {
+    // #1782: ranked by packets another repeater passed on; before the
+    // first traffic count the box says so instead of a list.
+    if (v.repeaters.length || v.repeatersPending) {
       const box = areaEl('div', 'home-area-repeaters');
-      box.appendChild(areaEl('h4', '', 'Busiest repeaters'));
-      const ol = areaEl('ol', '');
-      v.repeaters.forEach((b) => {
-        const li = areaEl('li', '');
-        const a = areaEl('a', 'home-area-repeater', b.name);
-        a.href = b.href;
-        li.appendChild(a);
-        li.appendChild(areaEl('span', 'home-area-relayed', b.relayed));
-        ol.appendChild(li);
-      });
-      box.appendChild(ol);
+      box.appendChild(areaEl('h4', '', HomeArea.TEXT.busiestTitle));
+      box.appendChild(areaEl('p', 'home-area-repeaters-note', HomeArea.TEXT.busiestNote));
+      if (v.repeaters.length) {
+        const ol = areaEl('ol', '');
+        v.repeaters.forEach((b) => {
+          const li = areaEl('li', '');
+          const a = areaEl('a', 'home-area-repeater', b.name);
+          a.href = b.href;
+          li.appendChild(a);
+          li.appendChild(areaEl('span', 'home-area-relayed', b.count));
+          ol.appendChild(li);
+        });
+        box.appendChild(ol);
+      } else {
+        box.appendChild(areaEl('p', 'home-area-repeaters-note', v.repeatersPending));
+      }
       card.appendChild(box);
     }
 
@@ -1024,6 +1034,8 @@
       reach: MyMeshReach, geo: GeoDistance,
       // #1303 M5: the completeness meter on owned cards (shared with #1306 M3).
       completeness: window.StationCompleteness || null,
+      // #1780: the repeater badges' line on a card (one request per page load).
+      badges: window.NodeBadges || null,
       tools: typeof window.nodeToolActions === 'function' && typeof window.mountConfigAction === 'function'
         ? { actions: window.nodeToolActions, mount: window.mountConfigAction } : null,
       timeAgo, truncate,
@@ -1139,10 +1151,12 @@
   }
 
   // #772 / #1303 M4: the card's Copy short URL, with the node page's
-  // "Copied!" feedback (text only, the button keeps its icon).
+  // "Copied!" feedback (text only, the button keeps its icon). #1770: the
+  // card's role (data-role, from the summary) picks the /p?node= link as on
+  // the node page; without one it is the plain link.
   function copyShortUrl(key, btn) {
     const text = btn.querySelector('.mnc-short-url-text');
-    window.copyToClipboard(NodeShare.shortURL(location, key), () => {
+    window.copyToClipboard(NodeShare.shortCopyURL(key, btn.getAttribute('data-role')), () => {
       if (!text) return;
       text.textContent = 'Copied!';
       setTimeout(() => { text.textContent = 'Copy short URL'; }, 2000);

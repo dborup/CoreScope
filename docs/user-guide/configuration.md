@@ -2,6 +2,8 @@
 
 CoreScope is configured via `config.json` in the server's working directory. Copy `config.example.json` to get started.
 
+At start, the server and the ingestor each log one line naming the top-level keys in `config.json` that neither of them reads, for example `https`, `defaultRegion` or `logLevel` from an older configuration (no line when there are none). Such a key does nothing and never stops the start; you can remove it. The line names keys only, never their values, each in quotes and cut to 64 characters, and at most 20 of them before it gives the count of the rest. A key nested inside a section (such as an old `cacheTTL.bulkHealth`) is not named.
+
 ## Core settings
 
 | Field | Default | Description |
@@ -192,7 +194,7 @@ An administrator can also revoke a previously approved channel (see [Channels](c
 
 ### Channel suggestions from meshguide.dk
 
-`meshguideChatsPath` (default `""`, off) adds the public chats that meshguide.dk lists to the Channels page as **Suggested channels**. Set it to the path of a copy of `https://meshguide.dk/api/chats.json` that your own nightly job keeps up to date; the server never downloads it. A relative path is read from the directory that holds `config.json`.
+`meshguideChatsPath` (default `""`, off) lets the site suggest the public chats that meshguide.dk lists: in the **Channels here** part of the Home area answer, and on the Channels page as **Suggested for <area>** when a link names an area (**All channels for …**). A plain visit to Channels shows no suggestions. Set it to the path of a copy of `https://meshguide.dk/api/chats.json` that your own nightly job keeps up to date; the server never downloads it. A relative path is read from the directory that holds `config.json`.
 
 - Have the job download to a temporary file in the same directory and rename it over the old one, so the server never reads a half-written file.
 - The server checks the file every 10 minutes. A file that is too large, in the wrong shape, or much smaller than the last good copy is refused, and the last good list stays. `GET /api/known-channels` reports the state under `meshguide`.
@@ -307,6 +309,7 @@ A value outside its range falls back to its default.
 | `probationHours` | `0` (off) | Station data through links (#1018 M2d): when set above `0` (e.g. `72`), a new co-owner's station edits wait for the administrator instead of applying at once for this many hours after joining a node that already had an owner. It protects the owners who were there first. Off by default, to keep it easy for owners. At most 720. Without probation or an objection, an owner's edit applies at once, the public contact and a hardware model typed in by hand included; only station photos wait for the administrator. |
 | `maxIdentities` | `5` | Companions one account can have (#1129): home, work, pocket. Any of them signs in to the same account. A companion is added only with a fresh proof from it while signed in, and one that already has its own account is refused (no merging). At most 20. |
 | `companionSignIn` | `{ "enabled": false }` | Companion signature sign-in over Bluetooth or USB (#1170 M2). `companionSignIn.enabled` turns it on; off by default. It also needs a valid `branding.publicBaseUrl`: without one it stays off. Only a companion already on an account (proven once by the code in its name) and not blacklisted can sign in this way; it never creates an account. Read by the server only. A candidate for the customizer later. |
+| `oneClickVerified` | `{ "enabled": false, "waitSeconds": 180 }` | Verified one-click link over Bluetooth or USB (#1154). `oneClickVerified.enabled` (read by its exact spelling) turns it on; off by default. After the owner's admin login to a repeater or room server through their companion, the page puts the link code in the node's name with the admin CLI, sends one advert and waits up to `waitSeconds` for an observer to hear it, then restores the node's name. The proof is the same signed advert as the manual method, so the link is verified; the admin password never leaves the browser. `waitSeconds` is 60 to 900; a value out of that range, or none, is 180. A value of the wrong JSON type (for example `"enabled": "true"` or `"waitSeconds": "300"`) stops the server and the ingestor at start, naming the field. Only the server uses it; the ingestor decodes the same section, so a wrong type stops both. A candidate for the customizer later. |
 | `passkeys` | `{"enabled": false}` | Passkeys (#1170 M1). `passkeys.enabled` (read by its exact spelling) lets a signed-in owner add up to 10 passkeys to the account (**Login methods** on `#/account`) and then sign in with Face ID, a fingerprint or the device PIN, with no rename and no advert. Creating an account and adding a companion still need the on-air proof, and repeating it is the recovery for a lost passkey. It needs `branding.publicBaseUrl`: its host is the WebAuthn relying party id and its `scheme://host[:port]` the only accepted origin. Without it passkeys stay off and the log says so. Changing the host makes every stored passkey unusable. |
 
 A value outside its range falls back to its default, except `sessionDays` and `sessionMaxDays`, which are clamped to the 90-day cap, and `probationHours`, where `0` (the default) means off.
@@ -396,6 +399,8 @@ In all three tables a value out of range is the default, except `retentionDays` 
 | `minObservations` | `3` | Fewest adverts of a class the check uses, 3–20. |
 | `tolerancePercent` | `10` | How much shorter than recommended an observed interval may be and still not count as a deviation, 0–50. |
 | `sourceName`, `sourceUrl` | this server's admin, no link | Who the recommendation is credited to, and an absolute http(s) link or `""`. |
+| `zeroHopAllowOff` | `false` | With `true`, zero-hop adverts off are fine too: the card says "off or every 240 min" (#1773). No effect while `zeroHopIntervalMinutes` is `0`; the server logs a note. |
+| `zeroHopSourceName`, `zeroHopSourceUrl` | `""` (the shared source) | Who the zero-hop recommendation is credited to, and its absolute http(s) link or `""` (no link). A name without a link is shown as text, never with the shared link. A link without a name is ignored with a warning. |
 
 ```json
 "nodes": {
@@ -410,7 +415,7 @@ In all three tables a value out of range is the default, except `retentionDays` 
 
 - **Single value or range.** `floodIntervalHours` alone means min = max, so existing configs are unchanged. With both forms set, the range wins and the server logs a warning. An unusable range (one bound missing, out of 3–168, `0`, or min above max) is ignored with a warning, and `floodIntervalHours` (or its default) applies.
 - **What the check can claim.** Missed receptions make an observed interval look longer, never shorter. A flood interval clearly shorter than the minimum (more than `tolerancePercent` shorter, with at least `minObservations` adverts) is a deviation, e.g. "Flood advert about every 23 h (observed) — more often than recommended", with the fix `set flood.advert.interval 47`: the minimum, the smallest change that brings the node into the range. Inside the range, and longer than the maximum, it says only "not in conflict with the recommendation": a longer interval cannot be proven. With min = max the text is the single-value one, e.g. "every 47 h".
-- **Zero-hop** keeps one value.
+- **Zero-hop** is one value, `0` (off) or an interval. With `zeroHopAllowOff`, both off and that interval are fine. No zero-hop advert heard is then "not in conflict", so a node with zero-hop off and flood in order says "no deviation observed". A zero-hop interval clearly shorter than recommended is still a deviation, with the fix `set advert.interval 240`. A few adverts with no regular interval stay unknown: a boot or a manual `advert.zerohop` also sends one.
 - A bad value logs a warning and takes its default. Changing the block needs a server restart.
 
 ## Map defaults
@@ -433,7 +438,7 @@ Initial map center and zoom level.
 }
 ```
 
-Named regions for the region filter dropdown. The `defaultRegion` field in older configurations does nothing.
+Named regions for the region filter dropdown. The `defaultRegion` field in older configurations does nothing; the start-up log names it.
 
 ## Cache TTL
 
@@ -601,7 +606,7 @@ The log is a plain file. The server still never writes to SQLite.
 
 CoreScope itself serves plain HTTP. For HTTPS, put a reverse proxy in front of it; the Docker image has Caddy for that, which gets and renews the certificate by itself. See [TLS / HTTPS](../deployment.md#tls--https) in the deployment guide.
 
-The keys `https.cert` and `https.key` in older configurations do nothing. You can remove them.
+The `https` block (`https.cert` and `https.key`) in older configurations does nothing, and the start-up log names it. You can remove it.
 
 ## Geographic filtering
 
@@ -715,12 +720,13 @@ Server settings for the **Exit node** label on observers; the values shown are t
 | `enabled` | `true` | Counts requests and serves them. With `false` the two lists are not served. |
 | `windowDays` | `7` | Days counted, 1 to 14. |
 | `listRequestersFromPerDay` | `100` | A sender prefix shows a node name only when it sends at least this many requests a day and has logged in to the receiver; otherwise only the prefix and count show. `0` or more. |
+| `nameMinSharePercent` | `50` | Analytics › Requests puts a name on a sender row only when the receivers that give it account for at least this share of the row's requests, exactly at the limit included. A whole number from 0 to 100; `0` names the row whenever those receivers agree. Below the limit each of the five receivers in **Asks most** shows its own name. Node pages are not affected. |
 
 Invalid values use the defaults. Restart the server after changing them.
 
 ## Automatic senders
 
-`automaticSenders` adds the **Automatic senders** tab to Analytics: channel messages that arrive at a steady rhythm, such as weather or ping bots. Off by default; while off nothing runs and the tab is not shown. It works on live traffic in memory and is rebuilt from the packet store after a restart. A steady rhythm is not proof of anything.
+`automaticSenders` adds the **Bots** tab to Analytics: automatic senders, that is channel messages that arrive at a steady rhythm, such as weather or ping bots. Off by default; while off nothing runs and the tab is not shown. It works on live traffic in memory and is rebuilt from the packet store after a restart. A steady rhythm is not proof of anything.
 
 | Field | Default | Description |
 |-------|---------|-------------|

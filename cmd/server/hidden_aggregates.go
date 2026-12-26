@@ -176,7 +176,7 @@ func hidesHashSizeNode(p *hiddenPredicate, m *jsonObject) bool {
 }
 
 // visibleHashSizes returns the hash-size analytics with hidden nodes left
-// out of multiByteNodes and multiByteCapability and unnamed in topHops (a top hop keeps its raw
+// out of multiByteNodes, oneByteNodes and multiByteCapability and unnamed in topHops (a top hop keeps its raw
 // prefix and counts, like a hop that matches no node); data itself when
 // nothing is hidden.
 func visibleHashSizes(p *hiddenPredicate, data jsonObject) jsonObject {
@@ -207,6 +207,11 @@ func visibleHashSizes(p *hiddenPredicate, data jsonObject) jsonObject {
 			out = withField(out, "multiByteNodes", kept)
 		}
 	}
+	if nodes, ok := data["oneByteNodes"].([]OneByteNode); ok { // #1788: as multiByteNodes
+		if kept := visibleOf(p, nodes, hidesOneByteNode); len(kept) != len(nodes) {
+			out = withField(out, "oneByteNodes", kept)
+		}
+	}
 	// The capability list is also the ingestor's handoff snapshot, so it
 	// is filtered here, never where it is computed.
 	if caps, ok := data["multiByteCapability"].([]MultiByteCapEntry); ok {
@@ -215,6 +220,10 @@ func visibleHashSizes(p *hiddenPredicate, data jsonObject) jsonObject {
 		}
 	}
 	return out
+}
+
+func hidesOneByteNode(p *hiddenPredicate, n *OneByteNode) bool {
+	return p.hidesIdentity(n.Pubkey, n.Name)
 }
 
 func hidesMultiByteCap(p *hiddenPredicate, e *MultiByteCapEntry) bool {
@@ -278,10 +287,17 @@ func visibleCollisionSize(p *hiddenPredicate, sd jsonObject) (jsonObject, bool) 
 		out[key] = v
 	}
 	if list, ok := sd["collisions"].([]collisionEntry); ok {
+		// #1786: a collision with a hidden member or neighbour is redone
+		// over what is left (pairs, distances, label), and the list is
+		// ordered again, so no number or position counts a hidden node.
+		var hiddenNbrs map[string]struct{}
+		if st, ok := sd["stats"].(collisionSizeStats); ok {
+			hiddenNbrs = hiddenCollisionNbrs(p, st.nbrs)
+		}
 		var kept []collisionEntry
 		for i, c := range list {
-			nodes := visibleOf(p, c.Nodes, hidesCollisionNode)
-			if len(nodes) == len(c.Nodes) {
+			nc, keep, changed := visibleCollisionEntry(p, c, hiddenNbrs)
+			if !changed {
 				if kept != nil {
 					kept = append(kept, c)
 				}
@@ -291,12 +307,12 @@ func visibleCollisionSize(p *hiddenPredicate, sd jsonObject) (jsonObject, bool) 
 				kept = make([]collisionEntry, i, len(list))
 				copy(kept, list[:i])
 			}
-			if len(nodes) >= 2 {
-				c.Nodes, c.Appearances = nodes, len(nodes)
-				kept = append(kept, c)
+			if keep {
+				kept = append(kept, nc)
 			}
 		}
 		if kept != nil {
+			sortCollisions(kept)
 			set("collisions", kept)
 		}
 	}

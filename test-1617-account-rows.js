@@ -27,8 +27,9 @@
  *      #/account?tab=links&node=<a node to link>; the picker and its code
  *      still work from inside it;
  *   7. the CSS uses theme variables only, and every icon is in the sprite;
- *   8. the rest of the page (My nodes, Notices, Your companions, Login
- *      methods, Display name) uses the same section heading row and rows.
+ *   8. the rest of the page (You follow, Notices, Your companions, Login
+ *      methods) uses the same section heading row and rows; Display name
+ *      is a settings row with the profile form.
  *
  * Usage: node test-1617-account-rows.js
  */
@@ -390,7 +391,8 @@ console.log('\n=== #1617 compact rows for Nodes you own (account-links.js) ===\n
     const panel = () => p.host.querySelector('[data-testid="account-link-panel"]');
     test('"Link a node" sits in the heading as a disclosure, closed with owned nodes; the explanation is inside', () => {
       const head = p.host.querySelector('.acct-section-head');
-      assert.ok(head.querySelector('h2').textContent === 'Nodes you own' && head.contains(btn()));
+      // #1762: the heading is "You own n".
+      assert.ok(head.querySelector('h2').textContent === 'You own 3' && head.contains(btn()));
       assert.strictEqual(btn().tagName, 'BUTTON');
       assert.strictEqual(btn().getAttribute('aria-controls'), panel().id);
       assert.strictEqual(btn().getAttribute('aria-expanded'), 'false');
@@ -479,7 +481,7 @@ console.log('\n=== #1617 compact rows for Nodes you own (account-links.js) ===\n
     const sections = [hosts.links, hosts.ids, hosts.pk].flatMap((h) => h.querySelectorAll('section'));
     test('Nodes you own, Notices, Your companions and Login methods: a section with the shared heading row', () => {
       assert.deepStrictEqual(sections.map((s) => s.querySelector('.acct-section-head h2').textContent.replace(/\s.*$/, '')),
-        ['Nodes', 'Notices', 'Your', 'Login']);
+        ['You', 'Notices', 'Your', 'Login']); // #1762: "You own"
       sections.forEach((s) => assert.ok(s.className.split(' ').includes('acct-section'), s.className));
     });
     test('their lists are the shared rows', () => {
@@ -493,12 +495,16 @@ console.log('\n=== #1617 compact rows for Nodes you own (account-links.js) ===\n
         });
       });
     });
-    test('My nodes and Display name (account.js) use the same section, heading row and rows', () => {
+    // #1762: My nodes became "You follow" (the same section, heading row
+    // and rows); Display name is a settings row, whose summary names it.
+    test('You follow uses the section, heading row and rows; Display name is a settings row holding the profile form (account.js)', () => {
       const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
-      assert.match(src, /<section class="acct-section acct-section-mynodes">'[\s\S]{0,40}'<div class="acct-section-head"><h2 class="acct-h2">My nodes /);
+      assert.match(src, /<section class="acct-section acct-section-mynodes" id="acct-follow" data-testid="account-follow">' \+ followHtml\(acc\)/);
+      assert.match(src, /'<div class="acct-section-head"><h2 class="acct-h2">You follow /);
       assert.match(src, /<ul class="acct-nodes acct-rows" data-testid="account-nodes">/);
       assert.match(src, /<li class="acct-node acct-row-item">/);
-      assert.match(src, /<section class="acct-section acct-section-profile">'[\s\S]{0,40}'<div class="acct-section-head"><h2 class="acct-h2">Display name<\/h2><\/div>/);
+      assert.match(src, /'<section class="acct-section acct-section-profile">' \+\s*'<form class="acct-profile"/);
+      assert.match(src, /\{ key: 'name', icon: 'ph-user-check', title: 'Display name' \}/);
     });
   }
 

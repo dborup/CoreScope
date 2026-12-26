@@ -196,7 +196,7 @@ function fullDigest() {
     },
     busiestRepeaters: {
       windowFrom: '2026-12-06T11:24:24Z', windowTo: '2026-12-07T11:24:24Z', partialWindow: false,
-      repeaters: [{ publicKey: 'dd'.repeat(32), name: 'Busy One', relayed: 4 }, { publicKey: 'ee'.repeat(32), name: 'Busy Two', relayed: 3 }],
+      repeaters: [{ publicKey: 'dd'.repeat(32), name: 'Busy One', relayed: 9, passedOn: 4 }, { publicKey: 'ee'.repeat(32), name: 'Busy Two', relayed: 3, passedOn: 3 }],
     },
   });
 }
@@ -704,9 +704,10 @@ function section(box, kind) {
     assert.strictEqual(oa[1].href, '#/analytics?tab=dagi-areas&gap=observer&landsdel=218546');
     const b = section(box, 'busiest');
     const h = b.all().find((e) => e.tagName === 'H3');
-    assert.ok(/last 24 h/.test(h.textContent), 'busiest heading not labelled last 24 h: ' + h.textContent);
+    assert.strictEqual(h.textContent, 'Busiest repeaters — packets passed on, last 24 h');
     const rows = b.all().filter((e) => e.tagName === 'LI');
-    assert.deepStrictEqual(rows.map((li) => li.textContent), ['1.Busy One4 relayed', '2.Busy Two3 relayed']);
+    assert.deepStrictEqual(rows.map((li) => li.textContent), ['1.Busy One4 passed on', '2.Busy Two3 passed on']);
+    assert.ok(b.textContent.includes('Only packets another repeater carried on count. Only routes that reached an observer are seen.'), b.textContent);
     assert.strictEqual(b.all().find((e) => e.tagName === 'A').href, '#/nodes/' + 'dd'.repeat(32));
   });
 
@@ -716,7 +717,10 @@ function section(box, kind) {
       busiestRepeaters: { windowFrom: '2026-12-06T11:00:00Z', windowTo: '2026-12-07T11:00:00Z', partialWindow: false, repeaters: [] } }));
     assert.ok(section(box, 'gone-quiet').textContent.includes('No repeater or room went quiet in this window.'));
     assert.ok(section(box, 'missing-observers').textContent.includes('No observer went missing in this window.'));
-    assert.ok(section(box, 'busiest').textContent.includes('No repeater relayed a packet here in the last 24 h.'));
+    assert.ok(section(box, 'busiest').textContent.includes('No repeater had a packet passed on by another repeater here in the last 24 h.'));
+    const pend = T.buildSections(doc, makeDigest({ busiestRepeaters: { windowFrom: '2026-12-06T11:00:00Z', windowTo: '2026-12-07T11:00:00Z', partialWindow: false, repeaters: [], pending: true } }));
+    assert.ok(/Still counting: this list fills once the server has loaded its data\./.test(section(pend, 'busiest').textContent), section(pend, 'busiest').textContent);
+    assert.ok(!section(pend, 'busiest').textContent.includes('No repeater had'), 'pending read as an empty list');
     assert.ok(!section(box, 'missing-observers').textContent.includes('already missing'), 'a zero missingBefore note');
   });
 

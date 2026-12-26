@@ -10,7 +10,7 @@ The Analytics page (**Mesh Analytics**) has charts and tables about the whole me
 
 ## The tabs
 
-A visitor sees **27 tabs**. Two more, **Owners** and **Automatic senders**, appear only when the site has turned them on: Owners with owner accounts, Automatic senders with `automaticSenders.enabled`. The tabs are in this order:
+A visitor sees **27 tabs**. Two more, **Owners** and **Bots**, appear only when the site has turned them on: Owners with owner accounts, Bots with `automaticSenders.enabled`. The tabs are in this order:
 
 | Tab | What it covers | Link name (`tab=`) |
 |---|---|---|
@@ -36,7 +36,7 @@ A visitor sees **27 tabs**. Two more, **Owners** and **Automatic senders**, appe
 | [Scopes](#scopes) | Region scopes, hop depth and the scope audit | `scopes` |
 | [Foreign Traffic](#foreign-traffic) | Unscoped relaying and nodes outside the site's area | `foreign-traffic` |
 | [Wardriving](#wardriving) | Coverage-mapping traffic on `#wardriving` | `wardriving` |
-| [Automatic senders](#automatic-senders) | Channel messages that arrive at a steady rhythm (only when turned on) | `automatic-senders` |
+| [Bots](#bots) | Automatic senders: channel messages that arrive at a steady rhythm (only when turned on) | `automatic-senders` |
 | [Areas](#areas) | Node health per configured area | `areas` |
 | [Hardware](#hardware) | Which boards the stations run | `hardware` |
 | [Power cut](#power-cut) | Which stations keep running without mains | `power` |
@@ -46,7 +46,7 @@ A visitor sees **27 tabs**. Two more, **Owners** and **Automatic senders**, appe
 
 **Areas (DAGI)** is on by default. It is missing when the site has turned the Danish areas off (`dagi.enabled: false`).
 
-**Automatic senders** is off by default. It appears only when the site has turned it on (`automaticSenders.enabled: true`).
+**Bots** is off by default. It appears only when the site has turned it on (`automaticSenders.enabled: true`).
 
 Click a tab to open it. With the keyboard, the arrow keys move between tabs, and **Home** and **End** jump to the first and last tab. On a phone the tab row does not wrap: swipe it sideways to reach the other tabs.
 
@@ -140,7 +140,9 @@ The hop figures on this tab leave out packets with an impossible route (for exam
 
 Every node has an ID, and a packet's path names each hop by the first 1, 2 or 3 bytes of that ID (the hash size). This tab shows which sizes are in use.
 
-The time window applies to **Hash Size Distribution**, **Hash Size Over Time** and **Top Path Hops**. **By Repeaters** and **Multi-Byte Hash Adopters** cover the retained history.
+The time window applies to **Hash Size Distribution**, **Hash Size Over Time** and **Top Path Hops**, and to the **1-byte adverts** count of **Still on 1-byte**. **By Repeaters**, **Multi-Byte Hash Adopters** and the nodes listed in **Still on 1-byte** cover the retained history.
+
+A node's hash size in **By Repeaters**, **Multi-Byte Hash Adopters** and **Still on 1-byte** is the one on its node badge: the size its newest advert declares. A zero-hop advert sent directly to a neighbour declares no size, so it does not count; a zero-hop flood advert does. A node whose size is unknown is in neither list.
 
 - **Hash Size Distribution:** the packets with path hops, by hash size. 1 byte gives 256 possible IDs, 2 bytes 65,536 and 3 bytes 16,777,216.
 - **By Repeaters:** the same split, counting repeaters instead of packets.
@@ -148,6 +150,10 @@ The time window applies to **Hash Size Distribution**, **Hash Size Over Time** a
 - **Multi-Byte Hash Adopters:** nodes that use 2- or 3-byte hashes.
   - Filter buttons: **All**, **Confirmed** (seen advertising with a multi-byte hash), **Suspected** (its prefix appeared in a multi-byte path) and **Unknown** (no evidence yet).
   - Columns: **Node**, **Role**, **Status**, **Hash Size**, **Adverts** and **Last Seen**. Click a header to sort.
+- **Still on 1-byte:** nodes whose own adverts carry a 1-byte hash. The node page recommends a 2- or 3-byte path hash; this list shows which nodes that concerns, for example when you plan a change across a mesh. The repeaters in it are the 1-byte figure of **By Repeaters**.
+  - Filter buttons: the same as for the adopters (**All**, **Confirmed**, **Suspected**, **Unknown**). **Suspected** here means the node's prefix appeared in a multi-byte path. The filter is kept in the link (`obf=`).
+  - Columns: **Node**, **Role**, **Multi-byte evidence**, **1-byte adverts** (the node's own adverts with a 1-byte hash in the time window) and **Last advert**. Most 1-byte adverts first. The first 10 rows are shown; **Show all** shows the rest. On a phone the **Role** column is left out and the role stands small under the name, so the other columns fit without a sideways swipe.
+  - Hidden and blacklisted nodes are left out, as in the adopters list.
 - **Top Path Hops:** the hop prefixes that appear most in paths, with the node they belong to, if known.
 
 ## Hash Issues
@@ -166,14 +172,17 @@ At the top:
   - For 3 bytes there is no grid: the 16.7 million prefixes are too many to draw. The cards and the Collision Risk list are still shown.
   - Click a cell to see the nodes, each with a tag for its own path size, as in the Collision Risk list. The tooltip by the cell, which on a phone is what you see after a tap, gives the size in brackets, for example "Rooftop (2-byte)". Above the grid, cards show **Nodes tracked**, **Using N-byte ID**, **Prefix space used** and **Prefix collisions**. **Prefix space used** and **Prefix collisions** leave out hidden and blacklisted nodes, as the grid and the list do. **Prefix collisions** is the number of rows in the Collision Risk list, and selecting it takes you there.
 - **Collision Risk:** the prefixes that collide, worst first. A line under the title says which repeaters the chosen size counts.
+  - **Order:** rows whose pairs share the most first-hop neighbours come first: two repeaters that hear the same nodes both forward a packet meant for that prefix, and a path through one reads the same as a path through the other. Then rows by their closest pair, nearest first; rows without a known distance come last.
+  - Under the names, a row shows its best pair (the most neighbours in common, then the nearest): its distance, how many first-hop neighbours the two have in common, and **neighbours of each other** when they are. When that is not the closest pair, a second line names the closest pair. Neighbours are the links the server stores from the packets: a sender and the first repeater of its path, an observer and the last repeater of a flood path, and two repeaters next to each other in a path with 2- or 3-byte hashes. A link counts when it is seen often enough (the [Neighbor Graph](#neighbor-graph)'s default minimums) and unambiguous (a link the graph had to guess between same-prefix candidates does not count). The node page's Neighbors table and the Neighbor Graph tab are built by other rules, so their numbers can differ. A repeater without such a link has no neighbour data, and its pairs say **neighbours unknown** rather than 0. A repeater without a position, or at 0,0, has no distance: **distance unknown**.
   - A long list shows the first 25 rows, with "25 of N" and a **Show all N** button; **Show fewer** folds it again. The list stays open when the theme or the distance unit changes. The **Prefix collisions** card always shows the full number.
   - Columns: **Prefix**, **Appearances** (1- and 2-byte only), **Max Distance**, **Assessment** and **Colliding Nodes**. Each colliding node has a tag with its own path size (**1-byte**, **2-byte** or **3-byte**). When a row holds a repeater set to a larger size than the view, the assessment says **Clashes only on N-byte paths**: those repeaters collide only when a packet uses that path size.
   - On a phone, **Appearances** is left out (it equals the number of names in the row) and **Colliding Nodes** gets a line of its own under each row.
-  - The assessment uses the distance between the colliding nodes:
-    - **Local**: within 50 km. They share a radio neighbourhood, so this is most likely a real collision on paths of the chosen size.
-    - **Regional**: 50–200 km apart. At the edge of LoRa range.
-    - **Distant**: more than 200 km apart. Probably separate meshes, or traffic bridged over the internet.
-    - **Unknown**: not enough positions to tell.
+  - The assessment uses the closest pair of colliding nodes that both have a position, so one far member no longer makes a close pair look distant. The **Max Distance** column still shows the two farthest members.
+    - **Local**: the closest pair is within 50 km. They share a radio neighbourhood, so this is most likely a real collision on paths of the chosen size.
+    - **Regional**: the closest pair is 50–200 km apart. At the edge of LoRa range.
+    - **Distant**: every pair with known positions is more than 200 km apart. Probably separate meshes, or traffic bridged over the internet.
+    - **Unknown**: fewer than two positions, so no distance. Such a row is still ordered by its neighbours in common, so a pair that hears the same nodes is near the top even without positions.
+  - Hidden and blacklisted nodes are left out of the pairs, the distances and the neighbour counts, as they are left out of the names.
   - The distances follow your distance unit (see [Distance](#distance)).
 
 A collision means a path hop could belong to more than one repeater. If you see local collisions, consider a larger hash size on the affected repeaters.
@@ -253,7 +262,19 @@ Two buttons pick the table:
 
 Each table shows the 50 prefixes with the most requests; the line above it says how many there are in all. The column headers sort the rows shown. A node's name links to the **Requests from the mesh** section of its page, except for a node hidden by its name (below), which is shown as text.
 
-**Names** follow the rule of the node page: the whole period counted, at least 100 requests a day for that sender and receiver (`listRequestersFromPerDay`), and a login before the first request. A name is a best guess, never proof. A node page lists only its ten busiest senders, so this tab can name a sender that no node page shows. A sender row gets a probable name only when every receiver where a name is found gives the same one; the line under the name says for how many of its receiver prefixes and how many of its requests it holds. When names differ between receivers, each receiver in **Asks most** shows its own. A change to who is hidden shows on the next visit.
+**Names** follow the rule of the node page: the whole period counted, at least 100 requests a day for that sender and receiver (`listRequestersFromPerDay`), and a login before the first request. A name is a best guess, never proof. A node page lists only its ten busiest senders, so this tab can name a sender that no node page shows. A sender row gets a probable name only when every receiver where a name is found gives the same one, and when those receivers account for at least half of the row's requests (`nameMinSharePercent`). Several nodes can share one prefix, so a name found for a small part of a row would read as if that node sent it all. The line under the name says for how many of its receiver prefixes and how many of its requests it holds. When names differ between receivers, or cover too little of the row, each of the five receivers in **Asks most** shows its own. A name found only at a receiver outside those five is then not on this tab; that receiver's node page shows it if the receiver has a node page, the sender is among its ten busiest, and the sender is not hidden by its name. A change to who is hidden shows on the next visit.
+
+What decides a name (settings in `repeaterRequestStats`, see [Configuration](configuration.md#repeater-request-statistics)):
+
+| Condition | Default | Applies to |
+|-----------|---------|------------|
+| The whole period counted, for the network as a whole | — | every name |
+| A login before the first request | — | each sender and receiver |
+| `windowDays`: the period | 7 days | each sender and receiver |
+| `listRequestersFromPerDay`: requests a day | 100 | each sender and receiver |
+| `nameMinSharePercent`: share of the row's requests | 50 % | the sender row |
+| All receivers that give a name agree, and none of them finds more than one possible sender | — | the sender row |
+| At most 32 receivers, besides the sender's five busiest, are asked often enough to be named | — | the sender row |
 
 **Hidden nodes.** This tab is the one place on the site where a node hidden by its name (`hiddenNamePrefixes`, `🚫` by default) is still named, by the same rule as any other node, and listed behind its prefix. The tab shows who spends airtime asking other people's nodes, and renaming a node should not hide that. Its name is plain text without a link, because its node page stays hidden. A node the operator has blocked (`nodeBlacklist` or `observerBlacklist`) is never named or listed here; its prefix still keeps its row and its count, and still counts as shared. See [Hidden nodes](configuration.md#hidden-nodes).
 
@@ -442,16 +463,24 @@ The tab has five views. Pick one with the buttons under **Scope Statistics**:
 - **Bridge Repeaters:** repeaters that relayed traffic for more than one region.
 
 **Hygiene** (link: `#/analytics?tab=scopes&sub=hygiene`):
-- **Messages by Hash Size and Scope:** a table for the last **24 h**, **7 days** and **30 days**, for all messages and separately for channel messages and direct messages.
-  - Rows: **Total**; **Sent with 1-byte hash**, **Sent with 2-byte hash** and **Sent with 3-byte hash**, each followed by **– of these, no scope (% of N-byte)**; then **No scope**. Each shows a count and a share. The marks are the same as the Channels page's "Sent with: N-byte" and "no scope".
-  - The share of a hash size and of **No scope** is of all counted messages in the window. The share on an **– of these, no scope** row (its label ends in "% of 1-byte", "% of 2-byte" or "% of 3-byte") is of that hash size's messages, so the three sizes can be compared: for example, whether those who send with a 1-byte hash also leave out the scope more often. A size with no messages in a window shows "—" there.
-  - 1-byte + 2-byte + 3-byte + **Hash size unknown** = **Total**.
-  - A server older than this version does not send the 2-byte and 3-byte counts; the page then shows only the 1-byte rows.
+- **How messages are sent:** how channel and direct messages are sent: with which hash size, and with or without a scope. The line under the title sums up why it matters: a 1-byte prefix is shared by many nodes, so a larger hash means fewer mix-ups between nodes in a path, and a scope lets repeaters that are set up for it keep a message in its region.
+  - A 2- or 3-byte hash only helps once most repeaters in your area run firmware 1.14 or newer: older repeaters silently drop messages sent with a 2- or 3-byte hash. Until then, the firmware FAQ advises keeping the default 1-byte hash, and to agree with your local mesh community when to switch. A companion's hash size is set in the MeshCore app under **Settings** › **Experimental Settings** (firmware 1.14 and app 1.41.0 or newer; MeshCore FAQ 3.9.3 and 3.9.6).
+  - Two rows of buttons choose the messages: **All**, **Channel** or **Direct**, and the period: **24 h**, **7 days** or **30 days**. It opens on **All** and **7 days**. The address keeps the choice, as `htype=` (`channel`, `direct`) and `hwin=` (`24h`, `30d`), for example `#/analytics?tab=scopes&sub=hygiene&htype=channel&hwin=30d`. An address with another value shows the defaults.
+  - Two numbers: **Sent with a 1-byte hash** and **Sent without a scope**, each as a share of all the chosen messages, with the other two periods under it for comparison. When the database holds less than a period, the number says how much it covers, for example "only 3.2 days of data".
+  - One bar per hash size (1, 2 and 3 bytes). The full width of a bar is all the chosen messages, so the three bars add up. The text above a bar says the size's share of all messages, for example "2-byte · 80.4% of messages", and how many of its messages had no scope, for example "31.2% of them without a scope". Each bar is solid for the part with a scope and striped for the part without, as the legend says. A size with no messages in the period has no bar and says "no messages". Above the bars: the number of messages.
+  - Messages with a hash size that could not be read are in no bar; a line under the bars says how many. Messages whose scope could not be read are in the part with a scope, which a line also says, and the legend then reads **With a scope (or unknown)**.
+  - **All numbers** (closed at first) is the full table for the last **24 h**, **7 days** and **30 days**, for all messages and separately for channel messages and direct messages:
+    - Rows: **Total**; **Sent with 1-byte hash**, **Sent with 2-byte hash** and **Sent with 3-byte hash**, each followed by **– of these, no scope (% of N-byte)**; then **No scope**. Each shows a count and a share. The marks are the same as the Channels page's "Sent with: N-byte" and "no scope".
+    - The share of a hash size and of **No scope** is of all counted messages in the window. The share on an **– of these, no scope** row (its label ends in "% of 1-byte", "% of 2-byte" or "% of 3-byte") is of that hash size's messages, so the three sizes can be compared: for example, whether those who send with a 1-byte hash also leave out the scope more often. A size with no messages in a window shows "—" there.
+    - 1-byte + 2-byte + 3-byte + **Hash size unknown** = **Total**.
+    - **Hash size unknown** and **Scope unknown** appear only when there are such messages. They are never counted as a hash size or as no scope.
+    - When the database holds less than a window, the column says how much it covers, for example "only 3.2 days of data".
+  - **How this is counted** (closed at first) says what is counted and what each share is of.
+  - A server older than this version does not send the 2-byte and 3-byte counts; the page then shows only the 1-byte bar and rows, with a line under the bar that says so.
   - Counted: channel and direct messages sent as flood, once per message, however many observers heard it. Channel messages this server cannot read count too, so the total can be higher than on the Channels page. A zero-hop flood counts too: the sender still chose a hash size.
-  - Left out: direct-routed messages, which carry no scope by design. The note under the table says how many.
-  - **Hash size unknown** and **Scope unknown** appear only when there are such messages. They are never counted as a hash size or as no scope.
-  - When the database holds less than a window, the column says how much it covers, for example "only 3.2 days of data". A server can keep channel messages longer than other traffic; a note under the table then says how long each is kept. A pause in the reception inside a window is not detected.
-  - The counts are refreshed at most every 5 minutes. On a large database the first count can take a while; the table appears when it is ready. If a refresh fails, the previous result stays, with a note.
+  - Left out: direct-routed messages, which carry no scope by design. The note under the bars says how many.
+  - A server can keep channel messages longer than other traffic; a note under the bars then says how long each is kept, and with **Channel** chosen the coverage is that of channel messages. A pause in the reception inside a period is not detected.
+  - The counts are refreshed at most every 5 minutes, and the page asks again every minute; your choice and the open parts stay. On a large database the first count can take a while; the numbers appear when they are ready. If a count on the server fails, the previous result stays, with a note under the bars. If the page cannot reach the server at all, it says so instead of the numbers until the next minute's try succeeds.
 - **Nodes Without a Default Scope:** nodes that never set a region in their own adverts.
   - Filter by role, and by **All**, **Domestic** or **Foreign**.
   - Search by name or key.
@@ -517,14 +546,14 @@ A note at the top says that every list on the tab other than **Passive wardrivin
 
 The tab updates every minute.
 
-## Automatic senders
+## Bots
 
-Shown only when the site has turned it on (`automaticSenders.enabled: true`). It lists channel messages that arrive at a steady rhythm. Weather and ping bots are listed too, and a steady rhythm is not proof of anything about who sends.
+Shown only when the site has turned it on (`automaticSenders.enabled: true`). It lists automatic senders: channel messages that arrive at a steady rhythm. The tab is called Bots, but no row says that its sender is one. Weather and ping bots are listed too, and a steady rhythm is not proof of anything about who sends.
 
-- **One row per channel, first repeater and route.** The channel is its name only when a message was decrypted here; otherwise it is its hash, such as **hash 7F**. The first repeater is the prefix as heard, or **heard directly**. A repeater is named only when exactly one known repeater has that prefix and it is not hidden. A sender whose messages carry a region code is marked **scoped** under its channel and gets its own row, so a scoped and an unscoped sender behind the same repeater are two rows, even when both run at the same time. A row marked **route unclear** holds messages that observers reported with different route headers, so it may be the same sender as a scoped or unscoped row next to it.
+- **One row per sender, or per channel, first repeater and route.** On a channel decrypted here, a row is one sender name on that channel, whichever repeater relays each of its messages first. Where many repeaters hear a sender, which of them comes first changes from message to message, so the name is the steadier key. It stands under the channel (**from** and the name), unless the site hides it. Two senders with the same name on one channel count as one, so neither rhythm may be found; a sender that changes its name starts a new row, and one with a counter or a time in its name is never listed. Its first repeater, route and **heard directly** are those of the repeater that relayed most of its messages first since it was listed. On any other channel, a row is one channel hash, first repeater and route. The channel is its name only when a message was decrypted here; otherwise it is its hash, such as **hash 7F**. The first repeater is the prefix as heard, or **heard directly**. A repeater is named only when exactly one known repeater has that prefix and it is not hidden. On a channel not decrypted here, a sender whose messages carry a region code is marked **scoped** under its channel and gets its own row, so a scoped and an unscoped sender behind the same repeater are two rows, even when both run at the same time. A row marked **route unclear** holds messages that observers reported with different route headers, so it may be the same sender as a scoped or unscoped row next to it.
 - **Runs.** A sender that falls silent for longer than the site's merge gap (6 hours by default) starts a new run. The row shows the newest run, a running one first; **Messages** counts every run, and **Since** is when the first of them began. **More** lists the earlier runs under it, newest first. Pick a run to see its rhythm, its typical size, the sender names in its decrypted messages (at most 3) and links to its newest packets.
 - **Running** and **All** pick which rows are shown; the number on **Running** counts the senders that run now. A row is running while its newest run still keeps its rhythm; it stops after three missed messages or an hour of quiet.
-- **How it is found** gives the rule in force: how many messages, the shortest and longest gap, and which channel hashes are left out (`#wardriving` by default). A hash byte is shared by about 1 in 256 channel names, so other channels with that byte are left out too. A rhythm that drifts by more than a few seconds, or two senders behind the same repeater on one channel, may not be found.
+- **How it is found** gives the rule in force: how many messages, the shortest and longest gap, and which channel hashes are left out (`#wardriving` by default, which has its own [Wardriving](#wardriving) tab; a line on the page links to it). A hash byte is shared by about 1 in 256 channel names, so other channels with that byte are left out too. A rhythm that drifts by more than a few seconds may not be found. On a channel not decrypted here, two senders behind the same repeater may not be found, nor may a sender that many repeaters hear first, as its first repeater then changes from message to message.
 - **Seen since** says how far back the list goes. The list lives in the server's memory: a restart rebuilds it from the packets the server holds, so it never reaches further back than those. While it rebuilds, the tab says so, and a link to a run it has not rebuilt yet keeps that run in the address and says to reload in a minute to open it.
 
 The filters do not apply. Link: `#/analytics?tab=automatic-senders&asstate=running&as=<run id>` opens the row holding that run, under **Running**, or under **All** when its row has stopped.
@@ -595,7 +624,7 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 **The picked area:**
 - Cards for its nodes by role, how many are active and quiet, new nodes, observers, repeaters per 100 km², average hops, and packets heard and relayed in 24 hours.
 - Click a card to list those nodes.
-- Charts of the packets heard and relayed per hour, and the busiest repeaters.
+- Charts of the packets heard and relayed per hour, and the busiest repeaters: ranked by packets another repeater passed on in the last 24 hours, so an end station next to an observer does not come first (see [Area filter](area-filter.md)). The **Busiest Repeaters** table under Repeater Metrics still ranks by every packet relayed.
 - **Digest for this area →** opens the network digest for it.
 
 **Compare:**
@@ -608,6 +637,9 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 - Shows which landsdele have a radio link between a repeater in one and a repeater in the other, and names the pairs of regioner with one.
 - Each row is a pair of landsdele: links, how often they were heard, and the busiest repeater. Open it for the links themselves.
 - Heard counts how often two repeaters were seen hearing each other. It is not the traffic carried.
+- **Packets** next to each row are the real traffic: flood packets seen going from a repeater in one landsdel straight to a repeater in the other, each counted once however many observers heard it. Open a row to see how many went each way and which repeater carried the most. A pair with packets but no counted link is listed too.
+- A line above the rows says how many of the hops could be placed. Only hops with a 2- or 3-byte hash that fits one repeater with a position count, between repeaters at most 120 km apart; 1-byte hashes never do.
+- Buttons above the rows pick **All** pairs, **Links only** (links, no traffic) or **Traffic only** (traffic, no counted link) (`pairs=links-only` or `pairs=traffic-only` in the link).
 - Only links between two repeaters with their own position count, heard at least 5 times and at most 120 km apart. Longer ones are listed as unlikely, and never counted.
 - A picked kommune, landsdel or region gets a **Links to neighbouring kommuner** card (or landsdele, or regioner) under its overview.
 - Under **Depends on**, that card lists the critical repeaters: those that every counted link from 3 or more other repeaters went through. With few observers near, a second path may exist that nobody heard.
@@ -627,6 +659,29 @@ Helps you pick a hash prefix for a new repeater, or check an existing one. It an
 - **Generate Available Prefix:** pick **1-byte**, **2-byte (recommended)** or **3-byte** and click **Generate** for a prefix no node uses yet. **Try another** gives a new one. A link opens a web key generator with that prefix.
   - 00 and FF are never offered as a first byte. The repeater firmware treats them as reserved: when it makes a new key that starts with one of them, it makes another.
 - The tool counts repeaters only. The Region, Area and Denmark filters apply: the counts, the check and the generator see only the repeaters inside them. With a Region filter on, the open Network Overview names the region. To check all repeaters, pick **All** in the Region filter. The Area control is hidden on this tab, so clear an area on another tab.
+
+### Near a place
+
+Only the repeaters that hear the same senders matter: a prefix shared with a repeater 300 km away costs nothing on the air, one shared with the repeater on the next roof does. **Near a place** (optional, the last card of the tab, under the generator) checks and generates against the repeaters within reach of a place, not against every repeater.
+
+- **Node:** type a name or the start of a key and pick the node to stand next to. The list comes from the nodes the tab already has, so picking sends nothing to the server.
+- **Reach (km):** the distance that counts as near. The default is 50 km, or this site's hop distance limit when that is smaller; the field says which. 50 km because, measured on 891 Danish repeaters, 95 % of the pairs with the same first byte that hear each other or a common neighbour lie within 50 km (77 % within 30 km, 99 % within 111 km). A reach in the address (`reach=`) is used instead. You can set up to 1,113 km. Press Enter or leave the field to apply it.
+- **Clear place** goes back to the tool without a place.
+
+A repeater counts as **in reach** when it is within the reach of the node, or within two hops of the node in the [Neighbor Graph](#neighbor-graph) (heard neighbours). This is distance or heard neighbours, not a radio calculation: a repeater inside the reach may not hear the place, and one outside may. Each repeater in the results says which of the two made it count, or how far away it is.
+
+With a place:
+
+- The card shows how many first bytes (of the 254 usable ones: 00 and FF are left out) are free near the place, next to how many are free across all repeaters the filters leave in. A first byte that only repeaters with no known position use is not counted as free, and the line says how many of those there are, for example "252 first bytes free near here · 1 more is held only by repeaters with no known position". For a picked node without a position it says "no known distance" instead. When there are none, that part is left out. **How it is judged** opens the rules in use and the counts of repeaters in reach, outside reach and with no position known.
+- **Check a Prefix** says that it checked near the place, and lists every repeater that uses the prefix, in three groups: **Within reach**, **Outside reach, nearest first**, and **No position known**. The prefix is **Free near here** when no repeater in reach uses it and none with an unknown distance does. When only repeaters with no known distance use it, it says **Not judged** instead. A distance right at the limit is shown with a decimal, so a repeater outside a reach of 11 km reads 11.1 km, not 11 km.
+- **Generate Available Prefix** offers a 1-, 2- or 3-byte prefix that no repeater in reach uses, and lists the repeaters further away that use it. 00 and FF are still never offered, and the count says how many of the usable prefixes are free near the place. When none is free, it suggests a smaller reach only when that could help.
+- A repeater with no position is never called near or far by distance. It counts as in reach only when it is a heard neighbour. Otherwise it is listed apart, and the generator does not offer its prefix, because its distance is not known.
+- The picked node is part of the place: a picked repeater counts as in reach itself, with or without a position.
+- The Region, Area and Denmark filters still apply: the place is checked against the repeaters inside them. A node the filters leave out cannot be picked.
+- When the picked node has no position, only heard neighbours count: the reach field is off, and the other repeaters are listed as **not judged** (the generator leaves their prefixes out). If the neighbour graph cannot be loaded either, nothing near the node can be judged, and the tool answers as without a place. For a node with a position, a graph that cannot be loaded leaves only distance.
+- A generated prefix that is still free stays on screen when you change the reach or the place.
+
+The place is part of the address: `&near=<public key>` for a node and `&reach=50` for a reach of 50 km. A point can be given as `&at=55.676,12.568`. It is rounded to three decimals (about 100 m) as soon as the tab opens, even if loading then fails, and it is never sent to the server. The tool has no map to pick a point on yet.
 
 You can link straight to a check with `#/analytics?tab=prefix-tool&prefix=A3F1`, or to a generated prefix with `&generate=2`.
 

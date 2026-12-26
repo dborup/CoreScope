@@ -6,6 +6,17 @@ New here? [The owner guide](owner-guide.md) walks the whole path in five steps: 
 
 The site's operator must switch this on (`accounts.enabled`, see [Configuration → Owner accounts](configuration.md#owner-accounts)). If **Account** on the Home page is missing, it is off.
 
+## The account page
+
+Signed in, the account page (`#/account`) shows, from the top:
+
+1. **Your account**: who is signed in, with which companion, and **Sign out**.
+2. **You own**: one row per node linked to your account, with **Link a node** next to the heading (see [Linking your nodes](#linking-your-nodes)).
+3. **You follow**: the nodes in My Mesh that you do not own, each with **Remove**, and a link to My Mesh. A node you own is never listed here as well: its own row says whether it is in My Mesh and adds or removes it there.
+4. **Settings**, each a short row that opens with a tap and says its state while closed: **Sign-in** (your companions and passkeys), **Display name**, **Favorites on all devices**, **Notices** and **Security** (**Sign out everywhere** and **Delete account**). Something that waits for you, a new notice or a pending code for another companion, shows on the closed row as a number or a word.
+
+Each open row is in the page's address, so you can bookmark or share it: `#/account?tab=signin`, `?tab=name`, `?tab=favorites`, `?tab=notices`, `?tab=security`, and `?tab=links&node=<public key>` for one of your nodes. Rows you open stay open while you use the page.
+
 ## Signing in
 
 There are two ways. Both end in the same session.
@@ -53,7 +64,7 @@ Then give your companion its old name back. The name with the code is public for
 
 ## Your companions
 
-An account can have several companions, for example the one at home and the one in your pocket. Any of them signs in to the same account, with the same My nodes and node links. **Your companions** on the account page lists them by the label you gave them (or their name) and the first 8 characters of their key, marks the one this browser signed in with, and shows when each last signed in.
+An account can have several companions, for example the one at home and the one in your pocket. Any of them signs in to the same account, with the same My nodes and node links. **Sign-in** on the account page (`#/account?tab=signin`) lists them under **Your companions** by the label you gave them (or their name) and the first 8 characters of their key, marks the one this browser signed in with, and shows when each last signed in.
 
 - **Add another companion**: with Bluetooth or USB the new companion signs a challenge, as when signing in; or paste its key and put the code you get in its name, then send a **Flood** advert from it. Nothing is added until the companion has proved it is yours. With Bluetooth or USB, the new companion must have been heard on the mesh here before (one flood advert is enough), and the site needs its public address configured: without it, only the code is offered.
 - **A companion that already has its own account cannot be added.** Accounts are never merged: sign in with that companion and remove it from that account (or delete that account if it is its only companion), then add it here.
@@ -64,7 +75,7 @@ An account can have several companions, for example the one at home and the one 
 
 ## Passkeys
 
-When the operator has switched passkeys on, **Login methods** on the account page lets you sign in with a passkey: Face ID, a fingerprint or your device PIN, with no rename and no advert. It also lists the code in the name for each of your companions, which always works.
+When the operator has switched passkeys on, **Login methods**, in the **Sign-in** row of the account page, lets you sign in with a passkey: Face ID, a fingerprint or your device PIN, with no rename and no advert. It also lists the code in the name for each of your companions, which always works.
 
 - Add a passkey only while you are signed in: type a **Name for a new passkey** (for example "Phone"), tap **Add passkey** and confirm in your browser's prompt. An account has up to 10 passkeys.
 - **Sign in with passkey** is at the top of the sign-in page. It signs you in to the account the passkey belongs to.
@@ -75,7 +86,7 @@ When the operator has switched passkeys on, **Login methods** on the account pag
 
 ## My nodes
 
-Signed in, **My Mesh** on Home shows your account's list. Add a node with the search on Home, remove it with ✕ on its card or on the account page. The change reaches your other devices the next time they load a page.
+Signed in, **My Mesh** on Home shows your account's list. Add a node with the search on Home, remove it with ✕ on its card or on the account page (**Remove** under **You follow**, or **Remove from My Mesh** in the row of a node you own). The change reaches your other devices the next time they load a page.
 
 - **The nodes you saved before signing in** stay in this browser. The first time you sign in, the account page offers to add them: **Add all** copies them to your account, **Not now** asks no more in this browser. Nothing is deleted from the browser either way, and you see that list again after signing out.
 - An account holds up to 200 nodes (the operator may set another limit). Home shows 24 cards at a time; **Show more** adds the next 24.
@@ -85,7 +96,7 @@ Signed in, **My Mesh** on Home shows your account's list. Add a node with the se
 
 ## Favorites on your account
 
-Stars (favorites) live in the browser unless you choose otherwise. Tick **Keep my favorites on my account** on the account page to have the same stars on every device signed in to your account. The switch is off for every account until its owner turns it on, and it belongs to the account: a device that signs in follows it.
+Stars (favorites) live in the browser unless you choose otherwise. Open **Favorites on all devices** on the account page and tick **Keep my favorites on my account** to have the same stars on every device signed in to your account. The switch is off for every account until its owner turns it on, and it belongs to the account: a device that signs in follows it.
 
 - **What is sent.** Before it turns on, the page says it: for each star you set or clear while signed in, only the node's public key; the server notes when it received it. Nothing else, and never your API key, channel keys or other settings.
 - **The stars this browser already had** are not sent on their own. While the switch is on they are hidden, and they come back if you turn it off. The account page lists their keys once and offers **Add all** (it adds them to the account's list and removes nothing from it) or **Not now**. After **Not now**, a short line keeps saying how many stars are in this browser only, with **Add all**, for as long as there are any. If they do not all fit, it says how many stay in this browser only.
@@ -106,7 +117,7 @@ What happens to the two lists:
 
 ## Linking your nodes
 
-Signed in, you can prove that you control a repeater or room server and link it to your account (**Nodes you own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
+Signed in, you can prove that you control a repeater or room server and link it to your account (**You own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
 
 1. Add the node to **My nodes** first (search on Home → My Mesh). Only repeaters and room servers can be linked; a companion is an identity, not a node to own.
 2. **Link a node.** Tap **Link a node** next to the heading, tick one or more nodes and tap **Get one code**. One code covers up to 20 nodes (the operator may set another limit).
@@ -146,7 +157,7 @@ A link made this way is an **owner by admin login (self-reported)**, not a verif
 
 A node can have up to 5 owners (the operator may set another limit), for a club or a few people running it together.
 
-- A new owner never removes one. When someone links a node you own, you get a **notice** on the account page (and a "new" mark on Home's account line). Other owners are shown only as *Co-owner A*, *Co-owner B*, in the order they joined: never their name, key or account.
+- A new owner never removes one. When someone links a node you own, you get a **notice** in the **Notices** row of the account page, which says how many are new while closed (and a "new" mark on Home's account line). Other owners are shown only as *Co-owner A*, *Co-owner B*, in the order they joined: never their name, key or account.
 - **No owner can remove another.** You can leave a node yourself at any time (open its row, tap **Leave this node** and tap again to confirm); only the site's administrator can remove someone else.
 - **Object.** If you were an owner before someone joined and do not know them, tap **Object** next to them within 30 days, choose a reason and, if you like, add a note. The note is only shown to the administrator, who decides: the co-owner is removed or kept, and you get a notice either way.
 - A node that already has the maximum number of owners takes no new one; a code for it is refused. A node can also gain at most 3 new owners in 24 hours.
@@ -183,6 +194,8 @@ The totals on the Owners tab (how many owners and owned nodes, coverage, station
 - The site stores your account id (random, not derived from the key), the public key, label and last sign-in of each of your companions, the display name, and when you first and last signed in. With **Keep my favorites on my account** on, it also stores the public key of each node you starred and when the server received it; turning the switch off deletes them. The server's answer to that request lists the deleted keys, so the browser that turned it off keeps them as its own stars; only a session of your account can read it, and it is removed with the server's other request answers within 24 hours. It stores no IP address and no browser details.
 
 ## Signing out and deleting
+
+**Sign out** is at the top of the account page; **Sign out everywhere** and **Delete account** are in its **Security** row.
 
 - **Sign out** ends the session in this browser. While you are signed in, the nodes on your account count as favorites here; after signing out, only the stars set in this browser are left. If you click off the star of one of the account's nodes, it stays off in this tab, also after a reload, until you sign out. If that node also had a star you set by hand, turn it back on in the same tab: one clicked off in one tab and on in another, or in a browser that does not let the site keep data for the tab, can be gone after you sign out. Up to v0.2.13 the account's nodes were stored as favorites too, and those stars stay until you click them off.
 - **Sign out everywhere** ends every session of the account, on every device, within a few seconds. Use it if you lost a phone or signed in on a shared computer. It always works, however many changes the account made before, and the page says it is done only once the server confirms it; if it could not be applied, the page says so. A sign-in code you proved but did not finish using cannot be used after it either.

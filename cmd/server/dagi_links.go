@@ -102,6 +102,9 @@ type AreaLinksResponse struct {
 	// how many there are.
 	Doubtful         []AreaLinkEdge `json:"doubtful"`
 	DoubtfulCrossing int            `json:"doubtfulCrossing"`
+	// Traffic (#1036 M3, dagi_traffic.go) is what the last traffic walk
+	// counted; null before the first one.
+	Traffic *AreaTrafficTotals `json:"traffic"`
 }
 
 // AreaLinkRules are the rules the links were filtered by.
@@ -138,6 +141,10 @@ type AreaLinkPair struct {
 	Busiest  *AreaLinkNode  `json:"busiest"`
 	TopShare float64        `json:"topShare"`
 	Top      []AreaLinkEdge `json:"top"` // at most TopN, by heard; From in A
+	// Traffic (#1036 M3) is the packets that crossed between A and B; null
+	// before the first traffic walk. A pair with traffic and no counted
+	// link has Links 0, Busiest null and no Top.
+	Traffic *AreaTraffic `json:"traffic"`
 }
 
 // AreaLinkEdge is one link; Km has one decimal.
@@ -178,6 +185,7 @@ type areaLinkInput struct {
 	hidden  func(pubkey, name string) bool // nil: nothing hidden
 	hours   int
 	builtAt time.Time
+	traffic *areaTrafficSnapshot // #1036 M3; nil before the first walk
 }
 
 // areaLinksSnapshot is one build; never changed after.
@@ -188,6 +196,8 @@ type areaLinksSnapshot struct {
 	// keyEpoch is the hidden-identity snapshot's key epoch the build hid
 	// by (0: nothing hidden). It moves only when the hidden key set does.
 	keyEpoch uint64
+	// traffic is the traffic walk merged into the pairs (#1036 M3).
+	traffic *areaTrafficSnapshot
 	// edges is the filtered edge set, sorted by (A, B).
 	edges  []areaLink
 	layers [dagiLayerCount]areaLinksLayer // region, landsdel, kommune
@@ -296,7 +306,7 @@ func placedEverywhere(at [dagiLayerCount]int32) bool {
 // buildAreaLinks is one build: the filter, then every layer's answer.
 func buildAreaLinks(in areaLinkInput, opt areaLinkOpts) *areaLinksSnapshot {
 	placed, doubtful, tot, names := filterAreaLinks(in, opt)
-	snap := &areaLinksSnapshot{dagi: in.dagi, edges: placed}
+	snap := &areaLinksSnapshot{dagi: in.dagi, edges: placed, traffic: in.traffic}
 	builtAt := in.builtAt
 	if builtAt.IsZero() {
 		builtAt = time.Now()
@@ -309,8 +319,10 @@ func buildAreaLinks(in areaLinkInput, opt areaLinkOpts) *areaLinksSnapshot {
 	}
 	cuts, cutGraph := buildAreaCuts(in.dagi.idx, placed, names)
 	snap.cutGraph = cutGraph
+	tm := newAreaTrafficMerge(in)
 	for _, l := range areaLinkLayers {
 		ll := buildAreaLinksLayer(in.dagi.idx, l, placed, doubtful, names, base, opt)
+		tm.merge(&ll.resp, l)
 		ll.json = encodeJSONBytes(ll.resp)
 		c := cuts[l]
 		c.BuiltAt, c.Hours, c.Totals = base.BuiltAt, base.Hours, base.Totals
@@ -375,19 +387,7 @@ func buildAreaLinksLayer(idx *dagiIndex, l DagiLayer, placed, doubtful []areaLin
 	for _, p := range pairs {
 		resp.Pairs = append(resp.Pairs, p.pair(feats, l, placed, names, opt.TopN))
 	}
-	sort.Slice(resp.Pairs, func(i, j int) bool {
-		x, y := resp.Pairs[i], resp.Pairs[j]
-		if x.Links != y.Links {
-			return x.Links > y.Links
-		}
-		if x.Heard != y.Heard {
-			return x.Heard > y.Heard
-		}
-		if x.A.Code != y.A.Code {
-			return x.A.Code < y.A.Code
-		}
-		return x.B.Code < y.B.Code
-	})
+	sortAreaLinkPairs(resp.Pairs)
 
 	resp.Isolated = []AreaLinkIsolated{}
 	for f, set := range repeaters {
@@ -419,6 +419,28 @@ func buildAreaLinksLayer(idx *dagiIndex, l DagiLayer, placed, doubtful []areaLin
 	resp.Doubtful = capEdges(ll.doubtful, opt.DoubtfulMax)
 	ll.resp = resp
 	return ll
+}
+
+// sortAreaLinkPairs orders pairs by links, then heard, then packets
+// (#1036 M3: a pair with traffic and no link comes after the linked ones),
+// then codes.
+func sortAreaLinkPairs(pairs []AreaLinkPair) {
+	sort.Slice(pairs, func(i, j int) bool {
+		x, y := pairs[i], pairs[j]
+		if x.Links != y.Links {
+			return x.Links > y.Links
+		}
+		if x.Heard != y.Heard {
+			return x.Heard > y.Heard
+		}
+		if px, py := trafficPackets(x.Traffic), trafficPackets(y.Traffic); px != py {
+			return px > py
+		}
+		if x.A.Code != y.A.Code {
+			return x.A.Code < y.A.Code
+		}
+		return x.B.Code < y.B.Code
+	})
 }
 
 func (p *areaPairAcc) pair(feats []dagiFeature, l DagiLayer, placed []areaLink, names map[string]string, topN int) AreaLinkPair {
@@ -535,7 +557,8 @@ func hiddenKeyEpochOf(p *hiddenPredicate) uint64 {
 }
 
 // areaLinks is the current build, rebuilt first when the graph, the DAGI
-// snapshot, the hidden-identity config or the hidden key set moved since;
+// snapshot, the hidden-identity config, the hidden key set or the traffic
+// walk (#1036 M3, which rebuilds the links itself) moved since;
 // nil with DAGI off. A node renamed to a hidden prefix moves the DAGI
 // snapshot (its fingerprint holds the names), so the check is O(1). A
 // request can build (about 1 ms on the live graph) when the node snapshot
@@ -553,11 +576,12 @@ func (s *Server) areaLinks() *areaLinksSnapshot {
 	gen := currentVisibilityGen(s.cfg) // before the rule is read: a racing change forces one more build
 	hidden := s.hiddenIdentities()
 	epoch := hiddenKeyEpochOf(hidden)
-	if snap := s.areaLinksSnap.Load(); snap != nil && snap.graph == g && snap.dagi == dagi && snap.gen == gen && snap.keyEpoch == epoch {
+	traffic := s.areaTrafficSnap.Load()
+	if snap := s.areaLinksSnap.Load(); snap != nil && snap.graph == g && snap.dagi == dagi && snap.gen == gen && snap.keyEpoch == epoch && snap.traffic == traffic {
 		return snap
 	}
 	nodes, _ := s.store.getCachedNodesAndPM()
-	in := areaLinkInput{edges: g.AllEdges(), nodes: nodes, dagi: dagi, hours: int(s.store.retentionHours)}
+	in := areaLinkInput{edges: g.AllEdges(), nodes: nodes, dagi: dagi, hours: int(s.store.retentionHours), traffic: traffic}
 	if hidden != nil {
 		in.hidden = hidden.hidesIdentity
 	}

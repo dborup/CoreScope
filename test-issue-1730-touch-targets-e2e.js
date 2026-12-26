@@ -5,7 +5,7 @@
  *
  * Against a running server (BASE_URL, default http://localhost:13581) on the
  * CI-prepared fixture, nothing stubbed. A touch area is measured, not read
- * from CSS: from the control's centre the suite walks out 1 px at a time
+ * from CSS (tests/e2e-hit-area.js): from the control's centre the walk goes out 1 px at a time
  * while document.elementFromPoint() still lands on the control, so an
  * invisible ::after pad and padding both count, and whatever covers the
  * control (the top bar, a neighbour) does not.
@@ -38,6 +38,7 @@
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { pinPacketsTimeWindow } = require('./tests/e2e-packets-window');
+const { hitArea, stolenTaps, fmtHit } = require('./tests/e2e-hit-area');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const PHONE = { width: 375, height: 560 };
@@ -74,67 +75,24 @@ async function open(page, hash, ready) {
   await page.waitForSelector(ready, { state: 'visible', timeout: 20000 });
 }
 
-// hitArea scrolls the control into the middle of the screen (unless
-// noScroll) and returns its box and the touch area around its centre.
-async function hitArea(page, sel, opts) {
-  const o = Object.assign({ nth: 0, noScroll: false }, opts);
-  return page.evaluate(([sel, o]) => {
-    const els = Array.from(document.querySelectorAll(sel)).filter((e) => e.getClientRects().length);
-    const el = els[o.nth];
-    if (!el) return null;
-    if (!o.noScroll) el.scrollIntoView({ block: 'center', inline: 'nearest' });
-    const r = el.getClientRects()[0];
-    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
-    if (!on(cx, cy)) return { box: { w: r.width, h: r.height }, covered: true };
-    const reach = (dx, dy) => { let n = 0; while (n < 80 && on(cx + dx * (n + 1), cy + dy * (n + 1))) n++; return n; };
-    const up = reach(0, -1), down = reach(0, 1), left = reach(-1, 0), right = reach(1, 0);
-    const b = el.getBoundingClientRect();
-    const what = (x, y) => { const h = document.elementFromPoint(x, y); return h ? h.tagName.toLowerCase() + (h.id ? '#' + h.id : '') + (typeof h.className === 'string' && h.className ? '.' + h.className.trim().split(/\s+/)[0] : '') : 'nothing'; };
-    return {
-      stops: { up: what(cx, cy - up - 1), down: what(cx, cy + down + 1) },
-      box: { w: b.width, h: b.height, top: b.top, bottom: b.bottom, left: b.left, right: b.right },
-      hit: { h: up + down + 1, w: left + right + 1, top: cy - up, bottom: cy + down, left: cx - left, right: cx + right },
-    };
-  }, [sel, o]);
-}
+// The touch area and stolen taps come from the shared helper
+// (tests/e2e-hit-area.js). measure scrolls the control into the middle of
+// the screen first, unless noScroll.
+const measure = (page, sel, opts) => hitArea(page, sel, { nth: (opts && opts.nth) || 0, scroll: !(opts && opts.noScroll) });
 
 // neighboursKeepTheirs: every other visible control within 48 px of the
-// control still gets a tap at its own inner corners (2.5 px in).
+// control still gets a tap at its own inner corners (2.5 px in). A control
+// under the sheet or panel the control is on (the rows behind the detail
+// sheet) is not a neighbour.
 async function neighboursKeepTheirs(page, sel, nth) {
-  const bad = await page.evaluate(([sel, nth]) => {
-    const els = Array.from(document.querySelectorAll(sel)).filter((e) => e.getClientRects().length);
-    const el = els[nth || 0];
-    const t = el.getBoundingClientRect();
-    const layer = el.closest('.mobile-detail-sheet, .cust-overlay');
-    const out = [];
-    for (const n of document.querySelectorAll('a[href],button,input:not([type=hidden]),select,summary,[role=button],[role=tab]')) {
-      if (n === el || n.contains(el) || el.contains(n) || !n.getClientRects().length || n.disabled) continue;
-      const r = n.getBoundingClientRect();
-      if (r.width < 6 || r.height < 6) continue;
-      const dx = Math.max(0, r.left - t.right, t.left - r.right), dy = Math.max(0, r.top - t.bottom, t.top - r.bottom);
-      if (dx > 48 || dy > 48) continue;
-      // A control under the sheet or panel the control is on (the rows
-      // behind the detail sheet) is not a neighbour.
-      if (layer && !layer.contains(n)) continue;
-      const pts = [[r.left + 2.5, r.top + 2.5], [r.right - 2.5, r.top + 2.5], [r.left + 2.5, r.bottom - 2.5], [r.right - 2.5, r.bottom - 2.5]]
-        .filter(([x, y]) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight);
-      for (const [x, y] of pts) {
-        const h = document.elementFromPoint(x, y);
-        if (h && (h === el || el.contains(h))) out.push((n.id || n.className || n.tagName) + ' at ' + Math.round(x) + ',' + Math.round(y));
-      }
-    }
-    return out;
-  }, [sel, nth]);
+  const bad = await stolenTaps(page, sel, { nth: nth || 0, closest: '.mobile-detail-sheet, .cust-overlay' });
   assert(!bad.length, sel + ' takes taps meant for: ' + bad.join('; '));
 }
 
-const fmt = (a) => a ? JSON.stringify({ box: a.box && [Math.round(a.box.w * 10) / 10, Math.round(a.box.h * 10) / 10], hit: a.hit && [a.hit.w, a.hit.h], stops: a.stops, covered: a.covered }) : 'not found';
-
 async function minHit(page, sel, w, h, opts) {
-  const a = await hitArea(page, sel, opts);
-  assert(a && a.hit, sel + ': ' + fmt(a));
-  assert(a.hit.h >= h && a.hit.w >= w, sel + ' touch area ' + a.hit.w + 'x' + a.hit.h + ', want >= ' + w + 'x' + h + ' ' + fmt(a));
+  const a = await measure(page, sel, opts);
+  assert(a && a.hit, sel + ': ' + fmtHit(a));
+  assert(a.hit.h >= h && a.hit.w >= w, sel + ' touch area ' + a.hit.w + 'x' + a.hit.h + ', want >= ' + w + 'x' + h + ' ' + fmtHit(a));
   await neighboursKeepTheirs(page, sel, opts && opts.nth);
   return a;
 }
@@ -174,16 +132,16 @@ async function phone(browser, theme, obsId) {
 
   await step('T1 Packets "Path symbols" fills the gap above the table' + tag, () => P(async (page) => {
     await open(page, '#/packets', '.path-symbols-legend > summary');
-    const a = await hitArea(page, '.path-symbols-legend > summary', { noScroll: true });
-    assert(a && a.hit, fmt(a));
+    const a = await measure(page, '.path-symbols-legend > summary', { noScroll: true });
+    assert(a && a.hit, fmtHit(a));
     const top = await page.evaluate(() => document.querySelector('.top-nav').getBoundingClientRect().bottom);
     const pill = await page.evaluate(() => { const p = document.querySelector('.col-hidden-pill'); return p && p.getClientRects().length ? p.getBoundingClientRect().top : null; });
-    assert(a.hit.top <= top + 1, 'area starts ' + a.hit.top + ', the top bar ends ' + top + ' ' + fmt(a));
+    assert(a.hit.top <= top + 1, 'area starts ' + a.hit.top + ', the top bar ends ' + top + ' ' + fmtHit(a));
     if (pill !== null) assert(a.hit.bottom < pill, 'area reaches the "+N hidden" pill: ' + a.hit.bottom + ' >= ' + pill);
     // 35 px from the top bar to the table header; measured from the centre
     // in whole pixels that is 33.
-    assert(a.hit.h >= 33, 'touch area ' + a.hit.h + ' px ' + fmt(a));
-    assert(Math.abs(a.box.h - 15) < 1.5, 'the summary\'s own box changed: ' + fmt(a));
+    assert(a.hit.h >= 33, 'touch area ' + a.hit.h + ' px ' + fmtHit(a));
+    assert(Math.abs(a.box.h - 15) < 1.5, 'the summary\'s own box changed: ' + fmtHit(a));
     await neighboursKeepTheirs(page, '.path-symbols-legend > summary');
   }));
 
@@ -230,7 +188,7 @@ async function phone(browser, theme, obsId) {
     const a = await minHit(page, '#obsCompareWithPicker', 40, 46);
     const days = await page.evaluate(() => document.getElementById('obsDaysSelect').getBoundingClientRect().height);
     const grp = await page.evaluate(() => document.querySelector('.compare-with-group').getBoundingClientRect().height);
-    assert(Math.abs(grp - days) < 1, 'compare group ' + grp + ' px, time range ' + days + ' px ' + fmt(a));
+    assert(Math.abs(grp - days) < 1, 'compare group ' + grp + ' px, time range ' + days + ' px ' + fmtHit(a));
   }));
 
   await step('T6 Analytics buttons >= 44: byte sizes, Prefix Tool, Perf' + tag, () => P(async (page) => {
@@ -328,18 +286,18 @@ async function desktop(browser, theme, obsId) {
       const bad = [];
       for (const [hash, sel, w, h] of all) {
         await open(s.page, hash, sel);
-        const a = await hitArea(s.page, sel, {});
-        if (!a || !a.hit) { bad.push(sel + ' ' + fmt(a)); continue; }
-        if (!([].concat(h).some((x) => Math.abs(a.box.h - x) < 1.5) && (w === null || Math.abs(a.box.w - w) < 1.5))) bad.push(sel + ' is ' + fmt(a) + ', master ' + w + 'x' + [].concat(h).join(' or '));
-        if (!(a.hit.h <= Math.ceil(a.box.h) + 1 && a.hit.w <= Math.ceil(a.box.w) + 1)) bad.push(sel + ' has a pad with a mouse ' + fmt(a));
+        const a = await measure(s.page, sel, {});
+        if (!a || !a.hit) { bad.push(sel + ' ' + fmtHit(a)); continue; }
+        if (!([].concat(h).some((x) => Math.abs(a.box.h - x) < 1.5) && (w === null || Math.abs(a.box.w - w) < 1.5))) bad.push(sel + ' is ' + fmtHit(a) + ', master ' + w + 'x' + [].concat(h).join(' or '));
+        if (!(a.hit.h <= Math.ceil(a.box.h) + 1 && a.hit.w <= Math.ceil(a.box.w) + 1)) bad.push(sel + ' has a pad with a mouse ' + fmtHit(a));
       }
       assert(!bad.length, bad.join('\n      '));
       await open(s.page, '#/analytics?tab=topology', 'td > a.analytics-link');
-      const a = await hitArea(s.page, 'td > a.analytics-link', {});
-      assert(a.hit.h <= Math.ceil(a.box.h) + 1, 'a table link takes its whole cell with a mouse ' + fmt(a));
+      const a = await measure(s.page, 'td > a.analytics-link', {});
+      assert(a.hit.h <= Math.ceil(a.box.h) + 1, 'a table link takes its whole cell with a mouse ' + fmtHit(a));
       await openCustomizer(s.page, false);
-      const c = await hitArea(s.page, '.cust-close', { noScroll: true });
-      assert(Math.round(c.box.h) === 29, '.cust-close ' + fmt(c));
+      const c = await measure(s.page, '.cust-close', { noScroll: true });
+      assert(Math.round(c.box.h) === 29, '.cust-close ' + fmtHit(c));
       assert(!s.errors.length, s.errors.join('\n'));
     } finally { await s.ctx.close(); }
   });

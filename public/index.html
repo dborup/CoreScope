@@ -46,7 +46,9 @@
        would read as another host (defence in depth; the server already
        cleans such paths with a 301). #811: /p?node=<key> is a node share
        link and moves on to #/nodes/<key>, carrying the key only when it is
-       a full 64-hex key (lower-cased), else to the #/nodes list. #812:
+       8 to 64 hex characters (lower-cased; #1770: a full key or the #772
+       short link's prefix, which the node page resolves), else to the
+       #/nodes list. #812:
        /p?packet=<hash> is a packet share link and moves on to
        #/packets/<hash>, carrying the hash only when it is exactly 16 hex
        characters (lower-cased), else to the #/packets list. #812 M3: with
@@ -61,9 +63,10 @@
       if (path.indexOf('//') === 0 || !/\/p$/.test(path)) return;
       var src = new URLSearchParams(location.search), next = path.slice(0, -1);
       if (src.has('node')) {
-        // #811: a node link opens the node page; only a full key is carried.
+        // #811: a node link opens the node page; only a full key or (#1770)
+        // a key prefix of at least 8 hex characters is carried.
         var pk = String(src.get('node')).toLowerCase();
-        next += /^[0-9a-f]{64}$/.test(pk) ? '#/nodes/' + pk : '#/nodes';
+        next += /^[0-9a-f]{8,64}$/.test(pk) ? '#/nodes/' + pk : '#/nodes';
       } else if (src.has('packet')) {
         // #812: a packet link opens the packet page; only a full hash is carried.
         var h = String(src.get('packet')).toLowerCase();
@@ -254,6 +257,7 @@
   <script src="theme-watch.js?v=__BUST__"></script>
   <script src="heat-gradient.js?v=__BUST__"></script>
   <script src="elevation-raw-layer.js?v=__BUST__"></script>
+  <script src="elevation-range.js?v=__BUST__"></script>
   <script src="map-tile-providers.js?v=__BUST__"></script>
   <script src="masts-layer.js?v=__BUST__"></script>
   <script src="masts-hint.js?v=__BUST__"></script>
@@ -297,6 +301,7 @@
   <script src="my-mesh-view-state.js?v=__BUST__"></script>
   <script src="my-mesh-trends.js?v=__BUST__"></script>
   <script src="station-completeness.js?v=__BUST__"></script>
+  <script src="node-badges.js?v=__BUST__"></script>
   <script src="my-mesh-overview.js?v=__BUST__"></script>
   <script src="my-mesh-list.js?v=__BUST__"></script>
   <script src="my-mesh-reach.js?v=__BUST__"></script>
@@ -309,6 +314,7 @@
   <script src="filter-ux.js?v=__BUST__"></script>
   <script src="hash-color.js?v=__BUST__"></script>
   <script src="prefix-reserved.js?v=__BUST__"></script>
+  <script src="prefix-place.js?v=__BUST__"></script>
   <script src="packet-helpers.js?v=__BUST__"></script>
   <script src="vendor/aes-ecb.js?v=__BUST__"></script>
   <script src="vendor/sha256-hmac.js?v=__BUST__"></script>

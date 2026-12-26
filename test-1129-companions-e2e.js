@@ -188,7 +188,8 @@ function accountBody(rec) {
     else await page.click(sel);
   }
   async function open(page) {
-    await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
+    // #1762: the companions sit in the Sign-in row; its link opens it.
+    await page.goto(BASE + '/#/account?tab=signin', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="account-companions"]', { timeout: 20000 });
   }
   async function noKeysAnywhere(page) {

@@ -418,7 +418,41 @@
       const seen = (Array.isArray(n.hash_sizes_seen) ? n.hash_sizes_seen : []).join(', ');
       value += ' <span style="color:var(--status-yellow);cursor:help" title="Seen: ' + escapeHtml(seen) + '-byte"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> varies</span>';
     }
-    return table ? `<tr><td>Hash Prefix</td><td>${value}</td></tr>` : `<dt>Hash Prefix</dt><dd>${value}</dd>`;
+    return (table ? `<tr><td>Hash Prefix</td><td>${value}</td></tr>` : `<dt>Hash Prefix</dt><dd>${value}</dd>`) +
+      renderPrefixPartners(n, table);
+  }
+
+  // #1787: a repeater that shares its first key byte (or first two bytes)
+  // with another repeater it hears the same nodes as, or is a neighbour of;
+  // both in the Collision Risk list (#1807: known hash size; a room server
+  // forwards nothing by default). The server names the partner with the most first-hop
+  // neighbours in common, then the nearest, and counts the others
+  // (node.prefix_partners, hidden nodes left out). Nothing without one.
+  function renderPrefixPartners(n, table) {
+    const list = Array.isArray(n.prefix_partners) ? n.prefix_partners : [];
+    if (!list.length || n.role !== 'repeater') return '';
+    const own = String(n.public_key || '').toLowerCase();
+    const lines = list.map(p => {
+      const pk = String(p.public_key || '');
+      // Hash Issues opens at the line's own prefix size (#1807).
+      const hashIssues = `#/analytics?tab=collisions&bytes=${p.bytes === 2 ? 2 : 1}&section=collisionRiskSection`;
+      const facts = [];
+      if (p.dist_km != null) facts.push(formatDistance(p.dist_km) + ' away');
+      if (p.common_neighbors != null) facts.push(`${p.common_neighbors} neighbour${p.common_neighbors === 1 ? '' : 's'} in common`);
+      if (p.are_neighbors) facts.push('neighbours of each other');
+      const more = p.others > 0 ? `; and <a href="${hashIssues}">${p.others} more</a>` : '';
+      const next = (p.bytes + 1) * 2;
+      const apart = !(p.others > 0) && own.length >= next && own.slice(0, next) !== pk.toLowerCase().slice(0, next)
+        ? ` On ${p.bytes + 1}-byte paths the two are told apart.` : '';
+      return `<div>Shares the ${escapeHtml(String(p.bytes))}-byte prefix <code style="font-family:var(--mono)">${escapeHtml(String(p.prefix || ''))}</code> with ` +
+        `<a href="#/nodes/${encodeURIComponent(pk)}">${escapeHtml(p.name || pk.slice(0, 10))}</a>` +
+        (facts.length ? ': ' + facts.join(' · ') : '') + more + '.' + apart +
+        (p.others > 0 ? '' : ` <a href="${hashIssues}">Hash Issues</a>`) + '</div>';
+    }).join('');
+    const label = '<span title="Another repeater with the same first key bytes hears the same nodes: on paths of that size a hop through one reads the same as a hop through the other.">Prefix shared</span>';
+    return table
+      ? `<tr id="row-prefix-partners" data-prefix-partners><td>${label}</td><td>${lines}</td></tr>`
+      : `<dt>${label}</dt><dd data-prefix-partners>${lines}</dd>`;
   }
 
   // Copy URL (#811 M4): the link that previews as a node card when the
@@ -487,7 +521,9 @@
     const lastHeard = n.last_heard || n.last_seen;
     const relayed = (n.role === 'repeater' || n.role === 'room')
       ? '<dt>Last Relayed</dt><dd>' + renderRelayActivity(n) + '</dd>' : '';
-    return '<div class="node-replacement-slot"></div>' +
+    // #1792: the badges first, right under the sheet's title (the name).
+    return '<div class="node-badges-slot" data-node-badges hidden></div>' +
+      '<div class="node-replacement-slot"></div>' +
       '<dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px">' +
         '<dt>Name</dt><dd>' + escapeHtml(name || '—') + '</dd>' +
         '<dt>Role</dt><dd>' + escapeHtml((n.role || '').toString() || '—') + '</dd>' +
@@ -594,23 +630,25 @@
     return { status, statusLabel, statusTooltip, statusAge, explanation, roleColor, role };
   }
 
-  // #1127: the owner badge (owner-badge.js). The header line holds the
-  // badge, the public owner name and, apart from it, the contact (#1301);
-  // a repeater or room with no owner gets the claim link instead, shown
-  // only once accounts are known to be on.
+  // #1127: the owner badge (owner-badge.js). The header line under the
+  // name holds the badge, the public owner name and, apart from it, the
+  // contact (#1301); '' without an owner.
   function renderOwnerHeader(n) {
     var ob = window.OwnerBadge;
-    if (!ob) return '';
-    var html = ob.tier(n) ? ob.header(n) + ' ' + ob.note(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') +
-      (ob.ownerContact(n) ? ' ' + ob.ownerContact(n) : '') : '';
-    if (!html) {
-      var claim = ob.claimLink(n);
-      return claim ? '<div class="owner-line owner-claim-line" hidden>' + claim + '</div>' : '';
-    }
-    return '<div class="owner-line">' + html + '</div>';
+    if (!ob || !ob.tier(n)) return '';
+    return '<div class="owner-line">' + ob.header(n) + ' ' + ob.note(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') +
+      (ob.ownerContact(n) ? ' ' + ob.ownerContact(n) : '') + '</div>';
   }
 
-  // The claim line sits in the header, above the reader. Once boot has
+  // A repeater or room with no owner gets the claim link instead, at the
+  // bottom of the top card under a thin line (#1792: most visitors do not
+  // own the node), shown only once accounts are known to be on.
+  function renderOwnerClaim(n) {
+    var claim = window.OwnerBadge ? window.OwnerBadge.claimLink(n) : '';
+    return claim ? '<div class="owner-line owner-claim-line node-claim-line" hidden>' + claim + '</div>' : '';
+  }
+
+  // The claim line sits in the top card, above the reader. Once boot has
   // settled it is set in the caller's task (#1396): a re-render puts the
   // reader's scrollTop back at its end, and a line shown a microtask later
   // grew the page above them, so scroll anchoring moved the page under a
@@ -669,6 +707,49 @@
     if (!n.hash_size_inconsistent) return '';
     const sizes = Array.isArray(n.hash_sizes_seen) ? n.hash_sizes_seen : [];
     return `<div style="font-size:11px;color:var(--text-muted);margin:-2px 0 6px;padding:6px 10px;background:var(--surface-2);border-radius:4px;border-left:3px solid var(--status-yellow)">Adverts show varying hash sizes (<strong>${sizes.join('-byte, ')}-byte</strong>). This is a <a href="https://github.com/meshcore-dev/MeshCore/commit/fcfdc5f" target="_blank" style="color:var(--link-color)">known bug</a> where automatic adverts ignore the configured multibyte path setting. Fixed in <a href="https://github.com/meshcore-dev/MeshCore/releases/tag/repeater-v1.14.1" target="_blank" style="color:var(--link-color)">repeater v1.14.1</a>.</div>`;
+  }
+
+  // #1792: the full node page's top card, in reading order: the name (with
+  // the owner line when the node has an owner), the repeater badges (#1780,
+  // filled by fillRepeaterBadges), the duplicate-name and replaced-hardware
+  // notes, the role chips, the hash warning, the public key, the buttons
+  // and, for a node without an owner, the claim line last.
+  // parts: { roleColor, dupBadge, dupSection }.
+  function renderFullTopCard(n, parts) {
+    return `<div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
+          <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${parts.dupBadge}</div>
+          ${renderOwnerHeader(n)}
+          <div class="node-badges-slot" data-node-badges hidden></div>
+          ${parts.dupSection}
+          <div class="node-replacement-slot"></div>
+          <div class="node-detail-chips" style="margin:4px 0 6px">${renderNodeBadges(n, parts.roleColor)}</div>
+          ${renderHashInconsistencyWarning(n)}
+          <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:6px">${n.public_key}</div>
+          <div class="node-full-actions">
+            <button class="btn-primary node-action-chip" id="copyUrlBtn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
+            <button class="btn-primary node-action-chip" id="copyShortUrlBtn" title="Short URL using an 8-char pubkey prefix — easier to send over the mesh (issue #772)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL</button>
+            <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
+            <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
+            <a href="#/observers/${encodeURIComponent(n.public_key.toUpperCase())}" class="btn-primary node-action-chip" title="View this pubkey as an observer"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> Observer →</a>
+          </div>
+          ${renderOwnerClaim(n)}
+        </div>`;
+  }
+
+  // #1792: the side pane's head: the name, the repeater badges right under
+  // it, then the role chips with the buttons, the status line and the
+  // replaced-hardware note.
+  function renderPaneTop(n, roleColor, dupBadge) {
+    return `<div class="node-detail-name">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
+        <div class="node-badges-slot" data-node-badges hidden></div>
+        <div class="node-detail-role">${renderNodeBadges(n, roleColor)}
+          <button class="btn-primary node-action-chip node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}" style="margin-left:8px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
+          <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
+          <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
+        </div>
+        <div class="node-detail-actions"></div>
+        ${renderStatusExplanation(n)}
+        <div class="node-replacement-slot"></div>`;
   }
 
   // ─── Neighbor section helpers ───────────────────────────────────────────────
@@ -1015,6 +1096,9 @@
       }
     }
     directNode = routeParam || null;
+    // #1780: the badges' one request starts with the route, beside the
+    // node's own, so they are usually in at the first drawing.
+    if (window.NodeBadges) window.NodeBadges.load();
     if (packetCountHelpCleanup) packetCountHelpCleanup();
     packetCountHelpCleanup = setupPacketCountHelp(app);
 
@@ -1207,6 +1291,22 @@
     const el = window.NodeReplacement.render(data && data.replacement, { doc: document, formatDate: formatAbsoluteTimestamp });
     if (el) slot.appendChild(el);
     return el;
+  }
+
+  /**
+   * #1780: fills the [data-node-badges] slot under root with the node's
+   * repeater badges (NodeBadges: one shared answer, started at route
+   * entry). The slot stays hidden without any; only repeaters have them.
+   */
+  function fillRepeaterBadges(root, n, inPane) {
+    const slot = root && root.querySelector('[data-node-badges]');
+    if (!slot || !window.NodeBadges || !n || String(n.role || '').toLowerCase() !== 'repeater') return;
+    // Under 768 px the sentences fold behind one tap, the pills stay
+    // under the name (review F3): the block that can still arrive late
+    // is one row of pills, not the whole list. The side pane is as narrow
+    // on a wide screen, so it always folds.
+    const narrow = !!inPane || !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
+    window.NodeBadges.fill(slot, n.public_key, narrow ? 'fold' : 'list');
   }
 
   /**
@@ -1468,22 +1568,7 @@
       // the old section is detached, even if its scroll event is pending.
       if (keep && antennaClaimView && antennaClaimView.pubkey === n.public_key) antennaClaimView.captureEditScroll();
       body.innerHTML = `
-        <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
-          <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
-          ${renderOwnerHeader(n)}
-          ${dupSection}
-          <div class="node-replacement-slot"></div>
-          <div style="margin:4px 0 6px">${renderNodeBadges(n, roleColor)}</div>
-          ${renderHashInconsistencyWarning(n)}
-          <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:6px">${n.public_key}</div>
-          <div class="node-full-actions">
-            <button class="btn-primary node-action-chip" id="copyUrlBtn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
-            <button class="btn-primary node-action-chip" id="copyShortUrlBtn" title="Short URL using an 8-char pubkey prefix — easier to send over the mesh (issue #772)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL</button>
-            <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
-            <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
-            <a href="#/observers/${encodeURIComponent(n.public_key.toUpperCase())}" class="btn-primary node-action-chip" title="View this pubkey as an observer"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> Observer →</a>
-          </div>
-        </div>
+        ${renderFullTopCard(n, { roleColor, dupBadge, dupSection })}
 
         <div class="node-top-row">
           ${(hasLoc || hasEstLoc) ? `<div class="node-map-wrap"><div id="nodeFullMap" class="node-detail-map" style="height:100%;min-height:200px;border-radius:8px;overflow:hidden"></div></div>` : ''}
@@ -1576,6 +1661,7 @@
 
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
       fillReplacementSlot(body, nodeData);
+      fillRepeaterBadges(body, n);
       restoreKeptParts(keep);
       // Keep the one requests snapshot (including a pending fetch) across a
       // same-node redraw. Insert it before layout/scroll restoration.
@@ -1624,10 +1710,11 @@
 
       // Copy short URL — issue #772. Uses an 8-char pubkey prefix; the
       // backend resolves it to the canonical pubkey when unambiguous.
-      const shortUrl = window.NodeShare.shortURL(location, n.public_key);
+      // #1770: a /p?node= prefix link with a card under Copy URL's rule,
+      // read at copy time.
       document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
         const btn = document.getElementById('copyShortUrlBtn');
-        window.copyToClipboard(shortUrl, () => {
+        window.copyToClipboard(window.NodeShare.shortCopyURL(n.public_key, n.role), () => {
           btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
           setTimeout(() => btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL', 2000);
         });
@@ -2766,6 +2853,7 @@
           ? previousRequests : null;
         redrawSlideOverBody(so, renderSlideOverBody(n), kept, (body) => {
           closeSheetOnLink(fillReplacementSlot(body, data));
+          fillRepeaterBadges(body, n, true);
           // #1549: "Open full detail →" stays on the nodes page as SlideOver
           // sees it, so the sheet does not close on the route change and
           // would cover the full page. A plain click closes it first.
@@ -2862,15 +2950,7 @@
     panel.innerHTML = `
       <button class="panel-close-btn" title="Close detail pane (Esc)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
       <div class="node-detail">
-        <div class="node-detail-name">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
-        <div class="node-detail-role">${renderNodeBadges(n, roleColor)}
-          <button class="btn-primary node-action-chip node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}" style="margin-left:8px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
-        </div>
-        <div class="node-detail-actions"></div>
-        ${renderStatusExplanation(n)}
-        <div class="node-replacement-slot"></div>
+        ${renderPaneTop(n, roleColor, dupBadge)}
 
         ${(hasLoc || hasEstLoc) ? `<div class="node-map-qr-wrap">
           <div class="node-map-container node-detail-map" id="nodeMap" style="border-radius:8px;overflow:hidden;"></div>
@@ -2922,6 +3002,7 @@
         <div class="node-detail-section skew-detail-section" id="node-clock-skew" style="display:none"></div>
       </div>`;
     fillReplacementSlot(panel, data);
+    fillRepeaterBadges(panel, n, true);
     restoreKeptParts(keep);
     bindNodeAdverts(document.getElementById('node-pane-adverts'));
 
@@ -3153,6 +3234,8 @@
   window._nodesRenderTrafficShare = renderTrafficShare;
   window._nodesRenderHashPrefix = renderHashPrefix;
   window._nodesRenderSlideOverBody = renderSlideOverBody;
+  window._nodesRenderFullTopCard = renderFullTopCard;
+  window._nodesRenderPaneTop = renderPaneTop;
   window._nodesRenderExamplePacketLink = renderExamplePacketLink;
   window._nodesComputeDisplayOrder = computeDisplayOrder;
   window._nodesSortArrow = function(col) {

@@ -122,7 +122,7 @@ Links and tools at the bottom:
 - **View Node →** opens the node's page.
 - **Show Neighbors** shows only this node and its direct neighbours (see [Filters](#filters)).
 - **Terrain profile** starts a [terrain profile](terrain-profile.md) from this node. It is offered on sites with the Danish height model, for nodes with a real position.
-- **Predicted reach** draws the node's predicted coverage, on sites where the operator has turned it on.
+- **Predicted reach** draws the node's predicted coverage, on sites where the operator has turned it on. In its panel, a new antenna height, receiver height, radius or model is only calculated when you press **Calculate** or Enter in a field, so you can change several first. Until then the map keeps the last result, and the panel says "Settings changed, not calculated yet." If the server asks you to wait, the button counts down until you can press it again. The link budget sliders recolour the map at once.
 
 When a popup is taller than the map has room for, for example on a phone turned sideways, it scrolls, and its links and tools stay in view at its bottom edge.
 

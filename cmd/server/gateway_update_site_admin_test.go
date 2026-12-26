@@ -75,7 +75,7 @@ func (u *updEnv) siteRead(observer, query string) (*httptest.ResponseRecorder, G
 	return w, got
 }
 
-func refusalOf(t *testing.T, w *httptest.ResponseRecorder) GatewayRefusal {
+func updRefusalOf(t *testing.T, w *httptest.ResponseRecorder) GatewayRefusal {
 	t.Helper()
 	var ref GatewayRefusal
 	if err := json.Unmarshal(w.Body.Bytes(), &ref); err != nil {
@@ -127,7 +127,7 @@ func TestGatewayUpdateSiteAdmin_TheGate(t *testing.T) {
 			t.Fatalf("POST, %s: Cache-Control %q", name, cc)
 		}
 		w = u.req("GET", path, "", withCookie(u.tok))
-		if ref := refusalOf(t, w); w.Code != http.StatusForbidden || ref.Reason != gateway.ReasonNotSiteAdmin {
+		if ref := updRefusalOf(t, w); w.Code != http.StatusForbidden || ref.Reason != gateway.ReasonNotSiteAdmin {
 			t.Fatalf("GET, %s: %d %s", name, w.Code, w.Body)
 		}
 	}
@@ -529,7 +529,7 @@ func TestGatewayUpdateSiteAdmin_ReadsOnlyItsOwnRequests(t *testing.T) {
 func TestGatewayUpdateSiteAdmin_NoUpdateForAnyoneElse(t *testing.T) {
 	u := newUpdEnv(t, nil) // the account owns gwTestObserver's node
 	w := u.req("GET", "/api/gateway/update/"+gwTestObserver, "", withCookie(u.tok))
-	if ref := refusalOf(t, w); w.Code != http.StatusForbidden || ref.Reason != gateway.ReasonNotSiteAdmin {
+	if ref := updRefusalOf(t, w); w.Code != http.StatusForbidden || ref.Reason != gateway.ReasonNotSiteAdmin {
 		t.Fatalf("an owner, no site admin: %d %s", w.Code, w.Body)
 	}
 	for _, s := range []string{`"update"`, `"askable"`, `"scout"`, "Heltec", "b120"} {

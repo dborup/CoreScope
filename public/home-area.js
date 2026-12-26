@@ -61,6 +61,11 @@
     // #1326 M5: the card's channel list.
     channels: 'Channels here',
     national: 'Whole country:',
+    // #1782: the busiest list ranks by packets another repeater passed on,
+    // as on Areas (DAGI), the digest and the kiosk.
+    busiestTitle: 'Busiest repeaters (packets passed on, 24 h)',
+    busiestNote: 'Only packets another repeater carried on count. Only routes that reached an observer are seen.',
+    busiestPending: 'Still counting: this list fills once the server has loaded its data.',
   };
 
   var MESSAGES = {
@@ -361,8 +366,9 @@
       ],
       repeaters: (Array.isArray(resp && resp.busiestRepeaters) ? resp.busiestRepeaters : []).slice(0, 5).map(function (b) {
         var pk = String((b && b.publicKey) || '');
-        return { name: String((b && b.name) || pk), href: '#/nodes/' + encodeURIComponent(pk), relayed: fmtInt(b && b.relayed) + ' relayed' };
+        return { name: String((b && b.name) || pk), href: '#/nodes/' + encodeURIComponent(pk), count: fmtInt(b && b.passedOn) + ' passed on' };
       }),
+      repeatersPending: resp && resp.busiestPending === true ? TEXT.busiestPending : '',
       nearest: near != null && isFinite(Number(near)) ? 'Nearest repeater: ' + fmtDec(near) + ' km outside the area' : '',
       gaps: gaps,
       unpositioned: Math.max(0, Number(resp && resp.totals && resp.totals.unpositioned) || 0),

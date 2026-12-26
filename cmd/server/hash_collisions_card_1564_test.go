@@ -31,7 +31,7 @@ func setupCollisions1564(t *testing.T, sizes map[string]int) map[string]interfac
 	store.hashSizeInfoCache = info
 	store.hashSizeInfoAt = time.Now()
 	store.hashSizeInfoMu.Unlock()
-	return store.computeHashCollisions("", "")["by_size"].(map[string]interface{})
+	return store.hashCollisionsOnly("", "")["by_size"].(map[string]interface{})
 }
 
 func TestOneByteCollisionListMatchesCells1564(t *testing.T) {

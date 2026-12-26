@@ -58,7 +58,9 @@ The node page (`#/nodes/<public key>`) has everything CoreScope knows about one 
 
 ### Header
 
-The node's name and its badges:
+From the top: the node's name (with the **Verified owner** or **Owner** badge when someone owns it, see the [Owner guide](owner-guide.md)), the repeater badges described below, the role and status badges, the public key and the buttons.
+
+The role and status badges:
 
 - The **role** (REPEATER, ROOM, COMPANION, SENSOR).
 - Its **hash prefix**: the first bytes of its public key, as they appear in packet paths.
@@ -67,7 +69,18 @@ The node's name and its badges:
 - **variable hash size** when its adverts were seen with different sizes. The link jumps to its adverts.
 - Its status, **Active** or **Stale**.
 
-Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
+A repeater can also have **badges** that say what it means for the mesh around it. Each one says in a plain sentence what it is based on, and a tap on it opens the area on the **Areas (DAGI)** tab:
+
+- **Links Nordjylland and Midtjylland**: of the packets that crossed between two regions (or two landsdele), this repeater carried the most. The sentence gives its share and the period counted. Only pairs with at least 100 packets count.
+- **Main hub in Aalborg**: more of the mesh's shortest routes go through it than through any other repeater in its kommune, clearly ahead of the next one.
+- **Busiest in Aalborg**: it had the most packets passed on by another repeater in its kommune in the last 24 hours (at least 50, in a kommune with at least 3 active repeaters).
+- **41 repeaters depend on it**: those repeaters have their only known link to the rest of the mesh through this one. That is not a prize: a second path would help there.
+
+Badges follow the measured traffic and need no owner link. They change slowly: the holder of Busiest or Main hub keeps it until another repeater is clearly ahead. After a server restart, Busiest and Main hub stay away until the server has loaded all its packets and counted them once; they never come from part of the data. They sit right under the name, on the node page, in the side pane and in the panel that slides in; on a phone and in the side pane, tap them to read what they mean. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.
+
+Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh; when **Copy URL** gives a link with a preview card, so does this one, as `/p?node=` and the first 8 characters of the key), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
+
+On a repeater or room server with no owner, the last line of the header, under a thin line, is **Is this your node? Claim it** (only when the site has accounts turned on). It opens the claim steps on your account page.
 
 Next comes a map with the node's position (when it has one), and a QR code that adds the node as a contact in the MeshCore app. When CoreScope estimated a position from its neighbours, the map shows that too, with a dashed marker.
 
@@ -91,6 +104,7 @@ The table under the map can hold:
 | **Location** / **Neighbor Estimate** | The position it advertises, and the position estimated from its neighbours, with the distance between them. |
 | **Place** | On sites with the Danish areas on: the postnummer and kommune of the position it advertises, for example "8600 Silkeborg · Silkeborg Kommune". Tap the postnummer to list the nodes in it (the [Danish area filter](area-filter.md#danish-areas-dagi)). A node on a pier or in a harbour up to 250 m off the coast gets the nearest kommune and, if one of that kommune is as near, its postnummer, as the area filter counts it. It is not shown for a node abroad or further out at sea, for a position given with only one decimal (about 5 km), or for a position estimated from neighbours. Also in the side panel. |
 | **Hash Prefix** | Its prefix and size, with a warning when the size varies. |
+| **Prefix shared** | Repeaters only, and only when it applies: another repeater has the same first key byte and hears the same nodes, for example "Shares the 1-byte prefix 49 with Bravo: 1.0 km away · 8 neighbours in common · neighbours of each other. On 2-byte paths the two are told apart." On a 1-byte path a hop through one reads the same as a hop through the other, and both forward a packet meant for that prefix. A second line does the same for the first two bytes. Both repeaters are in the [Collision Risk](analytics.md#hash-issues) list for that size: their hash size is known, and on the 2-byte line both use 2 or 3 bytes. A room server is left out, as there: it does not forward packets unless its owner turns that on. "Hears the same nodes" means the two have a first-hop neighbour in common, or are each other's neighbour, in the links the server stores from the packets, as [Collision Risk](analytics.md#hash-issues) counts them (unambiguous links only, none it had to guess). This can differ from the node's Neighbors table, which is built by other rules. With several such nodes, the line names the one with the most neighbours in common, then the nearest, and links the others ("and 2 more") to [Analytics › Hash Issues](analytics.md#hash-issues). Hidden and blacklisted nodes are neither named nor counted, and neither are neighbours that are hidden. Also in the side pane. The line is worked out with the Hash Issues analytics, in the background, so it can lag a few minutes behind. |
 
 ### Owners and antenna
 
@@ -104,6 +118,14 @@ For repeaters and rooms, two optional cards can follow:
 On repeater, room server and sensor pages (and in the narrow-screen slide-over), this public section shows how often the node is asked for something over the mesh, such as its status, telemetry or neighbours. The first line gives the requests per day and the total for the period. Below it are the logins and similar requests and the answers per day, the share of requests sent by flood (across the whole mesh instead of along a known route) and the estimated airtime per day. A node with at least 10 requests a day is also compared with the visible repeaters: the line gives the percentage with fewer requests.
 
 These are counts by the first two characters of a key, the *prefix*, not authenticated counts for individual nodes. If other nodes share the node's prefix, the section says so, and **How is this counted?** lists the visible ones. Airtime covers the observed requests and their relays with the configured LoRa preset, not every transmission on the mesh. Requests that no observer heard are not counted.
+
+When other nodes share the prefix and the routes say something about which of them was asked, the first line gives the prefix's count instead, for example "2,500 requests to prefix 86 in the last 2 days (1,250 a day), shared by 16 known nodes." The line under it splits those requests into three groups, the biggest first:
+
+- **Probably went to another node**: the request's route ends at a repeater that is a known neighbour of another node with the prefix and not of this one. This node is only ruled out once it was first heard at least a week ago and has at least 3 known neighbours, heard at least 20 times in all.
+- **Could have been for this node**: the route ends at a repeater that is a known neighbour of this node.
+- **The route does not tell**: everything else. That includes every request sent by flood or heard only on its last leg, which is often about half of them.
+
+A request sent along a known route carries the repeaters still ahead of it, so the last of them is next to the receiver. Each request is judged by its own route only, and a last repeater that could be more than one node does not count. The known neighbours are the links heard lately, so this is a best guess, never proof: a node that has moved can be judged wrong. The comparison then reads "Prefix 86 is asked more often than the prefixes of 97% of the repeaters here", and the other numbers in the section are for the whole prefix too.
 
 **Logins and similar** counts every anonymous request, because its kind is encrypted: a login that fails and a question for a repeater's regions, owner or clock look the same as a login that works. Such a request carries the sender's full key but only the receiver's prefix, so when several nodes share the prefix, which one it was meant for is not certain.
 
@@ -233,4 +255,4 @@ Three keys in a row (a → b → c) give two notes, a → b and b → c. The lim
 
 - Sort by **Last Seen** to find the most recently active nodes, or by **First Seen** to find new ones.
 - Compare **Traffic share** and **Bridge score** to find repeaters that matter more than their traffic suggests.
-- Send a node to someone with **Copy short URL**; it is short enough for a mesh message.
+- Send a node to someone with **Copy short URL**; it is short enough for a mesh message. The same button on a **My Mesh** card gives the same link. Pasted into a chat, it shows the node's card when node sharing is on and the node is a repeater, room or sensor. If another node's key starts with the same 8 characters, the link opens a page that says so, and the chat shows the site's own card.

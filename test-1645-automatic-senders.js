@@ -141,7 +141,7 @@ const DATA = {
 console.log('\n=== #1645 M2: Automatic senders ===');
 
 // ---- 1. grouping ----
-test('one row per channel and first repeater, newest run leads', () => {
+test('one row per stream (here a channel and first repeater), newest run leads', () => {
   const g = AS.groupEntries(DATA.entries);
   eq(g.map(x => x.head.id), [ID(5), ID(9), ID(7), ID(8)], 'running rows first, then by last seen');
   const ee = g[0];
@@ -253,6 +253,23 @@ test('rule text: the values in force and the excluded hashes', () => {
   assert.ok(/8 messages/.test(t) && /1 min/.test(t) && /1 h/.test(t) && /0\.01/.test(t) && /81/.test(t), t);
   assert.ok(/1 in 256/.test(t), t);
 });
+test('#1794: groupId groups runs: one id is one row whatever the first repeater; two ids are two rows', () => {
+  const one = AS.groupEntries([entry({ id: ID(2), groupId: ID(1), firstHop: '2222', running: true }), entry({ id: ID(1), groupId: ID(1), firstHop: '1111' })]);
+  eq(one.length, 1);
+  eq(one[0].runs.map(r => r.id), [ID(2), ID(1)]);
+  eq(AS.groupEntries([entry({ id: ID(1), groupId: ID(1), firstHop: '68CE' }), entry({ id: ID(2), groupId: ID(2), firstHop: '68CE' })]).length, 2);
+  // an older server without groupId: channel, first repeater and route, as before
+  eq(AS.groupEntries([entry({ id: ID(1), firstHop: '68CE' }), entry({ id: ID(2), firstHop: '68CE' })]).length, 1);
+  // a malformed groupId is ignored
+  eq(AS.groupEntries([entry({ id: ID(1), groupId: 'x', firstHop: '68CE' }), entry({ id: ID(2), groupId: 'y', firstHop: '68CE' })]).length, 1);
+});
+test('#1794 rule text: a decrypted channel has one row per sender name; the old limit only where not decrypted', () => {
+  const t = AS.ruleText(DATA.rule);
+  assert.ok(/decrypted here, a row is one sender name/.test(t), t);
+  assert.ok(/most of its messages first/.test(t), t);
+  assert.ok(/not decrypted here, two senders behind the same repeater/.test(t), t);
+  assert.ok(!/A rhythm that drifts by more than a few seconds, or two senders behind the same repeater on one channel, may not be found/.test(t), t);
+});
 
 // ---- 5./6. render ----
 function mount() { const el = doc.createElement('div'); doc.body.appendChild(el); return el; }
@@ -302,7 +319,8 @@ test('render: names stay text, links only from well-formed keys and hashes', asy
   const links = el.byTag('a').map(a => a.href);
   assert.ok(links.indexOf('#/nodes/' + K('68', 'ce')) >= 0, links.join(' '));
   assert.ok(links.indexOf('#/packets/a1b2c3d4e5f60718') >= 0, links.join(' '));
-  assert.ok(links.every(h => /^#\/(nodes|packets)\/[0-9a-f]+$/.test(h)), links.join(' '));
+  // The one fixed link leads to the Wardriving tab.
+  assert.ok(links.every(h => h === '#/analytics?tab=wardriving' || /^#\/(nodes|packets)\/[0-9a-f]+$/.test(h)), links.join(' '));
   assert.strictEqual(ctx.__asXss, undefined);
 });
 
@@ -356,6 +374,24 @@ test('F1: a flood and a scoped sender on one channel and first repeater are two 
   // An older server sends no routeClass: the runs still group.
   eq(AS.groupEntries([entry({ id: ID(1) }), entry({ id: ID(2) })]).length, 1);
 });
+test('#1799 review F3: a row says its one sender name under the channel; none without a name or with several', async () => {
+  const st = await renderWith(withEntries([
+    entry({ id: ID(1), running: true, channelName: '#bots', senders: [{ name: '\u202EOne<b>', messages: 9 }] }),
+    entry({ id: ID(2), groupId: ID(2), channelName: '#bots', senders: [{ name: 'Two', messages: 9 }], lastSeen: T(9) }),
+    entry({ id: ID(3), channelHash: '7F', firstHop: '0101', senders: [{ name: 'A', messages: 5 }, { name: 'B', messages: 4 }], lastSeen: T(8) }),
+    entry({ id: ID(4), channelHash: '33', lastSeen: T(7) }),
+  ]));
+  const rows = st.el.byClass('as-row');
+  eq(rows.map(r => r.byClass('as-from').map(f => f.textContent)), [['from One<b>'], ['from Two'], [], []]);
+  eq(rows[0].byClass('as-from')[0].byTag('bdi').length, 1);
+  const label = i => rows[i].byClass('as-toggle')[0].getAttribute('aria-label');
+  eq(label(0), 'Show details and runs of \u2068#bots\u2069 from \u2068One<b>\u2069');
+  eq(label(3), 'Show details and runs of \u2068hash 33\u2069');
+});
+test('#1799 review F1: the rule text says what a shared or a changed name does', () => {
+  const t = AS.ruleText(DATA.rule);
+  assert.ok(/same name on one channel count as one/.test(t) && /changes its name starts a new row/.test(t), t);
+});
 test('F1: "scoped" in plain words for tflood and tdirect, "route unclear" for mixed and unknown (#1735 R1), nothing otherwise', () => {
   eq(['tflood', 'tdirect', 'flood', 'direct', 'mixed', 'unknown', undefined, 'TFLOOD'].map(rc => AS.routeText(entry({ routeClass: rc }))),
     ['scoped', 'scoped', '', '', 'route unclear', 'route unclear', '', '']);
@@ -371,6 +407,21 @@ test('F1: Running counts running senders, not rows', () => {
   const two = AS.buildModel(withEntries([entry({ id: ID(1), running: true, heardDirectly: true, firstHop: '' }),
     entry({ id: ID(2), running: true, heardDirectly: true, firstHop: '' })]), { state: 'running', id: '' }, fmtId);
   eq([two.counts.running, two.groups.length], [2, 1]);
+});
+test('#wardriving left out: named in the rule text, with a link to its tab; neither when it is not excluded', async () => {
+  const crypto = require('crypto');
+  const sha = b => crypto.createHash('sha256').update(b).digest();
+  eq(sha(sha('#wardriving').subarray(0, 16))[0].toString(16), '81', 'the hash byte of #wardriving');
+  assert.ok(/Left out: channel hash 81 \(#wardriving\), 7F\./.test(AS.ruleText(Object.assign({}, DATA.rule, { excludedHashes: ['81', '7f'] }))));
+  assert.ok(!/#wardriving/.test(AS.ruleText(Object.assign({}, DATA.rule, { excludedHashes: ['7F'] }))));
+  const on = (await renderWith(DATA)).el.byClass('as-wardriving');
+  eq(on.length, 1);
+  eq(on[0].textContent, 'Wardriving messages (#wardriving) are left out here. They are on the Wardriving tab.');
+  eq(on[0].byTag('a')[0].href, '#/analytics?tab=wardriving');
+  for (const excludedHashes of [['7F'], [], undefined]) {
+    const st = await renderWith(Object.assign({}, DATA, { rule: Object.assign({}, DATA.rule, { excludedHashes }) }));
+    eq(st.el.byClass('as-wardriving').length, 0);
+  }
 });
 test('F1: the row and its More button say scoped; the rule text says why', async () => {
   const st = await renderWith(withEntries([entry({ id: ID(1), running: true, routeClass: 'flood' }),
@@ -541,7 +592,7 @@ test('#1735 R4: a kept link opened while warming up says to reload; a found or a
 // ---- 7. analytics.js wiring ----
 const analyticsSrc = fs.readFileSync(path.join(__dirname, 'public', 'analytics.js'), 'utf8');
 test('analytics.js: the tab button is hidden until the client config says on', () => {
-  assert.ok(/<button class="tab-btn" data-tab="automatic-senders" hidden>Automatic senders<\/button>/.test(analyticsSrc));
+  assert.ok(/<button class="tab-btn" data-tab="automatic-senders" hidden>Bots<\/button>/.test(analyticsSrc));
   assert.ok(/MC_AUTOMATIC_SENDERS === true/.test(analyticsSrc));
   assert.ok(/'automatic-senders': \['as', 'asstate'\]/.test(analyticsSrc));
   eq(AS.URL_PARAMS, ['as', 'asstate']);

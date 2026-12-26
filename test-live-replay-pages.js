@@ -367,6 +367,19 @@ test('mergeGroups joins a hash that is already waiting and keeps time order', ()
   assert.strictEqual(waiting[0].packets.length, 1, 'the waiting groups are not changed in place');
 });
 
+// #1565: on a touch phone 1h and 6h are in "More" too, so the button names
+// the scope whenever the active one is not on the bar.
+test('scopeMoreLabel names the active scope when it is only in More', () => {
+  const s = (text, overflow, touchOverflow) => ({ text, overflow, touchOverflow });
+  assert.strictEqual(P.scopeMoreLabel(s('12h', true, false), false), '12h ▾', '12h with a mouse');
+  assert.strictEqual(P.scopeMoreLabel(s('24h', true, false), true), '24h ▾', '24h on touch');
+  assert.strictEqual(P.scopeMoreLabel(s('1h', false, true), true), '1h ▾', '1h on touch is in More');
+  assert.strictEqual(P.scopeMoreLabel(s('6h', false, true), true), '6h ▾', '6h on touch is in More');
+  assert.strictEqual(P.scopeMoreLabel(s('1h', false, true), false), 'More ▾', '1h with a mouse is on the bar');
+  assert.strictEqual(P.scopeMoreLabel(s('6h', false, true), false), 'More ▾', 'back to 6h after 12h with a mouse');
+  assert.strictEqual(P.scopeMoreLabel(null, true), 'More ▾', 'no active scope');
+});
+
 test('trimCount drops only played entries, and only above the cap', () => {
   const buf = [1, 2, 3, 4, 5, 6].map((ts) => ({ ts }));
   assert.strictEqual(P.trimCount(buf, 4, 10), 0, 'under the cap');

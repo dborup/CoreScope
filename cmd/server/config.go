@@ -171,6 +171,10 @@ type Config struct {
 	// embedded. Read from the canonical key dagi.enabled only.
 	Dagi *DagiConfig `json:"dagi,omitempty"`
 
+	// NodeBadges switches the #1780 repeater badges (GET
+	// /api/analytics/node-badges). Missing means on; they also need DAGI.
+	NodeBadges *NodeBadgesConfig `json:"nodeBadges,omitempty"`
+
 	// ScopeCheck configures the #1035 scope check; publicList switches the
 	// Scope Audit Location list (GET /api/scope-check) to API-key only.
 	ScopeCheck *ScopeCheckConfig `json:"scopeCheck,omitempty"`
@@ -603,11 +607,6 @@ type CompressionConfig struct {
 	// Level is the gzip compression level (1=BestSpeed … 9=BestCompression).
 	// 0 / out-of-range means "use compress/gzip.DefaultCompression".
 	Level int `json:"level,omitempty"`
-
-	// MinSizeBytes is an advisory minimum response size below which gzip
-	// would not pay off. Currently informational — kept here so operators
-	// can express intent and so future small-body fast-paths can use it.
-	MinSizeBytes int `json:"minSizeBytes,omitempty"`
 
 	// ContentTypes overrides the default compressible-MIME allow-list. When
 	// empty, a conservative default (application/json, text/html, text/css,
@@ -1094,6 +1093,8 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 			// The error is from decoding the map or tiles member alone.
 			return nil, configFileError(p, "%s", describeConfigDecodeError(err, nil))
 		}
+		// #1747: name the top-level keys nothing reads. Never fatal.
+		configkey.LogUnread(data, cfg.logf)
 		cfg.NormalizeTimestampConfig()
 		cfg.migrateDeprecatedConfig()
 		cfg.extractTypedMapBlocks()

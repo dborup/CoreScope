@@ -24,12 +24,28 @@ server switch and the same viewer switch.
   answers with the site's own preview and a 404, and nothing from the link
   is echoed back.
 
-`/p?node=` takes the full 64-hex key only. The 8-character keys of
-**Copy short URL** (#772) are not accepted there, so Copy short URL keeps
-handing out the plain `#/nodes/<prefix>` link.
+`/p?node=` takes the full 64-hex key or, since #1770, the start of one:
+8 to 63 hex characters, the rule of the short links (#772). A start of a
+key counts only when exactly one node's key begins with it, hidden nodes
+included. The page then names the node's full key in `og:url` and
+`og:image`, so each node has one card and one cache entry. A start that
+matches no node, several nodes, or a hidden or inactive node gets the
+site's own preview and the same 404 as an unknown key, so the answer does
+not show whether a hidden node exists. The card URL
+(`/api/nodes/{pubkey}/card.png`) takes the full key only.
+
+**Copy short URL**, on a node's page and on a My Mesh card, hands out
+`/p?node=` and the first 8 characters of the key when Copy URL would hand
+out a `/p?node=` link for that node: node sharing on, a repeater, room or
+sensor, and the viewer's switch on. Otherwise it is the plain
+`#/nodes/<prefix>` link, as before. The `/p` link is one character
+shorter. Old short links keep working but have no card. Copy short URL does
+not check that no other node's key starts with the same 8 characters; if
+one does, the link opens the node page's own message that the key is
+ambiguous.
 
 Opening `/p?node=<key>` in a browser replaces the address with
-`#/nodes/<key>`. No history entry is left for `/p`, so Back leaves the site,
+`#/nodes/<key>` (the full key or its start, as in the link). No history entry is left for `/p`, so Back leaves the site,
 as it would from the plain link. Only the key is carried over, never other
 parameters in the link.
 

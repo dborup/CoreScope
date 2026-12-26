@@ -48,6 +48,8 @@ run test-issue-180-packets-detail-close.js
 run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
+run test-node-badges.js
+run test-node-top-card-1792.js
 run test-issue-1740-bidi-marks.js
 run test-issue-1751-direction-marks.js
 run test-issue-1480-account-favorites.js
@@ -89,7 +91,9 @@ run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
+run test-1769-request-receiver.js
 run test-1548-requests-analytics.js
+run test-1765-request-name-share.js
 run test-1726-request-stats-off.js
 run test-release-walk.js
 run test-1645-automatic-senders.js
@@ -141,6 +145,7 @@ run test-analytics-foreign-traffic-tab.js
 run test-scope-audit.js
 run test-1370-scope-audit-evidence.js
 run test-issue-1045-message-hash-scope.js
+run test-issue-1764-hygiene-view.js
 run test-1455-scope-audit-background.js
 run test-1469-scope-transport-background.js
 run test-analytics-nodes-without-scope.js
@@ -218,12 +223,14 @@ run test-1018-companion-link.js
 run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
 run test-1617-account-rows.js
+run test-1762-account-page.js
 run test-1129-companions.js
 run test-1170-passkeys.js
 run test-1170-account-a11y.js
 run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
 run test-1154-node-cli.js
+run test-1154-verified-oneclick.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js
@@ -273,6 +280,7 @@ run test-issue-790-profile-compact.js
 run test-issue-721-move-endpoints.js
 run test-issue-727-share-link.js
 run test-issue-811-node-share-handoff.js
+run test-issue-1770-short-link-card.js
 run test-issue-812-packet-share-handoff.js
 run test-issue-812-viewpath-share-handoff.js
 run test-issue-1030-m1-area-share-handoff.js
@@ -320,12 +328,14 @@ run test-issue-734-customizer-overlays.js
 run test-issue-792-elevation-overlay.js
 run test-issue-860-elevation-ramp.js
 run test-issue-1124-elevation-raw.js
+run test-issue-1124-elevation-range.js
 run test-issue-738-foreign-fill-ui.js
 run test-issue-941-predicted-reach.js
 run test-issue-959-popup-actions.js
 run test-issue-962-reach-env-loss.js
 run test-issue-1017-m4-station-models.js
 run test-968-m3-customizer-reach.js
+run test-issue-1778-reach-calculate.js
 run test-issue-730-buildings-ui.js
 run test-issue-752-inset-attribution.js
 run test-issue-741-base-layer-factory.js
@@ -364,6 +374,7 @@ run test-issue-875-legend-toggle-control.js
 run test-naive-banner-tone.js
 run test-issue-1473-reserved-prefixes.js
 run test-issue-1473-prefix-generator.js
+run test-issue-1789-prefix-place.js
 run test-issue-1770-mobile-row-clamp.js
 run test-issue-1849-trace-hashbytes.js
 run test-issue-608-observation-route.js
@@ -405,6 +416,7 @@ run test-1659-analytics-warmup.js
 run test-analytics-tab-state-and-query.js
 run test-analytics-subtab-deeplinks-205.js
 run test-hash-stats-sort-226.js
+run test-hash-stats-one-byte-1788.js
 run test-analytics-sorting-236.js
 run test-channels-merge-1498-unit.js
 run test-issue-1518-home-url.js
@@ -431,6 +443,7 @@ run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
 run test-analytics-dagi-links.js
+run test-analytics-dagi-traffic.js
 run test-issue-1037-dagi-power.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js
@@ -557,6 +570,7 @@ run test-issue-1634-observer-recent-width.js
 run test-observer-detail-ownership.js
 run test-634-example-packet-link.js
 run test-634-node-preview-metadata.js
+run test-issue-1787-prefix-partners.js
 run test-observer-naive-clock-1478.js
 run test-path-inspector.js
 run test-payload-labels-content.js
