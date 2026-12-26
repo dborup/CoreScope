@@ -326,6 +326,35 @@ async function main() {
       }
     }
 
+    await step('Whole network share beats a saved area on cold open and reload (#1781)', async () => {
+      const { ctx, page } = await cold({ width: 375, height: 560 }, true, 'light');
+      const saved = { param: 'landsdel', code: FYN };
+      try {
+        await ctx.addInitScript((area) => {
+          if (!localStorage.getItem('e2e-digest-pref-seeded')) {
+            localStorage.setItem('meshcore-dagi-filter', JSON.stringify(area));
+            localStorage.setItem('e2e-digest-pref-seeded', 'true');
+          }
+        }, saved);
+        const digestResponse = () => page.waitForResponse((r) => DIGEST_API.test(r.url()) && r.ok());
+        const first = digestResponse();
+        const res = await page.goto(BASE + '/p?digest=dk', { waitUntil: 'domcontentloaded' });
+        assert((await res.text()).includes('Whole network: the last 7 days'));
+        assert.equal((await (await first).json()).scope, undefined, 'share inherited the saved area');
+        assert.equal(await hash(page), '#/tools/network-digest?areaMode=link');
+        const next = digestResponse();
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        assert.equal((await (await next).json()).scope, undefined, 'reload inherited the saved area');
+        assert.equal(await page.locator('body.kiosk').count(), 0);
+        assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('meshcore-dagi-filter'))), saved);
+        const regular = digestResponse();
+        await page.evaluate(() => { location.hash = '#/tools/network-digest'; });
+        assert.equal((await (await regular).json()).scope.code, FYN, 'regular Digest did not restore the saved area');
+      } finally {
+        await ctx.close();
+      }
+    });
+
     await step('1280x800: the popover picks Fyn; the window tab stays through a node page, Back and Forward', async () => {
       const { ctx, page, reqs, answers } = await cold({ width: 1280, height: 800 }, false, 'light');
       await page.goto(BASE + '/#/tools/network-digest', { waitUntil: 'domcontentloaded' });

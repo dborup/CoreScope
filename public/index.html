@@ -82,6 +82,7 @@
         var digestScope = digestParts.length === 1 && /^(kommune|landsdel|region):([0-9]{1,8})$/.exec(digestParts[0]);
         next += '#/tools/network-digest';
         if (digestScope) next += '?' + (digestScope[1] === 'region' ? 'dkregion' : digestScope[1]) + '=' + digestScope[2];
+        else if (digestParts.length === 1 && digestParts[0] === 'dk') next += '?areaMode=link';
       } else if (['postnr', 'kommune', 'landsdel', 'dkregion'].some(function (k) { return src.has(k); })) {
         // #1030: an area link opens the map with that area; only a numeric
         // code is carried. The key order is dagi-filter.js PARAMS.

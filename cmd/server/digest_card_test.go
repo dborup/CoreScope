@@ -35,7 +35,7 @@ func TestDigestSharePreviewAndPNG(t *testing.T) {
 	}
 	body := w.Body.String()
 	for _, text := range []string{"Aarhus: the last 7 days", fmt.Sprintf("%d new nodes", d.NewNodes),
-		fmt.Sprintf("%d back on the air", d.Resurrections), fmt.Sprintf("%d repeaters not heard", d.GoneQuiet.Repeaters), time.Now().UTC().Format("2 Jan 2006")} {
+		fmt.Sprintf("%d back on the air", d.Resurrections), fmt.Sprintf("%d repeaters went quiet", d.GoneQuiet.Repeaters), time.Now().UTC().Format("2 Jan 2006")} {
 		if !strings.Contains(body, text) {
 			t.Errorf("preview is missing %q", text)
 		}
@@ -125,16 +125,76 @@ func TestDigestShareCachedHiddenRepeater(t *testing.T) {
 	}
 }
 
+func TestDigestShareCachedHiddenQuietRepeater(t *testing.T) {
+	w := newWorldM2(t, cfgM2())
+	router := newHTTPRouter(w.srv, NewHub(), sharePublicDir)
+	const share = "/p?digest=kommune:0751"
+	before := dagiGet(t, router, share).Body.String()
+	if !strings.Contains(before, "2 repeaters went quiet") {
+		t.Fatal("expected two quiet repeaters before the rename")
+	}
+	m := digestOGImage.FindStringSubmatch(before)
+	if len(m) != 2 {
+		t.Fatal("digest share has no image")
+	}
+	img, err := url.Parse(html.UnescapeString(m[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := dagiGet(t, router, img.RequestURI())
+	if old.Code != 200 {
+		t.Fatalf("initial image HTTP %d", old.Code)
+	}
+	// Don't invalidate the cached node snapshot. The current visibility
+	// check must remove this row from the full totals, not only the list.
+	mustExec(t, w.srv.db, `UPDATE nodes SET name = 'zzHidden live quiet rename' WHERE public_key = ?`, pk1002(m2AarGone))
+	var lookups int
+	var quietKeyChecked bool
+	w.srv.db.identityNamesQueryHook = func(keys []string) {
+		lookups++
+		for _, key := range keys {
+			quietKeyChecked = quietKeyChecked || key == pk1002(m2AarGone)
+		}
+	}
+	d := digestGet(t, router, "?kommune=0751")
+	if d.GoneQuiet == nil || d.GoneQuiet.Repeaters != 1 || strings.Contains(fmt.Sprint(d.GoneQuiet.Nodes), pk1002(m2AarGone)) {
+		t.Fatalf("stale quiet identity escaped in JSON: %+v", d.GoneQuiet)
+	}
+	if lookups != 1 || !quietKeyChecked {
+		t.Fatalf("current quiet identities should be included in the one bulk lookup; got %d calls, checked=%t", lookups, quietKeyChecked)
+	}
+	after := dagiGet(t, router, share).Body.String()
+	current := dagiGet(t, router, img.RequestURI())
+	if !strings.Contains(after, "1 repeater went quiet") || current.Code != 200 || bytes.Equal(old.Body.Bytes(), current.Body.Bytes()) {
+		t.Fatal("preview or old image still has the old quiet count")
+	}
+	// An archived hidden name also wins over the stale public snapshot,
+	// while the quiet archive row for a different visible node still counts.
+	mustExec(t, w.srv.db, `DELETE FROM nodes WHERE public_key = ?`, pk1002(m2AarGone))
+	mustExec(t, w.srv.db, `INSERT INTO inactive_nodes (public_key, name, role, last_seen) VALUES (?, 'zzHidden archive', 'repeater', ?)`, pk1002(m2AarGone), w.now.Add(-4*24*time.Hour).Format(time.RFC3339))
+	if d = digestGet(t, router, "?kommune=0751"); d.GoneQuiet == nil || d.GoneQuiet.Repeaters != 1 {
+		t.Fatalf("hidden archive fell through a stale snapshot: %+v", d.GoneQuiet)
+	}
+	w.srv.cfg.SetNodeBlacklist([]string{pk1002(m2BlackGone), pk1002(m2InactiveAar)})
+	if d = digestGet(t, router, "?kommune=0751"); d.GoneQuiet == nil || d.GoneQuiet.Repeaters != 0 {
+		t.Fatalf("blacklisted archive still counted: %+v", d.GoneQuiet)
+	}
+}
+
 func TestDigestCardProjection(t *testing.T) {
 	now := time.Date(2026, 12, 26, 23, 59, 0, 0, time.UTC)
 	empty := digestCardProjection(&NetworkDigest{}, now, true)
-	if empty.Date != "Made 26 Dec 2026 (UTC)" || !strings.HasPrefix(empty.Counts[0], "No new nodes") || empty.Counts[1] != "" {
+	if empty.Date != "Made 26 Dec 2026 (UTC)" || empty.Counts[0] != "No new nodes or returns to report." || empty.Counts[1] != "" {
 		t.Fatalf("empty card %+v", empty)
+	}
+	known := digestCardProjection(&NetworkDigest{GoneQuiet: &DigestGoneQuiet{}}, now, true)
+	if known.Counts[0] != "No new nodes, returns or newly quiet repeaters." {
+		t.Fatalf("known-zero card %+v", known)
 	}
 	capped := &NetworkDigest{NewNodes: 1, NewNodesCapped: true, ChangesCapped: true, GoneQuiet: &DigestGoneQuiet{InactiveCapped: true},
 		BusiestRepeaters: &DigestBusiest{PartialWindow: true, Repeaters: []DagiAreaRepeater{{Name: "Public repeater", Relayed: 99, PassedOn: 6}}}}
 	in := digestCardProjection(capped, now.Add(2*time.Minute), false)
-	if in.Counts != [3]string{"at least 1 new node", "at least 0 back on the air", "at least 0 repeaters not heard"} ||
+	if in.Counts != [3]string{"at least 1 new node", "at least 0 back on the air", "at least 0 repeaters went quiet"} ||
 		in.Date != "Made 27 Dec 2026 (UTC)" || in.Busiest != "Busiest repeater" || in.PassedOn != "6 passed on in less than 24 h of data" {
 		t.Fatalf("capped card %+v", in)
 	}
@@ -163,6 +223,14 @@ func TestDigestCardLongestKommune(t *testing.T) {
 	}
 	if widestPX <= 0 || widestPX > digestCardLineWidth || longest.name == "" {
 		t.Fatalf("widest kommune %q spans %d px of %d", widest.name, widestPX, digestCardLineWidth)
+	}
+	for _, quiet := range []*DigestGoneQuiet{nil, {}} {
+		in := digestCardProjection(&NetworkDigest{Scope: &DigestScope{Name: longest.name}, GoneQuiet: quiet}, time.Now().UTC(), false)
+		if summaryPX := fonts.Measure(in.Counts[0], digestCardCountSize, true); summaryPX == 0 || summaryPX > digestCardLineWidth {
+			t.Errorf("empty summary %q spans %d px of %d", in.Counts[0], summaryPX, digestCardLineWidth)
+		} else {
+			t.Logf("empty summary %d/%d px at %d px font", summaryPX, digestCardLineWidth, digestCardCountSize)
+		}
 	}
 	s, _ := newDigestScopeServer(t, digestScopeConfig())
 	router := newHTTPRouter(s, NewHub(), sharePublicDir)

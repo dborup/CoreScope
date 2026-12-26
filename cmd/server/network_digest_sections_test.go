@@ -21,6 +21,25 @@ import (
 
 var digestM2Now = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 
+func digestGoneQuiet(nodes []nodeInfo, inactive []inactiveNodeRow, inactiveCapped bool, now, since time.Time, cfg *Config, obs ObserverReports, place *digestPlacer) *DigestGoneQuiet {
+	return collectDigestQuiet(nodes, inactive, now, since, cfg, obs, place).finish(inactiveCapped, nil)
+}
+
+func TestDigestQuietCandidateCap(t *testing.T) {
+	now := digestM2Now
+	nodes := make([]nodeInfo, digestQuietCandidateCap+1)
+	for i := range nodes {
+		nodes[i] = digestM2Node(fmt.Sprintf("Quiet %d", i), "repeater", now.Add(-4*24*time.Hour))
+	}
+	since := now.Add(-7 * 24 * time.Hour)
+	if got := digestGoneQuiet(nodes[:digestQuietCandidateCap], nil, false, now, since, &Config{}, nil, nil); got == nil || got.Repeaters != digestQuietCandidateCap {
+		t.Fatalf("exact candidate limit should still give a complete tally: %+v", got)
+	}
+	if got := digestGoneQuiet(nodes, nil, false, now, since, &Config{}, nil, nil); got != nil {
+		t.Fatal("an unverifiable quiet total must be omitted")
+	}
+}
+
 // digestM2Node is a node keyed by a hash of its name.
 func digestM2Node(name, role string, lastSeen time.Time) nodeInfo {
 	h := fnv.New64a()

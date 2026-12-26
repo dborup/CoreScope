@@ -3976,8 +3976,12 @@ they have the same order and numbers.
 `GET /p?digest=region:<code>` describe the selected DAGI area.
 `GET /p?digest=dk` is the unscoped **Whole network** digest, not a geographical
 Denmark-only filter: the page's ordinary rules for foreign and unpositioned
-nodes still apply. The card and the destination use the latest rolling
+nodes still apply. That link neither applies nor overwrites the recipient's
+saved DAGI area. The card and the destination use the latest rolling
 seven days and all origins; no other Digest filters travel with the link.
+The quiet section is omitted when the server does not have a node snapshot
+or when more than 4,096 quiet candidates would require visibility checks;
+omission does not mean that no repeaters went quiet.
 The preview displays its creation date in UTC. Unknown or invalid scopes use
 the general site preview (HTTP 200).
 

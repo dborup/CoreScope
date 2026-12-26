@@ -42,10 +42,9 @@
   var _listeners = [];
   var _container = null;
   var _ui = null;        // the rendered control (see render())
-  // #1040 M1 (owner decision 3): a kiosk hash (kiosk=1) takes its area from
-  // the link only. While on, the selection is the link's (none without a
-  // DAGI param), nothing is saved, and leaving kiosk puts the saved choice
-  // back.
+  // #1040 M1 and #1781: a kiosk or link-only route takes its area from the
+  // link (none without a DAGI param). Nothing is saved; leaving restores
+  // the saved choice unless the destination explicitly picks another area.
   var _linkOnly = false;
   var _opts = null;      // init()'s opts, to draw the control again (#740 M3d)
 
@@ -385,7 +384,7 @@
   }
 
   function saveToStorage() {
-    if (_linkOnly) return; // #1040 M1: a kiosk saves nothing
+    if (_linkOnly) return; // a link-only route saves nothing
     try {
       if (_sel) localStorage.setItem(LS_KEY, JSON.stringify(_sel));
       else localStorage.removeItem(LS_KEY);
@@ -534,12 +533,12 @@
    *  the saved choice. keep (optional) names a param the page owns (Home's
    *  ?postnr=, #1039 M1): it is neither applied nor saved, and stays in the
    *  URL. Returns whether the selection changed.
-   *  #1040 M1: a kiosk hash (kiosk=1) is the selection as it stands, its
-   *  area or none, and is never saved; the first hash without kiosk=1 puts
-   *  the saved choice back. A hash that already states the selection alone
+   *  A kiosk hash (#1040 M1) or a router's linkOnly option (#1781) owns its
+   *  area (or none) and never saves it. Leaving restores the saved choice
+   *  unless the destination explicitly picks an area. A hash that already states the selection alone
    *  is not rewritten; any other has its DAGI pairs replaced in place, so
    *  tour=, tour=A,B and every= stay as written. */
-  function syncFromUrl(hash, keep) {
+  function syncFromUrl(hash, keep, options) {
     var before = _sel;
     _keep = keep; // the customizer's change event (gate) leaves it too (#1236 F1)
     gate(keep);
@@ -550,16 +549,17 @@
       src = window.URLState.updateHashParams(drop, String(hash || ''));
     }
     var u = parseUrl(src);
+    var linkOnly = u.kiosk || !!(options && options.linkOnly);
     // #740 M3d: with the control off a link's DAGI params are stripped and
     // ignored (owner decision 6); nothing is applied or saved.
     if (_off) {
-      _linkOnly = u.kiosk;
+      _linkOnly = linkOnly;
       if (u.present) putInUrl(keep);
       return announce(before);
     }
     var next = u.sel;
     var stored = false; // next came from the storage: nothing to save
-    if (u.kiosk) {
+    if (linkOnly) {
       _linkOnly = true;
     } else if (_linkOnly) {
       _linkOnly = false;

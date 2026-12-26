@@ -286,6 +286,22 @@ test('no DAGI param in the link keeps the saved choice', async () => {
   assert.strictEqual(s.DF.hashParam(), 'dkregion=1082');
 });
 
+test('#1781: link-owned area does not inherit or replace the saved choice', async () => {
+  const saved = { param: 'kommune', code: '0751' };
+  const s = load({ stored: saved, hash: '#/tools/network-digest?areaMode=link' });
+  assert.strictEqual(s.DF.syncFromUrl(s.location.hash, undefined, { linkOnly: true }), true);
+  assert.strictEqual(s.DF.getSelected(), null);
+  assert.strictEqual(s.DF.queryString(), '');
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), saved);
+  s.location.hash = '#/tools/network-digest?areaMode=link&kommune=0860';
+  s.DF.syncFromUrl(s.location.hash, undefined, { linkOnly: true });
+  await s.DF.ready();
+  assert.strictEqual(s.DF.queryString(), '&kommune=0860');
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), saved);
+  s.DF.syncFromUrl('#/nodes');
+  same(s.DF.getSelected(), saved);
+});
+
 test('an empty DAGI param in the link keeps the saved choice', async () => {
   const s = load({ stored: { param: 'kommune', code: '0751' } });
   assert.strictEqual(s.DF.syncFromUrl('#/nodes?kommune='), false);

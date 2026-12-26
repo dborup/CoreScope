@@ -179,7 +179,8 @@ whole network, a kommune, a landsdel or a region. The link opens the latest
 seven days with all origins, regardless of the window and origin selected
 when copying. The card is dated in UTC because the numbers change over time
 and a chat app may keep an older image. A whole-network link is not a
-Denmark-only filter; it opens the ordinary unscoped Digest.
+Denmark-only filter; it opens the ordinary unscoped Digest without applying
+or replacing your saved area.
 
 ### Your settings (customizer)
 

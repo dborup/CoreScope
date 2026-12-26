@@ -109,7 +109,10 @@ func digestCardProjection(d *NetworkDigest, now time.Time, showNames bool) diges
 	quiet := d.GoneQuiet
 	if !d.NewNodesCapped && !d.ChangesCapped && d.NewNodes == 0 && d.Resurrections == 0 &&
 		(quiet == nil || (quiet.Repeaters == 0 && !quiet.InactiveCapped)) {
-		in.Counts[0] = "No new nodes, returns or repeaters newly quiet to report."
+		in.Counts[0] = "No new nodes or returns to report."
+		if quiet != nil {
+			in.Counts[0] = "No new nodes, returns or newly quiet repeaters."
+		}
 	} else {
 		newLabel := "new nodes"
 		if d.NewNodes == 1 {
@@ -118,9 +121,9 @@ func digestCardProjection(d *NetworkDigest, now time.Time, showNames bool) diges
 		in.Counts[0] = digestCardCount(d.NewNodes, d.NewNodesCapped, newLabel)
 		in.Counts[1] = digestCardCount(d.Resurrections, d.ChangesCapped, "back on the air")
 		if quiet != nil {
-			quietLabel := "repeaters not heard"
+			quietLabel := "repeaters went quiet"
 			if quiet.Repeaters == 1 {
-				quietLabel = "repeater not heard"
+				quietLabel = "repeater went quiet"
 			}
 			in.Counts[2] = digestCardCount(quiet.Repeaters, quiet.InactiveCapped, quietLabel)
 		}

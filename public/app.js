@@ -1827,7 +1827,12 @@ function navigate() {
   // #1039 M1: not for Home's ?postnr=, which is its own "Find your area"
   // lookup: it never sets (or saves) the site-wide filter. Home's other
   // DAGI params (?kommune=, …) still do.
-  if (window.DagiFilter) DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined);
+  if (window.DagiFilter) {
+    // #1781: a Whole network Digest link owns its area (initially none),
+    // including across reloads. It must not read or write the saved choice.
+    const linkOnly = basePage === 'network-digest-tool' && new URLSearchParams(hash.slice(route.length + 1)).get('areaMode') === 'link';
+    DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined, { linkOnly });
+  }
 
   // #1572 — defensive: ensure body.live-fullscreen is cleared whenever
   // we navigate to a non-live route. Live page's destroy() also clears
