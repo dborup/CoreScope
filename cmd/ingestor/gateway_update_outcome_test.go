@@ -631,10 +631,90 @@ func TestUpdateUnknownStartedIsBounded(t *testing.T) {
 	}
 	// Another Scout has a window of its own.
 	other := strings.Repeat("D", 64)
-	payload := fmt.Sprintf(`{"v":1,"origin_id":"%s","id":"%s","status":"started","left_ms":1,"at":1}`, other, u.newID())
-	handleTxResult(u.store, u.runner.cfg, "test", gwSource, other, []byte(payload), u.clock)
+	u.otherScout(other, true)
+	u.startedFrom(other)
 	if n := unknown(); n != 3 {
 		t.Fatalf("%d rows after another Scout's", n)
+	}
+}
+
+// otherScout stores key as an observer whose last status through the
+// downlink source says update (or not), as a Scout's would.
+func (u *updateRig) otherScout(key string, update bool) {
+	u.t.Helper()
+	if err := u.store.UpsertObserverAt(key, "other", "XXX", nil, ""); err != nil {
+		u.t.Fatal(err)
+	}
+	d := &gateway.DownlinkStatus{V: 1, State: gateway.StateOff, BudgetMs: 36000, LeftMs: 36000, Update: update}
+	if err := u.store.UpdateObserverDownlink(key, gwSource, d, u.clock); err != nil {
+		u.t.Fatal(err)
+	}
+}
+
+// startedFrom sends a started for a new id as key would, on its own topic.
+func (u *updateRig) startedFrom(key string) {
+	u.t.Helper()
+	payload := fmt.Sprintf(`{"v":1,"origin_id":"%s","id":"%s","status":"started","left_ms":1,"at":1}`, key, u.newID())
+	handleTxResult(u.store, u.runner.cfg, "test", gwSource, key, []byte(payload), u.clock)
+}
+
+// An unknown started is logged only for a Scout: a key whose last status
+// through that source said update. Any other key is nobody's Scout, and
+// its started writes nothing, however many keys there are.
+func TestUpdateUnknownStartedOnlyForAScout(t *testing.T) {
+	u := newUpdateRig(t)
+	rows := func() int {
+		return u.count(`SELECT COUNT(*) FROM gateway_log WHERE kind = 'update'`)
+	}
+	for i := 0; i < 500; i++ {
+		u.startedFrom(fmt.Sprintf("%064X", i+1))
+	}
+	if n := rows(); n != 0 {
+		t.Fatalf("%d rows for keys that are no observer", n)
+	}
+	noUpdate := strings.Repeat("A", 64)
+	u.otherScout(noUpdate, false)
+	u.startedFrom(noUpdate)
+	if n := rows(); n != 0 {
+		t.Fatalf("%d rows for an observer whose status says no update", n)
+	}
+	// A Scout whose state came through another source.
+	elsewhere := strings.Repeat("B", 64)
+	u.otherScout(elsewhere, true)
+	u.exec(`UPDATE observers SET downlink_source = 'other' WHERE id = ?`, elsewhere)
+	u.startedFrom(elsewhere)
+	if n := rows(); n != 0 {
+		t.Fatalf("%d rows for a Scout of another source", n)
+	}
+	// Lower case in the observers table is the same Scout.
+	lower := strings.Repeat("c", 64)
+	u.otherScout(lower, true)
+	u.startedFrom(strings.ToUpper(lower))
+	if n := rows(); n != 1 {
+		t.Fatalf("%d rows for a Scout stored in lower case", n)
+	}
+}
+
+// However many Scouts send one, the log takes at most
+// unknownStartedCap such rows in an answer window.
+func TestUpdateUnknownStartedHasAGlobalCap(t *testing.T) {
+	u := newUpdateRig(t)
+	unknown := func() int {
+		return u.count(`SELECT COUNT(*) FROM gateway_log WHERE kind = 'update' AND exp IS NULL AND status = 'started'`)
+	}
+	start := u.clock
+	for i := 0; i < unknownStartedCap+5; i++ {
+		key := fmt.Sprintf("%064X", i+1)
+		u.otherScout(key, true)
+		u.startedFrom(key)
+	}
+	if n := unknown(); n != unknownStartedCap {
+		t.Fatalf("%d rows in one window, cap %d", n, unknownStartedCap)
+	}
+	u.clock = start.Add(gateway.UpdateAnswerWindow)
+	u.startedFrom(fmt.Sprintf("%064X", unknownStartedCap+1))
+	if n := unknown(); n != unknownStartedCap+1 {
+		t.Fatalf("%d rows after the window", n)
 	}
 }
 
@@ -662,6 +742,44 @@ func TestUpdateUnknownStartedOnlyWhereItCounts(t *testing.T) {
 	}
 }
 
+// A failed for the id of a started nobody asked for changes nothing: only
+// an update the Scout answered started (started_at set) takes a second
+// result.
+func TestUpdateFailedAfterAnUnknownStartedIsIgnored(t *testing.T) {
+	u := newUpdateRig(t)
+	stray := u.newID()
+	u.answer(stray, gateway.StatusStarted, "")
+	before := u.outcome(stray)
+	u.clock = u.clock.Add(time.Second)
+	u.answer(stray, gateway.StatusFailed, "flash")
+	if r := u.outcome(stray); r != before {
+		t.Fatalf("row after a failed %+v, before %+v", r, before)
+	}
+}
+
+// The status path's outcome write names the outcome it read: a row a
+// status, a result or the runner changed after the read keeps that.
+func TestUpdateOutcomeWriteLosesToAChangeInBetween(t *testing.T) {
+	u := newUpdateRig(t)
+	id := u.started()
+	u.clock = u.clock.Add(time.Minute)
+	u.status(newBuild, 30)
+	r := u.wantOutcome(id, gateway.OutcomeUnconfirmed, u.clock.Unix())
+	// A write that read the row before that status.
+	wrote, err := u.store.writeUpdateOutcome(context.Background(), id, "", gateway.OutcomeNotUpdated, nil, u.clock.Add(time.Second))
+	if err != nil || wrote {
+		t.Fatalf("wrote %v, err %v", wrote, err)
+	}
+	if got := u.outcome(id); got != r {
+		t.Fatalf("row %+v, want %+v", got, r)
+	}
+	// The write that read the row as it is goes through.
+	wrote, err = u.store.writeUpdateOutcome(context.Background(), id, gateway.OutcomeUnconfirmed, gateway.OutcomeRolledBack, nil, u.clock.Add(time.Second))
+	if err != nil || !wrote {
+		t.Fatalf("current read: wrote %v, err %v", wrote, err)
+	}
+}
+
 // The status path's read, the unknown started's check and settle's reads
 // use the partial index over the update rows.
 func TestUpdateOutcomeQueriesUseTheUpdateIndex(t *testing.T) {
@@ -672,6 +790,7 @@ func TestUpdateOutcomeQueriesUseTheUpdateIndex(t *testing.T) {
 	}{
 		"open update":     {sqlOpenUpdate, []interface{}{gwObserver, gwSource, 1, 1}},
 		"unknown started": {sqlUnknownStartedRecent, []interface{}{gwObserver, 1}},
+		"unknown count":   {sqlUnknownStartedCount, []interface{}{1}},
 		"unconfirmed":     {sqlSettleUnconfirmed, []interface{}{1}},
 		"no new version":  {sqlSettleNoNewVersion, []interface{}{1}},
 	} {

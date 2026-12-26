@@ -381,7 +381,7 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 |-------|---------|-------------|
 | `updates.enabled` | `false` | Turns Scout updates on. Read by its exact spelling. It also needs the gateway on. |
 | `updates.perScoutHours` | `6` | At most one update a Scout answered `started` in this many hours; an answer that started nothing does not count. 1 to 168. |
-| `updates.confirmMinutes` | `12` | How long a new build counts as updated, not confirmed, from its first status. 1 to 60. |
+| `updates.confirmMinutes` | `12` | How long a new build counts as updated, not confirmed, from its first status. 1 to 60. Below 12 an update can count as updated while the Scout may still go back to the old build: a Scout gives a new build up 10 minutes after it starts, and restarts one that never runs at 12. Use less only on a test bench. |
 | `updates.noNewVersionMinutes` | `30` | An update with no outcome this long after `started` is "no new version seen". 15 to 60. |
 
 In all three tables a value out of range is the default, except `retentionDays` and `intervalMinutes`, as their rows say.

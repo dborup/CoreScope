@@ -994,6 +994,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		DagiGapLinks:        s.dagiGapLinks(),
 		ChannelSuggestions:  s.meshguide != nil,
 		GatewayTelemetry:    s.gatewayTelemetrySvc().enabled,
+		GatewayUpdates:      s.gatewayUpdateSvc().on(),
 		AutomaticSenders:    s.store != nil && s.store.autoSenders != nil,
 		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})

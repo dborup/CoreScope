@@ -210,7 +210,8 @@ const SQLUpdatesStarted = `SELECT COUNT(*) FROM gateway_log
 // missing while it shows the old build. A row without firmware_before
 // gets its outcome from a result or the deadline only.
 //
-// A started for an id that has no row is nobody's request. It gets a row
+// A started for an id that has no row is nobody's request. Only a Scout's
+// counts (its last status through that source said update). It gets a row
 // of its own (kind update, account_id empty, site_admin NULL, status
 // started), told apart from the operator's request by its NULL exp: every
 // request that can be answered was published with one, and a refused one

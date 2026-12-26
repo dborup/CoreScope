@@ -96,6 +96,11 @@ func (u *gatewayUpdateService) off(ready bool) string {
 	return ""
 }
 
+// on reports whether the config opens the doors: the gateway and
+// gateway.updates.enabled on. The client config carries it, so a node page
+// reads a Scout's update state only then.
+func (u *gatewayUpdateService) on() bool { return u.off(true) == "" }
+
 // gwUpdateHold is what the update log says of one Scout now
 // (gateway.SQLUpdateHolds).
 type gwUpdateHold struct {

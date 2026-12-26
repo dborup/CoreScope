@@ -733,3 +733,30 @@ func TestGatewayObservers_LeaveAStateOffRowOut(t *testing.T) {
 		}
 	}
 }
+
+// The client config says whether updates through MeshView are on, so a site
+// admin's node page reads a Scout's update state only then
+// (public/node-scout-update.js).
+func TestGatewayUpdate_ClientConfig(t *testing.T) {
+	flag := func(srv *Server) (bool, bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.handleConfigClient(w, httptest.NewRequest("GET", "/api/config/client", nil))
+		var got map[string]json.RawMessage // ad-hoc test assertion
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		raw, ok := got["gatewayUpdates"]
+		return ok, string(raw) == "true"
+	}
+	if present, on := flag(newUpdEnv(t, nil).srv); !present || !on {
+		t.Fatalf("updates on: present %v on %v", present, on)
+	}
+	if present, _ := flag(newGwEnv(t, nil).srv); present {
+		t.Fatal("updates off: the flag is in the client config")
+	}
+	off := newUpdEnv(t, func(c *gateway.Config) { c.Enabled = nil })
+	if present, _ := flag(off.srv); present {
+		t.Fatal("gateway off: the flag is in the client config")
+	}
+}

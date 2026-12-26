@@ -141,17 +141,27 @@ func (s *Store) ApplyUpdateStatus(ctx context.Context, key, source string, st sc
 	if outcome == gateway.OutcomeUnconfirmed {
 		after = st.Firmware
 	}
+	wrote, err := s.writeUpdateOutcome(ctx, id, o.Outcome, outcome, after, now)
+	if err != nil || !wrote {
+		return id, "", err
+	}
+	return id, outcome, nil
+}
+
+// writeUpdateOutcome sets outcome on update id, with after as its
+// firmware_after unless nil, while the row is still started with the
+// outcome read ("" for none): a result or the runner that changed it after
+// the read wins. It reports whether it wrote.
+func (s *Store) writeUpdateOutcome(ctx context.Context, id, read, outcome string, after interface{}, now time.Time) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE gateway_log SET outcome = ?, outcome_at = ?,
 		firmware_after = COALESCE(?, firmware_after), seq = `+nextSeq+`
 		WHERE id = ? AND status = ? AND COALESCE(outcome, '') = ?`,
-		outcome, now.Unix(), after, id, gateway.StatusStarted, o.Outcome)
+		outcome, now.Unix(), after, id, gateway.StatusStarted, read)
 	if err != nil {
-		return id, "", err
+		return false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return id, "", nil
-	}
-	return id, outcome, nil
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // applyUpdateSecondResult records the one more result an update the Scout
@@ -183,17 +193,37 @@ const sqlUnknownStartedRecent = `SELECT 1 FROM gateway_log
 	WHERE kind = '` + gateway.LogKindUpdate + `' AND observer = ? AND exp IS NULL AND status = '` + gateway.StatusStarted + `'
 		AND created_at > ?`
 
+// sqlUnknownStartedCount counts the rows of starteds nobody asked for, of
+// any Scout, made after a time (Unix s), by the update rows' index.
+const sqlUnknownStartedCount = `SELECT COUNT(*) FROM gateway_log INDEXED BY idx_gateway_log_update
+	WHERE kind = '` + gateway.LogKindUpdate + `' AND exp IS NULL AND status = '` + gateway.StatusStarted + `'
+		AND created_at > ?`
+
+// sqlIsScoutOf finds the observer (either spelling of its id) whose last
+// status through a source said it takes an update message.
+const sqlIsScoutOf = `SELECT 1 FROM observers WHERE id IN (?, ?) AND downlink_source = ? AND downlink_update = 1`
+
+// unknownStartedCap is how many starteds nobody asked for the log takes in
+// one gateway.UpdateAnswerWindow, of all Scouts together. A broker lets
+// any new key publish, so the limit per Scout alone bounds nothing.
+const unknownStartedCap = 20
+
 // LogUnknownStarted logs a started for an id no row has: nobody's request
-// (gateway.Outcome* says what such a row holds). At most one per Scout in
+// (gateway.Outcome* says what such a row holds). Only a Scout's counts: an
+// observer whose last status through source said it takes an update.
+// At most one per Scout, and unknownStartedCap of all Scouts, in
 // gateway.UpdateAnswerWindow, so a flood of them grows the log by no more
 // than that. It reports whether it logged one.
 func (s *Store) LogUnknownStarted(ctx context.Context, observer, source string, r gateway.Result, now time.Time) (bool, error) {
+	up, low := observerIDs(observer)
+	since := now.Add(-gateway.UpdateAnswerWindow).Unix()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO gateway_log (id, seq, created_at, account_id, observer, target,
 		source, route, payload_type, len, packet_hash, status, airtime_ms, left_ms, result_at, observer_at, kind)
 		SELECT ?, `+nextSeq+`, ?, '', ?, '', ?, -1, -1, 0, '', ?, ?, ?, ?, ?, ?
-		WHERE NOT EXISTS (SELECT 1 FROM gateway_log WHERE id = ?) AND NOT EXISTS (`+sqlUnknownStartedRecent+`)`,
+		WHERE EXISTS (`+sqlIsScoutOf+`) AND NOT EXISTS (SELECT 1 FROM gateway_log WHERE id = ?)
+			AND NOT EXISTS (`+sqlUnknownStartedRecent+`) AND (`+sqlUnknownStartedCount+`) < ?`,
 		r.ID, now.Unix(), observer, source, gateway.StatusStarted, r.AirtimeMs, r.LeftMs, now.Unix(), r.At,
-		gateway.LogKindUpdate, r.ID, observer, now.Add(-gateway.UpdateAnswerWindow).Unix())
+		gateway.LogKindUpdate, up, low, source, r.ID, observer, since, since, unknownStartedCap)
 	if err != nil {
 		return false, err
 	}
