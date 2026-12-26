@@ -60,11 +60,18 @@ func (s *Server) startNeighborGraphRecomputer(interval time.Duration, stop <-cha
 		interval = neighborGraphCacheInterval
 	}
 	every := neighborGraphRebuildEvery(interval)
+	var loaded <-chan struct{}
+	if s.store != nil {
+		loaded = s.store.StartupLoadDone()
+	}
 	go func() {
 		s.recomputeNeighborGraphCache()
+		if g := s.neighborGraph.Load(); g != nil && !g.isPartial() {
+			loaded = nil // it has all of the data already
+		}
 		t := time.NewTicker(interval)
 		defer t.Stop()
-		runNeighborGraphLoop(t.C, stop, every, s.recomputeNeighborGraphCacheTick)
+		runNeighborGraphLoop(t.C, loaded, stop, every, s.recomputeNeighborGraphCacheTick)
 	}()
 }
 
@@ -79,13 +86,19 @@ func shouldRebuildNeighborGraph(tick, every int) bool {
 }
 
 // runNeighborGraphLoop calls step once per tick until stop closes, telling it
-// whether this tick rebuilds the graph. Split out so tests can drive it with a
-// fake tick channel.
-func runNeighborGraphLoop(ticks <-chan time.Time, stop <-chan struct{}, every int, step func(rebuildGraph bool)) {
-	for tick := 1; ; tick++ {
+// whether this tick rebuilds the graph. When loaded closes (the startup load
+// ended) it rebuilds once at once: the graph built before that has only part
+// of the data (#1813). loaded may be nil. Split out so tests can drive it
+// with a fake tick channel.
+func runNeighborGraphLoop(ticks <-chan time.Time, loaded, stop <-chan struct{}, every int, step func(rebuildGraph bool)) {
+	for tick := 1; ; {
 		select {
 		case <-ticks:
 			step(shouldRebuildNeighborGraph(tick, every))
+			tick++
+		case <-loaded:
+			loaded = nil // a closed channel would fire every turn
+			step(true)
 		case <-stop:
 			return
 		}

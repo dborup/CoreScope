@@ -86,6 +86,7 @@ func newPower1037EnvSeeded(t *testing.T, cc *antennaclaim.Config, seed func(*tes
 	srv.store.retentionHours = 168 // the cut answers' window
 	_, edges := lollandFalster()
 	srv.neighborGraph.Store(alSeedGraph(edges...))
+	readyCuts(t, srv)
 	stale := power1037Claim("b000000000000005", "vordingborg", 6)
 	stale.lat += 0.45
 	for _, c := range []claimRow898{

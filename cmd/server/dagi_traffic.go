@@ -208,6 +208,85 @@ type areaTrafficSnapshot struct {
 	crossing [dagiLayerCount]int
 	layers   [dagiLayerCount][]areaTrafficPair // region, landsdel, kommune: by (a, b)
 	passedOn *passedOnCounts                   // #1782; never nil
+	routes   []areaRoute                       // #1813, by (a, b)
+}
+
+// areaRoute is two repeaters (lower-case keys, a < b) next to each other in
+// the path of at least areaLinkMinHeard flood packets, both with a position
+// (in an area or abroad) and at most areaLinkMaxKm apart (#1813). The later one heard the earlier one, so
+// it is a radio link, also when neither was the last hop before an observer
+// nor sent the advert: the neighbour graph has only those two.
+type areaRoute struct {
+	a, b    string
+	packets int32
+}
+
+// areaRouteMaxTracked bounds the pairs one walk counts (the live network has
+// about 6,000); a pair first seen past it is not counted.
+const areaRouteMaxTracked = 200000
+
+// routeCounter counts distinct packets per pair of resolver indices. recent
+// is a direct-mapped cache in front of the map: the copies of one packet
+// repeat the same pairs.
+type routeCounter struct {
+	ids    map[uint64]int32
+	recent [4096]struct {
+		key uint64
+		id  int32
+	}
+	list []routeAcc
+}
+
+type routeAcc struct {
+	key          uint64
+	packets, pkt int32 // pkt: the last packet counted
+}
+
+// add counts packet pkt (> 0) for the pair x, y (x != y). O(1).
+func (c *routeCounter) add(x, y, pkt int32) {
+	if x > y {
+		x, y = y, x
+	}
+	k := uint64(uint32(x))<<32 | uint64(uint32(y))
+	slot := &c.recent[(k*0x9E3779B97F4A7C15)>>52]
+	if slot.key != k { // never 0: x < y
+		id, ok := c.ids[k]
+		if !ok {
+			if len(c.list) >= areaRouteMaxTracked {
+				return
+			}
+			id = int32(len(c.list))
+			c.ids[k] = id
+			c.list = append(c.list, routeAcc{key: k})
+		}
+		slot.key, slot.id = k, id
+	}
+	if r := &c.list[slot.id]; r.pkt != pkt {
+		r.pkt = pkt
+		r.packets++
+	}
+}
+
+// routes is the pairs with at least min packets, by key.
+func (c *routeCounter) routes(pks []string, min int32) []areaRoute {
+	var out []areaRoute
+	for _, r := range c.list {
+		if r.packets < min {
+			continue
+		}
+		a, b := pks[r.key>>32], pks[uint32(r.key)]
+		if a > b {
+			a, b = b, a
+		}
+		out = append(out, areaRoute{a: a, b: b, packets: r.packets})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].a != out[j].a {
+			return out[i].a < out[j].a
+		}
+		return out[i].b < out[j].b
+	})
+	return out
 }
 
 // Hop classes of the walk; a placed hop is its resolver index (>= 0).
@@ -322,7 +401,7 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 	passed := make([]int32, nNodes)
 	passedAt := make([]int32, nNodes)
 	// place[i]: 0 not looked up, 1 placed (at[i], pos[i]), 2 unplaced,
-	// 3 withheld.
+	// 3 withheld, 4 unplaced with a position (pos[i]): abroad.
 	place := make([]uint8, nNodes)
 	at := make([][dagiLayerCount]int32, nNodes)
 	pos := make([]trafficPos, nNodes) // a placed repeater's position
@@ -343,6 +422,8 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 				place[idx] = 3
 			} else if p, ok := in.dagi.nodes[in.r.nodes[idx].PublicKey]; ok && placedEverywhere(p.at) {
 				place[idx], at[idx], pos[idx] = 1, p.at, newTrafficPos(p.lat, p.lon)
+			} else if ok {
+				place[idx], pos[idx] = 4, newTrafficPos(p.lat, p.lon)
 			}
 		}
 		switch place[idx] {
@@ -367,6 +448,7 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 		pktStamp  int32
 		cpStamp   int32
 		tot       = &snap.totals
+		routes    = routeCounter{ids: map[uint64]int32{}} // #1813
 		layerSeen [dagiLayerCount]int32
 	)
 	pairOf := func(l DagiLayer, fa, fb int32) (int32, bool) {
@@ -447,6 +529,10 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 					continue
 				case x < 0 || y < 0:
 					tot.Unplaced++
+					// #1813: a route over a repeater abroad is a way around.
+					if a, b := ids[k-1], ids[k]; place[a] != 2 && place[b] != 2 && !hopTooFar(pos[a], pos[b]) {
+						routes.add(a, b, pktStamp)
+					}
 					continue
 				case hopTooFar(pos[x], pos[y]):
 					// M1's rule: a link over maxKm is never counted,
@@ -455,6 +541,7 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 					continue
 				}
 				tot.Placed++
+				routes.add(x, y, pktStamp)
 				for _, l := range areaLinkLayers {
 					fx, fy := at[x][l], at[y][l]
 					if fx == fy {
@@ -505,6 +592,9 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 				rp.sole++
 			}
 		}
+	}
+	if in.r != nil {
+		snap.routes = routes.routes(in.r.pks, areaLinkMinHeard)
 	}
 	snap.passedOn = &passedOnCounts{builtAt: snap.builtAt, from: in.passedFrom, byPK: map[string]int32{}}
 	for i, n := range passed {

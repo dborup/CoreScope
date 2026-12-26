@@ -114,9 +114,13 @@ func TestYieldingResolver1811(t *testing.T) {
 func TestReactivatedNodeStillBlocks1811(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	back := nodeInfo{PublicKey: propKey("c3d4aa"), Role: "repeater", HasGPS: true, Lat: 57, Lon: 10, LastSeen: now}
-	active := []nodeInfo{back, {PublicKey: propKey("c3d4bb"), Role: "repeater", HasGPS: true, Lat: 57, Lon: 10, LastSeen: now}}
-	for _, days := range []int{45, 180} { // still placed, and key only
-		archived := back
+	other := nodeInfo{PublicKey: propKey("c3d4bb"), Role: "repeater", HasGPS: true, Lat: 57, Lon: 10, LastSeen: now}
+	for _, days := range []int{45, 180, -45, -180} { // still placed, and key only; negative: the active key in upper case
+		archived, active := back, []nodeInfo{back, other}
+		if days < 0 {
+			days = -days
+			active[0].PublicKey = strings.ToUpper(back.PublicKey)
+		}
 		archived.PublicKey, archived.LastSeen = strings.ToUpper(back.PublicKey), now.AddDate(0, 0, -days)
 		snap := &propInactiveSnapshot{nodes: []nodeInfo{archived}, activeKeys: map[string]struct{}{}}
 		extra := map[string]struct{}{}

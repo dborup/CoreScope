@@ -5,7 +5,19 @@ package main
 // largest radio network, and the separate networks (Bornholm).
 //
 // The input is M1's filtered edge set (areaLinksSnapshot.edges: repeater ↔
-// repeater, both placed in a kommune, heard ≥ MinHeard, ≤ MaxKm), as it is.
+// repeater, both placed in a kommune, heard ≥ MinHeard, ≤ MaxKm) and the
+// routes of the traffic walk under the same rules (#1813, addRouteLinks): two
+// repeaters next to each other in the path of ≥ MinHeard flood packets. The
+// neighbour graph alone has only an advert's first hop and the last hop
+// before an observer, so a repeater between two others looked like the only
+// way when the packets show another. MinHeard packets, as for the graph's
+// links: on the live network the share of implausibly long routes (over
+// MaxKm) is the same 1–2 % from 3 packets up, so a higher number removes
+// real routes, not wrong ones. Until the graph and the walk both cover the
+// whole store (after a restart) the answer is pending and lists nothing.
+// Repeaters abroad with a position are in the network too, as a way around:
+// Nordsjælland's packets also go over Skåne. Every count is of repeaters in
+// an area (a placed one); the ones abroad are never counted.
 // The articulation structure is computeCutPieces (redundancy_score.go), the
 // same Tarjan DFS ComputeRedundancyScores reads; it says which nodes each
 // cut vertex separates, so #1037 (resilience per kommune) only adds power.
@@ -43,6 +55,7 @@ package main
 import (
 	"net/http"
 	"sort"
+	"strings"
 )
 
 // areaCutMinCutOff is how many of an area's repeaters a cut must cut off
@@ -69,6 +82,11 @@ type AreaCutsResponse struct {
 	// in the largest network.
 	Repeaters     int `json:"repeaters"`
 	MainRepeaters int `json:"mainRepeaters"`
+	// RouteLinks are the links of the network that only packets' routes
+	// showed (#1813); they are not in Totals.
+	RouteLinks int `json:"routeLinks"`
+	// Pending: not all of the store is read yet; nothing is listed (#1813).
+	Pending bool `json:"pending,omitempty"`
 	// Areas with at least one cut, by their largest cutOffHere, then code;
 	// with area=: that area's entry, cuts or not.
 	Areas []AreaCuts `json:"areas"`
@@ -123,22 +141,76 @@ type areaCutGraph struct {
 	main int32 // the largest component; -1 when there is none
 	// counts[l][code] is an area's {repeaters, separate}.
 	counts [dagiLayerCount]map[string][2]int
-	// at is each key's feature index per layer (by cp.keys' index).
+	// at is each key's feature index per layer (by cp.keys' index); -1 in
+	// every layer for a repeater abroad.
 	at [][dagiLayerCount]int32
+	// cut is how many placed repeaters each key cuts off the main network.
+	cut []int32
 }
 
-// buildAreaCuts is every layer's cuts over the placed links (M1's filtered
-// edge set). The answers lack the build fields (builtAt, hours, rules,
-// totals), which buildAreaLinks sets.
-func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (out [dagiLayerCount]AreaCutsResponse, g *areaCutGraph) {
-	pairs := make([][2]string, len(placed))
-	for i, e := range placed {
+// placed reports whether key u is in an area.
+func (g *areaCutGraph) placed(u int32) bool { return g.at[u][DagiKommune] >= 0 }
+
+// addRouteLinks is links and the traffic walk's routes that are not in it
+// (#1813), sorted, and how many it added. It may reorder links. M1's rules hold for a route too,
+// by the current node list, hidden identities and positions (the walk is up
+// to 15 minutes older). It adds the new repeaters' names to names. O(routes)
+// and a sort.
+func addRouteLinks(links []areaLink, in areaLinkInput, opt areaLinkOpts, names map[string]string) (all []areaLink, added int) {
+	var routes []areaRoute
+	if in.traffic != nil {
+		routes = in.traffic.routes
+	}
+	byKey := make(map[string]*nodeInfo, len(in.nodes))
+	for i := range in.nodes {
+		byKey[strings.ToLower(in.nodes[i].PublicKey)] = &in.nodes[i]
+	}
+	have := make(map[[2]string]struct{}, len(links))
+	for _, l := range links {
+		have[[2]string{l.A, l.B}] = struct{}{}
+	}
+	usable := func(pk string) (n *nodeInfo, p dagiNodePlace, ok bool) {
+		n = byKey[pk]
+		if n == nil || !strings.EqualFold(n.Role, areaLinkRole) || (in.hidden != nil && in.hidden(pk, n.Name)) {
+			return n, p, false
+		}
+		p, ok = in.dagi.nodes[n.PublicKey]
+		return n, p, ok
+	}
+	all = links
+	for _, r := range routes {
+		if _, ok := have[[2]string{r.a, r.b}]; ok || int(r.packets) < opt.MinHeard {
+			continue
+		}
+		na, pa, okA := usable(r.a)
+		nb, pb, okB := usable(r.b)
+		if !okA || !okB {
+			continue
+		}
+		l := newAreaLink(r.a, r.b, int(r.packets), pa, pb)
+		if l.Km > opt.MaxKm {
+			continue
+		}
+		names[r.a], names[r.b] = na.Name, nb.Name
+		all = append(all, l)
+		added++
+	}
+	sort.Slice(all, func(i, j int) bool { return lessLink(all[i], all[j]) })
+	return all, added
+}
+
+// buildAreaCuts is every layer's cuts over links (M1's filtered edge set, the
+// links with an end abroad and the routes, addRouteLinks). The answers lack
+// the build fields (builtAt, hours, rules, totals), which buildAreaLinks sets.
+func buildAreaCuts(idx *dagiIndex, links []areaLink, names map[string]string) (out [dagiLayerCount]AreaCutsResponse, g *areaCutGraph) {
+	pairs := make([][2]string, len(links))
+	for i, e := range links {
 		pairs[i] = [2]string{e.A, e.B}
 	}
 	keys, adj := newCutGraph(pairs)
 	cp := computeCutPieces(keys, adj)
 	at := make([][dagiLayerCount]int32, len(keys))
-	for _, e := range placed {
+	for _, e := range links {
 		// M1 leaves out a self-loop (ends that differ only in case). Were
 		// one here, newCutGraph would have left its repeater out.
 		for end, k := range [2]string{e.A, e.B} {
@@ -147,10 +219,20 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 			}
 		}
 	}
-	g = &areaCutGraph{cp: cp, main: cp.largestComp(), at: at}
-	mainSize := 0
-	if g.main >= 0 {
-		mainSize = int(cp.compSize(g.main))
+	g = &areaCutGraph{cp: cp, main: -1, at: at, cut: make([]int32, len(keys))}
+	placed := 0
+	compPlaced := make([]int, len(cp.comps))
+	for u := range keys {
+		if g.placed(int32(u)) {
+			placed++
+			compPlaced[cp.comp[u]]++
+		}
+	}
+	mainSize := 0 // the largest by placed repeaters (ties: the first)
+	for c, n := range compPlaced {
+		if n > mainSize {
+			g.main, mainSize = int32(c), n
+		}
 	}
 
 	type layerAcc struct {
@@ -167,6 +249,9 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 		acc[l] = &layerAcc{feats: idx.layers[l].features, repeater: make([]int, n), separate: make([]int, n), cnt: make([]int, n), cuts: map[int32][]AreaCut{}}
 	}
 	for u := range keys {
+		if !g.placed(int32(u)) {
+			continue
+		}
 		for _, l := range areaLinkLayers {
 			f := at[u][l]
 			acc[l].repeater[f]++
@@ -180,11 +265,14 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 	if g.main >= 0 {
 		run := cp.comps[g.main]
 		for _, u := range cp.order[run.start:run.end] {
-			if cp.cutOffCount(u) < areaCutMinCutOff {
+			if cp.cutOffCount(u) == 0 {
 				continue
 			}
 			total := 0
 			cp.cutOff(u, func(w int32) {
+				if !g.placed(w) {
+					return
+				}
 				total++
 				for _, l := range areaLinkLayers {
 					a, f := acc[l], at[w][l]
@@ -194,14 +282,25 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 					a.cnt[f]++
 				}
 			})
+			g.cut[u] = int32(total)
 			for _, l := range areaLinkLayers {
 				a := acc[l]
+				if total < areaCutMinCutOff {
+					for _, f := range a.touched {
+						a.cnt[f] = 0
+					}
+					a.touched = a.touched[:0]
+					continue
+				}
 				areas := make([]DagiAreaCount, len(a.touched))
 				for i, f := range a.touched {
 					areas[i] = DagiAreaCount{Area: a.feats[f].area, Count: a.cnt[f]}
 				}
 				sortAreaCounts(areas)
-				node := AreaLinkNode{Pubkey: keys[u], Name: names[keys[u]], Area: a.feats[at[u][l]].area}
+				node := AreaLinkNode{Pubkey: keys[u], Name: names[keys[u]]} // no area: abroad
+				if g.placed(u) {
+					node.Area = a.feats[at[u][l]].area
+				}
 				for _, f := range a.touched {
 					if a.cnt[f] >= areaCutMinCutOff {
 						a.cuts[f] = append(a.cuts[f], AreaCut{Repeater: node, CutOff: total, CutOffHere: a.cnt[f], Areas: areas})
@@ -216,12 +315,15 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 	// The separate networks, per layer.
 	var networks [dagiLayerCount][]AreaNetwork
 	for c, run := range cp.comps {
-		if int32(c) == g.main {
+		if int32(c) == g.main || compPlaced[c] == 0 {
 			continue
 		}
 		for _, l := range areaLinkLayers {
 			a := acc[l]
 			for _, u := range cp.order[run.start:run.end] {
+				if !g.placed(u) {
+					continue
+				}
 				f := at[u][l]
 				if a.cnt[f] == 0 {
 					a.touched = append(a.touched, f)
@@ -235,13 +337,13 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 			}
 			a.touched = a.touched[:0]
 			sortAreaCounts(areas)
-			networks[l] = append(networks[l], AreaNetwork{Repeaters: int(run.len()), Areas: areas})
+			networks[l] = append(networks[l], AreaNetwork{Repeaters: compPlaced[c], Areas: areas})
 		}
 	}
 
 	for _, l := range areaLinkLayers {
 		a := acc[l]
-		resp := AreaCutsResponse{Layer: l.String(), Repeaters: len(keys), MainRepeaters: mainSize, Areas: []AreaCuts{}, Networks: []AreaNetwork{}}
+		resp := AreaCutsResponse{Layer: l.String(), Repeaters: placed, MainRepeaters: mainSize, Areas: []AreaCuts{}, Networks: []AreaNetwork{}}
 		g.counts[l] = map[string][2]int{}
 		for f, n := range a.repeater {
 			if n > 0 {
@@ -305,7 +407,11 @@ func (s *areaLinksSnapshot) cutOffRepeaters(pk string) []string {
 		return nil
 	}
 	var out []string
-	g.cp.cutOff(int32(i), func(u int32) { out = append(out, keys[u]) })
+	g.cp.cutOff(int32(i), func(u int32) {
+		if g.placed(u) {
+			out = append(out, keys[u])
+		}
+	})
 	sort.Strings(out)
 	return out
 }
@@ -323,7 +429,7 @@ func (s *areaLinksSnapshot) cutOffCount(pk string) int {
 	if i >= len(keys) || keys[i] != pk || g.cp.comp[i] != g.main {
 		return 0
 	}
-	return g.cp.cutOffCount(int32(i))
+	return int(g.cut[i])
 }
 
 // forAreaCuts is the layer's cuts kept to the area: its entry (with or

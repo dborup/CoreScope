@@ -321,9 +321,9 @@ func dependBadges(in nodeBadgeInput) []keyedBadge {
 	run := cp.comps[g.main]
 	var out []keyedBadge
 	for _, u := range cp.order[run.start:run.end] {
-		n := cp.cutOffCount(u)
-		if n < nodeBadgeMinCutOff {
-			continue
+		n := int(g.cut[u])
+		if n < nodeBadgeMinCutOff || !g.placed(u) {
+			continue // none abroad (#1813)
 		}
 		pk := cp.keys[u]
 		if in.hides(pk, "") {
@@ -333,11 +333,7 @@ func dependBadges(in nodeBadgeInput) []keyedBadge {
 		if !ok {
 			// Its own kommune, from the cut graph's places (keys there are
 			// lower case; the DAGI snapshot is keyed by the stored key).
-			f := g.at[u][DagiKommune]
-			if f < 0 {
-				continue // never: every placed repeater is in a kommune
-			}
-			area = nodeBadgeAreaOf(DagiKommune, in.links.dagi.idx.layers[DagiKommune].features[f].area)
+			area = nodeBadgeAreaOf(DagiKommune, in.links.dagi.idx.layers[DagiKommune].features[g.at[u][DagiKommune]].area)
 		}
 		out = append(out, keyedBadge{pk: pk, badge: NodeBadge{Kind: nodeBadgeDepends, Area: area, CutOff: n}})
 	}
