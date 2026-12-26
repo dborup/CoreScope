@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math/rand"
 	"strings"
 	"testing"
 	"time"
@@ -284,5 +285,144 @@ func TestAreaCutsOverAbroad1813(t *testing.T) {
 	// A separate network abroad is not listed.
 	if _, r = cut("trelleborg ystad 50", "gedser nykoebing 50"); len(r.Networks) != 1 {
 		t.Errorf("networks = %+v, want Guldborgsund's alone", r.Networks)
+	}
+}
+
+// germany is six repeaters around Rostock, all linked, and Stubbekøbing's
+// route to them.
+func germany() (nodes []nodeInfo, routes []string) {
+	for _, g := range []struct {
+		name     string
+		lat, lon float64
+	}{{"rostock", 54.09, 12.10}, {"warnemuende", 54.18, 12.08}, {"doberan", 54.10, 11.91},
+		{"guestrow", 53.79, 12.17}, {"ribnitz", 54.24, 12.43}, {"tessin", 54.03, 12.46}} {
+		for _, n := range nodes {
+			routes = append(routes, n.Name+" "+g.name+" 50")
+		}
+		nodes = append(nodes, nodeInfo{PublicKey: alPK(g.name), Name: g.name, Role: "repeater", Lat: g.lat, Lon: g.lon, HasGPS: true})
+	}
+	return nodes, append(routes, "stubbekoebing rostock 50")
+}
+
+// A piece abroad larger than the Danish one does not decide what stays
+// (review F1).
+func TestAreaCutsAbroadPieceNeverStays1813(t *testing.T) {
+	nodes := acNodes("odense", "nyborg", "korsoer", "vordingborg", "stubbekoebing", "gedser")
+	edges := []*NeighborEdge{
+		alEdge("odense", "nyborg", 40), alEdge("nyborg", "korsoer", 40), alEdge("odense", "korsoer", 40),
+		alEdge("korsoer", "vordingborg", 40), alEdge("vordingborg", "stubbekoebing", 40), alEdge("stubbekoebing", "gedser", 40),
+	}
+	ger, routes := germany()
+	in := alInput(t, append(nodes, ger...), edges)
+	in.traffic = acTraffic(t, in, routes...)
+	snap := buildAreaLinks(in, defaultAreaLinkOpts())
+	for name, want := range map[string]int{"stubbekoebing": 1, "vordingborg": 2, "korsoer": 2, "rostock": 0} {
+		if n, l := snap.cutOffCount(alPK(name)), snap.cutOffRepeaters(alPK(name)); n != want || len(l) != want {
+			t.Errorf("%s cuts off %d %v, want %d", name, n, l, want)
+		}
+	}
+	if b := dependBadges(nodeBadgeInput{links: snap}); len(b) != 0 {
+		t.Errorf("badges %+v", b)
+	}
+}
+
+// The main network is the one with the most repeaters in Denmark.
+func TestAreaCutsMainByPlaced1813(t *testing.T) {
+	nodes := acNodes("odense", "nyborg", "korsoer", "assens", "nykoebing", "gedser")
+	edges := []*NeighborEdge{alEdge("odense", "nyborg", 40), alEdge("nyborg", "korsoer", 40), alEdge("odense", "assens", 40), alEdge("nykoebing", "gedser", 40)}
+	ger, routes := germany()
+	in := alInput(t, append(nodes, ger...), edges)
+	in.traffic = acTraffic(t, in, append(routes[:len(routes)-1], "gedser rostock 50")...)
+	r := buildAreaLinks(in, defaultAreaLinkOpts()).layers[DagiKommune].cuts
+	if r.Repeaters != 6 || r.MainRepeaters != 4 || len(r.Networks) != 1 || r.Networks[0].Repeaters != 2 {
+		t.Errorf("repeaters %d main %d networks %+v, want 6 4 [2]", r.Repeaters, r.MainRepeaters, r.Networks)
+	}
+}
+
+// A hidden repeater within reach adds no route and is not in the answer.
+func TestAreaCutsHiddenRoute1813(t *testing.T) {
+	nodes, edges := lollandFalster()
+	in := alInput(t, append(nodes, acNode("naestved")), edges)
+	in.hidden = func(pk, _ string) bool { return pk == alPK("naestved") }
+	in.traffic = acTraffic(t, in, "naestved gedser 50", "naestved korsoer 50")
+	snap := buildAreaLinks(in, defaultAreaLinkOpts())
+	r := snap.layers[DagiKommune].cuts
+	if r.RouteLinks != 0 || r.Repeaters != 8 || strings.Contains(string(snap.layers[DagiKommune].cutsJSON), alPK("naestved")) {
+		t.Errorf("route links %d repeaters %d, want 0 8 and no hidden key", r.RouteLinks, r.Repeaters)
+	}
+	if n := snap.cutOffCount(alPK("stubbekoebing")); n != 3 {
+		t.Errorf("cuts off %d, want 3", n)
+	}
+}
+
+// A build that began before the load ended and finished after it is partial.
+func TestNeighborGraphSpanningLoadEnd1813(t *testing.T) {
+	srv, _ := newDagiServer(t, dagiSeedConfig(), "memory")
+	srv.store.startupLoadStarted.Store(true)
+	srv.buildGraphFn = func() *NeighborGraph {
+		srv.store.signalStartupLoadDone()
+		return NewNeighborGraph()
+	}
+	srv.rebuildNeighborGraph()
+	if !srv.neighborGraph.Load().isPartial() {
+		t.Error("not partial")
+	}
+}
+
+// Counting some nodes agrees with removing each node by hand, on random
+// graphs.
+func TestCutPiecesCountOnly1813(t *testing.T) {
+	rng := rand.New(rand.NewSource(1813))
+	for round := 0; round < 300; round++ {
+		n := 2 + rng.Intn(14)
+		var pairs [][2]string
+		for i := 0; i < n+rng.Intn(4); i++ {
+			pairs = append(pairs, [2]string{fmt.Sprintf("n%02d", rng.Intn(n)), fmt.Sprintf("n%02d", rng.Intn(n))})
+		}
+		keys, adj := newCutGraph(pairs)
+		cp := computeCutPieces(keys, adj)
+		in := make([]bool, len(keys))
+		for i := range in {
+			in[i] = rng.Intn(3) > 0
+		}
+		cp.countOnly(func(u int32) bool { return in[u] })
+		for v := range keys {
+			// The counted nodes per piece of v's component without v.
+			seen := make([]bool, len(keys))
+			seen[v] = true
+			total, best := 0, 0
+			for _, s := range adj[v] {
+				if seen[s] {
+					continue
+				}
+				seen[s] = true
+				size := 0
+				for st := []int32{s}; len(st) > 0; {
+					u := st[len(st)-1]
+					st = st[:len(st)-1]
+					size += btoi(in[u])
+					for _, w := range adj[u] {
+						if !seen[w] {
+							seen[w] = true
+							st = append(st, w)
+						}
+					}
+				}
+				total += size
+				if size > best {
+					best = size
+				}
+			}
+			visited := 0
+			cp.cutOff(int32(v), func(u int32) {
+				visited++
+				if !in[u] || int(u) == v {
+					t.Fatalf("round %d: visits %s", round, keys[u])
+				}
+			})
+			if got := cp.cutOffCount(int32(v)); got != total-best || visited != got {
+				t.Fatalf("round %d %s: cuts off %d, visits %d, want %d", round, keys[v], got, visited, total-best)
+			}
+		}
 	}
 }

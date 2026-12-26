@@ -17,7 +17,8 @@ package main
 // whole store (after a restart) the answer is pending and lists nothing.
 // Repeaters abroad with a position are in the network too, as a way around:
 // Nordsjælland's packets also go over Skåne. Every count is of repeaters in
-// an area (a placed one); the ones abroad are never counted.
+// an area (a placed one); the ones abroad are never counted, nor when the
+// largest network or the piece that stays is picked (cutPieces.countOnly).
 // The articulation structure is computeCutPieces (redundancy_score.go), the
 // same Tarjan DFS ComputeRedundancyScores reads; it says which nodes each
 // cut vertex separates, so #1037 (resilience per kommune) only adds power.
@@ -144,8 +145,6 @@ type areaCutGraph struct {
 	// at is each key's feature index per layer (by cp.keys' index); -1 in
 	// every layer for a repeater abroad.
 	at [][dagiLayerCount]int32
-	// cut is how many placed repeaters each key cuts off the main network.
-	cut []int32
 }
 
 // placed reports whether key u is in an area.
@@ -219,20 +218,11 @@ func buildAreaCuts(idx *dagiIndex, links []areaLink, names map[string]string) (o
 			}
 		}
 	}
-	g = &areaCutGraph{cp: cp, main: -1, at: at, cut: make([]int32, len(keys))}
-	placed := 0
-	compPlaced := make([]int, len(cp.comps))
-	for u := range keys {
-		if g.placed(int32(u)) {
-			placed++
-			compPlaced[cp.comp[u]]++
-		}
-	}
-	mainSize := 0 // the largest by placed repeaters (ties: the first)
-	for c, n := range compPlaced {
-		if n > mainSize {
-			g.main, mainSize = int32(c), n
-		}
+	g = &areaCutGraph{cp: cp, at: at}
+	cp.countOnly(g.placed) // also for the network and the piece that stays
+	placed, mainSize := int(cp.count(0, int32(len(keys)))), 0
+	if g.main = cp.largestComp(); g.main >= 0 {
+		mainSize = int(cp.compSize(g.main))
 	}
 
 	type layerAcc struct {
@@ -265,14 +255,11 @@ func buildAreaCuts(idx *dagiIndex, links []areaLink, names map[string]string) (o
 	if g.main >= 0 {
 		run := cp.comps[g.main]
 		for _, u := range cp.order[run.start:run.end] {
-			if cp.cutOffCount(u) == 0 {
+			if cp.cutOffCount(u) < areaCutMinCutOff {
 				continue
 			}
 			total := 0
 			cp.cutOff(u, func(w int32) {
-				if !g.placed(w) {
-					return
-				}
 				total++
 				for _, l := range areaLinkLayers {
 					a, f := acc[l], at[w][l]
@@ -282,16 +269,8 @@ func buildAreaCuts(idx *dagiIndex, links []areaLink, names map[string]string) (o
 					a.cnt[f]++
 				}
 			})
-			g.cut[u] = int32(total)
 			for _, l := range areaLinkLayers {
 				a := acc[l]
-				if total < areaCutMinCutOff {
-					for _, f := range a.touched {
-						a.cnt[f] = 0
-					}
-					a.touched = a.touched[:0]
-					continue
-				}
 				areas := make([]DagiAreaCount, len(a.touched))
 				for i, f := range a.touched {
 					areas[i] = DagiAreaCount{Area: a.feats[f].area, Count: a.cnt[f]}
@@ -315,7 +294,7 @@ func buildAreaCuts(idx *dagiIndex, links []areaLink, names map[string]string) (o
 	// The separate networks, per layer.
 	var networks [dagiLayerCount][]AreaNetwork
 	for c, run := range cp.comps {
-		if int32(c) == g.main || compPlaced[c] == 0 {
+		if int32(c) == g.main || cp.compSize(int32(c)) == 0 {
 			continue
 		}
 		for _, l := range areaLinkLayers {
@@ -337,7 +316,7 @@ func buildAreaCuts(idx *dagiIndex, links []areaLink, names map[string]string) (o
 			}
 			a.touched = a.touched[:0]
 			sortAreaCounts(areas)
-			networks[l] = append(networks[l], AreaNetwork{Repeaters: compPlaced[c], Areas: areas})
+			networks[l] = append(networks[l], AreaNetwork{Repeaters: int(cp.compSize(int32(c))), Areas: areas})
 		}
 	}
 
@@ -407,11 +386,7 @@ func (s *areaLinksSnapshot) cutOffRepeaters(pk string) []string {
 		return nil
 	}
 	var out []string
-	g.cp.cutOff(int32(i), func(u int32) {
-		if g.placed(u) {
-			out = append(out, keys[u])
-		}
-	})
+	g.cp.cutOff(int32(i), func(u int32) { out = append(out, keys[u]) })
 	sort.Strings(out)
 	return out
 }
@@ -429,7 +404,7 @@ func (s *areaLinksSnapshot) cutOffCount(pk string) int {
 	if i >= len(keys) || keys[i] != pk || g.cp.comp[i] != g.main {
 		return 0
 	}
-	return int(g.cut[i])
+	return g.cp.cutOffCount(int32(i))
 }
 
 // forAreaCuts is the layer's cuts kept to the area: its entry (with or

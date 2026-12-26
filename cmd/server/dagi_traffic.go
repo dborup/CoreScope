@@ -594,7 +594,7 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 		}
 	}
 	if in.r != nil {
-		snap.routes = routes.routes(in.r.pks, areaLinkMinHeard)
+		snap.routes = routes.routes(in.r.pks, int32(defaultAreaLinkOpts().MinHeard))
 	}
 	snap.passedOn = &passedOnCounts{builtAt: snap.builtAt, from: in.passedFrom, byPK: map[string]int32{}}
 	for i, n := range passed {

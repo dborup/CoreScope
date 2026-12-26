@@ -321,7 +321,7 @@ func dependBadges(in nodeBadgeInput) []keyedBadge {
 	run := cp.comps[g.main]
 	var out []keyedBadge
 	for _, u := range cp.order[run.start:run.end] {
-		n := int(g.cut[u])
+		n := cp.cutOffCount(u)
 		if n < nodeBadgeMinCutOff || !g.placed(u) {
 			continue // none abroad (#1813)
 		}
