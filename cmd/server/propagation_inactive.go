@@ -17,9 +17,38 @@ func (pm *prefixMap) propNodes(nodes []nodeInfo) []nodeInfo {
 	return nodes
 }
 
-// An inactive key always vetoes a prefix collision. Only a recent relay
-// with an advertised position can supply an endpoint (#1226).
+// In the propagation index an inactive key always vetoes a prefix
+// collision. Only a recent relay with an advertised position can supply an
+// endpoint (#1226).
 const propInactiveMaxAgeDays = 60
+
+// propYieldAge is how long an archived relay keeps its veto in the
+// resolver of recent traffic (#1811): a repeater can go on relaying for a
+// while after its last advert was heard.
+const propYieldAge = 30 * 24 * time.Hour
+
+// propYieldCutoff is the last-seen time before which an archived relay
+// yields its prefix (#1811): propYieldAge ago, or the oldest packet the
+// caller counts when that is older, so no packet is credited to a
+// repeater that shared the prefix with one still heard at the time.
+// Whole days, rounded down: the resolver is rebuilt once a day for it.
+func propYieldCutoff(now, oldest time.Time) time.Time {
+	c := now.Add(-propYieldAge)
+	if !oldest.IsZero() && oldest.Before(c) {
+		c = oldest
+	}
+	return c.UTC().Truncate(24 * time.Hour)
+}
+
+// propYields reports whether the archived node n gives way to another key
+// with its prefix: it cannot appear in a path, or it was last seen before
+// cutoff. An unknown role or last-seen time does not yield.
+func propYields(n *nodeInfo, cutoff time.Time) bool {
+	if n.Role != "" && !canAppearInPath(n.Role) {
+		return true
+	}
+	return !n.LastSeen.IsZero() && n.LastSeen.Before(cutoff)
+}
 
 type propInactiveSnapshot struct {
 	readAt     time.Time
@@ -164,16 +193,21 @@ func (s *PacketStore) readPropInactive() (*propInactiveSnapshot, error) {
 
 // Append only eligible endpoints. The active rows stay first, so the
 // resolver's first-key-wins policy also handles keys in both tables.
-func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{}, now time.Time) ([]nodeInfo, time.Time) {
-	var nextChange time.Time
+// With a cutoff, yield is the archived keys (lower-case) that give way to
+// any other key with their prefix (propYields, #1811); a key already in
+// extra (hidden or blacklisted) never does. A zero cutoff: none.
+func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{}, now, cutoff time.Time) (_ []nodeInfo, yield map[string]struct{}, nextChange time.Time) {
 	if p == nil {
-		return active, nextChange
+		return active, nil, nextChange
 	}
 	for pk := range p.activeKeys {
 		extra[pk] = struct{}{}
 	}
 	if len(p.nodes) == 0 {
-		return active, nextChange
+		return active, nil, nextChange
+	}
+	if !cutoff.IsZero() {
+		yield = make(map[string]struct{}, len(p.nodes))
 	}
 	nodes := make([]nodeInfo, len(active), len(active)+len(p.nodes))
 	copy(nodes, active)
@@ -181,8 +215,14 @@ func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{
 		n := &p.nodes[i]
 		// A reactivated key may be absent from the older active cache.
 		// Keep its collision veto, but never borrow the archived relay's position.
-		if _, current := p.activeKeys[strings.ToLower(n.PublicKey)]; current {
+		lk := strings.ToLower(n.PublicKey)
+		if _, current := p.activeKeys[lk]; current {
 			continue
+		}
+		if yield != nil && propYields(n, cutoff) {
+			if _, withheld := extra[lk]; !withheld {
+				yield[lk] = struct{}{}
+			}
 		}
 		var change time.Time
 		if propInactiveEligible(n, now) {
@@ -199,5 +239,5 @@ func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{
 			nextChange = change
 		}
 	}
-	return nodes, nextChange
+	return nodes, yield, nextChange
 }

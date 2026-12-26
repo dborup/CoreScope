@@ -270,6 +270,7 @@ type propagationIndex struct {
 	mu      sync.RWMutex
 	gap     propObservationGap // permanently skipped live/load observations; under mu
 	r       *propResolver
+	recent  *propResolver // the resolver of recent traffic (relayResolver, #1811)
 	edges   map[propEdgeKey]*propEdge
 	ring    [propRingHours]propBucket
 	short   map[propNodeKey]*propNbrRow // node -> its relay neighbours < propShortNbrKm, by hour
@@ -348,6 +349,7 @@ type propResolver struct {
 	hidKeys    int
 	vis        visibilityGen
 	hasConfig  bool
+	cutoff     time.Time // see propResolverYielding; zero: every key vetoes
 }
 
 // propHexKey packs a hex string of up to 16 characters (any case) into
@@ -375,6 +377,14 @@ func propHexKey(h string) (uint64, bool) {
 }
 
 func newPropResolver(nodes []nodeInfo, observerIDs []string, extraKeys map[string]struct{}) *propResolver {
+	return newPropResolverYielding(nodes, observerIDs, extraKeys, nil)
+}
+
+// newPropResolverYielding is newPropResolver where the keys in yield
+// (lower-case) give way (#1811): a prefix one of them shares with any other
+// key belongs to the other. Among themselves they collide as usual, and one
+// alone on its prefix still names it.
+func newPropResolverYielding(nodes []nodeInfo, observerIDs []string, extraKeys, yield map[string]struct{}) *propResolver {
 	r := &propResolver{
 		nodes: nodes,
 		pks:   make([]string, len(nodes)),
@@ -390,9 +400,15 @@ func newPropResolver(nodes []nodeInfo, observerIDs []string, extraKeys map[strin
 	}
 	r.nNodes = len(nodes)
 	keys := make(map[string]struct{}, len(nodes)+len(observerIDs)+len(extraKeys))
+	var yielded map[uint64]struct{} // prefixes held by a yielding key; nil in the first pass
 	add := func(pk string, idx int32) {
 		if _, dup := keys[pk]; dup {
 			return
+		}
+		if yielded == nil {
+			if _, y := yield[pk]; y {
+				return // second pass
+			}
 		}
 		keys[pk] = struct{}{}
 		for l := 4; l <= 8 && l <= len(pk); l += 2 {
@@ -400,7 +416,14 @@ func newPropResolver(nodes []nodeInfo, observerIDs []string, extraKeys map[strin
 			if !ok {
 				return
 			}
-			if _, taken := r.uniq[p]; taken {
+			_, taken := r.uniq[p]
+			if yielded != nil {
+				if _, y := yielded[p]; taken && !y {
+					continue // another key's prefix: this one gives way
+				}
+				yielded[p] = struct{}{}
+			}
+			if taken {
 				r.uniq[p] = -1
 			} else {
 				r.uniq[p] = idx
@@ -434,6 +457,16 @@ func newPropResolver(nodes []nodeInfo, observerIDs []string, extraKeys map[strin
 		lk := strings.ToLower(k)
 		if _, ok := r.byPk[lk]; !ok {
 			add(lk, -2)
+		}
+	}
+	if len(yield) > 0 {
+		yielded = make(map[uint64]struct{}, len(yield)*3)
+		for lk := range yield {
+			idx, ok := r.byPk[lk]
+			if !ok {
+				idx = -2
+			}
+			add(lk, idx)
 		}
 	}
 	return r
@@ -530,7 +563,20 @@ func (ix *propagationIndex) addObserver(id string) {
 // node snapshot. Caller holds prop.mu; it does not need s.mu (the history
 // walk calls it without).
 func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
+	return s.propResolverYielding(nodes, time.Time{})
+}
+
+// propResolverYielding is propResolverFor for recent traffic (#1811): with
+// a cutoff (propYieldCutoff) the archived nodes that cannot have relayed it
+// give way to a key that shares their prefix. The index keeps every veto:
+// its history reaches back to when those nodes were heard. Each kind has
+// its own cache slot. Same locks as propResolverFor.
+func (s *PacketStore) propResolverYielding(nodes []nodeInfo, cutoff time.Time) *propResolver {
 	ix := s.prop
+	slot := &ix.r
+	if !cutoff.IsZero() {
+		slot = &ix.recent
+	}
 	inactive := ix.inactive.Load()
 	// A missing table publishes an empty snapshot. Failed cold reads of
 	// either roster cannot prove prefix uniqueness.
@@ -556,7 +602,7 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	if s.config != nil {
 		vis = currentVisibilityGen(s.config)
 	}
-	if r := ix.r; r != nil && r.first == first && r.nNodes == len(nodes) && r.inactive == inactive && r.nObs == len(ix.observers) &&
+	if r := *slot; r != nil && r.cutoff.Equal(cutoff) && r.first == first && r.nNodes == len(nodes) && r.inactive == inactive && r.nObs == len(ix.observers) &&
 		(r.nextChange.IsZero() || now.Before(r.nextChange)) &&
 		r.hidEpoch == hidEpoch && r.hidKeys == hidKeys && r.vis == vis && r.hasConfig == (s.config != nil) {
 		return r
@@ -572,13 +618,15 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	if s.config != nil {
 		hiddenConfigKeys(s.config, extra)
 	}
-	combined, nextChange := inactive.merge(nodes, extra, now)
-	r := newPropResolver(combined, ids, extra)
-	r.nextChange = nextChange
+	combined, yield, nextChange := inactive.merge(nodes, extra, now, cutoff)
+	r := newPropResolverYielding(combined, ids, extra, yield)
+	r.nextChange, r.cutoff = nextChange, cutoff
 	r.first, r.nNodes, r.inactive = first, len(nodes), inactive
 	r.nObs, r.hidEpoch, r.hidKeys, r.vis, r.hasConfig = len(ix.observers), hidEpoch, hidKeys, vis, s.config != nil
-	ix.r = r
-	ix.gen++ // positions and identities may have changed
+	*slot = r
+	if slot == &ix.r {
+		ix.gen++ // positions and identities may have changed
+	}
 	return r
 }
 
