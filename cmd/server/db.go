@@ -82,7 +82,12 @@ const routeTypeNonTransportSQL = "route_type IN (1, 2)"
 // DB wraps a read-only connection to the MeshCore SQLite database.
 type DB struct {
 	conn                           *sql.DB
-	path                           string        // filesystem path to the database file
+	path                           string // filesystem path to the database file
+	scopeSupport                   regionutil.SupportCache
+	scopeSupportLoad               singleflight.Group
+	scopeSupportPacketDays         int
+	scopeSupportChannelDays        int
+	scopeSupportBackground         bool          // set once before production readers start
 	isV3Flag                       schemaFlag    // v3 schema: observer_idx in observations (vs observer_id in v2) -- read via isV3()
 	hasResolvedPathFlag            schemaFlag    // observations.resolved_path (#791) -- read via hasResolvedPath()
 	hasObsRawHexFlag               schemaFlag    // observations.raw_hex (#881) -- read via hasObsRawHex()
@@ -601,7 +606,7 @@ func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 
 // scanTransmissionRow scans a row from the transmission-centric query.
 // Returns a map matching the Node.js packet-store transmission shape.
-func (db *DB) scanTransmissionRow(rows *sql.Rows) map[string]interface{} {
+func (db *DB) scanTransmissionRow(rows *sql.Rows, support *regionutil.ScopeSupport) map[string]interface{} {
 	var id, observationCount int
 	var rawHex, hash, firstSeen, decodedJSON, observerID, observerName, observerIATA, pathJSON, direction sql.NullString
 	var routeType, payloadType sql.NullInt64
@@ -636,7 +641,7 @@ func (db *DB) scanTransmissionRow(rows *sql.Rows) map[string]interface{} {
 		"direction":         nullStr(direction),
 	}
 	if db.hasScopeName() {
-		m["scope_name"] = nullStr(scopeName)
+		m["scope_name"] = scopeNameValue(support, scopeName)
 	}
 	return m
 }
@@ -925,6 +930,7 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 // QueryPacketsContext is QueryPackets under ctx: when ctx ends, the running
 // statement is interrupted and ctx's error returned (#1697).
 func (db *DB) QueryPacketsContext(ctx context.Context, q PacketQuery) (*PacketResult, error) {
+	support := db.packetScopeSupport(ctx)
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
@@ -970,7 +976,7 @@ func (db *DB) QueryPacketsContext(ctx context.Context, q PacketQuery) (*PacketRe
 
 	packets := make([]map[string]interface{}, 0)
 	for rows.Next() {
-		p := db.scanTransmissionRow(rows)
+		p := db.scanTransmissionRow(rows, support)
 		if p != nil {
 			packets = append(packets, p)
 		}
@@ -990,6 +996,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 // QueryGroupedPacketsContext is QueryGroupedPackets under ctx, as
 // QueryPacketsContext (#1697).
 func (db *DB) QueryGroupedPacketsContext(ctx context.Context, q PacketQuery) (*PacketResult, error) {
+	support := db.packetScopeSupport(ctx)
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
@@ -1108,7 +1115,7 @@ func (db *DB) QueryGroupedPacketsContext(ctx context.Context, q PacketQuery) (*P
 			"decoded_json":      nullStr(decodedJSON),
 			"snr":               floatPtrOrNil(obsSNR(snr, rssi, direction.String)),
 			"rssi":              floatPtrOrNil(obsRSSI(rssi, direction.String)),
-			"scope_name":        nullStr(scopeName),
+			"scope_name":        scopeNameValue(support, scopeName),
 		}
 		// #165 — the displayed observation's resolved_path, as the in-memory
 		// store sends it (groupedPageWithRP).
@@ -1337,6 +1344,7 @@ func (db *DB) resolveNodePubkey(nodeIDOrName string) string {
 
 // GetTransmissionByID fetches from transmissions table with observer data.
 func (db *DB) GetTransmissionByID(id int) (map[string]interface{}, error) {
+	support := db.packetScopeSupport(context.Background())
 	selectCols, observerJoin := db.transmissionBaseSQL()
 	querySQL := fmt.Sprintf("SELECT %s FROM transmissions t %s WHERE t.id = ?", selectCols, observerJoin)
 
@@ -1346,13 +1354,14 @@ func (db *DB) GetTransmissionByID(id int) (map[string]interface{}, error) {
 	}
 	defer rows.Close()
 	if rows.Next() {
-		return db.scanTransmissionRow(rows), nil
+		return db.scanTransmissionRow(rows, support), nil
 	}
 	return nil, nil
 }
 
 // GetPacketByHash fetches a transmission by content hash with observer data.
 func (db *DB) GetPacketByHash(hash string) (map[string]interface{}, error) {
+	support := db.packetScopeSupport(context.Background())
 	selectCols, observerJoin := db.transmissionBaseSQL()
 	querySQL := fmt.Sprintf("SELECT %s FROM transmissions t %s WHERE t.hash = ?", selectCols, observerJoin)
 
@@ -1362,7 +1371,7 @@ func (db *DB) GetPacketByHash(hash string) (map[string]interface{}, error) {
 	}
 	defer rows.Close()
 	if rows.Next() {
-		return db.scanTransmissionRow(rows), nil
+		return db.scanTransmissionRow(rows, support), nil
 	}
 	return nil, nil
 }
@@ -1437,6 +1446,7 @@ func (db *DB) ObservationRawHexForHash(hash string) (map[int]string, error) {
 
 // GetNodes returns filtered, paginated node list.
 func (db *DB) GetNodes(limit, offset int, role, search, before, lastHeard, sortBy, region string) ([]map[string]interface{}, int, map[string]int, error) {
+	support := db.ownScopeSupport()
 	var where []string
 	var args []interface{}
 
@@ -1506,7 +1516,7 @@ func (db *DB) GetNodes(limit, offset int, role, search, before, lastHeard, sortB
 
 	nodes := make([]map[string]interface{}, 0)
 	for rows.Next() {
-		n := db.scanNodeRow(rows)
+		n := db.scanNodeRow(rows, support)
 		if n != nil {
 			nodes = append(nodes, n)
 		}
@@ -1523,6 +1533,7 @@ func (db *DB) GetNodes(limit, offset int, role, search, before, lastHeard, sortB
 // so a caller could not tell a complete answer from a truncated one. With
 // keep the rows stream in last_seen order and reading stops at `limit` kept.
 func (db *DB) SearchNodes(query string, limit int, keep func(pubkey, name string) bool) ([]map[string]interface{}, error) {
+	support := db.ownScopeSupport()
 	if limit <= 0 {
 		limit = 10
 	}
@@ -1540,7 +1551,7 @@ func (db *DB) SearchNodes(query string, limit int, keep func(pubkey, name string
 
 	nodes := make([]map[string]interface{}, 0)
 	for len(nodes) < limit && rows.Next() {
-		n := db.scanNodeRow(rows)
+		n := db.scanNodeRow(rows, support)
 		if n == nil {
 			continue
 		}
@@ -1576,6 +1587,7 @@ func (db *DB) GetNodeByPrefix(prefix string) (map[string]interface{}, bool, erro
 			return nil, false, nil
 		}
 	}
+	support := db.ownScopeSupport()
 	rows, err := db.conn.Query(
 		fmt.Sprintf("SELECT %s FROM nodes WHERE public_key LIKE ? LIMIT 2", db.nodeSelectCols()),
 		prefix+"%",
@@ -1587,7 +1599,7 @@ func (db *DB) GetNodeByPrefix(prefix string) (map[string]interface{}, bool, erro
 	var first map[string]interface{}
 	count := 0
 	for rows.Next() {
-		n := db.scanNodeRow(rows)
+		n := db.scanNodeRow(rows, support)
 		if n == nil {
 			continue
 		}
@@ -1606,13 +1618,14 @@ func (db *DB) GetNodeByPrefix(prefix string) (map[string]interface{}, bool, erro
 
 // GetNodeByPubkey returns a single node.
 func (db *DB) GetNodeByPubkey(pubkey string) (map[string]interface{}, error) {
+	support := db.ownScopeSupport()
 	rows, err := db.conn.Query(fmt.Sprintf("SELECT %s FROM nodes WHERE public_key = ?", db.nodeSelectCols()), pubkey)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	if rows.Next() {
-		return db.scanNodeRow(rows), nil
+		return db.scanNodeRow(rows, support), nil
 	}
 	return nil, nil
 }
@@ -1644,6 +1657,7 @@ func (db *DB) GetRecentTransmissionsForNode(pubkey string, limit int, withRouteC
 // over route_mask with the route_type fallback); a failed mask read only
 // leaves route_class out.
 func (db *DB) queryNodeAdvertRows(observations, routeClass bool, whereTail string, args ...interface{}) (NodeAdvertRows, error) {
+	support := db.packetScopeSupport(context.Background())
 	selectCols, observerJoin := db.transmissionBaseSQL()
 	querySQL := fmt.Sprintf("SELECT %s FROM transmissions t %s WHERE %s", selectCols, observerJoin, whereTail)
 
@@ -1656,7 +1670,7 @@ func (db *DB) queryNodeAdvertRows(observations, routeClass bool, whereTail strin
 	packets := make(NodeAdvertRows, 0)
 	var txIDs []int
 	for rows.Next() {
-		p := db.scanTransmissionRow(rows)
+		p := db.scanTransmissionRow(rows, support)
 		if p != nil {
 			if observations {
 				// Placeholder for observations — filled below
@@ -4004,6 +4018,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 // Packets page shows a hop that did not resolve, and its key is not
 // looked up. A nil hidden names every relay.
 func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, regionParam string, hidden *hiddenPredicate) ([]jsonObject, int, error) {
+	support := db.packetScopeSupport(context.Background())
 	if limit <= 0 {
 		limit = 100
 	}
@@ -4301,7 +4316,7 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 				"observers":             []string{},
 				"hops":                  hops,
 				"snr":                   nullFloat(snr),
-				"scope":                 nullStr(scopeName),
+				"scope":                 scopeNameValue(support, scopeName),
 				"routeType":             nullInt(routeType),
 				"entryPrefix":           entryPrefix,
 				"entryObserverPubkey":   entryObserverPubkey,
@@ -4811,15 +4826,19 @@ func (db *DB) GetNodesByDefaultScope() (map[string][]RepeaterRef, error) {
 	if !db.hasDefaultScope() {
 		return result, nil
 	}
-	rows, err := db.conn.Query(`SELECT public_key, name, default_scope FROM nodes WHERE default_scope IS NOT NULL AND default_scope != ''`)
+	support := db.ownScopeSupport()
+	rows, err := db.conn.Query(`SELECT public_key, name, default_scope, ` + db.defaultScopeConfirmationColumn() + ` FROM nodes WHERE default_scope IS NOT NULL AND default_scope != ''`)
 	if err != nil {
 		return nil, fmt.Errorf("nodes by default_scope query: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var pk, scope string
-		var name sql.NullString
-		if rows.Scan(&pk, &name, &scope) != nil {
+		var name, confirmedAt sql.NullString
+		if rows.Scan(&pk, &name, &scope, &confirmedAt) != nil {
+			continue
+		}
+		if scope = support.OwnLabel(scope, confirmedAt.String); scope == "" {
 			continue
 		}
 		displayName := pk
@@ -4849,9 +4868,11 @@ type nodeAreaScopeInput struct {
 // area. Unlike GetNodesByDefaultScope, this includes nodes with NO scope
 // too — the whole point is measuring adoption, not just listing who has one.
 func (db *DB) GetNodesForScopeAdoption() ([]nodeAreaScopeInput, error) {
+	support := db.ownScopeSupport()
+	hasDefaultScope := db.hasDefaultScope()
 	query := "SELECT public_key, name, lat, lon"
-	if db.hasDefaultScope() {
-		query += ", default_scope"
+	if hasDefaultScope {
+		query += ", default_scope, " + db.defaultScopeConfirmationColumn()
 	}
 	query += " FROM nodes WHERE lat IS NOT NULL AND lon IS NOT NULL AND lat != 0 AND lon != 0"
 	rows, err := db.conn.Query(query)
@@ -4864,10 +4885,10 @@ func (db *DB) GetNodesForScopeAdoption() ([]nodeAreaScopeInput, error) {
 		var pk string
 		var name sql.NullString
 		var lat, lon float64
-		var scope sql.NullString
+		var scope, confirmedAt sql.NullString
 		var scanErr error
-		if db.hasDefaultScope() {
-			scanErr = rows.Scan(&pk, &name, &lat, &lon, &scope)
+		if hasDefaultScope {
+			scanErr = rows.Scan(&pk, &name, &lat, &lon, &scope, &confirmedAt)
 		} else {
 			scanErr = rows.Scan(&pk, &name, &lat, &lon)
 		}
@@ -4878,7 +4899,7 @@ func (db *DB) GetNodesForScopeAdoption() ([]nodeAreaScopeInput, error) {
 		if name.Valid && name.String != "" {
 			displayName = name.String
 		}
-		out = append(out, nodeAreaScopeInput{PublicKey: strings.ToLower(pk), Name: displayName, Lat: lat, Lon: lon, DefaultScope: scope.String})
+		out = append(out, nodeAreaScopeInput{PublicKey: strings.ToLower(pk), Name: displayName, Lat: lat, Lon: lon, DefaultScope: support.OwnLabel(scope.String, confirmedAt.String)})
 	}
 	return out, rows.Err()
 }
@@ -5232,6 +5253,7 @@ func (db *DB) QueryMultiNodePacketsHidden(pubkeys []string, limit, offset int, o
 	if len(pubkeys) == 0 {
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: 0}, nil
 	}
+	support := db.packetScopeSupport(context.Background())
 	if limit <= 0 {
 		limit = 50
 	}
@@ -5290,7 +5312,7 @@ func (db *DB) QueryMultiNodePacketsHidden(pubkeys []string, limit, offset int, o
 
 	packets := make([]map[string]interface{}, 0)
 	for rows.Next() {
-		p := db.scanTransmissionRow(rows)
+		p := db.scanTransmissionRow(rows, support)
 		if p != nil {
 			packets = append(packets, p)
 		}
@@ -5302,7 +5324,7 @@ func (db *DB) QueryMultiNodePacketsHidden(pubkeys []string, limit, offset int, o
 
 // scanNodeRow scans a node row. When hasDefaultScope is true the SELECT must
 // include default_scope as the last column.
-func (db *DB) scanNodeRow(rows *sql.Rows) map[string]interface{} {
+func (db *DB) scanNodeRow(rows *sql.Rows, support *regionutil.ScopeSupport) map[string]interface{} {
 	var pk string
 	var name, role, lastSeen, firstSeen sql.NullString
 	var lat, lon sql.NullFloat64
@@ -5352,7 +5374,7 @@ func (db *DB) scanNodeRow(rows *sql.Rows) map[string]interface{} {
 		m["temperature_c"] = nil
 	}
 	if db.hasDefaultScope() {
-		m["default_scope"] = nullStr(defaultScope)
+		m["default_scope"] = ownScopeValue(support, defaultScope, defaultScopeConfirmedAt)
 	}
 	if db.hasConfiguredScope() {
 		m["configured_scope"] = nullStr(configuredScope)
@@ -5887,6 +5909,7 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 	if !db.hasScopeName() {
 		return nil, fmt.Errorf("scope_name column not present — run ingestor to apply migrations")
 	}
+	support := db.scopeSupportSnapshot(context.Background())
 
 	var since string
 	var bucketExpr string
@@ -5955,7 +5978,11 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 	for rows.Next() {
 		var rc ScopeRegionCount
 		if rows.Scan(&rc.Name, &rc.Count) == nil {
-			resp.ByRegion = append(resp.ByRegion, rc)
+			if support.Has(rc.Name) {
+				resp.ByRegion = append(resp.ByRegion, rc)
+			} else {
+				resp.Summary.UnknownScope += rc.Count
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -6017,7 +6044,7 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 		if hourRows.Scan(&region, &hour, &cnt) != nil {
 			continue
 		}
-		if hour < 0 || hour > 23 {
+		if hour < 0 || hour > 23 || !support.Has(region) {
 			continue
 		}
 		ha, ok := hourly[region]
@@ -6411,6 +6438,7 @@ func (db *DB) GetChannelMessageScopeStats(window string) (*ChannelScopeStats, er
 	if !db.hasScopeName() {
 		return nil, fmt.Errorf("scope_name column not present — run ingestor to apply migrations")
 	}
+	support := db.scopeSupportSnapshot(context.Background())
 
 	var since string
 	switch window {
@@ -6423,33 +6451,32 @@ func (db *DB) GetChannelMessageScopeStats(window string) (*ChannelScopeStats, er
 	}
 
 	stats := &ChannelScopeStats{}
-	row := db.conn.QueryRow(`
-		SELECT
-			COUNT(*) AS transport_total,
-			COUNT(scope_name) AS scoped,
-			COALESCE(SUM(CASE WHEN scope_name IS NULL THEN 1 ELSE 0 END), 0) AS unscoped,
-			COALESCE(SUM(CASE WHEN scope_name = '' THEN 1 ELSE 0 END), 0) AS unknown_scope
-		FROM transmissions
-		WHERE payload_type = 5 AND `+routeTypeTransportSQL+` AND first_seen >= ?
+	rows, err := db.conn.Query(`
+		SELECT CASE WHEN `+routeTypeTransportSQL+` THEN scope_name END, COUNT(*)
+		FROM transmissions WHERE payload_type = 5 AND first_seen >= ?
+		AND route_type IN (0, 1, 2, 3) GROUP BY 1
 	`, since)
-	var transportTotal int
-	if err := row.Scan(&transportTotal, &stats.Scoped, &stats.Unscoped, &stats.UnknownScope); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("channel scope summary query: %w", err)
 	}
-
-	// Non-transport channel messages (plain FLOOD/DIRECT) never carry a
-	// scope per MeshCore protocol — fold into Unscoped, mirroring #1838.
-	var nonTransportCount int
-	if err := db.conn.QueryRow(`
-		SELECT COUNT(*) FROM transmissions
-		WHERE payload_type = 5 AND `+routeTypeNonTransportSQL+` AND first_seen >= ?
-	`, since).Scan(&nonTransportCount); err != nil {
-		return nil, fmt.Errorf("channel scope non-transport count query: %w", err)
+	defer rows.Close()
+	for rows.Next() {
+		var scope sql.NullString
+		var n int
+		if err := rows.Scan(&scope, &n); err != nil {
+			return nil, err
+		}
+		stats.TotalMessages += n
+		if !scope.Valid {
+			stats.Unscoped += n
+		} else {
+			stats.Scoped += n
+			if !support.Has(scope.String) {
+				stats.UnknownScope += n
+			}
+		}
 	}
-	stats.Unscoped += nonTransportCount
-	stats.TotalMessages = transportTotal + nonTransportCount
-
-	return stats, nil
+	return stats, rows.Err()
 }
 
 // GetChannelScopeAdoption breaks the channel-messages-only scoped/unscoped
@@ -6468,6 +6495,7 @@ func (db *DB) GetChannelScopeAdoption(window string) ([]ChannelScopeAdoption, er
 	if !db.hasScopeName() {
 		return nil, fmt.Errorf("scope_name column not present — run ingestor to apply migrations")
 	}
+	support := db.scopeSupportSnapshot(context.Background())
 
 	var since string
 	switch window {
@@ -6482,13 +6510,12 @@ func (db *DB) GetChannelScopeAdoption(window string) ([]ChannelScopeAdoption, er
 	rows, err := db.conn.Query(`
 		SELECT
 			COALESCE(NULLIF(channel_hash, ''), '(unknown channel)') AS channel,
-			COUNT(*) AS total,
-			COALESCE(SUM(CASE WHEN `+routeTypeTransportSQL+` AND scope_name IS NOT NULL AND scope_name != '' THEN 1 ELSE 0 END), 0) AS scoped,
-			COALESCE(SUM(CASE WHEN `+routeTypeTransportSQL+` AND scope_name = '' THEN 1 ELSE 0 END), 0) AS unknown_scope
+			CASE WHEN `+routeTypeTransportSQL+` THEN scope_name END AS label,
+			COUNT(*) AS total
 		FROM transmissions
 		WHERE payload_type = 5 AND first_seen >= ?
-		GROUP BY channel
-		ORDER BY total DESC
+		GROUP BY channel, label
+		ORDER BY channel, total DESC, label
 	`, since)
 	if err != nil {
 		return nil, fmt.Errorf("channel scope adoption query: %w", err)
@@ -6497,60 +6524,33 @@ func (db *DB) GetChannelScopeAdoption(window string) ([]ChannelScopeAdoption, er
 
 	result := make([]ChannelScopeAdoption, 0)
 	for rows.Next() {
-		var ca ChannelScopeAdoption
-		if err := rows.Scan(&ca.Channel, &ca.TotalMessages, &ca.Scoped, &ca.UnknownScope); err != nil {
-			continue
+		var channel string
+		var scope sql.NullString
+		var n int
+		if err := rows.Scan(&channel, &scope, &n); err != nil {
+			return nil, err
 		}
-		ca.Unscoped = ca.TotalMessages - ca.Scoped - ca.UnknownScope
-		result = append(result, ca)
+		if len(result) == 0 || result[len(result)-1].Channel != channel {
+			result = append(result, ChannelScopeAdoption{Channel: channel})
+		}
+		ca := &result[len(result)-1]
+		ca.TotalMessages += n
+		switch {
+		case !scope.Valid:
+			ca.Unscoped += n
+		case !support.Has(scope.String):
+			ca.UnknownScope += n
+		default:
+			ca.Scoped += n
+			ca.Regions = append(ca.Regions, scope.String)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("channel scope adoption iteration: %w", err)
 	}
 
-	regionsByChannel, err := db.getChannelScopeRegions(since)
-	if err != nil {
-		// Non-fatal: the adoption counts above are still useful without
-		// the per-channel region breakdown.
-		log.Printf("WARN getChannelScopeRegions: %v", err)
-	} else {
-		for i := range result {
-			result[i].Regions = regionsByChannel[result[i].Channel]
-		}
-	}
-
+	sort.SliceStable(result, func(i, j int) bool { return result[i].TotalMessages > result[j].TotalMessages })
 	return result, nil
-}
-
-// getChannelScopeRegions answers "which regions" for GetChannelScopeAdoption's
-// "how many scoped messages" — for each channel, which distinct scope_name
-// values have actually been seen on its scoped messages, most-used first.
-func (db *DB) getChannelScopeRegions(since string) (map[string][]string, error) {
-	rows, err := db.conn.Query(`
-		SELECT
-			COALESCE(NULLIF(channel_hash, ''), '(unknown channel)') AS channel,
-			scope_name,
-			COUNT(*) AS cnt
-		FROM transmissions
-		WHERE payload_type = 5 AND first_seen >= ? AND `+routeTypeTransportSQL+` AND scope_name IS NOT NULL AND scope_name != ''
-		GROUP BY channel, scope_name
-		ORDER BY channel, cnt DESC
-	`, since)
-	if err != nil {
-		return nil, fmt.Errorf("channel scope regions query: %w", err)
-	}
-	defer rows.Close()
-
-	result := make(map[string][]string)
-	for rows.Next() {
-		var channel, region string
-		var cnt int
-		if err := rows.Scan(&channel, &region, &cnt); err != nil {
-			continue
-		}
-		result[channel] = append(result[channel], region)
-	}
-	return result, rows.Err()
 }
 
 // GetWardrivingStats aggregates activity on the given channel (normally
@@ -7206,6 +7206,7 @@ func (db *DB) GetMatchedRegionNames() (map[string]bool, error) {
 	if !db.hasScopeName() {
 		return matched, nil
 	}
+	support := db.scopeSupportSnapshot(context.Background())
 	rows, err := db.conn.Query(`SELECT DISTINCT scope_name FROM transmissions WHERE scope_name IS NOT NULL AND scope_name != ''`)
 	if err != nil {
 		return nil, fmt.Errorf("matched region names query: %w", err)
@@ -7213,7 +7214,7 @@ func (db *DB) GetMatchedRegionNames() (map[string]bool, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var name string
-		if rows.Scan(&name) == nil {
+		if rows.Scan(&name) == nil && support.Has(name) {
 			matched[name] = true
 		}
 	}

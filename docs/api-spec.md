@@ -4586,7 +4586,7 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
     "transportTotal": number,        // scoped + unscoped transport-route packets
     "scoped":         number,        // Code1 ≠ 0000 (named + unknown regions)
     "unscoped":       number,        // transport-route with Code1 = 0000
-    "unknownScope":   number         // scoped but no configured region matched (subset of scoped)
+    "unknownScope":   number         // scoped but no supported name is known (subset of scoped)
   },
   "byRegion": [
     { "name": string, "count": number }  // region name and packet count
@@ -4601,7 +4601,7 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 - `transportTotal` = `scoped` + `unscoped` (only route_type 0 or 3 packets)
 - `scoped` = packets with Code1 ≠ 0000
 - `unscoped` = transport-route packets with Code1 = 0000
-- `unknownScope` = scoped packets that did not match any configured region name
+- `unknownScope` = scoped packets with no stored name or whose stored name lacks support. A name has support after three retained transmissions across the site (not three observations), or if it is in a node's reported `configured_scope`. Inferred `default_scope` is not evidence; a firmware-confirmed Own scope is still shown for that node. The same label rule applies to node/packet cards, transported scopes, Scope Audit, and packet and channel views. The support snapshot refreshes in the background. Until it is available, or if it fails, only inferred labels are withheld; confirmed declarations and packet totals are unchanged. Existing relay/analytics snapshots may take another refresh to show newly supported names.
 - Time-series bucket size depends on window:
   - `1h` window → 5-minute buckets
   - `24h` window → 1-hour buckets

@@ -216,7 +216,7 @@ func TestApprovedScopeCapCollisionBudget(t *testing.T) {
 // BenchmarkMatchScopeApprovalCap measures what the cap costs on the packet
 // path: one HMAC per effective region for every scoped packet.
 func BenchmarkMatchScopeApprovalCap(b *testing.B) {
-	for _, n := range []int{1100, 1100 + regions.MaxApprovedScopes} {
+	for _, n := range []int{1100, 1200, 1100 + regions.MaxApprovedScopes} {
 		keys := make(map[string][]byte, n)
 		for i := 0; i < n; i++ {
 			name := fmt.Sprintf("#r%04d", i)
@@ -235,5 +235,30 @@ func BenchmarkMatchScopeApprovalCap(b *testing.B) {
 				matchScope(keys, 2, payload, code1)
 			}
 		})
+		if n == 1200 {
+			b.Run("supported/regions=1200", func(b *testing.B) {
+				db, err := sql.Open("sqlite", ":memory:")
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer db.Close()
+				db.SetMaxOpenConns(1)
+				if _, err := db.Exec(`CREATE TABLE nodes(configured_scope TEXT); INSERT INTO nodes VALUES ('#r0007')`); err != nil {
+					b.Fatal(err)
+				}
+				set, err := regions.ReadScopeSupport(context.Background(), db, time.Now(), regions.SupportOptions{HasConfiguredScope: true})
+				if err != nil || !set.Has("#r0007") {
+					b.Fatalf("support: %+v, %v", set, err)
+				}
+				var store Store
+				store.scopeSupport.Publish(set, time.Now().Add(time.Hour))
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					set, _ := store.scopeSupport.Current(time.Now())
+					labelObservedScope(keys, 2, payload, code1, set)
+				}
+			})
+		}
 	}
 }

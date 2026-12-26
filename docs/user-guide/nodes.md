@@ -95,8 +95,8 @@ The table under the map can hold:
 | **Last Relayed** | Repeaters and rooms: when it last relayed a packet, and how many in the last hour and 24 hours. Only hops that point to this node with certainty count. |
 | **Traffic share** | Repeaters and rooms: the share of all non-advert traffic in memory that passed through this node, with a label from **Critical** to **Redundant**. |
 | **Bridge score** | Repeaters and rooms: how often this node lies on the shortest path between two other nodes, from 0 to 100 %, labelled **Critical bridge**, **Important**, **Some role**, **Marginal** or **No bridge role**. A high bridge score with a low traffic share means a quiet node the mesh still depends on. |
-| **Own scope** | The region scope the node itself sends with. A green check means the node confirmed it itself. |
-| **Transported scopes** | Repeaters and rooms: the region scopes of the traffic it has relayed for others. |
+| **Own scope** | The node's own region scope, when reported or supported by packet evidence. A green check means the node confirmed it itself. |
+| **Transported scopes** | Repeaters and rooms: supported region names on traffic it has relayed for others. A name appears after three retained transmissions across the site, or if a node has reported it in its configured scope list. One received copy per observer is still one transmission. |
 | **Configured scope** | The scopes the node reported as configured, when an observer asked it. |
 | **First Seen** | When this site first heard it. |
 | **Total Packets** | How many packets involve this node; hover the ⓘ for what counts. |

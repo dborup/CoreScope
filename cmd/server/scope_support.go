@@ -1,0 +1,136 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/meshcore-analyzer/regions"
+)
+
+// scopeSupportSnapshot is an atomic lookup in the running server. Standalone
+// DB users without a background worker coalesce one bounded, lazy refresh;
+// call before opening another cursor or taking a store lock.
+func (db *DB) scopeSupportSnapshot(ctx context.Context) *regions.ScopeSupport {
+	if db == nil {
+		return nil
+	}
+	if set, current := db.scopeSupport.Current(time.Now()); current {
+		return set
+	}
+	if db.scopeSupportBackground {
+		return nil
+	}
+	return db.refreshScopeSupport(ctx)
+}
+
+func (db *DB) refreshScopeSupport(ctx context.Context) *regions.ScopeSupport {
+	ch := db.scopeSupportLoad.DoChan("snapshot", func() (any, error) {
+		now := time.Now()
+		if !db.scopeSupportBackground {
+			if set, current := db.scopeSupport.Current(now); current {
+				return set, nil
+			}
+		}
+		opts := regions.SupportOptions{HasScopeName: db.hasScopeName(), HasConfiguredScope: db.hasConfiguredScope(), PacketDays: db.scopeSupportPacketDays, ChannelDays: db.scopeSupportChannelDays}
+		qctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		set, err := regions.ReadScopeSupport(qctx, db.conn, now, opts)
+		db.scopeSupport.Publish(set, now.Add(2*regions.ScopeSupportInterval))
+		if err != nil {
+			log.Printf("[regions] scope support refresh failed: %v", err)
+		}
+		return set, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil
+	case result := <-ch:
+		set, _ := result.Val.(*regions.ScopeSupport)
+		return set
+	}
+}
+
+// currentScopeSupport is safe while a store lock or cursor is already held.
+func (db *DB) currentScopeSupport() *regions.ScopeSupport {
+	if db == nil {
+		return nil
+	}
+	set, _ := db.scopeSupport.Current(time.Now())
+	return set
+}
+
+func (db *DB) startScopeSupport(retention *RetentionConfig) func() {
+	db.scopeSupportBackground = true
+	if retention != nil {
+		db.scopeSupportPacketDays, db.scopeSupportChannelDays = retention.PacketDays, retention.ChannelDays
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(regions.ScopeSupportInterval)
+		defer ticker.Stop()
+		for {
+			db.refreshScopeSupport(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// scopeNameValue preserves the API distinction between NULL (unscoped)
+// and the empty string (scope present, name unknown).
+func scopeNameValue(set *regions.ScopeSupport, stored sql.NullString) any {
+	if !stored.Valid {
+		return nil
+	}
+	return set.Label(stored.String)
+}
+
+func storeScopeNameValue(set *regions.ScopeSupport, stored string) any {
+	if stored == "" {
+		return nil // StoreTx does not retain the SQL NULL marker.
+	}
+	return set.Label(stored)
+}
+
+func ownScopeValue(set *regions.ScopeSupport, stored, confirmedAt sql.NullString) any {
+	if strings.TrimSpace(confirmedAt.String) != "" {
+		return nullStr(stored)
+	}
+	if name := set.OwnLabel(stored.String, confirmedAt.String); name != "" {
+		return name
+	}
+	return nil
+}
+
+func (db *DB) ownScopeSupport() *regions.ScopeSupport {
+	if !db.hasDefaultScope() {
+		return nil
+	}
+	return db.scopeSupportSnapshot(context.Background())
+}
+
+func (db *DB) packetScopeSupport(ctx context.Context) *regions.ScopeSupport {
+	if db == nil || !db.hasScopeName() {
+		return nil
+	}
+	return db.scopeSupportSnapshot(ctx)
+}
+
+func (db *DB) defaultScopeConfirmationColumn() string {
+	if db.hasDefaultScopeConfirmedAt() {
+		return "default_scope_confirmed_at"
+	}
+	return "NULL"
+}

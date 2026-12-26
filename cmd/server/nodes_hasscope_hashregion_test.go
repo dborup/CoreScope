@@ -30,6 +30,7 @@ func TestHandleNodes_HasScopeAndHashRegion(t *testing.T) {
 	insert("pk0000000000000a", "RelaysEU", "2026-06-07T00:00:00Z")
 	insert("pk0000000000000b", "RelaysBoth", "2026-06-06T00:00:00Z")
 	insert("pk0000000000000c", "NeverRelays", "2026-06-05T00:00:00Z")
+	sampleScopeSupport(t, srv.db, "#eu", "#be")
 
 	// Seed the relay cache directly (same style as
 	// TestGetRepeaterRelayInfoMap_ServesStaleOnTTLExpiry) -- lookups are by

@@ -45,6 +45,7 @@ var defaultScopeContractFixturePubkeys = []string{
 func setupDefaultScopeContractServer(t *testing.T) (*Server, http.Handler) {
 	t.Helper()
 	srv, router := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#eu")
 
 	if _, err := srv.db.conn.Exec(`ALTER TABLE nodes ADD COLUMN default_scope TEXT`); err != nil {
 		t.Fatalf("alter nodes add default_scope: %v", err)
