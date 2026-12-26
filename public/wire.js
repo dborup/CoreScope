@@ -301,11 +301,18 @@
       'Could not load MeshView Wire.', true);
   }
 
-  async function load(v, replace) {
+  async function load(v, reason) {
     if (mount !== v || document.hidden || !v.started || v.enabled === false) return;
     stopTimer(v);
     if (v.request) {
-      if (replace) {
+      if (v.request.signal.aborted) {
+        v.queued = true;
+        return;
+      }
+      // Reconnect needs a new response. A resume started in this same
+      // turn already covers a simultaneous signal, not a later reconnect.
+      if (reason === 'replace' ||
+          ((reason === 'reconnect' || reason === 'online') && !v.coalesceResume)) {
         v.queued = true;
         v.request.abort();
       }
@@ -314,6 +321,10 @@
     if (!root.navigator.onLine) { fail(v, true); return; }
     var request = new AbortController();
     v.request = request;
+    v.coalesceResume = reason === 'resume' || reason === 'online';
+    if (v.coalesceResume) Promise.resolve().then(function () {
+      if (v.request === request) v.coalesceResume = false;
+    });
     var timeout = setTimeout(function () { request.abort(); }, REQUEST_MS);
     var arrived = false;
     try {
@@ -334,8 +345,8 @@
       clearTimeout(timeout);
       v.request = null;
       if (mount === v && !document.hidden) {
-        if (v.queued) { v.queued = false; load(v, false); }
-        else if (v.enabled !== false && root.navigator.onLine) v.timer = setTimeout(function () { load(v, false); }, POLL_MS);
+        if (v.queued) { v.queued = false; load(v, 'resume'); }
+        else if (v.enabled !== false && root.navigator.onLine) v.timer = setTimeout(function () { load(v); }, POLL_MS);
       }
     }
   }
@@ -354,7 +365,7 @@
     clearLines(v);
     v.seedSnapshot = true;
     setStatus(v, 'Loading news…');
-    load(v, true);
+    load(v, 'replace');
   }
 
   function buildControls(v) {
@@ -417,7 +428,7 @@
     v.controls = element('div', 'wire-controls');
     v.status = element('p', 'wire-status', 'Loading news…');
     v.status.tabIndex = -1;
-    v.retry = button('Try again', function () { load(v, false); });
+    v.retry = button('Try again', function () { load(v); });
     v.retry.hidden = true;
     v.longer = element('a', 'wire-button', 'View 7 days');
     v.longer.hidden = true;
@@ -441,7 +452,10 @@
     page.append(title, v.controls, actions, v.truncated, v.scroller, v.credit, v.announcement);
     app.replaceChildren(page);
 
-    v.reconnect = function () { v.hasHistory = false; load(v, false); };
+    v.reconnect = function (event) {
+      v.hasHistory = false;
+      load(v, event.type === 'online' ? 'online' : 'reconnect');
+    };
     v.offline = function () {
       stopTimer(v);
       if (v.request) v.request.abort();
@@ -455,7 +469,7 @@
         if (v.request) v.request.abort();
       } else {
         v.hasHistory = false;
-        load(v, true);
+        load(v, 'resume');
       }
     };
     v.pageshow = function (event) { if (event.persisted) v.visibility(); };
@@ -470,7 +484,7 @@
       v.hasDagi = root.MC_DAGI === true;
       if (root.MC_WIRE_ENABLED === false) { settle(v, { enabled: false }); return; }
       if (!v.hasDagi && v.state.kommune) { v.state.kommune = ''; writeState(v); syncControls(v); }
-      load(v, false);
+      load(v, 'resume');
     });
   }
 

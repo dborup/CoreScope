@@ -200,6 +200,24 @@ async function visibility(browser) {
   assert.equal(await page.locator('.wire-scroll').isVisible(), true);
   assert.doesNotMatch(await page.locator('.wire-list').innerText(), /Before hide/);
 
+  let releaseReconnect;
+  let observedReconnect;
+  const firstHeld = new Promise(resolve => { observedReconnect = resolve; });
+  const holdReconnect = new Promise(resolve => { releaseReconnect = resolve; });
+  state.hold = { then(resolve, reject) { observedReconnect(); return holdReconnect.then(resolve, reject); } };
+  const firstReconnect = page.waitForRequest(r => r.url().includes('/api/wire?'));
+  await page.evaluate(() => dispatchEvent(new Event('corescope:ws-open')));
+  await firstReconnect;
+  await firstHeld;
+  const replacement = page.waitForRequest(r => r.url().includes('/api/wire?'), { timeout: 5000 });
+  state.hold = null;
+  state.events = [story('3', 'After second reconnect')];
+  await page.evaluate(() => dispatchEvent(new Event('corescope:ws-open')));
+  releaseReconnect();
+  await replacement;
+  await waitText(page, '.wire-list', 'After second reconnect');
+  assert.equal(state.queries.length, requests + 3);
+
   let releaseOffline;
   state.hold = new Promise(resolve => { releaseOffline = resolve; });
   const pending = page.waitForRequest(r => r.url().includes('/api/wire?'));
@@ -207,7 +225,8 @@ async function visibility(browser) {
   await pending;
   const cancelled = page.waitForEvent('requestfailed', { predicate: r => r.url().includes('/api/wire?') });
   await page.evaluate(() => {
-    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
+    window.testWireOnline = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => window.testWireOnline });
     dispatchEvent(new Event('offline'));
   });
   await waitText(page, '.wire-status', 'No contact since');
@@ -215,6 +234,40 @@ async function visibility(browser) {
   state.hold = null;
   await cancelled;
   assert.equal(await page.locator('.wire-line').count(), 0);
+
+  state.events = [story('5', 'Back online')];
+  await page.evaluate(() => {
+    window.testWireOnline = true;
+    dispatchEvent(new Event('online'));
+  });
+  await waitText(page, '.wire-list', 'Back online');
+
+  const interrupted = page.waitForRequest(r => r.url().includes('/api/wire?'));
+  await page.evaluate(() => dispatchEvent(new Event('corescope:ws-open')));
+  await interrupted;
+  state.events = [story('6', 'Rapid offline then online')];
+  await page.evaluate(() => {
+    window.testWireOnline = false;
+    dispatchEvent(new Event('offline'));
+    window.testWireOnline = true;
+    dispatchEvent(new Event('online'));
+  });
+  await page.waitForFunction(() => document.querySelector('.wire-list').textContent.includes('Rapid offline then online'), null, { timeout: 5000 });
+
+  let releaseOnline;
+  let observedOnline;
+  const onlineHeld = new Promise(resolve => { observedOnline = resolve; });
+  const holdOnline = new Promise(resolve => { releaseOnline = resolve; });
+  state.hold = { then(resolve, reject) { observedOnline(); return holdOnline.then(resolve, reject); } };
+  await page.evaluate(() => dispatchEvent(new Event('online')));
+  await onlineHeld;
+  const afterOnline = page.waitForRequest(r => r.url().includes('/api/wire?'), { timeout: 5000 });
+  state.hold = null;
+  state.events = [story('7', 'Later reconnect during online refresh')];
+  await page.evaluate(() => dispatchEvent(new Event('corescope:ws-open')));
+  releaseOnline();
+  await afterOnline;
+  await waitText(page, '.wire-list', 'Later reconnect during online refresh');
   await context.close();
 }
 
