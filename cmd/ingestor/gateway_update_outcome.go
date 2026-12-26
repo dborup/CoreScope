@@ -213,7 +213,9 @@ const unknownStartedCap = 20
 // observer whose last status through source said it takes an update.
 // At most one per Scout, and unknownStartedCap of all Scouts, in
 // gateway.UpdateAnswerWindow, so a flood of them grows the log by no more
-// than that. It reports whether it logged one.
+// than that. It reports whether it logged one. observer is the upper case
+// NormalizeKey gives, as the log stores it; the observers table may hold
+// either spelling.
 func (s *Store) LogUnknownStarted(ctx context.Context, observer, source string, r gateway.Result, now time.Time) (bool, error) {
 	up, low := observerIDs(observer)
 	since := now.Add(-gateway.UpdateAnswerWindow).Unix()

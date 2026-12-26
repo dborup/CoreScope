@@ -969,7 +969,7 @@ outside its range is the default, except where the range says otherwise:
 | `logDays` | 30 | 1–3650 | How long the audit log is kept |
 | `updates.enabled` | off | — | Updates through MeshView (Scout), read from this exact key only. It also needs the gateway on |
 | `updates.perScoutHours` | 6 | 1–168 | At most one update a Scout answered `started` in this many hours; an answer that started nothing does not count |
-| `updates.confirmMinutes` | 12 | 1–60 | How long a new build counts as updated, not confirmed, from its first status. Below 12 an update can count as updated while the Scout may still go back (a Scout gives a new build up after 10 minutes and restarts one that never runs at 12), so less is for a test bench |
+| `updates.confirmMinutes` | 12 | 1–60 | How long a new build counts as updated, not confirmed, from its first status. A window shorter than the time in which a new build may still go back (§16, proposed, not built) can count an update as updated too early, so less than the default is for a test bench |
 | `updates.noNewVersionMinutes` | 30 | 15–60 | An update with no outcome this long after `started` is "no new version seen" |
 | `adminKeysMax` | 20 | 1–100 | Reported admin keys kept per account and node (§11) |
 | `adminIdleMinutes` | 10 | 1–60 | Minutes without a command before the console locks its keys (§10) |
