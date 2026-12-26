@@ -11,8 +11,9 @@ const CARD = `${GRID} .my-node-card`;
 const FIND = '#myMeshFind';
 const SORT = '#myMeshSort';
 const MORE = '#myNodesMore';
+const BADGES = '/api/analytics/node-badges';
 
-async function openHome(browser, width, height, theme, count) {
+async function openHome(browser, width, height, theme, count, badgeReply) {
   const phone = width === 375;
   const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: phone, isMobile: phone, serviceWorkers: 'block' });
   const keys = Array.from({ length: count }, (_, i) => (i + 1).toString(16).padStart(64, '0'));
@@ -35,6 +36,10 @@ async function openHome(browser, width, height, theme, count) {
   const calls = [];
   await ctx.route(`${BASE}/api/my-mesh/summary`, (r) => r.fulfill({ json: summaryFor(postedKeys(r.request()), entries) }));
   await ctx.route(`${BASE}/api/observers`, (r) => r.fulfill({ json: { observers: [] } }));
+  if (badgeReply) {
+    const badges = { nodes: [{ pubkey: keys[count - 1], badges: [{ kind: 'busiest', area: { name: 'Test area' }, passedOn: 10 }] }] };
+    await ctx.route(`${BASE}${BADGES}`, async (r) => r.fulfill(await badgeReply(badges)));
+  }
   ctx.on('request', (req) => {
     if (req.url().startsWith(`${BASE}/api/`)) calls.push(new URL(req.url()).pathname);
   });
@@ -112,6 +117,64 @@ async function verify(browser, width, height, theme) {
   } finally { await ctx.close(); }
 }
 
+async function verifyBadgeRequests(browser, firstAnswer) {
+  let release;
+  const held = firstAnswer === 'pending' ? new Promise((resolve) => { release = resolve; }) : null;
+  let setupReplies = 0;
+  const { ctx, page, keys, names, errors, calls, activate } = await openHome(browser, 375, 560, 'light', 60, async (json) => {
+    const n = ++setupReplies;
+    if (held && n === 1) await held;
+    return firstAnswer === 'failure' && n === 1 ? { status: 503 } : { json };
+  });
+  try {
+    const card = page.locator(`${CARD}[data-key="${keys[59]}"]`);
+    const find = page.locator(FIND), sort = page.locator(SORT);
+    const badge = card.locator('.node-badge-label').filter({ hasText: 'Busiest in Test area' });
+    const count = () => calls.filter((p) => p === BADGES).length;
+    const cachedBadgeCount = () => page.evaluate((k) => NodeBadges.peek(k)?.length, keys[59]);
+    assert.equal(await card.count(), 0, 'a repeater with a badge is outside the first page');
+    assert.equal(count(), 1, 'Home preloads badges once');
+    if (firstAnswer === 'pending') {
+      await activate(find);
+      await find.fill(names[59]);
+      await activate(card.locator('.mm-compact-toggle'));
+      assert.equal(await badge.count(), 0, 'the reply is still held');
+      release();
+      await badge.waitFor();
+      await find.fill('');
+      await sort.selectOption('heard');
+      await badge.waitFor();
+      assert.equal(count(), 1, 'search joins the pending reply; sort uses the fresh reply');
+    } else {
+      // Join the initial preload, then age only the badge cache. A failed
+      // load is past its retry cooldown; a successful one is past its TTL.
+      await page.evaluate(async () => { await NodeBadges.load(); });
+      assert.equal(await cachedBadgeCount(), firstAnswer === 'failure' ? undefined : 1);
+      await page.evaluate(() => NodeBadges.setClock(() => Date.now() + NodeBadges.KEEP_MS + NodeBadges.RETRY_MS));
+      assert.equal(await cachedBadgeCount(), undefined);
+      await activate(find);
+      await find.fill(names[59]);
+      await card.waitFor();
+      await find.fill('');
+      await sort.selectOption('heard');
+      await card.waitFor();
+      await page.waitForLoadState('networkidle');
+      assert.equal(count(), 1, `search and sort must not retry the ${firstAnswer} GET ${BADGES}`);
+      // An ordinary My Mesh data reload can refresh badges again. Start
+      // with the target outside the page to exercise a newly drawn card.
+      await sort.selectOption('name');
+      await page.evaluate(() => MyNodes.importLocal(MyNodes.exportLocal()));
+      await page.waitForFunction((k) => NodeBadges.peek(k)?.length === 1, keys[59]);
+      await find.fill(names[59]);
+      await activate(card.locator('.mm-compact-toggle'));
+      await badge.waitFor();
+      assert.equal(count(), 2, 'only the ordinary data reload refreshes badges');
+    }
+    assert.deepEqual(errors, []);
+    console.log(`  ✓ badge GET, ${firstAnswer}: no request from filter or sort; normal and in-flight badges still work`);
+  } finally { if (release) release(); await ctx.close(); }
+}
+
 async function measure(browser, mode) {
   for (const count of [15, 60]) {
     const { ctx, page, activate, keys, entries } = await openHome(browser, 375, 560, 'dark', count);
@@ -168,8 +231,15 @@ async function measure(browser, mode) {
   const browser = await chromium.launch({ args: ['--disable-background-networking'] });
   try {
     if (process.env.MEASURE) await measure(browser, process.env.MEASURE);
-    else for (const [w, h] of [[375, 560], [1280, 800]]) {
-      for (const theme of ['light', 'dark']) await verify(browser, w, h, theme);
+    else {
+      const failures = [];
+      for (const firstAnswer of ['expired', 'failure', 'pending']) {
+        try { await verifyBadgeRequests(browser, firstAnswer); } catch (e) { failures.push(e); }
+      }
+      if (failures.length) throw new AggregateError(failures, 'My Mesh badge requests');
+      for (const [w, h] of [[375, 560], [1280, 800]]) {
+        for (const theme of ['light', 'dark']) await verify(browser, w, h, theme);
+      }
     }
   } finally { await browser.close(); }
 })().catch((err) => { console.error(err); process.exitCode = 1; });

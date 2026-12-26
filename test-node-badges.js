@@ -278,7 +278,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     const init = nodes.slice(nodes.indexOf('function init(app, routeParam)'), nodes.indexOf('function init(app, routeParam)') + 1200);
     assert.match(init, /window\.NodeBadges\.load\(\)/, 'nodes.js starts the request at route entry');
     const mm = fs.readFileSync(path.join(__dirname, 'public/my-mesh-overview.js'), 'utf8');
-    assert.match(mm, /B\.fill\(slot, c\.key, 'line'\)/);
+    assert.match(mm, /B\.fill\(slot, c\.key, 'line', \{ cacheOnly: true \}\)/);
     assert.match(mm, /t\.closest\('\.node-badges-line'\)/, 'a tap on the line does not open the node');
     const home = fs.readFileSync(path.join(__dirname, 'public/home.js'), 'utf8');
     assert.match(home, /badges: window\.NodeBadges \|\| null/);

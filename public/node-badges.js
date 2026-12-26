@@ -317,8 +317,9 @@
    *  badges in drawing kind ('list', 'fold' or 'line'): at once from a
    *  fresh answer, else when the answer lands, if slot is still in the
    *  page then. A card not in the page yet (My Mesh builds it off the
-   *  document) is drawn at once. */
-  function fill(slot, pubkey, kind) {
+   *  document) is drawn at once. A cache-only redraw may join an existing
+   *  pending request but may not start a request or retry. */
+  function fill(slot, pubkey, kind, opts) {
     if (!slot) return;
     var draw = function (badges, late) {
       if ((late && !slot.isConnected) || !badges || !badges.length) return;
@@ -327,7 +328,8 @@
     };
     var now = peek(pubkey);
     if (now) { draw(now); return; }
-    load().then(function () { draw(peek(pubkey), true); });
+    var answer = opts && opts.cacheOnly ? pending : load();
+    if (answer) answer.then(function () { draw(peek(pubkey), true); });
   }
 
   /** Tests: forget the answer; set the clock. */

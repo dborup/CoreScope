@@ -527,8 +527,8 @@
     return C ? C.meterEl(doc, c.meter, c.key, { cls: 'mnc-meter' }) : null;
   }
 
-  // #1780: the repeater badges' one line under the header (NodeBadges,
-  // one request per page load for every card); hidden without any.
+  // #1780: the repeater badges' one line under the header. Home owns the
+  // shared load; drawing cards for search, sort or paging never starts it.
   function badgesSlot(doc, c, card) {
     var B = c.deps.badges;
     if (!B || c.role !== 'repeater') return;
@@ -536,7 +536,7 @@
     slot.hidden = true;
     slot.setAttribute('data-mnc-badges-slot', '');
     card.appendChild(slot);
-    B.fill(slot, c.key, 'line');
+    B.fill(slot, c.key, 'line', { cacheOnly: true });
   }
 
   function buildCard(doc, c) {
