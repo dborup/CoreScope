@@ -140,10 +140,20 @@ func (s *Server) gatewayClosedTo(ctx context.Context, g *gatewayService, aid str
 // gateway.allowCompanions closes the gateway to aid, and 500 when that
 // cannot be read. It reports whether it answered.
 func (s *Server) gatewayClosed(w http.ResponseWriter, r *http.Request, g *gatewayService, aid string) bool {
+	return s.gatewayClosedFor(w, r, g, aid, false)
+}
+
+// gatewayClosedFor is gatewayClosed; for a send (write) its 500 carries
+// queued: false, as every 5xx a send route writes before it queues.
+func (s *Server) gatewayClosedFor(w http.ResponseWriter, r *http.Request, g *gatewayService, aid string, write bool) bool {
 	closed, err := s.gatewayClosedTo(r.Context(), g, aid)
 	if err != nil {
 		log.Printf("[gateway] allowCompanions check failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not check the account")
+		if write {
+			writeNotQueued(w, http.StatusInternalServerError, "could not check the account")
+		} else {
+			writeError(w, http.StatusInternalServerError, "could not check the account")
+		}
 		return true
 	}
 	if closed {
@@ -286,14 +296,7 @@ func gatewayFail(w http.ResponseWriter, what string, err error) {
 // or "") from a checked session, and queues it.
 func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, via string) {
 	// gatewayClosed's rule, with the send route's own 500.
-	closed, err := s.gatewayClosedTo(r.Context(), g, sess.claims.AccountID)
-	if err != nil {
-		log.Printf("[gateway] allowCompanions check failed: %v", err)
-		writeNotQueued(w, http.StatusInternalServerError, "could not check the account")
-		return
-	}
-	if closed {
-		writeError(w, http.StatusNotFound, "not found")
+	if s.gatewayClosedFor(w, r, g, sess.claims.AccountID, true) {
 		return
 	}
 	a := s.accountsSvc()
@@ -574,7 +577,11 @@ type GatewayObserver struct {
 	Source   string `json:"-"`
 	// CLI: the observer's slot also passes TXT_MSG, so a CLI reply gets
 	// back (status cli: true, phase 2). False on a database without it.
-	CLI    bool `json:"cli"`
+	CLI bool `json:"cli"`
+	// Update: the Scout would act on an update message (status update:
+	// true, §6). False on a database without it. Never served on the
+	// observer list: only the operator and the Scout's owner see it (§9).
+	Update bool `json:"-"`
 	Usable bool `json:"usable"` // on, fresh, a known version and a configured source
 	// SiteAdmin: offered to this account only as a site admin, on a node it
 	// does not own: Ping and Guest status may go through it, telemetry
@@ -605,7 +612,8 @@ func variantHashes(tx []byte) []string {
 }
 
 // GatewayObserversResponse lists the observers that reported downlink
-// recently, usable or not, so the page can say why one is not offered.
+// recently, usable or not, so the page can say why one is not offered; a
+// state "off" is left out (gatewayObservers).
 type GatewayObserversResponse struct {
 	Observers []GatewayObserver `json:"observers"`
 	// SpacingMs is the least time between two commands to one observer;
@@ -667,10 +675,14 @@ func (s *Server) gatewayObservers(w http.ResponseWriter, r *http.Request, g *gat
 		writeError(w, http.StatusInternalServerError, "could not read the observers")
 		return
 	}
-	// A blacklisted observer is hidden here as everywhere else.
+	// A blacklisted observer is hidden here as everywhere else. So is a
+	// state "off": a Scout sends it only while updates through MeshView are
+	// on, so it gives update away, which only the operator and the Scout's
+	// owner may see (§9), and it takes no packets. The operator sees it on
+	// the admin page (gateway_update.go).
 	shown := list[:0]
 	for _, o := range list {
-		if g.isBlacklisted(o.ID) || !scouts.has(o.ID) {
+		if g.isBlacklisted(o.ID) || !scouts.has(o.ID) || o.State == gateway.StateOff {
 			continue
 		}
 		o.Usable = g.usable(o, now)
@@ -698,23 +710,41 @@ const gatewayObserverCols = `id, COALESCE(name, ''), COALESCE(iata, ''), COALESC
 	COALESCE(downlink_state, ''), COALESCE(downlink_budget_ms, 0), COALESCE(downlink_left_ms, 0),
 	COALESCE(downlink_at, 0), COALESCE(downlink_source, '')`
 
-// gatewayObserverSelect is the column list, with downlink_cli when cli. A
-// caller reads hasGatewayCli once and passes the same answer to
-// scanGatewayObserver: the flag may latch between two reads.
-func gatewayObserverSelect(cli bool) string {
-	if cli {
-		return gatewayObserverCols + `, COALESCE(downlink_cli, 0) = 1`
-	}
-	return gatewayObserverCols
+// gwObserverCols is one reading of the optional observer columns' flags.
+// A caller takes one and passes it to both gatewayObserverSelect and
+// scanGatewayObserver: a flag may latch between two reads, and a query
+// built with one answer and scanned with the other fails.
+type gwObserverCols struct{ cli, update bool }
+
+func (db *DB) gatewayObserverCols() gwObserverCols {
+	return gwObserverCols{cli: db.hasGatewayCli(), update: db.hasGatewayUpdate()}
 }
 
-func scanGatewayObserver(sc interface{ Scan(...interface{}) error }, cli bool) (GatewayObserver, error) {
+// gatewayObserverSelect is the column list, with downlink_cli and
+// downlink_update where the database has them.
+func gatewayObserverSelect(c gwObserverCols) string {
+	q := gatewayObserverCols
+	if c.cli {
+		q += `, COALESCE(downlink_cli, 0) = 1`
+	}
+	if c.update {
+		q += `, COALESCE(downlink_update, 0) = 1`
+	}
+	return q
+}
+
+// scanGatewayObserver scans gatewayObserverSelect(c), then extra, the
+// destinations of any columns a caller selected after it.
+func scanGatewayObserver(sc interface{ Scan(...interface{}) error }, c gwObserverCols, extra ...interface{}) (GatewayObserver, error) {
 	var o GatewayObserver
 	dest := []interface{}{&o.ID, &o.Name, &o.IATA, &o.V, &o.State, &o.BudgetMs, &o.LeftMs, &o.At, &o.Source}
-	if cli {
+	if c.cli {
 		dest = append(dest, &o.CLI)
 	}
-	err := sc.Scan(dest...)
+	if c.update {
+		dest = append(dest, &o.Update)
+	}
+	err := sc.Scan(append(dest, extra...)...)
 	return o, err
 }
 
@@ -725,10 +755,10 @@ func (db *DB) GatewayObserver(ctx context.Context, key string) (GatewayObserver,
 	}
 	// Ids are stored as their topics spell them; IN keeps the primary key
 	// index that UPPER(id) would lose.
-	cli := db.hasGatewayCli()
-	o, err := scanGatewayObserver(db.conn.QueryRowContext(ctx, `SELECT `+gatewayObserverSelect(cli)+`
+	cols := db.gatewayObserverCols()
+	o, err := scanGatewayObserver(db.conn.QueryRowContext(ctx, `SELECT `+gatewayObserverSelect(cols)+`
 		FROM observers WHERE id IN (?, ?) AND downlink_state IS NOT NULL ORDER BY downlink_at DESC LIMIT 1`,
-		strings.ToUpper(key), strings.ToLower(key)), cli)
+		strings.ToUpper(key), strings.ToLower(key)), cols)
 	if errors.Is(err, sql.ErrNoRows) {
 		return GatewayObserver{}, false, nil
 	}
@@ -741,15 +771,15 @@ func (db *DB) GatewayObservers(ctx context.Context, since int64) ([]GatewayObser
 	if !db.hasGateway() {
 		return out, nil
 	}
-	cli := db.hasGatewayCli()
-	rows, err := db.conn.QueryContext(ctx, `SELECT `+gatewayObserverSelect(cli)+`
+	cols := db.gatewayObserverCols()
+	rows, err := db.conn.QueryContext(ctx, `SELECT `+gatewayObserverSelect(cols)+`
 		FROM observers WHERE downlink_state IS NOT NULL AND downlink_at >= ? ORDER BY downlink_at DESC LIMIT 500`, since)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		o, err := scanGatewayObserver(rows, cli)
+		o, err := scanGatewayObserver(rows, cols)
 		if err != nil {
 			return nil, err
 		}
@@ -828,13 +858,20 @@ type gatewayResultRow struct {
 	DownlinkResult
 }
 
-// GatewayResultsSince returns status changes after seq, oldest first.
+// GatewayResultsSince returns status changes after seq, oldest first. An
+// update message's rows are left out: every browser gets what this
+// returns, and the update log is the operator's alone (§9). Without the
+// update migration there are none, and kind may be missing.
 func (db *DB) GatewayResultsSince(ctx context.Context, seq int64, limit int) ([]gatewayResultRow, error) {
 	if !db.hasGateway() {
 		return nil, nil
 	}
+	notUpdates := ``
+	if db.hasGatewayUpdate() {
+		notUpdates = ` AND kind IS NOT '` + gateway.LogKindUpdate + `'`
+	}
 	rows, err := db.conn.QueryContext(ctx, `SELECT seq, id, status, COALESCE(reason, '') FROM gateway_log
-		WHERE seq > ? ORDER BY seq LIMIT ?`, seq, limit)
+		WHERE seq > ?`+notUpdates+` ORDER BY seq LIMIT ?`, seq, limit)
 	if err != nil {
 		return nil, err
 	}

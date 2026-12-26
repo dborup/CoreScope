@@ -27,7 +27,8 @@ import (
 // consoleDataDenied are the routes the console never passes on, each with
 // everything under it: accounts and their requests, the console's own,
 // the operator's routes behind the API key, server internals, the API's
-// own description, and the gateway's send route.
+// own description, the gateway's send route, and a site admin's Scout
+// update door and read (the main listener's only, §9).
 var consoleDataDenied = []string{
 	"/api/account",
 	"/api/console",
@@ -39,6 +40,7 @@ var consoleDataDenied = []string{
 	"/api/docs",
 	"/api/spec",
 	"/api/gateway/tx",
+	"/api/gateway/update",
 }
 
 // consoleDataRequestHeaders are the only request headers passed on.

@@ -281,29 +281,41 @@ func (g *gatewayRunner) reserve(ctx context.Context, data []byte, kind string) (
 // when that fails. It runs outside handleMu, and RunOnce runs each queued
 // command's publish on its own goroutine, so a broker that is slow to
 // acknowledge holds up neither background telemetry nor another browser's
-// command. The mark is one statement that changes the row's status only:
-// a check that reads the row before it still counts the slot.
+// command.
 func (g *gatewayRunner) publish(ctx context.Context, c gatewaySend) gateway.QueueResult {
 	req := c.req
-	if err := c.pub.Publish(gateway.CommandTopic(req.Observer), c.payload); err != nil {
-		log.Printf("[gateway] publishing %s through %s failed: %s", req.RequestID, req.Source, errForLog(err, g.secrets[req.Source]...))
-		reason, mark := reasonPublish, g.store.MarkGatewayPublishFailed
-		switch {
-		case errors.Is(err, errPublishTimeout):
-			// No PUBACK in time: the broker may have it, so it may still go out.
-			reason = reasonPublishTimeout
-		case errors.Is(err, errNotConnected):
-			// No broker got it: the slot goes back.
-			reason, mark = reasonSourceDown, g.store.MarkGatewayNotSent
-		}
-		if err := mark(ctx, req.RequestID, reason); err != nil {
-			log.Printf("[gateway] marking %s failed: %v", req.RequestID, err)
-		}
-		return gateway.QueueResult{Status: gateway.StatusPublishFailed, Reason: reason}
+	res := g.sendCommand(ctx, c.pub, req.RequestID, req.Observer, req.Source, c.payload)
+	if res.Status == gateway.StatusPublished {
+		log.Printf("[gateway] published %s through observer %.8s via %s (type %d, route %d, %d bytes)",
+			req.RequestID, req.Observer, req.Source, c.info.PayloadType, c.info.Route, c.size)
 	}
-	log.Printf("[gateway] published %s through observer %.8s via %s (type %d, route %d, %d bytes)",
-		req.RequestID, req.Observer, req.Source, c.info.PayloadType, c.info.Route, c.size)
-	return gateway.QueueResult{Status: gateway.StatusPublished}
+	return res
+}
+
+// sendCommand hands payload, whose log row id is in as published, to pub
+// on observer's command topic, and marks the row when that fails. The mark
+// is one statement that changes the row's status only: a check that reads
+// the row before it still counts the slot. A packet command and an update
+// message (updateRunner) go out by it alike.
+func (g *gatewayRunner) sendCommand(ctx context.Context, pub gatewayPublisher, id, observer, source string, payload []byte) gateway.QueueResult {
+	err := pub.Publish(gateway.CommandTopic(observer), payload)
+	if err == nil {
+		return gateway.QueueResult{Status: gateway.StatusPublished}
+	}
+	log.Printf("[gateway] publishing %s through %s failed: %s", id, source, errForLog(err, g.secrets[source]...))
+	reason, mark := reasonPublish, g.store.MarkGatewayPublishFailed
+	switch {
+	case errors.Is(err, errPublishTimeout):
+		// No PUBACK in time: the broker may have it, so it may still go out.
+		reason = reasonPublishTimeout
+	case errors.Is(err, errNotConnected):
+		// No broker got it: the slot goes back.
+		reason, mark = reasonSourceDown, g.store.MarkGatewayNotSent
+	}
+	if err := mark(ctx, id, reason); err != nil {
+		log.Printf("[gateway] marking %s failed: %v", id, err)
+	}
+	return gateway.QueueResult{Status: gateway.StatusPublishFailed, Reason: reason}
 }
 
 // companionsIn is gateway.allowCompanions as a condition on
@@ -448,9 +460,12 @@ func (g *gatewayRunner) Prune(ctx context.Context) {
 	}
 }
 
-// pruneGatewayLog drops audit log rows older than the retention.
+// pruneGatewayLog drops audit log rows older than the retention. An
+// update the Scout answered started stays for the longest per-Scout limit,
+// which counts it, also when the retention is shorter.
 func pruneGatewayLog(ctx context.Context, store *Store, now time.Time, retention time.Duration) {
-	if n, err := store.PruneGatewayLog(ctx, now.Add(-retention).Unix()); err != nil {
+	keepStarted := now.Add(-gateway.MaxUpdatePerScoutHours * time.Hour).Unix()
+	if n, err := store.PruneGatewayLog(ctx, now.Add(-retention).Unix(), keepStarted); err != nil {
 		log.Printf("[gateway] pruning the log failed: %v", err)
 	} else if n > 0 {
 		log.Printf("[gateway] pruned %d log rows older than %s", n, retention)
@@ -489,6 +504,12 @@ func runEvery(every time.Duration, fn func(context.Context)) (stop func()) {
 
 // Start runs RunOnce every tick and Prune every pruneEvery until stopped.
 func (g *gatewayRunner) Start(tick, pruneEvery time.Duration) (stop func()) {
+	return startLoop(tick, pruneEvery, g.RunOnce, g.Prune)
+}
+
+// startLoop calls run every tick, and prune after the first run and then
+// every pruneEvery, until stopped; stop waits for a call in progress.
+func startLoop(tick, pruneEvery time.Duration, run, prune func(context.Context)) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -497,9 +518,9 @@ func (g *gatewayRunner) Start(tick, pruneEvery time.Duration) (stop func()) {
 		defer t.Stop()
 		lastPrune := time.Time{}
 		for {
-			g.RunOnce(ctx)
+			run(ctx)
 			if time.Since(lastPrune) >= pruneEvery {
-				g.Prune(ctx)
+				prune(ctx)
 				lastPrune = time.Now()
 			}
 			select {
@@ -542,11 +563,8 @@ func extractDownlinkStatus(payload []byte) *gateway.DownlinkStatus {
 // on the status of the slot that has downlink, so a status without one
 // clears only a state that came through the same source.
 func storeDownlinkStatus(store *Store, gw *gateway.Config, sourceName, observerID, originID string, payload []byte, now time.Time) error {
-	if !gw.HasSource(sourceName) {
-		return nil
-	}
-	key := gateway.NormalizeKey(observerID)
-	if key == "" || gateway.NormalizeKey(originID) != key {
+	key := gatewayStatusKey(gw, sourceName, observerID, originID)
+	if key == "" {
 		return nil
 	}
 	if d := extractDownlinkStatus(payload); d != nil {
@@ -555,12 +573,28 @@ func storeDownlinkStatus(store *Store, gw *gateway.Config, sourceName, observerI
 	return store.ClearObserverDownlink(key, sourceName)
 }
 
+// gatewayStatusKey is the observer's key (64 uppercase hex) when a live
+// status may change gateway state: it came through a configured downlink
+// source and its origin_id is the observer of its topic. "" otherwise.
+func gatewayStatusKey(gw *gateway.Config, sourceName, observerID, originID string) string {
+	if !gw.HasSource(sourceName) {
+		return ""
+	}
+	key := gateway.NormalizeKey(observerID)
+	if key == "" || gateway.NormalizeKey(originID) != key {
+		return ""
+	}
+	return key
+}
+
 // handleTxResult stores an observer's result for a command this instance
 // sent. Results for unknown ids (another instance's, or forged), from any
 // observer but the one the command went to, or through any source but the
 // one it was published through are ignored. The id alone is no secret: the
-// observer, and anyone it shares its broker traffic with, sees it.
-func handleTxResult(store *Store, tag, sourceName, topicKey string, payload []byte, now time.Time) {
+// observer, and anyone it shares its broker traffic with, sees it. While
+// updates are on, a started through a downlink source for an id no row has
+// is logged as nobody's request (LogUnknownStarted).
+func handleTxResult(store *Store, gw *gateway.Config, tag, sourceName, topicKey string, payload []byte, now time.Time) {
 	var res gateway.Result
 	if err := json.Unmarshal(payload, &res); err != nil {
 		return
@@ -571,9 +605,18 @@ func handleTxResult(store *Store, tag, sourceName, topicKey string, payload []by
 		return
 	}
 	res.Sanitize()
-	updated, err := store.ApplyGatewayResult(context.Background(), key, sourceName, res, now)
+	ctx := context.Background()
+	updated, err := store.ApplyGatewayResult(ctx, key, sourceName, res, now)
 	if err != nil {
 		log.Printf("MQTT [%s] gateway result error: %v", tag, err)
+		return
+	}
+	if !updated && res.Status == gateway.StatusStarted && gw.UpdatesRequested() && gw.HasSource(sourceName) {
+		if logged, err := store.LogUnknownStarted(ctx, key, sourceName, res, now); err != nil {
+			log.Printf("MQTT [%s] gateway unknown started error: %v", tag, err)
+		} else if logged {
+			log.Printf("MQTT [%s] gateway started %s from %.8s, which no request has", tag, res.ID, key)
+		}
 		return
 	}
 	if updated {
@@ -599,9 +642,12 @@ type gatewayLogEntry struct {
 	Reason      string
 	Exp         int64
 	PublishedAt int64
-	Kind        string // "" for a browser's command, logKindTelemetry
+	Kind        string // "" for a browser's command, logKindTelemetry, gateway.LogKindUpdate
 	Via         string // gateway.ViaConsole, or "" for the main app's listener
 	SiteAdmin   bool   // the server's mark (site_admin 1, else NULL); a refused row keeps it
+	// FirmwareBefore is the build a Scout reported when its update was
+	// published (an update row only; "" stores NULL).
+	FirmwareBefore string
 }
 
 // nextSeq is the statement fragment that gives a row the next seq. The
@@ -626,11 +672,12 @@ func nullInt64(v int64) interface{} {
 
 func (s *Store) InsertGatewayLog(ctx context.Context, e gatewayLogEntry) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO gateway_log (id, seq, created_at, account_id, observer, target,
-		source, route, payload_type, len, packet_hash, sender_key, status, reason, exp, published_at, kind, via, site_admin)
-		VALUES (?, `+nextSeq+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		source, route, payload_type, len, packet_hash, sender_key, status, reason, exp, published_at, kind, via, site_admin,
+		firmware_before)
+		VALUES (?, `+nextSeq+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.CreatedAt, e.AccountID, e.Observer, e.Target, e.Source, e.Route, e.PayloadType, e.Len,
 		e.PacketHash, nullString(e.SenderKey), e.Status, nullString(e.Reason), nullInt64(e.Exp), nullInt64(e.PublishedAt),
-		nullString(e.Kind), nullString(e.Via), nullTrue(e.SiteAdmin))
+		nullString(e.Kind), nullString(e.Via), nullTrue(e.SiteAdmin), nullString(e.FirmwareBefore))
 	return err
 }
 
@@ -663,27 +710,36 @@ func (s *Store) markGatewayPublishFailed(ctx context.Context, id, reason, set st
 func observerIDs(key string) (string, string) { return strings.ToUpper(key), strings.ToLower(key) }
 
 // ApplyGatewayResult records the first result for a command published to
-// this observer through this source; later ones are ignored. It also
-// refreshes the observer's reported budget when the result is newer than
-// the stored status (below).
+// this observer through this source; later ones are ignored, except the
+// one more result an update the Scout answered started may get
+// (applyUpdateSecondResult). It also refreshes the observer's reported
+// budget when the result is newer than the stored status (below). started
+// is an update message's answer (§6): only such a row takes it, and it
+// sets the row's started_at, our clock, which the per-Scout limit counts.
 func (s *Store) ApplyGatewayResult(ctx context.Context, observer, source string, r gateway.Result, now time.Time) (bool, error) {
+	onlyUpdate, startedAt := ``, sql.NullInt64{}
+	if r.Status == gateway.StatusStarted {
+		onlyUpdate, startedAt = ` AND kind = '`+gateway.LogKindUpdate+`'`, sql.NullInt64{Int64: now.Unix(), Valid: true}
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE gateway_log SET status = ?, reason = ?, airtime_ms = ?, left_ms = ?,
-		observer_at = ?, result_at = ?, seq = `+nextSeq+`
-		WHERE id = ? AND observer = ? AND source = ? AND result_at IS NULL AND status IN (?, ?)`,
-		r.Status, nullString(r.Reason), r.AirtimeMs, r.LeftMs, r.At, now.Unix(), r.ID, observer, source,
+		observer_at = ?, result_at = ?, started_at = COALESCE(?, started_at), seq = `+nextSeq+`
+		WHERE id = ? AND observer = ? AND source = ? AND result_at IS NULL AND status IN (?, ?)`+onlyUpdate,
+		r.Status, nullString(r.Reason), r.AirtimeMs, r.LeftMs, r.At, now.Unix(), startedAt, r.ID, observer, source,
 		gateway.StatusPublished, gateway.StatusPublishFailed)
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return false, nil
-	}
-	// A telemetry request the observer never put on air (dropped, or the
-	// radio failed) is not one the repeater left unanswered: the back-off
-	// does not count it. try_id names the request awaited; when this comes
-	// before the runner set it, the runner reads this status instead.
-	if r.Status == gateway.StatusDropped || r.Status == gateway.StatusFailed {
+		if n, err = s.applyUpdateSecondResult(ctx, observer, source, r, now); err != nil || n == 0 {
+			return false, err
+		}
+	} else if r.Status == gateway.StatusDropped || r.Status == gateway.StatusFailed {
+		// A telemetry request the observer never put on air (dropped, or
+		// the radio failed) is not one the repeater left unanswered: the
+		// back-off does not count it. try_id names the request awaited;
+		// when this comes before the runner set it, the runner reads this
+		// status instead.
 		if _, err := s.db.ExecContext(ctx, `UPDATE gateway_telemetry_nodes SET awaiting = 0
 			WHERE awaiting = 1 AND try_id = ?`, r.ID); err != nil {
 			return true, err
@@ -732,14 +788,10 @@ func (s *Store) OwnsVerifiedLink(ctx context.Context, accountID, pubkey string) 
 // the budget now, so no result is compared with an earlier one until a
 // result moves it again (ApplyGatewayResult).
 func (s *Store) UpdateObserverDownlink(id, source string, d *gateway.DownlinkStatus, at time.Time) error {
-	cli := 0
-	if d.CLI {
-		cli = 1
-	}
 	_, err := s.db.Exec(`UPDATE observers SET downlink_v = ?, downlink_state = ?, downlink_budget_ms = ?,
-		downlink_left_ms = ?, downlink_at = ?, downlink_source = ?, downlink_cli = ?,
+		downlink_left_ms = ?, downlink_at = ?, downlink_source = ?, downlink_cli = ?, downlink_update = ?,
 		downlink_result_published_at = NULL WHERE id = ?`,
-		d.V, d.State, d.BudgetMs, d.LeftMs, at.Unix(), source, cli, id)
+		d.V, d.State, d.BudgetMs, d.LeftMs, at.Unix(), source, boolInt(d.CLI), boolInt(d.Update), id)
 	return err
 }
 
@@ -749,7 +801,7 @@ func (s *Store) UpdateObserverDownlink(id, source string, d *gateway.DownlinkSta
 func (s *Store) ClearObserverDownlink(key, source string) error {
 	up, low := observerIDs(key)
 	_, err := s.db.Exec(`UPDATE observers SET downlink_v = NULL, downlink_state = NULL, downlink_budget_ms = NULL,
-		downlink_left_ms = NULL, downlink_at = NULL, downlink_source = NULL, downlink_cli = NULL,
+		downlink_left_ms = NULL, downlink_at = NULL, downlink_source = NULL, downlink_cli = NULL, downlink_update = NULL,
 		downlink_result_published_at = NULL
 		WHERE id IN (?, ?) AND downlink_source = ?`, up, low, source)
 	return err
@@ -761,21 +813,28 @@ type observerDownlink struct {
 	At     int64
 	Source string
 	CLI    bool // the slot lets TXT_MSG through (status cli: true)
+	Update bool // the Scout would act on an update message (status update: true)
+	// Firmware is the observer's last reported build (observers.firmware,
+	// from firmware_version), "" for none. Every slot of a device reports
+	// the same build, so which status set it does not matter.
+	Firmware string
 }
 
 func (s *Store) ObserverDownlink(ctx context.Context, key string) (observerDownlink, error) {
 	var (
-		d             observerDownlink
-		v, at, cli    sql.NullInt64
-		state, source sql.NullString
+		d                       observerDownlink
+		v, at, cli, update      sql.NullInt64
+		state, source, firmware sql.NullString
 	)
 	up, low := observerIDs(key)
-	err := s.db.QueryRowContext(ctx, `SELECT downlink_v, downlink_state, downlink_at, downlink_source, downlink_cli
-		FROM observers WHERE id IN (?, ?) ORDER BY downlink_at DESC LIMIT 1`, up, low).Scan(&v, &state, &at, &source, &cli)
+	err := s.db.QueryRowContext(ctx, `SELECT downlink_v, downlink_state, downlink_at, downlink_source, downlink_cli, downlink_update,
+		firmware FROM observers WHERE id IN (?, ?) ORDER BY downlink_at DESC LIMIT 1`, up, low).Scan(&v, &state, &at, &source,
+		&cli, &update, &firmware)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, nil
 	}
-	d.V, d.State, d.At, d.Source, d.CLI = int(v.Int64), state.String, at.Int64, source.String, cli.Int64 == 1
+	d.V, d.State, d.At, d.Source, d.Firmware = int(v.Int64), state.String, at.Int64, source.String, firmware.String
+	d.CLI, d.Update = cli.Int64 == 1, update.Int64 == 1
 	return d, err
 }
 
@@ -865,10 +924,12 @@ func (s *Store) LastGatewayPublish(ctx context.Context, observer string) (int64,
 // PruneGatewayLog drops rows created before the time, except the row with
 // the highest seq: seq is MAX+1 (nextSeq), and the server sends the browser
 // every row above the last seq it sent, so with that row gone the next row
-// could take a seq already sent and never reach the browser.
-func (s *Store) PruneGatewayLog(ctx context.Context, before int64) (int64, error) {
+// could take a seq already sent and never reach the browser. An update row
+// started at or after keepStarted stays too: the per-Scout limit counts it.
+func (s *Store) PruneGatewayLog(ctx context.Context, before, keepStarted int64) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM gateway_log WHERE created_at < ?
-		AND seq < (SELECT MAX(seq) FROM gateway_log)`, before)
+		AND seq < (SELECT MAX(seq) FROM gateway_log)
+		AND NOT (kind = '`+gateway.LogKindUpdate+`' AND started_at IS NOT NULL AND started_at >= ?)`, before, keepStarted)
 	if err != nil {
 		return 0, err
 	}

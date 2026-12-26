@@ -101,6 +101,7 @@ type DB struct {
 	hasGatewayFlag                 schemaFlag    // gateway_log table + observers.downlink_* -- read via hasGateway()
 	hasGatewayTelemetryFlag        schemaFlag    // the gateway_telemetry_* tables and columns (gateway) -- read via hasGatewayTelemetry()
 	hasGatewayCliFlag              schemaFlag    // observers.downlink_cli -- read via hasGatewayCli()
+	hasGatewayUpdateFlag           schemaFlag    // observers.downlink_update + gateway_log.started_at, outcome + idx_gateway_log_update -- read via hasGatewayUpdate()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -265,6 +266,17 @@ func (db *DB) hasGatewayTelemetry() bool { return db.hasGatewayTelemetryFlag.get
 // contract as the other flags.
 func (db *DB) hasGatewayCli() bool { return db.hasGatewayCliFlag.get() }
 
+// hasGatewayUpdate reports whether the update migration is in:
+// observers.downlink_update, a Scout's update (§6), gateway_log.started_at,
+// the update rows' start, gateway_log.outcome, the last of what became of
+// one, and idx_gateway_log_update, their partial index, made after them. A
+// database migrated before them gets them after the log table, so
+// hasGateway does not imply them. started_at comes after the log's kind,
+// so with this flag set a query may read kind and every outcome column,
+// and pin the index; without it there are no update rows, and the
+// operator's door answers not ready. Same contract as the other flags.
+func (db *DB) hasGatewayUpdate() bool { return db.hasGatewayUpdateFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -329,7 +341,7 @@ func (db *DB) healSchemaFlags() {
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
 		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag, &db.hasGatewayFlag,
-		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag,
+		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -387,8 +399,8 @@ func (db *DB) detectSchema() {
 	// database — a missing table is an empty pragma_table_info, not an
 	// error), the observer_metrics table (#1196),
 	// observers.last_neighbors_total (#633), observers.role_seen_at (#1247),
-	// and the gateway's three steps: the downlink schema, background
-	// telemetry and the CLI column.
+	// and the gateway's four steps: the downlink schema, background
+	// telemetry, the CLI column and the update migration.
 	const (
 		probeDeclaredRegions = 1 << iota
 		probeApprovedBy
@@ -398,6 +410,7 @@ func (db *DB) detectSchema() {
 		probeGateway
 		probeGatewayTelemetry
 		probeGatewayCli
+		probeGatewayUpdate
 	)
 	var found int
 	if db.conn.QueryRow(`SELECT
@@ -413,7 +426,11 @@ func (db *DB) detectSchema() {
 				'gateway_telemetry_readings', 'gateway_telemetry_daily', 'gateway_telemetry_hidden',
 				'gateway_telemetry_floods', 'gateway_telemetry_neighbours')) = 8
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_telemetry_nodes') WHERE name = 'own_hops')) * 64
-		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_cli') * 128`).Scan(&found) == nil {
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_cli') * 128
+		+ (EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_update')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'started_at')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'outcome')
+			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -448,6 +465,11 @@ func (db *DB) detectSchema() {
 		// Phase 2: whether an observer's slot passes CLI replies.
 		if found&probeGatewayCli != 0 {
 			db.hasGatewayCliFlag.forceTrue()
+		}
+		// Updates through MeshView: a Scout's update (§6), the update
+		// rows' start time and outcome, and their partial index.
+		if found&probeGatewayUpdate != 0 {
+			db.hasGatewayUpdateFlag.forceTrue()
 		}
 	}
 
