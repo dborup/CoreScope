@@ -3963,11 +3963,33 @@ they have the same order and numbers.
   Its 24 h can end up to 15 minutes before `windowTo`. The first walk runs
   as soon as the startup load (including the hot-startup background fill)
   has ended; until then the list is pending. The pass ranks only
-  repeaters visible at its own time: a blacklist or hidden-prefix change is
-  answered by a new pass.
+  repeaters visible at its own time. Network Digest also removes newly
+  hidden or blacklisted repeaters at read time; it does not fill the vacated
+  places until the next pass.
 - The node page's relayed counts and the network-wide **Busiest Repeaters**
   table (Analytics › Repeater Metrics, `relay_count_24h` on `/api/nodes`)
   still count every packet a repeater relayed.
+
+## Network Digest share links
+
+`GET /p?digest=kommune:0751`, `GET /p?digest=landsdel:<code>` and
+`GET /p?digest=region:<code>` describe the selected DAGI area.
+`GET /p?digest=dk` is the unscoped **Whole network** digest, not a geographical
+Denmark-only filter: the page's ordinary rules for foreign and unpositioned
+nodes still apply. The card and the destination use the latest rolling
+seven days and all origins; no other Digest filters travel with the link.
+The preview displays its creation date in UTC. Unknown or invalid scopes use
+the general site preview (HTTP 200).
+
+`GET /api/analytics/network-digest/card.png?digest=<scope>&v=<version>`
+returns a 1200×630 PNG. `v` changes when the card changes but cannot retrieve
+historical data. The server checks visibility before accessing the bounded
+image cache (64 PNGs, 96 KiB each at most, ten minutes). Both preview HTML
+and PNG are HTTP no-store; third-party chat previews may keep an older copy.
+The PNG sends `X-CoreScope-Card: hit`, `miss` or `refused`. Malformed or
+unknown scopes yield 404 on the image route; 429 and 503 indicate a spent
+per-client render budget or busy shared render slots. The card follows the
+other share cards' theme and `map.dhm.profile.card.names` setting.
 
 ---
 

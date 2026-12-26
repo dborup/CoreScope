@@ -5,10 +5,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"sort"
 	"time"
+)
+
+const (
+	digestDefaultWindow = "7d"
+	digestDefaultOrigin = "all"
 )
 
 // AreaGrowth is one area's share of new-node activity in a digest window.
@@ -222,7 +229,7 @@ func (s *Server) computeNetworkDigest(since time.Time, origin string, members ma
 func (s *Server) handleNetworkDigest(w http.ResponseWriter, r *http.Request) {
 	window := r.URL.Query().Get("window")
 	if window == "" {
-		window = "7d"
+		window = digestDefaultWindow
 	}
 	dur, err := parseWindowDuration(window)
 	if err != nil {
@@ -231,36 +238,47 @@ func (s *Server) handleNetworkDigest(w http.ResponseWriter, r *http.Request) {
 	}
 	origin := r.URL.Query().Get("origin")
 	if origin == "" {
-		origin = "all"
+		origin = digestDefaultOrigin
 	}
 	if origin != "all" && origin != "domestic" && origin != "foreign" {
 		writeError(w, 400, "invalid origin: "+origin)
 		return
 	}
-	sc, ok := s.networkDigestScope(w, r.URL.Query())
-	if !ok {
+	sc, err := s.networkDigestScope(r.URL.Query())
+	if err != nil {
+		writeError(w, 400, err.Error())
 		return
 	}
+	digest, err := s.buildNetworkDigest(r.Context(), time.Now().UTC(), window, dur, origin, sc)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, digest)
+}
+
+// buildNetworkDigest is the one typed calculation for the JSON page and
+// its share card. Do not retain the result past a request: newly hidden
+// identities must be removed from both readers on the next request.
+func (s *Server) buildNetworkDigest(ctx context.Context, now time.Time, window string, dur time.Duration, origin string, sc *digestScopeReq) (*NetworkDigest, error) {
 	var members map[string]bool
 	if sc != nil {
 		members = sc.members
 	}
-	now := time.Now().UTC()
 	since := now.Add(-dur)
 	digest, err := s.computeNetworkDigest(since, origin, members)
 	if err == nil {
-		err = s.addDigestSections(r.Context(), digest, now, since, sc)
+		err = s.addDigestSections(ctx, digest, now, since, sc)
 	}
 	if err != nil {
-		writeError(w, 500, err.Error())
-		return
+		return nil, err
 	}
 	digest.Window = window
 	digest.Origin = origin
 	if sc != nil {
 		digest.Scope, digest.Unpositioned = sc.scope, &sc.unpositioned
 	}
-	writeJSON(w, digest)
+	return digest, nil
 }
 
 // digestScopeReq is a scoped digest request's area.
@@ -274,8 +292,7 @@ type digestScopeReq struct {
 }
 
 // networkDigestScope reads a digest request's DAGI param (#1042): at most
-// one, a known code, and DAGI on, else it writes the 400 and returns false,
-// as the other analytics endpoints do. Without a DAGI param it returns nil
+// one, a known code, and DAGI on, else it returns an error. Without a DAGI param it returns nil
 // and touches neither the index nor the store. With one it returns the
 // area, its member set (from the membership
 // snapshot the Nodes filter reads, as fresh as the node snapshot: a node
@@ -285,19 +302,17 @@ type digestScopeReq struct {
 // either, so its changes count nationally only: the scopes need not add
 // up to the national total. (M2's gone-quiet section places such a node by
 // its inactive_nodes position; the counts above stay as they are.)
-func (s *Server) networkDigestScope(w http.ResponseWriter, q url.Values) (*digestScopeReq, bool) {
+func (s *Server) networkDigestScope(q url.Values) (*digestScopeReq, error) {
 	d := s.dagiRequest(q)
 	if !d.asked {
-		return nil, true
+		return nil, nil
 	}
 	// DAGI off first: its parser then reports every code as unknown.
 	if s.dagiIndex() == nil {
-		writeError(w, http.StatusBadRequest, "DAGI is off")
-		return nil, false
+		return nil, errors.New("DAGI is off")
 	}
 	if d.unknown != "" {
-		writeError(w, http.StatusBadRequest, "unknown "+d.unknown)
-		return nil, false
+		return nil, errors.New("unknown " + d.unknown)
 	}
 	layer, n := DagiLayer(-1), 0
 	for l, key := range d.sel {
@@ -306,17 +321,14 @@ func (s *Server) networkDigestScope(w http.ResponseWriter, q url.Values) (*diges
 		}
 	}
 	if n != 1 {
-		writeError(w, http.StatusBadRequest, "one DAGI area param at most")
-		return nil, false
+		return nil, errors.New("one DAGI area param at most")
 	}
 	if s.store == nil {
-		writeError(w, http.StatusBadRequest, "no packet store, so no area membership")
-		return nil, false
+		return nil, errors.New("no packet store, so no area membership")
 	}
 	snap := s.store.dagiSnapshot()
 	if snap == nil || snap.idx == nil {
-		writeError(w, http.StatusBadRequest, "DAGI is off")
-		return nil, false
+		return nil, errors.New("DAGI is off")
 	}
 	key := d.sel[layer]
 	scope := &DigestScope{Param: dagiParams[layer], Code: key}
@@ -325,5 +337,5 @@ func (s *Server) networkDigestScope(w http.ResponseWriter, q url.Values) (*diges
 		scope.Name = table.slots[si].name
 	}
 	return &digestScopeReq{scope: scope, layer: layer, sel: d.sel, snap: snap,
-		members: snap.matching(d.sel), unpositioned: snap.unpositionedVisible(s.cfg)}, true
+		members: snap.matching(d.sel), unpositioned: snap.unpositionedVisible(s.cfg)}, nil
 }

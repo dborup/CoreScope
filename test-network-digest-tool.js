@@ -796,6 +796,16 @@ function section(box, kind) {
     assert.ok(section(sb.__dom['network-digest-sections'], 'gone-quiet'), 'sections dropped');
   });
 
+  await test('#1781: Copy link only carries a supported validated Digest scope', () => {
+    const make = createSandbox(makeDigest()).window.NetworkDigestTool.digestSharePath;
+    assert.strictEqual(make(), '/p?digest=dk');
+    assert.strictEqual(make({ param: 'kommune', code: '0751', window: '30d', origin: 'domestic' }), '/p?digest=kommune:0751');
+    assert.strictEqual(make({ param: 'landsdel', code: '218546' }), '/p?digest=landsdel:218546');
+    assert.strictEqual(make({ param: 'dkregion', code: '1082' }), '/p?digest=region:1082');
+    assert.strictEqual(make({ param: 'postnr', code: '8000' }), '');
+    assert.strictEqual(make({ param: 'kommune', code: '0751&window=30d' }), '');
+  });
+
   console.log('\n════════════════════════════════════════');
   console.log(`  Network Digest tool: ${passed} passed, ${failed} failed`);
   console.log('════════════════════════════════════════');

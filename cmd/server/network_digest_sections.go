@@ -51,6 +51,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -405,15 +406,38 @@ func (s *Server) addDigestSections(ctx context.Context, d *NetworkDigest, now, s
 	if err != nil {
 		return err
 	}
-	keys := make([]string, 0, len(listed))
+	idx := s.dagiIndex()
+	if idx != nil {
+		if st := s.store.GetDagiAreaStats(); st != nil && st.idx == idx {
+			d.BusiestRepeaters = digestBusiest(st, sc)
+		}
+	}
+	keys := make([]string, 0, len(listed)+digestListCap)
 	for _, o := range listed {
 		if k, ok := normalizeObserverKey(o.ID); ok {
 			keys = append(keys, k)
 		}
 	}
+	if b := d.BusiestRepeaters; b != nil {
+		for _, r := range b.Repeaters {
+			keys = append(keys, r.PublicKey)
+		}
+	}
 	hiddenNames, err := s.hiddenIdentityNames(ctx, keys)
 	if err != nil {
 		return err
+	}
+	// The traffic pass is cached. Reapply the same identity gate to its
+	// bounded top list, using both the snapshot and current names. Do not
+	// rerank its unpublished rows when a candidate becomes hidden.
+	if b := d.BusiestRepeaters; b != nil {
+		visible := b.Repeaters[:0] // digestBusiest copied the published list
+		for _, r := range b.Repeaters {
+			if !identityHidden(s.cfg, r.PublicKey, r.Name) && !identityHidden(s.cfg, r.PublicKey, hiddenNames[strings.ToLower(r.PublicKey)]...) {
+				visible = append(visible, r)
+			}
+		}
+		b.Repeaters = visible
 	}
 	lo, hi := digestQuietReadRange(now, since, s.cfg.GetHealthThresholds())
 	inactive, inactiveCapped, err := s.db.inactiveNodesLastSeenBetween(lo, hi, digestListedRoles, digestInactiveReadCap)
@@ -431,11 +455,8 @@ func (s *Server) addDigestSections(ctx context.Context, d *NetworkDigest, now, s
 	}
 	d.GoneQuiet = digestGoneQuiet(nodes, inactive, inactiveCapped, now, since, s.cfg, observerReportsOf(listed), place)
 	d.MissingObservers = digestMissingObservers(listed, nodes, hiddenNames, now, since, s.cfg, place)
-	if idx := s.dagiIndex(); idx != nil {
+	if idx != nil {
 		d.MissingObservers.GapList = digestGapList(sc)
-		if st := s.store.GetDagiAreaStats(); st != nil && st.idx == idx {
-			d.BusiestRepeaters = digestBusiest(st, sc)
-		}
 	}
 	return nil
 }

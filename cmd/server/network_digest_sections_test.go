@@ -12,7 +12,6 @@ import (
 	"database/sql"
 	"fmt"
 	"hash/fnv"
-	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
@@ -680,8 +679,8 @@ func TestNetworkDigestSectionsPerf(t *testing.T) {
 	}
 	for _, q := range []string{"", "landsdel=" + dagiLandsdelOestjylland} {
 		v, _ := url.ParseQuery(q)
-		sc, ok := srv.networkDigestScope(httptest.NewRecorder(), v)
-		if !ok {
+		sc, err := srv.networkDigestScope(v)
+		if err != nil {
 			t.Fatalf("%q: scope", q)
 		}
 		var members map[string]bool

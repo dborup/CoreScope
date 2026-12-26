@@ -31,7 +31,9 @@
  *  3. 1280x800: the popover picker (Fyn), and the window tab in the URL
  *     surviving a node page and Back; forward again.
  *  4. 1280x800: Analytics › Areas (DAGI) of Østjylland links to its digest.
- *  5. An unknown code is never sent and leaves the URL; DAGI off hides the
+ *  5. A real copy of a kommune share link on each viewport and theme
+ *     opens the same area, using the default window and origin.
+ *  6. An unknown code is never sent and leaves the URL; DAGI off hides the
  *     control and drops the param, and the national digest is drawn.
  *
  * Run (from the repo root):
@@ -288,6 +290,40 @@ async function main() {
         await shotSections(page, `desktop-${theme}-sections`);
         await ctx.close();
       });
+    }
+
+    for (const viewport of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) {
+      for (const theme of ['light', 'dark']) {
+        const touch = viewport.width === 375;
+        await step(`${viewport.width}x${viewport.height} ${theme}: Copy link and open the same kommune (#1781)`, async () => {
+          const { ctx, page, answers } = await cold(viewport, touch, theme);
+          try {
+            await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+            await page.goto(BASE + '/#/tools/network-digest?window=30d&origin=domestic&kommune=0751', { waitUntil: 'domcontentloaded' });
+            await page.waitForSelector('#network-digest-copy:not(:disabled)');
+            const copy = page.locator('#network-digest-copy');
+            assert((await copy.boundingBox()).height >= 44, 'Copy link under 44px');
+            if (touch) await tapWhenSettled(page, '#network-digest-copy');
+            else await copy.click();
+            await page.waitForFunction(() => document.getElementById('network-digest-copy-status').textContent === 'Link copied');
+            const copied = await page.evaluate(() => navigator.clipboard.readText());
+            assert.equal(copied, BASE + '/p?digest=kommune:0751');
+            const res = await page.goto(copied, { waitUntil: 'domcontentloaded' });
+            assert.equal(res.status(), 200);
+            assert((await res.text()).includes('Aarhus: the last 7 days'));
+            await page.waitForFunction(() => location.hash === '#/tools/network-digest?kommune=0751');
+            const d = await answer(answers, 'window=7d&origin=all&kommune=0751');
+            await page.waitForSelector('#network-digest-copy:not(:disabled)');
+            assert.equal(d.scope.code, '0751');
+            assert.equal(await scopeText(page).then((text) => text.startsWith('Kommune: Aarhus')), true);
+            await assertTiles(page, d, [TILE_NEW]);
+            assert(await noSideways(page, viewport.width), 'sideways scroll on the shared digest');
+            await shot(page, `digest-share-${viewport.width}-${theme}`);
+          } finally {
+            await ctx.close();
+          }
+        });
+      }
     }
 
     await step('1280x800: the popover picks Fyn; the window tab stays through a node page, Back and Forward', async () => {

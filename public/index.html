@@ -56,7 +56,8 @@
        on to #/packets/<hash>?viewPath=1, which opens the View Path modal.
        #1038 M4: /p?growth=<YYYY-MM> is a growth share link and moves on to
        #/analytics?tab=growth, carrying scope only when it is region:<code>
-       or area:<code>. -->
+       or area:<code>. #1781: digest share links open Network Digest at
+       its default window and origin, carrying at most one DAGI scope. -->
   <script data-share-handoff>
     (function () {
       var path = location.pathname;
@@ -76,6 +77,11 @@
         // scope is carried (the tab has no month to open).
         var sc = String(src.get('scope') || '');
         next += '#/analytics?tab=growth' + (/^(region|area):[0-9]{1,8}$/.test(sc) ? '&scope=' + sc : '');
+      } else if (src.has('digest')) {
+        var digestParts = src.getAll('digest');
+        var digestScope = digestParts.length === 1 && /^(kommune|landsdel|region):([0-9]{1,8})$/.exec(digestParts[0]);
+        next += '#/tools/network-digest';
+        if (digestScope) next += '?' + (digestScope[1] === 'region' ? 'dkregion' : digestScope[1]) + '=' + digestScope[2];
       } else if (['postnr', 'kommune', 'landsdel', 'dkregion'].some(function (k) { return src.has(k); })) {
         // #1030: an area link opens the map with that area; only a numeric
         // code is carried. The key order is dagi-filter.js PARAMS.
