@@ -194,8 +194,11 @@ const sqlUnknownStartedRecent = `SELECT 1 FROM gateway_log
 		AND created_at > ?`
 
 // sqlUnknownStartedCount counts the rows of starteds nobody asked for, of
-// any Scout, made after a time (Unix s), by the update rows' index.
-const sqlUnknownStartedCount = `SELECT COUNT(*) FROM gateway_log INDEXED BY idx_gateway_log_update
+// any Scout, made after a time (Unix s). It names no Scout, so it walks
+// the log's rows of that time by idx_gateway_log_created: the update rows'
+// index names no time, and by it the count would read every update row
+// the log keeps.
+const sqlUnknownStartedCount = `SELECT COUNT(*) FROM gateway_log
 	WHERE kind = '` + gateway.LogKindUpdate + `' AND exp IS NULL AND status = '` + gateway.StatusStarted + `'
 		AND created_at > ?`
 

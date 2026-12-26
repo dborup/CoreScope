@@ -419,9 +419,6 @@ func TestUpdateRaceOnlyOnePublishes(t *testing.T) {
 	}
 }
 
-// An update holds its Scout while it waits for its first answer, for
-// UpdateAnswerWindow at most. A dropped answer ends it at once; a Scout
-// that never answers holds it no longer than the window.
 // A failed read of what holds the Scout refuses, as an update in progress
 // does: the runner never publishes on a check it could not make.
 func TestUpdateInProgressReadErrorRefuses(t *testing.T) {
@@ -436,6 +433,9 @@ func TestUpdateInProgressReadErrorRefuses(t *testing.T) {
 	}
 }
 
+// An update holds its Scout while it waits for its first answer, for
+// UpdateAnswerWindow at most. A dropped answer ends it at once; a Scout
+// that never answers holds it no longer than the window.
 func TestUpdateInProgressEndsWithTheAnswer(t *testing.T) {
 	u := newUpdateRig(t)
 	first := u.operatorRequest()

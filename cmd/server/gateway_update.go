@@ -219,7 +219,11 @@ func (s *Server) gatewayUpdateAsk(w http.ResponseWriter, r *http.Request, who ga
 		writeGatewayRefusal(w, http.StatusForbidden, gateway.ReasonUpdatesDisabled, "updates through MeshView are off on this server (gateway.updates.enabled)")
 		return
 	case gwReasonNotReady:
-		writeGatewayRefusal(w, http.StatusServiceUnavailable, gwReasonNotReady, "the database does not have the update migration yet; restart the ingestor")
+		// Before anything is queued: queued false, so a page tells it from
+		// a proxy's 503.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(GatewayRefusalNotQueued{Error: "the database does not have the update migration yet; restart the ingestor", Reason: gwReasonNotReady})
 		return
 	}
 	observer := gateway.NormalizeKey(mux.Vars(r)["observer"])

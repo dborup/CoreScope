@@ -97,17 +97,16 @@ const (
 
 // gateway.updates.confirmMinutes and noNewVersionMinutes: defaults and
 // ranges.
-//   - The confirm window is 12 minutes by default because a Scout gives a
-//     new build up 10 minutes after it starts, and its own timer restarts
-//     a build that never reaches its loop at 12: no Scout sits on a new
-//     build longer without keeping it. A status with the new build came
-//     over a live connection, so the window ends with nothing more from
-//     the Scout. Below 12 an update can count as updated while the Scout
-//     may still go back.
+//   - The confirm window is 12 minutes by default: longer than the 10
+//     minutes in which a new build would have to prove itself or go back
+//     under the contract's proposal (its open items: proposed, not built).
+//     A status with the new build came over a live connection, so the
+//     window ends with nothing more from the Scout. A shorter window can
+//     count an update as updated too early.
 //   - The deadline is 30 minutes by default: the download and the flash
-//     take a few minutes on a slow link, a build that never reaches its
-//     loop shows the old one again 12 minutes later, and the Scout needs
-//     its first status after that. 15 at least, for the same reason; 60
+//     take a few minutes on a slow link, a build that does not work may
+//     show the old one again some minutes later, and the Scout needs its
+//     first status after that. 15 at least, for the same reason; 60
 //     at most, the shortest per-Scout limit, so the limit takes over from
 //     every time that holds a Scout.
 const (

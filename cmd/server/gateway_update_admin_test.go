@@ -223,6 +223,12 @@ func TestGatewayUpdateAdmin_NotReadyQueuesNothing(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || ref.Reason != gwReasonNotReady {
 		t.Fatalf("door: %d %s", w.Code, w.Body)
 	}
+	// A 5xx of CoreScope's own says nothing was queued, so the page shows
+	// it as a refusal, not as an answer that got lost.
+	var nq GatewayRefusalNotQueued
+	if err := json.Unmarshal(w.Body.Bytes(), &nq); err != nil || nq.Queued || !strings.Contains(w.Body.String(), `"queued":false`) {
+		t.Fatalf("door: not marked queued false: %s", w.Body)
+	}
 	if n := len(u.queuedUpdates()); n != 0 {
 		t.Fatalf("%d requests queued", n)
 	}
@@ -752,7 +758,8 @@ func TestGatewayUpdate_ClientConfig(t *testing.T) {
 	if present, on := flag(newUpdEnv(t, nil).srv); !present || !on {
 		t.Fatalf("updates on: present %v on %v", present, on)
 	}
-	if present, _ := flag(newGwEnv(t, nil).srv); present {
+	// The gateway on, a queue, and updates off: only updates.enabled is off.
+	if present, _ := flag(updatesOn(t, newGwEnv(t, nil)).srv); present {
 		t.Fatal("updates off: the flag is in the client config")
 	}
 	off := newUpdEnv(t, func(c *gateway.Config) { c.Enabled = nil })

@@ -198,6 +198,14 @@ type GatewayNotQueued struct {
 	Queued bool   `json:"queued"`
 }
 
+// GatewayRefusalNotQueued is a 5xx refusal with a reason that a route
+// writes itself before anything is queued, marked as GatewayNotQueued is.
+type GatewayRefusalNotQueued struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+	Queued bool   `json:"queued"`
+}
+
 func writeNotQueued(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)

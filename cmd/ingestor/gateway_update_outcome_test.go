@@ -781,18 +781,22 @@ func TestUpdateOutcomeWriteLosesToAChangeInBetween(t *testing.T) {
 }
 
 // The status path's read, the unknown started's check and settle's reads
-// use the partial index over the update rows.
+// use the partial index over the update rows. The cap's count over all
+// Scouts uses the time index: the update index names no time, so by it the
+// count would read every update row the log keeps, on every unknown
+// started.
 func TestUpdateOutcomeQueriesUseTheUpdateIndex(t *testing.T) {
 	u := newUpdateRig(t)
 	for name, c := range map[string]struct {
-		q    string
-		args []interface{}
+		q     string
+		args  []interface{}
+		index string
 	}{
-		"open update":     {sqlOpenUpdate, []interface{}{gwObserver, gwSource, 1, 1}},
-		"unknown started": {sqlUnknownStartedRecent, []interface{}{gwObserver, 1}},
-		"unknown count":   {sqlUnknownStartedCount, []interface{}{1}},
-		"unconfirmed":     {sqlSettleUnconfirmed, []interface{}{1}},
-		"no new version":  {sqlSettleNoNewVersion, []interface{}{1}},
+		"open update":     {sqlOpenUpdate, []interface{}{gwObserver, gwSource, 1, 1}, "idx_gateway_log_update"},
+		"unknown started": {sqlUnknownStartedRecent, []interface{}{gwObserver, 1}, "idx_gateway_log_update"},
+		"unknown count":   {sqlUnknownStartedCount, []interface{}{1}, "idx_gateway_log_created (created_at>?)"},
+		"unconfirmed":     {sqlSettleUnconfirmed, []interface{}{1}, "idx_gateway_log_update"},
+		"no new version":  {sqlSettleNoNewVersion, []interface{}{1}, "idx_gateway_log_update"},
 	} {
 		rows, err := u.store.db.Query(`EXPLAIN QUERY PLAN `+c.q, c.args...)
 		if err != nil {
@@ -809,7 +813,7 @@ func TestUpdateOutcomeQueriesUseTheUpdateIndex(t *testing.T) {
 		}
 		rows.Close()
 		p := strings.Join(plan, "; ")
-		if !strings.Contains(p, "idx_gateway_log_update") || strings.Contains(p, "SCAN gateway_log;") ||
+		if !strings.Contains(p, c.index) || strings.Contains(p, "SCAN gateway_log;") ||
 			strings.HasSuffix(p, "SCAN gateway_log") {
 			t.Errorf("%s: plan %q", name, p)
 		}

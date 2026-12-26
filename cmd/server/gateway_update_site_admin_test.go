@@ -552,7 +552,8 @@ func TestGatewayUpdateSiteAdmin_NoUpdateForAnyoneElse(t *testing.T) {
 func TestGatewayUpdateSiteAdmin_AnOlderDatabase(t *testing.T) {
 	u := siteUpdEnv(t, nil)
 	u.srv.db.hasGatewayUpdateFlag.v.Store(false)
-	if w, ref, _ := u.siteAsk(gwTestObserver); w.Code != http.StatusServiceUnavailable || ref.Reason != gwReasonNotReady {
+	if w, ref, _ := u.siteAsk(gwTestObserver); w.Code != http.StatusServiceUnavailable || ref.Reason != gwReasonNotReady ||
+		!strings.Contains(w.Body.String(), `"queued":false`) {
 		t.Fatalf("door: %d %s", w.Code, w.Body)
 	}
 	if n := len(u.queuedUpdates()); n != 0 {
