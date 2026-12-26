@@ -1770,7 +1770,9 @@
       } else destroyNodeRemoteView();
       // Updates through MeshView: a site admin asks a Scout (any node
       // whose key is an observer with a fresh downlink status) to update.
-      // Nobody else's page asks. A request made here goes into the link
+      // Only a site admin's page asks, and only while updates are on (the
+      // client config's gatewayUpdates); the server says whether the node
+      // is a Scout. A request made here goes into the link
       // (?scout-update=), replaceState, so it never re-inits.
       if (window.NodeScoutUpdate) {
         nodeScoutUpdateView = window.NodeScoutUpdate.mount(document.getElementById('node-scout-update'), n, nodeScoutUpdateView, {

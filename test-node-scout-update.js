@@ -178,6 +178,31 @@ eq(T.capital(T.reasonText('updates_disabled')), 'Updates through MeshView are of
     await settle();
     eq(timers.list.length, 1, 'a failed read is tried again while wanted');
     r3.cancel();
+    // Reads never overlap: a read() while one is out runs once it is back,
+    // so the newer answer is the one that lands last.
+    const out = [];
+    let order = 0;
+    const r4 = T.refresher({
+      read: () => { const n = ++order; return new Promise((res) => out.push(() => res(n))); },
+      alive: () => true, wanted: () => false, doc, setTimeout: timers.set, clearTimeout: timers.clear,
+    });
+    r4.read();
+    r4.read();
+    r4.read();
+    eq(out.length, 1, 'a read() while one is out starts no second one');
+    out.shift()();
+    await settle();
+    eq([out.length, order], [1, 2], 'the asked-for read runs once the first is back, once');
+    out.shift()();
+    await settle();
+    eq([out.length, order], [0, 2], 'and nothing more after it');
+    // A read() for a section that is gone does nothing and stays stopped.
+    let reads5 = 0;
+    const r5 = T.refresher({ read: () => { reads5++; return Promise.resolve(); }, alive: () => false, wanted: () => true, doc, setTimeout: timers.set, clearTimeout: timers.clear });
+    r5.cancel();
+    r5.read();
+    await settle();
+    eq([reads5, r5.stopped(), timers.list.length], [0, true, 0], 'read() after the section went: no read, still stopped');
   }
 
   // --- the block ------------------------------------------------------------
@@ -209,7 +234,8 @@ eq(T.capital(T.reasonText('updates_disabled')), 'Updates through MeshView are of
     const timers = fakeTimers(), doc = fakeDoc(), hashes = [];
     const o = Object.assign({ onRequest: (id) => hashes.push(id) }, opts || {});
     const acc = 'acc' in o ? o.acc : SITE_ADMIN;
-    o.deps = { account: () => Promise.resolve(acc), getJSON: srv.getJSON, post: srv.post, doc, setTimeout: timers.set, clearTimeout: timers.clear, fmt };
+    const updatesOn = 'updates' in o ? o.updates : true;
+    o.deps = { account: () => Promise.resolve(acc), updatesOn: () => Promise.resolve(updatesOn), getJSON: srv.getJSON, post: srv.post, doc, setTimeout: timers.set, clearTimeout: timers.clear, fmt };
     const view = NSU.mount(section, { public_key: o.key || KEY, role: o.role || 'repeater' }, prev || null, o);
     return { section, view, timers, doc, hashes };
   }
@@ -223,6 +249,29 @@ eq(T.capital(T.reasonText('updates_disabled')), 'Updates through MeshView are of
     const m = mount(s, { acc });
     await settle();
     eq([s.calls.length, m.section.hidden, m.section.children.length, m.timers.list.length], [0, true, 0, 0], label + ': no request, no block');
+  }
+  for (const [label, updates] of [['updates off', false], ['the switch unknown', undefined]]) {
+    const s = server([['GET', '/api/gateway/update/', () => ({ status: 200, body: scoutData() })]]);
+    const m = mount(s, { updates });
+    await settle();
+    eq([s.calls.length, m.section.hidden, m.section.children.length, m.timers.list.length], [0, true, 0, 0], 'a site admin, ' + label + ': no request, no block');
+  }
+  {
+    // Without an injected switch the block goes by the client config:
+    // window.MC_GATEWAY_UPDATES once MeshConfigReady settles.
+    const W = ctx.window;
+    for (const [label, flag, want] of [['the config says off', false, 0], ['the config says on', true, 1]]) {
+      W.MeshConfigReady = Promise.resolve();
+      W.MC_GATEWAY_UPDATES = flag;
+      const s = server([['GET', '/api/gateway/update/', () => ({ status: 200, body: scoutData() })]]);
+      const timers = fakeTimers();
+      NSU.mount(new Node_('div'), { public_key: KEY, role: 'repeater' }, null,
+        { deps: { account: () => Promise.resolve(SITE_ADMIN), getJSON: s.getJSON, post: s.post, doc: fakeDoc(), setTimeout: timers.set, clearTimeout: timers.clear, fmt } });
+      await settle();
+      eq(gets(s).length, want, 'a site admin, ' + label + ': ' + want + ' read');
+    }
+    delete W.MeshConfigReady;
+    delete W.MC_GATEWAY_UPDATES;
   }
   {
     const s = server([]);
@@ -381,16 +430,21 @@ eq(T.capital(T.reasonText('updates_disabled')), 'Updates through MeshView are of
     b2.click(); b2.click();
     await settle();
     eq([m2.section.one('node-scout-update-result').textContent, b2.disabled],
-      ['The answer did not come back. The request may still have gone through; this shows where it stands in a moment.', false],
-      'a POST that never came back: no claim that it failed, the button back on');
+      ['The answer did not come back. The request may still have gone through; this shows where it stands in a moment.', true],
+      'a POST that never came back: no claim that it failed, the button off while it looks');
     // The request may be queued: read again a few times, the first after
     // FIRST_MS, as the ingestor's row may come later; then stop.
     eq([gets(s2).length, m2.timers.list.length, m2.timers.list[0] && m2.timers.list[0].ms], [1, 1, 1500], 'a POST that never came back: a read is put after it');
     for (let i = 0; i < 3; i++) { m2.timers.fire(); await settle(); }
     eq([gets(s2).length, m2.timers.list.length], [4, 0], 'a POST that never came back: three reads, then no more while nothing is open');
-    // When the row turns up open, it keeps reading as for any open request.
+    eq([m2.section.one('node-scout-update-result').textContent, b2.disabled],
+      ['No request of yours shows up for this Scout. You can ask again.', false],
+      'a POST that never came back, and none showed: the line says so, the button back on');
+    // When the row turns up, the page follows it as its own request: the
+    // line moves on, the id goes into the link, and it reads while open.
     let open = false;
-    const s3 = server([['GET', '/api/gateway/update/', () => ({ status: 200, body: open ? scoutData({ mine: { id: MINE_ID, createdAt: NOW, status: 'published', publishedAt: NOW, resultAt: null, startedAt: null, outcomeAt: null, heardAt: NOW - 5 } }) : scoutData() })]]);
+    const queued = { id: MINE_ID, createdAt: NOW, status: 'published', publishedAt: NOW, resultAt: null, startedAt: null, outcomeAt: null, heardAt: NOW - 5 };
+    const s3 = server([['GET', '/api/gateway/update/', (u) => ({ status: 200, body: open ? scoutData(u.indexOf('?request=') > 0 ? { mine: queued, request: queued } : { mine: queued }) : scoutData() })]]);
     const m3 = mount(s3);
     await settle();
     const b3 = m3.section.one('node-scout-update-button');
@@ -398,9 +452,36 @@ eq(T.capital(T.reasonText('updates_disabled')), 'Updates through MeshView are of
     await settle();
     open = true;
     m3.timers.fire(); await settle();
+    eq([m3.hashes, m3.timers.list.map((t) => t.ms)], [[MINE_ID], [0]], 'a POST that never came back: the queued request found, into the link, read back at once');
     m3.timers.fire(); await settle();
+    eq([gets(s3)[2][1], m3.section.one('node-scout-update-result').textContent],
+      ['/api/gateway/update/' + UP + '?request=' + MINE_ID, 'Sent to the Scout. Its answer shows below.'], 'read by its id: the line moves on');
     m3.timers.fire(); await settle();
-    eq([gets(s3).length, m3.timers.list.length], [4, 1], 'a POST that never came back: the queued request found, still read while open');
+    eq([gets(s3).length, m3.timers.list.length], [4, 1], 'and still read while open');
+    // A request of the account's from before the lost POST is not it.
+    const old = { id: 'b'.repeat(32), createdAt: NOW - 600, status: 'failed', publishedAt: NOW - 600, resultAt: NOW - 590, startedAt: null, outcomeAt: null, heardAt: NOW - 5 };
+    const s4 = server([['GET', '/api/gateway/update/', () => ({ status: 200, body: scoutData({ mine: old }) })]]);
+    const m4 = mount(s4);
+    await settle();
+    const b4 = m4.section.one('node-scout-update-button');
+    b4.click(); b4.click();
+    await settle();
+    for (let i = 0; i < 3; i++) { m4.timers.fire(); await settle(); }
+    eq([m4.hashes, m4.section.one('node-scout-update-result').textContent], [[], 'No request of yours shows up for this Scout. You can ask again.'],
+      'a POST that never came back: the account\'s older request is not taken for it');
+    // Every look fails: say where to check, and the button is not off for good.
+    let down = false;
+    const s5 = server([['GET', '/api/gateway/update/', () => (down ? { status: 500, body: null } : { status: 200, body: scoutData() })]]);
+    const m5 = mount(s5);
+    await settle();
+    const b5 = m5.section.one('node-scout-update-button');
+    b5.click(); b5.click();
+    await settle();
+    down = true;
+    for (let i = 0; i < 3; i++) { m5.timers.fire(); await settle(); }
+    eq([m5.section.one('node-scout-update-result').textContent, b5.disabled, m5.timers.list.length],
+      ['Could not see whether the request went through. Reload the page before asking again.', false, 0],
+      'a POST that never came back, and every look failed: says where to check, the button back on, no more reads');
   }
 
   console.log('-- the button off, with the reason --');
@@ -468,7 +549,7 @@ eq(T.capital(T.reasonText('updates_disabled')), 'Updates through MeshView are of
     eq([before, m.timers.list.length, gets(s).length], [1, 1, 2], 'the new host is the one that counts: the refresh goes on');
     const s2 = server([['GET', '/api/gateway/update/', () => ({ status: 200, body: scoutData() })]]);
     const other = NSU.mount(new Node_('div'), { public_key: 'cd'.repeat(32), role: 'repeater' }, kept,
-      { deps: { account: () => Promise.resolve(SITE_ADMIN), getJSON: s2.getJSON, post: s2.post, doc: m.doc, setTimeout: m.timers.set, clearTimeout: m.timers.clear, fmt } });
+      { deps: { account: () => Promise.resolve(SITE_ADMIN), updatesOn: () => Promise.resolve(true), getJSON: s2.getJSON, post: s2.post, doc: m.doc, setTimeout: m.timers.set, clearTimeout: m.timers.clear, fmt } });
     eq([other !== kept, m.timers.list.length], [true, 0], 'another node: the old view is destroyed, its timer cleared');
     await settle();
     eq(gets(s2).map((c) => c[1]), ['/api/gateway/update/' + 'CD'.repeat(32)], 'and the new node is read');

@@ -15,6 +15,10 @@
   var REFRESH_MS = 5000;
   var FIRST_MS = 1500;
   var MAX_POLLS = 720; // an hour at REFRESH_MS
+  // LOST_READS: the reads after a POST whose answer never came back, FIRST_MS
+  // then REFRESH_MS apart, long enough for the ingestor to log a queued
+  // request; then the page stops looking.
+  var LOST_READS = 3;
   var ANSWER_S = 150; // the server's two minutes for the Scout's answer, and a margin
   var SETTLE_S = 120; // the ingestor settles a window's end on its next round
 
@@ -177,7 +181,9 @@
     var doc = o.doc || root.document;
     var setT = o.setTimeout || function (f, ms) { return root.setTimeout(f, ms); };
     var clearT = o.clearTimeout || function (t) { root.clearTimeout(t); };
-    var timer = null, polls = 0, stopped = false, waiting = false, inflight = false;
+    // again: a read() came while one was out; it runs once that is back,
+    // so two reads never overlap and the newer answer lands last.
+    var timer = null, polls = 0, stopped = false, waiting = false, inflight = null, again = false;
 
     function cancel() {
       stopped = true;
@@ -212,16 +218,22 @@
       run();
     }
     function run() {
-      inflight = true;
       var next = function () {
-        inflight = false;
-        if (!stopped && o.alive()) schedule(REFRESH_MS);
+        inflight = null;
+        if (stopped || !o.alive()) return;
+        if (again) { again = false; return run(); }
+        schedule(REFRESH_MS);
       };
-      return Promise.resolve(o.read()).then(next, next);
+      inflight = Promise.resolve(o.read()).then(next, next);
+      return inflight;
     }
+    // read() reads now, or right after the read that is out. For a
+    // section that is gone it does nothing.
     function read() {
+      if (!o.alive()) { cancel(); return Promise.resolve(); }
       polls = 0;
       stopped = false;
+      if (inflight) { again = true; return inflight; }
       return run();
     }
     function soon(ms) {
@@ -236,6 +248,6 @@
     reasonText: reasonText, capital: capital, num: num, hhmm: hhmm, notHeardSince: notHeardSince, isOpen: isOpen,
     outcomeText: outcomeText, blockText: blockText, offText: offText, requestText: requestText, refusalText: refusalText,
     stateText: stateText, refresher: refresher,
-    REFRESH_MS: REFRESH_MS, FIRST_MS: FIRST_MS, MAX_POLLS: MAX_POLLS
+    REFRESH_MS: REFRESH_MS, FIRST_MS: FIRST_MS, MAX_POLLS: MAX_POLLS, LOST_READS: LOST_READS
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -26,8 +26,9 @@
  *   2. the link with ?scout-update= reads that request back first;
  *   3. a refusal with a reason says why and puts nothing in the link;
  *   4. an owner of the node who is no site admin: no block and no update
- *      read at all; a site admin on a node that is no Scout: one read, no
- *      block, no refresh;
+ *      read at all; a site admin with updates off (no gatewayUpdates in the
+ *      client config): no update read either; a site admin on a node that
+ *      is no Scout: one read, no block, no refresh;
  *   5. leaving the page stops the refresh.
  *
  * Usage:
@@ -94,6 +95,15 @@ async function tapWhenSettled(page, sel) {
     }, o.theme || 'light');
     await recordReRenders(ctx);
     await ctx.routeWebSocket(/.*/, () => {});
+    // The server's client config, with updates through MeshView on unless
+    // the step turns them off (gatewayUpdates; the CI server has no gateway).
+    await ctx.route((u) => u.pathname === '/api/config/client', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      if (o.updates === false) delete body.gatewayUpdates;
+      else body.gatewayUpdates = true;
+      return r.fulfill({ response: res, json: body });
+    });
     const t0 = now();
     // The server's side: reads, posts, and the request's stage once
     // posted (1 published, 2 started, 3 unconfirmed, 4 updated).
@@ -307,6 +317,19 @@ async function tapWhenSettled(page, sel) {
       } finally { await ctx.close(); }
     });
   }
+
+  await step('a site admin with updates off: no update read, no block', async () => {
+    const { ctx, page, rec, errors } = await newCtx({ viewport: DESK, updates: false });
+    try {
+      await page.goto(BASE + '/#/nodes/' + SCOUT, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#node-scout-update', { state: 'attached', timeout: 20000 });
+      await page.waitForFunction(() => window.MC_GATEWAY_UPDATES === false, null, { timeout: 15000 });
+      await page.waitForTimeout(2500);
+      assert(await page.$eval('#node-scout-update', (e) => e.hidden && !e.children.length), 'a block with updates off');
+      assert(rec.gets.length === 0 && rec.posts.length === 0, 'update reads ' + JSON.stringify(rec.gets));
+      assert(!errors.length, 'page errors: ' + errors.join('; '));
+    } finally { await ctx.close(); }
+  });
 
   await step('a site admin on a node that is no Scout: one read, no block, no refresh', async () => {
     const { ctx, page, rec, errors } = await newCtx({ viewport: DESK });

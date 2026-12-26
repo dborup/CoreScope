@@ -122,12 +122,16 @@
     var lastID = pending;
     var posting = false;
     var ui = null;
+    // After a POST whose answer never came back: the reads still wanted
+    // (T.LOST_READS), and the Scout with the log's ids before it, to find
+    // the request by; null when not looking.
+    var recheck = 0, lost = null;
 
-    function busy() { return posting || !!pending; }
+    function busy() { return posting || !!pending || !!lost; }
     var refresh = T.refresher({
       read: fetch, alive: deps.isAlive, doc: deps.doc, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout,
       wanted: function () {
-        if (pending) return true;
+        if (pending || recheck > 0) return true;
         return !!data && (data.log || []).some(function (r) { return isOpen(r, data); });
       },
       onLimit: function () { deps.setStatus('Stopped refreshing after an hour. Press Refresh to see where it stands.', 'info'); }
@@ -137,6 +141,12 @@
     function failed(err) {
       if (!deps.isAlive()) return;
       box.setAttribute('aria-busy', 'false');
+      if (lost && recheck === 0) {
+        // The last look read nothing: stop looking, so the buttons come back.
+        lost = null;
+        result('Could not see whether the request went through. Press Refresh before asking again.', 'info');
+        if (ui) settleAll();
+      }
       if (err && (err.status === 401 || err.status === 403) && !err.reason) { cancel(); deps.onAuthError(err); return; }
       deps.setStatus((err && err.message) || 'Something went wrong.', 'error');
     }
@@ -144,10 +154,12 @@
     // One read of the list; the refresher reads again while it is wanted.
     function fetch() {
       box.setAttribute('aria-busy', 'true');
+      if (recheck > 0) recheck--;
       var q = pending ? '?request=' + encodeURIComponent(pending) : '';
       return deps.session.request('GET', '/admin/gateway/update' + q, { admin: true }).then(function (d) {
         if (!deps.isAlive() || refresh.stopped()) return;
         data = d || {};
+        if (lost) findLost();
         if (pending && data.request && data.request.id === pending) {
           var st = requestText(data.request, data);
           if (st.done) pending = '';
@@ -155,6 +167,25 @@
         }
         draw();
       }, failed);
+    }
+
+    // findLost looks in the log for the lost request: a row of its Scout
+    // the log did not have before. Found, it is followed as if its answer
+    // had come; not found by the last look, the page says so.
+    function findLost() {
+      var found = (data.log || []).filter(function (r) {
+        return ID_RE.test(String(r.id)) && String(r.observer || '').toUpperCase() === lost.scout && !lost.before[r.id];
+      })[0];
+      if (found) {
+        lost = null;
+        recheck = 0;
+        pending = lastID = found.id;
+        if (deps.onRequest) deps.onRequest(found.id);
+        refresh.soon(0); // read it back by its id now, for the result line
+      } else if (recheck === 0) {
+        lost = null;
+        result('No new request for this Scout shows in the log. You can ask again.', 'info');
+      }
     }
 
     function load() { return refresh.read(); }
@@ -310,6 +341,17 @@
         posting = false;
         if (!deps.isAlive() || refresh.stopped()) return;
         if (err && (err.status === 401 || err.status === 403) && !err.reason) { cancel(); deps.onAuthError(err); return; }
+        if (!err || !err.status) {
+          // No answer: the request may still have reached the server and be
+          // queued, so claim nothing and look in the log a few times.
+          lost = { scout: String(s.id).toUpperCase(), before: {} };
+          ((data && data.log) || []).forEach(function (r) { lost.before[r.id] = true; });
+          recheck = T.LOST_READS;
+          result('The answer did not come back. The request may still have gone through; the log below shows it in a moment.', 'info');
+          settleAll();
+          refresh.soon(T.FIRST_MS);
+          return;
+        }
         result(refusalText(err, data), 'error');
         settleAll();
         load();

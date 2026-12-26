@@ -293,6 +293,71 @@ const gets = (s) => s.calls.filter((c) => c[0] === 'GET').length;
     m.box.isConnected = false;
   }
 
+  console.log('-- a POST whose answer never came back --');
+  {
+    // A network failure (no status): claim nothing, keep the buttons off,
+    // look in the log a few times, and follow the request once it shows.
+    let data = listData();
+    let posted = false;
+    const s = fakeSession([
+      ['GET', '/admin/gateway/update?request=', () => ({ data: Object.assign({}, data, { request: { id: 'e'.repeat(32), status: 'published' } }) })],
+      ['GET', '/admin/gateway/update', () => ({ data })],
+      ['POST', '/admin/gateway/update/', () => { posted = true; return { err: { message: 'Failed to fetch' } }; }],
+    ]);
+    const m = mount(s);
+    await settle();
+    const btn = m.box.byTestId('gw-update-button')[0];
+    btn.click(); btn.click();
+    await settle();
+    const res = m.box.byTestId('gw-update-result')[0];
+    eq([posted, res.textContent, res.getAttribute('data-kind')],
+      [true, 'The answer did not come back. The request may still have gone through; the log below shows it in a moment.', 'info'],
+      'a lost answer: no error, no claim that nothing was sent');
+    assert(m.box.byTestId('gw-update-button').every((b) => b.disabled), 'every button is off while it looks');
+    eq(m.timers.list.map((t) => t.ms), [GU.FIRST_MS], 'the first look comes soon');
+    data = listData({ log: [{ id: 'e'.repeat(32), createdAt: NOW, askedBy: 'operator', observer: A, name: 'Hill', status: 'published', publishedAt: NOW, resultAt: null }]
+      .concat(listData().log) });
+    m.timers.fire();
+    await settle();
+    eq([m.hashes, m.timers.list.map((t) => t.ms)], [['e'.repeat(32)], [0]], 'the new row for that Scout is the request: into the hash, read back at once');
+    m.timers.fire();
+    await settle();
+    eq([s.calls[s.calls.length - 1][1], res.textContent], ['/admin/gateway/update?request=' + 'e'.repeat(32), 'Sent to the Scout. Its answer shows in the log below.'],
+      'read by its id: the result line moves on');
+    m.box.isConnected = false;
+  }
+  {
+    // None shows in three looks: say so, and the buttons come back.
+    const s = fakeSession([
+      ['GET', '/admin/gateway/update', () => ({ data: listData() })],
+      ['POST', '/admin/gateway/update/', () => ({ err: { message: 'Failed to fetch' } })],
+    ]);
+    const m = mount(s);
+    await settle();
+    const btn = m.box.byTestId('gw-update-button')[0];
+    btn.click(); btn.click();
+    await settle();
+    for (let i = 0; i < 3; i++) { m.timers.fire(); await settle(); }
+    eq([gets(s), m.timers.list.length, m.box.byTestId('gw-update-result')[0].textContent, btn.disabled, m.hashes],
+      [4, 0, 'No new request for this Scout shows in the log. You can ask again.', false, []],
+      'none in three looks: said, the button back on, no more reads');
+    m.box.isConnected = false;
+  }
+  {
+    // A refusal with a status is still a refusal.
+    const s = fakeSession([
+      ['GET', '/admin/gateway/update', () => ({ data: listData() })],
+      ['POST', '/admin/gateway/update/', () => ({ err: { status: 503, message: 'busy' } })],
+    ]);
+    const m = mount(s);
+    await settle();
+    const btn = m.box.byTestId('gw-update-button')[0];
+    btn.click(); btn.click();
+    await settle();
+    eq(m.box.byTestId('gw-update-result')[0].getAttribute('data-kind'), 'error', 'a 503 reads as an error');
+    m.box.isConnected = false;
+  }
+
   console.log('-- the refresh is bounded and stops with the section --');
   {
     const openRow = { id: 'b'.repeat(32), createdAt: NOW, askedBy: 'operator', observer: A, status: 'started', startedAt: NOW - 10 };

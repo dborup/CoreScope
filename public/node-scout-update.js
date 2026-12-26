@@ -44,9 +44,6 @@
   var KEY_RE = /^[0-9A-Fa-f]{64}$/;
   var ID_RE = /^[0-9a-f]{32}$/;
   var WHERE = 'below'; // where the Scout's answer shows (requestText)
-  // Reads after a POST whose answer was lost: FIRST_MS, then REFRESH_MS
-  // apart, long enough for the ingestor to log a queued request.
-  var LOST_READS = 3;
 
   function getJSON(url) {
     return fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } }).then(function (r) {
@@ -114,6 +111,11 @@
       }
     };
     var account = deps.account || (root.Account && typeof root.Account.boot === 'function' ? function () { return root.Account.boot(); } : null);
+    // Whether updates through MeshView are on: the client config's
+    // gatewayUpdates (window.MC_GATEWAY_UPDATES, roles.js). Off, no page asks.
+    var updatesOn = deps.updatesOn || function () {
+      return Promise.resolve(root.MeshConfigReady).then(function () { return root.MC_GATEWAY_UPDATES === true; }, function () { return false; });
+    };
     if (!section || typeof pubkey !== 'string' || !KEY_RE.test(pubkey) || !T || !account) {
       view.alive = false;
       return api;
@@ -126,10 +128,14 @@
     // Reads still wanted after a POST whose answer never came back: the
     // request may be queued, and its log row may come a moment later.
     var recheck = 0;
+    // While those reads look for the lost request: the id of the account's
+    // last request before it ('' for none); null when not looking. A newer
+    // one is the lost request, followed as if its answer had come.
+    var lostBefore = null;
     var pending = ID_RE.test(String(opts.requestID || '')) ? String(opts.requestID) : '';
 
     function alive() { return view.alive && view.section.isConnected; }
-    function busy() { return posting || !!pending; }
+    function busy() { return posting || !!pending || lostBefore !== null; }
     function name() { return (data && data.scout && data.scout.name) || 'the Scout'; }
 
     refresh = T.refresher({
@@ -150,15 +156,36 @@
           refresh.cancel();
           return;
         }
-        if (res.status !== 200 || !res.body) return;
+        if (res.status !== 200 || !res.body) { lostGiveUp(); return; }
         data = res.body;
+        if (lostBefore !== null) {
+          var m = data.mine;
+          if (m && ID_RE.test(String(m.id)) && m.id !== lostBefore) {
+            lostBefore = null;
+            recheck = 0;
+            pending = m.id;
+            if (opts.onRequest) opts.onRequest(pending);
+            refresh.soon(0); // read it back by its id now, for the result line
+          } else if (recheck === 0) {
+            lostBefore = null;
+            result('No request of yours shows up for this Scout. You can ask again.', 'info');
+          }
+        }
         if (pending && data.request && data.request.id === pending) {
           var st = T.requestText(data.request, data, WHERE);
           if (st.done) pending = '';
           result(st.text, st.kind);
         }
         draw();
-      }, function () { /* a failed read: the next one, while wanted */ });
+      }, function () { lostGiveUp(); /* else the next read, while wanted */ });
+    }
+    // The last look for a lost request that read nothing: stop looking,
+    // and say where to check, so the button is not off for good.
+    function lostGiveUp() {
+      if (lostBefore === null || recheck > 0 || !alive()) return;
+      lostBefore = null;
+      result('Could not see whether the request went through. Reload the page before asking again.', 'info');
+      if (ui) settle();
     }
 
     function show() {
@@ -354,19 +381,23 @@
         // queued, so claim nothing and read a few times to show it.
         posting = false;
         if (!alive() || refresh.stopped()) return;
+        lostBefore = (data && data.mine && data.mine.id) || '';
         result('The answer did not come back. The request may still have gone through; this shows where it stands in a moment.', 'info');
         settle();
-        recheck = LOST_READS;
+        recheck = T.LOST_READS;
         refresh.soon(T.FIRST_MS);
       });
     }
 
     // boot() gives null while accounts are off or the reader is signed
-    // out; only a site admin's page asks the server anything.
+    // out; only a site admin's page asks the server anything, and only
+    // while updates are on.
     Promise.resolve(account()).then(function (acc) {
       if (!alive() || !acc || acc.gatewaySiteAdmin !== true) return;
-      refresh.read();
-    }, function () {});
+      return Promise.resolve(updatesOn()).then(function (on) {
+        if (on === true && alive()) refresh.read();
+      });
+    }).then(null, function () {});
     return api;
   }
 
