@@ -27,15 +27,21 @@ const propInactiveMaxAgeDays = 60
 // while after its last advert was heard.
 const propYieldAge = 30 * 24 * time.Hour
 
+// propYieldAdvertGap is the longest a relay can be silent and still relay:
+// the firmware's longest flood advert interval (flood.advert.interval, at
+// most 168 h).
+const propYieldAdvertGap = 7 * 24 * time.Hour
+
 // propYieldCutoff is the last-seen time before which an archived relay
-// yields its prefix (#1811): propYieldAge ago, or the oldest packet the
-// caller counts when that is older, so no packet is credited to a
-// repeater that shared the prefix with one still heard at the time.
+// yields its prefix (#1811): propYieldAge ago, or propYieldAdvertGap before
+// the oldest packet the caller counts when that is older, so no packet is
+// credited to a repeater that shared the prefix with one still relaying at
+// the time.
 // Whole days, rounded down: the resolver is rebuilt once a day for it.
 func propYieldCutoff(now, oldest time.Time) time.Time {
 	c := now.Add(-propYieldAge)
-	if !oldest.IsZero() && oldest.Before(c) {
-		c = oldest
+	if o := oldest.Add(-propYieldAdvertGap); !oldest.IsZero() && o.Before(c) {
+		c = o
 	}
 	return c.UTC().Truncate(24 * time.Hour)
 }
@@ -194,8 +200,10 @@ func (s *PacketStore) readPropInactive() (*propInactiveSnapshot, error) {
 // Append only eligible endpoints. The active rows stay first, so the
 // resolver's first-key-wins policy also handles keys in both tables.
 // With a cutoff, yield is the archived keys (lower-case) that give way to
-// any other key with their prefix (propYields, #1811); a key already in
-// extra (hidden or blacklisted) never does. A zero cutoff: none.
+// any other key with their prefix (propYields, #1811). A key already in
+// extra (hidden or blacklisted) never does, nor one in active: a node that
+// came back keeps its archived row, and p can be older than active. A zero
+// cutoff: none.
 func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{}, now, cutoff time.Time) (_ []nodeInfo, yield map[string]struct{}, nextChange time.Time) {
 	if p == nil {
 		return active, nil, nextChange
@@ -206,8 +214,13 @@ func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{
 	if len(p.nodes) == 0 {
 		return active, nil, nextChange
 	}
+	var listed map[string]struct{} // active's keys
 	if !cutoff.IsZero() {
 		yield = make(map[string]struct{}, len(p.nodes))
+		listed = make(map[string]struct{}, len(active))
+		for i := range active {
+			listed[strings.ToLower(active[i].PublicKey)] = struct{}{}
+		}
 	}
 	nodes := make([]nodeInfo, len(active), len(active)+len(p.nodes))
 	copy(nodes, active)
@@ -220,7 +233,9 @@ func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{
 			continue
 		}
 		if yield != nil && propYields(n, cutoff) {
-			if _, withheld := extra[lk]; !withheld {
+			_, withheld := extra[lk]
+			_, back := listed[lk]
+			if !withheld && !back {
 				yield[lk] = struct{}{}
 			}
 		}

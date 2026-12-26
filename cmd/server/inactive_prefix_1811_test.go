@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,6 +31,9 @@ func TestYieldingPrefix1811(t *testing.T) {
 		{"future", propKey("c3d4ff"), "repeater", seen(-day), time.Hour, false, false},
 		// Packets from when the archived repeater was still heard.
 		{"olderPackets", propKey("c3d4ff"), "repeater", seen(40 * day), 60 * day, false, false},
+		// Silent for less than the longest advert interval before them.
+		{"justBeforeOldest", propKey("c3d4ff"), "repeater", seen(65 * day), 60 * day, false, false},
+		{"wellBeforeOldest", propKey("c3d4ff"), "repeater", seen(70 * day), 60 * day, false, true},
 		{"hidden", propKey("c3d4ff"), "repeater", seen(180 * day), time.Hour, true, false},
 		{"hiddenCompanion", propKey("c3d4ff"), "companion", seen(180 * day), time.Hour, true, false},
 	} {
@@ -104,13 +108,57 @@ func TestYieldingResolver1811(t *testing.T) {
 	}
 }
 
+// A node that came back is in the node list and still in the archive; the
+// archive's snapshot can be the older of the two. It is an active node, so
+// the prefix it shares with another active one stays ambiguous.
+func TestReactivatedNodeStillBlocks1811(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	back := nodeInfo{PublicKey: propKey("c3d4aa"), Role: "repeater", HasGPS: true, Lat: 57, Lon: 10, LastSeen: now}
+	active := []nodeInfo{back, {PublicKey: propKey("c3d4bb"), Role: "repeater", HasGPS: true, Lat: 57, Lon: 10, LastSeen: now}}
+	for _, days := range []int{45, 180} { // still placed, and key only
+		archived := back
+		archived.PublicKey, archived.LastSeen = strings.ToUpper(back.PublicKey), now.AddDate(0, 0, -days)
+		snap := &propInactiveSnapshot{nodes: []nodeInfo{archived}, activeKeys: map[string]struct{}{}}
+		extra := map[string]struct{}{}
+		nodes, yield, _ := snap.merge(active, extra, now, propYieldCutoff(now, now))
+		r := newPropResolverYielding(nodes, nil, extra, yield)
+		if got := r.resolveRelay("C3D4"); got != -1 {
+			t.Errorf("%d days: C3D4 = %d, want -1", days, got)
+		}
+		if got := r.resolveRelay("C3D4AA"); got != 0 {
+			t.Errorf("%d days: C3D4AA = %d, want the active row", days, got)
+		}
+	}
+}
+
+// A node hidden by name reaches the resolver through the hidden snapshot,
+// not the blacklist: it blocks its prefix whatever its age.
+func TestHiddenNameStillBlocks1811(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	db := propInactiveDB(t)
+	tlInsert(t, db, "inactive_nodes", propKey("c3d4ff"), "Archived", "repeater", 57.0, 10.0, "", now.Add(-180*24*time.Hour).Format(time.RFC3339), 0)
+	propHistTx(t, db, 1, 1, RouteFlood, now.Add(-time.Hour), `["A1B2","C3D4"]`)
+	s := propHistStore(db, 48, 30, now)
+	if err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.relayResolver().resolveRelay("C3D4"); got < 0 {
+		t.Fatalf("visible: %d, want named", got)
+	}
+	s.hiddenSnap.Store(&hiddenIdentitySnapshot{epoch: 99, pk: map[string]struct{}{propKey("c3d4ff"): {}}})
+	if got := s.relayResolver().resolveRelay("C3D4"); got != -1 {
+		t.Fatalf("hidden: %d, want -1", got)
+	}
+}
+
 func TestPropYieldCutoff1811(t *testing.T) {
 	now := time.Date(2026, 12, 26, 13, 5, 0, 0, time.UTC)
 	month := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct{ oldest, want time.Time }{
 		{time.Time{}, month},
 		{now.Add(-7 * 24 * time.Hour), month},
-		{time.Date(2026, 10, 3, 8, 0, 0, 0, time.UTC), time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)},
+		{time.Date(2026, 10, 3, 8, 0, 0, 0, time.UTC), time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)},
+		{now.Add(-24 * 24 * time.Hour), time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)}, // less than 30 days, the gap reaches past them
 	} {
 		if got := propYieldCutoff(now, tc.oldest); !got.Equal(tc.want) {
 			t.Errorf("oldest %v: %v, want %v", tc.oldest, got, tc.want)

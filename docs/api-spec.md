@@ -3937,8 +3937,10 @@ they have the same order and numbers.
   another hop comes after it. That hop counts when it cannot be named too.
   A node no longer in the node list blocks a hash it shares only while it can
   have sent the packets (#1811): a repeater or room server last seen within 30
-  days, or since the oldest packet in memory when that is longer ago. A hidden
-  or blacklisted one always blocks it. The area traffic and the relay graphs
+  days, or up to 7 days before the oldest packet in memory when that is longer
+  ago. One with an unknown role or last-seen time, and a hidden or blacklisted
+  one, always blocks it; an archived node that was also an observer follows the
+  rule of its role and age. The area traffic and the relay graphs
   name hops by the same rule; the propagation page lets every known node block.
   A packet counts once however many copies there are. An echo of the same
   repeater is not a hop, and a repeater twice in one path counts once.
