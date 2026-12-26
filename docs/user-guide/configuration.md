@@ -532,7 +532,7 @@ Display). Full reference, including every range, in [Live Moments](moments.md).
 | Field | Default | Description |
 |-------|---------|-------------|
 | `moments.enabled` | `false` | Turn the detector, the `moment` WebSocket frames and `/api/moments` on |
-| `moments.backOnlineHours` | `24` | Silence before a repeater counts as back online |
+| `moments.backOnlineHours` | `96` | Silence before a repeater counts as back online |
 | `moments.recordWindowHours` | `24` | Rolling window for a record link |
 | `moments.recordMinKm` | `5` | Shortest link that can be a record |
 | `moments.busyWindowMinutes` | `10` | Window for the busiest repeater |
