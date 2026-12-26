@@ -31,7 +31,8 @@
  * Output in --out (default ./release-walk-out): results.json, report.md (one
  * row per page, size and theme, then the faults grouped by kind) and a
  * screenshot per failing step under shots/. Exit code 0 even with faults:
- * the report is the result.
+ * the report is the result. If the first page is not the app there is no
+ * walk, and the command exits nonzero.
  */
 
 const fs = require('fs');
@@ -493,12 +494,27 @@ async function ids(base) {
   return r;
 }
 
+// Verify the browser really reached the application before recording any
+// step. Keep the probe separate so the tour still starts cold in each context.
+async function checkApp(browser, base) {
+  const page = await browser.newPage();
+  try {
+    const response = await page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
+    if (!response || !response.ok() || !(await page.locator('.top-nav, [data-bottom-nav]').count())) {
+      throw new Error('release-walk: the first page is not the CoreScope app (check --base and app navigation)');
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 async function main() {
   const args = argv();
   fs.mkdirSync(path.join(args.out, 'shots'), { recursive: true });
-  const { chromium } = require(path.join(args.root, 'node_modules', 'playwright'));
+  const playwright = require(path.join(args.root, 'node_modules', 'playwright'));
+  const { chromium } = playwright;
   const { installOffsiteStub } = require(path.resolve(__dirname, '..', 'tests', 'e2e-offsite-stub'));
-  installOffsiteStub();
+  installOffsiteStub({ base: args.base }, playwright);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'corescope-walk-'));
   let stacks = { walks: [{ name: 'on', base: args.base, signer: null }], stop: async () => {} };
   if (!args.base) stacks = await startStacks(args, tmp);
@@ -506,6 +522,7 @@ async function main() {
   const results = [];
   try {
     for (const w of stacks.walks) {
+      await checkApp(browser, w.base);
       const found = await ids(w.base);
       found.signedIn = !!w.signer;
       if (w.name === 'off') found.shares = found.shares.map(([l, p]) => [l + ' (off)', p]);
@@ -543,4 +560,4 @@ async function main() {
 
 if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });
 
-module.exports = { featureOf, summarize, table, pageChecks, tour, ANALYTICS_TABS, FEATURE_ENDPOINTS };
+module.exports = { featureOf, summarize, table, pageChecks, tour, checkApp, ANALYTICS_TABS, FEATURE_ENDPOINTS };
