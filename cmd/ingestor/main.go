@@ -2041,18 +2041,32 @@ func loadRegionKeys(cfg *Config, configPath string) (map[string][]byte, error) {
 // more matches means the code1 doesn't uniquely identify a region for
 // this payload, so we report unknown-scoped ("") rather than guess.
 func matchScope(regionKeys map[string][]byte, payloadType byte, payloadRaw []byte, code1 string) string {
-	return labelObservedScope(regionKeys, payloadType, payloadRaw, code1, nil)
+	return labelObservedScope(regionKeys, payloadType, payloadRaw, code1, nil, nil)
 }
 
 // labelObservedScope changes only the stored analytics label. Candidate
 // matching remains identical, including the compatibility path for backfills.
-func labelObservedScope(regionKeys map[string][]byte, payloadType byte, payloadRaw []byte, code1 string, support *regions.ScopeSupport) string {
+// Non-nil matchedLabels supplies preselected synthetic metadata in tests;
+// production always takes the direct candidate-matching call.
+func labelObservedScope(regionKeys map[string][]byte, payloadType byte, payloadRaw []byte, code1 string, support *regions.ScopeSupport, matchedLabels []string) string {
 	var choice regions.SupportChoice
 	var collect func(string)
 	if support != nil {
 		collect = func(name string) { choice.Add(support, name) }
 	}
-	match, matchCount := matchScopeCandidates(regionKeys, payloadType, payloadRaw, code1, collect)
+	var match string
+	var matchCount int
+	if matchedLabels == nil {
+		match, matchCount = matchScopeCandidates(regionKeys, payloadType, payloadRaw, code1, collect)
+	} else {
+		matchCount = len(matchedLabels)
+		for _, name := range matchedLabels {
+			match = name
+			if collect != nil && matchCount > 1 {
+				collect(name)
+			}
+		}
+	}
 	if matchCount > 1 {
 		if name := choice.Name(); name != "" {
 			return name

@@ -132,9 +132,11 @@ func TestScopeSupport1810_NodeAndShareShowTheSameRetainedLabels(t *testing.T) {
 	check("#one", "#declared") // confirmation protects own scope, not relays
 	e.setScope(t, nsRepeater, "#one", nil)
 	add("1810000000000003", "#one")
+	db.scopeSupport.Publish(nil, time.Time{}) // measure a fresh snapshot with exactly two
+	check("", "#declared")
 	add("1810000000000004", "#one")
 	check("", "#declared")                    // a cache hit must not scan per node
-	db.scopeSupport.Publish(nil, time.Time{}) // expire the test snapshot
+	db.scopeSupport.Publish(nil, time.Time{}) // the third transmission counts on refresh
 	check("#one", "#declared,#one")
 	var stored string
 	if err := db.conn.QueryRow(`SELECT scope_name FROM transmissions WHERE hash='1810000000000001'`).Scan(&stored); err != nil || stored != "#one" {

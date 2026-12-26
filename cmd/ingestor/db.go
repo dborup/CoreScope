@@ -2969,6 +2969,10 @@ type MQTTPacketMessage struct {
 // clocks are untrusted. msg.Timestamp still flows into observer.last_seen
 // via UpsertObserverAt — that's #1233's MAX/MIN guarded path and is fine.
 func BuildPacketData(msg *MQTTPacketMessage, decoded *DecodedPacket, observerID, region string, regionKeys map[string][]byte, support ...*regions.SupportCache) *PacketData {
+	return buildPacketData(msg, decoded, observerID, region, regionKeys, nil, support...)
+}
+
+func buildPacketData(msg *MQTTPacketMessage, decoded *DecodedPacket, observerID, region string, regionKeys map[string][]byte, matchedLabels []string, support ...*regions.SupportCache) *PacketData {
 	pathJSON := "[]"
 	// For TRACE packets, path_json must be the payload-decoded route hops
 	// (decoded.Path.Hops), NOT the raw_hex header bytes which are SNR values.
@@ -3022,7 +3026,7 @@ func BuildPacketData(msg *MQTTPacketMessage, decoded *DecodedPacket, observerID,
 		if len(support) > 0 && support[0] != nil {
 			snapshot, _ = support[0].Current(time.Now())
 		}
-		pd.ScopeName = labelObservedScope(regionKeys, byte(decoded.Header.PayloadType), decoded.payloadRaw, decoded.TransportCodes.Code1, snapshot)
+		pd.ScopeName = labelObservedScope(regionKeys, byte(decoded.Header.PayloadType), decoded.payloadRaw, decoded.TransportCodes.Code1, snapshot, matchedLabels)
 	}
 
 	// Populate from_pubkey at write time (#1143). ADVERTs carry the

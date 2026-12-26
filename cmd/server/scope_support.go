@@ -105,13 +105,12 @@ func storeScopeNameValue(set *regions.ScopeSupport, stored string) any {
 }
 
 func ownScopeValue(set *regions.ScopeSupport, stored, confirmedAt sql.NullString) any {
-	if strings.TrimSpace(confirmedAt.String) != "" {
+	// Legacy rows can explicitly say the advert's scope was unknown (empty
+	// string). That is distinct from SQL NULL; neither supplies evidence.
+	if !stored.Valid || stored.String == "" || strings.TrimSpace(confirmedAt.String) != "" {
 		return nullStr(stored)
 	}
-	if name := set.OwnLabel(stored.String, confirmedAt.String); name != "" {
-		return name
-	}
-	return nil
+	return nilIfEmpty(set.Label(stored.String))
 }
 
 func (db *DB) ownScopeSupport() *regions.ScopeSupport {

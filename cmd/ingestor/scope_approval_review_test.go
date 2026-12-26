@@ -256,7 +256,7 @@ func BenchmarkMatchScopeApprovalCap(b *testing.B) {
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					set, _ := store.scopeSupport.Current(time.Now())
-					labelObservedScope(keys, 2, payload, code1, set)
+					labelObservedScope(keys, 2, payload, code1, set, nil)
 				}
 			})
 		}
