@@ -5130,6 +5130,15 @@ Client-side configuration values.
 
 When the site configures media milestones, the optional `growth.events` field contains up to 128 entries in date order. Each has a calendar `date` (YYYY-MM-DD), a plain-text `label` and an optional `url` (absolute HTTPS link). When no valid entries exist, the server omits `growth`.
 
+When Predicted reach is enabled, `coverage.radio.sensitivityDbm` is the
+receiver sensitivity used for the link budget: the operator's
+`radio.sensitivityDbm` (−150 to −80 dBm), or **−125 dBm** by default. The
+browser uses the same fallback and still honours a map link with `rsens`.
+`GET /api/terrain/coverage` does not accept a sensitivity parameter; its
+raster contains path loss. `GET /api/terrain/profile` uses the resolved
+operator value for `link.sensitivityDbm` and its margins in both directions.
+The default environment loss (`coverage.environmentLossDb`) remains 25 dB.
+
 ### Response `200`
 
 ```jsonc

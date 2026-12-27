@@ -75,7 +75,7 @@
   // terrain model does not include. map.coverage.environmentLossDb sets it
   // (cmd/server's coverageEnvLossDefaultDb is the same 25 dB).
   var DEFAULT_ENV_LOSS_DB = 25;
-  var DEFAULT_RADIO = { txPowerDbm: 22, antennaGainDbi: 3, rxGainDbi: 3, lossDb: 0, sensitivityDbm: -130,
+  var DEFAULT_RADIO = { txPowerDbm: 22, antennaGainDbi: 3, rxGainDbi: 3, lossDb: 0, sensitivityDbm: -125,
     environmentLossDb: DEFAULT_ENV_LOSS_DB };
 
   // #968 M3 — the viewer's default environment loss: the customizer's

@@ -420,6 +420,15 @@ In both tables a value out of range is the default, except `retentionDays` and `
 
 Initial map center and zoom level.
 
+### Predicted reach and path profile
+
+`radio.sensitivityDbm` defaults to **−125 dBm** (accepted range: −150 to
+−80 dBm). It assumes about −115 dBm of noise at the receiver plus the
+−10 dB SNR threshold at SF8. This is a starting point for the model,
+not a measurement of a particular receiver. An explicit setting keeps
+its value. The setting is shared by Predicted reach and the path profile's
+link margin; `map.coverage.environmentLossDb` still defaults to 25 dB.
+
 ## Regions
 
 ```json
