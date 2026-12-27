@@ -536,8 +536,8 @@
     return '<a href="#/packets/' + encodeURIComponent(hash) + '" class="ch-analyze-link">View example packet →</a>';
   }
 
-  // #1824: both counts come from the published Areas pass. Its traffic
-  // walk refreshes separately, so avoid implying an exact subset.
+  // #1824: Areas publishes both counts from one 24-hour traffic walk.
+  // Every passed-on packet is included in the relayed total.
   function renderAreaRelay(n) {
     const a = n.area_relay_24h;
     if (n.role !== 'repeater' || !a || !Number.isSafeInteger(a.relayed) || !Number.isSafeInteger(a.passedOn)) return '';
