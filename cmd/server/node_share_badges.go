@@ -46,7 +46,7 @@ func cardBadgeLabels(badges []NodeBadge) []string {
 		case nodeBadgeHub:
 			labels = append(labels, "Main hub in "+b.Area.Name)
 		case nodeBadgeBusiest:
-			labels = append(labels, "Busiest in "+b.Area.Name)
+			labels = append(labels, "Key relay in "+b.Area.Name)
 		case nodeBadgeDepends:
 			noun := " repeaters depend on it"
 			if b.CutOff == 1 {

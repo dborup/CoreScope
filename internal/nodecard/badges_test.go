@@ -9,7 +9,7 @@ import (
 func TestBadgeLayout1780(t *testing.T) {
 	in := fxRepeaterFull()
 	in.Name = strings.Repeat("W", 80)
-	in.Badges = []string{"Links Vest- og Sydsjælland and Københavns omegn", "Main hub in Ringkøbing-Skjern", "Busiest in Ringkøbing-Skjern", "1,200 repeaters depend on it"}
+	in.Badges = []string{"Links Vest- og Sydsjælland and Københavns omegn", "Main hub in Ringkøbing-Skjern", "Key relay in Ringkøbing-Skjern", "1,200 repeaters depend on it"}
 	for _, photo := range []bool{false, true} {
 		if photo {
 			in.Photo = image.NewRGBA(image.Rect(0, 0, 480, 480))

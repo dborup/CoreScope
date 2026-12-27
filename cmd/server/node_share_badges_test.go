@@ -43,7 +43,7 @@ func TestNodeShareBadgesVisible1780(t *testing.T) {
 	if card.Code != 200 {
 		t.Fatalf("card %d", card.Code)
 	}
-	if !slices.Equal(e.input(t, pk).Badges, []string{"Busiest in Aarhus"}) || card.Header().Get("Cache-Control") != "no-cache, must-revalidate" {
+	if !slices.Equal(e.input(t, pk).Badges, []string{"Key relay in Aarhus"}) || card.Header().Get("Cache-Control") != "no-cache, must-revalidate" {
 		t.Fatal("missing or cacheable badge")
 	}
 	if before != w.srv.nodeBadgesSnap.Load() {
@@ -68,7 +68,7 @@ func TestNodeShareBadgeLabels1780(t *testing.T) {
 		{Kind: nodeBadgeLinks, Area: NodeBadgeArea{Name: "Landsdel Nordjylland"}, Other: &DagiArea{Name: "Region Midtjylland"}},
 		{Kind: nodeBadgeHub, Area: a}, {Kind: nodeBadgeBusiest, Area: a}, {Kind: nodeBadgeDepends, CutOff: 41},
 	})
-	want := []string{"Links Nordjylland and Midtjylland", "Main hub in Aalborg", "Busiest in Aalborg", "41 repeaters depend on it"}
+	want := []string{"Links Nordjylland and Midtjylland", "Main hub in Aalborg", "Key relay in Aalborg", "41 repeaters depend on it"}
 	if !slices.Equal(labels, want) {
 		t.Fatalf("labels %v", labels)
 	}
