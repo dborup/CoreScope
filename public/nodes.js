@@ -21,6 +21,7 @@
 
   let counts = {};
   let selectedKey = null;
+  let paneDrawnAt = 0;
   let activeTab = 'all';
   let search = '';
   // Sort state: column + direction, persisted to localStorage
@@ -2805,6 +2806,7 @@
     }
     // Every selection starts a new detail view: pending responses from earlier
     // selections, including one for this same node, lose ownership.
+    paneDrawnAt = 0;
     // #1056 AC#4: narrow desktop/tablet (641–1023) — open detail in slide-over.
     if (window.SlideOver && window.SlideOver.shouldUse()) {
       // Opening over another sheet first runs its onClose. Claim the new
@@ -2891,6 +2893,7 @@
       const data = await fetchNodeDetail(pubkey);
       if (viewSeq !== detailViewSeq || !panel.isConnected) return;
       const handOff = holdFocus(panel, panel);
+      paneDrawnAt = performance.now();
       renderDetail(panel, data);
       handOff();
     } catch (e) {
@@ -3168,6 +3171,9 @@
         if (directNode) loadFullNode(directNode);
         else {
           renderRows();
+          // The desktop pane can already show the theme even if the rows
+          // needed it. Replacing the pane mid-click loses the badge toggle.
+          if (changedAt < paneDrawnAt) return;
           // selectNode() writes the pane URL (#/nodes?…&node=<key>). A theme-refresh (a 300 ms
           // timer, app.js) can run after a navigation has put its new hash
           // in place but before its hashchange: re-selecting then rewrote

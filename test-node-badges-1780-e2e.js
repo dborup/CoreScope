@@ -35,6 +35,7 @@
 const assert = require('assert');
 const path = require('path');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub();
 const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
@@ -249,20 +250,44 @@ async function step(name, fn) {
       });
 
       if (!size.touch) {
-        await step(tag + ': the side pane shows the badges in their order', async () => {
+        await step(tag + ': a click across the startup refresh opens the side pane badges in order', async () => {
           const { ctx, page, errors } = await newCtx({ viewport: size.viewport, theme });
           try {
+            // #1390: draw with the theme applied, then deliver its debounced
+            // refresh during the press, regardless of how fast the host is.
+            await page.addInitScript(() => {
+              window.addEventListener('theme-refresh', function hold(e) {
+                if (!window._customizerV2?.initDone || !Number.isFinite(e.detail?.changedAt)) return;
+                window.removeEventListener('theme-refresh', hold);
+                e.stopImmediatePropagation();
+                window.__bootTheme = e.detail;
+              });
+            });
+            await page.route((u) => u.pathname.toLowerCase() === '/api/nodes/' + D, async (route) => {
+              await page.waitForFunction(() => window.__bootTheme);
+              await route.continue();
+            });
             await page.goto(BASE + '/#/nodes?node=' + D, { waitUntil: 'domcontentloaded' });
             // The pane is narrow on a wide screen too: the sentences start folded.
             const fold = '#nodesRight [data-node-badges]:not([hidden]) .node-badges-fold';
             await page.waitForSelector(fold + ' > summary', { timeout: 20000 });
             assert.strictEqual(await page.$eval(fold, (d) => d.open), false, 'the pane starts folded');
+            const original = await page.$(fold);
+            await original.evaluate((d) => d.addEventListener('pointerdown', () => {
+              window.dispatchEvent(new CustomEvent('theme-refresh', { detail: window.__bootTheme }));
+            }, { once: true }));
             await page.click(fold + ' > summary');
+            assert.ok(await original.evaluate((d) => d.isConnected), 'startup refresh replaced the fold during the click');
             await page.waitForFunction((s) => document.querySelector(s).open, fold, { timeout: 5000 });
             const kinds = await page.$$eval(fold + ' > summary .node-badge', (p) => p.map((x) => x.dataset.kind));
             assert.deepStrictEqual(kinds, ['links', 'hub', 'busiest', 'depends']);
             assert.match(await page.$eval('#nodesRight .node-badge-why', (x) => x.textContent), /^Carries 36% of the traffic heard between/);
             await shot(page, 'side-pane-' + size.name + '-' + theme);
+            await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-changed')));
+            await page.waitForFunction((d) => !d.isConnected, original, { timeout: 5000 });
+            const refreshed = await page.waitForSelector(fold);
+            await page.evaluate(() => window.dispatchEvent(new CustomEvent('timestamp-mode-changed')));
+            await page.waitForFunction((d) => !d.isConnected, refreshed, { timeout: 5000 });
             assert.deepStrictEqual(errors, []);
           } finally { await ctx.close(); }
         });
