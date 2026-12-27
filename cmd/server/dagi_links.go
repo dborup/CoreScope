@@ -1,8 +1,8 @@
 package main
 
 // #1036 M1 — links between DAGI areas: which regioner, landsdele and
-// kommuner have a radio link between a repeater in one and a repeater in
-// the other, and through which repeaters.
+// kommuner have a radio link between a relay in one and a relay in
+// the other, and through which relays.
 //
 // The input is the server's neighbour graph (neighbor_graph.go), built from
 // the in-memory store window: advert origin ↔ first hop and observer ↔
@@ -14,10 +14,8 @@ package main
 // order, except a self-loop, which is no link and is in none):
 //   - ambiguous: an end is an unresolved hop prefix (never guessed);
 //   - withheld: an end is a hidden identity (#1023 M3's predicate);
-//   - nonRepeater: an end is not a repeater in the node list. Room servers
-//     are left out: they ship with forwarding off (firmware
-//     examples/simple_room_server/MyMesh.cpp, disable_fwd = 1) and an
-//     advert does not say whether an owner turned it on;
+//   - nonRepeater: an end is neither a repeater nor a room server seen
+//     forwarding in this window. A room's own advert is not proof;
 //   - belowMinHeard: heard fewer than MinHeard times;
 //   - unpositioned: an end has no usable position (estimated positions are
 //     not used: they come from these same links, so a link would confirm
@@ -130,6 +128,7 @@ type AreaLinkTotals struct {
 
 // AreaLinkPair is the placed links between two areas; A's code < B's.
 type AreaLinkPair struct {
+	Rooms     int      `json:"rooms,omitempty"`
 	A         DagiArea `json:"a"`
 	B         DagiArea `json:"b"`
 	Links     int      `json:"links"`
@@ -155,8 +154,9 @@ type AreaLinkEdge struct {
 	Km    float64      `json:"km"`
 }
 
-// AreaLinkNode is a repeater and its area at the response's layer.
+// AreaLinkNode is a relay and its area at the response's layer.
 type AreaLinkNode struct {
+	Room   bool     `json:"room,omitempty"`
 	Pubkey string   `json:"pubkey"`
 	Name   string   `json:"name"`
 	Area   DagiArea `json:"area"`
@@ -164,6 +164,7 @@ type AreaLinkNode struct {
 
 // AreaLinkIsolated is an area with placed links, none of them out of it.
 type AreaLinkIsolated struct {
+	Rooms     int      `json:"rooms,omitempty"`
 	Area      DagiArea `json:"area"`
 	Repeaters int      `json:"repeaters"`
 }
@@ -218,14 +219,34 @@ type areaLinksLayer struct {
 	cutsJSON []byte
 }
 
+type areaRelay struct {
+	name string
+	room bool
+}
+type areaRelays map[string]areaRelay
+
+func areaRoomRole(role string) bool {
+	return strings.EqualFold(role, "room") || strings.EqualFold(role, "room_server")
+}
+
+// M1 and the route supplements in M2 share the role gate. Use the
+// current node list as well as the walk, so a role change fails closed.
+func (in areaLinkInput) eligible(pk string, n *nodeInfo) bool {
+	return n != nil && (strings.EqualFold(n.Role, areaLinkRole) ||
+		(areaRoomRole(n.Role) && in.traffic != nil && in.traffic.rooms[pk]))
+}
+func (names areaRelays) add(pk string, n *nodeInfo) {
+	names[pk] = areaRelay{name: n.Name, room: areaRoomRole(n.Role)}
+}
+
 // filterAreaLinks applies the rules to every edge: the placed links (sorted),
 // the doubtful ones, the totals and the names of the nodes on either.
-func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful, abroad []areaLink, tot AreaLinkTotals, names map[string]string) {
+func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful, abroad []areaLink, tot AreaLinkTotals, names areaRelays) {
 	byKey := make(map[string]*nodeInfo, len(in.nodes))
 	for i := range in.nodes {
 		byKey[strings.ToLower(in.nodes[i].PublicKey)] = &in.nodes[i]
 	}
-	names = map[string]string{}
+	names = areaRelays{}
 	ambiguous := func(k string) bool { return k == "" || strings.HasPrefix(k, "prefix:") }
 	for _, e := range in.edges {
 		a, b := strings.ToLower(e.NodeA), strings.ToLower(e.NodeB)
@@ -242,7 +263,7 @@ func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful, abro
 			tot.Withheld++
 			continue
 		}
-		if na == nil || nb == nil || !strings.EqualFold(na.Role, areaLinkRole) || !strings.EqualFold(nb.Role, areaLinkRole) {
+		if !in.eligible(a, na) || !in.eligible(b, nb) {
 			tot.NonRepeater++
 			continue
 		}
@@ -259,13 +280,15 @@ func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful, abro
 		if !placedEverywhere(pa.at) || !placedEverywhere(pb.at) {
 			tot.Abroad++
 			if l := newAreaLink(a, b, e.Count, pa, pb); l.Km <= opt.MaxKm {
-				names[a], names[b] = na.Name, nb.Name
+				names.add(a, na)
+				names.add(b, nb)
 				abroad = append(abroad, l)
 			}
 			continue
 		}
 		l := newAreaLink(a, b, e.Count, pa, pb)
-		names[a], names[b] = na.Name, nb.Name
+		names.add(a, na)
+		names.add(b, nb)
 		if l.Km > opt.MaxKm {
 			tot.Doubtful++
 			doubtful = append(doubtful, l)
@@ -336,7 +359,7 @@ func buildAreaLinks(in areaLinkInput, opt areaLinkOpts) *areaLinksSnapshot {
 	base := AreaLinksResponse{
 		BuiltAt: builtAt.UTC().Format(time.RFC3339),
 		Hours:   in.hours,
-		Rules:   AreaLinkRules{MinHeard: opt.MinHeard, MaxKm: opt.MaxKm, Roles: []string{areaLinkRole}},
+		Rules:   AreaLinkRules{MinHeard: opt.MinHeard, MaxKm: opt.MaxKm, Roles: []string{areaLinkRole, "room"}},
 		Totals:  tot,
 	}
 	var cutLinks []areaLink // none while pending: no cut, no network
@@ -369,7 +392,7 @@ type areaPairAcc struct {
 	edgeIdx    []int // indices into placed
 }
 
-func buildAreaLinksLayer(idx *dagiIndex, l DagiLayer, placed, doubtful []areaLink, names map[string]string, base AreaLinksResponse, opt areaLinkOpts) areaLinksLayer {
+func buildAreaLinksLayer(idx *dagiIndex, l DagiLayer, placed, doubtful []areaLink, names areaRelays, base AreaLinksResponse, opt areaLinkOpts) areaLinksLayer {
 	feats := idx.layers[l].features
 	resp := base
 	resp.Layer = l.String()
@@ -420,7 +443,13 @@ func buildAreaLinksLayer(idx *dagiIndex, l DagiLayer, placed, doubtful []areaLin
 	resp.Isolated = []AreaLinkIsolated{}
 	for f, set := range repeaters {
 		if !out[f] {
-			resp.Isolated = append(resp.Isolated, AreaLinkIsolated{Area: feats[f].area, Repeaters: len(set)})
+			var rooms int
+			for pk := range set {
+				if names[pk].room {
+					rooms++
+				}
+			}
+			resp.Isolated = append(resp.Isolated, AreaLinkIsolated{Area: feats[f].area, Repeaters: len(set) - rooms, Rooms: rooms})
 		}
 	}
 	sort.Slice(resp.Isolated, func(i, j int) bool {
@@ -471,10 +500,14 @@ func sortAreaLinkPairs(pairs []AreaLinkPair) {
 	})
 }
 
-func (p *areaPairAcc) pair(feats []dagiFeature, l DagiLayer, placed []areaLink, names map[string]string, topN int) AreaLinkPair {
+func (p *areaPairAcc) pair(feats []dagiFeature, l DagiLayer, placed []areaLink, names areaRelays, topN int) AreaLinkPair {
 	out := AreaLinkPair{A: feats[p.a].area, B: feats[p.b].area, Links: p.links, Heard: p.heard, Repeaters: len(p.byRepeater)}
 	busiest, most := "", -1
 	for pk, h := range p.byRepeater {
+		if names[pk].room {
+			out.Rooms++
+			out.Repeaters--
+		}
 		if h > most || (h == most && pk < busiest) {
 			busiest, most = pk, h
 		}
@@ -510,7 +543,7 @@ func (p *areaPairAcc) pair(feats []dagiFeature, l DagiLayer, placed []areaLink, 
 				break
 			}
 		}
-		out.Busiest = &AreaLinkNode{Pubkey: busiest, Name: names[busiest], Area: feats[f].area}
+		out.Busiest = &AreaLinkNode{Pubkey: busiest, Name: names[busiest].name, Room: names[busiest].room, Area: feats[f].area}
 		if p.heard > 0 {
 			out.TopShare = math.Round(float64(most)/float64(p.heard)*1000) / 1000
 		}
@@ -519,10 +552,10 @@ func (p *areaPairAcc) pair(feats []dagiFeature, l DagiLayer, placed []areaLink, 
 }
 
 // areaLinkJSON is e as a JSON link from end `from` to end `to`.
-func areaLinkJSON(e areaLink, from, to int, feats []dagiFeature, l DagiLayer, names map[string]string) AreaLinkEdge {
+func areaLinkJSON(e areaLink, from, to int, feats []dagiFeature, l DagiLayer, names areaRelays) AreaLinkEdge {
 	keys := [2]string{e.A, e.B}
 	node := func(end int) AreaLinkNode {
-		return AreaLinkNode{Pubkey: keys[end], Name: names[keys[end]], Area: feats[e.At[end][l]].area}
+		return AreaLinkNode{Pubkey: keys[end], Name: names[keys[end]].name, Room: names[keys[end]].room, Area: feats[e.At[end][l]].area}
 	}
 	return AreaLinkEdge{From: node(from), To: node(to), Heard: e.Heard, Km: math.Round(e.Km*10) / 10}
 }

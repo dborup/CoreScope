@@ -183,6 +183,7 @@ type passedOnCounts struct {
 
 // areaTrafficRep is a repeater's count on one pair. pk is lower-case.
 type areaTrafficRep struct {
+	room    bool
 	pk      string
 	name    string
 	at      [dagiLayerCount]int32
@@ -201,6 +202,9 @@ type areaTrafficPair struct {
 
 // areaTrafficSnapshot is one walk; never changed after.
 type areaTrafficSnapshot struct {
+	// #1767: room keys resolved in at least one valid flood path in this
+	// walk's store window. Rebuilt from scratch, including single-hop paths.
+	rooms    map[string]bool
 	idx      *dagiIndex
 	builtAt  time.Time
 	hours    int
@@ -402,6 +406,7 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 	passedAt := make([]int32, nNodes)
 	// place[i]: 0 not looked up, 1 placed (at[i], pos[i]), 2 unplaced,
 	// 3 withheld, 4 unplaced with a position (pos[i]): abroad.
+	seen := make([]bool, nNodes)
 	place := make([]uint8, nNodes)
 	at := make([][dagiLayerCount]int32, nNodes)
 	pos := make([]trafficPos, nNodes) // a placed repeater's position
@@ -503,7 +508,15 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 				c, idx := classify(h)
 				hops, ids = append(hops, c), append(ids, idx)
 			}
-			if it.bad || len(hops) < 2 {
+			if it.bad {
+				continue
+			}
+			for _, idx := range ids {
+				if idx >= 0 && place[idx] != 3 {
+					seen[idx] = true
+				}
+			}
+			if len(hops) < 2 {
 				continue
 			}
 			if recent {
@@ -597,7 +610,11 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 		snap.routes = routes.routes(in.r.pks, int32(defaultAreaLinkOpts().MinHeard))
 	}
 	snap.passedOn = &passedOnCounts{builtAt: snap.builtAt, from: in.passedFrom, byPK: map[string]int32{}}
+	snap.rooms = make(map[string]bool)
 	for i, n := range passed {
+		if seen[i] && areaRoomRole(in.r.nodes[i].Role) {
+			snap.rooms[in.r.pks[i]] = true
+		}
 		if n > 0 {
 			snap.passedOn.byPK[in.r.pks[i]] = n
 		}
@@ -628,7 +645,7 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 				break
 			}
 			rp := &reps[rid]
-			out.top = append(out.top, areaTrafficRep{pk: in.r.pks[rp.node], name: in.r.nodes[rp.node].Name, at: at[rp.node], packets: rp.packets, sole: rp.sole})
+			out.top = append(out.top, areaTrafficRep{room: snap.rooms[in.r.pks[rp.node]], pk: in.r.pks[rp.node], name: in.r.nodes[rp.node].Name, at: at[rp.node], packets: rp.packets, sole: rp.sole})
 		}
 		snap.layers[p.layer] = append(snap.layers[p.layer], out)
 	}
@@ -699,7 +716,7 @@ func (p *areaTrafficPair) trafficJSON(feats []dagiFeature, l DagiLayer, hidden f
 		if hidden != nil && hidden(r.pk, nm) {
 			c.Hidden = true
 		} else {
-			c.Node = &AreaLinkNode{Pubkey: r.pk, Name: nm, Area: feats[r.at[l]].area}
+			c.Node = &AreaLinkNode{Room: r.room, Pubkey: r.pk, Name: nm, Area: feats[r.at[l]].area}
 		}
 		if i == 0 {
 			out.Busiest, out.BusiestWithheld, out.BusiestPackets, out.BusiestSoleShare = c.Node, c.Hidden, r.packets, c.SoleShare

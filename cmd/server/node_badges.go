@@ -269,7 +269,7 @@ func linkBadges(in nodeBadgeInput) []keyedBadge {
 	for rank, l := range [...]DagiLayer{DagiRegion, DagiLandsdel} {
 		for _, p := range in.links.layers[l].resp.Pairs {
 			t := p.Traffic
-			if t == nil || t.Packets < nodeBadgeLinkMinPackets || t.BusiestWithheld || t.Busiest == nil {
+			if t == nil || t.Packets < nodeBadgeLinkMinPackets || t.BusiestWithheld || t.Busiest == nil || t.Busiest.Room {
 				continue // a withheld busiest: no badge for the pair, never the second one
 			}
 			pk := strings.ToLower(t.Busiest.Pubkey)
@@ -322,7 +322,7 @@ func dependBadges(in nodeBadgeInput) []keyedBadge {
 	var out []keyedBadge
 	for _, u := range cp.order[run.start:run.end] {
 		n := cp.cutOffCount(u)
-		if n < nodeBadgeMinCutOff || !g.placed(u) {
+		if n < nodeBadgeMinCutOff || !g.placed(u) || g.room[u] {
 			continue // none abroad (#1813)
 		}
 		pk := cp.keys[u]
