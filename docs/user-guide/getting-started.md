@@ -117,7 +117,9 @@ The page checks for updates every minute while visible. Scroll up or tap
 **Pause** to hold new lines. Tap the new-line count or **Resume** to catch up.
 A failed update clears the news until a fresh answer arrives. Lines that are
 no longer public stay gone. **Announce new lines** lets a screen reader read
-live arrivals aloud. It skips the initial list and the backlog on reconnect.
+live arrivals aloud. It stays silent on first load and automatic reconnect.
+When you tap **Resume** or the new-line count, it announces the lines you
+chose to reveal, including any that arrived while you were offline.
 
 ## Running your own instance
 

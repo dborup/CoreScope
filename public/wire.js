@@ -260,6 +260,9 @@
       if (mount !== v || v.kommuneLabel.hidden) { v.dagiLoaded = false; return; }
       var layer = config.enabled && Array.isArray(config.layers) && config.layers.find(function (l) { return l && l.param === 'kommune'; });
       if (!layer || !Array.isArray(layer.areas)) return;
+      // The credit and wider choices can shrink the feed. Check the
+      // reader's position at response time, before changing the layout.
+      var follow = !v.paused && isAtEnd(v);
       v.kommune.replaceChildren();
       selectOption(v.kommune, '', 'All kommuner');
       var sort = new Intl.Collator('da');
@@ -268,6 +271,7 @@
         .forEach(function (area) { selectOption(v.kommune, area.code, area.name); });
       if (typeof config.credit === 'string') setText(v.credit, config.credit);
       syncControls(v);
+      if (follow) v.scroller.scrollTop = v.scroller.scrollHeight;
     }).catch(function () { v.dagiLoaded = false; });
   }
 
@@ -467,8 +471,8 @@
     app.replaceChildren(page);
 
     v.reconnect = function (event) {
-      // Reconnects can replay a backlog. Only announce live additions
-      // after the fresh snapshot, never the catch-up snapshot itself.
+      // Reconnects can replay a backlog. Skip automatic announcements
+      // here. Manually revealing deferred lines still announces them.
       v.hasHistory = false;
       load(v, event.type === 'online' ? 'online' : 'reconnect');
     };

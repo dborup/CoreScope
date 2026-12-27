@@ -15,7 +15,7 @@ const at = new Date(Date.UTC(2026, 0, 2, 3)).toISOString();
 const key = 'f'.repeat(64);
 const hostile = '<img src=x onerror=alert(1)>\u202e';
 const story = (id, name, extra = {}) => ({ id, kind: 'new', at, publicKey: key, name, ...extra });
-const dagi = { enabled: true, credit: 'DAGI', layers: [{ layer: 'kommune', param: 'kommune', areas: [{ code: '0851', name: 'Aalborg' }, { code: '0751', name: 'Aarhus' }] }] };
+const dagi = { enabled: true, credit: 'Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet', layers: [{ layer: 'kommune', param: 'kommune', areas: [{ code: '0851', name: 'Aalborg' }, { code: '0751', name: 'Aarhus' }] }] };
 
 async function setup(page, state) {
   const base = process.env.WIRE_STATIC_FIXTURE === '1' ? LOCAL : BASE;
@@ -35,7 +35,10 @@ async function setup(page, state) {
     });
   }
   await page.route('**/api/config/client', route => route.fulfill({ json: { wireEnabled: state.on, dagi: state.dagi } }));
-  await page.route('**/api/config/dagi', route => route.fulfill({ json: dagi }));
+  await page.route('**/api/config/dagi', async route => {
+    if (state.directory) await state.directory;
+    return route.fulfill({ json: dagi });
+  });
   await page.route('**/api/wire?*', async route => {
     state.queries.push(new URL(route.request().url()).searchParams);
     if (state.hold) await state.hold;
@@ -168,7 +171,7 @@ async function desktop(browser) {
   await context.close();
 }
 
-async function recovery(browser, mobile, colorScheme) {
+async function recovery(browser, mobile, colorScheme, reading = 'follow') {
   const viewport = mobile ? { width: 375, height: 560 } : { width: 1280, height: 800 };
   const context = await browser.newContext({
     viewport, isMobile: mobile, hasTouch: true, colorScheme, reducedMotion: 'reduce',
@@ -177,7 +180,9 @@ async function recovery(browser, mobile, colorScheme) {
   const page = await context.newPage();
   const events = Array.from({ length: 60 }, (_, i) => story('row-' + i, 'Node ' + i,
     { at: i < 59 ? '2026-01-01T22:59:00Z' : '2026-01-01T23:01:00Z' }));
-  const state = { on: true, dagi: true, events, queries: [] };
+  let releaseDirectory;
+  const directory = new Promise(resolve => { releaseDirectory = resolve; });
+  const state = { on: true, dagi: true, events, directory, queries: [] };
   const base = await setup(page, state);
   await page.goto(base + '/#/wire' + (mobile ? '?window=7d' : ''), { waitUntil: 'domcontentloaded' });
   await waitText(page, '.wire-list', 'Node 59 heard');
@@ -185,10 +190,31 @@ async function recovery(browser, mobile, colorScheme) {
   const list = page.locator('.wire-list');
   const lines = page.locator('.wire-line');
   const time = page.locator('.wire-line time');
-  await page.getByRole('option', { name: 'Aalborg' }).waitFor({ state: 'attached' });
+  const gap = () => scroller.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  const position = () => scroller.evaluate(el => el.scrollTop);
+  const initialGap = await gap();
+  assert(Math.abs(initialGap) <= 8, 'cold start left a gap of ' + initialGap + ' px');
+  assert.equal(await page.locator('.wire-credit').textContent(), '');
+  if (reading === 'paused') await page.getByRole('button', { name: 'Pause' }).tap();
+  if (reading === 'scrolled') await scroller.evaluate(el => { el.scrollTop = 500; });
+  const beforeCredit = await position();
+  releaseDirectory();
+  await waitText(page, '.wire-credit', dagi.credit);
   assert.equal(await page.locator('html').getAttribute('data-theme'), colorScheme);
-  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
-  await time.nth(58).scrollIntoViewIfNeeded();
+  if (reading !== 'follow') {
+    assert.equal(await position(), beforeCredit, reading + ' reader moved on directory load');
+    state.events = events.concat(story('late', 'Deferred arrival'));
+    await refresh(page, state);
+    await page.waitForFunction(() => document.querySelector('.wire-actions').textContent.includes('1 new line'));
+    assert.equal(await lines.count(), 60);
+    assert.equal(await position(), beforeCredit, reading + ' reader moved on refresh');
+    await page.getByRole('button', { name: reading === 'paused' ? 'Resume' : '1 new line' }).tap();
+    await waitText(page, '.wire-list', 'Deferred arrival');
+    await context.close();
+    return;
+  }
+  const afterCredit = await gap();
+  assert(Math.abs(afterCredit) <= 1, 'directory left a gap of ' + afterCredit + ' px');
   assert.match(await time.nth(58).innerText(), /1 Jan.*23:59/);
   assert.match(await time.nth(59).innerText(), /2 Jan.*00:01/);
   if (mobile) assert(await scroller.evaluate(el => el.clientHeight >= 225), 'leave space for news');
@@ -200,6 +226,8 @@ async function recovery(browser, mobile, colorScheme) {
   state.events = events.concat(story('backlog', 'Reconnect backlog'));
   await refresh(page, state);
   await waitText(page, '.wire-list', 'Reconnect backlog');
+  assert.equal(await lines.count(), 61);
+  assert(Math.abs(await gap()) <= 1, 'automatically follow the next new line');
   assert.equal(await page.locator('.wire-page [aria-live]').textContent(), '');
   await page.getByRole('button', { name: 'Pause' }).tap();
   await context.setOffline(true);
@@ -222,6 +250,7 @@ async function recovery(browser, mobile, colorScheme) {
   assert.doesNotMatch(await list.textContent(), /Node 0 heard|Node 59 heard|Arrival/);
   await page.getByRole('button', { name: 'Resume' }).tap();
   await waitText(page, '.wire-list', 'Arrival');
+  assert.match(await page.locator('.wire-page [aria-live]').textContent(), /Arrival/);
 
   // Losing a row above the viewport must not shift the line being read.
   const offset = () => lines.getByText('Node 12 heard', { exact: false }).evaluate(el =>
@@ -367,6 +396,10 @@ async function off(browser) {
     for (const scheme of ['light', 'dark']) {
       await recovery(browser, true, scheme);
       await recovery(browser, false, scheme);
+    }
+    for (const reading of ['paused', 'scrolled']) {
+      await recovery(browser, true, 'light', reading);
+      await recovery(browser, false, 'dark', reading);
     }
     await mobile(browser);
     await desktop(browser);
