@@ -18,7 +18,7 @@ async function layout(page) {
 }
 async function run(browser, width, height, theme, kind, scenario, mouse) {
   const role = mouse ? 'room' : 'repeater';
-  const drop = scenario === 'drop';
+  const drop = scenario === 'drop' || scenario === 'retry';
   const fake = { nodeName: original, role, firstDM: dm, dropAfter: drop ? 'advert' : null,
     rejectName: scenario === 'bad' ? name : null, loseReply: scenario === 'lost' ? 'get name' : null };
   const { page, ctx, start, tap, errors, leaks } = await radioPage(browser, { viewport: { width, height }, theme, nodeKey: pk, fake, mouse });
@@ -127,16 +127,32 @@ async function run(browser, width, height, theme, kind, scenario, mouse) {
     if (drop) {
       assert.strictEqual(rec[0].originalName, original);
       assert.deepStrictEqual(await page.locator(id('restore-cmd')).allTextContents(), ['set name ' + original, 'advert']);
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.waitForSelector(id('restore'));
-      assert.ok((await page.textContent(id('restore'))).includes('Saved name · ' + original));
-      await page.evaluate(n => { window.__radio.state.nodeName = n; }, name);
+      if (scenario === 'retry') {
+        // The first channel already removed this DM. Retry on the same
+        // page before acknowledging the result, with an empty radio queue.
+        assert.strictEqual(await page.evaluate(() => window.__radio.state.queue.length), 0);
+      } else {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(id('restore'));
+        assert.ok((await page.textContent(id('restore'))).includes('Saved name · ' + original));
+        await page.evaluate(n => { window.__radio.state.nodeName = n; }, name);
+      }
       await start(kind, 'restore');
+      await page.waitForSelector(id('restore'), { state: 'detached' });
       await page.waitForSelector(id('oneclick-done'));
       assert.strictEqual(await page.evaluate(k => localStorage.getItem(k), key), null);
       assert.strictEqual(await page.evaluate(() => window.__radio.state.nodeName), original);
       assert.strictEqual(posts, 1);
-      assert.ok(!(await leaks()).includes(PW));
+      assert.ok(!(await leaks()).includes(PW) && !(await leaks()).includes(dm));
+      if (scenario === 'retry') {
+        assert.strictEqual(await page.evaluate(() => window.__radio.state.logins.length), 2);
+        assert.strictEqual(await page.locator('.acct-drained li').count(), 1);
+        assert.ok((await page.textContent('.acct-drained')).includes(dm));
+        assert.strictEqual(await page.locator('.acct-drained img').count(), 0);
+        await tap(id('oneclick-done'));
+        await page.waitForSelector(id('oneclick-done'), { state: 'detached' });
+        assert.strictEqual(await page.locator('.acct-drained').count(), 0);
+      }
     } else {
       assert.strictEqual(rec, null);
       assert.strictEqual(await page.evaluate(() => window.__radio.state.nodeName), original);
@@ -168,6 +184,7 @@ async function run(browser, width, height, theme, kind, scenario, mouse) {
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
   try {
+    await run(browser, 375, 560, 'light', 'serial', 'retry');
     await run(browser, 1280, 800, 'dark', 'serial', 'switch', true);
     await run(browser, 1280, 800, 'dark', 'serial', 'off', true);
     await run(browser, 375, 560, 'light', 'serial', 'away');

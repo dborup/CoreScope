@@ -737,7 +737,10 @@
   var running = null, completed = null;
   function forgetResult() {
     completed = null;
-    if (running) running.forgotten = true;
+    if (running) {
+      running.forgotten = true;
+      running.messages = [];
+    }
   }
   function hasResult(token) { return !!completed && completed.deps.linkSession === token; }
   function acknowledge(d) {
@@ -782,8 +785,12 @@
       var dismiss = el('button', 'btn btn-secondary', 'Name checked · Dismiss');
       dismiss.type = 'button';
       dismiss.addEventListener('click', function () {
-        if (dismissRestoreRecord(storageOf(), rec.pubkey, rec)) acknowledge(d);
-        else dismiss.textContent = 'Could not remove the saved name. Try again.';
+        if (!dismissRestoreRecord(storageOf(), rec.pubkey, rec)) {
+          dismiss.textContent = 'Could not remove the saved name. Try again.';
+        } else if (hasResult(d.linkSession) && completed.sec === sec && completed.messages.length) {
+          // Checking the name does not acknowledge the companion inbox.
+          box.remove();
+        } else acknowledge(d);
       });
       box.appendChild(dismiss);
     }
@@ -1039,8 +1046,12 @@
   // start runs the flow with the progress list on a connected link.
   function start(sec, d, node, password, link, restore) {
     sec.textContent = '';
+    // A restore retry opens a new channel. The previous channel already
+    // removed its messages from the radio. Keep them only for this panel
+    // and account session, without retaining its old controls or channel.
+    var panel = running = { sec: sec, deps: d,
+      messages: restore && hasResult(d.linkSession) && completed.sec === sec ? completed.messages : [] };
     completed = null;
-    var panel = running = { sec: sec, deps: d };
     sec.appendChild(el('h3', 'acct-h3', (restore ? 'Restoring ' : 'Linking ') + (node.name || 'the node')));
     var steps = el('ol', 'acct-oneclick-steps');
     steps.setAttribute('data-testid', 'account-oneclick-steps');
@@ -1101,7 +1112,10 @@
         }
         box = recoveryBox(sec, d, rec, result.restoreLines, result.tempName);
       }
-      showDrained(sec, result.drained);
+      if (d.verified && !panel.forgotten && root.NodeCli) {
+        panel.messages = panel.messages.concat(result.drained || []).slice(-root.NodeCli.MAX_DRAINED);
+        showDrained(sec, panel.messages);
+      }
       if (result.fallback && !(d.account.links || []).some(function (l) { return l.pubkey === node.pubkey; })) {
         offerFallback(actions, line, node, d, result.fallback);
       }

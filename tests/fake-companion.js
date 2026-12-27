@@ -223,7 +223,7 @@
         if (o.rejectName === line.slice(9)) reply = 'Error, bad chars';
         else state.nodeName = line.slice(9);
       } else reply = 'Error';
-      if (o.dropAfter === line) { state.dead = true; return; }
+      if (o.dropAfter === line) { o.dropAfter = ''; state.dead = true; return; }
       if (o.loseReply === line) { o.loseReply = ''; return; }
       function queue(type, text) {
         // Both node roles use getCurrentTimeUnique for replies.
