@@ -1315,6 +1315,7 @@ img.brand-logo {
   display: inline-flex; align-items: center; justify-content: center;
 }
 .nav-btn:hover { background: var(--nav-bg2); color: var(--nav-text); }
+#customizeToggle:disabled { opacity: 0.5; cursor: default; }
 
 /* === Theme Toggle Switch === */
 .theme-toggle {

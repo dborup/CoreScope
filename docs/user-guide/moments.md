@@ -10,7 +10,7 @@ and they never show companions (personal devices).
 | Card | Icon | What happened |
 |------|------|---------------|
 | **New node** | star | A repeater, room or sensor whose key has **never been seen before in the retained history**. A key that comes back after being retired is *Back online*, not *New node*. |
-| **Back online** | circular arrow | A repeater heard again after at least `backOnlineHours` (default 24) of silence. Repeaters only. |
+| **Back online** | circular arrow | A repeater heard again after at least `backOnlineHours` (default 96) of silence. Repeaters only. |
 | **Record link** | ruler | A new longest direct link between two visible nodes with a position, inside the rolling `recordWindowHours` (default 24), at least `recordMinKm` (default 5) long. Only links the neighbour graph is confident about, and no longer than `neighborGraph.maxEdgeKm`. |
 | **Busiest repeater** | rising line | The repeater that relayed the most distinct packets in the last `busyWindowMinutes` (default 10), and at least `busyMinRelays` (default 20). Adverts do not count. Repeaters only. |
 
@@ -74,7 +74,7 @@ Moments are off by default: no detector runs, nothing is broadcast and
 ```json
 "moments": {
   "enabled": true,
-  "backOnlineHours": 24,
+  "backOnlineHours": 96,
   "recordWindowHours": 24,
   "recordMinKm": 5,
   "busyWindowMinutes": 10,
@@ -87,13 +87,19 @@ Moments are off by default: no detector runs, nothing is broadcast and
 | Field | Default | Range | Description |
 |-------|---------|-------|-------------|
 | `enabled` | `false` | | Master switch. |
-| `backOnlineHours` | `24` | 1 to 720 | Silence before a repeater counts as back. 24 is twice the firmware's 12 h repeater advert default. |
+| `backOnlineHours` | `96` | 1 to 720 | Silence before a repeater counts as back. 96 h is just over two 47 h flood-advert intervals, today's firmware default. |
 | `recordWindowHours` | `24` | 1 to 168 | The rolling window a record link has to beat. |
 | `recordMinKm` | `5` | 0.1 to 1000 | The shortest link that can be a record. |
 | `busyWindowMinutes` | `10` | 1 to 1440 | The window for the busiest repeater. |
 | `busyMinRelays` | `20` | 1 to 1000000 | The least relays the leader needs. |
 | `maxPerMinute` | `6` | 1 to 60 | Global rate, with a burst of 3, on top of fixed per-kind caps. |
 | `historySize` | `50` | 1 to 500 | How many moments `/api/moments` keeps. In memory, lost on restart. |
+
+Use a higher threshold if your repeaters advertise less often. A repeater
+set to a seven-day flood advert interval can be heard again after 168 h
+without having gone offline; even a threshold of 168 h counts that return.
+Allow for missed receptions as well as the configured interval. An explicit
+operator value does not change on upgrade.
 
 Out-of-range values are clamped, with a line in the log. `0` or a missing
 value takes the default. The browser is told only whether Moments are on, the

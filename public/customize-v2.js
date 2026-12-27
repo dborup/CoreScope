@@ -6187,11 +6187,20 @@
     }
   }
 
-  // 3. Wire up toggle button + watch dark mode changes (needs DOM)
+  // 3. The header has already been parsed. Accept a click as soon as the
+  // handler is ready; build the panel only after the remaining DOM is ready.
+  // Multiple clicks during loading still ask to open the panel just once.
+  var customizeReady = false;
+  var openWhenReady = false;
+  var customizeButton = document.getElementById('customizeToggle');
+  if (customizeButton) {
+    customizeButton.addEventListener('click', function () {
+      if (customizeReady) toggle();
+      else openWhenReady = true;
+    });
+    customizeButton.disabled = false;
+  }
   document.addEventListener('DOMContentLoaded', function () {
-    var btn = document.getElementById('customizeToggle');
-    if (btn) btn.addEventListener('click', toggle);
-
     // Re-apply branding from overrides once DOM is ready
     var overrides = readOverrides();
     if (overrides.branding) {
@@ -6217,6 +6226,9 @@
       _runPipeline();
       if (_panelEl && !_panelEl.classList.contains('hidden')) _refreshPanel();
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+    customizeReady = true;
+    if (openWhenReady) toggle();
   });
 
   // ── Reset All (#1496) ──

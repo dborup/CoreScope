@@ -10,6 +10,8 @@
  *     empty-state subtitle and "Claim your first node", without a reload.
  *  3. Picking a colourblind preset in Customize → Colors keeps the picked
  *     option in view instead of jumping the panel back to the top.
+ *  4. A real desktop Customize click while the rest of the app loads opens
+ *     the panel when the page is ready (#1815).
  * Each case runs at 1280x800 and 375x560, light and dark. */
 'use strict';
 const assert = require('assert');
@@ -162,6 +164,31 @@ async function colorsCase(browser, vp, theme) {
   await ctx.close();
 }
 
+async function earlyCustomizeCase(browser, vp, theme) {
+  const { ctx, page, errors } = await newPage(browser, vp, theme, {});
+  let releaseApp;
+  const appMayLoad = new Promise(resolve => { releaseApp = resolve; });
+  try {
+    // The button and its module are already on screen. Hold a later script
+    // so a real click is delivered before DOMContentLoaded, not just early
+    // relative to a timer on one particular runner.
+    await page.route(/\/app\.js\?/, async route => {
+      await appMayLoad;
+      await route.continue();
+    });
+    await page.goto(BASE + '/#/packets', { waitUntil: 'commit' });
+    await page.waitForFunction(() => window._customizerV2 && document.readyState === 'loading');
+    await page.locator('#customizeToggle').click();
+    releaseApp();
+    await page.waitForLoadState('domcontentloaded');
+    await page.waitForSelector('.cust-tab[data-tab="nodes"]', { state: 'visible', timeout: 5000 });
+    assert.deepStrictEqual(errors, [], '[early Customize ' + theme + '] no page errors');
+  } finally {
+    releaseApp();
+    await ctx.close();
+  }
+}
+
 async function main() {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined,
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
@@ -170,7 +197,9 @@ async function main() {
   try {
     const nodes = await firstNodes(2);
     for (const vp of VIEWPORTS) for (const theme of THEMES) {
-      for (const [name, fn] of [['favorites', favoritesCase], ['home', homeCase], ['colors', colorsCase]]) {
+      const cases = [['favorites', favoritesCase], ['home', homeCase], ['colors', colorsCase]];
+      if (vp.name === 'desktop') cases.push(['early-customize', earlyCustomizeCase]);
+      for (const [name, fn] of cases) {
         if (only && only !== name) continue;
         try { await fn(browser, vp, theme, nodes); passes++; console.log('  ✅ ' + name + ' ' + vp.name + ' ' + theme); }
         catch (e) { failures.push(e); console.error('  ❌ ' + name + ' ' + vp.name + ' ' + theme + ': ' + (e && e.message || e)); }
