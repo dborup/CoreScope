@@ -23,13 +23,14 @@ async function run(browser, width, height, theme, kind, scenario, mouse) {
     rejectName: scenario === 'bad' ? name : null, loseReply: scenario === 'lost' ? 'get name' : null };
   const { page, ctx, start, tap, errors, leaks } = await radioPage(browser, { viewport: { width, height }, theme, nodeKey: pk, fake, mouse });
   const node = { pubkey: pk, name: 'Hilltop', role };
+  let changedAccount = false;
   let reads = 0, fallback = 0, linked = false, posts = 0;
   try {
     await ctx.route('**/api/account**', r => {
       const req = r.request(), route = new URL(req.url()).pathname.slice(12);
       const json = (body, status = 200) => r.fulfill({ json: body, status });
-      if (route === '/config') return json({ enabled: true, available: true, maxMyNodes: 200, oneClickVerified: true, oneClickVerifiedWaitSeconds: 60 });
-      if (route === '') return json({ identityPrefix: 'bbbbbbbb', identityName: 'Test', myNodes: [node], limits: { maxMyNodes: 200 },
+      if (route === '/config') return json({ enabled: true, available: true, maxMyNodes: 200, oneClickVerified: scenario !== 'off', oneClickVerifiedWaitSeconds: 60 });
+      if (route === '') return json({ identityPrefix: 'bbbbbbbb', identityName: changedAccount ? 'Other' : 'Test', identities: [{ current: true, id: changedAccount ? 'other' : 'initial' }], myNodes: [node], limits: { maxMyNodes: 200 },
         links: linked ? [{ ...node, nameCarriesCode: true, linkId: 'aa'.repeat(16), coOwners: [], tier: 'verified', method: 'manual' }] : [] });
       if (route === '/links') {
         posts++;
@@ -48,9 +49,27 @@ async function run(browser, width, height, theme, kind, scenario, mouse) {
       if (route === '/requests/fallback') return json({ status: 'done' });
       return json({}, 404);
     });
+    if (scenario === 'off') await ctx.addInitScript(({ key, pk, original }) => {
+      localStorage.setItem(key, JSON.stringify([{ pubkey: pk, originalName: original, startedAt: 1 }]));
+    }, { key, pk, original });
     if (scenario === 'timeout') await page.clock.install();
     await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(id('oneclick-password'));
+    if (scenario === 'off') {
+      assert.deepStrictEqual(await page.locator(id('restore-cmd')).allTextContents(), ['set name ' + original, 'advert']);
+      assert.strictEqual(await page.locator(id('restore-password')).count(), 0);
+      assert.strictEqual(await page.locator(id('restore') + ' form').count(), 0);
+      assert.match(await page.textContent(id('oneclick-start-' + kind)), /^Link over/);
+      await tap(id('restore') + ' > button');
+      await page.waitForSelector(id('restore'), { state: 'detached' });
+      assert.strictEqual(await page.evaluate(k => localStorage.getItem(k), key), null);
+      await start(kind);
+      await page.waitForSelector(id('oneclick-done'));
+      assert.ok(await page.evaluate(() => window.__radio.state.sent.every(s => [5, 6, 26, 29].includes(s.code))));
+      assert.strictEqual(posts, 0);
+      console.log('PASS disabled flag retains manual recovery only');
+      return;
+    }
     assert.match(await page.textContent(id('oneclick-start-' + kind)), /Link and verify/);
     await layout(page);
     await start(kind);
@@ -61,6 +80,29 @@ async function run(browser, width, height, theme, kind, scenario, mouse) {
       assert.strictEqual(await page.locator(id('oneclick-steps') + ' li').count(), 6);
       await page.getByText('60 s left', { exact: true }).waitFor();
       if (scenario === 'timeout') await page.clock.fastForward(61000);
+      if (scenario === 'away' || scenario === 'switch') {
+        await page.evaluate(() => { location.hash = '#/nodes'; });
+        await page.waitForSelector(id('oneclick'), { state: 'detached' });
+        await page.waitForFunction(() => !window.AccountOneClick.busy());
+        changedAccount = scenario === 'switch';
+        // Never paint a previous account's collected messages, even while
+        // the refreshed identity is still on its way.
+        await page.evaluate(() => {
+          window.__exposed = false;
+          new MutationObserver(() => {
+            if (document.querySelector('.acct-drained')) window.__exposed = true;
+          }).observe(document.body, { childList: true, subtree: true });
+          location.hash = '#/account?tab=links';
+        });
+        await page.waitForSelector(id('owner-card'));
+        if (changedAccount) {
+          assert.strictEqual(await page.evaluate(() => window.__exposed), false);
+          assert.strictEqual(await page.locator('.acct-drained').count(), 0);
+          console.log('PASS account switch clears local messages');
+          return;
+        }
+        await page.waitForSelector('.acct-drained', { timeout: 3000 });
+      }
     }
     await page.waitForSelector(id('oneclick-done'));
     assert.strictEqual(await page.evaluate(prompt), false);
@@ -111,6 +153,8 @@ async function run(browser, width, height, theme, kind, scenario, mouse) {
         assert.deepStrictEqual(cli, expected);
         await tap(id('oneclick-done'));
         await page.waitForSelector(id('owner-card'));
+        await page.waitForSelector(id('oneclick-done'), { state: 'detached' });
+        assert.strictEqual(await page.locator('.acct-drained').count(), 0);
         const card = await page.textContent(id('owner-card'));
         assert.match(card, /Verified owner/);
         assert.match(card, /still carries your link code/);
@@ -124,6 +168,9 @@ async function run(browser, width, height, theme, kind, scenario, mouse) {
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
   try {
+    await run(browser, 1280, 800, 'dark', 'serial', 'switch', true);
+    await run(browser, 1280, 800, 'dark', 'serial', 'off', true);
+    await run(browser, 375, 560, 'light', 'serial', 'away');
     for (const scenario of ['success', 'timeout', 'drop']) await run(browser, 375, 560, 'light', 'serial', scenario);
     await run(browser, 360, 640, 'dark', 'bluetooth', 'success');
     await run(browser, 375, 560, 'dark', 'serial', 'bad');

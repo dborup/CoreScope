@@ -385,7 +385,7 @@ test('parse: `get name` is "> <name>" exactly (CommonCLI.cpp:729-730); anything 
 test('getName: one line, one reply', async () => {
   const s = setup({ node: honestNode('Hilltop') });
   const r = await s.clock.run(s.ch.getName());
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: true, name: 'Hilltop', attempt: 1 });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: true, name: 'Hilltop', ts: T0S, attempt: 1 });
   assert.deepStrictEqual(s.fake.state.cli.map((c) => [c.txtType, c.text]), [[1, 'get name']]);
   assert.deepStrictEqual(Array.from(s.ch.drained()), []);
 });

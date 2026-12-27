@@ -370,7 +370,9 @@
     links.forEach(function (l) { if (rows.open[l.pubkey]) keep[l.pubkey] = true; });
     rows.open = keep;
     if (rows.linkOpen === null) rows.linkOpen = openOnArrival(acc, deps, pending);
-    if (deps.verified && root.AccountOneClick && root.AccountOneClick.hasRecovery()) rows.linkOpen = true;
+    var oneClick = root.AccountOneClick;
+    if (oneClick && ((oneClick.hasRecovery && oneClick.hasRecovery()) ||
+      (oneClick.hasResult && oneClick.hasResult(deps.linkSession)))) rows.linkOpen = true;
 
     var sec = el('section', 'acct-section');
     sec.id = 'acct-links';

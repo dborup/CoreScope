@@ -137,13 +137,15 @@ In Chrome, Edge or Brave, open **Link with Bluetooth or USB** above the manual s
 
 This option is available when the operator enables `accounts.oneClickVerified.enabled`. It is off by default. It works for a new link or an upgrade from **Admin login**.
 
-1. Open the MeshCore app to collect any waiting messages, then close it. The browser has to remove messages from the companion queue to read the replies. It shows the last 32 collected messages locally on the result screen. They do not go to the server or back to the app.
+1. Open the MeshCore app to collect any waiting messages, then close it. The browser has to remove messages from the companion queue to read the replies. It shows the last 32 collected messages locally on the result screen. They do not go to the server or back to the app. If you navigate elsewhere on the site, return to **Link a node** in the same tab to read them before tapping **Done**. Reloading or signing out clears them.
 2. Select your repeater or room server. Enter its admin password and tap **Link and verify over Bluetooth** or **Link and verify over USB**. Pick the companion and keep it connected. Keep this page open and the screen awake.
 3. The browser reads the exact name and saves it on this device before requesting a code. The password goes only to your radio for the encrypted login. If the last word already looks like a code, check the original name before proceeding by hand.
 4. The node briefly uses a name containing the code and sends a signed flood advert. The name may be shortened to fit. This advert is public and remains in history. After confirmation or a timeout (normally 3 minutes, configurable from 1 to 15), the browser tries to restore the full name, reads it back and sends a second advert. Other contacts may still show the code until they hear the new name.
 5. Look for **Verified owner**. If the proof timed out, you can choose **Link as admin login (self-reported) instead** for an unlinked node. This uses the login you just made and requires a separate tap.
 
-**If interrupted**, return to **Link a node** in the same browser. Check the saved name in the red box. Reconnect, enter the admin password again and choose **Restore now**. Alternatively, use the node’s admin console to send the exact `set name` line and then `advert`. If only the advert is missing, send just `advert`. Check the name on the node before dismissing the reminder. Another device may show a code warning but does not have the saved name.
+A late radio reply can sound like a successful restore. The page needs an acknowledgement and a newer reply with the exact original name. If either is missing or their order is unclear, the page keeps the recovery steps even if the name may already be back.
+
+**If interrupted**, return to **Link a node** in the same browser. Check the saved name in the red box. Reconnect, enter the admin password again and choose **Restore now**. Alternatively, use the node’s admin console to send the exact `set name` line and then `advert`. If only the advert is missing, send just `advert`. Check the name on the node before dismissing the reminder. If the operator has turned off verification, the copyable commands and dismissal are still available. Another device may show a code warning but does not have the saved name.
 
 #### Link over Bluetooth or USB
 

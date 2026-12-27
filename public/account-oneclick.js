@@ -202,7 +202,7 @@
   //     restore counts only when the node reads back its own name. A bare
   //     "OK" is never trusted (review N1 on PR #1210: a late "OK" to the
   //     code rename can answer a lost restore line);
-  //   - the record { pubkey, originalName, startedAt } is written before
+  //   - the record { pubkey, originalName, startedAt, attemptId } is written before
   //     the first `set name` and removed only once the name is confirmed.
   //     It holds no password and no code. When it cannot be written
   //     (storage blocked, quota full), or MAX_RESTORE_RECORDS nodes still
@@ -272,7 +272,11 @@
     var list;
     try { list = JSON.parse(st.getItem(RESTORE_KEY)); } catch (e) { return []; }
     if (!Array.isArray(list)) return [];
-    return list.filter(validRecord).map(function (r) { return { pubkey: r.pubkey, originalName: r.originalName, startedAt: r.startedAt }; });
+    return list.filter(validRecord).map(function (r) {
+      var rec = { pubkey: r.pubkey, originalName: r.originalName, startedAt: r.startedAt };
+      if (typeof r.attemptId === 'string') rec.attemptId = r.attemptId;
+      return rec;
+    });
   }
   function restoreRecord(st, pubkey) {
     var pk = String(pubkey || '').toLowerCase();
@@ -285,6 +289,17 @@
       return true;
     } catch (e) { return false; }
   }
+  // The key and millisecond alone cannot distinguish simultaneous tabs.
+  // Read legacy records without an id, but never confuse one with a new run.
+  function sameRecord(a, b) {
+    return !!a && !!b && a.pubkey === b.pubkey && a.startedAt === b.startedAt &&
+      a.originalName === b.originalName && a.attemptId === b.attemptId;
+  }
+  function attemptId() {
+    var bytes = root.crypto.getRandomValues(new Uint8Array(16));
+    return Array.prototype.map.call(bytes, function (n) { return ('0' + n.toString(16)).slice(-2); }).join('');
+  }
+
   // putRecord: '' once rec is stored, else why not: 'pending' (another
   // tab wrote a record for the node since the start: never overwritten),
   // 'full' (every record is still needed, so none is thrown out: review
@@ -296,15 +311,19 @@
     list.push(rec);
     if (!writeRecords(st, list)) return 'storage';
     var saved = restoreRecord(st, rec.pubkey);
-    return saved && saved.startedAt === rec.startedAt && saved.originalName === rec.originalName ? '' : 'storage';
+    return sameRecord(saved, rec) ? '' : 'storage';
   }
   // dismissRestoreRecord: the owner closed the warning, or the name is back.
-  // With startedAt only that record goes: a run removes the record it wrote
-  // itself, never one another tab wrote for the same node (review F7).
-  function dismissRestoreRecord(st, pubkey, startedAt) {
+  // Internal callers always supply the exact record. Keep the legacy
+  // timestamp-only interface for callers with pre-attempt-id records.
+  function dismissRestoreRecord(st, pubkey, expected) {
     var pk = String(pubkey || '').toLowerCase();
     var list = restoreRecords(st);
-    var left = list.filter(function (r) { return r.pubkey !== pk || (startedAt != null && r.startedAt !== startedAt); });
+    var left = list.filter(function (r) {
+      if (r.pubkey !== pk) return true;
+      if (typeof expected === 'object' && expected) return !sameRecord(r, expected);
+      return expected != null && (r.attemptId != null || r.startedAt !== expected);
+    });
     return left.length === list.length || (writeRecords(st, left) && !restoreRecord(st, pk));
   }
 
@@ -383,14 +402,24 @@
 
   // restoreName: up to RESTORE_ATTEMPTS of `set name <original>` confirmed
   // by `get name`, then one `advert`. Never throws.
-  async function restoreName(cli, original, st, pk, startedAt, step) {
+  async function restoreName(cli, st, rec, step, lastReply) {
+    var original = rec.originalName;
+    // Both firmware roles stamp their replies with getCurrentTimeUnique().
+    // Receive order is unreliable. A queued pre-rename reply may arrive
+    // during read-back. Require a positive write acknowledgement and a
+    // strictly newer read in node time. Equal stamps are ambiguous (the
+    // firmware may add one second). Preserve recovery on loss or ambiguity.
+    var floor = lastReply || 0;
     step('restore', 'active');
     var ok = false;
     for (var i = 0; i < RESTORE_ATTEMPTS && !ok; i++) {
       try {
-        await cli.setName(original);
+        var set = await cli.setName(original);
+        var ack = set && set.ok === true && set.ts > floor;
+        floor = Math.max(floor, (set && set.ts) || 0);
         var g = await cli.getName();
-        ok = !!g && g.ok === true && g.name === original;
+        ok = !!ack && !!g && g.ok === true && g.name === original && g.ts > floor;
+        floor = Math.max(floor, (g && g.ts) || 0);
       } catch (e) { ok = false; }
     }
     var lines = ['set name ' + original, 'advert'];
@@ -400,7 +429,7 @@
     }
     var sent = false;
     try { var a = await cli.advert(); sent = !!a && a.ok === true; } catch (e) { sent = false; }
-    var removed = dismissRestoreRecord(st, pk, startedAt);
+    var removed = dismissRestoreRecord(st, rec.pubkey, rec);
     step('restore', 'done');
     var r = { restored: true, originalName: original, advertSent: sent };
     if (!removed) r.recordRetained = true;
@@ -412,6 +441,7 @@
   // the code from its first line on.
   async function proveSteps(d, cx, step) {
     var set = await d.cli.setName(cx.tempName);
+    cx.lastReply = Math.max(cx.lastReply, (set && set.ts) || 0);
     if (!set || !set.ok) {
       step('rename', 'failed');
       return { outcome: set && set.reason === 'bad-chars' ? 'set-name-refused' : 'set-name-failed', reason: set && set.reason };
@@ -419,6 +449,7 @@
     step('rename', 'done');
     step('advert', 'active');
     var adv = await d.cli.advert();
+    cx.lastReply = Math.max(cx.lastReply, (adv && adv.ts) || 0);
     if (!adv || !adv.ok) {
       step('advert', 'failed');
       return { outcome: 'advert-failed', reason: adv && adv.reason };
@@ -449,8 +480,9 @@
     step('rename', 'active');
     // No rename without a record: a page closed mid-wait must leave the
     // exact name on this device (review F4).
-    var startedAt = cx.clock.now();
-    var unstored = putRecord(cx.storage, { pubkey: cx.pk, originalName: original, startedAt: startedAt });
+    cx.lastReply = got.ts || 0;
+    var rec = { pubkey: cx.pk, originalName: original, startedAt: cx.clock.now(), attemptId: attemptId() };
+    var unstored = putRecord(cx.storage, rec);
     if (unstored) {
       step('rename', 'failed');
       var prior = unstored === 'pending' && restoreRecord(cx.storage, cx.pk);
@@ -463,7 +495,7 @@
       var failure = await registerCode(d, cx, step);
       if (failure) return failure;
       var current = restoreRecord(cx.storage, cx.pk);
-      if (!current || current.startedAt !== startedAt || current.originalName !== original) {
+      if (!sameRecord(current, rec)) {
         step('rename', 'failed');
         return current ? pendingResult(current) : { outcome: 'record-unwritable',
           reason: restoreRecords(cx.storage).length >= MAX_RESTORE_RECORDS ? 'full' : 'storage' };
@@ -471,8 +503,8 @@
       changed = true;
       return await proveSteps(d, cx, step);
     } finally {
-      if (changed) cx.restore = await restoreName(d.cli, original, cx.storage, cx.pk, startedAt, step);
-      else if (!dismissRestoreRecord(cx.storage, cx.pk, startedAt)) cx.restore = { recordRetained: true };
+      if (changed) cx.restore = await restoreName(d.cli, cx.storage, rec, step, cx.lastReply);
+      else if (!dismissRestoreRecord(cx.storage, cx.pk, rec)) cx.restore = { recordRetained: true };
     }
   }
 
@@ -540,7 +572,7 @@
     // Another tab can replace a record while the owner chooses a radio.
     // Never set a different name from the one shown next to Restore now.
     var expected = d.expectedRecord;
-    if (expected && (rec.startedAt !== expected.startedAt || rec.originalName !== expected.originalName)) {
+    if (expected && !sameRecord(rec, expected)) {
       takePassword(d);
       return pendingResult(rec);
     }
@@ -553,11 +585,11 @@
       return li.result;
     }
     var current = restoreRecord(st, pk);
-    if (!current || current.startedAt !== rec.startedAt || current.originalName !== rec.originalName) {
+    if (!sameRecord(current, rec)) {
       await logoutStep(d.session, step);
       return current ? pendingResult(current) : { outcome: 'nothing-to-restore' };
     }
-    var back = await restoreName(d.cli, rec.originalName, st, pk, rec.startedAt, step);
+    var back = await restoreName(d.cli, st, rec, step);
     await logoutStep(d.session, step);
     var res = { outcome: back.restored ? 'restored' : 'restore-failed' };
     for (var k in back) res[k] = back[k];
@@ -699,7 +731,19 @@
     return a;
   }
 
-  var running = null; // the panel of the run in progress: kept across redraws
+  // A hash change tears down the account view without firing beforeunload.
+  // Keep a single result panel in memory until acknowledged. A new account
+  // may never resume it, even if the old radio session is still restoring.
+  var running = null, completed = null;
+  function forgetResult() {
+    completed = null;
+    if (running) running.forgotten = true;
+  }
+  function hasResult(token) { return !!completed && completed.deps.linkSession === token; }
+  function acknowledge(d) {
+    if (completed && completed.deps === d) completed = null;
+    d.refresh();
+  }
 
   // The result is local. In particular, drained messages never go through
   // the account API. Show them even when a later step failed.
@@ -728,7 +772,7 @@
     if (rec) {
       var kinds = support(root).kinds;
       box.appendChild(el('p', 'acct-note', 'Saved name · ' + rec.originalName));
-      if (kinds.length && rec.startedAt !== -1) {
+      if (d.verified && kinds.length && rec.startedAt !== -1) {
         var form = el('form', 'acct-oneclick-form');
         box.appendChild(form);
         connectForm(form, kinds, 'acct-restore-' + rec.pubkey, 'account-restore-', 'Restore now over ', function (password, link) {
@@ -738,7 +782,7 @@
       var dismiss = el('button', 'btn btn-secondary', 'Name checked · Dismiss');
       dismiss.type = 'button';
       dismiss.addEventListener('click', function () {
-        if (dismissRestoreRecord(storageOf(), rec.pubkey, rec.startedAt)) d.refresh();
+        if (dismissRestoreRecord(storageOf(), rec.pubkey, rec)) acknowledge(d);
         else dismiss.textContent = 'Could not remove the saved name. Try again.';
       });
       box.appendChild(dismiss);
@@ -761,12 +805,19 @@
   // without the transport module.
   function render(host, d) {
     var sup = support(root);
-    if (!sup.module && !(d.verified && restoreRecords(storageOf()).length)) return;
-    if (running) { host.appendChild(running); return; }
+    var panel = running || completed;
+    if (panel && !panel.forgotten && panel.deps.linkSession === d.linkSession && panel.deps.verified === d.verified) {
+      // Hand the existing controls the current view's refresh callbacks.
+      panel.deps.refresh = d.refresh;
+      panel.deps.waitApplied = d.waitApplied;
+      host.appendChild(panel.sec);
+      return;
+    }
+    if (!sup.module && !restoreRecords(storageOf()).length) return;
     var sec = el('div', d.verified ? 'acct-oneclick acct-verified' : 'acct-oneclick');
     sec.setAttribute('data-testid', 'account-oneclick');
     sec.appendChild(el('h3', 'acct-h3', 'Link with Bluetooth or USB'));
-    if (d.verified && showRecords(sec, d)) {
+    if (showRecords(sec, d) && (d.verified || !sup.module)) {
       host.appendChild(sec);
       return;
     }
@@ -988,7 +1039,8 @@
   // start runs the flow with the progress list on a connected link.
   function start(sec, d, node, password, link, restore) {
     sec.textContent = '';
-    running = sec;
+    completed = null;
+    var panel = running = { sec: sec, deps: d };
     sec.appendChild(el('h3', 'acct-h3', (restore ? 'Restoring ' : 'Linking ') + (node.name || 'the node')));
     var steps = el('ol', 'acct-oneclick-steps');
     steps.setAttribute('data-testid', 'account-oneclick-steps');
@@ -1037,6 +1089,7 @@
     function done(result, kind) {
       unprotect();
       running = null;
+      if (d.verified && !panel.forgotten) completed = panel;
       setStatus(line, resultText(root, result, link && link.kind), kind);
       var box;
       if (result.recordRetained) warnBox.appendChild(el('p', 'acct-owner-warn', 'The saved name could not be removed from this browser. Check the name, then dismiss the warning.'));
@@ -1055,7 +1108,7 @@
       var close = el('button', 'btn btn-secondary', 'Done');
       close.type = 'button';
       close.setAttribute('data-testid', 'account-oneclick-done');
-      close.addEventListener('click', function () { d.refresh(); });
+      close.addEventListener('click', function () { acknowledge(d); });
       actions.appendChild(close);
       showNow(actions);
       showNow(box || line);
@@ -1093,6 +1146,11 @@
     runVerifiedLink: runVerifiedLink,
     restoreNow: restoreNow,
     linkSelfReported: linkSelfReported,
+    forgetResult: forgetResult,
+    hasResult: hasResult,
+    hasPanel: function (token) {
+      return hasResult(token) || !!(running && !running.forgotten && running.deps.verified && running.deps.linkSession === token);
+    },
     hasRecovery: function () { return restoreRecords(storageOf()).length > 0; },
     restoreRecords: restoreRecords,
     restoreRecord: restoreRecord,

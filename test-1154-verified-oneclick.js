@@ -32,7 +32,7 @@ const queue = [];
 function test(name, fn) { queue.push({ name, fn }); }
 
 function load() {
-  const ctx = { console, Date, JSON, Math, Promise, Uint8Array, DataView, TextEncoder, TextDecoder, Error, TypeError, Object, Array, String, Number, RegExp, isFinite,
+  const ctx = { crypto: require('crypto').webcrypto, console, Date, JSON, Math, Promise, Uint8Array, DataView, TextEncoder, TextDecoder, Error, TypeError, Object, Array, String, Number, RegExp, isFinite,
     setTimeout, clearTimeout, navigator: {}, isSecureContext: true };
   ctx.window = ctx;
   vm.createContext(ctx);
@@ -132,7 +132,7 @@ function fakeNode(clock, o) {
     await wait(1500);
     if (h && h.throw) throw h.throw;
     if (h) return h;
-    return def();
+    return { ts: Math.floor(clock.now() / 1000), ...def() };
   }
   node.cli = {
     getName: () => line('get name', () => ({ ok: true, name: node.name, attempt: 1 })),
@@ -516,14 +516,15 @@ test('M4 each verified outcome has its own instructions', () => {
   assert.match(O.outcomeText({ outcome: 'code-refused', message: 'account limit' }), /account limit/);
 });
 
-test('record: written before `set name`, with only {pubkey, originalName, startedAt}; no password, no code', async () => {
+test('record: written before `set name`, with only {pubkey, originalName, startedAt, attemptId}; no password, no code', async () => {
   const s = setup();
   let seen = null;
   s.deps.cli.setName = ((orig) => (x) => { if (!seen) seen = s.storage.map.get(KEY); return orig(x); })(s.deps.cli.setName);
   await s.clock.run(O.runVerifiedLink(s.deps));
   const rec = JSON.parse(seen);
-  assert.deepStrictEqual(rec, [{ pubkey: NODE, originalName: 'Hilltop', startedAt: rec[0].startedAt }]);
+  assert.deepStrictEqual(rec, [{ pubkey: NODE, originalName: 'Hilltop', startedAt: rec[0].startedAt, attemptId: rec[0].attemptId }]);
   assert.ok(rec[0].startedAt >= T0);
+  assert.match(rec[0].attemptId, /^[0-9a-f]{32}$/);
   assert.ok(seen.indexOf(PW) < 0 && seen.indexOf(CODE) < 0);
 });
 
@@ -532,7 +533,7 @@ test('the page closes during the wait: the record stays, and the next visit find
   await s.clock.run(O.runVerifiedLink(s.deps), () => s.node.adverts.length === 1 && s.clock.now() - s.node.adverts[0].at > 30000);
   assert.strictEqual(s.node.name, 'Hilltop ' + CODE, 'the node carries the code');
   const rec = O.restoreRecords(s.storage);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(rec)), [{ pubkey: NODE, originalName: 'Hilltop', startedAt: rec[0].startedAt }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rec)), [{ pubkey: NODE, originalName: 'Hilltop', startedAt: rec[0].startedAt, attemptId: rec[0].attemptId }]);
   // A new page (a new context) on the same storage sees it too.
   const ctx2 = load();
   assert.strictEqual(ctx2.AccountOneClick.restoreRecord(s.storage, NODE.toUpperCase()).originalName, 'Hilltop');
@@ -774,6 +775,23 @@ test('two tabs on one node (F7): a record another tab wrote while the code was f
 
 // ── 5. Restore now ──────────────────────────────────────────────────────
 
+test('F4 same-millisecond replacement survives cleanup, even with the same original name', async () => {
+  for (const originalName of ['Replacement', 'Hilltop']) {
+    const s = setup();
+    const issue = s.api.issueCode;
+    let other;
+    s.api.issueCode = (pk) => {
+      other = { ...records(s.storage)[0], originalName, attemptId: 'another-attempt' };
+      s.storage.map.set(KEY, JSON.stringify([other]));
+      return issue(pk);
+    };
+    const r = await s.clock.run(O.runVerifiedLink(s.deps));
+    assert.strictEqual(r.outcome, 'restore-pending');
+    assert.deepStrictEqual(records(s.storage), [other]);
+    assert.deepStrictEqual(lines(s), ['get name']);
+  }
+});
+
 test('Restore now refuses a changed record and a stored name outside the CLI allowlist', async () => {
   const s = setup();
   const old = { pubkey: NODE, originalName: 'Hilltop', startedAt: T0 };
@@ -914,8 +932,9 @@ function frameCompanion(clock, node) {
           emit([6, 1, 0, 0, 0, 0, ...le32(2000)]);
           const act = node(text, state.cli.length);
           if (act) {
+            const ts = Math.floor(clock.now() / 1000); // Generated at the node, before any delivery delay.
             clock.setTimeout(() => {
-              q.push(Uint8Array.from([16, 0x14, 0, 0, ...NODE_PRE, 0xff, 1, ...le32(T0S), ...enc.encode(act.reply)]));
+              q.push(Uint8Array.from([16, 0x14, 0, 0, ...NODE_PRE, 0xff, 1, ...le32(ts), ...enc.encode(act.reply)]));
               cbs.forEach((cb) => cb(Uint8Array.from([0x83])));
             }, act.afterMs || 1500);
           }
@@ -927,6 +946,39 @@ function frameCompanion(clock, node) {
     },
   };
 }
+
+test('F1 delayed original read cannot prove restoration after all restore writes and fresh reads are lost', async () => {
+  const clock = makeClock(T0), storage = fakeStorage(), adverts = [];
+  let name = 'Hilltop';
+  const comp = frameCompanion(clock, (text, n) => {
+    if (text === 'get name') return n > 2 ? null : { reply: '> ' + name, afterMs: n === 1 ? 30000 : 1500 };
+    if (text === 'set name Hilltop') return null;
+    if (text === 'advert') { adverts.push({ at: clock.now(), name }); return { reply: 'OK - Advert sent' }; }
+    name = text.slice(9);
+    return { reply: 'OK' };
+  });
+  const cli = K.createChannel({ transport: comp.transport, pubkey: NODE, clock });
+  const r = await clock.run(O.runVerifiedLink({ session: fakeSession(clock), cli, api: fakeApi(clock, { adverts }, {}),
+    clock, storage, node: { pubkey: NODE, role: 'room' }, password: PW }));
+  cli.dispose();
+  assert.strictEqual(name, 'Hilltop ' + CODE);
+  assert.deepStrictEqual([r.outcome, r.restored, adverts.length], ['verified', false, 1]);
+  assert.strictEqual(records(storage)[0].originalName, 'Hilltop');
+  assert.deepStrictEqual(plain(r.restoreLines), ['set name Hilltop', 'advert']);
+});
+
+test('F1 a late OK and a stale, equal or undated name reply never confirm a restore', async () => {
+  for (const ts of [undefined, 0, 9, 10]) {
+    const s = setup({ node: { on: (t, n) => {
+      if (n <= 3) return null;
+      return t === 'get name' ? { ok: true, name: 'Hilltop', ts: ts && T0S + ts } : { ok: true, reply: 'OK', ts: T0S + 10 };
+    } } });
+    const r = await s.clock.run(O.runVerifiedLink(s.deps));
+    assert.strictEqual(r.restored, false);
+    assert.strictEqual(records(s.storage)[0].originalName, 'Hilltop');
+    assert.strictEqual(lines(s).filter(line => line === 'advert').length, 1);
+  }
+});
 
 test('real channel: the full flow restores the name; a late "OK" to the code rename is not taken as the restore', async () => {
   const clock = makeClock(T0);

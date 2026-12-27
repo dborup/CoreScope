@@ -95,7 +95,7 @@
     var browserS = function () { return Math.floor(clock.now() / 1000); };
     // The companion's RTC: base seconds at bootAt (ms on the test clock).
     var rtc = { base: 0, bootAt: 0 };
-    var uniq = 0;
+    var uniq = 0, nodeReplyTs = 0;
     var pendingLogin = false;
     var state = {
       nodeName: o.nodeName || 'Hilltop',
@@ -226,7 +226,9 @@
       if (o.dropAfter === line) { state.dead = true; return; }
       if (o.loseReply === line) { o.loseReply = ''; return; }
       function queue(type, text) {
-        state.queue.push([16, 20, 0, 0].concat(Array.from(prefix), [255, type], u32(browserS()), Array.from(new TextEncoder().encode(text))));
+        // Both node roles use getCurrentTimeUnique for replies.
+        nodeReplyTs = Math.max(nodeReplyTs + 1, browserS());
+        state.queue.push([16, 20, 0, 0].concat(Array.from(prefix), [255, type], u32(nodeReplyTs), Array.from(new TextEncoder().encode(text))));
       }
       if (o.firstDM) { queue(0, o.firstDM); o.firstDM = ''; }
       queue(1, reply);
