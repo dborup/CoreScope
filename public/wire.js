@@ -210,6 +210,9 @@
     if (!next.waiting.length && document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = !next.waiting.length || v.paused;
     if (next.waiting.length) setText(v.arrivals, next.waiting.length + (next.waiting.length === 1 ? ' new line' : ' new lines'));
+    if (v.snapshot.length) {
+      setText(v.status, v.paused && !next.visible.length && next.waiting.length ? 'New lines are waiting' : '');
+    }
     patchList(v, next.visible, !hold, recovery && recovery.position);
     if (v.announce.checked && v.hasHistory && arriving.length) {
       v.announcement.textContent = arriving.slice(0, 5).map(function (line) { return line.text; }).join('. ') +

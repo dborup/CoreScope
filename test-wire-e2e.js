@@ -390,6 +390,42 @@ async function off(browser) {
   await context.close();
 }
 
+async function replacementWhilePaused(browser) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 560 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    const state = { on: true, dagi: false, events: [story('gone', 'Previous line')], queries: [] };
+    const base = await setup(page, state);
+    await page.goto(base + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await waitText(page, '.wire-list', 'Previous line');
+    await page.getByRole('button', { name: 'Pause' }).tap();
+    await context.setOffline(true);
+    await waitText(page, '.wire-status', 'No contact since');
+    const lines = page.locator('.wire-row');
+    assert.equal(await lines.count(), 0);
+
+    state.events = [story('new', 'New line after outage')];
+    await Promise.all([
+      page.waitForResponse(r => r.url().includes('/api/wire?') && r.ok()),
+      context.setOffline(false),
+    ]);
+    await page.waitForFunction(() => !document.querySelector('.wire-status').textContent.includes('No contact since'));
+    const resume = page.getByRole('button', { name: 'Resume' });
+    const status = page.locator('.wire-status');
+    assert.equal(await resume.getAttribute('aria-pressed'), 'true');
+    assert.equal(await lines.count(), 0, 'old rows must stay gone and new ones must stay paused');
+    assert.equal(await page.getByRole('button', { name: '1 new line' }).count(), 0);
+    assert.equal(await status.textContent(), 'New lines are waiting', 'explain the empty list when no paused rows survive');
+    assert.equal(await status.isVisible(), true);
+
+    await resume.tap();
+    assert.equal(await lines.count(), 1);
+    assert.match(await lines.first().textContent(), /New line after outage/);
+    assert.equal(await status.textContent(), '');
+    assert.equal(await status.isVisible(), false);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
@@ -405,6 +441,7 @@ async function off(browser) {
     await desktop(browser);
     await visibility(browser);
     await off(browser);
+    await replacementWhilePaused(browser);
     console.log('MeshView Wire browser tests passed (375×560 touch, 1280×800 desktop, feature off)');
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });
