@@ -71,7 +71,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.strictEqual(B.label(Object.assign({}, links, { area: area('landsdel', 'landsdel', 'x', 'Landsdel Vest- og Sydsjælland'), other: { name: 'Landsdel Københavns omegn' } })),
       'Links Vest- og Sydsjælland and Københavns omegn');
     assert.strictEqual(B.label(hub), 'Main hub in Aalborg');
-    assert.strictEqual(B.label(busiest), 'Busiest in Aalborg');
+    assert.strictEqual(B.label(busiest), 'Key relay in Aalborg');
     assert.strictEqual(B.label(depends), '41 repeaters depend on it');
     assert.strictEqual(B.label({ kind: 'depends', cutOff: 1 }), '1 repeater depends on it');
     assert.strictEqual(B.label({ kind: 'unknown' }), '');
@@ -83,9 +83,9 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.match(B.sentence(Object.assign({}, links, { hours: 36 })), /crossed in the last 36 hours\)\.$/);
     assert.match(B.sentence(Object.assign({}, links, { hours: 0 })), /crossed in all the traffic the server holds\)\.$/);
     assert.strictEqual(B.sentence(hub), 'More of the mesh’s shortest routes go through this repeater than through any other in Aalborg (bridge score 25.0%).');
-    assert.strictEqual(B.sentence(busiest), '812 of the packets it repeated in the last 24 hours were passed on by another repeater. No other repeater shown in Aalborg has been clearly busier.');
+    assert.strictEqual(B.sentence(busiest), 'Other repeaters passed on 812 packets from this one in the last 24 hours. The badge goes to the leader in Aalborg and stays with it while the counts are close.');
     assert.strictEqual(B.sentence(depends), '41 repeaters have their only known link to the rest of the mesh through this one. A second path would help.');
-    assert.doesNotMatch(B.sentence(busiest) + B.sentence(hub), /best/i, 'busiest, never best');
+    assert.doesNotMatch(B.sentence(busiest) + B.sentence(hub), /best|busiest|busier/i);
   });
 
   await t('period words', () => {

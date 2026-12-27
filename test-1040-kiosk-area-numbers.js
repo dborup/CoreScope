@@ -189,12 +189,12 @@ test('a row without a name uses the step label; a bad or missing active count is
 
 test('records: the busiest is the area\'s 24 h busiest repeater, not a Moments one; the link stays the moment', () => {
   const m = K.numbersModel(base({ dagi: OVERVIEW(), busiest: busy('Elsewhere', 60000), link: link(12.3, 60000) }));
-  assert.deepStrictEqual(plain(m.records.busiest), { label: 'Busiest repeater (24 h)', value: 'DK1055 Aarhus C', detail: '300 passed on' });
+  assert.deepStrictEqual(plain(m.records.busiest), { label: 'Most passed on (24 h)', value: 'DK1055 Aarhus C', detail: '300 passed on' });
   assert.strictEqual(m.records.link.value, '12.3 km');
 });
 
 test('records: no busy repeater in the area is "—", and so is a malformed list', () => {
-  const none = { label: 'Busiest repeater (24 h)', value: '—', detail: 'none in 24 h' };
+  const none = { label: 'Most passed on (24 h)', value: '—', detail: 'none in 24 h' };
   assert.deepStrictEqual(plain(K.numbersModel(base({ dagi: OVERVIEW({}, []) })).records.busiest), none);
   assert.deepStrictEqual(plain(K.numbersModel(base({ dagi: OVERVIEW({}, 'x') })).records.busiest), none);
   assert.deepStrictEqual(plain(K.numbersModel(base({ dagi: OVERVIEW({}, [null]) })).records.busiest), none);
@@ -341,7 +341,7 @@ test('the tiles: the area\'s rate, the whole mesh · the area\'s active nodes, t
   assert.strictEqual(h.text('live-kiosk-tile-value'), '3|318');
   assert.strictEqual(h.text('live-kiosk-tile-area'), 'Aarhus 2');
   assert.strictEqual(h.text('live-kiosk-record-value'), '8.5 km|DK1055 Aarhus C');
-  assert.strictEqual(h.text('live-kiosk-record-label'), 'Longest link (24 h)|Busiest repeater (24 h)');
+  assert.strictEqual(h.text('live-kiosk-record-label'), 'Longest link (24 h)|Most passed on (24 h)');
   h.c.destroy();
 });
 

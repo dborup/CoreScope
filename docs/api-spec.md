@@ -60,7 +60,7 @@
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
 - [GET /api/analytics/dagi-links](#get-apianalyticsdagi-links)
 - [GET /api/analytics/dagi-links/cuts](#get-apianalyticsdagi-linkscuts)
-- [Busiest repeaters (dagi-area, network-digest)](#busiest-repeaters-dagi-area-network-digest)
+- [Repeaters by packets passed on (dagi-area, network-digest)](#repeaters-by-packets-passed-on-dagi-area-network-digest)
 - [GET /api/analytics/node-badges](#get-apianalyticsnode-badges)
 - [GET /api/analytics/automatic-senders](#get-apianalyticsautomatic-senders)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
@@ -3924,12 +3924,15 @@ Errors as `/api/analytics/dagi-links`.
 
 ---
 
-## Busiest repeaters (dagi-area, network-digest)
+<a id="busiest-repeaters-dagi-area-network-digest"></a>
+
+## Repeaters by packets passed on (dagi-area, network-digest)
 
 `GET /api/analytics/dagi-area` returns an area's `busiestRepeaters`, and
 `GET /api/analytics/network-digest` returns `busiestRepeaters.repeaters` for
-its scope or the whole network. Both come from the same Areas (DAGI) pass, so
-they have the same order and numbers.
+its scope or the whole network. Both rank repeaters by the number of packets
+other repeaters passed on in the last 24 hours. Both use the same Areas
+(DAGI) pass, so the order and numbers match for the same scope.
 
 ```jsonc
 // dagi-area
@@ -3971,9 +3974,9 @@ they have the same order and numbers.
   has ended; until then the list is pending. The pass ranks only
   repeaters visible at its own time: a blacklist or hidden-prefix change is
   answered by a new pass.
-- The node page's relayed counts and the network-wide **Busiest Repeaters**
-  table (Analytics › Repeater Metrics, `relay_count_24h` on `/api/nodes`)
-  still count every packet a repeater relayed.
+- The network-wide **Busiest Repeaters** table in Analytics › Repeater
+  Metrics uses `relay_count_24h` on `/api/nodes`. That count covers
+  non-advert packets relayed, including those with no following hop.
 
 ---
 
@@ -3984,8 +3987,8 @@ fetch once. Built from the answers the Areas (DAGI) tab serves, so the
 numbers are theirs: the traffic of
 [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links) (`links`), the
 cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
-(`depends`, the layer-free `cutOff`), the busiest repeaters of
-`/api/analytics/dagi-area` (`busiest`) and the bridge score of
+(`depends`, the layer-free `cutOff`), the `passedOn` ranking from
+`/api/analytics/dagi-area` (`busiest`, shown as **Key relay**) and the bridge score of
 `/api/nodes` (`hub`). Hidden and blacklisted repeaters never get a badge.
 404 with DAGI off or `nodeBadges.enabled` false.
 
@@ -4024,10 +4027,12 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
   included: a hidden leader means none), at least `hubMinScore` and
   `hubLead` times the next; the holder keeps it down to `hubKeepScore` and
   `hubKeepLead` times the next. Needs `kommuneMinActive` active repeaters.
-- `busiest`: the kommune's busiest list holder with at least
-  `kommuneMinPassedOn`; another takes it when `leadPercent` ahead on
-  `leadPasses` scheduled DAGI passes in a row (a pass forced by a blacklist
-  change never counts). Needs `kommuneMinActive`.
+- `busiest` is the **Key relay** badge. It goes to the kommune's leader by
+  `passedOn` over the last 24 hours. The badge requires `kommuneMinPassedOn`
+  packets passed on by other repeaters and `kommuneMinActive` active repeaters.
+  While the holder stays in the top five, a challenger needs a lead of
+  `leadPercent` percent over `leadPasses` consecutive scheduled DAGI passes.
+  A pass forced by a blacklist change does not count.
 - After a restart `busiest` and `hub` are absent until the first DAGI pass
   and the first bridge-score pass that began after the startup load: never
   from part of the data. `busiest` also needs the first traffic walk, which

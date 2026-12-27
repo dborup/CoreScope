@@ -12,7 +12,7 @@
  *   1. the full node page of A: its two badges (links, depends) with their
  *      sentences (the real 95 %, the window "in the last 7 days", "41
  *      repeaters ... A second path would help"); B: Main hub (bridge score
- *      as the page's percent) and Busiest; C: no badge block. At 1280 the
+ *      as the page's percent) and Key relay; C: no badge block. At 1280 the
  *      sentences are visible and a pill opens the Areas (DAGI) tab; at 375
  *      the pills sit under the name and one tap opens the sentences and the
  *      Areas link. One badge request for the whole visit; no sideways
@@ -185,11 +185,12 @@ async function step(name, fn) {
             return s && s.querySelectorAll('.node-badge').length === 2;
           }, B, { timeout: 15000 });
           assert.deepStrictEqual(await kindsOf(), ['hub', 'busiest']);
+          assert.strictEqual(await page.locator(slot + ' [data-kind="busiest"] .node-badge-label').textContent(), 'Key relay in Aalborg');
           await openWhys();
           const wB = await whys();
           assert.match(wB[0], /shortest routes go through this repeater than through any other in Aalborg \(bridge score 12\.3%\)/);
-          assert.match(wB[1], /^812 of the packets it repeated in the last 24 hours were passed on by another repeater\./);
-          assert.match(await totals(), /Relayed 4,882 packets.*passing on 812/);
+          assert.match(wB[1], /^Other repeaters passed on 812 packets from this one in the last 24 hours\..*Aalborg/);
+          assert.match(await totals(), /Relayed 4,882 packets.*passing on 812.*Key relay/);
           assert.ok(await noSideways(page));
           await shot(page, 'node-page-hub-busiest-' + size.name + '-' + theme);
 
@@ -198,7 +199,7 @@ async function step(name, fn) {
           await page.waitForFunction((k) => !!document.querySelector('[data-node="' + k + '"] [data-node-badges], [data-node="' + k.toUpperCase() + '"] [data-node-badges]'), C, { timeout: 15000 });
           assert.strictEqual(await page.$$eval(slot, (s) => s.length), 0, 'no badge block for C');
 
-          assert.match(await totals(), /passing on 0.*Busiest.*observer/);
+          assert.match(await totals(), /passing on 0.*Key relay.*observer/);
           assert.ok(await noSideways(page));
 
           // D: long landsdel names wrap; the Areas link opens the tab.

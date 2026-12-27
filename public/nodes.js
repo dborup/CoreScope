@@ -542,7 +542,7 @@
     const a = n.area_relay_24h;
     if (n.role !== 'repeater' || !a || !Number.isSafeInteger(a.relayed) || !Number.isSafeInteger(a.passedOn)) return '';
     const packets = a.relayed === 1 ? 'packet' : 'packets';
-    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}. “Busiest” counts only these packets and excludes one-byte paths. We only see routes that reach an observer, so the real number can be higher.</p>`;
+    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}. The “Key relay” badge counts only these packets and excludes one-byte paths. We only see routes that reach an observer, so the real number can be higher.</p>`;
   }
 
   function renderRelayActivity(n) {

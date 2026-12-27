@@ -19,7 +19,7 @@ package main
 //     nodeBadgeHubKeepLead times the next (stepHubHold). A hidden holder
 //     means no badge in that kommune. Only scores from a bridge pass that
 //     began after the startup load count (bridgeScoreFull).
-//   - busiest: the holder of its kommune's busiest list (the Areas tab's
+//   - busiest: the Key relay in its kommune (the Areas tab's
 //     busiestRepeaters, last 24 h) when its busyCount is at least
 //     nodeBadgeKommuneMinPassedOn. Steady: the kommune is handed on only
 //     when another repeater was at least nodeBadgeLeadPercent ahead of the
@@ -46,7 +46,7 @@ package main
 // blacklist or hidden-prefix change before a request reads them, and the
 // answer is keyed by them and by the rule's generations, so a change is
 // never answered from an older result. The holders live in memory, at
-// most one per kommune each; after a restart Busiest and Main hub are
+// most one per kommune each; after a restart Key relay and Main hub are
 // missing until the first full pass (and bridge pass) after the startup
 // load.
 //
@@ -420,7 +420,7 @@ func busiestBadges(in nodeBadgeInput) []keyedBadge {
 	return out
 }
 
-// busyCount is the number Busiest ranks by and holds its limit against
+// busyCount is the number Key relay ranks by and holds its limit against
 // (#1782): the packets another repeater passed on.
 func busyCount(r DagiAreaRepeater) int { return r.PassedOn }
 
