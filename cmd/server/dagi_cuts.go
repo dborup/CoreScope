@@ -56,7 +56,6 @@ package main
 import (
 	"net/http"
 	"sort"
-	"strings"
 )
 
 // areaCutMinCutOff is how many of an area's repeaters a cut must cut off
@@ -168,10 +167,7 @@ func addRouteLinks(links []areaLink, in areaLinkInput, opt areaLinkOpts, names a
 	if in.traffic != nil {
 		routes = in.traffic.routes
 	}
-	byKey := make(map[string]*nodeInfo, len(in.nodes))
-	for i := range in.nodes {
-		byKey[strings.ToLower(in.nodes[i].PublicKey)] = &in.nodes[i]
-	}
+	byKey := dagiNodesByKey(in.nodes)
 	have := make(map[[2]string]struct{}, len(links))
 	for _, l := range links {
 		have[[2]string{l.A, l.B}] = struct{}{}

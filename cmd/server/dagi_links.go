@@ -225,6 +225,16 @@ type areaRelay struct {
 }
 type areaRelays map[string]areaRelay
 
+// Each build reads names and roles together from one immutable node list.
+// These pointers live only during the build.
+func dagiNodesByKey(nodes []nodeInfo) map[string]*nodeInfo {
+	byKey := make(map[string]*nodeInfo, len(nodes))
+	for i := range nodes {
+		byKey[strings.ToLower(nodes[i].PublicKey)] = &nodes[i]
+	}
+	return byKey
+}
+
 func areaRoomRole(role string) bool {
 	return strings.EqualFold(role, "room") || strings.EqualFold(role, "room_server")
 }
@@ -242,10 +252,7 @@ func (names areaRelays) add(pk string, n *nodeInfo) {
 // filterAreaLinks applies the rules to every edge: the placed links (sorted),
 // the doubtful ones, the totals and the names of the nodes on either.
 func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful, abroad []areaLink, tot AreaLinkTotals, names areaRelays) {
-	byKey := make(map[string]*nodeInfo, len(in.nodes))
-	for i := range in.nodes {
-		byKey[strings.ToLower(in.nodes[i].PublicKey)] = &in.nodes[i]
-	}
+	byKey := dagiNodesByKey(in.nodes)
 	names = areaRelays{}
 	ambiguous := func(k string) bool { return k == "" || strings.HasPrefix(k, "prefix:") }
 	for _, e := range in.edges {
@@ -621,7 +628,7 @@ func hiddenKeyEpochOf(p *hiddenPredicate) uint64 {
 // snapshot, the hidden-identity config, the hidden key set or the traffic
 // walk (#1036 M3, which rebuilds the links itself) moved since;
 // nil with DAGI off. A node renamed to a hidden prefix moves the DAGI
-// snapshot (its fingerprint holds the names), so the check is O(1). A
+// snapshot (its fingerprint holds names and roles), so the check is O(1). A
 // request can build (about 1 ms on the live graph) when the node snapshot
 // moved after the graph tick; two such requests at once may both build,
 // and the last one stored wins (no single flight: the result is the same).

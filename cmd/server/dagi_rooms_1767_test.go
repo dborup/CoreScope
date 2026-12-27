@@ -164,3 +164,75 @@ func TestRoomEvidence1767(t *testing.T) {
 		t.Fatal("unplaced node linked")
 	}
 }
+
+// A walk and its ranking stay fixed while the published node list changes.
+// The API must refresh the label even if the name and position did not move.
+func TestRoomIdentityBetweenWalks1767(t *testing.T) {
+	for _, startRoom := range []bool{false, true} {
+		t.Run(fmt.Sprintf("startRoom=%t", startRoom), func(t *testing.T) {
+			w := newWorld1002(t, cfg1002())
+			pk, other := pk1002(n1002AarC), pk1002(n1002KbhK)
+			idx := w.srv.dagiIndex()
+			dagi := w.store.dagiSnapshot()
+			tr := &areaTrafficSnapshot{idx: idx}
+			tr.layers[DagiRegion] = []areaTrafficPair{{
+				a: idx.layers[DagiRegion].byCode[nbRegionMidt], b: idx.layers[DagiRegion].byCode[nbRegionHovd],
+				packets: 100, ab: 100, repeaters: 2,
+				top: []areaTrafficRep{
+					{pk: pk, name: "Original", room: startRoom, at: dagi.nodes[pk].at, packets: 100},
+					{pk: other, name: "Runner-up", at: dagi.nodes[other].at, packets: 99},
+				},
+			}}
+			if startRoom {
+				tr.rooms = map[string]bool{pk: true}
+			}
+			w.srv.areaTrafficSnap.Store(tr)
+			w.srv.neighborGraph.Store(alSeedGraph(&NeighborEdge{NodeA: pk, NodeB: pk1002(n1002AarN), Count: 10}))
+			check := func(role, name string, room, badge bool) {
+				t.Helper()
+				if role == "missing" {
+					mustExec(t, w.srv.db, "DELETE FROM nodes WHERE public_key = ?", pk)
+				} else {
+					mustExec(t, w.srv.db, "UPDATE nodes SET role = ?, name = ? WHERE public_key = ?", role, name, pk)
+				}
+				w.store.InvalidateNodeCache()
+				w.store.getCachedNodesAndPM()
+				var links AreaLinksResponse
+				dagiGetJSON(t, w.router, "/api/analytics/dagi-links?layer=region", &links)
+				pair := alFind(links, nbRegionMidt, nbRegionHovd)
+				if pair == nil || pair.Traffic == nil || pair.Traffic.Busiest == nil || len(pair.Traffic.Top) != 2 {
+					t.Fatalf("%q lost the traffic ranking: %+v", role, links)
+				}
+				for _, n := range []*AreaLinkNode{pair.Traffic.Busiest, pair.Traffic.Top[0].Node} {
+					if n == nil || n.Pubkey != pk || n.Name != name || n.Room != room {
+						t.Errorf("%q stale traffic identity: %+v, want %s room=%t", role, n, name, room)
+					}
+				}
+				var resp NodeBadgesResponse
+				dagiGetJSON(t, w.router, "/api/analytics/node-badges", &resp)
+				want := ""
+				if badge {
+					want = "links"
+				}
+				if nbKinds(nbBadges(resp, pk)) != want || len(nbBadges(resp, other)) != 0 {
+					t.Errorf("%q badges: %+v, want links=%t and no runner-up", role, resp.Nodes, badge)
+				}
+				if w.srv.areaTrafficSnap.Load() != tr {
+					t.Fatal("walk changed")
+				}
+			}
+			if startRoom {
+				check("room", "Original", true, false)
+			}
+			check("repeater", "Original", false, true)
+			check("room", "Original", true, false)
+			check("repeater", "Original", false, true)
+			check("room_server", "Renamed", true, false)
+			for _, role := range []string{"companion", "sensor", "unknown", ""} {
+				check(role, "Renamed", false, false)
+			}
+			check("repeater", "Renamed", false, true)
+			check("missing", "Original", startRoom, false)
+		})
+	}
+}
