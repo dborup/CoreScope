@@ -98,6 +98,8 @@
     var uniq = 0;
     var pendingLogin = false;
     var state = {
+      nodeName: o.nodeName || 'Hilltop',
+      adverts: [], queue: [], cli: [],
       contact: o.contact !== false,
       adminPassword: o.adminPassword == null ? 'password' : o.adminPassword,
       guestPassword: o.guestPassword || '',
@@ -203,6 +205,34 @@
       }, state.loginAnswerMs);
     }
 
+    // #1154: the companion queues contact messages, then 0x83 invites
+    // the browser to pop one at a time with frame 10. Only CLI data for
+    // the logged-in prefix can run a command (companion_radio:1121,1406).
+    function onCli(f) {
+      if (f[1] !== 1 || hex(f.slice(7, 13)) !== hex(prefix) || state.perms !== 3) { answer(2, [1, 2]); return; }
+      var line = dec.decode(f.slice(13));
+      state.cli.push(line);
+      answer(2, [6, 0].concat(Array.from(prefix.slice(0, 4)), u32(state.estMs)));
+      var reply = 'OK';
+      if (line === 'get name') reply = '> ' + state.nodeName;
+      else if (line === 'advert') {
+        state.adverts.push(state.nodeName);
+        if (o.onAdvert) o.onAdvert(state.nodeName);
+        reply = 'OK - Advert sent';
+      } else if (line.indexOf('set name ') === 0) {
+        if (o.rejectName === line.slice(9)) reply = 'Error, bad chars';
+        else state.nodeName = line.slice(9);
+      } else reply = 'Error';
+      if (o.dropAfter === line) { state.dead = true; return; }
+      if (o.loseReply === line) { o.loseReply = ''; return; }
+      function queue(type, text) {
+        state.queue.push([16, 20, 0, 0].concat(Array.from(prefix), [255, type], u32(browserS()), Array.from(new TextEncoder().encode(text))));
+      }
+      if (o.firstDM) { queue(0, o.firstDM); o.firstDM = ''; }
+      queue(1, reply);
+      emit([0x83], lat + 1);
+    }
+
     var signer = o.signer || (o.signKey && nodeCrypto ? function (d) {
       return new Uint8Array(nodeCrypto.sign(null, Buffer.from(d), o.signKey));
     } : null);
@@ -259,6 +289,8 @@
         var f = new Uint8Array(frame);
         state.sent.push({ at: clock.now(), code: f[0], bytes: f });
         switch (f[0]) {
+          case 2: onCli(f); break;
+          case 10: answer(10, state.queue.shift() || [10]); break;
           case 5: answer(5, [9].concat(u32(companionTime()))); break;
           case 6: {
             var secs = f.length >= 5 ? readU32(f, 1) : 0;

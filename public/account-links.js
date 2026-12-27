@@ -277,6 +277,18 @@
     }
   }
 
+  function commandRow(host, cmd, testid) {
+    var r = el('div', 'acct-name-row');
+    var c = el('code', 'acct-name', cmd);
+    c.setAttribute('data-testid', testid);
+    r.appendChild(c);
+    var b = button('Copy', 'btn btn-secondary acct-copy');
+    b.setAttribute('aria-label', 'Copy: ' + cmd);
+    b.addEventListener('click', function () { copyText(cmd, b); });
+    r.appendChild(b);
+    host.appendChild(r);
+  }
+
   function readPending() {
     try { return JSON.parse(root.sessionStorage.getItem(PENDING_KEY)); } catch (e) { return null; }
   }
@@ -358,6 +370,7 @@
     links.forEach(function (l) { if (rows.open[l.pubkey]) keep[l.pubkey] = true; });
     rows.open = keep;
     if (rows.linkOpen === null) rows.linkOpen = openOnArrival(acc, deps, pending);
+    if (deps.verified && root.AccountOneClick && root.AccountOneClick.hasRecovery()) rows.linkOpen = true;
 
     var sec = el('section', 'acct-section');
     sec.id = 'acct-links';
@@ -388,7 +401,7 @@
     // One-click linking (account-oneclick.js, #1018 M2b) sits next to the
     // manual flow; it shows nothing without the companion transport.
     if (root.AccountOneClick) {
-      root.AccountOneClick.render(panel, { call: deps.call, account: acc, myNodeKeys: deps.myNodeKeys, refresh: deps.refresh, waitApplied: deps.waitApplied });
+      root.AccountOneClick.render(panel, deps);
     }
     var flow = el('div', 'acct-link-flow');
     flow.setAttribute('data-testid', 'account-link-flow');
@@ -551,6 +564,9 @@
     toggle.appendChild(icon('ph-caret-down', 'acct-chevron'));
     li.appendChild(toggle);
 
+    if (deps.verified && l.nameCarriesCode) {
+      li.appendChild(el('p', 'acct-owner-warn', 'This node’s last advert still carries your link code. Check its name and send a fresh advert.'));
+    }
     if (att.objection) {
       var warn = el('p', 'acct-owner-warn', 'Another owner objected to you as an owner. The administrator will decide.');
       warn.setAttribute('data-testid', 'account-objection-against');
@@ -899,15 +915,7 @@
         li.appendChild(el('p', 'acct-owner-warn', 'The node’s CLI refuses names with [ ] \\ : , ? or *: set a shorter name without them that keeps the code as its own word.'));
       }
       cliLines(n).forEach(function (cmd) {
-        var r = el('div', 'acct-name-row');
-        var c = el('code', 'acct-name', cmd);
-        c.setAttribute('data-testid', 'account-link-cmd');
-        r.appendChild(c);
-        var b = button('Copy', 'btn btn-secondary acct-copy');
-        b.setAttribute('aria-label', 'Copy: ' + cmd);
-        b.addEventListener('click', function () { copyText(cmd, b); });
-        r.appendChild(b);
-        li.appendChild(r);
+        commandRow(li, cmd, 'account-link-cmd');
       });
       var ch = el('span', 'acct-chip');
       ch.setAttribute('data-testid', 'account-link-chip');
@@ -1093,6 +1101,7 @@
     writeOutcome: writeOutcome,
     issueError: issueError,
     cliLines: cliLines,
+    commandRow: commandRow,
     cliNameProblem: cliNameProblem,
     rosterSummary: rosterSummary,
     editStationHref: editStationHref,

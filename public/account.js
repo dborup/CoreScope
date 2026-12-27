@@ -1819,6 +1819,8 @@
       // (#1617).
       view: v,
       call: call,
+      verified: !!(state.config && state.config.oneClickVerified),
+      waitSeconds: state.config && state.config.oneClickVerifiedWaitSeconds,
       account: state.account,
       adminConsole: adminConsole(),
       myNodeKeys: MyNodes.keys(),

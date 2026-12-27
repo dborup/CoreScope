@@ -16,9 +16,9 @@
 //
 // #1154 M2 adds runVerifiedLink: the manual proof done for the owner over
 // the same admin login (the code in the name, one advert, the name put
-// back), with a restore record in localStorage. Its rules are above it. The
-// page does not call it yet (M3 server config, M4 the page); runLink, which
-// changes nothing on the node, is unchanged.
+// back), with a restore record in localStorage. Its rules are above it. Only the
+// explicit oneClickVerified switch selects it. Otherwise the page still
+// calls runLink, which changes nothing on the node.
 //
 //   runLink(deps)    the flow; deps = { session, api: {linkAdminLogin(pubkey,
 //                    perms, fwLevel) → {requestId}, waitApplied(requestId) →
@@ -71,6 +71,8 @@
     ['logout', 'Log out of the node'],
     ['link', 'Link it to your account']
   ];
+  var VERIFIED_STEPS = [STEPS[0], ['name', 'Read the name'], ['rename', 'Put the code in the name'],
+    ['advert', 'Send an advert'], ['wait', 'Wait for MeshView'], ['restore', 'Restore the name']];
   var GUIDE_URL = 'https://github.com/meshcore-dev/MeshCore/blob/main/docs/cli_commands.md';
   var ROLES = { repeater: true, room: true };
   var KINDS = ['bluetooth', 'serial'];
@@ -263,7 +265,7 @@
   }
   function validRecord(r) {
     return !!r && typeof r === 'object' && /^[0-9a-f]{64}$/.test(r.pubkey) && typeof r.originalName === 'string' && r.originalName.length > 0 &&
-      typeof r.startedAt === 'number';
+      typeof r.startedAt === 'number' && root.NodeCli && root.NodeCli.allowedCli('set name ' + r.originalName) && !AL().cliNameProblem(r.originalName);
   }
   // restoreRecords: the nodes whose name may still carry a link code.
   function restoreRecords(st) {
@@ -292,7 +294,9 @@
     if (list.some(function (r) { return r.pubkey === rec.pubkey; })) return 'pending';
     if (list.length >= MAX_RESTORE_RECORDS) return 'full';
     list.push(rec);
-    return writeRecords(st, list) ? '' : 'storage';
+    if (!writeRecords(st, list)) return 'storage';
+    var saved = restoreRecord(st, rec.pubkey);
+    return saved && saved.startedAt === rec.startedAt && saved.originalName === rec.originalName ? '' : 'storage';
   }
   // dismissRestoreRecord: the owner closed the warning, or the name is back.
   // With startedAt only that record goes: a run removes the record it wrote
@@ -301,7 +305,7 @@
     var pk = String(pubkey || '').toLowerCase();
     var list = restoreRecords(st);
     var left = list.filter(function (r) { return r.pubkey !== pk || (startedAt != null && r.startedAt !== startedAt); });
-    return left.length === list.length || writeRecords(st, left);
+    return left.length === list.length || (writeRecords(st, left) && !restoreRecord(st, pk));
   }
 
   // ── Steps ─────────────────────────────────────────────────────────────
@@ -396,9 +400,10 @@
     }
     var sent = false;
     try { var a = await cli.advert(); sent = !!a && a.ok === true; } catch (e) { sent = false; }
-    dismissRestoreRecord(st, pk, startedAt);
+    var removed = dismissRestoreRecord(st, pk, startedAt);
     step('restore', 'done');
     var r = { restored: true, originalName: original, advertSent: sent };
+    if (!removed) r.recordRetained = true;
     if (!sent) r.restoreLines = ['advert'];
     return r;
   }
@@ -435,8 +440,43 @@
     if (!got || !got.ok) { step('name', 'failed'); return { outcome: 'name-unread', reason: got && got.reason }; }
     var original = got.name;
     if (AL().cliNameProblem(original)) { step('name', 'failed'); return { outcome: 'name-bad-chars', originalName: original }; }
+    // Six upper-case Crockford symbols (antennaclaim.CodeAlphabet).
+    if (/(?:^|\s)[0-9A-HJKMNP-TV-Z]{6}\s*$/.test(original)) {
+      step('name', 'failed');
+      return { outcome: 'name-has-code', originalName: original };
+    }
     step('name', 'done');
     step('rename', 'active');
+    // No rename without a record: a page closed mid-wait must leave the
+    // exact name on this device (review F4).
+    var startedAt = cx.clock.now();
+    var unstored = putRecord(cx.storage, { pubkey: cx.pk, originalName: original, startedAt: startedAt });
+    if (unstored) {
+      step('rename', 'failed');
+      var prior = unstored === 'pending' && restoreRecord(cx.storage, cx.pk);
+      return prior ? pendingResult(prior) : { outcome: 'record-unwritable', reason: unstored };
+    }
+    // A code request can take a minute. Check the same reservation again
+    // before renaming: the owner could have dismissed it in another tab.
+    var changed = false;
+    try {
+      var failure = await registerCode(d, cx, step);
+      if (failure) return failure;
+      var current = restoreRecord(cx.storage, cx.pk);
+      if (!current || current.startedAt !== startedAt || current.originalName !== original) {
+        step('rename', 'failed');
+        return current ? pendingResult(current) : { outcome: 'record-unwritable',
+          reason: restoreRecords(cx.storage).length >= MAX_RESTORE_RECORDS ? 'full' : 'storage' };
+      }
+      changed = true;
+      return await proveSteps(d, cx, step);
+    } finally {
+      if (changed) cx.restore = await restoreName(d.cli, original, cx.storage, cx.pk, startedAt, step);
+      else if (!dismissRestoreRecord(cx.storage, cx.pk, startedAt)) cx.restore = { recordRetained: true };
+    }
+  }
+
+  async function registerCode(d, cx, step) {
     // The code request and its reads share one REGISTER_WAIT_MS window.
     var end = cx.clock.now() + REGISTER_WAIT_MS;
     var issued;
@@ -452,21 +492,7 @@
       return reg === 'timeout' ? { outcome: 'code-unconfirmed' } : { outcome: 'code-refused', message: reg.error || AL().issueError({}) };
     }
     cx.tempName = tempName(issued, cx.pk);
-    // No rename without a record: a page closed mid-wait must leave the
-    // exact name on this device (review F4).
-    var startedAt = cx.clock.now();
-    var unstored = putRecord(cx.storage, { pubkey: cx.pk, originalName: original, startedAt: startedAt });
-    if (unstored) {
-      step('rename', 'failed');
-      var prior = unstored === 'pending' && restoreRecord(cx.storage, cx.pk);
-      return prior ? pendingResult(prior) : { outcome: 'record-unwritable', reason: unstored };
-    }
-    cx.originalName = original;
-    try {
-      return await proveSteps(d, cx, step);
-    } finally {
-      cx.restore = await restoreName(d.cli, original, cx.storage, cx.pk, startedAt, step);
-    }
+    return null;
   }
 
   // pendingResult: a record says the node may still carry a code from an
@@ -511,6 +537,13 @@
     var pk = String(d.node.pubkey).toLowerCase();
     var rec = restoreRecord(st, pk);
     if (!rec) { takePassword(d); return { outcome: 'nothing-to-restore' }; }
+    // Another tab can replace a record while the owner chooses a radio.
+    // Never set a different name from the one shown next to Restore now.
+    var expected = d.expectedRecord;
+    if (expected && (rec.startedAt !== expected.startedAt || rec.originalName !== expected.originalName)) {
+      takePassword(d);
+      return pendingResult(rec);
+    }
     var lines = ['set name ' + rec.originalName, 'advert'];
     var li = await loginStep(d, step, warn);
     if (li.result) {
@@ -518,6 +551,11 @@
       li.result.originalName = rec.originalName;
       li.result.restoreLines = lines;
       return li.result;
+    }
+    var current = restoreRecord(st, pk);
+    if (!current || current.startedAt !== rec.startedAt || current.originalName !== rec.originalName) {
+      await logoutStep(d.session, step);
+      return current ? pendingResult(current) : { outcome: 'nothing-to-restore' };
     }
     var back = await restoreName(d.cli, rec.originalName, st, pk, rec.startedAt, step);
     await logoutStep(d.session, step);
@@ -537,6 +575,21 @@
   function outcomeText(r) {
     var o = r && r.outcome;
     switch (o) {
+      case 'verified': return 'Verified owner. MeshView heard the signed advert.';
+      case 'not-heard': return 'MeshView did not confirm the advert in time. Check observer coverage or use the manual steps.';
+      case 'name-unread': return r.reason === 'unwritable-name' ? 'The CLI cannot put this name back. Nothing changed.' : 'Could not read the node’s exact name. Nothing changed. Try the manual steps.';
+      case 'name-has-code': return 'The last word of the name looks like a link code. Check the original name on the other device or link by hand. Nothing changed.';
+      case 'name-bad-chars': return 'The name contains characters the CLI cannot restore. Use the manual steps. Nothing changed.';
+      case 'code-refused': return (r.message || 'MeshView refused the link code.') + ' Nothing changed on the node.';
+      case 'code-unconfirmed': return 'MeshView did not confirm a code in time. Nothing changed on the node.';
+      case 'set-name-refused': return 'The node refused the temporary name. Try the manual steps.';
+      case 'set-name-failed': return 'The node did not confirm the temporary name. Check the name before trying again.';
+      case 'advert-failed': return 'The node did not confirm sending the advert. Check your account before trying again.';
+      case 'record-unwritable': return r.reason === 'full' ? 'Restore or dismiss an earlier name first. Nothing changed.' : 'This browser could not save the original name. Enable local storage or use the manual steps. Nothing changed.';
+      case 'restore-pending': return 'An earlier link still needs a name check. Restore it first.';
+      case 'restored': return 'The node confirmed its original name.';
+      case 'restore-failed': return 'Could not confirm the original name. Follow the recovery steps below.';
+      case 'nothing-to-restore': return 'The saved name is no longer here. Check the node before linking.';
       case 'linked': return 'Linked. You are an owner of this node by admin login (self-reported).';
       case 'empty-password':
       case 'default-password':
@@ -548,7 +601,9 @@
       case 'fail': return 'The node answered the login in a way this page does not understand. Use the steps by hand.';
       case 'guest': return 'Logged in as a guest: linking needs the node’s admin password.';
       case 'link-error': return 'You logged in as admin, but MeshView did not link the node: ' + (r.message || 'the request failed') + '.';
-      case 'link-refused': return 'You logged in as admin, but MeshView did not link the node' + (r.message ? ': ' + r.message : '') + '.';
+      case 'link-refused':
+        if (r.status) return r.status === 'expired' ? 'The code expired. Start again with a fresh code.' : 'MeshView refused the link. Check your account before trying again.';
+        return 'You logged in as admin, but MeshView did not link the node' + (r.message ? ': ' + r.message : '') + '.';
       case 'link-unconfirmed': return 'You logged in as admin. MeshView has not confirmed the link yet: reload the page in a moment.';
     }
     return 'The connection to your companion was lost' + (r && r.message ? ' (' + r.message + ')' : '') + '.';
@@ -646,28 +701,90 @@
 
   var running = null; // the panel of the run in progress: kept across redraws
 
+  // The result is local. In particular, drained messages never go through
+  // the account API. Show them even when a later step failed.
+  function showDrained(host, messages) {
+    if (!messages || !messages.length) return;
+    host.appendChild(el('p', 'acct-note', 'Messages collected from your companion (only on this screen)'));
+    var list = el('ul', 'acct-drained');
+    messages.forEach(function (m) {
+      var from = m.kind === 'contact' ? m.prefix : 'Channel ' + m.channel;
+      list.appendChild(el('li', '', from + ' · ' + (m.kind === 'channel-data' ? 'Data message' : m.text)));
+    });
+    host.appendChild(list);
+  }
+
+  function recoveryBox(sec, d, rec, lines, tempName) {
+    var box = el('div', 'acct-restore');
+    box.setAttribute('data-testid', 'account-restore');
+    sec.appendChild(box);
+    if (!rec) {
+      box.appendChild(el('strong', '', 'The name is back. The advert was not confirmed. Send this from the node’s admin console.'));
+    } else {
+      box.appendChild(el('strong', '', 'Check the name of ' + rec.pubkey.slice(0, 12) + '. It may still carry the link code' + (tempName ? ' (' + tempName + ')' : '') + '.'));
+      box.appendChild(el('p', 'acct-note', 'In the node’s admin console, send these lines one at a time.'));
+    }
+    lines.forEach(function (cmd) { AL().commandRow(box, cmd, 'account-restore-cmd'); });
+    if (rec) {
+      var kinds = support(root).kinds;
+      box.appendChild(el('p', 'acct-note', 'Saved name · ' + rec.originalName));
+      if (kinds.length && rec.startedAt !== -1) {
+        var form = el('form', 'acct-oneclick-form');
+        box.appendChild(form);
+        connectForm(form, kinds, 'acct-restore-' + rec.pubkey, 'account-restore-', 'Restore now over ', function (password, link) {
+          start(sec, d, { pubkey: rec.pubkey, name: rec.originalName }, password, link, rec);
+        });
+      }
+      var dismiss = el('button', 'btn btn-secondary', 'Name checked · Dismiss');
+      dismiss.type = 'button';
+      dismiss.addEventListener('click', function () {
+        if (dismissRestoreRecord(storageOf(), rec.pubkey, rec.startedAt)) d.refresh();
+        else dismiss.textContent = 'Could not remove the saved name. Try again.';
+      });
+      box.appendChild(dismiss);
+    }
+    return box;
+  }
+
+  // Keep the warning until a read-back or explicit dismissal. A matching
+  // server name may be an old advert from before the rename.
+  function showRecords(sec, d) {
+    var records = restoreRecords(storageOf());
+    records.forEach(function (rec) {
+      recoveryBox(sec, d, rec, ['set name ' + rec.originalName, 'advert']);
+    });
+    return records.length;
+  }
+
   // render adds the one-click section to host. d: { call, account,
   // myNodeKeys, refresh, waitApplied(id, onDone) }. Nothing is shown
   // without the transport module.
   function render(host, d) {
     var sup = support(root);
-    if (!sup.module) return;
+    if (!sup.module && !(d.verified && restoreRecords(storageOf()).length)) return;
     if (running) { host.appendChild(running); return; }
-    var sec = el('div', 'acct-oneclick');
+    var sec = el('div', d.verified ? 'acct-oneclick acct-verified' : 'acct-oneclick');
     sec.setAttribute('data-testid', 'account-oneclick');
     sec.appendChild(el('h3', 'acct-h3', 'Link with Bluetooth or USB'));
+    if (d.verified && showRecords(sec, d)) {
+      host.appendChild(sec);
+      return;
+    }
     if (!sup.kinds.length) {
       sec.appendChild(el('p', 'acct-muted', 'One-click linking needs Chrome, Edge or Brave with Bluetooth or USB. Use the steps below.'));
       host.appendChild(sec);
       return;
     }
-    var cands = candidates(d.account, d.myNodeKeys);
+    var cands = d.verified ? AL().linkable(d.account.myNodes, d.account.links, d.myNodeKeys) : candidates(d.account, d.myNodeKeys);
     if (!cands.length) {
       sec.appendChild(el('p', 'acct-muted', 'Add a repeater or room server you do not own yet to My nodes first, then link it here in one go.'));
       host.appendChild(sec);
       return;
     }
-    sec.appendChild(el('p', 'acct-note', 'Your browser logs in to the node as admin through your companion radio, logs out again, and links the node to your account. Nothing on the node is changed. MeshView cannot check the login, so this makes you an owner by admin login (self-reported); the steps below make you a verified owner. If your companion’s clock is behind, it is set to this computer’s time first, as the MeshCore app does. Close the MeshCore app on your phone first: a companion talks to one app at a time.'));
+    if (d.verified) {
+      sec.appendChild(el('p', 'acct-note', 'Open the MeshCore app first if messages are waiting, then close it. Linking reads the queue. Messages it collects appear only here.'));
+      sec.appendChild(el('p', 'acct-note', 'The node briefly adds a code to its name and sends a public advert. The name may be shortened and stays in history. After confirmation or a ' + waitSeconds(d.waitSeconds) + ' second wait, the page puts the exact name back and sends another advert. Keep this page open and the radio connected.'));
+    } else sec.appendChild(el('p', 'acct-note', 'Your browser logs in to the node as admin through your companion radio, logs out again, and links the node to your account. Nothing on the node is changed. MeshView cannot check the login, so this makes you an owner by admin login (self-reported); the steps below make you a verified owner. If your companion’s clock is behind, it is set to this computer’s time first, as the MeshCore app does. Close the MeshCore app on your phone first: a companion talks to one app at a time.'));
     var form = el('form', 'acct-oneclick-form');
     var nodeLab = el('label', 'acct-label', 'Node');
     var pick = el('select', 'acct-input');
@@ -681,17 +798,27 @@
     });
     form.appendChild(nodeLab);
     form.appendChild(pick);
-    var pw = passwordField('acct-oneclick-pw', 'account-oneclick-password');
+    sec.appendChild(form);
+    connectForm(form, sup.kinds, 'acct-oneclick-pw', 'account-oneclick-', d.verified ? 'Link and verify over ' : 'Link over ', function (password, link) {
+      var node = cands.filter(function (n) { return n.pubkey === pick.value; })[0];
+      if (!node) { closeLink(link); return; }
+      start(sec, d, node, password, link, false);
+    });
+    host.appendChild(sec);
+  }
+
+  function connectForm(form, kinds, id, testid, label, startRun) {
+    var pw = passwordField(id, testid + 'password');
     form.appendChild(pw.label);
     form.appendChild(pw.input);
     form.appendChild(pw.note);
     form.appendChild(pw.warn);
-    var conn = connectControls(form, sup.kinds, 'Link over ', 'account-oneclick-start-', 'btn btn-primary');
+    var conn = connectControls(form, kinds, label, testid + 'start-', 'btn btn-primary');
     // A refusal or a failed connect is about the password or the tap
     // before; a new password clears it.
     pw.input.addEventListener('input', function () { if (conn.line.getAttribute('data-kind') === 'error') setStatus(conn.line, '', 'info'); });
-    sec.appendChild(form);
-    onConnect(form, conn, sup.kinds, function () {
+    onConnect(form, conn, kinds, function () {
+      if (running) return false;
       // Checked before the picker opens: nothing reaches the companion.
       var refusal = NL().passwordRefusal(pw.input.value);
       if (!refusal) return true;
@@ -701,15 +828,13 @@
       showNow(conn.line);
       return false;
     }, function (link) {
-      var node = cands.filter(function (n) { return n.pubkey === pick.value; })[0];
-      if (!node) return false;
+      if (running || !form.isConnected) return false;
       var password = pw.input.value;
       pw.input.value = '';
       pw.warn.hidden = true;
-      start(sec, d, { pubkey: node.pubkey, name: node.name || '', role: String(node.role || '').toLowerCase() }, password, link);
+      startRun(password, link);
       return true;
     });
-    host.appendChild(sec);
   }
 
   // connectControls adds one submit button per transport and the line that
@@ -807,16 +932,70 @@
     return { label: label, input: input, note: note, warn: warn };
   }
 
+  // Wake Lock can be unavailable, denied, released by the OS or resolve
+  // after the run. The unload guard is independent of it.
+  function protectRun(sec) {
+    var lock = null, finished = false;
+    var hint = el('p', 'acct-muted', 'Keep the screen on.');
+    sec.appendChild(hint);
+    function leave(e) { e.preventDefault(); e.returnValue = ''; }
+    root.addEventListener('beforeunload', leave);
+    function release() { if (lock) Promise.resolve().then(function () { return lock.release(); }).catch(noop); }
+    Promise.resolve().then(function () {
+      return navigator.wakeLock.request('screen');
+    }).then(function (sentinel) {
+      lock = sentinel;
+      if (finished) { release(); return; }
+      lock.addEventListener('release', function () { if (!finished) hint.hidden = false; });
+      hint.hidden = !!lock && !lock.released;
+    }).catch(noop);
+    return function () {
+      finished = true;
+      root.removeEventListener('beforeunload', leave);
+      hint.remove();
+      release();
+    };
+  }
+
+  function linkApi(d) {
+    return {
+      issueCode: function (pk) { return d.call('POST', '/account/links', { pubkeys: [pk] }); },
+      linkStatus: function (id) { return d.call('GET', '/account/links/requests/' + encodeURIComponent(id)); },
+      linkAdminLogin: function (pk, perms, fwLevel) {
+        var body = { pubkey: pk, perms: perms };
+        if (fwLevel != null) body.fwLevel = fwLevel;
+        return d.call('POST', '/account/admin-login-links', body);
+      },
+      waitApplied: function (id) { return new Promise(function (resolve) { d.waitApplied(id, resolve); }); }
+    };
+  }
+
+  function offerFallback(actions, line, node, d, fallback) {
+    var b = el('button', 'btn btn-secondary', 'Link as admin login (self-reported) instead');
+    b.type = 'button';
+    b.setAttribute('data-testid', 'account-oneclick-fallback');
+    actions.appendChild(b);
+    b.addEventListener('click', function () {
+      b.disabled = true;
+      setStatus(line, 'Waiting for the admin login link…');
+      linkSelfReported({ api: linkApi(d), node: node }, fallback).then(function (r) {
+        setStatus(line, outcomeText(r), r.outcome === 'linked' ? 'success' : 'error');
+        b.remove();
+      }).catch(function () { setStatus(line, 'Check your account for the link.', 'warn'); });
+    });
+  }
+
   // start runs the flow with the progress list on a connected link.
-  function start(sec, d, node, password, link) {
+  function start(sec, d, node, password, link, restore) {
     sec.textContent = '';
     running = sec;
-    sec.appendChild(el('h3', 'acct-h3', 'Linking ' + (node.name || 'the node')));
+    sec.appendChild(el('h3', 'acct-h3', (restore ? 'Restoring ' : 'Linking ') + (node.name || 'the node')));
     var steps = el('ol', 'acct-oneclick-steps');
     steps.setAttribute('data-testid', 'account-oneclick-steps');
     steps.setAttribute('aria-live', 'polite');
     var rows = {};
-    STEPS.forEach(function (s) {
+    var plan = restore ? [VERIFIED_STEPS[0], VERIFIED_STEPS[5]] : d.verified ? VERIFIED_STEPS : STEPS;
+    plan.forEach(function (s) {
       var li = el('li', 'acct-oneclick-step');
       li.setAttribute('data-step', s[0]);
       li.setAttribute('data-state', 'pending');
@@ -854,45 +1033,58 @@
       p.setAttribute('data-testid', 'account-oneclick-long-pw');
       warnBox.appendChild(p);
     }
+    var unprotect = d.verified ? protectRun(sec) : noop;
     function done(result, kind) {
+      unprotect();
       running = null;
       setStatus(line, resultText(root, result, link && link.kind), kind);
+      var box;
+      if (result.recordRetained) warnBox.appendChild(el('p', 'acct-owner-warn', 'The saved name could not be removed from this browser. Check the name, then dismiss the warning.'));
+      if (result.restored && result.advertSent) warnBox.appendChild(el('p', 'acct-note', 'The node confirmed its original name and sent an advert.'));
+      if (result.restoreLines) {
+        var rec = result.restored ? null : restoreRecord(storageOf(), node.pubkey);
+        if (!result.restored && (!rec || rec.originalName !== result.originalName)) {
+          rec = { pubkey: node.pubkey, originalName: result.originalName, startedAt: -1 };
+        }
+        box = recoveryBox(sec, d, rec, result.restoreLines, result.tempName);
+      }
+      showDrained(sec, result.drained);
+      if (result.fallback && !(d.account.links || []).some(function (l) { return l.pubkey === node.pubkey; })) {
+        offerFallback(actions, line, node, d, result.fallback);
+      }
       var close = el('button', 'btn btn-secondary', 'Done');
       close.type = 'button';
       close.setAttribute('data-testid', 'account-oneclick-done');
       close.addEventListener('click', function () { d.refresh(); });
       actions.appendChild(close);
       showNow(actions);
-      showNow(line);
+      showNow(box || line);
     }
 
     setStatus(line, 'Working: keep this page open.', 'info');
-    Promise.resolve().then(function () {
-      var session = NL().createSession({ transport: link, pubkey: node.pubkey });
-      var deps = {
-        session: session,
-        api: {
-          linkAdminLogin: function (pk, perms, fwLevel) {
-            var body = { pubkey: pk, perms: perms };
-            if (fwLevel != null) body.fwLevel = fwLevel;
-            return d.call('POST', '/account/admin-login-links', body);
-          },
-          waitApplied: function (id) { return new Promise(function (resolve) { d.waitApplied(id, resolve); }); }
-        },
-        node: node, password: password,
-        onStep: onStep, onWarn: onWarn
-      };
-      password = null;
-      return runLink(deps).then(function (result) {
-        session.dispose();
-        return closeLink(link).then(function () {
-          done(result, result.outcome === 'linked' ? 'success' : result.outcome === 'link-unconfirmed' ? 'warn' : 'error');
-        });
-      });
-    }).catch(function (err) {
-      password = null;
-      closeLink(link);
-      done({ outcome: 'error', message: (err && err.message) || '' }, 'error');
+    Promise.resolve().then(async function () {
+      var session, cli;
+      try {
+        var opts = { transport: link, pubkey: node.pubkey };
+        session = NL().createSession(opts);
+        if (d.verified) cli = root.NodeCli.createChannel(opts);
+        var deps = { session: session, cli: cli, api: linkApi(d), node: node, password: password,
+          waitSeconds: d.waitSeconds, expectedRecord: restore, onStep: onStep, onWarn: onWarn,
+          onCountdown: function (seconds) { rows.wait.chip.textContent = seconds + ' s left'; } };
+        password = null;
+        return await (restore ? restoreNow : d.verified ? runVerifiedLink : runLink)(deps);
+      } finally {
+        password = null;
+        if (cli) cli.dispose();
+        if (session) session.dispose();
+        await closeLink(link);
+      }
+    }).then(function (result) {
+      var success = ['linked', 'verified', 'restored'].indexOf(result.outcome) >= 0;
+      done(result, success ? 'success' : result.outcome === 'link-unconfirmed' ? 'warn' : 'error');
+    }, function () {
+      var rec = d.verified && restoreRecord(storageOf(), node.pubkey);
+      done(rec ? pendingResult(rec) : { outcome: 'error' }, 'error');
     });
   }
 
@@ -901,6 +1093,7 @@
     runVerifiedLink: runVerifiedLink,
     restoreNow: restoreNow,
     linkSelfReported: linkSelfReported,
+    hasRecovery: function () { return restoreRecords(storageOf()).length > 0; },
     restoreRecords: restoreRecords,
     restoreRecord: restoreRecord,
     dismissRestoreRecord: dismissRestoreRecord,
