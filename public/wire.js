@@ -116,7 +116,7 @@
 
   function timeLabel(at, full) {
     var when = new Date(at);
-    return full ? when.toLocaleString() : when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return full ? when.toLocaleString() : when.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   }
 
   function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
@@ -160,13 +160,21 @@
     item.line = line;
   }
 
-  function patchList(v, lines, follow) {
-    var keep = new Set(lines.map(function (line) { return line.id; }));
+  // Keep only opaque IDs and geometry across failures. A removed anchor
+  // can fall back to the next surviving row without retaining any labels.
+  function readingPosition(v) {
     var top = v.scroller.getBoundingClientRect().top;
-    var anchor = follow ? null : v.visible.find(function (line) {
-      return keep.has(line.id) && v.rows.get(line.id).row.getBoundingClientRect().bottom > top;
+    return v.visible.map(function (line) {
+      var rect = v.rows.get(line.id).row.getBoundingClientRect();
+      return { id: line.id, offset: rect.bottom > top ? rect.top - top : null };
     });
-    var offset = anchor ? v.rows.get(anchor.id).row.getBoundingClientRect().top - top : 0;
+  }
+
+  function patchList(v, lines, follow, position) {
+    var keep = new Set(lines.map(function (line) { return line.id; }));
+    var anchor = follow || !lines.length ? null : (position || readingPosition(v)).find(function (line) {
+      return line.offset !== null && keep.has(line.id);
+    });
     var focused = document.activeElement;
     var hadFocus = v.list.contains(focused);
     v.rows.forEach(function (item, id) {
@@ -185,21 +193,24 @@
       (focused.isConnected ? focused : v.scroller).focus({ preventScroll: true });
     }
     if (follow) v.scroller.scrollTop = v.scroller.scrollHeight;
-    else if (anchor) v.scroller.scrollTop += v.rows.get(anchor.id).row.getBoundingClientRect().top - top - offset;
+    else if (anchor) v.scroller.scrollTop += v.rows.get(anchor.id).row.getBoundingClientRect().top - v.scroller.getBoundingClientRect().top - anchor.offset;
   }
 
   function draw(v, force) {
-    var scrolledAway = v.visible.length ? !isAtEnd(v) : v.holding;
+    var recovery = v.recovery;
+    v.recovery = null;
+    var previous = recovery ? recovery.position : v.visible;
+    var scrolledAway = recovery ? recovery.away : (v.visible.length ? !isAtEnd(v) : v.holding);
     var hold = !v.seedSnapshot && (v.paused || (!force && scrolledAway));
     v.seedSnapshot = false;
-    var next = splitSnapshot(v.visible, v.snapshot, hold);
-    var known = new Set(v.visible.map(function (line) { return line.id; }));
+    var next = splitSnapshot(previous, v.snapshot, hold);
+    var known = new Set(previous.map(function (line) { return line.id; }));
     var arriving = next.visible.filter(function (line) { return !known.has(line.id); });
     v.holding = hold && next.waiting.length > 0;
-    patchList(v, next.visible, !hold);
     if (!next.waiting.length && document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = !next.waiting.length || v.paused;
     if (next.waiting.length) setText(v.arrivals, next.waiting.length + (next.waiting.length === 1 ? ' new line' : ' new lines'));
+    patchList(v, next.visible, !hold, recovery && recovery.position);
     if (v.announce.checked && v.hasHistory && arriving.length) {
       v.announcement.textContent = arriving.slice(0, 5).map(function (line) { return line.text; }).join('. ') +
         (arriving.length > 5 ? '. And ' + (arriving.length - 5) + ' more new lines.' : '');
@@ -207,6 +218,7 @@
   }
 
   function clearLines(v) {
+    v.recovery = null;
     v.snapshot = [];
     patchList(v, [], false);
     if (document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
@@ -288,14 +300,16 @@
       seen.add(line.id);
       return true;
     });
-    draw(v, false);
-    v.hasHistory = true;
     v.truncated.hidden = page.truncated !== true;
     setStatus(v, v.snapshot.length ? '' : 'Nothing new in this window.', false, !v.snapshot.length && v.state.window === '24h');
+    draw(v, false);
+    v.hasHistory = true;
   }
 
   function fail(v, unreachable) {
+    var recovery = v.recovery || { position: readingPosition(v), away: v.visible.length ? !isAtEnd(v) : v.holding };
     clearLines(v);
+    v.recovery = recovery;
     v.scroller.classList.remove('wire-revalidating');
     setStatus(v, unreachable && v.lastContact ? 'No contact since ' + timeLabel(v.lastContact, true) + '.' :
       'Could not load MeshView Wire.', true);
@@ -409,7 +423,7 @@
       v.paused = !v.paused;
       pause.setAttribute('aria-pressed', String(v.paused));
       setText(pause, v.paused ? 'Resume' : 'Pause');
-      if (!v.paused) draw(v, true);
+      if (!v.paused && !v.recovery) draw(v, true);
       else v.arrivals.hidden = true;
     });
     pause.setAttribute('aria-pressed', 'false');
@@ -453,6 +467,8 @@
     app.replaceChildren(page);
 
     v.reconnect = function (event) {
+      // Reconnects can replay a backlog. Only announce live additions
+      // after the fresh snapshot, never the catch-up snapshot itself.
       v.hasHistory = false;
       load(v, event.type === 'online' ? 'online' : 'reconnect');
     };

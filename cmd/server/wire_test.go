@@ -186,6 +186,79 @@ func TestWireBackEpisodeDoesNotRestartAtWindowBoundary(t *testing.T) {
 	}
 }
 
+func TestWireNamelessReturnUsesArchivedNameForVisibility(t *testing.T) {
+	s := wireTestServer(t)
+	now := wireTestTime
+	s.cfg.HiddenNamePrefixes = []string{"Hidden"}
+	for i, name := range []string{"Hidden archive", "Visible archive"} {
+		wireNode(t, s, i+1, "", "repeater", now.Add(-40*wireDay), false)
+		wireChange(t, s, i+1, "resurrected", "", "", now.Add(-time.Hour))
+		if _, err := s.db.conn.Exec("INSERT INTO inactive_nodes(public_key,name) VALUES (?,?)", wireKey(i+1), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := wireResponse(t, s, now, "?kinds=back").Events
+	if len(got) != 1 || got[0].PublicKey != wireKey(2) || got[0].Name != "" {
+		t.Fatalf("only the visible key should return, without its archived name: %+v", got)
+	}
+}
+
+func TestWireWeekConsultsPreviousDay(t *testing.T) {
+	s := wireTestServer(t)
+	now := wireTestTime
+	edge := now.Add(-7 * wireDay)
+	wireNode(t, s, 1, "Returning", "repeater", now.Add(-40*wireDay), false)
+	wireChange(t, s, 1, "resurrected", "", "", edge.Add(-22*time.Hour))
+	wireChange(t, s, 1, "resurrected", "", "", edge.Add(time.Hour))
+	wireChange(t, s, 1, "resurrected", "", "", edge.Add(25*time.Hour))
+	got := wireResponse(t, s, now, "?kinds=back&window=7d").Events
+	if len(got) != 1 || !got[0].At.Equal(edge.Add(25*time.Hour)) {
+		t.Fatalf("only the next independent return should appear: %+v", got)
+	}
+}
+
+func TestWirePartialQuarterAndBigGroup(t *testing.T) {
+	s := wireTestServer(t)
+	now := wireTestTime.Add(3 * time.Minute)
+	edge := now.Add(-wireDay)
+	for i := 1; i <= 6; i++ {
+		wireNode(t, s, i, "Returning", "room", now.Add(-40*wireDay), false)
+		at := edge.Add(time.Duration(i) * time.Minute)
+		away := wireDay
+		if i == 3 {
+			away = 30 * wireDay
+		}
+		wireChange(t, s, i, "resurrected", at.Add(-away).Format(time.RFC3339), "", at)
+	}
+	got := wireResponse(t, s, now, "").Events
+	if len(got) != 1 || got[0].Count != 6 || !got[0].Big || !got[0].At.Equal(edge.Add(time.Minute)) {
+		t.Fatalf("partial quarter should start at its first visible return and include the big flag: %+v", got)
+	}
+	big := wireResponse(t, s, now, "?big=1").Events
+	if len(big) != 1 || big[0].PublicKey != wireKey(3) {
+		t.Fatalf("big filter should run before grouping: %+v", big)
+	}
+}
+
+func TestWireFutureEvents(t *testing.T) {
+	s := wireTestServer(t)
+	now := wireTestTime
+	wireNode(t, s, 1, "On time", "room", now, false)
+	wireNode(t, s, 2, "Future", "room", now.Add(time.Second), false)
+	// A future row must not enter the cache, even if the next request
+	// uses that same snapshot after the row's timestamp.
+	for _, at := range []time.Time{now, now.Add(2 * time.Second), now.Add(-time.Second)} {
+		got := wireResponse(t, s, at, "").Events
+		if at.Before(now) {
+			if len(got) != 0 {
+				t.Fatalf("a newer cached fact appeared after clock rollback: %+v", got)
+			}
+		} else if len(got) != 1 || got[0].PublicKey != wireKey(1) {
+			t.Fatalf("unexpected snapshot at %v: %+v", at, got)
+		}
+	}
+}
+
 func TestWireCurrentEligibilityOnCachedEvidence(t *testing.T) {
 	s := wireTestServer(t)
 	now := wireTestTime

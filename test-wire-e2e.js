@@ -168,6 +168,81 @@ async function desktop(browser) {
   await context.close();
 }
 
+async function recovery(browser, mobile, colorScheme) {
+  const viewport = mobile ? { width: 375, height: 560 } : { width: 1280, height: 800 };
+  const context = await browser.newContext({
+    viewport, isMobile: mobile, hasTouch: true, colorScheme, reducedMotion: 'reduce',
+    locale: 'en-GB', timezoneId: 'Europe/Copenhagen',
+  });
+  const page = await context.newPage();
+  const events = Array.from({ length: 60 }, (_, i) => story('row-' + i, 'Node ' + i,
+    { at: i < 59 ? '2026-01-01T22:59:00Z' : '2026-01-01T23:01:00Z' }));
+  const state = { on: true, dagi: true, events, queries: [] };
+  const base = await setup(page, state);
+  await page.goto(base + '/#/wire' + (mobile ? '?window=7d' : ''), { waitUntil: 'domcontentloaded' });
+  await waitText(page, '.wire-list', 'Node 59 heard');
+  const scroller = page.locator('.wire-scroll');
+  const list = page.locator('.wire-list');
+  const lines = page.locator('.wire-line');
+  const time = page.locator('.wire-line time');
+  await page.getByRole('option', { name: 'Aalborg' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('html').getAttribute('data-theme'), colorScheme);
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await time.nth(58).scrollIntoViewIfNeeded();
+  assert.match(await time.nth(58).innerText(), /1 Jan.*23:59/);
+  assert.match(await time.nth(59).innerText(), /2 Jan.*00:01/);
+  if (mobile) assert(await scroller.evaluate(el => el.clientHeight >= 225), 'leave space for news');
+  if (process.env.WIRE_SCREENSHOT_DIR) await page.screenshot({
+    path: path.join(process.env.WIRE_SCREENSHOT_DIR, 'wire-' + viewport.width + '-' + colorScheme + '.png'),
+  });
+
+  await page.getByLabel('Announce new lines').tap();
+  state.events = events.concat(story('backlog', 'Reconnect backlog'));
+  await refresh(page, state);
+  await waitText(page, '.wire-list', 'Reconnect backlog');
+  assert.equal(await page.locator('.wire-page [aria-live]').textContent(), '');
+  await page.getByRole('button', { name: 'Pause' }).tap();
+  await context.setOffline(true);
+  await waitText(page, '.wire-status', 'No contact since');
+  assert.equal(await lines.count(), 0);
+  // A second failure while offline must not overwrite the original position.
+  await page.getByRole('button', { name: 'Try again' }).tap();
+  let release;
+  state.hold = new Promise(resolve => { release = resolve; });
+  const retry = page.waitForRequest(r => r.url().includes('/api/wire?'));
+  await context.setOffline(false);
+  await retry;
+  assert.equal(await lines.count(), 0);
+  state.events = events.slice(1, -1).concat(story('row-59', 'Updated'), story('fresh', 'Arrival'));
+  release();
+  state.hold = null;
+  await page.waitForFunction(() => document.querySelector('.wire-status').textContent === '');
+  assert.equal(await lines.count(), 59);
+  assert.match(await list.innerText(), /Updated/);
+  assert.doesNotMatch(await list.textContent(), /Node 0 heard|Node 59 heard|Arrival/);
+  await page.getByRole('button', { name: 'Resume' }).tap();
+  await waitText(page, '.wire-list', 'Arrival');
+
+  // Losing a row above the viewport must not shift the line being read.
+  const offset = () => lines.getByText('Node 12 heard', { exact: false }).evaluate(el =>
+    el.getBoundingClientRect().top - el.closest('.wire-scroll').getBoundingClientRect().top);
+  await scroller.evaluate(el => { el.scrollTop = el.querySelectorAll('li')[11].offsetTop - el.querySelector('li').offsetTop + 4; });
+  const before = await offset();
+  state.fail = 'server';
+  await refresh(page, state);
+  await waitText(page, '.wire-status', 'Could not load');
+  assert.equal(await lines.count(), 0);
+  state.fail = null;
+  state.events = state.events.slice(1).concat(story('late', 'Waiting'));
+  await page.getByRole('button', { name: 'Try again' }).tap();
+  await page.waitForFunction(() => document.querySelector('.wire-status').textContent === '');
+  assert(Math.abs(await offset() - before) <= 1, 'restore reading position');
+  assert.doesNotMatch(await list.textContent(), /Node 1 heard|Waiting/);
+  await page.getByRole('button', { name: '1 new line' }).tap();
+  await waitText(page, '.wire-list', 'Waiting');
+  await context.close();
+}
+
 async function visibility(browser) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -289,6 +364,10 @@ async function off(browser) {
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
+    for (const scheme of ['light', 'dark']) {
+      await recovery(browser, true, scheme);
+      await recovery(browser, false, scheme);
+    }
     await mobile(browser);
     await desktop(browser);
     await visibility(browser);
