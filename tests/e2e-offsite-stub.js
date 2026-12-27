@@ -24,6 +24,8 @@
  *
  * The stub is the first route of each context, and Playwright tries routes
  * newest first: a route a suite adds later still wins for its own URLs.
+ * A release walk with --base also leaves that exact hostname alone: use
+ * installOffsiteStub({ base: url }) for this routing mode.
  *
  * installOffsiteStub({ httpCache: true }) is for a suite that checks the
  * browser's HTTP cache (a reload answered from cache or by a 304, one
@@ -46,23 +48,26 @@ function tileAnswer(route) {
 
 const stubbed = new WeakSet();
 
-async function stubOffsite(target) {
+async function stubOffsite(target, baseHost) {
   if (stubbed.has(target)) return;
   stubbed.add(target);
-  await target.route(OFFSITE, tileAnswer);
+  const pattern = baseHost ? url =>
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    !['localhost', '127.0.0.1', '[::1]', baseHost].includes(url.hostname) : OFFSITE;
+  await target.route(pattern, tileAnswer);
 }
 
-function wrapBrowser(browser) {
+function wrapBrowser(browser, baseHost) {
   const newContext = browser.newContext.bind(browser);
   const newPage = browser.newPage.bind(browser);
   browser.newContext = async (...args) => {
     const ctx = await newContext(...args);
-    await stubOffsite(ctx);
+    await stubOffsite(ctx, baseHost);
     return ctx;
   };
   browser.newPage = async (...args) => {
     const page = await newPage(...args);
-    await stubOffsite(page.context());
+    await stubOffsite(page.context(), baseHost);
     return page;
   };
   return browser;
@@ -78,6 +83,7 @@ const wrapped = new WeakSet();
 
 function installOffsiteStub(opts, playwright) {
   const httpCache = !!(opts && opts.httpCache);
+  const baseHost = opts && opts.base ? new URL(opts.base).hostname : null;
   let pw = playwright;
   if (!pw) {
     try { pw = require('playwright'); } catch (_) { return; } // suite skips on its own
@@ -94,10 +100,10 @@ function installOffsiteStub(opts, playwright) {
       type.launchPersistentContext = (dir, options) => launchPersistentContext(dir, withResolverRule(options));
       continue;
     }
-    type.launch = async (...args) => wrapBrowser(await launch(...args));
+    type.launch = async (...args) => wrapBrowser(await launch(...args), baseHost);
     type.launchPersistentContext = async (...args) => {
       const ctx = await launchPersistentContext(...args);
-      await stubOffsite(ctx);
+      await stubOffsite(ctx, baseHost);
       return ctx;
     };
   }

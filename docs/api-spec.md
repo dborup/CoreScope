@@ -3671,9 +3671,13 @@ apply.
   `name` is given only when every pair that the rule names, at all of the
   sender's receivers, names this one key, and those pairs' requests are
   at least `repeaterRequestStats.nameMinSharePercent` (default 50) percent
-  of the row's `requests`, exactly at the limit included; `0` drops this
-  condition. Below it the row has no `name`, and each pair in
-  `topReceivers` keeps its own `sender`; a pair beyond the five busiest
+  of the row's worst-case total, exactly at the limit included; `0` drops
+  this condition. The worst-case total adds to the row's `requests` all
+  requests without a retained pair at each receiver that heard its sender
+  prefix. The reported counts do not change, and an `incomplete` answer
+  does not by itself suppress the row's `name`. Below the limit the row
+  has no `name`; each pair in `topReceivers` keeps its own `sender` when
+  known. A pair beyond the five busiest
   is not listed here. Beyond its five busiest
   receivers a sender keeps at most 32 pairs that have a login and reach
   the naming rate; a sender with more gets no row `name` (its

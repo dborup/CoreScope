@@ -76,7 +76,7 @@ func clampMomentI(name string, v, def, lo, hi int, logf func(string, ...interfac
 // normalized returns m with defaults and clamps applied, logging each
 // clamp through logf (nil: silent).
 func (m MomentsConfig) normalized(logf func(string, ...interface{})) MomentsConfig {
-	m.BackOnlineHours = clampMomentF("backOnlineHours", m.BackOnlineHours, 24, 1, 720, logf)
+	m.BackOnlineHours = clampMomentF("backOnlineHours", m.BackOnlineHours, 96, 1, 720, logf)
 	m.RecordWindowHours = clampMomentF("recordWindowHours", m.RecordWindowHours, 24, 1, 168, logf)
 	m.RecordMinKm = clampMomentF("recordMinKm", m.RecordMinKm, 5, 0.1, 1000, logf)
 	m.BusyWindowMinutes = clampMomentI("busyWindowMinutes", m.BusyWindowMinutes, 10, 1, 1440, logf)
