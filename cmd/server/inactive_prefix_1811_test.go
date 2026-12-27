@@ -220,9 +220,9 @@ func TestBusiestSharesPrefixWithSilentNode1811(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := now.Add(-24 * time.Hour)
-	txs, recent := s.copyAreaTrafficTxs(from)
-	snap := buildAreaTraffic(areaTrafficInput{txs: txs, recent: recent, passedFrom: from, r: s.relayResolver(), dagi: &dagiMembershipSnapshot{idx: &dagiIndex{}}, builtAt: now})
-	got := fmt.Sprint(snap.passedOn.byPK[propKey("c3d4")], snap.passedOn.byPK[propKey("a1b2")])
+	txs, recent, relays := s.copyAreaTrafficTxs(from)
+	snap := buildAreaTraffic(areaTrafficInput{txs: txs, recent: recent, relays: relays, passedFrom: from, r: s.relayResolver(), dagi: &dagiMembershipSnapshot{idx: &dagiIndex{}}, builtAt: now})
+	got := fmt.Sprint(snap.passedOn.byPK[propKey("c3d4")].PassedOn, snap.passedOn.byPK[propKey("a1b2")].PassedOn)
 	if got != "3 2" {
 		t.Fatalf("passed on c3d4, a1b2 = %s, want 3 2", got)
 	}

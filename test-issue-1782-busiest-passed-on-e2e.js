@@ -125,6 +125,11 @@ async function main() {
       assert.deepEqual(seed, ['E2E Aarhus Busy One 4/4', 'E2E Aarhus Busy Two 3/4']);
       for (let i = 1; i < rows.length; i++) assert(rows[i - 1].passedOn >= rows[i].passedOn, JSON.stringify(rows));
       assert(rows.every((r) => r.passedOn > 0), 'a repeater with 0 passed on is listed');
+      for (const row of rows) {
+        assert(row.passedOn <= row.relayed, 'passed-on count exceeds relays for ' + row.name);
+        const detail = await getJSON('/api/nodes/' + row.publicKey);
+        assert.deepEqual(detail.node.area_relay_24h, { relayed: row.relayed, passedOn: row.passedOn });
+      }
       const d = await getJSON('/api/analytics/network-digest?kommune=' + KOMMUNE);
       assert.deepEqual(d.busiestRepeaters.repeaters, rows);
       assert.equal(!!d.busiestRepeaters.pending, false);

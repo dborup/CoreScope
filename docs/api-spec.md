@@ -786,7 +786,7 @@ with full keys was about 290 KB gzipped on the same set.
 
 Node detail page data.
 
-A visible repeater can include `node.area_relay_24h` when DAGI and node badges are enabled and both passes are available. `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. The 24-hour windows refresh separately. The existing `relay_count_24h` excludes adverts.
+A visible repeater can include `node.area_relay_24h` when DAGI and node badges are enabled and both passes are available. `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
 
 ### Path Parameters
 
@@ -3938,7 +3938,7 @@ other repeaters passed on in the last 24 hours. Both use the same Areas
 // dagi-area
 "busiestRepeaters": [        // at most 5
   { "publicKey": string, "name": string,
-    "relayed": 1531,         // distinct transmissions it relayed in the pass's 24 h (every resolved relay hop)
+    "relayed": 1531,         // distinct transmissions it relayed in the same 24 h as passedOn
     "passedOn": 1222 }       // #1782: of the last 24 h, packets another repeater passed on after it
 ],
 "busiestPending": true,      // #1782: only until the first traffic walk; the list is then []
@@ -3949,6 +3949,11 @@ other repeaters passed on in the last 24 hours. Both use the same Areas
 
 - **Order:** `passedOn`, then `relayed` (highest first), then name, then key.
   A repeater with `passedOn` 0 is not listed (#1782).
+- **`relayed`** counts each transmission once per repeater if the resolved
+  index names it or the traffic walk identifies it on a flood copy. This
+  includes adverts, final hops and one-byte hops resolved by the index.
+  The area-wide `row.relayed` still counts transmissions once per area
+  from the index at the area pass cutoff.
 - **`passedOn`** counts a packet when, on one of its flood copies, the
   repeater is named (a 2- or 3-byte hash that fits exactly one relay) and
   another hop comes after it. That hop counts when it cannot be named too.
@@ -3967,7 +3972,7 @@ other repeaters passed on in the last 24 hours. Both use the same Areas
 - **A lower bound:** only routes that reached an observer are seen. A
   repeater whose copies are heard by an observer at once can still be passed
   on by repeaters nobody heard.
-- **When:** the 15-minute traffic walk counts `passedOn` (the same walk as the
+- **When:** the 15-minute traffic walk counts both `relayed` and `passedOn` for each repeater (the same walk as the
   traffic in [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links)).
   Its 24 h can end up to 15 minutes before `windowTo`. The first walk runs
   as soon as the startup load (including the hot-startup background fill)
