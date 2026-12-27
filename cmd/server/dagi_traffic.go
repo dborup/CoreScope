@@ -405,7 +405,6 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 	passedAt := make([]int32, nNodes)
 	// place[i]: 0 not looked up, 1 placed (at[i], pos[i]), 2 unplaced,
 	// 3 withheld, 4 unplaced with a position (pos[i]): abroad.
-	seen := make([]bool, nNodes)
 	place := make([]uint8, nNodes)
 	at := make([][dagiLayerCount]int32, nNodes)
 	pos := make([]trafficPos, nNodes) // a placed repeater's position
@@ -437,6 +436,15 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			return trHopWithheld, idx
 		}
 		return trHopUnplaced, idx
+	}
+	// #1767: room evidence covers the whole store, including single-hop paths.
+	seen := make([]bool, nNodes)
+	markRelays := func(ids []int32) {
+		for _, idx := range ids {
+			if idx >= 0 {
+				seen[idx] = true
+			}
+		}
 	}
 	codeOf := func(l DagiLayer, f int32) string { return in.dagi.idx.layers[l].features[f].area.Code }
 
@@ -502,20 +510,15 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			for {
 				h, more := it.next()
 				if !more {
+					if !it.bad {
+						markRelays(ids)
+					}
 					break
 				}
 				c, idx := classify(h)
 				hops, ids = append(hops, c), append(ids, idx)
 			}
-			if it.bad {
-				continue
-			}
-			for _, idx := range ids {
-				if idx >= 0 && place[idx] != 3 {
-					seen[idx] = true
-				}
-			}
-			if len(hops) < 2 {
+			if it.bad || len(hops) < 2 {
 				continue
 			}
 			if recent {
@@ -605,15 +608,17 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			}
 		}
 	}
+	snap.rooms = make(map[string]bool)
+	for i, relayed := range seen {
+		if relayed && place[i] != 3 && areaRoomRole(in.r.nodes[i].Role) {
+			snap.rooms[in.r.pks[i]] = true
+		}
+	}
 	if in.r != nil {
 		snap.routes = routes.routes(in.r.pks, int32(defaultAreaLinkOpts().MinHeard))
 	}
 	snap.passedOn = &passedOnCounts{builtAt: snap.builtAt, from: in.passedFrom, byPK: map[string]int32{}}
-	snap.rooms = make(map[string]bool)
 	for i, n := range passed {
-		if seen[i] && areaRoomRole(in.r.nodes[i].Role) {
-			snap.rooms[in.r.pks[i]] = true
-		}
 		if n > 0 {
 			snap.passedOn.byPK[in.r.pks[i]] = n
 		}
