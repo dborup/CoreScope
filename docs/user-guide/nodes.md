@@ -78,6 +78,8 @@ A repeater can also have **badges** that say what it means for the mesh around i
 
 Badges follow the measured traffic and need no owner link. They change slowly: the holder of Busiest or Main hub keeps it until another repeater is clearly ahead. After a server restart, Busiest and Main hub stay away until the server has loaded all its packets and counted them once; they never come from part of the data. They sit right under the name, on the node page, in the side pane and in the panel that slides in; on a phone and in the side pane, tap them to read what they mean. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.
 
+When node previews are enabled, a shared repeater link shows the same badge labels in the preview image. A badge still waiting for its data is left out. A messaging app may keep an older preview.
+
 Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh; when **Copy URL** gives a link with a preview card, so does this one, as `/p?node=` and the first 8 characters of the key), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
 
 On a repeater or room server with no owner, the last line of the header, under a thin line, is **Is this your node? Claim it** (only when the site has accounts turned on). It opens the claim steps on your account page.

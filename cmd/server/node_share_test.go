@@ -347,7 +347,7 @@ func TestNodeShare_CompanionGetsTheSiteCard(t *testing.T) {
 // ── The tags ───────────────────────────────────────────────────────────────
 
 func TestNodeShare_Tags(t *testing.T) {
-	e := newNodeShareEnv(t, true, nil)
+	e := newNodeShareEnv(t, true, func(c *Config) { off := false; c.NodeBadges = &NodeBadgesConfig{Enabled: &off} })
 	e.setRelay(map[string]RepeaterRelayInfo{nsRepeater: {RelayCount24h: 1234, RelayCount1h: 56, EstAirtimePct24h: 2.34, EstAirtimePeakPct: 12.5}})
 	w := e.get("/p?node=" + nsRepeater)
 	if w.Code != 200 {
