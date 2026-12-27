@@ -193,6 +193,7 @@ type dagiAreaStats struct {
 	busiest []DagiAreaRepeater
 	// passedOn is the walk's counts the lists were ranked by (#1782); nil:
 	// none yet, the lists are empty (pending).
+	relayTotals   map[string]int // #1824: visible repeaters, including those outside the top five
 	passedOn      *passedOnCounts
 	blacklistGen  uint64
 	prefixGen     uint64
@@ -374,7 +375,9 @@ type dagiAreaBuilder struct {
 	from     time.Time // now - 24 h: hour 0 starts here
 	totals   DagiAreaTotals
 	busiest  []DagiAreaRepeater // national (#1042 M2)
-	passed   *passedOnCounts    // #1782; nil before the first walk
+
+	relayTotals map[string]int
+	passed      *passedOnCounts // #1782; nil before the first walk
 
 	listed map[*dagiAreaNode]bool  // #1030 M2: visible listed observers
 	snap   *dagiMembershipSnapshot // #1034: candidate positions
@@ -664,12 +667,17 @@ func (b *dagiAreaBuilder) finish() ([]dagiAreaCounts, []dagiAreaMember, [][]int3
 	var passed map[string]int32
 	if b.passed != nil {
 		passed = b.passed.byPK
+		b.relayTotals = make(map[string]int, len(b.relays))
 	}
 	for _, an := range b.relayBy {
 		if normalizeRole(an.n.Role) != "repeater" {
 			continue
 		}
-		p := passed[strings.ToLower(an.n.PublicKey)]
+		pk := strings.ToLower(an.n.PublicKey)
+		if b.relayTotals != nil {
+			b.relayTotals[pk] = b.relays[an]
+		}
+		p := passed[pk]
 		if p <= 0 {
 			continue
 		}
@@ -792,6 +800,7 @@ func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagi
 	st.lockHeld = time.Since(t0)
 	st.rows, st.members, st.bySlot = b.finish()
 	st.totals, st.busiest = b.totals, b.busiest
+	st.relayTotals = b.relayTotals
 	s.dagiHoldMu.Lock()
 	st.holders = s.nextKommuneHolders(st, loaded, forced)
 	s.dagiHoldMu.Unlock()
@@ -940,6 +949,31 @@ func (s *PacketStore) GetDagiAreaStats() *dagiAreaStats {
 		st, _ = rc.Load().(*dagiAreaStats)
 	}
 	return st
+}
+
+type nodeAreaRelay struct {
+	Relayed  int   `json:"relayed"`
+	PassedOn int32 `json:"passedOn"`
+}
+
+// Only read a published pass. GetDagiAreaStats may force a rebuild, which
+// belongs on the area page, never on a node detail request.
+func (s *Server) nodeAreaRelay(pk, name string) (nodeAreaRelay, bool) {
+	rc := s.store.recomputer(&s.store.recompDagiAreas)
+	if rc == nil || !s.cfg.NodeBadgesEnabled() {
+		return nodeAreaRelay{}, false
+	}
+	st, _ := rc.Load().(*dagiAreaStats)
+	if st == nil || st.passedOn == nil || st.idx == nil || st.idx != s.dagiIndex() ||
+		st.blacklistGen != s.cfg.BlacklistGeneration() || st.prefixGen != s.cfg.HiddenNamePrefixesGeneration() {
+		return nodeAreaRelay{}, false
+	}
+	pk = strings.ToLower(pk)
+	count, ok := st.relayTotals[pk]
+	if !ok || s.hiddenIdentities().hidesIdentity(pk, name) {
+		return nodeAreaRelay{}, false
+	}
+	return nodeAreaRelay{Relayed: count, PassedOn: st.passedOn.byPK[pk]}, true
 }
 
 // handleAnalyticsDagiArea serves GET /api/analytics/dagi-area?<one of

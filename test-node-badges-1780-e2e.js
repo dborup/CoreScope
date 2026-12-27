@@ -140,6 +140,13 @@ async function step(name, fn) {
       const tag = size.name + ' ' + theme;
       await step(tag + ': the node page shows each badge, its sentence and its link to the Areas tab', async () => {
         const { ctx, page, errors, badgeReqs } = await newCtx({ viewport: size.viewport, touch: size.touch, theme });
+        await page.route((u) => [B, C].includes(u.pathname.split('/').pop().toLowerCase()) && u.pathname.startsWith('/api/nodes/'), async (route) => {
+          const response = await route.fetch();
+          const json = await response.json();
+          json.node.area_relay_24h = { relayed: 4882, passedOn: json.node.public_key.toLowerCase() === B ? 812 : 0 };
+          await route.fulfill({ response, json });
+        });
+        const totals = () => page.locator('.node-full-card .node-area-relay').textContent({ timeout: 3000 });
         const slot = '.node-full-card [data-node-badges]:not([hidden])';
         const tap = (sel) => (size.touch ? tapWhenSettled(page, sel, { minHeight: 24 }) : page.click(sel));
         // The sentences: visible on a wide screen, one tap away on a phone.
@@ -182,12 +189,17 @@ async function step(name, fn) {
           const wB = await whys();
           assert.match(wB[0], /shortest routes go through this repeater than through any other in Aalborg \(bridge score 12\.3%\)/);
           assert.match(wB[1], /^812 of the packets it repeated in the last 24 hours were passed on by another repeater\./);
+          assert.match(await totals(), /Relayed 4,882 packets.*passing on 812/);
+          assert.ok(await noSideways(page));
           await shot(page, 'node-page-hub-busiest-' + size.name + '-' + theme);
 
           // C: no badge, no block.
           await page.evaluate((k) => { location.hash = '#/nodes/' + k; }, C);
           await page.waitForFunction((k) => !!document.querySelector('[data-node="' + k + '"] [data-node-badges], [data-node="' + k.toUpperCase() + '"] [data-node-badges]'), C, { timeout: 15000 });
           assert.strictEqual(await page.$$eval(slot, (s) => s.length), 0, 'no badge block for C');
+
+          assert.match(await totals(), /passing on 0.*Busiest.*observer/);
+          assert.ok(await noSideways(page));
 
           // D: long landsdel names wrap; the Areas link opens the tab.
           await page.evaluate((k) => { location.hash = '#/nodes/' + k; }, D);

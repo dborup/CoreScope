@@ -536,13 +536,22 @@
     return '<a href="#/packets/' + encodeURIComponent(hash) + '" class="ch-analyze-link">View example packet →</a>';
   }
 
+  // #1824: both counts come from the published Areas pass. Its traffic
+  // walk refreshes separately, so avoid implying an exact subset.
+  function renderAreaRelay(n) {
+    const a = n.area_relay_24h;
+    if (n.role !== 'repeater' || !a || !Number.isSafeInteger(a.relayed) || !Number.isSafeInteger(a.passedOn)) return '';
+    const packets = a.relayed === 1 ? 'packet' : 'packets';
+    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}. “Busiest” counts only these packets and excludes one-byte paths. We only see routes that reach an observer, so the real number can be higher.</p>`;
+  }
+
   function renderRelayActivity(n) {
     let html = n.last_relayed ? renderNodeTimestampHtml(n.last_relayed) + ' ' : '';
     html += n.last_relayed && n.relay_active
       ? '<span style="color:var(--status-green-text);font-size:11px">actively relaying</span>'
       : '<span style="color:var(--text-muted);font-size:11px">no recent confirmed relay</span>';
     if (n.relay_count_1h != null || n.relay_count_24h != null) {
-      html += ` <span style="color:var(--text-muted);font-size:11px;margin-left:4px">(${n.relay_count_1h || 0} relays/hr, ${n.relay_count_24h || 0} relays/24h)</span>`;
+      html += ` <span style="color:var(--text-muted);font-size:11px;margin-left:4px">(${n.relay_count_1h || 0} relays/hr, ${n.relay_count_24h || 0} relays/24h${n.area_relay_24h ? ', excluding adverts' : ''})</span>`;
     }
     return html;
   }
@@ -714,6 +723,7 @@
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${parts.dupBadge}</div>
           ${renderOwnerHeader(n)}
           <div class="node-badges-slot" data-node-badges hidden></div>
+          ${renderAreaRelay(n)}
           ${parts.dupSection}
           <div class="node-replacement-slot"></div>
           <div class="node-detail-chips" style="margin:4px 0 6px">${renderNodeBadges(n, parts.roleColor)}</div>
@@ -736,6 +746,7 @@
   function renderPaneTop(n, roleColor, dupBadge) {
     return `<div class="node-detail-name">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
         <div class="node-badges-slot" data-node-badges hidden></div>
+          ${renderAreaRelay(n)}
         <div class="node-detail-role">${renderNodeBadges(n, roleColor)}
           <button class="btn-primary node-action-chip node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}" style="margin-left:8px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
           <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
