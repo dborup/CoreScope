@@ -44,10 +44,12 @@ const (
 	StatusUnknown       = "unknown"
 )
 
-// IsObserverStatus reports whether s is a status an observer may report.
+// IsObserverStatus reports whether s is a status an observer may report:
+// a packet command's, or StatusStarted, a Scout's answer to an update
+// message.
 func IsObserverStatus(s string) bool {
 	switch s {
-	case StatusSent, StatusDropped, StatusFailed, StatusUnknown:
+	case StatusSent, StatusDropped, StatusFailed, StatusUnknown, StatusStarted:
 		return true
 	}
 	return false
@@ -122,6 +124,10 @@ type DownlinkStatus struct {
 	// CLI (phase 2): the slot's filter also passes TXT_MSG, so a CLI reply
 	// can come up. Left out means false.
 	CLI bool `json:"cli"`
+	// Update (Scout, on MeshView's connection only): the observer would act
+	// on an update message now. The object may then come with state "off",
+	// sent only for this. Left out means false.
+	Update bool `json:"update"`
 }
 
 // Valid reports whether the object has the contract's shape: a known

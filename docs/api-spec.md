@@ -5172,6 +5172,7 @@ When the site configures media milestones, the optional `growth.events` field co
   "growth": { "events": [ { "date": "YYYY-MM-DD", "label": string, "url": string } ] }, // omitted without valid milestones; url optional
   "channelSuggestions": true,            // omitted unless meshguideChatsPath is set
   "gatewayTelemetry":   true,            // omitted unless the gateway's background telemetry is on
+  "gatewayUpdates":     true,            // omitted unless gateway.enabled and gateway.updates.enabled: a site admin's node page reads a Scout's update state only then
   "automaticSenders":   true,            // omitted unless automaticSenders.enabled
   "customizer": {
     "disabledTabs":       string[],      // default: []

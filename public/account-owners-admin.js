@@ -4,7 +4,9 @@
 // The administrator's view of node owners: #/tools/node-owners[?filter=…],
 // its Summary section: #/tools/node-owners?view=summary (#1114 M3), and,
 // while the gateway collects repeater telemetry, its Telemetry section:
-// #/tools/node-owners?view=telemetry (drawn by telemetry-admin.js).
+// #/tools/node-owners?view=telemetry (drawn by telemetry-admin.js), and
+// its Scout updates section, where the operator asks a Scout to update:
+// #/tools/node-owners?view=updates[&request=<id>] (gateway-update-admin.js).
 // Every account link to a repeater or room server with the account id, the
 // display name and the full companion key (owner decision 12), the tier and
 // how it was made, the proof advert, and the open objections with their
@@ -51,10 +53,15 @@
     return 'active';
   }
   // parseView is the section of a hash: summary (?view=summary), telemetry
-  // (?view=telemetry) or links.
+  // (?view=telemetry), updates (?view=updates) or links.
   function parseView(hash) {
-    var m = /[?&]view=(summary|telemetry)(&|$)/.exec(String(hash || ''));
+    var m = /[?&]view=(summary|telemetry|updates)(&|$)/.exec(String(hash || ''));
     return m ? m[1] : 'links';
+  }
+  // parseRequest is the update request a hash names (&request=<id>), "".
+  function parseRequest(hash) {
+    var m = /[?&]request=([0-9a-f]{32})(&|$)/.exec(String(hash || ''));
+    return m ? m[1] : '';
   }
   // changeText describes one recent change of the summary.
   function changeText(c) {
@@ -94,7 +101,7 @@
   }
 
   var session = root.MCAdminKey ? root.MCAdminKey.create() : null;
-  var view = null; // { container, filter, next, poller, telemetry }
+  var view = null; // { container, filter, next, poller, telemetry, updates }
 
   function init(container) {
     destroy();
@@ -131,6 +138,7 @@
   function destroy() {
     if (view && view.poller) view.poller.cancel();
     if (view && view.telemetry) view.telemetry.cancel();
+    if (view && view.updates) view.updates.cancel();
     view = null;
   }
 
@@ -147,6 +155,8 @@
     body.textContent = '';
     if (view.telemetry) view.telemetry.cancel();
     view.telemetry = null;
+    if (view.updates) view.updates.cancel();
+    view.updates = null;
     if (!session || !session.has()) {
       var form = el('form', 'ac-key-form');
       form.noValidate = true;
@@ -180,6 +190,7 @@
     // telemetry-admin.js polls with antenna-claims.js's poller.
     var canTelemetry = !!(root.TelemetryAdmin && root.AntennaClaims);
     var telemetry = view.view === 'telemetry' && canTelemetry;
+    var updates = view.view === 'updates' && !!root.GatewayUpdateAdmin;
     function sectionTab(name, label) {
       var b = button(label, 'btn btn-secondary ac-filter', { 'data-view': name, 'aria-pressed': String(view.view === name),
         'data-testid': 'owners-admin-' + name + '-tab' });
@@ -194,6 +205,9 @@
     // Only while the server collects telemetry (/api/config/client), or
     // when a link asks for it.
     if (canTelemetry && (root.MC_GATEWAY_TELEMETRY === true || telemetry)) sectionTab('telemetry', 'Telemetry');
+    // Always, for the operator: the section says when the gateway or
+    // updates are off on this server.
+    if (root.GatewayUpdateAdmin) sectionTab('updates', 'Scout updates');
     FILTERS.forEach(function (f) {
       var b = button(f[1], 'btn btn-secondary ac-filter', { 'data-filter': f[0], 'aria-pressed': String(view.view === 'links' && view.filter === f[0]) });
       b.addEventListener('click', function () { showFilter(f[0]); });
@@ -203,6 +217,7 @@
     var refresh = button('Refresh');
     refresh.addEventListener('click', function () {
       if (view.telemetry) view.telemetry.load();
+      else if (view.updates) view.updates.load();
       else if (view.view === 'summary') loadSummary();
       else load(false);
     });
@@ -238,7 +253,24 @@
       });
       return;
     }
-    if (view.view === 'telemetry') view.view = 'links';
+    if (updates) {
+      var ubox = el('div', 'owners-updates gw-upd');
+      ubox.id = 'ownersAdminUpdates';
+      ubox.setAttribute('data-testid', 'owners-admin-updates');
+      body.appendChild(ubox);
+      var uv = view;
+      view.updates = root.GatewayUpdateAdmin.render(ubox, {
+        session: session,
+        isAlive: function () { return view === uv && uv.view === 'updates' && ubox.isConnected; },
+        onAuthError: onError,
+        setStatus: setStatus,
+        fmt: fmt,
+        requestID: parseRequest(root.location.hash),
+        onRequest: function (id) { history.replaceState(null, '', '#/tools/node-owners?view=updates&request=' + id); }
+      });
+      return;
+    }
+    if (view.view === 'telemetry' || view.view === 'updates') view.view = 'links';
     var list = el('ul', 'ac-list');
     list.id = 'ownersAdminList';
     list.setAttribute('data-testid', 'owners-admin-list');
@@ -485,6 +517,6 @@
     return { label: keys.length === 1 ? 'Companion key' : 'Companion keys', text: keys.join(', ') };
   }
 
-  root.AccountOwnersAdmin = { filterQuery: filterQuery, parseFilter: parseFilter, linkSummary: linkSummary, parseView: parseView,
+  root.AccountOwnersAdmin = { filterQuery: filterQuery, parseFilter: parseFilter, linkSummary: linkSummary, parseView: parseView, parseRequest: parseRequest,
     changeText: changeText, photosHeading: photosHeading, companionKeys: companionKeys };
 })(typeof window !== 'undefined' ? window : this);
