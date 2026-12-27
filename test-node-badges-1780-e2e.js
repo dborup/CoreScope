@@ -147,7 +147,7 @@ async function step(name, fn) {
           json.node.area_relay_24h = { relayed: 4882, passedOn: json.node.public_key.toLowerCase() === B ? 812 : 0 };
           await route.fulfill({ response, json });
         });
-        const totals = () => page.locator('.node-full-card .node-area-relay').textContent({ timeout: 3000 });
+        const totals = () => page.locator('#node-stats .node-area-relay').textContent({ timeout: 3000 });
         const slot = '.node-full-card [data-node-badges]:not([hidden])';
         const tap = (sel) => (size.touch ? tapWhenSettled(page, sel, { minHeight: 24 }) : page.click(sel));
         // The sentences: visible on a wide screen, one tap away on a phone.
