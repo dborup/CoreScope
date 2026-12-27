@@ -318,15 +318,18 @@
    *  fresh answer, else when the answer lands, if slot is still in the
    *  page then. A card not in the page yet (My Mesh builds it off the
    *  document) is drawn at once. */
-  function fill(slot, pubkey, kind) {
+  function fill(slot, pubkey, kind, reopen) {
     if (!slot) return;
     var draw = function (badges, late) {
       if ((late && !slot.isConnected) || !badges || !badges.length) return;
-      slot.replaceChildren((DRAW[kind] || listEl)(slot.ownerDocument, badges));
+      var content = (DRAW[kind] || listEl)(slot.ownerDocument, badges);
+      if (kind === 'fold' && reopen) content.open = true;
+      slot.replaceChildren(content);
       slot.hidden = false;
     };
     var now = peek(pubkey);
     if (now) { draw(now); return; }
+    if (reopen) slot.setAttribute('data-reopen-badges', '');
     load().then(function () { draw(peek(pubkey), true); });
   }
 

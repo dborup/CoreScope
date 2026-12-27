@@ -242,6 +242,8 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     const N = load(() => new Promise(r => { resolve = r; }));
     const doc = fakeDoc();
     const inPage = doc.createElement('div'); inPage.hidden = true; doc.body.appendChild(inPage);
+    const reopened = doc.createElement('div'); reopened.hidden = true; doc.body.appendChild(reopened);
+    N.fill(reopened, 'aa', 'fold', true);
     const gone = doc.createElement('div'); gone.hidden = true;
     N.fill(inPage, 'AA', 'list');
     N.fill(gone, 'aa', 'list');
@@ -250,6 +252,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     await N.load();
     await tick();
     assert.strictEqual(inPage.hidden, false);
+    assert.strictEqual(reopened.children[0].open, true, 'a late badge answer restores the open fold');
     assert.strictEqual(all(inPage, n => n.className === 'node-badges-item').length, 2);
     assert.strictEqual(gone.hidden, true, 'a slot that left the page stays untouched');
     // Once loaded, a new slot (a card built off the document) fills at once.
@@ -272,7 +275,8 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.strictEqual((nodes.match(/data-node-badges hidden/g) || []).length, 3);
     assert.strictEqual((nodes.match(/fillRepeaterBadges\(body, n\)/g) || []).length, 1, 'the full page');
     // The slide-over and the side pane are narrow on a wide screen too: they always fold.
-    assert.strictEqual((nodes.match(/fillRepeaterBadges\((body|panel), n, true\)/g) || []).length, 2, 'slide-over and side pane');
+    assert.strictEqual((nodes.match(/fillRepeaterBadges\(body, n, true\)/g) || []).length, 1, 'slide-over');
+    assert.strictEqual((nodes.match(/fillRepeaterBadges\(panel, n, true, badgesOpen\)/g) || []).length, 1, 'side pane');
     assert.match(nodes, /matchMedia\('\(max-width: 767px\)'\)/);
     assert.match(nodes, /narrow \? 'fold' : 'list'/);
     const init = nodes.slice(nodes.indexOf('function init(app, routeParam)'), nodes.indexOf('function init(app, routeParam)') + 1200);
