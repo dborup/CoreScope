@@ -139,6 +139,7 @@
     var list = cuts || [];
     var known = list.filter(function (c) { return c && c.power && c.power !== 'unknown'; }).length;
     var of = list.length === 1 ? ' of 1 repeater' : ' of the ' + plural(list.length, 'repeater', 'repeaters');
+    if (list.some(function (c) { return c && c.repeater && c.repeater.room; })) of = ' of ' + plural(list.length, 'relay', 'relays');
     return 'Power source known for ' + fmtInt(known) + of + ' listed.';
   }
 

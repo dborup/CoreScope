@@ -826,7 +826,7 @@ func TestNodeBadgesBusiestCurrentName(t *testing.T) {
 	if nbBadges(buildNodeBadges(in), a) == nil {
 		t.Fatal("no badge to drop")
 	}
-	in.names = map[string]string{a: "zzHidden now"}
+	in.nodes = map[string]*nodeInfo{a: {Name: "zzHidden now", Role: "repeater"}}
 	if got := nbBadges(buildNodeBadges(in), a); got != nil {
 		t.Errorf("a holder renamed into a hidden prefix keeps %+v", got)
 	}

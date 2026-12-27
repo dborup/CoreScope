@@ -195,8 +195,9 @@ type nodeBadgeInput struct {
 	links *areaLinksSnapshot // nil: no graph built yet
 	areas *dagiAreaStats     // nil: no pass yet
 	hubs  map[string]hubHolder
-	// names are the current names by lower-case key; nil: the builds' own.
-	names map[string]string
+	// Current node list by lower-case key. Synthetic tests may supply
+	// only the ranking snapshots. The endpoint always supplies the list.
+	nodes map[string]*nodeInfo
 	// hidden is the current rule (blacklist, hidden keys, hidden prefixes);
 	// nil: nothing hidden. name may be "" where the build has none.
 	hidden func(pubkey, name string) bool
@@ -204,8 +205,8 @@ type nodeBadgeInput struct {
 
 // currentName is pk's name now, else fallback (the name a build saw).
 func (in nodeBadgeInput) currentName(pk, fallback string) string {
-	if n, ok := in.names[pk]; ok {
-		return n
+	if n := in.nodes[pk]; n != nil {
+		return n.Name
 	}
 	return fallback
 }
@@ -243,6 +244,14 @@ func buildNodeBadges(in nodeBadgeInput) NodeBadgesResponse {
 	}
 	byKey := map[string]*NodeBadgeEntry{}
 	for _, kb := range all {
+		// Check after ranking so a stale holder never promotes a runner-up.
+		// Any of the independent snapshots may predate a role change.
+		if in.nodes != nil {
+			n := in.nodes[kb.pk]
+			if n == nil || normalizeRole(n.Role) != "repeater" {
+				continue
+			}
+		}
 		e := byKey[kb.pk]
 		if e == nil {
 			e = &NodeBadgeEntry{Pubkey: kb.pk}
@@ -269,7 +278,7 @@ func linkBadges(in nodeBadgeInput) []keyedBadge {
 	for rank, l := range [...]DagiLayer{DagiRegion, DagiLandsdel} {
 		for _, p := range in.links.layers[l].resp.Pairs {
 			t := p.Traffic
-			if t == nil || t.Packets < nodeBadgeLinkMinPackets || t.BusiestWithheld || t.Busiest == nil {
+			if t == nil || t.Packets < nodeBadgeLinkMinPackets || t.BusiestWithheld || t.Busiest == nil || t.Busiest.Room {
 				continue // a withheld busiest: no badge for the pair, never the second one
 			}
 			pk := strings.ToLower(t.Busiest.Pubkey)
@@ -322,7 +331,7 @@ func dependBadges(in nodeBadgeInput) []keyedBadge {
 	var out []keyedBadge
 	for _, u := range cp.order[run.start:run.end] {
 		n := cp.cutOffCount(u)
-		if n < nodeBadgeMinCutOff || !g.placed(u) {
+		if n < nodeBadgeMinCutOff || !g.placed(u) || g.room[u] {
 			continue // none abroad (#1813)
 		}
 		pk := cp.keys[u]
@@ -635,10 +644,7 @@ func (s *Server) nodeBadgesJSON() []byte {
 		return nodeListHidden(cfg, pk, name) || hidden.hidesIdentity(pk, name)
 	}}
 	nodes, _ := s.store.getCachedNodesAndPM()
-	in.names = make(map[string]string, len(nodes))
-	for i := range nodes {
-		in.names[strings.ToLower(nodes[i].PublicKey)] = nodes[i].Name
-	}
+	in.nodes = dagiNodesByKey(nodes)
 	// The hub is stepped here, lazily: on the first request after an
 	// input changed, not on every change. Repeating a step on the same
 	// inputs changes nothing, but states no request saw in between are

@@ -3804,14 +3804,23 @@ visible and show a badge only for `state: "lifted"`. Documented in OpenAPI
 ## GET /api/analytics/dagi-links
 
 Radio links between the Danish administrative areas (DAGI) of one layer: which
-areas have a repeater in one that hears a repeater in the other. Built from the
+areas have a relay in one that hears a relay in the other. Built from the
 neighbour graph each time the graph is rebuilt; read-only. `404` while DAGI is
 off.
 
-A link counts only between two repeaters in the node list, both resolved to one
+A relay is a repeater or a room server (`room` includes `room_server`) seen
+as an unambiguous flood hop in the current store window. Only rooms need
+this extra proof. The 15-minute traffic walk names the hop using the same
+resolver as the relay lists. A single-hop path qualifies, an advert alone
+does not. Unproven rooms fall in `totals.nonRepeater`. The optional
+`room: true` on a named relay identifies a room. Pairs and isolated areas
+report `rooms` separately from `repeaters` (zero omitted). The existing
+`traffic.repeaters` field counts all crossing relays, including hidden ones.
+
+A link counts only between two relays in the node list, both resolved to one
 key (an ambiguous hop prefix is never guessed), both with their own position in
 a kommune (estimated positions are not used), heard at least `rules.minHeard`
-times and at most `rules.maxKm` apart. `heard` is how often the two repeaters
+times and at most `rules.maxKm` apart. `heard` is how often the two relays
 were heard hearing each other (mostly from adverts), not the packets carried
 across the link. Hidden identities are left out and counted in
 `totals.withheld`.
@@ -3831,7 +3840,7 @@ across the link. Hidden identities are left out and counted in
   "area": { "code": string, "name": string },   // only with area=
   "builtAt": "2026-12-25T05:00:03Z",            // when the graph was built
   "hours": 0,                                   // the store window; 0 = unlimited
-  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater"] },
+  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater", "room"] },
   "totals": {                // every graph edge in exactly one bucket, whole network also with area=
     "links": 158, "placed": 12, "ambiguous": 28, "withheld": 0,
     "nonRepeater": 41, "belowMinHeard": 71, "unpositioned": 0,
@@ -3846,7 +3855,7 @@ across the link. Hidden identities are left out and counted in
       "links": 3, "heard": 140,
       "repeaters": 4,        // distinct repeaters on the pair's links
       "busiest": { "pubkey": string, "name": string, "area": { "code": string, "name": string } },
-      "topShare": 0.6,       // the busiest repeater's share of heard, 0..1
+      "topShare": 0.6,       // the busiest relay's share of heard, 0..1
       "top": [               // at most 5, by heard; from is in a
         { "from": { "pubkey": string, "name": string, "area": {…} },
           "to":   { "pubkey": string, "name": string, "area": {…} },
@@ -3871,14 +3880,22 @@ across the link. Hidden identities are left out and counted in
 
 ## GET /api/analytics/dagi-links/cuts
 
-Single points of failure per area: the repeaters whose removal cuts at least
+The optional fields `rooms` and `mainRooms` count placed room servers in
+the graph and its largest network. Area entries include `rooms` and
+`separateRooms`. Separate networks and their area entries include `rooms`.
+All omit zero. The existing `cuts[].repeater` field identifies the relay
+and includes `room: true` for a room. Rooms can connect components and
+be cuts. Only placed repeaters determine component and piece sizes, the
+cut threshold and the affected counts.
+
+Single points of failure per area: the relays whose removal cuts at least
 `rules.minCutOff` of the area's repeaters off the largest radio network, and
 the separate networks. It uses the placed links of
 [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links) with the same rules
 and the same parameters (`layer`, `area`), and the routes in the packets
-(#1813): two repeaters next to each other in the path of at least
+(#1813): two relays next to each other in the path of at least
 `rules.minHeard` flood packets, both placed and at most `rules.maxKm` apart. The
-15-minute traffic walk counts them. Repeaters abroad with a position are in the
+15-minute traffic walk counts them. Relays abroad with a position are in the
 network too, as a way around; no count includes them, and a critical one has an
 empty `area`. After a restart the answer is `pending`, with
 nothing listed, until the graph and that walk cover every packet in memory. A link that is heard less often,
@@ -3892,7 +3909,7 @@ longer, unplaced, hidden or not seen may still be a second path.
   "area": { "code": string, "name": string },   // only with area=
   "builtAt": "2026-12-25T05:00:03Z",
   "hours": 0,
-  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater"], "minCutOff": 3 },
+  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater", "room"], "minCutOff": 3 },
   "totals": { /* as dagi-links */ },
   "repeaters": 120,          // repeaters with a placed link
   "mainRepeaters": 110,      // of them in the largest network

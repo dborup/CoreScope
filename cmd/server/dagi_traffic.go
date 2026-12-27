@@ -79,7 +79,6 @@ import (
 	"math"
 	"runtime/debug"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -183,6 +182,7 @@ type passedOnCounts struct {
 
 // areaTrafficRep is a repeater's count on one pair. pk is lower-case.
 type areaTrafficRep struct {
+	room    bool
 	pk      string
 	name    string
 	at      [dagiLayerCount]int32
@@ -201,6 +201,9 @@ type areaTrafficPair struct {
 
 // areaTrafficSnapshot is one walk; never changed after.
 type areaTrafficSnapshot struct {
+	// #1767: room keys resolved in at least one valid flood path in this
+	// walk's store window. Rebuilt from scratch, including single-hop paths.
+	rooms    map[string]bool
 	idx      *dagiIndex
 	builtAt  time.Time
 	hours    int
@@ -434,6 +437,15 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 		}
 		return trHopUnplaced, idx
 	}
+	// #1767: room evidence covers the whole store, including single-hop paths.
+	seen := make([]bool, nNodes)
+	markRelays := func(ids []int32) {
+		for _, idx := range ids {
+			if idx >= 0 {
+				seen[idx] = true
+			}
+		}
+	}
 	codeOf := func(l DagiLayer, f int32) string { return in.dagi.idx.layers[l].features[f].area.Code }
 
 	var (
@@ -498,6 +510,9 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			for {
 				h, more := it.next()
 				if !more {
+					if !it.bad {
+						markRelays(ids)
+					}
 					break
 				}
 				c, idx := classify(h)
@@ -593,6 +608,12 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			}
 		}
 	}
+	snap.rooms = make(map[string]bool)
+	for i, relayed := range seen {
+		if relayed && place[i] != 3 && areaRoomRole(in.r.nodes[i].Role) {
+			snap.rooms[in.r.pks[i]] = true
+		}
+	}
 	if in.r != nil {
 		snap.routes = routes.routes(in.r.pks, int32(defaultAreaLinkOpts().MinHeard))
 	}
@@ -628,7 +649,7 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 				break
 			}
 			rp := &reps[rid]
-			out.top = append(out.top, areaTrafficRep{pk: in.r.pks[rp.node], name: in.r.nodes[rp.node].Name, at: at[rp.node], packets: rp.packets, sole: rp.sole})
+			out.top = append(out.top, areaTrafficRep{room: snap.rooms[in.r.pks[rp.node]], pk: in.r.pks[rp.node], name: in.r.nodes[rp.node].Name, at: at[rp.node], packets: rp.packets, sole: rp.sole})
 		}
 		snap.layers[p.layer] = append(snap.layers[p.layer], out)
 	}
@@ -687,19 +708,23 @@ func (t *areaTrafficSnapshot) pairsFor(l DagiLayer, idx *dagiIndex) map[[2]int32
 }
 
 // trafficJSON is p's traffic as served: hidden repeaters counted, never
-// named. hidden may be nil; name gives a repeater's current name.
-func (p *areaTrafficPair) trafficJSON(feats []dagiFeature, l DagiLayer, hidden func(pk, name string) bool, name func(pk, fallback string) string) *AreaTraffic {
+// named. Prefer the current identity. A departed carrier retains its walk
+// label for historical traffic, but cannot earn a badge.
+func (p *areaTrafficPair) trafficJSON(feats []dagiFeature, l DagiLayer, hidden func(pk, name string) bool, nodes map[string]*nodeInfo) *AreaTraffic {
 	out := &AreaTraffic{Packets: p.packets, AToB: p.ab, BToA: p.ba, Repeaters: p.repeaters, Top: make([]AreaTrafficCarrier, 0, len(p.top))}
 	for i, r := range p.top {
 		c := AreaTrafficCarrier{Packets: r.packets}
 		if p.packets > 0 {
 			c.SoleShare = math.Round(float64(r.sole)/float64(p.packets)*1000) / 1000
 		}
-		nm := name(r.pk, r.name)
+		nm, room := r.name, r.room
+		if n := nodes[r.pk]; n != nil {
+			nm, room = n.Name, areaRoomRole(n.Role)
+		}
 		if hidden != nil && hidden(r.pk, nm) {
 			c.Hidden = true
 		} else {
-			c.Node = &AreaLinkNode{Pubkey: r.pk, Name: nm, Area: feats[r.at[l]].area}
+			c.Node = &AreaLinkNode{Room: room, Pubkey: r.pk, Name: nm, Area: feats[r.at[l]].area}
 		}
 		if i == 0 {
 			out.Busiest, out.BusiestWithheld, out.BusiestPackets, out.BusiestSoleShare = c.Node, c.Hidden, r.packets, c.SoleShare
@@ -862,7 +887,7 @@ type areaTrafficMerge struct {
 	t      *areaTrafficSnapshot
 	idx    *dagiIndex
 	hidden func(pk, name string) bool
-	names  map[string]string // lower-case key -> current name
+	nodes  map[string]*nodeInfo
 }
 
 func newAreaTrafficMerge(in areaLinkInput) *areaTrafficMerge {
@@ -871,18 +896,8 @@ func newAreaTrafficMerge(in areaLinkInput) *areaTrafficMerge {
 		return m
 	}
 	m.t = in.traffic
-	m.names = make(map[string]string, len(in.nodes))
-	for i := range in.nodes {
-		m.names[strings.ToLower(in.nodes[i].PublicKey)] = in.nodes[i].Name
-	}
+	m.nodes = dagiNodesByKey(in.nodes)
 	return m
-}
-
-func (m *areaTrafficMerge) name(pk, fallback string) string {
-	if n, ok := m.names[pk]; ok {
-		return n
-	}
-	return fallback
 }
 
 // merge sets resp's traffic at layer l and re-sorts resp.Pairs (links,
@@ -901,7 +916,7 @@ func (m *areaTrafficMerge) merge(resp *AreaLinksResponse, l DagiLayer) {
 		k := [2]int32{byCode[p.A.Code], byCode[p.B.Code]}
 		seen[k] = true
 		if tp := byPair[k]; tp != nil {
-			p.Traffic = tp.trafficJSON(feats, l, m.hidden, m.name)
+			p.Traffic = tp.trafficJSON(feats, l, m.hidden, m.nodes)
 		} else {
 			p.Traffic = emptyTraffic()
 			tt.PairsLinksOnly++
@@ -914,7 +929,7 @@ func (m *areaTrafficMerge) merge(resp *AreaLinksResponse, l DagiLayer) {
 		}
 		tt.PairsTrafficOnly++
 		resp.Pairs = append(resp.Pairs, AreaLinkPair{A: feats[tp.a].area, B: feats[tp.b].area, Top: []AreaLinkEdge{},
-			Traffic: tp.trafficJSON(feats, l, m.hidden, m.name)})
+			Traffic: tp.trafficJSON(feats, l, m.hidden, m.nodes)})
 	}
 	// Always: the layer's sort ran before the traffic was known, so its
 	// packets tie-break saw 0 everywhere.
