@@ -185,13 +185,28 @@ const SOURCES = {
     await check('1280x800: theme change and a tab round trip redraw without a new request', async (page, calls) => {
       await coldOpen(page);
       const before = JSON.stringify([calls.what.length, calls.who.length, calls.nodes.length, calls.observers.length]);
-      const accent = () => page.evaluate(() => getComputedStyle(document.querySelector('.air-an-bar')).backgroundColor);
-      const light = await accent();
+      // --accent is one colour in both themes; the packet bar (--text-muted)
+      // and the part's background (--card-bg) change with the theme.
+      const colours = () => page.evaluate(() => {
+        const v = name => { const d = document.createElement('div'); d.style.background = 'var(' + name + ')'; document.body.appendChild(d); const c = getComputedStyle(d).backgroundColor; d.remove(); return c; };
+        return {
+          packets: getComputedStyle(document.querySelector('.air-an-bar-packets')).backgroundColor,
+          part: getComputedStyle(document.querySelector('.air-an-part')).backgroundColor,
+          muted: v('--text-muted'), card: v('--card-bg'),
+        };
+      });
+      const light = await colours();
+      assert.equal(light.packets, light.muted);
+      assert.equal(light.part, light.card);
       await page.locator('#darkModeToggle').click();
       await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark');
       await page.waitForTimeout(700);
       assert.equal(await page.locator('.air-an-part').count(), 3, 'still drawn');
-      assert.notEqual(await accent(), light, 'the bar follows the theme');
+      const dark = await colours();
+      assert.equal(dark.packets, dark.muted, 'the packet bar follows the theme');
+      assert.equal(dark.part, dark.card, 'the part follows the theme');
+      assert.notEqual(dark.packets, light.packets, 'the packet bar changed colour');
+      assert.notEqual(dark.part, light.part, 'the part changed colour');
       await page.locator('#analyticsTabs [data-tab="requests"]').click();
       await page.waitForSelector('.req-an-table');
       await page.locator('#analyticsTabs [data-tab="airtime"]').click();
@@ -199,17 +214,23 @@ const SOURCES = {
       assert.equal(JSON.stringify([calls.what.length, calls.who.length, calls.nodes.length, calls.observers.length]), before, 'cached answers reused');
     });
 
+    // The share fails until the test lets it through: on a cold open
+    // Overview asks first and keeps its own fallback, then Airtime asks.
+    let whatFails = true;
     await check('375x560: a failing source shows Retry while the other parts stand', async (page, calls) => {
       await coldOpen(page);
+      const failed = calls.what.length;
+      assert(failed >= 1, 'the share was asked for');
       const what = page.locator('[data-part="what"]');
       assert.match(await what.locator('.air-an-error').innerText(), /Could not load the airtime share/);
       assert.equal(await page.locator('[data-part="who"] table').count(), 2, 'Who stands');
       assert.equal(await page.locator('[data-part="where"] table').count(), 1, 'Where stands');
+      whatFails = false;
       await tap(page, '[data-part="what"] .air-an-retry');
       await page.waitForSelector('[data-part="what"] table');
-      assert.equal(calls.what.length, 2);
+      assert.equal(calls.what.length, failed + 1, 'Retry asks once more');
       assert.equal(calls.who.length, 1, 'Retry asks only its own source');
-    }, { width: 375, height: 560, routes: { what: (route, n) => n === 1 ? route.fulfill({ status: 500, json: { error: 'x' } }) : route.continue() } });
+    }, { width: 375, height: 560, routes: { what: route => whatFails ? route.fulfill({ status: 500, json: { error: 'x' } }) : route.continue() } });
 
     for (const [status, words] of [[404, 'Request statistics are switched off on this server.'], [503, 'The request statistics are not ready yet. Try again in a minute.']]) {
       await check(`request statistics ${status}: one plain line, the other parts stand`, async (page, calls) => {
