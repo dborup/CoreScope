@@ -2872,7 +2872,7 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .advert-info a { color: var(--link-color); }
 
 /* === Traces Page === */
-.traces-page { padding: 16px; max-width: var(--trace-max-width, 95vw); margin: 0 auto; }
+.traces-page { padding: 16px 16px calc(16px + var(--bottom-nav-reserve, 0px)); max-width: var(--trace-max-width, 95vw); margin: 0 auto; } /* #1845 */
 .trace-search {
   display: flex; gap: 8px; margin-bottom: 20px;
 }
@@ -6249,7 +6249,6 @@ th.sort-active { color: var(--accent, #60a5fa); }
 .clock-filter-btn { font-size: 12px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--card-bg, #fff); color: var(--text); cursor: pointer; margin-right: 4px; }
 
 /* === Path Inspector (issue #944) === */
-.path-inspector-page { padding: 16px; max-width: 900px; margin: 0 auto; }
 .path-inspector-input-row { display: flex; gap: 8px; margin-bottom: 12px; }
 .path-inspector-input-row .input { flex: 1; }
 .path-inspector-error { color: var(--status-red, #ef4444); font-size: 13px; margin-bottom: 8px; }
@@ -6293,6 +6292,13 @@ th.sort-active { color: var(--accent, #60a5fa); }
 
 /* Tools landing page */
 .tools-landing { padding: 24px 24px calc(24px + var(--bottom-nav-reserve, 0px)); max-width: 600px; } /* #1474 */
+/* #1845: the header of every page under Tools, with the distances the
+   Badges page set (#1834): 8 px under the heading leaves room for its focus
+   frame, 16 px under the block. A heading with no help text gets the 16 px
+   too: its margin collapses into the block's. */
+.tools-header { margin-bottom: 16px; }
+.tools-header h2 { margin: 0 0 8px; }
+.tools-header .help-text { margin: 0; }
 /* auto-fill collapses to 1 column on narrow viewports with no media query
    needed -- each card gets at least 260px, as many columns as fit above that. */
 /* No align-items override -- grid's default "stretch" makes every card in
@@ -6300,7 +6306,7 @@ th.sort-active { color: var(--accent, #60a5fa); }
    look bigger than their neighbors. */
 .tools-menu { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
 .tools-section { margin-top: 24px; }
-.tools-section:first-of-type { margin-top: 16px; }
+.tools-header + .tools-section { margin-top: 0; }
 .tools-section-title { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
 .tools-card { display: block; padding: 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--card-bg); color: var(--text); text-decoration: none; transition: border-color 0.2s; }
 .tools-card[hidden] { display: none; }
@@ -10153,9 +10159,6 @@ a.node-badge { min-height: 24px; }
    it" is a responsibility, not a prize: its row and filter get the warning
    colour (border and icon; the text stays --text). */
 .badges-page { max-width: 1100px; min-width: 0; }
-.badges-header { margin-bottom: 16px; }
-.badges-header h2 { margin: 0 0 8px; }
-.badges-header .help-text { margin: 0; }
 .badges-controls { display: flex; flex-direction: column; gap: 10px; margin: 0 0 4px; }
 .badges-controls[hidden] { display: none; }
 .badges-filters { display: flex; flex-wrap: wrap; gap: 8px; }

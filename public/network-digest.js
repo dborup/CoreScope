@@ -118,9 +118,11 @@
 
     container.innerHTML =
       '<div class="tools-landing network-digest-page" style="max-width:1100px">' +
-        '<h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Network Digest</h2>' +
-        '<p class="help-text">What happened lately, at a glance -- built on top of ' +
-          '<a href="#/tools/new-nodes">New Nodes</a> and <a href="#/tools/node-changes">Node Changes</a>.</p>' +
+        '<div class="tools-header">' +
+          '<h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Network Digest</h2>' +
+          '<p class="help-text">What happened lately, at a glance -- built on top of ' +
+            '<a href="#/tools/new-nodes">New Nodes</a> and <a href="#/tools/node-changes">Node Changes</a>.</p>' +
+        '</div>' +
         '<div class="network-digest-filters">' +
           '<div id="network-digest-window-tabs" class="network-digest-tabs">' + windowTabsHtml() + '</div>' +
           '<div id="network-digest-origin-tabs" class="network-digest-tabs">' + originTabsHtml() + '</div>' +

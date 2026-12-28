@@ -200,8 +200,8 @@ async function step(name, fn) {
           // The header: the heading's focus frame (2 px at 2 px) clears the
           // intro, and the block has room below it.
           const head = await page.evaluate(() => {
-            const h = document.querySelector('.badges-header h2').getBoundingClientRect();
-            const p = document.querySelector('.badges-header .help-text').getBoundingClientRect();
+            const h = document.querySelector('.tools-header h2').getBoundingClientRect();
+            const p = document.querySelector('.tools-header .help-text').getBoundingClientRect();
             const c = document.querySelector('.badges-controls').getBoundingClientRect();
             return { underHeading: p.top - h.bottom, underHeader: c.top - p.bottom };
           });
