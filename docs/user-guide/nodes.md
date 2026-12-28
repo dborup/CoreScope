@@ -80,6 +80,8 @@ The line below the badges also appears on repeaters without a badge. **Relayed**
 
 Badges follow the measured traffic and need no owner link. After a server restart, Key relay and Main hub appear once the server has loaded all its packets and counted them. They sit right under the name, on the node page, in the side pane and in the panel that slides in; on a phone and in the side pane, tap them to read what they mean. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.
 
+When node previews are enabled, the preview image for a shared repeater link shows the same badge labels as the node page, such as **Key relay in Aalborg**. A badge still waiting for its data is left out. A messaging app may keep an older preview.
+
 Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh; when **Copy URL** gives a link with a preview card, so does this one, as `/p?node=` and the first 8 characters of the key), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
 
 On a repeater or room server with no owner, the last line of the header, under a thin line, is **Is this your node? Claim it** (only when the site has accounts turned on). It opens the claim steps on your account page.

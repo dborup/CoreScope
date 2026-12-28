@@ -15,6 +15,8 @@ import (
 // Every optional value is a pointer or a zero time: absent drops its
 // clause, it is never drawn as 0.
 type NodeCardInput struct {
+	// Badges are the node page labels in display order, at most four.
+	Badges []string
 	// PubKey is the node's public key in hex. Only its first 8 characters
 	// are ever drawn, in the fallback title when the name is hidden or
 	// cannot be drawn ("Node 3f2a91c0"); the full key is in the link.

@@ -604,6 +604,7 @@ type nodeBadgesCache struct {
 	gen    visibilityGen
 	epoch  uint64
 	json   []byte
+	labels map[string][]string // #1780 M2, same ordered badges as json
 }
 
 func (c *nodeBadgesCache) same(o *nodeBadgesCache) bool {
@@ -631,13 +632,19 @@ func (s *Server) nodeBadgesJSON() []byte {
 	if key.areas != nil && key.areas.idx != idx {
 		key.areas = nil
 	}
+	return s.badgeAnswer(key, hidden).json
+}
+
+// Both consumers publish the same answer, including the hub hold step.
+func (s *Server) badgeAnswer(key *nodeBadgesCache, hidden *hiddenPredicate) *nodeBadgesCache {
+	idx := s.dagiIndex()
 	if c := s.nodeBadgesSnap.Load(); c.same(key) {
-		return c.json
+		return c
 	}
 	s.nodeBadgesMu.Lock()
 	defer s.nodeBadgesMu.Unlock()
 	if c := s.nodeBadgesSnap.Load(); c.same(key) {
-		return c.json
+		return c
 	}
 	cfg := s.cfg
 	in := nodeBadgeInput{links: key.links, areas: key.areas, hidden: func(pk, name string) bool {
@@ -654,9 +661,14 @@ func (s *Server) nodeBadgesJSON() []byte {
 		s.hubHolders = stepHubHolders(s.hubHolders, hubCandidates(nodes, key.dagi, *key.scores))
 		in.hubs = s.hubHolders
 	}
-	key.json = encodeJSONBytes(buildNodeBadges(in))
+	answer := buildNodeBadges(in)
+	key.json = encodeJSONBytes(answer)
+	key.labels = make(map[string][]string, len(answer.Nodes))
+	for _, entry := range answer.Nodes {
+		key.labels[entry.Pubkey] = cardBadgeLabels(entry.Badges)
+	}
 	s.nodeBadgesSnap.Store(key)
-	return key.json
+	return key
 }
 
 // handleAnalyticsNodeBadges serves GET /api/analytics/node-badges: every
