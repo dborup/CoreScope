@@ -136,7 +136,7 @@ async function verifyBadgeRequests(browser, firstAnswer) {
   try {
     const card = page.locator(`${CARD}[data-key="${keys[59]}"]`);
     const find = page.locator(FIND), sort = page.locator(SORT);
-    const badge = card.locator('.node-badge-label').filter({ hasText: 'Busiest in Test area' });
+    const badge = card.locator('.node-badge-label').filter({ hasText: 'Key relay in Test area' });
     const count = () => calls.filter((p) => p === BADGES).length;
     const cachedBadgeCount = () => page.evaluate((k) => NodeBadges.peek(k)?.length, keys[59]);
     assert.equal(await card.count(), 0, 'a repeater with a badge is outside the first page');
