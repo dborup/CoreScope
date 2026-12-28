@@ -34,6 +34,7 @@ func regionsObservedFixture(t testing.TB) (*Server, time.Time, string) {
 
 func seedRegionRelaySnapshot(t testing.TB, srv *Server, now time.Time, key string) {
 	t.Helper()
+	sampleScopeSupport(t, srv.db, "#scope0", "#scope1", "#scope2", "#start", "#end", "#before", "#future")
 	pt, rt := 5, routeTypeFlood
 	for i, d := range []time.Duration{30 * time.Minute, 12 * time.Hour, 72 * time.Hour} {
 		tx := &StoreTx{ID: i + 1, FirstSeen: now.Add(-d).Format(time.RFC3339Nano), PayloadType: &pt, RouteType: &rt,

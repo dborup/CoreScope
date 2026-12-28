@@ -12,6 +12,13 @@ At start, the server and the ingestor each log one line naming the top-level key
 | `apiKey` | — | Secret key for admin API endpoints (POST/PUT routes) |
 | `dbPath` | — | Path to SQLite database file (optional, defaults to `meshcore.db`) |
 
+## MeshView Wire
+
+`wire.enabled` is off by default. To show [MeshView Wire](getting-started.md#meshview-wire)
+under **Tools**, add `"wire": { "enabled": true }` at the top level of
+`config.json` and restart the server. Use this exact spelling. Wire reads
+existing node history. The municipality filter appears only with DAGI data.
+
 ## MQTT
 
 ```json

@@ -157,6 +157,8 @@ type ListLimitsConfig struct {
 
 // Config mirrors the Node.js config.json structure (read-only fields).
 type Config struct {
+	WireEnabled bool `json:"-"` // exact-case wire.enabled, default off
+
 	Port       int               `json:"port"`
 	APIKey     string            `json:"apiKey"`
 	DBPath     string            `json:"dbPath"`
@@ -843,6 +845,7 @@ type RetentionConfig struct {
 	NodeDays     int `json:"nodeDays"`
 	ObserverDays int `json:"observerDays"`
 	PacketDays   int `json:"packetDays"`
+	ChannelDays  int `json:"channelDays"`
 	MetricsDays  int `json:"metricsDays"`
 }
 
@@ -1350,6 +1353,7 @@ func (c *Config) migrateDeprecatedConfig() {
 // right after the decode.
 func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.keys = keys
+	c.WireEnabled = keys.On("wire", "enabled")
 	// The whole document already decoded, so an exact member decodes too.
 	c.Map, c.Tiles = nil, nil
 	for _, b := range []struct {

@@ -148,6 +148,7 @@ async function main() {
     async function myMeshCopy(page, phone) {
       await page.goto(BASE + '/#/home');
       const card = '#myNodesGrid .my-node-card[data-key="' + REPEATER + '"]';
+      if (phone) await press(page, card + ' .mm-compact-toggle', true);
       await page.waitForSelector(card + ' .mnc-reach > summary', { timeout: 20000 });
       await page.waitForFunction(() => window.MC_SHARE_CFG !== undefined, null, { timeout: 15000 });
       await press(page, card + ' .mnc-reach > summary', phone);
