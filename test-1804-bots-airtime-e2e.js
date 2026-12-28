@@ -60,7 +60,8 @@ const flat = s => s.replace(/\s+/g, ' ');
   let passed = 0;
   async function check(name, run, opts = {}) {
     const { width = 1280, height = 800 } = opts;
-    const answer = opts.answer || sample;
+    // st.answer is what the route answers; a check may change it and refresh.
+    const st = { answer: opts.answer || sample };
     const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: width <= 640, timezoneId: 'UTC' });
     const errors = [];
     await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/i, route => route.abort());
@@ -70,7 +71,7 @@ const flat = s => s.replace(/\s+/g, ' ');
       body.automaticSenders = true;
       await route.fulfill({ response: res, json: body });
     });
-    await ctx.route(url => url.pathname === '/api/analytics/automatic-senders', route => route.fulfill({ json: answer }));
+    await ctx.route(url => url.pathname === '/api/analytics/automatic-senders', route => route.fulfill({ json: st.answer }));
     await ctx.addInitScript(() => {
       ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
     });
@@ -78,7 +79,7 @@ const flat = s => s.replace(/\s+/g, ' ');
     page.on('pageerror', e => errors.push(e.message));
     page.setDefaultTimeout(10000);
     try {
-      await run(page);
+      await run(page, st);
       assert.deepEqual(errors, [], 'page errors');
       passed++;
       console.log('  ✓ ' + name);
@@ -150,6 +151,29 @@ const flat = s => s.replace(/\s+/g, ' ');
         if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1804-m3-${width}-detail.png`), fullPage: true });
       }, { width, height });
     }
+
+    // PR 1846 N1 holds for the share charts too: they are updated in place,
+    // so an open Numbers table stays open and its summary keeps the focus.
+    await check('1280x800 a refresh keeps the share charts\' Numbers tables open and the focus on a summary', async (page, st) => {
+      await openTab(page);
+      for (const cls of ['as-chart-share', 'as-chart-airshare']) {
+        await page.locator(`.as-overview .${cls} summary`).click();
+        await page.waitForFunction(c => document.querySelector(`.as-overview .${c} .as-nums`).open, cls);
+      }
+      await page.locator('.as-overview .as-chart-airshare summary').focus();
+      const changed = JSON.parse(JSON.stringify(sample));
+      Object.assign(changed.totals.perDay[6], { listed: 380, listedRelayAirtimeMs: 1200000 });
+      st.answer = changed;
+      assert.equal(await page.evaluate(() => window.AnalyticsAutomaticSenders.refresh()), true);
+      const after = await page.evaluate(() => {
+        const q = c => document.querySelector(`.as-overview .${c}`);
+        const td = c => [...q(c).querySelectorAll('.as-nums td')].map(e => e.textContent);
+        return { open: [q('as-chart-share').querySelector('.as-nums').open, q('as-chart-airshare').querySelector('.as-nums').open],
+          focused: document.activeElement === q('as-chart-airshare').querySelector('summary'),
+          share: td('as-chart-share')[6], air: td('as-chart-airshare')[6] };
+      });
+      assert.deepEqual(after, { open: [true, true], focused: true, share: '32 % (380 of 1,200)', air: '50 % (20 min of 40 min)' });
+    });
 
     await check('375x560 an older server: the message share only, one transmission each, said in the help text', async (page) => {
       await openTab(page);

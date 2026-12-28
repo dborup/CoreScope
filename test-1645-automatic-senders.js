@@ -1168,6 +1168,24 @@ test('#1804 M3 render: an older server shows the message share and one transmiss
   const facts = st.el.byClass('as-detail')[0].byClass('as-facts').map(p => p.textContent).join(' | ');
   assert.ok(/289 s of airtime/.test(facts) && !/repeats/.test(facts), facts);
 });
+// The share charts are kept and updated in place like the other overview
+// charts (makeChart, PR 1846 N1), so an open Numbers table stays open.
+testSerial('#1804 M3 refresh: the share charts are updated in place, the airtime share leaves with an older answer', async () => {
+  const st = await renderReply(RELAY);
+  const chart = cls => st.el.byClass('as-overview')[0].byClass(cls)[0];
+  const msg = chart('as-chart-share'), air = chart('as-chart-airshare');
+  const perDay = RELAY.totals.perDay.map((x, i) => i === 6 ? Object.assign({}, x, { listed: 400, listedRelayAirtimeMs: 1200000 }) : x);
+  st.data = Object.assign({}, RELAY, { totals: Object.assign({}, RELAY.totals, { perDay }) });
+  await AS.refresh();
+  assert.ok(chart('as-chart-share') === msg && chart('as-chart-airshare') === air, 'the same chart elements');
+  eq(msg.byClass('as-nums')[0].byTag('td')[6].textContent, '33 % (400 of 1,206)');
+  eq(air.byClass('as-nums')[0].byTag('td')[6].textContent, '50 % (20 min of 40 min)');
+  eq(air.byClass('as-scale')[0].textContent, 'Highest: 50 %');
+  st.data = REPLY; // an older server: no repeat airtime
+  await AS.refresh();
+  eq(st.el.byClass('as-overview')[0].byClass('as-chart-airshare').length, 0);
+  assert.ok(chart('as-chart-share') === msg, 'the message share stays');
+});
 testSerial('#1804 M3 refresh: a changed repeat airtime redraws the row', async () => {
   const st = await renderReply(RELAY);
   const before = rowByKey(st.el, 'n|Echo One');
