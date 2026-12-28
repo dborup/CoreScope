@@ -10,7 +10,7 @@ The Analytics page (**Mesh Analytics**) has charts and tables about the whole me
 
 ## The tabs
 
-A visitor sees **27 tabs**. Two more, **Owners** and **Bots**, appear only when the site has turned them on: Owners with owner accounts, Bots with `automaticSenders.enabled`. The tabs are in this order:
+A visitor sees **28 tabs**. Two more, **Owners** and **Bots**, appear only when the site has turned them on: Owners with owner accounts, Bots with `automaticSenders.enabled`. The tabs are in this order:
 
 | Tab | What it covers | Link name (`tab=`) |
 |---|---|---|
@@ -25,6 +25,7 @@ A visitor sees **27 tabs**. Two more, **Owners** and **Bots**, appear only when 
 | [My Repeaters](#my-repeaters) | The repeaters you have starred | `my-repeaters` |
 | [Repeater Metrics](#repeater-metrics) | Repeaters compared, and the busiest ones | `repeater-metrics` |
 | [Requests](#requests) | Who asks the most over the mesh, and which prefixes are asked the most | `requests` |
+| [Airtime](#airtime) | What uses the airtime, who asks the most, and the busiest repeaters | `airtime` |
 | [Distance](#distance) | How far the hops reach | `distance` |
 | [Propagation](#propagation) | Long links in lifted conditions (ducting) | `propagation` |
 | [Neighbor Graph](#neighbor-graph) | Which nodes hear each other | `neighbor-graph` |
@@ -281,6 +282,18 @@ What decides a name (settings in `repeaterRequestStats`, see [Configuration](con
 If the server has not counted the whole period, a line says so and no names are shown. If the request statistics are switched off on the server, or not ready yet after a restart, the tab says so; it does not retry by itself. If some requests could not be counted pair by pair, a line says that the totals per sender may be too low.
 
 Link: `#/analytics?tab=requests`. `rtable=receivers` opens **Asked the most**, and `rsort=` keeps the order, for example `rsort=senders:asc`.
+
+## Airtime
+
+What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others. The tab puts figures from three other places side by side; it computes nothing of its own. Each part loads on its own, so one that fails or is switched off leaves the other two in place, with a **Retry** button where trying again can help.
+
+The airtime under **Who** and **Where** is a lower bound: only what the observers hear is counted. **What uses the airtime** shows shares and averages, which can be too high or too low: a packet no observer heard is missing, a repeater whose short prefix fits several nodes is not counted, and for a packet sent along a known route the repeaters still ahead in its path count, seen or not. It leaves out the sender's own transmission. The airtime a day under **Who** includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others.
+
+- **What uses the airtime:** the relay airtime per kind of packet, from the same figures as **Relay Airtime Share** on [Overview](#overview), over the time window above. The Region, Area and Danish area filters do not apply to this part. Each row shows the share of airtime as a bar, the share of packets as a thinner, muted bar and a number, and the **airtime per packet**: the group's airtime divided by its packets, all repeats counted. The kinds are grouped: **Channel messages** (GRP_TXT, GRP_DATA), **Requests and answers** (REQ, ANON_REQ, RESPONSE), **Adverts that spread** (adverts sent by flood, and adverts seen both by flood and zero-hop), **Private messages** (TXT_MSG), **Paths** (PATH) and **Other** (everything else, zero-hop adverts included). **How it is counted** lists the exact members of each group and the assumed radio preset.
+- **Who: requests over the mesh:** the ten senders with the most requests and the ten receivers asked the most, with requests a day and airtime a day where the server has it. The rows, names and hidden nodes follow the [Requests](#requests) tab exactly, over its period (7 days by default). It is network-wide: the filters and the time window above do not apply. Each table links to the full one on the Requests tab. When the request statistics are switched off or not ready yet, this part says so in one line.
+- **Where: the busiest repeaters:** the ten repeaters with the most seen airtime in their busiest hour, with the 24-hour average beside it, from the data behind **Busiest Repeaters** on [Repeater Metrics](#repeater-metrics). The values read "≥" and are marked at the 10% duty-cycle limit, as there. A repeater that is also an observer is left out, as it is there by default, and a line says how many. It covers the last 24 hours; the Region, Area and Danish area filters apply, the time window does not. The link opens the full table sorted by the busiest hour.
+
+Link: `#/analytics?tab=airtime`.
 
 ## Distance
 
@@ -699,3 +712,4 @@ The hash size is set in each node's firmware settings.
 - **Propagation:** the map is behind a **Show map** button. **Show on map** opens it. One finger scrolls the page past the map; zoom with the + and − buttons.
 - **Areas (DAGI):** each row in the compare table is reduced to the area and the sorted value.
 - **Requests:** **Nodes asked**, **Senders**, **By flood** and **Airtime a day** are left out; every other column stays. A link to a sort by one of these columns opens in the default order.
+- **Airtime:** every column stays, also **Airtime a day**; long names wrap inside their cell.

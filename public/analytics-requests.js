@@ -504,6 +504,9 @@
     PATH: PATH, URL_PARAMS: URL_PARAMS, TABLES: TABLES,
     parseView: parseView, viewParams: viewParams, nextSort: nextSort, sortRows: sortRows,
     buildModel: buildModel, coverageNote: coverageNote, errorText: errorText,
+    // #1805: Analytics › Airtime draws its ten busiest rows with these, so a
+    // prefix, a name and a hidden node read the same on both tabs.
+    senderCell: senderCell, receiverCell: receiverCell,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);
