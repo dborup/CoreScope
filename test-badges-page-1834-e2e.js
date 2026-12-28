@@ -13,9 +13,13 @@
  *      counted), then the name; each card: its name (a link to the node
  *      page) and every badge with its label and sentence, the "also" pairs
  *      of a links badge on the same card; the filters' counts; the hidden
- *      pubkey nowhere; the "depends" pill in the warning colour; label
- *      contrast >= 4.5; 44 px targets; no sideways scroll; exactly one
- *      badge request;
+ *      pubkey nowhere; compact rows (icon, label in bold, one short line
+ *      with the number, no pill), a card with three badges at most 230 px
+ *      high at 375 px, the name tight in the card with a 44 px tap, the
+ *      sentences and Areas links behind a closed "Why?" fold; the header's
+ *      room under the heading (focus frame) and under the block; the
+ *      "depends" row in the warning colour; text contrast >= 4.5; 44 px
+ *      targets; no sideways scroll; one badge request per page load;
  *   2. a filter (aria-pressed, the cards, the address, the live line), a
  *      search on an area name with æ ø å in any case (the counts stay), a
  *      reload keeps both, Back returns to the Tools page;
@@ -133,7 +137,8 @@ async function step(name, fn) {
   const pressed = (page) => page.$$eval('.badges-filter[aria-pressed="true"]', (b) => b.map((x) => x.dataset.kind));
   const countsOf = (page) => page.$$eval('.badges-filter', (b) => b.map((x) => x.dataset.kind + ' ' + x.querySelector('.badges-filter-count').textContent).join(', '));
   const ALL_COUNTS = 'all 5, links 1, hub 2, busiest 3, depends 3';
-  const labelContrast = (page, sel) => page.evaluate((s) => {
+  // The contrast of a text against the card it sits on.
+  const textContrast = (page, sel) => page.evaluate((s) => {
     const el = document.querySelector(s);
     const rgba = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m.length > 3 ? m[3] : 1 }; };
     let bg = { r: 255, g: 255, b: 255, a: 1 };
@@ -144,16 +149,24 @@ async function step(name, fn) {
       if (c.a === 1) break;
     }
     stack.reverse().forEach((c) => { bg = { r: c.r * c.a + bg.r * (1 - c.a), g: c.g * c.a + bg.g * (1 - c.a), b: c.b * c.a + bg.b * (1 - c.a), a: 1 }; });
-    const fg = rgba(getComputedStyle(el.querySelector('.node-badge-label')).color);
+    const fg = rgba(getComputedStyle(el).color);
     const lum = (c) => ['r', 'g', 'b'].map((k) => { const v = c[k] / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); })
       .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
     const [l1, l2] = [lum(fg), lum(bg)].sort((x, y) => y - x);
     return (l1 + 0.05) / (l2 + 0.05);
   }, sel);
-  // Every tap target on the page is at least 44 px high (the help text's
-  // links excepted: there are none).
+  // Every tap target on the page is at least 44 px high. A card's name is
+  // a short line whose link reaches 44 px with a ::before: its hit area is
+  // read with elementFromPoint 21 px above and below its middle.
   const smallTargets = (page) => page.$$eval('.badges-page a, .badges-page button, .badges-page input, .badges-page summary', (els) =>
-    els.filter((e) => e.offsetParent !== null && e.getBoundingClientRect().height < 43.5).map((e) => e.className + ' ' + e.textContent.slice(0, 30) + ' ' + e.getBoundingClientRect().height));
+    els.filter((e) => e.offsetParent !== null && e.getBoundingClientRect().height < 43.5 && !e.closest('.badges-card-name'))
+      .map((e) => e.className + ' ' + e.textContent.slice(0, 30) + ' ' + e.getBoundingClientRect().height));
+  const nameHit = (page, sel) => page.$eval(sel, (a) => {
+    a.scrollIntoView({ block: 'center' });
+    const r = a.getBoundingClientRect();
+    const x = r.left + Math.min(10, r.width / 2), y = r.top + r.height / 2;
+    return [y - 21, y + 21].every((yy) => { const h = document.elementFromPoint(x, yy); return h === a || a.contains(h); });
+  });
 
   for (const size of [{ name: '1280x800', viewport: { width: 1280, height: 800 } }, { name: '375x560', viewport: { width: 375, height: 560 }, touch: true }]) {
     for (const theme of ['light', 'dark']) {
@@ -179,11 +192,49 @@ async function step(name, fn) {
           const cardA = page.locator('.badges-card[data-pubkey="' + A + '"]');
           assert.strictEqual(await cardA.locator('.badges-card-name a').textContent(), nameOf[A]);
           assert.strictEqual(await cardA.locator('.badges-card-name a').getAttribute('href'), '#/nodes/' + A);
-          assert.deepStrictEqual(await cardA.locator('.node-badge-label').allTextContents(), ['Links Syddanmark and Midtjylland', 'Key relay in Vejle']);
+          // Compact rows: icon, label in bold, one short line with the number.
+          assert.strictEqual(await page.locator('.badges-card .node-badge').count(), 0, 'no pills');
+          assert.deepStrictEqual(await cardA.locator('.badges-row-label').allTextContents(), ['Links Syddanmark and Midtjylland', 'Key relay in Vejle']);
+          assert.deepStrictEqual(await cardA.locator('.badges-row-num').allTextContents(), ['Carries 85% of the traffic between them (+1 more pair)', '3,838 packets passed on by others in 24 hours']);
+          assert.deepStrictEqual(await page.locator('.badges-card[data-pubkey="' + B + '"] .badges-row-num').allTextContents(), ['Bridge score 20.0%', '5 repeaters depend on it']);
+          // The header: the heading's focus frame (2 px at 2 px) clears the
+          // intro, and the block has room below it.
+          const head = await page.evaluate(() => {
+            const h = document.querySelector('.badges-header h2').getBoundingClientRect();
+            const p = document.querySelector('.badges-header .help-text').getBoundingClientRect();
+            const c = document.querySelector('.badges-controls').getBoundingClientRect();
+            return { underHeading: p.top - h.bottom, underHeader: c.top - p.bottom };
+          });
+          assert.ok(head.underHeading >= 6, 'room under the heading for its focus frame: ' + head.underHeading);
+          assert.ok(head.underHeader >= 12, 'room under the header: ' + head.underHeader);
+          // The name sits tight: at most 10 px between the card's top border
+          // and the name's line, and 8 px between it and the first row.
+          const nameGap = await page.$eval('.badges-card[data-pubkey="' + A + '"]', (c) => {
+            const top = c.getBoundingClientRect().top, n = c.querySelector('.badges-card-name').getBoundingClientRect(), r = c.querySelector('.badges-row').getBoundingClientRect();
+            return { above: n.top - top, below: r.top - n.bottom };
+          });
+          assert.ok(nameGap.above <= 10 && nameGap.below <= 8, 'tight name: ' + JSON.stringify(nameGap));
+          assert.ok(await nameHit(page, '.badges-card[data-pubkey="' + A + '"] .badges-card-name a'), 'the name takes a 44 px tap');
+          if (size.touch) {
+            // A card with three badges is at most about 230 px high at 375 px.
+            const hC = await page.$eval('.badges-card[data-pubkey="' + C + '"]', (c) => c.getBoundingClientRect().height);
+            assert.ok(hC <= 230, 'a three-badge card is ' + hC + ' px high');
+            assert.ok(await page.$eval('.badges-card[data-pubkey="' + A + '"]', (c) => c.getBoundingClientRect().height) <= 230);
+          }
+          // The sentences: one closed Why? fold per card, opened by a tap.
+          assert.strictEqual(await page.locator('.badges-card details.badges-why:not([open])').count(), 5, 'every fold starts closed');
+          assert.strictEqual(await cardA.locator('.node-badge-why').first().isVisible(), false);
+          await tap('.badges-card[data-pubkey="' + A + '"] .badges-why > summary');
+          await page.waitForFunction((k) => document.querySelector('.badges-card[data-pubkey="' + k + '"] .badges-why').open, A, { timeout: 3000 });
           const whyA = await cardA.locator('.node-badge-why').allTextContents();
           assert.match(whyA[0], /^Carries 85% of the traffic heard between Region Syddanmark and Region Midtjylland \(912 packets crossed in the last 7 days\)\. Also the busiest between Landsdel Sydjylland and Landsdel Østjylland \(40%\)\.$/);
           assert.match(whyA[1], /^Other repeaters passed on 3,838 packets from this one in the last 24 hours\./);
-          assert.strictEqual(await page.locator('.badges-card[data-pubkey="' + D + '"] .node-badge-label').textContent(), '3 repeaters depend on it');
+          assert.strictEqual(await cardA.locator('a.node-badge-area').first().getAttribute('href'), '#/analytics?tab=dagi-areas&dkregion=1083');
+          assert.deepStrictEqual(await smallTargets(page), [], '44 px targets in the open fold');
+          await tap('.badges-card[data-pubkey="' + A + '"] .badges-why > summary');
+          await page.waitForFunction((k) => !document.querySelector('.badges-card[data-pubkey="' + k + '"] .badges-why').open, A, { timeout: 3000 });
+          assert.strictEqual(await page.locator('.badges-card[data-pubkey="' + D + '"] .badges-row-label').textContent(), 'Depend on it');
+          assert.strictEqual(await page.locator('.badges-card[data-pubkey="' + D + '"] .badges-row-num').textContent(), '3 repeaters depend on it');
           // "Depend on it" in the warning colour; the label keeps its contrast.
           const warn = await page.evaluate(() => {
             const probe = document.createElement('span');
@@ -193,14 +244,15 @@ async function step(name, fn) {
             probe.remove();
             return c;
           });
-          const dep = page.locator('.badges-card[data-pubkey="' + D + '"] .node-badge-depends');
-          assert.strictEqual(await dep.evaluate((p) => getComputedStyle(p).borderTopColor), warn, 'depends pill border is --warning');
+          const dep = page.locator('.badges-card[data-pubkey="' + D + '"] .badges-row-depends');
+          assert.strictEqual(await dep.evaluate((p) => getComputedStyle(p).borderLeftColor), warn, 'depends row border is --warning');
           assert.strictEqual(await dep.locator('.ph-icon').evaluate((i) => getComputedStyle(i).color), warn, 'depends icon is --warning');
-          const hubPill = page.locator('.badges-card[data-pubkey="' + B + '"] .node-badge-hub');
-          assert.notStrictEqual(await hubPill.evaluate((p) => getComputedStyle(p).borderTopColor), warn, 'a prize is not in the warning colour');
-          for (const sel of ['.badges-card[data-pubkey="' + D + '"] .node-badge', '.badges-card[data-pubkey="' + A + '"] .node-badge']) {
-            const ratio = await labelContrast(page, sel);
-            assert.ok(ratio >= 4.5, sel + ' label contrast ' + ratio.toFixed(2));
+          const hubRow = page.locator('.badges-card[data-pubkey="' + B + '"] .badges-row-hub');
+          assert.notStrictEqual(await hubRow.locator('.ph-icon').evaluate((i) => getComputedStyle(i).color), warn, 'a prize is not in the warning colour');
+          for (const sel of ['.badges-card[data-pubkey="' + D + '"] .badges-row-label', '.badges-card[data-pubkey="' + D + '"] .badges-row-num',
+            '.badges-card[data-pubkey="' + A + '"] .badges-row-label', '.badges-card[data-pubkey="' + A + '"] .badges-row-num']) {
+            const ratio = await textContrast(page, sel);
+            assert.ok(ratio >= 4.5, sel + ' contrast ' + ratio.toFixed(2));
           }
           // How a repeater gets each badge, with the period.
           const how = await page.locator('.badges-how-list').textContent();
@@ -258,7 +310,8 @@ async function step(name, fn) {
           // 3. A tap on a name opens the node page.
           await page.goForward({ waitUntil: 'domcontentloaded' });
           await page.waitForSelector('.badges-card:not([hidden])', { timeout: 15000 });
-          await tap('.badges-card[data-pubkey="' + B + '"] .badges-card-name a');
+          const nameSel = '.badges-card[data-pubkey="' + B + '"] .badges-card-name a';
+          if (size.touch) await tapWhenSettled(page, nameSel, { minHeight: 16 }); else await page.click(nameSel);
           await page.waitForFunction((k) => location.hash.toLowerCase() === '#/nodes/' + k, B, { timeout: 5000 });
           assert.strictEqual(badgeReqs.length, 2, 'one badge request per page load (the reload is the second), got ' + badgeReqs.length);
           assert.deepStrictEqual(errors, []);

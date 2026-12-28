@@ -32,8 +32,8 @@
  * cannot inject markup. The explanation is always visible text or one tap
  * away, never only a title.
  *
- * #1834: the Badges page (badges-page.js) also reads KINDS, NAMES, rule,
- * state, rules and retry.
+ * #1834: the Badges page (badges-page.js) also reads KINDS, NAMES, short,
+ * rule, whyEl, kindIcon, state, rules and retry.
  *
  * The pure functions (index, label, sentence, href, compact, period) are
  * exported for test-node-badges.js, which runs this file in
@@ -132,6 +132,21 @@
     return '';
   }
 
+  /** #1834: the badge's number in one short line, for the compact cards of
+   *  the Badges page; the sentence above says the rest. */
+  function short(b) {
+    switch (b && b.kind) {
+      case 'links': {
+        var n = Array.isArray(b.also) ? b.also.length : 0;
+        return 'Carries ' + pct(b.share) + ' of the traffic between them' + (n ? ' (+' + n + ' more pair' + (n === 1 ? '' : 's') + ')' : '');
+      }
+      case 'hub': return 'Bridge score ' + ((Number(b.score) || 0) * 100).toFixed(1) + '%';
+      case 'busiest': return num(b.passedOn) + ' packets passed on by others in 24 hours';
+      case 'depends': return label(b);
+    }
+    return '';
+  }
+
   function fixed(v, d) { return String(Number((Number(v) || 0).toFixed(d))); }
 
   /** #1834: how a repeater gets a badge of kind, from the answer's rules
@@ -192,6 +207,8 @@
     svg.appendChild(use);
     return svg;
   }
+  /** #1834: the icon of a badge kind; null for an unknown kind. */
+  function kindIcon(doc, kind) { return ICONS[kind] ? icon(doc, ICONS[kind]) : null; }
   /** The pill: icon and label, a link to the Areas tab when asked. */
   function pill(doc, b, asLink, cls) {
     var h = asLink ? href(b) : '';
@@ -393,8 +410,8 @@
 
   root.NodeBadges = {
     API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS, KINDS: KINDS, NAMES: NAMES,
-    index: index, label: label, sentence: sentence, href: href, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
-    listEl: listEl, foldEl: foldEl, lineEl: lineEl, load: load, retry: retry, state: state, rules: rules,
+    index: index, label: label, sentence: sentence, short: short, href: href, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
+    listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, load: load, retry: retry, state: state, rules: rules,
     peek: peek, fill: fill, reset: reset, setClock: setClock
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -10097,10 +10097,15 @@ a.node-badge { min-height: 24px; }
 .node-badges-line > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 /* #1834: Tools › Fun › Badges (badges-page.js). One column of cards on a
    phone, nothing sideways, 44 px tap targets, colours only from variables.
-   "Depend on it" is a responsibility, not a prize: its pill and filter get
-   the warning colour (border and icon; the label stays --text). */
+   A card is compact: per badge one row (icon, label in bold, one short line
+   with its number), the sentences behind a closed "Why?" fold. "Depend on
+   it" is a responsibility, not a prize: its row and filter get the warning
+   colour (border and icon; the text stays --text). */
 .badges-page { max-width: 1100px; min-width: 0; }
-.badges-controls { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 4px; }
+.badges-header { margin-bottom: 16px; }
+.badges-header h2 { margin: 0 0 8px; }
+.badges-header .help-text { margin: 0; }
+.badges-controls { display: flex; flex-direction: column; gap: 10px; margin: 0 0 4px; }
 .badges-controls[hidden] { display: none; }
 .badges-filters { display: flex; flex-wrap: wrap; gap: 8px; }
 .badges-filter {
@@ -10117,15 +10122,27 @@ a.node-badge { min-height: 24px; }
   border: 1px solid var(--border); border-radius: 6px; background: var(--input-bg); color: var(--text);
 }
 .badges-live { font-size: 13px; margin: 6px 0; min-height: 1.4em; }
-.badges-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
-.badges-card { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); }
+.badges-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 10px; align-items: start; }
+.badges-card { min-width: 0; padding: 8px 12px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); }
 .badges-card[hidden], .badges-none[hidden] { display: none; }
-.badges-card-name { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
-.badges-card-name a { display: inline-flex; align-items: center; min-height: 44px; color: var(--link-color); }
-.badges-card .node-badges { margin-bottom: 0; }
-.badges-card a.node-badge { min-height: 44px; padding: 4px 12px; }
-.badges-card .node-badge-depends, .badges-card a.node-badge-depends:hover, .badges-card a.node-badge-depends:focus-visible { border-color: var(--warning); }
-.badges-card .node-badge-depends .ph-icon { color: var(--warning); }
+/* The name sits tight in the card; its link still takes a 44 px tap (the
+   ::before reaches above and below the line). */
+.badges-card-name { margin: 0 0 6px; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }
+.badges-card-name a { position: relative; color: var(--link-color); }
+.badges-card-name a::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+.badges-card-name a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.badges-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding-left: 5px; border-left: 3px solid transparent; }
+.badges-row .ph-icon { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--accent-strong); }
+.badges-row-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.badges-row-label { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.badges-row-num { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.badges-row-depends { border-left-color: var(--warning); }
+.badges-row-depends .ph-icon { color: var(--warning); }
+.badges-why > summary { display: flex; align-items: center; min-height: 44px; font-size: 13px; color: var(--link-color); cursor: pointer; }
+.badges-why > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+.badges-why .node-badges-whys { margin: 0 0 8px; }
+.badges-why .node-badge-area { min-height: 44px; }
 .badges-message { margin: 12px 0; color: var(--text); }
 .badges-retry { min-height: 44px; }
 .badges-how { margin-top: 16px; font-size: 13px; }

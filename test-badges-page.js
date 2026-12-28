@@ -164,8 +164,32 @@ t('a card: the name as text without direction marks (#1751), a link to the node 
   assert.strictEqual(a.textContent, 'Alice <b>x</b>');
   assert.ok(!li.all().some((e) => e.tagName === 'B'), 'no markup from the name');
   assert.strictEqual(li.getAttribute('data-pubkey'), K('a'));
-  assert.strictEqual(li.find('node-badge').length, 2);
-  assert.match(li.find('node-badge-why')[0].textContent, /Also the busiest between Landsdel Sydjylland and Landsdel Østjylland \(40%\)/, 'the also pairs on the same card');
+  // Compact: per badge one row with the icon, the label in bold and one
+  // short line with its number; no pill (#1834 review).
+  assert.strictEqual(li.find('node-badge').length, 0, 'no pill around a label that is not a control');
+  const rows = li.find('badges-row');
+  assert.deepStrictEqual(rows.map((r) => r.getAttribute('data-kind')), ['links', 'busiest']);
+  assert.ok(rows.every((r) => r.children[0].tagName === 'SVG'), 'each row starts with its icon');
+  assert.deepStrictEqual(li.find('badges-row-label').map((e) => [e.tagName, e.textContent]),
+    [['STRONG', 'Links Syddanmark and Midtjylland'], ['STRONG', 'Key relay in Vejle']]);
+  assert.deepStrictEqual(li.find('badges-row-num').map((e) => e.textContent),
+    ['Carries 85% of the traffic between them (+1 more pair)', '3,838 packets passed on by others in 24 hours']);
+  // The full sentences stay one tap away: a closed native fold per card.
+  const why = li.find('badges-why')[0];
+  assert.strictEqual(why.tagName, 'DETAILS');
+  assert.ok(!why.open, 'closed');
+  assert.strictEqual(why.children[0].tagName, 'SUMMARY');
+  assert.strictEqual(why.children[0].textContent, 'Why?');
+  assert.deepStrictEqual(why.find('node-badge-why').map((e) => e.textContent), card.badges.map((b) => W2.NodeBadges.sentence(b)), 'the existing sentences');
+  assert.match(why.find('node-badge-why')[0].textContent, /Also the busiest between Landsdel Sydjylland and Landsdel Østjylland \(40%\)/, 'the also pairs on the same card');
+});
+
+t('a depends row: the kind name in bold, its number below (no line twice)', () => {
+  const { makeDoc } = require('./tests/fake-dom');
+  const card = P.merge(B.index({ nodes: [{ pubkey: K('d'), badges: [depends(VEJLE, 4)] }] }), [{ public_key: K('d'), name: 'Beta' }])[0];
+  const li = P.cardEl(makeDoc(), card);
+  assert.strictEqual(li.find('badges-row-label')[0].textContent, 'Depend on it');
+  assert.strictEqual(li.find('badges-row-num')[0].textContent, '4 repeaters depend on it');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

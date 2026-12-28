@@ -84,7 +84,7 @@ When node previews are enabled, the preview image for a shared repeater link sho
 
 #### All badges: Tools › Badges
 
-**Tools › Fun › Badges** (`#/tools/badges`) lists every repeater that holds a badge, one card each: its name (a tap opens the node page) and each badge with its sentence. A repeater that links several pairs of areas shows them all on the same card.
+**Tools › Fun › Badges** (`#/tools/badges`) lists every repeater that holds a badge, one short card each: its name (a tap opens the node page) and one row per badge with its label and the number behind it, such as **Main hub in Vejle** and "Bridge score 20.7%". **Why?** at the bottom of a card opens the full sentences and the links to the Areas (DAGI) tab. A repeater that links several pairs of areas says "+1 more pair" in its row, and **Why?** names them.
 
 - The buttons **All**, **Links**, **Main hub**, **Key relay** and **Depend on it** show one kind. Their numbers count all cards, whatever you search for.
 - The search field finds a repeater by its name or by the name of an area in its badges, such as `Vejle`. Upper and lower case do not matter, æ, ø and å included.

@@ -315,6 +315,29 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.deepStrictEqual(Object.assign({}, B.NAMES), { links: 'Links', hub: 'Main hub', busiest: 'Key relay', depends: 'Depend on it' });
   });
 
+  await t('#1834 short: one line with only the number behind the badge', () => {
+    assert.strictEqual(B.short(links), 'Carries 95% of the traffic between them');
+    const two = Object.assign({}, links, { also: [{ area: NJ, other: MJ, share: 0.4, packets: 300 }] });
+    assert.strictEqual(B.short(two), 'Carries 95% of the traffic between them (+1 more pair)');
+    assert.strictEqual(B.short(Object.assign({}, two, { also: [two.also[0], two.also[0]] })), 'Carries 95% of the traffic between them (+2 more pairs)');
+    assert.strictEqual(B.short({ kind: 'hub', score: 0.207 }), 'Bridge score 20.7%');
+    assert.strictEqual(B.short({ kind: 'busiest', passedOn: 2976 }), '2,976 packets passed on by others in 24 hours');
+    assert.strictEqual(B.short({ kind: 'depends', cutOff: 4 }), '4 repeaters depend on it');
+    assert.strictEqual(B.short({ kind: 'depends', cutOff: 1 }), '1 repeater depends on it');
+    assert.strictEqual(B.short({ kind: 'nope' }), '');
+    assert.strictEqual(B.short(null), '');
+  });
+
+  await t('#1834 whyEl and kindIcon are shared: the Why? fold holds the existing sentences and Areas links', () => {
+    const doc = fakeDoc();
+    const ul = B.whyEl(doc, [links, depends]);
+    assert.strictEqual(all(ul, n => n.className === 'node-badge-why').map(n => n.textContent).join('|'), B.sentence(links) + '|' + B.sentence(depends));
+    assert.strictEqual(all(ul, n => n.tagName === 'A').length, 2, 'one Areas link per badge with an area');
+    const svg = B.kindIcon(doc, 'hub');
+    assert.strictEqual(svg.children[0].getAttribute('href'), '/icons/phosphor-sprite.svg#ph-share-network');
+    assert.strictEqual(B.kindIcon(doc, 'nope'), null);
+  });
+
   await t('#1834 rule: how a repeater gets each badge, with the limits and the period of the answer', () => {
     const R = { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinPassedOn: 50, leadPercent: 10, leadPasses: 2, hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3 };
     const l = B.rule('links', R, 168);

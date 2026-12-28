@@ -1,8 +1,9 @@
 /* === CoreScope — badges-page.js (Tools › Fun › Badges, #1834) ===
  *
- * Which repeaters hold a badge (#1780): one card per repeater with its
- * name (a link to the node page) and each badge with its label and the
- * sentence with the number behind it, filters by kind with counts, a
+ * Which repeaters hold a badge (#1780): one compact card per repeater with
+ * its name (a link to the node page), one row per badge (icon, label in
+ * bold, one short line with its number: node-badges.js short) and a closed
+ * "Why?" fold with node-badges.js's sentences, filters by kind with counts, a
  * search on the name and every area name, and how a repeater gets each
  * badge. Address: #/tools/badges?kind=<kind>&q=<text>.
  *
@@ -147,8 +148,24 @@
     return typeof root.stripDirectionMarks === 'function' ? root.stripDirectionMarks(text) : String(text);
   }
 
-  /** One repeater's card: its name, a link to the node page, and its
-   *  badges with their sentences (node-badges.js listEl). */
+  /** One badge as a compact row: its icon, its label in bold and one
+   *  short line with its number. "depends" shows its kind name in bold,
+   *  as its label already is the number. */
+  function rowEl(doc, b) {
+    var li = el(doc, 'li', 'badges-row badges-row-' + b.kind);
+    li.setAttribute('data-kind', b.kind);
+    var ic = NB.kindIcon(doc, b.kind);
+    if (ic) li.appendChild(ic);
+    var text = el(doc, 'div', 'badges-row-text');
+    text.appendChild(el(doc, 'strong', 'badges-row-label', b.kind === 'depends' ? NAMES.depends : NB.label(b)));
+    text.appendChild(el(doc, 'span', 'badges-row-num', NB.short(b)));
+    li.appendChild(text);
+    return li;
+  }
+
+  /** One repeater's card: its name (a link to the node page), a row per
+   *  badge and a closed "Why?" fold with node-badges.js's sentences and
+   *  Areas links. */
   function cardEl(doc, c) {
     var li = el(doc, 'li', 'badges-card');
     li.setAttribute('data-pubkey', c.pubkey);
@@ -157,7 +174,14 @@
     a.setAttribute('href', '#/nodes/' + encodeURIComponent(c.pubkey));
     h.appendChild(a);
     li.appendChild(h);
-    li.appendChild(NB.listEl(doc, c.badges));
+    var rows = el(doc, 'ul', 'badges-rows');
+    rows.setAttribute('aria-label', 'Badges');
+    c.badges.forEach(function (b) { rows.appendChild(rowEl(doc, b)); });
+    li.appendChild(rows);
+    var why = el(doc, 'details', 'badges-why');
+    why.appendChild(el(doc, 'summary', '', 'Why?'));
+    why.appendChild(NB.whyEl(doc, c.badges));
+    li.appendChild(why);
     return li;
   }
 
@@ -270,8 +294,12 @@
     var doc = app.ownerDocument || root.document;
     var st = parse(root.location && root.location.hash);
     var page = el(doc, 'div', 'tools-landing badges-page');
-    page.appendChild(el(doc, 'h2', '', 'Badges'));
-    page.appendChild(el(doc, 'p', 'help-text', 'Repeaters that hold a badge for what they do for the mesh around them, measured by the server. Tap a name to open its node page.'));
+    // The header as Analytics draws it (.analytics-header): room under the
+    // heading for its focus frame, and under the block.
+    var head = el(doc, 'div', 'badges-header');
+    head.appendChild(el(doc, 'h2', '', 'Badges'));
+    head.appendChild(el(doc, 'p', 'help-text', 'Repeaters that hold a badge for what they do for the mesh around them, measured by the server. Tap a name to open its node page, or Why? for what a badge means.'));
+    page.appendChild(head);
 
     var controls = el(doc, 'div', 'badges-controls');
     var group = el(doc, 'div', 'badges-filters');
