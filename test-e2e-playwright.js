@@ -48,6 +48,48 @@ async function gotoPackets(page) {
   await page.waitForSelector('table tbody tr[data-hash]', { timeout: 15000 });
 }
 
+// Clicks a packets-table row and waits for what the click leads to (#1857:
+// instead of a fixed wait). The row asks /api/packets/<hash>; with an answer,
+// the detail pane shows that packet (renderDetail writes the pane in one go,
+// and its Copy Link button carries the hash). Without one (a 404, as for the
+// fixture's seeded rows) the pane stays as it was. A click that fails
+// changes nothing, so there is nothing to wait for. Returns whether the
+// click landed.
+async function clickPacketRow(page, row) {
+  const hash = await row.getAttribute('data-hash').catch(() => null);
+  if (!hash) return row.click({ timeout: 3000 }).then(() => true, () => false);
+  let onResponse, timer;
+  const answered = new Promise((resolve) => {
+    onResponse = (r) => { if (new URL(r.url()).pathname === '/api/packets/' + hash) resolve(r); };
+    page.on('response', onResponse);
+  });
+  try {
+    const clicked = await row.click({ timeout: 3000 }).then(() => true, () => false);
+    if (!clicked) return false;
+    const res = await Promise.race([answered, new Promise((resolve) => { timer = setTimeout(resolve, 15000, null); })]);
+    // No request at all: an answer kept from before, so the pane follows.
+    if (!res || res.ok()) {
+      await page.waitForSelector(`.copy-link-btn[data-packet-hash="${hash}"]`, { state: 'attached', timeout: 15000 });
+    }
+    return true;
+  } finally {
+    clearTimeout(timer);
+    page.off('response', onResponse);
+  }
+}
+
+// Waits up to 10 s for fn(arg) to be true in the page, and returns either
+// way: the assertion after it decides (#1857: instead of a fixed wait).
+async function until(page, fn, arg) {
+  await page.waitForFunction(fn, arg, { timeout: 10000 }).catch(() => {});
+}
+
+// Live has wired its buttons (fullscreen, controls cog) and restored their
+// saved state: connectWS() runs in the same step of init(), after loadNodes().
+async function waitLiveReady(page) {
+  await page.waitForFunction(() => typeof window._liveWSHandler === 'function' && !!window._liveWSHandler(), null, { timeout: 20000 });
+}
+
 // Waits until the channels page has rendered its /api/channels list and the
 // channel count has stopped changing. channels.js sets its WS test hooks
 // synchronously in init(), before loadChannels() resolves, so a test that
@@ -2398,7 +2440,7 @@ async function run() {
     });
 
     await page.goto(`${BASE}/#/map`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1500);
+    await until(page, () => typeof window._mapSelectRefNode === 'function' && !!document.querySelector('#leaflet-map[data-loaded="true"]'));
 
     const result = await page.evaluate(async (args) => {
       if (typeof window._mapSelectRefNode !== 'function') return { error: 'no _mapSelectRefNode' };
@@ -2450,7 +2492,7 @@ async function run() {
     });
 
     await page.goto(`${BASE}/#/map`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1500);
+    await until(page, () => typeof window._mapSelectRefNode === 'function' && !!document.querySelector('#leaflet-map[data-loaded="true"]'));
 
     // Select Node A — should get R1, R2 but NOT R4
     const resultA = await page.evaluate(async (pk) => {
@@ -2504,7 +2546,7 @@ async function run() {
     });
 
     await page.goto(`${BASE}/#/map`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1500);
+    await until(page, () => typeof window._mapSelectRefNode === 'function' && !!document.querySelector('#leaflet-map[data-loaded="true"]'));
 
     const result = await page.evaluate(async (pk) => {
       if (typeof window._mapSelectRefNode !== 'function') return { error: 'no-function' };
@@ -2637,7 +2679,9 @@ async function run() {
     // Use a mobile viewport
     await page.setViewportSize({ width: 480, height: 800 });
     await page.goto(`${BASE}/#/packets`);
-    await page.waitForTimeout(1500);
+    await page.waitForSelector('.filter-bar', { timeout: 15000 }).catch(() => {});
+    // mobile-page-actions.js adds the navbar mirror of the toggle on a phone.
+    await page.waitForSelector('.filter-toggle-btn-mirror', { state: 'attached', timeout: 10000 }).catch(() => {});
 
     const filterBar = await page.$('.filter-bar');
     assert(filterBar, 'Filter bar should exist on packets page');
@@ -2654,7 +2698,7 @@ async function run() {
     assert(toggleBtn, 'Filter toggle button (navbar mirror or in-page fallback) should exist on mobile');
 
     await toggleBtn.click();
-    await page.waitForTimeout(300);
+    await until(page, () => document.querySelector('.filter-bar').classList.contains('filters-expanded'));
 
     // After clicking, .filters-expanded should be on the filter bar
     const expanded = await filterBar.evaluate(el => el.classList.contains('filters-expanded'));
@@ -3005,8 +3049,7 @@ async function run() {
     const rows = await page.$$('table tbody tr[data-action]');
     let obsRows = [];
     for (let i = 0; i < Math.min(rows.length, 10); i++) {
-      await rows[i].click({ timeout: 3000 }).catch(() => null);
-      await page.waitForTimeout(600);
+      await clickPacketRow(page, rows[i]);
       obsRows = await page.$$('.detail-obs-row');
       if (obsRows.length >= 2) break;
     }
@@ -3046,8 +3089,7 @@ async function run() {
     const rows = await page.$$('table tbody tr[data-action]');
     let found = false;
     for (let i = 0; i < Math.min(rows.length, 15); i++) {
-      await rows[i].click({ timeout: 3000 }).catch(() => null);
-      await page.waitForTimeout(500);
+      await clickPacketRow(page, rows[i]);
 
       const result = await page.evaluate(() => {
         // Path pill: <dt>Path</dt><dd><span class="badge ...">N hops</span> ...names...</dd>
@@ -3125,8 +3167,7 @@ async function run() {
     const rows = await page.$$('table tbody tr[data-action]');
     let checked = 0;
     for (let i = 0; i < Math.min(rows.length, 25) && checked < 3; i++) {
-      await rows[i].click({ timeout: 3000 }).catch(() => null);
-      await page.waitForTimeout(400);
+      await clickPacketRow(page, rows[i]);
 
       const result = await page.evaluate(() => {
         const dump = document.querySelector('.hex-dump');
@@ -3173,8 +3214,7 @@ async function run() {
     let opened = false;
     const groupRows = await page.$$('table tbody tr[data-action]');
     for (let i = 0; i < Math.min(groupRows.length, 10); i++) {
-      await groupRows[i].click({ timeout: 3000 }).catch(() => null);
-      await page.waitForTimeout(400);
+      await clickPacketRow(page, groupRows[i]);
       const obsCount = await page.evaluate(() => {
         return document.querySelectorAll('table.observations-table tbody tr, .obs-row').length;
       });
@@ -3885,22 +3925,22 @@ async function run() {
   // === Live page Fullscreen tests (#1532) ===
   await test('Live page: Fullscreen hides unpinned nav and live-header', async () => {
     await page.goto(`${BASE}/#/live`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1000);
-    
+    await waitLiveReady(page);
+
     // Ensure we are not pinned
     await page.evaluate(() => localStorage.setItem('live-nav-pinned', 'false'));
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1000);
+    await waitLiveReady(page);
 
     const isFullscreen = await page.evaluate(() => document.body.classList.contains('live-fullscreen'));
     if (isFullscreen) {
       await page.click('#liveFullscreenToggle');
-      await page.waitForTimeout(500);
+      await until(page, () => !document.body.classList.contains('live-fullscreen'));
     }
 
     // Enter fullscreen
     await page.click('#liveFullscreenToggle');
-    await page.waitForTimeout(500);
+    await until(page, () => document.body.classList.contains('live-fullscreen'));
 
     // Verify fullscreen class is on body
     assert(await page.evaluate(() => document.body.classList.contains('live-fullscreen')), 'Body should have live-fullscreen class');
@@ -3928,8 +3968,8 @@ async function run() {
 
     // Exit fullscreen
     await page.click('#liveFullscreenToggle');
-    await page.waitForTimeout(500);
-    
+    await until(page, () => !document.body.classList.contains('live-fullscreen'));
+
     const navVisible = await page.evaluate(() => {
       const nav = document.querySelector('.top-nav');
       return window.getComputedStyle(nav).display !== 'none';
@@ -3942,7 +3982,7 @@ async function run() {
     // Clear state first
     await page.evaluate(() => localStorage.removeItem('live-controls-expanded'));
     await page.goto(`${BASE}/#/live`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1000);
+    await waitLiveReady(page);
 
     // Expand the cog menu
     const cog = await page.$('#liveControlsToggle');
@@ -3950,7 +3990,7 @@ async function run() {
       let isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
       if (!isExpanded) {
         await cog.click();
-        await page.waitForTimeout(500);
+        await until(page, () => document.getElementById('liveControls').classList.contains('is-expanded'));
       }
       
       // Verify it's expanded
@@ -3959,15 +3999,15 @@ async function run() {
       
       // Reload page and verify persistence
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(1000);
-      
+      await waitLiveReady(page);
+
       // Should STILL be expanded
       isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
       assert(isExpanded, 'Controls should persist is-expanded class across reload');
 
       // Click it again, it should immediately close
       await page.click('#liveControlsToggle');
-      await page.waitForTimeout(500);
+      await until(page, () => !document.getElementById('liveControls').classList.contains('is-expanded'));
       isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
       assert(!isExpanded, 'Controls should collapse on the first click after a reload');
     }
