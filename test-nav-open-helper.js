@@ -13,7 +13,9 @@
  *     click fails, and the next attempt opens More and clicks the copy there;
  *   - a hash with a query (#/analytics?tab=growth) is the page; a longer
  *     route name (#/analyticsx) is not;
- *   - a link that is never there fails after ATTEMPTS, naming the route.
+ *   - a link that is never there fails after ATTEMPTS, naming the route;
+ *   - the wait for More is for the button in the DOM: it is hidden while
+ *     nothing overflows (#1861).
  *
  * Run: node test-nav-open-helper.js
  */
@@ -32,12 +34,12 @@ const IN_MORE = '#navMoreMenu a[href="#/analytics"]';
 // and isVisible answer once the page is free, as Playwright's do.
 // s.moveOnClick moves the link into More under the first click on the strip.
 function fakePage(s) {
-  const rec = { clicks: [], escapes: 0 };
+  const rec = { clicks: [], escapes: 0, waits: [] };
   let busy = false;
   global.location = { hash: s.hash || '#/home' };
   const timeout = (what) => Promise.reject(new Error(what + ': Timeout 1500ms exceeded.'));
   const page = {
-    async waitForSelector() {},
+    async waitForSelector(sel, opts) { rec.waits.push([sel, opts && opts.state]); },
     async evaluate(fn, arg) { return fn(arg); },
     async isVisible(sel) { return sel === INLINE ? s.inline === 'strip' : sel === IN_MORE ? s.inline === 'more' && rec.moreOpen : true; },
     async click(sel) {
@@ -117,6 +119,13 @@ async function test(name, fn) {
     await openFromNav(page, 'analytics');
     assert.deepStrictEqual(rec.clicks, [INLINE]);
     assert.strictEqual(location.hash, '#/analytics');
+  });
+
+  await test('#1861: More may be hidden (nothing overflows yet): the wait is for the button in the DOM, not visible', async () => {
+    const { page, rec } = fakePage({ inline: 'strip' });
+    await openFromNav(page, 'analytics');
+    assert.deepStrictEqual(rec.waits, [[MORE_BTN, 'attached']]);
+    assert.deepStrictEqual(rec.clicks, [INLINE]);
   });
 
   await test('a link that never opens the page fails after ATTEMPTS, naming the route', async () => {

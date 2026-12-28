@@ -322,6 +322,7 @@ run test-issue-728-ortho-followups.js
 run test-packets-window-pinned.js
 run test-tap-when-settled.js
 run test-nav-open-helper.js
+run test-nav-click-race-1861.js
 run test-touch-swipe-helper.js
 run test-map-phone-settle.js
 run test-live-settle.js

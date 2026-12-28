@@ -5,7 +5,9 @@
  * The link is inline in the nav strip, or in its More menu when the
  * Priority+ layout has moved it there. That layout runs again as the nav
  * fills in (fonts, the stats on the right), so a link can move between the
- * strip and More under a click; such a click fails and is retried.
+ * strip and More under a click; such a click fails and is retried. The
+ * bar is right to do that, and suites must not pick strip or More from one
+ * isVisible() and click later (#1861, test-nav-click-race-1861.js).
  *
  * A click that landed is never repeated. The click sets the hash at once,
  * but the page it opens can keep a loaded machine's main thread busy for
@@ -27,7 +29,10 @@ async function openFromNav(page, route) {
   const inline = '.nav-links a[data-route="' + route + '"]';
   const inMore = '#navMoreMenu a[href="#/' + route + '"]';
   const there = () => page.evaluate((r) => location.hash === '#/' + r || location.hash.startsWith('#/' + r + '?'), route).catch(() => false);
-  await page.waitForSelector('#navMoreBtn', { timeout: 15000 });
+  // Attached, not visible: More is hidden while nothing overflows (a wide
+  // window, or the first layout before the stats land, #1861), and the
+  // strip link is then the one to click.
+  await page.waitForSelector('#navMoreBtn', { state: 'attached', timeout: 15000 });
   for (let i = 0; i < ATTEMPTS; i++) {
     if (await there()) return;
     try {
