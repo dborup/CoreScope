@@ -53,6 +53,8 @@ const READ_TIMING = {
   'test-issue-531-region-url-e2e.js': 'apiIdle (tests/e2e-region-settle.js) waits for 1 s of network quiet, then exact request counts are compared; the #556 flake',
   'test-issue-614-version-notice-e2e.js': 'a 300 ms wait for the baseline health read, which the banner check later depends on',
   'test-issue-1045-message-hash-scope-e2e.js': 'settle waits 1200 ms against an 800 ms quiet timer for the last re-render, then checks the table fit',
+  'test-issue-1730-touch-targets-e2e.js': 'a 500 ms settle wait before the row heights are measured sits in a two-pass loop, which the pattern reads as a poll',
+  'test-badges-page-1834-e2e.js': 'a badge reply held for 1500 ms must still be pending when the search box is drawn ("no cards yet")',
 };
 
 const strip = line => line.replace(/\/\/.*$/, '').trim();
