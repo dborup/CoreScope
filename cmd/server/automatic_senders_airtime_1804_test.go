@@ -147,6 +147,67 @@ func TestBotsRelayAirtimeLiveTakesTheNewestCount1804(t *testing.T) {
 	}
 }
 
+// The count is the highest across a message's copies, not the last one fed
+// (PR 1856 review N1): within one poll the copies are fed in row-ID order,
+// and a copy whose path names fewer repeaters can come last. "Last copy
+// wins" would count 1 repeater here instead of 4.
+func TestBotsRelayAirtimeHighestCountAcrossCopies1804(t *testing.T) {
+	h := newASHarness(t, nil)
+	tx := asTx("live-hi", rbCh, 60, rbDecoded(rbChName, "Echo-A", "pong"))
+	r1, r2, r3 := h.hear(tx, asAt(0), ""), h.hear(tx, asAt(time.Second), ""), h.hear(tx, asAt(2*time.Second), "")
+	r1.relays, r2.relays, r3.relays = 2, 4, 1
+	h.w.feedAll([]asRecord{r1, r2, r3}) // one poll; the last copy names the fewest
+	h.advance(asAt(10 * time.Minute))
+	want := int64(relayAirtime(len(tx.RawHex)/2, 4, h.cfg.Replies.preset))
+	s := h.w.replies.senders["Echo-A"]
+	if s == nil {
+		t.Fatal("no sender state")
+	}
+	if got := rbSumNs(s.rep); got != want {
+		t.Fatalf("repeat airtime %d ns, want %d (4 repeaters, the highest of 2, 4, 1)", got, want)
+	}
+	if got := rbSumNs(h.snap().replies.readRelayNs); got != want {
+		t.Fatalf("readable repeat airtime %d ns, want %d", got, want)
+	}
+}
+
+// A message decrypted here whose decoded form names no sender is still a
+// readable message (PR 1856 review N3): it counts in the readable
+// messages, their airtime and their airtime with repeats, though it
+// belongs to no sender row. Leaving it out of the totals would raise the
+// listed senders' share.
+func TestBotsSenderlessMessageCountsAsReadable1804(t *testing.T) {
+	h := newASHarness(t, nil)
+	h.relayN = func(string) uint16 { return 2 }
+	named := asTx("ro-1", rbCh, 60, rbDecoded(rbChName, "Echo-A", "pong"))
+	b, _ := json.Marshal(map[string]string{"type": "CHAN", "channel": rbChName, "text": "no sender here"})
+	nameless := asTx("ro-2", rbCh, 70, string(b))
+	if fx, _ := asFactsOf(nameless); !fx.decrypted || fx.sender != "" {
+		t.Fatalf("the test message must be readable without a sender: %+v", fx)
+	}
+	h.w.feedAll([]asRecord{h.hear(named, asAt(0), ""), h.hear(nameless, asAt(5*time.Second), "")})
+	h.advance(asAt(10 * time.Minute))
+	snap := h.snap().replies
+	readable := 0
+	for _, n := range snap.readable {
+		readable += n
+	}
+	if readable != 2 {
+		t.Fatalf("readable messages %d, want 2 (the one without a sender counts)", readable)
+	}
+	tr, p := h.w.replies, h.cfg.Replies.preset
+	if want := tr.toa(uint16(len(named.RawHex)/2)) + tr.toa(uint16(len(nameless.RawHex)/2)); snap.readAirUs != want {
+		t.Fatalf("readable airtime %d µs, want %d (both messages)", snap.readAirUs, want)
+	}
+	want := int64(relayAirtime(len(named.RawHex)/2, 2, p) + relayAirtime(len(nameless.RawHex)/2, 2, p))
+	if got := rbSumNs(snap.readRelayNs); got != want {
+		t.Fatalf("readable repeat airtime %d ns, want %d (both messages)", got, want)
+	}
+	if len(tr.senders) != 1 || tr.senders["Echo-A"] == nil {
+		t.Fatalf("only the named sender has a row: %d senders", len(tr.senders))
+	}
+}
+
 // The store's hook passes the transmission's distinct repeaters
 // (distinctRelayCount) after indexing the observation; nothing for other
 // payload types or while the feature is off.
