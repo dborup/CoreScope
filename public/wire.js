@@ -133,6 +133,14 @@
     return v.scroller.scrollHeight - v.scroller.scrollTop - v.scroller.clientHeight <= 8;
   }
 
+  // Keep the newest line in view. A later scroll event that finds the
+  // same position means the layout moved under the reader, not the reader.
+  function followEnd(v) {
+    v.scroller.scrollTop = v.scroller.scrollHeight;
+    v.pinned = true;
+    v.autoTop = v.scroller.scrollTop;
+  }
+
   function mountLine() {
     var row = element('li', 'wire-row');
     var link = element('a', 'wire-line');
@@ -192,7 +200,7 @@
     if (hadFocus && document.activeElement !== focused) {
       (focused.isConnected ? focused : v.scroller).focus({ preventScroll: true });
     }
-    if (follow) v.scroller.scrollTop = v.scroller.scrollHeight;
+    if (follow) followEnd(v);
     else if (anchor) v.scroller.scrollTop += v.rows.get(anchor.id).row.getBoundingClientRect().top - v.scroller.getBoundingClientRect().top - anchor.offset;
   }
 
@@ -274,7 +282,7 @@
         .forEach(function (area) { selectOption(v.kommune, area.code, area.name); });
       if (typeof config.credit === 'string') setText(v.credit, config.credit);
       syncControls(v);
-      if (follow) v.scroller.scrollTop = v.scroller.scrollHeight;
+      if (follow) followEnd(v);
     }).catch(function () { v.dagiLoaded = false; });
   }
 
@@ -496,6 +504,20 @@
       }
     };
     v.pageshow = function (event) { if (event.persisted) v.visibility(); };
+    // The feed can still change size after the lines are drawn (the shell
+    // settles, lines wrap). A reader at the newest line stays there; a
+    // reader who scrolled up or paused keeps their place.
+    v.pinned = true;
+    v.scroller.addEventListener('scroll', function () {
+      if (v.scroller.scrollTop !== v.autoTop) v.pinned = isAtEnd(v);
+    }, { passive: true });
+    if (typeof root.ResizeObserver === 'function') {
+      v.resize = new root.ResizeObserver(function () {
+        if (v.pinned && !v.paused && !isAtEnd(v)) followEnd(v);
+      });
+      v.resize.observe(v.scroller);
+      v.resize.observe(v.list);
+    }
     document.addEventListener('visibilitychange', v.visibility);
     root.addEventListener('corescope:ws-open', v.reconnect);
     root.addEventListener('online', v.reconnect);
@@ -517,6 +539,7 @@
     if (!v) return;
     stopTimer(v);
     if (v.request) v.request.abort();
+    if (v.resize) v.resize.disconnect();
     document.removeEventListener('visibilitychange', v.visibility);
     root.removeEventListener('corescope:ws-open', v.reconnect);
     root.removeEventListener('online', v.reconnect);
