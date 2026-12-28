@@ -32,6 +32,9 @@
  * cannot inject markup. The explanation is always visible text or one tap
  * away, never only a title.
  *
+ * #1834: the Badges page (badges-page.js) also reads KINDS, NAMES, rule,
+ * state, rules and retry.
+ *
  * The pure functions (index, label, sentence, href, compact, period) are
  * exported for test-node-badges.js, which runs this file in
  * vm.createContext.
@@ -43,6 +46,10 @@
   var SPRITE = '/icons/phosphor-sprite.svg#';
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var ICONS = { links: 'ph-link', hub: 'ph-share-network', busiest: 'ph-pulse', depends: 'ph-path' };
+  // The kinds in the server's order and their shown names (#1834: the
+  // Badges page's filters).
+  var KINDS = ['links', 'hub', 'busiest', 'depends'];
+  var NAMES = { links: 'Links', hub: 'Main hub', busiest: 'Key relay', depends: 'Depend on it' };
   // My Mesh's line shows this many badges, then "+N"; one whole pill and
   // "+N" when the second would not fit uncut (fitLine).
   var LINE_MAX = 2;
@@ -121,6 +128,35 @@
         var n = Number(b.cutOff) || 0;
         return n + ' repeater' + (n === 1 ? ' has its' : 's have their') + ' only known link to the rest of the mesh through this one. A second path would help.';
       }
+    }
+    return '';
+  }
+
+  function fixed(v, d) { return String(Number((Number(v) || 0).toFixed(d))); }
+
+  /** #1834: how a repeater gets a badge of kind, from the answer's rules
+   *  (cmd/server/node_badges.go NodeBadgeRules) and, for links, the
+   *  traffic walk's window (null when no links badge says it: then no
+   *  period is claimed); '' without rules. */
+  function rule(kind, r, hours) {
+    if (!r) return '';
+    var active = ' Its kommune needs at least ' + num(r.kommuneMinActive) + ' active repeaters.';
+    var graph = 'the neighbour graph of the traffic the server holds';
+    switch (kind) {
+      case 'links':
+        return 'The repeater that carried the most packets between two regions or two landsdele, when at least ' +
+          num(r.linkMinPackets) + ' packets crossed' + (hours == null ? '' : ' ' + period(hours)) + '.';
+      case 'hub':
+        return 'The repeater with the highest bridge score in its kommune, from ' + graph + ': at least ' +
+          fixed(r.hubMinScore * 100, 1) + '% and ' + fixed(r.hubLead, 2) + ' times the next one. It keeps the badge until it falls below ' +
+          fixed(r.hubKeepScore * 100, 1) + '% or ' + fixed(r.hubKeepLead, 2) + ' times the next.' + active;
+      case 'busiest':
+        return 'The repeater in its kommune whose packets other repeaters passed on most in the last 24 hours, at least ' +
+          num(r.kommuneMinPassedOn) + '. Another repeater takes it over only when it is ' + num(r.leadPercent) + '% ahead on ' +
+          num(r.leadPasses) + ' area passes in a row.' + active;
+      case 'depends':
+        return 'A repeater whose loss would cut at least ' + num(r.minCutOff) + ' repeaters off the main network, from ' + graph +
+          '. It is not a prize: it says that a second path is missing.';
     }
     return '';
   }
@@ -272,8 +308,12 @@
   var clock = function () { return Date.now(); };
   var pending = null;
   var loaded = null;   // Map of the last good answer
+  var loadedRules = null;
   var loadedAt = 0;
   var failedAt = -Infinity;
+  // #1834: how the last load ended: idle (not asked), ok, off (the client
+  // config or a 404: DAGI or the badges off) or failed.
+  var status = 'idle';
   var EMPTY = new Map();
 
   function off() { return root.MC_NODE_BADGES === false; }
@@ -286,23 +326,37 @@
     if (fresh()) return Promise.resolve(loaded);
     if (pending) return pending;
     pending = Promise.resolve(root.MeshConfigReady).catch(function () {}).then(function () {
-      if (off()) return EMPTY;
+      if (off()) { status = 'off'; return EMPTY; }
       if (clock() - failedAt < RETRY_MS) return EMPTY;
       var get = typeof root.fetch === 'function' ? root.fetch(API, { credentials: 'same-origin' }) : Promise.reject(new Error('no fetch'));
       return get.then(function (r) {
-        if (!r || !r.ok) throw new Error('status ' + (r && r.status));
+        if (!r || !r.ok) throw new Error(r && r.status === 404 ? 'off' : 'status ' + (r && r.status));
         return r.json();
       }).then(function (resp) {
         loaded = index(resp);
+        loadedRules = resp && resp.rules && typeof resp.rules === 'object' ? resp.rules : null;
         loadedAt = clock();
+        status = 'ok';
         return loaded;
-      }, function () {
+      }, function (e) {
         failedAt = clock();
+        status = e && e.message === 'off' ? 'off' : 'failed';
         return EMPTY;
       });
     }).then(function (m) { pending = null; return m; });
     return pending;
   }
+
+  /** #1834 "Try again": ask now, also inside the retry minute; a fresh
+   *  answer is still not asked for again. */
+  function retry() {
+    failedAt = -Infinity;
+    return load();
+  }
+  /** How the last load ended: 'idle', 'ok', 'off' or 'failed'. */
+  function state() { return status; }
+  /** The rules of the last good answer; null before one. */
+  function rules() { return loadedRules; }
 
   /** The badges of pubkey from a fresh answer, synchronously; null when
    *  there is none (not asked yet, older than KEEP_MS, failed). */
@@ -334,12 +388,13 @@
   }
 
   /** Tests: forget the answer; set the clock. */
-  function reset() { pending = null; loaded = null; loadedAt = 0; failedAt = -Infinity; }
+  function reset() { pending = null; loaded = null; loadedRules = null; loadedAt = 0; failedAt = -Infinity; status = 'idle'; }
   function setClock(fn) { clock = fn; }
 
   root.NodeBadges = {
-    API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS,
-    index: index, label: label, sentence: sentence, href: href, compact: compact, period: period, labelsFit: labelsFit,
-    listEl: listEl, foldEl: foldEl, lineEl: lineEl, load: load, peek: peek, fill: fill, reset: reset, setClock: setClock
+    API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS, KINDS: KINDS, NAMES: NAMES,
+    index: index, label: label, sentence: sentence, href: href, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
+    listEl: listEl, foldEl: foldEl, lineEl: lineEl, load: load, retry: retry, state: state, rules: rules,
+    peek: peek, fill: fill, reset: reset, setClock: setClock
   };
 })(typeof window !== 'undefined' ? window : this);
