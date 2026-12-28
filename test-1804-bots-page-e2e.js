@@ -22,6 +22,12 @@
  * timer on Playwright's clock (one request a minute, a failed refresh
  * said, none while hidden, stopped when the tab is left); the Wardriving
  * link after the time window changes.
+ *
+ * Second review round: a refresh keeps open Numbers tables open and the
+ * focus on their summary or the Wardriving link, in the overview and in
+ * an open detail (N1); a Numbers table in a detail stays a table at
+ * 375x560, light and dark (N2); the timer check is counted before the
+ * tab switch, with the Wardriving answer after BP_WD_DELAY_MS (N3).
  */
 'use strict';
 const assert = require('node:assert/strict');
@@ -30,6 +36,9 @@ const path = require('node:path');
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 assert(['localhost', '127.0.0.1', '[::1]'].includes(new URL(BASE).hostname), 'local server required');
 
+const WD_DELAY_MS = Number(process.env.BP_WD_DELAY_MS || 0);
+// BP_ONLY: run only the checks whose name matches this regular expression.
+const ONLY = process.env.BP_ONLY ? new RegExp(process.env.BP_ONLY) : null;
 const ID = n => String(n).padStart(32, '0');
 const hr = 3600e3;
 const now = Date.now();
@@ -86,6 +95,7 @@ const flat = s => s.replace(/\s+/g, ' ');
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
   let passed = 0;
   async function check(name, run, opts = {}) {
+    if (ONLY && !ONLY.test(name)) return;
     const { width = 1280, height = 800, theme = 'light', status = 200 } = opts;
     const st = { answer: opts.answer || sample, calls: [], status };
     const ctx = await browser.newContext(Object.assign({ viewport: { width, height }, hasTouch: true, isMobile: width <= 640 },
@@ -102,6 +112,17 @@ const flat = s => s.replace(/\s+/g, ' ');
       st.calls.push(route.request().url());
       return st.status === 200 ? route.fulfill({ json: st.answer }) : route.fulfill({ status: st.status, json: { error: 'x' } });
     });
+    // The Wardriving tab's answer, after BP_WD_DELAY_MS (0 by default, the
+    // fastest case): the minute-timer check must not depend on it (N3).
+    // Without entry points the tab makes no second request (resolve-hops),
+    // so this delay is the whole wait before it starts its own timer.
+    await ctx.route(url => url.pathname === '/api/analytics/wardriving', async route => {
+      const res = await route.fetch();
+      const body = await res.json();
+      body.entryPoints = [];
+      await new Promise(r => setTimeout(r, WD_DELAY_MS));
+      return route.fulfill({ response: res, json: body });
+    });
     await ctx.addInitScript(theme => {
       localStorage.setItem('meshcore-theme', theme);
       ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
@@ -117,7 +138,11 @@ const flat = s => s.replace(/\s+/g, ' ');
       assert.deepEqual(errors, [], 'page errors');
       passed++;
       console.log('  ✓ ' + name);
-    } finally { await ctx.close(); }
+    } finally {
+      // A route still in flight (the Wardriving answer) ends quietly.
+      await ctx.unrouteAll({ behavior: 'ignoreErrors' });
+      await ctx.close();
+    }
   }
   const tap = (page, selector) => page.locator(selector).first().tap();
   const hashParams = page => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
@@ -466,15 +491,101 @@ const flat = s => s.replace(/\s+/g, ' ');
       await page.waitForFunction(() => /Updated/.test(document.querySelector('.as-updated').textContent));
       assert.equal(st.calls.length, 4, 'again once shown');
       // Another tab: no more requests, and the minute timer is stopped.
+      // The tab's own timer is counted before the switch: the Wardriving
+      // tab starts a minute timer of its own once its answer is in (N3).
+      const before = await page.evaluate(() => window.__bpMinute.slice());
+      assert.equal(before.length, 1, 'one minute timer: ' + JSON.stringify(before));
       await page.locator('#analyticsTabs [data-tab="wardriving"]').click();
       await page.waitForFunction(() => /tab=wardriving/.test(location.hash));
       const n = st.calls.length;
       await page.clock.runFor(120000);
       assert.equal(st.calls.length, n, 'none after leaving the tab');
-      const t = await page.evaluate(() => ({ minute: window.__bpMinute, cleared: window.__bpCleared }));
-      assert.equal(t.minute.length, 1, 'one minute timer');
-      assert(t.cleared.includes(t.minute[0]), 'the minute timer is stopped: ' + JSON.stringify(t));
+      const cleared = await page.evaluate(() => window.__bpCleared.slice());
+      assert(cleared.includes(before[0]), 'the minute timer is stopped: ' + JSON.stringify({ before, cleared }));
     }, { clock: new Date('2026-12-28T12:00:00Z') });
+
+    // N1: a refresh that changes the totals keeps an open Numbers table
+    // open and the focus on its summary or on the Wardriving link.
+    await check('N1: a refresh keeps an overview Numbers table open and the focus on its summary and on the Wardriving link', async (page, st) => {
+      await page.goto(BASE + '/#/analytics?tab=automatic-senders');
+      await page.waitForSelector('.as-overview .as-chart-hour');
+      const sum = '.as-overview .as-chart-hour .as-nums summary';
+      await page.locator(sum).click();
+      await page.waitForFunction(() => document.querySelector('.as-overview .as-chart-hour .as-nums').open);
+      await page.locator('.as-overview .as-chart-day .as-nums summary').click();
+      await page.locator(sum).focus();
+      const changed = JSON.parse(JSON.stringify(sample));
+      changed.totals.perHour = hours(70);
+      changed.totals.perDay[6].listed += 50;
+      st.answer = changed;
+      assert.equal(await page.evaluate(() => window.AnalyticsAutomaticSenders.refresh()), true);
+      const after = await page.evaluate(() => {
+        const hour = document.querySelector('.as-overview .as-chart-hour');
+        return { open: hour.querySelector('.as-nums').open, dayOpen: document.querySelector('.as-overview .as-chart-day .as-nums').open,
+          focused: document.activeElement === hour.querySelector('.as-nums summary'), first: hour.querySelectorAll('.as-nums tr')[1].innerText.replace(/\s+/g, ' ').trim() };
+      });
+      assert.deepEqual(after, { open: true, dayOpen: true, focused: true, first: after.first });
+      assert.match(after.first, /^\d\d 7\d$/, 'the numbers are the new ones');
+      // The Wardriving link keeps the focus too.
+      await page.locator('.as-wardriving a').focus();
+      const again = JSON.parse(JSON.stringify(changed));
+      again.totals.perHour = hours(90);
+      st.answer = again;
+      assert.equal(await page.evaluate(() => window.AnalyticsAutomaticSenders.refresh()), true);
+      assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('.as-wardriving a')), true, 'focus on the Wardriving link');
+      assert.equal(await page.evaluate(() => document.querySelector('.as-overview .as-chart-hour .as-nums').open), true);
+    });
+
+    await check('N1: a change in an open sender keeps the Numbers tables of its detail open and the focus on a summary', async (page, st) => {
+      await page.goto(BASE + '/#/analytics?tab=automatic-senders&bot=HarbourBot');
+      await page.waitForSelector('.as-detail .as-chart-hist');
+      await page.locator('.as-detail .as-chart-hour .as-nums summary').click();
+      await page.locator('.as-detail .as-chart-hist .as-nums summary').click();
+      await page.waitForFunction(() => document.querySelector('.as-detail .as-chart-hist .as-nums').open);
+      const changed = JSON.parse(JSON.stringify(sample));
+      changed.senders[0].messages = 777;
+      changed.senders[0].answers.histogram = [9].concat(hist.slice(1));
+      changed.senders[0].perHour = hours(30);
+      st.answer = changed;
+      assert.equal(await page.evaluate(() => window.AnalyticsAutomaticSenders.refresh()), true);
+      const after = await page.evaluate(() => {
+        const det = document.querySelector('.as-detail');
+        const hist = det.querySelector('.as-chart-hist');
+        return { histOpen: hist.querySelector('.as-nums').open, hourOpen: det.querySelector('.as-chart-hour .as-nums').open,
+          dayOpen: det.querySelector('.as-chart-day .as-nums').open,
+          focused: document.activeElement === hist.querySelector('.as-nums summary'),
+          first: hist.querySelectorAll('.as-nums tr')[1].innerText.replace(/\s+/g, ' ').trim(), facts: /777 messages/.test(det.innerText) };
+      });
+      assert.deepEqual(after, { histOpen: true, hourOpen: true, dayOpen: false, focused: true, first: '0–5 s 9', facts: true });
+    });
+
+    // N2: the phone card rules stay on the list's own cells: a Numbers
+    // table inside a detail stays a table (one line per row).
+    for (const theme of ['light', 'dark']) {
+      await check('375x560 ' + theme + ' N2: a Numbers table inside an open detail stays a table', async (page) => {
+        await page.goto(BASE + '/#/analytics?tab=automatic-senders&bot=HarbourBot');
+        await page.waitForSelector('.as-detail .as-chart-hist');
+        await page.locator('.as-detail .as-chart-hist .as-nums summary').tap();
+        await page.waitForFunction(() => document.querySelector('.as-detail .as-chart-hist .as-nums').open);
+        const m = await page.evaluate(() => {
+          const t = document.querySelector('.as-detail .as-chart-hist .as-nums table');
+          const trs = [...t.querySelectorAll('tr')];
+          const td = t.querySelector('td');
+          const cs = getComputedStyle(td);
+          return { rows: trs.length, maxRow: Math.max(...trs.map(tr => tr.getBoundingClientRect().height)), h: t.getBoundingClientRect().height,
+            display: cs.display, trDisplay: getComputedStyle(trs[1]).display, border: cs.borderTopWidth + ' ' + cs.borderBottomWidth,
+            sameLine: Math.abs(trs[1].children[0].getBoundingClientRect().top - trs[1].children[1].getBoundingClientRect().top) < 1 };
+        });
+        assert.equal(m.rows, 13);
+        assert.equal(m.display, 'table-cell');
+        assert.equal(m.trDisplay, 'table-row');
+        assert.equal(m.border, '0px 0px', 'no card border on its cells');
+        assert.equal(m.sameLine, true, 'label and value on one line');
+        assert(m.maxRow <= 24, 'row height ' + m.maxRow);
+        assert(m.h <= 13 * 24, 'table height ' + m.h);
+        await noSidewaysScroll(page);
+      }, { width: 375, height: 560, theme });
+    }
 
     await check('F6: the Wardriving link follows a changed time window', async (page) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders&window=7d');
