@@ -47,7 +47,7 @@ test('the block texts: heading, label, placeholder and button', () => {
     channels: 'Channels here',
     national: 'Whole country:',
     // #1782: the busiest list, ranked by packets passed on.
-    busiestTitle: 'Busiest repeaters (packets passed on, 24 h)',
+    busiestTitle: 'Repeaters by packets passed on (24 h)',
     busiestNote: 'Only packets another repeater carried on count. Only routes that reached an observer are seen.',
     busiestPending: 'Still counting: this list fills once the server has loaded its data.',
   });

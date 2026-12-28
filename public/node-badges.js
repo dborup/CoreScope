@@ -9,8 +9,8 @@
  * two regioner or landsdele), hub (highest bridge score in its kommune),
  * busiest (most packets passed on by another repeater, in its kommune),
  * depends (others have their only known link through it). Wording (#1780):
- * "busiest", never "best"; "known link"; depends is a responsibility, not a prize, so it is drawn
- * like the others, neither green nor red.
+ * "Key relay" for busiest (#1829) and "known link" for depends. Draw
+ * depends like the others, neither green nor red.
  *
  * The answer (review F3, F6, F7):
  *   - the pages start load() when their route is entered, beside their
@@ -77,7 +77,7 @@
     switch (b && b.kind) {
       case 'links': return 'Links ' + shortName(b.area) + ' and ' + shortName(b.other);
       case 'hub': return 'Main hub in ' + nameOf(b.area);
-      case 'busiest': return 'Busiest in ' + nameOf(b.area);
+      case 'busiest': return 'Key relay in ' + nameOf(b.area);
       case 'depends': {
         var n = Number(b.cutOff) || 0;
         return n + (n === 1 ? ' repeater depends' : ' repeaters depend') + ' on it';
@@ -96,7 +96,7 @@
   }
 
   /** The badge's explanation: one plain sentence with the number behind
-   *  it (two for links on several pairs and for depends). */
+   *  it (two for links on several pairs, Key relay and depends). */
   function sentence(b) {
     switch (b && b.kind) {
       case 'links': {
@@ -115,8 +115,8 @@
         return 'More of the mesh’s shortest routes go through this repeater than through any other in ' + nameOf(b.area) +
           ' (bridge score ' + ((Number(b.score) || 0) * 100).toFixed(1) + '%).';
       case 'busiest':
-        return num(b.passedOn) + ' of the packets it repeated in the last 24 hours were passed on by another repeater. No other repeater shown in ' + nameOf(b.area) +
-          ' has been clearly busier.';
+        return 'Other repeaters passed on ' + num(b.passedOn) + ' packets from this one in the last 24 hours. ' +
+          'The badge goes to the leader in ' + nameOf(b.area) + ' and stays with it while the counts are close.';
       case 'depends': {
         var n = Number(b.cutOff) || 0;
         return n + ' repeater' + (n === 1 ? ' has its' : 's have their') + ' only known link to the rest of the mesh through this one. A second path would help.';
@@ -318,15 +318,18 @@
    *  fresh answer, else when the answer lands, if slot is still in the
    *  page then. A card not in the page yet (My Mesh builds it off the
    *  document) is drawn at once. */
-  function fill(slot, pubkey, kind) {
+  function fill(slot, pubkey, kind, reopen) {
     if (!slot) return;
     var draw = function (badges, late) {
       if ((late && !slot.isConnected) || !badges || !badges.length) return;
-      slot.replaceChildren((DRAW[kind] || listEl)(slot.ownerDocument, badges));
+      var content = (DRAW[kind] || listEl)(slot.ownerDocument, badges);
+      if (kind === 'fold' && reopen) content.open = true;
+      slot.replaceChildren(content);
       slot.hidden = false;
     };
     var now = peek(pubkey);
     if (now) { draw(now); return; }
+    if (reopen) slot.setAttribute('data-reopen-badges', '');
     load().then(function () { draw(peek(pubkey), true); });
   }
 

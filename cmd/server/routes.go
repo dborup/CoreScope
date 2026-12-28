@@ -2710,6 +2710,12 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 			node["relay_window_hours"] = info.WindowHours
 			node["relay_count_1h"] = info.RelayCount1h
 			node["relay_count_24h"] = info.RelayCount24h
+			if role == "repeater" {
+				name, _ := node["name"].(string)
+				if totals, ok := s.nodeAreaRelay(pubkey, name); ok {
+					node["area_relay_24h"] = totals
+				}
+			}
 			node["unscoped_relay_count_24h"] = info.UnscopedRelayCount24h
 			node["est_airtime_pct_24h"] = info.EstAirtimePct24h
 			node["est_airtime_peak_pct"] = info.EstAirtimePeakPct
