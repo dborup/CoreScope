@@ -82,6 +82,19 @@ Badges follow the measured traffic and need no owner link. After a server restar
 
 When node previews are enabled, the preview image for a shared repeater link shows the same badge labels as the node page, such as **Key relay in Aalborg**. A badge still waiting for its data is left out. A messaging app may keep an older preview.
 
+#### All badges: Tools › Badges
+
+**Tools › Fun › Badges** (`#/tools/badges`) lists every repeater that holds a badge, one card each: its name (a tap opens the node page) and each badge with its sentence. A repeater that links several pairs of areas shows them all on the same card.
+
+- The buttons **All**, **Links**, **Main hub**, **Key relay** and **Depend on it** show one kind. Their numbers count all cards, whatever you search for.
+- The search field finds a repeater by its name or by the name of an area in its badges, such as `Vejle`. Upper and lower case do not matter, æ, ø and å included.
+- The repeaters with the most badges come first, then by name. **Depend on it** does not count here and is drawn in the warning colour: it is not a prize, it says that a second path is missing.
+- The button you chose and the search text are in the address (`#/tools/badges?kind=busiest&q=Vejle`), so you can share or bookmark the view.
+- **How a repeater gets a badge**, at the bottom, gives the rules and the period each badge is measured over.
+- On the **Areas (DAGI)** tab, **Badges in this area →** opens the page searched for the area's name.
+
+When the server has badges switched off, or no repeater holds one, the page says so in one sentence. When the badges cannot be loaded, **Try again** asks once more.
+
 Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh; when **Copy URL** gives a link with a preview card, so does this one, as `/p?node=` and the first 8 characters of the key), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
 
 On a repeater or room server with no owner, the last line of the header, under a thin line, is **Is this your node? Claim it** (only when the site has accounts turned on). It opens the claim steps on your account page.

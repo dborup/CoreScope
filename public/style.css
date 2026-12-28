@@ -8877,7 +8877,9 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-title { margin: 0; font-size: 18px; color: var(--text); overflow-wrap: anywhere; }
 .analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
 /* #1042 M3: the area's 7-day Network Digest, a 44 px tap target. */
-.analytics-dagi-digest-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
+/* #1834: and the area's badges (Tools › Badges), beside it. */
+.analytics-dagi-digest-link, .analytics-dagi-badges-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
+.analytics-dagi-digest-link + .analytics-dagi-badges-link { margin-left: 16px; }
 .analytics-dagi-stats { margin-bottom: 12px; }
 .analytics-dagi-sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .analytics-dagi-spark-label { font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); margin-bottom: 4px; }
@@ -10093,6 +10095,45 @@ a.node-badge { min-height: 24px; }
 .node-badges-line > summary .node-badge-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-badge-more { flex: none; font-size: 12px; font-weight: 600; color: var(--text-muted); }
 .node-badges-line > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* #1834: Tools › Fun › Badges (badges-page.js). One column of cards on a
+   phone, nothing sideways, 44 px tap targets, colours only from variables.
+   "Depend on it" is a responsibility, not a prize: its pill and filter get
+   the warning colour (border and icon; the label stays --text). */
+.badges-page { max-width: 1100px; min-width: 0; }
+.badges-controls { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 4px; }
+.badges-controls[hidden] { display: none; }
+.badges-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.badges-filter {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 12px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer;
+}
+.badges-filter[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); font-weight: 600; }
+.badges-filter:focus-visible, .badges-retry:focus-visible, .badges-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-filter-depends { border-left: 3px solid var(--warning); }
+.badges-filter-count { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.badges-filter-count:empty { display: none; }
+.badges-search {
+  box-sizing: border-box; width: 100%; max-width: 420px; min-height: 44px; padding: 8px 12px; font-size: 16px; font-family: var(--font);
+  border: 1px solid var(--border); border-radius: 6px; background: var(--input-bg); color: var(--text);
+}
+.badges-live { font-size: 13px; margin: 6px 0; min-height: 1.4em; }
+.badges-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.badges-card { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); }
+.badges-card[hidden], .badges-none[hidden] { display: none; }
+.badges-card-name { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.badges-card-name a { display: inline-flex; align-items: center; min-height: 44px; color: var(--link-color); }
+.badges-card .node-badges { margin-bottom: 0; }
+.badges-card a.node-badge { min-height: 44px; padding: 4px 12px; }
+.badges-card .node-badge-depends, .badges-card a.node-badge-depends:hover, .badges-card a.node-badge-depends:focus-visible { border-color: var(--warning); }
+.badges-card .node-badge-depends .ph-icon { color: var(--warning); }
+.badges-message { margin: 12px 0; color: var(--text); }
+.badges-retry { min-height: 44px; }
+.badges-how { margin-top: 16px; font-size: 13px; }
+.badges-how > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--link-color); }
+.badges-how > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-how-list { margin: 4px 0 0; max-width: 72ch; }
+.badges-how-list dt { font-weight: 600; color: var(--text); margin-top: 8px; }
+.badges-how-list dd { margin: 2px 0 0; color: var(--text-muted); }
 
 /* #1789 Prefix Tool › Near a place: touch targets on a phone. */
 @media (pointer: coarse) {

@@ -502,6 +502,16 @@
     return a;
   }
 
+  /** #1834: the repeaters with a badge in the area (Tools › Badges),
+   *  searched by the area's name; null without a name or with the badges
+   *  off in the client config. */
+  function badgesLink(doc, entry) {
+    if (!entry || !entry.name || window.MC_NODE_BADGES === false) return null;
+    var a = make(doc, 'a', 'analytics-dagi-badges-link', 'Badges in this area →');
+    a.href = '#/tools/badges?q=' + encodeURIComponent(String(entry.name));
+    return a;
+  }
+
   /** #1230: one row of a card's list: the name linked to the node (an
    *  observer row: to the observer), and what the list is about. */
   function listRow(doc, kind, r, refIso) {
@@ -665,6 +675,8 @@
     head.appendChild(make(doc, 'div', 'analytics-dagi-meta text-muted', areaMeta(entry, resp)));
     var digest = digestLink(doc, entry);
     if (digest) head.appendChild(digest);
+    var badges = badgesLink(doc, entry);
+    if (badges) head.appendChild(badges);
     card.appendChild(head);
     card.appendChild(buildCards(doc, resp, parts));
     var sparks = make(doc, 'div', 'analytics-dagi-sparks');
