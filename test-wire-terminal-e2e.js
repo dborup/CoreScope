@@ -290,8 +290,14 @@ async function filters(browser, mobile, scheme, dagi) {
       }
       // At 1280 px every control is on one row, as in part A (N1).
       const tops = await page.locator('.wire-controls .wire-button, .wire-controls .wire-option').evaluateAll(n =>
-        n.filter(e => e.getClientRects().length).map(e => [e.textContent.trim(), Math.round(e.getBoundingClientRect().top)]));
-      assert(tops.every(([, top]) => Math.abs(top - tops[0][1]) <= 2), 'the controls take more than one row at 1280 px: ' + JSON.stringify(tops));
+        n.filter(e => e.getClientRects().length).map(e => [e.textContent.trim(), Math.round(e.getBoundingClientRect().top), Math.round(e.getBoundingClientRect().left)]));
+      // Part C's "Tone for new lines" comes last; it is the only control
+      // that may wrap (with DAGI on, all kommuner), to the next row.
+      const tone = tops.find(([name]) => name === 'Tone for new lines');
+      const first = tops.filter(([name]) => name !== 'Tone for new lines');
+      assert(first.every(([, top]) => Math.abs(top - first[0][1]) <= 2), 'the controls take more than one row at 1280 px: ' + JSON.stringify(tops));
+      assert(tone && (tone[1] > first[0][1] + 2 || first.every(([, , left]) => left < tone[2])), 'the tone is not the last control: ' + JSON.stringify(tops));
+      if (!dagi) assert(Math.abs(tone[1] - first[0][1]) <= 2, 'with DAGI off the tone wraps: ' + JSON.stringify(tops));
       if (dagi) assert.equal(await page.locator('.wire-credit').isVisible(), true);
       assert.equal(await windowSelect.isVisible(), true);
       assert.equal(errors.length, 0, errors.join('\n'));
