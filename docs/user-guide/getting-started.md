@@ -27,7 +27,7 @@ Once you have claimed a node, the heading changes to **My Mesh** and each node g
 
 ### The My Mesh cards
 
-On **Overview**, use **Find a node** to match any part of a name or public key in your list. **Sort by** orders each group by attention, name, last heard, or score (lowest first). The filter and sort stay in the page address; **Show all nodes** clears a search with no matches. On a phone, tap the compact row to open the full card.
+On **Overview**, use **Find a node** to match any part of a name or public key in your list. **Sort by** defaults to **My order**, the saved order within each group. You can also sort by attention, name, last heard, or score (lowest first). The filter and any non-default sort stay in the page address; **Show all nodes** clears a search with no matches. On a phone, tap the compact row to open the full card.
 
 Each card shows:
 

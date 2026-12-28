@@ -45,7 +45,7 @@
 
   /** order(entries, attention, sort, deps) -> a new array in row order. */
   function order(entries, att, sort, deps) {
-    return deps.viewState.sorted(entries, sort, deps.attention.worstByKey(att));
+    return deps.viewState.sorted(entries, deps.viewState.listSort(sort), deps.attention.worstByKey(att));
   }
 
   /**
@@ -105,7 +105,7 @@
       if (v === undefined) { v = P.stableSig(s); stableOf.set(s, v); }
       return v;
     }
-    var sort = deps.viewState.parse({ sort: opts.sort }).sort;
+    var sort = deps.viewState.listSort(opts.sort);
     var expanded = opts.node || '';
     var last = null;
 
@@ -356,7 +356,7 @@
 
     return {
       render: draw,
-      setSelection: function (newSort, key) { sort = newSort; expanded = key; },
+      setSelection: function (newSort, key) { sort = deps.viewState.listSort(newSort); expanded = key; },
       setHidden: setHidden,
       rowCount: function () { return rows.size; },
       row: function (key) { var r = rows.get(key); return r ? r.tr : null; },

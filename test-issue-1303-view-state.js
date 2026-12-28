@@ -30,7 +30,7 @@ function test(name, fn) {
 }
 
 const K = c => c.repeat(64);
-const DEFAULT = { view: 'overview', map: false, sort: 'attention', node: '', find: '' };
+const DEFAULT = { view: 'overview', map: false, sort: 'my-order', node: '', find: '' };
 
 console.log('\n=== #1303 M2: my-mesh-view-state.js ===');
 
@@ -100,6 +100,17 @@ test('#1763: the Overview filter round-trips independently of area, view and sor
   assert.strictEqual(V.parse({ find: 'x'.repeat(200) }).find.length, 100);
 });
 
+test('#1763: Overview starts in My order; explicit Attention survives reload and view changes', () => {
+  assert.strictEqual(V.fromHash('#/home').sort, 'my-order');
+  assert.strictEqual(V.toParams({ view: 'overview', sort: 'my-order' }).sort, '');
+  const attention = V.hashWith('#/home', { view: 'overview', sort: 'attention' });
+  assert.strictEqual(attention, '#/home?sort=attention');
+  const listLink = V.hashWith(attention, Object.assign(V.fromHash(attention), { view: 'list' }));
+  assert.strictEqual(V.fromHash(listLink).sort, 'attention');
+  assert.strictEqual(V.listSort(V.fromHash('#/home?view=list').sort), 'attention', 'List defaults to Attention');
+  assert.strictEqual(V.listSort('heard'), 'heard', 'List still accepts an explicit sort');
+});
+
 test('#1763: a filter matches displayed names and keys, case-insensitively and before paging', () => {
   const entries = list.concat(Array.from({ length: 60 }, (_, i) => E('extra-' + i, 'Repeater ' + i)));
   eq(names(V.matches(entries, ' ALP ')), ['Alpha']);
@@ -108,6 +119,13 @@ test('#1763: a filter matches displayed names and keys, case-insensitively and b
   eq(names(V.matches(entries, '<img>')), []);
   eq(names(V.matches(entries, ' ')), names(entries));
   assert.strictEqual(entries.length, 65);
+});
+
+test('#1763: My order keeps the saved order through filtering', () => {
+  const filtered = V.matches(list, 'a');
+  const ordered = V.sorted(filtered, 'my-order', { [K('4')]: 'high' });
+  eq(names(ordered), ['delta', 'Alpha', 'charlie', 'bravo']);
+  assert.notStrictEqual(ordered, filtered, 'return a copy as for the other sorts');
 });
 
 test('sort: name A to Z, case-insensitive', () => {

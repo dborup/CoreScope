@@ -311,10 +311,10 @@ async function main() {
           const { ctx, rec } = await newCtx(browser, { viewport: vp.viewport, touch: vp.touch, theme, account: true });
           const { page, errors } = await newPage(ctx);
           await openHome(page, true);
-          eq(await gridOrder(page), ['Your nodes (3)', REAL.slice(0, 2), K(3).slice(0, 2), K(2).slice(0, 2),
-            'Nodes you watch (3)', K(5).slice(0, 2), K(4).slice(0, 2), K(6).slice(0, 2)], 'unchanged sections, default attention order within each');
+          eq(await gridOrder(page), ['Your nodes (3)', REAL.slice(0, 2), K(2).slice(0, 2), K(3).slice(0, 2),
+            'Nodes you watch (3)', K(4).slice(0, 2), K(5).slice(0, 2), K(6).slice(0, 2)], 'sections keep the saved My nodes order within each');
           eq(await page.$$eval('.my-node-card .mnc-owner', (bs) => bs.map((b) => b.closest('.my-node-card').getAttribute('data-key').slice(0, 2) + ' ' + b.textContent)),
-            [REAL.slice(0, 2) + ' Owner · verified', K(3).slice(0, 2) + ' Owner · self-reported', K(2).slice(0, 2) + ' Owner · verified'], 'owner badges');
+            [REAL.slice(0, 2) + ' Owner · verified', K(2).slice(0, 2) + ' Owner · verified', K(3).slice(0, 2) + ' Owner · self-reported'], 'owner badges');
           eq(await meterOf(page, REAL), { label: 'Station details 2 of 6', now: '2', chips: ['height', 'hardware', 'battery', 'photo'] }, 'REAL meter');
           eq(await meterOf(page, K(2)), { label: 'Station details 5 of 6', now: '5', chips: ['photo'] }, 'K2 meter');
           eq(await meterOf(page, K(3)), null, '6 of 6: no meter');
@@ -626,7 +626,7 @@ async function main() {
         const { page, errors } = await newPage(ctx);
         await openHome(page, false);
         await page.waitForTimeout(500); // an account answer would re-render by now
-        eq(await gridOrder(page), [REAL, K(3), K(5), K(4), K(2), K(6)].map((k) => k.slice(0, 2)), 'attention order, no titles');
+        eq(await gridOrder(page), MY_NODES.map((k) => k.slice(0, 2)), 'My nodes order, no titles');
         eq(await page.locator('.mnc-owner, [data-testid="mnc-meter"]').count(), 0, 'no badge and no meter');
         eq(rec.summary.length, 1, 'summary requests');
         eq(errors, [], 'page errors');

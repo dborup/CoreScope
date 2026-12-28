@@ -217,7 +217,7 @@ test('round trip with defaults, postnr kept', () => {
   const back = V.fromHash(h, null, defs);
   eq([back.view, back.map, back.sort], ['overview', false, 'name']);
   assert.ok(/postnr=8000/.test(h), h);
-  eq(V.hashWith('#/home', { view: 'list', map: true, sort: 'attention', node: '' }, defs), '#/home');
+  eq(V.hashWith('#/home', { view: 'list', map: true, sort: 'my-order', node: '' }, defs), '#/home');
 });
 
 // ── 4. buildModel ───────────────────────────────────────────────────────────

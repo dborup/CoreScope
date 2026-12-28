@@ -8,7 +8,7 @@
  *   key      values                          default (omitted)
  *   view     overview | list                 the viewer's default view (overview)
  *   map      1 | 0                           the viewer's map default (closed)
- *   sort     attention | name | heard | score attention
+ *   sort     my-order | attention | name | heard | score my-order (List: attention)
  *   find     node name or public key text    none
  *   node     a pubkey in My nodes            none
  *
@@ -29,8 +29,9 @@
 
 (function (root) {
   var VIEWS = ['overview', 'list'];
-  var SORTS = ['attention', 'name', 'heard', 'score'];
-  var DEFAULTS = { view: 'overview', map: false, sort: 'attention', node: '', find: '' };
+  var LIST_SORTS = ['attention', 'name', 'heard', 'score'];
+  var SORTS = ['my-order'].concat(LIST_SORTS);
+  var DEFAULTS = { view: 'overview', map: false, sort: 'my-order', node: '', find: '' };
   var MAX_FIND = 100;
   // The cards drawn at a time; "Show more" draws the next page from data
   // already loaded (#1303 M2: paging is DOM only, never a request).
@@ -139,6 +140,10 @@
     return (x < y ? -1 : x > y ? 1 : 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   }
 
+  // An omitted sort (or My order) keeps the List's original Attention
+  // default. Other explicit choices work in both views and stay in the URL.
+  function listSort(sort) { return pick(sort, LIST_SORTS, 'attention'); }
+
   /**
    * sorted(entries, sort, worst) -> a new array. entries are
    * MyMeshAttention.entryOf results; worst (optional) maps key -> the
@@ -149,11 +154,13 @@
    *     healthy, unknown. With nothing owned, that is severity alone;
    *   heard: newest status time first (never heard last);
    *   score: lowest observer score first (no score last);
-   *   name: A to Z.
+   *   name: A to Z;
+   *   my-order: preserve the input's saved My nodes order.
    */
   function sorted(entries, sort, worst) {
     var list = (Array.isArray(entries) ? entries : []).slice();
-    var s = pick(sort, SORTS, DEFAULTS.sort);
+    var s = pick(sort, SORTS, 'attention');
+    if (s === 'my-order') return list;
     var w = worst || {};
     var rank = function (e) { var r = SEVERITY_RANK[w[e.key]]; return r === undefined ? 3 : r; };
     var cmp;
@@ -203,6 +210,7 @@
     hashWith: hashWith,
     findText: findText,
     matches: matches,
+    listSort: listSort,
     sorted: sorted,
     page: page
   };

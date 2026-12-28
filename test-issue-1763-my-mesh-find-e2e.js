@@ -13,7 +13,7 @@ const SORT = '#myMeshSort';
 const MORE = '#myNodesMore';
 const BADGES = '/api/analytics/node-badges';
 
-async function openHome(browser, width, height, theme, count, badgeReply) {
+async function openHome(browser, width, height, theme, count, badgeReply, reverseSaved) {
   const phone = width === 375;
   const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: phone, isMobile: phone, serviceWorkers: 'block' });
   const keys = Array.from({ length: count }, (_, i) => (i + 1).toString(16).padStart(64, '0'));
@@ -32,7 +32,7 @@ async function openHome(browser, width, height, theme, count, badgeReply) {
     localStorage.setItem('meshcore-user-level', 'experienced');
     localStorage.setItem('meshcore-my-nodes', JSON.stringify(saved.map((pubkey) => ({ pubkey, name: '', addedAt: '2026-01-01T00:00:00Z' }))));
     ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
-  }, [theme, keys]);
+  }, [theme, reverseSaved ? keys.slice().reverse() : keys]);
   const calls = [];
   await ctx.route(`${BASE}/api/my-mesh/summary`, (r) => r.fulfill({ json: summaryFor(postedKeys(r.request()), entries) }));
   await ctx.route(`${BASE}/api/observers`, (r) => r.fulfill({ json: { observers: [] } }));
@@ -54,7 +54,7 @@ async function openHome(browser, width, height, theme, count, badgeReply) {
 }
 
 async function verify(browser, width, height, theme) {
-  const { ctx, page, keys, names, errors, calls, activate } = await openHome(browser, width, height, theme, 60);
+  const { ctx, page, keys, names, errors, calls, activate } = await openHome(browser, width, height, theme, 60, null, true);
   try {
     const filter = page.locator(FIND), sort = page.locator(SORT), cards = page.locator(CARD);
     const params = () => new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
@@ -63,12 +63,16 @@ async function verify(browser, width, height, theme) {
     const meshRequests = () => calls.filter((p) => p.startsWith('/api/my-mesh/') || /^\/api\/nodes\/[^/]+\/health$/.test(p));
     assert.deepEqual(meshRequests(), ['/api/my-mesh/summary']);
     await filter.waitFor();
-    assert.equal(await cards.count(), 24, 'paging is initially unchanged');
+    const displayedKeys = () => cards.evaluateAll((els) => els.map(el => el.dataset.key));
+    assert.equal(await sort.inputValue(), 'my-order');
+    assert.deepEqual(await displayedKeys(), keys.slice(-24).reverse(), 'the first page follows the saved order, not name or attention');
     await activate(filter);
-    await filter.fill(names[59].toUpperCase());
+    await filter.fill('Test node 0');
+    assert.deepEqual(await displayedKeys(), keys.slice(0, 9).reverse(), 'a search preserves the saved order of its matches');
+    await filter.fill(names[0].toUpperCase());
     assert.equal(await cards.count(), 1, 'filter also finds a node beyond the first page');
-    assert.equal(await first(), keys[59]);
-    assert.equal(params().get('find'), names[59].toUpperCase());
+    assert.equal(await first(), keys[0]);
+    assert.equal(params().get('find'), names[0].toUpperCase());
     assert.equal(params().get('postnr'), '8000', 'unrelated URL state survives');
     await filter.fill(keys[58]);
     assert.equal(await first(), keys[58], 'a public key is searchable as well as a name');
@@ -85,7 +89,10 @@ async function verify(browser, width, height, theme) {
     await sort.selectOption('score');
     assert.equal(await first(), keys[0], 'all scores missing: name tie-break');
     await sort.selectOption('attention');
+    assert.equal(params().get('sort'), 'attention', 'Attention is an explicit choice on Overview');
+    await sort.selectOption('my-order');
     assert.equal(params().has('sort'), false);
+    assert.deepEqual(await displayedKeys(), keys.slice(-24).reverse());
     await sort.selectOption('heard');
     await activate(filter);
     await filter.fill('Test node 60');

@@ -13,6 +13,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const { openMyMeshCards } = require('./tests/e2e-my-mesh-card');
 const { SOURCE: SUMMARY_SOURCE } = require('./tests/e2e-my-mesh-summary.js');
+const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const ROOT = path.join(__dirname, 'public');
 const ORIGIN = 'http://127.0.0.1:13802';
@@ -78,7 +79,16 @@ async function render(page) {
   await page.waitForFunction(n => document.querySelectorAll('.my-node-card').length === n, CASES.length);
 }
 
-const card = (page, i) => page.locator(`.my-node-card[data-key="${CASES[i].key}"]`);
+const cardSelector = i => `.my-node-card[data-key="${CASES[i].key}"]`;
+const card = (page, i) => page.locator(cardSelector(i));
+
+async function openHealth(page, i, touch) {
+  if (!touch) return card(page, i).locator('.mnc-name').click();
+  // On the expanded phone card the compact header is still a disclosure
+  // button. Tap the status in the card body, clear of that button.
+  await tapWhenSettled(page, `${cardSelector(i)} .mnc-status-text`, { minHeight: 1 });
+}
+
 const color = (loc, prop) => loc.evaluate((el, p) => getComputedStyle(el)[p], prop);
 const varColor = (page, name) => page.evaluate(n => {
   const probe = document.createElement('span');
@@ -167,18 +177,18 @@ const varColor = (page, name) => page.evaluate(n => {
 
       // Real tap on the observer card opens the health panel; its banner
       // credits the observer too (the same evidence model).
-      const name = obs.locator('.mnc-name');
-      if (touch) await name.tap(); else await name.click();
+      await openHealth(page, 1, touch);
       const banner = page.locator('#homeHealth .health-banner');
       await banner.waitFor({ timeout: 5000 });
+      assert.equal(await banner.locator('strong').innerText(), CASES[1].name);
       assert.match(await banner.innerText(), /observer reporting/);
       assert.match(await banner.getAttribute('class'), /\bgreen\b/);
       checks++;
 
       // #905 F8: the Quiet banner reads like the card, lower-case "last heard".
-      const quietName = quiet.locator('.mnc-name');
-      if (touch) await quietName.tap(); else await quietName.click();
+      await openHealth(page, 0, touch);
       await page.waitForFunction(() => /Quiet/.test(document.querySelector('#homeHealth .health-banner')?.textContent || ''), null, { timeout: 5000 });
+      assert.equal(await banner.locator('strong').innerText(), CASES[0].name);
       assert.match(await banner.innerText(), /Quiet · last heard /);
       checks++;
 

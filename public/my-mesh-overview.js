@@ -761,7 +761,7 @@
       var sortLabel = el(doc, 'label', null, 'Sort by');
       var sort = el(doc, 'select');
       sort.id = 'myMeshSort';
-      [['attention', 'Attention'], ['name', 'Name'], ['heard', 'Last heard'], ['score', 'Score']].forEach(function (item) {
+      [['my-order', 'My order'], ['attention', 'Attention'], ['name', 'Name'], ['heard', 'Last heard'], ['score', 'Score']].forEach(function (item) {
         var option = el(doc, 'option', null, item[1]);
         option.value = item[0];
         sort.appendChild(option);
