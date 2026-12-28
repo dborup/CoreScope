@@ -444,7 +444,7 @@
   function busiestSection(doc, b) {
     // #1782: ranked by packets another repeater passed on, the list the
     // Areas (DAGI) card, Home and the kiosk show.
-    var box = sectionBox(doc, 'busiest', 'Busiest repeaters — packets passed on, last 24 h', 'broadcast');
+    var box = sectionBox(doc, 'busiest', 'Repeaters by packets passed on (24 h)', 'broadcast');
     box.appendChild(make(doc, 'p', 'help-text network-digest-section-note',
       'The last 24 hours, whatever window is picked above. Only packets another repeater carried on count. Only routes that reached an observer are seen.'));
     var list = Array.isArray(b.repeaters) ? b.repeaters : [];

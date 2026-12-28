@@ -84,7 +84,7 @@ CORESCOPE_REACH_VALIDATION_FULL_FIXTURE=1 go test -count=1 \
    calls not counted" in the markdown and `-1` in the JSON, never "-1
    upstream calls".
 5. **Scores.** The margin of a pair is the link budget (`radio` config,
-   default 158 dB) minus the loss. The losses and the budget are raw: the
+   default 153 dB) minus the loss. The losses and the budget are raw: the
    environment loss the panel subtracts by default
    (`map.coverage.environmentLossDb`, 25 dB, #962) is not applied, so the
    report measures the terrain model itself. The report names the value in

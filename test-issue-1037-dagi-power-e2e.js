@@ -93,7 +93,13 @@ async function apiShape(base) {
     assert.equal(o.power.classes.independent, 1);
     assert.equal(o.power.classes.ridesThrough, 1);
     assert.deepEqual(o.power.stations.map((s) => [s.pubkey, s.class]), [[NYK, 'independent'], [STUBBE, 'rides-through']]);
-    const c = await api(base, '/api/analytics/dagi-links/cuts?layer=kommune&area=' + GULD);
+    // #1813: pending until the server has read every packet and walked them.
+    let c = await api(base, '/api/analytics/dagi-links/cuts?layer=kommune&area=' + GULD);
+    for (let i = 0; c.pending && i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      c = await api(base, '/api/analytics/dagi-links/cuts?layer=kommune&area=' + GULD);
+    }
+    assert.ok(!c.pending, 'the cuts are still pending after a minute');
     assert.equal(c.areas[0].cuts[0].repeater.pubkey, STUBBE);
     assert.equal(c.areas[0].cuts[0].power, 'rides-through');
   });

@@ -72,13 +72,17 @@ func TestHashSizesMultiByteNodesTieOrder_256(t *testing.T) {
 		{"f6000000", 3}, {"a1000000", 3}, {"d4000000", 3}, {"0b000000", 5},
 		{"c3000000", 3}, {"b2000000", 3}, {"e5000000", 3}, {"99000000", 1},
 	}
+	// #1788: a node's hash size is its badge's, read from the advert index
+	// over the last 7 days, so the adverts are recent and indexed.
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Hour)
 	var packets []*StoreTx
 	for _, c := range counts {
 		for i := 0; i < c.n; i++ {
-			packets = append(packets, makeHashSizeAdvert(c.pk, "N-"+c.pk, fmt.Sprintf("2026-05-01T12:%02d:00Z", i)))
+			packets = append(packets, makeHashSizeAdvert(c.pk, "N-"+c.pk, base.Add(time.Duration(i)*time.Minute).Format(time.RFC3339)))
 		}
 	}
 	s := newTieOrderStore(packets)
+	s.byPayloadType[PayloadADVERT] = packets
 
 	want := []string{"0b000000", "a1000000", "b2000000", "c3000000", "d4000000", "e5000000", "f6000000", "99000000"}
 	assertSameEveryRun(t, "multiByteNodes pubkeys", want, func() interface{} {

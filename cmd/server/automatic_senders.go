@@ -2,6 +2,7 @@ package main
 
 import (
 	"container/heap"
+	"crypto/sha256"
 	"log"
 	"slices"
 	"strconv"
@@ -46,6 +47,16 @@ import (
 // Fed at once, it would move the detector's frontier ahead of every other
 // observer's messages, which would then all come out late.
 //
+// Key (#1794). A message decrypted here with a sender name is keyed by that
+// name on its channel (anomaly.Event.Origin: the first 8 bytes of SHA-256
+// of the name), so its first repeater, which where repeaters are dense
+// changes from message to message, no longer splits one sender's pulses.
+// Every other message keeps the stream key of channel, route class and
+// first repeater. Each message still goes to exactly one key, so the
+// rule's chance bound (MaxChance, per key and per pulse) is unchanged. The
+// first repeater shown on a sender's row is the one that relayed most of
+// its counted messages first (see asEntry.countHop).
+//
 // Off (automaticSenders.enabled false, the default): the store holds a nil
 // *automaticSenders, so there is no goroutine, no queue, no memory and the
 // hook is one nil test.
@@ -58,6 +69,7 @@ const asFutureTolerance = 15 * time.Minute
 const (
 	asMaxSamples       = 20 // sample packet hashes per entry
 	asMaxSenderNames   = 16 // distinct sender names counted per entry
+	asMaxHopsCounted   = 16 // distinct first repeaters counted per sender entry (#1794)
 	asSnapshotSenders  = 8  // names kept in the snapshot, filtered per request to 3
 	asRebuildChunk     = 2000
 	asTickInterval     = 5 * time.Second
@@ -423,14 +435,24 @@ func (a *automaticSenders) publish(w *asWorker) {
 }
 
 type asEntry struct {
-	id         string
-	key        string
-	episode    string // EventID of the open (or last) episode
-	channel    byte
-	hopW       uint8
-	hop        [anomaly.MaxHopWidth]byte
-	direct     bool               // no path: heard directly
-	route      anomaly.RouteClass // the stream key's route class
+	id      string
+	key     string
+	episode string // EventID of the open (or last) episode
+	channel byte
+	// The first repeater and route shown. A route key's own fields; for a
+	// sender key (origin) the leader of hops.
+	hopW   uint8
+	hop    [anomaly.MaxHopWidth]byte
+	direct bool               // no path: heard directly
+	route  anomaly.RouteClass // the stream key's route class
+	// origin: the key is a sender on its channel (#1794). hops counts the
+	// first repeater (and route class) of each counted message, at most
+	// asMaxHopsCounted distinct. The one shown (hopW, hop, direct, route)
+	// has the most, leadN; only one with strictly more replaces it, so a tie
+	// never flips it.
+	origin     bool
+	hops       map[asHop]int
+	leadN      int
 	period     time.Duration
 	jitter     time.Duration
 	messages   int
@@ -451,6 +473,41 @@ type asEntry struct {
 	afterStop int
 }
 
+// asHop is the first repeater of one message (w 0: heard directly) with
+// its route class.
+type asHop struct {
+	route anomaly.RouteClass
+	w     uint8
+	hop   [anomaly.MaxHopWidth]byte
+}
+
+func asHopOf(ev *anomaly.Event) asHop {
+	h := asHop{route: ev.RouteClass}
+	if ev.RouteKind == anomaly.RouteKindRelay {
+		h.w = uint8(ev.FirstHop.Width())
+		copy(h.hop[:], ev.FirstHop.Bytes())
+	}
+	return h
+}
+
+// countHop counts one message's first repeater on a sender entry and shows
+// the leader.
+func (e *asEntry) countHop(h asHop) {
+	n, ok := e.hops[h]
+	if !ok && len(e.hops) >= asMaxHopsCounted {
+		return
+	}
+	if e.hops == nil {
+		e.hops = make(map[asHop]int)
+	}
+	n++
+	e.hops[h] = n
+	if n > e.leadN {
+		e.leadN = n
+		e.route, e.hopW, e.hop, e.direct = h.route, h.w, h.hop, h.w == 0
+	}
+}
+
 func (e *asEntry) addSample(h string) {
 	if e.samplesN < asMaxSamples {
 		e.samples[(e.samplesHd+e.samplesN)%asMaxSamples] = h
@@ -468,6 +525,7 @@ type asPending struct {
 	id  anomaly.TxID
 	key string
 	fx  *asTxFacts
+	hop asHop // the event's first repeater, for a sender entry
 }
 
 type asPendingHeap []asPending
@@ -640,11 +698,31 @@ func (w *asWorker) release() {
 }
 
 func (w *asWorker) detect(e anomaly.Event, fx *asTxFacts) {
+	e.Origin = asOrigin(fx)
 	res := w.det.Observe(e)
 	if res.Status == anomaly.StatusAccepted && fx != nil {
-		heap.Push(&w.pend, asPending{t: e.Time.UnixNano(), id: e.ID, key: anomaly.StreamKeyOf(e).String(), fx: fx})
+		p := asPending{t: e.Time.UnixNano(), id: e.ID, key: anomaly.StreamKeyOf(e).String(), fx: fx}
+		if !e.Origin.IsZero() {
+			p.hop = asHopOf(&e) // only a sender entry counts first repeaters
+		}
+		heap.Push(&w.pend, p)
 	}
 	w.collect(res)
+}
+
+// asOrigin is the sender identity of a message decrypted here with a sender
+// name (#1794), else zero. It is computed in the worker, never at the hook.
+func asOrigin(fx *asTxFacts) anomaly.Origin {
+	var o anomaly.Origin
+	if fx == nil || !fx.decrypted || fx.sender == "" {
+		return o
+	}
+	sum := sha256.Sum256([]byte(fx.sender))
+	copy(o[:], sum[:])
+	if o.IsZero() {
+		o[0] = 1 // a zero prefix means "unknown"; 2^-64
+	}
+	return o
 }
 
 // asHeld is an event held until the arrival clock reaches its time.
@@ -808,7 +886,11 @@ func (w *asWorker) activate(c *anomaly.Candidate, key string) {
 	if ch := c.Key.Channel.Bytes(); len(ch) == 1 {
 		e.channel = ch[0]
 	}
-	if c.Key.FirstHop.IsZero() {
+	if !c.Key.Origin.IsZero() {
+		// a sender key: the first repeater comes from its messages
+		// (countHop), starting with the trigger applied right after
+		e.origin, e.route = true, anomaly.RouteClassUnknown
+	} else if c.Key.FirstHop.IsZero() {
 		e.direct = true
 	} else {
 		e.hopW = uint8(c.Key.FirstHop.Width())
@@ -839,6 +921,9 @@ func (w *asWorker) applyEvent(p asPending) {
 	e.messages++
 	e.lastSeen = max(e.lastSeen, p.t)
 	e.addSample(p.fx.hash)
+	if e.origin {
+		e.countHop(p.hop)
+	}
 	if p.fx.payloadKnown {
 		if e.sizes == nil {
 			e.sizes = make(map[uint8]int)
@@ -905,6 +990,7 @@ type asSnapshot struct {
 
 type asEntryView struct {
 	ID, Key    string
+	Group      string // ID of the oldest entry of the same key
 	Channel    byte
 	ChanName   string
 	Direct     bool
@@ -953,11 +1039,21 @@ func (w *asWorker) snapshot(queueDrops uint64) *asSnapshot {
 	if s.coverageFrom != 0 && s.coverageFrom < w.clock-window {
 		s.coverageFrom = w.clock - window
 	}
+	// The runs of one key are one group, named by the id of its oldest run
+	// (#1794): a sender key's runs can show different first repeaters, and
+	// two senders can show the same one, so the tab groups by this id.
+	oldest := make(map[string]*asEntry, len(w.entries))
+	for _, e := range w.entries {
+		if o := oldest[e.key]; o == nil || e.since < o.since || e.since == o.since && e.id < o.id {
+			oldest[e.key] = e
+		}
+	}
 	s.entries = make([]asEntryView, 0, len(w.entries))
 	for _, e := range w.entries {
 		v := asEntryView{ID: e.id, Key: e.key, Channel: e.channel, ChanName: e.chanName, Direct: e.direct,
 			Route: e.route, HopW: e.hopW, Hop: e.hop, Period: e.period, Jitter: e.jitter, Messages: e.messages, Since: e.since,
 			LastSeen: e.lastSeen, Running: e.running, StoppedAt: e.stoppedAt, Breaks: e.breaks, SendersCut: e.sendersCut}
+		v.Group = oldest[e.key].id
 		best := -1
 		for size, n := range e.sizes {
 			if n > best || n == best && int(size) < v.Typical {

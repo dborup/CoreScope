@@ -1108,6 +1108,9 @@
     // Gateway telemetry — a repeater's public Telemetry section (node-telemetry.js)
     // asks for readings only while the server collects them.
     window.MC_GATEWAY_TELEMETRY = cfg.gatewayTelemetry === true;
+    // Gateway updates — a site admin's node page (node-scout-update.js)
+    // reads a Scout's update state only while updates through MeshView are on.
+    window.MC_GATEWAY_UPDATES = cfg.gatewayUpdates === true;
     // #1645 M2 — Analytics › Automatic senders shows, and asks its
     // endpoint, only while the server has automaticSenders.enabled on.
     window.MC_AUTOMATIC_SENDERS = cfg.automaticSenders === true;

@@ -13,7 +13,9 @@ type Scope uint8
 const (
 	scopeInvalid Scope = iota
 	// ScopeStream: payload type + channel hash + route class + route kind +
-	// first hop (with width). An observed route group, not an originator.
+	// first hop (with width): an observed route group, not an originator.
+	// For an event with an Origin it is payload type + channel hash +
+	// Origin instead (the caller's sender identity; see Event.Origin).
 	ScopeStream
 	// ScopeChannel: payload type + channel hash, all routes merged.
 	ScopeChannel
@@ -48,10 +50,20 @@ type Key struct {
 	RouteClass  RouteClass
 	RouteKind   RouteKind
 	FirstHop    Hop
+	// Origin is set only on a stream key of an event with an Origin; such a
+	// key carries no route fields.
+	Origin Origin
 }
 
-// StreamKeyOf returns the stream key of a finalized event.
+// StreamKeyOf returns the stream key of a finalized event. An event with an
+// Origin keys on its sender: payload type, channel and Origin, with every
+// route field zero, so one sender's messages stay on one key whichever
+// repeater relayed each of them first (#1794). One event still has exactly
+// one stream key.
 func StreamKeyOf(e Event) Key {
+	if !e.Origin.IsZero() {
+		return Key{Scope: ScopeStream, PayloadType: e.PayloadType, Channel: e.Channel, Origin: e.Origin}
+	}
 	k := Key{Scope: ScopeStream, PayloadType: e.PayloadType, Channel: e.Channel,
 		RouteClass: e.RouteClass, RouteKind: e.RouteKind}
 	if e.RouteKind == RouteKindRelay {
@@ -106,7 +118,8 @@ const (
 	// only observation evidence and may be globally ambiguous.
 	ConfidenceRouteObserved
 	// ConfidenceLow: no path, direct, mixed or unknown route; or the
-	// evidence itself is incomplete (for example a left-censored stream).
+	// evidence itself is incomplete (for example a left-censored stream); or
+	// a key on the sender (Origin), which makes no route claim.
 	ConfidenceLow
 )
 
@@ -148,6 +161,15 @@ func (k Key) Validate() error {
 	}
 	if err := k.FirstHop.canonical(); err != nil {
 		return err
+	}
+	if !k.Origin.IsZero() {
+		if k.Scope != ScopeStream {
+			return errors.New("anomaly: only a stream key may carry an origin")
+		}
+		if k.RouteClass != 0 || k.RouteKind != 0 || !k.FirstHop.IsZero() {
+			return errors.New("anomaly: a stream key with an origin must not carry route fields")
+		}
+		return nil
 	}
 	switch k.Scope {
 	case ScopeStream:
@@ -204,7 +226,9 @@ func (c ChannelHash) canonical() error {
 // Every field is always present, lengths are explicit and hex is lower case,
 // so the encoding is injective: two distinct valid keys never encode to the
 // same string, and a 1-byte hop can never be read as the prefix of a wider
-// one. The encoding holds only values the caller supplied.
+// one. A key with an Origin appends one more field, |org=<16 hex>; a key
+// without one encodes exactly as before. The encoding holds only values the
+// caller supplied.
 func (k Key) String() string {
 	var b strings.Builder
 	b.Grow(48)
@@ -220,6 +244,10 @@ func (k Key) String() string {
 	b.WriteString(k.RouteKind.String())
 	b.WriteString("|hop=")
 	b.WriteString(k.FirstHop.encode())
+	if !k.Origin.IsZero() {
+		b.WriteString("|org=")
+		b.WriteString(k.Origin.encode())
+	}
 	return b.String()
 }
 
@@ -230,7 +258,7 @@ var errBadKeyEncoding = errors.New("anomaly: not a canonical key encoding")
 // ParseKey(s).String() == s.
 func ParseKey(s string) (Key, error) {
 	parts := strings.Split(s, "|")
-	if len(parts) != 7 || parts[0] != "v1" {
+	if (len(parts) != 7 && len(parts) != 8) || parts[0] != "v1" {
 		return Key{}, errBadKeyEncoding
 	}
 	field := func(i int, name string) (string, bool) {
@@ -307,6 +335,20 @@ func ParseKey(s string) (Key, error) {
 	if hb != nil {
 		k.FirstHop, _ = NewHop(hb)
 	}
+	if len(parts) == 8 {
+		ov, ok := field(7, "org")
+		if !ok || len(ov) != 2*len(k.Origin) || strings.ToLower(ov) != ov {
+			return Key{}, errBadKeyEncoding
+		}
+		ob, err := hex.DecodeString(ov)
+		if err != nil {
+			return Key{}, errBadKeyEncoding
+		}
+		copy(k.Origin[:], ob)
+		if k.Origin.IsZero() {
+			return Key{}, errBadKeyEncoding
+		}
+	}
 	if err := k.Validate(); err != nil {
 		return Key{}, errBadKeyEncoding
 	}
@@ -363,5 +405,8 @@ func (k Key) less(o Key) bool {
 	if k.FirstHop.w != o.FirstHop.w {
 		return k.FirstHop.w < o.FirstHop.w
 	}
-	return string(k.FirstHop.b[:]) < string(o.FirstHop.b[:])
+	if k.FirstHop.b != o.FirstHop.b {
+		return string(k.FirstHop.b[:]) < string(o.FirstHop.b[:])
+	}
+	return string(k.Origin[:]) < string(o.Origin[:])
 }

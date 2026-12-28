@@ -691,7 +691,7 @@ func TestGatewayTelemetry_RequestStatus(t *testing.T) {
 		}
 		return *got.Request
 	}
-	if got := status(refused); got != (GatewayTelemetryRequestStatus{ID: refused, Status: gwTelemetryPending}) {
+	if got := status(refused); got != (GatewayTelemetryRequestStatus{ID: refused, Status: gwRequestPending}) {
 		t.Fatalf("queued: %+v", got)
 	}
 	// The ingestor answers (test fixture: it writes the result files).
@@ -711,7 +711,7 @@ func TestGatewayTelemetry_RequestStatus(t *testing.T) {
 		t.Fatalf("an empty reason is sent: %s", w.Body)
 	}
 	unknown := strings.Repeat("e", 32)
-	if got := status(unknown); got != (GatewayTelemetryRequestStatus{ID: unknown, Status: gwTelemetryUnknown}) {
+	if got := status(unknown); got != (GatewayTelemetryRequestStatus{ID: unknown, Status: gwRequestUnknown}) {
 		t.Fatalf("unknown: %+v", got)
 	}
 	for _, bad := range []string{"abc", strings.Repeat("e", 31), strings.Repeat("g", 32), strings.Repeat("e", 33), "../" + strings.Repeat("e", 29)} {

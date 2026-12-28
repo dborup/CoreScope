@@ -43,6 +43,9 @@
  * the card always says a repeater can look like this only because we have
  * few observers there, and how many links were left out (not placed,
  * hidden) that may be a second path. A hidden repeater is never named.
+ * #1813: a counted link is also two repeaters next to each other in the
+ * routes of 5 or more packets; until the site has read its packets after a
+ * restart the answer is pending and the card says so.
  *
  * #1037 M3: with station details on, each listed repeater also gets its
  * power class (cuts[].power, analytics-dagi-power.js) and the list a line
@@ -68,11 +71,12 @@
   var CUTS_API = API + '/cuts';
   var FAILED = 'Could not load the links between areas. Try again in a moment.';
   var CUTS_FAILED = 'Could not load which repeaters this area depends on. Try again in a moment.';
-  var FEW_OBSERVERS = 'A repeater can look critical only because we have few observers there: a second path may exist that no observer heard.';
+  var CUTS_PENDING = 'Not ready yet: the site is still reading its packets after a restart. Try again in a few minutes.';
+  var FEW_OBSERVERS = 'A relay can look critical only because we have few observers there: a second path may exist that no observer heard.';
   var FEW_OBSERVERS_NONE = 'With few observers there, a link may exist that no observer heard.';
-  var HEARD_HELP = 'Heard: how often we saw these two repeaters hear each other. Not the amount of traffic carried.';
-  var AREA_NOTE = 'Areas come from each repeater\'s advertised position.';
-  var PACKETS_HELP = 'Packets: flood packets we saw go from a repeater in one area straight to a repeater in the other, each counted once however many observers heard it.';
+  var HEARD_HELP = 'Heard: how often we saw these two relays hear each other. Not the amount of traffic carried.';
+  var AREA_NOTE = 'Areas come from each relay\'s advertised position.';
+  var PACKETS_HELP = 'Packets: flood packets we saw go from a relay in one area straight to a relay in the other, each counted once however many observers heard it.';
   var NOT_COUNTED_YET = 'Traffic across the borders is not counted yet. It is counted once the server has loaded its data, then every 15 minutes.';
   // #1036 M3: the pair filter (pairs= in the hash), all first. Short words
   // (review F3), so the three fit one line on a 360 px phone; the group is
@@ -105,11 +109,20 @@
 
   /** links · heard · busiest (share): one pair's summary. A pair with
    *  traffic and no counted link (#1036 M3) says so. */
+  function relayName(n) {
+    return (name(n) || String((n && n.pubkey) || '').slice(0, 8)) + (n && n.room ? ' (room server)' : '');
+  }
+
+  function relayCounts(item) {
+    var reps = plural(item.repeaters, 'repeater', 'repeaters');
+    return item.rooms ? reps + ' and ' + plural(item.rooms, 'relaying room server', 'relaying room servers') : reps;
+  }
+
   function pairSummary(p) {
     if (!Number(p.links)) return 'no counted link';
     var s = plural(p.links, 'link', 'links') + ' · heard ' + plural(p.heard, 'time', 'times');
     // One link: both repeaters carry all of it, which says nothing.
-    if (p.busiest && Number(p.links) > 1) s += ' · busiest: ' + name(p.busiest) + ' (' + Math.round((Number(p.topShare) || 0) * 100) + ' %)';
+    if (p.busiest && Number(p.links) > 1) s += ' · busiest: ' + relayName(p.busiest) + ' (' + Math.round((Number(p.topShare) || 0) * 100) + ' %)';
     return s;
   }
 
@@ -120,10 +133,10 @@
     var n = pos + amb + abroad;
     if (!n) return '';
     // A shared hop prefix is counted before the role test (the end is not
-    // known), so such a link may not be a repeater link.
+    // known), so such a link may not be a relay link.
     var parts = [];
-    if (pos) parts.push(fmtInt(pos) + ' with a repeater that has no position');
-    if (amb) parts.push(fmtInt(amb) + ' with an end known only by a hop prefix that several nodes share (it may not be a repeater)');
+    if (pos) parts.push(fmtInt(pos) + ' with a relay that has no position');
+    if (amb) parts.push(fmtInt(amb) + ' with an end known only by a hop prefix that several nodes share (it may not be a relay)');
     if (abroad) parts.push(fmtInt(abroad) + ' with an end outside Denmark or at sea');
     return plural(n, 'link', 'links') + ' could not be placed: ' + parts.join(', ') + '.';
   }
@@ -132,7 +145,7 @@
    *  link": a link out may be over the distance cap, heard too rarely, to a
    *  hidden or unplaced node, or not seen at all (few observers). */
   function isolatedText(item, win) {
-    return name(item.area) + ': no counted radio link to other areas in ' + win + ' (' + plural(item.repeaters, 'repeater', 'repeaters') +
+    return name(item.area) + ': no counted radio link to other areas in ' + win + ' (' + relayCounts(item) +
       ' with counted links). A link may exist that we did not see or that the rules below leave out. ' +
       'Packets from here can still reach this site through internet-connected observers.';
   }
@@ -148,8 +161,8 @@
 
   function rulesText(r) {
     var rules = (r && r.rules) || {};
-    return 'Only links between two repeaters, heard at least ' + fmtInt(rules.minHeard) + ' times and at most ' +
-      fmtInt(rules.maxKm) + ' km apart, count.';
+    return 'Repeaters count, and so do room servers seen relaying in a flood path in this window. We count links heard at least ' + fmtInt(rules.minHeard) + ' times and at most ' +
+      fmtInt(rules.maxKm) + ' km apart.';
   }
 
   // --- #1036 M3: traffic across the borders --------------------------------
@@ -199,7 +212,7 @@
     var out = [plural(n, 'packet', 'packets') + ' crossed in ' + win + ': ' + name(p.a) + ' → ' + name(p.b) + ' ' + fmtInt(t.aToB) +
       ', ' + name(p.b) + ' → ' + name(p.a) + ' ' + fmtInt(t.bToA) + '.'];
     if (!Number(p.links)) {
-      out.push('No link between them is counted: one may be heard fewer times or be longer than the link rules allow, or have a repeater the rules leave out.');
+      out.push('No link between them is counted: one may be heard fewer times or be longer than the link rules allow, or have a relay the rules leave out.');
     }
     return out;
   }
@@ -212,7 +225,7 @@
     var el = make(doc, 'p', 'analytics-dagi-links-busiest');
     el.appendChild(textNode(doc, 'Most packets carried by '));
     if (t.busiest) el.appendChild(nodeLink(doc, t.busiest));
-    else el.appendChild(make(doc, 'span', '', 'a hidden repeater'));
+    else el.appendChild(make(doc, 'span', '', 'a hidden relay'));
     el.appendChild(textNode(doc, ': ' + pct(t.busiestShare) + ' of them' + busiestTail(t)));
     return el;
   }
@@ -223,7 +236,7 @@
   function busiestTail(t) {
     var sole = Number(t.busiestSoleShare) || 0, reps = Number(t.repeaters) || 0;
     var s = sole > 0 ? '; it was the only way across for ' + pct(sole) + '.' : '.';
-    if (reps > 1) s += ' ' + plural(reps, 'repeater', 'repeaters') + ' carried packets across, counting the repeaters on both sides of the border.';
+    if (reps > 1) s += ' ' + plural(reps, 'relay', 'relays') + ' carried packets across, counting the relays on both sides of the border.';
     return s;
   }
 
@@ -243,12 +256,12 @@
     var km = fmtInt(maxKm) + ' km';
     var parts = [];
     if (Number(traffic.oneByte)) parts.push(fmtInt(traffic.oneByte) + ' with a 1-byte hash, which we never place');
-    if (Number(traffic.unresolved)) parts.push(fmtInt(traffic.unresolved) + ' with a hash that fits no repeater or several');
-    if (Number(traffic.unplaced)) parts.push(fmtInt(traffic.unplaced) + ' with a repeater without a position, or outside Denmark');
-    if (Number(traffic.withheld)) parts.push(fmtInt(traffic.withheld) + ' with a hidden repeater');
-    if (Number(traffic.tooFar)) parts.push(fmtInt(traffic.tooFar) + ' between repeaters more than ' + km + ' apart, which no link counts either');
+    if (Number(traffic.unresolved)) parts.push(fmtInt(traffic.unresolved) + ' with a hash that fits no relay or several');
+    if (Number(traffic.unplaced)) parts.push(fmtInt(traffic.unplaced) + ' with a relay without a position, or outside Denmark');
+    if (Number(traffic.withheld)) parts.push(fmtInt(traffic.withheld) + ' with a hidden relay');
+    if (Number(traffic.tooFar)) parts.push(fmtInt(traffic.tooFar) + ' between relays more than ' + km + ' apart, which no link counts either');
     var s = fmtInt(traffic.placed) + ' of the ' + plural(pairs, 'hop', 'hops') + ' on flood paths could be placed (' + pct(traffic.placedShare) +
-      '): both repeaters known by a 2- or 3-byte hash that fits only one, with a position in Denmark, at most ' + km + ' apart.';
+      '): both relays known by a 2- or 3-byte hash that fits only one, with a position in Denmark, at most ' + km + ' apart.';
     if (parts.length) s += ' Not placed: ' + parts.join(', ') + '.';
     return s;
   }
@@ -288,7 +301,8 @@
     var from = here === all ? 'all ' + fmtInt(here) + ' repeaters' : fmtInt(here) + ' of the ' + plural(all, 'repeater', 'repeaters');
     var s = 'Every counted link from ' + from + ' in ' + nm + ' to the rest of the network went through it in ' + win + '.';
     var ra = c.repeater && c.repeater.area;
-    if (ra && ra.code && ra.code !== code) s += ' It is in ' + name(ra) + '.';
+    if (ra && !ra.code) s += ' It is outside Denmark.'; // #1813
+    else if (ra && ra.code !== code) s += ' It is in ' + name(ra) + '.';
     var areas = Array.isArray(c.areas) ? c.areas : [];
     if ((Number(c.cutOff) || 0) > here && areas.length) {
       var shown = areas.slice(0, 4).map(function (a) { return name(a.area) + ' ' + fmtInt(a.count); });
@@ -302,6 +316,11 @@
    *  when none are. nets: how many separate networks they are in. */
   function separateText(e, nm, win, nets) {
     var sep = Number(e && e.separate) || 0, all = Number(e && e.repeaters) || 0;
+    if (e && e.separateRooms) {
+      var outside = plural(e.separateRooms, 'room server', 'room servers');
+      if (sep) outside = plural(sep, 'repeater', 'repeaters') + ' and ' + outside;
+      return 'We saw ' + outside + ' in ' + nm + ' in ' + plural(nets, 'separate network', 'separate networks') + ' with no counted link to the main network in ' + win + '.';
+    }
     if (!sep) return '';
     var tail = ' with no counted link to the main network in ' + win + '. Packets from there can still reach this site through internet-connected observers.';
     if (sep === all && all > 1) return 'The ' + plural(all, 'repeater', 'repeaters') + ' with counted links in ' + nm + (nets > 1 ? ' are in ' + fmtInt(nets) + ' separate radio networks' : ' are a separate radio network') + tail;
@@ -317,7 +336,7 @@
     var all = Number(e && e.repeaters) || 0, sep = Number(e && e.separate) || 0;
     if (!all) return 'No repeater in ' + nm + ' has a counted link in ' + win + ', so nothing can be said about what it depends on.';
     if (sep === all) return '';
-    return 'In ' + win + ', no single repeater carried every counted link from ' + fmtInt(minCutOff) + ' or more of the repeaters in ' + nm + ' to the rest of the network.';
+    return 'In ' + win + ', no single relay carried every counted link from ' + fmtInt(minCutOff) + ' or more of the repeaters in ' + nm + ' to the rest of the network.';
   }
 
   /** The caveat under the list: the thresholds, few observers (a listed
@@ -329,14 +348,14 @@
   function cutsCaveat(r, listed, e) {
     var rules = (r && r.rules) || {}, t = (r && r.totals) || {};
     var s = 'Links heard fewer than ' + fmtInt(rules.minHeard) + ' times or longer than ' + fmtInt(rules.maxKm) + ' km are not counted. ' + (listed ? FEW_OBSERVERS : FEW_OBSERVERS_NONE);
-    var unplaced = (Number(t.unpositioned) || 0) + (Number(t.abroad) || 0) + (Number(t.ambiguous) || 0), hidden = Number(t.withheld) || 0;
+    var unplaced = (Number(t.unpositioned) || 0) + (Number(t.ambiguous) || 0), hidden = Number(t.withheld) || 0;
     var parts = [];
     if (unplaced) parts.push(plural(unplaced, 'link', 'links') + ' that could not be placed');
-    if (hidden) parts.push(plural(hidden, 'link', 'links') + ' with a hidden repeater');
+    if (hidden) parts.push(plural(hidden, 'link', 'links') + ' with a hidden relay');
     if (parts.length) {
-      var sep = Number(e && e.separate) || 0, many = separateNetworks(r) > 1;
+      var sep = (Number(e && e.separate) || 0) + (Number(e && e.separateRooms) || 0), many = separateNetworks(r) > 1;
       s += ' Left out on the whole site: ' + parts.join(' and ') + '. Any of them may ' +
-        (!sep ? (listed ? 'be a second path.' : 'change what is shown here.') : listed || sep < (Number(e.repeaters) || 0) ? 'be a second path, or connect the separate ' + (many ? 'networks' : 'network') + ' to the main one.' : 'connect ' + (many ? 'these networks' : 'this network') + ' to the main one.');
+        (!sep ? (listed ? 'be a second path.' : 'change what is shown here.') : listed || sep < (Number(e.repeaters) || 0) + (Number(e.rooms) || 0) ? 'be a second path, or connect the separate ' + (many ? 'networks' : 'network') + ' to the main one.' : 'connect ' + (many ? 'these networks' : 'this network') + ' to the main one.');
     }
     return s;
   }
@@ -358,12 +377,14 @@
     d.draw = function (r, o) {
       status.textContent = '';
       body.textContent = '';
+      if (r.pending === true) { status.textContent = CUTS_PENDING; return; } // #1813
       var win = windowText(r.hours);
       var e = (Array.isArray(r.areas) && r.areas[0]) || { repeaters: 0, separate: 0, cuts: [] };
       var nm = o.name || name(r.area) || o.code;
       var cuts = Array.isArray(e.cuts) ? e.cuts : [];
       var P = window.AnalyticsDagiPower; // #1037 M3
       var withPower = !!(P && P.cutsHavePower(cuts));
+      if (e.rooms) body.appendChild(make(doc, 'p', 'analytics-dagi-cuts-rooms', 'With counted links in ' + nm + ' we saw ' + relayCounts(e) + '.'));
       if (cuts.length) {
         var ul = make(doc, 'ul', 'analytics-dagi-cuts-list');
         cuts.forEach(function (c) {
@@ -378,7 +399,7 @@
         // with the per-repeater lines.
         if (P && withPower) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-power-summary', P.cutsPowerSummary(cuts)));
         var more = (Number(e.cutsTotal) || 0) - cuts.length;
-        if (more > 0) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-more', plural(more, 'more repeater', 'more repeaters') + ' like these ' + (more === 1 ? 'is' : 'are') + ' not listed.'));
+        if (more > 0) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-more', plural(more, 'more relay', 'more relays') + ' like these ' + (more === 1 ? 'is' : 'are') + ' not listed.'));
       }
       var sep = separateText(e, nm, win, separateNetworks(r));
       if (sep) body.appendChild(make(doc, 'p', 'analytics-dagi-cuts-separate', sep));
@@ -392,7 +413,7 @@
   }
 
   function nodeLink(doc, n) {
-    var a = make(doc, 'a', 'analytics-dagi-links-node', name(n) || String((n && n.pubkey) || '').slice(0, 8));
+    var a = make(doc, 'a', 'analytics-dagi-links-node', relayName(n));
     a.href = '#/nodes/' + encodeURIComponent(String((n && n.pubkey) || ''));
     return a;
   }
@@ -521,7 +542,7 @@
       body.textContent = '';
       if (badFilter(getHash())) writeFilter('');
       var win = windowText(land.hours);
-      body.appendChild(make(doc, 'p', 'analytics-dagi-links-intro', 'Radio links between repeaters in different landsdele, seen in ' + win + '. ' +
+      body.appendChild(make(doc, 'p', 'analytics-dagi-links-intro', 'Radio links between relays in different landsdele, seen in ' + win + '. ' +
         plural(land.crossing, 'link crosses', 'links cross') + ' a landsdel border.'));
       body.appendChild(make(doc, 'p', 'analytics-dagi-links-traffic-intro', trafficIntro(land.traffic, 'landsdel', win, (land.rules || {}).maxKm)));
       body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-links-help', HEARD_HELP + (land.traffic ? ' ' + PACKETS_HELP : '')));
@@ -660,7 +681,7 @@
     windowText: windowText, // #1037 M3: the owner's hint says the same window
     _test: { windowText: windowText, pairSummary: pairSummary, notPlacedText: notPlacedText, isolatedText: isolatedText,
       regionLine: regionLine, rulesText: rulesText, HEARD_HELP: HEARD_HELP, AREA_NOTE: AREA_NOTE, FAILED: FAILED,
-      dependsText: dependsText, separateText: separateText, noCutText: noCutText, cutsCaveat: cutsCaveat, CUTS_FAILED: CUTS_FAILED, FEW_OBSERVERS: FEW_OBSERVERS, FEW_OBSERVERS_NONE: FEW_OBSERVERS_NONE,
+      dependsText: dependsText, separateText: separateText, noCutText: noCutText, cutsCaveat: cutsCaveat, CUTS_FAILED: CUTS_FAILED, CUTS_PENDING: CUTS_PENDING, FEW_OBSERVERS: FEW_OBSERVERS, FEW_OBSERVERS_NONE: FEW_OBSERVERS_NONE,
       packetsSummary: packetsSummary, pairKind: pairKind, filterPairs: filterPairs, trafficLines: trafficLines, trafficIntro: trafficIntro, placedText: placedText,
       parseFilter: parseFilter, pct: pct, PACKETS_HELP: PACKETS_HELP, NOT_COUNTED_YET: NOT_COUNTED_YET },
   };

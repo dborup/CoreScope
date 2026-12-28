@@ -63,11 +63,11 @@
  *
  * #1230: a count card (Nodes, Repeaters, Rooms, Companions, Sensors, Other
  * roles, Active, Quiet, New, Observers) is a button: a click lists the
- * nodes behind it in place of "Busiest repeaters", from
+ * nodes behind it in place of the repeater rankings, from
  * GET /api/analytics/dagi-area/nodes (one request per click; the server
  * lists with the predicate it counts with, so the list's length is the
- * card's number). A second click on the same card or "Back to busiest
- * repeaters" closes it. card= is in the URL and restored on load; a card
+ * card's number). A second click on the same card or "Back to repeater
+ * rankings" closes it. card= is in the URL and restored on load; a card
  * the area does not show is dropped from it. Built with textContent only.
  * The server caps a list at 500 rows (customizer later, rule 8).
  *
@@ -102,14 +102,14 @@
   // #1782: the busiest list ranks by packets another repeater passed on
   // (busiestRepeaters[].passedOn), the same list Home, the digest and the
   // kiosk show.
-  var BUSIEST_TITLE = 'Busiest repeaters (packets passed on, 24 h)';
+  var BUSIEST_TITLE = 'Repeaters by packets passed on (24 h)';
   var BUSIEST_NOTE = 'Only packets another repeater carried on count. Only routes that reached an observer are seen.';
   var BUSIEST_PENDING = 'Still counting: this list fills once the server has loaded its data.';
   var NO_BUSIEST = 'No repeater in this area had a packet passed on by another repeater in the last 24 h.';
   var CMP_FAILED = 'Could not load the comparison. Try again in a moment.';
   var LIST_API = '/api/analytics/dagi-area/nodes';
   var LIST_FAILED = 'Could not load the list. Try again in a moment.';
-  var LIST_BACK = 'Back to busiest repeaters';
+  var LIST_BACK = 'Back to repeater rankings';
   var LIST_UPDATED = 'The numbers above were updated to the latest pass.';
   /** #1230: the count cards (statCards' keys) and their list's heading;
    *  the key is also the server's kind and the card= value. */
@@ -502,6 +502,16 @@
     return a;
   }
 
+  /** #1834: the repeaters with a badge in the area (Tools › Badges),
+   *  searched by the area's name; null without a name or with the badges
+   *  off in the client config. */
+  function badgesLink(doc, entry) {
+    if (!entry || !entry.name || window.MC_NODE_BADGES === false) return null;
+    var a = make(doc, 'a', 'analytics-dagi-badges-link', 'Badges in this area →');
+    a.href = '#/tools/badges?q=' + encodeURIComponent(String(entry.name));
+    return a;
+  }
+
   /** #1230: one row of a card's list: the name linked to the node (an
    *  observer row: to the observer), and what the list is about. */
   function listRow(doc, kind, r, refIso) {
@@ -665,6 +675,8 @@
     head.appendChild(make(doc, 'div', 'analytics-dagi-meta text-muted', areaMeta(entry, resp)));
     var digest = digestLink(doc, entry);
     if (digest) head.appendChild(digest);
+    var badges = badgesLink(doc, entry);
+    if (badges) head.appendChild(badges);
     card.appendChild(head);
     card.appendChild(buildCards(doc, resp, parts));
     var sparks = make(doc, 'div', 'analytics-dagi-sparks');

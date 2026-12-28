@@ -37,6 +37,6 @@ func BenchmarkComputeHashCollisions1564(b *testing.B) {
 		store.hashSizeInfoCache = info
 		store.hashSizeInfoAt = time.Now()
 		store.hashSizeInfoMu.Unlock()
-		store.computeHashCollisions("", "")
+		store.hashCollisionsOnly("", "")
 	}
 }

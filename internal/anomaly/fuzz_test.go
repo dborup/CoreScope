@@ -78,6 +78,7 @@ func FuzzParseKeyIsCanonical(f *testing.F) {
 	f.Add("v1|s=stream|pt=5|ch=1:ab|rc=flood|rk=relay|hop=1:5c")
 	f.Add("v1|s=global|pt=0|ch=-|rc=unknown|rk=unknown|hop=-")
 	f.Add("v1|s=route|pt=5|ch=-|rc=unknown|rk=relay|hop=3:000000")
+	f.Add("v1|s=stream|pt=5|ch=1:ab|rc=unknown|rk=unknown|hop=-|org=5a01020304050607") // #1794
 	f.Fuzz(func(t *testing.T, s string) {
 		k, err := ParseKey(s)
 		if err == nil && k.String() != s {

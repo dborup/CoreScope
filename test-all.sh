@@ -49,6 +49,7 @@ run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
 run test-node-badges.js
+run test-badges-page.js
 run test-node-top-card-1792.js
 run test-issue-1740-bidi-marks.js
 run test-issue-1751-direction-marks.js
@@ -337,6 +338,7 @@ run test-issue-962-reach-env-loss.js
 run test-issue-1017-m4-station-models.js
 run test-968-m3-customizer-reach.js
 run test-issue-1778-reach-calculate.js
+run test-issue-1833-reach-simple.js
 run test-issue-730-buildings-ui.js
 run test-issue-752-inset-attribution.js
 run test-issue-741-base-layer-factory.js
@@ -375,6 +377,7 @@ run test-issue-875-legend-toggle-control.js
 run test-naive-banner-tone.js
 run test-issue-1473-reserved-prefixes.js
 run test-issue-1473-prefix-generator.js
+run test-issue-1789-prefix-place.js
 run test-issue-1770-mobile-row-clamp.js
 run test-issue-1849-trace-hashbytes.js
 run test-issue-608-observation-route.js
@@ -416,6 +419,7 @@ run test-1659-analytics-warmup.js
 run test-analytics-tab-state-and-query.js
 run test-analytics-subtab-deeplinks-205.js
 run test-hash-stats-sort-226.js
+run test-hash-stats-one-byte-1788.js
 run test-analytics-sorting-236.js
 run test-channels-merge-1498-unit.js
 run test-issue-1518-home-url.js
@@ -569,6 +573,7 @@ run test-issue-1634-observer-recent-width.js
 run test-observer-detail-ownership.js
 run test-634-example-packet-link.js
 run test-634-node-preview-metadata.js
+run test-issue-1787-prefix-partners.js
 run test-observer-naive-clock-1478.js
 run test-path-inspector.js
 run test-payload-labels-content.js
@@ -657,6 +662,11 @@ run test-admin-console-tabs.js
 # the account page's view of the console's reports per node
 run test-account-adminkeys.js
 run test-telemetry-admin.js
+# The operator's Scout updates section (updates through MeshView).
+run test-gateway-update-admin.js
+# A site admin's Update the Scout block on the node page, and the words
+# and refresh it shares with the operator's section.
+run test-node-scout-update.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js

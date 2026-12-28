@@ -20,7 +20,7 @@ import (
 func poCount(s *areaTrafficSnapshot, prefix string) int32 {
 	for pk, n := range s.passedOn.byPK {
 		if strings.HasPrefix(pk, prefix) {
-			return n
+			return n.PassedOn
 		}
 	}
 	return 0
@@ -30,7 +30,9 @@ func poCount(s *areaTrafficSnapshot, prefix string) int32 {
 func poCounts(s *areaTrafficSnapshot) map[string]int32 {
 	out := map[string]int32{}
 	for pk, n := range s.passedOn.byPK {
-		out[pk[:4]] = n
+		if n.PassedOn != 0 {
+			out[pk[:4]] = n.PassedOn
+		}
 	}
 	return out
 }
@@ -82,7 +84,7 @@ func TestPassedOnFloodOnlyNamedOnly(t *testing.T) {
 		trTx(RouteFlood, trPath("aa01")),
 		trTx(RouteFlood, `not json`),
 	)
-	if len(s.passedOn.byPK) != 0 {
+	if len(poCounts(s)) != 0 {
 		t.Errorf("counts = %v, want none", poCounts(s))
 	}
 }
@@ -171,14 +173,14 @@ func TestPassedOnStoreCopyWindow(t *testing.T) {
 	// Sorted as the store keeps them: by the FirstSeen string.
 	sort.SliceStable(store.packets, func(i, j int) bool { return store.packets[i].FirstSeen < store.packets[j].FirstSeen })
 	store.packets = append(store.packets[:1], append([]*StoreTx{{ID: 99, FirstSeen: "2026-12-24T11:30:00Z"}}, store.packets[1:]...)...) // no observations: skipped
-	txs, recent := store.copyAreaTrafficTxs(from)
+	txs, recent, _ := store.copyAreaTrafficTxs(from)
 	if len(txs) != 6 || recent != 3 {
 		t.Fatalf("copy %d, recent %d; want 6 and 3", len(txs), recent)
 	}
-	if _, r := store.copyAreaTrafficTxs(from.Add(48 * time.Hour)); r != 6 {
+	if _, r, _ := store.copyAreaTrafficTxs(from.Add(48 * time.Hour)); r != 6 {
 		t.Errorf("recent after the last = %d, want 6", r)
 	}
-	if _, r := store.copyAreaTrafficTxs(from.Add(-48 * time.Hour)); r != 0 {
+	if _, r, _ := store.copyAreaTrafficTxs(from.Add(-48 * time.Hour)); r != 0 {
 		t.Errorf("recent before the first = %d, want 0", r)
 	}
 }
@@ -254,7 +256,7 @@ func (w *world1002) passRelays() {
 		byHash[resolvedPubkeyHash(pk1002(n))] = pk1002(n)
 	}
 	from := w.now.Add(-dagiAreaWindow)
-	byPK := map[string]int32{}
+	byPK := map[string]nodeAreaRelay{}
 	w.store.mu.RLock()
 	for _, tx := range w.store.packets {
 		if ts, err := parseAnyRFC3339(tx.FirstSeen); err != nil || ts.Before(from) {
@@ -262,7 +264,10 @@ func (w *world1002) passRelays() {
 		}
 		for _, h := range w.store.resolvedPubkeyReverse[tx.ID] {
 			if pk, ok := byHash[h]; ok {
-				byPK[pk]++
+				c := byPK[pk]
+				c.Relayed++
+				c.PassedOn++
+				byPK[pk] = c
 			}
 		}
 	}
@@ -277,32 +282,30 @@ func poWorld(t *testing.T, cfg *Config) *world1002 {
 
 // publishPassedOn puts counts by seed node into the store, as a walk does.
 func (w *world1002) publishPassedOn(counts map[int]int32) {
-	byPK := map[string]int32{}
+	byPK := map[string]nodeAreaRelay{}
 	for n, c := range counts {
-		byPK[pk1002(n)] = c
+		byPK[pk1002(n)] = nodeAreaRelay{Relayed: int(c), PassedOn: c}
 	}
 	w.store.passedOn.Store(&passedOnCounts{byPK: byPK, from: w.now.Add(-dagiAreaWindow), builtAt: w.now})
 }
 
-// Order: passed on, then relayed, then name and key. relayed keeps its
-// meaning (the pass's resolved relay hops), and a repeater with 0 passed
-// on, or a companion, is not listed.
+// Order: passed on, then relayed, then name and key. A repeater with
+// zero passed on and a companion are not listed.
 func TestPassedOnPassRanks(t *testing.T) {
 	w := poWorld(t, cfg1002())
-	for i := 0; i < 3; i++ {
-		w.addTx(time.Minute, 2, nil, n1002AarN)
-	}
-	w.addTx(time.Minute, 2, nil, n1002AarC)
-	for i := 0; i < 10; i++ {
-		w.addTx(time.Minute, 2, nil, n1002AarDead) // relays a lot, nobody passed it on
-	}
-	w.publishPassedOn(map[int]int32{n1002AarC: 5, n1002AarN: 5, n1002AarStale: 7, n1002AarDead: 0, n1002AarComp: 9})
+	w.store.passedOn.Store(&passedOnCounts{byPK: map[string]nodeAreaRelay{
+		pk1002(n1002AarC):     {Relayed: 6, PassedOn: 5},
+		pk1002(n1002AarN):     {Relayed: 8, PassedOn: 5},
+		pk1002(n1002AarStale): {Relayed: 7, PassedOn: 7},
+		pk1002(n1002AarDead):  {Relayed: 10},
+		pk1002(n1002AarComp):  {Relayed: 9, PassedOn: 9},
+	}})
 	ov := w.overview("kommune=0751")
 	got := []string{}
 	for _, r := range ov.BusiestRepeaters {
 		got = append(got, fmt.Sprintf("%s %d/%d", r.Name, r.PassedOn, r.Relayed))
 	}
-	if want := []string{"Aarhus stale 7/0", "Aarhus N 5/3", "Aarhus C 5/1"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"Aarhus stale 7/7", "Aarhus N 5/8", "Aarhus C 5/6"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("busiest = %v, want %v", got, want)
 	}
 	if ov.BusiestPending {
@@ -425,9 +428,9 @@ func TestPassedOnRecomputePublishes(t *testing.T) {
 func BenchmarkDagiAreaStats2K5_140KPassedOn(b *testing.B) {
 	store := perfWorld1002(b, 2500, 140000)
 	nodes, _ := store.getCachedNodesAndPM()
-	byPK := make(map[string]int32, len(nodes))
+	byPK := make(map[string]nodeAreaRelay, len(nodes))
 	for i := range nodes {
-		byPK[strings.ToLower(nodes[i].PublicKey)] = int32(i%500 + 1)
+		byPK[strings.ToLower(nodes[i].PublicKey)] = nodeAreaRelay{Relayed: i%500 + 1, PassedOn: int32(i%500 + 1)}
 	}
 	store.passedOn.Store(&passedOnCounts{byPK: byPK})
 	b.ReportAllocs()

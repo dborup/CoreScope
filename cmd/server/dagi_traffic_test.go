@@ -408,7 +408,7 @@ func TestAreaTrafficWalkHoldsNoStoreLock(t *testing.T) {
 		store.packets = append(store.packets, &StoreTx{ID: i + 1, RouteType: &rt,
 			Observations: []*StoreObs{{PathJSON: trPath("bb02", "cc03")}}})
 	}
-	txs, _ := store.copyAreaTrafficTxs(time.Time{})
+	txs, _, _ := store.copyAreaTrafficTxs(time.Time{})
 	in := trInput(t, trNodes(), txs)
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -722,7 +722,7 @@ func TestAreaTrafficStoreCopy(t *testing.T) {
 		tx.Observations = []*StoreObs{{PathJSON: trPath("bb02", "cc03")}}
 		store.packets = append(store.packets, tx)
 	}
-	txs, _ := store.copyAreaTrafficTxs(time.Time{})
+	txs, _, _ := store.copyAreaTrafficTxs(time.Time{})
 	if len(txs) != 3 || len(txs[0].observations) != 1 || !txs[0].route.hasRouteType || txs[0].route.routeType != RouteFlood {
 		t.Fatalf("copy = %+v", txs)
 	}

@@ -123,10 +123,10 @@ test('the panel line counts the crossings and what share of the hops was placed,
   assert(/^44 packets crossed a landsdel border in the last 7 days\. 856 of the 1,000 hops on flood paths could be placed \(86 %\): /.test(s), s);
   assert(/with a position in Denmark, at most 120 km apart\./.test(s), s);
   // #1036 review F1: a hop longer than the link rules allow is not placed, and the line says how many.
-  assert(/4 between repeaters more than 120 km apart, which no link counts either/.test(s), s);
+  assert(/4 between relays more than 120 km apart, which no link counts either/.test(s), s);
   assert(!/more than 120 km/.test(T.trafficIntro(Object.assign({}, t, { tooFar: 0 }), 'landsdel', 'x', 120)), 'a bucket of 0 is not listed');
   assert(/110 with a 1-byte hash, which we never place/.test(s), s);
-  assert(/15 with a hash that fits no repeater or several/.test(s) && /10 with a repeater without a position/.test(s) && /5 with a hidden repeater/.test(s), s);
+  assert(/15 with a hash that fits no relay or several/.test(s) && /10 with a relay without a position/.test(s) && /5 with a hidden relay/.test(s), s);
   assert.strictEqual(T.trafficIntro(null, 'landsdel', 'x'), T.NOT_COUNTED_YET);
   assert(/No flood packet with two or more hops/.test(T.placedText({ hopPairs: 0 })));
   assert(/each counted once however many observers heard it/.test(T.PACKETS_HELP));
@@ -152,10 +152,10 @@ test('the panel lists every pair with its packets beside the links, the busiest 
   const busiest = byClass(w.p.el, 'analytics-dagi-links-busiest');
   assert.strictEqual(busiest.length, 2);
   // #1036 review F5: the repeater count says that both sides of a crossing count.
-  assert.strictEqual(busiest[0].textContent, 'Most packets carried by Kbh R3: 75 % of them; it was the only way across for 50 %. 3 repeaters carried packets across, counting the repeaters on both sides of the border.');
+  assert.strictEqual(busiest[0].textContent, 'Most packets carried by Kbh R3: 75 % of them; it was the only way across for 50 %. 3 relays carried packets across, counting the relays on both sides of the border.');
   assert.strictEqual(byClass(busiest[0], 'analytics-dagi-links-node')[0].href, '#/nodes/' + PK3);
-  assert(/^Most packets carried by a hidden repeater: 100 % of them/.test(busiest[1].textContent), busiest[1].textContent);
-  assert.strictEqual(byClass(busiest[1], 'analytics-dagi-links-node').length, 0, 'a hidden repeater is linked');
+  assert(/^Most packets carried by a hidden relay: 100 % of them/.test(busiest[1].textContent), busiest[1].textContent);
+  assert.strictEqual(byClass(busiest[1], 'analytics-dagi-links-node').length, 0, 'a hidden relay is linked');
   assert(/44 packets crossed a landsdel border/.test(w.p.el.textContent));
   assert(/Not the amount of traffic carried\. Packets: flood packets/.test(w.p.el.textContent));
   // The filter's buttons count each kind; all is pressed.

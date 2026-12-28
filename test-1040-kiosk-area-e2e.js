@@ -605,7 +605,7 @@ async function m2Steps(browser, BASE, errors) {
     await step('M2: Moments in the area only: the history and the socket; the records are the area\'s', async () => {
       await p.waitForFunction(() => window._liveMoments().stats().history === 1, null, { timeout: 10000 });
       assert.deepEqual(await texts(p, '.live-kiosk-record-value'), ['115.4 km', m.ov.busiest]);
-      assert.deepEqual(await texts(p, '.live-kiosk-record-label'), ['Longest link (24 h)', 'Busiest repeater (24 h)']);
+      assert.deepEqual(await texts(p, '.live-kiosk-record-label'), ['Longest link (24 h)', 'Most passed on (24 h)']);
       const now = await m.now();
       m.send({ type: 'moment', data: { id: 'm2-ws-out', kind: 'new_node', at: iso(now), node: momentNode(OUT_O, 'DK1055 Odense C') } });
       m.send({ type: 'moment', data: { id: 'm2-ws-in', kind: 'back_online', at: iso(now), silentHours: 30, node: momentNode(IN_B, 'DK1055 Aarhus Trojborg') } });
