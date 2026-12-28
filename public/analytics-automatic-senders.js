@@ -577,7 +577,10 @@
     return [
       { key: 'answers', value: fmtNum(c.answers), label: c.answers === 1 ? 'sender answers commands' : 'senders answer commands' },
       { key: 'share', value: pctText(listed, readable), label: 'of readable messages come from the senders listed (' + fmtNum(listed) + ' of ' + fmtNum(readable) + ')' },
-      hasRelayAirtime(d)
+      // Listed messages, but no repeater in any path: not known, never "0 s".
+      hasRelayAirtime(d) && listed > 0 && t.listedRelayAirtimeMs === 0
+        ? { key: 'airtime', value: '—', label: 'of the airtime of readable messages, with their repeats: no repeater identified for the senders listed' }
+        : hasRelayAirtime(d)
         ? { key: 'airtime', value: pctText(t.listedRelayAirtimeMs, t.readableRelayAirtimeMs), label: 'of the airtime of readable messages, with their repeats (' + airtimeText(t.listedRelayAirtimeMs) + ' of ' + airtimeText(t.readableRelayAirtimeMs) + ')' }
         : { key: 'airtime', value: pctText(t.listedAirtimeMs, t.readableAirtimeMs), label: 'of the airtime of readable messages (' + airtimeText(t.listedAirtimeMs) + ' of ' + airtimeText(t.readableAirtimeMs) + ')' },
       { key: 'unread', value: fmtNum(t.unreadableMessages), label: 'messages on channels this site cannot read: only counted' },

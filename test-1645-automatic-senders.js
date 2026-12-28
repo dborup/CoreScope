@@ -1112,6 +1112,16 @@ test('#1804 M3 KPI: the airtime tile counts the repeats when the server does, on
   eq(o.value, '22 %');
   assert.ok(!/repeats/.test(o.label), o.label);
 });
+
+test('#1804 M3 KPI: listed senders without an identified repeater read "no repeater identified", never 0 s', () => {
+  const tile = totals => AS.buildModel(Object.assign({}, RELAY, { totals: Object.assign({}, RELAY.totals, totals) }), V({}), fmtId).kpis[2];
+  const t = { readableMessages: 100, listedMessages: 20, readableAirtimeMs: 60000, listedAirtimeMs: 9000, readableRelayAirtimeMs: 120000, listedRelayAirtimeMs: 0 };
+  eq(tile(t).value, '—');
+  assert.ok(/no repeater identified for the senders listed$/.test(tile(t).label), tile(t).label);
+  // Nobody is listed: a true zero.
+  eq(tile(Object.assign({}, t, { listedMessages: 0, listedAirtimeMs: 0 })).value, '0 %');
+  eq(tile(Object.assign({}, t, { listedRelayAirtimeMs: 30000 })).value, '25 %');
+});
 test('#1804 M3 help text: in the Airtime tab\'s words; an older server keeps one transmission each', () => {
   const t = AS.replyRuleText(RELAY.replyRule, true);
   for (const re of [/multiplied by the number of different repeaters/, /own transmission is not counted/, /too high or too low/,
