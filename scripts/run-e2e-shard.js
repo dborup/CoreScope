@@ -35,6 +35,22 @@ function readRssBytes(pid) {
   }
 }
 
+// Polls the resident memory of `pid` every RSS_POLL_MS; the first time it is
+// over `limit` bytes, onOver gets the message to report. Returns the stop
+// function. No limit, no watch.
+function watchRss(pid, limit, label, onOver) {
+  if (!limit) return () => {};
+  let fired = false;
+  const timer = setInterval(() => {
+    const rss = readRssBytes(pid);
+    if (fired || rss === null || rss <= limit) return;
+    fired = true;
+    onOver(`${label} used ${Math.round(rss / 2 ** 20)} MB, over the ${Math.round(limit / 2 ** 20)} MB memory limit (E2E_SUITE_RSS_LIMIT_MB); stopped it. ` +
+      'One known cause is a failing assert.*equal on a Playwright handle: see scripts/check-assert-playwright-handle.js (#1727).');
+  }, RSS_POLL_MS);
+  return () => clearInterval(timer);
+}
+
 function spawnLogged(command, args, options) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: options.root, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -45,15 +61,11 @@ function spawnLogged(command, args, options) {
     child.stdout.on('data', write);
     child.stderr.on('data', write);
     let memoryError = null;
-    const limit = options.rssLimitBytes;
-    const watch = limit ? setInterval(() => {
-      const rss = readRssBytes(child.pid);
-      if (rss === null || rss <= limit || memoryError) return;
-      memoryError = `${options.label || args.join(' ')} used ${Math.round(rss / 2 ** 20)} MB, over the ${Math.round(limit / 2 ** 20)} MB memory limit (E2E_SUITE_RSS_LIMIT_MB); stopped it. ` +
-        'One known cause is a failing assert.*equal on a Playwright handle: see scripts/check-assert-playwright-handle.js (#1727).';
-      write(`\nE2E memory guard: ${memoryError}\n`);
+    const unwatch = watchRss(child.pid, options.rssLimitBytes, options.label || args.join(' '), message => {
+      memoryError = message;
+      write(`\nE2E memory guard: ${message}\n`);
       child.kill('SIGKILL');
-    }, RSS_POLL_MS) : null;
+    });
     let interruption = null;
     const forward = signal => {
       interruption = signal;
@@ -65,7 +77,7 @@ function spawnLogged(command, args, options) {
     process.once('SIGTERM', onTerm);
     child.once('error', reject);
     child.once('close', (code, signal) => {
-      if (watch) clearInterval(watch);
+      unwatch();
       process.removeListener('SIGINT', onInt);
       process.removeListener('SIGTERM', onTerm);
       // A child may gracefully handle TERM/INT and exit zero. The parent
@@ -107,6 +119,8 @@ function parallelSetting(env) {
 // whole group (the suite's browsers and servers too) and kills what is left
 // after STOP_GRACE_MS. When the suite ends, anything it left behind in its
 // group is killed, so it cannot hold the output open or disturb the next suite.
+// Over the #1727 memory limit (options.rssLimitBytes) the suite is killed and
+// memoryError says why, as in spawnLogged.
 function spawnGrouped(command, args, options) {
   const child = spawn(command, args, { cwd: options.root, env: options.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   const chunks = [];
@@ -115,14 +129,21 @@ function spawnGrouped(command, args, options) {
   const killGroup = signal => { try { process.kill(-child.pid, signal); } catch {} };
   let stopped = null;
   let escalation = null;
+  let memoryError = null;
+  const unwatch = watchRss(child.pid, options.rssLimitBytes, options.label || args.join(' '), message => {
+    memoryError = message;
+    chunks.push(Buffer.from(`\nE2E memory guard: ${message}\n`));
+    child.kill('SIGKILL');
+  });
   const done = new Promise((resolve, reject) => {
     child.once('error', reject);
     child.once('exit', () => killGroup('SIGKILL'));
     child.once('close', (code, signal) => {
       clearTimeout(escalation);
+      unwatch();
       // As in spawnLogged: a stopped suite never counts as a success, even
       // when it handles the signal and exits zero.
-      resolve({ code: stopped ? 1 : code, signal: signal || stopped, stopped: stopped !== null, output: Buffer.concat(chunks) });
+      resolve({ code: stopped ? 1 : code, signal: signal || stopped, stopped: stopped !== null, output: Buffer.concat(chunks), memoryError });
     });
   });
   function stop(signal) {
@@ -226,7 +247,7 @@ async function runShard(options) {
         const suite = byFile.get(expected.file);
         const env = { ...suiteEnv(suite, baseEnv), E2E_PORT_BASE: String(portBase + slot * PORT_SLOT_WIDTH) };
         const begin = performance.now();
-        const handle = spawnGrouped(process.execPath, [suite.file], { root, env });
+        const handle = spawnGrouped(process.execPath, [suite.file], { root, env, label: suite.file, rssLimitBytes: rssLimit });
         active.add(handle);
         handle.done.then(result => {
           active.delete(handle);
@@ -238,7 +259,8 @@ async function runShard(options) {
           const marker = result.stopped ? 'STOPPED' : result.code !== 0 || result.signal !== null ? 'FAILED' : 'END';
           const end = `=== E2E SUITE ${marker}: ${suite.file} ===`;
           process.stdout.write(Buffer.concat([Buffer.from(`=== E2E SUITE: ${suite.file} ===\n`), result.output, Buffer.from(`${end}\n`)]));
-          if (result.signal !== null) fail(new Error(`${suite.file} terminated by ${result.signal}`), 'SIGTERM');
+          if (result.memoryError) fail(new Error(result.memoryError), 'SIGTERM');
+          else if (result.signal !== null) fail(new Error(`${suite.file} terminated by ${result.signal}`), 'SIGTERM');
           else if (result.code !== 0) fail(new Error(`${suite.file} failed with exit ${result.code}`), 'SIGTERM');
           launch();
         }, error => {

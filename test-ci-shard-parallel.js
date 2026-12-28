@@ -360,6 +360,42 @@ for (const ignoreTerm of [false, true]) {
   });
 }
 
+// #1727's memory guard watches parallel suites too: one over the limit is
+// stopped, the run fails fast and its neighbour is stopped. The guard reads
+// /proc, so it is there on Linux (CI) only.
+test('a parallel suite over the memory limit is stopped, and so is its neighbour', { timeout: 60000, skip: !fs.existsSync('/proc/self/status') && 'no /proc on this system' }, async t => {
+  const f = fixture(t);
+  // Grows ~16 MB every 20 ms and stops on its own at 600 MB with exit 0, so
+  // a guard that never fires fails this test instead of taking the machine.
+  fs.writeFileSync(path.join(f.root, 'test-shared-a-e2e.js'), `
+    require('node:fs').writeFileSync('pid-a', String(process.pid));
+    console.log('shared-a grows');
+    const b = []; setInterval(() => { b.push(Buffer.alloc(16 * 2 ** 20, 1)); if (b.length * 16 >= 600) { console.log('NOT STOPPED'); process.exit(0); } }, 20);
+  `);
+  fs.writeFileSync(path.join(f.root, 'test-shared-b-e2e.js'), `
+    require('node:fs').writeFileSync('pid-b', String(process.pid));
+    console.log('shared-b is running');
+    setInterval(() => {}, 1000);
+  `);
+  fs.writeFileSync(path.join(f.root, 'test-shared-c-e2e.js'), "require('node:fs').writeFileSync('incorrectly-ran', 'yes');\n");
+  t.after(() => killGroups(['pid-a', 'pid-b'].map(file => path.join(f.root, file)).filter(fs.existsSync).map(file => Number(fs.readFileSync(file, 'utf8')))));
+  const result = f.run('1b', { E2E_PARALLEL: '2', WAIT_FOR_PEER: '0', E2E_SUITE_RSS_LIMIT_MB: '200' }, { timeout: 20000 });
+  assert.equal(result.signal, null, 'the runner must not wait for the neighbour (killed at the 20 s deadline)');
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stdout, /NOT STOPPED/, 'the guard never stopped the suite');
+  assert.match(result.stderr, /test-shared-a-e2e\.js used \d+ MB, over the 200 MB memory limit/);
+  assert.match(f.log('1b'), /over the 200 MB memory limit/, 'the message is in the part log');
+  assert.match(result.stdout, /=== E2E SUITE: test-shared-a-e2e\.js ===\nshared-a grows\n\nE2E memory guard: [^\n]*check-assert-playwright-handle[^\n]*\n=== E2E SUITE FAILED: test-shared-a-e2e\.js ===\n/);
+  assert.match(result.stdout, /=== E2E SUITE STOPPED: test-shared-b-e2e\.js ===/);
+  assert.ok(!fs.existsSync(path.join(f.root, 'incorrectly-ran')), 'no new suite after the guard fired');
+  const receipt = f.receipt('1b');
+  assert.equal(receipt.status, 'failure');
+  assert.match(receipt.error, /over the 200 MB memory limit/);
+  const byFile = new Map(receipt.runs.map(run => [run.file, run]));
+  assert.equal(byFile.get('test-shared-a-e2e.js').signal, 'SIGKILL');
+  assert.equal(byFile.get('test-shared-b-e2e.js').signal, 'SIGTERM');
+});
+
 test('an interrupted runner stops every parallel suite and fails', { timeout: 60000 }, async t => {
   for (const signal of ['SIGTERM', 'SIGINT']) {
     const f = fixture(t);

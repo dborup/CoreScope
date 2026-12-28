@@ -297,7 +297,7 @@ Inside each part, `scripts/run-e2e-shard.js` runs the suites named in the manife
   - any port it opens is from `listen(0)` or counts up from `E2E_PORT_BASE` (in parallel the runner gives each slot its own `E2E_PORT_BASE`, 1000 ports apart). Fixed ports and fixed starting points such as `portFrom(13700)` run alone;
   - it has no `setup` step and writes no fixed `/tmp` path.
 - **To mark a suite:** add its filename to `parallelSafe` (keep the list sorted, one name per line), then run its part a few times with `E2E_PARALLEL=2`. A suite that fails even once beside another suite comes out of the list: a flaky CI is worse than a slow one.
-- Each parallel suite runs in its own process group and its output is written in one piece when it ends, between `=== E2E SUITE: <file> ===` and `END` (pass), `FAILED` (failed by itself) or `STOPPED` (stopped by the runner). The pool starts the longest suites first, by `meanSeconds`. The first failure starts no new suite and stops the running ones (SIGTERM to the group, SIGKILL after 5 s). Receipts list the runs in manifest order.
+- Each parallel suite runs in its own process group and its output is written in one piece when it ends, between `=== E2E SUITE: <file> ===` and `END` (pass), `FAILED` (failed by itself) or `STOPPED` (stopped by the runner). The pool starts the longest suites first, by `meanSeconds`. The first failure starts no new suite and stops the running ones (SIGTERM to the group, SIGKILL after 5 s). The #1727 memory guard (`E2E_SUITE_RSS_LIMIT_MB`) watches parallel suites as it watches alone ones; one over the limit is a failure. Receipts list the runs in manifest order.
 
 ### What Needs Tests
 - Parsers and decoders (packet-filter, decoder)
