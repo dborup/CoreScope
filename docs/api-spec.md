@@ -4153,8 +4153,28 @@ still finds it.
   there. Excluded channels (`rule.excludedHashes`) are not counted at all.
 - **Visibility.** Hidden and blacklisted names (as for `senders` above) are
   dropped on every request; `listedMessages`, `listedAirtimeMs`,
-  `perDay[].listed` and `perHour` count the rows shown only. Asker names are
-  never sent, only their number.
+  `listedRelayAirtimeMs`, `perDay[].listed`, `perDay[].listedRelayAirtimeMs`
+  and `perHour` count the rows shown only, summed per request. The answer
+  with a hidden sender is the answer in which that sender was never listed:
+  its messages count among all readable messages like everyone else's.
+  Asker names are never sent, only their number.
+- **Airtime with repeats (#1804 M3).** `relayAirtimeMs` is, for each of the
+  sender's messages, the LoRa time on air of its frame (`analytics.loraPreset`)
+  multiplied by the number of different repeaters named in the resolved
+  paths of the copies the observers heard: the score of Relay Airtime Share
+  and the Airtime tab, by the same function. The sender's own transmission
+  is not counted (`airtimeMs` is that one). Like the Airtime tab's shares it
+  can be too high or too low: a copy no observer heard is missing, a
+  repeater whose short prefix fits several nodes is not counted, and for a
+  packet sent along a known route the repeaters still ahead in its path
+  count, seen or not. The count is read when the message is counted
+  (`limits.reorderDelay` after its first copy); a copy heard later adds its
+  repeaters at the next restart, which reads the final count.
+- **Share over time.** `totals.perDay` gives, per UTC day, the messages
+  (`listed`, `all`) and the airtime with repeats (`listedRelayAirtimeMs`,
+  `allRelayAirtimeMs`) of the rows shown and of every readable message. It
+  is kept in the worker per day (`windowDays` values), never scanned per
+  request.
 - **Wording.** A row says what was measured ("answers commands from 6
   senders, median 10 s"), never what a sender is.
 - **Cost.** One tracker in the automatic-senders worker, rebuilt with it after
@@ -4175,7 +4195,9 @@ still finds it.
     "readableMessages": 8000, "unreadableMessages": 7500,
     "listedMessages": 1400,      // rows shown only
     "readableAirtimeMs": 4100000, "listedAirtimeMs": 900000, // one transmission each
-    "perDay": [ { "date": "2030-06-01", "listed": 210, "all": 1203 } ], // windowDays UTC days, oldest first
+    "readableRelayAirtimeMs": 20000000, "listedRelayAirtimeMs": 5000000, // with repeats (#1804 M3)
+    "perDay": [ { "date": "2030-06-01", "listed": 210, "all": 1203,
+                  "listedRelayAirtimeMs": 610000, "allRelayAirtimeMs": 2400000 } ], // windowDays UTC days, oldest first
     "perHour": [24 integers]     // messages of the rows shown, by UTC hour
   },
   "senders": [                   // most messages first
@@ -4189,6 +4211,7 @@ still finds it.
       },
       "steadyEntryIds": [string], // entries keyed by this sender name; omitted when none
       "messages": 504, "airtimeMs": 289000,
+      "relayAirtimeMs": 1734000,  // with repeats, its own transmission not counted (#1804 M3)
       "channels": [ { "hash": "7F", "name": "#ping", "messages": 504, "shareOfChannel": 0.24 } ], // at most 8
       "perDay": [ { "date": "2030-06-01", "listed": 70, "all": 1203 } ], // listed: its own messages
       "perHour": [24 integers],

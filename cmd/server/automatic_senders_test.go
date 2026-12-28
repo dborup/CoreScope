@@ -48,6 +48,9 @@ type asHarness struct {
 	nextID int
 	txs    map[string]*StoreTx
 	all    []asRecord // every record, for a rebuild
+	// relayN, when set, is the repeater count each record carries (#1804
+	// M3): what the store's hook passes after indexing the observation
+	relayN func(hash string) uint16
 }
 
 func newASHarness(t *testing.T, mut func(*AutomaticSendersConfig)) *asHarness {
@@ -83,6 +86,9 @@ func (h *asHarness) hear(tx *StoreTx, ts time.Time, path string) asRecord {
 	r, ok := asRecordOf(tx, o, nil)
 	if !ok {
 		h.t.Fatalf("no record for %s", tx.Hash)
+	}
+	if h.relayN != nil {
+		r.relays = h.relayN(tx.Hash)
 	}
 	h.all = append(h.all, r)
 	return r
@@ -243,7 +249,7 @@ func TestAutomaticSendersIgnoresOtherPayloadTypes1645(t *testing.T) {
 	a := &automaticSenders{cfg: defaultAutomaticSendersConfig(), wake: make(chan struct{}, 1)}
 	a.cfg.Limits.Queue = 8
 	a.armed.Store(true)
-	a.observe(tx, o)
+	a.observe(tx, o, 0)
 	if len(a.queue) != 0 {
 		t.Fatal("a non-GRP_TXT observation was queued")
 	}

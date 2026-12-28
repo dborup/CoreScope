@@ -94,6 +94,9 @@ type asTxFacts struct {
 	frameLen uint16
 	word     string
 	words    uint8
+	// relays (#1804 M3) is the transmission's distinct repeaters
+	// (distinctRelayCount) as of its newest copy the worker has seen
+	relays uint16
 }
 
 // asRecord is one queued observation (40 bytes plus the shared facts).
@@ -108,6 +111,9 @@ type asRecord struct {
 	route   anomaly.RouteClass
 	hopW    uint8
 	hop     [anomaly.MaxHopWidth]byte
+	// relays is the transmission's distinct repeaters once this
+	// observation was indexed (#1804 M3; asRelays), at most 65535
+	relays uint16
 }
 
 type automaticSenders struct {
@@ -150,9 +156,9 @@ func newAutomaticSenders(cfg *Config) *automaticSenders {
 }
 
 // observe is the ingest hook: the caller holds s.mu and has just appended
-// obs to tx. O(1): a payload-type test, a few field reads and one append
-// under a short mutex.
-func (a *automaticSenders) observe(tx *StoreTx, obs *StoreObs) {
+// obs to tx and indexed its repeaters. relays is s.asRelays(tx). O(1): a
+// payload-type test, a few field reads and one append under a short mutex.
+func (a *automaticSenders) observe(tx *StoreTx, obs *StoreObs, relays int) {
 	if a == nil || !a.armed.Load() {
 		return
 	}
@@ -160,6 +166,7 @@ func (a *automaticSenders) observe(tx *StoreTx, obs *StoreObs) {
 	if !ok {
 		return
 	}
+	r.relays = asRelayCount(relays)
 	a.qmu.Lock()
 	if len(a.queue) >= a.cfg.Limits.Queue {
 		a.qmu.Unlock()
@@ -207,6 +214,20 @@ func asRecordOf(tx *StoreTx, obs *StoreObs, fx *asTxFacts) (asRecord, bool) {
 		r.hopW, r.hop = w, hop
 	}
 	return r, true
+}
+
+func asRelayCount(n int) uint16 { return uint16(min(max(n, 0), 0xffff)) }
+
+// asRelays is the hook's repeater count for tx (#1804 M3): its distinct
+// repeaters so far, read where Relay Airtime Share reads them
+// (distinctRelayCount, one map read), for a GRP_TXT while the worker is
+// armed; 0 otherwise. The caller holds s.mu, after indexing the
+// observation's resolved path.
+func (s *PacketStore) asRelays(tx *StoreTx) int {
+	if a := s.autoSenders; a == nil || !a.armed.Load() || tx.PayloadType == nil || *tx.PayloadType != PayloadGRP_TXT {
+		return 0
+	}
+	return s.distinctRelayCount(tx)
 }
 
 // asRouteClass maps a firmware route type (Packet.h ROUTE_TYPE_*).
@@ -682,10 +703,18 @@ func (w *asWorker) feed(r *asRecord, arrival int64) {
 		}
 	}
 	res := w.norm.Add(o)
-	if res.Status == anomaly.ObsAccepted {
-		if _, ok := w.facts[o.TxID]; !ok {
-			w.facts[o.TxID] = r.fx
-		}
+	fx := w.facts[o.TxID]
+	if fx == nil && res.Status == anomaly.ObsAccepted {
+		fx = r.fx
+		w.facts[o.TxID] = fx
+	}
+	if fx == nil && w.replies != nil {
+		// finalized, not yet counted: a late copy can still raise the
+		// repeater count (#1804 M3)
+		fx = w.replies.held[r.fx.hash]
+	}
+	if fx != nil && r.relays > fx.relays {
+		fx.relays = r.relays
 	}
 	w.observe(res.Events)
 }
@@ -1184,8 +1213,11 @@ func (s *PacketStore) asRebuildRecords() []asRecord {
 			if !ok {
 				continue
 			}
+			// every copy is indexed already: the final count (#1804 M3)
+			fx.relays = asRelayCount(s.distinctRelayCount(tx))
 			for _, o := range tx.Observations {
 				if r, ok := asRecordOf(tx, o, fx); ok {
+					r.relays = fx.relays
 					out = append(out, r)
 				}
 			}

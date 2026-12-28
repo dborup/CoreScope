@@ -63,7 +63,7 @@ func TestAutomaticSendersArmedBeforeTheCopy1645(t *testing.T) {
 			for k := 1; k <= 3; k++ {
 				o := &StoreObs{ID: 100 + k, Timestamp: asBotAt(9).Add(time.Duration(k) * time.Second).Format(time.RFC3339), PathJSON: `["68CE"]`}
 				live.Observations = append(live.Observations, o)
-				a.observe(live, o)
+				a.observe(live, o, 0)
 			}
 		}
 	})
