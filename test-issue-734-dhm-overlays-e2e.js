@@ -33,6 +33,8 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+// #1857: steps wait for the drawn map, not for a fixed time.
+const { trackMapTraffic, waitForTileMapReady } = require('./tests/e2e-skaermkort-settle');
 const zlib = require('zlib');
 const path = require('path');
 
@@ -171,6 +173,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       }, { theme, storage });
     }
     const page = await ctx.newPage();
+    trackMapTraffic(page);
     page.on('console', m => { if (m.type() === 'error') rec.consoleErrors.push(m.text()); });
     page.on('pageerror', e => rec.consoleErrors.push(String(e)));
     page.on('request', r => rec.all.push(r.url()));
@@ -185,7 +188,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const sep = hash.includes('?') ? '&' : '?';
     await page.goto(`${BASE}/${hash}${sep}lat=${AARHUS.lat}&lon=${AARHUS.lon}&zoom=${zoom}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.leaflet-control-layers-overlays label[data-overlay-id="dhm-contours"]', { state: 'attached', timeout: 20000 });
-    await page.waitForTimeout(900);
+    await waitForTileMapReady(page);
   }
   const ids = (rec, from) => rec.tiles.slice(from || 0).map(u => u.searchParams.get('layers'));
   const count = (rec, id, from) => ids(rec, from).filter(x => x === id).length;
@@ -220,7 +223,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       if (!input) throw new Error('no input for ' + dataId);
       input.click();
     }, LABEL[id]);
-    await page.waitForTimeout(900);
+    await waitForTileMapReady(page);
   }
   function checkShape(urls) {
     for (const u of urls) {
@@ -283,7 +286,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
           await page.reload({ waitUntil: 'domcontentloaded' });
           await page.waitForSelector('.leaflet-control-layers-overlays label[data-overlay-id="dhm-contours"]', { state: 'attached', timeout: 20000 });
-          await page.waitForTimeout(900);
+          await waitForTileMapReady(page);
           s = await state(page);
           assert(s.checked.surface && !s.checked.terrain && s.checked.contours, 'not restored after reload: ' + JSON.stringify(s.checked));
 
@@ -310,9 +313,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       let s = await state(page);
       assert(s.checked.contours && s.disabled.contours, 'contours at z12: ' + JSON.stringify({ c: s.checked, d: s.disabled }));
       assert(count(rec, 'contours') === 0 && count(rec, 'terrain') > 0, 'requests at z12: ' + ids(rec).join(','));
-      await page.click('.leaflet-control-zoom-in'); await page.waitForTimeout(900);
+      await page.click('.leaflet-control-zoom-in'); await waitForTileMapReady(page);
       assert(count(rec, 'contours') === 0, 'contour requests at z13');
-      await page.click('.leaflet-control-zoom-in'); await page.waitForTimeout(1200);
+      await page.click('.leaflet-control-zoom-in'); await waitForTileMapReady(page);
       s = await state(page);
       assert(!s.disabled.contours && s.tiles.contours > 0 && count(rec, 'contours') > 0, 'no contours at z14: ' + JSON.stringify(s.tiles));
       checkShape(rec.tiles);
@@ -348,7 +351,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(hit.ok, id + ': its label is covered at the tap point');
     assert(hit.inView, id + ': label outside the viewport');
     await page.touchscreen.tap(hit.x, hit.y);
-    await page.waitForTimeout(900);
+    await waitForTileMapReady(page);
     return hit;
   }
   // The first-visit gesture tips (public/gesture-hints.js) appear ~800 ms
@@ -383,7 +386,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   async function openControl(page) {
     const t = await page.$('.leaflet-control-layers-toggle');
     if (t && await t.isVisible()) await t.tap();
-    await page.waitForTimeout(600);
+    await page.waitForFunction(() => document.querySelector('.leaflet-control-layers').classList.contains('leaflet-control-layers-expanded'), null, { timeout: 10000 }).catch(() => {});
     assert(await page.$eval('.leaflet-control-layers', el => el.classList.contains('leaflet-control-layers-expanded')), 'layer control did not open on tap');
   }
 
@@ -393,14 +396,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       try {
         await page.goto(`${BASE}/#/map`, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
-        await page.waitForTimeout(1200);
+        await waitForTileMapReady(page);
         await dismissTips(page);
         // Pan to Denmark the way a person does: the search for a place is
         // not part of this feature, so set the view once through the
         // address bar, then use only taps.
         await page.goto(`${BASE}/#/map?lat=${AARHUS.lat}&lon=${AARHUS.lon}&zoom=11`, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('.leaflet-control-layers-overlays label[data-overlay-id="dhm-contours"]', { state: 'attached', timeout: 20000 });
-        await page.waitForTimeout(900);
+        await waitForTileMapReady(page);
         await dismissTips(page);
 
         await openControl(page);
@@ -417,7 +420,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         // Close the control by tapping the map, then zoom in with the + button.
         await tapMapBlank(page);
         await page.waitForTimeout(400);
-        for (let i = 0; i < 3; i++) { await page.tap('.leaflet-control-zoom-in'); await page.waitForTimeout(700); }
+        for (let i = 0; i < 3; i++) { await page.tap('.leaflet-control-zoom-in'); await waitForTileMapReady(page); }
         // The Map page saves its view on moveend (public/map.js map-view).
         const zoom = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('map-view')).zoom; } catch (_) { return null; } });
         assert(zoom === 14, 'zoom after three taps: ' + zoom);
@@ -425,7 +428,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await tapLabel(page, 'contours');
         s = await state(page);
         assert(s.checked.terrain && s.checked.contours && !s.checked.surface, 'tap contours: ' + JSON.stringify(s.checked));
-        await page.waitForTimeout(800);
+        await waitForTileMapReady(page);
         s = await state(page);
         assert(s.tiles.contours > 0 && count(rec, 'contours') > 0, 'no contour tiles at z14');
         // The credit: both, uncovered, inside the viewport.
