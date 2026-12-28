@@ -136,6 +136,20 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     finally { await ctx.close(); }
   }
 
+  // #1857: the state check() reads, instead of a fixed wait. The client
+  // config is in (the tile control is built again from it in the same
+  // step), the map in paneSelector has tiles, and every tile image on the
+  // page has loaded. A tile's request is pushed to tiles[] before its image
+  // completes, so every request of the drawn maps is in by then.
+  async function tilesLoaded(page, paneSelector) {
+    await page.evaluate(() => window.MeshConfigReady).catch(() => {});
+    await page.waitForFunction((sel) => {
+      const pane = document.querySelector(sel);
+      if (!pane || !pane.querySelector('img.leaflet-tile')) return false;
+      return Array.from(document.querySelectorAll('img.leaflet-tile')).every((i) => i.complete);
+    }, paneSelector, { timeout: 15000 });
+  }
+
   function check(label, tiles, { requireHit = true, expectHost = null } = {}) {
     const carto = tiles.filter((u) => u.indexOf(CARTO_HOST) !== -1);
     assert(carto.length === 0,
@@ -180,7 +194,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       await withPage(theme, async (page, tiles) => {
         await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#leaflet-map .leaflet-tile-pane', { state: 'attached', timeout: 15000 });
-        await page.waitForTimeout(1500);
+        await tilesLoaded(page, '#leaflet-map .leaflet-tile-pane');
         check('map', tiles, { expectHost: EXPECT[theme] });
         await checkFilter(page, '#leaflet-map .leaflet-tile-pane', theme, 'map');
       });
@@ -190,7 +204,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       await withPage(theme, async (page, tiles) => {
         await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('.leaflet-tile-pane', { state: 'attached', timeout: 15000 });
-        await page.waitForTimeout(1500);
+        await tilesLoaded(page, '.leaflet-tile-pane');
         check('live', tiles, { expectHost: EXPECT[theme] });
         await checkFilter(page, '.leaflet-tile-pane', theme, 'live');
       });
@@ -200,7 +214,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       await withPage(theme, async (page, tiles) => {
         await page.goto(BASE + '/#/nodes/' + NODE_KEY, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('.leaflet-tile-pane', { state: 'attached', timeout: 15000 });
-        await page.waitForTimeout(1500);
+        await tilesLoaded(page, '.leaflet-tile-pane');
         check('node detail', tiles, { expectHost: EXPECT[theme] });
         await checkFilter(page, '.leaflet-tile-pane', theme, 'node detail');
       });
@@ -231,7 +245,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         }
         assert(mounted, `no subpath route out of ${total} mounted #subpathMap — ` +
           'the minimap never rendered, so this step would prove nothing');
-        await page.waitForTimeout(1500);
+        await tilesLoaded(page, '#subpathMap .leaflet-tile-pane');
         check('analytics subpath minimap', tiles, { expectHost: EXPECT[theme] });
         await checkFilter(page, '#subpathMap .leaflet-tile-pane', theme, 'analytics subpath minimap');
       });
@@ -265,7 +279,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         tiles.length = 0;
         await page.goto(BASE + '/#/packets/' + hash + '?viewPath=1', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#packetPathMapContainer .leaflet-tile-pane', { state: 'attached', timeout: 15000 });
-        await page.waitForTimeout(1500);
+        await tilesLoaded(page, '#packetPathMapContainer .leaflet-tile-pane');
         check('packet-path map', tiles, { expectHost: EXPECT[theme] });
         await checkFilter(page, '#packetPathMapContainer .leaflet-tile-pane', theme, 'packet-path map');
       });
@@ -291,7 +305,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           ]);
         });
         await page.waitForSelector('#areaNodesMapContainer .leaflet-tile-pane', { state: 'attached', timeout: 15000 });
-        await page.waitForTimeout(1500);
+        await tilesLoaded(page, '#areaNodesMapContainer .leaflet-tile-pane');
         check('area-nodes map', tiles, { expectHost: EXPECT[theme] });
         await checkFilter(page, '#areaNodesMapContainer .leaflet-tile-pane', theme, 'area-nodes map');
       });
@@ -303,7 +317,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await page.waitForSelector('#customizeToggle', { timeout: 15000 });
         // Drop the map's own tiles so the next requests come from the
         // customizer previews alone.
-        await page.waitForTimeout(1200);
+        await tilesLoaded(page, '#leaflet-map .leaflet-tile-pane');
         tiles.length = 0;
         await unlockSiteAdmin(page);
         await page.click('#customizeToggle');
@@ -311,7 +325,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await gfTab.waitFor({ timeout: 15000 });
         await gfTab.click();
         await page.waitForSelector('#cv2-gf-map .leaflet-tile-pane', { state: 'attached', timeout: 15000 });
-        await page.waitForTimeout(1500);
+        await tilesLoaded(page, '#cv2-gf-map .leaflet-tile-pane');
         // Both previews are deliberately LIGHT-styled whatever the app theme
         // is, so they resolve the configured light provider in both passes.
         check('customizer geo-filter tab', tiles, { expectHost: EXPECT.light });
@@ -321,7 +335,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         tiles.length = 0;
         await page.click('#cv2-gf-map');
         await page.waitForSelector('#cv2-gf-modal-map .leaflet-tile-pane', { state: 'attached', timeout: 15000 });
-        await page.waitForTimeout(1500);
+        await tilesLoaded(page, '#cv2-gf-modal-map .leaflet-tile-pane');
         check('customizer geo-filter modal', tiles, { expectHost: EXPECT.light });
       });
     });
@@ -339,7 +353,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await withPage(theme, async (page, tiles) => {
           await page.goto(BASE + '/#/nodes/' + NODE_KEY, { waitUntil: 'domcontentloaded' });
           await page.waitForSelector('#nodeFullMap .leaflet-tile-pane', { state: 'attached' });
-          await page.waitForTimeout(600);
+          await tilesLoaded(page, '#nodeFullMap .leaflet-tile-pane');
           check(label, tiles, { expectHost: theme === 'light' ? 'private.example' : EXPECT.dark });
           await checkFilter(page, '#nodeFullMap .leaflet-tile-pane', theme, label);
           if (theme === 'dark') assert(!tiles.some((u) => u.includes('private.example')), 'the legacy LIGHT URL leaked into dark tiles');
@@ -358,14 +372,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         });
         await page.goto(BASE + '/#/nodes/' + NODE_KEY, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#nodeFullMap .leaflet-tile-pane', { state: 'attached' });
-        await page.waitForTimeout(600);
+        await tilesLoaded(page, '#nodeFullMap .leaflet-tile-pane');
         assert(failedRequests > 0, 'the legacy tile URL never produced a failing network request');
         assert(await page.evaluate(() => window.getTileUrl()) === legacyUrl, 'the failing legacy provider was not active');
         await page.evaluate(() => window.MC_setLightTileProvider('osm-standard'));
         tiles.length = 0;
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#nodeFullMap .leaflet-tile-pane', { state: 'attached' });
-        await page.waitForTimeout(600);
+        await tilesLoaded(page, '#nodeFullMap .leaflet-tile-pane');
         check('explicit OSM recovery', tiles, { expectHost: OSM_HOST });
         assert(!tiles.some((u) => u.includes('private.example')), 'legacy URL still masked explicit OSM choice');
         await checkFilter(page, '#nodeFullMap .leaflet-tile-pane', 'light', label);
@@ -387,7 +401,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await withPage(theme, async (page, tiles) => {
           await page.goto(BASE + '/#/nodes/' + NODE_KEY, { waitUntil: 'domcontentloaded' });
           await page.waitForSelector('#nodeFullMap .leaflet-tile-pane', { state: 'attached' });
-          await page.waitForTimeout(600);
+          await tilesLoaded(page, '#nodeFullMap .leaflet-tile-pane');
           check(label, tiles, { expectHost: theme === 'dark' ? 'private.example' : EXPECT.light });
           await checkFilter(page, '#nodeFullMap .leaflet-tile-pane', theme, label);
           if (theme === 'light') assert(!tiles.some((u) => u.includes('private.example')), 'the legacy DARK URL leaked into light tiles');
@@ -397,7 +411,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await withPage(theme, async (page, tiles) => {
           await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
           await page.waitForSelector('#leaflet-map .leaflet-tile-pane', { state: 'attached', timeout: 15000 });
-          await page.waitForTimeout(1500);
+          await tilesLoaded(page, '#leaflet-map .leaflet-tile-pane');
           check(label + ' map', tiles, { expectHost: theme === 'dark' ? 'private.example' : EXPECT.light });
           await checkFilter(page, '#leaflet-map .leaflet-tile-pane', theme, label + ' map');
         }, { clientConfig });
@@ -414,14 +428,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         });
         await page.goto(BASE + '/#/nodes/' + NODE_KEY, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#nodeFullMap .leaflet-tile-pane', { state: 'attached' });
-        await page.waitForTimeout(600);
+        await tilesLoaded(page, '#nodeFullMap .leaflet-tile-pane');
         assert(failedRequests > 0, 'the legacy dark tile URL never produced a failing network request');
         assert(await page.evaluate(() => window.getTileUrl()) === legacyDarkUrl, 'the failing legacy provider was not active');
         await page.evaluate(() => window.MC_setDarkTileProvider('osm-dark'));
         tiles.length = 0;
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#nodeFullMap .leaflet-tile-pane', { state: 'attached' });
-        await page.waitForTimeout(600);
+        await tilesLoaded(page, '#nodeFullMap .leaflet-tile-pane');
         check('explicit dark recovery', tiles, { expectHost: OSM_HOST });
         assert(!tiles.some((u) => u.includes('private.example')), 'legacy URL still masked the explicit dark choice');
         await checkFilter(page, '#nodeFullMap .leaflet-tile-pane', 'dark', label);
@@ -435,7 +449,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await withPage('dark', async (page, tiles) => {
       await page.goto(BASE + '/geofilter-builder.html', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#map .leaflet-tile-pane', { state: 'attached', timeout: 15000 });
-      await page.waitForTimeout(1500);
+      await tilesLoaded(page, '#map .leaflet-tile-pane');
       // The builder loads no registry, so it always uses the OSM baseline
       // regardless of how the server is configured.
       check('geofilter-builder', tiles, { expectHost: OSM_HOST });
