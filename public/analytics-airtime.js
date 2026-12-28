@@ -56,8 +56,8 @@
   }
 
   // Seconds of airtime of one packet, all repeats counted: score is the
-  // server's nanoseconds of time on air times the repeaters seen passing
-  // each packet on. null when there is nothing to divide.
+  // server's nanoseconds of time on air times the repeaters identified
+  // in each packet's paths. null when there is nothing to divide.
   function perPacketSeconds(score, count) {
     var s = num(score), c = num(count);
     return s > 0 && c > 0 ? s / c / 1e9 : null;
@@ -260,7 +260,7 @@
     if (m.sentence) body.appendChild(h('p', 'air-an-sentence', m.sentence));
     var det = h('details', 'air-an-how');
     det.appendChild(h('summary', null, 'How it is counted'));
-    det.appendChild(h('p', null, 'Each distinct packet counts once. Its airtime is the LoRa time on air of its bytes, times the number of repeaters in the paths the observers heard. For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not. The sender\'s own transmission is not counted, so a message that reaches its receiver without a repeater counts zero.' +
+    det.appendChild(h('p', null, 'Each distinct packet counts once. Its airtime is the LoRa time on air of its bytes, times the number of different repeaters we could identify in the paths the observers heard. For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not. The sender\'s own transmission is not counted, so a message that reaches its receiver without a repeater counts zero.' +
       (m.preset ? ' Assumed radio preset: ' + m.preset + '.' : '')));
     det.appendChild(h('p', null, 'Airtime per packet is the airtime of the group divided by its packets: what one packet costs on average, over every repeater counted for it.'));
     var ul = h('ul', 'air-an-members');

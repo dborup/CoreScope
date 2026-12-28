@@ -171,7 +171,7 @@ const SOURCES = {
           await page.locator('.air-an-how summary').click();
         }
         const how = flat(await root.locator('.air-an-how').innerText());
-        for (const t of ['in the paths the observers heard', 'still ahead in its path count too, seen or not', 'GRP_TXT and GRP_DATA', 'REQ, ANON_REQ and RESPONSE', 'TXT_MSG', 'PATH', 'Assumed radio preset']) assert(how.includes(t), 'How it is counted: ' + t);
+        for (const t of ['different repeaters we could identify in the paths the observers heard', 'still ahead in its path count too, seen or not', 'GRP_TXT and GRP_DATA', 'REQ, ANON_REQ and RESPONSE', 'TXT_MSG', 'PATH', 'Assumed radio preset']) assert(how.includes(t), 'How it is counted: ' + t);
         if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1805-${width}x${height}-${theme}.png`), fullPage: true });
         assert.equal(calls.what.length, 1, 'what: ' + calls.what.join(', '));
         assert.equal(calls.who.length, 1, 'who: ' + calls.who.join(', '));

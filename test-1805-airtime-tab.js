@@ -308,6 +308,8 @@ test('the source has no second airtime formula and reuses the shared helpers', (
 test('neutral wording and the lower bound', () => {
   assert.ok(!/abuse|worst|offender|hog|spam|culprit|blame/i.test(SRC), 'neutral wording');
   assert.ok(/lower bound/i.test(SRC) && /own transmission/.test(SRC), 'says which figures are lower bounds');
+  assert.ok(!/every figure[^.]*lower bound/i.test(SRC) && /under Who and Where is a lower bound/.test(SRC), 'shares are not called a lower bound');
+  assert.ok(/still ahead in its path count too, seen or not/.test(SRC), 'says how direct packets count');
   assert.ok(/It leaves out the sender/.test(SRC) && /under Who includes it/.test(SRC), 'only What leaves out the sender\'s own transmission');
   assert.ok(/not a fault/.test(SRC) && /serves others/.test(SRC), 'a high number is not a fault');
 });
