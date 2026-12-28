@@ -1107,6 +1107,7 @@
       deps: overviewDeps(),
       view: state.view,
       sort: state.sort,
+      find: state.find,
       node: state.node,
       hidden: MyMeshSettings.hiddenColumns(settings.trends),
       wide: isWide(),
@@ -1120,6 +1121,7 @@
         // #1303 M3: the List view's keys.
         view: (v) => writeMyMeshState({ view: v }),
         sort: (s) => writeMyMeshState({ sort: s }),
+        find: (s) => writeMyMeshState({ find: s }),
         expand: (key) => writeMyMeshState({ node: key }),
       },
     });
@@ -1237,6 +1239,10 @@
       floors: MyMeshSettings.floors(myMeshSettings()) };
     lastMyMeshInput = input;
     const model = MyMeshOverview.buildModel(input, deps);
+    // Load once at Home entry and let real data reloads (e.g. the saved
+    // nodes changed) refresh an expired answer. A view-only redraw can
+    // consume a fresh or pending answer without starting another request.
+    if (deps.badges && model.entries.some(entry => entry.role === 'repeater')) deps.badges.load();
     view.render(model);
     // #1303 M4: the map panel's nodes, observers and lines, from the same
     // summary and observer index (no request; the map itself only draws

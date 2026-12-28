@@ -32,6 +32,7 @@
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
+const { openMyMeshCard } = require('./tests/e2e-my-mesh-card');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -208,6 +209,7 @@ const pathOf = (u) => new URL(u).pathname;
       rec.answer = () => 429;
       await closeSearch(page);
       if (!vp.touch) await page.hover(cardSel(A.public_key));
+      await openMyMeshCard(page.locator(cardSel(A.public_key)));
       await press(page, vp, cardSel(A.public_key) + ' .mnc-remove', 20);
       await notice(page, tag, { text: 'Not saved to your account. Too many account changes right now, please try again later.' }, `1685-${vp.name}-429`);
       await page.waitForSelector(cardSel(A.public_key), { timeout: 5000 });
@@ -246,6 +248,7 @@ const pathOf = (u) => new URL(u).pathname;
       await press(page, vp, claimSel(B.public_key));
       await closeSearch(page);
       if (!vp.touch) await page.hover(cardSel(A.public_key));
+      await openMyMeshCard(page.locator(cardSel(A.public_key)));
       await press(page, vp, cardSel(A.public_key) + ' .mnc-remove', 20);
       assert(await page.evaluate((pk) => MyNodes.has(pk), B.public_key) && writesOf(rec, 'remove', A.public_key) === 2,
         tag + 'A\'s remove went out while B\'s add was still on its way');

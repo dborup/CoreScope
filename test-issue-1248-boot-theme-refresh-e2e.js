@@ -162,7 +162,9 @@ async function tap(page, vp, selector) {
     await step(`Home ${vp.name}: Full health tapped on a cold load is still open 1 s after the boot refresh`, async () => {
       const { ctx, page } = await newPage(browser, vp, { nodes: myNodes });
       try {
-        await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+        // A narrow Overview opens this selected card from the deep link,
+        // so the test can still tap Full health before the boot refresh.
+        await page.goto(BASE + '/#/home' + (vp.hasTouch ? '?node=' + node.public_key : ''), { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('.mnc-btn[data-action="health"]');
         assert(!(await bootRefreshed(page)), 'the boot refresh came before the tap; the step proves nothing');
         await tap(page, vp, '.mnc-btn[data-action="health"]');

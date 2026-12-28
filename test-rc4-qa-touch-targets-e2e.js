@@ -32,6 +32,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { openMyMeshCards } = require('./tests/e2e-my-mesh-card');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -150,6 +151,7 @@ async function cardControls(browser, theme, viewport, touch) {
   const { ctx, page, errors } = await newPage(browser, { viewport, touch, theme });
   try {
     await openHome(page);
+    if (touch) await openMyMeshCards(page);
     await page.waitForSelector('.my-node-card .rec-adverts > summary', { timeout: 15000 });
     await page.waitForFunction(() => performance.now() - window.__lastThemeChange > 800, null, { timeout: 10000 });
     const cardHeights = () => page.$$eval('.my-node-card', (cs) => cs.map((c) => Math.round(c.getBoundingClientRect().height * 10) / 10));

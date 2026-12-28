@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"math"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/meshcore-analyzer/lora"
+	"github.com/meshcore-analyzer/regions"
 )
 
 // RepeaterRelayInfo describes whether a repeater has been observed
@@ -435,11 +437,32 @@ func (s *PacketStore) GetRepeaterRelayInfo(pubkey string, windowHours float64) R
 		return RepeaterRelayInfo{WindowHours: windowHours}
 	}
 	key := strings.ToLower(pubkey)
+	support := s.db.scopeSupportSnapshot(context.Background())
 	metadata := s.snapshotPathNodes()
 
 	s.mu.RLock()
 	entries := s.collectRelayEntriesLocked(key, metadata)
 	s.mu.RUnlock()
+	for i := range entries {
+		entries[i].scope = support.Label(entries[i].scope)
+	}
 
 	return computeRelayInfoFromEntries(entries, windowHours)
+}
+
+// visibleRelayScopes filters a previous bulk result if support has since
+// changed. Slices returned by the recomputer are never edited in place.
+func visibleRelayScopes(scopes []string, support *regions.ScopeSupport) []string {
+	for i, scope := range scopes {
+		if !support.Has(scope) {
+			out := append([]string(nil), scopes[:i]...)
+			for _, next := range scopes[i+1:] {
+				if support.Has(next) {
+					out = append(out, next)
+				}
+			}
+			return out
+		}
+	}
+	return scopes
 }

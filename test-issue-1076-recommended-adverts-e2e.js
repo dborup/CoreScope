@@ -50,6 +50,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { openMyMeshCards } = require('./tests/e2e-my-mesh-card');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
@@ -140,6 +141,7 @@ async function open(browser, viewport, opts) {
     document.querySelectorAll('.my-node-card').length === want, opts.withoutK2 ? 2 : 3, { timeout: 20000, polling: 100 });
   // The check renders in the same pass as the cadence rows (both wait for
   // the client config), so nothing is left to settle.
+  if (phone(viewport)) await openMyMeshCards(page);
   return { ctx, page, errors, card: k => page.locator(`.my-node-card[data-key="${k}"]`) };
 }
 

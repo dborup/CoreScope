@@ -27,6 +27,8 @@ Once you have claimed a node, the heading changes to **My Mesh** and each node g
 
 ### The My Mesh cards
 
+On **Overview**, use **Find a node** to match any part of a name or public key in your list. **Sort by** defaults to **My order**, the saved order within each group. You can also sort by attention, name, last heard, or score (lowest first). The filter and any non-default sort stay in the page address; **Show all nodes** clears a search with no matches. On a phone, tap the compact row to open the full card.
+
 Each card shows:
 
 - **Status**: **Active**, **Degraded** or **Silent**, with how long ago the node was heard. Companions and sensors are not expected to transmit all the time, so they show **Quiet** instead of Degraded.
@@ -44,7 +46,7 @@ Customize → Display → **My Mesh (Home)** sets the view Home opens with, whet
 
 ### Full health
 
-Click a card, or **Full health →**, to open the node's health below the cards. It adds **Last seen**, **Avg observed path length** (in hops), the observers that heard it via a relay, a small map when the node has a position, and **Recent Activity**: the node's latest packets. Click a packet there to see its **Packet Journey**, from the sender to the observer that heard it.
+Click a desktop card, or choose **Full health →** on an open card, to open the node's health below the cards. It adds **Last seen**, **Avg observed path length** (in hops), the observers that heard it via a relay, a small map when the node has a position, and **Recent Activity**: the node's latest packets. Click a packet there to see its **Packet Journey**, from the sender to the observer that heard it.
 
 ### Network stats
 
@@ -99,6 +101,27 @@ More guides:
 
 - [Live Moments](moments.md): the short cards on the Live map for a new node, a repeater back online, a record link or the busiest repeater.
 - [Protected ancient monuments](ancient-monuments.md): the Denmark-only map layer and its Path profile warning.
+
+## MeshView Wire
+
+Open **Tools → MeshView Wire** (`#/wire`) to see new nodes, returns and
+role changes for repeaters, room servers and sensors. The operator can
+[turn Wire on](configuration.md#meshview-wire) with `wire.enabled`.
+Choose 24 hours or 7 days, the kinds of news and, where available, a
+municipality. **Big news only** shows returns after at least 30 days away.
+Copy the page address to share your filters.
+
+Read down the list from oldest to newest. Each line shows your local date
+and time. Tap a node to open it. Six or more events of one kind in one area
+within a quarter-hour share a line. Wire shows up to 500 lines.
+
+The page checks for updates every minute while visible. Scroll up or tap
+**Pause** to hold new lines. Tap the new-line count or **Resume** to catch up.
+A failed update clears the news until a fresh answer arrives. Lines that are
+no longer public stay gone. **Announce new lines** lets a screen reader read
+live arrivals aloud. It stays silent on first load and automatic reconnect.
+When you tap **Resume** or the new-line count, it announces the lines you
+chose to reveal, including any that arrived while you were offline.
 
 ## Running your own instance
 

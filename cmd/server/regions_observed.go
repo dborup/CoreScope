@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/meshcore-analyzer/regions"
@@ -21,9 +22,16 @@ type regionScopeRelay struct {
 
 type repeaterRelaySnapshot struct {
 	info          map[string]RepeaterRelayInfo
+	scopeSupport  *regions.ScopeSupport
+	scopeView     atomic.Pointer[repeaterRelayScopeView]
 	generatedAt   time.Time
 	coverageStart time.Time
 	loading       bool
+}
+
+type repeaterRelayScopeView struct {
+	support *regions.ScopeSupport
+	info    map[string]RepeaterRelayInfo
 }
 
 type RegionsObservedCoverage struct {
@@ -147,6 +155,7 @@ func (s *Server) handleRegionsObserved(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "observed relay snapshot is warming up")
 		return
 	}
+	support := s.db.scopeSupportSnapshot(r.Context())
 	start := snapshot.generatedAt.Add(-duration)
 	stamp := snapshot.generatedAt.Format(time.RFC3339Nano)
 	response := RegionsObservedResponse{Window: window, GeneratedAt: stamp, WindowStart: start.Format(time.RFC3339Nano), WindowEnd: stamp,
@@ -190,7 +199,7 @@ func (s *Server) handleRegionsObserved(w http.ResponseWriter, r *http.Request) {
 		}
 		scopes := make([]RegionsObservedScope, 0, len(info.regionScopes))
 		for _, scope := range info.regionScopes {
-			if !scope.when.Before(start) && !scope.when.After(snapshot.generatedAt) {
+			if support.Has(scope.name) && !scope.when.Before(start) && !scope.when.After(snapshot.generatedAt) {
 				scopes = append(scopes, RegionsObservedScope{Name: scope.name, LastRelayed: scope.when.Format(time.RFC3339Nano)})
 			}
 		}

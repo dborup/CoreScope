@@ -243,7 +243,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     const doc = fakeDoc();
     const inPage = doc.createElement('div'); inPage.hidden = true; doc.body.appendChild(inPage);
     const reopened = doc.createElement('div'); reopened.hidden = true; doc.body.appendChild(reopened);
-    N.fill(reopened, 'aa', 'fold', true);
+    N.fill(reopened, 'aa', 'fold', { reopen: true });
     const gone = doc.createElement('div'); gone.hidden = true;
     N.fill(inPage, 'AA', 'list');
     N.fill(gone, 'aa', 'list');
@@ -374,7 +374,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     const init = nodes.slice(nodes.indexOf('function init(app, routeParam)'), nodes.indexOf('function init(app, routeParam)') + 1200);
     assert.match(init, /window\.NodeBadges\.load\(\)/, 'nodes.js starts the request at route entry');
     const mm = fs.readFileSync(path.join(__dirname, 'public/my-mesh-overview.js'), 'utf8');
-    assert.match(mm, /B\.fill\(slot, c\.key, 'line'\)/);
+    assert.match(mm, /B\.fill\(slot, c\.key, 'line', \{ cacheOnly: true \}\)/);
     assert.match(mm, /t\.closest\('\.node-badges-line'\)/, 'a tap on the line does not open the node');
     const home = fs.readFileSync(path.join(__dirname, 'public/home.js'), 'utf8');
     assert.match(home, /badges: window\.NodeBadges \|\| null/);
