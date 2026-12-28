@@ -231,6 +231,8 @@ test('Who: the ten busiest of each table, through the Requests tab\'s buildModel
   eq(m.period, 'the last 7 days');
   eq(m.senders.count, 'The 10 senders with the most requests, of 60 sender prefixes.');
   eq(m.receivers.count, 'The 2 receivers asked the most, of 3 receiver prefixes.');
+  const all = JSON.parse(JSON.stringify(REQ)); all.receivers.total = 2;
+  eq(AA.whoModel(all).receivers.count, '2 receiver prefixes.', 'no "2 of 2"');
 });
 
 test('Who: names only where the answer names them; hidden as text; airtime where the answer has it', () => {
@@ -306,6 +308,7 @@ test('the source has no second airtime formula and reuses the shared helpers', (
 test('neutral wording and the lower bound', () => {
   assert.ok(!/abuse|worst|offender|hog|spam|culprit|blame/i.test(SRC), 'neutral wording');
   assert.ok(/lower bound/i.test(SRC) && /own transmission/.test(SRC), 'says the figures are lower bounds');
+  assert.ok(/first part leaves out the sender/.test(SRC) && /under Who includes it/.test(SRC), 'only What leaves out the sender\'s own transmission');
   assert.ok(/not a fault/.test(SRC) && /serves others/.test(SRC), 'a high number is not a fault');
 });
 

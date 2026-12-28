@@ -125,7 +125,7 @@ const SOURCES = {
         assert.match(await page.evaluate(() => location.hash), /tab=airtime/);
         const root = page.locator('.air-an');
         const text = flat(await root.innerText());
-        for (const t of ['lower bound', 'own transmission is left out', 'not a fault', 'serves others',
+        for (const t of ['lower bound', 'leaves out the sender\'s own transmission', 'under Who includes it', 'not a fault', 'serves others',
           'Channel messages', 'Requests and answers', 'Adverts that spread', 'Private messages', 'Paths',
           'Time span: every packet the server holds in memory', 'filters do not apply to this part',
           'Time span: the last 7 days', 'network-wide',

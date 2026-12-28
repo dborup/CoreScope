@@ -143,9 +143,9 @@
       return {
         rows: rows,
         total: total,
-        count: rows.length
-          ? 'The ' + rows.length + ' ' + which + ', of ' + total.toLocaleString('en-US') + ' ' + many + '.'
-          : '',
+        count: !rows.length ? ''
+          : rows.length === total ? total + ' ' + many + '.'
+            : 'The ' + rows.length + ' ' + which + ', of ' + total.toLocaleString('en-US') + ' ' + many + '.',
       };
     };
     return {
@@ -423,7 +423,7 @@
     wrap.appendChild(h('h3', 'air-an-title', 'Airtime'));
     var intro = h('div', 'air-an-intro');
     intro.appendChild(h('p', null, 'What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others.'));
-    intro.appendChild(h('p', null, 'Every figure here is a lower bound: only what the observers hear is counted, and the sender\'s own transmission is left out. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.'));
+    intro.appendChild(h('p', null, 'Every figure here is a lower bound: only what the observers hear is counted. The first part leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.'));
     wrap.appendChild(intro);
     var sections = {};
     [['what', 'What uses the airtime'], ['who', 'Who: requests over the mesh'], ['where', 'Where: the busiest repeaters']].forEach(function (s) {
