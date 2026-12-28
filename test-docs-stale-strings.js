@@ -136,6 +136,31 @@ test('the antenna-site guide and the hop figures match the code', () => {
   assert.ok(read('docs/user-guide/analytics.md').includes('(for example more than ' + hops + ' hops)'), 'the hop limit');
 });
 
+// #1849: where a relative meshguideChatsPath is read. LoadConfig joins it
+// to the directory where it found config.json (-config-dir or its data/),
+// without following a symlink; the Docker image's /app/config.json is a
+// link to /app/data/config.json (docker/entrypoint-go.sh) and the server
+// runs with -config-dir /app, so the path is read under /app.
+test('the meshguideChatsPath notes say where a relative path is read (#1849)', () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+  const note = JSON.parse(read('config.example.json'))._comment_meshguideChatsPath;
+  const guide = read('docs/user-guide/configuration.md').split('\n').find((l) => l.startsWith('`meshguideChatsPath`'));
+  assert.ok(note && guide, 'both notes');
+  for (const [name, text] of [['config.example.json', note], ['configuration.md', guide]]) {
+    assert.ok(!/directory (?:holding|that holds) (?:THIS |`)?config\.json/.test(text), name + ': no "the directory that holds config.json"');
+    assert.ok(text.includes('-config-dir'), name + ': names -config-dir');
+    assert.ok(/data\/` subdirectory|data\/ subdirectory/.test(text), name + ': names the data/ subdirectory');
+    assert.ok(/symlink/i.test(text) && /not followed/.test(text), name + ': a symlinked config is not followed');
+    assert.ok(text.includes('/app/data/config.json') && text.includes('/app/data/meshguide-chats.json'), name + ': the Docker image case');
+  }
+  // The facts the notes quote, read from the code.
+  assert.ok(read('docker/entrypoint-go.sh').includes('ln -sf /app/data/config.json /app/config.json'), 'the image links the config');
+  // The four files the Dockerfile copies.
+  for (const f of ['supervisord-go', 'supervisord-go-no-mosquitto', 'supervisord-go-no-caddy', 'supervisord-go-no-mosquitto-no-caddy']) {
+    assert.ok(read('docker/' + f + '.conf').includes('corescope-server -config-dir /app '), f + ': -config-dir /app');
+  }
+});
+
 for (const [file, patterns] of Object.entries(STALE)) {
   const md = fs.readFileSync(path.join(__dirname, file), 'utf8');
   for (const [re, why] of patterns) {
