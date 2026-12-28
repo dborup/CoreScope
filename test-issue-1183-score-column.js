@@ -347,16 +347,28 @@ t('CSS: the bands are variables defaulting to the status colours, mapped in the 
   }
 });
 
-t('perf: 2,000 score cells as strings in under 10 ms', () => {
+// #1854: one cold run of 2,000 cells against 10 ms failed on a loaded
+// machine (14 and 18 ms) without a fault in the code. A run that short is
+// mostly scheduler noise there: a few ms of work can wait 12 ms for the
+// CPU. Now each sample draws the 2,000 cells 4 times (about 4 ms on a quiet
+// machine), and the median of 5 samples after a warm-up must stay under
+// 40 ms. A cell that builds an Intl.NumberFormat for its number takes
+// about 90 ms and still fails.
+t('perf: 2,000 score cells as strings, drawn 4 times, in under 40 ms (median of 5)', () => {
   const list = [];
   for (let i = 0; i < 2000; i++) list.push(Object.assign({}, twoDed, { id: 'P' + i, hasPosition: i % 3 === 0 }));
   const map = S.computeAll(list, deps());
-  const t0 = process.hrtime.bigint();
-  let n = 0;
-  for (const o of list) n += U.cellHtml(map.get(o.id)).length;
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok(n > 0);
-  assert.ok(ms < 10, ms.toFixed(2) + ' ms');
+  const cells = () => { let n = 0; for (let k = 0; k < 4; k++) for (const o of list) n += U.cellHtml(map.get(o.id)).length; return n; };
+  cells(); // warm-up
+  const times = [];
+  for (let k = 0; k < 5; k++) {
+    const t0 = process.hrtime.bigint();
+    const n = cells();
+    times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+    assert.ok(n > 0);
+  }
+  times.sort((x, y) => x - y);
+  assert.ok(times[2] < 40, 'median ' + times[2].toFixed(2) + ' ms (runs ' + times.map((x) => x.toFixed(2)).join(', ') + ')');
 });
 
 // A browser fires a <dialog>'s `close` event as a queued task, not inside

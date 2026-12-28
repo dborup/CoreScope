@@ -446,12 +446,14 @@ t('computeAll: a null list or rows without an id are skipped', () => {
 });
 
 // ── Performance ──
-// The budget is 20 ms on a dev machine (about 13 ms measured). A shared CI
-// runner is slower and noisier: GitHub's runner measured a 24.22 ms median,
-// so under CI the ceiling is 60 ms. That still guards the complexity: a
-// quadratic computeAll (a linear calibration lookup per observer instead
-// of the Map index) takes about 885 ms here, failing both budgets by far.
-const PERF_BUDGET_MS = process.env.CI ? 60 : 20;
+// computeAll is linear: about 13–20 ms for 5,000 observers on a dev
+// machine, 25 ms on GitHub's runner, 30–60 ms on a loaded machine (#1854:
+// the old 20 ms budget failed there without a fault in the code). The
+// fault it guards is a quadratic computeAll (a linear calibration lookup
+// per observer instead of the Map index): about 1,100 ms, so a 250 ms
+// budget on the median of 5 still fails it by far and leaves a loaded
+// machine room.
+const PERF_BUDGET_MS = 250;
 t('perf: 5,000 observers scored in under ' + PERF_BUDGET_MS + ' ms (median of 5, real classifiers)', () => {
   const list = [], cals = [];
   for (let i = 0; i < 5000; i++) {
