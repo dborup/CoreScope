@@ -18,12 +18,23 @@
  *   3. elementFromPoint at the centre of the first button is that button;
  *   4. a tap (click on desktop) on it opens the map with that neighbour's
  *      popup open;
- *   5. the page never scrolls sideways; no page error;
- *   6. at the same four sizes, Analytics > Distance (Top 20 Longest Hops,
+ *   5. the page never scrolls sideways: not the document, not the node
+ *      page's own scroller (#nodeFullBody on the full page, #nodesRight for
+ *      the pane), and each button lies inside the viewport once scrolled
+ *      into view; no page error;
+ *   6. on the full page from 768 px, where the table fits its card, the
+ *      table's header row still sticks to the top of #nodeFullBody when the
+ *      table is scrolled past it (review PR#1837 F1: a sideways scroll box
+ *      is a scroll container and took the sticky header away);
+ *   7. at the same four sizes, Analytics > Distance (Top 20 Longest Hops,
  *      Top 10 Longest Multi-Hop Paths, the same fault): every View path
  *      button is inside its cell, hit-testable at its centre, its table's
  *      scroll box stays inside the viewport, and its header is named for
- *      screen readers (its click is not this issue's).
+ *      screen readers (its click is not this issue's);
+ *   8. at 375x560, a cold start with real taps (review PR#1837 F4): Home,
+ *      More, Nodes, search, the node's row, a finger swipe down the node
+ *      page to Neighbors and sideways along the table (only the table's box
+ *      scrolls), then a tap on a neighbour's Map button opens the map.
  *
  * Needs: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN; optional
  * CHROMIUM_PATH, E2E_PORT_BASE, E2E_FIXTURE_DB.
@@ -37,6 +48,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 
 const PK = '5b9839e58ae312ecc8624a8f374cf57a1b5b631fb00ec0124c9ab9de2be9f229'; // PL@G 1W RAK Repeater
 const N_NEIGHBORS = 48; // the reported node had 48
@@ -47,11 +59,11 @@ const SIZES = [
   { label: '1900x1000', opts: { viewport: { width: 1900, height: 1000 } } },
 ];
 const VIEWS = [
-  { name: 'full page', hash: '#/nodes/' + PK + '?section=node-neighbors', content: '#fullNeighborsContent' },
+  { name: 'full page', hash: '#/nodes/' + PK + '?section=node-neighbors', content: '#fullNeighborsContent', scroller: '#nodeFullBody' },
   // The side pane exists from 1024 px; narrower, #/nodes?node= opens the
   // full page (<= 640 px) or the slide-over (641-1023 px), which has no
   // Neighbors table.
-  { name: 'side pane', hash: '#/nodes?node=' + PK, content: '#panelNeighborsContent', minWidth: 1024 },
+  { name: 'side pane', hash: '#/nodes?node=' + PK, content: '#panelNeighborsContent', scroller: '#nodesRight', minWidth: 1024 },
 ];
 
 let passed = 0, failed = 0;
@@ -76,18 +88,21 @@ async function neighborList(base) {
 }
 
 // Geometry of every Map button in the view: inside its cell, inside its card
-// (or the card's sideways scroll box), its size, what is at its centre.
-function measure(page, content) {
-  return page.evaluate((sel) => {
+// (or the card's sideways scroll box), inside the viewport, its size, what is
+// at its centre; and how wide the document and the view's own scroller are.
+function measure(page, content, scrollerSel) {
+  return page.evaluate(([sel, scSel]) => {
     const el = document.querySelector(sel);
     const card = el.closest('.node-full-card, .node-detail-section');
     const btns = Array.from(el.querySelectorAll('.neighbor-show-map'));
     const r = (e) => e.getBoundingClientRect();
     const inside = (a, b) => a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
-    // The clip box: the nearest ancestor of the table that clips sideways
-    // (a scroll box inside the card), else the card's padding box.
+    // The clip box: the nearest ancestor of the button's row that clips
+    // sideways (a scroll box inside the card), else the card's padding box.
+    // The walk starts above the button's own cell: a td that clips would
+    // otherwise be compared with itself (review PR#1837 F3).
     function clipBox(b) {
-      for (let p = b.parentElement; p && p !== card; p = p.parentElement) {
+      for (let p = b.closest('td').parentElement; p && p !== card; p = p.parentElement) {
         const ox = getComputedStyle(p).overflowX;
         if (ox !== 'visible') {
           const pr = r(p);
@@ -99,6 +114,9 @@ function measure(page, content) {
     }
     const th = el.querySelector('thead th:last-child');
     const out = { n: btns.length, bad: [], small: [], header: th ? th.textContent.trim() : null };
+    // Read before any scrollIntoView: what the reader can swipe sideways.
+    const sc = document.querySelector(scSel);
+    out.scroller = sc ? { sw: sc.scrollWidth, cw: sc.clientWidth } : null;
     btns.forEach((b, i) => {
       const td = b.closest('td');
       const box = clipBox(b);
@@ -108,6 +126,7 @@ function measure(page, content) {
       const br = r(b), tr = r(td);
       if (!inside(br, tr)) out.bad.push(i + ': not in cell ' + JSON.stringify([Math.round(br.left), Math.round(br.right), Math.round(tr.left), Math.round(tr.right)]));
       else if (!inside(br, now)) out.bad.push(i + ': not in card ' + JSON.stringify([Math.round(br.left), Math.round(br.right), Math.round(now.left), Math.round(now.right)]));
+      else if (br.left < -0.5 || br.right > innerWidth + 0.5) out.bad.push(i + ': outside the viewport ' + JSON.stringify([Math.round(br.left), Math.round(br.right), innerWidth]));
       if (br.width < 44 || br.height < 44) out.small.push(i + ': ' + Math.round(br.width) + 'x' + Math.round(br.height));
     });
     const first = btns[0];
@@ -120,7 +139,23 @@ function measure(page, content) {
     out.sw = document.scrollingElement.scrollWidth;
     out.w = window.innerWidth;
     return out;
-  }, content);
+  }, [content, scrollerSel]);
+}
+
+// The full page's header row, with the table scrolled halfway past the top
+// of #nodeFullBody: where the first th is, against the scroller's top.
+function stickyHeader(page, content) {
+  return page.evaluate((sel) => new Promise((resolve) => {
+    const sc = document.getElementById('nodeFullBody');
+    const t = document.querySelector(sel + ' table');
+    const sr = sc.getBoundingClientRect(), tr = t.getBoundingClientRect();
+    sc.scrollTop += Math.round(tr.top - sr.top + tr.height / 2);
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+      scTop: Math.round(sc.getBoundingClientRect().top),
+      tableTop: Math.round(t.getBoundingClientRect().top),
+      thTop: Math.round(t.querySelector('thead th').getBoundingClientRect().top),
+    })));
+  }), content);
 }
 
 async function viewChecks(browser, base, list, size, theme, view) {
@@ -142,14 +177,26 @@ async function viewChecks(browser, base, list, size, theme, view) {
       const more = page.locator(view.content + ' .show-all-neighbors-btn');
       if (await more.count()) await more.click();
       await page.waitForFunction(([s, n]) => document.querySelectorAll(s + ' .neighbor-show-map').length === n, [view.content, N_NEIGHBORS], { timeout: 10000 });
+      await waitForArrivalScroll(page); // the deep link's own scroll to Neighbors
       assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), theme);
-      const m = await measure(page, view.content);
+      const m = await measure(page, view.content, view.scroller);
       assert.equal(m.n, N_NEIGHBORS);
-      assert(!m.bad.length, m.bad.length + ' buttons cut off: ' + m.bad.slice(0, 3).join('; '));
-      assert(!m.small.length, m.small.length + ' buttons under 44 px: ' + m.small.slice(0, 3).join('; '));
-      assert(m.header, 'the button column header has no name');
-      assert(m.hit, 'elementFromPoint at the first button centre is ' + m.hitWhat);
-      assert(m.sw <= m.w + 1, 'page scrolls sideways: ' + m.sw + ' > ' + m.w);
+      // Every problem is named, not only the first: each check has its own
+      // red-before reason (review PR#1837 F2).
+      const problems = [];
+      if (m.bad.length) problems.push(m.bad.length + ' buttons cut off: ' + m.bad.slice(0, 3).join('; '));
+      if (m.small.length) problems.push(m.small.length + ' buttons under 44 px: ' + m.small.slice(0, 3).join('; '));
+      if (!m.header) problems.push('the button column header has no name');
+      if (!m.hit) problems.push('elementFromPoint at the first button centre is ' + m.hitWhat);
+      if (m.sw > m.w + 1) problems.push('the document scrolls sideways: ' + m.sw + ' > ' + m.w);
+      if (!m.scroller) problems.push(view.scroller + ' not on the page');
+      else if (m.scroller.sw > m.scroller.cw + 1) problems.push(view.scroller + ' scrolls sideways: ' + m.scroller.sw + ' > ' + m.scroller.cw);
+      assert.deepEqual(problems, []);
+      if (view.scroller === '#nodeFullBody' && size.opts.viewport.width >= 768) {
+        const s = await stickyHeader(page, view.content);
+        assert(s.tableTop < s.scTop - 100, 'the table did not scroll past the top: ' + JSON.stringify(s));
+        assert(s.thTop >= s.scTop - 1 && s.thTop <= s.scTop + 40, 'the header row does not stick to the top of #nodeFullBody: ' + JSON.stringify(s));
+      }
       // The header's name is for screen readers only: not drawn.
       const hdr = await page.$eval(view.content + ' thead th:last-child', (th) => {
         const s = th.querySelector('.sr-only');
@@ -168,6 +215,109 @@ async function viewChecks(browser, base, list, size, theme, view) {
       }, target.name, { timeout: 15000 });
     });
     await step(size.label + ' ' + theme + ' ' + view.name + ': no page error', async () => { assert.deepEqual(errors, []); });
+  } finally {
+    await ctx.close();
+  }
+}
+
+// A finger swipe through CDP touch events: from `from` to `to` in `steps`
+// moves, held still before the lift so no fling follows.
+async function fingerSwipe(cdp, from, to, steps) {
+  const pt = (k) => [{ x: Math.round(from.x + (to.x - from.x) * k / steps), y: Math.round(from.y + (to.y - from.y) * k / steps) }];
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(0) });
+  for (let k = 1; k <= steps; k++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(k) });
+    await new Promise(r => setTimeout(r, 16));
+  }
+  await new Promise(r => setTimeout(r, 150));
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await new Promise(r => setTimeout(r, 100));
+}
+
+// Review PR#1837 F4: the reader's own way to the button at 375x560, from a
+// cold Home with real taps and swipes, no deep link and no scripted scroll.
+async function coldWalk(browser, base, list) {
+  const size = SIZES[0];
+  const ctx = await browser.newContext(size.opts);
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.route(/\/api\/nodes\/[0-9a-f]+\/neighbors(\?|$)/, (route) => {
+    const pk = new URL(route.request().url()).pathname.split('/')[3];
+    if (pk !== PK) return route.continue();
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(list) });
+  });
+  const cdp = await ctx.newCDPSession(page);
+  // The table's own box: the scroll wrap (on master the table sat straight
+  // in the card, whose box then is the card's content element).
+  const wrapSel = '#fullNeighborsContent table';
+  try {
+    await step('375x560 cold start: Home, More, Nodes, search, row, swipe to Neighbors, swipe the table, tap Map', async () => {
+      await page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-bottom-nav-tab="more"]', { timeout: 15000 });
+      await tapWhenSettled(page, '[data-bottom-nav-tab="more"]');
+      await tapWhenSettled(page, '[data-bottom-nav-more-route="nodes"]');
+      await page.waitForSelector('#nodeSearch', { timeout: 15000 });
+      await tapWhenSettled(page, '#nodeSearch', { minHeight: 32 });
+      await page.keyboard.type('PL@G');
+      const row = '#nodesBody tr[data-key="' + PK + '"]';
+      await page.waitForFunction((r) => { const rows = document.querySelectorAll('#nodesBody tr[data-key]'); return rows.length === 1 && document.querySelector(r); }, row, { timeout: 10000 });
+      await tapWhenSettled(page, row + ' td', { minHeight: 24 });
+      await page.waitForFunction((pk) => location.hash.startsWith('#/nodes/' + pk), PK, { timeout: 10000 });
+      await page.waitForFunction((n) => document.querySelectorAll('#fullNeighborsContent .neighbor-show-map').length === n, N_NEIGHBORS, { timeout: 15000 });
+      // Swipe the node page up until the table is in the upper half. The
+      // finger lands on the lowest point of #nodeFullBody that keeps 32 px
+      // from the node's own map: Chromium's touch adjustment snaps a finger
+      // near it onto the map, which pans instead of the page (the spot rule
+      // of test-phone-polish-d1-theme-scroll-e2e.js).
+      for (let i = 0; i < 40; i++) {
+        const at = await page.evaluate((w) => {
+          const body = document.getElementById('nodeFullBody');
+          const br = body.getBoundingClientRect();
+          const top = document.querySelector(w).getBoundingClientRect().top;
+          const maps = [...body.querySelectorAll('.leaflet-container')].map((m) => m.getBoundingClientRect());
+          const nearMap = (x, y) => maps.some((r) => x > r.left - 32 && x < r.right + 32 && y > r.top - 32 && y < r.bottom + 32);
+          for (let y = Math.floor(br.bottom) - 10; y > br.top + 60; y -= 10) {
+            for (const x of [Math.round(innerWidth / 2), 24, innerWidth - 24]) {
+              const e = document.elementFromPoint(x, y);
+              if (e && body.contains(e) && !nearMap(x, y) && !e.closest('a, button, input, select')) return { x, y, top, min: Math.ceil(br.top) + 10 };
+            }
+          }
+          return { top };
+        }, wrapSel);
+        if (at.top < 260) break;
+        assert(at.y, 'no point on the node page to swipe from');
+        await fingerSwipe(cdp, { x: at.x, y: at.y }, { x: at.x, y: Math.max(at.min, at.y - (at.top - 150)) }, 8);
+      }
+      const wy = await page.$eval(wrapSel, (w) => { const r = w.getBoundingClientRect(); return Math.round(r.top + Math.min(r.height, 300) / 2); });
+      assert(wy > 60 && wy < 500, 'the Neighbors table is not on screen: ' + wy);
+      // Swipe the table to the left until the first Map button is whole.
+      const first = '#fullNeighborsContent .neighbor-show-map';
+      const whole = () => page.$eval(first, (b) => {
+        const r = b.getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+      });
+      for (let i = 0; i < 6 && !(await whole()); i++) {
+        await fingerSwipe(cdp, { x: 320, y: wy }, { x: 60, y: wy }, 8);
+      }
+      const sc = await page.evaluate((w) => ({
+        wrap: document.querySelector(w).parentElement.scrollLeft,
+        body: document.getElementById('nodeFullBody').scrollLeft,
+        doc: document.scrollingElement.scrollLeft,
+      }), wrapSel);
+      assert(sc.body === 0 && sc.doc === 0, 'the page scrolled sideways: ' + JSON.stringify(sc));
+      assert(sc.wrap > 0, 'the table box did not scroll sideways: ' + JSON.stringify(sc));
+      const pk = await page.$eval(first, (b) => b.getAttribute('data-pubkey'));
+      await tapWhenSettled(page, first);
+      await page.waitForFunction(() => location.hash.startsWith('#/map'), null, { timeout: 10000 });
+      assert.equal(await page.evaluate(() => location.hash), '#/map?node=' + pk);
+      const name = list.neighbors.find(n => n.pubkey === pk).name;
+      await page.waitForFunction((nm) => {
+        const p = document.querySelector('.leaflet-popup-content');
+        return p && p.textContent.includes(nm);
+      }, name, { timeout: 15000 });
+    });
+    await step('375x560 cold start: no page error', async () => { assert.deepEqual(errors, []); });
   } finally {
     await ctx.close();
   }
@@ -232,6 +382,7 @@ async function distanceChecks(browser, base, size) {
     server = await startServer(serverBin, path.join(scratch, 'srv'), {});
     console.log('\n#1832 Neighbors Map button E2E on ' + server.base);
     const list = await neighborList(server.base);
+    await coldWalk(browser, server.base, list);
     for (const size of SIZES) {
       await distanceChecks(browser, server.base, size);
       for (const theme of ['light', 'dark']) {

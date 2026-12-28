@@ -862,7 +862,9 @@
 
   function renderNeighborTable(neighbors, limit) {
     // #1832: the table is wider than a phone's card or the side pane; the
-    // wrap scrolls sideways so the page does not.
+    // wrap scrolls sideways so the page does not. On the full page from
+    // 641 px the table fits and the wrap stays open (style.css), so the
+    // sticky header keeps working.
     return '<div class="table-fluid-wrap"><table class="data-table neighbor-sort-table" style="font-size:12px">' +
       '<thead><tr>' +
       '<th scope="col" data-sort-key="name">Neighbor</th>' +
@@ -1657,7 +1659,7 @@
 
         <div class="node-full-card" id="node-neighbors">
           <h4 id="fullNeighborsHeader">Neighbors</h4>
-          <div id="fullNeighborsContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div></div>
+          <div id="fullNeighborsContent" class="neighbors-full-page"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div></div>
         </div>
 
         ${renderAffinityDebugCard()}

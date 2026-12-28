@@ -1818,6 +1818,13 @@ img.brand-logo {
  * clip it. Name the header for screen readers with a .sr-only span. */
 .data-table th.col-action,
 .data-table td.col-action { width: 1%; max-width: none; overflow: visible; text-overflow: clip; white-space: nowrap; }
+/* #1832: a scroll box is a scroll container, so it takes the sticky header
+ * from the page's scroller. The full node page's Neighbors table fits its card
+ * from 641 px; there the wrap stays open and the header sticks. Phones and the
+ * side pane (no .neighbors-full-page) keep the sideways scroll box. */
+@media (min-width: 641px) {
+  .neighbors-full-page .table-fluid-wrap { overflow-x: visible; }
+}
 
 /* #633 M2: the observer page's Direct Neighbors section (was inline style=).
  * Existing variables only; the heading is the ?section=neighbors target. */
