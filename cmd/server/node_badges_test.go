@@ -854,6 +854,44 @@ func TestNodeBadgesStoreGraphMarkedPartial(t *testing.T) {
 	}
 }
 
+// #1863: the load can end while the graph is built. The build began on
+// part of the load, so the graph is partial: startupLoaded is sampled
+// before the store is read, not after.
+func TestNodeBadgesStoreGraphLoadEndsMidBuild(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	w.store.startupLoadStarted.Store(true)
+	w.store.storeGraphReadHook = w.store.signalStartupLoadDone
+	if g := buildStoreGraph(w.store); !g.isPartial() {
+		t.Fatal("a graph whose build began during the startup load is not marked partial")
+	}
+	if !w.store.startupLoaded() {
+		t.Fatal("the hook did not end the startup load")
+	}
+}
+
+// #1863: main.go builds the graph of a database without neighbor_edges
+// with installStoreGraph. During the startup load the installed graph is
+// partial, so Main hub never rests on it; after the load it is not.
+func TestNodeBadgesInstallStoreGraphPartialDuringLoad(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	w.store.startupLoadStarted.Store(true)
+	empty := NewNeighborGraph()
+	w.store.graph.Store(empty)
+	installStoreGraph(w.store)
+	g := w.store.graph.Load()
+	if g == empty {
+		t.Fatal("installStoreGraph installed no graph")
+	}
+	if !g.isPartial() {
+		t.Fatal("the graph main.go builds during the startup load is not marked partial")
+	}
+	w.store.signalStartupLoadDone()
+	installStoreGraph(w.store)
+	if w.store.graph.Load().isPartial() {
+		t.Fatal("the graph main.go builds after the startup load is marked partial")
+	}
+}
+
 // #1855: a bridge pass after the load over a graph built from part of it
 // is not full: Main hub waits for a graph from all the data.
 func TestNodeBadgesHubNotFromPartialGraph(t *testing.T) {

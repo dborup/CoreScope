@@ -829,9 +829,14 @@ type PacketStore struct {
 	// the pass read the store and before it steps the holders. Test-only
 	// (#1855): it ends the startup load in the middle of a pass.
 	dagiPassReadHook func()
+	// storeGraphReadHook, when set, runs in buildStoreGraph after the graph
+	// was built from the store. Test-only (#1863): it ends the startup load
+	// in the middle of a build.
+	storeGraphReadHook func()
 	// #1780: whether RunStartupLoad began (startupLoaded), and the last
-	// bridge score map whose pass started after the startup load (the
-	// Main hub badge reads only that one).
+	// bridge score map whose pass started after the startup load, over a
+	// graph that is not partial (#1855: built from all of the load). The
+	// Main hub badge reads only that one.
 	startupLoadStarted atomic.Bool
 	bridgeScoreFull    atomic.Pointer[map[string]float64]
 }
