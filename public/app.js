@@ -1659,7 +1659,7 @@ registerPage('tools-landing', {
           '<h3 class="tools-section-title">Fun</h3>' +
           '<div class="tools-menu">' +
             '<a href="#/ping-scores" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Ping Scores</h3><p>Global highscore board and leaderboards from every "ping" ever sent in a channel.</p></a>' +
-            '<a href="#/tools/badges" class="tools-card" data-testid="tools-badges-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-seal-check"/></svg> Badges</h3><p>Which repeaters hold a badge: links between regions, main hubs, key relays and the ones others depend on.</p></a>' +
+            '<a href="#/tools/badges" class="tools-card" data-testid="tools-badges-card" hidden><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-seal-check"/></svg> Badges</h3><p>Which repeaters hold a badge: links between regions, main hubs, key relays and the ones others depend on.</p></a>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -1669,6 +1669,15 @@ registerPage('tools-landing', {
     if (ownersCard && window.Account && window.Account.isOn) {
       window.Account.isOn().then(function (on) { if (on && ownersCard.isConnected) ownersCard.hidden = false; });
     }
+    // #1844: Badges shows once the client config has answered, unless it
+    // says the badges are off (MC_NODE_BADGES false, roles.js). A config
+    // that could not be read leaves MC_NODE_BADGES unset: the card shows.
+    // No badge request here, so an empty or failed badge answer never
+    // hides it; a direct link still says "Badges are switched off".
+    var badgesCard = container.querySelector('[data-testid="tools-badges-card"]');
+    Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
+      if (badgesCard && badgesCard.isConnected && window.MC_NODE_BADGES !== false) badgesCard.hidden = false;
+    });
     var wireCard = container.querySelector('[data-wire-card]');
     Promise.resolve(window.MeshConfigReady).then(function () {
       if (!wireCard || !wireCard.isConnected) return;

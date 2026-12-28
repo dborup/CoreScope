@@ -201,8 +201,8 @@ test('#1042 M3: the card links to the area\'s 7-day Network Digest', async () =>
   assert.strictEqual(g.find('analytics-dagi-digest-link')[0].href, '#/tools/network-digest?window=7d&postnr=1050%26x%3D1');
 });
 
-test('#1834: the card links to the badges of the area (Tools › Badges, searched by its name)', async () => {
-  const w = world({ entry: { layer: 'kommune', param: 'kommune', code: '0751', name: 'Århus & Co', label: 'Århus & Co', title: 'Kommune' } });
+test('#1844: the card links to the badges of exactly this area (Tools › Badges, area=<param>:<code>)', async () => {
+  const w = world({ entry: { layer: 'kommune', param: 'kommune', code: '0630', name: 'Århus & Co', label: 'Århus & Co', title: 'Kommune' } });
   const done = w.render();
   await settle();
   w.reply(0, answer());
@@ -211,7 +211,28 @@ test('#1834: the card links to the badges of the area (Tools › Badges, searche
   assert.strictEqual(links.length, 1);
   assert.strictEqual(links[0].tagName, 'A');
   assert.strictEqual(links[0].textContent, 'Badges in this area →');
-  assert.strictEqual(links[0].href, '#/tools/badges?q=%C3%85rhus%20%26%20Co');
+  assert.strictEqual(links[0].href, '#/tools/badges?area=kommune:0630', 'the layer\'s param and code, never the name');
+  // The other layers that hold badges, by their own param.
+  for (const e of [{ layer: 'region', param: 'dkregion', code: '1083', name: 'Region Syddanmark' }, { layer: 'landsdel', param: 'landsdel', code: '218549', name: 'Landsdel Sydjylland' }]) {
+    const x = world({ entry: Object.assign({ label: e.name, title: 'X' }, e) });
+    const xDone = x.render();
+    await settle();
+    x.reply(0, answer({ layer: e.layer, param: e.param }));
+    await xDone;
+    assert.strictEqual(x.find('analytics-dagi-badges-link')[0].href, '#/tools/badges?area=' + e.param + ':' + e.code, e.layer);
+  }
+  // A postnummer never holds a badge: no link to an empty page (also not
+  // for a street-postcode group).
+  for (const e of [{ layer: 'postnummer', param: 'postnr', code: '7100', name: 'Vejle', label: '7100 Vejle', title: 'Postnr' },
+    { layer: 'postnummer', param: 'postnr', code: '1050', name: 'København K', label: '1050–1473 København K', title: 'Postnr' }]) {
+    const p = world({ entry: e });
+    const pDone = p.render();
+    await settle();
+    p.reply(0, answer({ layer: 'postnummer', param: 'postnr' }));
+    await pDone;
+    assert.strictEqual(p.find('analytics-dagi-badges-link').length, 0, e.label);
+    assert.strictEqual(p.find('analytics-dagi-digest-link').length, 1, 'the digest link stays');
+  }
   // Badges off in the client config: no link to a page that says so.
   const off = world({ badgesOff: true });
   const offDone = off.render();

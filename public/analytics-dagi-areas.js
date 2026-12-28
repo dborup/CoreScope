@@ -502,13 +502,18 @@
     return a;
   }
 
-  /** #1834: the repeaters with a badge in the area (Tools › Badges),
-   *  searched by the area's name; null without a name or with the badges
-   *  off in the client config. */
+  // #1844: the layers whose areas hold badges, by the filter's param.
+  var BADGE_PARAMS = ['dkregion', 'landsdel', 'kommune'];
+
+  /** #1834: the repeaters with a badge in the area (Tools › Badges).
+   *  #1844: exactly this area, by the entry's param and code (never its
+   *  name); null for a layer that never holds a badge (postnummer: the
+   *  link could only lead to an empty page), without a code, or with the
+   *  badges off in the client config. */
   function badgesLink(doc, entry) {
-    if (!entry || !entry.name || window.MC_NODE_BADGES === false) return null;
+    if (!entry || BADGE_PARAMS.indexOf(entry.param) < 0 || entry.code == null || entry.code === '' || window.MC_NODE_BADGES === false) return null;
     var a = make(doc, 'a', 'analytics-dagi-badges-link', 'Badges in this area →');
-    a.href = '#/tools/badges?q=' + encodeURIComponent(String(entry.name));
+    a.href = '#/tools/badges?area=' + entry.param + ':' + encodeURIComponent(String(entry.code));
     return a;
   }
 
