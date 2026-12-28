@@ -1802,7 +1802,7 @@ func componentSchemas() map[string]interface{} {
 				"relay_active":                prop("boolean", "Repeater/room only: relayed traffic within the active window."),
 				"relay_count_1h":              prop("integer", "Repeater/room only: relay-hop appearances in the last hour."),
 				"relay_count_24h":             prop("integer", "Repeater/room only: distinct non-advert relays in the last 24 hours."),
-				"area_relay_24h": &openAPISchema{Type: "object", Description: "Repeater detail only, when the area pass and badges are available. Both values use the same 24-hour traffic walk as the Areas repeater list.", Properties: map[string]*openAPISchema{
+				"area_relay_24h": &openAPISchema{Type: "object", Description: "Repeater detail only, when the area pass is available (also with node badges off). Both values use the same 24-hour traffic walk as the Areas repeater list.", Properties: map[string]*openAPISchema{
 					"relayed":  {Type: "integer", Description: "Distinct transmissions attributed by the resolved index or a named flood hop, including adverts."},
 					"passedOn": {Type: "integer", Description: "Subset of relayed with another hop after this repeater on a flood copy. Excludes one-byte paths. Used for Key relay."},
 				}},

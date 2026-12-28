@@ -833,7 +833,7 @@ with full keys was about 290 KB gzipped on the same set.
 
 Node detail page data.
 
-A visible repeater can include `node.area_relay_24h` when DAGI and node badges are enabled and both passes are available. `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
+A visible repeater can include `node.area_relay_24h` when DAGI is enabled and both passes are available, also with node badges off (#1852). `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
 
 ### Path Parameters
 
