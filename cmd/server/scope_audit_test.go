@@ -42,6 +42,7 @@ func auditFixture(t *testing.T) (*Server, func(string, string, string, string), 
 }
 func TestScopeAuditFindings(t *testing.T) {
 	s, node, packet := auditFixture(t)
+	sampleScopeSupport(t, s.db, "#dk", "#eu", "#other")
 	now := time.Now().UTC()
 	at := now.Format(time.RFC3339)
 	node(scopeContractMultiPK, "multi", "#dk, eu, #dk", at)

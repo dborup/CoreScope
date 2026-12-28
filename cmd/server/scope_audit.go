@@ -332,6 +332,7 @@ type scopeEvidenceSink struct {
 // those observer keys (observers.rowid on v3, observers.id on v2). The query
 // runs on the read-only connection and never touches PacketStore.mu.
 func (s *Server) scanScopeEvidence(ctx context.Context, since, until time.Time, observers []interface{}, pm *prefixMap, sink scopeEvidenceSink) error {
+	support := s.db.scopeSupportSnapshot(ctx)
 	resolve := newRelayTokenResolver(pm)
 	rawCol := "''"
 	if s.db.hasObsRawHex() {
@@ -393,7 +394,7 @@ func (s *Server) scanScopeEvidence(ctx context.Context, since, until time.Time, 
 		if effectiveRoute != 0 && effectiveRoute != 1 {
 			continue
 		} // Packet::isRouteFlood, firmware/src/Packet.h.
-		kind := normalizeAuditScope(scope.String)
+		kind := normalizeAuditScope(support.Label(scope.String))
 		if effectiveRoute == 1 {
 			kind = "*"
 		} else if !scope.Valid || kind == "" || len(raw) > 0 && (len(raw) < 6 || len(canonical) < 6 || !strings.EqualFold(raw[2:6], canonical[2:6])) {

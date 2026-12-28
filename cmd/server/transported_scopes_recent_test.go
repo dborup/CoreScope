@@ -42,6 +42,7 @@ func TestTransportedScopesRecent_BulkSplitsFreshFromStale(t *testing.T) {
 	stale := scopeTxAt(2, 2, "region-stale", 48*time.Hour)
 
 	store := &PacketStore{
+		db:        sampleScopeSupport(t, nil, "region-fresh", "region-stale", "region-via-prefix"),
 		byPathHop: map[string][]*StoreTx{scopeRecentKey: {fresh, stale}},
 		mu:        sync.RWMutex{},
 	}
@@ -63,6 +64,7 @@ func TestTransportedScopesRecent_PerNodeMatchesBulk(t *testing.T) {
 	stale := scopeTxAt(2, 2, "region-stale", 48*time.Hour)
 
 	store := &PacketStore{
+		db:        sampleScopeSupport(t, nil, "region-fresh", "region-stale", "region-via-prefix"),
 		byPathHop: map[string][]*StoreTx{scopeRecentKey: {fresh, stale}},
 		mu:        sync.RWMutex{},
 	}
@@ -81,6 +83,7 @@ func TestTransportedScopesRecent_DisabledWhenWindowHoursZero(t *testing.T) {
 	fresh := scopeTxAt(1, 2, "region-fresh", 10*time.Minute)
 
 	store := &PacketStore{
+		db:        sampleScopeSupport(t, nil, "region-fresh", "region-stale", "region-via-prefix"),
 		byPathHop: map[string][]*StoreTx{scopeRecentKey: {fresh}},
 		mu:        sync.RWMutex{},
 	}
@@ -109,6 +112,7 @@ func TestTransportedScopesRecent_PrefixBucketExcluded(t *testing.T) {
 	prefixOnly.PathJSON = `["ff"]`
 
 	store := &PacketStore{
+		db: sampleScopeSupport(t, nil, "region-fresh", "region-stale", "region-via-prefix"),
 		byPathHop: map[string][]*StoreTx{
 			// The full key must be present (even with no entries of its
 			// own) for computeRepeaterRelayInfoMap's outer loop to visit
