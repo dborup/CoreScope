@@ -151,7 +151,10 @@ const flat = s => s.replace(/\s+/g, ' ');
           assert.equal(await page.locator('#analyticsTabs [data-tab="automatic-senders"]').innerText(), 'Bots');
           assert.equal(await root.locator('.as-title').innerText(), 'Bots');
           const text = flat(await root.innerText());
-          for (const t of ['Automatic senders: channel messages', 'steady rhythm', 'not proof', 'Seen since', 'a restart rebuilds it from the packets the server holds',
+          // #1804 M2: this answer has no replyRule (an older server): the
+          // steady list as before, with a note that says why.
+          for (const t of ['Senders that answer commands, and channel messages that arrive at a steady rhythm', 'what was measured, not who sends',
+            'This server does not report senders that answer commands yet', 'Seen since', 'a restart rebuilds it from the packets the server holds',
             'the time window above do not apply here', 'Running (2)', 'All (4)']) {
             assert(text.includes(t), 'missing ' + t + ' in ' + text);
           }
@@ -161,7 +164,7 @@ const flat = s => s.replace(/\s+/g, ' ');
           const ee = flat(await root.locator(`tr.as-row[data-id="${ID(5)}"]`).innerText());
           for (const t of ['hash EE', 'F9EA5E', '59 min', '75', 'in 5 runs', 'running, 1 break']) assert(ee.includes(t), 'missing ' + t + ' in ' + ee);
           const wx = flat(await root.locator(`tr.as-row[data-id="${ID(9)}"]`).innerText());
-          for (const t of ['#weather', 'from WX-Station', 'RPT-Hill', '(68CE)', '30 min']) assert(wx.includes(t), 'missing ' + t + ' in ' + wx);
+          for (const t of ['#weather', 'WX-Station', 'RPT-Hill', '(68CE)', '30 min']) assert(wx.includes(t), 'missing ' + t + ' in ' + wx);
           assert(flat(await root.locator(`tr.as-row[data-id="${ID(7)}"]`).innerText()).includes('heard directly'));
           assert.equal(await root.locator(`a[href="#/nodes/${key('68', 'ce')}"]`).count(), 1);
           assert(!/\bbot\b/i.test(flat(await root.locator('table').innerText())), 'a row calls its sender a bot');
@@ -208,7 +211,8 @@ const flat = s => s.replace(/\s+/g, ' ');
           await tap(page, `.as-run[data-id="${ID(3)}"] .as-run-btn`);
           await page.waitForSelector(`.as-run[data-id="${ID(3)}"][aria-current="true"]`);
           assert.equal((await hashParams(page)).as, ID(3));
-          assert(flat(await root.locator('.as-detail').innerText()).includes('No message of this run was decrypted here'));
+          // A run without a sender name: one neutral text (PR 1846 F2).
+          assert.equal(await root.locator('.as-detail .as-senders').innerText(), 'No sender name.');
           // A packet link opens the packet.
           await tap(page, `.as-run[data-id="${ID(5)}"] .as-run-btn`);
           await tap(page, '.as-detail a[href="#/packets/a1b2c3d4e5f60718"]');
@@ -262,7 +266,7 @@ const flat = s => s.replace(/\s+/g, ' ');
         const b = flat(await rows.nth(1).innerText());
         assert(a.includes('10 min') && !/scoped/.test(a), a);
         assert(b.includes('7 min') && b.includes('scoped'), b);
-        assert(flat(await page.locator('.as-filter').innerText()).includes('Running (2)'));
+        assert(flat(await page.locator('.as-states').innerText()).includes('Running (2)'));
         assert(/, scoped$/.test(await page.locator(`.as-toggle[data-id="${ID(22)}"]`).getAttribute('aria-label')));
         await noSidewaysScroll(page);
         if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1645-${width}-scoped.png`), fullPage: true });
@@ -282,7 +286,7 @@ const flat = s => s.replace(/\s+/g, ' ');
         await page.waitForSelector('.as-table');
         const mixed = page.locator(`tr.as-row[data-id="${ID(32)}"]`);
         const cellText = await mixed.locator('.as-channel').innerText();
-        assert(/route unclear/.test(cellText), cellText);
+        assert(/route unclear/.test(await mixed.locator('.as-sender').innerText()), await mixed.innerText());
         assert(cellText.includes('#' + 'a'.repeat(29) + family + '…'), JSON.stringify(cellText));
         const mixedLabel = await mixed.locator('.as-toggle').getAttribute('aria-label');
         assert(mixedLabel.includes('\u2068#' + 'a'.repeat(29) + family + '…\u2069, route unclear'), JSON.stringify(mixedLabel));
@@ -319,9 +323,9 @@ const flat = s => s.replace(/\s+/g, ' ');
       assert.equal((await hashParams(page)).as, 'f'.repeat(32), 'as dropped while warming up');
       assert.equal(await page.locator('.as-detail').count(), 0);
       const notes = await page.locator('.as-warn').allInnerTexts();
-      assert.equal(notes.length, 4, JSON.stringify(notes));
-      // #1735 R4: the kept link says how to open it.
-      assert(/rebuilding/.test(notes[0]) && /Reload in a minute to open the linked run/.test(notes[1]) && /full/.test(notes[2]) && /limit/.test(notes[3]), JSON.stringify(notes));
+      assert.equal(notes.length, 5, JSON.stringify(notes));
+      // #1735 R4: the kept link says how to open it. #1804: an older server first.
+      assert(/does not report senders that answer commands/.test(notes[0]) && /rebuilding/.test(notes[1]) && /Reload in a minute to open the linked run/.test(notes[2]) && /full/.test(notes[3]) && /limit/.test(notes[4]), JSON.stringify(notes));
       await noSidewaysScroll(page);
     }, { width: 375, height: 560, answer: Object.assign({}, sample, { warmingUp: true, truncated: true, coverageReduced: true }) });
 

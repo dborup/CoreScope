@@ -10147,8 +10147,10 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .as-filter-btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); font-weight: 600; }
 .as-filter-btn:focus-visible, .as-toggle:focus-visible, .as-run-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .as-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.as-table th, .as-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.as-table thead th { color: var(--text-muted); font-weight: 600; overflow-wrap: normal; }
+/* The list's own cells only (child combinators): a Numbers table inside
+   a detail keeps its own rules, on desktop and as phone cards (N2). */
+.as-table > thead > tr > th, .as-table > tbody > tr > td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.as-table > thead > tr > th { color: var(--text-muted); font-weight: 600; overflow-wrap: normal; }
 .as-table .as-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .as-table a { color: var(--link-color); }
 .as-code { font-family: var(--mono, monospace); }
@@ -10158,24 +10160,70 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .as-dot-on { background: var(--status-green); }
 .as-more { text-align: right; }
 .as-detail { scroll-margin-bottom: calc(var(--bottom-nav-reserve, 0px) + 8px); }
-.as-detail td { background: var(--surface-1, var(--card-bg)); }
+.as-detail > td { background: var(--surface-1, var(--card-bg)); }
 .as-detail-body p { margin: 0 0 6px; }
 .as-runs-title { color: var(--text-muted); font-size: 12px; }
 .as-runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .as-run-btn { width: 100%; text-align: left; }
 .as-run[aria-current="true"] .as-run-btn { border-color: var(--accent); font-weight: 600; }
 @media (max-width: 640px) {
-  .as-table thead { display: none; }
-  .as-table, .as-table tbody, .as-table tr, .as-table td { display: block; width: 100%; box-sizing: border-box; }
+  .as-table > thead { display: none; }
+  .as-table, .as-table > tbody, .as-table > tbody > tr, .as-table > tbody > tr > td { display: block; width: 100%; box-sizing: border-box; }
   .as-table tr.as-row { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin-top: 8px; background: var(--card-bg); }
-  .as-table tr.as-row td { border: 0; padding: 2px 0; text-align: left; }
-  .as-table tr.as-row td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--text-muted); }
-  .as-table tr.as-row .as-channel { font-weight: 600; }
+  .as-table tr.as-row > td { border: 0; padding: 2px 0; text-align: left; }
+  .as-table tr.as-row > td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--text-muted); }
+  .as-table tr.as-row .as-sender { font-weight: 600; }
+  .as-table tr.as-row > td.as-na { display: none; }
   .as-table .as-num { white-space: normal; }
   .as-sub { display: inline; margin-left: 4px; }
-  .as-table tr.as-detail td { border: 1px solid var(--border); border-top: 0; border-radius: 0 0 8px 8px; padding: 8px; }
+  .as-table > tbody > tr.as-detail > td { border: 1px solid var(--border); border-top: 0; border-radius: 0 0 8px 8px; padding: 8px; }
   .as-filter-btn, .as-toggle, .as-run-btn { min-height: 44px; }
   .as-toggle { width: 100%; }
+}
+/* #1804 M2 — KPI tiles, bar charts and the row detail. A series is told
+   apart by its fill and its legend words (solid vs outlined), never by
+   colour alone; the highest value is shown above the bars and the numbers
+   open as a table under them (.as-nums). */
+.as-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.as-kpi { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); min-width: 0; }
+.as-kpi-value { font-size: 20px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.as-kpi-label { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.as-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.as-chart { margin: 0; min-width: 0; }
+.as-chart-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
+.as-legend { list-style: none; margin: 0 0 4px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-muted); }
+.as-legend li { display: flex; align-items: center; gap: 4px; }
+.as-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 2px; box-sizing: border-box; }
+.as-bars { display: flex; align-items: stretch; gap: 2px; height: 80px; border-bottom: 1px solid var(--border); }
+.as-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+.as-seg { width: 100%; box-sizing: border-box; }
+.as-fill-main { background: var(--accent); }
+.as-fill-rest { background: transparent; border: 1px dashed var(--text-muted); }
+.as-seg.as-fill-rest { border-bottom: 0; }
+.as-axis { display: flex; gap: 2px; font-size: 11px; color: var(--text-muted); }
+.as-tick { flex: 1 1 0; min-width: 0; overflow: visible; white-space: nowrap; }
+.as-chart-hist, .as-detail-body .as-chart { max-width: 480px; margin-bottom: 8px; }
+.as-detail-title { margin: 10px 0 4px; font-size: 13px; }
+.as-detail-title:first-child { margin-top: 0; }
+.as-channels { margin: 0 0 6px; padding-left: 18px; font-size: 13px; }
+.as-steady { margin-bottom: 6px; }
+.as-views[hidden], .as-states[hidden] { display: none; }
+.as-scale { margin: 0 0 2px; font-size: 11px; color: var(--text-muted); text-align: right; font-variant-numeric: tabular-nums; }
+.as-nums { margin-top: 2px; font-size: 12px; }
+.as-nums summary { cursor: pointer; color: var(--link-color); min-height: 28px; display: flex; align-items: center; }
+.as-nums summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.as-nums table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.as-nums th, .as-nums td { padding: 1px 10px 1px 0; text-align: left; font-weight: normal; color: var(--text); }
+.as-nums th[scope="col"] { color: var(--text-muted); }
+.as-nums td { text-align: right; }
+@media (max-width: 640px) {
+  .as-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .as-charts { grid-template-columns: minmax(0, 1fr); }
+  .as-kpi-value { font-size: 18px; }
+  .as-how summary, .as-nums summary { min-height: 44px; }
+  /* A taller hit area (24 px) for packet and Wardriving links; inline
+     padding leaves the line height of the text as it is. */
+  .as-packets a, .as-wardriving a { padding: 5px 2px; }
 }
 /* /#1645 M2 */
 
