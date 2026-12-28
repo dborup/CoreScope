@@ -199,9 +199,37 @@
     document.body.appendChild(overlay);
   }
 
+  // A short tone outside the packet voices, for MeshView Wire (#1806).
+  // Same context and master volume as Live; it neither turns Live's sound
+  // on nor saves anything. unlock() is for a tap, where the browser allows
+  // the context to start.
+  function unlock() { initAudio(); }
+
+  function playTone(freq, seconds) {
+    initAudio();
+    if (!audioCtx || audioCtx.state !== 'running') {
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+      return false;
+    }
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const env = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    env.gain.setValueAtTime(0.0001, t);
+    env.gain.exponentialRampToValueAtTime(0.6, t + 0.02);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+    osc.connect(env);
+    env.connect(masterGain);
+    osc.start(t);
+    osc.stop(t + seconds + 0.05);
+    return true;
+  }
+
   // Export engine + helpers for voice modules
   window.MeshAudio = {
     sonifyPacket,
+    unlock, playTone,
     setEnabled, isEnabled,
     setBPM, getBPM,
     setVolume, getVolume,

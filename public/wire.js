@@ -315,6 +315,7 @@
       seen.add(line.id);
       return true;
     });
+    if (v.sound) v.sound.hear(v.snapshot, { live: v.hasHistory, paused: v.paused, hidden: document.hidden });
     v.truncated.hidden = page.truncated !== true;
     setStatus(v, v.snapshot.length ? '' : 'Nothing new in this window.', false, !v.snapshot.length && v.state.window === '24h');
     draw(v, false);
@@ -475,6 +476,7 @@
     v.announcement = element('div', 'sr-only');
     v.announcement.setAttribute('aria-live', 'polite');
     buildControls(v);
+    v.sound = root.WireSound ? root.WireSound.mount(v.controls) : null;
     syncControls(v);
     var actions = element('div', 'wire-actions');
     actions.append(v.status, v.retry, v.longer, v.arrivals);
