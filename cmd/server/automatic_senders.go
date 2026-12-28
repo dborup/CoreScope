@@ -241,14 +241,16 @@ func asRouteClass(rt int) anomaly.RouteClass {
 }
 
 // asFirstObsTime is the time of the transmission's first stored observation,
-// the one with the lowest ID, or 0. tx.Observations is in stored order only
-// for what came in live: every load from the database lists a transmission's
-// observations newest first (ORDER BY o.timestamp DESC), so its first element
-// is then the last hearing, up to a minute late.
+// the one heard first (heardFirst: the lowest ID, not the earliest time,
+// since an observer's clock can be wrong), or 0. Neither path keeps
+// tx.Observations in that order: a load from the database lists a
+// transmission's observations newest first (ORDER BY o.timestamp DESC), and
+// so does live ingest within one poll (IngestNewFromDB), so the first
+// element can be the last hearing, up to a minute late. O(observations).
 func asFirstObsTime(tx *StoreTx) int64 {
 	var first *StoreObs
 	for _, o := range tx.Observations {
-		if first == nil || o.ID < first.ID {
+		if first == nil || heardFirst(o.ID, first.ID) {
 			first = o
 		}
 	}
