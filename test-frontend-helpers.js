@@ -2557,9 +2557,12 @@ console.log('\n=== compare.js: comparePacketSets ===');
       pktRight: { addEventListener() {}, classList: { add() {}, remove() {}, contains() { return false; } }, innerHTML: '' },
     };
     ctx.document.getElementById = (id) => {
-      if (id === 'fTimeWindow') return staleControlValue === undefined ? null : { value: staleControlValue, addEventListener() {} }; // Simulate first fetch before filter controls are rendered
+      if (id === 'fTimeWindow') return null; // Simulate first fetch before filter controls are rendered
       return dom[id] || null;
     };
+    // #1863: the stub itself must work (it once named a variable of another
+    // test, staleControlValue, and threw ReferenceError when called).
+    assert.strictEqual(ctx.document.getElementById('fTimeWindow'), null, 'the filter control is not rendered yet');
     ctx.document.addEventListener = () => {};
     ctx.document.removeEventListener = () => {};
     ctx.document.body = { appendChild() {}, removeChild() {}, contains() { return false; } };
