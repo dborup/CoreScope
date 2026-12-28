@@ -32,7 +32,7 @@ const queue = [];
 function test(name, fn) { queue.push({ name, fn }); }
 
 function load() {
-  const ctx = { console, Date, JSON, Math, Promise, Uint8Array, DataView, TextEncoder, TextDecoder, Error, TypeError, Object, Array, String, Number, RegExp, isFinite,
+  const ctx = { crypto: require('crypto').webcrypto, console, Date, JSON, Math, Promise, Uint8Array, DataView, TextEncoder, TextDecoder, Error, TypeError, Object, Array, String, Number, RegExp, isFinite,
     setTimeout, clearTimeout, navigator: {}, isSecureContext: true };
   ctx.window = ctx;
   vm.createContext(ctx);
@@ -132,7 +132,7 @@ function fakeNode(clock, o) {
     await wait(1500);
     if (h && h.throw) throw h.throw;
     if (h) return h;
-    return def();
+    return { ts: Math.floor(clock.now() / 1000), ...def() };
   }
   node.cli = {
     getName: () => line('get name', () => ({ ok: true, name: node.name, attempt: 1 })),
@@ -467,14 +467,64 @@ test('the reads before the rename have a time limit too (F2): a code request or 
 
 // ── 4. The restore record, and a drop ───────────────────────────────────
 
-test('record: written before `set name`, with only {pubkey, originalName, startedAt}; no password, no code', async () => {
+test('M4 reserves the exact name before asking for a code and warns if the record survives confirmation', async () => {
+  const s = setup();
+  const issue = s.api.issueCode;
+  let record;
+  s.api.issueCode = (pk) => { record = O.restoreRecord(s.storage, pk); return issue(pk); };
+  s.storage.removeItem = () => { throw new Error('blocked'); };
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.strictEqual(record && record.originalName, 'Hilltop');
+  assert.deepStrictEqual([r.outcome, r.restored, r.recordRetained], ['verified', true, true]);
+  assert.strictEqual(s.clock.timers.length, 0);
+});
+
+test('M4 a six-character link code at the end may belong to another device', async () => {
+  for (const name of [CODE, 'Hilltop ' + CODE]) {
+    const s = setup({ node: { name } });
+    const r = await s.clock.run(O.runVerifiedLink(s.deps));
+    assert.deepStrictEqual([r.outcome, apiFns(s), lines(s)], ['name-has-code', [], ['get name']]);
+    assert.match(O.outcomeText(r), /code/);
+  }
+});
+
+test('M4 the last registration read gets at least two seconds even with only 1 ms left', async () => {
+  const s = setup();
+  const issue = s.api.issueCode, status = s.api.linkStatus;
+  s.api.issueCode = (pk) => new Promise(resolve => s.clock.setTimeout(() => resolve(issue(pk)), 59999));
+  s.api.linkStatus = (id) => new Promise(resolve => s.clock.setTimeout(() => resolve(status(id)), 1999));
+  assert.strictEqual((await s.clock.run(O.runVerifiedLink(s.deps))).outcome, 'verified');
+  assert.strictEqual(s.clock.timers.length, 0);
+});
+
+test('M4 failed restore gives the entire CLI name including bytes past 23', async () => {
+  const name = 'Hilltop west tower 12345678';
+  const s = setup({ node: { name } });
+  s.deps.cli.advert = () => { s.deps.cli.setName = () => { throw new Error('drop'); }; throw new Error('drop'); };
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual(plain(r.restoreLines), ['set name ' + name, 'advert']);
+  assert.strictEqual(s.clock.timers.length, 0);
+});
+
+test('M4 each verified outcome has its own instructions', () => {
+  const texts = ['verified', 'not-heard', 'name-unread', 'name-bad-chars', 'code-refused',
+    'code-unconfirmed', 'set-name-refused', 'set-name-failed', 'advert-failed', 'record-unwritable',
+    'restore-pending', 'restored', 'restore-failed', 'nothing-to-restore'].map(outcome => O.outcomeText({ outcome }));
+  assert.strictEqual(new Set(texts).size, texts.length);
+  for (const status of ['expired', 'refused']) assert.ok(O.outcomeText({ outcome: 'link-refused', status }).includes(status));
+  assert.match(O.outcomeText({ outcome: 'record-unwritable', reason: 'full' }), /dismiss/i);
+  assert.match(O.outcomeText({ outcome: 'code-refused', message: 'account limit' }), /account limit/);
+});
+
+test('record: written before `set name`, with only {pubkey, originalName, startedAt, attemptId}; no password, no code', async () => {
   const s = setup();
   let seen = null;
   s.deps.cli.setName = ((orig) => (x) => { if (!seen) seen = s.storage.map.get(KEY); return orig(x); })(s.deps.cli.setName);
   await s.clock.run(O.runVerifiedLink(s.deps));
   const rec = JSON.parse(seen);
-  assert.deepStrictEqual(rec, [{ pubkey: NODE, originalName: 'Hilltop', startedAt: rec[0].startedAt }]);
+  assert.deepStrictEqual(rec, [{ pubkey: NODE, originalName: 'Hilltop', startedAt: rec[0].startedAt, attemptId: rec[0].attemptId }]);
   assert.ok(rec[0].startedAt >= T0);
+  assert.match(rec[0].attemptId, /^[0-9a-f]{32}$/);
   assert.ok(seen.indexOf(PW) < 0 && seen.indexOf(CODE) < 0);
 });
 
@@ -483,7 +533,7 @@ test('the page closes during the wait: the record stays, and the next visit find
   await s.clock.run(O.runVerifiedLink(s.deps), () => s.node.adverts.length === 1 && s.clock.now() - s.node.adverts[0].at > 30000);
   assert.strictEqual(s.node.name, 'Hilltop ' + CODE, 'the node carries the code');
   const rec = O.restoreRecords(s.storage);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(rec)), [{ pubkey: NODE, originalName: 'Hilltop', startedAt: rec[0].startedAt }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rec)), [{ pubkey: NODE, originalName: 'Hilltop', startedAt: rec[0].startedAt, attemptId: rec[0].attemptId }]);
   // A new page (a new context) on the same storage sees it too.
   const ctx2 = load();
   assert.strictEqual(ctx2.AccountOneClick.restoreRecord(s.storage, NODE.toUpperCase()).originalName, 'Hilltop');
@@ -512,6 +562,31 @@ test('restore fails ×3 (no reply each time): 3 attempts, record kept, the lines
   assert.deepStrictEqual(Array.from(r.restoreLines), ['set name Hilltop', 'advert']);
   assert.strictEqual(records(s.storage).length, 1);
   assert.strictEqual(s.session.logouts, 1);
+});
+
+test('another tab dismisses the record during a run whose restore fails: the record is back, and Restore now works from it', async () => {
+  let down = false;
+  const s = setup({ api: { heard: false }, node: { on: (t, n) => {
+    if (t === 'advert' && n < 4) assert.ok(O.dismissRestoreRecord(s.storage, NODE, O.restoreRecord(s.storage, NODE)));
+    if (n >= 4) down = true;
+    return down ? { ok: false, reason: 'no-answer' } : null;
+  } } });
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored, s.node.name], ['not-heard', false, 'Hilltop ' + CODE]);
+  assert.deepStrictEqual(records(s.storage).map((x) => x.originalName), ['Hilltop']);
+});
+
+test('a failed restore never replaces a newer record of the node', async () => {
+  const newer = { pubkey: NODE, originalName: 'Valley', startedAt: 5, attemptId: 'ab'.repeat(16) };
+  let down = false;
+  const s = setup({ api: { heard: false }, node: { on: (t, n) => {
+    if (t === 'advert' && n < 4) s.storage.setItem(KEY, JSON.stringify([newer]));
+    if (n >= 4) down = true;
+    return down ? { ok: false, reason: 'no-answer' } : null;
+  } } });
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.strictEqual(r.originalName, 'Hilltop');
+  assert.deepStrictEqual(records(s.storage), [newer]);
 });
 
 test('a throw in the middle of the restore: the next attempt restores', async () => {
@@ -560,12 +635,15 @@ test('the restore advert fails: the name is back, the record goes, the owner is 
 });
 
 test('a record that cannot be written (review F4): refused before `set name`, nothing changed on the node, logout', async () => {
+  const silent = fakeStorage();
+  silent.setItem = () => {};
   const quota = fakeStorage();
   quota.setItem = () => { throw new Error('QuotaExceededError'); };
-  for (const [name, storage] of [['throws', fakeStorage({ throws: true })], ['quota full', quota]]) {
+  for (const [name, storage] of [['throws', fakeStorage({ throws: true })], ['quota full', quota], ['not persisted', silent]]) {
     const s = setup({ storage });
     const r = await s.clock.run(O.runVerifiedLink(s.deps));
     assert.deepStrictEqual([r.outcome, r.reason, r.restored], ['record-unwritable', 'storage', undefined], name);
+    assert.deepStrictEqual(apiFns(s), [], name + ': no code consumed');
     assert.deepStrictEqual(lines(s), ['get name'], name + ': no `set name`');
     assert.strictEqual(s.node.name, 'Hilltop', name);
     assert.strictEqual(s.session.logouts, 1, name);
@@ -722,6 +800,38 @@ test('two tabs on one node (F7): a record another tab wrote while the code was f
 
 // ── 5. Restore now ──────────────────────────────────────────────────────
 
+test('F4 same-millisecond replacement survives cleanup, even with the same original name', async () => {
+  for (const originalName of ['Replacement', 'Hilltop']) {
+    const s = setup();
+    const issue = s.api.issueCode;
+    let other;
+    s.api.issueCode = (pk) => {
+      other = { ...records(s.storage)[0], originalName, attemptId: 'another-attempt' };
+      s.storage.map.set(KEY, JSON.stringify([other]));
+      return issue(pk);
+    };
+    const r = await s.clock.run(O.runVerifiedLink(s.deps));
+    assert.strictEqual(r.outcome, 'restore-pending');
+    assert.deepStrictEqual(records(s.storage), [other]);
+    assert.deepStrictEqual(lines(s), ['get name']);
+  }
+});
+
+test('Restore now refuses a changed record and a stored name outside the CLI allowlist', async () => {
+  const s = setup();
+  const old = { pubkey: NODE, originalName: 'Hilltop', startedAt: T0 };
+  s.deps.expectedRecord = old;
+  const newer = { ...old, originalName: 'A new name', startedAt: T0 + 1 };
+  s.storage.map.set(KEY, JSON.stringify([newer]));
+  const r = await s.clock.run(O.restoreNow(s.deps));
+  assert.deepStrictEqual([r.outcome, lines(s), s.session.logins], ['restore-pending', [], []]);
+  assert.strictEqual(O.restoreRecord(s.storage, NODE).originalName, newer.originalName);
+  for (const originalName of ['room\\nreboot', 'm'.repeat(32)]) {
+    s.storage.map.set(KEY, JSON.stringify([{ ...old, originalName }]));
+    assert.strictEqual(O.restoreRecord(s.storage, NODE), null);
+  }
+});
+
 test('Restore now: login, `set name <original>`, confirm, `advert`, logout; the record goes', async () => {
   const st = fakeStorage();
   st.map.set(KEY, JSON.stringify([{ pubkey: NODE, originalName: 'Hilltop', startedAt: T0 }]));
@@ -847,8 +957,9 @@ function frameCompanion(clock, node) {
           emit([6, 1, 0, 0, 0, 0, ...le32(2000)]);
           const act = node(text, state.cli.length);
           if (act) {
+            const ts = Math.floor(clock.now() / 1000); // Generated at the node, before any delivery delay.
             clock.setTimeout(() => {
-              q.push(Uint8Array.from([16, 0x14, 0, 0, ...NODE_PRE, 0xff, 1, ...le32(T0S), ...enc.encode(act.reply)]));
+              q.push(Uint8Array.from([16, 0x14, 0, 0, ...NODE_PRE, 0xff, 1, ...le32(ts), ...enc.encode(act.reply)]));
               cbs.forEach((cb) => cb(Uint8Array.from([0x83])));
             }, act.afterMs || 1500);
           }
@@ -860,6 +971,39 @@ function frameCompanion(clock, node) {
     },
   };
 }
+
+test('F1 delayed original read cannot prove restoration after all restore writes and fresh reads are lost', async () => {
+  const clock = makeClock(T0), storage = fakeStorage(), adverts = [];
+  let name = 'Hilltop';
+  const comp = frameCompanion(clock, (text, n) => {
+    if (text === 'get name') return n > 2 ? null : { reply: '> ' + name, afterMs: n === 1 ? 30000 : 1500 };
+    if (text === 'set name Hilltop') return null;
+    if (text === 'advert') { adverts.push({ at: clock.now(), name }); return { reply: 'OK - Advert sent' }; }
+    name = text.slice(9);
+    return { reply: 'OK' };
+  });
+  const cli = K.createChannel({ transport: comp.transport, pubkey: NODE, clock });
+  const r = await clock.run(O.runVerifiedLink({ session: fakeSession(clock), cli, api: fakeApi(clock, { adverts }, {}),
+    clock, storage, node: { pubkey: NODE, role: 'room' }, password: PW }));
+  cli.dispose();
+  assert.strictEqual(name, 'Hilltop ' + CODE);
+  assert.deepStrictEqual([r.outcome, r.restored, adverts.length], ['verified', false, 1]);
+  assert.strictEqual(records(storage)[0].originalName, 'Hilltop');
+  assert.deepStrictEqual(plain(r.restoreLines), ['set name Hilltop', 'advert']);
+});
+
+test('F1 a late OK and a stale, equal or undated name reply never confirm a restore', async () => {
+  for (const ts of [undefined, 0, 9, 10]) {
+    const s = setup({ node: { on: (t, n) => {
+      if (n <= 3) return null;
+      return t === 'get name' ? { ok: true, name: 'Hilltop', ts: ts && T0S + ts } : { ok: true, reply: 'OK', ts: T0S + 10 };
+    } } });
+    const r = await s.clock.run(O.runVerifiedLink(s.deps));
+    assert.strictEqual(r.restored, false);
+    assert.strictEqual(records(s.storage)[0].originalName, 'Hilltop');
+    assert.strictEqual(lines(s).filter(line => line === 'advert').length, 1);
+  }
+});
 
 test('real channel: the full flow restores the name; a late "OK" to the code rename is not taken as the restore', async () => {
   const clock = makeClock(T0);
@@ -901,7 +1045,7 @@ test('static: account-oneclick.js builds no HTML, writes no raw frames, and touc
   assert.strictEqual((code.match(/localStorage/g) || []).length, 1, 'one storage seam');
   assert.ok(code.indexOf("'" + KEY + "'") >= 0);
   const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
-  assert.ok(html.indexOf('node-cli.js') < 0, 'M2 changes nothing on the page: node-cli.js is not loaded yet (M4)');
+  assert.ok(html.indexOf('node-cli.js') > html.indexOf('node-login.js') && html.indexOf('node-cli.js') < html.indexOf('account-oneclick.js'));
 });
 
 (async () => {

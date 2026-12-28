@@ -431,3 +431,17 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 .acct-notices-host > .acct-section { margin-top: 0; padding-top: 0; border-top: 0; }
 .acct-notices-host .acct-notices { margin-top: 0; }
 .acct-notices-host .acct-status:empty { min-height: 0; margin: 0; }
+
+/* #1154 — exact saved names and messages may be long, unbroken strings. */
+.acct-verified { overflow-wrap: anywhere; }
+.acct-restore {
+  border: 2px solid var(--danger);
+  border-radius: 8px;
+  padding: 10px;
+  margin: 10px 0;
+  scroll-margin-top: 64px;
+  scroll-margin-bottom: calc(12px + var(--bottom-nav-reserve, 0px));
+}
+.acct-restore .acct-name { white-space: pre-wrap; min-width: 0; overflow-wrap: anywhere; }
+.acct-verified .btn { white-space: normal; min-height: 44px; max-width: 100%; }
+.acct-drained { white-space: pre-wrap; padding-left: 20px; }

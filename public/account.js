@@ -366,6 +366,13 @@
     });
   }
 
+  // A non-persistent token for local companion results. Renew it on
+  // sign-out or if a refresh finds another signed-in identity.
+  var linkSession = {};
+  function renewLinkSession() {
+    linkSession = {};
+    if (root.AccountOneClick && root.AccountOneClick.forgetResult) root.AccountOneClick.forgetResult();
+  }
   var state = { config: null, account: null, boot: null, booted: false, configP: null };
 
   // adminConsole: the server can hand over to its admin console from this
@@ -405,6 +412,8 @@
   function refreshAccount() {
     return call('GET', '/account', undefined, ACCOUNT_READ_HEADERS).then(function (acc) {
       if (acc && acc.signedIn === false) { signedOut(); return null; }
+      if (state.account && (state.account.identityPrefix !== acc.identityPrefix ||
+          state.account.signedInAt !== acc.signedInAt || currentIdentity(state.account) !== currentIdentity(acc))) renewLinkSession();
       state.account = acc;
       // While a My nodes change is queued, or still on its way (#1685), the
       // server's list is behind this browser's: keep MyNodes, the re-read
@@ -419,6 +428,11 @@
     });
   }
 
+  function currentIdentity(acc) {
+    var current = (acc.identities || []).find(function (i) { return i && i.current; });
+    return current && current.id;
+  }
+
   // identityIds: the ids of every companion of the account (#1129), which
   // tell the same account apart from another one whatever companion signed
   // in (#1495).
@@ -427,6 +441,7 @@
   }
 
   function signedOut() {
+    renewLinkSession();
     state.account = null;
     MyNodes.clearAccount();
     // #342 M2: the account's favorites leave this browser; its own stars stay.
@@ -888,7 +903,21 @@
     // have changed since, so read it again once the page is drawn.
     var booted = state.booted;
     boot().then(function () {
-      if (!view || view.container !== container) return;
+      if (view !== v) return;
+      var oneClick = root.AccountOneClick;
+      // Do the usual account refresh *before* reattaching local radio
+      // messages. The session may have changed in another tab.
+      if (booted && oneClick && oneClick.hasPanel && oneClick.hasPanel(linkSession)) {
+        refreshAccount().then(function (acc) {
+          if (view !== v) return;
+          if (!acc && state.account) {
+            page().textContent = 'Could not check your account. Reopen this page to see the linking result.';
+            return;
+          }
+          render(param);
+        });
+        return;
+      }
       render(param);
       if (booted) syncAccount(true);
     });
@@ -1819,6 +1848,9 @@
       // (#1617).
       view: v,
       call: call,
+      linkSession: linkSession,
+      verified: !!(state.config && state.config.oneClickVerified),
+      waitSeconds: state.config && state.config.oneClickVerifiedWaitSeconds,
       account: state.account,
       adminConsole: adminConsole(),
       myNodeKeys: MyNodes.keys(),

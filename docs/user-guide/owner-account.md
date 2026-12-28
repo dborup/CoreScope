@@ -131,7 +131,25 @@ Still using the factory admin password `password`? Anyone in radio range can the
 
 ### Linking in one go, with Bluetooth or USB
 
-In Chrome, Edge or Brave you can link a node with its admin password instead (**Link with Bluetooth or USB**, above the steps by hand): your browser logs in to the node as admin through your companion radio, logs out again, and MeshView links the node to your account. Nothing on the node is changed: no rename, no advert. Safari, Firefox, every iPhone and WiFi companions cannot do this: use the steps by hand there.
+In Chrome, Edge or Brave, open **Link with Bluetooth or USB** above the manual steps. Use a USB companion on desktop or a Bluetooth companion in a supported browser such as Chrome on Android. Safari, Firefox, iPhone and WiFi companions need the manual steps. Check which button you see.
+
+#### Link and verify over Bluetooth or USB
+
+This option is available when the operator enables `accounts.oneClickVerified.enabled`. It is off by default. It works for a new link or an upgrade from **Admin login**.
+
+1. Open the MeshCore app to collect any waiting messages, then close it. The browser has to remove messages from the companion queue to read the replies. It shows the last 32 collected messages locally on the result screen, including messages collected before a **Restore now** retry in the same tab. They do not go to the server or back to the app. If you navigate elsewhere on the site, return to **Link a node** in the same tab to read them before tapping **Done**. Reloading or signing out clears them.
+2. Select your repeater or room server. Enter its admin password and tap **Link and verify over Bluetooth** or **Link and verify over USB**. Pick the companion and keep it connected. Keep this page open and the screen awake.
+3. The browser reads the exact name and saves it on this device before requesting a code. The password goes only to your radio for the encrypted login. If the last word already looks like a code, check the original name before proceeding by hand.
+4. The node briefly uses a name containing the code and sends a signed flood advert. The name may be shortened to fit. This advert is public and remains in history. After confirmation or a timeout (normally 3 minutes, configurable from 1 to 15), the browser tries to restore the full name, reads it back and sends a second advert. Other contacts may still show the code until they hear the new name.
+5. Look for **Verified owner**. If the proof timed out, you can choose **Link as admin login (self-reported) instead** for an unlinked node. This uses the login you just made and requires a separate tap.
+
+A late radio reply can sound like a successful restore. The page needs an acknowledgement and a newer reply with the exact original name. If either is missing or their order is unclear, the page keeps the recovery steps even if the name may already be back.
+
+**If interrupted**, return to **Link a node** in the same browser. Check the saved name in the red box. Reconnect, enter the admin password again and choose **Restore now**. Alternatively, use the node’s admin console to send the exact `set name` line and then `advert`. If only the advert is missing, send just `advert`. Check the name on the node before dismissing the reminder. If the operator has turned off verification, the copyable commands and dismissal are still available. Another device may show a code warning but does not have the saved name.
+
+#### Link over Bluetooth or USB
+
+The default button logs in and out through your companion and leaves the name and message queue untouched. It sends no adverts.
 
 A link made this way is an **owner by admin login (self-reported)**, not a verified owner. MeshView cannot check the login itself (it only hears what your browser tells it), so:
 
@@ -151,7 +169,7 @@ A link made this way is an **owner by admin login (self-reported)**, not a verif
 - **Your companion's clock.** If your companion's clock is behind your computer's, the page sets it to your computer's time first, as the MeshCore app does when it connects. A node ignores a login stamped earlier than the last one it had from your companion, without a word, so a companion that lost its time (one without a clock chip forgets it when it restarts, and some restart when you plug them in over USB) would otherwise get no answer. The page never sets the clock back.
 - **"No answer"** means a wrong password, or that the node is out of reach of your companion: a node does not answer a wrong password at all.
 - The node must be in your companion's contacts (it is once your companion has heard one of its adverts).
-- The page does not read or remove messages waiting in your companion: the MeshCore app still shows them.
+- Only the verified option above needs to collect messages from your companion.
 
 ### Several owners
 
@@ -170,7 +188,7 @@ Once a node is linked to your account, you fill in its station data on the node 
 2. The fields say **You own this node** and start from the values in use. Fill in what you know: the antenna height, the hardware, the antenna (type, gain, direction and beamwidth for a yagi or panel), the installation, the power sources (battery and solar panel size), the TX power at the antenna port and the cable loss, and a public contact if you want one.
 3. Tap **Save**. The page waits a moment until it is stored and then shows the new values in the **Station** card straight away. To take the height or the details away, use **⋯** in the card's header: **Remove height** or **Remove details**. See [Enter your station data](owner-guide.md#3-enter-your-station-data).
 
-This works the same whether you linked the node with a code in its name (verified owner) or in one go with Bluetooth or USB (admin login).
+This works for both verified owners and owners linked by admin login.
 
 - **What waits for the administrator:** only station photos. Everything you save is used at once, the public contact and a hardware model typed in by hand included. The contact for the administrator is never shown publicly or to other owners.
 - **A new co-owner:** probation is off unless the operator turns it on (`probationHours`, e.g. 72). When it is on, and you joined a node that already had an owner, your changes are checked by an administrator for that many hours after you joined. Proving a self-reported link later does not start it again. If another owner objects to you, your changes wait for the administrator's decision, also after you prove the node, and also if you leave the node and link it again.
