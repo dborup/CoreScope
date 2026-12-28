@@ -125,7 +125,9 @@ func recomputeBridgeScoresSafe(s *PacketStore) {
 	edges := bridgeEdgesFromGraph(graph, now)
 	scores := ComputeBridgeScores(edges)
 	s.bridgeScoreMap.Store(&scores)
-	if loaded {
+	// #1855: nor scores over a graph built from part of it (a database
+	// without neighbor_edges builds it after the first chunk).
+	if loaded && !graph.isPartial() {
 		s.bridgeScoreFull.Store(&scores)
 	}
 }

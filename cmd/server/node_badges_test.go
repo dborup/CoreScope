@@ -814,6 +814,60 @@ func TestNodeBadgesHubWaitsForFullScores(t *testing.T) {
 	}
 }
 
+// #1855: on a database without neighbor_edges the graph is built from the
+// store after the first chunk. A graph built before the startup load ended
+// is marked partial, and one built after it is not.
+func TestNodeBadgesStoreGraphMarkedPartial(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	w.store.startupLoadStarted.Store(true)
+	if g := buildStoreGraph(w.store); !g.isPartial() {
+		t.Fatal("a graph built during the startup load is not marked partial")
+	}
+	w.store.signalStartupLoadDone()
+	if g := buildStoreGraph(w.store); g.isPartial() {
+		t.Fatal("a graph built after the startup load is marked partial")
+	}
+}
+
+// #1855: a bridge pass after the load over a graph built from part of it
+// is not full: Main hub waits for a graph from all the data.
+func TestNodeBadgesHubNotFromPartialGraph(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	for i := 0; i < 60; i++ {
+		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
+	}
+	c := strings.ToLower(pk1002(n1002AarC))
+	star := func() *NeighborGraph {
+		var edges []*NeighborEdge
+		for _, n := range []int{n1002AarN, n1002AarStale, n1002AarDead} {
+			edges = append(edges, &NeighborEdge{NodeA: c, NodeB: strings.ToLower(pk1002(n)), Count: 50, LastSeen: time.Now(), Observers: map[string]bool{"o1": true, "o2": true}})
+		}
+		return alSeedGraph(edges...)
+	}
+	partial := star()
+	partial.markPartial() // built after the first chunk, before the load ended
+	w.store.graph.Store(partial)
+	w.store.signalStartupLoadDone()
+	recomputeBridgeScoresSafe(w.store) // the bridge pass right after the load
+	if sc := (*w.store.bridgeScoreMap.Load())[c]; sc < nodeBadgeHubMinScore {
+		t.Fatalf("Aarhus C scores %v: the star gives no hub to withhold", sc)
+	}
+	if w.store.bridgeScoreFull.Load() != nil {
+		t.Fatal("scores over a graph from part of the load counted as full")
+	}
+	if body := w.get("/api/analytics/node-badges").Body.String(); strings.Contains(body, `"hub"`) {
+		t.Errorf("a hub from a partial graph: %s", body)
+	}
+	w.store.graph.Store(star()) // a graph from all the data (the neighbor_edges reload)
+	recomputeBridgeScoresSafe(w.store)
+	if w.store.bridgeScoreFull.Load() == nil {
+		t.Fatal("scores over a full graph after the load are not full")
+	}
+	if body := w.get("/api/analytics/node-badges").Body.String(); !strings.Contains(body, `"hub"`) {
+		t.Errorf("no hub from a full graph: %s", body)
+	}
+}
+
 // Busiest is hidden by the current name, as the hub: a holder renamed into
 // a hidden prefix drops at once, before the next area pass.
 func TestNodeBadgesBusiestCurrentName(t *testing.T) {

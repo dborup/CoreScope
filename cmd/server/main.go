@@ -361,7 +361,7 @@ func main() {
 					log.Printf("[neighbor] graph build panic recovered: %v", r)
 				}
 			}()
-			built := BuildFromStore(store)
+			built := buildStoreGraph(store) // partial when the load is not done (#1855)
 			store.graph.Store(built)
 			log.Printf("[neighbor] in-memory graph build complete")
 		}()
