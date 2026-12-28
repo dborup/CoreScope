@@ -40,6 +40,10 @@
     'position-gaps-tool': 'Position Gaps',
     'gps-sanity-tool': 'GPS Sanity',
     'node-owners-tool': 'Node Owners',
+    // #1843: every registered page has a title of its own
+    // (test-page-title-563.js reads the registerPage calls).
+    'antenna-claims-tool': 'Antenna Height Claims',
+    'badges-tool': 'Badges',
     compare: 'Compare',
     'audio-lab': 'Audio Lab',
     privacy: 'Privacy',
