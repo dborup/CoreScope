@@ -1817,6 +1817,7 @@ type ClientConfigResponse struct {
 	MapDarkTileProvider string                 `json:"mapDarkTileProvider,omitempty"` // deprecated. TODO: remove after v3.5.0
 	Customizer          CustomizerClientConfig `json:"customizer"`
 	ClientRxCoverage    bool                   `json:"clientRxCoverage"`
+	WireEnabled         bool                   `json:"wireEnabled,omitempty"`
 	// RequestStats is repeaterRequestStats.enabled (default on): off, the
 	// pages show no Requests tab or section and ask no /requests (#1726).
 	RequestStats bool `json:"requestStats"`

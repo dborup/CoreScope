@@ -102,6 +102,27 @@ More guides:
 - [Live Moments](moments.md): the short cards on the Live map for a new node, a repeater back online, a record link or the busiest repeater.
 - [Protected ancient monuments](ancient-monuments.md): the Denmark-only map layer and its Path profile warning.
 
+## MeshView Wire
+
+Open **Tools → MeshView Wire** (`#/wire`) to see new nodes, returns and
+role changes for repeaters, room servers and sensors. The operator can
+[turn Wire on](configuration.md#meshview-wire) with `wire.enabled`.
+Choose 24 hours or 7 days, the kinds of news and, where available, a
+municipality. **Big news only** shows returns after at least 30 days away.
+Copy the page address to share your filters.
+
+Read down the list from oldest to newest. Each line shows your local date
+and time. Tap a node to open it. Six or more events of one kind in one area
+within a quarter-hour share a line. Wire shows up to 500 lines.
+
+The page checks for updates every minute while visible. Scroll up or tap
+**Pause** to hold new lines. Tap the new-line count or **Resume** to catch up.
+A failed update clears the news until a fresh answer arrives. Lines that are
+no longer public stay gone. **Announce new lines** lets a screen reader read
+live arrivals aloud. It stays silent on first load and automatic reconnect.
+When you tap **Resume** or the new-line count, it announces the lines you
+chose to reveal, including any that arrived while you were offline.
+
 ## Running your own instance
 
 Installing and running a CoreScope server is covered in the deployment guides:
