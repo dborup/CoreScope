@@ -399,6 +399,38 @@ func TestHiddenIdentityNames_LargeBatchOnlyHidingNames(t *testing.T) {
 	}
 }
 
+func TestHiddenIdentityNames_DigestPrefixFirstMatchesIndexedLookup(t *testing.T) {
+	f := newReachVisibilityDB(t)
+	ctx := context.Background()
+	keys := []string{f.inactiveHidden, strings.ToUpper(f.o2Hidden), f.hidName, f.visible}
+	check := func(wantArchive bool) {
+		t.Helper()
+		want, err := f.srv.hiddenIdentityNames(ctx, keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.srv.lookupHiddenIdentityNamesWith(ctx, keys, hiddenNamesPrefixFirstSQL)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("prefix-first names %v (%v), indexed names %v", got, err, want)
+		}
+		if (len(got[f.inactiveHidden]) > 0) != wantArchive || len(got[f.o2Hidden]) == 0 {
+			t.Fatalf("unexpected archive / mixed-case observer result: %v", got)
+		}
+	}
+	check(true) // archived row, no current identity
+	if _, err := f.db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, 'Public return', 'repeater')`, f.inactiveHidden); err != nil {
+		t.Fatal(err)
+	}
+	check(false) // a named return supersedes the archive
+	if _, err := f.db.conn.Exec(`UPDATE nodes SET name = '' WHERE public_key = ?`, f.inactiveHidden); err != nil {
+		t.Fatal(err)
+	}
+	check(true) // a nameless return does not supersede it
+	if got, err := (&Server{cfg: &Config{}}).lookupHiddenIdentityNamesWith(ctx, keys, hiddenNamesPrefixFirstSQL); err != nil || got != nil {
+		t.Fatalf("no-prefix case must not need a database, got %v (%v)", got, err)
+	}
+}
+
 // The SQL prefix test is byte-exact strings.HasPrefix, as IsNameHidden.
 func TestHiddenIdentityNames_PrefixMatchIsExact(t *testing.T) {
 	f := newReachVisibilityDB(t)

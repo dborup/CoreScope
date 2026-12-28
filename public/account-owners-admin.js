@@ -109,10 +109,12 @@
     container.textContent = '';
     var page = el('div', 'tools-landing ac-admin');
     page.setAttribute('data-testid', 'owners-admin');
-    page.appendChild(el('h2', null, 'Node Owners'));
+    var head = el('div', 'tools-header');
+    head.appendChild(el('h2', null, 'Node Owners'));
     var help = el('p', 'help-text', 'Owners link a repeater or room server to their account by putting a code in its name and sending an advert. ' +
       'A node can have several owners; no owner can remove another. The other owners are told when one joins, and those who were there first can object here within the objection window.');
-    page.appendChild(help);
+    head.appendChild(help);
+    page.appendChild(head);
     var st = el('div', 'ac-status ac-admin-status');
     st.id = 'ownersAdminStatus';
     st.setAttribute('role', 'status');

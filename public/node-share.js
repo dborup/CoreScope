@@ -39,7 +39,14 @@
  * Otherwise it is the plain #/analytics?tab=growth link. Its timelapse GIF
  * (#1038 M6) is GrowthShare.timelapseLink: the time machine's and the
  * Growth tab's Download timelapse, which since #1460 follow the node types,
- * the range, the step and the foreign toggle chosen on the page. */
+ * the range, the step and the foreign toggle chosen on the page.
+ *
+ * Network Digest share links (#1781), window.DigestShare, follow the same
+ * rules with the same switch: Copy link on Tools > Network Digest hands
+ * out /p?digest=<scope> (dk, kommune:, landsdel: or region:) only when the
+ * server publishes share.digest (share.digest.enabled) and the viewer's
+ * switch is on. Otherwise it is the page's own link,
+ * #/tools/network-digest?areaMode=link[&<param>=<code>]. */
 (function (global) {
   'use strict';
 
@@ -324,4 +331,48 @@
 
   global.GrowthShare = { offered: growthOffered, url: growthURL, copyURL: growthCopyURL,
     timelapseURL: timelapseURL, timelapseTitle: timelapseTitle, timelapseLink: timelapseLink, showTimelapse: showTimelapse };
+
+  // Network Digest share links (#1781): the scopes /p?digest= accepts
+  // (digest_card.go parseSharedDigest), keyed by the page's DAGI param.
+  var DIGEST_LAYERS = { kommune: 'kommune', landsdel: 'landsdel', dkregion: 'region' };
+
+  /** digestOffered: the server serves /p?digest= (share.digest is true). */
+  function digestOffered(cfg) {
+    return !!(cfg && cfg.digest === true);
+  }
+
+  /** digestKey: the /p?digest= value of a Digest scope ({param, code}, or
+   *  null for the whole network): dk, kommune:<code>, landsdel:<code> or
+   *  region:<code>; '' for a scope no link carries (a postnummer). */
+  function digestKey(scope) {
+    if (!scope) return 'dk';
+    var layer = DIGEST_LAYERS.hasOwnProperty(scope.param) ? DIGEST_LAYERS[scope.param] : '';
+    var code = String(scope.code == null ? '' : scope.code);
+    return layer && AREA_CODE.test(code) ? layer + ':' + code : '';
+  }
+
+  /** digestURL: the link for a Digest scope, '' when none carries it. A
+   *  preview link while the server offers it and the viewer's switch is
+   *  on; otherwise the page's own link to where /p hands off to, with
+   *  areaMode=link, so it never replaces the visitor's saved area either.
+   *  Neither carries the window or origin: both open the latest 7 days. */
+  function digestURL(loc, scope, cfg, viewer) {
+    var key = digestKey(scope);
+    if (!key) return '';
+    var origin = String((loc && loc.origin) || '');
+    if (viewer === true && digestOffered(cfg)) return origin + '/p?digest=' + key;
+    return origin + '/#/tools/network-digest?areaMode=link' + (scope ? '&' + scope.param + '=' + scope.code : '');
+  }
+
+  /** digestCopyURL: read at click time, as copyURL. */
+  function digestCopyURL(scope) {
+    return digestURL(global.location, scope, global.MC_SHARE_CFG, viewerOn(global.SITE_CONFIG));
+  }
+
+  /** digestPreviewed: Copy link would hand out a preview link now. */
+  function digestPreviewed() {
+    return digestOffered(global.MC_SHARE_CFG) && viewerOn(global.SITE_CONFIG);
+  }
+
+  global.DigestShare = { offered: digestOffered, key: digestKey, url: digestURL, copyURL: digestCopyURL, previewed: digestPreviewed };
 })(typeof window !== 'undefined' ? window : this);

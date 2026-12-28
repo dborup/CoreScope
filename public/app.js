@@ -1628,7 +1628,7 @@ registerPage('tools-landing', {
   init: function (container) {
     container.innerHTML =
       '<div class="tools-landing" style="max-width:1100px">' +
-        '<h2>Tools</h2>' +
+        '<div class="tools-header"><h2>Tools</h2></div>' +
         '<div class="tools-section">' +
           '<h3 class="tools-section-title">Network Activity</h3>' +
           '<div class="tools-menu">' +
@@ -1659,7 +1659,7 @@ registerPage('tools-landing', {
           '<h3 class="tools-section-title">Fun</h3>' +
           '<div class="tools-menu">' +
             '<a href="#/ping-scores" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Ping Scores</h3><p>Global highscore board and leaderboards from every "ping" ever sent in a channel.</p></a>' +
-            '<a href="#/tools/badges" class="tools-card" data-testid="tools-badges-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-seal-check"/></svg> Badges</h3><p>Which repeaters hold a badge: links between regions, main hubs, key relays and the ones others depend on.</p></a>' +
+            '<a href="#/tools/badges" class="tools-card" data-testid="tools-badges-card" hidden><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-seal-check"/></svg> Badges</h3><p>Which repeaters hold a badge: links between regions, main hubs, key relays and the ones others depend on.</p></a>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -1669,6 +1669,15 @@ registerPage('tools-landing', {
     if (ownersCard && window.Account && window.Account.isOn) {
       window.Account.isOn().then(function (on) { if (on && ownersCard.isConnected) ownersCard.hidden = false; });
     }
+    // #1844: Badges shows once the client config has answered, unless it
+    // says the badges are off (MC_NODE_BADGES false, roles.js). A config
+    // that could not be read leaves MC_NODE_BADGES unset: the card shows.
+    // No badge request here, so an empty or failed badge answer never
+    // hides it; a direct link still says "Badges are switched off".
+    var badgesCard = container.querySelector('[data-testid="tools-badges-card"]');
+    Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
+      if (badgesCard && badgesCard.isConnected && window.MC_NODE_BADGES !== false) badgesCard.hidden = false;
+    });
     var wireCard = container.querySelector('[data-wire-card]');
     Promise.resolve(window.MeshConfigReady).then(function () {
       if (!wireCard || !wireCard.isConnected) return;
@@ -1839,7 +1848,13 @@ function navigate() {
   // lookup: it never sets (or saves) the site-wide filter. Home's other
   // DAGI params (?kommune=, …) still do.
   // Wire owns its kommune filter and must not change the site-wide choice.
-  if (window.DagiFilter && basePage !== 'wire') DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined);
+  if (window.DagiFilter && basePage !== 'wire') {
+    // #1781: a Digest share link (areaMode=link) owns its area, or none for
+    // the whole network, across reloads. It neither reads nor writes the
+    // saved choice; the visitor's own pick on the page ends it (DagiFilter).
+    const linkOnly = basePage === 'network-digest-tool' && new URLSearchParams(hash.slice(route.length + 1)).get('areaMode') === 'link';
+    DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined, { linkOnly });
+  }
 
   // #1572 — defensive: ensure body.live-fullscreen is cleared whenever
   // we navigate to a non-live route. Live page's destroy() also clears

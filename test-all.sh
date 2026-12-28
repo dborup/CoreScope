@@ -50,6 +50,7 @@ run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
 run test-node-badges.js
 run test-badges-page.js
+run test-tools-header-1845.js
 run test-node-top-card-1792.js
 run test-issue-1740-bidi-marks.js
 run test-issue-1751-direction-marks.js
@@ -94,6 +95,7 @@ run test-node-adverts.js
 run test-node-requests.js
 run test-1769-request-receiver.js
 run test-1548-requests-analytics.js
+run test-1805-airtime-tab.js
 run test-1765-request-name-share.js
 run test-1726-request-stats-off.js
 run test-release-walk.js
@@ -240,6 +242,7 @@ run test-1295-propagation-range.js
 run test-1038-growth-tab.js
 run test-1038-growth-area.js
 run test-1038-growth-share.js
+run test-issue-1781-digest-share.js
 run test-1186-owner-name.js
 run test-1114-m4-owners-trend.js
 run test-1188-owners-layout.js

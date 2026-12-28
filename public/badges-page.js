@@ -5,7 +5,16 @@
  * bold, one short line with its number: node-badges.js short) and a closed
  * "Why?" fold with node-badges.js's sentences, filters by kind with counts, a
  * search on the name and every area name, and how a repeater gets each
- * badge. Address: #/tools/badges?kind=<kind>&q=<text>.
+ * badge. Address: #/tools/badges?area=<param>:<code>&kind=<kind>&q=<text>.
+ *
+ * #1844 the exact area: area=<param>:<code> (the DAGI filter's own layer
+ * param, dkregion, landsdel or kommune, and the area's code as a string:
+ * 0630) narrows the page to the badges in that area, by layer and code,
+ * never by name. With an area, only its badges decide whether a card shows
+ * (with the kind) and the kind counts follow it. It is the page's own
+ * choice: the site's DAGI filter is never read, set or saved here, and
+ * area= is not one of its params. An unknown param or a malformed code is
+ * no area, and leaves the address at the next write.
  *
  * Data: the one GET /api/analytics/node-badges answer of node-badges.js
  * (its cache, labels, sentences, icons, names and rules) and the bulk
@@ -21,7 +30,7 @@
  * Cost: O(cards x areas) per keystroke, a few hundred cards at most.
  *
  * The pure parts (merge, counts, matches, filter, order, parse, hashFor,
- * linksHours) are exported for test-badges-page.js (vm.createContext).
+ * linksHours, inArea, areaName) are exported for test-badges-page.js (vm.createContext).
  */
 'use strict';
 
@@ -31,6 +40,12 @@
   var KINDS = NB.KINDS;
   var NAMES = NB.NAMES;
   var FILTERS = ['all'].concat(KINDS);
+  // #1844: the address's area params (the DAGI filter's names for the
+  // layers that hold badges) and each one's layer in the badge answer.
+  var AREA_LAYERS = { dkregion: 'region', landsdel: 'landsdel', kommune: 'kommune' };
+  // A code: the DAGI code as a string of digits (kommunekode 0630,
+  // regionskode 1083, landsdel id_lokalid 218549), leading zeros kept.
+  var CODE_RE = /^[0-9]{1,10}$/;
 
   /* ── pure ────────────────────────────────────────────────────────── */
 
@@ -62,16 +77,62 @@
     return out;
   }
 
-  function has(card, kind) {
-    return card.badges.some(function (b) { return b.kind === kind; });
+  function sameCode(x, code) { return !!x && x.code != null && String(x.code) === code; }
+  // One pair (a badge's area and other, or one in also): other has only a
+  // code and a name; its layer is the one of the area beside it.
+  function pairIn(a, other, layer, code) {
+    return !!a && a.layer === layer && (sameCode(a, code) || sameCode(other, code));
   }
 
-  /** The filters' counts, for every card (not the search). */
-  function counts(cards) {
-    var c = { all: cards.length };
+  /** #1844: whether badge b lies in area ({param, code}): its area, its
+   *  other side or either side of a pair in also has the area's layer and
+   *  code. No area: every badge. */
+  function inArea(b, area) {
+    if (!area) return true;
+    var layer = AREA_LAYERS[area.param];
+    if (!b || !layer) return false;
+    return pairIn(b.area, b.other, layer, area.code) ||
+      (Array.isArray(b.also) ? b.also : []).some(function (p) { return !!p && pairIn(p.area, p.other, layer, area.code); });
+  }
+
+  /** Whether card holds a badge of kind ('all': any) in area (null: any). */
+  function has(card, kind, area) {
+    return card.badges.some(function (b) { return (kind === 'all' || b.kind === kind) && inArea(b, area); });
+  }
+
+  /** The filters' counts, for the cards in area (null: every card); not
+   *  the search. */
+  function counts(cards, area) {
+    var c = { all: 0 };
     KINDS.forEach(function (k) { c[k] = 0; });
-    cards.forEach(function (card) { KINDS.forEach(function (k) { if (has(card, k)) c[k]++; }); });
+    cards.forEach(function (card) {
+      if (!has(card, 'all', area)) return;
+      c.all++;
+      KINDS.forEach(function (k) { if (has(card, k, area)) c[k]++; });
+    });
     return c;
+  }
+
+  /** #1844: the area's name from the first badge that names it; null
+   *  when no card holds a badge there. */
+  function areaName(cards, area) {
+    var layer = area && AREA_LAYERS[area.param];
+    if (!layer) return null;
+    var name = null;
+    function look(a, other) {
+      if (name || !a || a.layer !== layer) return;
+      if (sameCode(a, area.code) && a.name) name = String(a.name);
+      else if (sameCode(other, area.code) && other.name) name = String(other.name);
+    }
+    cards.some(function (card) {
+      card.badges.some(function (b) {
+        look(b.area, b.other);
+        (Array.isArray(b.also) ? b.also : []).forEach(function (p) { if (p) look(p.area, p.other); });
+        return !!name;
+      });
+      return !!name;
+    });
+    return name;
   }
 
   /** Whether card holds the search text in its name or an area name. */
@@ -80,13 +141,13 @@
     return !s || (card.text != null ? card.text : lower(card.name)).indexOf(s) >= 0;
   }
 
-  /** Whether card is shown for the filter kind and the search text. */
-  function shows(card, kind, q) {
-    var k = validKind(kind);
-    return (k === 'all' || has(card, k)) && matches(card, q);
+  /** Whether card is shown for the filter kind, the search text and the
+   *  area (null: any): with an area, only its badges count for the kind. */
+  function shows(card, kind, q, area) {
+    return has(card, validKind(kind), area || null) && matches(card, q);
   }
-  function filter(cards, kind, q) {
-    return cards.filter(function (c) { return shows(c, kind, q); });
+  function filter(cards, kind, q, area) {
+    return cards.filter(function (c) { return shows(c, kind, q, area); });
   }
 
   // "depends" says a second path is missing: a responsibility, not a prize.
@@ -102,16 +163,30 @@
     return cards.slice().sort(function (a, b) { return (prizes(b) - prizes(a)) || byName(a, b); });
   }
 
+  /** #1844: {param, code} from an area= value, or null for an unknown
+   *  param or a malformed code. */
+  function parseArea(v) {
+    var s = String(v == null ? '' : v);
+    var i = s.indexOf(':');
+    if (i < 0) return null;
+    var param = s.slice(0, i), code = s.slice(i + 1);
+    if (!Object.prototype.hasOwnProperty.call(AREA_LAYERS, param) || !CODE_RE.test(code)) return null;
+    return { param: param, code: code };
+  }
+
   /** The page's state from its address. */
   function parse(hash) {
     var h = String(hash || '');
     var i = h.indexOf('?');
     var p = new URLSearchParams(i >= 0 ? h.slice(i + 1) : '');
-    return { kind: validKind(p.get('kind') || 'all'), q: p.get('q') || '' };
+    return { kind: validKind(p.get('kind') || 'all'), q: p.get('q') || '', area: parseArea(p.get('area')) };
   }
-  /** The address of a state; defaults left out. */
+  /** The address of a state; defaults left out. A parsed area is written
+   *  as it came: its param and code need no encoding. */
   function hashFor(st) {
     var parts = [];
+    var a = st && st.area ? parseArea(st.area.param + ':' + st.area.code) : null;
+    if (a) parts.push('area=' + a.param + ':' + a.code);
     var k = validKind(st && st.kind);
     if (k !== 'all') parts.push('kind=' + encodeURIComponent(k));
     if (st && st.q) parts.push('q=' + encodeURIComponent(st.q));
@@ -206,25 +281,73 @@
     try { root.history.replaceState(root.history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
   }
 
-  /** Shows the cards of the filter and search, the filters' state and the
-   *  live line; the cards themselves stay. */
+  /** #1844: the area's name: from the badges, else one the client
+   *  already has (the DAGI areas list, looked up without touching the
+   *  filter's choice), else its code. */
+  function nameOf(area, cards) {
+    var n = areaName(cards || [], area);
+    if (n) return n;
+    var e = null;
+    try { e = root.DagiFilter && typeof root.DagiFilter.entryFor === 'function' ? root.DagiFilter.entryFor(area) : null; } catch (err) { e = null; }
+    return e && e.name ? String(e.name) : area.code;
+  }
+
+  /** #1844: the kind counts for the chosen area (every card without one). */
+  function setCounts() {
+    var v = view;
+    var c = counts(v.cards, v.st.area);
+    FILTERS.forEach(function (k) { v.counts[k].textContent = String(c[k]); });
+    return c;
+  }
+
+  /** #1844: the area line (its name and the button that removes it) and,
+   *  for an area without a badge, the sentence that says so. */
+  function drawArea(c) {
+    var v = view;
+    var a = v.st.area;
+    v.area.hidden = !a;
+    v.areaNone.hidden = !a || c.all > 0;
+    if (!a) return;
+    var name = nameOf(a, v.cards);
+    v.areaName.textContent = plain(name);
+    v.areaClear.setAttribute('aria-label', 'Remove the area ' + plain(name) + ': show all areas');
+    v.areaNoneText.textContent = 'No repeater holds a badge in ' + plain(name) + '.';
+  }
+
+  /** #1844: drop the area: every area's badges again. The button leaves,
+   *  so focus goes to the pressed kind filter, as after "Try again" (not
+   *  the search field, which would open a phone's keyboard). */
+  function clearArea() {
+    var v = view;
+    if (!v || !v.st.area) return;
+    v.st.area = null;
+    writeHash();
+    drawArea(setCounts());
+    apply();
+    v.buttons[v.st.kind].focus();
+  }
+
+  /** Shows the cards of the filter, search and area, the filters' state
+   *  and the live line; the cards themselves stay. */
   function apply() {
     var v = view;
     if (!v || !v.cards) return;
     FILTERS.forEach(function (k) { v.buttons[k].setAttribute('aria-pressed', String(k === v.st.kind)); });
     var shown = 0;
     v.cards.forEach(function (c, i) {
-      var on = shows(c, v.st.kind, v.st.q);
+      var on = shows(c, v.st.kind, v.st.q, v.st.area);
       v.items[i].hidden = !on;
       if (on) shown++;
     });
-    v.none.hidden = shown > 0;
+    // An area without any badge says so itself (areaNone).
+    v.none.hidden = shown > 0 || !v.areaNone.hidden;
     v.live.textContent = shown + ' of ' + v.cards.length + ' repeater' + (v.cards.length === 1 ? '' : 's') + ' shown.';
   }
 
   function message(text, retry) {
     var v = view;
     v.controls.hidden = true;
+    v.area.hidden = true;
     v.live.textContent = '';
     var p = el(v.doc, 'p', 'badges-message', text);
     var box = el(v.doc, 'div', 'badges-state');
@@ -245,12 +368,18 @@
     var cards = order(merge(badges, nodes));
     if (!cards.length) { message('No repeater holds a badge right now.'); return; }
     v.cards = cards;
-    var c = counts(cards);
-    FILTERS.forEach(function (k) { v.counts[k].textContent = String(c[k]); });
     var ul = el(doc, 'ul', 'badges-list');
     v.items = cards.map(function (card) { var li = cardEl(doc, card); ul.appendChild(li); return li; });
     v.none = el(doc, 'p', 'badges-message badges-none', 'No repeater matches.');
-    var frag = [ul, v.none];
+    v.areaNone = el(doc, 'div', 'badges-state badges-area-none');
+    v.areaNoneText = el(doc, 'p', 'badges-message', '');
+    v.areaNone.appendChild(v.areaNoneText);
+    var all = el(doc, 'button', 'btn badges-area-all', 'Show all areas');
+    all.type = 'button';
+    all.addEventListener('click', clearArea);
+    v.areaNone.appendChild(all);
+    drawArea(setCounts());
+    var frag = [v.areaNone, ul, v.none];
     var how = howEl(doc, cards, badges);
     if (how) frag.push(how);
     v.body.replaceChildren.apply(v.body, frag);
@@ -296,7 +425,7 @@
     var page = el(doc, 'div', 'tools-landing badges-page');
     // The header as Analytics draws it (.analytics-header): room under the
     // heading for its focus frame, and under the block.
-    var head = el(doc, 'div', 'badges-header');
+    var head = el(doc, 'div', 'tools-header');
     head.appendChild(el(doc, 'h2', '', 'Badges'));
     head.appendChild(el(doc, 'p', 'help-text', 'Repeaters that hold a badge for what they do for the mesh around them, measured by the server. Tap a name to open its node page, or Why? for what a badge means.'));
     page.appendChild(head);
@@ -341,6 +470,20 @@
     controls.appendChild(input);
     page.appendChild(controls);
 
+    // #1844: the chosen area, shown with the cards.
+    var areaLine = el(doc, 'div', 'badges-area');
+    areaLine.hidden = true;
+    var areaText = el(doc, 'p', 'badges-area-text', 'Area: ');
+    var areaNameEl = el(doc, 'strong', 'badges-area-name', '');
+    areaText.appendChild(areaNameEl);
+    areaLine.appendChild(areaText);
+    var areaClear = el(doc, 'button', 'badges-area-clear');
+    areaClear.type = 'button';
+    areaClear.appendChild(NB.icon(doc, 'ph-x'));
+    areaClear.addEventListener('click', clearArea);
+    areaLine.appendChild(areaClear);
+    page.appendChild(areaLine);
+
     var live = el(doc, 'p', 'badges-live text-muted');
     live.setAttribute('role', 'status');
     live.setAttribute('aria-live', 'polite');
@@ -350,6 +493,7 @@
     app.replaceChildren(page);
 
     view = { doc: doc, st: st, controls: controls, buttons: buttons, counts: countEls, input: input, live: live, body: body,
+      area: areaLine, areaName: areaNameEl, areaClear: areaClear, areaNone: null, areaNoneText: null,
       cards: null, items: [], none: null, token: 0, retryFocus: false };
     FILTERS.forEach(function (k) { buttons[k].setAttribute('aria-pressed', String(k === st.kind)); });
     start(false);
@@ -359,7 +503,7 @@
 
   root.BadgesPage = {
     merge: merge, counts: counts, matches: matches, filter: filter, order: order,
-    parse: parse, hashFor: hashFor, linksHours: linksHours, cardEl: cardEl, init: init, destroy: destroy
+    parse: parse, hashFor: hashFor, linksHours: linksHours, inArea: inArea, areaName: areaName, cardEl: cardEl, init: init, destroy: destroy
   };
   if (typeof registerPage === 'function') registerPage('badges-tool', { init: init, destroy: destroy });
 })(typeof window !== 'undefined' ? window : this);

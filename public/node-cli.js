@@ -337,7 +337,7 @@
         reason = 'no-answer';
         var sent = NL.parseSent(r);
         var reply = await awaitReply(NL.loginWindowMs(sent && sent.estTimeoutMs));
-        if (reply) return { ok: true, text: reply.text, attempt: attempt };
+        if (reply) return { ok: true, text: reply.text, ts: reply.ts, attempt: attempt };
         onLog('No answer to the CLI line (attempt ' + attempt + ' of ' + max + ')');
       }
       return { ok: false, reason: disposed ? 'disposed' : reason, attempts: max };
@@ -351,18 +351,18 @@
       // A name setName could not write back (a TAB or another control
       // character the firmware keeps) cannot be restored, so it is refused.
       if (!allowedCli('set name ' + name)) return { ok: false, reason: 'unwritable-name', reply: r.text, attempt: r.attempt };
-      return { ok: true, name: name, attempt: r.attempt };
+      return { ok: true, name: name, ts: r.ts, attempt: r.attempt };
     }
     async function setName(name) {
       var r = await run('set name ' + name);
       if (!r.ok) return r;
-      if (r.text === 'OK') return { ok: true, reply: r.text, attempt: r.attempt };
+      if (r.text === 'OK') return { ok: true, reply: r.text, ts: r.ts, attempt: r.attempt };
       return { ok: false, reply: r.text, reason: r.text.indexOf('Error, bad chars') === 0 ? 'bad-chars' : 'bad-reply', attempt: r.attempt };
     }
     async function advert() {
       var r = await run('advert', ADVERT_ATTEMPTS);
       if (!r.ok) return r;
-      return { ok: r.text.indexOf('OK') === 0, reply: r.text, attempt: r.attempt };
+      return { ok: r.text.indexOf('OK') === 0, reply: r.text, ts: r.ts, attempt: r.attempt };
     }
 
     function dispose() {

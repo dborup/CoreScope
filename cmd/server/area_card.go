@@ -139,6 +139,8 @@ func (s *Server) sharedCardBudget(set terrainSettings) (*ipRateLimiter, *dhm.Adm
 		return s.packetCards.limiter, s.packetCards.admit
 	case s.areaCards != nil:
 		return s.areaCards.limiter, s.areaCards.admit
+	case s.growthCards != nil:
+		return s.growthCards.limiter, s.growthCards.admit
 	}
 	return newIPRateLimiter("share", "map.dhm.profile.rateLimitPerMin", set.rateLimitPerMin, parseCIDRListQuiet(s.cfg.WSTrustedProxies()), log.Printf),
 		dhm.NewAdmission(cardRenderSlots())

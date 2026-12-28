@@ -17,7 +17,7 @@
 
     app.innerHTML = `
       <div class="traces-page">
-        <div class="page-header">
+        <div class="tools-header">
           <h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Packet Trace</h2>
         </div>
         <div class="trace-search">

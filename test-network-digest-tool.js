@@ -796,6 +796,16 @@ function section(box, kind) {
     assert.ok(section(sb.__dom['network-digest-sections'], 'gone-quiet'), 'sections dropped');
   });
 
+  await test('#1781: the Copy link note follows the scope and whether a preview is handed out', () => {
+    const note = createSandbox(makeDigest()).window.NetworkDigestTool.copyNote;
+    const DS = (preview) => ({ key: (s) => (!s || s.param !== 'postnr' ? 'k' : ''), previewed: () => preview });
+    assert.strictEqual(note(undefined, DS(true)), 'A shared link opens the latest 7 days, all origins.');
+    assert.strictEqual(note(null, null), 'A shared link opens the latest 7 days, all origins.');
+    assert.strictEqual(note(null, DS(true)), 'Opens the latest 7 days, all origins. A chat may keep an older preview.');
+    assert.strictEqual(note({ param: 'kommune', code: '0751' }, DS(false)), 'Opens the latest 7 days, all origins.');
+    assert.strictEqual(note({ param: 'postnr', code: '8000' }, DS(true)), 'Links are available for a kommune, landsdel, region or the whole network.');
+  });
+
   console.log('\n════════════════════════════════════════');
   console.log(`  Network Digest tool: ${passed} passed, ${failed} failed`);
   console.log('════════════════════════════════════════');
