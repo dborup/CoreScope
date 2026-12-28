@@ -424,6 +424,9 @@
     }
     var lines = ['set name ' + original, 'advert'];
     if (!ok) {
+      // Another tab may have dismissed the record while this run was live.
+      // The node still needs it: put it back, unless a newer one is there.
+      if (!restoreRecord(st, rec.pubkey)) putRecord(st, rec);
       step('restore', 'failed');
       return { restored: false, originalName: original, restoreLines: lines };
     }
@@ -610,7 +613,7 @@
       case 'verified': return 'Verified owner. MeshView heard the signed advert.';
       case 'not-heard': return 'MeshView did not confirm the advert in time. Check observer coverage or use the manual steps.';
       case 'name-unread': return r.reason === 'unwritable-name' ? 'The CLI cannot put this name back. Nothing changed.' : 'Could not read the node’s exact name. Nothing changed. Try the manual steps.';
-      case 'name-has-code': return 'The last word of the name looks like a link code. Check the original name on the other device or link by hand. Nothing changed.';
+      case 'name-has-code': return 'The last word of the name has six characters, like a link code. If it is a code, put the original name back first. If it is the node’s own name, use the manual steps. Nothing changed.';
       case 'name-bad-chars': return 'The name contains characters the CLI cannot restore. Use the manual steps. Nothing changed.';
       case 'code-refused': return (r.message || 'MeshView refused the link code.') + ' Nothing changed on the node.';
       case 'code-unconfirmed': return 'MeshView did not confirm a code in time. Nothing changed on the node.';
@@ -829,7 +832,7 @@
       return;
     }
     if (!sup.kinds.length) {
-      sec.appendChild(el('p', 'acct-muted', 'One-click linking needs Chrome, Edge or Brave with Bluetooth or USB. Use the steps below.'));
+      sec.appendChild(el('p', 'acct-muted', 'One-click linking needs Chrome, Edge or Brave on a computer or an Android phone, with Bluetooth or USB. In Safari, Firefox and on iPhone, use the steps below.'));
       host.appendChild(sec);
       return;
     }

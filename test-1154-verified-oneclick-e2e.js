@@ -18,7 +18,7 @@ async function layout(page) {
 }
 async function run(browser, width, height, theme, kind, scenario, mouse) {
   const role = mouse ? 'room' : 'repeater';
-  const drop = scenario === 'drop' || scenario === 'retry';
+  const drop = scenario === 'drop' || scenario === 'retry' || scenario === 'replaced';
   const fake = { nodeName: original, role, firstDM: dm, dropAfter: drop ? 'advert' : null,
     rejectName: scenario === 'bad' ? name : null, loseReply: scenario === 'lost' ? 'get name' : null };
   const { page, ctx, start, tap, errors, leaks } = await radioPage(browser, { viewport: { width, height }, theme, nodeKey: pk, fake, mouse });
@@ -137,6 +137,20 @@ async function run(browser, width, height, theme, kind, scenario, mouse) {
         assert.ok((await page.textContent(id('restore'))).includes('Saved name · ' + original));
         await page.evaluate(n => { window.__radio.state.nodeName = n; }, name);
       }
+      if (scenario === 'replaced') {
+        // Another tab stores a new attempt with a different name while this
+        // page still shows the old one: Restore now must send nothing.
+        await page.evaluate(({ key, pk }) => localStorage.setItem(key, JSON.stringify([
+          { pubkey: pk, originalName: 'Other name', startedAt: 7, attemptId: 'cd'.repeat(16) }])), { key, pk });
+        await start(kind, 'restore');
+        await page.waitForSelector(id('oneclick-done'));
+        const sent = await page.evaluate(() => window.__radio.state.sent.filter(s => s.code === 2).length);
+        assert.strictEqual(sent, 0, 'no CLI line after the record was replaced');
+        assert.strictEqual(await page.evaluate(() => window.__radio.state.nodeName), name);
+        assert.ok((await page.locator(id('restore-cmd')).allTextContents()).includes('set name Other name'));
+        console.log('PASS a replaced record is never restored under the old name');
+        return;
+      }
       await start(kind, 'restore');
       await page.waitForSelector(id('restore'), { state: 'detached' });
       await page.waitForSelector(id('oneclick-done'));
@@ -188,7 +202,7 @@ async function run(browser, width, height, theme, kind, scenario, mouse) {
     await run(browser, 1280, 800, 'dark', 'serial', 'switch', true);
     await run(browser, 1280, 800, 'dark', 'serial', 'off', true);
     await run(browser, 375, 560, 'light', 'serial', 'away');
-    for (const scenario of ['success', 'timeout', 'drop']) await run(browser, 375, 560, 'light', 'serial', scenario);
+    for (const scenario of ['success', 'timeout', 'drop', 'replaced']) await run(browser, 375, 560, 'light', 'serial', scenario);
     await run(browser, 360, 640, 'dark', 'bluetooth', 'success');
     await run(browser, 375, 560, 'dark', 'serial', 'bad');
     await run(browser, 1280, 800, 'dark', 'serial', 'success', true);

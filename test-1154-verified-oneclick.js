@@ -564,6 +564,31 @@ test('restore fails ×3 (no reply each time): 3 attempts, record kept, the lines
   assert.strictEqual(s.session.logouts, 1);
 });
 
+test('another tab dismisses the record during a run whose restore fails: the record is back, and Restore now works from it', async () => {
+  let down = false;
+  const s = setup({ api: { heard: false }, node: { on: (t, n) => {
+    if (t === 'advert' && n < 4) assert.ok(O.dismissRestoreRecord(s.storage, NODE, O.restoreRecord(s.storage, NODE)));
+    if (n >= 4) down = true;
+    return down ? { ok: false, reason: 'no-answer' } : null;
+  } } });
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored, s.node.name], ['not-heard', false, 'Hilltop ' + CODE]);
+  assert.deepStrictEqual(records(s.storage).map((x) => x.originalName), ['Hilltop']);
+});
+
+test('a failed restore never replaces a newer record of the node', async () => {
+  const newer = { pubkey: NODE, originalName: 'Valley', startedAt: 5, attemptId: 'ab'.repeat(16) };
+  let down = false;
+  const s = setup({ api: { heard: false }, node: { on: (t, n) => {
+    if (t === 'advert' && n < 4) s.storage.setItem(KEY, JSON.stringify([newer]));
+    if (n >= 4) down = true;
+    return down ? { ok: false, reason: 'no-answer' } : null;
+  } } });
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.strictEqual(r.originalName, 'Hilltop');
+  assert.deepStrictEqual(records(s.storage), [newer]);
+});
+
 test('a throw in the middle of the restore: the next attempt restores', async () => {
   let n4 = 0;
   const s = setup({ node: { on: (t, n) => (n === 4 && ++n4 ? { throw: new Error('glitch') } : null) } });
