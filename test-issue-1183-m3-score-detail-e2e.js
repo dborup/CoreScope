@@ -280,7 +280,7 @@ async function myMesh(page, base, theme, touch) {
       document.querySelector('.nav-link[data-route="home"]').focus();
       location.hash = '#/tools';
     });
-    await page.waitForSelector('.tools-landing > h2:focus', { timeout: 5000 });
+    await page.waitForSelector('.tools-landing h2:focus', { timeout: 5000 });
     await page.evaluate(() => {
       // Hold just the frames queued by this hashchange. A warm Home can
       // resolve its cached scores before the router's heading-focus frame.
