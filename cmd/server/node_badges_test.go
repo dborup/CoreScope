@@ -760,6 +760,31 @@ func TestNodeBadgesBusiestRestartPartialSeed(t *testing.T) {
 	}
 }
 
+// #1855 (review of PR 1784, N1): a pass that began during the startup load
+// does not seed, also when the load ends while it runs. Mutant M4 (sample
+// startupLoaded at the end of the pass, before nextKommuneHolders) seeds
+// from it and fails here. The next pass seeds.
+func TestNodeBadgesBusiestLoadEndsMidPass(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	w.store.startupLoadStarted.Store(true)
+	for i := 0; i < 60; i++ {
+		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
+	}
+	w.passRelays()
+	w.store.dagiPassReadHook = w.store.signalStartupLoadDone // the load ends after the pass read the store
+	st := w.store.computeDagiAreaStatsPass(w.now, false)
+	w.store.dagiPassReadHook = nil
+	if !w.store.startupLoaded() {
+		t.Fatal("the hook did not end the load")
+	}
+	if st.holders != nil {
+		t.Fatalf("a pass that began during the load seeded %+v", st.holders)
+	}
+	if h := w.store.computeDagiAreaStatsPass(w.now, true).holders["0751"].pk; h != pk1002(n1002AarC) {
+		t.Fatalf("holder after the load %q, want Aarhus C", h)
+	}
+}
+
 // The post-load pass can run before the first traffic walk publishes: its
 // lists are empty, so it must not seed. Otherwise the forced pass the walk
 // brings would keep "no holder", and Busiest would wait for the next
