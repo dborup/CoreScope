@@ -341,8 +341,14 @@ hour, `since` the opening's first hour, `links` its distinct long links, and
 `big` is always true.
 It has no node or `kommune` fields and is left out when `kommune` is set.
 One opening gives one line (a stable `id` from its first hour), and at most
-one line is given in 24 hours. It is missing while the server's Propagation
-history is still loading.
+one line is given in 24 hours. While the server's Propagation history is
+still loading, no `lifted` event is sent and the answer carries
+`liftedPending: true` (only when `kinds` includes `lifted` and no `kommune`
+is set); a client keeps the LIFTED lines it already shows until the flag is
+gone.
+LIFTED follows the Propagation tab's present judgement, so an opening can
+later leave the list when its links turn out to be heard every day
+(persistent).
 
 After filtering, six or more events of one kind in the same area and UTC
 quarter-hour form one line with `count` and no node fields. Unknown areas

@@ -49,12 +49,15 @@ type WireEvent struct {
 }
 
 type WireResponse struct {
-	Enabled   bool        `json:"enabled"`
-	Dagi      bool        `json:"dagi"`
-	Window    string      `json:"window"`
-	AsOf      time.Time   `json:"asOf"`
-	Truncated bool        `json:"truncated"`
-	Events    []WireEvent `json:"events"`
+	Enabled   bool      `json:"enabled"`
+	Dagi      bool      `json:"dagi"`
+	Window    string    `json:"window"`
+	AsOf      time.Time `json:"asOf"`
+	Truncated bool      `json:"truncated"`
+	// LiftedPending: the Propagation history walk still runs, so LIFTED
+	// lines cannot be judged yet. Only on views that can hold them.
+	LiftedPending bool        `json:"liftedPending,omitempty"`
+	Events        []WireEvent `json:"events"`
 }
 
 type wireQuery struct {
@@ -143,38 +146,45 @@ type wireFact struct {
 type wireCache struct {
 	mu    sync.Mutex
 	at    time.Time
-	facts []wireFact
+	snap  wireSnapshot
 	err   error
 	group singleflight.Group
 }
 
-func (c *wireCache) get(ctx context.Context, now time.Time, build func(context.Context, time.Time) ([]wireFact, error)) ([]wireFact, error) {
-	read := func() ([]wireFact, error, bool) {
+// wireSnapshot is one build: the facts, and whether LIFTED was still
+// waiting for the Propagation history walk when it was built.
+type wireSnapshot struct {
+	facts         []wireFact
+	liftedPending bool
+}
+
+func (c *wireCache) get(ctx context.Context, now time.Time, build func(context.Context, time.Time) (wireSnapshot, error)) (wireSnapshot, error) {
+	read := func() (wireSnapshot, error, bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return c.facts, c.err, !c.at.IsZero() && now.Sub(c.at) < wireSnapshotTTL
+		return c.snap, c.err, !c.at.IsZero() && now.Sub(c.at) < wireSnapshotTTL
 	}
-	if facts, err, fresh := read(); fresh {
-		return facts, err
+	if snap, err, fresh := read(); fresh {
+		return snap, err
 	}
 	result := c.group.DoChan("wire", func() (any, error) {
-		if facts, err, fresh := read(); fresh {
-			return facts, err
+		if snap, err, fresh := read(); fresh {
+			return snap, err
 		}
 		// One cancelled reader must not abandon the other readers' build.
 		buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		facts, err := build(buildCtx, now)
+		snap, err := build(buildCtx, now)
 		c.mu.Lock()
-		c.facts, c.err, c.at = facts, err, now
+		c.snap, c.err, c.at = snap, err, now
 		c.mu.Unlock()
-		return facts, err
+		return snap, err
 	})
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return wireSnapshot{}, ctx.Err()
 	case res := <-result:
-		return res.Val.([]wireFact), res.Err
+		return res.Val.(wireSnapshot), res.Err
 	}
 }
 
@@ -194,38 +204,39 @@ const wireChangesSQL = `SELECT c.public_key, c.change_type, c.detected_at, c.old
 	    AND newer.id>c.id AND newer.change_type='role')))
 	ORDER BY c.detected_at, c.id LIMIT ?`
 
-func (s *Server) buildWire(ctx context.Context, now time.Time, idx *dagiIndex) ([]wireFact, error) {
+func (s *Server) buildWire(ctx context.Context, now time.Time, idx *dagiIndex) (wireSnapshot, error) {
 	tx, err := s.db.conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return wireSnapshot{}, err
 	}
 	defer tx.Rollback()
 	lower := now.Add(-wireWeek)
 	date := func(t time.Time) string { return t.Add(-wireDay).Format(time.DateOnly) }
 	rows, err := tx.QueryContext(ctx, wireNewSQL, date(lower), wireCandidateCap+1)
 	if err != nil {
-		return nil, err
+		return wireSnapshot{}, err
 	}
 	facts, err := readWireFacts(rows, lower, now, idx, false, nil)
 	if err != nil {
-		return nil, err
+		return wireSnapshot{}, err
 	}
 	// BACK consults a preceding day to avoid re-admitting immediate repeats
 	// at the seven-day snapshot boundary.
 	rows, err = tx.QueryContext(ctx, wireChangesSQL, date(lower.Add(-wireDay)), date(lower), wireCandidateCap+1)
 	if err != nil {
-		return nil, err
+		return wireSnapshot{}, err
 	}
 	facts, err = readWireFacts(rows, lower, now, idx, true, facts)
 	if err != nil {
-		return nil, err
+		return wireSnapshot{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return wireSnapshot{}, err
 	}
-	facts = append(facts, s.store.wireLifted(now)...)
+	lifted, pending := s.store.wireLifted(now)
+	facts = append(facts, lifted...)
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].at.Before(facts[j].at) })
-	return facts, nil
+	return wireSnapshot{facts: facts, liftedPending: pending}, nil
 }
 
 func readWireFacts(rows *sql.Rows, lower, now time.Time, idx *dagiIndex, changes bool, facts []wireFact) ([]wireFact, error) {
@@ -535,9 +546,10 @@ func (s *Server) serveWire(w http.ResponseWriter, r *http.Request, now time.Time
 	}
 	response := WireResponse{Enabled: s.cfg.WireEnabled, Dagi: idx != nil, Window: p.window, AsOf: now, Events: []WireEvent{}}
 	if response.Enabled {
-		facts, err := s.wire.get(r.Context(), now, func(ctx context.Context, now time.Time) ([]wireFact, error) {
+		snap, err := s.wire.get(r.Context(), now, func(ctx context.Context, now time.Time) (wireSnapshot, error) {
 			return s.buildWire(ctx, now, idx)
 		})
+		facts := snap.facts
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "Wire history could not be read")
 			return
@@ -548,6 +560,7 @@ func (s *Server) serveWire(w http.ResponseWriter, r *http.Request, now time.Time
 			return
 		}
 		response.Events = wireEvents(facts, identities, p, now)
+		response.LiftedPending = snap.liftedPending && p.lifted && p.kommune == ""
 		if len(response.Events) > wirePublicCap {
 			response.Truncated = true
 			response.Events = response.Events[len(response.Events)-wirePublicCap:]

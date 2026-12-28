@@ -52,12 +52,12 @@
       (state.kinds.length !== KINDS.length ? 1 : 0) + (state.big ? 1 : 0);
   }
 
-  function describe(event, state) {
+  function describe(event, state, now) {
     if (!event || KINDS.indexOf(event.kind) === -1 || typeof event.id !== 'string' ||
         !event.id || typeof event.at !== 'string' || !Number.isFinite(Date.parse(event.at))) return null;
     var kind = event.kind;
     var text, href;
-    if (kind === 'lifted') return describeLifted(event);
+    if (kind === 'lifted') return describeLifted(event, now);
     if (Number.isInteger(event.count) && event.count > 5) {
       var words = kind === 'new' ? ' nodes heard for the first time' :
         kind === 'back' ? ' nodes are back' : ' nodes changed role';
@@ -92,14 +92,23 @@
 
   // LIFTED is about the whole network: no node, always big, and a link to
   // its opening on the Propagation tab (popen is the opening's first hour).
-  function describeLifted(event) {
+  // The tab's 7-day window starts 167 hours before the running hour; an
+  // opening that started earlier would be clipped there, so it opens the
+  // 30-day window.
+  var HOUR_MS = 3600000;
+  function describeLifted(event, now) {
     var n = event.links;
     if (!Number.isInteger(n) || n < 1) return null;
-    var open = typeof event.since === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}/.test(event.since) ? event.since.slice(0, 13) : '';
+    var since = typeof event.since === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}/.test(event.since) ? Date.parse(event.since) : NaN;
+    var href = '#/analytics?tab=propagation';
+    if (Number.isFinite(since)) {
+      var firstHour = (Math.floor((now == null ? Date.now() : now) / HOUR_MS) - 167) * HOUR_MS;
+      href += (since < firstHour ? '&pwin=30d' : '&pwin=7d') + '&popen=' + event.since.slice(0, 13);
+    }
     return {
       id: event.id, at: event.at, kind: 'lifted', big: true,
       text: 'Lifted conditions: ' + n + (n === 1 ? ' unusually long link' : ' unusually long links'),
-      href: '#/analytics?tab=propagation' + (open ? '&pwin=7d&popen=' + open : ''),
+      href: href,
     };
   }
 
@@ -130,13 +139,38 @@
       (heard ? 'last packet ' + ago(now - lastPacket) : 'waiting for a packet');
   }
 
+  // A line is new when its id is not shown and it is not older than the
+  // newest line shown: a line that comes back (LIFTED after the history
+  // walk, an opening that takes another's place) is old news (#1806 F1).
+  function isNew(previous) {
+    var known = new Set(), newest = -Infinity;
+    previous.forEach(function (line) {
+      known.add(line.id);
+      var at = Date.parse(line.at);
+      if (at > newest) newest = at;
+    });
+    return function (line) { return !known.has(line.id) && !(Date.parse(line.at) < newest); };
+  }
+
+  function arrivals(previous, lines) { return lines.filter(isNew(previous)); }
+
   // Freezing arrivals must not freeze removals or changes to visible labels.
   function splitSnapshot(previous, snapshot, hold) {
     if (!hold) return { visible: snapshot, waiting: [] };
-    var known = new Set(previous.map(function (line) { return line.id; }));
+    var fresh = isNew(previous);
     var visible = [], waiting = [];
-    snapshot.forEach(function (line) { (known.has(line.id) ? visible : waiting).push(line); });
+    snapshot.forEach(function (line) { (fresh(line) ? waiting : visible).push(line); });
     return { visible: visible, waiting: waiting };
+  }
+
+  // While the server's history walk runs it cannot judge LIFTED yet
+  // (liftedPending): keep the LIFTED lines already shown, in time order.
+  function keepLifted(previous, snapshot, pending) {
+    if (!pending) return snapshot;
+    var ids = new Set(snapshot.map(function (line) { return line.id; }));
+    var kept = previous.filter(function (line) { return line.kind === 'lifted' && !ids.has(line.id); });
+    if (!kept.length) return snapshot;
+    return snapshot.concat(kept).sort(function (x, y) { return Date.parse(x.at) - Date.parse(y.at); });
   }
 
   function element(tag, cls, text) {
@@ -264,8 +298,7 @@
     var hold = !v.seedSnapshot && (v.paused || (!force && scrolledAway));
     v.seedSnapshot = false;
     var next = splitSnapshot(previous, v.snapshot, hold);
-    var known = new Set(previous.map(function (line) { return line.id; }));
-    var arriving = next.visible.filter(function (line) { return !known.has(line.id); });
+    var arriving = arrivals(previous, next.visible);
     v.holding = hold && next.waiting.length > 0;
     if (!next.waiting.length && document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = !next.waiting.length || v.paused;
@@ -441,11 +474,12 @@
       syncControls(v);
     }
     var seen = new Set();
-    v.snapshot = page.events.slice(-MAX_LINES).map(function (event) { return describe(event, v.state); }).filter(function (line) {
+    var now = Date.now();
+    v.snapshot = keepLifted(v.snapshot, page.events.slice(-MAX_LINES).map(function (event) { return describe(event, v.state, now); }).filter(function (line) {
       if (!line || seen.has(line.id)) return false;
       seen.add(line.id);
       return true;
-    });
+    }), page.liftedPending === true).slice(-MAX_LINES);
     v.truncated.hidden = page.truncated !== true;
     setStatus(v, v.snapshot.length ? '' : 'Nothing new in this window.', false, !v.snapshot.length && v.state.window === '24h');
     draw(v, false);
@@ -644,6 +678,15 @@
     actions.append(v.status, v.retry, v.longer, v.arrivals);
     page.append(v.exitWall, head, v.controls, actions, v.truncated, v.scroller, v.credit, v.announcement);
     app.replaceChildren(page);
+    // Phone (up to 640 px): the DAGI credit is the last thing in the feed,
+    // so its two lines do not take the feed's height (#1806 F3).
+    v.phone = typeof root.matchMedia === 'function' ? root.matchMedia('(max-width: 640px)') : null;
+    v.placeCredit = function () {
+      if (v.phone && v.phone.matches) { if (v.credit.parentNode !== v.scroller) v.scroller.appendChild(v.credit); }
+      else if (v.credit.parentNode !== page) v.scroller.after(v.credit);
+    };
+    v.placeCredit();
+    if (v.phone) v.phone.addEventListener('change', v.placeCredit);
 
     v.reconnect = function (event) {
       // Reconnects can replay a backlog. Skip automatic announcements
@@ -728,6 +771,7 @@
     stopTimer(v);
     if (v.request) v.request.abort();
     if (v.resize) v.resize.disconnect();
+    if (v.phone) v.phone.removeEventListener('change', v.placeCredit);
     stopPulse(v);
     wakeLock(v, false);
     if (document.fullscreenElement === v.page && document.exitFullscreen) {
@@ -748,5 +792,5 @@
     destroy: destroy,
     update: function () { if (!mount) return false; useState(mount, parseState(root.location.hash), true); return true; },
   });
-  if (typeof module !== 'undefined') module.exports = { parseState: parseState, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, pulseText: pulseText, filterCount: filterCount };
+  if (typeof module !== 'undefined') module.exports = { parseState: parseState, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, arrivals: arrivals, keepLifted: keepLifted, pulseText: pulseText, filterCount: filterCount };
 })(typeof window !== 'undefined' ? window : null);
