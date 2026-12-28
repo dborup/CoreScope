@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Issue #1782 — "Busiest repeaters" counts packets another repeater passed on.
+/* Issue #1782 — Area rankings count packets another repeater passed on.
  *
  * The suite starts its own Go server (CORESCOPE_SERVER_BIN) on a migrated
  * copy of the CI fixture with test-fixtures/seed-1042-m3-digest.sql applied:
@@ -42,7 +42,7 @@ const { requiredFile, stop, startServer, delay } = require('./tests/e2e-1055-liv
 const SHOTS = process.env.SCREENSHOT_DIR || '';
 const SEED = 'test-fixtures/seed-1042-m3-digest.sql';
 const KOMMUNE = '0751';
-const TITLE = 'Busiest repeaters (packets passed on, 24 h)';
+const TITLE = 'Repeaters by packets passed on (24 h)';
 const NOTE = /^Only packets another repeater carried on count\. Only routes that reached an observer are seen\.$/;
 const PENDING = /Still counting: this list fills once the server has loaded its data\./;
 const VIEWPORTS = [{ width: 1280, height: 800 }, { width: 375, height: 560 }];
@@ -63,7 +63,7 @@ async function main() {
     executablePath: process.env.CHROMIUM_PATH || undefined,
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
   });
-  console.log(`\n=== #1782 busiest repeaters, passed on, on ${BASE} ===\n`);
+  console.log(`\n=== #1782 repeaters by packets passed on, at ${BASE} ===\n`);
   const errors = [];
   const getJSON = async (p) => (await fetch(BASE + p)).json();
 
@@ -125,6 +125,11 @@ async function main() {
       assert.deepEqual(seed, ['E2E Aarhus Busy One 4/4', 'E2E Aarhus Busy Two 3/4']);
       for (let i = 1; i < rows.length; i++) assert(rows[i - 1].passedOn >= rows[i].passedOn, JSON.stringify(rows));
       assert(rows.every((r) => r.passedOn > 0), 'a repeater with 0 passed on is listed');
+      for (const row of rows) {
+        assert(row.passedOn <= row.relayed, 'passed-on count exceeds relays for ' + row.name);
+        const detail = await getJSON('/api/nodes/' + row.publicKey);
+        assert.deepEqual(detail.node.area_relay_24h, { relayed: row.relayed, passedOn: row.passedOn });
+      }
       const d = await getJSON('/api/analytics/network-digest?kommune=' + KOMMUNE);
       assert.deepEqual(d.busiestRepeaters.repeaters, rows);
       assert.equal(!!d.busiestRepeaters.pending, false);
@@ -163,7 +168,7 @@ async function main() {
         const { ctx, page } = await open(vp, '#/tools/network-digest?window=7d&kommune=' + KOMMUNE);
         await page.waitForSelector('[data-section="busiest"] li');
         const b = await readBox(page, '[data-section="busiest"]', 'h3', '.network-digest-section-note', 'li', '.network-digest-name', '.network-digest-count');
-        assert.equal(b.title, 'Busiest repeaters — packets passed on, last 24 h');
+        assert.equal(b.title, TITLE);
         assert(/another repeater carried on/.test(b.note), b.note);
         assert.deepEqual(b.rows, wantRows);
         assert(await noSideways(page, vp.width), 'sideways scroll');
@@ -174,7 +179,7 @@ async function main() {
     }
 
     for (const vp of [VIEWPORTS[1], { width: 360, height: 640 }]) {
-      await step(`${vp.width}x${vp.height}: the kiosk's busiest record shows the whole name and "4 passed on"`, async () => {
+      await step(`${vp.width}x${vp.height}: the area kiosk record shows the whole name and "4 passed on"`, async () => {
         const { ctx, page } = await open(vp, '#/live?kiosk=1&theme=dark&kommune=' + KOMMUNE, momentsOn);
         const top = rows[0];
         await page.waitForFunction((name) => [...document.querySelectorAll('.live-kiosk-record-value')].some((e) => e.textContent === name), top.name);

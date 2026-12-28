@@ -165,3 +165,19 @@ func TestOpenAPIDescriptionsHaveRoutes(t *testing.T) {
 		}
 	}
 }
+
+// #1829: clients still read the original API keys for the Key relay badge
+// and the two lists ranked by packets passed on.
+func TestKeyRelayOpenAPI(t *testing.T) {
+	routes := routeDescriptions()
+	desc := routes["GET /api/analytics/node-badges"].Description
+	if !strings.Contains(desc, "busiest: Key relay") || !strings.Contains(desc, "passed on by another repeater") {
+		t.Error("node-badges must explain what the busiest badge counts")
+	}
+	for _, route := range []string{"GET /api/analytics/dagi-area", "GET /api/analytics/network-digest"} {
+		desc := routes[route].Description
+		if !strings.Contains(desc, "busiestRepeaters") || !strings.Contains(desc, "ranked by passedOn") {
+			t.Errorf("%s must explain how busiestRepeaters is ranked", route)
+		}
+	}
+}

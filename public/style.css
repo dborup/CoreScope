@@ -1315,6 +1315,7 @@ img.brand-logo {
   display: inline-flex; align-items: center; justify-content: center;
 }
 .nav-btn:hover { background: var(--nav-bg2); color: var(--nav-text); }
+#customizeToggle:disabled { opacity: 0.5; cursor: default; }
 
 /* === Theme Toggle Switch === */
 .theme-toggle {
@@ -7954,9 +7955,59 @@ body.embed .warmup-pills { display: none !important; }
 .reach-calc:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
 .reach-calc-note { flex: 1 1 10em; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .reach-calc-note[hidden] { display: none; }
-.reach-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; align-items: center; gap: 6px; margin: 3px 0; }
-.reach-field-label { overflow-wrap: anywhere; }
-.reach-field-value { min-width: 4.5em; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+/* #1833 — a row: the label and the value, then the control with its "i"
+   (a 44 px target) beside it, then the help the "i" opens. */
+.reach-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 44px;
+  grid-template-areas: "label value value" "input input help" "text text text";
+  align-items: center;
+  column-gap: 4px;
+  margin: 2px 0 4px;
+}
+.reach-field-label { grid-area: label; overflow-wrap: anywhere; }
+.reach-field-value { grid-area: value; justify-self: end; min-width: 4.5em; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.reach-field > .reach-input { grid-area: input; }
+.reach-help {
+  grid-area: help;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.reach-help-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1;
+}
+.reach-help:hover .reach-help-mark { color: var(--text); }
+.reach-help[aria-expanded="true"] .reach-help-mark { border-color: var(--accent-strong); background: var(--accent-strong); color: var(--text-on-accent); }
+.reach-help:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: -2px; border-radius: 6px; }
+.reach-help-text { grid-area: text; margin: 2px 0 4px; color: var(--text-muted); overflow-wrap: anywhere; }
+.reach-help-text[hidden] { display: none; }
+/* #1833 — Advanced folds out below the simple view; closed it is one
+   44 px line that counts the changed values. */
+.reach-advanced { margin: 6px 0; border-top: 1px solid var(--border); }
+.reach-advanced-summary { min-height: 44px; box-sizing: border-box; padding: 12px 4px; font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
+.reach-advanced-summary:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: -2px; border-radius: 6px; }
+.reach-advanced-count { font-weight: 400; color: var(--accent); }
+.reach-advanced-reset { margin: 4px 0; }
 .reach-input { width: 100%; min-width: 0; min-height: 32px; box-sizing: border-box; }
 .reach-input.is-invalid { outline: 2px solid var(--danger); }
 /* #962 — the environment loss's hint and its reset to the operator's value. */
@@ -7971,8 +8022,8 @@ body.embed .warmup-pills { display: none !important; }
   font: inherit;
   cursor: pointer;
 }
-.reach-env-reset:hover:not(:disabled), .reach-owner-reset:hover:not(:disabled) { background: var(--row-hover); }
-.reach-owner-reset {
+.reach-env-reset:hover:not(:disabled), .reach-owner-reset:hover:not(:disabled), .reach-advanced-reset:hover:not(:disabled) { background: var(--row-hover); }
+.reach-owner-reset, .reach-advanced-reset {
   min-height: 44px;
   padding: 2px 12px;
   border: 1px solid var(--border);
@@ -7982,7 +8033,8 @@ body.embed .warmup-pills { display: none !important; }
   font: inherit;
   cursor: pointer;
 }
-.reach-owner-reset:disabled { opacity: 0.5; cursor: default; }
+.reach-owner-reset:disabled, .reach-advanced-reset:disabled { opacity: 0.5; cursor: default; }
+.reach-advanced-reset:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
 /* #1017 M4 — the owner's station values: marked where they are the
  * starting value, and a per-viewer switch. */
 .reach-field-value.is-owner { color: var(--accent); }
@@ -8876,7 +8928,9 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-title { margin: 0; font-size: 18px; color: var(--text); overflow-wrap: anywhere; }
 .analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
 /* #1042 M3: the area's 7-day Network Digest, a 44 px tap target. */
-.analytics-dagi-digest-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
+/* #1834: and the area's badges (Tools › Badges), beside it. */
+.analytics-dagi-digest-link, .analytics-dagi-badges-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
+.analytics-dagi-digest-link + .analytics-dagi-badges-link { margin-left: 16px; }
 .analytics-dagi-stats { margin-bottom: 12px; }
 .analytics-dagi-sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .analytics-dagi-spark-label { font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); margin-bottom: 4px; }
@@ -10092,6 +10146,62 @@ a.node-badge { min-height: 24px; }
 .node-badges-line > summary .node-badge-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-badge-more { flex: none; font-size: 12px; font-weight: 600; color: var(--text-muted); }
 .node-badges-line > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* #1834: Tools › Fun › Badges (badges-page.js). One column of cards on a
+   phone, nothing sideways, 44 px tap targets, colours only from variables.
+   A card is compact: per badge one row (icon, label in bold, one short line
+   with its number), the sentences behind a closed "Why?" fold. "Depend on
+   it" is a responsibility, not a prize: its row and filter get the warning
+   colour (border and icon; the text stays --text). */
+.badges-page { max-width: 1100px; min-width: 0; }
+.badges-header { margin-bottom: 16px; }
+.badges-header h2 { margin: 0 0 8px; }
+.badges-header .help-text { margin: 0; }
+.badges-controls { display: flex; flex-direction: column; gap: 10px; margin: 0 0 4px; }
+.badges-controls[hidden] { display: none; }
+.badges-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.badges-filter {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 12px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer;
+}
+.badges-filter[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); font-weight: 600; }
+.badges-filter:focus-visible, .badges-retry:focus-visible, .badges-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-filter-depends { border-left: 3px solid var(--warning); }
+.badges-filter-count { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.badges-filter-count:empty { display: none; }
+.badges-search {
+  box-sizing: border-box; width: 100%; max-width: 420px; min-height: 44px; padding: 8px 12px; font-size: 16px; font-family: var(--font);
+  border: 1px solid var(--border); border-radius: 6px; background: var(--input-bg); color: var(--text);
+}
+.badges-live { font-size: 13px; margin: 6px 0; min-height: 1.4em; }
+.badges-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 10px; align-items: start; }
+.badges-card { min-width: 0; padding: 8px 12px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); }
+.badges-card[hidden], .badges-none[hidden] { display: none; }
+/* The name sits tight in the card; its link still takes a 44 px tap (the
+   ::before reaches above and below the line). */
+.badges-card-name { margin: 0 0 6px; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }
+.badges-card-name a { position: relative; color: var(--link-color); }
+.badges-card-name a::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+.badges-card-name a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.badges-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding-left: 5px; border-left: 3px solid transparent; }
+.badges-row .ph-icon { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--accent-strong); }
+.badges-row-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.badges-row-label { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.badges-row-num { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.badges-row-depends { border-left-color: var(--warning); }
+.badges-row-depends .ph-icon { color: var(--warning); }
+.badges-why > summary { display: flex; align-items: center; min-height: 44px; font-size: 13px; color: var(--link-color); cursor: pointer; }
+.badges-why > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+.badges-why .node-badges-whys { margin: 0 0 8px; }
+.badges-why .node-badge-area { min-height: 44px; }
+.badges-message { margin: 12px 0; color: var(--text); }
+.badges-retry { min-height: 44px; }
+.badges-how { margin-top: 16px; font-size: 13px; }
+.badges-how > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--link-color); }
+.badges-how > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-how-list { margin: 4px 0 0; max-width: 72ch; }
+.badges-how-list dt { font-weight: 600; color: var(--text); margin-top: 8px; }
+.badges-how-list dd { margin: 2px 0 0; color: var(--text-muted); }
 
 /* #1789 Prefix Tool › Near a place: touch targets on a phone. */
 @media (pointer: coarse) {

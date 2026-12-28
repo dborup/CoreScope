@@ -21,6 +21,7 @@
 
   let counts = {};
   let selectedKey = null;
+  let paneDrawnAt = 0;
   let activeTab = 'all';
   let search = '';
   // Sort state: column + direction, persisted to localStorage
@@ -118,6 +119,12 @@
   function destroyNodeTelemetryView() {
     if (nodeTelemetryView) nodeTelemetryView.destroy();
     nodeTelemetryView = null;
+  }
+  // Updates through MeshView: a site admin's Update the Scout block.
+  let nodeScoutUpdateView = null;
+  function destroyNodeScoutUpdateView() {
+    if (nodeScoutUpdateView) nodeScoutUpdateView.destroy();
+    nodeScoutUpdateView = null;
   }
   // The full page's ?section= scroll, once per arrival (deep-link-scroll.js).
   // It holds the section in place while the parts that fill in after their
@@ -536,13 +543,22 @@
     return '<a href="#/packets/' + encodeURIComponent(hash) + '" class="ch-analyze-link">View example packet →</a>';
   }
 
+  // #1824: Areas publishes both counts from one 24-hour traffic walk.
+  // Every passed-on packet is included in the relayed total.
+  function renderAreaRelay(n) {
+    const a = n.area_relay_24h;
+    if (n.role !== 'repeater' || !a || !Number.isSafeInteger(a.relayed) || !Number.isSafeInteger(a.passedOn)) return '';
+    const packets = a.relayed === 1 ? 'packet' : 'packets';
+    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}. The “Key relay” badge counts only these packets and excludes one-byte paths. We only see routes that reach an observer, so the real number can be higher.</p>`;
+  }
+
   function renderRelayActivity(n) {
     let html = n.last_relayed ? renderNodeTimestampHtml(n.last_relayed) + ' ' : '';
     html += n.last_relayed && n.relay_active
       ? '<span style="color:var(--status-green-text);font-size:11px">actively relaying</span>'
       : '<span style="color:var(--text-muted);font-size:11px">no recent confirmed relay</span>';
     if (n.relay_count_1h != null || n.relay_count_24h != null) {
-      html += ` <span style="color:var(--text-muted);font-size:11px;margin-left:4px">(${n.relay_count_1h || 0} relays/hr, ${n.relay_count_24h || 0} relays/24h)</span>`;
+      html += ` <span style="color:var(--text-muted);font-size:11px;margin-left:4px">(${n.relay_count_1h || 0} relays/hr, ${n.relay_count_24h || 0} relays/24h${n.area_relay_24h ? ', excluding adverts' : ''})</span>`;
     }
     return html;
   }
@@ -997,19 +1013,19 @@
 
   let directNode = null; // set when navigating directly to #/nodes/:pubkey
 
-  // #1390: when the full node page was last drawn (performance.now()), and
-  // the press that is down on it, if any: a promise that settles when the
-  // press is over. The browser gives no click when the pressed element is
+  // #1390: each view (full page or pane) has a promise that settles when
+  // its press is over. The browser gives no click when the pressed element is
   // replaced or moved in between, so a re-render waits for it.
   let fullNodeDrawnAt = 0;
-  let fullNodePress = null;
+  const nodePress = new WeakMap();
   // A touch's click comes a task or more after its pointerup; a scroll or a
   // drag gives none.
   const PRESS_CLICK_MS = 50;
   // A press that lasts longer than this is no tap (a text selection, a long
   // press), and a pointerup can be lost: the re-render does not wait on.
   const PRESS_MAX_MS = 1000;
-  function onFullBodyPress() {
+  function onNodePress(e) {
+    const view = e.currentTarget;
     const press = new Promise(resolve => {
       let timer = 0;
       // The page's own click handlers run before the press is over.
@@ -1021,7 +1037,7 @@
           window.removeEventListener('pointerup', lifted, true);
           window.removeEventListener('pointercancel', lifted, true);
           window.removeEventListener('click', clicked, true);
-          if (fullNodePress === press) fullNodePress = null;
+          if (nodePress.get(view) === press) nodePress.delete(view);
           resolve();
         }, ms);
       };
@@ -1030,7 +1046,7 @@
       window.addEventListener('pointercancel', lifted, true);
       window.addEventListener('click', clicked, true);
     });
-    fullNodePress = press;
+    nodePress.set(view, press);
   }
 
   // #259: the full-screen node view's Escape-to-go-back handler. Module level
@@ -1114,7 +1130,7 @@
       // Wired once here: loadFullNode re-renders the body (theme-refresh) and
       // would stack listeners.
       document.getElementById('nodeFullBody').addEventListener('click', onFullBodyClick);
-      document.getElementById('nodeFullBody').addEventListener('pointerdown', onFullBodyPress, true);
+      document.getElementById('nodeFullBody').addEventListener('pointerdown', onNodePress, true);
       fullNodeDrawnAt = 0;
       loadFullNode(directNode);
       // Escape to go back to nodes list. #259: one listener, not one per visit.
@@ -1163,6 +1179,7 @@
       </div>
     </div>`;
 
+    document.getElementById('nodesRight').addEventListener('pointerdown', onNodePress, true);
     RegionFilter.init(document.getElementById('nodesRegionFilter'));
     AreaFilter.init(document.getElementById('nodesAreaFilter'));
     regionChangeHandler = RegionFilter.onChange(function () { _allNodes = null; _fleetSkew = null; loadNodes(); });
@@ -1292,7 +1309,7 @@
    * repeater badges (NodeBadges: one shared answer, started at route
    * entry). The slot stays hidden without any; only repeaters have them.
    */
-  function fillRepeaterBadges(root, n, inPane) {
+  function fillRepeaterBadges(root, n, inPane, badgesOpen) {
     const slot = root && root.querySelector('[data-node-badges]');
     if (!slot || !window.NodeBadges || !n || String(n.role || '').toLowerCase() !== 'repeater') return;
     // Under 768 px the sentences fold behind one tap, the pills stay
@@ -1300,7 +1317,7 @@
     // is one row of pills, not the whole list. The side pane is as narrow
     // on a wide screen, so it always folds.
     const narrow = !!inPane || !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
-    window.NodeBadges.fill(slot, n.public_key, narrow ? 'fold' : 'list');
+    window.NodeBadges.fill(slot, n.public_key, narrow ? 'fold' : 'list', badgesOpen);
   }
 
   /**
@@ -1496,7 +1513,7 @@
     const viewSeq = ++detailViewSeq;
     try {
       const nodeData = await fetchNodeDetail(pubkey);
-      while (fullNodePress && viewSeq === detailViewSeq) await fullNodePress;
+      while (nodePress.has(body) && viewSeq === detailViewSeq) await nodePress.get(body);
       if (viewSeq !== detailViewSeq || !body.isConnected) return;
       fullNodeDrawnAt = performance.now();
       const healthData = nodeData.healthData;
@@ -1575,7 +1592,7 @@
         <table class="node-stats-table" id="node-stats">
           <tr><td>Status</td><td><span title="${si.statusTooltip}">${statusLabel}</span> <span style="font-size:11px;color:var(--text-muted);margin-left:4px">${statusExplanation}</span></td></tr>
           <tr><td>Last Heard (advert)</td><td>${renderNodeTimestampHtml(lastHeard)}</td></tr>
-          ${(n.role === 'repeater' || n.role === 'room') ? `<tr><td title="Confirmed observed flood-path relay hops; ambiguous hashes and intended direct routes are excluded.">Last Relayed</td><td>${renderRelayActivity(n)}</td></tr>` : ''}
+          ${(n.role === 'repeater' || n.role === 'room') ? `<tr><td title="Confirmed observed flood-path relay hops; ambiguous hashes and intended direct routes are excluded.">Last Relayed</td><td>${renderRelayActivity(n)}${renderAreaRelay(n)}</td></tr>` : ''}
           ${renderTrafficShare(n, true)}
           ${(n.role === 'repeater' || n.role === 'room') && n.bridge_score != null ? (() => {
             // Bridge axis (issue #672 axis 2 of 4): normalized betweenness
@@ -1625,6 +1642,7 @@
 
         ${(n.role === 'repeater' || n.role === 'room') ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
         ${n.role === 'repeater' ? '<div class="node-full-card" id="node-telemetry" hidden></div><div class="node-full-card" id="node-remote" hidden></div>' : ''}
+        <div class="node-full-card" id="node-scout-update" hidden></div>
 
         <div class="node-full-card" id="node-packets">
           ${NodeAdverts.render({ recentAdverts: adverts, recentAdvertsByRoute: nodeData.recentAdvertsByRoute, advertCounts: nodeData.advertCounts, advertIntervals: nodeData.advertIntervals }, {
@@ -1761,6 +1779,21 @@
           },
         });
       } else destroyNodeRemoteView();
+      // Updates through MeshView: a site admin asks a Scout (any node
+      // whose key is an observer with a fresh downlink status) to update.
+      // Only a site admin's page asks, and only while updates are on (the
+      // client config's gatewayUpdates); the server says whether the node
+      // is a Scout. A request made here goes into the link
+      // (?scout-update=), replaceState, so it never re-inits.
+      if (window.NodeScoutUpdate) {
+        nodeScoutUpdateView = window.NodeScoutUpdate.mount(document.getElementById('node-scout-update'), n, nodeScoutUpdateView, {
+          scroll: sectionParam === 'node-scout-update',
+          requestID: hashQuery.get('scout-update') || '',
+          onRequest: (id) => {
+            if (window.URLState) history.replaceState(null, '', location.pathname + location.search + window.URLState.updateHashParams({ 'scout-update': id }));
+          },
+        });
+      } else destroyNodeScoutUpdateView();
       // #1018 M2a: "N verified owners", once an owner opted in.
       if (window.AccountLinks) window.AccountLinks.mountNodeOwners(document.getElementById('node-owners'), n);
       // #1035 M2: meshguide.dk's recommended scopes for where the node stands
@@ -2040,6 +2073,7 @@
     destroyAntennaClaimView();
     destroyNodeRemoteView();
     destroyNodeTelemetryView();
+    destroyNodeScoutUpdateView();
     // Coming back to the same deep link later scrolls to it again.
     if (deepLinkScroll) deepLinkScroll.reset();
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
@@ -2794,6 +2828,7 @@
     }
     // Every selection starts a new detail view: pending responses from earlier
     // selections, including one for this same node, lose ownership.
+    paneDrawnAt = 0;
     // #1056 AC#4: narrow desktop/tablet (641–1023) — open detail in slide-over.
     if (window.SlideOver && window.SlideOver.shouldUse()) {
       // Opening over another sheet first runs its onClose. Claim the new
@@ -2878,8 +2913,10 @@
 
     try {
       const data = await fetchNodeDetail(pubkey);
+      while (redraw && nodePress.has(panel) && viewSeq === detailViewSeq) await nodePress.get(panel);
       if (viewSeq !== detailViewSeq || !panel.isConnected) return;
       const handOff = holdFocus(panel, panel);
+      paneDrawnAt = performance.now();
       renderDetail(panel, data);
       handOff();
     } catch (e) {
@@ -2924,6 +2961,9 @@
     // paths and clock-skew sections until their answers refill them, so a
     // focus in them has its control to come back to.
     const keep = nodeViewKeep(panel, n.public_key, id => document.getElementById(id), PANE_LATE_PARTS);
+    // Read after the click, just before replacing the pane. A second redraw
+    // may arrive while the first is still waiting for fresh badges.
+    const badgesOpen = !!(keep && panel.querySelector('.node-badges-fold[open], [data-reopen-badges][hidden]'));
     removeDetailMap();
     panel.setAttribute('data-node', n.public_key);
     panel.innerHTML = `
@@ -2945,7 +2985,7 @@
           <h4>Overview</h4>
           <dl class="detail-meta">
             <dt>Last Heard (advert)</dt><dd>${renderNodeTimestampHtml(lastHeard)}</dd>
-            ${(n.role === 'repeater' || n.role === 'room') ? `<dt>Last Relayed</dt><dd>${renderRelayActivity(n)}</dd>` : ''}
+            ${(n.role === 'repeater' || n.role === 'room') ? `<dt>Last Relayed</dt><dd>${renderRelayActivity(n)}${renderAreaRelay(n)}</dd>` : ''}
             ${renderTrafficShare(n, false)}
             <dt>First Seen</dt><dd>${renderNodeTimestampHtml(n.first_seen)}</dd>
             <dt>${renderPacketCountLabel('nodePacketCountHelp', { fallback: !(stats.totalTransmissions || stats.totalPackets), showSeen: false })}</dt><dd>${totalPackets}</dd>
@@ -2981,7 +3021,7 @@
         <div class="node-detail-section skew-detail-section" id="node-clock-skew" style="display:none"></div>
       </div>`;
     fillReplacementSlot(panel, data);
-    fillRepeaterBadges(panel, n, true);
+    fillRepeaterBadges(panel, n, true, badgesOpen);
     restoreKeptParts(keep);
     bindNodeAdverts(document.getElementById('node-pane-adverts'));
 
@@ -3157,6 +3197,9 @@
         if (directNode) loadFullNode(directNode);
         else {
           renderRows();
+          // The desktop pane can already show the theme even if the rows
+          // needed it. Replacing the pane mid-click loses the badge toggle.
+          if (changedAt < paneDrawnAt) return;
           // selectNode() writes the pane URL (#/nodes?…&node=<key>). A theme-refresh (a 300 ms
           // timer, app.js) can run after a navigation has put its new hash
           // in place but before its hashchange: re-selecting then rewrote

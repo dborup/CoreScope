@@ -59,7 +59,7 @@ package main
 // (at most 10 + 55 + 4,851).
 //
 // #1782: the same walk counts, per named repeater, the packets of the last
-// 24 h that another repeater passed on after it (countPassedOn), for the
+// 24 h that another repeater passed on after it, for the
 // busiest-repeaters lists the DAGI pass ranks (dagi_area_stats.go). It
 // rides here because this walk already has each flood copy's hops in path
 // order, named by the resolver, outside the lock; the DAGI pass's reverse
@@ -68,8 +68,10 @@ package main
 // the repeater counts when it is a hop, also unnamed or unplaced: another
 // repeater carried the packet on, whoever it was, and nothing is guessed
 // about who. The store copy marks where the 24 h start (recent), so the
-// count adds O(hops) per recent flood copy and two int32 slices of the
-// node count; the area traffic still covers the whole store.
+// count adds O(hops) per recent flood copy. #1824 counts relayed on the
+// same packets, including both named flood hops and the reverse index's
+// resolved hops (which can include 1-byte paths). The counters are bounded
+// by the node count. Area traffic still covers the whole store.
 //
 // Config for later (AGENTS.md rule 8): the interval and areaTrafficTopN as
 // server config dagi.links.
@@ -79,7 +81,6 @@ import (
 	"math"
 	"runtime/debug"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -165,11 +166,12 @@ type areaTrafficInput struct {
 	// on): only those count for passedOn (#1782). 0: all of them.
 	recent     int
 	passedFrom time.Time
+	// Indexed relay hashes for txs[recent:], nil with the index off.
+	relays [][]uint64
 }
 
-// passedOnCounts is one walk's "passed on" count per repeater (#1782):
-// the packets of the last 24 h (from .. builtAt) with a flood copy on
-// which the repeater is named and another hop comes after it. Keyed by
+// passedOnCounts holds each repeater's relayed packets of the last 24 h
+// (from .. builtAt) and the subset passed on (#1782, #1824). Keyed by
 // lower-case key; every named repeater, blacklisted and hidden ones too:
 // the DAGI pass that ranks them (dagi_area_stats.go) applies the
 // visibility of its own time, so a change of the blacklist or the hidden
@@ -178,11 +180,12 @@ type areaTrafficInput struct {
 type passedOnCounts struct {
 	builtAt time.Time
 	from    time.Time
-	byPK    map[string]int32
+	byPK    map[string]nodeAreaRelay
 }
 
 // areaTrafficRep is a repeater's count on one pair. pk is lower-case.
 type areaTrafficRep struct {
+	room    bool
 	pk      string
 	name    string
 	at      [dagiLayerCount]int32
@@ -201,6 +204,9 @@ type areaTrafficPair struct {
 
 // areaTrafficSnapshot is one walk; never changed after.
 type areaTrafficSnapshot struct {
+	// #1767: room keys resolved in at least one valid flood path in this
+	// walk's store window. Rebuilt from scratch, including single-hop paths.
+	rooms    map[string]bool
 	idx      *dagiIndex
 	builtAt  time.Time
 	hours    int
@@ -354,12 +360,22 @@ func hopTooFar(a, b trafficPos) bool {
 // s.packets is sorted by FirstSeen, so a binary search from one second
 // early (a fractional FirstSeen sorts before its whole second, as in
 // computeDagiAreaStats) and a parse of the few in that second.
-func (s *PacketStore) copyAreaTrafficTxs(from time.Time) (out []trafficTx, recent int) {
+// Only recent packets need reverse-index slice headers. Like observations,
+// these are safe after unlock: the index appends past the copied length,
+// replaces a slice or deletes its entry, never mutates existing elements.
+func (s *PacketStore) copyAreaTrafficTxs(from time.Time) (out []trafficTx, recent int, relays [][]uint64) {
+	bound := from.Add(-time.Second).UTC().Format(time.RFC3339)
 	s.mu.RLock()
 	n := len(s.packets)
+	nRecent := 0
+	if s.useResolvedPathIndex && len(s.resolvedPubkeyReverse) != 0 {
+		nRecent = n - sort.Search(n, func(i int) bool { return s.packets[i].FirstSeen >= bound })
+	}
 	s.mu.RUnlock()
 	out = make([]trafficTx, 0, n+n/16) // sized outside the lock
-	bound := from.Add(-time.Second).UTC().Format(time.RFC3339)
+	if nRecent > 0 {
+		relays = make([][]uint64, 0, nRecent+nRecent/16)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	cut := sort.Search(len(s.packets), func(i int) bool { return s.packets[i].FirstSeen >= bound })
@@ -369,20 +385,28 @@ func (s *PacketStore) copyAreaTrafficTxs(from time.Time) (out []trafficTx, recen
 		}
 		cut++
 	}
+	indexed := s.useResolvedPathIndex && len(s.resolvedPubkeyReverse) != 0
 	recent = -1
 	for i, tx := range s.packets {
 		if i == cut {
 			recent = len(out)
 		}
-		if len(tx.Observations) == 0 {
+		var hashes []uint64
+		if indexed && i >= cut {
+			hashes = s.resolvedPubkeyReverse[tx.ID]
+		}
+		if len(tx.Observations) == 0 && len(hashes) == 0 {
 			continue
+		}
+		if indexed && i >= cut {
+			relays = append(relays, hashes)
 		}
 		out = append(out, trafficTx{observations: tx.Observations, route: snapshotTxRoute(tx)})
 	}
 	if recent < 0 {
 		recent = len(out)
 	}
-	return out, recent
+	return out, recent, relays
 }
 
 // buildAreaTraffic is one walk over in.txs. O(observations × hops) plus a
@@ -396,10 +420,15 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 	if in.r != nil {
 		nNodes = len(in.r.nodes)
 	}
-	// #1782: packets passed on per resolver index, and the last packet
-	// that counted for it (one count per packet, however many copies).
-	passed := make([]int32, nNodes)
-	passedAt := make([]int32, nNodes)
+	// #1824: map indexed evidence to the same identities as the walk.
+	counts := make([]relayPacketCount, nNodes)
+	var byHash map[uint64]int32
+	if len(in.relays) > 0 && in.r != nil {
+		byHash = make(map[uint64]int32, nNodes)
+		for pk, id := range in.r.byPk {
+			byHash[resolvedPubkeyHash(pk)] = id
+		}
+	}
 	// place[i]: 0 not looked up, 1 placed (at[i], pos[i]), 2 unplaced,
 	// 3 withheld, 4 unplaced with a position (pos[i]): abroad.
 	place := make([]uint8, nNodes)
@@ -433,6 +462,15 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			return trHopWithheld, idx
 		}
 		return trHopUnplaced, idx
+	}
+	// #1767: room evidence covers the whole store, including single-hop paths.
+	seen := make([]bool, nNodes)
+	markRelays := func(ids []int32) {
+		for _, idx := range ids {
+			if idx >= 0 {
+				seen[idx] = true
+			}
+		}
 	}
 	codeOf := func(l DagiLayer, f int32) string { return in.dagi.idx.layers[l].features[f].area.Code }
 
@@ -487,6 +525,13 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 	for ti, tx := range in.txs {
 		pktStamp++
 		recent := ti >= in.recent
+		if recent && in.relays != nil {
+			for _, h := range in.relays[ti-in.recent] {
+				if id, ok := byHash[h]; ok {
+					counts[id].add(pktStamp, false)
+				}
+			}
+		}
 		touchedP, touchedR = touchedP[:0], touchedR[:0]
 		counted := false
 		for _, o := range tx.observations {
@@ -498,16 +543,28 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			for {
 				h, more := it.next()
 				if !more {
+					if !it.bad {
+						markRelays(ids)
+					}
 					break
 				}
 				c, idx := classify(h)
 				hops, ids = append(hops, c), append(ids, idx)
 			}
-			if it.bad || len(hops) < 2 {
+			if it.bad {
 				continue
 			}
 			if recent {
-				countPassedOn(ids, passed, passedAt, pktStamp)
+				// A run of echoes counts as passed on only if its last
+				// occurrence has a different hop after it (even unnamed).
+				for k, id := range ids {
+					if id >= 0 {
+						counts[id].add(pktStamp, k+1 < len(ids) && ids[k+1] != id)
+					}
+				}
+			}
+			if len(hops) < 2 {
+				continue
 			}
 			cpStamp++
 			for k := 1; k < len(hops); k++ {
@@ -593,13 +650,19 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 			}
 		}
 	}
+	snap.rooms = make(map[string]bool)
+	for i, relayed := range seen {
+		if relayed && place[i] != 3 && areaRoomRole(in.r.nodes[i].Role) {
+			snap.rooms[in.r.pks[i]] = true
+		}
+	}
 	if in.r != nil {
 		snap.routes = routes.routes(in.r.pks, int32(defaultAreaLinkOpts().MinHeard))
 	}
-	snap.passedOn = &passedOnCounts{builtAt: snap.builtAt, from: in.passedFrom, byPK: map[string]int32{}}
-	for i, n := range passed {
-		if n > 0 {
-			snap.passedOn.byPK[in.r.pks[i]] = n
+	snap.passedOn = &passedOnCounts{builtAt: snap.builtAt, from: in.passedFrom, byPK: map[string]nodeAreaRelay{}}
+	for i, c := range counts {
+		if c.Relayed > 0 {
+			snap.passedOn.byPK[in.r.pks[i]] = c.nodeAreaRelay
 		}
 	}
 	if tot.HopPairs > 0 {
@@ -628,7 +691,7 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 				break
 			}
 			rp := &reps[rid]
-			out.top = append(out.top, areaTrafficRep{pk: in.r.pks[rp.node], name: in.r.nodes[rp.node].Name, at: at[rp.node], packets: rp.packets, sole: rp.sole})
+			out.top = append(out.top, areaTrafficRep{room: snap.rooms[in.r.pks[rp.node]], pk: in.r.pks[rp.node], name: in.r.nodes[rp.node].Name, at: at[rp.node], packets: rp.packets, sole: rp.sole})
 		}
 		snap.layers[p.layer] = append(snap.layers[p.layer], out)
 	}
@@ -644,31 +707,22 @@ func buildAreaTraffic(in areaTrafficInput) *areaTrafficSnapshot {
 	return snap
 }
 
-// countPassedOn counts one flood copy's hops for passedOn (#1782). ids
-// are the copy's hops in path order: the resolver index of a named
-// repeater (a 2- or 3-byte hash that fits one relay), -1 for a hop that
-// cannot be named. A named repeater counts when another hop comes after
-// it; that hop need not be named: it is still a repeater that carried the
-// packet on. An echo (the same index again) is no hop after it, and a
-// repeater twice in one path counts once (passedAt holds the packet).
-//
-// The hops after position k hold one that is not ids[k] exactly when k is
-// before the path's final run of one repeater (the run's start, last): if
-// that run is another repeater it is after k; if it is ids[k], the hop
-// before the run is another one and after k. A trailing unnamed hop is a
-// run of its own. O(hops), no allocation.
-func countPassedOn(ids, passed, passedAt []int32, pkt int32) {
-	last := len(ids) - 1
-	if ids[last] >= 0 {
-		for last > 0 && ids[last-1] == ids[last] {
-			last--
-		}
+// A transmission may occur in both sources, in several observations and
+// more than once in a path. Each counter advances at most once per packet,
+// even when a last-hop copy arrives before a copy with a following hop.
+type relayPacketCount struct {
+	nodeAreaRelay
+	relayedAt, passedAt int32
+}
+
+func (c *relayPacketCount) add(pkt int32, passed bool) {
+	if c.relayedAt != pkt {
+		c.relayedAt = pkt
+		c.Relayed++
 	}
-	for _, id := range ids[:last] {
-		if id >= 0 && passedAt[id] != pkt {
-			passedAt[id] = pkt
-			passed[id]++
-		}
+	if passed && c.passedAt != pkt {
+		c.passedAt = pkt
+		c.PassedOn++
 	}
 }
 
@@ -687,19 +741,23 @@ func (t *areaTrafficSnapshot) pairsFor(l DagiLayer, idx *dagiIndex) map[[2]int32
 }
 
 // trafficJSON is p's traffic as served: hidden repeaters counted, never
-// named. hidden may be nil; name gives a repeater's current name.
-func (p *areaTrafficPair) trafficJSON(feats []dagiFeature, l DagiLayer, hidden func(pk, name string) bool, name func(pk, fallback string) string) *AreaTraffic {
+// named. Prefer the current identity. A departed carrier retains its walk
+// label for historical traffic, but cannot earn a badge.
+func (p *areaTrafficPair) trafficJSON(feats []dagiFeature, l DagiLayer, hidden func(pk, name string) bool, nodes map[string]*nodeInfo) *AreaTraffic {
 	out := &AreaTraffic{Packets: p.packets, AToB: p.ab, BToA: p.ba, Repeaters: p.repeaters, Top: make([]AreaTrafficCarrier, 0, len(p.top))}
 	for i, r := range p.top {
 		c := AreaTrafficCarrier{Packets: r.packets}
 		if p.packets > 0 {
 			c.SoleShare = math.Round(float64(r.sole)/float64(p.packets)*1000) / 1000
 		}
-		nm := name(r.pk, r.name)
+		nm, room := r.name, r.room
+		if n := nodes[r.pk]; n != nil {
+			nm, room = n.Name, areaRoomRole(n.Role)
+		}
 		if hidden != nil && hidden(r.pk, nm) {
 			c.Hidden = true
 		} else {
-			c.Node = &AreaLinkNode{Pubkey: r.pk, Name: nm, Area: feats[r.at[l]].area}
+			c.Node = &AreaLinkNode{Room: room, Pubkey: r.pk, Name: nm, Area: feats[r.at[l]].area}
 		}
 		if i == 0 {
 			out.Busiest, out.BusiestWithheld, out.BusiestPackets, out.BusiestSoleShare = c.Node, c.Hidden, r.packets, c.SoleShare
@@ -758,8 +816,8 @@ func (s *Server) recomputeAreaTraffic() (try areaTrafficTry) {
 	}
 	start := time.Now()
 	from := start.Add(-dagiAreaWindow)
-	txs, recent := s.store.copyAreaTrafficTxs(from)
-	in := areaTrafficInput{txs: txs, r: res, dagi: dagi, hours: int(s.store.retentionHours), builtAt: start, recent: recent, passedFrom: from}
+	txs, recent, relays := s.store.copyAreaTrafficTxs(from)
+	in := areaTrafficInput{txs: txs, relays: relays, r: res, dagi: dagi, hours: int(s.store.retentionHours), builtAt: start, recent: recent, passedFrom: from}
 	if s.cfg != nil && s.cfg.HasNodeBlacklist() {
 		in.blacklisted = s.cfg.IsBlacklisted
 	}
@@ -862,7 +920,7 @@ type areaTrafficMerge struct {
 	t      *areaTrafficSnapshot
 	idx    *dagiIndex
 	hidden func(pk, name string) bool
-	names  map[string]string // lower-case key -> current name
+	nodes  map[string]*nodeInfo
 }
 
 func newAreaTrafficMerge(in areaLinkInput) *areaTrafficMerge {
@@ -871,18 +929,8 @@ func newAreaTrafficMerge(in areaLinkInput) *areaTrafficMerge {
 		return m
 	}
 	m.t = in.traffic
-	m.names = make(map[string]string, len(in.nodes))
-	for i := range in.nodes {
-		m.names[strings.ToLower(in.nodes[i].PublicKey)] = in.nodes[i].Name
-	}
+	m.nodes = dagiNodesByKey(in.nodes)
 	return m
-}
-
-func (m *areaTrafficMerge) name(pk, fallback string) string {
-	if n, ok := m.names[pk]; ok {
-		return n
-	}
-	return fallback
 }
 
 // merge sets resp's traffic at layer l and re-sorts resp.Pairs (links,
@@ -901,7 +949,7 @@ func (m *areaTrafficMerge) merge(resp *AreaLinksResponse, l DagiLayer) {
 		k := [2]int32{byCode[p.A.Code], byCode[p.B.Code]}
 		seen[k] = true
 		if tp := byPair[k]; tp != nil {
-			p.Traffic = tp.trafficJSON(feats, l, m.hidden, m.name)
+			p.Traffic = tp.trafficJSON(feats, l, m.hidden, m.nodes)
 		} else {
 			p.Traffic = emptyTraffic()
 			tt.PairsLinksOnly++
@@ -914,7 +962,7 @@ func (m *areaTrafficMerge) merge(resp *AreaLinksResponse, l DagiLayer) {
 		}
 		tt.PairsTrafficOnly++
 		resp.Pairs = append(resp.Pairs, AreaLinkPair{A: feats[tp.a].area, B: feats[tp.b].area, Top: []AreaLinkEdge{},
-			Traffic: tp.trafficJSON(feats, l, m.hidden, m.name)})
+			Traffic: tp.trafficJSON(feats, l, m.hidden, m.nodes)})
 	}
 	// Always: the layer's sort ran before the traffic was known, so its
 	// packets tie-break saw 0 everywhere.

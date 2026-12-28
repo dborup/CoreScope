@@ -97,6 +97,9 @@ type Server struct {
 	// Gateway background telemetry; built lazily (tests may preset).
 	gatewayTelemetry     *gatewayTelemetryService
 	gatewayTelemetryOnce sync.Once
+	// Gateway updates through MeshView; built lazily (tests may preset).
+	gatewayUpdate     *gatewayUpdateService
+	gatewayUpdateOnce sync.Once
 
 	// Guards s.cfg.GeoFilter — read by ingest/handler goroutines, written by PUT handler
 	cfgMu        sync.RWMutex
@@ -752,6 +755,14 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/gateway/telemetry/{pubkey}/series", s.handleGatewayTelemetryHistory).Methods("GET")
 	r.Handle("/api/admin/gateway/telemetry", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayTelemetry))).Methods("GET")
 	r.Handle("/api/admin/gateway/telemetry/{pubkey}/visibility", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayTelemetryVisibility))).Methods("POST")
+	// Updates through MeshView (Scout): the operator's list and door. Each
+	// answers with a reason while the gateway or updates are off.
+	r.Handle("/api/admin/gateway/update", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayUpdates))).Methods("GET")
+	r.Handle("/api/admin/gateway/update/{observer}", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayUpdate))).Methods("POST")
+	// A site admin's read of one Scout and its door, on the main listener
+	// only: the admin console's listener denies both (consoleDataDenied).
+	r.HandleFunc("/api/gateway/update/{observer}", s.handleGatewayUpdateScout).Methods("GET")
+	r.HandleFunc("/api/gateway/update/{observer}", s.handleGatewayUpdate).Methods("POST")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")
@@ -987,6 +998,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		DagiGapLinks:        s.dagiGapLinks(),
 		ChannelSuggestions:  s.meshguide != nil,
 		GatewayTelemetry:    s.gatewayTelemetrySvc().enabled,
+		GatewayUpdates:      s.gatewayUpdateSvc().on(),
 		AutomaticSenders:    s.store != nil && s.store.autoSenders != nil,
 		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})
@@ -2702,6 +2714,12 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 			node["relay_window_hours"] = info.WindowHours
 			node["relay_count_1h"] = info.RelayCount1h
 			node["relay_count_24h"] = info.RelayCount24h
+			if role == "repeater" {
+				name, _ := node["name"].(string)
+				if totals, ok := s.nodeAreaRelay(pubkey, name); ok {
+					node["area_relay_24h"] = totals
+				}
+			}
 			node["unscoped_relay_count_24h"] = info.UnscopedRelayCount24h
 			node["est_airtime_pct_24h"] = info.EstAirtimePct24h
 			node["est_airtime_peak_pct"] = info.EstAirtimePeakPct

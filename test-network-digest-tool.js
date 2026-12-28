@@ -704,7 +704,7 @@ function section(box, kind) {
     assert.strictEqual(oa[1].href, '#/analytics?tab=dagi-areas&gap=observer&landsdel=218546');
     const b = section(box, 'busiest');
     const h = b.all().find((e) => e.tagName === 'H3');
-    assert.strictEqual(h.textContent, 'Busiest repeaters — packets passed on, last 24 h');
+    assert.strictEqual(h.textContent, 'Repeaters by packets passed on (24 h)');
     const rows = b.all().filter((e) => e.tagName === 'LI');
     assert.deepStrictEqual(rows.map((li) => li.textContent), ['1.Busy One4 passed on', '2.Busy Two3 passed on']);
     assert.ok(b.textContent.includes('Only packets another repeater carried on count. Only routes that reached an observer are seen.'), b.textContent);

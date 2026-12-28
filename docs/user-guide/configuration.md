@@ -382,7 +382,16 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 | `telemetry.switchHours` | `24` | With the owner's automatic switch on, the least time between two moves to another route. 1 to 168. |
 | `telemetry.adminCanHide` | `false` | Lets the admin hide a repeater's graphs from its public node page (**Tools › Node Owners › Telemetry**). Its verified owners still see them. |
 
-In both tables a value out of range is the default, except `retentionDays` and `intervalMinutes`, as their rows say.
+**Scout updates** (`gateway.updates`) are off unless `gateway.updates.enabled` is `true` and the gateway is on. The site's operator (**Tools › Node Owners › Scout updates**, with the API key) or a site admin (on the Scout's node page) can then ask one Scout at a time to update its firmware. The Scout installs what its own `ota update` would: CoreScope names no build, channel or address. CoreScope logs each request and shows what became of it.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `updates.enabled` | `false` | Turns Scout updates on. Read by its exact spelling. It also needs the gateway on. |
+| `updates.perScoutHours` | `6` | At most one update a Scout answered `started` in this many hours; an answer that started nothing does not count. 1 to 168. |
+| `updates.confirmMinutes` | `12` | How long a new build counts as updated, not confirmed, from its first status. 1 to 60. A window shorter than the time in which a new build may still go back to the old one can count an update as updated too early, so use less than the default only on a test bench. |
+| `updates.noNewVersionMinutes` | `30` | An update with no outcome this long after `started` is "no new version seen". 15 to 60. |
+
+In all three tables a value out of range is the default, except `retentionDays` and `intervalMinutes`, as their rows say.
 
 ## Recommended advert settings
 
@@ -426,6 +435,15 @@ In both tables a value out of range is the default, except `retentionDays` and `
 ```
 
 Initial map center and zoom level.
+
+### Predicted reach and path profile
+
+`radio.sensitivityDbm` defaults to **−125 dBm** (accepted range: −150 to
+−80 dBm). It assumes about −115 dBm of noise at the receiver plus the
+−10 dB SNR threshold at SF8. This is a starting point for the model,
+not a measurement of a particular receiver. An explicit setting keeps
+its value. The setting is shared by Predicted reach and the path profile's
+link margin; `map.coverage.environmentLossDb` still defaults to 25 dB.
 
 ## Regions
 
@@ -539,7 +557,7 @@ Display). Full reference, including every range, in [Live Moments](moments.md).
 | Field | Default | Description |
 |-------|---------|-------------|
 | `moments.enabled` | `false` | Turn the detector, the `moment` WebSocket frames and `/api/moments` on |
-| `moments.backOnlineHours` | `24` | Silence before a repeater counts as back online |
+| `moments.backOnlineHours` | `96` | Silence before a repeater counts as back online |
 | `moments.recordWindowHours` | `24` | Rolling window for a record link |
 | `moments.recordMinKm` | `5` | Shortest link that can be a record |
 | `moments.busyWindowMinutes` | `10` | Window for the busiest repeater |
@@ -718,7 +736,7 @@ Server settings for the **Exit node** label on observers; the values shown are t
 | `enabled` | `true` | Counts requests and serves them. With `false` the two lists are not served. |
 | `windowDays` | `7` | Days counted, 1 to 14. |
 | `listRequestersFromPerDay` | `100` | A sender prefix shows a node name only when it sends at least this many requests a day and has logged in to the receiver; otherwise only the prefix and count show. `0` or more. |
-| `nameMinSharePercent` | `50` | Analytics › Requests puts a name on a sender row only when the receivers that give it account for at least this share of the row's requests, exactly at the limit included. A whole number from 0 to 100; `0` names the row whenever those receivers agree. Below the limit each of the five receivers in **Asks most** shows its own name. Node pages are not affected. |
+| `nameMinSharePercent` | `50` | Analytics › Requests puts a name on a sender row only when the receivers that give it account for at least this share, even if every request without a retained pair at a receiver that heard the sender prefix came from that prefix. Exactly at the limit is included. A whole number from 0 to 100; `0` drops this condition. Below the limit each of the five receivers in **Asks most** shows its own name. Node pages are not affected. |
 
 Invalid values use the defaults. Restart the server after changing them.
 

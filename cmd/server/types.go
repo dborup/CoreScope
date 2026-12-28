@@ -1924,6 +1924,11 @@ type ClientConfigResponse struct {
 	// on (docs/specs/gateway-downlink.md): a repeater's page then asks
 	// for its public readings. Omitted while it is off, so no page asks.
 	GatewayTelemetry bool `json:"gatewayTelemetry,omitempty"`
+	// GatewayUpdates is true while updates through MeshView are on
+	// (gateway.enabled and gateway.updates.enabled): a site admin's node
+	// page then reads a Scout's update state. Omitted while they are off,
+	// so no page asks.
+	GatewayUpdates bool `json:"gatewayUpdates,omitempty"`
 	// AutomaticSenders (#1645 M2) is true while automaticSenders.enabled
 	// is on, the same condition under which
 	// /api/analytics/automatic-senders answers. Omitted while it is off, so

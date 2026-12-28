@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -790,13 +792,13 @@ func TestCoverage941_SettingsDefaultsAndClamps(t *testing.T) {
 		}
 	}
 	r := resolveCoverageRadio(nil, logs.logf)
-	if r != (CoverageRadio{TxPowerDbm: 22, AntennaGainDbi: 3, RxGainDbi: 3, LossDb: 0, SensitivityDbm: -130}) {
+	if r != (CoverageRadio{TxPowerDbm: 22, AntennaGainDbi: 3, RxGainDbi: 3, LossDb: 0, SensitivityDbm: -125}) {
 		t.Fatalf("radio defaults %+v", r)
 	}
 	logs = &dhmLogSink{}
 	r = resolveCoverageRadio(&RadioConfig{TxPowerDbm: floatp(40), AntennaGainDbi: floatp(-20), RxGainDbi: floatp(25),
 		LossDb: floatp(-1), SensitivityDbm: floatp(-60)}, logs.logf)
-	if r != (CoverageRadio{TxPowerDbm: 22, AntennaGainDbi: 3, RxGainDbi: 3, LossDb: 0, SensitivityDbm: -130}) {
+	if r != (CoverageRadio{TxPowerDbm: 22, AntennaGainDbi: 3, RxGainDbi: 3, LossDb: 0, SensitivityDbm: -125}) {
 		t.Fatalf("radio clamped %+v", r)
 	}
 	for _, k := range []string{"txPowerDbm", "antennaGainDbi", "rxGainDbi", "lossDb", "sensitivityDbm"} {
@@ -810,7 +812,7 @@ func TestCoverage941_ConfigLoadsAndStaysServerSide(t *testing.T) {
 	dir := t.TempDir()
 	cfgJSON := `{"map":{"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"},"dhm":{"enabled":true,"token":"` + dhmTestToken + `"},
 		"coverage":{"enabled":true,"maxRadiusKm":25,"maxInFlight":2,"upstreamPerMin":120,"elevationCacheMB":32}},
-		"radio":{"txPowerDbm":20,"antennaGainDbi":5,"sensitivityDbm":-125}}`
+		"radio":{"txPowerDbm":20,"antennaGainDbi":5,"sensitivityDbm":-130}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -837,7 +839,7 @@ func TestCoverage941_ConfigLoadsAndStaysServerSide(t *testing.T) {
 	}
 	got := *cc.Coverage
 	if !got.Enabled || got.MaxRadiusKm != 25 || got.RadiusKm != 25 || got.RxHeightM != 2 || !got.DHM || got.Fill != nil ||
-		got.Radio != (CoverageRadio{TxPowerDbm: 20, AntennaGainDbi: 5, RxGainDbi: 3, LossDb: 0, SensitivityDbm: -125}) ||
+		got.Radio != (CoverageRadio{TxPowerDbm: 20, AntennaGainDbi: 5, RxGainDbi: 3, LossDb: 0, SensitivityDbm: -130}) ||
 		got.PointAntenna == nil || got.PointAntenna.M != 2 {
 		t.Fatalf("client coverage block %+v", got)
 	}
@@ -902,6 +904,27 @@ func TestCoverage941_ExampleConfigMatchesDefaults(t *testing.T) {
 	}
 	if logs.String() != "" || strings.Contains(logged, "[coverage]") {
 		t.Fatalf("example config warns: %q %q", logs.String(), logged)
+	}
+}
+
+// Match the browser's fallback literal to the resolved server default;
+// the JavaScript reach suite also exercises the actual fallback budget.
+func TestCoverage1830_DefaultSensitivityMatchesBrowser(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "public", "coverage.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`\bvar\s+DEFAULT_RADIO\s*=\s*\{[^}]*\bsensitivityDbm\s*:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*[,}]`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("no sensitivityDbm literal in coverage.js DEFAULT_RADIO")
+	}
+	client, err := strconv.ParseFloat(string(m[1]), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := resolveCoverageRadio(nil, quietLogf).SensitivityDbm
+	if server != client || server != -125 {
+		t.Fatalf("default sensitivity: server %v dBm, browser %v dBm, want both -125 dBm", server, client)
 	}
 }
 
