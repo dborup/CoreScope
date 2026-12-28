@@ -217,17 +217,31 @@ test('resolveScopedOnly: ?scoped=1/0 wins over storage, others ignored', () => {
   assert.deepStrictEqual(plain(S.resolveScopedOnly(null, false)), { on: false, fromHash: false });
 });
 
-test('perf: 30 000 classify+touch calls over 50 names < 50 ms, registry bounded', () => {
-  const r = S.createRegistry();
+// #1854: one timed run against 50 ms failed on a loaded machine (74 ms)
+// without a fault in the code; about 25 ms is measured on a quiet one. Now
+// the median of 5 after a warm-up, against 120 ms. A registry that scans
+// its entries for each slot owner instead of the Map lookup (O(SLOTS x
+// entries) a touch) takes about 280 ms and still fails.
+test('perf: 30 000 classify+touch calls over 50 names < 120 ms (median of 5), registry bounded', () => {
   const names = Array.from({ length: 50 }, (_, i) => '#perf' + i);
-  const t0 = process.hrtime.bigint();
-  for (let i = 0; i < 30000; i++) {
-    const c = S.classify(i % 4 === 1 ? 1 : 0, names[i % 50]);
-    if (c.kind === 'named') r.touch(c.name, i);
+  const run = () => {
+    const r = S.createRegistry();
+    for (let i = 0; i < 30000; i++) {
+      const c = S.classify(i % 4 === 1 ? 1 : 0, names[i % 50]);
+      if (c.kind === 'named') r.touch(c.name, i);
+    }
+    return r;
+  };
+  run(); // warm-up
+  const times = [];
+  for (let k = 0; k < 5; k++) {
+    const t0 = process.hrtime.bigint();
+    const r = run();
+    times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+    assert.ok(r.size() <= S.CAP);
   }
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok(ms < 50, ms.toFixed(1) + ' ms');
-  assert.ok(r.size() <= S.CAP);
+  times.sort((x, y) => x - y);
+  assert.ok(times[2] < 120, 'median ' + times[2].toFixed(1) + ' ms (runs ' + times.map((x) => x.toFixed(1)).join(', ') + ')');
 });
 
 test('style.css defines all 15 --scope-* variables in light and both dark blocks (behind the colourblind hook of the mode), dark blocks in sync', () => {
