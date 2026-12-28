@@ -891,10 +891,13 @@
   // repeaters the resolved paths name (cmd/server/relay_airtime_share.go
   // distinctRelayCount reads the resolved-pubkey index), so a direct
   // packet's hops still ahead count, and a hop prefix that fits several
-  // nodes counts only when the neighbour graph leaves one candidate next to
-  // its anchor (cmd/ingestor/path_resolver.go resolveHopWithContext).
+  // repeaters counts only when the neighbour graph leaves one candidate next
+  // to its anchor (cmd/ingestor/path_resolver.go resolveHopWithContext; the
+  // prefix index holds only repeaters and room servers,
+  // cmd/ingestor/neighbor_builder.go isRelayRole, so a prefix a repeater
+  // shares with companions or sensors counts without that evidence).
   const RELAY_AIRTIME_CAPTION = 'Score = LoRa Time-on-Air × the number of different repeaters we could identify in the paths the observers heard. ' +
-    'For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not; a repeater whose short prefix fits several nodes counts only when its neighbours in the path show which node it is. ' +
+    'For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not; a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is. ' +
     'The sender\'s own transmission is not counted. Not comparable across meshes — see preset caption below.';
 
   function renderOverview(el, d) {

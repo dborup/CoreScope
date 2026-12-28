@@ -9,9 +9,12 @@
  * guide say what cmd/server/relay_airtime_share.go counts, in the words
  * the Airtime tab of PR #1839 (#1805) uses: the repeaters identified in the
  * heard paths and the ones still ahead on a known route. A repeater whose
- * short prefix fits several nodes counts only when the neighbour graph
+ * short prefix fits several repeaters counts only when the neighbour graph
  * picks one (cmd/ingestor/path_resolver.go resolveHopWithContext), so the
- * text says that instead of "is not counted".
+ * text says that instead of "is not counted". The prefix index holds only
+ * repeaters and room servers (cmd/ingestor/neighbor_builder.go
+ * isRelayRole): a prefix shared with companions or sensors needs no
+ * neighbour evidence, so the text says "several repeaters", not "nodes".
  *
  * Drives the real sparkSvg from public/analytics.js in a vm context.
  */
@@ -101,6 +104,13 @@ if (typeof spark === 'function') {
   });
 }
 
+test('the Overview sparkline stays fixed (#1849 M2)', () => {
+  const src = fs.readFileSync('public/analytics.js', 'utf8');
+  assert.match(src, /<div class="stat-spark">\$\{sparkSvg\(rf\.packetsPerHour\.map\(h=>h\.count\), 'var\(--accent\)'\)\}<\/div>/, 'the Overview card calls sparkSvg with the defaults');
+  const calls = src.match(/sparkSvg\([^\n]*\)/g).filter((c) => !c.startsWith('sparkSvg(data, color'));
+  assert.strictEqual(calls.filter((c) => /,\s*true\)/.test(c)).length, 1, 'only the Distance chart is fluid');
+});
+
 test('the Distance tab asks for the fluid chart', () => {
   const src = fs.readFileSync('public/analytics.js', 'utf8');
   assert.match(src, /sparkSvg\(data\.distOverTime\.map\(d => d\.avg\), 'var\(--accent\)', 800, 120, true\)/);
@@ -111,7 +121,7 @@ test('the Distance tab asks for the fluid chart', () => {
 const SAME_WORDS = [
   'different repeaters we could identify in the paths the observers heard',
   'For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not',
-  'a repeater whose short prefix fits several nodes counts only when its neighbours in the path show which node it is',
+  'a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is',
   'The sender\'s own transmission is not counted',
 ];
 const caption = ctx._analyticsRelayAirtimeCaption;
@@ -124,7 +134,8 @@ test('the caption says what the score counts, in the Airtime tab\'s words', () =
   const c = String(caption);
   for (const w of SAME_WORDS) assert.ok(c.toLowerCase().includes(w.toLowerCase()), 'missing: ' + w);
   assert.ok(!/that forwarded the packet/.test(c), 'no "repeaters that forwarded the packet"');
-  assert.ok(!/fits several nodes is not counted/.test(c), 'an ambiguous prefix can count (resolveHopWithContext)');
+  assert.ok(!/fits several nodes/.test(c), 'the prefix index holds repeaters only, not every node (neighbor_builder.go isRelayRole)');
+  assert.ok(!/is not counted, and/.test(c), 'an ambiguous prefix can count (resolveHopWithContext)');
   assert.ok(c.includes('Not comparable across meshes'), 'keeps the preset caveat');
 });
 
@@ -140,6 +151,16 @@ test('the user guide says the same', () => {
   assert.ok(overview.length > 0, 'the Overview part of the guide');
   for (const w of SAME_WORDS) assert.ok(overview.toLowerCase().includes(w.toLowerCase()), 'guide missing: ' + w);
   assert.ok(!/repeaters that forwarded it/.test(md), 'no "repeaters that forwarded it"');
+  assert.ok(!/fits several nodes/.test(md), 'no "fits several nodes" anywhere in the guide');
+});
+
+test('the Airtime part of the guide gives the same prefix rule', () => {
+  const md = fs.readFileSync('docs/user-guide/analytics.md', 'utf8');
+  const start = md.indexOf('\n## Airtime');
+  const airtime = md.slice(start, md.indexOf('\n## ', start + 1));
+  assert.ok(start >= 0 && airtime.length > 0, 'the Airtime part of the guide');
+  assert.ok(airtime.includes(SAME_WORDS[2]), 'Airtime guide missing: ' + SAME_WORDS[2]);
+  assert.ok(!/prefix fits several \w+ is not counted/.test(airtime), 'an ambiguous prefix can count (resolveHopWithContext)');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

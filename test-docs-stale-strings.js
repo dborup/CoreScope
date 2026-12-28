@@ -152,6 +152,7 @@ test('the meshguideChatsPath notes say where a relative path is read (#1849)', (
     assert.ok(/data\/` subdirectory|data\/ subdirectory/.test(text), name + ': names the data/ subdirectory');
     assert.ok(/symlink/i.test(text) && /not followed/.test(text), name + ': a symlinked config is not followed');
     assert.ok(text.includes('/app/data/config.json') && text.includes('/app/data/meshguide-chats.json'), name + ': the Docker image case');
+    assert.ok(/read under `?\/app`?, not in (?:your|the) data volume/.test(text), name + ': in the image a relative path is read under /app, not in the data volume');
   }
   // The facts the notes quote, read from the code.
   assert.ok(read('docker/entrypoint-go.sh').includes('ln -sf /app/data/config.json /app/config.json'), 'the image links the config');
@@ -159,6 +160,49 @@ test('the meshguideChatsPath notes say where a relative path is read (#1849)', (
   for (const f of ['supervisord-go', 'supervisord-go-no-mosquitto', 'supervisord-go-no-caddy', 'supervisord-go-no-mosquitto-no-caddy']) {
     assert.ok(read('docker/' + f + '.conf').includes('corescope-server -config-dir /app '), f + ': -config-dir /app');
   }
+});
+
+// #1849: the same rule for a relative hashRegionsPath (internal/regions
+// ResolvePath, called by both processes with the config path each one
+// read). The ingestor runs with -config /app/config.json in the image, the
+// server with -config-dir /app: both read the link, so /app.
+test('the hashRegionsPath notes say where a relative path is read (#1849)', () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+  const note = JSON.parse(read('config.example.json'))._comment_hashRegionsPath;
+  const dep = read('docs/deployment.md');
+  const start = dep.indexOf('### Large region lists in an external file');
+  const rule = dep.slice(start, dep.indexOf('\n### ', start + 1)).split('\n- **').find((b) => b.startsWith('A relative path'));
+  assert.ok(note && start >= 0 && rule, 'both notes');
+  for (const [name, raw] of [['config.example.json', note], ['deployment.md', rule]]) {
+    const text = raw.replace(/\s+/g, ' ');
+    assert.ok(!/directory holding (?:THIS |`)?config\.json/.test(text), name + ': no "the directory holding config.json"');
+    assert.ok(!/never the process working directory/.test(text), name + ': the default -config / -config-dir is the working directory');
+    assert.ok(text.includes('-config ') || text.includes('-config` '), name + ': names the ingestor\'s -config');
+    assert.ok(text.includes('-config-dir'), name + ': names -config-dir');
+    assert.ok(/data\/` subdirectory|data\/ subdirectory/.test(text), name + ': names the data/ subdirectory');
+    assert.ok(/symlinked `?config\.json`? is not followed/.test(text), name + ': a symlinked config is not followed');
+    assert.ok(text.includes('/app/data/config.json') && text.includes('/app/data/hash-regions.json'), name + ': the Docker image case');
+    assert.ok(/read under `?\/app`?, not in (?:your|the) data volume/.test(text), name + ': read under /app, not in the data volume');
+  }
+  const src = read('internal/regions/path.go');
+  assert.ok(/return filepath\.Join\(dir, path\)/.test(src) && src.includes('dir := filepath.Dir(configPath)'), 'ResolvePath joins to the config\'s directory');
+  assert.ok(!/EvalSymlinks/.test(src), 'ResolvePath does not follow a symlink');
+  for (const f of ['supervisord-go', 'supervisord-go-no-mosquitto', 'supervisord-go-no-caddy', 'supervisord-go-no-mosquitto-no-caddy']) {
+    assert.ok(read('docker/' + f + '.conf').includes('corescope-ingestor -config /app/config.json'), f + ': ingestor -config /app/config.json');
+  }
+});
+
+// #1849: the API description of relay-airtime-share says what is counted,
+// as the Overview caption does (cmd/server/relay_airtime_share.go
+// distinctRelayCount reads the resolved-path index).
+test('the relay-airtime-share API description says what is counted (#1849)', () => {
+  const line = fs.readFileSync(path.join(__dirname, 'cmd/server/openapi.go'), 'utf8').split('\n').find((l) => l.includes('"GET /api/analytics/relay-airtime-share"'));
+  assert.ok(line, 'the openapi entry');
+  assert.ok(!line.includes('repeaters that relayed it'), 'no "repeaters that relayed it"');
+  assert.ok(line.includes('named in its resolved paths'), 'the resolved paths');
+  assert.ok(line.includes('the repeaters still ahead in its path, heard or not'), 'a known route\'s hops still ahead');
+  assert.ok(line.includes('a hop prefix that fits several repeaters counts only when the neighbour graph leaves one candidate'), 'the prefix rule');
+  assert.ok(line.includes("The originator's own TX is excluded"), 'the sender is excluded');
 });
 
 for (const [file, patterns] of Object.entries(STALE)) {
