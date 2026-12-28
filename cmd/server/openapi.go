@@ -685,6 +685,16 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/node-changes": {Summary: "Recent node role/name/position changes and pruned-node returns", Description: "Tools > Node Changes, a durable audit log written by cmd/ingestor's UpsertNode as ADVERTs arrive (not a periodic snapshot diff, so nothing is missed between polls). changeType is \"role\", \"name\", \"position\" (>=1km move; GPS jitter under that is not logged), or \"resurrected\" (pubkey previously pruned to inactive_nodes for inactivity, now advertising again -- oldValue is its last_seen there before it returned). A field is only compared when both the old and new ADVERT values are present, since adverts routinely omit name/location. Each entry also carries the node's CURRENT role and foreign_advert (resolved live, not a historical snapshot) for the Tools page's role and All/Domestic/Foreign filters. Newest first. Hidden identities are excluded with the node list's rule (#1015): node-blacklisted and observer-blacklisted keys, and nodes whose current name starts with a hidden-name prefix; a name change whose old or new value is a hidden name is also left out. Empty list (not an error) when nothing has been logged yet.", Tag: "nodes",
 			QueryParams: []paramMeta{{Name: "limit", Description: "Max entries to return (default 50)", Type: "integer"}},
 			Response:    schemaRef("NodeChangesResponse")},
+		"GET /api/wire": {Summary: "MeshView Wire news", Description: "Recent first-heard infrastructure nodes, returns and confirmed role changes. The server checks current node visibility at every read, groups more than five visible events of one kind in a kommune and clock quarter, and returns at most 500 lines, oldest first among those returned. Disabled returns enabled=false and an empty events array.", Tag: "nodes",
+			QueryParams: []paramMeta{
+				{Name: "window", Description: "24h (default) or 7d.", Type: "string"},
+				{Name: "kommune", Description: "Optional four-digit DAGI kommune code.", Type: "string"},
+				{Name: "kinds", Description: "Comma-separated selection of new, back, role. Defaults to all three.", Type: "string"},
+				{Name: "big", Description: "1 for big news only, 0 to include all news.", Type: "string"},
+			}, Response: schemaRef("WireResponse"), Errors: []routeError{
+				{Status: "400", Description: "Invalid filter or unavailable kommune filtering."},
+				{Status: "500", Description: "History or current visibility could not be read."},
+			}},
 		"GET /api/analytics/network-digest": {Summary: "Rolling-window summary of New Nodes + Node Changes activity", Description: "Tools > Network Digest. \"What happened lately\" at a glance: new-node count, role/name changes, position moves, resurrections, and a ranked breakdown of new-node activity by area, all within the requested window (default 7d). Built on top of /api/analytics/new-nodes and /api/analytics/node-changes -- exact up to 500 rows fetched from each (see newNodesCapped/changesCapped on the response). areaBreakdown counts each new node toward its single most specific configured area (smallest bounding box on overlap), not every area its position happens to fall in -- an umbrella area covering a whole country/continent would otherwise \"win\" on virtually every window regardless of where the activity actually concentrated. #1042 M2 adds three sections, for the DAGI scope or nationally, which origin does not narrow: goneQuiet (repeaters and rooms listed, companions and sensors counted; nodes moved to inactive_nodes included), missingObservers (listed observers gone Offline inside the window) and busiestRepeaters (ranked by passedOn, the number of packets other repeaters passed on in the last 24 h, from the Areas (DAGI) pass).", Tag: "nodes",
 			QueryParams: append([]paramMeta{
 				{Name: "window", Description: "Time window, e.g. \"24h\", \"7d\", \"30d\" (default 7d)", Type: "string"},
@@ -962,6 +972,29 @@ func momentSchemas() map[string]*openAPISchema {
 			Type:       "object",
 			Properties: map[string]*openAPISchema{"moments": {Type: "array", Items: openAPIRef("Moment"), Description: "Newest first."}},
 		},
+	}
+}
+
+func wireSchemas() map[string]*openAPISchema {
+	return map[string]*openAPISchema{
+		"WireResponse": {Type: "object", Properties: map[string]*openAPISchema{
+			"enabled": {Type: "boolean"}, "dagi": {Type: "boolean"},
+			"window":    {Type: "string", Enum: []string{"24h", "7d"}},
+			"asOf":      {Type: "string", Format: "date-time"},
+			"truncated": {Type: "boolean", Description: "More than 500 visible, matching lines after grouping."},
+			"events":    {Type: "array", Items: openAPIRef("WireEvent")},
+		}},
+		"WireEvent": {Type: "object", Properties: map[string]*openAPISchema{
+			"id":   {Type: "string", Description: "Stable event or group identity."},
+			"kind": {Type: "string", Enum: []string{"new", "back", "role"}},
+			"at":   {Type: "string", Format: "date-time"}, "big": {Type: "boolean"},
+			"kommune":   {Type: "string", Description: "Omitted when unpositioned or DAGI is off."},
+			"count":     {Type: "integer", Description: "Present only on groups. Counts currently visible events."},
+			"publicKey": {Type: "string", Description: "Present only on individual events."},
+			"name":      {Type: "string", Description: "Current name when known, on individual events."},
+			"role":      {Type: "string", Enum: []string{"repeater", "room", "sensor"}},
+			"awayDays":  {Type: "integer", Description: "Complete days away, when known, on individual BACK events."},
+		}},
 	}
 }
 
@@ -2389,6 +2422,9 @@ func componentSchemas() map[string]interface{} {
 		schemas[name] = schema
 	}
 	for name, schema := range momentSchemas() {
+		schemas[name] = schema
+	}
+	for name, schema := range wireSchemas() {
 		schemas[name] = schema
 	}
 	for name, schema := range networkDigestSchemas() {

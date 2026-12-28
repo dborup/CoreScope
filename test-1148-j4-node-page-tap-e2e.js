@@ -6,6 +6,7 @@
  * Run: BASE_URL=http://localhost:13581 node test-1148-j4-node-page-tap-e2e.js */
 'use strict';
 const { chromium } = require('playwright');
+const { openMyMeshCard } = require('./tests/e2e-my-mesh-card');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 let passed = 0, failed = 0;
@@ -38,7 +39,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       localStorage.setItem('meshcore-my-nodes', JSON.stringify([{ pubkey: k, name: 'J4', addedAt: new Date().toISOString() }]));
     }, pk);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    const sel = '.my-node-card .mnc-btn[data-action="node"]';
+    const card = `.my-node-card[data-key="${pk}"]`;
+    if (touch) await openMyMeshCard(page.locator(card));
+    const sel = `${card} .mnc-btn[data-action="node"]`;
     await page.waitForSelector(sel);
     const r = await page.evaluate((s) => {
       const b = document.querySelector(s);

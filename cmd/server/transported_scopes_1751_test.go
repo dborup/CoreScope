@@ -46,6 +46,7 @@ func TestTransportedScopes_BulkDedupSortAndAdvertExcluded(t *testing.T) {
 	advertSecret := scopeTx(4, payloadTypeAdvert, "advert-only-scope")
 
 	store := &PacketStore{
+		db: sampleScopeSupport(t, nil, "region-west", "region-east", "advert-only-scope"),
 		byPathHop: map[string][]*StoreTx{
 			scope1751Key: {txMsgWest, txGrpEast, txMsgWest2, advertSecret},
 		},
@@ -67,6 +68,7 @@ func TestTransportedScopes_PerNodeMatchesBulk(t *testing.T) {
 	advertSecret := scopeTx(3, payloadTypeAdvert, "advert-only-scope")
 
 	store := &PacketStore{
+		db: sampleScopeSupport(t, nil, "region-west", "region-east", "advert-only-scope"),
 		byPathHop: map[string][]*StoreTx{
 			scope1751Key: {txMsgWest, txGrpEast, advertSecret},
 		},
@@ -118,6 +120,7 @@ func TestTransportedScopes_PrefixBucketExcludedFromScope(t *testing.T) {
 	shared := scopeTx(3, 2, "region-shared") // in BOTH buckets — must count (present in the full-key list)
 
 	store := &PacketStore{
+		db: sampleScopeSupport(t, nil, "region-direct", "region-shared", "region-via-prefix"),
 		byPathHop: map[string][]*StoreTx{
 			scope1751Key:     {full, shared},
 			scope1751Key[:2]: {prefixOnly, shared},
@@ -144,6 +147,7 @@ func TestTransportedScopes_PerNodePrefixBucketExcludedFromScope(t *testing.T) {
 	shared := scopeTx(3, 2, "region-shared")
 
 	store := &PacketStore{
+		db: sampleScopeSupport(t, nil, "region-direct", "region-shared", "region-via-prefix"),
 		byPathHop: map[string][]*StoreTx{
 			scope1751Key:     {full, shared},
 			scope1751Key[:2]: {prefixOnly, shared},
@@ -163,10 +167,14 @@ func TestTransportedScopes_PerNodePrefixBucketExcludedFromScope(t *testing.T) {
 // keeping the lexicographically-first names so the output stays deterministic.
 func TestTransportedScopes_Capped(t *testing.T) {
 	var txs []*StoreTx
+	var names []string
 	for i := 0; i < maxTransportedScopes+10; i++ {
-		txs = append(txs, scopeTx(i+1, 2, fmt.Sprintf("scope-%03d", i)))
+		name := fmt.Sprintf("scope-%03d", i)
+		names = append(names, name)
+		txs = append(txs, scopeTx(i+1, 2, name))
 	}
 	store := &PacketStore{
+		db:        sampleScopeSupport(t, nil, names...),
 		byPathHop: map[string][]*StoreTx{scope1751Key: txs},
 		mu:        sync.RWMutex{},
 	}

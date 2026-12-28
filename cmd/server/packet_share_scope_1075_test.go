@@ -12,6 +12,11 @@ import (
 // does) and sets it on the given packets.
 func seedScopes(t *testing.T, scopes map[string]string) func(*DB) {
 	return func(db *DB) {
+		declared := make([]string, 0, len(scopes))
+		for _, name := range scopes {
+			declared = append(declared, name)
+		}
+		sampleScopeSupport(t, db, declared...)
 		if !db.hasScopeName() {
 			if _, err := db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT DEFAULT NULL`); err != nil {
 				t.Fatal(err)

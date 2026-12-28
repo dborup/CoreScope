@@ -179,6 +179,7 @@ const pathOf = (u) => new URL(u).pathname;
     await step(tag + 'a remove from the My Mesh card says Not saved and the card stays', async () => {
       await closeSearch(page);
       if (!vp.touch) await page.hover(cardSel(A.public_key));
+      if (vp.touch) await press(page, vp, cardSel(A.public_key) + ' .mm-compact-toggle');
       await press(page, vp, cardSel(A.public_key) + ' .mnc-remove', 20);
       await notice(page, tag, `1670-${vp.name}-remove-not-saved`);
       assert(await page.locator(cardSel(A.public_key)).count() === 1, tag + 'the card for A is still there');
@@ -230,6 +231,7 @@ const pathOf = (u) => new URL(u).pathname;
       await so.page.waitForSelector(cardSel(B.public_key), { timeout: 10000 });
       await closeSearch(so.page);
       if (!vp.touch) await so.page.hover(cardSel(A.public_key));
+      if (vp.touch) await press(so.page, vp, cardSel(A.public_key) + ' .mm-compact-toggle');
       await press(so.page, vp, cardSel(A.public_key) + ' .mnc-remove', 20);
       await so.page.waitForFunction((pk) => !MyNodes.has(pk), A.public_key, { timeout: 5000 });
       const local = await so.page.evaluate(() => JSON.parse(localStorage.getItem('meshcore-my-nodes')).map((n) => n.pubkey));

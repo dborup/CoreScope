@@ -98,6 +98,7 @@ var serverKeys = []string{
 	"timestamps",
 	"typeColors",
 	"webSocket",
+	"wire",
 	"wsReconnectMs",
 }
 

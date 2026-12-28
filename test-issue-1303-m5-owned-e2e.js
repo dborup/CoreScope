@@ -184,6 +184,10 @@ async function meterOf(page, k) {
 // M2) and the focus in it; Edit drops field= from the hash once used.
 const EDIT = '#node-antenna [data-testid="ac-edit"]';
 async function tapChip(page, field, touch) {
+  if (touch) {
+    const toggle = page.locator(cardSel(REAL) + ' .mm-compact-toggle');
+    if (await toggle.getAttribute('aria-expanded') === 'false') await tap(page, toggle, true);
+  }
   await tap(page, page.locator(cardSel(REAL) + ' .mnc-meter-chip[data-field="' + field + '"]'), touch);
   await page.waitForFunction((pk) => location.hash.indexOf('#/nodes/' + pk) === 0, REAL, { timeout: 15000 });
   await page.waitForFunction((sel) => !/[?&]field=/.test(location.hash) && !!document.querySelector(sel) &&
@@ -308,7 +312,7 @@ async function main() {
           const { page, errors } = await newPage(ctx);
           await openHome(page, true);
           eq(await gridOrder(page), ['Your nodes (3)', REAL.slice(0, 2), K(2).slice(0, 2), K(3).slice(0, 2),
-            'Nodes you watch (3)', K(4).slice(0, 2), K(5).slice(0, 2), K(6).slice(0, 2)], 'sections and card order');
+            'Nodes you watch (3)', K(4).slice(0, 2), K(5).slice(0, 2), K(6).slice(0, 2)], 'sections keep the saved My nodes order within each');
           eq(await page.$$eval('.my-node-card .mnc-owner', (bs) => bs.map((b) => b.closest('.my-node-card').getAttribute('data-key').slice(0, 2) + ' ' + b.textContent)),
             [REAL.slice(0, 2) + ' Owner · verified', K(2).slice(0, 2) + ' Owner · verified', K(3).slice(0, 2) + ' Owner · self-reported'], 'owner badges');
           eq(await meterOf(page, REAL), { label: 'Station details 2 of 6', now: '2', chips: ['height', 'hardware', 'battery', 'photo'] }, 'REAL meter');
@@ -323,9 +327,21 @@ async function main() {
           eq(rec.summary.length, 1, 'summary requests');
           eq(rec.health, 0, '/health requests');
           eq(rec.perNode, [], 'per-node requests');
+          if (vp.touch) {
+            // The new compact rows expose the existing meter after a tap.
+            for (const k of [K(2), REAL]) {
+              await tap(page, page.locator(cardSel(k) + ' .mm-compact-toggle'), true);
+              const chips = page.locator(cardSel(k) + ' .mnc-meter-chip');
+              assert(await chips.first().isVisible(), 'opened card keeps its meter chips');
+              const small = await chips.evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).filter((r) => r.height < 44 || r.width < 44).length);
+              eq(small, 0, 'chips under 44 px');
+            }
+          }
           // Targets, layout, text-only names.
-          const small = await page.$$eval('.mnc-meter-chip', (els) => els.map((e) => e.getBoundingClientRect()).filter((r) => r.height < 44 || r.width < 44).length);
-          eq(small, 0, 'chips under 44 px');
+          if (!vp.touch) {
+            const small = await page.$$eval('.mnc-meter-chip', (els) => els.map((e) => e.getBoundingClientRect()).filter((r) => r.height < 44 || r.width < 44).length);
+            eq(small, 0, 'chips under 44 px');
+          }
           const over = await page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
           assert(over <= 0, 'sideways scroll ' + over + ' px');
           eq(await page.locator(cardSel(REAL) + ' .mnc-name').innerText(), XSS_NODE, 'node name as text');
@@ -581,6 +597,7 @@ async function main() {
         const { page, errors } = await newPage(ctx);
         await openHome(page, true);
         for (const k of [REAL, K(2), K(3)]) {
+          await tap(page, page.locator(cardSel(k) + ' .mm-compact-toggle'), true);
           const m = await page.locator(cardSel(k)).evaluate((card) => {
             const n = card.querySelector('.mnc-name'), b = card.querySelector('.mnc-owner'), c = card.getBoundingClientRect();
             const nb = n.getBoundingClientRect(), bb = b.getBoundingClientRect();

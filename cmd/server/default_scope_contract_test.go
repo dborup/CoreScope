@@ -22,6 +22,7 @@ const (
 	defaultScopeContractConfirmedPK    = "a300000000000000000000000000000000000000000000000000000000000003"
 	defaultScopeContractWildcardPK     = "a400000000000000000000000000000000000000000000000000000000000004"
 	defaultScopeContractResurrectionPK = "a500000000000000000000000000000000000000000000000000000000000005"
+	defaultScopeContractLegacyEmptyPK  = "a600000000000000000000000000000000000000000000000000000000000006"
 )
 
 // defaultScopeContractFixturePubkeys lists every public key this file seeds
@@ -36,15 +37,16 @@ var defaultScopeContractFixturePubkeys = []string{
 	defaultScopeContractConfirmedPK,
 	defaultScopeContractWildcardPK,
 	defaultScopeContractResurrectionPK,
+	defaultScopeContractLegacyEmptyPK,
 }
 
 // setupDefaultScopeContractServer builds the standard test server, adds the
-// default_scope columns to its nodes table, and seeds four fixture nodes
-// covering every state the API contract must expose: unknown (null), packet
-// -inferred only, firmware-confirmed, and the "*" wildcard sentinel.
+// default_scope columns to its nodes table, and seeds the API value states:
+// absent (null), legacy unknown (empty), inferred, confirmed, and wildcard.
 func setupDefaultScopeContractServer(t *testing.T) (*Server, http.Handler) {
 	t.Helper()
 	srv, router := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#eu")
 
 	if _, err := srv.db.conn.Exec(`ALTER TABLE nodes ADD COLUMN default_scope TEXT`); err != nil {
 		t.Fatalf("alter nodes add default_scope: %v", err)
@@ -69,6 +71,7 @@ func setupDefaultScopeContractServer(t *testing.T) (*Server, http.Handler) {
 		}
 	}
 	seed(defaultScopeContractNullPK, "DefaultScopeNone", nil, nil)
+	seed(defaultScopeContractLegacyEmptyPK, "DefaultScopeLegacyUnknown", "", nil)
 	seed(defaultScopeContractInferredPK, "DefaultScopeInferred", "#eu", nil)
 	seed(defaultScopeContractConfirmedPK, "DefaultScopeConfirmed", "#dk", "2026-07-29T22:40:00Z")
 	seed(defaultScopeContractWildcardPK, "DefaultScopeWildcard", "*", "2026-07-29T22:40:00Z")
@@ -102,6 +105,10 @@ func TestGetNodes_DefaultScope_Unknown(t *testing.T) {
 	}
 	if pk, _ := n["public_key"].(string); pk != defaultScopeContractNullPK {
 		t.Errorf("public_key = %q, want full untruncated key %q", pk, defaultScopeContractNullPK)
+	}
+	legacy := nodeByPubkey(t, nodes, defaultScopeContractLegacyEmptyPK)
+	if got, present := legacy["default_scope"]; !present || got != "" {
+		t.Errorf("legacy default_scope = %#v (present=%v), want an empty string, not null", got, present)
 	}
 }
 
@@ -169,6 +176,7 @@ func TestGetNodeByPubkey_DefaultScope_FullKeyNoAmbiguity(t *testing.T) {
 		isString    bool
 	}{
 		{"unknown", defaultScopeContractNullPK, nil, nil, false},
+		{"legacy-empty", defaultScopeContractLegacyEmptyPK, "", nil, true},
 		{"inferred", defaultScopeContractInferredPK, "#eu", nil, true},
 		{"confirmed", defaultScopeContractConfirmedPK, "#dk", "2026-07-29T22:40:00Z", true},
 		{"wildcard", defaultScopeContractWildcardPK, "*", "2026-07-29T22:40:00Z", true},

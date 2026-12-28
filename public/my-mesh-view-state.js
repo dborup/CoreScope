@@ -8,7 +8,8 @@
  *   key      values                          default (omitted)
  *   view     overview | list                 the viewer's default view (overview)
  *   map      1 | 0                           the viewer's map default (closed)
- *   sort     attention | name | heard | score attention
+ *   sort     my-order | attention | name | heard | score my-order (List: attention)
+ *   find     node name or public key text    none
  *   node     a pubkey in My nodes            none
  *
  * Unknown values, and a node= that is not in My nodes, are dropped. The
@@ -28,8 +29,10 @@
 
 (function (root) {
   var VIEWS = ['overview', 'list'];
-  var SORTS = ['attention', 'name', 'heard', 'score'];
-  var DEFAULTS = { view: 'overview', map: false, sort: 'attention', node: '' };
+  var LIST_SORTS = ['attention', 'name', 'heard', 'score'];
+  var SORTS = ['my-order'].concat(LIST_SORTS);
+  var DEFAULTS = { view: 'overview', map: false, sort: 'my-order', node: '', find: '' };
+  var MAX_FIND = 100;
   // The cards drawn at a time; "Show more" draws the next page from data
   // already loaded (#1303 M2: paging is DOM only, never a request).
   var PAGE = 24;
@@ -51,6 +54,17 @@
   function flagOr(v, dflt) {
     var s = String(v == null ? '' : v).trim();
     return s === '1' ? true : s === '0' ? false : dflt;
+  }
+  function findText(v) {
+    // Drop a final high surrogate when the length limit splits a character.
+    return String(v == null ? '' : v).trim().slice(0, MAX_FIND).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+  }
+
+  function matches(entries, query) {
+    var needle = findText(query).toLowerCase();
+    return (entries || []).filter(function (e) {
+      return !needle || String(e.name || '').toLowerCase().includes(needle) || String(e.key || '').toLowerCase().includes(needle);
+    });
   }
   /** defaultsOf(defs) -> { view, map }: the viewer's valid defaults, else the built-ins. */
   function defaultsOf(defs) {
@@ -81,7 +95,8 @@
       view: pick(params.view, VIEWS, d.view),
       map: flagOr(params.map, d.map),
       sort: pick(params.sort, SORTS, DEFAULTS.sort),
-      node: node
+      node: node,
+      find: findText(params.find)
     };
   }
 
@@ -92,7 +107,7 @@
   function toParams(state, defs) {
     var d = defaultsOf(defs);
     var s = parse(state && {
-      view: state.view, sort: state.sort, node: state.node,
+      view: state.view, sort: state.sort, node: state.node, find: state.find,
       map: state.map ? '1' : '0'
     }, null, d);
     return {
@@ -100,6 +115,7 @@
       map: s.map === d.map ? '' : (s.map ? '1' : '0'),
       sort: s.sort === DEFAULTS.sort ? '' : s.sort,
       node: s.node,
+      find: s.find,
       watched: ''
     };
   }
@@ -124,6 +140,10 @@
     return (x < y ? -1 : x > y ? 1 : 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   }
 
+  // An omitted sort (or My order) keeps the List's original Attention
+  // default. Other explicit choices work in both views and stay in the URL.
+  function listSort(sort) { return pick(sort, LIST_SORTS, 'attention'); }
+
   /**
    * sorted(entries, sort, worst) -> a new array. entries are
    * MyMeshAttention.entryOf results; worst (optional) maps key -> the
@@ -134,11 +154,13 @@
    *     healthy, unknown. With nothing owned, that is severity alone;
    *   heard: newest status time first (never heard last);
    *   score: lowest observer score first (no score last);
-   *   name: A to Z.
+   *   name: A to Z;
+   *   my-order: preserve the input's saved My nodes order.
    */
   function sorted(entries, sort, worst) {
     var list = (Array.isArray(entries) ? entries : []).slice();
-    var s = pick(sort, SORTS, DEFAULTS.sort);
+    var s = pick(sort, SORTS, 'attention');
+    if (s === 'my-order') return list;
     var w = worst || {};
     var rank = function (e) { var r = SEVERITY_RANK[w[e.key]]; return r === undefined ? 3 : r; };
     var cmp;
@@ -175,6 +197,7 @@
 
   root.MyMeshViewState = {
     PAGE: PAGE,
+    MAX_FIND: MAX_FIND,
     DEFAULTS: DEFAULTS,
     VIEWS: VIEWS,
     SORTS: SORTS,
@@ -185,6 +208,9 @@
     toParams: toParams,
     fromHash: fromHash,
     hashWith: hashWith,
+    findText: findText,
+    matches: matches,
+    listSort: listSort,
     sorted: sorted,
     page: page
   };
