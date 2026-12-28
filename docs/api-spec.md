@@ -4079,6 +4079,77 @@ until a restart rebuilds the list, so a rebuilt list can differ there. A
 steady rhythm is not proof of anything: weather and ping bots are listed too. No query parameters; the region, area and time filters do not
 apply. `503` on a metadata error.
 
+**Senders that answer commands (#1804).** `replyRule`, `totals` and
+`senders` are added fields (on with the section; `automaticSenders.replyBots.enabled`
+turns only this part off). A sender answers commands when, within the last
+`windowDays` UTC days (today included), it sent at least `minMessages`
+readable messages, at least `minCommandShare` of them within `maxDelaySec`
+after a command from another sender in the same channel, and those commands
+came from at least `minAskers` different senders. A command is a message
+whose body (after a leading `@[name]`) starts with a command prefix and more
+(`/ping`), or whose first word is a command word and which has at most 4
+words (`test 1`), or, for one answering sender only, whose first word is the
+start of that sender's name in letters and digits (`harbourbot weather` and the
+sender `HARBOUR BOT`; `addressedByName`). A command is never an answer. An answer
+is timed from the newest command before it, never from the previous message,
+so two senders answering one command do not disturb each other. A message's
+time is its first stored observation; messages wait `limits.reorderDelay`
+(60 s) and are counted in time order, so an answer stored before its command
+still finds it.
+
+- **One row per exact sender name.** Group messages carry no sender key: a
+  renamed sender is a new row, and two nodes with one name are one (a person
+  who shares a name with an answering sender lowers its share). An entry
+  keyed by a sender name joins that name's row (`steadyEntryIds`).
+- **Unreadable channels** are only counted (`totals.unreadableMessages`):
+  without the key there is no sender and no text, so nothing can be found
+  there. Excluded channels (`rule.excludedHashes`) are not counted at all.
+- **Visibility.** Hidden and blacklisted names (as for `senders` above) are
+  dropped on every request; `listedMessages`, `listedAirtimeMs`,
+  `perDay[].listed` and `perHour` count the rows shown only. Asker names are
+  never sent, only their number.
+- **Wording.** A row says what was measured ("answers commands from 6
+  senders, median 10 s"), never what a sender is.
+- **Cost.** One tracker in the automatic-senders worker, rebuilt with it after
+  a restart. Per sender at most about 1.5 KB (`limits.maxSenders`, default
+  5,000, least recently heard evicted first; evicting one with
+  `minMessages` sets `coverageReduced`), per channel a ring of
+  `limits.maxCommandsPerChannel` possible commands (`limits.maxChannels`).
+
+```jsonc
+{
+  // ...the fields above, unchanged
+  "replyRule": { "enabled": true, "windowDays": 7, "maxDelaySec": 60, "minMessages": 10,
+                 "minCommandShare": 0.5, "minAskers": 4, "commandPrefixes": ["/", "!"],
+                 "commandWords": ["ping", "test", ...], "addressedByName": true },
+  "totals": {
+    "readableMessages": 8000, "unreadableMessages": 7500,
+    "listedMessages": 1400,      // rows shown only
+    "readableAirtimeMs": 4100000, "listedAirtimeMs": 900000, // one transmission each
+    "perDay": [ { "date": "2030-06-01", "listed": 210, "all": 1203 } ], // windowDays UTC days, oldest first
+    "perHour": [24 integers]     // messages of the rows shown, by UTC hour
+  },
+  "senders": [                   // most messages first
+    {
+      "name": string,
+      "answers": {               // only when the reply rule lists it
+        "askers": 16, "askersCapped": true,   // capped at limits.maxAskers: "16+"
+        "commandShare": 0.97, "medianSec": 10.2, "p90Sec": 24.5,
+        "histogram": [12 integers],           // answers per 5 s bucket up to maxDelaySec
+        "starts": [ { "command": "/ping", "count": 480 } ] // at most 5; "@name" = addressed by name
+      },
+      "steadyEntryIds": [string], // entries keyed by this sender name; omitted when none
+      "messages": 504, "airtimeMs": 289000,
+      "channels": [ { "hash": "7F", "name": "#ping", "messages": 504, "shareOfChannel": 0.24 } ], // at most 8
+      "perDay": [ { "date": "2030-06-01", "listed": 70, "all": 1203 } ], // listed: its own messages
+      "perHour": [24 integers],
+      "lastSeen": string,
+      "samplePackets": [string]   // newest hashes still stored, at most 20
+    }
+  ]
+}
+```
+
 ### Response `200`
 
 ```jsonc

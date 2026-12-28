@@ -748,6 +748,21 @@ Invalid values use the defaults. Restart the server after changing them.
 
 `rule` holds the detector's values (`rule.minPeriod`, `rule.maxPeriod`, `rule.burstGap`, `rule.jitterAbs`, `rule.jitterRel`, `rule.maxMissing`, `rule.minPulses`, `rule.historyLen`, `rule.minCoverage`, `rule.maxJitterFraction`, `rule.maxChance`, `rule.endAfterMissedPulses`, `rule.endAfterQuiet`) and `limits` the memory bounds (`limits.maxKeys`, `limits.stateTtl`, `limits.dedupHorizon`, `limits.maxDedupIds`, `limits.reorderDelay`, `limits.maxReorderBuffer`, `limits.settle`, `limits.maxPendingTx`, `limits.maxObsPerTx`, `limits.finalizedHorizon`, `limits.maxFinalizedIds`, `limits.queue`). The values in `config.example.json` are the defaults and were tested on real traffic; leave them unless you test again. Times are written like `"1m"`, `"15s"` or `"48h"`. When a limit cuts evidence, the answer says `coverageReduced`. An unusable value logs one warning and keeps its default. Restart the server after changing them.
 
+`automaticSenders.replyBots` (#1804) also finds senders that **answer commands**, in the same answer. It is on with the section; `replyBots.enabled: false` turns only this part off. A sender is listed when, within `windowDays`, it sent at least `minMessages` readable messages, at least `minCommandShare` of them within `maxDelay` after a command from another sender in the same channel, and those commands came from at least `minAskers` different senders. A row says what was measured, never what a sender is. Channels this site cannot read are only counted: nothing can be found there.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `replyBots.enabled` | `true` | Turns the reply part off when `false` (the section must be on). |
+| `replyBots.maxDelay` | `"60s"` | Longest time from a command to its answer, `"5s"` to `"10m"`. |
+| `replyBots.minMessages` | `10` | Messages a sender needs in the window. |
+| `replyBots.minCommandShare` | `0.5` | Share of its messages that must answer a command, 0 to 1. |
+| `replyBots.minAskers` | `4` | Different senders whose commands it must answer; at most `replyBots.limits.maxAskers`. |
+| `replyBots.commandPrefixes` | `["/", "!"]` | A first word that starts with one of these and has more after it is a command. At most 16, 1 to 4 bytes each. |
+| `replyBots.commandWords` | `["ping", "test", …]` | A first word from this list makes a message of at most 4 words a command. Compared lower-case; at most 256 words of up to 16 bytes. |
+| `replyBots.addressedByName` | `true` | A first word that is the start of the answering sender's name (`harbourbot weather` and `HARBOUR BOT`) is a command for that sender. |
+
+`replyBots.limits` bound the memory: `replyBots.limits.maxSenders` (`5000`, senders tracked, the least recently heard dropped first), `replyBots.limits.maxCommandsPerChannel` (`32`, possible commands kept per channel), `replyBots.limits.maxChannels` (`512`) and `replyBots.limits.maxAskers` (`16`, askers counted per sender, shown as 16+). A command is never an answer, and an answer is timed from the command, never from the previous message. These are server settings for analysis, not customizer settings. An unusable value logs one warning and keeps its default. Restart the server after changing them.
+
 ## Areas
 
 ```json

@@ -248,7 +248,8 @@ func TestAutomaticSendersResponseShape1645(t *testing.T) {
 		sort.Strings(ks)
 		return strings.Join(ks, ",")
 	}
-	if got := keys(raw.Top); got != "coverageFrom,coverageReduced,entries,generatedAt,rule,truncated,warmingUp" {
+	// #1804 added replyRule, senders and totals; the #1645 keys are unchanged
+	if got := keys(raw.Top); got != "coverageFrom,coverageReduced,entries,generatedAt,replyRule,rule,senders,totals,truncated,warmingUp" {
 		t.Errorf("top-level keys %s", got)
 	}
 	if got := keys(raw.Rule); got != "excludedHashes,maxChance,maxPeriodSec,minPeriodSec,minPulses" {
