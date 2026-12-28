@@ -153,7 +153,7 @@ async function clean(page, label, sel) {
         },
         arg: { pk: named.public_key, name: named.name },
       });
-      await page.waitForSelector('.mnc-name, .mm-row-name-text', { timeout: 20000 });
+      await page.waitForSelector('.mnc-name:visible, .mm-row-name-text:visible, .mm-compact-name:visible', { timeout: 20000 });
       const r = await clean(page, 'home');
       assert(r.text.includes(named.name), 'the saved node reads unturned: ' + named.name);
       assert(errors.length === 0, 'page errors: ' + errors.join('; '));

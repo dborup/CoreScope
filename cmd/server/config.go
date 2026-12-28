@@ -845,6 +845,7 @@ type RetentionConfig struct {
 	NodeDays     int `json:"nodeDays"`
 	ObserverDays int `json:"observerDays"`
 	PacketDays   int `json:"packetDays"`
+	ChannelDays  int `json:"channelDays"`
 	MetricsDays  int `json:"metricsDays"`
 }
 

@@ -527,8 +527,8 @@
     return C ? C.meterEl(doc, c.meter, c.key, { cls: 'mnc-meter' }) : null;
   }
 
-  // #1780: the repeater badges' one line under the header (NodeBadges,
-  // one request per page load for every card); hidden without any.
+  // #1780: the repeater badges' one line under the header. Home owns the
+  // shared load; drawing cards for search, sort or paging never starts it.
   function badgesSlot(doc, c, card) {
     var B = c.deps.badges;
     if (!B || c.role !== 'repeater') return;
@@ -536,7 +536,7 @@
     slot.hidden = true;
     slot.setAttribute('data-mnc-badges-slot', '');
     card.appendChild(slot);
-    B.fill(slot, c.key, 'line');
+    B.fill(slot, c.key, 'line', { cacheOnly: true });
   }
 
   function buildCard(doc, c) {
@@ -644,7 +644,11 @@
     var notice = null, more = null;
     // #1303 M3: the view the URL asks for, and whether the screen is wide
     // enough for the List (Q6); effectiveView combines the two.
-    var state = { view: opts.view === 'list' ? 'list' : 'overview' };
+    var state = deps.viewState.parse({ view: opts.view, sort: opts.sort, find: opts.find, node: opts.node });
+    // The List's deep link can open a card on a narrow screen. Overview
+    // disclosures otherwise stay local to this mount; the URL keeps the
+    // Overview filter and sort, not every card the reader opened.
+    var expandedCards = new Set(state.node ? [state.node] : []);
     var wide = !!opts.wide;
     var mode = function () { return deps.viewState.effectiveView(state, wide); };
     var listHost = opts.list || null;
@@ -669,8 +673,8 @@
     function listView() {
       if (!list) {
         list = root.MyMeshList.create({
-          doc: doc, host: listHost, deps: deps, sort: opts.sort, node: opts.node, hidden: hiddenCols,
-          on: { sort: on.sort, expand: on.expand },
+          doc: doc, host: listHost, deps: deps, sort: state.sort, node: state.node, hidden: hiddenCols,
+          on: { sort: setSort, expand: setExpanded },
           cardFor: function (key) { return cardFor(key); },
           afterCard: function (scope) {
             watchClip(scope);
@@ -699,7 +703,7 @@
           }
         });
       }
-      var skip = function (t) { return t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.node-badges-line') || t.closest('.mnc-evidence') || t.closest('.mnc-reach') || t.closest('.mnc-meter') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
+      var skip = function (t) { return t.closest('.mm-compact-toggle') || t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.node-badges-line') || t.closest('.mnc-evidence') || t.closest('.mnc-reach') || t.closest('.mnc-meter') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
       card.addEventListener('click', function (e) {
         var rm = e.target.closest('.mnc-remove');
         if (rm) { e.stopPropagation(); if (on.remove) on.remove(key); return; }
@@ -712,12 +716,30 @@
       card.addEventListener('keydown', function (e) {
         // #2027: a nested button's own Enter/Space must not be swallowed.
         if (skip(e.target)) return;
+        if (card.classList.contains('mm-is-compact')) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (on.open) on.open(key); }
       });
     }
 
     // The strip is built once and updated in place.
     var ov = null;
+    function setSort(s) {
+      state.sort = s;
+      if (on.sort) on.sort(s);
+      if (last && mode() === 'overview') drawCards(last);
+    }
+    function setFind(value) {
+      var next = deps.viewState.findText(value);
+      if (next === state.find) return;
+      state.find = next;
+      shown = deps.viewState.PAGE;
+      if (on.find) on.find(next);
+      if (last) drawCards(last);
+    }
+    function setExpanded(key) {
+      state.node = key;
+      if (on.expand) on.expand(key);
+    }
     function overviewDom() {
       var box = el(doc, 'div', 'mm-overview-inner');
       var p = el(doc, 'p', 'mm-strip');
@@ -725,8 +747,30 @@
       var counts = el(doc, 'span', 'mm-strip-counts');
       var heard = el(doc, 'span', 'mm-strip-heard');
       p.append(counts, heard);
-      box.appendChild(p);
-      return { box: box, counts: counts, heard: heard };
+      var controls = el(doc, 'div', 'mm-find-controls');
+      var findLabel = el(doc, 'label', 'mm-find-label', 'Find a node');
+      var find = el(doc, 'input');
+      find.id = 'myMeshFind';
+      find.type = 'search';
+      find.maxLength = deps.viewState.MAX_FIND;
+      find.value = state.find;
+      find.placeholder = 'Name or public key';
+      find.addEventListener('input', function (e) { if (!e.isComposing) setFind(find.value); });
+      find.addEventListener('compositionend', function () { setFind(find.value); });
+      findLabel.appendChild(find);
+      var sortLabel = el(doc, 'label', null, 'Sort by');
+      var sort = el(doc, 'select');
+      sort.id = 'myMeshSort';
+      [['my-order', 'My order'], ['attention', 'Attention'], ['name', 'Name'], ['heard', 'Last heard'], ['score', 'Score']].forEach(function (item) {
+        var option = el(doc, 'option', null, item[1]);
+        option.value = item[0];
+        sort.appendChild(option);
+      });
+      sort.addEventListener('change', function () { setSort(sort.value); });
+      sortLabel.appendChild(sort);
+      controls.append(findLabel, sortLabel);
+      box.append(p, controls);
+      return { box: box, counts: counts, heard: heard, controls: controls, find: find, sort: sort };
     }
 
     function drawOverview(model) {
@@ -737,6 +781,8 @@
       setText(ov.counts, A.stripParts(strip).join(' · '));
       setText(ov.heard, strip.lastHeardAt ? ' · last heard ' + deps.timeAgo(strip.lastHeardAt) : '');
       ov.heard.hidden = !strip.lastHeardAt;
+      ov.controls.hidden = m === 'list';
+      ov.sort.value = state.sort;
       if (toggle) {
         Array.prototype.forEach.call(toggle.children, function (b) {
           var pressed = String(b.getAttribute('data-view') === m);
@@ -757,6 +803,21 @@
       var have = cards.get(c.key);
       if (have && have.sig === c.sig) return have.el;
       var card = buildCard(doc, c.model);
+      var compact = btn(doc, 'mm-compact-toggle', '');
+      var compactText = el(doc, 'span', 'mm-compact-text');
+      compactText.append(el(doc, 'span', 'mm-compact-name', c.model.name),
+        el(doc, 'span', 'mm-compact-status', c.model.ev ? c.model.ev.text : 'No data yet'));
+      var caret = icon(doc, 'ph-caret-down');
+      caret.setAttribute('aria-hidden', 'true');
+      compact.append(compactText, caret);
+      compact.addEventListener('click', function () {
+        var key = c.key.toLowerCase();
+        if (expandedCards.has(key)) expandedCards.delete(key);
+        else expandedCards.add(key);
+        compactCard(card, c.key, true);
+        watchClip(card);
+      });
+      card.prepend(compact);
       wireCard(card, c.key);
       if (have) {
         // Keep the disclosures the user opened on the card being replaced.
@@ -767,15 +828,39 @@
         var newReach = card.querySelector('.mnc-reach');
         if (oldReach && newReach && oldReach.open) newReach.open = true;
         unwatchClip(have.el);
-        if (have.el.isConnected) have.el.replaceWith(card);
+        if (have.el.isConnected) {
+          var focusedToggle = doc.activeElement === have.el.firstElementChild;
+          if (focusedToggle) compactCard(card, c.key, true);
+          have.el.replaceWith(card);
+          if (focusedToggle) compact.focus({ preventScroll: true });
+        }
       }
       cards.set(c.key, { el: card, sig: c.sig, model: c.model });
       return card;
     }
+    function compactCard(card, key, narrow) {
+      var open = narrow && expandedCards.has(key.toLowerCase());
+      if (narrow !== card.classList.contains('mm-is-compact')) {
+        card.classList.toggle('mm-is-compact', narrow);
+        if (narrow) {
+          card.removeAttribute('role');
+          card.removeAttribute('tabindex');
+        } else {
+          card.setAttribute('role', 'button');
+          card.tabIndex = 0;
+        }
+      }
+      if (open !== card.classList.contains('mm-is-open')) card.classList.toggle('mm-is-open', open);
+      if (String(open) !== card.firstElementChild.getAttribute('aria-expanded')) card.firstElementChild.setAttribute('aria-expanded', String(open));
+    }
     // The List's expanded row: the same card element the grid draws.
     function cardFor(key) {
       if (!last) return null;
-      for (var i = 0; i < last.cards.length; i++) if (last.cards[i].key === key) return cardOf(last.cards[i]);
+      for (var i = 0; i < last.cards.length; i++) if (last.cards[i].key === key) {
+        var card = cardOf(last.cards[i]);
+        compactCard(card, key, false);
+        return card;
+      }
       return null;
     }
 
@@ -786,13 +871,18 @@
       grid.hidden = isList;
       // The strip widens with the table, so the two line up.
       overview.classList.toggle('is-list', isList);
-      if (isList) listView().render(model);
+      if (isList) {
+        listView().setSelection(state.sort, state.node);
+        listView().render(model);
+      }
       else drawCards(model);
     }
 
     // #1303 M5: the section titles above the first drawn card of each
     // section, kept and updated in place like the cards.
     var heads = {};
+    var noMatches = null;
+    var restorePage = true;
     function sectionHead(name, count) {
       var h = heads[name];
       if (!h) {
@@ -805,20 +895,53 @@
     }
 
     function drawCards(model) {
-      var page = deps.viewState.page(model.cards, shown);
+      var ordered = deps.viewState.sorted(deps.viewState.matches(model.entries, state.find), state.sort,
+        state.sort === 'attention' ? deps.attention.worstByKey(model.attention) : null);
+      var byKey = new Map(model.cards.map(function (c) { return [c.key, c]; }));
+      var sec = model.sections || {};
+      var filtered = ordered.map(function (e) { return byKey.get(e.key); });
+      var ownedCount = 0;
+      if (sec.split) {
+        var owned = [], watched = [];
+        filtered.forEach(function (c) { (c.model.section === 'owned' ? owned : watched).push(c); });
+        ownedCount = owned.length;
+        filtered = owned.concat(watched);
+      }
+      if (restorePage && !wide) {
+        restorePage = false;
+        var index = state.node ? filtered.findIndex(function (c) { return c.key.toLowerCase() === state.node.toLowerCase(); }) : -1;
+        if (index >= shown) shown = (Math.floor(index / deps.viewState.PAGE) + 1) * deps.viewState.PAGE;
+      }
+      var page = deps.viewState.page(filtered, shown);
       var want = [];
       var keep = new Set();
-      var sec = model.sections || {};
       var headsWanted = {};
       page.visible.forEach(function (c) {
         keep.add(c.key);
         var name = sec.split ? c.model.section : null;
         if (name && !headsWanted[name]) {
           headsWanted[name] = true;
-          want.push(sectionHead(name, sec[name]));
+          want.push(sectionHead(name, name === 'owned' ? ownedCount : filtered.length - ownedCount));
         }
-        want.push(cardOf(c));
+        var card = cardOf(c);
+        compactCard(card, c.key, !wide);
+        want.push(card);
       });
+      if (state.find && !filtered.length) {
+        if (!noMatches) {
+          noMatches = el(doc, 'div', 'mm-no-matches');
+          var text = el(doc, 'span', null, 'No matching nodes.');
+          text.setAttribute('role', 'status');
+          var reset = btn(doc, 'btn btn-secondary', 'Show all nodes');
+          reset.addEventListener('click', function () {
+            ov.find.value = '';
+            ov.find.focus({ preventScroll: true });
+            setFind('');
+          });
+          noMatches.append(text, reset);
+        }
+        want.push(noMatches);
+      } else if (noMatches) noMatches.remove();
       Object.keys(heads).forEach(function (name) { if (!headsWanted[name] && heads[name].isConnected) heads[name].remove(); });
       // Every drawn card is (re)checked after this render's layout, the
       // reused ones too: a name can clip later without its line resizing.
@@ -944,6 +1067,10 @@
       /** render(model): model from buildModel. */
       render: function (model) {
         last = model;
+        if (expandedCards.size) {
+          var keys = new Set(model.entries.map(function (entry) { return entry.key.toLowerCase(); }));
+          expandedCards.forEach(function (key) { if (!keys.has(key)) expandedCards.delete(key); });
+        }
         // A new render's cards wait for ITS scores and placements: a card
         // built now must not be filled (and marked done) from the previous
         // render's answers, which may not know it (review F1).
@@ -957,6 +1084,7 @@
         last = model;
         drawOverview(model);
         if (mode() === 'list') listView().render(model);
+        else if (state.sort === 'attention' || state.sort === 'score') drawCards(model);
       },
       /** #1303 M3: the toggle (and home.js) switch the view. */
       setView: function (v) {
@@ -976,6 +1104,7 @@
         w = !!w;
         if (wide === w) return;
         wide = w;
+        if (!wide && state.node) expandedCards.add(state.node.toLowerCase());
         if (last) drawAll(last);
       },
       mode: function () { return mode(); },

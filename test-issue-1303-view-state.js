@@ -30,14 +30,14 @@ function test(name, fn) {
 }
 
 const K = c => c.repeat(64);
-const DEFAULT = { view: 'overview', map: false, sort: 'attention', node: '' };
+const DEFAULT = { view: 'overview', map: false, sort: 'my-order', node: '', find: '' };
 
 console.log('\n=== #1303 M2: my-mesh-view-state.js ===');
 
 test('a plain #/home is the default state and writes nothing', () => {
   eq(V.fromHash('#/home'), DEFAULT);
   assert.strictEqual(V.hashWith('#/home', DEFAULT), '#/home');
-  eq(V.toParams(DEFAULT), { view: '', map: '', sort: '', node: '', watched: '' });
+  eq(V.toParams(DEFAULT), { view: '', map: '', sort: '', node: '', find: '', watched: '' });
 });
 
 test('an old link\'s watched=1 is ignored and removed on the next write (owner decision 2026-12-16)', () => {
@@ -46,7 +46,7 @@ test('an old link\'s watched=1 is ignored and removed on the next write (owner d
 });
 
 test('round trip of every key', () => {
-  const s = { view: 'list', map: true, sort: 'heard', node: K('a') };
+  const s = Object.assign({}, DEFAULT, { view: 'list', map: true, sort: 'heard', node: K('a') });
   const h = V.hashWith('#/home', s);
   assert.strictEqual(h, '#/home?view=list&map=1&sort=heard&node=' + K('a'));
   eq(V.fromHash(h, [K('a')]), s);
@@ -57,7 +57,7 @@ test('unknown values are dropped to the default', () => {
   eq(V.fromHash('#/home?view=grid&map=yes&sort=random&watched=true&node=xyz'), DEFAULT);
   eq(V.fromHash('#/home?view=LIST&sort=Name'), Object.assign({}, DEFAULT, { view: 'list', sort: 'name' }), 'case-folded');
   eq(V.parse(null), DEFAULT);
-  eq(V.toParams(null), { view: '', map: '', sort: '', node: '', watched: '' });
+  eq(V.toParams(null), { view: '', map: '', sort: '', node: '', find: '', watched: '' });
 });
 
 test('node= must be a pubkey in My nodes when the list is given', () => {
@@ -89,6 +89,44 @@ const list = [
   E(K('5'), 'echo', null, null, null),
 ];
 const names = l => l.map(e => e.name);
+
+test('#1763: the Overview filter round-trips independently of area, view and sort', () => {
+  const h = V.hashWith('#/home?postnr=8000&other=x', { sort: 'name', find: '  Sø & Hill ' });
+  assert.strictEqual(V.fromHash(h).find, 'Sø & Hill');
+  assert.strictEqual(V.fromHash(h).sort, 'name');
+  assert.strictEqual(ctx.HomeArea.hashCode(h), '8000');
+  assert.ok(h.includes('other=x'));
+  assert.ok(!V.hashWith(h, Object.assign({}, V.fromHash(h), { find: '' })).includes('find='));
+  assert.strictEqual(V.parse({ find: 'x'.repeat(200) }).find.length, 100);
+});
+
+test('#1763: Overview starts in My order; explicit Attention survives reload and view changes', () => {
+  assert.strictEqual(V.fromHash('#/home').sort, 'my-order');
+  assert.strictEqual(V.toParams({ view: 'overview', sort: 'my-order' }).sort, '');
+  const attention = V.hashWith('#/home', { view: 'overview', sort: 'attention' });
+  assert.strictEqual(attention, '#/home?sort=attention');
+  const listLink = V.hashWith(attention, Object.assign(V.fromHash(attention), { view: 'list' }));
+  assert.strictEqual(V.fromHash(listLink).sort, 'attention');
+  assert.strictEqual(V.listSort(V.fromHash('#/home?view=list').sort), 'attention', 'List defaults to Attention');
+  assert.strictEqual(V.listSort('heard'), 'heard', 'List still accepts an explicit sort');
+});
+
+test('#1763: a filter matches displayed names and keys, case-insensitively and before paging', () => {
+  const entries = list.concat(Array.from({ length: 60 }, (_, i) => E('extra-' + i, 'Repeater ' + i)));
+  eq(names(V.matches(entries, ' ALP ')), ['Alpha']);
+  eq(names(V.matches(entries, K('2').slice(0, 7))), ['Alpha']);
+  eq(names(V.matches(entries, 'Repeater 59')), ['Repeater 59']);
+  eq(names(V.matches(entries, '<img>')), []);
+  eq(names(V.matches(entries, ' ')), names(entries));
+  assert.strictEqual(entries.length, 65);
+});
+
+test('#1763: My order keeps the saved order through filtering', () => {
+  const filtered = V.matches(list, 'a');
+  const ordered = V.sorted(filtered, 'my-order', { [K('4')]: 'high' });
+  eq(names(ordered), ['delta', 'Alpha', 'charlie', 'bravo']);
+  assert.notStrictEqual(ordered, filtered, 'return a copy as for the other sorts');
+});
 
 test('sort: name A to Z, case-insensitive', () => {
   eq(names(V.sorted(list, 'name')), ['Alpha', 'bravo', 'charlie', 'delta', 'echo']);

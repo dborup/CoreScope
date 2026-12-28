@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
 	"strings"
 
 	"github.com/gorilla/mux"
+	"github.com/meshcore-analyzer/regions"
 	"github.com/meshcore-analyzer/scopeguide"
 )
 
@@ -185,15 +187,15 @@ func (db *DB) nodeScopeSelect(sc *nodeScopeScan) (cols, from string, args []inte
 }
 
 // row types a scanned row at the boundary.
-func (sc *nodeScopeScan) row() nodeScopeRow {
+func (sc *nodeScopeScan) row(support *regions.ScopeSupport) nodeScopeRow {
 	var row nodeScopeRow
 	row.Role = sc.role.String
 	if sc.lat.Valid && sc.lon.Valid && isValidNodePosition(sc.lat.Float64, sc.lon.Float64) {
 		row.Lat, row.Lon, row.HasPosition = sc.lat.Float64, sc.lon.Float64, true
 	}
-	row.DefaultScope = sc.def.String
+	row.DefaultScope = support.OwnLabel(sc.def.String, sc.defAt.String)
 	row.DefaultConfirmedAt = sc.defAt.String
-	row.Advert = nodeFloodAdvert{Seen: sc.advID.Valid, Scoped: sc.advScope.Valid, Scope: sc.advScope.String, At: sc.advAt.String}
+	row.Advert = nodeFloodAdvert{Seen: sc.advID.Valid, Scoped: sc.advScope.Valid, Scope: support.Label(sc.advScope.String), At: sc.advAt.String}
 	row.List, row.ListKnown = sc.list.String, sc.list.Valid
 	row.ListAt = sc.listAt.String
 	return row
@@ -202,6 +204,7 @@ func (sc *nodeScopeScan) row() nodeScopeRow {
 // nodeScopeRow reads one node's row by primary key, with its newest flood
 // advert, typed at the boundary. ok is false when there is no such node.
 func (db *DB) nodeScopeRow(pubkey string) (row nodeScopeRow, name string, ok bool, err error) {
+	support := db.scopeSupportSnapshot(context.Background())
 	var sc nodeScopeScan
 	cols, from, args := db.nodeScopeSelect(&sc)
 	err = db.conn.QueryRow("SELECT "+cols+" FROM "+from+" WHERE n.public_key = ?", pubkey).Scan(args...)
@@ -211,7 +214,7 @@ func (db *DB) nodeScopeRow(pubkey string) (row nodeScopeRow, name string, ok boo
 	if err != nil {
 		return row, "", false, err
 	}
-	return sc.row(), sc.name.String, true, nil
+	return sc.row(support), sc.name.String, true, nil
 }
 
 // nodeScopeVerdict is the pure check of one node row: the DAGI postnummer

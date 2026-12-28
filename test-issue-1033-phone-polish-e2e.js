@@ -204,6 +204,7 @@ async function waitHomeReady(page) {
 // Opens Full health and waits until its metric boxes are laid out with the
 // final fonts. loadHealth writes the whole grid in one innerHTML.
 async function openHealth(page, how) {
+  if (how === 'tap') await page.locator('.mm-compact-toggle').first().tap({ timeout: 15000 });
   await page.locator('.mnc-btn[data-action="health"]').first()[how]({ timeout: 15000 });
   await page.waitForSelector('#homeHealth .health-metric', { state: 'visible', timeout: 15000 });
   await page.evaluate(() => document.fonts.ready.then(() => {}));

@@ -1317,7 +1317,7 @@
     // is one row of pills, not the whole list. The side pane is as narrow
     // on a wide screen, so it always folds.
     const narrow = !!inPane || !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
-    window.NodeBadges.fill(slot, n.public_key, narrow ? 'fold' : 'list', badgesOpen);
+    window.NodeBadges.fill(slot, n.public_key, narrow ? 'fold' : 'list', { reopen: badgesOpen });
   }
 
   /**
