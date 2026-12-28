@@ -976,7 +976,12 @@
   window.MC_OPERATOR_DISPLAY = null;
 
   // ─── Fetch server overrides ───
-  window.MeshConfigReady = fetch('/api/config/client').then(function (r) { return r.json(); }).then(function (cfg) {
+  window.MeshConfigReady = fetch('/api/config/client').then(function (r) {
+    // An error answer with a JSON body is not a config: keep the defaults,
+    // as after a failed request (#1844).
+    if (r.ok === false) throw new Error('config/client: HTTP ' + r.status);
+    return r.json();
+  }).then(function (cfg) {
     var ep = cfg.estimatedPositions;
     estimatedPositionsEnabled = !ep || ep.enabled !== false;
     observerPlacementEnabled = ep && typeof ep.observers === 'boolean' ? ep.observers : estimatedPositionsEnabled;

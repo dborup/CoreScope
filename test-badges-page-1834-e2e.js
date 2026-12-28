@@ -30,7 +30,8 @@
  *      filtered by it;
  *   5. nothing to show, badges off (404) and a failed request with Try
  *      again (two requests in all, then the cards); no page error;
- *   6. the area page (Analytics › Areas (DAGI)) links to the area's badges.
+ *   6. the area page (Analytics › Areas (DAGI)) links to the area's badges
+ *      (#1844: area=kommune:0630, test-badges-area-1844-e2e.js has the rest).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-badges-page-1834-e2e.js
  * Screenshots go to $SHOT_DIR when set.
@@ -387,9 +388,11 @@ async function step(name, fn) {
       await page.waitForSelector('.analytics-dagi-badges-link', { timeout: 20000 });
       assert.strictEqual(await page.locator('.analytics-dagi-badges-link').textContent(), 'Badges in this area →');
       await tap('.analytics-dagi-badges-link');
-      await page.waitForFunction(() => location.hash === '#/tools/badges?q=Vejle', null, { timeout: 5000 });
+      // #1844: exactly the area, by its layer param and code (not a search).
+      await page.waitForFunction(() => location.hash === '#/tools/badges?area=kommune:0630', null, { timeout: 5000 });
       await page.waitForSelector('.badges-card:not([hidden])', { timeout: 15000 });
-      assert.strictEqual(await page.inputValue('#badges-search'), 'Vejle');
+      assert.strictEqual(await page.inputValue('#badges-search'), '');
+      assert.strictEqual(await page.locator('.badges-area-text').textContent(), 'Area: Vejle');
       assert.deepStrictEqual(await shownKeys(page), ORDER.filter((k) => [A, D].includes(k)));
       assert.deepStrictEqual(errors, []);
     } finally { await ctx.close(); }

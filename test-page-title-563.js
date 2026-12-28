@@ -117,14 +117,38 @@ test('before any route is known the bare instance name is shown', () => {
   assert.strictEqual(doc.title, 'Solo');
 });
 
-test('every registered page name has a label', () => {
-  ['home','packets','packet-detail','map','live','channels','nodes','node-analytics','node-reach','node-telemetry',
-   'observers','observer-detail','analytics','perf','tools-landing','traces','path-inspector',
-   'observer-neighbors-tool','new-nodes-tool','node-changes-tool','network-digest-tool',
-   'position-gaps-tool','gps-sanity-tool','compare','audio-lab','privacy','ping-scores',
-   'reach-rank','rx-coverage','regions'].forEach(p => {
-    assert.ok(PT.ROUTE_LABELS[p], 'missing label for ' + p);
+// #1843: every page the app registers (registerPage in any public/*.js,
+// read from the files themselves, so a new page cannot be missed) has a
+// title of its own: never the "Not found" fallback, and no two pages share
+// one.
+test('every page registered in the app has a title of its own (#1843)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const dir = path.join(__dirname, 'public');
+  const names = new Set();
+  fs.readdirSync(dir).filter((f) => f.endsWith('.js')).forEach((f) => {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    for (const m of src.matchAll(/\bregisterPage\(\s*(['"])([^'"]+)\1/g)) names.add(m[2]);
   });
+  assert.ok(names.size >= 30, 'found ' + names.size + ' registered pages');
+  ['home', 'tools-landing', 'badges-tool', 'antenna-claims-tool', 'wire', 'account'].forEach((p) => assert.ok(names.has(p), 'the scan finds ' + p));
+  const missing = [...names].filter((p) => !Object.prototype.hasOwnProperty.call(PT.ROUTE_LABELS, p) || !PT.ROUTE_LABELS[p]);
+  assert.deepStrictEqual(missing, [], 'pages without a title');
+  const seen = new Map();
+  names.forEach((p) => {
+    const label = PT.ROUTE_LABELS[p];
+    assert.notStrictEqual(label, 'Not found', p);
+    assert.ok(!seen.has(label), p + ' shares the title "' + label + '" with ' + seen.get(label));
+    seen.set(label, p);
+  });
+});
+
+test('#1843: the Badges page is "Badges" in the tab', () => {
+  const { doc, t } = make('Mesh');
+  t.setRoute('badges-tool');
+  assert.strictEqual(doc.title, 'Badges · Mesh');
+  t.setRoute('antenna-claims-tool');
+  assert.strictEqual(doc.title, 'Antenna Height Claims · Mesh');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

@@ -10249,6 +10249,16 @@ a.node-badge { min-height: 24px; }
 .badges-how > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--link-color); }
 .badges-how > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .badges-how-list { margin: 4px 0 0; max-width: 72ch; }
+/* #1844: the chosen area (area=<param>:<code>): its name and a 44 px
+   button that removes it; an area without a badge says so. */
+.badges-area { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; min-width: 0; }
+.badges-area[hidden], .badges-area-none[hidden] { display: none; }
+.badges-area-text { margin: 0; font-size: 14px; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.badges-area-clear { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); cursor: pointer; }
+.badges-area-clear .ph-icon { width: 16px; height: 16px; }
+.badges-area-clear:hover { border-color: var(--accent); }
+.badges-area-clear:focus-visible, .badges-area-all:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-area-all { min-height: 44px; }
 .badges-how-list dt { font-weight: 600; color: var(--text); margin-top: 8px; }
 .badges-how-list dd { margin: 2px 0 0; color: var(--text-muted); }
 
