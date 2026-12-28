@@ -104,11 +104,29 @@
 
   // The margin classes of M0 §3.5 (owner decision 7), in dB, best first.
   // Their colours are the CSS variables; the customizer gets them in M4.
+  // #1833: words says what the class means for a link, beside its range.
   var CLASSES = [
-    { id: 'good', min: 10, label: 'Good', range: '≥ 10 dB', cssVar: '--reach-good' },
-    { id: 'marginal', min: 3, label: 'Marginal', range: '3–10 dB', cssVar: '--reach-marginal' },
-    { id: 'weak', min: 0, label: 'Weak', range: '0–3 dB', cssVar: '--reach-weak' }
+    { id: 'good', min: 10, label: 'Good', words: 'should work well', range: '≥ 10 dB', cssVar: '--reach-good' },
+    { id: 'marginal', min: 3, label: 'Marginal', words: 'may drop out at times', range: '3–10 dB', cssVar: '--reach-marginal' },
+    { id: 'weak', min: 0, label: 'Weak', words: 'may only work now and then', range: '0–3 dB', cssVar: '--reach-weak' }
   ];
+  // #1833 — the panel shows the antenna height, the radius and Calculate;
+  // these fields fold out under Advanced (counted in this order; the panel
+  // shows the instant budget first, then the receiver and the model).
+  var ADVANCED_FIELDS = ['rx', 'model', 'power', 'txGain', 'rxGain', 'loss', 'sens', 'env'];
+  // Each field's "i": one or two short sentences in plain English.
+  var HELP = {
+    tx: 'How high the radio\'s antenna is above the ground. Higher usually reaches further.',
+    radius: 'How far from the radio the reach is calculated. A larger radius takes longer.',
+    rx: 'How high the other radio\'s antenna is above the ground, for example 2 m for a radio held in the hand.',
+    model: 'How the loss over hills and other terrain is calculated. Delta-Bullington is the newer, recommended method.',
+    power: 'How strong a signal the radio sends, as set on the radio.',
+    txGain: 'How much the radio\'s antenna adds to the signal, from its data sheet. A simple whip antenna is about 2 to 3 dBi.',
+    rxGain: 'How much the other radio\'s antenna adds to the signal. A simple whip antenna is about 2 to 3 dBi.',
+    loss: 'What the cable and plugs between the radio and its antenna take from the signal. A short cable is close to 0 dB.',
+    sens: 'How weak a signal the receiver can still hear. -125 dBm suits most places. With a lot of radio noise, try -120.',
+    env: 'What houses, trees and other things on the way take from the signal.'
+  };
   // #1017 M4 — the directional antenna's horizontal pattern, A(φ) =
   // −min(12·(φ/θ3dB)², Am) dB relative to boresight, and the beamwidth a
   // yagi or panel without a stated one is modelled with. Operator constants
@@ -311,6 +329,27 @@
       out[f] = st && typeof st[f] === 'number' ? st[f] : r;
     });
     return out;
+  }
+
+  /* startValues (#1833) are the advanced values a panel starts with: the
+   * operator's receiver height, the default model and the budget of radio
+   * (the operator's, the viewer's environment loss, the owner's values
+   * when they are used: create's radio()). */
+  function startValues(cfg, model, radio) {
+    var out = budgetValues(null, radio);
+    out.rx = cfg && finiteNum(cfg.rxHeightM) ? cfg.rxHeightM : null;
+    out.model = model;
+    return out;
+  }
+
+  /* advancedChanged (#1833) lists the advanced fields whose value in st
+   * differs from start, in ADVANCED_FIELDS order. A value set back to its
+   * start is no change. */
+  function advancedChanged(st, start) {
+    return ADVANCED_FIELDS.filter(function (f) {
+      if (f === 'model') return !!(st && st.model) && st.model !== start.model;
+      return !!st && typeof st[f] === 'number' && st[f] !== start[f];
+    });
   }
 
   /* marginClass is the class of a margin in dB; a boundary belongs to the
@@ -958,21 +997,46 @@
 
     // ── Panel ──
 
-    function field(parent, f, label, unit, kind, testid) {
-      var row = el('label', 'reach-field');
-      row.appendChild(el('span', 'reach-field-label', label));
-      var input = el('input', 'reach-input');
-      var b = BOUNDS[f];
-      input.type = kind;
-      input.min = String(f === 'radius' ? 1 : b[0]);
-      input.max = String(f === 'radius' ? (cfg.maxRadiusKm || b[1]) : b[1]);
-      input.step = kind === 'range' ? '1' : '0.5';
-      input.setAttribute('data-testid', testid);
-      input.setAttribute('aria-label', label + (unit ? ' (' + unit + ')' : ''));
-      row.appendChild(input);
+    /* field adds a row: the label, the value, the control (kind: number,
+     * range or select) and its "i" (#1833: a button that shows help, the
+     * field's HELP text, under the row). f names it in ui. */
+    function field(parent, f, label, unit, kind, testid, help) {
+      var row = el('div', 'reach-field');
+      var lab = el('label', 'reach-field-label', label);
+      lab.setAttribute('for', testid);
+      row.appendChild(lab);
+      var tip = el('button', 'reach-help');
+      tip.type = 'button';
+      tip.setAttribute('data-testid', testid + '-help');
+      tip.setAttribute('aria-label', 'About ' + label);
+      tip.setAttribute('aria-expanded', 'false');
+      tip.setAttribute('aria-controls', testid + '-help-text');
+      tip.appendChild(el('span', 'reach-help-mark', 'i')).setAttribute('aria-hidden', 'true');
       var out = el('span', 'reach-field-value');
       out.setAttribute('data-testid', testid + '-value');
       row.appendChild(out);
+      var input = el(kind === 'select' ? 'select' : 'input', 'reach-input');
+      if (kind !== 'select') {
+        var b = BOUNDS[f];
+        input.type = kind;
+        input.min = String(f === 'radius' ? 1 : b[0]);
+        input.max = String(f === 'radius' ? (cfg.maxRadiusKm || b[1]) : b[1]);
+        input.step = kind === 'range' ? '1' : '0.5';
+      }
+      input.setAttribute('id', testid);
+      input.setAttribute('data-testid', testid);
+      input.setAttribute('aria-label', label + (unit ? ' (' + unit + ')' : ''));
+      row.appendChild(input);
+      row.appendChild(tip); // after the control: the tab order follows the row
+      var text = el('p', 'reach-help-text', help);
+      text.setAttribute('id', testid + '-help-text');
+      text.setAttribute('data-testid', testid + '-help-text');
+      text.hidden = true;
+      row.appendChild(text);
+      tip.addEventListener('click', function () {
+        text.hidden = !text.hidden;
+        tip.setAttribute('aria-expanded', text.hidden ? 'false' : 'true');
+      });
       parent.appendChild(row);
       ui[f] = input;
       ui[f + 'Out'] = out;
@@ -1012,7 +1076,7 @@
         var sw = el('span', 'reach-swatch reach-swatch-' + c.id);
         sw.setAttribute('aria-hidden', 'true');
         row.appendChild(sw);
-        row.appendChild(el('span', 'reach-legend-label', c.label + ' ' + c.range));
+        row.appendChild(el('span', 'reach-legend-label', c.label + ' — ' + c.words + ' (' + c.range + ')'));
         var pct = el('span', 'reach-legend-pct');
         pct.setAttribute('data-testid', 'reach-share-' + c.id);
         row.appendChild(pct);
@@ -1025,18 +1089,31 @@
       var geo = el('fieldset', 'reach-group');
       ui.geoLegend = el('legend', null, 'Geometry');
       geo.appendChild(ui.geoLegend);
-      field(geo, 'tx', 'Antenna height', 'm', 'number', 'reach-tx');
-      field(geo, 'rx', 'Receiver height', 'm', 'number', 'reach-rx');
-      field(geo, 'radius', 'Radius', 'km', 'number', 'reach-radius');
+      // #1833: the simple view, antenna height, radius and Calculate; the
+      // other fields fold out under Advanced below.
+      field(geo, 'tx', 'Antenna height', 'm', 'number', 'reach-tx', HELP.tx);
+      field(geo, 'radius', 'Radius', 'km', 'number', 'reach-radius', HELP.radius);
+      ui.adv = el('details', 'reach-advanced');
+      ui.adv.setAttribute('data-testid', 'reach-advanced');
+      ui.adv.open = false; // closed, also for a link with its own values
+      ui.advSummary = el('summary', 'reach-advanced-summary', 'Advanced');
+      ui.advSummary.setAttribute('data-testid', 'reach-advanced-summary');
+      ui.advCount = el('span', 'reach-advanced-count');
+      ui.advCount.setAttribute('data-testid', 'reach-advanced-count');
+      ui.advSummary.appendChild(ui.advCount);
+      ui.adv.appendChild(ui.advSummary);
+      var advGeo = el('fieldset', 'reach-group');
+      ui.advGeoLegend = el('legend', null, 'Receiver and model');
+      advGeo.appendChild(ui.advGeoLegend);
+      field(advGeo, 'rx', 'Receiver height', 'm', 'number', 'reach-rx', HELP.rx);
       REQUEST_FIELDS.forEach(function (f) {
         ui[f].addEventListener('input', onGeometryInput);
         ui[f].addEventListener('keydown', onGeometryKey);
         ui[f].setAttribute('enterkeyhint', 'go'); // a phone's keyboard shows Go; Enter calculates
       });
-      var mrow = el('label', 'reach-field');
-      mrow.appendChild(el('span', 'reach-field-label', 'Model'));
-      ui.modelSelect = el('select', 'reach-input reach-model-select');
-      ui.modelSelect.setAttribute('data-testid', 'reach-model-select');
+      // modelSelect, not model: ui.model is the model's description line.
+      field(advGeo, 'modelSelect', 'Model', '', 'select', 'reach-model-select', HELP.model);
+      ui.modelSelect.classList.add('reach-model-select');
       ui.modelSelect.setAttribute('aria-label', 'Propagation model');
       offeredModels().forEach(function (m) {
         var o = el('option', null, MODELS[m]);
@@ -1044,8 +1121,6 @@
         ui.modelSelect.appendChild(o);
       });
       ui.modelSelect.addEventListener('change', onModelChange);
-      mrow.appendChild(ui.modelSelect);
-      geo.appendChild(mrow);
       ui.freqUsed = el('p', 'reach-freq-used');
       ui.freqUsed.setAttribute('data-testid', 'reach-freq-used');
       geo.appendChild(ui.freqUsed);
@@ -1066,12 +1141,12 @@
 
       var bud = el('fieldset', 'reach-group');
       bud.appendChild(el('legend', null, 'Link budget — instant'));
-      field(bud, 'power', 'TX power', 'dBm', 'range', 'reach-power');
-      field(bud, 'txGain', 'TX antenna gain', 'dBi', 'range', 'reach-txgain');
-      field(bud, 'rxGain', 'RX antenna gain', 'dBi', 'range', 'reach-rxgain');
-      field(bud, 'loss', 'Cable loss', 'dB', 'range', 'reach-loss');
-      field(bud, 'sens', 'Sensitivity', 'dBm', 'range', 'reach-sens');
-      field(bud, 'env', 'Environment loss', 'dB', 'range', 'reach-env');
+      field(bud, 'power', 'TX power', 'dBm', 'range', 'reach-power', HELP.power);
+      field(bud, 'txGain', 'TX antenna gain', 'dBi', 'range', 'reach-txgain', HELP.txGain);
+      field(bud, 'rxGain', 'RX antenna gain', 'dBi', 'range', 'reach-rxgain', HELP.rxGain);
+      field(bud, 'loss', 'Cable loss', 'dB', 'range', 'reach-loss', HELP.loss);
+      field(bud, 'sens', 'Sensitivity', 'dBm', 'range', 'reach-sens', HELP.sens);
+      field(bud, 'env', 'Environment loss', 'dB', 'range', 'reach-env', HELP.env);
       var envHint = el('p', 'reach-field-hint', 'Buildings, trees and other clutter the terrain model does not include. ');
       envHint.setAttribute('data-testid', 'reach-env-hint');
       ui.envReset = el('button', 'reach-env-reset', 'Reset');
@@ -1083,6 +1158,7 @@
       BUDGET_FIELDS.forEach(function (f) { ui[f].addEventListener('input', onBudgetInput); });
       BUDGET_FIELDS.forEach(function (f) { guardRangeTouch(ui[f], f); });
       // #1017 M4: the owner's station, shown only when the response has one.
+      // #1833: outside Advanced, so a phone sees whose values are in use.
       ui.owner = el('div', 'reach-owner');
       ui.owner.setAttribute('data-testid', 'reach-owner');
       ui.owner.hidden = true;
@@ -1102,11 +1178,20 @@
       ui.direction = el('p', 'reach-field-hint');
       ui.direction.setAttribute('data-testid', 'reach-direction');
       ui.owner.appendChild(ui.direction);
-      bud.appendChild(ui.owner);
+      panel.appendChild(ui.owner);
       ui.budget = el('p', 'reach-budget');
       ui.budget.setAttribute('data-testid', 'reach-budget');
       bud.appendChild(ui.budget);
-      panel.appendChild(bud);
+      // The instant budget first; the receiver and the model need Calculate.
+      ui.adv.appendChild(bud);
+      ui.adv.appendChild(advGeo);
+      // #1833: one button back to the values the panel starts with.
+      ui.advReset = el('button', 'reach-advanced-reset', 'Reset advanced settings');
+      ui.advReset.type = 'button';
+      ui.advReset.setAttribute('data-testid', 'reach-advanced-reset');
+      ui.advReset.addEventListener('click', onAdvancedReset);
+      ui.adv.appendChild(ui.advReset);
+      panel.appendChild(ui.adv);
 
       var op = el('label', 'reach-field');
       op.appendChild(el('span', 'reach-field-label', 'Opacity'));
@@ -1151,6 +1236,7 @@
       if (!state || !Object.prototype.hasOwnProperty.call(MODELS, v)) return;
       if (v === defaultModel()) delete state.model; else state.model = v;
       writeHash();
+      syncAdvanced();
       syncCalc();
     }
 
@@ -1284,9 +1370,14 @@
       if (!panel || !state) return;
       var p = data && data.params;
       var resolved = { tx: p && p.txHeightM, rx: p && p.rxHeightM, radius: p && p.radiusKm };
-      if (!p) resolved = { tx: null, rx: cfg.rxHeightM, radius: cfg.radiusKm };
+      var before = { tx: null, rx: cfg.rxHeightM, radius: cfg.radiusKm };
+      if (!p) resolved = before;
+      // A result asked with a value the state now leaves to the server (the
+      // advanced reset, #1833) resolved that value, not the server's own.
+      var asked = calc && calc.data === data ? calc.st : null;
       REQUEST_FIELDS.forEach(function (f) {
-        var v = typeof state[f] === 'number' ? state[f] : resolved[f];
+        var v = typeof state[f] === 'number' ? state[f]
+          : asked && typeof asked[f] === 'number' ? before[f] : resolved[f];
         if (global.document.activeElement === ui[f]) return;
         ui[f].value = v === null || v === undefined ? '' : String(v);
         delete badFields[f];
@@ -1320,6 +1411,7 @@
         + (SETTINGS.resolve(viewer()).environmentLossDb !== null ? 'your default, ' : 'the server default, ')
         + fmt(r.environmentLossDb, 0) + ' dB');
       if (ui.modelSelect && global.document.activeElement !== ui.modelSelect) ui.modelSelect.value = state.model || defaultModel();
+      syncAdvanced();
       syncCalc();
     }
 
@@ -1364,6 +1456,7 @@
       // On a phone the button is below the keyboard while a field is typed
       // in, so the group's own heading says it too.
       setText(ui.geoLegend, note === NOT_CALCULATED ? 'Geometry (not calculated yet)' : 'Geometry');
+      setText(ui.advGeoLegend, note === NOT_CALCULATED ? 'Receiver and model (not calculated yet)' : 'Receiver and model');
     }
 
     function onCalculate() {
@@ -1633,6 +1726,7 @@
         state[f] = v;
         writeHash();
       }
+      syncAdvanced();
       syncCalc();
     }
 
@@ -1710,6 +1804,26 @@
       budgetChanged();
     }
 
+    /* onAdvancedReset (#1833) returns every advanced field to the value
+     * the panel starts with: the link drops them. The receiver height and
+     * the model change the question, so Calculate asks it; nothing is sent. */
+    function onAdvancedReset() {
+      if (!state) return;
+      ADVANCED_FIELDS.forEach(function (f) { delete state[f]; });
+      delete badFields.rx;
+      budgetChanged();
+    }
+
+    /* syncAdvanced (#1833): the summary counts the changed advanced values,
+     * which the reset is for. */
+    function syncAdvanced() {
+      if (!ui.adv || !state) return;
+      var n = advancedChanged(state, startValues(cfg, defaultModel(), radio())).length;
+      ui.advCount.textContent = n ? ' · ' + n + ' changed' : '';
+      // A receiver height that is not a value is one the reset clears too.
+      ui.advReset.disabled = !n && !badFields.rx;
+    }
+
     function budgetChanged() {
       syncInputs();
       syncCentre();
@@ -1775,6 +1889,8 @@
       data = null;
       fillNodeList();
       if (panel) panel.hidden = true;
+      // #1833: Advanced's open state lasts only while the panel is open.
+      if (ui.adv) ui.adv.open = false;
       writeHash();
     }
 
@@ -1825,6 +1941,10 @@
     SETTINGS: SETTINGS,
     isDecimal: isDecimal,
     CLASSES: CLASSES,
+    ADVANCED_FIELDS: ADVANCED_FIELDS,
+    HELP: HELP,
+    startValues: startValues,
+    advancedChanged: advancedChanged,
     parseState: parseState,
     invalidLink: invalidLink,
     serializeState: serializeState,

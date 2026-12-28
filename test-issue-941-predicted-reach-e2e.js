@@ -39,6 +39,7 @@
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
+const { openReachAdvanced } = require('./tests/reach-advanced');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.SHOTS_DIR || '';
@@ -458,6 +459,8 @@ function rasterFor(c, radiusKm) {
       try {
         await page.goto(`${BASE}/#/map?reach=${AARHUS.lat},${AARHUS.lon}&rkm=20`, { waitUntil: 'domcontentloaded' });
         await waitLayer(page);
+        // #1833: the power slider is under Advanced.
+        await openReachAdvanced(page, { tap: true });
         const m = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, bw: document.body.scrollWidth, iw: window.innerWidth }));
         assert(m.sw <= m.iw && m.bw <= m.iw, 'horizontal scroll: ' + JSON.stringify(m));
         for (const sel of ['[data-testid="reach-close"]', '[data-testid="map-reach-toggle"]', '[data-testid="reach-power"]', '.leaflet-control-zoom-out']) {
@@ -519,6 +522,8 @@ function rasterFor(c, radiusKm) {
       const m = await page.locator('#leaflet-map').boundingBox();
       await page.touchscreen.tap(m.x + m.width / 2, m.y + 60);
       await waitLayer(page);
+      // #1833: the link budget is under Advanced.
+      await openReachAdvanced(page, { tap: true });
       // Down to the link budget, as a swipe inside the panel would: its
       // last line is in view below the head, not under it.
       const scrolled = await page.evaluate(() => {
