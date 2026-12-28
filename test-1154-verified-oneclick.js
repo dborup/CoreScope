@@ -98,7 +98,7 @@ function plain(v) { return JSON.parse(JSON.stringify(v)); }
 function records(storage) { const v = storage.map.get(KEY); return v ? JSON.parse(v) : []; }
 
 // fakeSession: NodeLogin's session as the flow uses it.
-function fakeSession(clock, o) {
+function fakeSession(clock, o, link) {
   const opt = o || {};
   const s = {
     logins: [], logouts: 0, clockSets: 0,
@@ -110,6 +110,7 @@ function fakeSession(clock, o) {
       return opt.login || { ok: true, isAdmin: true, perms: 3, fwLevel: 2 };
     },
     async logout() {
+      if (link && link.down) { link.after.push('logout'); throw new Error('NetworkError: The device has been lost.'); }
       s.logouts++;
       if (opt.logoutThrows) throw new Error('gone');
       return true;
@@ -122,11 +123,14 @@ function fakeSession(clock, o) {
 // firmware's node_name), refuses [ ] \ : , ? * in `set name` (CommonCLI.cpp
 // :22-28) and records every line. o.on(line, n, node) may return a result
 // to give instead, or { throw: Error } (the link dropped mid-line).
-function fakeNode(clock, o) {
+function fakeNode(clock, o, link) {
   const opt = o || {};
   const node = { name: opt.name == null ? 'Hilltop' : opt.name, lines: [], adverts: [], disposed: 0 };
   const wait = (ms) => new Promise((r) => clock.setTimeout(r, ms));
   async function line(text, def) {
+    // #1864: on a dropped link the browser rejects the write; nothing goes
+    // on air. link.after keeps every line the flow still tried.
+    if (link && link.down) { link.after.push(text); throw new Error('NetworkError: The device has been lost.'); }
     node.lines.push({ text, at: clock.now() });
     const h = opt.on ? opt.on(text, node.lines.length, node) : null;
     await wait(1500);
@@ -182,21 +186,25 @@ function fakeApi(clock, node, o) {
 function setup(o) {
   const opt = o || {};
   const clock = makeClock(T0);
-  const node = fakeNode(clock, opt.node);
-  const session = fakeSession(clock, opt.session);
+  // The transport as companion-link.js gives it: connected() turns false
+  // once the USB read fails or the Bluetooth GATT server disconnects.
+  const link = { down: false, after: [], connected: () => !link.down };
+  const node = fakeNode(clock, opt.node, link);
+  const session = fakeSession(clock, opt.session, link);
   const api = fakeApi(clock, node, opt.api);
   const storage = 'storage' in opt ? opt.storage : fakeStorage();
-  const steps = [], warns = [], ticks = [];
+  const steps = [], warns = [], ticks = [], drops = [];
   const deps = {
-    session, cli: node.cli, api, clock, storage,
+    session, cli: node.cli, api, clock, storage, link,
     node: { pubkey: NODE, name: 'Hilltop', role: opt.role || 'repeater' },
     password: opt.password == null ? PW : opt.password,
     waitSeconds: opt.waitSeconds,
     onStep: (id, st) => steps.push(id + ':' + st),
     onWarn: (k) => warns.push(k),
     onCountdown: (s) => ticks.push(s),
+    onDrop: (info) => drops.push({ at: clock.now(), info: plain(info) }),
   };
-  return { clock, node, session, api, storage, steps, warns, ticks, deps };
+  return { clock, node, session, api, storage, steps, warns, ticks, drops, link, deps };
 }
 function lines(s) { return s.node.lines.map((l) => l.text); }
 function apiFns(s) { return s.api.calls.map((c) => c.fn); }
@@ -929,6 +937,166 @@ test('the long-password warning is given, as in the self-reported flow', async (
   const s = setup({ password: 'x'.repeat(16) });
   await s.clock.run(O.runVerifiedLink(s.deps));
   assert.deepStrictEqual(s.warns, ['long-password']);
+});
+
+// ── 7b. A dropped radio connection (#1864) ──────────────────────────────
+//
+// The transport's connected() says when the Bluetooth or USB link dropped.
+// From then on the flow sends nothing to the node on its own (no restore
+// line, no logout); the owner gets the recovery at once and Restore now
+// after a new connection.
+
+const RESTORE = ['set name Hilltop', 'advert'];
+const linkedOf = (st) => !!st && Array.isArray(st.nodes) && st.nodes.some((n) => n.status === 'linked');
+function statusAfter(s, at) { return s.api.calls.filter((c) => c.fn === 'linkStatus' && c.at > at).length; }
+// dropInWait: the link drops dropMs after the code advert went out.
+function dropInWait(o, dropMs) {
+  const s = setup(o);
+  s.dropAt = null;
+  const real = s.node.cli.advert;
+  s.node.cli.advert = async () => {
+    const r = await real();
+    s.clock.setTimeout(() => { s.link.down = true; s.dropAt = s.clock.now(); }, dropMs);
+    return r;
+  };
+  return s;
+}
+
+test('#1864 a drop before the name was changed (during the code request): no `set name`, the record goes, "nothing changed"', async () => {
+  const s = setup({ api: { registerAfterMs: 4000 } });
+  const real = s.api.issueCode;
+  s.api.issueCode = async (pk) => { s.link.down = true; return real(pk); };
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.strictEqual(r.outcome, 'dropped');
+  assert.deepStrictEqual(lines(s), ['get name']);
+  assert.deepStrictEqual(s.link.after, [], 'nothing was tried on the dropped link');
+  assert.deepStrictEqual(records(s.storage), [], 'the reservation of this run is removed');
+  assert.strictEqual(r.restoreLines, undefined, 'no recovery is needed');
+  assert.deepStrictEqual(s.drops, [], 'no recovery box before a change');
+  assert.match(O.outcomeText(r), /connection to your companion was lost/);
+  assert.match(O.outcomeText(r), /Nothing changed on the node/);
+});
+
+test('#1864 a drop during `get name` (the line throws): "nothing changed", no code asked', async () => {
+  const s = setup({ node: { on: (t) => { if (t === 'get name') { s.link.down = true; return { throw: new Error('NetworkError') }; } return null; } } });
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.strictEqual(r.outcome, 'dropped');
+  assert.deepStrictEqual(s.api.calls, []);
+  assert.deepStrictEqual(s.link.after, [], 'no logout on the dropped link');
+  assert.ok(!s.storage.map.has(KEY));
+  assert.match(O.outcomeText(r), /Nothing changed on the node/);
+});
+
+test('#1864 a drop during the wait: the recovery is reported at once, MeshView is still asked, the proof is said, nothing is sent after', async () => {
+  const s = dropInWait({ api: { hearMs: 60000 } }, 10000);
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.ok(s.dropAt, 'the link dropped');
+  assert.strictEqual(s.drops.length, 1, 'onDrop once');
+  assert.ok(s.drops[0].at - s.dropAt <= 1000, 'at once: ' + (s.drops[0].at - s.dropAt) + ' ms after the drop');
+  assert.deepStrictEqual(s.drops[0].info, { originalName: 'Hilltop', restoreLines: RESTORE, tempName: 'Hilltop ' + CODE });
+  assert.ok(statusAfter(s, s.drops[0].at) >= 5, 'MeshView is still asked after the drop');
+  assert.deepStrictEqual([r.outcome, r.restored, r.dropped], ['verified', false, true]);
+  assert.deepStrictEqual(plain(r.restoreLines), RESTORE);
+  assert.strictEqual(r.originalName, 'Hilltop');
+  assert.strictEqual(r.tempName, 'Hilltop ' + CODE);
+  assert.deepStrictEqual(lines(s), ['get name', 'set name Hilltop ' + CODE, 'advert'], 'no restore line');
+  assert.deepStrictEqual(s.link.after, [], 'nothing was tried on the dropped link, not even the logout');
+  assert.strictEqual(records(s.storage)[0].originalName, 'Hilltop', 'the record stays');
+  assert.match(O.outcomeText(r), /^Verified owner/);
+  assert.match(O.outcomeText(r), /connection to your companion was lost/);
+  assert.match(O.outcomeText(r), /still has to be restored/);
+  assert.ok(s.steps.indexOf('restore:active') < 0, 'the restore never started');
+});
+
+test('#1864 a drop during the wait with no proof: the window still runs out, the fallback is offered, nothing is sent', async () => {
+  const s = dropInWait({ api: { heard: false } }, 5000);
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.strictEqual(s.drops.length, 1);
+  assert.deepStrictEqual([r.outcome, r.restored, r.dropped], ['not-heard', false, true]);
+  assert.deepStrictEqual(plain(r.fallback), { perms: 3, fwLevel: 2 });
+  assert.ok(s.clock.now() - s.dropAt >= 170000, 'MeshView was asked until the window ended');
+  assert.deepStrictEqual(s.link.after, []);
+  assert.match(O.outcomeText(r), /still has to be restored/);
+});
+
+test('#1864 a drop after the proof, before the restore: no restore line, verified with the name still to restore', async () => {
+  const s = setup();
+  const real = s.api.linkStatus;
+  s.api.linkStatus = async (id) => { const st = await real(id); if (linkedOf(st)) s.link.down = true; return st; };
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored, r.dropped], ['verified', false, true]);
+  assert.deepStrictEqual(lines(s), ['get name', 'set name Hilltop ' + CODE, 'advert']);
+  assert.deepStrictEqual(s.link.after, [], 'no restore line and no logout on the dropped link');
+  assert.deepStrictEqual(plain(r.restoreLines), RESTORE);
+  assert.strictEqual(records(s.storage)[0].originalName, 'Hilltop');
+  assert.match(O.outcomeText(r), /still has to be restored/);
+});
+
+test('#1864 a drop during the restore: it stops at once, the record stays, the lines are given', async () => {
+  const s = setup({ node: { on: (t, n) => { if (n === 4) { s.link.down = true; return { throw: new Error('NetworkError') }; } return null; } } });
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored, r.dropped], ['verified', false, true]);
+  assert.deepStrictEqual(lines(s), ['get name', 'set name Hilltop ' + CODE, 'advert', 'set name Hilltop']);
+  assert.deepStrictEqual(s.link.after, [], 'no second attempt, no advert, no logout');
+  assert.deepStrictEqual(plain(r.restoreLines), RESTORE);
+  assert.strictEqual(records(s.storage)[0].originalName, 'Hilltop');
+  assert.ok(s.steps.indexOf('restore:failed') >= 0);
+});
+
+test('#1864 Restore now after a new connection works as today; a drop during Restore now stops it', async () => {
+  const s = dropInWait({ api: { hearMs: 20000 } }, 5000);
+  await s.clock.run(O.runVerifiedLink(s.deps));
+  const rec = O.restoreRecord(s.storage, NODE);
+  assert.strictEqual(rec.originalName, 'Hilltop');
+  // A drop during Restore now: one line, then nothing.
+  const d = setup({ storage: s.storage, node: { name: 'Hilltop ' + CODE, on: (t) => { if (t === 'set name Hilltop') { d.link.down = true; return { throw: new Error('NetworkError') }; } return null; } } });
+  d.deps.expectedRecord = rec;
+  const rd = await d.clock.run(O.restoreNow(d.deps));
+  assert.deepStrictEqual([rd.outcome, rd.restored], ['restore-failed', false]);
+  assert.deepStrictEqual(lines(d), ['set name Hilltop']);
+  assert.deepStrictEqual(d.link.after, [], 'no second attempt and no logout after the drop');
+  assert.ok(O.restoreRecord(s.storage, NODE), 'the record stays');
+  // A new connection: Restore now as today.
+  const n = setup({ storage: s.storage, node: { name: 'Hilltop ' + CODE } });
+  n.deps.expectedRecord = O.restoreRecord(s.storage, NODE);
+  const rn = await n.clock.run(O.restoreNow(n.deps));
+  assert.deepStrictEqual([rn.outcome, rn.restored], ['restored', true]);
+  assert.deepStrictEqual(lines(n), ['set name Hilltop', 'get name', 'advert']);
+  assert.strictEqual(n.node.name, 'Hilltop');
+  assert.deepStrictEqual(records(s.storage), []);
+});
+
+test('#1864 the record after a drop keeps its rules: another tab\'s dismissal is undone, a newer record is never replaced, a reload finds it', async () => {
+  // Another tab dismisses the record during the wait (after the drop).
+  const a = dropInWait({ api: { hearMs: 30000 } }, 5000);
+  let before = null;
+  a.deps.onDrop = () => { before = records(a.storage)[0]; O.dismissRestoreRecord(a.storage, NODE, before); };
+  await a.clock.run(O.runVerifiedLink(a.deps));
+  assert.deepStrictEqual(records(a.storage), [before], 'the exact record is back');
+  // Another tab wrote a newer record for the node: never replaced.
+  const b = dropInWait({ api: { hearMs: 30000 } }, 5000);
+  const newer = { pubkey: NODE, originalName: 'Other name', startedAt: T0 + 9, attemptId: 'cd'.repeat(16) };
+  b.deps.onDrop = () => { b.storage.setItem(KEY, JSON.stringify([newer])); };
+  await b.clock.run(O.runVerifiedLink(b.deps));
+  assert.deepStrictEqual(records(b.storage), [newer]);
+  // A reload: a fresh page reads the same record.
+  const fresh = load().AccountOneClick;
+  assert.deepStrictEqual(plain(fresh.restoreRecords(a.storage)), [before]);
+});
+
+test('#1864 a link without connected() never counts as dropped: the flow is as before', async () => {
+  const s = setup();
+  s.deps.link = { kind: 'serial' };
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored, r.dropped], ['verified', true, undefined]);
+  assert.deepStrictEqual(lines(s), HAPPY);
+});
+
+test('#1864 words: a verified link whose name is not back says so, also without a drop', () => {
+  assert.match(O.outcomeText({ outcome: 'verified', restored: false }), /^Verified owner.*The name still has to be restored/);
+  assert.doesNotMatch(O.outcomeText({ outcome: 'verified', restored: false }), /connection/);
+  assert.strictEqual(O.outcomeText({ outcome: 'verified', restored: true }), 'Verified owner. MeshView heard the signed advert.');
+  assert.match(O.outcomeText({ outcome: 'error', message: 'x', dropped: true, restored: false }), /^The connection to your companion was lost \(x\)\. .*still has to be restored/);
 });
 
 // ── 8. Through the real NodeCli channel (review N1 on PR #1210) ─────────
