@@ -22,6 +22,11 @@
  * - #1491: no hint on Home's first screen with Find your area above the
  *   chooser (onHomeFirstScreen()).
  * - #1499: no hint while the customizer is open (customizerOpen()).
+ * - #1865: the edge swipe tip docks in its own space above the bottom nav
+ *   (position 'dock', reserveDock()), not over the top of the page; it
+ *   hides while a heading or control is under it (placeDock()). No hint
+ *   shows on a wall display (onKiosk()), and a hint that faded on its own
+ *   is not shown again in this visit (_faded).
  */
 (function () {
   'use strict';
@@ -62,6 +67,12 @@
   function customizerOpen() {
     var panel = document.querySelector('.cust-overlay');
     return !!(panel && !panel.classList.contains('hidden'));
+  }
+  // #1865: a wall display (Live's kiosk=1, or any route a kiosk link opens)
+  // has nobody to swipe and no space to spare.
+  function onKiosk() {
+    if (document.body && document.body.classList.contains('kiosk')) return true;
+    return /[?&]kiosk=1(&|$)/.test(location.hash || '');
   }
   // A tab swipe switches tabs only on a bottom-nav tab's route
   // (touch-gestures.js); #/nodes is reached through More and is not one.
@@ -116,7 +127,9 @@
         // sidebar is visible and no edge-swipe is needed.
         return window.innerWidth <= 768 && !!document.querySelector('.nav-drawer, [data-nav-drawer]');
       },
-      position: 'top-left',
+      // #1865: at the top-left it lay over the heading and first controls
+      // of every page a shared link opens (Wire, the digest, Account).
+      position: 'dock',
     },
     'pull-refresh': {
       key: NS + 'pull-refresh',
@@ -134,6 +147,7 @@
   var AUTO_FADE_MS = 8000;
 
   var _shown = Object.create(null); // hint id → element (currently rendered)
+  var _faded = Object.create(null); // #1865: hint id → true once it faded on its own
   var _scheduledTimer = null;
   var _routeChangeBound = false;
 
@@ -201,6 +215,8 @@
     if (isSeen(id)) return;
     var def = HINTS[id];
     if (!def || !def.relevant()) return;
+    if (_faded[id]) return; // #1865: shown once per visit
+    if (onKiosk()) return; // #1865
     if (onHomeFirstScreen()) return;
     if (customizerOpen()) return;
     if (slotTaken(def.position)) return;
@@ -208,6 +224,7 @@
     var el = buildHintEl(id);
     document.body.appendChild(el);
     _shown[id] = el;
+    if (def.position === 'dock') reserveDock(el.getBoundingClientRect().height);
     placeAll();
     // The slide-in moves the pill by a few px: place it again once it ends.
     el.addEventListener('animationend', placeAll);
@@ -217,6 +234,8 @@
     // (per AC: "Got it" button clears the flag).
     var fadeTimer = setTimeout(function () {
       if (_shown[id] === el) {
+        // Seen only if it was on screen: a docked tip can wait hidden.
+        if (el.style.visibility !== 'hidden') _faded[id] = true;
         el.classList.add('gesture-hint-fading');
         setTimeout(function () {
           if (el.parentNode) el.parentNode.removeChild(el);
@@ -308,6 +327,66 @@
     });
   }
 
+  // #1865: the docked tip's own space. bottom-nav.css adds --gesture-tip-h
+  // to --bottom-nav-reserve, so every page leaves room for it as it does
+  // for the nav: a fixed page (the map, Wire) ends above it, and the map's
+  // controls and docked sheet with it. The room stays when the tip goes,
+  // so nothing on the page moves then; the next route gives it back. A
+  // resize event lets the map, which sizes itself on resize, follow.
+  var DOCK_GAP_PX = 8;
+  var _reservePx = 0;
+  function reserveDock(pillPx) {
+    var px = pillPx > 0 ? Math.ceil(pillPx) + 2 * DOCK_GAP_PX : 0;
+    if (px === _reservePx) return;
+    _reservePx = px;
+    try {
+      var st = document.documentElement.style;
+      if (px) st.setProperty('--gesture-tip-h', px + 'px');
+      else st.removeProperty('--gesture-tip-h');
+      window.dispatchEvent(new Event('resize'));
+    } catch (_e) {}
+  }
+
+  // #1865: the docked tip stays in its slot. On a page that scrolls under
+  // the nav, it hides while a heading or control lies under it, and shows
+  // once a scroll moves it away. Only the headings and controls whose box
+  // meets the pill are hit-tested, at up to three points of the overlap (the
+  // pill takes no hits; its button is excluded for the test), so content a
+  // scroller clips or something else covers does not count.
+  var COVERED = CONTROLS + ', h1, h2, h3, h4, h5, h6, [role="heading"], .leaflet-control';
+  function dockCovers(el) {
+    var r = el.querySelector('.gesture-hint-inner').getBoundingClientRect();
+    if (!r.width) return false;
+    var list = document.querySelectorAll(COVERED);
+    var btn = el.querySelector('[data-gesture-hint-dismiss]');
+    var covered = false;
+    btn.style.pointerEvents = 'none';
+    try {
+      for (var i = 0; i < list.length && !covered; i++) {
+        var c = list[i];
+        if (el.contains(c)) continue;
+        var b = c.getBoundingClientRect();
+        var l = Math.max(b.left, r.left), t = Math.max(b.top, r.top);
+        var rt = Math.min(b.right, r.right), bt = Math.min(b.bottom, r.bottom);
+        if (rt <= l || bt <= t) continue;
+        var y = (t + bt) / 2, xs = [(l + rt) / 2, l + 1, rt - 1];
+        for (var k = 0; k < xs.length && !covered; k++) {
+          var hit = document.elementFromPoint(xs[k], y);
+          if (hit && (hit === c || (c.contains && c.contains(hit)))) covered = true;
+        }
+      }
+    } finally { btn.style.pointerEvents = ''; }
+    return covered;
+  }
+  function placeDock(el) {
+    var vis = dockCovers(el) ? 'hidden' : '';
+    if (el.style.visibility === vis) return;
+    el.style.visibility = vis;
+    // Text put in again so the polite status is read out when it shows.
+    var msg = el.querySelector('.gesture-hint-text');
+    if (!vis && msg) msg.textContent = HINTS[el.getAttribute('data-gesture-hint')].text;
+  }
+
   var _placeTimer = null;
   var _settleTimer = null;
   function placeAll() {
@@ -318,8 +397,12 @@
     var nav = document.querySelector('[data-bottom-nav]');
     var nr = nav && nav.getBoundingClientRect();
     if (nr && nr.height && nr.top < floor) floor = nr.top;
-    var mids = controlMiddles(vw, innerHeight);
-    ids.forEach(function (id) { place(_shown[id], mids, vw, floor); });
+    var mids = null; // only the other hints need the controls' middles
+    ids.forEach(function (id) {
+      if (HINTS[id].position === 'dock') { placeDock(_shown[id]); return; }
+      mids = mids || controlMiddles(vw, innerHeight);
+      place(_shown[id], mids, vw, floor);
+    });
   }
   function startPlacing() {
     if (_placeTimer) return;
@@ -404,8 +487,11 @@
     // Remove hints that are no longer relevant for the new route.
     Object.keys(_shown).forEach(function (id) {
       var def = HINTS[id];
-      if (!def || !def.relevant()) remove(id);
+      if (!def || !def.relevant() || onKiosk()) remove(id);
     });
+    // #1865: the room a docked tip that has gone kept (no jump) comes back.
+    var docked = Object.keys(_shown).some(function (id) { return HINTS[id].position === 'dock'; });
+    if (!docked) reserveDock(0);
     // Re-evaluate: show any not-yet-seen relevant hints.
     scheduleHints();
   }

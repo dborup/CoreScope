@@ -30,6 +30,7 @@
  * #app.app-fixed in style.css for the SPA fixed-page container). */
 :root {
   --bottom-nav-reserve: 0px;
+  --bottom-nav-h: 0px;
 }
 
 /* Default: hidden on wide viewports. The bottom-nav element exists in
@@ -43,8 +44,13 @@
   /* #1174 mesh-op review: set the reserve token at the breakpoint so
    * page-level full-viewport rules (e.g. .live-page, #app.app-fixed)
    * automatically subtract the bottom-nav height. */
+  /* #1865: --gesture-tip-h is the room the first-visit swipe tip takes
+   * above the nav (gesture-hints.js, 0px or unset otherwise). Pages that
+   * reserve the nav reserve the tip with it; --bottom-nav-h is the nav
+   * alone, where the docked tip sits. */
   :root {
-    --bottom-nav-reserve: calc(58px + env(safe-area-inset-bottom, 0px));
+    --bottom-nav-h: calc(58px + env(safe-area-inset-bottom, 0px));
+    --bottom-nav-reserve: calc(var(--bottom-nav-h) + var(--gesture-tip-h, 0px));
   }
 
   .bottom-nav {

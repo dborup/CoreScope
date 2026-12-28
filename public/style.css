@@ -7018,16 +7018,25 @@ body { touch-action: pan-y; }
 .gesture-hint-bottom {
   left: 50%;
   bottom: 80px;
+  bottom: max(80px, calc(var(--bottom-nav-reserve, 0px) + 22px));
   transform: translateX(-50%);
+}
+/* #1865: the edge swipe tip docks in the room gesture-hints.js reserves
+ * above the bottom nav (--gesture-tip-h in --bottom-nav-reserve), 8px over
+ * the nav; the bottom slot above (row and tab swipe) moves up with the
+ * reserve, so the two never overlap. Centred by its margins (left and
+ * right 16px), so it can be as wide as the bottom slot's pill allows. */
+.gesture-hint-dock {
+  left: 16px;
+  right: 16px;
+  margin: 0 auto;
+  bottom: calc(var(--bottom-nav-h, 0px) + 8px);
+  animation-name: gesture-hint-dock-in;
 }
 .gesture-hint-top {
   left: 50%;
   top: 16px;
   transform: translateX(-50%);
-}
-.gesture-hint-top-left {
-  left: 16px;
-  top: 80px;
 }
 .gesture-hint-inner {
   pointer-events: none;
@@ -7065,10 +7074,9 @@ body { touch-action: pan-y; }
   from { opacity: 0; transform: translateX(-50%) translateY(8px); }
   to   { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
-.gesture-hint-top-left { animation-name: gesture-hint-fade-in; }
-@keyframes gesture-hint-fade-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
+@keyframes gesture-hint-dock-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
 @media (prefers-reduced-motion: reduce) {
