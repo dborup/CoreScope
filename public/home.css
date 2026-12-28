@@ -509,6 +509,18 @@
   font: 600 .9rem var(--font); color: var(--text); overflow-wrap: anywhere;
 }
 .mm-strip-heard { font-weight: 400; color: var(--text-muted); }
+.mm-find-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.mm-find-controls[hidden] { display: none; }
+.mm-find-controls label { display: grid; gap: 4px; min-width: 0; color: var(--text); font: 600 .85rem var(--font); }
+.mm-find-label { flex: 1 1 10rem; }
+.mm-find-controls :is(input, select) {
+  width: 100%; min-width: 0; min-height: 44px; box-sizing: border-box;
+  padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-1); color: var(--text); font: 1rem var(--font);
+}
+.mm-find-controls input::placeholder { color: var(--text-muted); }
+.mm-no-matches { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text); }
+.mm-no-matches button { min-height: 44px; }
 /* The List row's attention marker (my-mesh-list.js .mm-row-att). */
 .mm-att-sev-high { color: var(--status-red); }
 .mm-att-sev-medium { color: var(--status-yellow); }
@@ -671,6 +683,22 @@
 .my-node-card.degraded { border-left: 4px solid var(--status-yellow); }
 .my-node-card.silent { border-left: 4px solid var(--status-red); }
 .my-node-card.degraded.quiet { border-left-color: var(--text-muted); }
+.mm-compact-toggle { display: none; }
+.my-node-card.mm-is-compact { padding: 0; min-width: 0; cursor: default; }
+.my-node-card.mm-is-compact:hover { transform: none; box-shadow: none; }
+.mm-is-compact > .mm-compact-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; min-height: 52px; padding: 4px 12px; box-sizing: border-box;
+  text-align: left; font: 600 .9rem var(--font); color: var(--text);
+  background: transparent; border: 0; border-radius: 9px; cursor: pointer;
+}
+.mm-compact-text { display: grid; gap: 2px; min-width: 0; }
+.mm-compact-name, .mm-compact-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-compact-status { font-weight: 400; font-size: .75rem; color: var(--text-muted); }
+.mm-is-compact:not(.mm-is-open) > :not(.mm-compact-toggle) { display: none; }
+.my-node-card.mm-is-compact.mm-is-open { padding: 0 16px 16px; }
+.mm-is-open > .mm-compact-toggle { padding-inline: 0; }
+.mm-is-open > .mm-compact-toggle > i { transform: rotate(180deg); }
 
 .mnc-header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .mnc-status { font-size: 1rem; flex-shrink: 0; }
