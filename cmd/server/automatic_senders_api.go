@@ -3,6 +3,7 @@ package main
 import (
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,74 @@ type AutomaticSendersResponse struct {
 	CoverageReduced bool                   `json:"coverageReduced"` // a limit cut evidence
 	Rule            AutomaticSenderRule    `json:"rule"`            // values in force, for the help text
 	Entries         []AutomaticSenderEntry `json:"entries"`         // running first, then by lastSeen desc
+	// #1804: senders that answer commands, and one row per sender name for
+	// both kinds (answers and/or a steady entry keyed by that sender)
+	ReplyRule AutomaticSendersReplyRule `json:"replyRule"` // values in force, for the help text
+	Totals    AutomaticSendersTotals    `json:"totals"`    // the window's channel messages
+	Senders   []AutomaticSenderRow      `json:"senders"`   // most messages first
+}
+
+type AutomaticSendersReplyRule struct {
+	Enabled         bool     `json:"enabled"`    // replyBots.enabled: false means senders and totals are empty
+	WindowDays      int      `json:"windowDays"` // the window the counts cover, days (UTC, today included)
+	MaxDelaySec     int      `json:"maxDelaySec"`
+	MinMessages     int      `json:"minMessages"`
+	MinCommandShare float64  `json:"minCommandShare"`
+	MinAskers       int      `json:"minAskers"`
+	CommandPrefixes []string `json:"commandPrefixes"`
+	CommandWords    []string `json:"commandWords"`
+	AddressedByName bool     `json:"addressedByName"`
+}
+
+type AutomaticSendersTotals struct {
+	ReadableMessages   int                  `json:"readableMessages"`
+	UnreadableMessages int                  `json:"unreadableMessages"`
+	ListedMessages     int                  `json:"listedMessages"` // rows shown only
+	ReadableAirtimeMs  int64                `json:"readableAirtimeMs"`
+	ListedAirtimeMs    int64                `json:"listedAirtimeMs"` // rows shown only
+	PerDay             []AutomaticSenderDay `json:"perDay"`          // rows shown vs all readable, per UTC day
+	PerHour            [24]int              `json:"perHour"`         // messages of the rows shown, per UTC hour
+}
+
+type AutomaticSenderRow struct {
+	Name          string                   `json:"name"`
+	Answers       *AutomaticSenderAnswers  `json:"answers,omitempty"`        // set when the reply rule lists it
+	SteadyIDs     []string                 `json:"steadyEntryIds,omitempty"` // entries keyed by this sender name
+	Messages      int                      `json:"messages"`
+	AirtimeMs     int64                    `json:"airtimeMs"` // one transmission each
+	Channels      []AutomaticSenderChannel `json:"channels"`  // max 8
+	PerDay        []AutomaticSenderDay     `json:"perDay"`    // listed: this sender's messages
+	PerHour       [24]int                  `json:"perHour"`
+	LastSeen      string                   `json:"lastSeen"`
+	SamplePackets []string                 `json:"samplePackets"` // max 20, still stored
+}
+
+type AutomaticSenderAnswers struct {
+	Askers       int                    `json:"askers"` // capped at replyBots.limits.maxAskers; askersCapped says so
+	AskersCapped bool                   `json:"askersCapped"`
+	CommandShare float64                `json:"commandShare"`
+	MedianSec    float64                `json:"medianSec"`
+	P90Sec       float64                `json:"p90Sec"`
+	Histogram    []int                  `json:"histogram"` // 5 s buckets up to maxDelaySec
+	Starts       []AutomaticSenderStart `json:"starts"`    // max 5
+}
+
+type AutomaticSenderChannel struct {
+	Hash           string  `json:"hash"`
+	Name           string  `json:"name"`
+	Messages       int     `json:"messages"`
+	ShareOfChannel float64 `json:"shareOfChannel"`
+}
+
+type AutomaticSenderDay struct {
+	Date   string `json:"date"`
+	Listed int    `json:"listed"`
+	All    int    `json:"all"`
+}
+
+type AutomaticSenderStart struct {
+	Command string `json:"command"`
+	Count   int    `json:"count"`
 }
 
 type AutomaticSenderRule struct {
@@ -86,6 +155,8 @@ type asBase struct {
 	senders    [][]AutomaticSenderName // per entry, up to asSnapshotSenders, before filtering
 	candidates [][]nodeInfo            // per entry: repeaters whose key starts with the first hop
 	builtAt    time.Time
+	// rows before filtering (#1804); resp.Senders is nil in the base
+	rows []AutomaticSenderRow
 }
 
 type asCache struct {
@@ -143,7 +214,7 @@ func (s *Server) buildAutomaticSendersBase(snap *asSnapshot) *asBase {
 	now := time.Now().UTC()
 	b := &asBase{builtAt: now, resp: AutomaticSendersResponse{WarmingUp: snap.warmingUp, GeneratedAt: now.Format(time.RFC3339),
 		Truncated: snap.truncated, CoverageReduced: snap.coverageReduced, Rule: snap.rule,
-		Entries: make([]AutomaticSenderEntry, 0, len(snap.entries))}}
+		Entries: make([]AutomaticSenderEntry, 0, len(snap.entries)), ReplyRule: snap.replyRule}}
 	if b.resp.Rule.ExcludedHashes == nil {
 		b.resp.Rule.ExcludedHashes = []string{}
 	}
@@ -167,12 +238,22 @@ func (s *Server) buildAutomaticSendersBase(snap *asSnapshot) *asBase {
 				}
 			}
 		}
+		if snap.replies != nil {
+			for _, r := range snap.replies.rows {
+				for _, h := range r.SamplePackets {
+					if _, ok := st.byHash[h]; ok {
+						held[h] = true
+					}
+				}
+			}
+		}
 		st.mu.RUnlock()
 		stored = func(h string) bool { return held[h] }
 	} else {
 		stored = func(string) bool { return false }
 	}
 	b.resp.CoverageFrom = asTime(from)
+	steady := make(map[string][]string)
 	var pm *prefixMap
 	if s.store != nil {
 		_, pm = s.store.getCachedNodesAndPM()
@@ -198,8 +279,48 @@ func (s *Server) buildAutomaticSendersBase(snap *asSnapshot) *asBase {
 		b.resp.Entries = append(b.resp.Entries, out)
 		b.senders = append(b.senders, e.Senders)
 		b.candidates = append(b.candidates, cands)
+		if e.Origin != "" {
+			steady[e.Origin] = append(steady[e.Origin], e.ID)
+		}
 	}
+	b.buildRows(snap.replies, steady, from, stored)
 	return b
+}
+
+// buildRows copies the snapshot's rows (#1804): a row keeps only sample
+// hashes still stored, gets the IDs of the entries listed above that are
+// keyed by its sender, and is dropped when it is neither listed by the
+// reply rule nor has such an entry, or when its last message is older than
+// the store.
+func (b *asBase) buildRows(rs *rbSnapshot, steady map[string][]string, from int64, stored func(string) bool) {
+	b.resp.Totals = AutomaticSendersTotals{PerDay: []AutomaticSenderDay{}}
+	if rs == nil {
+		return
+	}
+	t := &b.resp.Totals
+	t.ReadableAirtimeMs = rs.readAirUs / 1000
+	t.PerDay = make([]AutomaticSenderDay, len(rs.days))
+	for k, d := range rs.days {
+		t.PerDay[k] = AutomaticSenderDay{Date: rbDate(d), All: rs.readable[k]}
+		t.ReadableMessages += rs.readable[k]
+		t.UnreadableMessages += rs.unreadable[k]
+	}
+	b.rows = make([]AutomaticSenderRow, 0, len(rs.rows))
+	for i, r := range rs.rows {
+		ids := steady[r.Name]
+		if r.Answers == nil && len(ids) == 0 || from != 0 && rs.lastSeen[i] != 0 && rs.lastSeen[i] < from {
+			continue
+		}
+		r.SteadyIDs = ids
+		samples := make([]string, 0, len(r.SamplePackets))
+		for _, h := range r.SamplePackets {
+			if stored(h) {
+				samples = append(samples, h)
+			}
+		}
+		r.SamplePackets = samples
+		b.rows = append(b.rows, r)
+	}
 }
 
 // asVisibilitySet is what one request may show.
@@ -280,6 +401,24 @@ func (v asVisibilitySet) nameHidden(name string) bool {
 // written.
 func (b *asBase) visible(v asVisibilitySet) AutomaticSendersResponse {
 	out := b.resp
+	out.Senders = make([]AutomaticSenderRow, 0, len(b.rows))
+	out.Totals.PerDay = slices.Clone(b.resp.Totals.PerDay)
+	for _, r := range b.rows {
+		if v.nameHidden(r.Name) {
+			continue
+		}
+		out.Senders = append(out.Senders, r)
+		out.Totals.ListedMessages += r.Messages
+		out.Totals.ListedAirtimeMs += r.AirtimeMs
+		for k := range out.Totals.PerDay {
+			if k < len(r.PerDay) {
+				out.Totals.PerDay[k].Listed += r.PerDay[k].Listed
+			}
+		}
+		for h, n := range r.PerHour {
+			out.Totals.PerHour[h] += n
+		}
+	}
 	out.Entries = make([]AutomaticSenderEntry, len(b.resp.Entries))
 	copy(out.Entries, b.resp.Entries)
 	for i := range out.Entries {

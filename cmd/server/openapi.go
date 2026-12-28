@@ -434,7 +434,7 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/nodes/{pubkey}/neighbors": {Summary: "Get node neighbors", Description: "Returns the queried node's first-hop neighbors with affinity scores and observation metadata (count, SNR, distance, observers). Ambiguous edges carry candidate pubkeys.", Tag: "nodes", Response: schemaRef("NodeNeighborsResponse")},
 
 		// #1645 M1
-		"GET /api/analytics/automatic-senders": {Summary: "Channel messages that arrive at a steady rhythm (#1645)", Description: "Off by default (automaticSenders.enabled); while off it answers exactly like an unknown API path (404 {error}). The #474 round-3 periodic rule runs in server memory on live GRP_TXT traffic: a message decrypted here with a sender name has the stream key of that sender name on its channel (#1794), whichever repeater relayed it first; any other message has the key of the channel hash byte, the route class and the first repeater prefix as heard (with its width), and heard directly (no path) is its own key. Each message has one key. Payload size is shown as typicalBytes but never splits a key. An entry is listed when the rule finds rule.minPulses well-spaced messages with a period in rule.minPeriodSec..rule.maxPeriodSec and a chance of at most rule.maxChance; since is the first message of that chain. It is running while the train is tracked and stops after three missed messages or 60 min of quiet (stoppedAt). A restart of the same key within automaticSenders.mergeGapHours joins the entry and counts a break. An entry leaves windowDays after its last message, or sooner when the store no longer holds its packets (coverageFrom). Entries come running first, then by lastSeen, newest first; at most maxEntries (default 500): a full list drops its oldest stopped entry, and when every entry is running new ones are refused and truncated is true. coverageReduced is true when a capacity limit (queue, normalizer, key table, dedup, reorder buffer) cut evidence within windowDays. warmingUp is true until the worker has rebuilt from the store after the startup load. A rebuild gives the same entries as the live run, except when an observer's clock runs further ahead than automaticSenders.limits.settle (default 30 s): an entry's `id` and `since` can then differ after a restart, and past limits.reorderDelay (default 60 s) it can count one message less. Excluded channels (rule.excludedHashes, default the hash of #wardriving) are never fed to the rule; a hash byte excludes every channel name with that hash. messages counts the chain that got the entry listed (since) and every message after it. senders, typicalBytes, samplePackets and channelName start at the detection: the chain's messages before it count in messages only, so an entry whose decrypted messages all fell in the chain has no channelName or senders yet. channelName is given only when a message of the entry was decrypted here, else only channelHash. firstHop is the raw prefix; on a sender's key, firstHop, routeClass and heardDirectly are those of the first repeater that relayed most of its messages since the detection first (a tie keeps the one shown; at most 16 repeaters are counted per entry), and each run shows its own; groupId (the id of the oldest entry of the same key) groups the runs of one key. firstHopNode names it only when exactly one known repeater has that prefix, no hidden key shares it, and that repeater is not hidden (nodeBlacklist, observerBlacklist, hiddenNamePrefixes, a hidden advert). senders are names from decrypted messages only, at most 3, never a hidden-prefix name or the name of a hidden node or blacklisted observer. samplePackets are the newest packet hashes still stored, at most 20. Visibility is applied on every request; the rest is cached 30 s. A steady rhythm is not proof of anything: weather and ping bots are listed too. Region, area and time filters do not apply. 503 on a metadata error.", Tag: "analytics", Response: schemaRef("AutomaticSendersResponse")},
+		"GET /api/analytics/automatic-senders": {Summary: "Channel messages that arrive at a steady rhythm (#1645)", Description: "Off by default (automaticSenders.enabled); while off it answers exactly like an unknown API path (404 {error}). The #474 round-3 periodic rule runs in server memory on live GRP_TXT traffic: a message decrypted here with a sender name has the stream key of that sender name on its channel (#1794), whichever repeater relayed it first; any other message has the key of the channel hash byte, the route class and the first repeater prefix as heard (with its width), and heard directly (no path) is its own key. Each message has one key. Payload size is shown as typicalBytes but never splits a key. An entry is listed when the rule finds rule.minPulses well-spaced messages with a period in rule.minPeriodSec..rule.maxPeriodSec and a chance of at most rule.maxChance; since is the first message of that chain. It is running while the train is tracked and stops after three missed messages or 60 min of quiet (stoppedAt). A restart of the same key within automaticSenders.mergeGapHours joins the entry and counts a break. An entry leaves windowDays after its last message, or sooner when the store no longer holds its packets (coverageFrom). Entries come running first, then by lastSeen, newest first; at most maxEntries (default 500): a full list drops its oldest stopped entry, and when every entry is running new ones are refused and truncated is true. coverageReduced is true when a capacity limit (queue, normalizer, key table, dedup, reorder buffer) cut evidence within windowDays. warmingUp is true until the worker has rebuilt from the store after the startup load. A rebuild gives the same entries as the live run, except when an observer's clock runs further ahead than automaticSenders.limits.settle (default 30 s): an entry's `id` and `since` can then differ after a restart, and past limits.reorderDelay (default 60 s) it can count one message less. Excluded channels (rule.excludedHashes, default the hash of #wardriving) are never fed to the rule; a hash byte excludes every channel name with that hash. messages counts the chain that got the entry listed (since) and every message after it. senders, typicalBytes, samplePackets and channelName start at the detection: the chain's messages before it count in messages only, so an entry whose decrypted messages all fell in the chain has no channelName or senders yet. channelName is given only when a message of the entry was decrypted here, else only channelHash. firstHop is the raw prefix; on a sender's key, firstHop, routeClass and heardDirectly are those of the first repeater that relayed most of its messages since the detection first (a tie keeps the one shown; at most 16 repeaters are counted per entry), and each run shows its own; groupId (the id of the oldest entry of the same key) groups the runs of one key. firstHopNode names it only when exactly one known repeater has that prefix, no hidden key shares it, and that repeater is not hidden (nodeBlacklist, observerBlacklist, hiddenNamePrefixes, a hidden advert). senders are names from decrypted messages only, at most 3, never a hidden-prefix name or the name of a hidden node or blacklisted observer. samplePackets are the newest packet hashes still stored, at most 20. Visibility is applied on every request; the rest is cached 30 s. A steady rhythm is not proof of anything: weather and ping bots are listed too. #1804: replyRule, totals and senders add senders that answer commands (automaticSenders.replyBots, on with the section unless replyBots.enabled is false); see AutomaticSendersReplyRule for the rule. Group messages carry no sender key, so a sender is its exact decrypted name. Unreadable channels are only counted (totals.unreadableMessages): nothing can be found there. A row says what was measured, never what a sender is. Region, area and time filters do not apply. 503 on a metadata error.", Tag: "analytics", Response: schemaRef("AutomaticSendersResponse")},
 
 		// Analytics
 		"GET /api/analytics/rf":       {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
@@ -1297,6 +1297,89 @@ func automaticSendersSchemas() map[string]*openAPISchema {
 				"coverageReduced": boolean("A capacity limit cut evidence within windowDays."),
 				"rule":            openAPIRef("AutomaticSenderRule"),
 				"entries":         {Type: "array", Items: openAPIRef("AutomaticSenderEntry"), Description: "Running first, then by lastSeen, newest first."},
+				"replyRule":       openAPIRef("AutomaticSendersReplyRule"),
+				"totals":          openAPIRef("AutomaticSendersTotals"),
+				"senders":         {Type: "array", Items: openAPIRef("AutomaticSenderRow"), Description: "#1804: one row per exact sender name: a sender the reply rule lists (answers), a sender with a steady entry keyed by its name (steadyEntryIds), or both. Most messages first, then by name. Hidden and blacklisted names are left out. Empty while replyBots is off."},
+			},
+		},
+		"AutomaticSendersReplyRule": {
+			Type:        "object",
+			Description: "#1804: the reply rule in force (automaticSenders.replyBots), for the help text. A sender answers commands when, within the last windowDays UTC days (today included), it sent at least minMessages readable messages, at least minCommandShare of them within maxDelaySec after a command from another sender in the same channel, from at least minAskers different senders. A command starts with a command prefix (and more), or its first word is a command word and it has at most 4 words, or (addressedByName, for one sender only) its first word is the start of that sender's name in letters and digits (3 or more). A command is never an answer. An answer is timed from the newest such command, never from the previous message.",
+			Properties: map[string]*openAPISchema{
+				"enabled":         boolean("replyBots.enabled; false: senders is empty and totals are zero."),
+				"windowDays":      integer("Days the counts cover (automaticSenders.windowDays): UTC days, today included."),
+				"maxDelaySec":     integer("Longest time from a command to its answer, seconds."),
+				"minMessages":     integer("Messages a sender needs in the window."),
+				"minCommandShare": {Type: "number", Description: "Share of its messages that must answer a command, 0-1."},
+				"minAskers":       integer("Different senders whose commands it must answer."),
+				"commandPrefixes": {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "A first word that starts with one of these (and has more after it) is a command."},
+				"commandWords":    {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "Lower-case first words that make a message of at most 4 words a command."},
+				"addressedByName": boolean("A first word that starts the answering sender's name is a command for that sender."),
+			},
+		},
+		"AutomaticSendersTotals": {
+			Type:        "object",
+			Description: "#1804: channel messages in the window, each transmission once. Excluded channels (rule.excludedHashes) are not counted. listedMessages, listedAirtimeMs, perDay.listed and perHour count the rows shown only.",
+			Properties: map[string]*openAPISchema{
+				"readableMessages":   integer("Messages decrypted with this site's keys."),
+				"unreadableMessages": integer("Messages this site cannot read: no sender, no text, nothing can be found there."),
+				"listedMessages":     integer("Messages of the rows shown."),
+				"readableAirtimeMs":  integer("Airtime of the readable messages, one transmission each (frame length and analytics.loraPreset), ms."),
+				"listedAirtimeMs":    integer("Airtime of the rows shown, one transmission each, ms."),
+				"perDay":             {Type: "array", Items: openAPIRef("AutomaticSenderDay"), Description: "One per UTC day of the window, oldest first: listed is the rows shown, all every readable message."},
+				"perHour":            {Type: "array", Items: &openAPISchema{Type: "integer"}, Description: "24 counts: messages of the rows shown by UTC hour of day."},
+			},
+		},
+		"AutomaticSenderRow": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"name":           str("Sender name as decrypted (text from the air), exact and case-sensitive: a renamed sender is a new row, and two nodes with one name are one."),
+				"answers":        openAPIRef("AutomaticSenderAnswers"),
+				"steadyEntryIds": {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "IDs of entries keyed by this sender name (steady rhythm); omitted when none."},
+				"messages":       integer("Readable messages in the window."),
+				"airtimeMs":      integer("Their airtime, one transmission each, ms."),
+				"channels":       {Type: "array", Items: openAPIRef("AutomaticSenderChannel"), Description: "Its channels, most messages first, at most 8."},
+				"perDay":         {Type: "array", Items: openAPIRef("AutomaticSenderDay"), Description: "One per UTC day of the window, oldest first: listed is this sender's messages, all every readable message."},
+				"perHour":        {Type: "array", Items: &openAPISchema{Type: "integer"}, Description: "24 counts: its messages by UTC hour of day."},
+				"lastSeen":       str("RFC3339: its newest message; empty when it has none in the window."),
+				"samplePackets":  {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "Its newest packet hashes still stored, at most 20."},
+			},
+		},
+		"AutomaticSenderAnswers": {
+			Type:        "object",
+			Description: "Present when the reply rule lists the sender: what was measured. It says the sender answers commands, not what it is.",
+			Properties: map[string]*openAPISchema{
+				"askers":       integer("Different senders whose commands it answered, at most replyBots.limits.maxAskers; their names are never sent."),
+				"askersCapped": boolean("More senders than askers: shown as askers+."),
+				"commandShare": {Type: "number", Description: "Share of its messages that answered a command, 0-1."},
+				"medianSec":    {Type: "number", Description: "Median time from command to answer, seconds, read from the 5 s histogram (0.1 s steps)."},
+				"p90Sec":       {Type: "number", Description: "90th percentile of the same, seconds."},
+				"histogram":    {Type: "array", Items: &openAPISchema{Type: "integer"}, Description: "Answers per 5 s bucket from 0 to maxDelaySec."},
+				"starts":       {Type: "array", Items: openAPIRef("AutomaticSenderStart"), Description: "The commands it answered most, at most 5."},
+			},
+		},
+		"AutomaticSenderChannel": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"hash":           str("Channel hash byte, upper-case hex."),
+				"name":           str("Channel name as decrypted."),
+				"messages":       integer("The sender's messages on it in the window."),
+				"shareOfChannel": {Type: "number", Description: "Their share of the channel's readable messages in the window, 0-1."},
+			},
+		},
+		"AutomaticSenderDay": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"date":   str("UTC day, YYYY-MM-DD."),
+				"listed": integer("Totals: messages of the rows shown; a row: its own messages."),
+				"all":    integer("Every readable message that day."),
+			},
+		},
+		"AutomaticSenderStart": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"command": str("The command token as sent, lower-cased, at most 16 bytes (\"/ping\", a command word), or \"@name\" when the command started with the start of the sender's name."),
+				"count":   integer("Answers to it in the window."),
 			},
 		},
 		"AutomaticSenderRule": {
