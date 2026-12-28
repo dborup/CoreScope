@@ -14,6 +14,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { openMyMeshCard, openMyMeshCards } = require('./tests/e2e-my-mesh-card');
 const { SOURCE: SUMMARY_SOURCE } = require('./tests/e2e-my-mesh-summary.js');
 
 const ROOT = path.join(__dirname, 'public');
@@ -120,7 +121,8 @@ async function render(page, { observersFail = false, holdObservers = false } = {
   const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
   try {
     for (const [width, height] of [[1280, 900], [390, 844]]) {
-      const context = await browser.newContext({ viewport: { width, height }, hasTouch: width < 500, isMobile: width < 500 });
+      const touch = width < 500;
+      const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
       const page = await context.newPage();
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
@@ -128,7 +130,11 @@ async function render(page, { observersFail = false, holdObservers = false } = {
       if (process.env.SCREENSHOT_PATH && width === 1280) await page.screenshot({ path: process.env.SCREENSHOT_PATH, fullPage: true });
 
       const cards = page.locator('.my-node-card');
+      assert.deepEqual(await cards.evaluateAll(els => els.map(el => el.dataset.key)), KEYS, 'default Overview keeps the saved card order');
       const [obsCard, plainCard, roomCard, dokkCard] = [0, 1, 2, 3].map(i => cards.nth(i));
+      // The detail badges and metrics are visible only after a phone card
+      // is opened. Use its disclosure before checking rendered typography.
+      if (touch) await openMyMeshCards(page);
 
       // ── one bulk observer fetch for the whole grid, never per card ──
       const calls = await page.evaluate(() => window.apiCalls);
@@ -286,6 +292,7 @@ async function render(page, { observersFail = false, holdObservers = false } = {
       assert.equal(await page.locator('[data-action="observer"]').count(), 0);
       // Every card still renders, with its node data intact.
       assert.equal(await page.locator('.my-node-card').count(), KEYS.length);
+      if (touch) await openMyMeshCard(cards.nth(0));
       assert.equal(await cards.nth(0).locator('.mnc-metrics .mnc-val').first().innerText(), '276 +20%');
       assert.equal(await page.locator('.my-node-card.is-observer').count(), 0);
 

@@ -13,6 +13,7 @@
 - [Conventions](#conventions)
 - [Estimated-position policy](#estimated-position-policy)
 - [GET /api/stats](#get-apistats)
+- [GET /api/wire](#get-apiwire)
 - [GET /api/health](#get-apihealth)
 - [GET /api/perf](#get-apiperf)
 - [POST /api/perf/reset](#post-apiperfreset)
@@ -296,6 +297,52 @@ Server-wide statistics. Lightweight, cached 10s.
   }
 }
 ```
+
+---
+
+## GET /api/wire
+
+Read-only MeshView Wire snapshot. The operator sets `wire.enabled` in
+`config.json` (default `false`). The client configuration includes `wireEnabled: true` when enabled.
+Responses set `Cache-Control: no-store`. Replace the previous result on each
+successful read and clear displayed content if a read fails. The server may
+reuse evidence for one minute and checks visibility again on each read.
+
+### Query parameters
+
+All filters are optional and each may appear once.
+
+| Parameter | Values | Default |
+|---|---|---|
+| `window` | `24h` or `7d` | `24h` |
+| `kinds` | Comma-separated selection of `new`, `back`, `role` | All three |
+| `kommune` | Four-digit municipality code known to DAGI. Requires DAGI when Wire is on. | All areas |
+| `big` | `1` for returns after at least 30 full days away, `0` for all | `0` |
+
+### Response `200`
+
+The object contains `enabled` and `dagi` (booleans), `window` (string),
+`asOf` (UTC query time), `truncated` (boolean) and `events` (array, oldest
+first). With Wire off, a valid request returns `enabled: false`, `dagi: false`
+and an empty array. Only the latest 500 visible lines are returned.
+`truncated` indicates that earlier lines were omitted.
+
+Each event has a stable opaque `id`, `kind`, UTC timestamp `at` (RFC 3339),
+boolean `big` and optional `kommune`. A single node has `publicKey` (64 hex
+digits), `role` (`repeater`, `room` or `sensor`) and optional `name`.
+A return may include `awayDays` (whole days) when the previous last-seen time
+is known. Role changes must remain current for 30 minutes. Consecutive
+returns less than 24 hours apart form one episode.
+
+After filtering, six or more events of one kind in the same area and UTC
+quarter-hour form one line with `count` and no node fields. Unknown areas
+group together. The group is big if any member is big. Its time is the start
+of the quarter, or the first visible event if the window cuts that quarter.
+
+### Errors
+
+`400` for unknown, repeated, empty or invalid filters. `500` if history or
+visibility cannot be checked, including when the evidence limit is exceeded.
 
 ---
 

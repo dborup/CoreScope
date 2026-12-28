@@ -46,6 +46,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
+const { openMyMeshCards } = require('./tests/e2e-my-mesh-card');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
 
@@ -421,6 +422,7 @@ async function myMesh(page, base, theme, phoneView) {
   }, [GPS, ZERO, APPROX]);
   await page.goto(base + '/#/home');
   await page.waitForFunction(() => document.querySelectorAll('.my-node-card .mnc-observer-position .obs-position').length === 3, null, { timeout: 20000 });
+  if (phoneView) await openMyMeshCards(page);
   const rows = await page.$$eval('.my-node-card', cards => cards.map(c => {
     const row = c.querySelector('.mnc-observer-position');
     return { key: c.getAttribute('data-key'), label: row.querySelector('strong').textContent, state: row.querySelector('.obs-position').getAttribute('data-position'), section: !!row.closest('.mnc-observer-panel') };

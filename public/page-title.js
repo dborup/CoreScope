@@ -36,6 +36,7 @@
     'new-nodes-tool': 'New Nodes',
     'node-changes-tool': 'Node Changes',
     'network-digest-tool': 'Network Digest',
+    wire: 'MeshView Wire',
     'position-gaps-tool': 'Position Gaps',
     'gps-sanity-tool': 'GPS Sanity',
     'node-owners-tool': 'Node Owners',

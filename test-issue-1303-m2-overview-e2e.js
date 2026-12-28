@@ -337,6 +337,7 @@ async function main() {
             added: window.__muts.reduce((n, m) => n + Array.from(m.addedNodes).filter((x) => x.nodeType === 1).length, 0),
             removed: window.__muts.reduce((n, m) => n + m.removedNodes.length, 0),
             addedIsFresh: window.__muts.every((m) => Array.from(m.addedNodes).every((x) => x === fresh || fresh.contains(x))),
+            oldOrder: old.map((c) => c.dataset.key),
             order: now.map((c) => c.dataset.key),
           };
         }, added);
@@ -344,7 +345,8 @@ async function main() {
           { sameNodes: true, touchedOld: 0, removed: 0, addedIsFresh: true }, 'mutations');
         // The new card, and (real server) its own "Full names" reveal at most.
         assert(r.added >= 1, 'the new card was added');
-        eq(r.order, local.concat([added]), 'card order');
+        eq(r.order.filter((k) => k !== added), r.oldOrder, 'adding a card leaves the existing attention order intact');
+        eq(r.order.slice().sort(), local.concat([added]).sort(), 'exactly the intended keys are drawn');
         eq(rec.summary.length, 2, 'the changed key set asked once more');
         eq(rec.health, 0);
         eq(errors, [], 'page errors');

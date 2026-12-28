@@ -230,6 +230,7 @@ const pathOf = (u) => new URL(u).pathname;
     await step(tag + 'Add to My Mesh and the card\'s × take a tap in 44x44 px, and nothing moves', async () => {
       await openPanel(page, vp);
       await shot(page, `1715-${vp.name}-panel`);
+      await press(page, vp, cardSel(A.public_key) + ' .mm-compact-toggle');
       for (const [name, sel] of [['Add to My Mesh', CLAIM], ['×', cardSel(A.public_key) + ' .mnc-remove']]) {
         const h = await hitArea(page, sel);
         assert(h.misses === 0, tag + name + ': ' + h.misses + ' points of the 44x44 square miss it, box ' + JSON.stringify(h.box) + ', e.g. ' + JSON.stringify(h.miss));
