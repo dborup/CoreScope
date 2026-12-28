@@ -670,70 +670,88 @@
   // highest bar's value gives the scale; the numbers open as a table under
   // the chart (Numbers), for touch, keyboard and screen readers alike (the
   // bars themselves are hidden from screen readers).
+  // makeChart() keeps its elements: update(opts) redraws the bars and the
+  // numbers in place, so an open Numbers table stays open and its summary
+  // keeps the focus across a refresh (N1).
   // opts: { cls, title, labels, series: [{ name, cls, values, texts }], axisEvery,
-  // scaleText }. A series' texts, when given, are its values in words (a
-  // share with its parts); scaleText(max) words the highest value.
-  function barChart(opts) {
-    var fig = h('figure', 'as-chart ' + (opts.cls || ''));
-    fig.appendChild(h('figcaption', 'as-chart-title', opts.title));
-    var series = opts.series;
-    if (series.length > 1) {
-      var lg = h('ul', 'as-legend');
-      series.forEach(function (s) {
-        var li = h('li', null);
-        li.appendChild(h('span', 'as-swatch ' + s.cls, null));
-        li.appendChild(txt(s.name));
-        lg.appendChild(li);
-      });
-      fig.appendChild(lg);
-    }
-    var max = 0;
-    opts.labels.forEach(function (_, i) {
-      var t = 0;
-      series.forEach(function (s) { t += num(s.values[i]); });
-      if (t > max) max = t;
-    });
-    fig.appendChild(h('p', 'as-scale', 'Highest: ' + (opts.scaleText ? opts.scaleText(max) : fmtNum(max))));
+  // axisName, scaleText }. A series' texts, when given, are its values in
+  // words (a share with its parts); scaleText(max) words the highest value.
+  function makeChart() {
+    var fig = h('figure', 'as-chart');
+    var cap = h('figcaption', 'as-chart-title');
+    var lg = h('ul', 'as-legend');
+    var scale = h('p', 'as-scale');
     var bars = h('div', 'as-bars');
     bars.setAttribute('aria-hidden', 'true');
     var axis = h('div', 'as-axis');
     axis.setAttribute('aria-hidden', 'true');
-    var every = opts.axisEvery || 1;
-    opts.labels.forEach(function (label, i) {
-      var col = h('div', 'as-col');
-      col.title = label + ': ' + series.map(function (s) { return s.name + ' ' + valueText(s, i); }).join(', ');
-      // The first series sits at the bottom of the stack.
-      for (var k = series.length - 1; k >= 0; k--) {
-        var v = num(series[k].values[i]);
-        var seg = h('div', 'as-seg ' + series[k].cls, null);
-        seg.style.height = (max ? v / max * 100 : 0) + '%';
-        col.appendChild(seg);
-      }
-      bars.appendChild(col);
-      axis.appendChild(h('span', 'as-tick', i % every === 0 ? label : ''));
-    });
-    fig.appendChild(bars);
-    fig.appendChild(axis);
     var nums = h('details', 'as-nums');
     nums.appendChild(h('summary', null, 'Numbers'));
     var t = h('table', null);
     nums.appendChild(t);
-    var hr = h('tr');
-    var corner = h('th', null, opts.axisName || '');
-    corner.scope = 'col';
-    hr.appendChild(corner);
-    series.forEach(function (s) { hr.appendChild(h('th', null, s.name)); });
-    t.appendChild(hr);
-    opts.labels.forEach(function (label, i) {
-      var tr = h('tr');
-      var rh = h('th', null, label);
-      rh.scope = 'row';
-      tr.appendChild(rh);
-      series.forEach(function (s) { tr.appendChild(h('td', null, valueText(s, i))); });
-      t.appendChild(tr);
-    });
-    fig.appendChild(nums);
-    return fig;
+    [cap, scale, bars, axis, nums].forEach(function (x) { fig.appendChild(x); });
+    function update(opts) {
+      var series = opts.series;
+      fig.className = 'as-chart ' + (opts.cls || '');
+      cap.textContent = opts.title;
+      lg.textContent = '';
+      if (series.length > 1) {
+        series.forEach(function (s) {
+          var li = h('li', null);
+          li.appendChild(h('span', 'as-swatch ' + s.cls, null));
+          li.appendChild(txt(s.name));
+          lg.appendChild(li);
+        });
+        if (lg.parentNode !== fig) fig.insertBefore(lg, scale);
+      } else if (lg.parentNode === fig) fig.removeChild(lg);
+      var max = 0;
+      opts.labels.forEach(function (_, i) {
+        var sum = 0;
+        series.forEach(function (s) { sum += num(s.values[i]); });
+        if (sum > max) max = sum;
+      });
+      scale.textContent = 'Highest: ' + (opts.scaleText ? opts.scaleText(max) : fmtNum(max));
+      bars.textContent = '';
+      axis.textContent = '';
+      var every = opts.axisEvery || 1;
+      opts.labels.forEach(function (label, i) {
+        var col = h('div', 'as-col');
+        col.title = label + ': ' + series.map(function (s) { return s.name + ' ' + valueText(s, i); }).join(', ');
+        // The first series sits at the bottom of the stack.
+        for (var k = series.length - 1; k >= 0; k--) {
+          var v = num(series[k].values[i]);
+          var seg = h('div', 'as-seg ' + series[k].cls, null);
+          seg.style.height = (max ? v / max * 100 : 0) + '%';
+          col.appendChild(seg);
+        }
+        bars.appendChild(col);
+        axis.appendChild(h('span', 'as-tick', i % every === 0 ? label : ''));
+      });
+      // The table holds no control: its rows are simply written again.
+      t.textContent = '';
+      var hr = h('tr');
+      var corner = h('th', null, opts.axisName || '');
+      corner.scope = 'col';
+      hr.appendChild(corner);
+      series.forEach(function (s) { hr.appendChild(h('th', null, s.name)); });
+      t.appendChild(hr);
+      opts.labels.forEach(function (label, i) {
+        var tr = h('tr');
+        var rh = h('th', null, label);
+        rh.scope = 'row';
+        tr.appendChild(rh);
+        series.forEach(function (s) { tr.appendChild(h('td', null, valueText(s, i))); });
+        t.appendChild(tr);
+      });
+    }
+    return { el: fig, update: update };
+  }
+
+  // The element of charts[key], made on first use and updated in place.
+  function chartIn(charts, key, opts) {
+    var c = charts[key] || (charts[key] = makeChart());
+    c.update(opts);
+    return c.el;
   }
 
   function valueText(s, i) { return s.texts ? str(s.texts[i]) : fmtNum(num(s.values[i])); }
@@ -904,17 +922,16 @@
     return box;
   }
 
-  function section(box, title) {
-    box.appendChild(h('h4', 'as-detail-title', title));
-  }
-
-  function senderDetail(row, view, fmt, onPick, ctx) {
+  // The parts of a sender's detail, in order. Its charts come from charts
+  // (kept by the detail row) and are updated in place (N1).
+  function senderDetail(row, view, fmt, onPick, ctx, charts) {
     var s = row.sender;
-    var box = h('div', 'as-detail-body');
+    var out = [];
+    function section(title) { out.push(h('h4', 'as-detail-title', title)); }
     var a = row.answers;
     if (a) {
-      section(box, 'Answer commands');
-      box.appendChild(h('p', 'as-facts', answersText(a) + ': ' + pctText(a.commandShare, 1) + ' of its ' + plural(row.messages, 'message', 'messages') +
+      section('Answer commands');
+      out.push(h('p', 'as-facts', answersText(a) + ': ' + pctText(a.commandShare, 1) + ' of its ' + plural(row.messages, 'message', 'messages') +
         ' came within ' + secText(ctx.maxDelaySec) + ' after a command from another sender. Median answer ' + secText(a.medianSec) +
         ', nine in ten within ' + secText(a.p90Sec) + '.'));
       if (a.starts.length) {
@@ -924,27 +941,27 @@
           st.appendChild(h(x.command === '@name' ? 'span' : 'code', x.command === '@name' ? null : 'as-code', startText(x.command)));
           st.appendChild(txt(' (' + fmtNum(x.count) + ')'));
         });
-        box.appendChild(st);
+        out.push(st);
       }
       if (a.histogram.length) {
-        box.appendChild(barChart({ cls: 'as-chart-hist', title: 'Time from command to answer', labels: histogramLabels(a.histogram.length), axisName: 'Time',
+        out.push(chartIn(charts, 'hist', { cls: 'as-chart-hist', title: 'Time from command to answer', labels: histogramLabels(a.histogram.length), axisName: 'Time',
           series: [{ name: 'Answers', cls: 'as-fill-main', values: a.histogram }], axisEvery: 3 }));
       }
     }
-    section(box, 'Messages');
-    box.appendChild(h('p', 'as-facts', plural(row.messages, 'message', 'messages') + ' ' + ctx.period +
+    section('Messages');
+    out.push(h('p', 'as-facts', plural(row.messages, 'message', 'messages') + ' ' + ctx.period +
       ' · ' + (s.relayAirtimeMs !== null
         ? airtimeText(s.relayAirtimeMs) + ' of airtime with repeats (' + airtimeText(s.airtimeMs) + ' for its own transmissions)'
         : airtimeText(s.airtimeMs) + ' of airtime') + (s.lastSeen ? ' · last heard ' + fmt(s.lastSeen) : '')));
     if (s.perDay.length) {
-      box.appendChild(barChart({ cls: 'as-chart-day', title: 'Messages per day (UTC)', axisName: 'Day', labels: s.perDay.map(function (x) { return dayLabel(x.date); }),
+      out.push(chartIn(charts, 'day', { cls: 'as-chart-day', title: 'Messages per day (UTC)', axisName: 'Day', labels: s.perDay.map(function (x) { return dayLabel(x.date); }),
         series: [{ name: 'Messages', cls: 'as-fill-main', values: s.perDay.map(function (x) { return x.listed; }) }] }));
     }
     var hp = hourProfile(s.perHour, ctx.offsetMin);
-    box.appendChild(barChart({ cls: 'as-chart-hour', title: 'Messages per hour of the day (' + hp.label + ')', axisName: 'Hour', labels: hourLabels(),
+    out.push(chartIn(charts, 'hour', { cls: 'as-chart-hour', title: 'Messages per hour of the day (' + hp.label + ')', axisName: 'Hour', labels: hourLabels(),
       series: [{ name: 'Messages', cls: 'as-fill-main', values: hp.hours }], axisEvery: 6 }));
     if (s.channels.length) {
-      section(box, 'Channels');
+      section('Channels');
       var ul = h('ul', 'as-channels');
       s.channels.forEach(function (c) {
         var li = h('li', null);
@@ -952,29 +969,34 @@
         li.appendChild(txt(': ' + plural(c.messages, 'message', 'messages') + ', ' + pctText(c.shareOfChannel, 1) + ' of the channel\'s readable messages'));
         ul.appendChild(li);
       });
-      box.appendChild(ul);
+      out.push(ul);
     }
     row.groups.forEach(function (g) {
-      section(box, 'Steady rhythm');
-      box.appendChild(steadyDetail(g, view.id, fmt, onPick, true));
+      section('Steady rhythm');
+      out.push(steadyDetail(g, view.id, fmt, onPick, true));
     });
-    box.appendChild(packetLinks(sampleHashes(s.samplePackets)));
-    return box;
+    out.push(packetLinks(sampleHashes(s.samplePackets)));
+    return out;
   }
 
-  function detailTr(row, view, fmt, onPick, ctx) {
+  // A row's detail <tr>, kept while the row stays open: a change redraws
+  // its parts, the charts in place, and places them with as few moves as
+  // possible, so a chart that stays is never moved (N1).
+  function makeDetail(key) {
     var tr = h('tr', 'as-detail');
-    tr.dataset.key = row.key;
+    tr.dataset.key = key;
     var td = h('td');
     td.colSpan = NUM_COLS;
-    if (row.sender) td.appendChild(senderDetail(row, view, fmt, onPick, ctx));
-    else {
-      var box = h('div', 'as-detail-body');
-      box.appendChild(steadyDetail(row.groups[0], view.id, fmt, onPick, true));
-      td.appendChild(box);
-    }
+    var box = h('div', 'as-detail-body');
+    td.appendChild(box);
     tr.appendChild(td);
-    return tr;
+    var charts = {};
+    return {
+      tr: tr,
+      update: function (row, view, fmt, onPick, ctx) {
+        placeChildren(box, row.sender ? senderDetail(row, view, fmt, onPick, ctx, charts) : [steadyDetail(row.groups[0], view.id, fmt, onPick, true)]);
+      },
+    };
   }
 
   // A row's signature: what its <tr> shows. A row whose signature did not
@@ -1059,11 +1081,12 @@
           if (k && rec !== k) { rec.det = k.det; rec.dsig = k.dsig; }
           if (isOpen) {
             var ds = detailSig(row, view, ctx);
-            if (!rec.det || rec.dsig !== ds) { rec.det = detailTr(row, view, fmt, onPick, ctx); rec.dsig = ds; }
+            if (!rec.det) rec.det = makeDetail(row.key);
+            if (rec.dsig !== ds) { rec.det.update(row, view, fmt, onPick, ctx); rec.dsig = ds; }
           } else { rec.det = null; rec.dsig = ''; }
           next[row.key] = rec;
           want.push(rec.tr);
-          if (rec.det) want.push(rec.det);
+          if (rec.det) want.push(rec.det.tr);
         });
         kept = next;
         placeChildren(tbody, want);
@@ -1148,41 +1171,49 @@
     return Promise.resolve(root.MeshConfigReady).catch(function () {}).then(function () { return root.MC_AUTOMATIC_SENDERS === true; });
   }
 
-  // The KPI tiles and the two charts above the list.
-  function overview(d, model, ctx) {
+  // The KPI tiles and the two charts above the list, kept between draws:
+  // the tiles are written again, the charts updated in place (N1).
+  function makeOverview() {
     var box = h('div', 'as-overview');
-    if (model.state !== 'on') return box;
     var tiles = h('div', 'as-kpis');
-    model.kpis.forEach(function (k) {
-      var tile = h('div', 'as-kpi as-kpi-' + k.key);
-      tile.appendChild(h('span', 'as-kpi-value', k.value));
-      tile.appendChild(h('span', 'as-kpi-label', k.label));
-      tiles.appendChild(tile);
-    });
-    box.appendChild(tiles);
-    var t = d.totals || {};
-    var days = dayList(t.perDay);
     var charts = h('div', 'as-charts');
-    if (days.length) {
-      charts.appendChild(barChart({ cls: 'as-chart-day', title: 'Messages per day (UTC)', axisName: 'Day', labels: days.map(function (x) { return dayLabel(x.date); }),
-        series: [{ name: 'From the senders listed', cls: 'as-fill-main', values: days.map(function (x) { return x.listed; }) },
-          { name: 'Other readable messages', cls: 'as-fill-rest', values: days.map(function (x) { return Math.max(0, x.all - x.listed); }) }] }));
-      // #1804 M3: the share over time, of messages and (when counted) of
-      // the airtime with repeats
-      var sd = shareDays(t.perDay);
-      var labels = sd.map(function (x) { return dayLabel(x.date); });
-      charts.appendChild(barChart({ cls: 'as-chart-share', title: 'Share of readable messages from the senders listed, per day (UTC)', axisName: 'Day', labels: labels,
-        scaleText: pctScale, series: [{ name: 'Senders listed', cls: 'as-fill-main', values: sd.map(function (x) { return x.msg; }), texts: sd.map(function (x) { return x.msgText; }) }] }));
-      if (hasRelayAirtime(d) && sd.every(function (x) { return x.air !== null; })) {
-        charts.appendChild(barChart({ cls: 'as-chart-airshare', title: 'Share of the airtime with repeats, per day (UTC)', axisName: 'Day', labels: labels,
-          scaleText: pctScale, series: [{ name: 'Senders listed', cls: 'as-fill-main', values: sd.map(function (x) { return x.air; }), texts: sd.map(function (x) { return x.airText; }) }] }));
-      }
-    }
-    var hp = hourProfile(t.perHour, ctx.offsetMin);
-    charts.appendChild(barChart({ cls: 'as-chart-hour', title: 'Messages of the senders listed, per hour of the day (' + hp.label + ')', axisName: 'Hour', labels: hourLabels(),
-      series: [{ name: 'Messages', cls: 'as-fill-main', values: hp.hours }], axisEvery: 6 }));
-    box.appendChild(charts);
-    return box;
+    var kept = {};
+    return {
+      el: box,
+      update: function (d, model, ctx) {
+        if (model.state !== 'on') { box.textContent = ''; return; }
+        tiles.textContent = '';
+        model.kpis.forEach(function (k) {
+          var tile = h('div', 'as-kpi as-kpi-' + k.key);
+          tile.appendChild(h('span', 'as-kpi-value', k.value));
+          tile.appendChild(h('span', 'as-kpi-label', k.label));
+          tiles.appendChild(tile);
+        });
+        var t = d.totals || {};
+        var days = dayList(t.perDay);
+        var want = [];
+        if (days.length) {
+          want.push(chartIn(kept, 'day', { cls: 'as-chart-day', title: 'Messages per day (UTC)', axisName: 'Day', labels: days.map(function (x) { return dayLabel(x.date); }),
+            series: [{ name: 'From the senders listed', cls: 'as-fill-main', values: days.map(function (x) { return x.listed; }) },
+              { name: 'Other readable messages', cls: 'as-fill-rest', values: days.map(function (x) { return Math.max(0, x.all - x.listed); }) }] }));
+          // #1804 M3: the share over time, of messages and (when counted) of
+          // the airtime with repeats
+          var sd = shareDays(t.perDay);
+          var labels = sd.map(function (x) { return dayLabel(x.date); });
+          want.push(chartIn(kept, 'share', { cls: 'as-chart-share', title: 'Share of readable messages from the senders listed, per day (UTC)', axisName: 'Day', labels: labels,
+            scaleText: pctScale, series: [{ name: 'Senders listed', cls: 'as-fill-main', values: sd.map(function (x) { return x.msg; }), texts: sd.map(function (x) { return x.msgText; }) }] }));
+          if (hasRelayAirtime(d) && sd.every(function (x) { return x.air !== null; })) {
+            want.push(chartIn(kept, 'airshare', { cls: 'as-chart-airshare', title: 'Share of the airtime with repeats, per day (UTC)', axisName: 'Day', labels: labels,
+              scaleText: pctScale, series: [{ name: 'Senders listed', cls: 'as-fill-main', values: sd.map(function (x) { return x.air; }), texts: sd.map(function (x) { return x.airText; }) }] }));
+          }
+        }
+        var hp = hourProfile(t.perHour, ctx.offsetMin);
+        want.push(chartIn(kept, 'hour', { cls: 'as-chart-hour', title: 'Messages of the senders listed, per hour of the day (' + hp.label + ')', axisName: 'Hour', labels: hourLabels(),
+          series: [{ name: 'Messages', cls: 'as-fill-main', values: hp.hours }], axisEvery: 6 }));
+        placeChildren(charts, want);
+        placeChildren(box, [tiles, charts]);
+      },
+    };
   }
 
   // The refresh of the newest render (tests, a pull to refresh), and the
@@ -1326,8 +1357,10 @@
       // The Wardriving link follows the time window, which the page may
       // change after the draw (F6): set again on every draw and right
       // before it is used.
-      var wdLink = null;
+      var wdLine = null, wdLink = null;
       function setWdHref() { if (wdLink) wdLink.href = wardrivingHref(hashParams(getHash)); }
+      var ov = makeOverview();
+      ovSlot.appendChild(ov.el);
       var headSig = '';
       function drawHead(model) {
         var sig = JSON.stringify([d.totals, d.replyRule, d.rule, d.coverageFrom, model.notes, model.state, model.counts.answers]);
@@ -1337,20 +1370,21 @@
         howReply.hidden = !model.replyRule;
         howSteady.textContent = (model.replyRule ? 'Steady rhythm. ' : '') + model.rule;
         coverage.textContent = model.coverage;
-        wdSlot.textContent = '';
-        wdLink = null;
+        // The line and its link are made once and kept, so a focused link
+        // keeps the focus across a refresh (N1).
         if (excludedHashes(d.rule).indexOf(WARDRIVING_HASH) >= 0) {
-          var wd = h('p', 'as-note as-wardriving', 'Wardriving messages (#wardriving) are left out here. They are on the ');
-          wdLink = h('a', null, 'Wardriving tab');
-          ['pointerenter', 'pointerdown', 'focus', 'click'].forEach(function (t) { wdLink.addEventListener(t, setWdHref); });
-          wd.appendChild(wdLink);
-          wd.appendChild(txt('.'));
-          wdSlot.appendChild(wd);
-        }
+          if (!wdLine) {
+            wdLine = h('p', 'as-note as-wardriving', 'Wardriving messages (#wardriving) are left out here. They are on the ');
+            wdLink = h('a', null, 'Wardriving tab');
+            ['pointerenter', 'pointerdown', 'focus', 'click'].forEach(function (t) { wdLink.addEventListener(t, setWdHref); });
+            wdLine.appendChild(wdLink);
+            wdLine.appendChild(txt('.'));
+          }
+          if (wdLine.parentNode !== wdSlot) wdSlot.appendChild(wdLine);
+        } else if (wdLine && wdLine.parentNode === wdSlot) wdSlot.removeChild(wdLine);
         notes.textContent = '';
         model.notes.forEach(function (n) { notes.appendChild(h('p', 'as-note as-warn', n)); });
-        ovSlot.textContent = '';
-        ovSlot.appendChild(overview(d, model, ctx));
+        ov.update(d, model, ctx);
       }
 
       // focus: the key of the More button to focus after the draw (its
