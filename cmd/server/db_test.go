@@ -2578,6 +2578,7 @@ func TestHealSchemaFlagsStopsOnceAllTrue(t *testing.T) {
 	db.hasGatewayFlag.forceTrue()
 	db.hasGatewayTelemetryFlag.forceTrue()
 	db.hasGatewayCliFlag.forceTrue()
+	db.hasGatewayUpdateFlag.forceTrue()
 	db.schemaHealerStop = make(chan struct{})
 
 	done := make(chan struct{})
@@ -3281,6 +3282,7 @@ func TestGetScopeStats(t *testing.T) {
 	}
 	conn.SetMaxOpenConns(1)
 	db := &DB{conn: conn}
+	sampleScopeSupport(t, db, "#belgium")
 	defer db.conn.Close()
 
 	// Create minimal schema

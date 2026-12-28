@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"time"
+
+	"github.com/meshcore-analyzer/regions"
 )
 
 // GetRepeaterRelayInfoMap returns a cached pubkey → RepeaterRelayInfo
@@ -31,9 +34,10 @@ import (
 func (s *PacketStore) GetRepeaterRelayInfoMap(windowHours float64) map[string]RepeaterRelayInfo {
 	s.repeaterEnrichMu.Lock()
 	cached := s.repeaterRelayCache
+	published := s.repeaterRelaySnapshot
 	s.repeaterEnrichMu.Unlock()
 	if cached != nil {
-		return cached
+		return s.projectRelayScopes(cached, published)
 	}
 
 	// Cache is nil — recomputer hasn't prewarmed yet (edge case: tests
@@ -49,8 +53,48 @@ func (s *PacketStore) GetRepeaterRelayInfoMap(windowHours float64) map[string]Re
 		s.repeaterRelayAt = snapshot.generatedAt
 	}
 	cached = s.repeaterRelayCache
+	published = s.repeaterRelaySnapshot
 	s.repeaterEnrichMu.Unlock()
-	return cached
+	return s.projectRelayScopes(cached, published)
+}
+
+func (s *PacketStore) projectRelayScopes(cached map[string]RepeaterRelayInfo, published *repeaterRelaySnapshot) map[string]RepeaterRelayInfo {
+	set := currentScopeSupport(s.db)
+	if published != nil && published.scopeSupport == set {
+		return cached
+	}
+	if published != nil {
+		if view := published.scopeView.Load(); view != nil && view.support == set {
+			return view.info
+		}
+	}
+	var projected map[string]RepeaterRelayInfo
+	for pk, entry := range cached {
+		visible := relayScopesForRead(entry, set)
+		if len(visible.TransportedScopes) == len(entry.TransportedScopes) && len(visible.TransportedScopesRecent) == len(entry.TransportedScopesRecent) {
+			continue
+		}
+		if projected == nil {
+			projected = make(map[string]RepeaterRelayInfo, len(cached))
+			for k, v := range cached {
+				projected[k] = v
+			}
+		}
+		projected[pk] = visible
+	}
+	if projected == nil {
+		projected = cached
+	}
+	if published != nil {
+		published.scopeView.Store(&repeaterRelayScopeView{support: set, info: projected})
+	}
+	return projected
+}
+
+func relayScopesForRead(info RepeaterRelayInfo, set *regions.ScopeSupport) RepeaterRelayInfo {
+	info.TransportedScopes = visibleRelayScopes(info.TransportedScopes, set)
+	info.TransportedScopesRecent = visibleRelayScopes(info.TransportedScopesRecent, set)
+	return info
 }
 
 // computeRepeaterRelayInfoMap walks the relay candidate indexes under a single
@@ -77,6 +121,7 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 	// Node metadata (SQL) is read BEFORE s.mu so no query runs under the
 	// packet-store lock (#412/#495).
 	metadata := s.snapshotPathNodes()
+	support := s.db.scopeSupportSnapshot(context.Background())
 	// One preset for every packet's time-on-air (#697); config only, no lock.
 	toa := &relayToA{preset: s.resolveLoRaPreset()}
 	// Everything that reads store data happens under the read lock: ingest
@@ -86,6 +131,7 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 	s.mu.RLock()
 	snapshot := &repeaterRelaySnapshot{
 		generatedAt:   now,
+		scopeSupport:  support,
 		coverageStart: s.retainedHistoryCoverageStartLocked(now),
 		loading:       !s.loaded || (!s.backgroundLoadDone.Load() && !s.backgroundLoadFailed.Load()),
 	}
@@ -197,6 +243,9 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 		perKey = append(perKey, keyRefs{key: key, start: start, end: len(refs)})
 	}
 	s.mu.RUnlock()
+	for i := range txs {
+		txs[i].entry.scope = support.Label(txs[i].entry.scope)
+	}
 
 	out := make(map[string]RepeaterRelayInfo, len(perKey))
 	var entries []relayEntry

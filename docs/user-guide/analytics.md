@@ -624,8 +624,10 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 **The picked area:**
 - Cards for its nodes by role, how many are active and quiet, new nodes, observers, repeaters per 100 km², average hops, and packets heard and relayed in 24 hours.
 - Click a card to list those nodes.
-- Charts of the packets heard and relayed per hour, and the busiest repeaters: ranked by packets another repeater passed on in the last 24 hours, so an end station next to an observer does not come first (see [Area filter](area-filter.md)). The **Busiest Repeaters** table under Repeater Metrics still ranks by every packet relayed.
+- Charts of the packets heard and relayed per hour.
+- **Repeaters by packets passed on (24 h)** ranks repeaters by how many of their packets other repeaters carried onward (see [Area filter](area-filter.md)). The **Busiest Repeaters** table under Repeater Metrics ranks by non-advert packets relayed.
 - **Digest for this area →** opens the network digest for it.
+- **Badges in this area →** opens **Tools › Badges** searched for the area's name (see [Nodes](nodes.md#all-badges-tools--badges)).
 
 **Compare:**
 - Pick the level with **Region**, **Landsdel**, **Kommune** or **Postnummer**.
@@ -634,15 +636,16 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 - **Show map** colours each area by the sorted column.
 
 **Links between areas** (the switch above the table, `view=links` in the link):
-- Shows which landsdele have a radio link between a repeater in one and a repeater in the other, and names the pairs of regioner with one.
-- Each row is a pair of landsdele: links, how often they were heard, and the busiest repeater. Open it for the links themselves.
-- Heard counts how often two repeaters were seen hearing each other. It is not the traffic carried.
-- **Packets** next to each row are the real traffic: flood packets seen going from a repeater in one landsdel straight to a repeater in the other, each counted once however many observers heard it. Open a row to see how many went each way and which repeater carried the most. A pair with packets but no counted link is listed too.
-- A line above the rows says how many of the hops could be placed. Only hops with a 2- or 3-byte hash that fits one repeater with a position count, between repeaters at most 120 km apart; 1-byte hashes never do.
+- Shows which landsdele have a radio link between a relay in one and a relay in the other, and names the pairs of regioner with one.
+- Each row is a pair of landsdele: links, how often they were heard, and the busiest relay. Open it for the links themselves.
+- Heard counts how often two relays were seen hearing each other. It is not the traffic carried.
+- **Packets** next to each row are the real traffic: flood packets seen going from a relay in one landsdel straight to a relay in the other, each counted once however many observers heard it. Open a row to see how many went each way and which relay carried the most. A pair with packets but no counted link is listed too.
+- A line above the rows says how many of the hops could be placed. Only hops with a 2- or 3-byte hash that fits one relay with a position count, between relays at most 120 km apart; 1-byte hashes never do.
 - Buttons above the rows pick **All** pairs, **Links only** (links, no traffic) or **Traffic only** (traffic, no counted link) (`pairs=links-only` or `pairs=traffic-only` in the link).
-- Only links between two repeaters with their own position count, heard at least 5 times and at most 120 km apart. Longer ones are listed as unlikely, and never counted.
+- A relay here is a repeater or a room server seen as a uniquely identified hop in a flood path during the window. An advert alone does not qualify a room. The page labels these rooms and counts them separately from repeaters, including in separate networks. Repeater badges and area power totals still cover repeaters only.
+- Only links between two relays with their own position count, heard at least 5 times and at most 120 km apart. Longer ones are listed as unlikely, and never counted.
 - A picked kommune, landsdel or region gets a **Links to neighbouring kommuner** card (or landsdele, or regioner) under its overview.
-- Under **Depends on**, that card lists the critical repeaters: those that every counted link from 3 or more other repeaters went through. A counted link here is also two repeaters next to each other in the routes of at least 5 packets. With few observers near, a second path may exist that nobody heard.
+- Under **Depends on**, that card lists the critical relays: those that every counted link from 3 or more other repeaters went through. A counted link here is also two relays next to each other in the flood paths of at least 5 packets. With few observers near, a second path may exist that nobody heard.
 
 Notes under the table say how many nodes have no position, or are outside Denmark, and so count in no area. Postcodes have no density, because most are too small for a fair number.
 

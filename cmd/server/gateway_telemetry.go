@@ -42,10 +42,6 @@ const (
 	// default interval (60 min) a week is ~170 answers.
 	gwTelemetryWindow  = 7 * 24 * time.Hour
 	gwTelemetryMaxRows = 5000
-	// Request statuses the server adds to the ingestor's: still queued, and
-	// no such request (never made, or its result was pruned).
-	gwTelemetryPending = "pending"
-	gwTelemetryUnknown = "unknown"
 )
 
 type gatewayTelemetryService struct {
@@ -962,17 +958,38 @@ func (s *Server) telemetryDaily(ctx context.Context, pk string, st GatewayTeleme
 
 // requestStatus reads a queued opt-in's state from the queue.
 func (t *gatewayTelemetryService) requestStatus(id string) (GatewayTelemetryRequestStatus, error) {
+	status, reason, err := gatewayQueueStatus(t.queue, id)
+	if err != nil {
+		return GatewayTelemetryRequestStatus{}, err
+	}
+	return GatewayTelemetryRequestStatus{ID: id, Status: status, Reason: reason}, nil
+}
+
+// Request statuses the server adds to the ingestor's: still queued, and
+// no such request (never made, or its result was pruned).
+const (
+	gwRequestPending = "pending"
+	gwRequestUnknown = "unknown"
+)
+
+// gatewayQueueStatus reads request id's state from one of the gateway's
+// queues: the ingestor's result (gateway.QueueResult), pending while the
+// request waits, or unknown. A nil queue (no database) knows no request.
+func gatewayQueueStatus(q *channelregistry.Queue, id string) (status, reason string, err error) {
+	if q == nil {
+		return gwRequestUnknown, "", nil
+	}
 	var res gateway.QueueResult
-	queued, err := t.queue.LookupValue(id, &res)
+	queued, err := q.LookupValue(id, &res)
 	switch {
 	case errors.Is(err, channelregistry.ErrUnknownRequest):
-		return GatewayTelemetryRequestStatus{ID: id, Status: gwTelemetryUnknown}, nil
+		return gwRequestUnknown, "", nil
 	case err != nil:
-		return GatewayTelemetryRequestStatus{}, err
+		return "", "", err
 	case queued:
-		return GatewayTelemetryRequestStatus{ID: id, Status: gwTelemetryPending}, nil
+		return gwRequestPending, "", nil
 	}
-	return GatewayTelemetryRequestStatus{ID: id, Status: res.Status, Reason: res.Reason}, nil
+	return res.Status, res.Reason, nil
 }
 
 // --- the admin's view ------------------------------------------------------

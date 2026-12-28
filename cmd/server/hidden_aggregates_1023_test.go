@@ -400,6 +400,7 @@ func TestHiddenAggregates1023_ScopeStatsRelayers(t *testing.T) {
 				return &StoreTx{ID: id, Hash: "m3scope" + strconv.Itoa(id), FirstSeen: at, PayloadType: &pt, ScopeName: scope, RouteType: &flood, PathJSON: `["` + hop + `"]`}
 			}
 			srv.store = &PacketStore{
+				db:     sampleScopeSupport(t, nil, "#m3", "#m3b"),
 				config: srv.cfg, // as main.go wires it
 				nodePM: buildPrefixMap([]nodeInfo{{PublicKey: hidPK, Name: name, Role: "repeater"}, {PublicKey: visPK, Name: "TestRepeater", Role: "repeater"}}),
 				byPathHop: map[string][]*StoreTx{

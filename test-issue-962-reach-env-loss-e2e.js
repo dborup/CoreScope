@@ -44,6 +44,7 @@
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
+const { openReachAdvanced } = require('./tests/reach-advanced');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -197,6 +198,8 @@ function rasterFor(c, radiusKm) {
       return c && c.width > 0 && nir && !nir.hidden && !document.querySelector('[data-testid="reach-panel"].is-busy');
     }, null, { timeout: 15000 });
     await page.waitForTimeout(150);
+    // #1833: the environment loss, its Reset and the budget are under Advanced.
+    await openReachAdvanced(page);
   }
 
   /* panelState reads what the viewer sees of the budget: the field, its

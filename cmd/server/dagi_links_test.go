@@ -296,7 +296,7 @@ func TestAreaLinksFilteredEdgeSet(t *testing.T) {
 func TestAreaLinksEmpty(t *testing.T) {
 	snap := buildAreaLinks(alInput(t, nil, nil), defaultAreaLinkOpts())
 	raw := string(snap.layers[DagiLandsdel].json)
-	for _, k := range []string{`"pairs":[]`, `"isolated":[]`, `"doubtful":[]`, `"layer":"landsdel"`, `"hours":168`, `"minHeard":5`, `"maxKm":120`, `"roles":["repeater"]`} {
+	for _, k := range []string{`"pairs":[]`, `"isolated":[]`, `"doubtful":[]`, `"layer":"landsdel"`, `"hours":168`, `"minHeard":5`, `"maxKm":120`, `"roles":["repeater","room"]`} {
 		if !strings.Contains(raw, k) {
 			t.Errorf("%s missing in %s", k, raw)
 		}

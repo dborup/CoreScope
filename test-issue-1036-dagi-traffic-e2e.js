@@ -244,7 +244,7 @@ async function run(browser, base, phone, theme) {
     const text = (await box.textContent()).replace(/\s+/g, ' ');
     assert.match(text, new RegExp('4 packets crossed in ' + WIN + ': Byen København → Vest- og Sydsjælland 0, Vest- og Sydsjælland → Byen København 4\\.'));
     assert.match(text, /No link between them is counted/);
-    assert.match(text, /Most packets carried by DK1036 Naestved: 100 % of them; it was the only way across for 100 %\. 2 repeaters carried packets across, counting the repeaters on both sides of the border\./);
+    assert.match(text, /Most packets carried by DK1036 Naestved: 100 % of them; it was the only way across for 100 %\. 2 relays carried packets across, counting the relays on both sides of the border\./);
     const a = box.locator('.analytics-dagi-links-busiest a');
     assert.equal(await a.getAttribute('href'), '#/nodes/' + NAESTVED);
     // Review F4: the name flows in its sentence, with a 44 px touch area.

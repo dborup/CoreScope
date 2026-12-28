@@ -15,6 +15,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { openReachAdvanced } = require('./tests/reach-advanced');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.SHOTS_DIR || '';
@@ -166,6 +167,8 @@ function profile(q) {
     await page.waitForFunction(() => /\(owner\)/.test((document.querySelector('[data-testid="reach-power-value"]') || {}).textContent || '')
       && !document.querySelector('[data-testid="reach-panel"].is-busy'), null, { timeout: 15000 });
     await page.waitForTimeout(150);
+    // #1833: the sliders are under Advanced.
+    await openReachAdvanced(page);
   }
 
   const SLIDERS = ['power', 'txgain', 'rxgain', 'loss', 'sens', 'env'];

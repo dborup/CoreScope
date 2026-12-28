@@ -40,6 +40,7 @@
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
+const { openReachAdvanced } = require('./tests/reach-advanced');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.SHOTS_DIR || '';
@@ -223,6 +224,7 @@ function gate() {
         await waitIdle(page);
         assert(rec.coverage.length === 1, 'opening the link: ' + rec.coverage.length + ' requests');
         await replace(page, 'reach-tx', '12', 800);
+        await openReachAdvanced(page); // #1833: the receiver height and the model
         await replace(page, 'reach-rx', '5');
         await replace(page, 'reach-radius', '8');
         await page.selectOption('[data-testid="reach-model-select"]', 'bullington');
@@ -286,7 +288,7 @@ function gate() {
       await page.waitForTimeout(400);
       assert(rec.coverage.length === 2, 'Enter with nothing to calculate asked again');
       await replace(page, 'reach-radius', '16');
-      await page.keyboard.press('Tab'); // the model
+      await page.keyboard.press('Tab'); // the radius's "i" (#1833)
       await page.keyboard.press('Tab'); // Calculate
       assert(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('data-testid')) === 'reach-calculate',
         'Tab did not reach the button');
@@ -370,6 +372,7 @@ function gate() {
     try {
       await page.goto(BASE + '/' + LINK, { waitUntil: 'domcontentloaded' });
       await waitIdle(page);
+      await openReachAdvanced(page); // #1833: the power slider
       await page.click('[data-testid="reach-power"]'); // the middle of the track
       await page.keyboard.press('ArrowRight');
       await page.waitForTimeout(600);

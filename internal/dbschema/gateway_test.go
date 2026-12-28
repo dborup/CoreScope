@@ -95,14 +95,14 @@ func TestGatewaySchemaApplied(t *testing.T) {
 	}
 	for _, col := range []string{"id", "seq", "created_at", "account_id", "observer", "target", "source",
 		"route", "payload_type", "len", "packet_hash", "sender_key", "status", "reason", "exp",
-		"published_at", "airtime_ms", "left_ms", "result_at", "observer_at", "kind", "via"} {
+		"published_at", "airtime_ms", "left_ms", "result_at", "observer_at", "kind", "via", "site_admin", "started_at"} {
 		has, err := TableHasColumn(db, "gateway_log", col)
 		if err != nil || !has {
 			t.Errorf("gateway_log.%s missing (%v)", col, err)
 		}
 	}
 	for _, idx := range []string{"idx_gateway_log_seq", "idx_gateway_log_created", "idx_gateway_log_hash",
-		"idx_gateway_log_observer", "idx_gateway_log_account", ObserverIDNocaseIndex} {
+		"idx_gateway_log_observer", "idx_gateway_log_account", "idx_gateway_log_update", ObserverIDNocaseIndex} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&n); err != nil || n != 1 {
 			t.Errorf("index %s missing", idx)
@@ -297,5 +297,40 @@ func TestGatewaySchemaAddsNewerColumns(t *testing.T) {
 				t.Fatalf("old row: %d %v %v %x %v %d %v", awaiting, tryID, sensorsAt, lastStatus, lastStatusAt, misses, err)
 			}
 		})
+	}
+}
+
+// A database migrated before updates through MeshView has the observer
+// columns up to downlink_cli and the log table; the next start adds
+// downlink_update (contract §6) last and keeps the stored state.
+func TestGatewaySchemaAddsUpdateToAnOlderMigration(t *testing.T) {
+	db := minimalDB(t)
+	for _, col := range GatewayObserverColumns[:len(GatewayObserverColumns)-1] {
+		if _, err := db.Exec(`ALTER TABLE observers ADD COLUMN ` + col + ` ` + gatewayObserverColumnTypes[col]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last := GatewayObserverColumns[len(GatewayObserverColumns)-1]; last != "downlink_update" {
+		t.Fatalf("the last observer column is %q, want downlink_update", last)
+	}
+	if _, err := db.Exec(`INSERT INTO observers (id, downlink_state, downlink_source, downlink_cli) VALUES ('X', 'on', 'gw', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureGateway(db); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := TableHasColumn(db, "observers", "downlink_update"); err != nil || !has {
+		t.Fatalf("downlink_update not added (%v)", err)
+	}
+	var state string
+	var cli, update *int64
+	if err := db.QueryRow(`SELECT downlink_state, downlink_cli, downlink_update FROM observers WHERE id = 'X'`).Scan(&state, &cli, &update); err != nil {
+		t.Fatal(err)
+	}
+	if state != "on" || cli == nil || *cli != 1 || update != nil {
+		t.Fatalf("state %q cli %v update %v after the migration", state, cli, update)
+	}
+	if gatewayObserverColumnTypes["downlink_update"] != "INTEGER" {
+		t.Errorf("downlink_update type %q", gatewayObserverColumnTypes["downlink_update"])
 	}
 }

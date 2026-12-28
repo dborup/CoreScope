@@ -243,14 +243,14 @@ func TestCoverage1017M4_DirectionalCounts(t *testing.T) {
 	if math.Abs(omni.Nodes[1].LossDb-loss) > 0.2 {
 		t.Fatalf("flat ground, unequal losses: %+v", omni.Nodes)
 	}
-	if omni.BudgetDb != 158 {
-		t.Fatalf("operator budget %v, want 158", omni.BudgetDb)
+	if omni.BudgetDb != 153 {
+		t.Fatalf("operator budget %v, want 153", omni.BudgetDb)
 	}
 	// The owner's power puts the boresight margin at 15 dB (good); 20 dB
 	// down is −5 dB (none).
 	// (No gain and 20 dB of cable loss keep the power inside the claim
 	// bounds over the ~108 dB of a flat 5 km path.)
-	tx := math.Round((loss+15-(0+3-20+130))*10) / 10
+	tx := math.Round((loss+15-(0+3-20+125))*10) / 10
 	if tx < antennaclaim.MinTxPowerDbm || tx > antennaclaim.MaxTxPowerDbm {
 		t.Fatalf("loss %v puts the owner power %v outside the claim bounds", loss, tx)
 	}
@@ -258,7 +258,7 @@ func TestCoverage1017M4_DirectionalCounts(t *testing.T) {
 		r.txPower, r.gain, r.cableLoss, r.azimuth = f64p(tx), f64p(0), f64p(20), intp(90)
 	})
 	r := decodeCoverage(t, env.get(q)).Reach
-	if want := tx + 0 + 3 - 20 + 130; math.Abs(r.BudgetDb-want) > 1e-9 {
+	if want := tx + 0 + 3 - 20 + 125; math.Abs(r.BudgetDb-want) > 1e-9 {
 		t.Fatalf("budget %v, want the owner's %v", r.BudgetDb, want)
 	}
 	for _, n := range r.Nodes {
@@ -383,11 +383,11 @@ func TestProfile1017M4_EndpointRadioAndLink(t *testing.T) {
 	if !reflect.DeepEqual(ra.OwnerStated, []string{"txPowerDbm", "gainDbi", "cableLossDb"}) || rb.OwnerStated != nil {
 		t.Fatalf("owner-stated fields: A %v, B %v", ra.OwnerStated, rb.OwnerStated)
 	}
-	if l.Model != dhm.CoverageModelDelta || l.SensitivityDbm != -130 || l.EnvironmentLossDb != coverageEnvLossDefaultDb {
+	if l.Model != dhm.CoverageModelDelta || l.SensitivityDbm != -125 || l.EnvironmentLossDb != 25 {
 		t.Fatalf("link %+v", l)
 	}
-	wantAB := math.Round(linkMarginDb(ra, rb, l.LossDb, -130, 25)*10) / 10
-	wantBA := math.Round(linkMarginDb(rb, ra, l.LossDb, -130, 25)*10) / 10
+	wantAB := math.Round(linkMarginDb(ra, rb, l.LossDb, -125, 25)*10) / 10
+	wantBA := math.Round(linkMarginDb(rb, ra, l.LossDb, -125, 25)*10) / 10
 	if l.MarginABDb != wantAB || l.MarginBADb != wantBA || l.MarginABDb-l.MarginBADb != 8 {
 		t.Fatalf("margins %+v, want %v / %v", l, wantAB, wantBA)
 	}
@@ -400,6 +400,13 @@ func TestProfile1017M4_EndpointRadioAndLink(t *testing.T) {
 		LambdaM: dhm.Wavelength(resp.Physics.FreqMHz), K: resp.Physics.K}
 	if want, _ := ref.PathLoss(surface, dhm.PathDelta); math.Abs(l.LossDb-want) > 0.06 {
 		t.Fatalf("loss %v, reach model %v", l.LossDb, want)
+	}
+	// #1830: An operator who explicitly kept the previous sensitivity
+	// still gets 5 dB more predicted margin in both directions.
+	legacy := resolveTerrainLinkSettings(&RadioConfig{SensitivityDbm: f64p(-130)}, nil).budget(ref, surface, ra, rb)
+	if legacy == nil || legacy.SensitivityDbm != -130 || legacy.LossDb != l.LossDb || legacy.EnvironmentLossDb != 25 ||
+		math.Abs(legacy.MarginABDb-l.MarginABDb-5) > 1e-9 || math.Abs(legacy.MarginBADb-l.MarginBADb-5) > 1e-9 {
+		t.Fatalf("explicit -130 vs default -125: got %+v and %+v, want 5 dB difference in both directions", legacy, l)
 	}
 
 	away, pk2 := profileClaimEnv(t, func(r *claimRow898) { r.txPower, r.cableLoss, r.azimuth = f64p(30), f64p(1), intp(270) })

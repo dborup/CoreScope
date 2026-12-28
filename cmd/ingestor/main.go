@@ -327,6 +327,7 @@ func main() {
 	// moved to ingestor in #1283 to eliminate cross-process write
 	// contention (SQLITE_BUSY). 0 = disabled.
 	packetDays, channelDays := cfg.PacketDaysOrZero(), cfg.ChannelDaysOrZero()
+	defer store.startScopeSupport(packetDays, channelDays)()
 	if msg := channelDaysNoEffect(packetDays, channelDays); msg != "" {
 		log.Print(msg)
 	}
@@ -665,6 +666,13 @@ func startGatewayOrRetention(cfg *Config, store *Store, sources []MQTTSource) (s
 	gw.hidden = ownertrend.NewVisibility(cfg.NodeBlacklist, cfg.ObserverBlacklist, cfg.HiddenNamePrefixes).Hidden
 	stops = append(stops, gw.Start(250*time.Millisecond, time.Hour))
 	log.Printf("[gateway] downlink on, sources %v, CLI allowed: %v", cfg.Gateway.Sources, cfg.Gateway.AllowCli)
+	// Updates through MeshView: the runner answers its queue whenever the
+	// gateway is on, and refuses everything while gateway.updates.enabled
+	// is off.
+	stops = append(stops, newUpdateRunner(gw).Start(time.Second, time.Hour))
+	if cfg.Gateway.UpdatesRequested() {
+		log.Printf("[gateway] updates through MeshView on, at most one started update per Scout every %s", cfg.Gateway.UpdatePerScout())
+	}
 	if cfg.Gateway.TelemetryRequested() {
 		if stopTelemetry := startTelemetry(gw); stopTelemetry != nil {
 			stops = append(stops, stopTelemetry)
@@ -1112,10 +1120,15 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			log.Printf("MQTT [%s] observer status error: %v", tag, err)
 		} else if cfg.GatewayEnabled() {
 			// Only a live status refreshes the downlink state: its time
-			// decides whether the observer is offered (§9).
+			// decides whether the observer is offered (§9). It also
+			// shows what became of a Scout's update (§6).
 			originID, _ := msg["origin_id"].(string)
-			if err := storeDownlinkStatus(store, cfg.Gateway, source.Name, observerID, originID, m.Payload(), time.Now().UTC()); err != nil {
+			now := time.Now().UTC()
+			if err := storeDownlinkStatus(store, cfg.Gateway, source.Name, observerID, originID, m.Payload(), now); err != nil {
 				log.Printf("MQTT [%s] observer downlink state error: %v", tag, err)
+			}
+			if err := storeUpdateOutcome(store, cfg.Gateway, source.Name, observerID, originID, meta, now); err != nil {
+				log.Printf("MQTT [%s] update outcome error: %v", tag, err)
 			}
 		}
 		// Insert metrics sample from status message
@@ -1143,7 +1156,7 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	// stored while the gateway is on (§9).
 	if len(parts) >= 4 && parts[3] == gateway.ResultSuffix {
 		if cfg.GatewayEnabled() {
-			handleTxResult(store, tag, source.Name, parts[2], m.Payload(), time.Now().UTC())
+			handleTxResult(store, cfg.Gateway, tag, source.Name, parts[2], m.Payload(), time.Now().UTC())
 		}
 		return
 	}
@@ -1309,7 +1322,7 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 				log.Printf("MQTT [%s] foreign advert: node=%s name=%s lat=%.4f lon=%.4f observer=%s",
 					tag, truncPK, sanitizeLogString(decoded.Payload.Name), lat, lon, sanitizeLogString(firstNonEmpty(mqttMsg.Origin, observerID)))
 			}
-			pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionKeys)
+			pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionKeys, &store.scopeSupport)
 			pktData.Foreign = foreign
 			isNew, err := store.InsertTransmission(pktData)
 			if err != nil {
@@ -1363,7 +1376,7 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		} else {
 			// Non-ADVERT packets: store normally (routing/channel messages from
 			// in-area observers are relevant regardless of relay hop origin).
-			pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionKeys)
+			pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionKeys, &store.scopeSupport)
 			if _, err := store.InsertTransmission(pktData); err != nil {
 				log.Printf("MQTT [%s] db insert error: %v", tag, err)
 			}
@@ -2040,8 +2053,36 @@ func loadRegionKeys(cfg *Config, configPath string) (map[string][]byte, error) {
 // more matches means the code1 doesn't uniquely identify a region for
 // this payload, so we report unknown-scoped ("") rather than guess.
 func matchScope(regionKeys map[string][]byte, payloadType byte, payloadRaw []byte, code1 string) string {
-	match, matchCount := matchScopeDetail(regionKeys, payloadType, payloadRaw, code1)
+	return labelObservedScope(regionKeys, payloadType, payloadRaw, code1, nil, nil)
+}
+
+// labelObservedScope changes only the stored analytics label. Candidate
+// matching remains identical, including the compatibility path for backfills.
+// Non-nil matchedLabels supplies preselected synthetic metadata in tests;
+// production always takes the direct candidate-matching call.
+func labelObservedScope(regionKeys map[string][]byte, payloadType byte, payloadRaw []byte, code1 string, support *regions.ScopeSupport, matchedLabels []string) string {
+	var choice regions.SupportChoice
+	var collect func(string)
+	if support != nil {
+		collect = func(name string) { choice.Add(support, name) }
+	}
+	var match string
+	var matchCount int
+	if matchedLabels == nil {
+		match, matchCount = matchScopeCandidates(regionKeys, payloadType, payloadRaw, code1, collect)
+	} else {
+		matchCount = len(matchedLabels)
+		for _, name := range matchedLabels {
+			match = name
+			if collect != nil && matchCount > 1 {
+				collect(name)
+			}
+		}
+	}
 	if matchCount > 1 {
+		if name := choice.Name(); name != "" {
+			return name
+		}
 		log.Printf("[regions] ambiguous scope match for code1=%s: %d regions collide (including %q) — reporting unknown-scoped instead of guessing", code1, matchCount, match)
 		return ""
 	}
@@ -2054,6 +2095,10 @@ func matchScope(regionKeys map[string][]byte, payloadType byte, payloadRaw []byt
 // so it can report an abstention separately from "no region matched", without
 // changing what ingest stores.
 func matchScopeDetail(regionKeys map[string][]byte, payloadType byte, payloadRaw []byte, code1 string) (string, int) {
+	return matchScopeCandidates(regionKeys, payloadType, payloadRaw, code1, nil)
+}
+
+func matchScopeCandidates(regionKeys map[string][]byte, payloadType byte, payloadRaw []byte, code1 string, candidate func(string)) (string, int) {
 	if code1 == "0000" || len(regionKeys) == 0 || len(payloadRaw) == 0 {
 		return "", 0
 	}
@@ -2072,6 +2117,14 @@ func matchScopeDetail(regionKeys map[string][]byte, payloadType byte, payloadRaw
 		}
 		codeBytes := [2]byte{byte(code & 0xFF), byte(code >> 8)}
 		if strings.ToUpper(hex.EncodeToString(codeBytes[:])) == code1 {
+			// Most frames have at most one candidate and need no support
+			// membership lookup. On the second match, include the first.
+			if candidate != nil && matchCount > 0 {
+				if matchCount == 1 {
+					candidate(match)
+				}
+				candidate(name)
+			}
 			match = name
 			matchCount++
 		}

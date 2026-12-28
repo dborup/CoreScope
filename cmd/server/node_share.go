@@ -32,9 +32,9 @@ package main
 //   - Every value comes from a snapshot the server already keeps: the node
 //     snapshot (getCachedNodesAndPM, indexed here by key), the published
 //     relay snapshot and the published neighbour graph. A card never scans
-//     the DB or the packet store and never builds a snapshot inline: a
-//     snapshot that is not there yet drops its clauses. The work per
-//     uncached card is O(1) in the size of the network, plus the render.
+//     packets or builds these inputs. The first consumer of changed inputs
+//     can refresh the shared badge answer once (#1780). Between changes
+//     badge lookup is O(1) in the size of the network.
 //   - v is a content hash of what the card shows: last heard as its
 //     relative wording ("3h ago"), every count as drawn. The card cache is
 //     keyed by it, so a changed value is never served from the cache.
@@ -273,7 +273,8 @@ type nodeShare struct {
 	// photoID is the cover photo the card draws (#1146 M2), "" for none.
 	// in.Photo stays nil until the card is drawn: the thumbnail is read
 	// on a cache miss only.
-	photoID string
+	photoID       string
+	badgesPending bool
 }
 
 // resolveNodeShare looks a lower-case 64-hex key up. found is false for a
@@ -322,6 +323,9 @@ func (s *Server) resolveNodeShare(ctx context.Context, c *nodeCards, pk string) 
 	}
 	s.addNodePageFields(&in, n)
 	ns := nodeShare{in: in, carded: true}
+	if n.Role == "repeater" && s.cfg.NodeBadgesEnabled() && s.dagiIndex() != nil {
+		ns.in.Badges, ns.badgesPending = s.cardBadges(pk)
+	}
 	// The node's position from the same snapshot, as /station resolves it;
 	// an unpositioned node has no station and so no photo.
 	if n.HasGPS && isValidNodePosition(n.Lat, n.Lon) {
@@ -451,7 +455,7 @@ func (s *PacketStore) publishedRelayInfo(pk string) (info RepeaterRelayInfo, ok 
 		return RepeaterRelayInfo{}, false
 	}
 	info, _ = lookupRelayInfo(m, pk)
-	return info, true
+	return relayScopesForRead(info, currentScopeSupport(s.db)), true
 }
 
 // nodeNeighborCount is the number of rows the node page's neighbour list
@@ -523,6 +527,9 @@ func (c *nodeCards) version(in nodecard.NodeCardInput, photoID string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|%s|%t|%q\n", nodeCardRendererVersion, c.palFP, c.names, c.site)
 	fmt.Fprintf(h, "%s|%q|%s|%q|%q\n", in.PubKey, in.Name, in.Role, in.Area, photoID)
+	for _, label := range in.Badges {
+		fmt.Fprintf(h, "badge %q\n", label)
+	}
 	for _, cl := range nodecard.Clauses(in) {
 		// An absolute-time detail follows the value's wording (#857: v is
 		// bucketed by "3h ago" / "412d ago"); every other detail ("confirmed",
@@ -667,8 +674,16 @@ func (s *Server) handleNodeCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := nodeCardKey{PubKey: pk, V: c.version(ns.in, ns.photoID)}
+	control := nodeCardCacheControl
+	// Revalidate badge images at the origin, including old v addresses.
+	if ns.badgesPending {
+		control = cardCacheDegraded
+	}
+	if len(ns.in.Badges) > 0 {
+		control = "no-cache, must-revalidate"
+	}
 	if b, ok := c.cache.Get(key, c.now()); ok {
-		writeCardAs(w, b, "hit", nodeCardCacheControl)
+		writeCardAs(w, b, "hit", control)
 		return
 	}
 	if ok, retry := c.limiter.allow(r); !ok {
@@ -688,9 +703,12 @@ func (s *Server) handleNodeCard(w http.ResponseWriter, r *http.Request) {
 		// A card with a photo that was not cached lost the photo (draw): it
 		// is served as degraded, for the leader and any shared waiter alike.
 		if _, cached := c.cache.Get(key, c.now()); ns.photoID != "" && !cached {
-			writeCardAs(w, b, "degraded", nodeCardDegradedCacheControl)
+			if len(ns.in.Badges) == 0 {
+				control = nodeCardDegradedCacheControl
+			}
+			writeCardAs(w, b, "degraded", control)
 		} else {
-			writeCardAs(w, b, "miss", nodeCardCacheControl)
+			writeCardAs(w, b, "miss", control)
 		}
 	case r.Context().Err() != nil:
 	case isTerrainBusy(err):
