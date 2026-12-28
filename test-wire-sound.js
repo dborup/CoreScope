@@ -8,11 +8,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function fakeAudio(tones, state = 'running') {
+function fakeAudio(tones, state = 'running', made = []) {
   return function AudioContext() {
     const ctx = {
-      state, currentTime: 0, destination: {},
-      resume() { ctx.state = 'running'; return Promise.resolve(); },
+      state, currentTime: 0, destination: {}, resumed: 0,
+      resume() { ctx.resumed++; ctx.state = 'running'; return Promise.resolve(); },
       createGain() {
         return { gain: { value: 1, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} };
       },
@@ -22,19 +22,20 @@ function fakeAudio(tones, state = 'running') {
         return osc;
       },
     };
+    made.push(ctx);
     return ctx;
   };
 }
 
-function load(tones, storage, audioState) {
-  const store = new Map();
+function load(tones, storage, audioState, saved = {}, made) {
+  const store = new Map(Object.entries(saved));
   const ctx = {
     console, Set, Map, Math, Number, Date, Promise,
     localStorage: { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { storage.push(k); store.set(k, String(v)); } },
     document: { createElement() { throw new Error('the decision must not touch the DOM'); } },
   };
   ctx.window = ctx;
-  ctx.AudioContext = fakeAudio(tones, audioState);
+  ctx.AudioContext = fakeAudio(tones, audioState, made);
   vm.createContext(ctx);
   for (const file of ['audio.js', 'wire-sound.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', file), 'utf8'), ctx, { filename: file });
@@ -92,7 +93,9 @@ player.hear([line('a')], { live: false });
 now = 60000;
 player.hear([line('a'), line('b')], { live: true });
 assert.deepEqual(tones, [], 'no tone before the tap');
+assert.equal(win.MeshAudio.getContext(), null, 'no audio context before the tap');
 player.setOn(true);
+assert.ok(win.MeshAudio.getContext(), 'the tap itself creates the audio context (iPhone rule)');
 assert.deepEqual(tones, [], 'turning on plays nothing for the lines already there');
 now = 120000;
 player.hear([line('a'), line('b'), line('c', true)], { live: true });
@@ -116,12 +119,54 @@ const w2 = load(t2, []);
 assert.equal(w2.MeshAudio.playTone(440, 0.3), true);
 assert.deepEqual(t2, [440]);
 assert.equal(w2.MeshAudio.isEnabled(), false);
-// A suspended context (no gesture yet) asks to resume and plays nothing.
+
+// The iPhone rule (review F3): the tap itself starts or resumes the
+// context. A context that starts suspended is running after unlock().
 const t3 = [];
-const w3 = load(t3, [], 'suspended');
+const made3 = [];
+const w3 = load(t3, [], 'suspended', {}, made3);
 w3.MeshAudio.unlock();
-const w4 = load(t3, [], 'suspended');
+assert.equal(made3.length, 1, 'unlock() creates the context in the tap');
+assert.equal(made3[0].state, 'running', 'unlock() resumes a suspended context');
+made3[0].state = 'suspended';
+w3.MeshAudio.unlock();
+assert.equal(made3.length, 1, 'one context per page');
+assert.equal(made3[0].state, 'running', 'a later tap resumes it again');
+// Without a tap: a suspended context asks to resume and plays nothing.
+const made4 = [];
+const w4 = load(t3, [], 'suspended', {}, made4);
 assert.equal(w4.MeshAudio.playTone(440, 0.3), false);
 assert.deepEqual(t3, []);
+assert.equal(made4[0].resumed, 1);
+// Safari's third state (a call, a background tab) is treated the same.
+made4[0].state = 'interrupted';
+assert.equal(w4.MeshAudio.playTone(440, 0.3), false);
+assert.equal(made4[0].resumed, 2, 'interrupted asks to resume like suspended');
+assert.deepEqual(t3, []);
+
+// Live's saved volume (review F1, F2): read only, never changed by the tone.
+const saved = { 'live-audio-volume': '0.8', 'live-audio-enabled': 'true' };
+const made5 = [];
+const w5writes = [];
+const w5 = load([], w5writes, 'running', saved, made5);
+w5.MeshAudio.unlock();
+assert.equal(w5.MeshAudio.getVolume(), 0.8, 'the tone uses Live saved volume from the first tap');
+assert.equal(w5.MeshAudio.isEnabled(), false, 'the tap does not turn Live sound on');
+w5.MeshAudio.restore();
+assert.equal(w5.MeshAudio.getVolume(), 0.8, 'Live opened after a Wire tap plays its saved volume');
+assert.equal(made5.length, 1);
+assert.deepEqual(w5writes, [], 'the tone reads the volume and writes nothing');
+// Audio Lab first: it creates the context at the default; Live then still
+// gets its saved volume.
+const w6 = load([], [], 'running', saved);
+w6.MeshAudio.setEnabled(true);
+w6.MeshAudio.restore();
+assert.equal(w6.MeshAudio.getVolume(), 0.8, 'Live after Audio Lab plays its saved volume');
+// After Live has set the volume, a Wire tap keeps it.
+const w7 = load([], [], 'running', saved);
+w7.MeshAudio.restore();
+w7.MeshAudio.setVolume(0.5);
+w7.MeshAudio.unlock();
+assert.equal(w7.MeshAudio.getVolume(), 0.5, 'a tap after Live keeps the volume Live set');
 
 console.log('MeshView Wire sound unit tests passed');

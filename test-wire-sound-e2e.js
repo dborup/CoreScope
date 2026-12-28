@@ -2,7 +2,8 @@
 'use strict';
 // MeshView Wire sound (#1806 part C) in a real browser. The page is served
 // from public/ with stubbed APIs and a fake clock, and the audio output is a
-// stub that counts tones. 375x560 touch and 1280x800, light and dark.
+// stub that counts tones and, like iOS, starts only inside a tap. 375x560
+// touch and 1280x800, light and dark; and Live's volume after a Wire tap.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -33,16 +34,28 @@ async function setup(page, state) {
     }
     return route.fulfill({ path: file, contentType: TYPES[path.extname(file)] });
   });
-  // The audio output: every oscillator start is one tone.
+  // The audio output: every oscillator start is one tone. Like iOS, a
+  // context starts suspended and resumes only during a user activation.
   await page.addInitScript(() => {
     window.testTones = [];
+    window.testAudio = { contexts: [], master: null };
+    const active = () => !!(navigator.userActivation && navigator.userActivation.isActive);
     function Ctx() {
       const ctx = this;
-      ctx.state = 'running';
+      ctx.state = 'suspended';
       ctx.currentTime = 0;
       ctx.destination = {};
-      ctx.resume = () => Promise.resolve();
-      ctx.createGain = () => ({ gain: { value: 1, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} });
+      const record = { inTap: active(), resumedInTap: false };
+      window.testAudio.contexts.push(record);
+      ctx.resume = () => {
+        if (active()) { ctx.state = 'running'; record.resumedInTap = true; }
+        return Promise.resolve();
+      };
+      ctx.createGain = () => {
+        const node = { gain: { value: 1, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} };
+        if (!window.testAudio.master) window.testAudio.master = node.gain;
+        return node;
+      };
       ctx.createOscillator = () => {
         const osc = { frequency: { value: 0 }, connect() {}, stop() {}, start() { window.testTones.push({ hz: osc.frequency.value, at: Date.now() }); } };
         return osc;
@@ -54,6 +67,13 @@ async function setup(page, state) {
 }
 
 const tones = page => page.evaluate(() => window.testTones.slice());
+const audio = page => page.evaluate(() => ({
+  contexts: window.testAudio.contexts.slice(),
+  volume: window.testAudio.master && window.testAudio.master.value,
+}));
+// The edge-drawer gesture hint (#1065) may cover the phone bar; a tap on it
+// stores "seen". That is the hint's own key, not Wire sound's.
+const storageKeys = page => page.evaluate(() => Object.keys(localStorage).filter(k => !k.startsWith('meshcore-gesture-hints-')).sort());
 
 // One scheduled poll: move the fake clock past the 60 s timer.
 async function poll(page, state) {
@@ -80,11 +100,17 @@ async function scenario(browser, viewport, colorScheme) {
   try {
     await page.goto(LOCAL + '/#/wire', { waitUntil: 'domcontentloaded' });
     await page.locator('.wire-line').nth(1).waitFor();
-    const storageBefore = await page.evaluate(() => Object.keys(localStorage).sort());
+    const storageBefore = await storageKeys(page);
 
-    const sound = page.getByRole('button', { name: 'Tone for new lines' });
-    assert.equal(await sound.getAttribute('aria-pressed'), 'false', `${label}: off at every visit`);
-    const box = await sound.boundingBox();
+    // A checkbox, like "Announce new lines": on and off show by more than colour.
+    const sound = page.getByRole('checkbox', { name: 'Tone for new lines' });
+    assert.equal(await sound.isChecked(), false, `${label}: off at every visit`);
+    assert(await sound.isVisible(), `${label}: in view, not behind Filters`);
+    if (phone) {
+      const feed = await page.locator('.wire-scroll').boundingBox();
+      assert(feed.height >= 300, `${label}: at least 300 px of feed beside the tone control (${feed.height})`);
+    }
+    const box = await page.locator('.wire-sound').boundingBox();
     assert(box.height >= 44 && box.width >= 44, `${label}: 44 px target ${JSON.stringify(box)}`);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${label}: no sideways scroll`);
 
@@ -93,9 +119,15 @@ async function scenario(browser, viewport, colorScheme) {
     await poll(page, state);
     assert.equal((await tones(page)).length, 0, `${label}: none before the tap`);
 
-    // The tap plays nothing for the lines already there.
+    // The iPhone rule: the tap itself starts the audio, before any poll.
+    assert.equal((await audio(page)).contexts.length, 0, `${label}: no audio context before the tap`);
     await tap(sound);
-    assert.equal(await sound.getAttribute('aria-pressed'), 'true');
+    assert.equal(await sound.isChecked(), true);
+    const tapped = await audio(page);
+    assert.equal(tapped.contexts.length, 1, `${label}: the tap creates the context`);
+    assert(tapped.contexts[0].inTap && tapped.contexts[0].resumedInTap, `${label}: created and resumed inside the tap ${JSON.stringify(tapped.contexts)}`);
+
+    // The tap plays nothing for the lines already there.
     await poll(page, state);
     assert.equal((await tones(page)).length, 0, `${label}: none for old lines`);
 
@@ -155,19 +187,51 @@ async function scenario(browser, viewport, colorScheme) {
 
     // Turning it off stops tones; nothing was saved anywhere.
     await tap(sound);
-    assert.equal(await sound.getAttribute('aria-pressed'), 'false');
+    assert.equal(await sound.isChecked(), false);
     state.events = [...state.events, story(12)];
     await poll(page, state);
     assert.equal((await tones(page)).length, 2, `${label}: off again`);
-    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).sort()), storageBefore, `${label}: no localStorage`);
+    assert.deepEqual(await storageKeys(page), storageBefore, `${label}: no localStorage`);
+    assert.equal((await audio(page)).contexts.length, 1, `${label}: one audio context`);
     assert.equal(await page.evaluate(() => location.hash), '#/wire', `${label}: no URL state`);
 
     // A new visit starts off.
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.locator('.wire-line').first().waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Tone for new lines' }).getAttribute('aria-pressed'), 'false', `${label}: off after reload`);
+    assert.equal(await page.getByRole('checkbox', { name: 'Tone for new lines' }).isChecked(), false, `${label}: off after reload`);
     if (process.env.WIRE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.WIRE_SCREENSHOT_DIR, `wire-sound-${viewport.width}-${colorScheme}.png`) });
     assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+}
+
+// Review F1/F2: Live saved volume 0.8 and its sound on. The tone is turned
+// on in the Wire before Live is opened: the tone plays at 0.8 from the first
+// tap, and Live then shows and plays 0.8. Nothing is written.
+async function liveVolume(browser) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 560 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  const state = { requests: 0, events: [story(1)] };
+  await setup(page, state);
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('test-seeded')) return;
+    sessionStorage.setItem('test-seeded', '1');
+    localStorage.setItem('live-audio-volume', '0.8');
+    localStorage.setItem('live-audio-enabled', 'true');
+  });
+  try {
+    await page.goto(LOCAL + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.locator('.wire-line').first().waitFor();
+    await page.getByRole('checkbox', { name: 'Tone for new lines' }).tap();
+    assert.equal((await audio(page)).volume, 0.8, 'the tone uses Live saved volume from the first tap');
+    await page.evaluate(() => { location.hash = '#/live'; });
+    // MeshAudio.restore() has run once Live's audio toggle shows the saved "on".
+    await page.waitForFunction(() => { const t = document.getElementById('liveAudioToggle'); return t && t.checked; });
+    assert.equal(await page.locator('#audioVolSlider').inputValue(), '80', 'Live shows its saved volume');
+    assert.equal((await page.locator('#audioVolVal').textContent()).trim(), '80');
+    const after = await audio(page);
+    assert.equal(after.volume, 0.8, 'Live plays its saved volume');
+    assert.equal(after.contexts.length, 1, 'one shared audio context');
+    assert.deepEqual(await page.evaluate(() => [localStorage.getItem('live-audio-volume'), localStorage.getItem('live-audio-enabled')]), ['0.8', 'true']);
   } finally { await context.close(); }
 }
 
@@ -177,6 +241,7 @@ async function scenario(browser, viewport, colorScheme) {
     for (const viewport of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) {
       for (const scheme of ['light', 'dark']) await scenario(browser, viewport, scheme);
     }
-    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark)');
+    await liveVolume(browser);
+    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap)');
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

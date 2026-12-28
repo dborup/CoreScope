@@ -47,20 +47,21 @@
     };
   }
 
-  // The 44 px toggle (styled by .wire-button) appended to the page's
-  // controls. Its text never changes; aria-pressed carries the state.
+  // A checkbox like "Announce new lines" (styled by .wire-option), so on and
+  // off show by more than colour. It is added to the page's controls.
   function mount(parent) {
     var player = createPlayer({ engine: root.MeshAudio });
-    var toggle = root.document.createElement('button');
-    toggle.type = 'button';
-    toggle.className = 'wire-button wire-sound';
-    toggle.textContent = 'Tone for new lines';
-    toggle.setAttribute('aria-pressed', 'false');
-    toggle.addEventListener('click', function () {
-      player.setOn(!player.isOn());
-      toggle.setAttribute('aria-pressed', String(player.isOn()));
-    });
-    parent.appendChild(toggle);
+    var doc = root.document;
+    var label = doc.createElement('label');
+    label.className = 'wire-option wire-sound';
+    var box = doc.createElement('input');
+    box.type = 'checkbox';
+    var text = doc.createElement('span');
+    text.textContent = 'Tone for new lines';
+    label.append(box, text);
+    // click, not change: iOS starts audio only inside the tap's own event.
+    box.addEventListener('click', function () { player.setOn(box.checked); });
+    parent.appendChild(label);
     return player;
   }
 

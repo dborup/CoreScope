@@ -165,6 +165,15 @@
     localStorage.setItem('live-audio-volume', val);
   }
 
+  // Live's saved volume (read only). It also reaches a context that already
+  // exists: MeshView Wire or Audio Lab may have created it at the default
+  // before Live was opened (#1806).
+  function loadSavedVolume() {
+    const savedVol = localStorage.getItem('live-audio-volume');
+    if (savedVol) _pendingVolume = parseFloat(savedVol) || 0.3;
+    if (masterGain) masterGain.gain.value = _pendingVolume;
+  }
+
   function getVolume() { return masterGain ? masterGain.gain.value : 0.3; }
 
   function restore() {
@@ -172,8 +181,7 @@
     if (saved === 'true') audioEnabled = true;
     const savedBpm = localStorage.getItem('live-audio-bpm');
     if (savedBpm) bpm = parseInt(savedBpm, 10) || 120;
-    const savedVol = localStorage.getItem('live-audio-volume');
-    if (savedVol) _pendingVolume = parseFloat(savedVol) || 0.3;
+    loadSavedVolume();
     const savedVoice = localStorage.getItem('live-audio-voice');
     if (savedVoice) setVoice(savedVoice);
 
@@ -200,15 +208,25 @@
   }
 
   // A short tone outside the packet voices, for MeshView Wire (#1806).
-  // Same context and master volume as Live; it neither turns Live's sound
-  // on nor saves anything. unlock() is for a tap, where the browser allows
-  // the context to start.
-  function unlock() { initAudio(); }
+  // Same context and master volume as Live, at Live's saved volume from the
+  // first tap; it neither turns Live's sound on nor saves anything.
+
+  // Safari also stops a context as 'interrupted' (a call, a background tab).
+  function wake() {
+    if (audioCtx && (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted')) audioCtx.resume();
+  }
+
+  // For the tap itself: iOS lets a context start or resume only there.
+  function unlock() {
+    if (!audioCtx) loadSavedVolume();
+    initAudio();
+    wake();
+  }
 
   function playTone(freq, seconds) {
     initAudio();
     if (!audioCtx || audioCtx.state !== 'running') {
-      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+      wake();
       return false;
     }
     const t = audioCtx.currentTime;
