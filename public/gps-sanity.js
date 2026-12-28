@@ -39,8 +39,10 @@
 
     container.innerHTML =
       '<div class="tools-landing" style="max-width:1100px">' +
-        '<h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-crosshair"/></svg> Suspicious GPS Positions</h2>' +
-        '<p class="help-text">Nodes whose self-reported GPS disagrees with a tight, trusted cluster of their own RF neighbors -- likely a stale or wrong position, not just an estimate gap.</p>' +
+        '<div class="tools-header">' +
+          '<h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-crosshair"/></svg> Suspicious GPS Positions</h2>' +
+          '<p class="help-text">Nodes whose self-reported GPS disagrees with a tight, trusted cluster of their own RF neighbors -- likely a stale or wrong position, not just an estimate gap.</p>' +
+        '</div>' +
         '<div id="gps-sanity-status" class="text-muted" style="font-size:12px;margin-bottom:8px"></div>' +
         '<div style="margin:0 0 12px"><input type="text" id="gps-sanity-filter" class="input" placeholder="Filter by name or pubkey…" style="width:100%;max-width:420px"></div>' +
         '<div id="gps-sanity-content"></div>' +

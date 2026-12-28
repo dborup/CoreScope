@@ -396,6 +396,73 @@ whatever roles and foreign toggle the tab shows. On a touch device with the
 share sheet the button opens it; elsewhere it copies the link and says
 "Link copied" for 1.5 s. It makes no request.
 
+## Network Digest links
+
+The Network Digest of the whole network or of one Danish area can be shared
+as a card (#1781). When Digest sharing is on, `/p?digest=dk`,
+`/p?digest=kommune:<code>`, `/p?digest=landsdel:<code>` and
+`/p?digest=region:<code>` answer link-preview crawlers with that Digest for
+the latest rolling seven days and all origins, for example *Aarhus: the
+last 7 days* and *Made 28 Dec 2026 (UTC) · 12 new nodes · 3 back on the air
+· 2 repeaters went quiet · Most passed on: <name> (1,234 passed on in
+24 h)*. Opened in a browser, the link goes to Tools → Network Digest.
+
+- **Keys.** `digest` once: `dk` (the whole network, unscoped, not a
+  Denmark-only filter) or a DAGI layer and code. `v=` and the click-tracking
+  keys are ignored. Anything else, or an unknown code, gets the site's own
+  preview.
+- **The visitor's saved area.** The link opens
+  `#/tools/network-digest?areaMode=link[&<param>=<code>]`: the page shows
+  the link's area (none for `dk`), also after a reload, and never uses or
+  replaces the area the visitor has saved; it applies again once they leave
+  the Digest. An area they pick on the page themselves is saved as usual.
+
+### What the card shows
+
+`GET /api/analytics/network-digest/card.png?digest=<scope>`, 1200×630: the
+area and "the last 7 days", the new nodes, the nodes back on the air, the
+repeaters that went quiet (left out when the server cannot tell, never
+drawn as zero), and the repeater with the most packets passed on in the
+last 24 hours, in the page's words: "Most passed on: <name>", or
+"Repeaters by packets passed on" when `map.dhm.profile.card.names` is
+false. A count the server had to cap says "at least". The footer has the
+UTC date and the site name. The numbers are the Network Digest page's
+(`GET /api/analytics/network-digest`); hidden nodes (`nodeBlacklist`,
+`hiddenNamePrefixes`) are in no count and never named.
+
+### What it costs
+
+A preview or a card needs the area's Digest. The server builds it at most
+once a minute per area and keeps one entry per area: the Digest and its
+newest card (10 minutes; 6 MiB of cards in all). Each reuse first takes out
+the nodes hidden since the Digest was built. A request that has to build a
+Digest or draw a card is charged once to the per-client budget the other
+cards share, `map.dhm.profile.rateLimitPerMin`; a spent budget is 429. The
+work runs in at most half of the render slots the share cards share, so on
+a server with two or more slots a flood of Digest links never leaves node,
+packet, area or growth cards without one. Both the preview and the card
+are sent `no-store`.
+
+### Turning it off
+
+- **Operator.** `share.digest.enabled` in `config.json` is `false` by
+  default. With it off, `/p?digest=` serves the site's own preview with 200
+  (and still opens the Digest) and the card is 404.
+- **Viewer.** The customizer's **Copy link shares a preview** switch covers
+  Digest links too.
+
+### The Copy link button
+
+Under the area on Tools → Network Digest, **Copy link** copies the Digest
+link for the whole network, a kommune, a landsdel or a region (not a
+postnummer). It hands out `/p?digest=` when the server shares Digest cards
+and the viewer's switch is on, and the page's own
+`#/tools/network-digest?areaMode=link[&<param>=<code>]` link otherwise;
+either way the window and origin chosen on the page stay behind. Its
+tooltip and accessible name, "Copy link to this Network Digest", tell it
+apart from the area control's Share button, "Share a link to this area on
+the map".
+
 ## Privacy: what the image URL carries
 
 The `og:image` URL holds the same endpoints and radio parameters as the

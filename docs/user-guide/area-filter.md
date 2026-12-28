@@ -175,6 +175,22 @@ Hidden nodes (`nodeBlacklist`, `hiddenNamePrefixes`) are in no number and no lis
 
 The control sits on every Analytics tab. The tabs whose numbers come from the analytics endpoints that take `area` apply the selection; on the others a line under the filters says that it does not apply.
 
+Under **Tools → Network Digest**, **Copy link** shares the Digest of the
+whole network, a kommune, a landsdel or a region. The link opens the latest
+seven days with all origins, regardless of the window and origin selected
+when copying. Where the server shares Digest cards (`share.digest.enabled`)
+and your **Copy link shares a preview** switch is on, the link shows a card
+in chats, dated in UTC because the numbers change over time and a chat app
+may keep an older image; otherwise it is the page's own link. A
+whole-network link is not a Denmark-only filter; it opens the ordinary
+unscoped Digest.
+
+Opening a Digest link never changes your saved area, whichever area the
+link is for: the page shows the link's area (also after a reload), and your
+saved area applies again as soon as you leave the Digest. If you pick an
+area on that page yourself, it is saved as usual. The area control's
+**Share** button is a different link: it shares the area on the map.
+
 ### Your settings (customizer)
 
 The customizer's **Display** tab has a **Danish Areas** section (only where the server has DAGI on). Both settings are on by default, and both are your own: they are kept in your browser, in the export, and go with Reset All. There is no server setting for them.

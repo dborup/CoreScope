@@ -56,6 +56,11 @@ async function waitTitle(page, expected) {
   await waitTitle(page, 'Analytics · CoreScope');
   await page.evaluate(() => { location.hash = '#/no-such-view'; });
   await waitTitle(page, 'Not found · CoreScope');
+  // #1843: the Tools pages that had none fell back to "Not found".
+  await page.evaluate(() => { location.hash = '#/tools/badges'; });
+  await waitTitle(page, 'Badges · CoreScope');
+  await page.evaluate(() => { location.hash = '#/tools/antenna-claims'; });
+  await waitTitle(page, 'Antenna Height Claims · CoreScope');
 
   console.log('\n#563 node Reach / Analytics');
   await page.goto(BASE + '/#/nodes/' + encodeURIComponent(key) + '/reach', { waitUntil: 'domcontentloaded' });

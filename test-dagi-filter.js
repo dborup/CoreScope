@@ -286,6 +286,46 @@ test('no DAGI param in the link keeps the saved choice', async () => {
   assert.strictEqual(s.DF.hashParam(), 'dkregion=1082');
 });
 
+test('#1781: link-owned area does not inherit or replace the saved choice', async () => {
+  const saved = { param: 'kommune', code: '0751' };
+  const s = load({ stored: saved, hash: '#/tools/network-digest?areaMode=link' });
+  assert.strictEqual(s.DF.syncFromUrl(s.location.hash, undefined, { linkOnly: true }), true);
+  assert.strictEqual(s.DF.getSelected(), null);
+  assert.strictEqual(s.DF.queryString(), '');
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), saved);
+  s.location.hash = '#/tools/network-digest?areaMode=link&kommune=0860';
+  s.DF.syncFromUrl(s.location.hash, undefined, { linkOnly: true });
+  await s.DF.ready();
+  assert.strictEqual(s.DF.queryString(), '&kommune=0860');
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), saved);
+  s.DF.syncFromUrl('#/nodes');
+  same(s.DF.getSelected(), saved);
+});
+
+test('#1781 F1: the visitor\'s own pick on a link-owned page is saved and ends link mode', async () => {
+  const saved = { param: 'landsdel', code: '218540' };
+  const s = load({ stored: saved, hash: '#/tools/network-digest?areaMode=link&kommune=0751' });
+  s.DF.syncFromUrl(s.location.hash, undefined, { linkOnly: true });
+  await mount(s);
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), saved, 'opening the link saved its area');
+  assert.strictEqual(s.DF.select({ param: 'kommune', code: '0860' }), true);
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0860' }, 'the pick was not saved');
+  assert.strictEqual(s.location.hash, '#/tools/network-digest?kommune=0860');
+  s.DF.syncFromUrl('#/nodes');
+  same(s.DF.getSelected(), { param: 'kommune', code: '0860' });
+});
+
+test('#1781 F1: a pick in a kiosk still saves nothing', async () => {
+  const saved = { param: 'landsdel', code: '218540' };
+  const s = load({ stored: saved, hash: '#/live?kiosk=1&kommune=0751' });
+  s.DF.syncFromUrl(s.location.hash);
+  await mount(s);
+  assert.strictEqual(s.DF.select({ param: 'kommune', code: '0860' }), true);
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), saved);
+  assert.ok(/kiosk=1/.test(s.location.hash), s.location.hash);
+});
+
 test('an empty DAGI param in the link keeps the saved choice', async () => {
   const s = load({ stored: { param: 'kommune', code: '0751' } });
   assert.strictEqual(s.DF.syncFromUrl('#/nodes?kommune='), false);
@@ -1257,8 +1297,8 @@ test('Share: a labelled button with the Phosphor share icon, no text', async () 
   const b = one(c, 'dagi-share');
   assert.strictEqual(b.tagName, 'BUTTON');
   assert.strictEqual(b.type, 'button');
-  assert.strictEqual(b.getAttribute('aria-label'), 'Share a link to this area');
-  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area');
+  assert.strictEqual(b.getAttribute('aria-label'), 'Share a link to this area on the map');
+  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area on the map');
   assert.strictEqual(b.textContent, '');
   assert.strictEqual(iconOf(b), SHARE_ICON);
   const st = one(c, 'dagi-share-status');
@@ -1298,11 +1338,11 @@ test('Share (#1030 M4): a postnummer is previewed like any area, with the one to
   const b = one(c, 'dagi-share');
   s.DF.syncFromUrl('#/nodes?postnr=8000');
   assert.strictEqual(b.hidden, false);
-  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area');
+  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area on the map');
   s.dispatch(b, 'click');
   same(s.copied, ['https://mesh.example/p?postnr=8000']);
   s.DF.syncFromUrl('#/nodes?kommune=0751');
-  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area');
+  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area on the map');
 });
 
 test('Share: share.areas off, or the viewer switch off, copies the plain map link', async () => {

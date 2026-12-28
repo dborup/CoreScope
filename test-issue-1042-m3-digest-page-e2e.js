@@ -31,7 +31,17 @@
  *  3. 1280x800: the popover picker (Fyn), and the window tab in the URL
  *     surviving a node page and Back; forward again.
  *  4. 1280x800: Analytics › Areas (DAGI) of Østjylland links to its digest.
- *  5. An unknown code is never sent and leaves the URL; DAGI off hides the
+ *  5. A real copy of a kommune share link on each viewport and theme
+ *     opens the same area, using the default window and origin; the button
+ *     is named apart from the area control's Share (#1781 N3).
+ *  5a. #1781 F1: at 375x560 (touch) and 1280x800, with a saved area, a
+ *     kommune, landsdel, region and whole-network link each show the
+ *     link's area on open and reload, never change the saved area, and the
+ *     saved area applies again after leaving; an area the visitor picks on
+ *     the page is saved as usual.
+ *  5b. #1781 F4: on a second server with share.digest off, the link gets
+ *     the site's own preview and Copy link copies the page's own link.
+ *  6. An unknown code is never sent and leaves the URL; DAGI off hides the
  *     control and drops the param, and the national digest is drawn.
  *
  * Run (from the repo root):
@@ -71,7 +81,7 @@ async function step(name, fn) {
 async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1042-m3-'));
-  const srv = await startServer(serverBin, dir, undefined, SEED, { hiddenNamePrefixes: ['🚫'] });
+  const srv = await startServer(serverBin, dir, undefined, SEED, { hiddenNamePrefixes: ['🚫'], share: { digest: { enabled: true } } });
   const BASE = srv.base;
   const browser = await chromium.launch({
     headless: true,
@@ -289,6 +299,167 @@ async function main() {
         await ctx.close();
       });
     }
+
+    for (const viewport of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) {
+      for (const theme of ['light', 'dark']) {
+        const touch = viewport.width === 375;
+        await step(`${viewport.width}x${viewport.height} ${theme}: Copy link and open the same kommune (#1781)`, async () => {
+          const { ctx, page, answers } = await cold(viewport, touch, theme);
+          try {
+            await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+            await page.goto(BASE + '/#/tools/network-digest?window=30d&origin=domestic&kommune=0751', { waitUntil: 'domcontentloaded' });
+            await page.waitForSelector('#network-digest-copy:not(:disabled)');
+            const copy = page.locator('#network-digest-copy');
+            assert((await copy.boundingBox()).height >= 44, 'Copy link under 44px');
+            // N3: named apart from the area control's Share (the map link).
+            assert.equal(await copy.getAttribute('aria-label'), 'Copy link to this Network Digest');
+            assert.equal(await copy.getAttribute('title'), 'Copy link to this Network Digest');
+            assert.equal(await page.locator('#network-digest-dagi .dagi-share').getAttribute('aria-label'), 'Share a link to this area on the map');
+            if (touch) await tapWhenSettled(page, '#network-digest-copy');
+            else await copy.click();
+            await page.waitForFunction(() => document.getElementById('network-digest-copy-status').textContent === 'Link copied');
+            const copied = await page.evaluate(() => navigator.clipboard.readText());
+            assert.equal(copied, BASE + '/p?digest=kommune:0751');
+            const res = await page.goto(copied, { waitUntil: 'domcontentloaded' });
+            assert.equal(res.status(), 200);
+            assert((await res.text()).includes('Aarhus: the last 7 days'));
+            await page.waitForFunction(() => location.hash === '#/tools/network-digest?areaMode=link&kommune=0751');
+            const d = await answer(answers, 'window=7d&origin=all&kommune=0751');
+            await page.waitForSelector('#network-digest-copy:not(:disabled)');
+            assert.equal(d.scope.code, '0751');
+            assert.equal(await scopeText(page).then((text) => text.startsWith('Kommune: Aarhus')), true);
+            await assertTiles(page, d, [TILE_NEW]);
+            assert(await noSideways(page, viewport.width), 'sideways scroll on the shared digest');
+            await shot(page, `digest-share-${viewport.width}-${theme}`);
+          } finally {
+            await ctx.close();
+          }
+        });
+      }
+    }
+
+    // #1781 F1: no Digest share link, of any kind, reads or writes the
+    // visitor's saved area. The page shows the link's area (none for dk)
+    // on open and reload; leaving the Digest brings the saved area back.
+    // A pick on the page is the visitor's own and is saved as always.
+    const SAVED = { param: 'landsdel', code: FYN };
+    const LINKS = [
+      { digest: 'kommune:0751', scope: { param: 'kommune', code: '0751' } },
+      { digest: 'landsdel:' + OST, scope: { param: 'landsdel', code: OST } },
+      { digest: 'region:1082', scope: { param: 'dkregion', code: '1082' } },
+      { digest: 'dk', scope: null },
+    ];
+    const savedArea = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('meshcore-dagi-filter')));
+    const shownScope = (json) => json.scope ? { param: json.scope.param, code: json.scope.code } : null;
+    async function savedProfile(viewport, touch) {
+      const c = await cold(viewport, touch, 'light');
+      await c.ctx.addInitScript((area) => {
+        if (!localStorage.getItem('e2e-digest-pref-seeded')) {
+          localStorage.setItem('meshcore-dagi-filter', JSON.stringify(area));
+          localStorage.setItem('e2e-digest-pref-seeded', 'true');
+        }
+      }, SAVED);
+      return c;
+    }
+    for (const [viewport, touch] of [[{ width: 375, height: 560 }, true], [{ width: 1280, height: 800 }, false]]) {
+      const size = viewport.width + 'x' + viewport.height;
+      await step(`${size}: every Digest share link leaves a saved area alone (#1781 F1)`, async () => {
+        const { ctx, page } = await savedProfile(viewport, touch);
+        const digestResponse = () => page.waitForResponse((r) => DIGEST_API.test(r.url()) && r.ok());
+        try {
+          for (const link of LINKS) {
+            const opened = digestResponse();
+            await page.goto(BASE + '/p?digest=' + link.digest, { waitUntil: 'domcontentloaded' });
+            assert.deepEqual(shownScope(await (await opened).json()), link.scope, link.digest + ': the page did not show the link\'s area');
+            await page.waitForSelector('#network-digest-copy:not(:disabled)');
+            assert.deepEqual(await savedArea(page), SAVED, link.digest + ' overwrote the saved area');
+            const reloaded = digestResponse();
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            assert.deepEqual(shownScope(await (await reloaded).json()), link.scope, link.digest + ': reload lost the link\'s area');
+            assert.deepEqual(await savedArea(page), SAVED, link.digest + ': reload overwrote the saved area');
+            assert.equal(await page.locator('body.kiosk').count(), 0);
+            await page.evaluate(() => { location.hash = '#/nodes'; });
+            await page.waitForFunction((area) => {
+              const s = window.DagiFilter && window.DagiFilter.getSelected();
+              return !!s && s.param === area.param && s.code === area.code;
+            }, SAVED);
+            const regular = digestResponse();
+            await page.evaluate(() => { location.hash = '#/tools/network-digest'; });
+            assert.deepEqual(shownScope(await (await regular).json()), SAVED, link.digest + ': the ordinary Digest did not restore the saved area');
+            assert.deepEqual(await savedArea(page), SAVED, link.digest + ': leaving changed the saved area');
+          }
+        } finally {
+          await ctx.close();
+        }
+      });
+    }
+
+    await step('375x560 touch: an area picked on a shared Digest is saved as usual (#1781 F1)', async () => {
+      const { ctx, page, answers } = await savedProfile({ width: 375, height: 560 }, true);
+      try {
+        await page.goto(BASE + '/p?digest=kommune:0751', { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => /areaMode=link/.test(location.hash));
+        await answer(answers, 'window=7d&origin=all&kommune=0751');
+        await drawn(page);
+        await tapWhenSettled(page, '#network-digest-dagi .dagi-trigger');
+        await page.waitForSelector('.dagi-panel', { state: 'visible' });
+        await tapWhenSettled(page, '.dagi-search');
+        await page.keyboard.type('østjy', { delay: 30 });
+        await page.waitForFunction(() => Array.from(document.querySelectorAll('.dagi-option')).some((o) => o.offsetParent && o.querySelector('.dagi-option-label').textContent === 'Østjylland'));
+        await page.evaluate(() => Array.from(document.querySelectorAll('.dagi-option')).find((o) => o.offsetParent && o.querySelector('.dagi-option-label').textContent === 'Østjylland').setAttribute('data-e2e', 'ost'));
+        await tapWhenSettled(page, '[data-e2e="ost"]');
+        await page.waitForFunction((c) => location.hash === '#/tools/network-digest?landsdel=' + c, OST);
+        await scopedTo(page, 'Østjylland', answers, OST_QUERY);
+        assert.deepEqual(await savedArea(page), { param: 'landsdel', code: OST }, 'the visitor\'s own pick was not saved');
+        await page.evaluate(() => { location.hash = '#/nodes'; });
+        await page.waitForFunction((c) => { const s = window.DagiFilter.getSelected(); return !!s && s.code === c; }, OST);
+        // The list is there: a reload must not cut off its /api/nodes request.
+        await page.waitForSelector('#nodesBody tr[data-key]', { state: 'attached' });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        assert.deepEqual(await savedArea(page), { param: 'landsdel', code: OST });
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    // F4: share.digest off (the default). The link opens the Digest with
+    // the site's own preview, and Copy link hands out the page's own link,
+    // which still leaves a saved area alone.
+    await step('share.digest off: the site preview, and Copy link copies the page link (#1781 F4)', async () => {
+      const offDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1781-off-'));
+      const off = await startServer(serverBin, offDir, undefined, SEED, { hiddenNamePrefixes: ['🚫'] });
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      try {
+        await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: off.base });
+        await ctx.addInitScript((area) => {
+          if (!localStorage.getItem('e2e-digest-pref-seeded')) {
+            localStorage.setItem('meshcore-dagi-filter', JSON.stringify(area));
+            localStorage.setItem('e2e-digest-pref-seeded', 'true');
+          }
+        }, SAVED);
+        const page = await ctx.newPage();
+        page.setDefaultTimeout(20000);
+        const opened = page.waitForResponse((r) => DIGEST_API.test(r.url()) && r.ok());
+        opened.catch(() => {}); // a failed assert below must keep its own message
+        const res = await page.goto(off.base + '/p?digest=kommune:0751', { waitUntil: 'domcontentloaded' });
+        const doc = await res.text();
+        assert.equal(res.status(), 200);
+        assert(!doc.includes('Aarhus: the last 7 days') && !doc.includes('network-digest/card.png'), 'a digest preview while share.digest is off');
+        assert.deepEqual(shownScope(await (await opened).json()), { param: 'kommune', code: '0751' });
+        assert.equal(await hash(page), '#/tools/network-digest?areaMode=link&kommune=0751');
+        assert.equal((await fetch(off.base + '/api/analytics/network-digest/card.png?digest=kommune:0751')).status, 404);
+        await page.waitForSelector('#network-digest-copy:not(:disabled)');
+        assert.equal(await page.locator('#network-digest-copy-note').textContent(), 'Opens the latest 7 days, all origins.');
+        await page.click('#network-digest-copy');
+        await page.waitForFunction(() => document.getElementById('network-digest-copy-status').textContent === 'Link copied');
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), off.base + '/#/tools/network-digest?areaMode=link&kommune=0751');
+        assert.deepEqual(await savedArea(page), SAVED);
+      } finally {
+        await ctx.close();
+        await stop(off.child);
+        fs.rmSync(offDir, { recursive: true, force: true });
+      }
+    });
 
     await step('1280x800: the popover picks Fyn; the window tab stays through a node page, Back and Forward', async () => {
       const { ctx, page, reqs, answers } = await cold({ width: 1280, height: 800 }, false, 'light');
