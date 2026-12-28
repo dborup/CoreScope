@@ -284,7 +284,7 @@ async function checkOld(browser) {
   await step('older answer: no 2/3-byte rows, the 1-byte "of these" row as a share of the 1-byte messages', async () => {
     const order = await page.$$eval('#scopes-message-hash-scope tbody[data-kind="all"] tr[data-row]', (els) => els.map((e) => e.dataset.row));
     assert.deepEqual(order, ['total', 'oneByte', 'both', 'noScope', 'unknownHashSize']);
-    // #1764: the line under the title recommends 2- or 3-byte hashes; no row or bar shows one.
+    // #1764: the line under the title names 2- and 3-byte hashes, so it is left out; no row or bar shows one.
     const text = await page.$eval('#scopes-message-hash-scope', (b) => b.textContent.replace(b.querySelector('.mhs-lead').textContent, ''));
     assert.doesNotMatch(text, /[23]-byte/);
     // #1764 review F7: one short line says why the other sizes are missing.
