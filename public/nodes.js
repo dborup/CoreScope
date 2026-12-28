@@ -855,13 +855,15 @@
         '<td data-value="' + lastSeenVal + '">' + renderNodeTimestampHtml(nb.last_seen) + '</td>' +
         '<td data-value="' + distanceVal + '">' + distanceCell + '</td>' +
         '<td><span title="' + conf.label + '">' + conf.icon + '</span></td>' +
-        '<td style="text-align:right">' + showOnMap + '</td>' +
+        '<td class="col-action" style="text-align:right">' + showOnMap + '</td>' +
         '</tr>';
     }).join('');
   }
 
   function renderNeighborTable(neighbors, limit) {
-    return '<table class="data-table neighbor-sort-table" style="font-size:12px">' +
+    // #1832: the table is wider than a phone's card or the side pane; the
+    // wrap scrolls sideways so the page does not.
+    return '<div class="table-fluid-wrap"><table class="data-table neighbor-sort-table" style="font-size:12px">' +
       '<thead><tr>' +
       '<th scope="col" data-sort-key="name">Neighbor</th>' +
       '<th scope="col" data-sort-key="role">Role</th>' +
@@ -869,9 +871,9 @@
       '<th scope="col" data-sort-key="count" data-type="numeric" data-sort-default="desc">Obs</th>' +
       '<th scope="col" data-sort-key="last_seen" data-type="numeric" data-sort-default="desc">Last Seen</th>' +
       '<th scope="col" data-sort-key="distance" data-type="numeric">Distance</th>' +
-      '<th scope="col">Conf</th><th scope="col"></th>' +
+      '<th scope="col">Conf</th><th scope="col" class="col-action"><span class="sr-only">Map</span></th>' +
       '</tr></thead>' +
-      '<tbody>' + renderNeighborRows(neighbors, limit) + '</tbody></table>';
+      '<tbody>' + renderNeighborRows(neighbors, limit) + '</tbody></table></div>';
   }
 
   function fetchAndRenderNeighbors(pubkey, containerId, opts) {

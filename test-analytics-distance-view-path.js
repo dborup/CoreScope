@@ -38,7 +38,8 @@ test('Top 10 Longest Multi-Hop Paths row builds a View Path button gated on p.ha
 });
 
 test('View Path is the only action rendered in the trailing cell of both leaderboards', () => {
-  const count = (src.match(/<td>\$\{viewPathBtn\}<\/td><\/tr>`;/g) || []).length;
+  // #1832: the cell carries .col-action so the column is as wide as its button.
+  const count = (src.match(/<td class="col-action">\$\{viewPathBtn\}<\/td><\/tr>`;/g) || []).length;
   assert.strictEqual(count, 2, 'expected exactly 2 rows (hops leaderboard + paths leaderboard) to render only viewPathBtn, got ' + count);
 });
 

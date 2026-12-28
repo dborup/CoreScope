@@ -1811,6 +1811,13 @@ img.brand-logo {
 /* Decision buttons are never ellipsized: the narrow-viewport .data-table td
  * rule (max-width + text-overflow) would paint an overflowing button as "…". */
 .data-table td.obs-nb-scope-actions { max-width: none; overflow: visible; white-space: nowrap; }
+/* #1832: a column that holds a button under a header with no visible text
+ * (the Neighbors table's Map). width: 1% makes the column as wide as its
+ * button and leaves the rest to the other columns; max-width: none undoes the
+ * td's max-width: 0, which would let the column shrink below the button and
+ * clip it. Name the header for screen readers with a .sr-only span. */
+.data-table th.col-action,
+.data-table td.col-action { width: 1%; max-width: none; overflow: visible; text-overflow: clip; white-space: nowrap; }
 
 /* #633 M2: the observer page's Direct Neighbors section (was inline style=).
  * Existing variables only; the heading is the ?section=neighbors target. */
