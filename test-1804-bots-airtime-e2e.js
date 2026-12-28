@@ -10,6 +10,9 @@
  * transmissions apart; the help text in the Airtime tab's words; no
  * sideways scroll. An older server (no repeat airtime) at 375x560: the
  * message share chart only, one transmission each, said in the help text.
+ * PR 1856 N2: the Airtime column is called "Airtime with repeats" (the
+ * header, and the label on a phone card), and a sender with no repeater
+ * identified shows its own airtime, marked, never "0 s".
  */
 'use strict';
 const assert = require('node:assert/strict');
@@ -44,6 +47,7 @@ const sample = {
   senders: [
     sender({ name: 'Echo Harbour', messages: 504, airtimeMs: 289000, relayAirtimeMs: 1734000, answers: answers({ askers: 16, askersCapped: true }) }),
     sender({ name: 'Echo One', messages: 40, answers: answers({ askers: 5 }) }),
+    sender({ name: 'Echo Quiet', messages: 30, airtimeMs: 31000, relayAirtimeMs: 0, answers: answers({ askers: 4 }) }),
   ],
 };
 // An older (M2) server: no repeat airtime anywhere.
@@ -133,6 +137,16 @@ const flat = s => s.replace(/\s+/g, ' ');
         await page.waitForFunction(() => document.querySelector('.as-chart-share .as-nums').open);
         assert.equal((await msg.locator('.as-nums td').allInnerTexts())[0], '17 % (200 of 1,200)');
         assert.equal(await root.locator('tr.as-row[data-key="n|Echo Harbour"] .as-air').evaluate(e => e.textContent), '29 min');
+        const quiet = root.locator('tr.as-row[data-key="n|Echo Quiet"] .as-air');
+        assert.deepEqual(await quiet.evaluate(td => [td.firstChild.textContent, td.querySelector('.as-sub').textContent]),
+          ['31 s', '(own transmissions: no repeater identified)']);
+        assert.equal(await quiet.getAttribute('data-label'), 'Airtime with repeats');
+        if (width > 640) assert.equal(await root.locator('.as-table > thead th').nth(5).innerText(), 'Airtime with repeats');
+        else assert.equal(await quiet.evaluate(e => getComputedStyle(e, '::before').content), '"Airtime with repeats: "');
+        // The note wraps inside its cell, under the number on a desktop.
+        const box = await quiet.evaluate(td => { const a = td.getBoundingClientRect(), b = td.querySelector('.as-sub').getBoundingClientRect();
+          return { inside: b.left >= a.left - 0.5 && b.right <= a.right + 0.5, below: b.top >= a.top + 10 }; });
+        assert(box.inside && (width <= 640 || box.below), 'the note in its cell ' + JSON.stringify(box));
         if (width <= 640) {
           const ws = await root.locator('.as-overview .as-chart').evaluateAll(cs => cs.map(c => Math.round(c.getBoundingClientRect().width)));
           assert(ws.every(w => w === ws[0] && w <= 375), 'one chart per line on a phone: ' + ws);
@@ -183,6 +197,7 @@ const flat = s => s.replace(/\s+/g, ' ');
       assert.equal(await root.locator('.as-overview .as-chart-share').count(), 1);
       assert.equal(await root.locator('.as-overview .as-chart-airshare').count(), 0);
       assert.equal(await root.locator('tr.as-row[data-key="n|Echo Harbour"] .as-air').evaluate(e => e.textContent), '289 s');
+      assert.equal(await root.locator('tr.as-row[data-key="n|Echo Harbour"] .as-air').getAttribute('data-label'), 'Airtime');
       await tap(page, '.as-toggle[data-key="n|Echo Harbour"]');
       await page.waitForSelector('.as-detail .as-chart-hist');
       const det = flat(await root.locator('.as-detail').innerText());

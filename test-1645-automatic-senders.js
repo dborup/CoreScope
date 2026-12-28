@@ -638,6 +638,7 @@ test('#1804 formatting: shares, seconds, airtime, askers', () => {
   eq([AS.secText(10.2), AS.secText(9.94), AS.secText(0), AS.secText(24.5)], ['10 s', '9.9 s', '0 s', '25 s']);
   eq([AS.airtimeText(289000), AS.airtimeText(119000), AS.airtimeText(900000), AS.airtimeText(9000000), AS.airtimeText(0)],
     ['289 s', '119 s', '15 min', '2.5 h', '0 s']);
+  eq([AS.airtimeText(1), AS.airtimeText(499), AS.airtimeText(500)], ['<1 s', '<1 s', '1 s'], 'some airtime is never shown as 0 (PR 1856 N2)');
   eq([AS.askersText({ askers: 16, askersCapped: true }), AS.askersText({ askers: 1 }), AS.askersText({ askers: 1620 })],
     ['16+ senders', '1 sender', '1,620 senders']);
   eq(AS.answersText({ askers: 162 }), 'Answers commands from 162 senders');
@@ -1194,6 +1195,62 @@ testSerial('#1804 M3 refresh: a changed repeat airtime redraws the row', async (
   const after = rowByKey(st.el, 'n|Echo One');
   assert.ok(after !== before, 'a new row element');
   eq(after.byClass('as-air')[0].textContent, '120 s');
+});
+
+// ---- PR 1856 review: N2 (no 0 that means "not known") and N3 ----
+test('PR 1856 N2 senderAirtime: repeats when identified, else own transmissions said so, — when nothing is known', () => {
+  const s = o => Object.assign({ airtimeMs: 289000, relayAirtimeMs: null }, o);
+  eq(AS.senderAirtime(s({ relayAirtimeMs: 1734000 }), true),
+    { text: '29 min', note: '', facts: '29 min of airtime with repeats (289 s for its own transmissions)' });
+  eq(AS.senderAirtime(s({ relayAirtimeMs: 0 }), true),
+    { text: '289 s', note: '(own transmissions: no repeater identified)', facts: '289 s of airtime for its own transmissions (no repeater identified in the paths heard)' },
+    'no repeater identified: never "0 s"');
+  eq(AS.senderAirtime(s({ relayAirtimeMs: 0, airtimeMs: 0 }), true), { text: '—', note: '(no airtime known)', facts: 'airtime not known' });
+  eq(AS.senderAirtime(s({}), true), { text: '289 s', note: '(own transmissions only)', facts: '289 s of airtime for its own transmissions' },
+    'a row without the count in an answer that has it');
+  eq(AS.senderAirtime(s({}), false), { text: '289 s', note: '', facts: '289 s of airtime' }, 'an older server');
+  eq(AS.senderAirtime(s({ airtimeMs: 0 }), false).text, '—');
+  eq([AS.airtimeLabel(true), AS.airtimeLabel(false)], ['Airtime with repeats', 'Airtime']);
+  assert.ok(/no repeater identified in its messages' paths shows the airtime of its own transmissions instead, marked so, and "—" means no airtime is known/
+    .test(AS.replyRuleText(RELAY.replyRule, true)));
+  assert.ok(!/no repeater identified/.test(AS.replyRuleText(RELAY.replyRule, false)));
+});
+test('PR 1856 N2 render: the header says what is counted; a sender with no repeater identified shows its own airtime, marked', async () => {
+  const none = Object.assign({}, RELAY, { senders: RELAY.senders.map(x => x.name === 'HarbourBot' ? Object.assign({}, x, { relayAirtimeMs: 0 }) : x) });
+  const st = await renderReply(none, '#/analytics?tab=automatic-senders&bot=HarbourBot');
+  const ths = st.el.byClass('as-table')[0].byTag('th').map(t => t.textContent);
+  eq(ths[5], 'Airtime with repeats');
+  const cellEl = rowByKey(st.el, 'n|HarbourBot').byClass('as-air')[0];
+  eq(cellEl.attrs['data-label'], 'Airtime with repeats', 'the phone card says it too');
+  eq(cellEl.textContent, '289 s(own transmissions: no repeater identified)');
+  eq(cellEl.byClass('as-sub').length, 1);
+  assert.ok(!/(^|\D)0 s/.test(cellEl.textContent), cellEl.textContent);
+  eq(rowByKey(st.el, 'n|Echo One').byClass('as-air')[0].textContent, '60 s', 'a sender with repeats: the number alone');
+  const facts = st.el.byClass('as-detail')[0].byClass('as-facts').map(p => p.textContent).join(' | ');
+  assert.ok(/289 s of airtime for its own transmissions \(no repeater identified in the paths heard\)/.test(facts), facts);
+  assert.ok(!/0 s of airtime with repeats/.test(facts), facts);
+  const old = await renderReply(REPLY);
+  eq(old.el.byClass('as-table')[0].byTag('th')[5].textContent, 'Airtime', 'an older server: one transmission each, said in the help text');
+  eq(rowByKey(old.el, 'n|HarbourBot').byClass('as-air')[0].attrs['data-label'], 'Airtime');
+});
+testSerial('PR 1856 N2 refresh: the header and the rows follow the answer', async () => {
+  const st = await renderReply(RELAY);
+  const th = () => st.el.byClass('as-table')[0].byTag('th')[5].textContent;
+  eq(th(), 'Airtime with repeats');
+  st.data = REPLY;
+  await AS.refresh();
+  eq(th(), 'Airtime');
+  eq(rowByKey(st.el, 'n|Echo One').byClass('as-air')[0].attrs['data-label'], 'Airtime', 'the row is redrawn with the new label');
+});
+// The airtime share is drawn only when every day has its airtime: a day
+// without it (a partial answer) would be a bar of no value.
+test('PR 1856 N3 render: no airtime share when a day has no airtime with repeats; the message share stays', async () => {
+  const perDay = RELAY.totals.perDay.map((x, i) => i === 3 ? { date: x.date, listed: x.listed, all: x.all } : x);
+  const st = await renderReply(Object.assign({}, RELAY, { totals: Object.assign({}, RELAY.totals, { perDay }) }));
+  const ov = st.el.byClass('as-overview')[0];
+  eq(ov.byClass('as-chart-airshare').length, 0);
+  eq(ov.byClass('as-chart-share').length, 1);
+  eq(AS.buildModel(st.data, V({}), fmtId).kpis[2].value, '25 %', 'the airtime tile still counts the repeats');
 });
 
 // ---- 7. analytics.js wiring ----
