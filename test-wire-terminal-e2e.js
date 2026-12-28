@@ -357,13 +357,20 @@ async function filters(browser, mobile, scheme, dagi) {
 // F1: while the server's history walk runs (liftedPending) the LIFTED
 // line stays; when the walk ends it is not counted or announced as new.
 // A line that is older than the newest line shown (an opening that takes
-// another's place) is not new either; a real new line still is.
+// another's place) is not new either; a real new line still is, and so is
+// a LIFTED line of the running hour (#1863).
 async function liftedThroughTheWalk(browser, mobile) {
   const min = m => new Date(Date.now() - m * 60000).toISOString();
   const lines = Array.from({ length: 40 }, (_, i) => ({ id: 'w' + i, kind: 'new', at: min(100 - i), big: false, publicKey: key, name: 'Node ' + i }));
   const lift = { id: 'lift-w', kind: 'lifted', at: min(130), big: true, links: 7, since: min(250) };
   let answer = { events: [lift, ...lines] };
-  const { context, page, errors, state } = await open(browser, mobile, { on: true, answer: () => answer });
+  // Every answer relabels Node 0 with its number (#1863). A changed label is
+  // not a new line, but it is drawn at once, also while new lines are held:
+  // the drawn label is the sign that the page has used the answer.
+  let served = 0;
+  const label = n => '[answer ' + n + ']';
+  const stamp = a => (a.events ? { ...a, events: a.events.map(e => (e.id === 'w0' ? { ...e, name: 'Node 0 ' + label(served) } : e)) } : a);
+  const { context, page, errors, state } = await open(browser, mobile, { on: true, answer: () => { served++; return stamp(answer); } });
   try {
     // The fake clock jumps a minute per poll, which would trip the socket
     // watchdog; a reconnect skips announcements by design. A socket that
@@ -379,7 +386,13 @@ async function liftedThroughTheWalk(browser, mobile) {
       await page.clock.runFor(61000);
       for (let i = 0; i < 50 && state.wire.length <= n; i++) await page.waitForTimeout(100);
       assert(state.wire.length > n, 'no poll');
-      await page.waitForTimeout(400); // the answer is drawn
+      // The answer is drawn: its label, or for a failed poll an empty list
+      // with the error line.
+      if (answer.status) {
+        await page.waitForFunction(() => !document.querySelector('.wire-row') && /Could not load MeshView Wire|No contact since/.test(document.querySelector('.wire-page').textContent));
+      } else {
+        await page.waitForFunction(t => Array.from(document.querySelectorAll('.wire-row')).some(r => r.textContent.includes(t)), label(served));
+      }
     };
     const arrivals = () => page.locator('.wire-actions .wire-button', { hasText: /new line/ }).evaluate(el => el.hidden ? '' : el.textContent).catch(() => '');
     // Scrolled up: a new line waits behind the button instead of moving the feed.
@@ -438,6 +451,14 @@ async function liftedThroughTheWalk(browser, mobile) {
     answer = { events: [...answer.events, { id: 'role-late', kind: 'role', at: min(40), big: true, publicKey: key, name: 'Town', role: 'room' }] };
     await poll();
     assert.match(await announced(), /Town is now a room server/);
+    // #1863: an opening is news at the end of its second lifted hour, the
+    // running hour's start, while a line from later in that hour (Newest)
+    // is already shown. It is announced as new. asOf is the server's time
+    // of the answer and sets the running hour.
+    const hourStart = Math.floor(Date.now() / 3600000) * 3600000 - 3600000;
+    answer = { events: [...answer.events, { ...lift, id: 'lift-now', links: 5, at: new Date(hourStart).toISOString() }], asOf: new Date(hourStart + 20 * 60000).toISOString() };
+    await poll();
+    assert.match(await announced(), /Lifted conditions: 5 unusually long links/, 'a LIFTED line of the running hour was not new');
     assert.equal(errors.length, 0, errors.join('\n'));
   } finally { await context.close(); }
 }

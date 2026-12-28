@@ -334,6 +334,39 @@ async function partBRule(browser) {
   } finally { await context.close(); }
 }
 
+// #1863: an opening's LIFTED line has the running hour's start as its time
+// (the end of its second lifted hour). It plays although a line from later
+// in that hour is already shown: the tone uses the page's rule with the
+// answer's server time (asOf), as the "new lines" count does.
+async function liftedOfTheRunningHour(browser, viewport) {
+  const phone = viewport.width < 500;
+  const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const at = minutes => new Date(START + minutes * 60000).toISOString();
+  const later = story(2, { at: at(10) });
+  const state = { requests: 0, events: [story(1), later], extra: { asOf: at(20) } };
+  await setup(page, state);
+  await page.clock.install({ time: START + 20 * 60000 });
+  const label = `${viewport.width}x${viewport.height}`;
+  try {
+    await page.goto(LOCAL + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.locator('.wire-line').nth(1).waitFor();
+    const sound = page.getByRole('checkbox', { name: 'Tone for new lines' });
+    await (phone ? sound.tap() : sound.click());
+    await poll(page, state);
+    state.events = [story(1), { id: 'lift-1863', kind: 'lifted', at: at(0), big: true, links: 5, since: at(-120) }, later];
+    state.extra = { asOf: at(21) };
+    await poll(page, state);
+    await page.locator('.wire-line', { hasText: 'Lifted conditions: 5' }).waitFor();
+    const heard = await tones(page);
+    assert.equal(heard.length, 1, `${label}: a LIFTED line of the running hour played no tone`);
+    assert.equal(heard[0].hz, await page.evaluate(() => window.WireSound.TONES.big), `${label}: LIFTED is big news`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+}
+
 // Review 3 N3: the server says the Wire is off after the tone was turned on.
 // The tone turns off with it and its control is hidden, like on a visit
 // that finds the Wire off.
@@ -444,6 +477,7 @@ async function wireOff(browser) {
     await filterChange(browser);
     await wireOff(browser);
     await partBRule(browser);
+    for (const viewport of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) await liftedOfTheRunningHour(browser, viewport);
     await turnedOffLater(browser);
     await tabOrder(browser);
     console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off; walk end, failed poll and late lines; Wire turned off later; Tab order)');

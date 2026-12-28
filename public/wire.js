@@ -145,8 +145,15 @@
   // history walk has just ended (walked) every LIFTED line is history. The
   // other kinds may be older than the newest line and still be new: a role
   // line comes half an hour after its time, a group at its quarter's start.
-  function isNew(previous, walked) {
+  // A LIFTED line's time is the end of its opening's second lifted hour, so
+  // fresh news has the running hour's start as its time, and lines from
+  // later in that hour may already be shown (#1863). It is old only when it
+  // is also before the running hour. asOf is the server's time of the
+  // answer (ms), so the page and the tone (wire-sound.js) judge alike;
+  // without one no LIFTED line is ruled old by its time.
+  function isNew(previous, walked, asOf) {
     var known = new Set(), newest = -Infinity;
+    var runningHour = Math.floor(asOf / HOUR_MS) * HOUR_MS;
     previous.forEach(function (line) {
       known.add(line.id);
       var at = Date.parse(line.at);
@@ -154,16 +161,18 @@
     });
     return function (line) {
       if (known.has(line.id)) return false;
-      return line.kind !== 'lifted' || !(walked || Date.parse(line.at) < newest);
+      if (line.kind !== 'lifted') return true;
+      var at = Date.parse(line.at);
+      return !(walked || (at < newest && at < runningHour));
     };
   }
 
-  function arrivals(previous, lines, walked) { return lines.filter(isNew(previous, walked)); }
+  function arrivals(previous, lines, walked, asOf) { return lines.filter(isNew(previous, walked, asOf)); }
 
   // Freezing arrivals must not freeze removals or changes to visible labels.
-  function splitSnapshot(previous, snapshot, hold, walked) {
+  function splitSnapshot(previous, snapshot, hold, walked, asOf) {
     if (!hold) return { visible: snapshot, waiting: [] };
-    var fresh = isNew(previous, walked);
+    var fresh = isNew(previous, walked, asOf);
     var visible = [], waiting = [];
     snapshot.forEach(function (line) { (fresh(line) ? waiting : visible).push(line); });
     return { visible: visible, waiting: waiting };
@@ -303,8 +312,8 @@
     var scrolledAway = recovery ? recovery.away : (v.visible.length ? !isAtEnd(v) : v.holding);
     var hold = !v.seedSnapshot && (v.paused || (!force && scrolledAway));
     v.seedSnapshot = false;
-    var next = splitSnapshot(previous, v.snapshot, hold, v.walked);
-    var arriving = arrivals(previous, next.visible, v.walked);
+    var next = splitSnapshot(previous, v.snapshot, hold, v.walked, v.asOf);
+    var arriving = arrivals(previous, next.visible, v.walked, v.asOf);
     v.holding = hold && next.waiting.length > 0;
     if (!next.waiting.length && document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = !next.waiting.length || v.paused;
@@ -484,6 +493,8 @@
     }
     var seen = new Set();
     var now = Date.now();
+    var asOf = Date.parse(page.asOf);
+    v.asOf = Number.isFinite(asOf) ? asOf : now; // the running hour for LIFTED (#1863)
     var pending = page.liftedPending === true;
     v.walked = v.pending === true && !pending;
     v.pending = pending;
@@ -493,7 +504,7 @@
       return true;
     }), pending).slice(-MAX_LINES);
     v.lifted = v.snapshot.filter(function (line) { return line.kind === 'lifted'; });
-    if (v.sound) v.sound.hear(v.snapshot, { live: v.hasHistory, walked: v.walked, paused: v.paused, hidden: document.hidden });
+    if (v.sound) v.sound.hear(v.snapshot, { live: v.hasHistory, walked: v.walked, asOf: v.asOf, paused: v.paused, hidden: document.hidden });
     v.truncated.hidden = page.truncated !== true;
     setStatus(v, v.snapshot.length ? '' : 'Nothing new in this window.', false, !v.snapshot.length && v.state.window === '24h');
     draw(v, false);

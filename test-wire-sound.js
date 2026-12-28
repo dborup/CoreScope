@@ -54,7 +54,9 @@ assert.equal(S.GAP_MS, 30000);
 assert.ok(S.TONES.big < S.TONES.normal, 'big news has the lower tone');
 
 const line = (id, big = false) => ({ id, big });
-const live = (now, extra = {}) => ({ now, on: true, live: true, paused: false, hidden: false, isNew, ...extra });
+// asOf is the answer's server time (#1863): the running hour is 06:00.
+const ASOF = Date.UTC(2026, 0, 2, 6, 30);
+const live = (now, extra = {}) => ({ now, on: true, live: true, paused: false, hidden: false, asOf: ASOF, isNew, ...extra });
 
 // decide(): the first snapshot is old lines, even when "live".
 let r = S.decide(S.initialState(), [line('a'), line('b', true)], live(0));
@@ -260,6 +262,31 @@ for (const kind of ['role', 'new', 'back']) {
   assert.equal(s.tone, null, 'an old LIFTED line played a tone as the walk ended');
   s = S.decide(s.state, [timed('lift', 1, 'lifted', true), timed('lift2', 2, 'lifted', true)], live(120000));
   assert.equal(s.tone, 'big', 'a new LIFTED opening after the walk played no tone');
+}
+
+// #1863: a LIFTED line of the running hour plays, although a line from
+// later in that hour is already shown; the same line once the next hour has
+// begun does not. The tone uses the page's rule with the answer's time.
+{
+  const at0510 = new Date(Date.UTC(2026, 0, 2, 5, 10)).toISOString();
+  const shown = [timed('a', 3), { id: 'b', kind: 'new', big: false, at: at0510 }];
+  const first = S.decide(S.initialState(), shown, live(0, { asOf: Date.UTC(2026, 0, 2, 5, 20) })).state;
+  const lines = [...shown, timed('lift', 5, 'lifted', true)];
+  assert.equal(S.decide(first, lines, live(60000, { asOf: Date.UTC(2026, 0, 2, 5, 21) })).tone, 'big', 'a LIFTED line of the running hour played no tone');
+  assert.equal(S.decide(first, lines, live(60000, { asOf: Date.UTC(2026, 0, 2, 6, 1) })).tone, null, 'a LIFTED line before the running hour played a tone');
+  // The page and the tone agree on the same answer.
+  assert.deepEqual(require('./public/wire.js').arrivals(shown, lines, false, Date.UTC(2026, 0, 2, 5, 21)).map(l => l.id), ['lift']);
+}
+
+// The player hands the page's walk flag and the answer's time to the rule.
+{
+  let clock = 0;
+  const p = S.createPlayer({ clock: () => clock, engine: { unlock() {}, playTone() {} }, isNew });
+  p.setOn(true);
+  const shown = [timed('a', 3), timed('b', 5)];
+  p.hear(shown, { live: false, asOf: ASOF });
+  clock = 60000;
+  assert.equal(p.hear([timed('old', 4, 'lifted', true), ...shown], { live: true, asOf: ASOF }), null, 'the player dropped asOf');
 }
 
 // The player hands the page's walk flag to the rule.

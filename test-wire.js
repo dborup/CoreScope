@@ -92,11 +92,32 @@ const b = { id: 'b', at: t(5), text: 'b' };
 const back = { id: 'lift', kind: 'lifted', at: t(1), text: 'lifted, hours old' };
 const later = { id: 'c', at: t(6), text: 'c' };
 const same = { id: 'd', kind: 'lifted', at: t(5), text: 'd, same time as the newest' };
-assert.deepEqual(wire.splitSnapshot([a, b], [back, a, b, later], true), { visible: [back, a, b], waiting: [later] });
-assert.deepEqual(wire.splitSnapshot([a, b], [a, b, same], true), { visible: [a, b], waiting: [same] }, 'equal time is not older');
-assert.deepEqual(wire.arrivals([a, b], [back, a, b, later]), [later]);
-assert.deepEqual(wire.arrivals([], [back, a]), [back, a], 'an empty page has nothing older');
-assert.deepEqual(wire.arrivals([a, { id: 'x', at: 'nope' }], [back, a]), [], 'an unparseable time is ignored as newest');
+const asOf = Date.UTC(2026, 0, 2, 6, 30); // the answer's server time: the running hour is 06:00
+assert.deepEqual(wire.splitSnapshot([a, b], [back, a, b, later], true, false, asOf), { visible: [back, a, b], waiting: [later] });
+assert.deepEqual(wire.splitSnapshot([a, b], [a, b, same], true, false, asOf), { visible: [a, b], waiting: [same] }, 'equal time is not older');
+assert.deepEqual(wire.arrivals([a, b], [back, a, b, later], false, asOf), [later]);
+assert.deepEqual(wire.arrivals([], [back, a], false, asOf), [back, a], 'an empty page has nothing older');
+assert.deepEqual(wire.arrivals([a, { id: 'x', at: 'nope' }], [back, a], false, asOf), [], 'an unparseable time is ignored as newest');
+
+// #1863: a LIFTED line's time is the end of its opening's second lifted
+// hour, so fresh news has the running hour's start as its time while lines
+// from later in that hour are already shown. It is new; only one before the
+// running hour (by the answer's server time) can be old news.
+{
+  const inHour = { id: 'n', kind: 'new', at: new Date(Date.UTC(2026, 0, 2, 5, 10)).toISOString(), text: 'heard at 05:10' };
+  const fresh = { id: 'lift-now', kind: 'lifted', at: t(5), text: 'Lifted at the running hour' };
+  const at0520 = Date.UTC(2026, 0, 2, 5, 20);
+  assert.deepEqual(wire.arrivals([a, inHour], [a, inHour, fresh], false, at0520), [fresh], 'a LIFTED line of the running hour was not new');
+  assert.deepEqual(wire.splitSnapshot([a, inHour], [a, fresh, inHour], true, false, at0520), { visible: [a, inHour], waiting: [fresh] });
+  assert.deepEqual(wire.arrivals([a, inHour], [a, inHour, fresh], false, Date.UTC(2026, 0, 2, 5, 59, 59)), [fresh], 'the last second of the hour');
+  // The next hour has begun: the same line is before the running hour and
+  // older than a line shown, so it is old news.
+  assert.deepEqual(wire.arrivals([a, inHour], [a, inHour, fresh], false, Date.UTC(2026, 0, 2, 6, 0)), [], 'a LIFTED line before the running hour counted as new');
+  // Before the running hour but newer than every line shown: still news.
+  assert.deepEqual(wire.arrivals([a], [a, fresh], false, Date.UTC(2026, 0, 2, 7)), [fresh]);
+  // The end of the walk still makes every LIFTED line history.
+  assert.deepEqual(wire.arrivals([a, inHour], [a, inHour, fresh], true, at0520), [], 'the walk rule');
+}
 
 // R1: only LIFTED lines can be old news. A role line comes half an hour
 // after its time and a group line has its quarter's start as its time: both
