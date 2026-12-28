@@ -71,6 +71,15 @@ type RecommendedAdvertsConfig struct {
 	// SourceName and SourceURL name and link the recommendation's source.
 	SourceName string `json:"sourceName"`
 	SourceURL  string `json:"sourceUrl"`
+	// ZeroHopAllowOff (#1773): with a zero-hop interval set, zero-hop
+	// adverts off are not in conflict either. false (omitted) when
+	// zeroHopIntervalMinutes is 0, where it has no effect.
+	ZeroHopAllowOff bool `json:"zeroHopAllowOff,omitempty"`
+	// ZeroHopSourceName and ZeroHopSourceURL (#1773) credit the zero-hop
+	// line; an empty (omitted) name means the shared SourceName/SourceURL.
+	// The URL is set only with a name: a name alone has no link.
+	ZeroHopSourceName string `json:"zeroHopSourceName,omitempty"`
+	ZeroHopSourceURL  string `json:"zeroHopSourceUrl,omitempty"`
 }
 
 // NodesClientConfig is the nodes block of /api/config/client.
@@ -152,7 +161,43 @@ func readRecommendedAdverts(keys *configkey.Doc, logf func(string, ...interface{
 		}
 		return false
 	})
+	readZeroHopExtras(keys, &c, read, logf)
 	return &c
+}
+
+// readZeroHopExtras reads the #1773 keys on top of the resolved zero-hop
+// interval: zeroHopAllowOff (only with an interval set; with 0 it has no
+// effect and says so) and the zero-hop source, a name with an optional
+// link. Without a name the zero-hop line keeps the shared source, so a URL
+// alone is ignored; a name alone has no link, never the shared one.
+func readZeroHopExtras(keys *configkey.Doc, c *RecommendedAdvertsConfig, read func(key, want, def string, v interface{}, ok func() bool), logf func(string, ...interface{})) {
+	var allowOff bool
+	var name, link string
+	read("zeroHopAllowOff", "true or false", "false", &allowOff, func() bool { return true })
+	if allowOff && c.ZeroHopIntervalMinutes == 0 {
+		logf("[config] nodes.recommendedAdverts.zeroHopAllowOff has no effect while zeroHopIntervalMinutes is 0: off is already the recommendation")
+		allowOff = false
+	}
+	c.ZeroHopAllowOff = allowOff
+	read("zeroHopSourceName", "empty (the shared source) or a non-empty text of at most 64 characters", "(the shared source)", &name, func() bool {
+		s := strings.TrimSpace(name)
+		if name != "" && (s == "" || len([]rune(s)) > recAdvertsSourceNameMax) {
+			return false
+		}
+		c.ZeroHopSourceName = s
+		return true
+	})
+	read("zeroHopSourceUrl", "an absolute http(s) URL or empty (no link)", "(no link)", &link, func() bool {
+		if link != "" && !validSourceURL(link) {
+			return false
+		}
+		if link != "" && c.ZeroHopSourceName == "" {
+			logf("[config] nodes.recommendedAdverts.zeroHopSourceUrl is set without zeroHopSourceName; ignored, the zero-hop line keeps the shared source")
+			return true
+		}
+		c.ZeroHopSourceURL = link
+		return true
+	})
 }
 
 // readFloodRange applies the #1130 range floodIntervalMinHours /

@@ -7,7 +7,11 @@
  * Also deep links (as, asstate), the keyboard, warming up (a link keeps its
  * run), truncated and a 404; a flood and a scoped sender behind one
  * repeater as two rows; a detail opened near the bottom of a phone screen
- * scrolled into view. External requests are blocked in Chromium.
+ * scrolled into view. #1735: a mixed route labelled, direction marks out of
+ * the More button's name, a joined emoji kept whole at the cap, and a
+ * link kept while warming up says to reload. #1794: How it is found says
+ * a decrypted channel has one row per sender name. External requests are
+ * blocked in Chromium.
  */
 'use strict';
 const assert = require('node:assert/strict');
@@ -137,15 +141,17 @@ const flat = s => s.replace(/\s+/g, ' ');
   try {
     for (const [width, height] of [[1280, 800], [375, 560]]) {
       for (const theme of ['light', 'dark']) {
-        await check(`${width}x${height} ${theme}: cold taps, one row per channel and first repeater, runs, one request`, async (page, calls) => {
+        await check(`${width}x${height} ${theme}: cold taps, one row per sender or channel and first repeater, runs, one request`, async (page, calls) => {
           await openAnalytics(page);
           await page.waitForSelector('#analyticsTabs [data-tab="automatic-senders"]:not([hidden])');
           await tap(page, '#analyticsTabs [data-tab="automatic-senders"]');
           await page.waitForSelector('.as-table');
           assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
           const root = page.locator('.as-an');
+          assert.equal(await page.locator('#analyticsTabs [data-tab="automatic-senders"]').innerText(), 'Bots');
+          assert.equal(await root.locator('.as-title').innerText(), 'Bots');
           const text = flat(await root.innerText());
-          for (const t of ['Automatic senders', 'steady rhythm', 'not proof', 'Seen since', 'a restart rebuilds it from the packets the server holds',
+          for (const t of ['Automatic senders: channel messages', 'steady rhythm', 'not proof', 'Seen since', 'a restart rebuilds it from the packets the server holds',
             'the time window above do not apply here', 'Running (2)', 'All (4)']) {
             assert(text.includes(t), 'missing ' + t + ' in ' + text);
           }
@@ -155,11 +161,19 @@ const flat = s => s.replace(/\s+/g, ' ');
           const ee = flat(await root.locator(`tr.as-row[data-id="${ID(5)}"]`).innerText());
           for (const t of ['hash EE', 'F9EA5E', '59 min', '75', 'in 5 runs', 'running, 1 break']) assert(ee.includes(t), 'missing ' + t + ' in ' + ee);
           const wx = flat(await root.locator(`tr.as-row[data-id="${ID(9)}"]`).innerText());
-          for (const t of ['#weather', 'RPT-Hill', '(68CE)', '30 min']) assert(wx.includes(t), 'missing ' + t + ' in ' + wx);
+          for (const t of ['#weather', 'from WX-Station', 'RPT-Hill', '(68CE)', '30 min']) assert(wx.includes(t), 'missing ' + t + ' in ' + wx);
           assert(flat(await root.locator(`tr.as-row[data-id="${ID(7)}"]`).innerText()).includes('heard directly'));
           assert.equal(await root.locator(`a[href="#/nodes/${key('68', 'ce')}"]`).count(), 1);
           assert(!/\bbot\b/i.test(flat(await root.locator('table').innerText())), 'a row calls its sender a bot');
+          // #1794: How it is found says what a row stands for on a decrypted channel.
+          await tap(page, '.as-how > summary');
+          const how = flat(await root.locator('.as-how').innerText());
+          for (const t of ['On a channel decrypted here, a row is one sender name on that channel', 'the one that relayed most of its messages first',
+            'On a channel not decrypted here, two senders behind the same repeater may not be found']) {
+            assert(how.includes(t), 'missing ' + t + ' in ' + how);
+          }
           await noSidewaysScroll(page);
+          await tap(page, '.as-how > summary');
           if (width <= 640) {
             const small = await root.evaluate(e => [...e.querySelectorAll('button, summary')].filter(b => b.getBoundingClientRect().height && b.getBoundingClientRect().height < 31.5).map(b => b.textContent));
             assert.deepEqual(small, [], 'touch targets too small');
@@ -200,6 +214,11 @@ const flat = s => s.replace(/\s+/g, ' ');
           await tap(page, '.as-detail a[href="#/packets/a1b2c3d4e5f60718"]');
           await page.waitForFunction(() => location.hash.indexOf('#/packets/a1b2c3d4e5f60718') === 0);
           assert.equal(calls.length, 1, 'one request for the whole visit: ' + calls.join(', '));
+          // The line on #wardriving leads to the Wardriving tab.
+          await page.goBack();
+          await tap(page, '.as-wardriving a');
+          await page.waitForSelector('#analyticsTabs [data-tab="wardriving"].active');
+          await page.waitForFunction(() => /Wardriving \(#wardriving\)/.test(document.querySelector('#analyticsContent').innerText));
         }, { width, height, theme });
       }
     }
@@ -250,6 +269,30 @@ const flat = s => s.replace(/\s+/g, ' ');
       }, { width, height, answer: twoSenders });
     }
 
+    // #1735 R1-R3: a mixed route is labelled; direction marks leave the
+    // More button's name; a long name keeps its joined emoji whole.
+    const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    const leftovers = Object.assign({}, sample, { entries: [
+      entry({ id: ID(31), routeClass: 'tflood', periodSec: 600, since: T(30), lastSeen: T(0.1), running: true, channelName: '#x\u2069\u202Eafter-pdi' }),
+      entry({ id: ID(32), routeClass: 'mixed', periodSec: 1200, since: T(30), lastSeen: T(0.2), running: true, channelName: '#' + 'a'.repeat(29) + family + 'tail' }),
+    ] });
+    for (const [width, height] of [[1280, 800], [375, 560]]) {
+      await check(`${width}x${height}: #1735 a mixed route says route unclear, marks leave the label, a joined emoji stays whole`, async (page) => {
+        await page.goto(BASE + '/#/analytics?tab=automatic-senders');
+        await page.waitForSelector('.as-table');
+        const mixed = page.locator(`tr.as-row[data-id="${ID(32)}"]`);
+        const cellText = await mixed.locator('.as-channel').innerText();
+        assert(/route unclear/.test(cellText), cellText);
+        assert(cellText.includes('#' + 'a'.repeat(29) + family + '…'), JSON.stringify(cellText));
+        const mixedLabel = await mixed.locator('.as-toggle').getAttribute('aria-label');
+        assert(mixedLabel.includes('\u2068#' + 'a'.repeat(29) + family + '…\u2069, route unclear'), JSON.stringify(mixedLabel));
+        const scopedLabel = await page.locator(`.as-toggle[data-id="${ID(31)}"]`).getAttribute('aria-label');
+        assert.equal(scopedLabel, 'Show details and runs of \u2068#xafter-pdi\u2069, scoped');
+        await noSidewaysScroll(page);
+        if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1735-${width}-leftovers.png`), fullPage: true });
+      }, { width, height, answer: leftovers });
+    }
+
     await check('375x560: More on the last card shows the start of its detail above the bottom nav', async (page) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders');
       await page.waitForSelector('.as-table');
@@ -276,8 +319,9 @@ const flat = s => s.replace(/\s+/g, ' ');
       assert.equal((await hashParams(page)).as, 'f'.repeat(32), 'as dropped while warming up');
       assert.equal(await page.locator('.as-detail').count(), 0);
       const notes = await page.locator('.as-warn').allInnerTexts();
-      assert.equal(notes.length, 3, JSON.stringify(notes));
-      assert(/rebuilding/.test(notes[0]) && /full/.test(notes[1]) && /limit/.test(notes[2]), JSON.stringify(notes));
+      assert.equal(notes.length, 4, JSON.stringify(notes));
+      // #1735 R4: the kept link says how to open it.
+      assert(/rebuilding/.test(notes[0]) && /Reload in a minute to open the linked run/.test(notes[1]) && /full/.test(notes[2]) && /limit/.test(notes[3]), JSON.stringify(notes));
       await noSidewaysScroll(page);
     }, { width: 375, height: 560, answer: Object.assign({}, sample, { warmingUp: true, truncated: true, coverageReduced: true }) });
 
@@ -290,7 +334,7 @@ const flat = s => s.replace(/\s+/g, ' ');
     await check('a 404 says so after one request', async (page, calls) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders');
       await page.waitForSelector('.as-error');
-      assert.equal(await page.locator('.as-error').innerText(), 'Automatic senders is switched off on this server.');
+      assert.equal(await page.locator('.as-error').innerText(), 'The Bots tab is switched off on this server.');
       await page.waitForTimeout(1500);
       assert.equal(calls.length, 1, 'requests: ' + calls.join(', '));
     }, { status: 404 });
@@ -303,7 +347,7 @@ const flat = s => s.replace(/\s+/g, ' ');
         assert.equal(await page.locator('#analyticsTabs [data-tab="automatic-senders"]').isHidden(), true, 'tab shown while off');
         await page.goto(BASE + '/#/analytics?tab=automatic-senders');
         await page.waitForSelector('.as-off');
-        assert.equal(await page.locator('.as-off').innerText(), 'Automatic senders is not switched on for this site.');
+        assert.equal(await page.locator('.as-off').innerText(), 'The Bots tab is not switched on for this site.');
         await page.waitForTimeout(1000);
         assert.equal(calls.length, 0, 'requests while off: ' + calls.join(', '));
       }, { width, height, on: false });

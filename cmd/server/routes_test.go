@@ -2861,6 +2861,11 @@ func TestHashAnalyticsZeroHopAdvert(t *testing.T) {
 	}
 	store.packets = append(store.packets, tx)
 	store.byPayloadType[4] = append(store.byPayloadType[4], tx)
+	// #1788: the node's size is its badge's, cached up to 15 s; the advert
+	// was added behind the store's back, so let the cache expire.
+	store.hashSizeInfoMu.Lock()
+	store.hashSizeInfoCache = nil
+	store.hashSizeInfoMu.Unlock()
 
 	result := store.computeAnalyticsHashSizes("", "", TimeWindow{})
 
@@ -3916,7 +3921,7 @@ func TestHashCollisionsOnlyRepeaters(t *testing.T) {
 	store.hashSizeInfoAt = time.Now()
 	store.hashSizeInfoMu.Unlock()
 
-	result := store.computeHashCollisions("", "")
+	result := store.hashCollisionsOnly("", "")
 
 	bySize, ok := result["by_size"].(map[string]interface{})
 	if !ok {
@@ -3991,7 +3996,7 @@ func TestHashCollisionsOneByteIncludesMultiBytePrefixRepeaters(t *testing.T) {
 	store.hashSizeInfoAt = time.Now()
 	store.hashSizeInfoMu.Unlock()
 
-	result := store.computeHashCollisions("", "")
+	result := store.hashCollisionsOnly("", "")
 	bySize := result["by_size"].(map[string]interface{})
 	size1 := bySize["1"].(map[string]interface{})
 

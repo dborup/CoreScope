@@ -32,7 +32,11 @@
   };
   var TOP_VALUES = 3;
 
-  function esc(s) {
+  // #1751: the shared escapeHtml of app.js, which also drops a name's
+  // direction marks; exact=true keeps them for a value that is read back.
+  // The body below only runs without app.js, as in unit tests.
+  function esc(s, exact) {
+    if (typeof window !== 'undefined' && typeof window.escapeHtml === 'function') return window.escapeHtml(s, exact === true);
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');

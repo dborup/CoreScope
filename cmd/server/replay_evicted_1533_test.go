@@ -91,11 +91,13 @@ func TestReplaySinceAfterEvictionEdgeStaysInMemory1533(t *testing.T) {
 }
 
 // Without a cursor, a since= before the eviction edge counts and lists the
-// evicted packets too (they are still in SQLite).
+// evicted packets too (they are still in SQLite). The since is a minute
+// before the oldest packet (base-10m): since= is strict on the first time
+// heard (#1692), so a since equal to it would leave that packet out.
 func TestPacketsSinceBeforeEvictionEdgeUsesSQL1533(t *testing.T) {
 	router, base, store := setupObsCap1502ServerStore(t, 0)
 	evict1533(t, store, 7)
-	since := base.Add(-10 * time.Minute).Format(time.RFC3339)
+	since := base.Add(-11 * time.Minute).Format(time.RFC3339)
 	code, body := obsCap1502Get(t, router, "/api/packets?limit=50&order=asc&since="+since)
 	if code != 200 {
 		t.Fatalf("%d %s", code, body)
@@ -156,12 +158,15 @@ func TestPacketsCompleteAnswerHasNoPartialField1533(t *testing.T) {
 	}
 }
 
-// A since= equal to the newest evicted FirstSeen (ids 6 and 7, base+5m)
-// still selects them: the edge is the second after it.
+// A since= in the second of the newest evicted FirstSeen (ids 6 and 7,
+// base+5m) still selects them: the edge is the second after it. The since
+// is in milliseconds, as the browser sends it: "…:00Z" sorts after
+// "…:00.000Z", so first_seen > since holds (#1692; a whole-second since
+// equal to first_seen does not select them, in memory or in SQLite).
 func TestReplaySinceAtNewestEvictedSecondUsesSQL1533(t *testing.T) {
 	router, base, store := setupObsCap1502ServerStore(t, 0)
 	evict1533(t, store, 7)
-	code, body := obsCap1502Get(t, router, replay1533URL(base.Add(5*time.Minute).Format(time.RFC3339)))
+	code, body := obsCap1502Get(t, router, replay1533URL(base.Add(5*time.Minute).Format("2006-01-02T15:04:05.000Z")))
 	if code != 200 {
 		t.Fatalf("%d %s", code, body)
 	}

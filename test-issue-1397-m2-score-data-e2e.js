@@ -240,7 +240,7 @@ async function intact(browser, base, label, fulfil) {
     await page.waitForSelector('#obsNeighborsHeading', POLL);
     await page.waitForFunction(() => window.ObserverScoreCheck && document.querySelector('#obsScoreDataRegion'), null, POLL);
     await page.waitForTimeout(800);
-    assert.equal(await page.$(SEC), null, label + ': no section');
+    assert.equal(await page.locator(SEC).count(), 0, label + ': no section');
     assert.equal(page._daily.length, 1);
     assert.ok(await page.$('[data-obs-card="status"]'), 'the stat grid is there');
     assert.equal(await page.$eval('#obsTitle', e => e.textContent), 'Kennedy Repeater');
@@ -285,7 +285,7 @@ async function main() {
       try {
         await page.goto(srv.base + '/#/observers/00000000unknown');
         await page.waitForFunction(() => /Error/.test((document.getElementById('obsDetailContent') || {}).textContent || ''), null, POLL);
-        assert.equal(await page.$(SEC), null);
+        assert.equal(await page.locator(SEC).count(), 0);
         assert.deepEqual(page._errors, []);
       } finally { await page.context().close(); }
     });

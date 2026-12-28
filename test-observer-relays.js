@@ -35,7 +35,7 @@ function makeEl(tag) {
   Object.defineProperty(el, 'innerHTML', { set() { throw new Error('innerHTML used'); }, get() { return ''; } });
   return el;
 }
-const doc = { createElement: makeEl, activeElement: null };
+const doc = { createElement: makeEl, createElementNS: (ns, t) => makeEl(t), activeElement: null };
 function all(root, pred, out = []) {
   if (pred(root)) out.push(root);
   root.children.forEach(c => all(c, pred, out));
@@ -48,6 +48,8 @@ const SRC = path.join(__dirname, 'public/observer-relays.js');
 const ctx = { window: {}, URLSearchParams, Math, Number, String, Array, Object, encodeURIComponent };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(SRC, 'utf8'), ctx);
+// #951 M3: the graph the section offers (read at draw time).
+for (const f of ['public/layered-layout.js', 'public/relay-graph.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx);
 const R = ctx.window.ObserverRelays;
 const plain = v => JSON.parse(JSON.stringify(v));
 
@@ -334,6 +336,65 @@ t('observer-detail wires the section: SECTION_IDS.relays, the region and the end
   assert.ok(/R\.windowFromHash\(location\.hash\) !== hours/.test(src), 'a late answer for another window is dropped');
   const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
   assert.ok(html.indexOf('observer-relays.js') > 0 && html.indexOf('observer-relays.js') < html.indexOf('observer-detail.js'), 'script before observer-detail.js');
+});
+
+// ---- #951 M3: the drawn graph ----
+function withEdges(extra, totals) {
+  const r = resp(extra, totals);
+  r.nodes[0].layer = 2;
+  r.nodes[1].layer = 1;
+  r.edges = [{ from: r.nodes[0].key, to: r.nodes[1].key, count: 40 }, { from: r.nodes[1].key, to: 'OBS', count: 90 }];
+  return r;
+}
+
+t('graphFromHash / graphHash: relaysGraph=1 with section=relays, dropped on close, the rest kept', () => {
+  assert.strictEqual(R.graphFromHash('#/observers/ABC'), false);
+  assert.strictEqual(R.graphFromHash('#/observers/ABC?relaysGraph=1'), true);
+  assert.strictEqual(R.graphFromHash('#/observers/ABC?relaysGraph=0'), false);
+  assert.strictEqual(R.graphHash('#/observers/ABC?relays=7d', true), '#/observers/ABC?relays=7d&relaysGraph=1&section=relays');
+  assert.strictEqual(R.graphHash('#/observers/ABC?relays=7d&relaysGraph=1&section=relays', false), '#/observers/ABC?relays=7d&section=relays');
+  assert.strictEqual(R.graphHash('#/observers/ABC?section=score', true), '#/observers/ABC?section=score&relaysGraph=1', 'a panel section stays');
+  assert.strictEqual(R.windowHash('#/observers/ABC?relaysGraph=1', 168), '#/observers/ABC?relaysGraph=1&relays=7d&section=relays', 'a window switch keeps the graph open');
+});
+
+t('section: "Show as a graph" under the lists, above the notes, closed and not drawn', () => {
+  const root = R.section(withEdges(), { hours: 24 }, doc);
+  const btn = byTestId(root, 'obs-relays-graph-toggle');
+  assert.strictEqual(btn.length, 1);
+  assert.strictEqual(btn[0].textContent, 'Show as a graph');
+  assert.strictEqual(btn[0].attrs['aria-expanded'], 'false');
+  assert.strictEqual(all(root, e => e.tagName === 'SVG').length, 0, 'drawn before the tap');
+  const kids = root.children;
+  const graphAt = kids.findIndex(c => all(c, e => e.attrs['data-testid'] === 'obs-relays-graph-toggle').length > 0);
+  const notesAt = kids.findIndex(c => /obs-relays-notes/.test(c.className));
+  const lastList = kids.map((c, i) => (/obs-relays-list/.test(c.className) ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+  assert.ok(lastList < graphAt && graphAt < notesAt, [lastList, graphAt, notesAt].join(','));
+});
+
+t('section: opts.graphOpen draws it; a tap reports through opts.onGraph', () => {
+  const calls = [];
+  const root = R.section(withEdges(), { graphOpen: true, onGraph: o => calls.push(o) }, doc);
+  assert.strictEqual(all(root, e => e.tagName === 'SVG').length, 1);
+  const btn = byTestId(root, 'obs-relays-graph-toggle')[0];
+  btn.click();
+  assert.deepStrictEqual(calls, [false]);
+});
+
+t('section: no graph without edges, in the empty state, or without the module', () => {
+  assert.strictEqual(byTestId(R.section(resp(), {}, doc), 'obs-relays-graph-toggle').length, 0, 'no edges');
+  assert.strictEqual(byTestId(R.section(withEdges(null, { packets: 12 }), {}, doc), 'obs-relays-graph-toggle').length, 0, 'thin window');
+  const keep = ctx.window.RelayGraph;
+  ctx.window.RelayGraph = undefined;
+  try { assert.strictEqual(byTestId(R.section(withEdges(), {}, doc), 'obs-relays-graph-toggle').length, 0); }
+  finally { ctx.window.RelayGraph = keep; }
+});
+
+t('observer-detail wires the graph state to the hash; index.html loads the layout and the renderer', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public/observer-detail.js'), 'utf8');
+  assert.ok(/graphOpen: R\.graphFromHash\(location\.hash\)/.test(src), 'graphOpen from the hash');
+  assert.ok(/writeSectionHash\(R\.graphHash\(location\.hash, open\)\)/.test(src), 'onGraph writes the hash');
+  const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
+  assert.ok(html.includes('src="layered-layout.js?v=__BUST__"') && html.includes('src="relay-graph.js?v=__BUST__"'), 'scripts not loaded');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

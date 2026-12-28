@@ -8,6 +8,13 @@
  * (terrain.shareLinks, the #727 M4 switch, which covers both card types).
  * Otherwise it is the plain #/nodes/<pk> link, as before.
  *
+ * Copy short URL (#772; the node page and the My Mesh card) follows the
+ * same rule since #1770: /p?node=<8-character prefix>, which the server
+ * resolves to the one node with that prefix and previews as its card, when
+ * Copy URL would hand out /p?node= for the node's role; otherwise the plain
+ * #/nodes/<prefix> link of before. The /p link is one character shorter,
+ * and short enough for a mesh message.
+ *
  * Packet share links (#812 M4), window.PacketShare, follow the same rules
  * with the same switch: Copy link on the packet page, the standalone
  * #/packet/<id> page and View Path hands out /p?packet=<hash> (View Path:
@@ -72,14 +79,32 @@
     return url(global.location, n && n.public_key, n && n.role, global.MC_SHARE_CFG, viewerOn(global.SITE_CONFIG));
   }
 
+  var SHORT_LEN = 8;
+  var SHORT_KEY = /^[0-9a-fA-F]{8}/;
+
   /** shortURL: the #772 short link, an 8-character key prefix the server
    *  resolves when it is unambiguous (the node page's "Copy short URL" and,
-   *  #1303 M4, the My Mesh card's). */
-  function shortURL(loc, pk) {
-    return String((loc && loc.origin) || '') + '/#/nodes/' + String(pk == null ? '' : pk).slice(0, 8);
+   *  #1303 M4, the My Mesh card's). #1770: /p?node=<prefix> under url()'s
+   *  rule (the viewer's switch, a role with a card, share.nodes), so a chat
+   *  shows the node's card; else #/nodes/<prefix>. */
+  function shortURL(loc, pk, role, cfg, viewer) {
+    var key = String(pk == null ? '' : pk);
+    var origin = String((loc && loc.origin) || '');
+    if (viewer === true && SHORT_KEY.test(key) && carded(cfg, role)) {
+      return origin + '/p?node=' + key.slice(0, SHORT_LEN).toLowerCase();
+    }
+    return origin + '/#/nodes/' + key.slice(0, SHORT_LEN);
   }
 
-  global.NodeShare = { offered: offered, carded: carded, viewerOn: viewerOn, url: url, copyURL: copyURL, shortURL: shortURL };
+  /** shortCopyURL: the short link for a node's key and role, read at copy
+   *  time as copyURL. A missing role (a My Mesh card without one) is the
+   *  plain link. */
+  function shortCopyURL(pk, role) {
+    return shortURL(global.location, pk, role, global.MC_SHARE_CFG, viewerOn(global.SITE_CONFIG));
+  }
+
+  global.NodeShare = { offered: offered, carded: carded, viewerOn: viewerOn, url: url, copyURL: copyURL,
+    shortURL: shortURL, shortCopyURL: shortCopyURL };
 
   var FULL_HASH = /^[0-9a-fA-F]{16}$/;
 

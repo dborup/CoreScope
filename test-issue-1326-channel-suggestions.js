@@ -9,7 +9,9 @@
  *   - the usage text and the plain-words "how it was counted" line;
  *   - rows are built with textContent (a hostile place or name is text,
  *     never markup) and show "Added" instead of "+ Add" for a saved channel;
- *   - the block's title, open state, row cap and "Show all N".
+ *   - #1791: the block lists an ?area= answer's rows only (town, regional,
+ *     national), all of them, with no fold, row cap or saved state, and an
+ *     area with none is one short line.
  */
 'use strict';
 
@@ -72,14 +74,21 @@ test('pickAdd: only a name in the current suggestion list, exactly', () => {
   assert.strictEqual(CS.pickAdd('#dk-fyn', []), '');
 });
 
-test('order: the area\'s rows first, then the others, each once', () => {
-  const sjl = { channel: '#dk-sjaelland', source: 'meshguide' };
-  const o = CS.order([fyn, sjl, dk], [sjl, dk, { channel: '#unlisted', source: 'meshguide' }]);
-  same(o.area.map((e) => e.channel), ['#dk-sjaelland', '#dk']);
-  same(o.rest.map((e) => e.channel), ['#dk-fyn']);
-  const none = CS.order([fyn, dk], null);
-  same(none.area, []);
-  same(none.rest.map((e) => e.channel), ['#dk-fyn', '#dk']);
+test('areaRows (#1791): an ?area= answer\'s valid rows, town then regional then national, each in answer order', () => {
+  const town = (c, k) => ({ channel: c, source: 'meshguide', kommuner: [k] });
+  const reg = { channel: '#dk-sjaelland', source: 'meshguide', kommuner: ['0265', '0259'] };
+  const reg2 = { channel: '#oresund', source: 'meshguide', landsdele: ['x'] };
+  const nat = { channel: '#dk', source: 'meshguide', national: true };
+  const nat2 = { channel: '#dk-chat', source: 'meshguide', national: true, kommuner: ['0265'] };
+  const busy = Object.assign(town('#roskilde-b', '0265'), { usage: { messages: 99 } });
+  const rows = CS.areaRows([nat, reg, town('#roskilde', '0265'), cat, nat2, { channel: 'bad', source: 'meshguide' }, reg2, busy]);
+  same(rows.map((e) => e.channel), ['#roskilde', '#roskilde-b', '#dk-sjaelland', '#oresund', '#dk', '#dk-chat']);
+  same(CS.areaRows(undefined), []);
+  same(CS.areaRows([cat]), []);
+});
+
+test('#1791: the fold, saved state and phone row cap are gone', () => {
+  for (const k of ['order', 'isOpen']) assert.strictEqual(CS[k], undefined, k);
 });
 
 test('usageText: messages, window and last heard', () => {
@@ -146,100 +155,58 @@ test('buildRow: hostile fields stay text (no innerHTML anywhere)', () => {
   assert(texts(row).includes('<img src=x onerror=alert(1)> · "><svg>'));
 });
 
-test('buildBlock: title, open state, row cap and Show all', () => {
+test('buildBlock (#1791): the title with the count and every row, no fold and no Show all', () => {
   const doc = makeDoc();
   const rows = [];
-  for (let i = 0; i < 5; i++) rows.push({ channel: '#c' + i, source: 'meshguide', place: 'P' + i, scope: '' });
-  const added = new Set(['#c1']);
-  let b = CS.buildBlock(doc, { title: 'Suggested channels', rows, added, open: true, limit: 3, formatAgo: ago });
-  const toggle = b.find('ch-suggest-toggle')[0];
-  assert.strictEqual(toggle.getAttribute('aria-expanded'), 'true');
-  assert(toggle.textContent.indexOf('Suggested channels (5)') !== -1, toggle.textContent);
-  assert.strictEqual(b.find('ch-suggest-row').length, 3);
+  for (let i = 0; i < 12; i++) rows.push({ channel: '#c' + i, source: 'meshguide', place: 'P' + i, scope: '' });
+  const b = CS.buildBlock(doc, { title: 'Suggested for Roskilde', rows, added: new Set(['#c1']), empty: 'None', formatAgo: ago });
+  assert.strictEqual(b.getAttribute('data-section'), 'suggested');
+  const head = b.find('ch-section-header');
+  assert.strictEqual(head.length, 1);
+  assert.strictEqual(head[0].tagName, 'DIV', 'a heading, not a button');
+  assert.strictEqual(head[0].textContent, 'Suggested for Roskilde (12)');
+  assert.strictEqual(b.find('ch-suggest-row').length, 12, 'every row, on any screen');
   assert.strictEqual(b.find('ch-suggest-added').length, 1);
-  const more = b.find('ch-suggest-more')[0];
-  assert.strictEqual(more._text, 'Show all 5');
-  let showAll = 0;
-  b = CS.buildBlock(doc, { title: 'Suggested channels', rows, added, open: true, limit: 3, formatAgo: ago, onShowAll: () => { showAll++; } });
-  b.find('ch-suggest-more')[0].click();
-  assert.strictEqual(showAll, 1);
-  assert.strictEqual(b.find('ch-suggest-row').length, 5, 'Show all adds the rest in place');
-  assert.strictEqual(b.find('ch-suggest-more').length, 0);
-
-  // Collapsed: no rows are built.
-  b = CS.buildBlock(doc, { title: 'Suggested for Roskilde', rows, added, open: false, limit: 0, formatAgo: ago });
-  assert.strictEqual(b.find('ch-suggest-toggle')[0].getAttribute('aria-expanded'), 'false');
-  assert.strictEqual(b.find('ch-suggest-body')[0].hidden, true);
-  assert.strictEqual(b.find('ch-suggest-row').length, 0);
-  // Opening by the toggle builds them and reports the new state.
-  let state = null;
-  b = CS.buildBlock(doc, { title: 'Suggested for Roskilde', rows, added, open: false, limit: 0, formatAgo: ago, onToggle: (open) => { state = open; } });
-  b.find('ch-suggest-toggle')[0].click();
-  assert.strictEqual(state, true);
-  assert.strictEqual(b.find('ch-suggest-body')[0].hidden, false);
-  assert.strictEqual(b.find('ch-suggest-row').length, 5);
-  b.find('ch-suggest-toggle')[0].click();
-  assert.strictEqual(state, false);
-  assert.strictEqual(b.find('ch-suggest-body')[0].hidden, true);
+  for (const cls of ['ch-suggest-more', 'ch-suggest-toggle', 'ch-section-caret', 'ch-section-empty']) assert.strictEqual(b.find(cls).length, 0, cls);
+  assert.strictEqual(b.all().filter((e) => e.tagName === 'BUTTON' && !/ch-suggest-add/.test(e.className)).length, 0, 'no button but + Add');
 });
 
-// A fake document whose elements record focus() in doc.activeElement.
-function focusDoc() {
-  const doc = makeDoc();
-  doc.activeElement = doc.body;
-  const orig = doc.createElement;
-  doc.createElement = (t) => { const e = orig(t); e.focus = () => { doc.activeElement = e; }; return e; };
-  return doc;
-}
+test('buildBlock (#1791): an area with no channels is one short line, no empty box', () => {
+  const b = CS.buildBlock(makeDoc(), { title: 'Suggested for Lolland', rows: [], added: new Set(), empty: 'No suggested channels for Lolland.', formatAgo: ago });
+  same(texts(b), ['No suggested channels for Lolland.']);
+  assert.strictEqual(b.find('ch-section-empty').length, 1);
+  assert.strictEqual(b.find('ch-section-header').length, 0);
+  assert.strictEqual(b.find('ch-suggest-body').length, 0);
+});
 
-test('buildBlock: Show all moves focus to the first newly shown row\'s button (review N1)', () => {
-  const rows = [];
-  for (let i = 0; i < 6; i++) rows.push({ channel: '#c' + i, source: 'meshguide', place: 'P' + i, scope: '' });
-  let doc = focusDoc();
-  let b = CS.buildBlock(doc, { title: 'Suggested channels', rows, added: new Set(), open: true, limit: 3, formatAgo: ago });
-  b.find('ch-suggest-more')[0].click();
-  let f = doc.activeElement;
-  assert.strictEqual(f.tagName, 'BUTTON', 'focus left on ' + f.tagName);
-  assert.strictEqual(f.getAttribute('data-channel'), '#c3');
-  // The first new row is already saved ("Added", no button): the next one.
-  doc = focusDoc();
-  b = CS.buildBlock(doc, { title: 'Suggested channels', rows, added: new Set(['#c3']), open: true, limit: 3, formatAgo: ago });
-  b.find('ch-suggest-more')[0].click();
-  assert.strictEqual(doc.activeElement.getAttribute('data-channel'), '#c4');
-  // Every new row saved: the block's header keeps the focus.
-  doc = focusDoc();
-  b = CS.buildBlock(doc, { title: 'Suggested channels', rows, added: new Set(['#c3', '#c4', '#c5']), open: true, limit: 3, formatAgo: ago });
-  b.find('ch-suggest-more')[0].click();
-  assert.strictEqual(doc.activeElement, b.find('ch-suggest-toggle')[0]);
+test('buildBlock (#1791): a hostile area name stays text', () => {
+  const doc = makeDoc();
+  let html = 0;
+  const orig = doc.createElement;
+  doc.createElement = (t) => { const e = orig(t); Object.defineProperty(e, 'innerHTML', { set() { html++; }, get() { return ''; } }); return e; };
+  const b = CS.buildBlock(doc, { title: 'Suggested for <img src=x>', rows: [fyn], added: new Set(), empty: '', formatAgo: ago });
+  assert.strictEqual(html, 0);
+  assert.strictEqual(b.find('ch-section-header')[0].textContent, 'Suggested for <img src=x> (1)');
 });
 
 test('buildBlock: a check-value count gets a visible explanation under the rows (review N3)', () => {
   const mac = { channel: '#dk-sjaelland', source: 'meshguide', place: 'Sjælland', scope: 'dk-sjaelland',
     usage: { messages: 1, decoded: 0, macVerified: 1, days: 7, method: 'mac' } };
   const rows = [dk, { channel: '#c1', source: 'meshguide' }, { channel: '#c2', source: 'meshguide' }, mac];
-  const b = CS.buildBlock(makeDoc(), { title: 'Suggested channels', rows, added: new Set(), open: true, limit: 3, formatAgo: ago });
+  const b = CS.buildBlock(makeDoc(), { title: 'Suggested channels', rows, added: new Set(), formatAgo: ago });
   const body = b.find('ch-suggest-body')[0];
   const note = b.find('ch-suggest-note');
   assert.strictEqual(note.length, 1, 'one note');
   assert(/check value/i.test(note[0].textContent) && /nothing is decrypted/.test(note[0].textContent), note[0].textContent);
   assert.strictEqual(note[0].tagName, 'P');
   assert.strictEqual(body.children[body.children.length - 1], note[0], 'the note is the last line of the block');
-  b.find('ch-suggest-more')[0].click();
-  assert.strictEqual(body.children[body.children.length - 1], note[0], 'still last after Show all');
   assert.strictEqual(b.find('ch-suggest-row').length, 4);
   // No row counted by check value: no note.
-  const plain = CS.buildBlock(makeDoc(), { title: 'Suggested channels', rows: [fyn, dk].map((e) => Object.assign({}, e, { usage: { messages: 3, days: 7, method: 'decoded' } })), added: new Set(), open: true, limit: 0, formatAgo: ago });
+  const plain = CS.buildBlock(makeDoc(), { title: 'Suggested channels', rows: [fyn, dk].map((e) => Object.assign({}, e, { usage: { messages: 3, days: 7, method: 'decoded' } })), added: new Set(), formatAgo: ago });
   assert.strictEqual(plain.find('ch-suggest-note').length, 0);
   // A check value that counted nothing (messages 0) shows no method line, so no note.
-  const zero = CS.buildBlock(makeDoc(), { title: 'Suggested channels', rows: [Object.assign({}, mac, { usage: { messages: 0, days: 7, method: 'mac' } })], added: new Set(), open: true, limit: 0, formatAgo: ago });
+  const zero = CS.buildBlock(makeDoc(), { title: 'Suggested channels', rows: [Object.assign({}, mac, { usage: { messages: 0, days: 7, method: 'mac' } })], added: new Set(), formatAgo: ago });
   assert.strictEqual(zero.find('ch-suggest-note').length, 0);
-});
-
-test('isOpen: a visitor with no own channels gets it open; a stored choice wins', () => {
-  assert.strictEqual(CS.isOpen(null, 0), true);
-  assert.strictEqual(CS.isOpen(null, 2), false);
-  assert.strictEqual(CS.isOpen('true', 0), false, 'stored collapsed');
-  assert.strictEqual(CS.isOpen('false', 2), true, 'stored open');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

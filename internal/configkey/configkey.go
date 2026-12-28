@@ -19,16 +19,17 @@ const IgnoredNote = "config keys are case-sensitive"
 // Doc is a JSON document read by exact keys. Every key that matches a
 // requested key only case-insensitively is ignored and reported once.
 type Doc struct {
-	raw     []byte
-	warn    func(format string, args ...interface{})
-	warned  map[string]bool
-	ignored int
+	raw       []byte
+	warn      func(format string, args ...interface{})
+	warned    map[string]bool
+	ignored   int
+	requested map[string]bool
 }
 
 // New returns a Doc over raw. warn (log.Printf or similar) receives one
 // line per ignored key; it may be nil.
 func New(raw []byte, warn func(format string, args ...interface{})) *Doc {
-	return &Doc{raw: raw, warn: warn, warned: make(map[string]bool)}
+	return &Doc{raw: raw, warn: warn, warned: make(map[string]bool), requested: make(map[string]bool)}
 }
 
 // Get returns the value at path, every key matched exactly, or nil when a
@@ -36,6 +37,9 @@ func New(raw []byte, warn func(format string, args ...interface{})) *Doc {
 // that differs from the requested one only in case is ignored with a
 // warning naming its path, never its value.
 func (d *Doc) Get(path ...string) json.RawMessage {
+	if len(path) > 0 {
+		d.requested[path[0]] = true
+	}
 	v := json.RawMessage(d.raw)
 	for i, want := range path {
 		var obj map[string]json.RawMessage
@@ -70,6 +74,17 @@ func (d *Doc) Bool(path ...string) *bool {
 
 // Ignored counts the case-variant keys this Doc has ignored so far.
 func (d *Doc) Ignored() int { return d.ignored }
+
+// Requested lists, sorted, the top-level key of every path this Doc has
+// been asked for, whether or not the document holds it (#1747).
+func (d *Doc) Requested() []string {
+	keys := make([]string, 0, len(d.requested))
+	for k := range d.requested {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
 
 // Reported marks the key at path (a full dotted path, as in the warning) as
 // already reported by the caller, so the Doc does not log it again.

@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/meshcore-analyzer/dbconfig"
+	"github.com/meshcore-analyzer/lora"
 )
 
 // dbLoadConfig is the server-package alias for dbconfig.LoadConfig (#1009).
@@ -128,6 +129,22 @@ func (s *PacketStore) signalHashMigrationDone() {
 func (s *PacketStore) StartupLoadDone() <-chan struct{} {
 	s.chunkedLoadInit()
 	return s.startupLoadDone
+}
+
+// startupLoaded reports whether the store holds all it will load at
+// start-up: the startup load terminated, or none ran (a store loaded with
+// Load, as in tests). #1780: state kept across passes is seeded only from
+// a pass that started with this true.
+func (s *PacketStore) startupLoaded() bool {
+	if !s.startupLoadStarted.Load() {
+		return true
+	}
+	select {
+	case <-s.StartupLoadDone():
+		return true
+	default:
+		return false
+	}
 }
 
 // signalStartupLoadDone closes StartupLoadDone exactly once. Before
@@ -224,6 +241,9 @@ func (s *PacketStore) fireChunkCallbacks(rowsThisChunk, totalRows int) {
 // parallelism while ensuring oldestLoaded has a valid floor when the
 // bg loader starts.
 func (s *PacketStore) RunStartupLoad(chunkSize int) error {
+	// #1780: from here until StartupLoadDone, the store holds part of the
+	// data (startupLoaded).
+	s.startupLoadStarted.Store(true)
 	// #116: runs last (deferred first), on every return path.
 	defer s.signalStartupLoadDone()
 	// #89: once this returns, on every path (including a failed or partial
@@ -665,7 +685,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 	var obsRawHex sql.NullString
 	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
@@ -763,7 +783,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 				sharedStrs:     om.shared,
 				SNR:            obsSNR(snr, rssi, direction.String),
 				RSSI:           obsRSSI(rssi, direction.String),
-				Score:          nullIntPtr(score),
+				Score:          score.Ptr(),
 				PathJSON:       obsPJ,
 				// obs.RawHex deliberately NOT stored: it duplicates the parent
 				// tx.RawHex (same content hash ⇒ same frame) and enrichObs falls

@@ -58,6 +58,7 @@ function extractBlock(src, marker, keepHead) {
 const URL_FUNCS = [
   'function buildPacketsQuery(',
   'function updateClearFiltersVisibility()',
+  'function withRowObs(', // #1735: the row mark updatePacketsUrl() writes into history.state
   'function updatePacketsUrl(',
   'function updatePacketPageUrl(',
 // A missing function fails the tests that call it, not the whole file.
@@ -344,6 +345,24 @@ test('updatePacketsUrl() keeps the entry\'s history.state (filter change, select
   assert.strictEqual(s.ctx.history.state, mark, 'selection dropped the state');
   s.clear();
   assert.strictEqual(s.ctx.history.state, mark, 'Clear dropped the state');
+});
+
+test('updatePacketsUrl(): a row open adds the row mark next to the modal mark; a pick and Clear remove only it (#1735)', () => {
+  const s = makeSandbox(DETAIL, { state: { packetPathModal: 'e1' } });
+  s.update({ subpath: '/abc123', obs: '7', rowObs: '7' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(s.ctx.history.state)), { packetPathModal: 'e1', packetsRowObs: '7' });
+  s.set("filters.observer = 'OBS1'");
+  s.update();
+  assert.strictEqual(s.ctx.history.state.packetsRowObs, '7', 'a filter change keeps the row mark');
+  s.update({ subpath: '/abc123', obs: '8' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(s.ctx.history.state)), { packetPathModal: 'e1' }, 'a pick removes it');
+  s.update({ subpath: '/abc123', obs: '7', rowObs: '7' });
+  s.clear();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(s.ctx.history.state)), { packetPathModal: 'e1' }, 'Clear removes it');
+  const bare = makeSandbox(DETAIL);
+  bare.update({ subpath: '/abc123', obs: '7', rowObs: '7' });
+  bare.update({ subpath: '/abc123', obs: '8' });
+  assert.strictEqual(bare.ctx.history.state, null, 'no state left behind on an entry that had none');
 });
 
 // ---- Route guard (#167 r2): the list URL is written only on #/packets ----

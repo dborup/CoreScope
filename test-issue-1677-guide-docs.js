@@ -108,8 +108,11 @@ test('the counting rules are the server\'s constants', () => {
   has(p, 'at most ' + maxKm + ' km');
   has(p, 'up to ' + topN + ' links');
   has(p, 'the ' + doubtful + ' heard most often');
-  has(p, 'Both ends must be repeaters');
-  assert.ok(/areaLinkRole\s*=\s*"repeater"/.test(read(LINKS_GO)), 'links are no longer repeater-only');
+  has(p, 'Both ends must have their own position');
+  has(p, 'room servers seen relaying in a flood path');
+  has(p, 'A room must appear as an unambiguous hop');
+  has(read(LINKS_GO), '[]string{areaLinkRole, "room"}', 'the allowed roles');
+  assert.ok(/areaLinkRole\s*=\s*"repeater"/.test(read(LINKS_GO)), 'the repeater role changed');
 });
 
 test('the sentences the guide quotes are what the page draws', () => {
@@ -129,18 +132,21 @@ test('the sentences the guide quotes are what the page draws', () => {
   has(p, '**Unlikely links (over 120 km), not counted**');
 });
 
-test('a hidden repeater and an unknown hop are described as the code handles them', () => {
+test('a hidden relay and an unknown hop are described as the code handles them', () => {
   const p = linksPara();
   assert.ok(/tot\.Withheld\+\+/.test(read(LINKS_GO)));
   // Hidden ends are counted as withheld. The links themselves never say so;
   // the caveat under "Depends on" gives their number for the whole site.
   const t = Links._test;
   assert.strictEqual(t.notPlacedText({ withheld: 4 }), '', 'the not-placed line counts hidden links');
-  const uses = read(LINKS_JS).replace(/\/\*[\s\S]*?\*\//g, '').match(/withheld/gi) || [];
+  // #1036 M3: the traffic line counts hops through a hidden relay
+  // (traffic.withheld) and a row says when the busiest is hidden
+  // (busiestWithheld); neither is a link count.
+  const uses = read(LINKS_JS).replace(/\/\*[\s\S]*?\*\//g, '').replace(/traffic\.withheld|busiestWithheld/g, '').match(/withheld/gi) || [];
   assert.strictEqual(uses.length, 1, 'withheld is used in one place, the caveat');
   const caveat = t.cutsCaveat({ rules: { minHeard: 5, maxKm: 120 }, totals: { withheld: 4 } }, true, {});
-  assert.ok(caveat.includes('Left out on the whole site: 4 links with a hidden repeater.'), caveat);
-  has(p, 'how many links have a hidden repeater, for the whole site and without a name');
+  assert.ok(caveat.includes('Left out on the whole site: 4 links with a hidden relay.'), caveat);
+  has(p, 'how many links have a hidden relay, for the whole site and without a name');
   has(p, 'hidden node');
   has(p, 'shares a hop prefix');
 });
@@ -153,7 +159,7 @@ test('the guide describes "Depends on" with the rules of the code (#1036 M2)', (
   has(p, '**Depends on**');
   has(p, 'from ' + minCut + ' or more other repeaters');
   has(p, 'Up to ' + topN + ' are listed');
-  has(p, t.FEW_OBSERVERS.replace(/^A repeater can look critical only because we have few observers there: /, ''));
+  has(p, t.FEW_OBSERVERS.replace(/^A relay can look critical only because we have few observers there: /, ''));
   has(section(ANALYTICS, 'Areas (DAGI)', 2), '**Depends on**');
   has(section(ANALYTICS, 'Areas (DAGI)', 2), 'from ' + minCut + ' or more other repeaters');
 });
@@ -235,7 +241,7 @@ test('the headings and notes the guide quotes are what the page draws', () => {
   has(s, 'We could name');
 });
 
-test('an unnamed hop is never a dependency, a hidden repeater only a count', () => {
+test('an unnamed hop is never a dependency, a hidden relay only a count', () => {
   const s = relays();
   // The server judges only named repeaters.
   assert.ok(/if a\.idx >= 0 \{[\s\S]{0,400}n\.Dependency =/.test(read(RELAY_GO)), 'an unnamed hop can be a dependency now');

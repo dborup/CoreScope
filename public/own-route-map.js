@@ -54,9 +54,14 @@
 
     // Every label is a span holding text, never an HTML string; it is made on
     // its own line and handed to Leaflet, the way the XSS check reads safely.
+    // #1751: a name in a label drops its direction marks (stripDirectionMarks,
+    // app.js); without app.js (unit tests) it is as given.
+    function plain(t) {
+      return typeof root.stripDirectionMarks === 'function' ? root.stripDirectionMarks(t) : t;
+    }
     function textNode(t) {
       var e = doc.createElement('span');
-      e.textContent = t;
+      e.textContent = plain(t);
       return e;
     }
     function at(p) { return root.OwnRoute.position(p && p.lat, p && p.lon); }
@@ -135,7 +140,7 @@
       }
       m.state = state;
       m.allowed = c.allowed;
-      m.label.textContent = (c.name || c.prefix) + ' (' + c.prefix + ')' +
+      m.label.textContent = plain(c.name || c.prefix) + ' (' + c.prefix + ')' +
         (!c.allowed ? ' · not allowed here' : !c.evidence ? ' · no evidence' : '');
       if (!map.hasLayer(m.marker)) m.marker.addTo(map);
       mark(m);

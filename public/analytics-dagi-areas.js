@@ -63,11 +63,11 @@
  *
  * #1230: a count card (Nodes, Repeaters, Rooms, Companions, Sensors, Other
  * roles, Active, Quiet, New, Observers) is a button: a click lists the
- * nodes behind it in place of "Busiest repeaters", from
+ * nodes behind it in place of the repeater rankings, from
  * GET /api/analytics/dagi-area/nodes (one request per click; the server
  * lists with the predicate it counts with, so the list's length is the
- * card's number). A second click on the same card or "Back to busiest
- * repeaters" closes it. card= is in the URL and restored on load; a card
+ * card's number). A second click on the same card or "Back to repeater
+ * rankings" closes it. card= is in the URL and restored on load; a card
  * the area does not show is dropped from it. Built with textContent only.
  * The server caps a list at 500 rows (customizer later, rule 8).
  *
@@ -99,11 +99,17 @@
   var PROMPT_NO_CONTROL = 'The Danish area filter is turned off in Customize › Display, so no area can be picked. Turn it on there to see an area\'s numbers.';
   var OFF = 'Danish areas (DAGI) are off on this server.';
   var FAILED = 'Could not load the area overview. Try again in a moment.';
-  var NO_BUSIEST = 'No repeater in this area relayed a resolved packet in the last 24 h.';
+  // #1782: the busiest list ranks by packets another repeater passed on
+  // (busiestRepeaters[].passedOn), the same list Home, the digest and the
+  // kiosk show.
+  var BUSIEST_TITLE = 'Repeaters by packets passed on (24 h)';
+  var BUSIEST_NOTE = 'Only packets another repeater carried on count. Only routes that reached an observer are seen.';
+  var BUSIEST_PENDING = 'Still counting: this list fills once the server has loaded its data.';
+  var NO_BUSIEST = 'No repeater in this area had a packet passed on by another repeater in the last 24 h.';
   var CMP_FAILED = 'Could not load the comparison. Try again in a moment.';
   var LIST_API = '/api/analytics/dagi-area/nodes';
   var LIST_FAILED = 'Could not load the list. Try again in a moment.';
-  var LIST_BACK = 'Back to busiest repeaters';
+  var LIST_BACK = 'Back to repeater rankings';
   var LIST_UPDATED = 'The numbers above were updated to the latest pass.';
   /** #1230: the count cards (statCards' keys) and their list's heading;
    *  the key is also the server's kind and the card= value. */
@@ -460,11 +466,12 @@
     return wrap;
   }
 
-  function buildBusiest(doc, list) {
+  function buildBusiest(doc, list, pending) {
     var box = make(doc, 'div', 'analytics-dagi-busiest');
-    box.appendChild(make(doc, 'h4', '', 'Busiest repeaters (relayed, 24 h)'));
+    box.appendChild(make(doc, 'h4', '', BUSIEST_TITLE));
+    box.appendChild(make(doc, 'p', 'text-muted analytics-dagi-busiest-note', BUSIEST_NOTE));
     if (!list || !list.length) {
-      box.appendChild(make(doc, 'p', 'text-muted', NO_BUSIEST));
+      box.appendChild(make(doc, 'p', 'text-muted analytics-dagi-busiest-empty', pending ? BUSIEST_PENDING : NO_BUSIEST));
       return box;
     }
     var ol = make(doc, 'ol', 'analytics-dagi-busiest-list');
@@ -478,7 +485,7 @@
       var a = make(doc, 'a', 'analytics-dagi-busiest-name', r.name || String(r.publicKey || '').slice(0, 8));
       a.href = '#/nodes/' + encodeURIComponent(String(r.publicKey || ''));
       li.appendChild(a);
-      li.appendChild(make(doc, 'span', 'analytics-dagi-busiest-count', fmtInt(r.relayed)));
+      li.appendChild(make(doc, 'span', 'analytics-dagi-busiest-count', fmtInt(r.passedOn) + ' passed on'));
       ol.appendChild(li);
     });
     box.appendChild(ol);
@@ -492,6 +499,16 @@
     if (!entry || !entry.param || entry.code == null) return null;
     var a = make(doc, 'a', 'analytics-dagi-digest-link', 'Digest for this area →');
     a.href = '#/tools/network-digest?window=7d&' + encodeURIComponent(entry.param) + '=' + encodeURIComponent(String(entry.code));
+    return a;
+  }
+
+  /** #1834: the repeaters with a badge in the area (Tools › Badges),
+   *  searched by the area's name; null without a name or with the badges
+   *  off in the client config. */
+  function badgesLink(doc, entry) {
+    if (!entry || !entry.name || window.MC_NODE_BADGES === false) return null;
+    var a = make(doc, 'a', 'analytics-dagi-badges-link', 'Badges in this area →');
+    a.href = '#/tools/badges?q=' + encodeURIComponent(String(entry.name));
     return a;
   }
 
@@ -658,6 +675,8 @@
     head.appendChild(make(doc, 'div', 'analytics-dagi-meta text-muted', areaMeta(entry, resp)));
     var digest = digestLink(doc, entry);
     if (digest) head.appendChild(digest);
+    var badges = badgesLink(doc, entry);
+    if (badges) head.appendChild(badges);
     card.appendChild(head);
     card.appendChild(buildCards(doc, resp, parts));
     var sparks = make(doc, 'div', 'analytics-dagi-sparks');
@@ -667,7 +686,7 @@
     // #1230: the panel holds the busiest repeaters or a card's list.
     var panel = make(doc, 'div', 'analytics-dagi-panel');
     panel.setAttribute('aria-live', 'polite');
-    panel.appendChild(buildBusiest(doc, resp.busiestRepeaters));
+    panel.appendChild(buildBusiest(doc, resp.busiestRepeaters, resp.busiestPending === true));
     card.appendChild(panel);
     if (parts) parts.panel = panel;
     // #1037 M1: the power block (analytics-dagi-power.js), from the same
@@ -1591,7 +1610,8 @@
       var Links = deps.links || window.AnalyticsDagiLinks;
       if (!Links) return Promise.resolve();
       if (!view.links) {
-        view.links = Links.panel({ doc: doc, fetch: fetchFn });
+        // #1036 M3: the pair filter lives in the hash (pairs=).
+        view.links = Links.panel({ doc: doc, fetch: fetchFn, getHash: deps.getHash || locationHash, setHash: setHash, urlState: deps.urlState || window.URLState });
         view.linksSlot.appendChild(view.links.el);
       }
       return view.links.load();
@@ -1749,7 +1769,7 @@
     // (home-gap-card.js), so the card has no second gap definition, link
     // check, sort or view URL.
     gapHelpers: { inGap: inGap, sortOrder: sortOrder, gapLinkList: gapLinkList, gapViewHash: gapViewHash, plural: plural, LAYER_MANY: LAYER_MANY },
-    _test: { popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT, PROMPT_NO_CONTROL: PROMPT_NO_CONTROL, pickable: pickable,
+    _test: { BUSIEST_NOTE: BUSIEST_NOTE, BUSIEST_PENDING: BUSIEST_PENDING, popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT, PROMPT_NO_CONTROL: PROMPT_NO_CONTROL, pickable: pickable,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams, viewSwitchParams: viewSwitchParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
       hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY,

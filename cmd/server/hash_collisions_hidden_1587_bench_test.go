@@ -40,7 +40,7 @@ func BenchmarkVisibleHashCollisions1587(b *testing.B) {
 	store.hashSizeInfoCache = info
 	store.hashSizeInfoAt = time.Now()
 	store.hashSizeInfoMu.Unlock()
-	data := store.computeHashCollisions("", "")
+	data := store.hashCollisionsOnly("", "")
 
 	none := &Config{HiddenNamePrefixes: []string{"🚫"}}
 	some := &Config{HiddenNamePrefixes: []string{"🚫"}}

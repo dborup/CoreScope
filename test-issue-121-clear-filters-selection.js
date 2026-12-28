@@ -54,6 +54,8 @@ function extractFilterSection() {
 const VISIBILITY = SRC.includes('function updateClearFiltersVisibility(')
   ? extractFunction('updateClearFiltersVisibility') + '\n' : '';
 const SECTION = extractFunction('buildPacketsQuery') + '\n' + VISIBILITY +
+  // #1735: updatePacketsUrl() writes the row mark through withRowObs().
+  (SRC.includes('function withRowObs(') ? extractFunction('withRowObs') + '\n' : '') +
   extractFunction('updatePacketsUrl') + '\n' + extractFilterSection();
 
 // ---- a minimal DOM ---------------------------------------------------------

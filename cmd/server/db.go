@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/meshcore-analyzer/dagi"
 	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/geofilter"
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/packetpath"
 	regionutil "github.com/meshcore-analyzer/regions"
 	"golang.org/x/sync/singleflight"
@@ -99,6 +101,7 @@ type DB struct {
 	hasGatewayFlag                 schemaFlag    // gateway_log table + observers.downlink_* -- read via hasGateway()
 	hasGatewayTelemetryFlag        schemaFlag    // the gateway_telemetry_* tables and columns (gateway) -- read via hasGatewayTelemetry()
 	hasGatewayCliFlag              schemaFlag    // observers.downlink_cli -- read via hasGatewayCli()
+	hasGatewayUpdateFlag           schemaFlag    // observers.downlink_update + gateway_log.started_at, outcome + idx_gateway_log_update -- read via hasGatewayUpdate()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -263,6 +266,17 @@ func (db *DB) hasGatewayTelemetry() bool { return db.hasGatewayTelemetryFlag.get
 // contract as the other flags.
 func (db *DB) hasGatewayCli() bool { return db.hasGatewayCliFlag.get() }
 
+// hasGatewayUpdate reports whether the update migration is in:
+// observers.downlink_update, a Scout's update (§6), gateway_log.started_at,
+// the update rows' start, gateway_log.outcome, the last of what became of
+// one, and idx_gateway_log_update, their partial index, made after them. A
+// database migrated before them gets them after the log table, so
+// hasGateway does not imply them. started_at comes after the log's kind,
+// so with this flag set a query may read kind and every outcome column,
+// and pin the index; without it there are no update rows, and the
+// operator's door answers not ready. Same contract as the other flags.
+func (db *DB) hasGatewayUpdate() bool { return db.hasGatewayUpdateFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -327,7 +341,7 @@ func (db *DB) healSchemaFlags() {
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
 		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag, &db.hasGatewayFlag,
-		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag,
+		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -385,8 +399,8 @@ func (db *DB) detectSchema() {
 	// database — a missing table is an empty pragma_table_info, not an
 	// error), the observer_metrics table (#1196),
 	// observers.last_neighbors_total (#633), observers.role_seen_at (#1247),
-	// and the gateway's three steps: the downlink schema, background
-	// telemetry and the CLI column.
+	// and the gateway's four steps: the downlink schema, background
+	// telemetry, the CLI column and the update migration.
 	const (
 		probeDeclaredRegions = 1 << iota
 		probeApprovedBy
@@ -396,6 +410,7 @@ func (db *DB) detectSchema() {
 		probeGateway
 		probeGatewayTelemetry
 		probeGatewayCli
+		probeGatewayUpdate
 	)
 	var found int
 	if db.conn.QueryRow(`SELECT
@@ -411,7 +426,11 @@ func (db *DB) detectSchema() {
 				'gateway_telemetry_readings', 'gateway_telemetry_daily', 'gateway_telemetry_hidden',
 				'gateway_telemetry_floods', 'gateway_telemetry_neighbours')) = 8
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_telemetry_nodes') WHERE name = 'own_hops')) * 64
-		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_cli') * 128`).Scan(&found) == nil {
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_cli') * 128
+		+ (EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_update')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'started_at')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'outcome')
+			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -446,6 +465,11 @@ func (db *DB) detectSchema() {
 		// Phase 2: whether an observer's slot passes CLI replies.
 		if found&probeGatewayCli != 0 {
 			db.hasGatewayCliFlag.forceTrue()
+		}
+		// Updates through MeshView: a Scout's update (§6), the update
+		// rows' start time and outcome, and their partial index.
+		if found&probeGatewayUpdate != 0 {
+			db.hasGatewayUpdateFlag.forceTrue()
 		}
 	}
 
@@ -917,6 +941,12 @@ type PacketResult struct {
 
 // QueryPackets returns paginated, filtered packets as transmissions (matching Node.js shape).
 func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
+	return db.QueryPacketsContext(context.Background(), q)
+}
+
+// QueryPacketsContext is QueryPackets under ctx: when ctx ends, the running
+// statement is interrupted and ctx's error returned (#1697).
+func (db *DB) QueryPacketsContext(ctx context.Context, q PacketQuery) (*PacketResult, error) {
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
@@ -936,11 +966,8 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 
 	// Count transmissions (not observations)
 	var total int
-	if len(where) == 0 {
-		db.conn.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&total)
-	} else {
-		countSQL := fmt.Sprintf("SELECT COUNT(*) FROM transmissions t %s", w)
-		db.conn.QueryRow(countSQL, args...).Scan(&total)
+	if err := db.conn.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM transmissions t %s", w), args...).Scan(&total); err != nil {
+		return nil, err
 	}
 
 	// #1345: order by ingest id, NOT first_seen. PR #1233 made first_seen=rxTime,
@@ -948,7 +975,7 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 	// sorting to the top/middle and hiding fresh ingest. Ordering by id keeps
 	// "latest activity" semantically equal to "what we ingested last" — which
 	// is what the packets page is showing. The `since=` filter still uses
-	// first_seen / observation timestamp, preserving "received-by-radio since X."
+	// first_seen, preserving "received-by-radio since X" (#1692).
 	selectCols, observerJoin := db.transmissionBaseSQL()
 	querySQL := fmt.Sprintf("SELECT %s FROM transmissions t %s %s ORDER BY t.id %s LIMIT ? OFFSET ?",
 		selectCols, observerJoin, w, q.Order)
@@ -957,7 +984,7 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 	copy(qArgs, args)
 	qArgs = append(qArgs, q.Limit, q.Offset)
 
-	rows, err := db.conn.Query(querySQL, qArgs...)
+	rows, err := db.conn.QueryContext(ctx, querySQL, qArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -970,12 +997,21 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 			packets = append(packets, p)
 		}
 	}
+	if err := rows.Err(); err != nil { // interrupted mid-page: not a whole answer
+		return nil, err
+	}
 
 	return &PacketResult{Packets: packets, Total: total}, nil
 }
 
 // QueryGroupedPackets groups by hash (transmissions) — queries transmissions table directly for performance.
 func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
+	return db.QueryGroupedPacketsContext(context.Background(), q)
+}
+
+// QueryGroupedPacketsContext is QueryGroupedPackets under ctx, as
+// QueryPacketsContext (#1697).
+func (db *DB) QueryGroupedPacketsContext(ctx context.Context, q PacketQuery) (*PacketResult, error) {
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
@@ -989,10 +1025,8 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 
 	// Count total transmissions (fast — queries transmissions directly, not a VIEW)
 	var total int
-	if len(where) == 0 {
-		db.conn.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&total)
-	} else {
-		db.conn.QueryRow(fmt.Sprintf("SELECT COUNT(*) FROM transmissions t %s", w), args...).Scan(&total)
+	if err := db.conn.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM transmissions t %s", w), args...).Scan(&total); err != nil {
+		return nil, err
 	}
 
 	// Build grouped query using transmissions table with correlated subqueries.
@@ -1053,7 +1087,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 	copy(qArgs, args)
 	qArgs = append(qArgs, q.Limit, q.Offset)
 
-	rows, err := db.conn.Query(querySQL, qArgs...)
+	rows, err := db.conn.QueryContext(ctx, querySQL, qArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1107,6 +1141,9 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 			}
 		}
 		packets = append(packets, row)
+	}
+	if err := rows.Err(); err != nil { // interrupted mid-page: not a whole answer
+		return nil, err
 	}
 
 	return &PacketResult{Packets: packets, Total: total}, nil
@@ -1200,27 +1237,18 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 		where = append(where, "t.hash = ?")
 		args = append(args, strings.ToLower(q.Hash))
 	}
+	// #1692: since/until select a packet by its first time heard, with the
+	// string compare the in-memory filter uses (filterPacketsPrepared), so
+	// both sources give the same packets on the borders. A packet first
+	// heard before the window and heard again inside it is not in the
+	// window. evictedMayMatchLocked's edge relies on this rule.
 	if q.Since != "" {
-		// RFC3339 since/until use an observations.timestamp subquery so that
-		// re-observed packets (whose t.first_seen is older than the window
-		// but which have observations inside the window) are still included.
-		// Non-RFC3339 falls back to t.first_seen string compare.
-		if ts, err := time.Parse(time.RFC3339Nano, q.Since); err == nil {
-			where = append(where, "t.id IN (SELECT DISTINCT transmission_id FROM observations WHERE timestamp >= ?)")
-			args = append(args, ts.Unix())
-		} else {
-			where = append(where, "t.first_seen > ?")
-			args = append(args, q.Since)
-		}
+		where = append(where, "t.first_seen > ?")
+		args = append(args, q.Since)
 	}
 	if q.Until != "" {
-		if ts, err := time.Parse(time.RFC3339Nano, q.Until); err == nil {
-			where = append(where, "t.id IN (SELECT DISTINCT transmission_id FROM observations WHERE timestamp <= ?)")
-			args = append(args, ts.Unix())
-		} else {
-			where = append(where, "t.first_seen < ?")
-			args = append(args, q.Until)
-		}
+		where = append(where, "t.first_seen < ?")
+		args = append(args, q.Until)
 	}
 	if q.Node != "" {
 		clause, nodeArgs := db.nodePacketClause(db.resolveNodePubkey(q.Node))
@@ -1742,7 +1770,7 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 		var txID, obsID int
 		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 		var snr, rssi sql.NullFloat64
-		var score sql.NullInt64
+		var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 
 		if err := rows.Scan(&txID, &obsID, &observerID, &observerName, &observerIATA, &direction,
 			&snr, &rssi, &score, &pathJSON, &obsTimestamp); err != nil {
@@ -1762,7 +1790,7 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_iata":   nullStr(observerIATA),
 			"snr":             floatPtrOrNil(obsSNR(snr, rssi, direction.String)),
 			"rssi":            floatPtrOrNil(obsRSSI(rssi, direction.String)),
-			"score":           nullInt(score),
+			"score":           intPtrOrNil(score.Ptr()),
 			"path_json":       nullStr(pathJSON),
 			"timestamp":       ts,
 		}
@@ -4559,17 +4587,25 @@ func (db *DB) GetMaxObservationID() int {
 	return maxID
 }
 
-// GetObserverPacketCounts returns packetsLastHour for all observers (batch query).
+// GetObserverPacketCounts returns packetsLastHour for all observers (batch
+// query): observer id → observations newer than sinceEpoch, observers with
+// none left out.
+//
+// #1743: one range count per observer on the (observer_idx, timestamp)
+// index, so the cost is the window's rows, read from the index only, and
+// nothing is sorted. The former JOIN ... GROUP BY read the same rows through
+// the timestamp index and sorted them all in a temp B-tree (spilled to disk
+// at 240,000 rows: ~270 ms). Same rows, same answer.
 func (db *DB) GetObserverPacketCounts(sinceEpoch int64) map[string]int {
 	counts := make(map[string]int)
 	var rows *sql.Rows
 	var err error
 	if db.isV3() {
-		rows, err = db.conn.Query(`SELECT obs.id, COUNT(*) as cnt
-			FROM observations o
-			JOIN observers obs ON obs.rowid = o.observer_idx
-			WHERE o.timestamp > ?
-			GROUP BY obs.id`, sinceEpoch)
+		// Zero counts are dropped below, not by WHERE cnt > 0: SQLite
+		// would run the correlated count a second time for the filter.
+		rows, err = db.conn.Query(`SELECT obs.id, (SELECT COUNT(*) FROM observations o
+				WHERE o.observer_idx = obs.rowid AND o.timestamp > ?)
+			FROM observers obs`, sinceEpoch)
 	} else {
 		rows, err = db.conn.Query(`SELECT o.observer_id, COUNT(*) as cnt
 			FROM observations o
@@ -4584,9 +4620,32 @@ func (db *DB) GetObserverPacketCounts(sinceEpoch int64) map[string]int {
 		var id string
 		var cnt int
 		rows.Scan(&id, &cnt)
-		counts[id] = cnt
+		if cnt > 0 {
+			counts[id] = cnt
+		}
 	}
 	return counts
+}
+
+// GetObserverPacketCount is GetObserverPacketCounts(sinceEpoch)[id] for one
+// observer (#1743): the observer detail's packetsLastHour, one range count
+// on the (observer_idx, timestamp) index. id is matched as stored, as the
+// map key was.
+func (db *DB) GetObserverPacketCount(id string, sinceEpoch int64) int {
+	var n int
+	var err error
+	if db.isV3() {
+		err = db.conn.QueryRow(`SELECT COUNT(*) FROM observations
+			WHERE observer_idx = (SELECT rowid FROM observers WHERE id = ?) AND timestamp > ?`,
+			id, sinceEpoch).Scan(&n)
+	} else {
+		err = db.conn.QueryRow(`SELECT COUNT(*) FROM observations
+			WHERE observer_id = ? AND timestamp > ?`, id, sinceEpoch).Scan(&n)
+	}
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // GetNodeLocations returns a map of lowercase public_key → {lat, lon, role} for node geo lookups.
@@ -5262,35 +5321,6 @@ func (db *DB) QueryMultiNodePacketsHidden(pubkeys []string, limit, offset int, o
 }
 
 // --- Helpers ---
-
-func scanPacketRow(rows *sql.Rows) map[string]interface{} {
-	var id int
-	var rawHex, ts, obsID, obsName, direction, hash, pathJSON, decodedJSON, createdAt sql.NullString
-	var snr, rssi sql.NullFloat64
-	var score, routeType, payloadType, payloadVersion sql.NullInt64
-
-	if err := rows.Scan(&id, &rawHex, &ts, &obsID, &obsName, &direction, &snr, &rssi, &score, &hash, &routeType, &payloadType, &payloadVersion, &pathJSON, &decodedJSON, &createdAt); err != nil {
-		return nil
-	}
-	return map[string]interface{}{
-		"id":              id,
-		"raw_hex":         nullStr(rawHex),
-		"timestamp":       nullStr(ts),
-		"observer_id":     nullStr(obsID),
-		"observer_name":   nullStr(obsName),
-		"direction":       nullStr(direction),
-		"snr":             nullFloat(snr),
-		"rssi":            nullFloat(rssi),
-		"score":           nullInt(score),
-		"hash":            nullStr(hash),
-		"route_type":      nullInt(routeType),
-		"payload_type":    nullInt(payloadType),
-		"payload_version": nullInt(payloadVersion),
-		"path_json":       nullStr(pathJSON),
-		"decoded_json":    nullStr(decodedJSON),
-		"created_at":      nullStr(createdAt),
-	}
-}
 
 // scanNodeRow scans a node row. When hasDefaultScope is true the SELECT must
 // include default_scope as the last column.

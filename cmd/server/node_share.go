@@ -8,9 +8,15 @@ package main
 //   - Off unless share.nodes.enabled (owner decision Q2). Off, /p?node= is
 //     the plain site document, as /p is when profile sharing is off, and
 //     the card route is 404.
-//   - The key is exactly 64 hex characters, either case (Q4: no #772
-//     prefixes). The only other keys are v, accepted and ignored, and the
-//     click-tracking keys /p already ignores; anything else is a 400.
+//   - The key is 8 to 64 hex characters, either case. #811 Q4 left the
+//     #772 prefixes out "to start"; #1770 adds them: a prefix names the one
+//     node of the node snapshot whose key starts with it (hidden nodes
+//     count), and the page names that node's full key in og:url and
+//     og:image, so each node has one card and one cache entry. A prefix of
+//     no node, of several or of a hidden node is the unknown key's answer.
+//     The card route takes the full key only. The only other keys are v,
+//     accepted and ignored, and the click-tracking keys /p already
+//     ignores; anything else is a 400.
 //   - Visibility is identityHidden over hiddenIdentityNames, the rule the
 //     terrain profile's node endpoints use (blacklist, observer blacklist,
 //     hidden-name prefixes on node, inactive-node and observer names). A
@@ -26,9 +32,9 @@ package main
 //   - Every value comes from a snapshot the server already keeps: the node
 //     snapshot (getCachedNodesAndPM, indexed here by key), the published
 //     relay snapshot and the published neighbour graph. A card never scans
-//     the DB or the packet store and never builds a snapshot inline: a
-//     snapshot that is not there yet drops its clauses. The work per
-//     uncached card is O(1) in the size of the network, plus the render.
+//     packets or builds these inputs. The first consumer of changed inputs
+//     can refresh the shared badge answer once (#1780). Between changes
+//     badge lookup is O(1) in the size of the network.
 //   - v is a content hash of what the card shows: last heard as its
 //     relative wording ("3h ago"), every count as drawn. The card cache is
 //     keyed by it, so a changed value is never served from the cache.
@@ -58,6 +64,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -183,11 +190,24 @@ func (c *nodeCards) options() nodecard.Options {
 // It is rebuilt when the snapshot changes (at most once per snapshot
 // refresh, every 30 s), so a lookup is O(1) between refreshes. It holds
 // one entry per node of the snapshot it indexes and nothing else.
+//
+// sorted is the same snapshot's lower-case keys in order, for the #1770
+// prefixes of /p?node=: built on the first prefix of a snapshot (a full
+// key never builds it), O(n log n) once, then O(log n) per prefix.
 type nodeKeyIndex struct {
-	mu   sync.Mutex
-	base *nodeInfo
-	n    int
-	m    map[string]int
+	mu     sync.Mutex
+	base   *nodeInfo
+	n      int
+	m      map[string]int
+	sorted []string
+}
+
+// use points x at nodes, dropping what it built for another snapshot.
+// The caller holds x.mu and has checked that nodes is not empty.
+func (x *nodeKeyIndex) use(nodes []nodeInfo) {
+	if x.base != &nodes[0] || x.n != len(nodes) {
+		x.base, x.n, x.m, x.sorted = &nodes[0], len(nodes), nil, nil
+	}
 }
 
 func (x *nodeKeyIndex) find(nodes []nodeInfo, pk string) (nodeInfo, bool) {
@@ -195,12 +215,13 @@ func (x *nodeKeyIndex) find(nodes []nodeInfo, pk string) (nodeInfo, bool) {
 		return nodeInfo{}, false
 	}
 	x.mu.Lock()
-	if x.base != &nodes[0] || x.n != len(nodes) {
+	x.use(nodes)
+	if x.m == nil {
 		m := make(map[string]int, len(nodes))
 		for i := range nodes {
 			m[strings.ToLower(nodes[i].PublicKey)] = i
 		}
-		x.base, x.n, x.m = &nodes[0], len(nodes), m
+		x.m = m
 	}
 	i, ok := x.m[pk]
 	x.mu.Unlock()
@@ -208,6 +229,38 @@ func (x *nodeKeyIndex) find(nodes []nodeInfo, pk string) (nodeInfo, bool) {
 		return nodeInfo{}, false
 	}
 	return nodes[i], true
+}
+
+// fullKey is the one key of nodes that starts with prefix (lower-case
+// hex), or "" when none or more than one does (#1770). Every node of the
+// snapshot counts, hidden ones too; a key that is not a full 64-hex key
+// counts but is never returned.
+func (x *nodeKeyIndex) fullKey(nodes []nodeInfo, prefix string) string {
+	if len(nodes) == 0 {
+		return ""
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.use(nodes)
+	if x.sorted == nil {
+		keys := make([]string, len(nodes))
+		for i := range nodes {
+			keys[i] = strings.ToLower(nodes[i].PublicKey)
+		}
+		sort.Strings(keys)
+		x.sorted = keys
+	}
+	i := sort.SearchStrings(x.sorted, prefix)
+	if i >= len(x.sorted) || !strings.HasPrefix(x.sorted[i], prefix) {
+		return ""
+	}
+	if i+1 < len(x.sorted) && strings.HasPrefix(x.sorted[i+1], prefix) {
+		return ""
+	}
+	if !isHexPubkey(x.sorted[i]) {
+		return ""
+	}
+	return x.sorted[i]
 }
 
 // ── Resolving a shared node ────────────────────────────────────────────────
@@ -220,7 +273,8 @@ type nodeShare struct {
 	// photoID is the cover photo the card draws (#1146 M2), "" for none.
 	// in.Photo stays nil until the card is drawn: the thumbnail is read
 	// on a cache miss only.
-	photoID string
+	photoID       string
+	badgesPending bool
 }
 
 // resolveNodeShare looks a lower-case 64-hex key up. found is false for a
@@ -269,6 +323,9 @@ func (s *Server) resolveNodeShare(ctx context.Context, c *nodeCards, pk string) 
 	}
 	s.addNodePageFields(&in, n)
 	ns := nodeShare{in: in, carded: true}
+	if n.Role == "repeater" && s.cfg.NodeBadgesEnabled() && s.dagiIndex() != nil {
+		ns.in.Badges, ns.badgesPending = s.cardBadges(pk)
+	}
 	// The node's position from the same snapshot, as /station resolves it;
 	// an unpositioned node has no station and so no photo.
 	if n.HasGPS && isValidNodePosition(n.Lat, n.Lon) {
@@ -470,6 +527,9 @@ func (c *nodeCards) version(in nodecard.NodeCardInput, photoID string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|%s|%t|%q\n", nodeCardRendererVersion, c.palFP, c.names, c.site)
 	fmt.Fprintf(h, "%s|%q|%s|%q|%q\n", in.PubKey, in.Name, in.Role, in.Area, photoID)
+	for _, label := range in.Badges {
+		fmt.Fprintf(h, "badge %q\n", label)
+	}
 	for _, cl := range nodecard.Clauses(in) {
 		// An absolute-time detail follows the value's wording (#857: v is
 		// bucketed by "3h ago" / "412d ago"); every other detail ("confirmed",
@@ -527,9 +587,10 @@ func joinWithin(prefix string, parts []string, sep string, maxRunes int) string 
 
 // ── Requests ───────────────────────────────────────────────────────────────
 
-// parseSharedNode is the /p?node= grammar: node, exactly 64 hex characters
-// of either case, once; v once, at most 64 bytes, ignored; tracking keys
-// ignored; nothing else. It returns the key in lower case.
+// parseSharedNode is the /p?node= grammar: node, 8 to 64 hex characters
+// of either case (a full key, or since #1770 a #772 key prefix), once; v
+// once, at most 64 bytes, ignored; tracking keys ignored; nothing else. It
+// returns the key in lower case.
 func parseSharedNode(q url.Values) (string, bool) {
 	for k, vs := range q {
 		if isShareTrackingParam(k) {
@@ -540,7 +601,29 @@ func parseSharedNode(q url.Values) (string, bool) {
 		}
 	}
 	pk := strings.ToLower(q.Get("node"))
-	return pk, isHexPubkey(pk)
+	return pk, len(pk) >= sharedNodeMinPrefix && len(pk) <= 64 && isHexLower(pk)
+}
+
+// sharedNodeMinPrefix is the shortest key /p?node= takes: the #772 short
+// link's 8 characters, the node page's own minimum.
+const sharedNodeMinPrefix = 8
+
+// sharedNodeKey is the full key a /p?node= key names (#1770): a full key
+// itself, a prefix the one key of the node snapshot that starts with it.
+// A prefix that no key or more than one key of the snapshot starts with
+// comes back unchanged; the caller then refuses it after the same
+// visibility lookup a full key gets, so the work done does not tell an
+// unknown prefix from a hidden node's. Never the DB, never a scan per
+// request: the snapshot's sorted keys (nodeKeyIndex.fullKey).
+func (s *Server) sharedNodeKey(c *nodeCards, pk string) string {
+	if len(pk) == 64 || s.store == nil {
+		return pk
+	}
+	nodes, _ := s.store.getCachedNodesAndPM()
+	if full := c.index.fullKey(nodes, pk); full != "" {
+		return full
+	}
+	return pk
 }
 
 // handleShareNode is /p with a node key.
@@ -555,8 +638,11 @@ func (s *Server) handleShareNode(doc *indexDoc, w http.ResponseWriter, r *http.R
 		doc.serveSite(w, r, http.StatusBadRequest)
 		return
 	}
+	pk = s.sharedNodeKey(c, pk)
 	ns, found := s.resolveNodeShare(r.Context(), c, pk)
-	if !found {
+	// An unresolved prefix is never found: isHexPubkey also refuses one
+	// that a malformed key of the snapshot happens to equal.
+	if !found || !isHexPubkey(pk) {
 		doc.serveSite(w, r, http.StatusNotFound)
 		return
 	}
@@ -588,8 +674,16 @@ func (s *Server) handleNodeCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := nodeCardKey{PubKey: pk, V: c.version(ns.in, ns.photoID)}
+	control := nodeCardCacheControl
+	// Revalidate badge images at the origin, including old v addresses.
+	if ns.badgesPending {
+		control = cardCacheDegraded
+	}
+	if len(ns.in.Badges) > 0 {
+		control = "no-cache, must-revalidate"
+	}
 	if b, ok := c.cache.Get(key, c.now()); ok {
-		writeCardAs(w, b, "hit", nodeCardCacheControl)
+		writeCardAs(w, b, "hit", control)
 		return
 	}
 	if ok, retry := c.limiter.allow(r); !ok {
@@ -609,9 +703,12 @@ func (s *Server) handleNodeCard(w http.ResponseWriter, r *http.Request) {
 		// A card with a photo that was not cached lost the photo (draw): it
 		// is served as degraded, for the leader and any shared waiter alike.
 		if _, cached := c.cache.Get(key, c.now()); ns.photoID != "" && !cached {
-			writeCardAs(w, b, "degraded", nodeCardDegradedCacheControl)
+			if len(ns.in.Badges) == 0 {
+				control = nodeCardDegradedCacheControl
+			}
+			writeCardAs(w, b, "degraded", control)
 		} else {
-			writeCardAs(w, b, "miss", nodeCardCacheControl)
+			writeCardAs(w, b, "miss", control)
 		}
 	case r.Context().Err() != nil:
 	case isTerrainBusy(err):

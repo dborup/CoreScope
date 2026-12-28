@@ -3,19 +3,15 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/mux"
 )
 
-// #1653 review F1: memory's node= filter (byNode) matches a node as sender,
-// destPubKey/srcPubKey or resolved relay; SQLite's matches only
-// transmissions.from_pubkey. A node= query whose window reaches the evicted
-// range therefore stays in memory, and says it is partial, rather than drop
-// to SQLite's much narrower answer. Only a window before the oldest loaded
-// packet still goes to SQLite, as on master.
+// #1653: node= windows around the eviction edge. Since #1707 a node= window
+// that reaches the evicted range goes to SQLite like any other query
+// (node_filter_evicted_1707_test.go); these cover the windows next to it.
 
 const node1653Dest = "d1653d1653d1653d1653d1653d1653d1653d1653d1653d1653d1653d1653d165"
 
@@ -93,57 +89,6 @@ func node1653Get(t *testing.T, router *mux.Router, url string) node1653Answer {
 	return out
 }
 
-// After evicting ids 1..4, a node= window that reaches the evicted range
-// (but not before the oldest loaded packet) gives the node's packets memory
-// still holds, marked partial, not SQLite's count (0), on both the grouped
-// (Packets page) and the flat (#1533) query. The second grouped call is
-// served from the grouped cache and is still partial.
-func TestNodeQueryReachingEvictedRangeStaysInMemory1653(t *testing.T) {
-	router, base, store := setupNode1653(t)
-	since := base.Add(-10 * time.Minute).Format(time.RFC3339) // = oldestLoaded
-	if r, err := store.db.QueryGroupedPackets(PacketQuery{Node: node1653Dest, Since: since, Limit: 50}); err != nil || r.Total != 0 {
-		t.Fatalf("fixture: SQLite node= total %v (%v), want 0", r, err)
-	}
-	evict1533(t, store, 4)
-	q := PacketQuery{Node: node1653Dest, Since: since}
-	if store.windowNeedsSQL(q) {
-		t.Fatal("windowNeedsSQL(node=, since in the evicted range) = true, want false: SQLite's node filter is narrower")
-	}
-	for _, tc := range []struct{ name, url, want string }{
-		{"grouped", "/api/packets?groupByHash=true&limit=50&node=" + node1653Dest + "&since=" + since, "[7 6 5]"},
-		{"grouped cached", "/api/packets?groupByHash=true&limit=50&node=" + node1653Dest + "&since=" + since, "[7 6 5]"},
-		{"flat", "/api/packets?limit=50&node=" + node1653Dest + "&since=" + since, "[7 6 5]"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			before := atomic.LoadInt64(&store.queryCount)
-			a := node1653Get(t, router, tc.url)
-			if fmt.Sprint(a.ids) != tc.want || a.total != 3 {
-				t.Fatalf("ids %v total %d, want %s total 3 (what memory holds, not SQLite's 0)", a.ids, a.total, tc.want)
-			}
-			if !a.partial {
-				t.Fatal("partial = false, want true: evicted packets of the node may be missing")
-			}
-			if atomic.LoadInt64(&store.queryCount) == before {
-				t.Fatal("queryCount unchanged: not answered from memory")
-			}
-		})
-	}
-}
-
-// The in-memory reads' own re-check under s.mu does not refuse a node=
-// query either: it answers, partial.
-func TestNodeQueryInMemoryReadNotRefusedAfterEviction1653(t *testing.T) {
-	_, base, store := setupNode1653(t)
-	q := PacketQuery{Node: node1653Dest, Since: base.Add(-10 * time.Minute).Format(time.RFC3339), Limit: 50}
-	evict1533(t, store, 4)
-	if r := store.queryGroupedInMemory(q, false); r == nil || r.Total != 3 || !r.Partial {
-		t.Fatalf("grouped: %+v, want the 3 in-memory packets, partial", r)
-	}
-	if r := store.queryPacketsInMemory(q, false); r == nil || r.Total != 3 || !r.Partial {
-		t.Fatalf("flat: %+v, want the 3 in-memory packets, partial", r)
-	}
-}
-
 // A node= window that misses the evicted range is a complete in-memory
 // answer, without a partial field.
 func TestNodeQueryAfterEvictionEdgeIsComplete1653(t *testing.T) {
@@ -164,8 +109,7 @@ func TestNodeQueryAfterEvictionEdgeIsComplete1653(t *testing.T) {
 	}
 }
 
-// A node= window before the oldest loaded packet still goes to SQLite (the
-// rule master already had); only the eviction-based routing is skipped.
+// A node= window before the oldest loaded packet goes to SQLite.
 func TestNodeQueryBeforeOldestLoadedStillUsesSQL1653(t *testing.T) {
 	router, base, store := setupNode1653(t)
 	evict1533(t, store, 4)
@@ -178,8 +122,7 @@ func TestNodeQueryBeforeOldestLoadedStillUsesSQL1653(t *testing.T) {
 	}
 }
 
-// Without node=, the eviction routing is unchanged: the same window goes
-// to SQLite.
+// Without node=, a window reaching the evicted range goes to SQLite.
 func TestNonNodeQueryReachingEvictedRangeStillUsesSQL1653(t *testing.T) {
 	_, base, store := setupNode1653(t)
 	evict1533(t, store, 4)

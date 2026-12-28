@@ -291,7 +291,10 @@
         }
         return n;
       },
-      cachedTiles: function () { return this._mcCache.size; }
+      cachedTiles: function () { return this._mcCache.size; },
+      /** #1124 M3: the cached heights of tile key, or null; does not
+       *  refresh the key's place in the LRU. */
+      heights: function (key) { return this._mcCache.map.get(key) || null; }
     });
     return _Layer;
   }
@@ -307,7 +310,7 @@
 
   var api = {
     TILE: TILE, NODATA: NODATA, CACHE_TILES: CACHE_TILES,
-    decode: decode, metreColours: metreColours, rampTable: rampTable, colour: colour,
+    decode: decode, metreColours: metreColours, rampTable: rampTable, colour: colour, pack: _pack,
     parseHex: parseHex, stopsFromCSS: stopsFromCSS, LRU: LRU, layer: layer
   };
   if (typeof module === 'object' && module.exports) module.exports = api;

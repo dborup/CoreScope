@@ -370,7 +370,7 @@ test('packets.js: the DAGI control beside Area, the ADVERT note, and destroy() r
 
 test('packets.js: loadPackets waits for ready() before it reads queryString() and sends', () => {
   const src = fs.readFileSync('public/packets.js', 'utf8');
-  const load = slice(src, 'async function loadPackets()', 'function renderLeft()');
+  const load = slice(src, 'async function loadPackets(', 'function renderLeft()');
   const ready = load.indexOf('await DagiFilter.ready()');
   const sync = load.indexOf('syncDagiMembers()');
   const qs = load.indexOf('dagiQuery:');

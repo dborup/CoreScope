@@ -253,6 +253,17 @@ console.log('\n=== app.js: CLIENT_TTL (#384) ===');
     assert.strictEqual(ttl.nodeHealth, 240000);
     assert.strictEqual(ttl.nodeHealth, ttl.nodeDetail);
   });
+  // #1747: a default nothing reads only keeps a dead cacheTTL key looking
+  // alive (the page copies a server value only onto a key it has here).
+  test('every CLIENT_TTL default is read by name in public/ (#1747)', () => {
+    const read = new Set();
+    for (const f of fs.readdirSync('public')) {
+      if (!f.endsWith('.js')) continue;
+      for (const m of fs.readFileSync('public/' + f, 'utf8').matchAll(/\bCLIENT_TTL\.(\w+)/g)) read.add(m[1]);
+    }
+    const unread = Object.keys(ttl).filter(k => !read.has(k)).sort();
+    assert.deepStrictEqual(unread, []);
+  });
 }
 
 console.log('\n=== app.js: formatTimestamp / formatTimestampWithTooltip ===');
@@ -4638,6 +4649,79 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     }
   });
 
+  test('_liveTopRow (#1719, PR 1676 F2): a large set of moved packets reads no index outside the new list', () => {
+    // After a long hidden tab the set can hold tens of thousands of packets
+    // and the drawn ones are gone: the search must stay inside the list.
+    const old = pk(2000);
+    const fresh = pk(2000).map(p => ({ hash: 'n' + p.hash }));
+    const moved = new Set(fresh);
+    const outside = [];
+    const counted = new Proxy(fresh, { get(t, k) {
+      if (typeof k === 'string' && /^-?\d+$/.test(k) && (+k < 0 || +k >= t.length)) outside.push(+k);
+      return t[k];
+    } });
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    assert.strictEqual(_liveTopRow(old, off, 1000, counted, off, moved), null);
+    assert.strictEqual(outside.length, 0, outside.length + ' reads outside [0, ' + fresh.length + '), e.g. ' + outside.slice(0, 3).join(','));
+  });
+
+  test('_liveTopRow (#1719, PR 1676 F2): the top packet near the end of a long list is still found with a large set', () => {
+    const old = pk(50);
+    const fresh = old.slice(5).concat(pk(5).map(p => ({ hash: 'n' + p.hash })));
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    const moved = new Set(fresh.slice(45));
+    for (let i = 0; i < 40000; i++) moved.add({});
+    assert.strictEqual(_liveTopRow(old, off, 47.5, fresh, off, moved), 42.5);
+  });
+
+  // --- #1719 (PR 1676 F6): grouped rows past PACKET_LIMIT lose the oldest
+  // groups, whatever the sort; by position, Time ascending dropped the
+  // newest group at once ---
+  const _evictOldestGroups = pktCtx.window._packetsTestAPI._evictOldestGroups;
+  const grp = (hash, s, id) => ({ hash, id, latest: '2026-12-25T10:00:' + String(s).padStart(2, '0') + '.000Z' });
+  test('_evictOldestGroups (#1719): Time ascending at the limit keeps the new group and drops the oldest', () => {
+    const list = [grp('a', 1, 1), grp('b', 2, 2), grp('c', 3, 3), grp('new', 9, 4)]; // ascending
+    const evicted = _evictOldestGroups(list, 3);
+    assert.deepStrictEqual([...evicted].map(g => g.hash), ['a']);
+    assert.deepStrictEqual(list.map(g => g.hash), ['b', 'c', 'new'], 'the order of the rest is kept');
+  });
+  test('_evictOldestGroups (#1719): another sort column drops the oldest, not the last rows', () => {
+    // Sorted by size: the last rows are the smallest, not the oldest.
+    const list = [grp('old', 1, 1), grp('x', 5, 2), grp('y', 6, 3), grp('z', 7, 4), grp('older', 0, 5)];
+    const evicted = _evictOldestGroups(list, 3);
+    assert.deepStrictEqual([...evicted].map(g => g.hash).sort(), ['old', 'older']);
+    assert.deepStrictEqual(list.map(g => g.hash), ['x', 'y', 'z']);
+  });
+  test('_evictOldestGroups (#1719): Time descending (the default) still drops the last, oldest rows', () => {
+    const list = [grp('new2', 9, 6), grp('new1', 8, 5), grp('c', 3, 3), grp('b', 2, 2), grp('a', 1, 1)];
+    assert.deepStrictEqual([..._evictOldestGroups(list, 3)].map(g => g.hash).sort(), ['a', 'b']);
+    assert.deepStrictEqual(list.map(g => g.hash), ['new2', 'new1', 'c']);
+  });
+  test('_evictOldestGroups (#1719): a tie in time drops the older transmission (lower id), as the server orders', () => {
+    const list = [grp('hi', 5, 9), grp('lo', 5, 3), grp('new', 6, 10)];
+    assert.deepStrictEqual([..._evictOldestGroups(list, 2)].map(g => g.hash), ['lo']);
+  });
+  test('_evictOldestGroups (#1719): under the limit nothing goes; many at once (a hidden tab) still the oldest', () => {
+    const small = [grp('a', 1, 1)];
+    assert.strictEqual(_evictOldestGroups(small, 3).length, 0);
+    assert.strictEqual(small.length, 1);
+    const many = Array.from({ length: 200 }, (_, i) => grp('g' + i, i % 60, i)).reverse();
+    const evicted = _evictOldestGroups(many, 100);
+    assert.strictEqual(many.length, 100);
+    const kept = new Set(many);
+    const oldestKept = many.reduce((m, g) => (m === null || g.latest < m.latest || (g.latest === m.latest && g.id < m.id)) ? g : m, null);
+    for (const g of evicted) {
+      assert.ok(!kept.has(g));
+      assert.ok(g.latest < oldestKept.latest || (g.latest === oldestKept.latest && g.id < oldestKept.id), g.hash + ' evicted but newer than ' + oldestKept.hash);
+    }
+  });
+  test('_evictOldestGroups (#1719): the grouped live handler evicts through it', () => {
+    const src = fs.readFileSync('public/packets.js', 'utf8');
+    const ws = src.slice(src.indexOf('wsHandler = debouncedOnWS'), src.indexOf('function destroy()'));
+    assert.ok(/evictOldestGroups\(packets, PACKET_LIMIT\)/.test(ws), 'the live handler uses evictOldestGroups');
+    assert.ok(!/packets\.splice\(PACKET_LIMIT\)/.test(ws), 'no eviction by position');
+  });
+
   test('_liveTopRow (#1641): too many live packets to tell what moved (a hidden tab rendered nothing): nothing is kept', () => {
     const old = pk(30);
     const off = cumulativeRowOffsets(old.map(() => 1));
@@ -5002,14 +5086,14 @@ console.log('\n=== channels.js: formatHashHex (issue #465) ===');
 
   test('packets array is trimmed to PACKET_LIMIT after WS update in grouped mode', () => {
     assert.ok(src.includes('packets.length > PACKET_LIMIT'),
-      'grouped mode must check packets length against PACKET_LIMIT');
-    assert.ok(src.includes('packets.splice(PACKET_LIMIT)'),
-      'grouped mode must splice packets to PACKET_LIMIT');
+      'flat mode must check packets length against PACKET_LIMIT');
+    assert.ok(src.includes('evictOldestGroups(packets, PACKET_LIMIT)'),
+      'grouped mode must evict the oldest groups past PACKET_LIMIT (#1719)');
   });
 
   test('evicted packets are removed from hashIndex', () => {
-    assert.ok(/const evicted = packets\.splice\(PACKET_LIMIT\)[\s\S]{0,200}hashIndex\.delete\(p\.hash\)/.test(src),
-      'after splice, evicted entries must be deleted from hashIndex');
+    assert.ok(/evictOldestGroups\(packets, PACKET_LIMIT\)\) \{ if \(p\.hash\) hashIndex\.delete\(p\.hash\)/.test(src),
+      'evicted entries must be deleted from hashIndex');
   });
 
   test('packets array is trimmed to PACKET_LIMIT after WS update in flat mode', () => {
@@ -5160,6 +5244,25 @@ console.log('\n=== nodes.js: full node page re-render (nodeViewKeep / fullPathsH
     await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
     assert.strictEqual(container.style.display, '');
     assert.ok(container.innerHTML.length > 0, 'section filled');
+  });
+
+  // #1745: the page asks with optional=1 (no data is 200 {"noData":true},
+  // not a 404 in the console), once, with the same cache time as before.
+  test('loadClockSkewInto #1745: asks /clock-skew?optional=1 once, ttl 30 s', async () => {
+    const ctx = makeNodesSandbox();
+    const calls = [];
+    ctx.api = (p, o) => { calls.push([p, o && o.ttl]); return Promise.resolve({ noData: true }); };
+    await ctx.window._nodesLoadClockSkewInto(skewSection('aa11', { display: 'none' }), 'aa11');
+    assert.deepStrictEqual(calls, [['/nodes/aa11/clock-skew?optional=1', 30000]]);
+  });
+
+  test('loadClockSkewInto #1745: a {"noData":true} answer hides the section', async () => {
+    const ctx = makeNodesSandbox();
+    ctx.api = () => Promise.resolve({ noData: true });
+    const container = skewSection('aa11', { display: '' });
+    await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+    assert.strictEqual(container.style.display, 'none');
+    assert.strictEqual(container.innerHTML, '<div>old skew</div>', 'nothing drawn');
   });
 
   // #1589: the answer comes after the reader moved on to another node.
@@ -7914,6 +8017,99 @@ console.log('\n=== analytics.js: Collision Risk badge classes, Appearances class
     list.reset();
     render({ collisions: rows(3) }, 1);
     assert.strictEqual(keepOf(list.el), null, 'no button, nothing to keep');
+  });
+}
+
+// ===== analytics.js: Collision Risk pairs (#1786) =====
+console.log('\n=== analytics.js: Collision Risk names the closest pair and the neighbours a pair shares (#1786) ===');
+{
+  const ctx = makeSandbox();
+  const listEl = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'collisionList' ? listEl : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const render = ctx.window._analyticsRenderCollisionsFromServer;
+  const k = (t) => t.padEnd(64, '0');
+  const node = (t, name, lat, lon) => ({ public_key: k(t), name, role: 'repeater', hash_size: 1, lat: lat || 0, lon: lon || 0 });
+  const pair = (a, b, dist, common, adj) => ({ a: k(a), b: k(b), dist_km: dist, common_neighbors: common, are_neighbors: adj });
+  const pairsText = () => {
+    const m = listEl.innerHTML.match(/<div class="collision-pairs[^"]*"[^>]*>((?:<div>[\s\S]*?<\/div>)+)<\/div>/);
+    return m ? m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() : null;
+  };
+  const group49 = () => ({ prefix: '49', byte_size: 1, appearances: 3, classification: 'local', with_coords: 3, max_dist_km: 365,
+    min_dist_km: 1.0, closest_pair: [k('4911'), k('4932')], max_common_neighbors: 8, pair_count: 3,
+    nodes: [node('4911', 'Alpha', 55.67, 12.56), node('4932', 'Bravo', 55.68, 12.56), node('4999', 'Charlie', 52.39, 13.06)],
+    pairs: [pair('4911', '4932', 1.0, 8, true), pair('4932', '4999', 365, null, null), pair('4911', '4999', 366, null, null)] });
+
+  test('#1786 the row names the best pair, its distance and the neighbours it shares', () => {
+    render({ collisions: [group49()] }, 1);
+    const t = pairsText();
+    assert.ok(t, 'a pair line in the row');
+    assert.ok(/Alpha ↔ Bravo/.test(t), t);
+    assert.ok(/1\.0 km/.test(t), t);
+    assert.ok(/8 neighbours in common/.test(t), t);
+    assert.ok(/neighbours of each other/.test(t), t);
+    assert.ok(!/Closest:/.test(t), 'one line when the closest pair is also the top pair: ' + t);
+  });
+
+  test('#1786 a top pair that is not the closest: both are named', () => {
+    const g = group49();
+    g.closest_pair = [k('4932'), k('4999')]; g.min_dist_km = 0.4;
+    render({ collisions: [g] }, 1);
+    const t = pairsText();
+    assert.ok(/Alpha ↔ Bravo/.test(t) && /Closest: Bravo ↔ Charlie, 400 m/.test(t), t);
+  });
+
+  test('#1786 unknown is said as unknown, never 0', () => {
+    render({ collisions: [{ prefix: 'E5', byte_size: 1, appearances: 2, classification: 'incomplete', with_coords: 0, max_dist_km: 0,
+      min_dist_km: null, closest_pair: null, max_common_neighbors: null, pair_count: 1,
+      nodes: [node('e511', 'India'), node('e522', 'Juliet')], pairs: [pair('e511', 'e522', null, null, null)] }] }, 1);
+    const t = pairsText();
+    assert.ok(/India ↔ Juliet/.test(t), t);
+    assert.ok(/distance unknown/.test(t) && /neighbours unknown/.test(t), t);
+    assert.ok(!/\b0 neighbours/.test(t), t);
+  });
+
+  test('#1786 a known zero says none in common', () => {
+    const g = group49();
+    g.max_common_neighbors = 0; g.pairs[0] = pair('4911', '4932', 1.0, 0, false);
+    render({ collisions: [g] }, 1);
+    assert.ok(/no neighbours in common/.test(pairsText()), pairsText());
+  });
+
+  test('#1786 names are escaped', () => {
+    const g = group49();
+    g.nodes[0].name = '<img src=x onerror=alert(1)>';
+    render({ collisions: [g] }, 1);
+    assert.ok(!/<img/.test(listEl.innerHTML), 'raw HTML from a node name');
+    assert.ok(/&lt;img/.test(listEl.innerHTML));
+  });
+
+  test('#1786 an older server without pairs: no pair line', () => {
+    const g = group49();
+    delete g.pairs; delete g.closest_pair; delete g.max_common_neighbors;
+    render({ collisions: [g] }, 1);
+    assert.strictEqual(pairsText(), null);
+  });
+
+  test('#1786 the legend says the label follows the closest pair and how the list is ordered', () => {
+    render({ collisions: [group49()] }, 1);
+    const legend = listEl.innerHTML.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+    assert.ok(/closest pair/i.test(legend), legend);
+    assert.ok(/Distant[^.]*every pair/i.test(legend), legend);
+    assert.ok(/neighbours in common/i.test(legend), legend);
+    assert.ok(/Unknown[^.]*neighbours in common/i.test(legend), 'where a group without positions goes: ' + legend);
+  });
+
+  test('#1786 the badges describe the closest pair, not all nodes', () => {
+    render({ collisions: [group49()] }, 1);
+    assert.ok(!/All nodes within/.test(listEl.innerHTML), 'old Local title');
+    assert.ok(/Closest pair within/.test(listEl.innerHTML));
   });
 }
 

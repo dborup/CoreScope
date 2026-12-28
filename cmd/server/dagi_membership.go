@@ -78,7 +78,8 @@ func newDagiMembership(idx *dagiIndex) *dagiMembership {
 }
 
 // fingerprint is an order-independent hash of what a refresh reads from
-// nodes: each node's key, name, position and HasGPS.
+// nodes: each node's key, role, name, position and HasGPS. Links and badges
+// depend on roles, even when the position and name do not change.
 func (m *dagiMembership) fingerprint(nodes []nodeInfo) uint64 {
 	var h maphash.Hash
 	h.SetSeed(m.seed)
@@ -88,6 +89,8 @@ func (m *dagiMembership) fingerprint(nodes []nodeInfo) uint64 {
 		n := &nodes[i]
 		h.Reset()
 		h.WriteString(n.PublicKey)
+		h.WriteByte(0)
+		h.WriteString(n.Role)
 		h.WriteByte(0)
 		h.WriteString(n.Name)
 		binary.LittleEndian.PutUint64(buf[0:], math.Float64bits(n.Lat))
@@ -103,7 +106,7 @@ func (m *dagiMembership) fingerprint(nodes []nodeInfo) uint64 {
 }
 
 // RefreshIfMoved refreshes unless nodes is, but for its order, what the last
-// refresh read (same keys, names, positions and HasGPS). It reports whether
+// refresh read (same keys, roles, names, positions and HasGPS). It reports whether
 // it refreshed; the fingerprint costs one hash per node, no lookup and no
 // map.
 func (m *dagiMembership) RefreshIfMoved(nodes []nodeInfo) (dagiRefreshStats, bool) {

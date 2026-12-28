@@ -12,7 +12,7 @@ import (
 var requestObserver1458 = "ff" + strings.Repeat("05", 31)
 
 func requestConfig1458() *Config {
-	return &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}, ExitNodeHint: &ExitNodeHintConfig{}}
+	return &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0, 0}, ExitNodeHint: &ExitNodeHintConfig{}}
 }
 
 // requestNamed1458 returns coverageHours and whether the only requester

@@ -290,9 +290,9 @@ async function main() {
         const name = await p.page.$eval('[data-testid="owner-name"]', (el) => ({ text: el.textContent, els: el.querySelectorAll('*').length }));
         assert.strictEqual(name.text, 'Owned by ' + CONTACT);
         assert.strictEqual(name.els, 0, 'the contact made an element');
-        assert.strictEqual(await p.page.$('[data-testid="owner-contact"]'), null, '#1301: a separate contact without the opt-in');
+        assert.strictEqual(await p.page.locator('[data-testid="owner-contact"]').count(), 0, '#1301: a separate contact without the opt-in');
         assert.strictEqual(await p.page.evaluate(() => window.__x1127), undefined, 'the contact ran script');
-        assert.strictEqual(await p.page.$('[data-testid="owner-claim"]'), null, 'an owned node offers a claim');
+        assert.strictEqual(await p.page.locator('[data-testid="owner-claim"]').count(), 0, 'an owned node offers a claim');
         await p.shot(`1127-phone-${theme}-verified`, '.node-full-card');
         // F5: the date is on the page, not only in the title.
         const note = await p.page.$eval('[data-testid="owner-note"]', (el) => ({ text: el.textContent.trim(), shown: el.getBoundingClientRect().width > 0 }));
@@ -319,7 +319,7 @@ async function main() {
         assert.strictEqual(line.els, 0, 'the display name or the contact made an element');
         assert.ok(line.inside, 'the contact is not rendered inside the screen');
         assert.strictEqual(await p.page.evaluate(() => window.__n1301), undefined, 'the display name ran script');
-        assert.strictEqual(await p.page.$('.node-full-card .owner-line b, .node-full-card .owner-line img'), null, 'markup rendered in the owner line');
+        assert.strictEqual(await p.page.locator('.node-full-card .owner-line b, .node-full-card .owner-line img').count(), 0, 'markup rendered in the owner line');
         await p.shot(`1301-phone-${theme}-named`, '.node-full-card');
         await noSidewaysScroll(p, 'named');
       });
@@ -339,7 +339,7 @@ async function main() {
         // A finger-sized target (review PR#1166 F3).
         const hintBox = await p.page.locator('[data-testid="owner-upgrade-hint"] a').boundingBox();
         assert.ok(hintBox && hintBox.height >= 44, 'hint link is not a 44 px target: ' + JSON.stringify(hintBox));
-        assert.strictEqual(await p.page.$('[data-testid="owner-name"]'), null);
+        assert.strictEqual(await p.page.locator('[data-testid="owner-name"]').count(), 0);
         await p.shot(`1127-phone-${theme}-self`, '.node-full-card');
         // F5: the caveat is on the page, not only in the title.
         assert.strictEqual((await p.page.textContent('[data-testid="owner-note"]')).trim(), 'The owner signed in as admin; MeshView has not checked this itself');
@@ -350,8 +350,8 @@ async function main() {
       await step(`phone ${theme}: unclaimed — no badge; "Is this your node? Claim it" opens the claim flow`, async () => {
         await openNode(p, REP.none);
         await p.page.waitForSelector('.owner-claim-line:not([hidden]) [data-testid="owner-claim"]');
-        assert.strictEqual(await p.page.$(BADGE), null, 'a badge without an active link');
-        assert.strictEqual(await p.page.$('[data-testid="owner-upgrade-hint"]'), null);
+        assert.strictEqual(await p.page.locator(BADGE).count(), 0, 'a badge without an active link');
+        assert.strictEqual(await p.page.locator('[data-testid="owner-upgrade-hint"]').count(), 0);
         assert.strictEqual((await p.page.textContent('[data-testid="owner-claim"]')).trim(), 'Is this your node? Claim it');
         assert.ok(await p.page.isVisible('[data-testid="owner-claim"]'), 'accounts on: the claim link is not visible');
         await p.shot(`1127-phone-${theme}-unclaimed`, '.node-full-card');
@@ -368,7 +368,7 @@ async function main() {
         assert.deepStrictEqual(v, { label: 'Verified owner', role: 'img', text: '', tier: 'verified' });
         const s = await p.page.$eval(row(REP.self) + ' [data-testid="owner-badge-compact"]', (el) => ({ label: el.getAttribute('aria-label'), tier: el.getAttribute('data-owner-tier') }));
         assert.deepStrictEqual(s, { label: 'Owner', tier: 'self_reported' });
-        assert.strictEqual(await p.page.$(row(REP.none) + ' [data-testid="owner-badge-compact"]'), null);
+        assert.strictEqual(await p.page.locator(row(REP.none) + ' [data-testid="owner-badge-compact"]').count(), 0);
         const perNode = p.requests.filter((u) => /\/api\/nodes\/[0-9a-f]{64}(\b|\/|\?|$)/i.test(u) || /owner/i.test(u));
         assert.deepStrictEqual(perNode, [], 'per-node requests for the badge: ' + perNode.join(', '));
         await noSidewaysScroll(p, 'nodes list');

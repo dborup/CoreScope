@@ -22,7 +22,8 @@ package main
 //     the window are counted and linked to the #1034 gap list.
 //   - Busiest repeaters: the DAGI pass's top 5 (GetDagiAreaStats, the
 //     source /api/analytics/dagi-area serves), the scope's slot or the
-//     national list, covering the pass's last 24 h (owner, 2026-12-07).
+//     national list, covering the pass's last 24 h (owner, 2026-12-07),
+//     ranked by packets another repeater passed on (#1782).
 //
 // origin does not apply to these sections: the busiest list cannot be
 // split by it, and the three describe the area's network, not its
@@ -120,6 +121,9 @@ type DigestBusiest struct {
 	WindowTo      string             `json:"windowTo"`
 	PartialWindow bool               `json:"partialWindow"`
 	Repeaters     []DagiAreaRepeater `json:"repeaters"`
+	// Pending: no traffic walk yet, so no passed-on count and no list
+	// (#1782, as dagi-area's busiestPending).
+	Pending bool `json:"pending,omitempty"`
 }
 
 // digestPlacer decides which nodes a scoped digest's sections include; nil
@@ -382,7 +386,7 @@ func digestBusiest(st *dagiAreaStats, sc *digestScopeReq) *DigestBusiest {
 		list = st.rows[si].busiest
 	}
 	return &DigestBusiest{WindowFrom: st.windowFrom.Format(time.RFC3339), WindowTo: st.windowTo.Format(time.RFC3339),
-		PartialWindow: st.partial, Repeaters: append([]DagiAreaRepeater{}, list...)}
+		PartialWindow: st.partial, Repeaters: append([]DagiAreaRepeater{}, list...), Pending: st.passedOn == nil}
 }
 
 // addDigestSections fills d's three sections for [since, now] and the

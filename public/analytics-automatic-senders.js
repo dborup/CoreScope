@@ -1,5 +1,5 @@
 /* === CoreScope — analytics-automatic-senders.js (#1645 M2) ===
- * Analytics › Automatic senders: channel messages that arrive at a steady
+ * Analytics › Bots (automatic senders): channel messages that arrive at a steady
  * rhythm, from one GET /api/analytics/automatic-senders (#1645 M1).
  *
  * The API lists runs: a sender that falls silent for longer than the
@@ -14,7 +14,7 @@
  * automaticSenders, window.MC_AUTOMATIC_SENDERS): otherwise there is no
  * tab, and a deep link makes no request and says so.
  *
- * Nothing here calls a sender a bot: a row "sends at a steady rhythm", and
+ * The tab is called Bots, but no row calls its sender a bot: a row "sends at a steady rhythm", and
  * weather and ping bots are listed too.
  *
  * Deep link: #/analytics?tab=automatic-senders&as=<entryId>&asstate=running.
@@ -35,7 +35,10 @@
   var STATES = ['all', 'running'];
   var MAX_NAME = 32;
   var MAX_SENDERS = 3;
-  var INTRO = 'Channel messages that arrive at a steady rhythm. Weather and ping bots are listed too. A steady rhythm is not proof of anything about who sends.';
+  // The channel hash byte of #wardriving, left out by default: those
+  // messages have a tab of their own.
+  var WARDRIVING_HASH = '81';
+  var INTRO = 'Automatic senders: channel messages that arrive at a steady rhythm. Weather and ping bots are listed too. A steady rhythm is not proof of anything about who sends.';
 
   function list(v) { return Array.isArray(v) ? v : []; }
   function num(v) { return typeof v === 'number' && isFinite(v) && v >= 0 ? v : 0; }
@@ -45,16 +48,25 @@
   function isEntry(e) { return !!e && typeof e === 'object' && typeof e.id === 'string'; }
   function validId(id) { return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id); }
 
-  // The grouping key: one row per channel hash, first repeater and route
-  // class (the server's stream key holds all three).
+  // The grouping key: one row per server stream key. groupId names it
+  // (#1794): on a channel decrypted there the key is the sender name, whose
+  // runs can show different first repeaters while two senders can show the
+  // same one. An older server without groupId keys every stream by channel
+  // hash, first repeater and route class, so those three group it.
   function groupKey(e) {
+    if (validId(e.groupId)) return 'g|' + e.groupId;
     return str(e.channelHash).toUpperCase() + '|' + (e.heardDirectly === true ? 'direct' : str(e.firstHop).toUpperCase()) + '|' + str(e.routeClass);
   }
 
   // "scoped" for a sender whose messages carry transport codes (route types
-  // 0 and 3, firmware docs/packet_format.md: a region scope), else nothing.
+  // 0 and 3, firmware docs/packet_format.md: a region scope). "route
+  // unclear" when the server could not tell (mixed: observers disagree on a
+  // message's header; unknown), so such a row never reads as a second,
+  // unscoped sender (#1735 R1). Plain flood and direct, or no class from an
+  // older server: nothing.
   function routeText(e) {
-    return e.routeClass === 'tflood' || e.routeClass === 'tdirect' ? 'scoped' : '';
+    if (e.routeClass === 'tflood' || e.routeClass === 'tdirect') return 'scoped';
+    return e.routeClass === 'mixed' || e.routeClass === 'unknown' ? 'route unclear' : '';
   }
 
   // Running first, then the newest last message.
@@ -164,9 +176,26 @@
     return b ? s + ', ' + b : s;
   }
 
+  // chars: a string's characters as a reader sees them (grapheme clusters),
+  // so a joined emoji (ZWJ sequence, flag, skin tone) stays whole; code
+  // points where Intl.Segmenter is missing. Never UTF-16 units. The same
+  // helper as chars() in relay-graph.js (PR 1722), to be shared later.
+  var segmenter = null;
+  function chars(s) {
+    if (segmenter === null) {
+      segmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : false;
+    }
+    if (!segmenter) return Array.from(s);
+    return Array.from(segmenter.segment(s), function (x) { return x.segment; });
+  }
+
+  // A name capped at MAX_NAME characters (#1735 R3). A name of at most
+  // MAX_NAME UTF-16 units has no more characters than that.
   function capName(name) {
-    var chars = Array.from(str(name));
-    return chars.length > MAX_NAME ? chars.slice(0, MAX_NAME - 1).join('') + '…' : chars.join('');
+    var s = str(name);
+    if (s.length <= MAX_NAME) return s;
+    var c = chars(s);
+    return c.length > MAX_NAME ? c.slice(0, MAX_NAME - 1).join('') + '…' : s;
   }
 
   function senderList(e) {
@@ -174,22 +203,34 @@
       .map(function (s) { return { name: capName(s.name), messages: num(s.messages) }; });
   }
 
+  // The one sender name a row stands for (#1794), shown under its channel so
+  // two senders behind the same repeater can be told apart; '' without a
+  // name, or with more than one.
+  function rowSender(e) {
+    var s = senderList(e);
+    return s.length === 1 ? s[0].name : '';
+  }
+
   function sampleHashes(e) {
     return list(e.samplePackets).filter(function (h) { return typeof h === 'string' && /^[0-9a-f]{8,64}$/i.test(h); })
       .map(function (h) { return h.toLowerCase(); });
   }
 
+  function excludedHashes(rule) {
+    return list(rule && rule.excludedHashes).map(function (h) { return str(h).toUpperCase(); });
+  }
+
   function ruleText(rule) {
     rule = rule || {};
-    var excluded = list(rule.excludedHashes).map(function (h) { return str(h).toUpperCase(); });
-    return 'A row is one channel, the first repeater it was heard through, as heard, and whether it was scoped: a scoped sender sends its messages with a region code, and gets its own row. It is listed after ' +
+    var excluded = excludedHashes(rule).map(function (h) { return h === WARDRIVING_HASH ? h + ' (#wardriving)' : h; });
+    return 'On a channel decrypted here, a row is one sender name on that channel, whichever repeater relays each message first; its first repeater is the one that relayed most of its messages first since it was listed. Two senders with the same name on one channel count as one and may not be found; a sender that changes its name starts a new row. On any other channel, a row is one channel, the first repeater it was heard through, as heard, and whether it was scoped: a scoped sender sends its messages with a region code, and gets its own row. It is listed after ' +
       plural(num(rule.minPulses), 'message', 'messages') + ' spaced evenly between ' + periodText(rule.minPeriodSec) + ' and ' +
       periodText(rule.maxPeriodSec) + ' apart, at a rhythm that chance alone would give with a probability of at most ' +
-      num(rule.maxChance) + '. A run stops after three missed messages or an hour of quiet. When the same channel and first repeater start again, the newest run leads the row and the earlier runs are listed under it. ' +
+      num(rule.maxChance) + '. A run stops after three missed messages or an hour of quiet. When the same sender, or the same channel and first repeater, start again, the newest run leads the row and the earlier runs are listed under it. ' +
       (excluded.length
         ? 'Left out: channel hash ' + excluded.join(', ') + '. A hash byte is shared by about 1 in 256 channel names, so other channels with that byte are left out too. '
         : 'No channel is left out. ') +
-      'The channel name is shown only when a message was decrypted here, otherwise its hash. A repeater is named only when exactly one known repeater has that prefix; otherwise the prefix is shown. A rhythm that drifts by more than a few seconds, or two senders behind the same repeater on one channel, may not be found.';
+      'The channel name is shown only when a message was decrypted here, otherwise its hash. A repeater is named only when exactly one known repeater has that prefix; otherwise the prefix is shown. A rhythm that drifts by more than a few seconds may not be found. On a channel not decrypted here, two senders behind the same repeater may not be found, nor may a sender that many repeaters hear first, as its first repeater then changes from message to message.';
   }
 
   // Pure: what the tab shows. fmt formats an RFC3339 time.
@@ -205,6 +246,9 @@
     var coverage = from ? 'Seen since ' + fmt(from) + '. ' + restart : 'The server has not seen any data yet. ' + restart;
     var notes = [];
     if (d.warmingUp === true) notes.push('The server is still rebuilding this list after a restart, so it may be incomplete.');
+    // A linked run kept while warming up (resolveView) opens nothing yet:
+    // the page fetches once per visit, so say how to open it (#1735 R4).
+    if (d.warmingUp === true && view.id && !findRun(all, view.id)) notes.push('This link names a run that is not rebuilt yet. Reload in a minute to open the linked run.');
     if (d.truncated === true) notes.push('The list is full and every entry in it is running, so new ones are not added until one stops.');
     if (d.coverageReduced === true) notes.push('A capacity limit on the server cut some evidence, so a sender may be missing or show fewer messages.');
     var empty = '';
@@ -218,7 +262,7 @@
 
   function errorText(err) {
     var status = err && err.status;
-    if (status === 404) return 'Automatic senders is switched off on this server.';
+    if (status === 404) return 'The Bots tab is switched off on this server.';
     if (status === 503) return 'The list is not ready yet. Try again in a minute.';
     return 'Could not load the automatic senders.';
   }
@@ -230,7 +274,11 @@
     if (text != null) e.textContent = text;
     return e;
   }
-  function bdi(text) { return h('bdi', null, text); }
+  // A name's own direction marks (embeddings, overrides and isolates) are
+  // removed: a stray U+2069 ends the isolate around the name early, <bdi>
+  // included, and an override after it turns the text (#1735 R2).
+  var BIDI_MARKS = /[\u202A-\u202E\u2066-\u2069]/g;
+  function bdi(text) { return h('bdi', null, str(text).replace(BIDI_MARKS, '')); }
 
   function hopCell(td, e) {
     var m = hopModel(e);
@@ -249,13 +297,21 @@
   function channelCell(td, e) {
     if (e.channelName) td.appendChild(bdi(capName(e.channelName)));
     else td.appendChild(h('span', 'as-code', channelText(e)));
+    if (rowSender(e)) {
+      var from = h('span', 'as-sub as-from', 'from ');
+      from.appendChild(bdi(rowSender(e)));
+      td.appendChild(from);
+    }
     if (routeText(e)) td.appendChild(h('span', 'as-sub', routeText(e)));
   }
 
   // The More button's name: the channel capped like the cell, isolated
-  // (U+2068 ... U+2069) because an attribute cannot hold a <bdi>.
+  // (U+2068 ... U+2069) because an attribute cannot hold a <bdi>, and
+  // without the name's own direction marks (#1735 R2).
   function toggleLabel(e, isOpen) {
-    return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + capName(channelText(e)) + '\u2069' + (routeText(e) ? ', ' + routeText(e) : '');
+    var name = capName(channelText(e).replace(BIDI_MARKS, ''));
+    var from = rowSender(e).replace(BIDI_MARKS, '');
+    return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + name + '\u2069' + (from ? ' from \u2068' + from + '\u2069' : '') + (routeText(e) ? ', ' + routeText(e) : '');
   }
 
   function cell(tr, label, cls) {
@@ -409,7 +465,7 @@
     say('as-loading', 'Loading…');
     return Promise.resolve().then(enabled).then(function (on) {
       if (!live()) return;
-      if (!on) { say('as-off', 'Automatic senders is not switched on for this site.'); return; }
+      if (!on) { say('as-off', 'The Bots tab is not switched on for this site.'); return; }
       // retry503:false: no minute of retries; the text below says to try again.
       return Promise.resolve(fetchJSON(PATH, { ttl: 30000, retry503: false })).then(function (d) {
         if (!live()) return;
@@ -425,7 +481,7 @@
         syncUrl();
         el.textContent = '';
         var wrap = h('div', 'as-an');
-        wrap.appendChild(h('h3', 'as-title', 'Automatic senders'));
+        wrap.appendChild(h('h3', 'as-title', 'Bots'));
         wrap.appendChild(h('p', 'as-intro', INTRO));
         var how = h('details', 'as-how');
         how.appendChild(h('summary', null, 'How it is found'));
@@ -434,6 +490,14 @@
         wrap.appendChild(how);
         wrap.appendChild(h('p', 'as-note as-coverage', model0.coverage));
         wrap.appendChild(h('p', 'as-note as-scope', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here.'));
+        if (excludedHashes(d && d.rule).indexOf(WARDRIVING_HASH) >= 0) {
+          var wd = h('p', 'as-note as-wardriving', 'Wardriving messages (#wardriving) are left out here. They are on the ');
+          var wdLink = h('a', null, 'Wardriving tab');
+          wdLink.href = '#/analytics?tab=wardriving';
+          wd.appendChild(wdLink);
+          wd.appendChild(document.createTextNode('.'));
+          wrap.appendChild(wd);
+        }
         var notes = h('div', 'as-notes');
         model0.notes.forEach(function (n) { notes.appendChild(h('p', 'as-note as-warn', n)); });
         wrap.appendChild(notes);

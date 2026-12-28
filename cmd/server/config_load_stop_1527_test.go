@@ -70,9 +70,9 @@ func TestLoadConfigStopsOnBrokenFile1527(t *testing.T) {
 		{"wrong type in a list", hiddenNodesConfig(`"observerBlacklist": ["ok", 7]`),
 			[]string{"wrong JSON type for field observerBlacklist", "byte offset"}},
 		{"invalid JSON", hiddenNodesConfig(`"port": 3000,`),
-			[]string{"invalid JSON at byte offset"}},
+			[]string{"invalid JSON at line ", "(byte offset "}},
 		{"truncated JSON", `{"apiKey": "secret-api-key-1527", "nodeBlacklist": ["aabbccdd"`,
-			[]string{"invalid JSON at byte offset"}},
+			[]string{"invalid JSON at line ", "(byte offset "}},
 		{"empty file", ``, []string{"empty"}},
 		{"whitespace only", " \n\t\n", []string{"empty"}},
 	} {

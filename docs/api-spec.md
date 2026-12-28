@@ -39,6 +39,8 @@
 - [GET /api/observers/:id/analytics](#get-apiobserversidanalytics)
 - [GET /api/observers/:id/daily](#get-apiobserversiddaily)
 - [GET /api/observers/daily](#get-apiobserversdaily)
+- [GET /api/observers/:id/relays](#get-apiobserversidrelays)
+- [GET /api/nodes/:pubkey/relays](#get-apinodespubkeyrelays)
 - [GET /api/channels](#get-apichannels)
 - [GET /api/channels/:hash/messages](#get-apichannelshashmessages)
 - [GET /api/channel-proposals/config](#get-apichannel-proposalsconfig)
@@ -56,6 +58,11 @@
 - [GET /api/analytics/propagation](#get-apianalyticspropagation)
 - [GET /api/analytics/propagation/now](#get-apianalyticspropagationnow)
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
+- [GET /api/analytics/dagi-links](#get-apianalyticsdagi-links)
+- [GET /api/analytics/dagi-links/cuts](#get-apianalyticsdagi-linkscuts)
+- [Repeaters by packets passed on (dagi-area, network-digest)](#repeaters-by-packets-passed-on-dagi-area-network-digest)
+- [GET /api/analytics/node-badges](#get-apianalyticsnode-badges)
+- [GET /api/analytics/automatic-senders](#get-apianalyticsautomatic-senders)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
 - [GET /api/analytics/growth/timelapse.gif](#get-apianalyticsgrowthtimelapsegif)
 - [GET /api/analytics/subpaths](#get-apianalyticssubpaths)
@@ -79,6 +86,7 @@
 - [GET /api/nodes/clock-skew](#get-apinodesclock-skew)
 - [GET /api/analytics/hash-collisions](#get-apianalyticshash-collisions)
 - [GET /api/audio-lab/buckets](#get-apiaudio-labbuckets)
+- [Owner account and gateway endpoints](#owner-account-and-gateway-endpoints)
 - [WebSocket Messages](#websocket-messages)
 - [Area Filter](#area-filter)
 
@@ -454,12 +462,16 @@ Requests without `mem=1` are never limited.
       "observers":     number
     }
   },
-  "goRuntime": {                    // Go server only
-    "heapMB":       number,         // heap allocation in MB
-    "sysMB":        number,         // total system memory in MB
-    "numGoroutine": number,         // active goroutines
+  "goRuntime": {
+    "goroutines":   number,         // active goroutines
     "numGC":        number,         // completed GC cycles
-    "gcPauseMs":    number          // last GC pause in ms
+    "pauseTotalMs": number,         // all GC pauses so far, in ms
+    "lastPauseMs":  number,         // last GC pause in ms
+    "heapAllocMB":  number,         // heap in use by live objects, in MB
+    "heapSysMB":    number,         // heap memory taken from the system, in MB
+    "heapInuseMB":  number,
+    "heapIdleMB":   number,
+    "numCPU":       number
   },
   "accessLog": {                    // only when accessLog.enabled is true (#1283)
     "written":     number,          // lines that reached the file (counted at flush, so up to 1 s behind)
@@ -774,6 +786,8 @@ with full keys was about 290 KB gzipped on the same set.
 
 Node detail page data.
 
+A visible repeater can include `node.area_relay_24h` when DAGI and node badges are enabled and both passes are available. `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
+
 ### Path Parameters
 
 | Param    | Type   | Description          |
@@ -817,7 +831,13 @@ claimed-nodes lookups do not.
     "place": {                        // #740 M1; absent unless set (see "Node place" below)
       "postnummer": { "code": string, "name": string } | undefined,
       "kommune":    { "code": string, "name": string }
-    } | undefined
+    } | undefined,
+    "prefix_partners": [              // #1787; repeaters only, absent when there is none
+      { "bytes": 1 | 2, "prefix": string,           // upper-case hex
+        "public_key": string, "name": string,       // the partner named
+        "dist_km": number | null, "common_neighbors": number | null, "are_neighbors": boolean | null,
+        "others": number }                          // further partners at this size
+    ] | undefined
   },
   "recentAdverts": [Packet],  // last 20 packets for this node, newest ingest first;
                               // with include=advertRoutes ADVERT rows also carry route_class
@@ -846,6 +866,23 @@ claimed-nodes lookups do not.
   }
 }
 ```
+
+**Prefix partners (#1787).** On a repeater, `prefix_partners`
+lists, per prefix size (the first byte, the first two bytes), another
+repeater with the same first bytes that has a first-hop
+neighbour in common with it or is its neighbour: a #1786 pair (see
+[hash-collisions](#get-apianalyticshash-collisions)), from the neighbour
+graph's unambiguous edges that it did not have to guess (`resolved` edges
+left out): the stored neighbour edges, as for hash-collisions (#1807). Of several, it names the one with the most
+neighbours in common, then the nearest, then by key; `others` counts the
+rest. It is read by key from the index the hash-collisions recompute builds
+(every 5 minutes by default), never computed per request, and is absent
+before the first recompute. Hidden and blacklisted nodes are neither named
+nor counted, and hidden neighbours are not counted. Both nodes are members of
+the [hash-collisions](#get-apianalyticshash-collisions) list for that size
+(#1807): repeaters whose hash size is known and at least the prefix size. A
+room server has forwarding off by default in the firmware, so it is in
+neither, and a node of unknown size is in neither.
 
 #### Node place
 
@@ -1092,7 +1129,8 @@ ambiguous. They never add a name or key to the list.
   "flood": 30, "direct": 90, "floodShare": 0.25,
   "relays": 60, "airtimeMsPerDay": 42000,
   "percentile": 80,
-  "ambiguous": false, "sharedPrefix": [],
+  "ambiguous": false,
+  "sharedPrefix": [],     // other visible current nodes with the byte: [{ "pubkey", "name", "role" }]
   "distinctRequesters": 2, "incomplete": false,
   "requesters": [
     { "prefix": "ab", "requests": 100, "requestsPerDay": 100,
@@ -1100,7 +1138,9 @@ ambiguous. They never add a name or key to the list.
       "pubkey": "<full key>", "name": "Example", "knownExit": false,
       "matchedBy": "login-prefix" },
     { "prefix": "cd", "requests": 20 }
-  ]
+  ],
+  "receiver": { "couldBeThisNode": 40, "probablyOtherNode": 60,
+                "unknown": 20, "incomplete": false }
 }
 ```
 
@@ -1188,10 +1228,32 @@ ambiguous. They never add a name or key to the list.
   `incomplete` is true for that destination, the ranking can be partial
   and all requester names are withheld. Totals and distinct
   sender counts still include every valid REQ.
+- `receiver` (#1769) splits `requests` by what the routes say about which
+  node with the byte was asked; the three counts always add up to
+  `requests`. A direct packet carries the hops still ahead of it and each
+  repeater removes itself, so the last hop of a non-empty direct path is
+  the repeater next to the receiver. Each REQ keeps its first such hop of
+  2 or 3 bytes, once, from any of its observations; flood paths, empty
+  direct paths and 1-byte hops are never used. A hop counts only if it
+  names exactly one known repeater or room server (the prefix resolver's
+  unique match) that is not blacklisted or hidden. It is
+  `couldBeThisNode` when this node is a resolved neighbour of that hop in
+  the neighbour graph, `probablyOtherNode` when another node in
+  `sharedPrefix` is and this one is not, and `unknown` otherwise. A node
+  is ruled out only when it is well known: at least 3 visible resolved
+  neighbours with at least 20 sightings together, and a `first_seen` at
+  least 7 days old. Only a REQ with a usable last hop of its own can be
+  `couldBeThisNode` or `probablyOtherNode`; every other REQ is `unknown`.
+  Each hour keeps at most 512 sender byte, receiver byte and hop
+  entries; past that, `receiver.incomplete` is true and the REQs whose
+  hop did not fit are `unknown`. Evidence, never proof: the neighbour
+  graph holds the links heard lately, and a route can be old or wrong.
 
 The `repeaterRequestStats` configuration defaults to `enabled: true`,
-`windowDays: 7` (whole days from 1 to 14), and
-`listRequestersFromPerDay: 100` (non-negative). It works independently
+`windowDays: 7` (whole days from 1 to 14),
+`listRequestersFromPerDay: 100` (non-negative) and
+`nameMinSharePercent: 50` (a whole number from 0 to 100, used only by
+`GET /api/analytics/requests`). It works independently
 of `exitNodeHint`. Changes require a server restart. A disabled endpoint,
 hidden or unknown node, invalid key or unsupported role returns `404`.
 Unavailable node or visibility data returns `503`.
@@ -1877,8 +1939,8 @@ Paginated packet (transmission) list with filtering.
 | `region`     | string | —       | Filter by region (IATA code substring)             |
 | `observer`   | string | —       | Filter by observer ID                              |
 | `hash`       | string | —       | Filter by packet hash                              |
-| `since`      | string | —       | ISO timestamp lower bound                          |
-| `until`      | string | —       | ISO timestamp upper bound                          |
+| `since`      | string | —       | Only packets first heard after this time (RFC 3339); see below |
+| `until`      | string | —       | Only packets first heard before this time (RFC 3339); see below |
 | `node`       | string | —       | Filter by node pubkey                              |
 | `nodes`      | string | —       | Comma-separated pubkeys or node names (multi-node filter); see below |
 | `order`      | string | `DESC`  | Sort direction: `asc` or `desc`                    |
@@ -1886,6 +1948,17 @@ Paginated packet (transmission) list with filtering.
 | `expand`     | string | —       | Set to `"observations"` to include observation arrays |
 | `maxObservations` | integer | — | With `expand=observations`: the most observations in one answer (#1502) |
 | `afterId`    | integer | —       | Keyset cursor: only transmissions with an id above it (#1502) |
+
+`since` and `until` go by when a packet was **first heard** by any observer
+(`first_seen`), and the bounds themselves are not included (they are with
+`nodes`). A packet first heard before `since` and heard again inside the window
+is left out, whether the answer comes from memory or from the database (#1692).
+`first_seen` is the time the ingestor stored the first copy, by its own clock
+(#1370). A later copy never moves it, even when the ingestor's clock has
+stepped back, so memory and the database agree without a restart (#1725). Only
+the one-time merge of old rows with the same content (#215) can lower it.
+A time with an offset (`+02:00`, sent as `%2B02:00`) is read as that moment; a
+time without a zone is not converted, so send UTC with a `Z`.
 
 `excludeTypes=11` excludes CONTROL transmissions before `limit`, `offset`, and
 `total` are calculated, for both raw and `groupByHash=true` responses. It uses
@@ -1933,6 +2006,21 @@ the store evicts its oldest packets between two pages, which moves every
 a value above 0 together with `nodes` or `groupByHash=true` (those lists do not
 apply it; ignoring it would make a paging client loop). Live's replay pages
 with it.
+
+**Database fallback limits (#1697).** A `since`/`until` window that reaches
+packets no longer in memory is read from SQLite (raw list and
+`groupByHash=true`). That read stops after
+`packetsSqlFallback.timeoutSeconds` (default 8); the answer then comes from
+memory with `"partial": true`, as when the read fails. At most
+`packetsSqlFallback.maxConcurrent` (default 2) such reads run at once; a
+further one waits up to 1 s for a turn and is then refused:
+
+```json
+HTTP 429, Retry-After: 2
+{ "error": "too many packet history queries at once", "retryAfter": 2 }
+```
+
+A window inside memory never reaches either limit.
 
 The Packets page refetches when its type selection or Hide CONTROL checkbox
 changes, so excluded traffic cannot fill the fetched page. Live updates are
@@ -2045,7 +2133,7 @@ picks it, as a hop or as an alternative. It is left out of the node lists of
 `/api/nodes/:pubkey/neighbors` (also as an ambiguous neighbour's candidate),
 `/api/analytics/neighbor-graph`, `/api/analytics/topology`,
 `/api/analytics/distance` (`topHops`, `topPaths`), `/api/analytics/hash-sizes`
-(`multiByteNodes`, `multiByteCapability`), `/api/analytics/hash-collisions`
+(`multiByteNodes`, `oneByteNodes`, `multiByteCapability`), `/api/analytics/hash-collisions`
 (a collision left with one node is no longer listed), `/api/analytics/hop-depth`
 (`unscopedByRepeater`), `/api/scope-stats` (repeaters and originating nodes
 per region, bridges, scope adoption per area), `/api/nodes/clock-skew`,
@@ -2574,6 +2662,86 @@ the ingestor writes a day.
 |--------|------|
 | `400`  | Malformed date, `from` after `to`, or a range over 92 days |
 | `500`  | The database could not be read |
+
+---
+
+## GET /api/observers/:id/relays
+
+The repeaters an observer's traffic depends on, over its flood paths in the
+window. Per repeater: `share` (unique flood packets with at least one copy
+through it) and `sole_share` (every copy the observer heard went through it).
+A repeater is a `dependency` when it is named, its sole share is at least
+`rules.dependency_min_sole_share`, at least `rules.dependency_min_packets`
+packets came in only through it, and they came from at least
+`rules.dependency_min_sender_areas` first relays. A hop is named only when its
+2- or 3-byte hash fits exactly one repeater or room; other hops are rows keyed
+`"?"` + the token. Hidden repeaters are left out with their edges and counted
+in `totals.withheld_hops`. A blacklisted observer is `404`. Cached for 5
+minutes per observer and window.
+
+### Query Parameters
+
+| Param   | Type    | Default | Description |
+|---------|---------|---------|-------------|
+| `hours` | integer | `24`    | Window in hours, 1-168, clamped to the store's retention |
+
+### Response `200`
+
+```jsonc
+{
+  "anchor": { "kind": "observer", "id": string, "name": string }, // kind "node" on /api/nodes/:pubkey/relays
+  "window": { "hours": 24, "since": string, "max_hours": 168,
+              "max_packets": 2000 },  // max_packets: node view only
+  "totals": {
+    "packets": 120, "observations": 300,
+    "flood_observations": 250, "direct_observations": 50, // direct ones are not drawn
+    "direct_packets": 20,           // packets heard only direct
+    "zero_hop_packets": 10,
+    "hops": 600, "unresolved_hops": 40,
+    "one_byte_packets": 5,
+    "skipped_copies": 0,            // omitted when 0
+    "withheld_hops": 0,
+    "withheld_dependency": false,
+    "truncated": false
+  },
+  "rules": { "dependency_min_sole_share": 0.2, "dependency_min_packets": 50,
+             "dependency_min_sender_areas": 2, "min_edge_count": 3 }, // edges seen fewer times are dropped
+  "nodes": [
+    { "key": string, "prefix": "a1b2",
+      "name": string, "role": "repeater",  // omitted for an unnamed hop
+      "lat": number | null, "lon": number | null,
+      "resolved": true,
+      "layer": 1,                   // median hop distance from the anchor; 1 = its neighbour
+      "packets": 80, "share": 0.66,
+      "sole_packets": 30, "sole_share": 0.25,
+      "sender_areas": 3,            // distinct first relays of its sole packets
+      "dependency": false,
+      "kommune": { "code": string, "name": string } } // omitted without DAGI or a position
+  ],
+  "edges": [ { "from": string, "to": string, "count": 12 } ]
+}
+```
+
+---
+
+## GET /api/nodes/:pubkey/relays
+
+The same view with a node as anchor (`anchor.kind` `"node"`): where the node's
+traffic goes. It reads the newest `window.max_packets` transmissions the node
+sent or relayed in the window, cut at a whole transmission (`totals.truncated`
+when a cap applied). Sent packets are only the node's own adverts with a valid
+signature, since no other packet carries its full key. On each flood copy only
+the hops after the node count, so `share` is the fraction of its packets with a
+copy through a repeater after it and `sole_share` the fraction whose every copy
+went on through it. `layer` 1 is the first repeater after the node. Edges run
+from the node to its first hop and on; there is no edge to an observer. Same
+query parameter and response as `GET /api/observers/:id/relays`.
+
+| Status | When |
+|--------|------|
+| `400`  | The key is not exactly 64 hex characters |
+| `404`  | Unknown or hidden node |
+| `429`  | Too many uncached builds at once (shared with Reach) |
 
 ---
 
@@ -3160,6 +3328,15 @@ Hash size analysis across the network. The time window limits `total`,
 `distribution`, `hourly` and `topHops`. Repeater and adopter statistics
 cover the retained history within the applicable geographic filters.
 
+A node's hash size in `distributionByRepeaters`, `multiByteNodes` and
+`oneByteNodes` is the one its node badge shows, the node API's `hash_size`
+(#1788): the size declared by its newest advert in the last 7 days, else the
+size the database remembers (#807). A zero-hop direct advert whose path byte
+is `0x00` declares no size (the firmware's `sendZeroHop` writes
+`path_len = 0`); a zero-hop flood advert does (`sendFlood` writes the size
+with a zero hop count). A node whose size is unknown is counted under `"0"`
+in `distributionByRepeaters` and is in neither list.
+
 ### Query Parameters
 
 | Param    | Type   | Default | Description                         |
@@ -3191,17 +3368,39 @@ cover the retained history within the applicable geographic filters.
       "pubkey": string | null
     }
   ],
+  "distributionByRepeaters": {   // unique repeaters by hash size
+    "1": number, "2": number, "3": number,
+    "0": number                 // only when some repeater's size is unknown
+  },
   "multiByteNodes": [
     {
       "name":     string,
       "hashSize": number,
       "packets":  number,
       "lastSeen": string (ISO),
-      "pubkey":   string | null
+      "pubkey":   string | null,
+      "role":     string
+    }
+  ],
+  "oneByteNodes": [             // #1788: nodes whose hash size is 1
+    {
+      "pubkey":         string,
+      "name":           string,
+      "role":           string,  // "" when the node list does not know it
+      "oneBytePackets": number,  // own adverts declaring 1 byte, in the window
+      "lastAdvert":     string (ISO)  // newest advert, retained history
     }
   ]
 }
 ```
+
+`oneByteNodes` is sorted by `oneBytePackets`, most first, then by `pubkey`.
+It spans the retained history like `distributionByRepeaters`, so a node with
+no 1-byte advert in the window is listed with `oneBytePackets: 0`. The
+repeaters in it (role containing `repeater`) are as many as
+`distributionByRepeaters["1"]` for the same window and filters. Hidden and
+blacklisted identities are left out of `multiByteNodes` and `oneByteNodes`
+but are still counted in `distributionByRepeaters`.
 
 ---
 
@@ -3472,7 +3671,16 @@ apply.
   login before the pair's first request by a named node that this answer
   may show (see Visibility). A row's
   `name` is given only when every pair that the rule names, at all of the
-  sender's receivers, names this one key. Beyond its five busiest
+  sender's receivers, names this one key, and those pairs' requests are
+  at least `repeaterRequestStats.nameMinSharePercent` (default 50) percent
+  of the row's worst-case total, exactly at the limit included; `0` drops
+  this condition. The worst-case total adds to the row's `requests` all
+  requests without a retained pair at each receiver that heard its sender
+  prefix. The reported counts do not change, and an `incomplete` answer
+  does not by itself suppress the row's `name`. Below the limit the row
+  has no `name`; each pair in `topReceivers` keeps its own `sender` when
+  known. A pair beyond the five busiest
+  is not listed here. Beyond its five busiest
   receivers a sender keeps at most 32 pairs that have a login and reach
   the naming rate; a sender with more gets no row `name` (its
   `topReceivers` keep theirs). The node page lists only a receiver's ten
@@ -3592,6 +3800,321 @@ visible and show a badge only for `state: "lifted"`. Documented in OpenAPI
   observations ingested live count, never the startup load or the history
   walk. The counts are given in every state.
 - No node is named. Served from memory and cached for 60 seconds.
+
+---
+
+## GET /api/analytics/dagi-links
+
+Radio links between the Danish administrative areas (DAGI) of one layer: which
+areas have a relay in one that hears a relay in the other. Built from the
+neighbour graph each time the graph is rebuilt; read-only. `404` while DAGI is
+off.
+
+A relay is a repeater or a room server (`room` includes `room_server`) seen
+as an unambiguous flood hop in the current store window. Only rooms need
+this extra proof. The 15-minute traffic walk names the hop using the same
+resolver as the relay lists. A single-hop path qualifies, an advert alone
+does not. Unproven rooms fall in `totals.nonRepeater`. The optional
+`room: true` on a named relay identifies a room. Pairs and isolated areas
+report `rooms` separately from `repeaters` (zero omitted). The existing
+`traffic.repeaters` field counts all crossing relays, including hidden ones.
+
+A link counts only between two relays in the node list, both resolved to one
+key (an ambiguous hop prefix is never guessed), both with their own position in
+a kommune (estimated positions are not used), heard at least `rules.minHeard`
+times and at most `rules.maxKm` apart. `heard` is how often the two relays
+were heard hearing each other (mostly from adverts), not the packets carried
+across the link. Hidden identities are left out and counted in
+`totals.withheld`.
+
+### Query Parameters
+
+| Param   | Type   | Default    | Description |
+|---------|--------|------------|-------------|
+| `layer` | string | `landsdel` | `region`, `landsdel` or `kommune` (`postnummer` is refused) |
+| `area`  | string | —          | A code of that layer: only the pairs, the island entry and the doubtful links that touch it |
+
+### Response `200`
+
+```jsonc
+{
+  "layer": "landsdel",
+  "area": { "code": string, "name": string },   // only with area=
+  "builtAt": "2026-12-25T05:00:03Z",            // when the graph was built
+  "hours": 0,                                   // the store window; 0 = unlimited
+  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater", "room"] },
+  "totals": {                // every graph edge in exactly one bucket, whole network also with area=
+    "links": 158, "placed": 12, "ambiguous": 28, "withheld": 0,
+    "nonRepeater": 41, "belowMinHeard": 71, "unpositioned": 0,
+    "abroad": 6, "doubtful": 0
+  },
+  "within": 7,               // placed links inside one area (with area=: inside it)
+  "crossing": 5,             // placed links between two areas (with area=: out of it)
+  "pairs": [                 // by links, then heard, then codes
+    {
+      "a": { "code": string, "name": string },  // a.code < b.code
+      "b": { "code": string, "name": string },
+      "links": 3, "heard": 140,
+      "repeaters": 4,        // distinct repeaters on the pair's links
+      "busiest": { "pubkey": string, "name": string, "area": { "code": string, "name": string } },
+      "topShare": 0.6,       // the busiest relay's share of heard, 0..1
+      "top": [               // at most 5, by heard; from is in a
+        { "from": { "pubkey": string, "name": string, "area": {…} },
+          "to":   { "pubkey": string, "name": string, "area": {…} },
+          "heard": 80, "km": 23.4 }
+      ]
+    }
+  ],
+  "isolated": [ { "area": { "code": string, "name": string }, "repeaters": 2 } ], // placed links, none out of the area
+  "doubtful": [ /* links over maxKm between two areas, shaped as top[]; never counted; at most 50 */ ],
+  "doubtfulCrossing": 0      // how many doubtful links there are
+}
+```
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `400`  | Another layer (`postnummer` too), or an unknown area code |
+| `404`  | DAGI is off |
+
+---
+
+## GET /api/analytics/dagi-links/cuts
+
+The optional fields `rooms` and `mainRooms` count placed room servers in
+the graph and its largest network. Area entries include `rooms` and
+`separateRooms`. Separate networks and their area entries include `rooms`.
+All omit zero. The existing `cuts[].repeater` field identifies the relay
+and includes `room: true` for a room. Rooms can connect components and
+be cuts. Only placed repeaters determine component and piece sizes, the
+cut threshold and the affected counts.
+
+Single points of failure per area: the relays whose removal cuts at least
+`rules.minCutOff` of the area's repeaters off the largest radio network, and
+the separate networks. It uses the placed links of
+[`/api/analytics/dagi-links`](#get-apianalyticsdagi-links) with the same rules
+and the same parameters (`layer`, `area`), and the routes in the packets
+(#1813): two relays next to each other in the path of at least
+`rules.minHeard` flood packets, both placed and at most `rules.maxKm` apart. The
+15-minute traffic walk counts them. Relays abroad with a position are in the
+network too, as a way around; no count includes them, and a critical one has an
+empty `area`. After a restart the answer is `pending`, with
+nothing listed, until the graph and that walk cover every packet in memory. A link that is heard less often,
+longer, unplaced, hidden or not seen may still be a second path.
+
+### Response `200`
+
+```jsonc
+{
+  "layer": "landsdel",
+  "area": { "code": string, "name": string },   // only with area=
+  "builtAt": "2026-12-25T05:00:03Z",
+  "hours": 0,
+  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater", "room"], "minCutOff": 3 },
+  "totals": { /* as dagi-links */ },
+  "repeaters": 120,          // repeaters with a placed link
+  "mainRepeaters": 110,      // of them in the largest network
+  "routeLinks": 2100,        // links only the packets' routes showed; not in totals
+  "pending": true,           // only while not every packet is read (#1813)
+  "areas": [                 // areas with a cut, by their largest cutOffHere, then code; with area=: that area
+    {
+      "area": { "code": string, "name": string },
+      "repeaters": 30,       // the area's repeaters with a placed link
+      "separate": 2,         // of them outside the largest network
+      "cuts": [              // by cutOffHere, cutOff, pubkey; at most 20
+        { "repeater": { "pubkey": string, "name": string, "area": {…} }, // may be in another area
+          "cutOff": 5,       // repeaters it cuts off in all
+          "cutOffHere": 4,   // of them in this area
+          "areas": [ { "area": {…}, "count": 4 } ] }  // what it cuts off per area
+      ],
+      "cutsTotal": 3         // all cuts, listed or not
+    }
+  ],
+  "networks": [              // the networks other than the largest, by repeaters
+    { "repeaters": 4, "areas": [ { "area": {…}, "count": 4 } ] }
+  ]
+}
+```
+
+Errors as `/api/analytics/dagi-links`.
+
+---
+
+<a id="busiest-repeaters-dagi-area-network-digest"></a>
+
+## Repeaters by packets passed on (dagi-area, network-digest)
+
+`GET /api/analytics/dagi-area` returns an area's `busiestRepeaters`, and
+`GET /api/analytics/network-digest` returns `busiestRepeaters.repeaters` for
+its scope or the whole network. Both rank repeaters by the number of packets
+other repeaters passed on in the last 24 hours. Both use the same Areas
+(DAGI) pass, so the order and numbers match for the same scope.
+
+```jsonc
+// dagi-area
+"busiestRepeaters": [        // at most 5
+  { "publicKey": string, "name": string,
+    "relayed": 1531,         // distinct transmissions it relayed in the same 24 h as passedOn
+    "passedOn": 1222 }       // #1782: of the last 24 h, packets another repeater passed on after it
+],
+"busiestPending": true,      // #1782: only until the first traffic walk; the list is then []
+// network-digest
+"busiestRepeaters": { "windowFrom": string, "windowTo": string, "partialWindow": false,
+  "repeaters": [ /* as above */ ], "pending": true /* as busiestPending */ }
+```
+
+- **Order:** `passedOn`, then `relayed` (highest first), then name, then key.
+  A repeater with `passedOn` 0 is not listed (#1782).
+- **`relayed`** counts each transmission once per repeater if the resolved
+  index names it or the traffic walk identifies it on a flood copy. This
+  includes adverts, final hops and one-byte hops resolved by the index.
+  The area-wide `row.relayed` still counts transmissions once per area
+  from the index at the area pass cutoff.
+- **`passedOn`** counts a packet when, on one of its flood copies, the
+  repeater is named (a 2- or 3-byte hash that fits exactly one relay) and
+  another hop comes after it. That hop counts when it cannot be named too.
+  A node no longer in the node list blocks a hash it shares only while it can
+  have sent the packets (#1811): a repeater or room server last seen within 30
+  days, or up to 7 days before the oldest packet in memory when that is longer
+  ago. One with an unknown role or last-seen time, and a hidden or blacklisted
+  one, always blocks it; an archived node that was also an observer follows the
+  rule of its role and age. The area traffic and the relay graphs
+  name hops by the same rule; the propagation page lets every known node block.
+  A packet counts once however many copies there are. An echo of the same
+  repeater is not a hop, and a repeater twice in one path counts once.
+  Direct copies, bridge copies and 1-byte paths never count. The repeater
+  that last relayed a copy before the observer heard it does not count for
+  that copy.
+- **A lower bound:** only routes that reached an observer are seen. A
+  repeater whose copies are heard by an observer at once can still be passed
+  on by repeaters nobody heard.
+- **When:** the 15-minute traffic walk counts both `relayed` and `passedOn` for each repeater (the same walk as the
+  traffic in [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links)).
+  Its 24 h can end up to 15 minutes before `windowTo`. The first walk runs
+  as soon as the startup load (including the hot-startup background fill)
+  has ended; until then the list is pending. The pass ranks only
+  repeaters visible at its own time: a blacklist or hidden-prefix change is
+  answered by a new pass.
+- The network-wide **Busiest Repeaters** table in Analytics › Repeater
+  Metrics uses `relay_count_24h` on `/api/nodes`. That count covers
+  non-advert packets relayed, including those with no following hop.
+
+---
+
+## GET /api/analytics/node-badges
+
+Every repeater's badges (#1780), in one answer the node page and My Mesh
+fetch once. Built from the answers the Areas (DAGI) tab serves, so the
+numbers are theirs: the traffic of
+[`/api/analytics/dagi-links`](#get-apianalyticsdagi-links) (`links`), the
+cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
+(`depends`, the layer-free `cutOff`), the `passedOn` ranking from
+`/api/analytics/dagi-area` (`busiest`, shown as **Key relay**) and the bridge score of
+`/api/nodes` (`hub`). Hidden and blacklisted repeaters never get a badge.
+404 with DAGI off or `nodeBadges.enabled` false.
+
+### Response `200`
+
+```jsonc
+{
+  "linksBuiltAt": "2026-12-25T05:00:03Z",   // the graph behind depends; absent before it is built
+  "trafficBuiltAt": "2026-12-25T05:00:00Z", // the traffic walk behind links; absent before it ran
+  "areasAt": "2026-12-25T05:01:00Z",        // the DAGI pass behind busiest and hub
+  "rules": { "linkMinPackets": 100, "minCutOff": 3, "kommuneMinActive": 3, "kommuneMinPassedOn": 50,
+             "leadPercent": 10, "leadPasses": 2, "hubMinScore": 0.05, "hubLead": 1.5,
+             "hubKeepScore": 0.04, "hubKeepLead": 1.3 },
+  "nodes": [                                // repeaters with a badge, by pubkey
+    { "pubkey": string,                     // lower case
+      "badges": [                           // links, hub, busiest, depends; each at most once
+        { "kind": "links",
+          "area": { "layer": "region", "param": "dkregion", "code": "1081", "name": "Region Nordjylland" }, // its own side
+          "other": { "code": "1082", "name": "Region Midtjylland" },
+          "share": 0.95,                    // of the packets that crossed (busiestShare)
+          "packets": 1234,
+          "hours": 168,                     // the traffic walk's window; absent when unlimited
+          "also": [ { "area": {…}, "other": {…}, "share": 0.6, "packets": 300 } ] }, // other pairs, same order
+        { "kind": "hub", "area": { "layer": "kommune", "param": "kommune", "code": "0851", "name": "Aalborg" }, "score": 0.123 },
+        { "kind": "busiest", "area": {…}, "passedOn": 812 },  // last 24 h (#1782)
+        { "kind": "depends", "area": {…}, "cutOff": 41 }     // area: the finest one whose cut list names it
+      ] }
+  ]
+}
+```
+
+- `links`: the busiest carrier of a region or landsdel pair with at least
+  `linkMinPackets` crossing packets; none when that carrier is hidden
+  (never the second). Region before landsdel, then most packets.
+- `hub`: highest bridge score of every repeater in the kommune (hidden ones
+  included: a hidden leader means none), at least `hubMinScore` and
+  `hubLead` times the next; the holder keeps it down to `hubKeepScore` and
+  `hubKeepLead` times the next. Needs `kommuneMinActive` active repeaters.
+- `busiest` is the **Key relay** badge. It goes to the kommune's leader by
+  `passedOn` over the last 24 hours. The badge requires `kommuneMinPassedOn`
+  packets passed on by other repeaters and `kommuneMinActive` active repeaters.
+  While the holder stays in the top five, a challenger needs a lead of
+  `leadPercent` percent over `leadPasses` consecutive scheduled DAGI passes.
+  A pass forced by a blacklist change does not count.
+- After a restart `busiest` and `hub` are absent until the first DAGI pass
+  and the first bridge-score pass that began after the startup load: never
+  from part of the data. `busiest` also needs the first traffic walk, which
+  counts `passedOn`. `/api/config/client` carries `nodeBadges`, so a
+  client asks nothing when the badges are off.
+- `depends`: cuts at least `minCutOff` repeaters off the main network. None
+  while the cuts are `pending`.
+- `area.param` and `area.code` make the Areas (DAGI) tab's deep link
+  `#/analytics?tab=dagi-areas&<param>=<code>`.
+
+## GET /api/analytics/automatic-senders
+
+Channel message streams that arrive at a steady rhythm, such as bots and
+beacons. Off by default (`automaticSenders.enabled`); while off it answers
+`404` like an unknown path. A message decrypted here with a sender name
+belongs to the stream of that sender name on its channel (#1794), whichever
+repeater relayed it first; any other message belongs to the stream of its
+channel hash byte, route class and first repeater prefix as heard, and one
+heard directly (no path) to its own. Each message belongs to one stream. A
+message decrypted only later (a channel key added since) keeps its stream
+until a restart rebuilds the list, so a rebuilt list can differ there. A
+steady rhythm is not proof of anything: weather and ping bots are listed too. No query parameters; the region, area and time filters do not
+apply. `503` on a metadata error.
+
+### Response `200`
+
+```jsonc
+{
+  "warmingUp": false,          // true until the store has been read after start-up
+  "coverageFrom": "2026-12-18T05:00:00Z", // oldest data the rule has seen
+  "generatedAt": "2026-12-25T05:00:00Z",
+  "truncated": false,          // the entry cap is reached and new entries are refused
+  "coverageReduced": false,    // a capacity limit cut evidence
+  "rule": { "minPeriodSec": 60, "maxPeriodSec": 3600, "minPulses": 8,
+            "maxChance": 0.01, "excludedHashes": ["81"] },  // the defaults; the values in force
+  "entries": [                 // running first, then by lastSeen, newest first
+    {
+      "id": string,
+      "groupId": string,         // id of the oldest entry of the same stream key: its runs share it (one row)
+      "channelHash": "7F",
+      "channelName": "#weather", // only when a message was decrypted here
+      "heardDirectly": false,
+      "routeClass": "flood",     // flood, tflood, direct, tdirect, mixed or unknown; tflood and tdirect are scoped
+      "firstHop": "68CE",        // the prefix as heard; absent when heard directly. On a sender's
+                                 // stream: the first repeater (and its routeClass, heardDirectly)
+                                 // of most of its messages since the detection
+      "firstHopNode": { "publicKey": string, "name": string }, // only one visible repeater with that prefix
+      "periodSec": 1800, "jitterSec": 4.2,
+      "messages": 40,            // the chain that got it listed and every message after
+      "typicalBytes": 52,
+      "since": string, "lastSeen": string,
+      "running": true,
+      "stoppedAt": string,       // absent while running
+      "breaks": 0,               // restarts joined into this entry
+      "senders": [ { "name": string, "messages": 12 } ], // decrypted names only, at most 3
+      "samplePackets": [string]  // newest packet hashes still stored, at most 20
+    }
+  ]
+}
+```
 
 ---
 
@@ -3809,36 +4332,94 @@ rendering or when a render runs past 60 s).
 
 ## GET /api/analytics/hash-collisions
 
-Hash collision analysis — packets where the same hash was used by multiple different nodes (ambiguous routing).
+Repeaters that share a hash prefix, per path hash size (1, 2 and 3 bytes).
+Each size counts the repeaters set to that size or a larger one, by their
+first bytes. The default (unscoped) answer comes from the analytics
+recomputer; scoped answers are cached per scope.
 
 ### Query Parameters
 
 | Param    | Type   | Default | Description                         |
 |----------|--------|---------|-------------------------------------|
 | `region` | string | —       | Comma-separated IATA codes          |
-| `area`   | string | —       | Area key — restricts to packets from nodes in the area |
+| `area`   | string | —       | Area key — restricts to nodes in the area (the DAGI params `kommune`, `landsdel`, `dkregion`, `postnr` too) |
 
 ### Response `200`
 
 ```jsonc
 {
-  "collisions": [
-    {
-      "hash":     string,           // hop hex prefix that collides
-      "count":    number,           // number of distinct nodes sharing this prefix
-      "nodes": [
+  "inconsistent_nodes": [ /* collision node, see below */ ],
+  "by_size": {
+    "1": {
+      "stats": {
+        "total_nodes": number, "nodes_for_byte": number, "using_this_size": number,
+        "unique_prefixes": number, "collision_count": number,
+        "space_size": number, "pct_used": number
+      },
+      "collisions": [
         {
-          "pubkey": string,
-          "name":   string | null,
-          "count":  number          // observation count for this node
+          "prefix":         string,   // upper-case hex, 2 × byte_size characters
+          "byte_size":      number,
+          "appearances":    number,   // members (= nodes.length)
+          "nodes": [ { "public_key": string, "name": string, "role": string,
+                       "lat": number, "lon": number, "hash_size": number,
+                       "hash_size_inconsistent": boolean, "hash_sizes_seen"?: [number] } ],
+          "max_dist_km":    number,   // the two farthest positioned members; 0 with fewer than 2
+          "classification": string,   // "local" | "regional" | "distant" | "incomplete", by min_dist_km
+          "with_coords":    number,   // members with a position (0,0 is none)
+          // #1786:
+          "min_dist_km":    number | null,     // closest pair with a known distance
+          "closest_pair":   [string, string] | null, // its two keys
+          "max_common_neighbors": number | null,  // most first-hop neighbours a pair shares; null: no pair has neighbour data
+          "pairs": [                            // at most 5, best first
+            { "a": string, "b": string,         // keys, a < b
+              "dist_km": number | null,         // null: a member has no position
+              "common_neighbors": number | null,// null: a member has no neighbour data
+              "are_neighbors": boolean | null }
+          ],
+          "pair_count":     number    // all pairs: m × (m − 1) / 2
         }
-      ]
-    }
-  ],
-  "totalCollisions": number,
-  "affectedPackets": number
+      ],
+      "one_byte_cells": { "00": [ /* nodes */ ], … }   // 1-byte only
+      // "two_byte_cells": { "AB": { "group_nodes", "two_byte_map", "max_collision", "collision_count" } }  // 2-byte only
+    },
+    "2": { … }, "3": { … }
+  }
 }
 ```
+
+**Pairs (#1786).** The neighbours are the stored neighbour edges (#1807):
+the `neighbor_edges` rows the ingestor writes, which the server loads every
+60 s. A row joins an advert's sender and the first repeater of its path (or
+the observer, for a zero-hop advert), an observer and the last repeater of a
+flood path, or two repeaters next to each other in a path with 2- or 3-byte
+hashes; a hop is stored only when its prefix names one known node. Two
+repeaters next to each other in a path are real radio neighbours, so they
+count. The node page's neighbours and `/api/analytics/neighbor-graph` are
+built live by other rules, so their numbers can differ. A member has
+neighbour data when it has such an edge that is unambiguous, passes
+`min_count` 5 and `min_score` 0.1 (the defaults of
+`/api/analytics/neighbor-graph`, applied to the stored edges; the score is
+count/100 for a fresh edge and halves with age) and that was not resolved by
+a guess (an edge marked `resolved` was ambiguous and given to the nearest or
+best-fitting candidate, which for two same-prefix repeaters can be one of the
+very pair compared); a pair of two such members gets `common_neighbors` (the
+keys both have as first-hop neighbours) and `are_neighbors`. `classification` follows
+`min_dist_km`: under 50 km `local`, under 200 km `regional`, else `distant`
+(every pair with a known distance is far apart); `incomplete` without a known
+distance. Pairs are ranked by `common_neighbors` (unknown as 0, most first),
+then `dist_km` (unknown last), then by keys; `pairs` holds the first 5 and
+the pairs left out rank lower. `min_dist_km`, `closest_pair`,
+`max_common_neighbors` and `pair_count` cover every pair. `collisions` is
+ordered by `max_common_neighbors` (null as 0, most first), then
+`min_dist_km` (null last), then `appearances` (most first), then `prefix`.
+
+**Hidden identities.** Hidden and blacklisted nodes are left out of every
+node list; a collision left with fewer than two nodes is not listed. A
+collision with a hidden member or a hidden first-hop neighbour has its pairs,
+`min_dist_km`, `max_dist_km`, `with_coords`, `classification` and neighbour
+counts redone without it, and the list is ordered again. The `stats` counts
+other than `unique_prefixes` keep counting every node.
 
 ---
 
@@ -4578,6 +5159,15 @@ Client-side configuration values.
 
 When the site configures media milestones, the optional `growth.events` field contains up to 128 entries in date order. Each has a calendar `date` (YYYY-MM-DD), a plain-text `label` and an optional `url` (absolute HTTPS link). When no valid entries exist, the server omits `growth`.
 
+When Predicted reach is enabled, `coverage.radio.sensitivityDbm` is the
+receiver sensitivity used for the link budget: the operator's
+`radio.sensitivityDbm` (−150 to −80 dBm), or **−125 dBm** by default. The
+browser uses the same fallback and still honours a map link with `rsens`.
+`GET /api/terrain/coverage` does not accept a sensitivity parameter; its
+raster contains path loss. `GET /api/terrain/profile` uses the resolved
+operator value for `link.sensitivityDbm` and its margins in both directions.
+The default environment loss (`coverage.environmentLossDb`) remains 25 dB.
+
 ### Response `200`
 
 ```jsonc
@@ -4597,6 +5187,7 @@ When the site configures media milestones, the optional `growth.events` field co
   "estimatedPositions": { "enabled": boolean, "observers": boolean }, // default: true; operator policy (observers follows enabled unless set, #1122)
   "hiddenNamePrefixes": string[],        // #1023 M4; the hidden-name prefixes the server enforces, [] when off
   "dagi":               boolean,         // #1039; whether the DAGI endpoints answer (dagi.enabled and the embedded asset)
+  "nodeBadges":         boolean,         // #1780; whether /api/analytics/node-badges answers (dagi and nodeBadges.enabled)
   "dagiGapLinks": {                      // #1034 M3; omitted unless dagi is true and dagi.gapLinks sets a link
     "observerGuideUrl": string,          // optional; the same links as GET /api/config/dagi's gapLinks
     "hardwareUrl":      string           // optional
@@ -4612,6 +5203,15 @@ When the site configures media milestones, the optional `growth.events` field co
     "maxMedianAnonGapSec":    null
   },
   "exitNodeHintSet":    boolean,         // whether config.json has a usable exitNodeHint section
+  "linkMargin": {                        // always present
+    "sf":             8,                 // the spreading factor the link margin assumes (analytics.loraPreset.sf)
+    "snrThresholdDb": -10                // the firmware's SNR threshold at sf, in dB; null for SF6
+  },
+  "growth": { "events": [ { "date": "YYYY-MM-DD", "label": string, "url": string } ] }, // omitted without valid milestones; url optional
+  "channelSuggestions": true,            // omitted unless meshguideChatsPath is set
+  "gatewayTelemetry":   true,            // omitted unless the gateway's background telemetry is on
+  "gatewayUpdates":     true,            // omitted unless gateway.enabled and gateway.updates.enabled: a site admin's node page reads a Scout's update state only then
+  "automaticSenders":   true,            // omitted unless automaticSenders.enabled
   "customizer": {
     "disabledTabs":       string[],      // default: []
     "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2
@@ -4626,7 +5226,10 @@ When the site configures media milestones, the optional `growth.events` field co
       "minObservations":        number,  // fewest adverts of a class the check uses, 3-20; default 3
       "tolerancePercent":       number,  // 0-50; default 10
       "sourceName":             string,  // who the recommendation is credited to; default "this server's admin"
-      "sourceUrl":              string   // absolute http(s) URL, or "" for no link; default ""
+      "sourceUrl":              string,  // absolute http(s) URL, or "" for no link; default ""
+      "zeroHopAllowOff":        true,    // #1773, optional: omitted unless true; never with zeroHopIntervalMinutes 0
+      "zeroHopSourceName":      string,  // #1773, optional: who the zero-hop line credits; omitted = sourceName and sourceUrl
+      "zeroHopSourceUrl":       string   // #1773, optional: absolute http(s) URL; omitted = no link (only sent with zeroHopSourceName)
     }
   }
 }
@@ -4661,6 +5264,18 @@ A zero-hop advert is never relayed (`path_len` 0), so only observers in
 direct radio range hear one: with zero-hop recommended on, "no zero-hop
 adverts heard" is "not enough data", never a deviation.
 
+`zeroHopAllowOff` (#1773) lets zero-hop adverts be off or on at the
+interval: the line recommends "off or every 240 min", no zero-hop advert
+heard is "not in conflict" (so a node with zero-hop off and flood in order
+is "no deviation observed"), and the interval rule is unchanged: clearly
+shorter is a deviation with `set advert.interval 240`, irregular or too few
+adverts are "unknown". The zero-hop line credits `zeroHopSourceName`
+(linked to `zeroHopSourceUrl`, or no link) when it is sent, the shared
+source otherwise; the flood line always credits `sourceName`. A block
+without the three keys (an older server) is today's behaviour, and the
+server sends none of them while they are at their defaults, so such a
+block is byte for byte what it was.
+
 
 `hiddenNamePrefixes` (#1023 M4) is exactly the list `hiddenNamePrefixes`
 enforces (empty entries dropped). The Nodes page uses it for one thing: a
@@ -4687,17 +5302,11 @@ Returns the raw `cacheTTL` object from `config.json`, or `{}` if not set:
   "nodeDetail":           number | undefined,
   "nodeHealth":           number | undefined,
   "nodeList":             number | undefined,
-  "bulkHealth":           number | undefined,
-  "networkStatus":        number | undefined,
   "observers":            number | undefined,
   "channels":             number | undefined,
   "channelMessages":      number | undefined,
   "analyticsRF":          number | undefined,
-  "analyticsTopology":    number | undefined,
-  "analyticsChannels":    number | undefined,
   "analyticsHashSizes":   number | undefined,
-  "analyticsSubpaths":    number | undefined,
-  "analyticsSubpathDetail": number | undefined,
   "nodeAnalytics":        number | undefined,
   "nodeSearch":           number | undefined,
   "invalidationDebounce": number | undefined
@@ -4801,6 +5410,304 @@ returns HTTP 400. The response has this shape:
   `enabled: true, healthy: false` means loading or saving failed and current
   samples are memory-only; the server logs the cause without exposing file
   paths through this API.
+
+---
+
+## Owner account and gateway endpoints
+
+These endpoints need owner accounts to be on and, except where said, a signed-in
+session (`401` without one). Writes are same-origin JSON only (`403`
+otherwise), are queued for the ingestor and answer `202` with an id to poll.
+The OpenAPI description (`GET /api/spec`) has every rule and refusal reason;
+this section gives the shapes.
+
+### POST /api/account/favorites
+
+Change the favorites kept on the account. Refused (as an `error` status) while
+the account's "Keep my favorites on my account" switch is off.
+
+```jsonc
+// Request
+{ "op": "add" | "remove" | "add-all",
+  "pubkey": string,       // add, remove
+  "pubkeys": [string] }   // add-all: this browser's stars, at most accounts.maxFavorites; removes nothing
+// Response 202
+{ "requestId": string }   // poll GET /api/account/requests/:requestId
+```
+
+Counted against the account write windows (`429`).
+
+### POST /api/account/sync
+
+Turn the "Keep my favorites on my account" switch on or off. Off deletes the
+account's favorites on the server; the browser keeps its own copy.
+
+```jsonc
+// Request
+{ "favorites": boolean }
+// Response 202
+{ "requestId": string }
+```
+
+When a turn-off is done, `GET /api/account/requests/:requestId` answers
+`{ "status": "done", "favoritesDeleted": [pubkey] }` to a session of that
+account: the favorites it deleted, hidden nodes left out, so the browser can
+keep them.
+
+### GET /api/account/nodes/:pubkey/admin-keys
+
+The account's own admin keys and the last access list it read from a node it
+owns (a verified link). `404` unless the admin console is configured and the
+account owns the node; `400` for a bad key. Never cached.
+
+```jsonc
+{
+  "keys": [                     // first reported first; [] when none
+    { "key": string,            // 64 lower-case hex
+      "status": "pending" | "enrolled" | "removal_requested" | "removed",
+      "firstAt": number,        // Unix ms
+      "reportedAt": number }    // Unix ms, when this status was reported
+  ],
+  "accessList": {               // null until one is reported
+    "readAt": number,           // Unix ms
+    "entries": [                // in the node's order
+      { "prefix": string,       // first 6 bytes, 12 lower-case hex
+        "perms": number,        // the permissions byte
+        "admin": boolean,
+        "known": "telemetry" | "companion" | "reported" | "",
+        "key": string,          // omitted when no known key explains it
+        "status": string,       // omitted unless known is "reported"
+        "backAfterRemoval": boolean }
+    ]
+  },
+  "coOwners": boolean,          // another account also owns the node
+  "max": number                 // keys kept per account and node
+}
+```
+
+### POST /api/account/console-handover
+
+Hands the session over to the admin console. It is a plain HTML form
+navigation from the node page, not a script call: form body
+`node=<64 hex digits>` (`application/x-www-form-urlencoded`, at most 256
+bytes). It answers `303 See Other` with no body: to the console with a
+one-time token in the URL fragment, or back to the node page with
+`console-error=unavailable|signed_out|too_many|busy|failed`. A request that is
+not a top-level navigation from this site gets `403` with a short HTML page.
+Nothing is written.
+
+### POST /api/gateway/tx
+
+Send a ready-made, browser-encrypted packet to a node the account owns,
+through an observer on a node the account also owns. A site admin
+(`gateway.siteAdminAccounts`) may send Ping and Guest status to any repeater
+through any observer, on the main site only. `404` while the gateway is off.
+
+```jsonc
+// Request
+{ "observer": string,   // 64-hex public key
+  "target": string,     // 64-hex public key of the repeater
+  "tx": string,         // the packet in hex
+  "own": boolean }      // optional: send along the owner's own route
+// Response 202
+{ "id": string }        // the result arrives as a downlink_result WebSocket message {id, status, reason}
+// Refusal (403, 409, 422, 429)
+{ "error": string, "reason": string,    // e.g. not_verified_owner, observer_unavailable, seen_before, rate_limited
+  "window": string }                    // rate_limited only: account, cli, flood or instance
+```
+
+### GET /api/gateway/observers
+
+The account's own observers that reported downlink within
+`observerFreshMinutes`, usable or not, newest first. A site admin gets every
+such observer. A blacklisted observer is left out.
+
+```jsonc
+{
+  "observers": [
+    { "id": string, "name": string, "iata": string,
+      "v": 1, "state": string,
+      "budget_ms": number, "left_ms": number,
+      "at": number,             // Unix seconds of the status that carried it
+      "cli": boolean,           // the observer passes CLI replies
+      "usable": boolean,        // on, fresh, a known version and a configured source
+      "siteAdmin": true }       // only for a site admin, on an observer it does not own
+  ],
+  "spacing_ms": number,         // least time between two commands to one observer
+  "own_scouts": number          // observers on owned nodes that ever reported downlink
+}
+```
+
+### GET /api/gateway/routes/:pubkey
+
+The ways the server can reach an owned node now, at most 40, direct routes
+first. `403` for a node the account does not own.
+
+```jsonc
+{
+  "target": string,
+  "routes": [
+    { "observer": string, "observerName": string, "iata": string,
+      "leftMs": number, "cli": boolean,
+      "snr": number | null,     // mean SNR the observer heard (the node's, or the hop's)
+      "hops": [                 // [] for a direct route; at most one here
+        { "prefix": "a1b2",     // first 2 bytes of its key
+          "pubkey": string, "name": string,
+          "evidence": "neighbour_list" | "neighbour_graph",
+          "snr": number | null,
+          "evidenceAt": number | null } ] }  // Unix seconds
+  ]
+}
+```
+
+### GET /api/gateway/hops/:pubkey
+
+Everything a picker of the owner's own route to an owned node needs, in one
+call. Every list is never null.
+
+```jsonc
+{
+  "target": string,
+  "maxHops": number,            // most repeaters an own route may use; 0 = none
+  "needsEvidence": boolean,     // an own route needs evidence for each link
+  "observers": [
+    { "observer": string, "observerName": string, "iata": string,
+      "leftMs": number, "cli": boolean,
+      "heardTarget": boolean, "snr": number | null,
+      "hears": [ { "prefix": "a1b2", "snr": number | null } ] }  // strongest first
+  ],
+  "repeaters": [
+    { "prefix": "a1b2", "pubkey": string, "name": string,
+      "lat": number | null, "lon": number | null,
+      "hearsTarget": { "evidence": string, "snr": number | null, "evidenceAt": number | null } | null }
+  ],
+  "links": [ { "a": "a1b2", "b": "c3d4", "evidence": string,
+               "snr": number | null, "evidenceAt": number | null } ]
+}
+```
+
+### POST /api/gateway/telemetry
+
+Turn background telemetry on or off for an owned repeater. `404` while
+telemetry is off.
+
+```jsonc
+// Request
+{ "target": string,       // 64-hex repeater key
+  "observer": string,     // required with on: true
+  "on": boolean,          // may be left out to change only autoSwitch
+  "hop": string,          // optional: 1-4 repeater prefixes, 4 hex each, run together
+  "own": boolean,         // optional: the owner's own route
+  "autoSwitch": boolean } // optional: let the server move to another route
+// Response 202
+{ "id": string }          // poll GET /api/gateway/telemetry/:pubkey?request=<id>
+```
+
+### GET /api/gateway/telemetry/:pubkey
+
+A repeater's background telemetry. Public: anyone gets the readings unless the
+admin or the node list hides the repeater, which then reads as never
+collected. `404` while telemetry is off; `400` for a bad key or request id.
+
+```jsonc
+{
+  "enabled": boolean,
+  "intervalMinutes": number,    // how often it is asked now
+  "backedOff": boolean,         // the back-off interval is in force
+  "schedule": {
+    "turnMinutes": number, "sensorsHours": number, "dailyHours": number,
+    "backoffAfter": number, "backoffHours": number,
+    "observerPerHour": number, "spacingSeconds": number, "tickSeconds": number,
+    "nextAt": number | null     // Unix seconds, an estimate
+  },
+  "lastOkAt": number | null,
+  "series": [ { "name": string, "channel": number,
+                "points": [[1798173715, 4.12]] } ],  // [unixSeconds, value], oldest first, last 7 days
+  "firmware":   { "version": string, "at": number } | null,
+  "neighbours": { "at": number, "total": number,
+                  "list": [ { "prefix": string, "pubkey": string | null, "name": string | null,
+                              "heardAt": number, "snr": number } ] } | null,
+  "clock":      { "offsetSeconds": number, "forwardingOff": boolean, "at": number } | null,
+  "via":        { "id": string, "key": string, "name": string,
+                  "hops": [ { "prefix": string, "pubkey": string, "name": string } ] } | null
+}
+```
+
+An owner of the repeater gets more: `key`, `grant`, `public`, `observer`,
+`enabledAt`, `lastTryAt`, `lastFloodAt`, `pathAt`, `lastError`, `paused`,
+`autoSwitch`, `switchedAt` and `switchedFrom`, and a schedule with
+`unanswered` and `followUps`. With `?request=<id>` (owner only) it adds
+`request: { id, status, reason }`.
+
+### GET /api/gateway/telemetry/:pubkey/series
+
+A repeater's readings over a period, with the same visibility rule. A
+repeater the caller may not see, or one with no readings, is `404`.
+
+| Param   | Type    | Default | Description |
+|---------|---------|---------|-------------|
+| `range` | string  | —       | Required: `24h`, `7d`, `30d`, `90d`, `180d`, `365d` or `all` |
+| `end`   | integer | now     | Unix seconds, the last second of the period; ignored for `all` |
+
+```jsonc
+{
+  "name": string, "range": "30d",
+  "from": number, "to": number,   // Unix seconds, from inclusive, to exclusive
+  "bucketSecs": 21600,            // 0 for 24h and 7d (every reading); 21600 for 30d; 86400 for longer
+  "firstAt": number | null,       // oldest reading kept
+  "retentionDays": number,
+  "truncated": false,             // 24h and 7d only: older readings were left out
+  "restarts": [number],           // times the repeater started a run
+  "series": [
+    { "name": string, "channel": number,
+      "latest": [number, number] | null,  // newest [unixSeconds, value] before to
+      "points":  [[number, number]],      // bucketSecs 0
+      "buckets": [[start, mean, min, max, count]] }  // bucketSecs > 0
+  ]
+}
+```
+
+### GET /api/gateway/telemetry/observer/:key
+
+The repeaters an observer is asked through for background telemetry, for the
+observer page. Public. An unknown key answers an empty list.
+
+```jsonc
+{
+  "repeaters": [
+    { "pubkey": string, "name": string,
+      "lastOkAt": number | null,
+      "hops": [ { "prefix": string, "pubkey": string, "name": string } ],
+      "intervalMinutes": number, "backedOff": boolean,
+      "lastTryAt": number | null, "nextAt": number | null }
+  ],
+  "schedule": { /* as GET /api/gateway/telemetry/:pubkey, without nextAt */ },
+  "lastHour": number              // telemetry requests sent through this observer in the last hour
+}
+```
+
+### GET /api/admin/gateway/telemetry
+
+Admin (`X-API-Key`). The repeaters with background telemetry, and those hidden
+earlier, by name, at most 1000.
+
+```jsonc
+{
+  "canHide": boolean,
+  "nodes": [ { "pubkey": string, "name": string, "enabled": boolean,
+               "lastOkAt": number | null, "hidden": boolean } ],
+  "request": { "id": string, "status": string, "reason": string }  // only with ?request=<id>
+}
+```
+
+### POST /api/admin/gateway/telemetry/:pubkey/visibility
+
+Admin (`X-API-Key`). Hide a repeater's telemetry graphs from the public, or show
+them again. Body `{ "hidden": boolean }`; hiding needs it to be allowed in the
+config (`403` otherwise). Returns `202 { "id": string }`; poll
+`GET /api/admin/gateway/telemetry?request=<id>`.
+
+---
 
 ## WebSocket Messages
 

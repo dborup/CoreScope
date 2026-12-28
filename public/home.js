@@ -120,6 +120,9 @@
   function setLevel(level) { localStorage.setItem(PREF_KEY, level); }
 
   function init(container) {
+    // #1780: the badges' one request starts with the route; the cards
+    // read it when they are drawn.
+    if (window.NodeBadges && getMyNodes().length) window.NodeBadges.load();
     if (!localStorage.getItem(PREF_KEY)) {
       showChooser(container);
     } else {
@@ -568,7 +571,7 @@
   function areaEl(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
-    if (text != null) n.textContent = text;
+    if (text != null) n.textContent = plainName(text); // #1751: names in the area card
     return n;
   }
 
@@ -691,6 +694,17 @@
     entryFor: (sel) => DagiFilter.entryFor(sel),
     findByName: (q, layers) => DagiFilter.findByName(q, layers),
     fetchArea: (code, param) => api(HomeArea.requestPath(code, param), { ttl: AREA_TTL_MS }),
+    // #1326 M5: the area's channels, the Channels page's ?area= request,
+    // only while the client config says the server has suggestions; off,
+    // nothing is requested and the card is as before. The card waits for
+    // it at most HomeArea.CHANNELS_GRACE_MS after the area answer, so a 503
+    // fails at once (the card shows without the list) instead of riding out
+    // the warm-up retries of up to a minute. No list unless the answer says
+    // the meshguide file is loaded (areaGroups).
+    channels: (area) => (window.MC_CHANNEL_SUGGESTIONS === true && window.ChannelSuggestions
+      ? api(ChannelSuggestions.areaPath(area), { ttl: AREA_TTL_MS, retry503: false })
+        .then(ChannelSuggestions.areaGroups)
+      : null),
     links: () => DagiFilter.gapLinks(),
     // The Areas tab's URL check (analytics-dagi-areas.js loads after this
     // file, so it is read at call time).
@@ -792,6 +806,11 @@
     });
   }
 
+  // The channels saved in this browser (channel-decrypt.js), for "Added".
+  function savedChannelNames() {
+    try { return new Set(Object.keys(ChannelDecrypt.getStoredKeys() || {})); } catch { return new Set(); }
+  }
+
   function renderAreaCard(ui, r, gen) {
     const v = r.view;
     const card = ui.card;
@@ -835,19 +854,26 @@
 
     if (v.nearest) card.appendChild(areaEl('p', 'home-area-nearest', v.nearest));
 
-    if (v.repeaters.length) {
+    // #1782: ranked by packets another repeater passed on; before the
+    // first traffic count the box says so instead of a list.
+    if (v.repeaters.length || v.repeatersPending) {
       const box = areaEl('div', 'home-area-repeaters');
-      box.appendChild(areaEl('h4', '', 'Busiest repeaters'));
-      const ol = areaEl('ol', '');
-      v.repeaters.forEach((b) => {
-        const li = areaEl('li', '');
-        const a = areaEl('a', 'home-area-repeater', b.name);
-        a.href = b.href;
-        li.appendChild(a);
-        li.appendChild(areaEl('span', 'home-area-relayed', b.relayed));
-        ol.appendChild(li);
-      });
-      box.appendChild(ol);
+      box.appendChild(areaEl('h4', '', HomeArea.TEXT.busiestTitle));
+      box.appendChild(areaEl('p', 'home-area-repeaters-note', HomeArea.TEXT.busiestNote));
+      if (v.repeaters.length) {
+        const ol = areaEl('ol', '');
+        v.repeaters.forEach((b) => {
+          const li = areaEl('li', '');
+          const a = areaEl('a', 'home-area-repeater', b.name);
+          a.href = b.href;
+          li.appendChild(a);
+          li.appendChild(areaEl('span', 'home-area-relayed', b.count));
+          ol.appendChild(li);
+        });
+        box.appendChild(ol);
+      } else {
+        box.appendChild(areaEl('p', 'home-area-repeaters-note', v.repeatersPending));
+      }
       card.appendChild(box);
     }
 
@@ -873,6 +899,13 @@
       const p = areaEl('p', 'home-area-unpositioned', hidden);
       p.title = DagiFilter.hiddenNotice(v.unpositioned);
       card.appendChild(p);
+    }
+
+    // #1326 M5: the area's channels, with "+ Add" to the Channels page.
+    if (v.channels && window.ChannelSuggestions) {
+      card.appendChild(ChannelSuggestions.buildAreaList(document, Object.assign({
+        titleId: 'homeAreaChannelsTitle', added: savedChannelNames(), formatAgo: timeAgo,
+      }, v.channels)));
     }
 
     const nav = areaEl('nav', 'home-area-links');
@@ -1001,6 +1034,8 @@
       reach: MyMeshReach, geo: GeoDistance,
       // #1303 M5: the completeness meter on owned cards (shared with #1306 M3).
       completeness: window.StationCompleteness || null,
+      // #1780: the repeater badges' line on a card (one request per page load).
+      badges: window.NodeBadges || null,
       tools: typeof window.nodeToolActions === 'function' && typeof window.mountConfigAction === 'function'
         ? { actions: window.nodeToolActions, mount: window.mountConfigAction } : null,
       timeAgo, truncate,
@@ -1116,10 +1151,12 @@
   }
 
   // #772 / #1303 M4: the card's Copy short URL, with the node page's
-  // "Copied!" feedback (text only, the button keeps its icon).
+  // "Copied!" feedback (text only, the button keeps its icon). #1770: the
+  // card's role (data-role, from the summary) picks the /p?node= link as on
+  // the node page; without one it is the plain link.
   function copyShortUrl(key, btn) {
     const text = btn.querySelector('.mnc-short-url-text');
-    window.copyToClipboard(NodeShare.shortURL(location, key), () => {
+    window.copyToClipboard(NodeShare.shortCopyURL(key, btn.getAttribute('data-role')), () => {
       if (!text) return;
       text.textContent = 'Copied!';
       setTimeout(() => { text.textContent = 'Copy short URL'; }, 2000);
@@ -1280,12 +1317,12 @@
     const dialog = document.getElementById('homeObserversDialog');
     if (!dialog) return;
     const cardName = trigger.closest('.my-node-card')?.querySelector('.mnc-name')?.textContent || 'Node';
-    dialog.querySelector('#homeObserversTitle').textContent = `${cardName} · ${heard.direct.length} direct, ${heard.relay.length} via relay`;
+    dialog.querySelector('#homeObserversTitle').textContent = `${plainName(cardName)} · ${heard.direct.length} direct, ${heard.relay.length} via relay`;
     const list = dialog.querySelector('.mnc-dialog-list');
     const fragment = document.createDocumentFragment();
     heard.direct.concat(heard.relay).forEach((observer, i) => {
       const item = document.createElement('li');
-      item.textContent = HeardBy.observerName(observer) + (i >= heard.direct.length ? ' (via relay)' : '');
+      item.textContent = plainName(HeardBy.observerName(observer)) + (i >= heard.direct.length ? ' (via relay)' : '');
       fragment.appendChild(item);
     });
     list.replaceChildren(fragment);
@@ -1501,7 +1538,17 @@
   }
 
   // ==================== HELPERS ====================
-  function escapeHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  // #1751: the shared escapeHtml of app.js, which also drops a name's
+  // direction marks; every call here is element text, nothing is read back.
+  // plainName (stripDirectionMarks, app.js) does the same for textContent.
+  // The bodies below only run without app.js, as in unit tests.
+  function escapeHtml(s) {
+    if (typeof window.escapeHtml === 'function') return window.escapeHtml(s);
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+  function plainName(s) {
+    return typeof window.stripDirectionMarks === 'function' ? window.stripDirectionMarks(s) : String(s);
+  }
   /* #368: one shared implementation, defined and exported by public/roles.js
      (which index.html loads before this file) so the Markdown link
      destinations in miniMarkdown() and the attribute sinks here cannot drift
@@ -1541,5 +1588,8 @@
     return html;
   }
 
+  window._homeEscapeHtmlForTest = escapeHtml;
+  window._homeAreaElForTest = areaEl;
+  window._homeShowObserversForTest = showObservers;
   registerPage('home', { init, destroy });
 })();

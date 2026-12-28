@@ -1315,6 +1315,7 @@ img.brand-logo {
   display: inline-flex; align-items: center; justify-content: center;
 }
 .nav-btn:hover { background: var(--nav-bg2); color: var(--nav-text); }
+#customizeToggle:disabled { opacity: 0.5; cursor: default; }
 
 /* === Theme Toggle Switch === */
 .theme-toggle {
@@ -1846,6 +1847,35 @@ a.obs-relays-name { color: var(--link-color); }
 .obs-relays-retry { margin-top: 8px; min-height: 44px; }
 .obs-relays-retry[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .obs-relays .obs-dn-note { overflow-wrap: anywhere; }
+/* #951 M3: the relay graph (relay-graph.js), drawn on a press. It scrolls in
+ * its own box and never widens the page; existing theme colours only. */
+.obs-relays-graph { margin-top: 12px; min-width: 0; }
+.obs-relays-graph-toggle { min-height: 44px; }
+.obs-relays-graph-body { margin-top: 8px; min-width: 0; }
+/* rtl: the box starts scrolled to its right end, where the observer (or node) is.
+ * Sideways only: a sideways swipe stops at the box's end, but a vertical one
+ * goes on to the page once the box has nothing left to scroll that way (PR
+ * review F1; on a phone the box can fill most of the screen). */
+.obs-relays-graph-box { direction: rtl; max-width: 100%; max-height: 70vh; overflow: auto; overscroll-behavior-x: contain; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); }
+.obs-relays-graph-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.obs-relays-graph-svg { display: block; direction: ltr; }
+.obs-relays-graph-svg text { font-size: 12px; fill: var(--text); }
+.obs-relays-graph-svg text.obs-relays-graph-col { font-size: 11px; fill: var(--text-muted); }
+.obs-relays-graph-edge { fill: none; stroke: var(--accent); stroke-opacity: 0.65; }
+.obs-relays-graph-edge-unknown { stroke: var(--text-muted); stroke-dasharray: 4 3; }
+.obs-relays-graph-arrow { fill: var(--accent); fill-opacity: 0.65; }
+.obs-relays-graph-arrow-unknown { fill: var(--text-muted); }
+.obs-relays-graph-node rect { fill: var(--card-bg); stroke: var(--border); stroke-width: 1; }
+a.obs-relays-graph-node text { fill: var(--link-color); }
+a.obs-relays-graph-node:focus { outline: none; }
+a.obs-relays-graph-node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
+.obs-relays-graph-unknown rect { stroke: var(--text-muted); stroke-dasharray: 4 3; }
+.obs-relays-graph-svg .obs-relays-graph-unknown text { fill: var(--text-muted); }
+.obs-relays-graph-dep rect { stroke: var(--warning); stroke-width: 3; }
+.obs-relays-graph-anchor rect { fill: var(--accent-strong); stroke: var(--accent-strong); }
+.obs-relays-graph-svg .obs-relays-graph-anchor text { fill: var(--text-on-accent); font-weight: 600; }
+.obs-relays-graph-note, .obs-relays-graph-legend { font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
+.obs-relays-graph-links { font-size: 12px; margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 /* #951 M2: the node page's card (node-relays.js), closed until opened. */
 .node-relays-toggle { cursor: pointer; min-height: 44px; padding: 10px 0; box-sizing: border-box; font-weight: 600; font-size: 15px; }
 .node-relays-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -3643,6 +3673,55 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   white-space: nowrap;
 }
 
+/* #1124 M3 — the elevation range and steps under the legend (behind the
+   mc-elevation-raw flag). The two handles are range inputs laid over one
+   track; only their thumbs take pointer events, and each thumb is a 44 px
+   hit area (a 18 px dot drawn inside it), as is the slider row. */
+.mc-elev-legend-range { width: 210px; }
+.mc-elev-range { margin-top: 2px; font-size: 12px; }
+.mc-elev-range-choice { display: flex; align-items: center; gap: 0 6px; }
+.mc-elev-range-choice-name { width: 38px; flex: none; color: var(--text-muted); }
+/* Leaflet's own `.leaflet-control-layers label { display: block }` loads
+   after this file, hence the longer selector. */
+.leaflet-control-layers .mc-elev-range-choice label,
+.mc-elev-range-choice label {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 28px; font-size: 12px; cursor: pointer;
+}
+.mc-elev-range-choice input { margin: 0; }
+/* The layer rows' flex span (#859) would put each choice's text on a line
+   of its own. */
+.leaflet-control-layers-list .mc-elev-range-choice label > span { display: inline; min-height: 0; white-space: nowrap; }
+@media (pointer: coarse) {
+  .leaflet-control-layers .mc-elev-range-choice label { min-height: 32px; }
+}
+.mc-elev-range-slider { position: relative; height: 44px; touch-action: none; }
+.mc-elev-range-track {
+  position: absolute; left: 22px; right: 22px; top: 20px; height: 4px;
+  border-radius: 2px; background: var(--border);
+}
+.mc-elev-range-fill { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 2px; }
+.mc-elev-range-slider input[type="range"] {
+  position: absolute; left: 0; top: 0; width: 100%; height: 44px; margin: 0;
+  background: none; pointer-events: none; touch-action: none;
+  -webkit-appearance: none; appearance: none;
+}
+.mc-elev-range-slider input[type="range"]::-webkit-slider-runnable-track { height: 44px; background: none; border: 0; }
+.mc-elev-range-slider input[type="range"]::-moz-range-track { height: 44px; background: none; border: 0; }
+.mc-elev-range-slider input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; pointer-events: auto; cursor: grab;
+  width: 44px; height: 44px; border: 0; border-radius: 50%;
+  background: radial-gradient(circle, var(--accent) 0 8px, var(--surface-1) 8px 10px, transparent 10.5px);
+}
+.mc-elev-range-slider input[type="range"]::-moz-range-thumb {
+  pointer-events: auto; cursor: grab;
+  width: 44px; height: 44px; border: 0; border-radius: 50%;
+  background: radial-gradient(circle, var(--accent) 0 8px, var(--surface-1) 8px 10px, transparent 10.5px);
+}
+.mc-elev-range-slider input[type="range"]:focus-visible { outline: none; }
+.mc-elev-range-slider input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: inset 0 0 0 2px var(--accent); }
+.mc-elev-range-slider input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: inset 0 0 0 2px var(--accent); }
+.mc-elev-range-value { margin: -6px 0 2px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
 /* #724 M3 — antenna sites: the status line under the overlay toggles and
    the site popup. */
 .mc-masts-status {
@@ -3825,7 +3904,9 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   padding: 12px 16px; border-bottom: 1px solid var(--border);
   background: var(--card-bg); min-height: 48px;
 }
-.node-back-btn { display: flex !important; }
+/* #1792: the button is a flex box (48 px high on touch); its arrow sits in
+   the middle both ways, not at the top. */
+.node-back-btn { display: flex !important; align-items: center; justify-content: center; line-height: 1; }
 .node-full-title { font-weight: 700; font-size: 17px; flex: 1; }
 .node-full-body { flex: 1; overflow-y: auto; padding: 16px; }
 .node-full-card {
@@ -4540,7 +4621,24 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .collision-own-size { font-size: 9px; padding: 1px 4px; vertical-align: 1px; }
 .collision-more-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; font-size: 0.85em; }
 @media (pointer: coarse) {
-  .collision-show-all { min-height: 48px; }
+  .collision-show-all, .one-byte-show-all { min-height: 48px; } /* #1788: Hash Stats "Still on 1-byte" */
+}
+/* #1788 — Hash Stats "Still on 1-byte" on a phone: the Role column is left
+ * out and the role stands small under the name, and the cells may wrap, so
+ * Node, evidence, 1-byte adverts and Last advert fit without a sideways
+ * swipe. */
+.one-byte-role-inline { display: none; }
+@media (max-width: 640px) {
+  /* Not the 480 px floor of #206: it fits, like Busiest Repeaters. */
+  .analytics-table-scroll #oneByteTable { min-width: 0; }
+  #oneByteTable .one-byte-role-col { display: none; }
+  #oneByteTable .one-byte-role-inline { display: table; margin-top: 2px; font-size: 10px; }
+  #oneByteTable th, #oneByteTable td { padding: 8px 4px; white-space: normal; }
+  /* The resizer's inline header widths were measured with Role shown;
+   * here the content sets the widths, and the name takes what is left. */
+  #oneByteTable th { width: auto !important; }
+  #oneByteTable th:nth-child(n+3), #oneByteTable td:nth-child(n+3) { width: 1%; }
+  #oneByteTable .one-byte-name { overflow-wrap: anywhere; }
 }
 /* #716 — "24h"/"1h" became "Relayed 24h"/"Relayed 1h" so the columns say
  * what they count without relying on the group header above them; tighter
@@ -4996,6 +5094,11 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 .dagi-notice[hidden] { display: none; }
 /* #740 M3c: on Analytics the notice lines up with the filters above it. */
 .analytics-header .dagi-notice { padding: 0 0 8px; }
+/* #1711: Packets' load line (partial answer, busy, failed + Try again).
+   The text wraps on a phone instead of scrolling the page sideways. */
+.packets-load-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; overflow-wrap: anywhere; }
+.packets-load-status[hidden] { display: none; }
+.packets-load-status[data-kind="failed"] { color: var(--text); font-size: 13px; }
 @media (max-width: 600px) {
   .dagi-backdrop:not([hidden]) {
     display: block; position: fixed; inset: 0; z-index: var(--z-modal-backdrop); background: var(--shadow);
@@ -5313,6 +5416,8 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   gap: var(--space-sm); margin-bottom: var(--space-sm);
 }
 .compare-page .page-header h2 { font-size: var(--fs-lg); margin: 0; }
+/* #1711: an error text holds the request path (long keys); it wraps. */
+.compare-error { overflow-wrap: anywhere; }
 
 .compare-breadcrumbs {
   font-size: var(--fs-sm);
@@ -6045,6 +6150,51 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   }
 }
 
+/* #1730 — the controls the release walk (#1726) measured under 40 px on a
+   phone. Touch only: a mouse keeps every size. A control whose look should
+   stay gets its area invisibly (a transparent border, padding taken back by
+   a negative margin, or a pad); where the neighbours are closer than that,
+   the area stops at them, and no row of a list gets taller
+   (test-issue-1730-touch-targets-e2e.js). */
+@media (pointer: coarse) {
+  /* Packet detail sheet: a 44 px button that still draws its 32 px circle
+     where it was (6 px transparent border, ring as an inset shadow). */
+  .mobile-sheet-close {
+    top: 0 !important; right: 4px !important;
+    width: var(--tap-target-min) !important; height: var(--tap-target-min) !important;
+    border: 6px solid transparent !important;
+    background-clip: padding-box !important;
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  /* "Show raw bytes": 41 px, and the text and the sheet's height stay. It
+     reaches up into the 12 px gap under the action buttons and down to the
+     bottom nav, which the sheet's end clears by 2 px. */
+  .detail-technical > summary { padding: 16px 0 8px; margin: -10px 0 -2px; }
+  /* "Path symbols": the text keeps its dotted line. The pad reaches up to
+     the top bar (Packets: 35 px between it and the table header) and stops
+     4 px above the first path on a node page. */
+  .path-symbols-legend > summary { position: relative; }
+  .path-symbols-legend > summary::after { content: ""; position: absolute; top: -17px; bottom: -8px; left: -8px; right: 0; }
+  .observers-page .page-header .btn-secondary { min-height: var(--tap-target-min); }
+  /* The taller buttons would push the list down, so on a phone Refresh goes
+     beside "Compare selected" instead of on a line of its own. */
+  @media (max-width: 640px) {
+    .observers-page .page-header { flex-flow: row wrap; align-items: center; justify-content: center; }
+    .observers-page .page-header h2 { flex: 1 0 100%; text-align: center; margin: 0; }
+    .observers-page .page-header .obs-refresh-spacer { display: none; }
+  }
+  /* "N without position" is with .obs-position-stat (#1182's test reads those rules in order). */
+  /* 46 + the group's border = the 48 px time-range select beside it. */
+  .observer-detail-page .compare-with-group select.time-range-select { min-height: 46px; }
+  .hash-byte-btn, #ptCheckBtn, #ptGenBtn, #perfReset, #perfRefresh { min-height: var(--tap-target-min); }
+  /* A node link alone in a table cell takes a tap anywhere in the cell. The
+     rows (36-62 px) stay as they are. No such cell holds another control
+     (the pad would cover it); a descendant :has() guard for that doubled
+     the style time of the Nodes tab, so there is none. */
+  .analytics-page td:has(> a.analytics-link:only-of-type) { position: relative; }
+  .analytics-page td > a.analytics-link:only-of-type::after { content: ""; position: absolute; inset: 0; }
+}
+
 /* #630-5: Analytics tabs — horizontal scroll on small screens */
 @media (max-width: 640px) {
   .analytics-tabs {
@@ -6534,16 +6684,10 @@ body[data-cb-preset="achromat"] {
 }
 .ch-suggest-add:hover, .ch-suggest-add:focus-visible { filter: brightness(1.1); }
 .ch-suggest-added { flex: 0 0 auto; font-size: 12px; font-weight: 600; color: var(--text-muted); padding: 4px 10px; }
-.ch-suggest-more {
-  display: block; width: 100%; min-height: 44px; padding: 8px 10px; cursor: pointer;
-  background: transparent; border: none; border-bottom: 1px solid var(--border);
-  color: var(--link-color); font-size: 13px; font-weight: 600; text-align: left;
-}
 /* Review N3: the check value explained in text, not only in a tooltip. */
 .ch-suggest-note { margin: 0; padding: 6px 10px 8px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
-.ch-section-suggested .ch-suggest-toggle { text-transform: none; font-size: 13px; letter-spacing: 0; }
+.ch-section-suggested .ch-section-header { text-transform: none; font-size: 13px; letter-spacing: 0; }
 @media (max-width: 767px) {
-  .ch-section-suggested .ch-suggest-toggle { min-height: 44px; }
   .ch-suggest-add { min-height: 44px; min-width: 64px; }
 }
 
@@ -7790,9 +7934,80 @@ body.embed .warmup-pills { display: none !important; }
 .reach-swatch-weak { background: var(--reach-weak); }
 .reach-group { margin: 6px 0; padding: 4px 8px 6px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
 .reach-group legend { padding: 0 4px; color: var(--text-muted); }
-.reach-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; align-items: center; gap: 6px; margin: 3px 0; }
-.reach-field-label { overflow-wrap: anywhere; }
-.reach-field-value { min-width: 4.5em; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+/* #1778 — Calculate, below the geometry fields, with its note beside it:
+   wherever the button is in view, on a phone too, so is the note. A
+   44 px target everywhere; aria-disabled keeps it focusable. */
+.reach-calc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 2px; }
+.reach-calc {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 4px 16px;
+  border: 1px solid var(--accent-strong);
+  border-radius: 6px;
+  background: var(--accent-strong);
+  color: var(--text-on-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  flex: none;
+}
+.reach-calc[aria-disabled="true"] { border-color: var(--border); background: var(--card-bg); color: var(--text-muted); cursor: default; }
+.reach-calc:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
+.reach-calc-note { flex: 1 1 10em; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.reach-calc-note[hidden] { display: none; }
+/* #1833 — a row: the label and the value, then the control with its "i"
+   (a 44 px target) beside it, then the help the "i" opens. */
+.reach-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 44px;
+  grid-template-areas: "label value value" "input input help" "text text text";
+  align-items: center;
+  column-gap: 4px;
+  margin: 2px 0 4px;
+}
+.reach-field-label { grid-area: label; overflow-wrap: anywhere; }
+.reach-field-value { grid-area: value; justify-self: end; min-width: 4.5em; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.reach-field > .reach-input { grid-area: input; }
+.reach-help {
+  grid-area: help;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.reach-help-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1;
+}
+.reach-help:hover .reach-help-mark { color: var(--text); }
+.reach-help[aria-expanded="true"] .reach-help-mark { border-color: var(--accent-strong); background: var(--accent-strong); color: var(--text-on-accent); }
+.reach-help:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: -2px; border-radius: 6px; }
+.reach-help-text { grid-area: text; margin: 2px 0 4px; color: var(--text-muted); overflow-wrap: anywhere; }
+.reach-help-text[hidden] { display: none; }
+/* #1833 — Advanced folds out below the simple view; closed it is one
+   44 px line that counts the changed values. */
+.reach-advanced { margin: 6px 0; border-top: 1px solid var(--border); }
+.reach-advanced-summary { min-height: 44px; box-sizing: border-box; padding: 12px 4px; font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
+.reach-advanced-summary:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: -2px; border-radius: 6px; }
+.reach-advanced-count { font-weight: 400; color: var(--accent); }
+.reach-advanced-reset { margin: 4px 0; }
 .reach-input { width: 100%; min-width: 0; min-height: 32px; box-sizing: border-box; }
 .reach-input.is-invalid { outline: 2px solid var(--danger); }
 /* #962 — the environment loss's hint and its reset to the operator's value. */
@@ -7807,8 +8022,8 @@ body.embed .warmup-pills { display: none !important; }
   font: inherit;
   cursor: pointer;
 }
-.reach-env-reset:hover:not(:disabled), .reach-owner-reset:hover:not(:disabled) { background: var(--row-hover); }
-.reach-owner-reset {
+.reach-env-reset:hover:not(:disabled), .reach-owner-reset:hover:not(:disabled), .reach-advanced-reset:hover:not(:disabled) { background: var(--row-hover); }
+.reach-owner-reset, .reach-advanced-reset {
   min-height: 44px;
   padding: 2px 12px;
   border: 1px solid var(--border);
@@ -7818,7 +8033,8 @@ body.embed .warmup-pills { display: none !important; }
   font: inherit;
   cursor: pointer;
 }
-.reach-owner-reset:disabled { opacity: 0.5; cursor: default; }
+.reach-owner-reset:disabled, .reach-advanced-reset:disabled { opacity: 0.5; cursor: default; }
+.reach-advanced-reset:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
 /* #1017 M4 — the owner's station values: marked where they are the
  * starting value, and a per-viewer switch. */
 .reach-field-value.is-owner { color: var(--accent); }
@@ -8712,7 +8928,9 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-title { margin: 0; font-size: 18px; color: var(--text); overflow-wrap: anywhere; }
 .analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
 /* #1042 M3: the area's 7-day Network Digest, a 44 px tap target. */
-.analytics-dagi-digest-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
+/* #1834: and the area's badges (Tools › Badges), beside it. */
+.analytics-dagi-digest-link, .analytics-dagi-badges-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
+.analytics-dagi-digest-link + .analytics-dagi-badges-link { margin-left: 16px; }
 .analytics-dagi-stats { margin-bottom: 12px; }
 .analytics-dagi-sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .analytics-dagi-spark-label { font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); margin-bottom: 4px; }
@@ -8721,6 +8939,7 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-spark-relayed polyline { stroke: var(--role-repeater); }
 .analytics-dagi-spark-axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted); }
 .analytics-dagi-busiest h4 { margin: 0 0 6px; font-size: 14px; color: var(--text); }
+.analytics-dagi-busiest-note { margin: 0 0 6px; font-size: 12px; }
 .analytics-dagi-busiest-list { margin: 0; padding: 0; list-style: none; }
 .analytics-dagi-busiest-list li { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); }
 .analytics-dagi-busiest-rank { min-width: 1.5em; color: var(--text-muted); font-variant-numeric: tabular-nums; }
@@ -8771,6 +8990,18 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-links-node { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; color: var(--link-color); }
 .analytics-dagi-links-status:empty { display: none; }
 .analytics-dagi-links-island { color: var(--text); }
+/* #1036 M3: traffic across the borders (packets beside the links) */
+.analytics-dagi-links-packets { color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.analytics-dagi-links-traffic { margin: 4px 0 8px; padding-left: 16px; color: var(--text); }
+/* Review F4: the busiest repeater's name flows in its sentence. An inline
+ * link with vertical padding (as #1221's) is 44 px tall to hit without
+ * making its line taller, and its ::after is at least 44 px wide. */
+.analytics-dagi-links-busiest .analytics-dagi-links-node { display: inline; position: relative; min-height: 0; min-width: 0; padding-block: max(4px, calc(22px - 0.5em)); }
+.analytics-dagi-links-busiest .analytics-dagi-links-node::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: max(100%, 44px); transform: translateX(-50%); }
+/* Review F3: the filter's buttons share the border lines as 1 px gaps, and
+ * grow to fill a line if they ever wrap, so no empty cell is left. */
+.analytics-dagi-links-filter { margin: 8px 0 4px; gap: 1px; background: var(--border); max-width: 100%; }
+.analytics-dagi-links-filter .analytics-dagi-view { flex: 1 1 auto; min-height: 44px; border-right: 0; }
 /* #1036 M2: what a picked area depends on (the area card) */
 .analytics-dagi-cuts { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
 .analytics-dagi-cuts p { margin: 6px 0; overflow-wrap: anywhere; }
@@ -9241,6 +9472,9 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-position-none { color: var(--obs-position-none); font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; }
 .obs-position-stat { color: var(--obs-position-none); text-decoration: none; font-weight: 600; }
 .obs-position-stat:hover, .obs-position-stat:focus-visible { text-decoration: underline; }
+/* #1730: 41 px to hit on touch; the negative margin keeps the summary's
+   rows as they are (the touch rules of #1730 are near --tap-target-min). */
+@media (pointer: coarse) { .obs-position-stat { padding: 12px 0; margin: -12px 0; } }
 .obs-position-chip {
   display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 2px 10px;
   border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); color: var(--text);
@@ -9416,6 +9650,12 @@ p.scope-check-note { margin: 6px 0 0; }
 .owner-contact { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .owner-note { color: var(--text-muted); font-size: 12px; }
 .owner-claim { color: var(--link-color, var(--accent)); display: inline-flex; align-items: center; min-height: 24px; }
+/* #1792: on the node page the claim line is the top card's last line, under
+   a thin line and quieter than the link colour (--text-muted passes 4.5:1
+   on the card in light and dark); still 44 px high on touch (below). */
+.node-claim-line { margin: 10px 0 0; padding-top: 4px; border-top: 1px solid var(--border); }
+.node-claim-line .owner-claim { color: var(--text-muted); font-size: 12px; text-decoration: underline; }
+.node-claim-line .owner-claim:hover { color: var(--text); }
 /* The compact badge is one empty span whose icon is a CSS mask (the
    sprite's seal-check / user-check paths): no <svg><use> per row, which
    cost ~20 ms per re-render of a 2,000-node list with 1,000 owned nodes. */
@@ -9740,6 +9980,41 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .mhs-table th, .mhs-table td { padding-left: 6px; padding-right: 6px; }
 }
 .mhs-error { color: var(--status-red); font-size: 0.85em; margin: 0 0 8px; }
+/* #1764: the Hygiene view's choices (.req-an-switch from Requests), two
+   headline numbers and a bar per hash size. A bar's track is all messages;
+   the part with a scope is solid, the part without striped, so the two are
+   told apart by more than colour (the text says both shares too). */
+.mhs-lead { margin: 0 0 10px; font-size: 0.9em; max-width: 72ch; }
+.mhs-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0 0 12px; }
+.mhs-headlines { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-width: 640px; margin: 0 0 12px; }
+.mhs-headline { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); }
+.mhs-hl-label { font-size: 13px; color: var(--text-muted); }
+.mhs-hl-value { font-size: 28px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.mhs-hl-coverage { font-size: 12px; color: var(--text-muted); }
+.mhs-hl-compare { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; color: var(--text-muted); }
+.mhs-bars { max-width: 640px; margin: 0 0 8px; }
+.mhs-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 4px; font-size: 13px; }
+.mhs-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.mhs-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; }
+.mhs-swatch-scoped, .mhs-seg-scoped { background: var(--success); }
+.mhs-swatch-unscoped, .mhs-seg-unscoped { background: repeating-linear-gradient(135deg, var(--warning) 0 5px, var(--card-bg) 5px 7px); }
+.mhs-msgs { margin: 0 0 8px; font-size: 13px; color: var(--text-muted); }
+.mhs-bar-row { margin: 0 0 10px; }
+.mhs-bar-text { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin: 0 0 3px; font-size: 13px; }
+.mhs-bar-left { font-weight: 600; font-variant-numeric: tabular-nums; }
+.mhs-bar-right { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.mhs-bar-empty .mhs-bar-left { font-weight: 400; color: var(--text-muted); }
+.mhs-bar { display: flex; height: 14px; overflow: hidden; border-radius: 3px; background: var(--border); }
+.mhs-seg { display: block; height: 100%; }
+.mhs-unknown { margin: 0 0 4px; font-size: 12px; }
+.mhs-fold { margin: 4px 0 0; }
+.mhs-fold > summary { min-height: 44px; padding: 12px 0; box-sizing: border-box; font-weight: 600; cursor: pointer; }
+.mhs-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .mhs-hl-value { font-size: 24px; }
+  /* 44x44 whatever the font: "All" alone is under 44 px wide in a narrow one (review F1). */
+  .mhs-controls .req-an-switch-btn { min-width: 44px; }
+}
 
 /* #1548: Analytics › Requests. A fixed layout that wraps instead of
    scrolling sideways; on a phone the side columns go (data-col wide). */
@@ -9824,3 +10099,113 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .as-toggle { width: 100%; }
 }
 /* /#1645 M2 */
+
+/* #1780: repeater badges (node-badges.js). Colours are theme variables:
+   the label is --text on the light accent tint, which keeps at least
+   4.5:1 in light and dark. Depends looks like the others on purpose. */
+.node-badges-slot[hidden], .mnc-badges[hidden] { display: none; }
+.node-badges { list-style: none; margin: 6px 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.node-badges-item { min-width: 0; }
+.node-badge {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.4;
+  color: var(--text); background: var(--accent-bg); border: 1px solid var(--accent-border);
+  text-decoration: none; overflow-wrap: anywhere;
+}
+.node-badge .ph-icon { flex: none; width: 14px; height: 14px; color: var(--accent-strong); }
+a.node-badge:hover, a.node-badge:focus-visible { border-color: var(--accent); text-decoration: underline; }
+a.node-badge { min-height: 24px; }
+.node-badge-why { font-size: 12px; color: var(--text-muted); margin: 2px 0 0 2px; overflow-wrap: anywhere; }
+/* My Mesh: one line; the full list opens with a tap. When the second pill
+   would be cut, one whole pill and "+N" (node-badges.js fitLine sets
+   is-one). */
+.mnc-badges { margin: 2px 0 4px; min-width: 0; }
+.node-badge-more-narrow { display: none; }
+.node-badges-line > summary.is-one .node-badge-2nd,
+.node-badges-line > summary.is-one .node-badge-more-wide { display: none; }
+.node-badges-line > summary.is-one .node-badge-more-narrow { display: inline; }
+/* The node page under 768 px: the pills wrap under the name, the
+   sentences open with a tap. */
+.node-badges-fold { margin: 6px 0 8px; }
+.node-badges-fold > summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; cursor: pointer; list-style: none; min-height: 24px;
+}
+.node-badges-fold > summary::-webkit-details-marker { display: none; }
+.node-badges-fold > summary .node-badges-caret { width: 14px; height: 14px; color: var(--text-muted); transition: transform 0.15s; }
+.node-badges-fold[open] > summary .node-badges-caret { transform: rotate(180deg); }
+.node-badges-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.node-badges-whys { margin-top: 6px; }
+.node-badge-name { font-size: 12px; color: var(--text); }
+.node-badge-area { display: inline-flex; align-items: center; min-height: 24px; font-size: 12px; color: var(--accent-strong); }
+.node-badges-line > summary {
+  display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; min-width: 0;
+  cursor: pointer; list-style: none; min-height: 24px;
+}
+.node-badges-line > summary::-webkit-details-marker { display: none; }
+.node-badges-line > summary .node-badge { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.node-badges-line > summary .node-badge-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-badge-more { flex: none; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.node-badges-line > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* #1834: Tools › Fun › Badges (badges-page.js). One column of cards on a
+   phone, nothing sideways, 44 px tap targets, colours only from variables.
+   A card is compact: per badge one row (icon, label in bold, one short line
+   with its number), the sentences behind a closed "Why?" fold. "Depend on
+   it" is a responsibility, not a prize: its row and filter get the warning
+   colour (border and icon; the text stays --text). */
+.badges-page { max-width: 1100px; min-width: 0; }
+.badges-header { margin-bottom: 16px; }
+.badges-header h2 { margin: 0 0 8px; }
+.badges-header .help-text { margin: 0; }
+.badges-controls { display: flex; flex-direction: column; gap: 10px; margin: 0 0 4px; }
+.badges-controls[hidden] { display: none; }
+.badges-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.badges-filter {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 12px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer;
+}
+.badges-filter[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); font-weight: 600; }
+.badges-filter:focus-visible, .badges-retry:focus-visible, .badges-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-filter-depends { border-left: 3px solid var(--warning); }
+.badges-filter-count { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.badges-filter-count:empty { display: none; }
+.badges-search {
+  box-sizing: border-box; width: 100%; max-width: 420px; min-height: 44px; padding: 8px 12px; font-size: 16px; font-family: var(--font);
+  border: 1px solid var(--border); border-radius: 6px; background: var(--input-bg); color: var(--text);
+}
+.badges-live { font-size: 13px; margin: 6px 0; min-height: 1.4em; }
+.badges-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 10px; align-items: start; }
+.badges-card { min-width: 0; padding: 8px 12px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); }
+.badges-card[hidden], .badges-none[hidden] { display: none; }
+/* The name sits tight in the card; its link still takes a 44 px tap (the
+   ::before reaches above and below the line). */
+.badges-card-name { margin: 0 0 6px; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }
+.badges-card-name a { position: relative; color: var(--link-color); }
+.badges-card-name a::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+.badges-card-name a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.badges-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding-left: 5px; border-left: 3px solid transparent; }
+.badges-row .ph-icon { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--accent-strong); }
+.badges-row-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.badges-row-label { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.badges-row-num { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.badges-row-depends { border-left-color: var(--warning); }
+.badges-row-depends .ph-icon { color: var(--warning); }
+.badges-why > summary { display: flex; align-items: center; min-height: 44px; font-size: 13px; color: var(--link-color); cursor: pointer; }
+.badges-why > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+.badges-why .node-badges-whys { margin: 0 0 8px; }
+.badges-why .node-badge-area { min-height: 44px; }
+.badges-message { margin: 12px 0; color: var(--text); }
+.badges-retry { min-height: 44px; }
+.badges-how { margin-top: 16px; font-size: 13px; }
+.badges-how > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--link-color); }
+.badges-how > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badges-how-list { margin: 4px 0 0; max-width: 72ch; }
+.badges-how-list dt { font-weight: 600; color: var(--text); margin-top: 8px; }
+.badges-how-list dd { margin: 2px 0 0; color: var(--text-muted); }
+
+/* #1789 Prefix Tool › Near a place: touch targets on a phone. */
+@media (pointer: coarse) {
+  .pt-place .pt-place-input, .pt-place .pt-place-btn { min-height: 44px; }
+  .pt-place .node-filter-option { min-height: 44px; display: flex; align-items: center; }
+  .pt-place .pt-place-how > summary { min-height: 44px; display: flex; align-items: center; }
+}

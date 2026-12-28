@@ -46,7 +46,9 @@
        would read as another host (defence in depth; the server already
        cleans such paths with a 301). #811: /p?node=<key> is a node share
        link and moves on to #/nodes/<key>, carrying the key only when it is
-       a full 64-hex key (lower-cased), else to the #/nodes list. #812:
+       8 to 64 hex characters (lower-cased; #1770: a full key or the #772
+       short link's prefix, which the node page resolves), else to the
+       #/nodes list. #812:
        /p?packet=<hash> is a packet share link and moves on to
        #/packets/<hash>, carrying the hash only when it is exactly 16 hex
        characters (lower-cased), else to the #/packets list. #812 M3: with
@@ -61,9 +63,10 @@
       if (path.indexOf('//') === 0 || !/\/p$/.test(path)) return;
       var src = new URLSearchParams(location.search), next = path.slice(0, -1);
       if (src.has('node')) {
-        // #811: a node link opens the node page; only a full key is carried.
+        // #811: a node link opens the node page; only a full key or (#1770)
+        // a key prefix of at least 8 hex characters is carried.
         var pk = String(src.get('node')).toLowerCase();
-        next += /^[0-9a-f]{64}$/.test(pk) ? '#/nodes/' + pk : '#/nodes';
+        next += /^[0-9a-f]{8,64}$/.test(pk) ? '#/nodes/' + pk : '#/nodes';
       } else if (src.has('packet')) {
         // #812: a packet link opens the packet page; only a full hash is carried.
         var h = String(src.get('packet')).toLowerCase();
@@ -218,7 +221,7 @@
         <div class="nav-fav-dropdown" id="favDropdown"></div>
       </div>
       <button class="nav-btn" id="searchToggle" title="Search (Ctrl+K)" aria-label="Search"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"></use></svg></button>
-      <button class="nav-btn" id="customizeToggle" title="Customize" aria-label="Customize"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-palette"></use></svg></button>
+      <button class="nav-btn" id="customizeToggle" title="Customize" aria-label="Customize" disabled><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-palette"></use></svg></button>
       <label class="theme-toggle" id="darkModeToggle" title="Toggle dark mode">
         <input type="checkbox" id="darkModeCheckbox" role="switch" aria-label="Toggle dark mode">
         <span class="theme-toggle-track" aria-hidden="true">
@@ -254,6 +257,7 @@
   <script src="theme-watch.js?v=__BUST__"></script>
   <script src="heat-gradient.js?v=__BUST__"></script>
   <script src="elevation-raw-layer.js?v=__BUST__"></script>
+  <script src="elevation-range.js?v=__BUST__"></script>
   <script src="map-tile-providers.js?v=__BUST__"></script>
   <script src="masts-layer.js?v=__BUST__"></script>
   <script src="masts-hint.js?v=__BUST__"></script>
@@ -297,6 +301,7 @@
   <script src="my-mesh-view-state.js?v=__BUST__"></script>
   <script src="my-mesh-trends.js?v=__BUST__"></script>
   <script src="station-completeness.js?v=__BUST__"></script>
+  <script src="node-badges.js?v=__BUST__"></script>
   <script src="my-mesh-overview.js?v=__BUST__"></script>
   <script src="my-mesh-list.js?v=__BUST__"></script>
   <script src="my-mesh-reach.js?v=__BUST__"></script>
@@ -309,6 +314,7 @@
   <script src="filter-ux.js?v=__BUST__"></script>
   <script src="hash-color.js?v=__BUST__"></script>
   <script src="prefix-reserved.js?v=__BUST__"></script>
+  <script src="prefix-place.js?v=__BUST__"></script>
   <script src="packet-helpers.js?v=__BUST__"></script>
   <script src="vendor/aes-ecb.js?v=__BUST__"></script>
   <script src="vendor/sha256-hmac.js?v=__BUST__"></script>
@@ -376,10 +382,13 @@
   <script src="mqtt-status-panel.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="observer-role.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="observer-score-check.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
+  <script src="layered-layout.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
+  <script src="relay-graph.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="observer-relays.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="node-relays.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="observer-detail.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="observer-neighbors-tool.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
+  <script src="badges-page.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="hardware.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="station-photos.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="station-photo-lightbox.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
@@ -406,6 +415,9 @@
   <script src="node-telemetry.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="node-telemetry-view.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="telemetry-admin.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
+  <script src="gateway-update-text.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
+  <script src="node-scout-update.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
+  <script src="gateway-update-admin.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="account-owners-admin.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="new-nodes.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="node-changes.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>

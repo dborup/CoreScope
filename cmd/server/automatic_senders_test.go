@@ -405,12 +405,23 @@ func TestAutomaticSendersChannelNameOnlyWhenDecrypted1645(t *testing.T) {
 	if e := asOnly(t, h.snap()); e.ChanName != "" || len(e.Senders) != 0 {
 		t.Fatalf("named from an undecrypted message: %+v", e)
 	}
+	// #1794: a decrypted message with a sender name is keyed on that
+	// sender, so it no longer joins this route entry; the sender's own
+	// entry carries the name once a message of it was decrypted.
 	at = start.Add(11 * 10 * time.Minute)
-	h.pulse("a0011", 0x7f, at, "68CE", asChanDecoded("#weather", "WX-Bot"))
-	h.advance(at.Add(2 * time.Minute))
-	e := asOnly(t, h.snap())
-	if e.ChanName != "#weather" || len(e.Senders) != 1 || e.Senders[0] != (AutomaticSenderName{Name: "WX-Bot", Messages: 1}) {
-		t.Fatalf("after a decrypted message: %+v", e)
+	h.bot("w", 0x7f, at, 10, 10*time.Minute, "68CE", asChanDecoded("#weather", "WX-Bot"))
+	s := h.snap()
+	if len(s.entries) != 2 {
+		t.Fatalf("want the route entry and the sender's entry: %+v", s.entries)
+	}
+	for _, e := range s.entries {
+		if strings.Contains(e.Key, "|org=") {
+			if e.ChanName != "#weather" || len(e.Senders) != 1 || e.Senders[0].Name != "WX-Bot" {
+				t.Fatalf("after decrypted messages: %+v", e)
+			}
+		} else if e.ChanName != "" || len(e.Senders) != 0 {
+			t.Fatalf("the route entry got a name: %+v", e)
+		}
 	}
 }
 
@@ -498,21 +509,23 @@ func TestAutomaticSendersEntryCapRefusesNewWhenAllRunning1645(t *testing.T) {
 func TestAutomaticSendersHostileNames1645(t *testing.T) {
 	h := newASHarness(t, nil)
 	start := asAt(time.Hour)
-	h.bot("a", 0x7f, start, 10, 10*time.Minute, "68CE", "")
 	long := strings.Repeat("W", 150)
 	names := []string{`<img src=x onerror=alert(1)>`, long, `"quoted"&<b>`}
-	for i, n := range names {
-		at := start.Add(time.Duration(10+i) * 10 * time.Minute)
-		h.pulse(fmt.Sprintf("a%04d", 10+i), 0x7f, at, "68CE", asChanDecoded("#bots", n))
-		h.advance(at.Add(time.Minute))
-	}
-	// more distinct names than the per-entry bound
-	for i := 0; i < 40; i++ {
-		at := start.Add(time.Duration(13+i) * 10 * time.Minute)
-		h.pulse(fmt.Sprintf("a%04d", 13+i), 0x7f, at, "68CE", asChanDecoded("#bots", fmt.Sprintf("n%02d", i)))
-		h.advance(at.Add(time.Minute))
-	}
+	// #1794: a decrypted sender name is its own key, so a hostile name gets
+	// its own entry and reaches it intact.
+	h.bot("a", 0x7f, start, 10, 10*time.Minute, "68CE", asChanDecoded("#bots", long))
 	e := asOnly(t, h.snap())
+	if len(e.Senders) != 1 || e.Senders[0].Name != long {
+		t.Fatalf("hostile name: %+v", e.Senders)
+	}
+	// more distinct names than the per-entry bound, fed straight to the
+	// entry (since #1794 decrypted messages of different senders no longer
+	// share a key, but the bound still holds whatever reaches an entry)
+	for i := 0; i < 40; i++ {
+		h.w.applyEvent(asPending{t: e.LastSeen + int64(i), key: e.Key,
+			fx: &asTxFacts{hash: fmt.Sprintf("n%04d", i), decrypted: true, sender: fmt.Sprintf("n%02d", i)}})
+	}
+	e = asOnly(t, h.snap())
 	if len(h.w.byKey[e.Key].senders) > asMaxSenderNames || !e.SendersCut {
 		t.Fatalf("sender names unbounded: %d", len(h.w.byKey[e.Key].senders))
 	}

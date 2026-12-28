@@ -296,7 +296,7 @@ func TestAreaLinksFilteredEdgeSet(t *testing.T) {
 func TestAreaLinksEmpty(t *testing.T) {
 	snap := buildAreaLinks(alInput(t, nil, nil), defaultAreaLinkOpts())
 	raw := string(snap.layers[DagiLandsdel].json)
-	for _, k := range []string{`"pairs":[]`, `"isolated":[]`, `"doubtful":[]`, `"layer":"landsdel"`, `"hours":168`, `"minHeard":5`, `"maxKm":120`, `"roles":["repeater"]`} {
+	for _, k := range []string{`"pairs":[]`, `"isolated":[]`, `"doubtful":[]`, `"layer":"landsdel"`, `"hours":168`, `"minHeard":5`, `"maxKm":120`, `"roles":["repeater","room"]`} {
 		if !strings.Contains(raw, k) {
 			t.Errorf("%s missing in %s", k, raw)
 		}
@@ -319,6 +319,7 @@ func alSeedGraph(edges ...*NeighborEdge) *NeighborGraph {
 func newAreaLinksServer(t *testing.T, cfg *Config) (*Server, *mux.Router) {
 	t.Helper()
 	srv, router := newDagiServer(t, cfg, "memory")
+	srv.store.signalStartupLoadDone() // the traffic walk waits for it (#1782 review F1)
 	srv.neighborGraph.Store(alSeedGraph(
 		&NeighborEdge{NodeA: pkDagi("1"), NodeB: pkDagi("5"), Count: 40}, // Aarhus C – Odense: Østjylland–Fyn, ~85 km
 		&NeighborEdge{NodeA: pkDagi("1"), NodeB: pkDagi("2"), Count: 40}, // Aarhus C – Aarhus N: one kommune

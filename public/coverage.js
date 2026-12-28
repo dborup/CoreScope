@@ -12,8 +12,11 @@
  * and the environment loss (#962) — is applied here, through a 256-entry
  * lookup table built from CSS variables, so moving those sliders
  * recolours the same pixels without a request. Heights, radius and the
- * model (Bullington or delta-Bullington, #941 M2) change the loss and
- * ask again.
+ * model (Bullington or delta-Bullington, #941 M2) change the loss, so they
+ * ask again, but only when the viewer presses Calculate or Enter in a
+ * field (#1778): new predictions are rate limited per client and run one
+ * at a time on the server, so a change is never sent by itself. A point,
+ * a node or a link still asks at once.
  *
  * #941 M2 — nodes in reach: the response lists the repeaters and rooms
  * inside the radius with their predicted path loss. The panel counts them
@@ -72,7 +75,7 @@
   // terrain model does not include. map.coverage.environmentLossDb sets it
   // (cmd/server's coverageEnvLossDefaultDb is the same 25 dB).
   var DEFAULT_ENV_LOSS_DB = 25;
-  var DEFAULT_RADIO = { txPowerDbm: 22, antennaGainDbi: 3, rxGainDbi: 3, lossDb: 0, sensitivityDbm: -130,
+  var DEFAULT_RADIO = { txPowerDbm: 22, antennaGainDbi: 3, rxGainDbi: 3, lossDb: 0, sensitivityDbm: -125,
     environmentLossDb: DEFAULT_ENV_LOSS_DB };
 
   // #968 M3 — the viewer's default environment loss: the customizer's
@@ -101,11 +104,29 @@
 
   // The margin classes of M0 §3.5 (owner decision 7), in dB, best first.
   // Their colours are the CSS variables; the customizer gets them in M4.
+  // #1833: words says what the class means for a link, beside its range.
   var CLASSES = [
-    { id: 'good', min: 10, label: 'Good', range: '≥ 10 dB', cssVar: '--reach-good' },
-    { id: 'marginal', min: 3, label: 'Marginal', range: '3–10 dB', cssVar: '--reach-marginal' },
-    { id: 'weak', min: 0, label: 'Weak', range: '0–3 dB', cssVar: '--reach-weak' }
+    { id: 'good', min: 10, label: 'Good', words: 'should work well', range: '≥ 10 dB', cssVar: '--reach-good' },
+    { id: 'marginal', min: 3, label: 'Marginal', words: 'may drop out at times', range: '3–10 dB', cssVar: '--reach-marginal' },
+    { id: 'weak', min: 0, label: 'Weak', words: 'may only work now and then', range: '0–3 dB', cssVar: '--reach-weak' }
   ];
+  // #1833 — the panel shows the antenna height, the radius and Calculate;
+  // these fields fold out under Advanced (counted in this order; the panel
+  // shows the instant budget first, then the receiver and the model).
+  var ADVANCED_FIELDS = ['rx', 'model', 'power', 'txGain', 'rxGain', 'loss', 'sens', 'env'];
+  // Each field's "i": one or two short sentences in plain English.
+  var HELP = {
+    tx: 'How high the radio\'s antenna is above the ground. Higher usually reaches further.',
+    radius: 'How far from the radio the reach is calculated. A larger radius takes longer.',
+    rx: 'How high the other radio\'s antenna is above the ground, for example 2 m for a radio held in the hand.',
+    model: 'How the loss over hills and other terrain is calculated. Delta-Bullington is the newer, recommended method.',
+    power: 'How strong a signal the radio sends, as set on the radio.',
+    txGain: 'How much the radio\'s antenna adds to the signal, from its data sheet. A simple whip antenna is about 2 to 3 dBi.',
+    rxGain: 'How much the other radio\'s antenna adds to the signal. A simple whip antenna is about 2 to 3 dBi.',
+    loss: 'What the cable and plugs between the radio and its antenna take from the signal. A short cable is close to 0 dB.',
+    sens: 'How weak a signal the receiver can still hear. -125 dBm suits most places. With a lot of radio noise, try -120.',
+    env: 'What houses, trees and other things on the way take from the signal.'
+  };
   // #1017 M4 — the directional antenna's horizontal pattern, A(φ) =
   // −min(12·(φ/θ3dB)², Am) dB relative to boresight, and the beamwidth a
   // yagi or panel without a stated one is modelled with. Operator constants
@@ -118,7 +139,6 @@
   // Bearing bins of a directional raster: 0.5° each.
   var BIN_COUNT = 720;
   var OWNER_KEY = 'mc-reach-owner';
-  var REQUEST_DEBOUNCE_MS = 500;
   var HASH_DEBOUNCE_MS = 250;
   var OPACITY_KEY = 'mc-reach-opacity';
   var DEFAULT_OPACITY = 0.6;
@@ -239,6 +259,33 @@
     return ENDPOINT + '?' + q;
   }
 
+  function numOrNull(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+
+  /* changedSince (#1778): whether st asks the server something other than
+   * calc, the last good result: {st, the state it was asked with;
+   * resolved, the server's tx, rx and radius (resolvedOf)}. A value set
+   * back to the calculated one is no change, and so is a value equal to
+   * the one the server resolved for a field calc left to it. A field st
+   * leaves to the server that calc did not is a change. True without a
+   * result. */
+  function changedSince(st, calc, defModel) {
+    if (!st || !st.at) return false;
+    if (!calc || !calc.st || !calc.st.at) return true;
+    var c = calc.st, r = calc.resolved || {};
+    if (atString(st.at) !== atString(c.at) || (st.model || defModel || '') !== (c.model || defModel || '')) return true;
+    return REQUEST_FIELDS.some(function (f) {
+      var a = numOrNull(st[f]), b = numOrNull(c[f]);
+      if (b === null) return a !== null && a !== numOrNull(r[f]);
+      return a !== b;
+    });
+  }
+
+  /* resolvedOf is a response's tx, rx and radius, for changedSince. */
+  function resolvedOf(params) {
+    var p = params || {};
+    return { tx: p.txHeightM, rx: p.rxHeightM, radius: p.radiusKm };
+  }
+
   /* sameGeometry: two states ask the server the same question. */
   function sameGeometry(a, b) {
     return !!(a && b && a.at && b.at) && atString(a.at) === atString(b.at) && (a.model || '') === (b.model || '')
@@ -282,6 +329,27 @@
       out[f] = st && typeof st[f] === 'number' ? st[f] : r;
     });
     return out;
+  }
+
+  /* startValues (#1833) are the advanced values a panel starts with: the
+   * operator's receiver height, the default model and the budget of radio
+   * (the operator's, the viewer's environment loss, the owner's values
+   * when they are used: create's radio()). */
+  function startValues(cfg, model, radio) {
+    var out = budgetValues(null, radio);
+    out.rx = cfg && finiteNum(cfg.rxHeightM) ? cfg.rxHeightM : null;
+    out.model = model;
+    return out;
+  }
+
+  /* advancedChanged (#1833) lists the advanced fields whose value in st
+   * differs from start, in ADVANCED_FIELDS order. A value set back to its
+   * start is no change. */
+  function advancedChanged(st, start) {
+    return ADVANCED_FIELDS.filter(function (f) {
+      if (f === 'model') return !!(st && st.model) && st.model !== start.model;
+      return !!st && typeof st[f] === 'number' && st[f] !== start[f];
+    });
   }
 
   /* marginClass is the class of a margin in dB; a boundary belongs to the
@@ -849,7 +917,13 @@
     var fetchFn = opts.fetchFn || (global.fetch ? global.fetch.bind(global) : null);
     var state = null, armed = false, panel = null, ui = {}, btn = null, hint = null;
     var overlay = null, canvas = null, centreDot = null, raster = null, meta = null, data = null;
-    var generation = 0, aborter = null, requestTimer = null, hashTimer = null, fitPending = false;
+    var generation = 0, aborter = null, hashTimer = null, fitPending = false;
+    // #1778: calc is the last good result ({st, resolved}, changedSince;
+    // data and status, the body and status line it was shown with),
+    // running the state of the request on its way, badFields the request
+    // fields whose text is not a value, retryUntil the end of a refusal's
+    // Retry-After (Date.now ms; 0 for none) and retryTimer its countdown.
+    var calc = null, running = null, badFields = {}, retryUntil = 0, retryTimer = null;
     var opacity = DEFAULT_OPACITY;
     try {
       var saved = Number(storage() && storage().getItem(OPACITY_KEY));
@@ -923,25 +997,51 @@
 
     // ── Panel ──
 
-    function field(parent, f, label, unit, kind, testid) {
-      var row = el('label', 'reach-field');
-      row.appendChild(el('span', 'reach-field-label', label));
-      var input = el('input', 'reach-input');
-      var b = BOUNDS[f];
-      input.type = kind;
-      input.min = String(f === 'radius' ? 1 : b[0]);
-      input.max = String(f === 'radius' ? (cfg.maxRadiusKm || b[1]) : b[1]);
-      input.step = kind === 'range' ? '1' : '0.5';
-      input.setAttribute('data-testid', testid);
-      input.setAttribute('aria-label', label + (unit ? ' (' + unit + ')' : ''));
-      row.appendChild(input);
+    /* field adds a row: the label, the value, the control (kind: number,
+     * range or select) and its "i" (#1833: a button that shows help, the
+     * field's HELP text, under the row). f names it in ui. */
+    function field(parent, f, label, unit, kind, testid, help) {
+      var row = el('div', 'reach-field');
+      var lab = el('label', 'reach-field-label', label);
+      lab.setAttribute('for', testid);
+      row.appendChild(lab);
+      var tip = el('button', 'reach-help');
+      tip.type = 'button';
+      tip.setAttribute('data-testid', testid + '-help');
+      tip.setAttribute('aria-label', 'About ' + label);
+      tip.setAttribute('aria-expanded', 'false');
+      tip.setAttribute('aria-controls', testid + '-help-text');
+      tip.appendChild(el('span', 'reach-help-mark', 'i')).setAttribute('aria-hidden', 'true');
       var out = el('span', 'reach-field-value');
       out.setAttribute('data-testid', testid + '-value');
       row.appendChild(out);
+      var input = el(kind === 'select' ? 'select' : 'input', 'reach-input');
+      if (kind !== 'select') {
+        var b = BOUNDS[f];
+        input.type = kind;
+        input.min = String(f === 'radius' ? 1 : b[0]);
+        input.max = String(f === 'radius' ? (cfg.maxRadiusKm || b[1]) : b[1]);
+        input.step = kind === 'range' ? '1' : '0.5';
+      }
+      input.setAttribute('id', testid);
+      input.setAttribute('data-testid', testid);
+      input.setAttribute('aria-label', label + (unit ? ' (' + unit + ')' : ''));
+      row.appendChild(input);
+      row.appendChild(tip); // after the control: the tab order follows the row
+      var text = el('p', 'reach-help-text', help);
+      text.setAttribute('id', testid + '-help-text');
+      text.setAttribute('data-testid', testid + '-help-text');
+      text.hidden = true;
+      row.appendChild(text);
+      tip.addEventListener('click', function () {
+        text.hidden = !text.hidden;
+        tip.setAttribute('aria-expanded', text.hidden ? 'false' : 'true');
+      });
       parent.appendChild(row);
       ui[f] = input;
       ui[f + 'Out'] = out;
       ui[f + 'Unit'] = unit;
+      ui[f + 'Label'] = label;
       return input;
     }
 
@@ -976,7 +1076,7 @@
         var sw = el('span', 'reach-swatch reach-swatch-' + c.id);
         sw.setAttribute('aria-hidden', 'true');
         row.appendChild(sw);
-        row.appendChild(el('span', 'reach-legend-label', c.label + ' ' + c.range));
+        row.appendChild(el('span', 'reach-legend-label', c.label + ' — ' + c.words + ' (' + c.range + ')'));
         var pct = el('span', 'reach-legend-pct');
         pct.setAttribute('data-testid', 'reach-share-' + c.id);
         row.appendChild(pct);
@@ -987,15 +1087,33 @@
       buildNodeSection();
 
       var geo = el('fieldset', 'reach-group');
-      geo.appendChild(el('legend', null, 'Geometry — recomputes'));
-      field(geo, 'tx', 'Antenna height', 'm', 'number', 'reach-tx');
-      field(geo, 'rx', 'Receiver height', 'm', 'number', 'reach-rx');
-      field(geo, 'radius', 'Radius', 'km', 'number', 'reach-radius');
-      REQUEST_FIELDS.forEach(function (f) { ui[f].addEventListener('input', onGeometryInput); });
-      var mrow = el('label', 'reach-field');
-      mrow.appendChild(el('span', 'reach-field-label', 'Model'));
-      ui.modelSelect = el('select', 'reach-input reach-model-select');
-      ui.modelSelect.setAttribute('data-testid', 'reach-model-select');
+      ui.geoLegend = el('legend', null, 'Geometry');
+      geo.appendChild(ui.geoLegend);
+      // #1833: the simple view, antenna height, radius and Calculate; the
+      // other fields fold out under Advanced below.
+      field(geo, 'tx', 'Antenna height', 'm', 'number', 'reach-tx', HELP.tx);
+      field(geo, 'radius', 'Radius', 'km', 'number', 'reach-radius', HELP.radius);
+      ui.adv = el('details', 'reach-advanced');
+      ui.adv.setAttribute('data-testid', 'reach-advanced');
+      ui.adv.open = false; // closed, also for a link with its own values
+      ui.advSummary = el('summary', 'reach-advanced-summary', 'Advanced');
+      ui.advSummary.setAttribute('data-testid', 'reach-advanced-summary');
+      ui.advCount = el('span', 'reach-advanced-count');
+      ui.advCount.setAttribute('data-testid', 'reach-advanced-count');
+      ui.advSummary.appendChild(ui.advCount);
+      ui.adv.appendChild(ui.advSummary);
+      var advGeo = el('fieldset', 'reach-group');
+      ui.advGeoLegend = el('legend', null, 'Receiver and model');
+      advGeo.appendChild(ui.advGeoLegend);
+      field(advGeo, 'rx', 'Receiver height', 'm', 'number', 'reach-rx', HELP.rx);
+      REQUEST_FIELDS.forEach(function (f) {
+        ui[f].addEventListener('input', onGeometryInput);
+        ui[f].addEventListener('keydown', onGeometryKey);
+        ui[f].setAttribute('enterkeyhint', 'go'); // a phone's keyboard shows Go; Enter calculates
+      });
+      // modelSelect, not model: ui.model is the model's description line.
+      field(advGeo, 'modelSelect', 'Model', '', 'select', 'reach-model-select', HELP.model);
+      ui.modelSelect.classList.add('reach-model-select');
       ui.modelSelect.setAttribute('aria-label', 'Propagation model');
       offeredModels().forEach(function (m) {
         var o = el('option', null, MODELS[m]);
@@ -1003,21 +1121,32 @@
         ui.modelSelect.appendChild(o);
       });
       ui.modelSelect.addEventListener('change', onModelChange);
-      mrow.appendChild(ui.modelSelect);
-      geo.appendChild(mrow);
       ui.freqUsed = el('p', 'reach-freq-used');
       ui.freqUsed.setAttribute('data-testid', 'reach-freq-used');
       geo.appendChild(ui.freqUsed);
+      // #1778: the button and, beside it, why it is off or what it would do.
+      var crow = el('div', 'reach-calc-row');
+      ui.calc = el('button', 'reach-calc', 'Calculate');
+      ui.calc.type = 'button';
+      ui.calc.setAttribute('data-testid', 'reach-calculate');
+      ui.calc.setAttribute('aria-describedby', 'reach-calc-note');
+      ui.calc.addEventListener('click', onCalculate);
+      crow.appendChild(ui.calc);
+      ui.calcNote = el('p', 'reach-calc-note');
+      ui.calcNote.setAttribute('id', 'reach-calc-note');
+      ui.calcNote.setAttribute('data-testid', 'reach-calc-note');
+      crow.appendChild(ui.calcNote);
+      geo.appendChild(crow);
       panel.appendChild(geo);
 
       var bud = el('fieldset', 'reach-group');
       bud.appendChild(el('legend', null, 'Link budget — instant'));
-      field(bud, 'power', 'TX power', 'dBm', 'range', 'reach-power');
-      field(bud, 'txGain', 'TX antenna gain', 'dBi', 'range', 'reach-txgain');
-      field(bud, 'rxGain', 'RX antenna gain', 'dBi', 'range', 'reach-rxgain');
-      field(bud, 'loss', 'Cable loss', 'dB', 'range', 'reach-loss');
-      field(bud, 'sens', 'Sensitivity', 'dBm', 'range', 'reach-sens');
-      field(bud, 'env', 'Environment loss', 'dB', 'range', 'reach-env');
+      field(bud, 'power', 'TX power', 'dBm', 'range', 'reach-power', HELP.power);
+      field(bud, 'txGain', 'TX antenna gain', 'dBi', 'range', 'reach-txgain', HELP.txGain);
+      field(bud, 'rxGain', 'RX antenna gain', 'dBi', 'range', 'reach-rxgain', HELP.rxGain);
+      field(bud, 'loss', 'Cable loss', 'dB', 'range', 'reach-loss', HELP.loss);
+      field(bud, 'sens', 'Sensitivity', 'dBm', 'range', 'reach-sens', HELP.sens);
+      field(bud, 'env', 'Environment loss', 'dB', 'range', 'reach-env', HELP.env);
       var envHint = el('p', 'reach-field-hint', 'Buildings, trees and other clutter the terrain model does not include. ');
       envHint.setAttribute('data-testid', 'reach-env-hint');
       ui.envReset = el('button', 'reach-env-reset', 'Reset');
@@ -1029,6 +1158,7 @@
       BUDGET_FIELDS.forEach(function (f) { ui[f].addEventListener('input', onBudgetInput); });
       BUDGET_FIELDS.forEach(function (f) { guardRangeTouch(ui[f], f); });
       // #1017 M4: the owner's station, shown only when the response has one.
+      // #1833: outside Advanced, so a phone sees whose values are in use.
       ui.owner = el('div', 'reach-owner');
       ui.owner.setAttribute('data-testid', 'reach-owner');
       ui.owner.hidden = true;
@@ -1048,11 +1178,20 @@
       ui.direction = el('p', 'reach-field-hint');
       ui.direction.setAttribute('data-testid', 'reach-direction');
       ui.owner.appendChild(ui.direction);
-      bud.appendChild(ui.owner);
+      panel.appendChild(ui.owner);
       ui.budget = el('p', 'reach-budget');
       ui.budget.setAttribute('data-testid', 'reach-budget');
       bud.appendChild(ui.budget);
-      panel.appendChild(bud);
+      // The instant budget first; the receiver and the model need Calculate.
+      ui.adv.appendChild(bud);
+      ui.adv.appendChild(advGeo);
+      // #1833: one button back to the values the panel starts with.
+      ui.advReset = el('button', 'reach-advanced-reset', 'Reset advanced settings');
+      ui.advReset.type = 'button';
+      ui.advReset.setAttribute('data-testid', 'reach-advanced-reset');
+      ui.advReset.addEventListener('click', onAdvancedReset);
+      ui.adv.appendChild(ui.advReset);
+      panel.appendChild(ui.adv);
 
       var op = el('label', 'reach-field');
       op.appendChild(el('span', 'reach-field-label', 'Opacity'));
@@ -1097,7 +1236,8 @@
       if (!state || !Object.prototype.hasOwnProperty.call(MODELS, v)) return;
       if (v === defaultModel()) delete state.model; else state.model = v;
       writeHash();
-      scheduleRequest();
+      syncAdvanced();
+      syncCalc();
     }
 
     /* The nodes-in-reach section: class chips that open the list, a note,
@@ -1230,10 +1370,18 @@
       if (!panel || !state) return;
       var p = data && data.params;
       var resolved = { tx: p && p.txHeightM, rx: p && p.rxHeightM, radius: p && p.radiusKm };
-      if (!p) resolved = { tx: null, rx: cfg.rxHeightM, radius: cfg.radiusKm };
+      var before = { tx: null, rx: cfg.rxHeightM, radius: cfg.radiusKm };
+      if (!p) resolved = before;
+      // A result asked with a value the state now leaves to the server (the
+      // advanced reset, #1833) resolved that value, not the server's own.
+      var asked = calc && calc.data === data ? calc.st : null;
       REQUEST_FIELDS.forEach(function (f) {
-        var v = typeof state[f] === 'number' ? state[f] : resolved[f];
-        if (global.document.activeElement !== ui[f]) ui[f].value = v === null || v === undefined ? '' : String(v);
+        var v = typeof state[f] === 'number' ? state[f]
+          : asked && typeof asked[f] === 'number' ? before[f] : resolved[f];
+        if (global.document.activeElement === ui[f]) return;
+        ui[f].value = v === null || v === undefined ? '' : String(v);
+        delete badFields[f];
+        ui[f].classList.toggle('is-invalid', false);
       });
       ui.freqUsed.textContent = p && typeof p.freqMHz === 'number'
         ? 'Frequency ' + fmt(p.freqMHz, 3) + ' MHz' + (p.freqSource ? ' (' + p.freqSource + ')' : '')
@@ -1263,6 +1411,85 @@
         + (SETTINGS.resolve(viewer()).environmentLossDb !== null ? 'your default, ' : 'the server default, ')
         + fmt(r.environmentLossDb, 0) + ' dB');
       if (ui.modelSelect && global.document.activeElement !== ui.modelSelect) ui.modelSelect.value = state.model || defaultModel();
+      syncAdvanced();
+      syncCalc();
+    }
+
+    // ── Calculate (#1778) ──
+
+    var NOT_CALCULATED = 'Settings changed, not calculated yet.';
+
+    function retryLeft() {
+      var ms = retryUntil - Date.now();
+      return ms > 0 ? Math.ceil(ms / 1000) : 0;
+    }
+
+    function badList() { return REQUEST_FIELDS.filter(function (f) { return badFields[f]; }); }
+
+    /* canCalculate: something to calculate, nothing running or waiting,
+     * and every field a value. A failed attempt never becomes calc, so its
+     * values still differ from it. */
+    function canCalculate() {
+      return !!state && !running && !retryLeft() && !badList().length && changedSince(state, calc, defaultModel());
+    }
+
+    function setText(e, text) { if (e.textContent !== text) e.textContent = text; }
+
+    /* syncCalc shows the button and its note. The countdown is the
+     * button's text only: the live status region is never written by it. */
+    function syncCalc() {
+      if (!ui.calc) return;
+      var left = retryLeft(), bad = badList();
+      setText(ui.calc, running ? 'Calculating…' : left ? 'Calculate in ' + left + ' s' : 'Calculate');
+      ui.calc.setAttribute('aria-disabled', canCalculate() ? 'false' : 'true');
+      var note = '';
+      if (bad.length) {
+        note = bad.map(function (f) {
+          return ui[f + 'Label'] + ': enter a number from ' + ui[f].min + ' to ' + ui[f].max + ' ' + ui[f + 'Unit'] + '.';
+        }).join(' ');
+      } else if (state && (running ? changedSince(state, { st: running }, defaultModel())
+        : raster && changedSince(state, calc, defaultModel()))) {
+        note = NOT_CALCULATED;
+      }
+      setText(ui.calcNote, note);
+      ui.calcNote.hidden = !note;
+      // On a phone the button is below the keyboard while a field is typed
+      // in, so the group's own heading says it too.
+      setText(ui.geoLegend, note === NOT_CALCULATED ? 'Geometry (not calculated yet)' : 'Geometry');
+      setText(ui.advGeoLegend, note === NOT_CALCULATED ? 'Receiver and model (not calculated yet)' : 'Receiver and model');
+    }
+
+    function onCalculate() {
+      if (canCalculate()) request();
+    }
+
+    /* Enter in a number field is the button; never a submit. */
+    function onGeometryKey(e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      onCalculate();
+    }
+
+    function stopRetryWait() {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+      retryUntil = 0;
+    }
+
+    /* startRetryWait counts a refusal's Retry-After down in the button,
+     * on each whole second left, then makes it active. No retry by itself. */
+    function startRetryWait(seconds) {
+      stopRetryWait();
+      retryUntil = Date.now() + seconds * 1000;
+      tickRetry();
+    }
+
+    function tickRetry() {
+      retryTimer = null;
+      var ms = retryUntil - Date.now();
+      if (ms <= 0) retryUntil = 0;
+      syncCalc();
+      if (ms > 0) retryTimer = setTimeout(tickRetry, ms % 1000 || 1000);
     }
 
     function syncCentre() {
@@ -1404,18 +1631,25 @@
       if (!state || !fetchFn) return;
       var gen = ++generation;
       if (aborter) try { aborter.abort(); } catch (_) { /* gone */ }
+      stopRetryWait();
+      running = Object.assign({}, state);
       aborter = typeof global.AbortController === 'function' ? new global.AbortController() : null;
       var signal = aborter ? aborter.signal : undefined;
       setStatus('Predicting the reach… a cold area can take up to half a minute.');
       panel && panel.classList.add('is-busy');
+      syncCalc();
       fetchFn(requestURL(state), { signal: signal, credentials: 'same-origin' }).then(function (resp) {
         if (gen !== generation) return null;
         return resp.json().catch(function () { return null; }).then(function (body) {
           if (gen !== generation) return null;
           if (!resp.ok) {
             var retry = resp.headers && resp.headers.get ? resp.headers.get('Retry-After') : null;
-            throw { shown: refusal(resp.status, body, retry, cfg) };
+            var wait = Number(retry);
+            throw { shown: refusal(resp.status, body, retry, cfg),
+              retry: (resp.status === 429 || resp.status === 503) && isFinite(wait) && wait > 0 ? Math.ceil(wait) : 0 };
           }
+          // An answer that is not JSON must not leave the button running.
+          if (!body) throw { shown: 'The prediction failed.' };
           return body;
         });
       }).then(function (body) {
@@ -1435,8 +1669,11 @@
           if (bytes.length !== r.width * r.height) throw { shown: 'The prediction failed.' };
           data = body;
           raster = bytes;
+          var covered = r.coveredPct < 100 ? 'Terrain data covers ' + Math.round(r.coveredPct) + ' % of the area.' : '';
+          calc = { st: running, resolved: resolvedOf(body.params), data: body, status: covered };
+          running = null;
           meta = { width: r.width, height: r.height, bounds: r.bounds, lossBaseDb: r.lossBaseDb, lossStepDb: r.lossStepDb, noData: r.noData };
-          setStatus(r.coveredPct < 100 ? 'Terrain data covers ' + Math.round(r.coveredPct) + ' % of the area.' : '');
+          setStatus(covered);
           panel && panel.classList.remove('is-busy');
           fillNodeList();
           draw();
@@ -1448,14 +1685,11 @@
       }).catch(function (e) {
         if (gen !== generation) return;
         if (e && e.name === 'AbortError') return;
+        running = null;
         panel && panel.classList.remove('is-busy');
         setStatus(e && e.shown ? e.shown : 'The prediction failed: network error.', true);
+        if (e && e.retry) startRetryWait(e.retry); else syncCalc();
       });
-    }
-
-    function scheduleRequest() {
-      clearTimeout(requestTimer);
-      requestTimer = setTimeout(request, REQUEST_DEBOUNCE_MS);
     }
 
     function writeHash() {
@@ -1485,11 +1719,15 @@
       var f = REQUEST_FIELDS.filter(function (k) { return ui[k] === e.target; })[0];
       var v = boundedNumber(f, e.target.value);
       if (f === 'radius' && v !== null && cfg.maxRadiusKm && v > cfg.maxRadiusKm) v = null;
-      e.target.classList.toggle('is-invalid', v === null && e.target.value !== '');
-      if (v === null) return;
-      state[f] = v;
-      writeHash();
-      scheduleRequest();
+      // #1778: an empty field is not a value either; Calculate is off.
+      e.target.classList.toggle('is-invalid', v === null);
+      if (v === null) badFields[f] = true; else delete badFields[f];
+      if (v !== null) {
+        state[f] = v;
+        writeHash();
+      }
+      syncAdvanced();
+      syncCalc();
     }
 
     /* guardRangeTouch keeps a vertical scroll from moving a slider (#1093
@@ -1566,6 +1804,26 @@
       budgetChanged();
     }
 
+    /* onAdvancedReset (#1833) returns every advanced field to the value
+     * the panel starts with: the link drops them. The receiver height and
+     * the model change the question, so Calculate asks it; nothing is sent. */
+    function onAdvancedReset() {
+      if (!state) return;
+      ADVANCED_FIELDS.forEach(function (f) { delete state[f]; });
+      delete badFields.rx;
+      budgetChanged();
+    }
+
+    /* syncAdvanced (#1833): the summary counts the changed advanced values,
+     * which the reset is for. */
+    function syncAdvanced() {
+      if (!ui.adv || !state) return;
+      var n = advancedChanged(state, startValues(cfg, defaultModel(), radio())).length;
+      ui.advCount.textContent = n ? ' · ' + n + ' changed' : '';
+      // A receiver height that is not a value is one the reset clears too.
+      ui.advReset.disabled = !n && !badFields.rx;
+    }
+
     function budgetChanged() {
       syncInputs();
       syncCentre();
@@ -1584,28 +1842,55 @@
       if (!st || !st.at) return;
       if (opts.onOpen) opts.onOpen();
       buildPanel();
-      var same = sameGeometry(state, st);
+      // On the map already: the last good result asked the same question.
+      // On its way: the request running asks it (#1778: never sent twice).
+      var shown = !!raster && !changedSince(st, calc, defaultModel());
+      var onItsWay = !shown && !!running && !changedSince(st, { st: running }, defaultModel());
       state = Object.assign({}, st);
       fitPending = !!(o && o.fit);
       panel.hidden = false;
-      if (!same) { data = null; fillNodeList(); }
+      if (shown) {
+        // A failed open of another reach may have dropped its body or left
+        // its error: the shown result comes back whole, and an answer for
+        // another reach still on its way is no longer wanted.
+        if (running) dropRunning();
+        if (data !== calc.data) { data = calc.data; fillNodeList(); }
+        setStatus(calc.status);
+      } else if (!onItsWay) {
+        data = null;
+        fillNodeList();
+      }
       syncInputs();
       syncCentre();
       writeHash();
-      if (same && raster) { recolor(); return; }
+      if (shown) { syncModel(); syncCredit(); recolor(); return; }
+      if (onItsWay) return;
       request();
+    }
+
+    /* dropRunning stops waiting for the request on its way. */
+    function dropRunning() {
+      generation++;
+      if (aborter) try { aborter.abort(); } catch (_) { /* gone */ }
+      running = null;
+      panel && panel.classList.remove('is-busy');
     }
 
     function closePanel() {
       generation++;
       if (aborter) try { aborter.abort(); } catch (_) { /* gone */ }
-      clearTimeout(requestTimer);
+      running = null;
+      calc = null;
+      badFields = {};
+      stopRetryWait();
       disarm();
       clearLayer();
       state = null;
       data = null;
       fillNodeList();
       if (panel) panel.hidden = true;
+      // #1833: Advanced's open state lasts only while the panel is open.
+      if (ui.adv) ui.adv.open = false;
       writeHash();
     }
 
@@ -1656,12 +1941,17 @@
     SETTINGS: SETTINGS,
     isDecimal: isDecimal,
     CLASSES: CLASSES,
+    ADVANCED_FIELDS: ADVANCED_FIELDS,
+    HELP: HELP,
+    startValues: startValues,
+    advancedChanged: advancedChanged,
     parseState: parseState,
     invalidLink: invalidLink,
     serializeState: serializeState,
     withReachParams: withReachParams,
     requestURL: requestURL,
     sameGeometry: sameGeometry,
+    changedSince: changedSince,
     MODELS: MODELS,
     LIST_FILTERS: LIST_FILTERS,
     nodeHref: nodeHref,

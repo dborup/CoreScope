@@ -141,6 +141,14 @@ const pathOf = (u) => new URL(u).pathname;
     }
     throw new Error('Tab never reached ' + sel + '; focus is on ' + await focused(page));
   }
+  // openRow (#1762): the account's settings are rows that open; Tab to
+  // the row's summary and press Enter, as a keyboard user does.
+  async function openRow(page, key) {
+    if (await page.evaluate((k) => document.querySelector('[data-testid="account-row-' + k + '"]').open, key)) return;
+    await tabTo(page, '[data-testid="account-row-' + key + '-toggle"]');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((k) => document.querySelector('[data-testid="account-row-' + k + '"]').open, key);
+  }
   async function focused(page) {
     return page.evaluate(() => {
       const a = document.activeElement;
@@ -215,7 +223,7 @@ const pathOf = (u) => new URL(u).pathname;
 
     await step(`${size}: the account's dates read "${DATE}"`, async () => {
       const t = await page.evaluate(() => ({
-        since: document.querySelector('[data-testid="account-signed-in"] > p').textContent,
+        since: document.querySelector('[data-testid="account-signed-in"] .acct-who').textContent, // #1762: beside Sign out
         ids: [...document.querySelectorAll('.acct-id-meta')].map((e) => e.textContent),
       }));
       assert(t.since.includes('since ' + DATE), 'signed in since: ' + t.since);
@@ -224,6 +232,7 @@ const pathOf = (u) => new URL(u).pathname;
     });
 
     await step(`${size}: add a passkey → focus on its outcome line (a live region); its dates read "${DATE}"`, async () => {
+      await openRow(page, 'signin'); // #1762: passkeys sit in the Sign-in row
       await tabTo(page, '[data-testid="account-passkey-name"]');
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.type('Test laptop');
@@ -236,6 +245,7 @@ const pathOf = (u) => new URL(u).pathname;
     });
 
     await step(`${size}: Sign out everywhere and Delete account: confirm next to the row, focus on Keep, Escape/Keep return focus`, async () => {
+      await openRow(page, 'security'); // #1762: both sit in the Security row
       await keepOrEscape(page, 'account-sign-out-all', 'Escape', 'row', 'Sign out everywhere');
       await keepOrEscape(page, 'account-delete', 'Enter', 'row', 'Delete account'); // Enter on the focused Keep
     });
@@ -271,7 +281,8 @@ const pathOf = (u) => new URL(u).pathname;
     const { ctx, rec } = await newCtx({ width: 1280, height: 800 });
     rec.signedIn = true;
     const page = await ctx.newPage();
-    await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
+    // #1762: the companions sit in the Sign-in row; its link opens it.
+    await page.goto(BASE + '/#/account?tab=signin', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="account-companion-remove"]', { timeout: 15000 });
     await keepOrEscape(page, 'account-companion-remove', 'Escape', '[data-testid="account-companion"]', 'Remove companion');
     await ctx.close();

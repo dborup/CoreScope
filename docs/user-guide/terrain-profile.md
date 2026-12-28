@@ -100,7 +100,7 @@ Under the two ends:
 
 The next line shows the radio frequency used, the earth-curvature factor k, and the widest radius of the Fresnel zone. The frequency says where it comes from, for example "MeshCore firmware default" or "operator configuration".
 
-When the site can work out a link budget, a last line gives the path loss and the margin each way, for example "Path loss 118 dB · margin A→B +12 dB, B→A +9 dB".
+When the site can work out a link budget, a last line gives the path loss and the margin each way, for example "Path loss 118 dB · margin A→B +12 dB, B→A +9 dB (sensitivity −125 dBm, 25 dB environment loss)". The default receiver sensitivity is the same as for Predicted reach. It gives 5 dB less predicted margin in each direction than the former −130 dBm default, without changing the path loss or terrain verdict. If the operator sets `radio.sensitivityDbm`, the profile uses that value instead.
 
 ## Copy, fold and close
 

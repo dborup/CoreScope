@@ -447,6 +447,7 @@ test('panel: the bearing bins are built once per raster — never on a slider mo
   assert.strictEqual(h.tool.binBuildsForTests(), 1, 'bins rebuilt on a budget change');
   // A new raster (a geometry change) builds them again, once.
   h.slide('reach-radius', 6);
+  h.q('reach-calculate').fire('click'); // #1778: a geometry change waits for Calculate
   await h.settle();
   h.slide('reach-power', 20);
   assert.strictEqual(h.tool.binBuildsForTests(), 2);

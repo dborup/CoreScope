@@ -21,8 +21,12 @@
   'use strict';
 
   /* Local escaper for the chart's SVG string sinks. One definition only —
-   * test-xss-escape-sinks.js lifts it and would refuse a second. */
-  function esc(s) { return s == null ? '' : String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+   * test-xss-escape-sinks.js lifts it and would refuse a second.
+   * #1751: it hands off to the shared escapeHtml of app.js, which also drops
+   * a name's direction marks (esc(s, true) keeps them); the rest of the line
+   * only runs without app.js. It stays on one line with the signature esc(s)
+   * because that test lifts it by that shape. */
+  function esc(s) { if (typeof window !== 'undefined' && typeof window.escapeHtml === 'function') return window.escapeHtml(s, arguments[1] === true); return s == null ? '' : String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 
   /* #765 — the chart footer's CC BY 4.0 credit comes from the server's dhm
    * block (cmd/server/dhm_proxy.go, from internal/dhm): no credit string is

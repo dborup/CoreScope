@@ -41,6 +41,9 @@ func newPhotoCardEnv(t *testing.T, mod func(*antennaclaim.Config)) *photoCardEnv
 	t.Helper()
 	env := &photoCardEnv{claim789Env: photosEnv(t, mod)}
 	env.srv.cfg.Share.Nodes.Enabled = true
+	// Isolate photo recovery from the short lifetime of pending badges.
+	off := false
+	env.srv.cfg.NodeBadges = &NodeBadgesConfig{Enabled: &off}
 	env.ns = &nodeShareEnv{srv: env.srv, now: nsNow}
 	env.ns.build(t)
 	c := env.ns.c

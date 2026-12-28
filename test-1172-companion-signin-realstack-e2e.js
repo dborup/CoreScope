@@ -176,6 +176,8 @@ async function main() {
       // names it, the ingestor moves it, and its row says so.
       await waitFor('the companion\'s sign-in touch applied', () =>
         sql(`SELECT COALESCE(last_login_at, 0) FROM account_identities WHERE pubkey = '${owner.pk}'`) !== '0', 30000);
+      // #1762: the companions sit in the Sign-in row; its link opens it.
+      await page.goto(base + '/#/account?tab=signin', { waitUntil: 'domcontentloaded' });
       await page.reload({ waitUntil: 'domcontentloaded' });
       const row = page.locator('[data-testid="account-companion"]').first();
       await row.waitFor();

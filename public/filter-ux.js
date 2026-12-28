@@ -238,7 +238,11 @@
     if (html != null) el.innerHTML = html;
     return el;
   }
-  function _esc(s) {
+  // #1751: the shared escapeHtml of app.js, which also drops a name's
+  // direction marks; exact=true keeps them for a value that is read back.
+  // The body below only runs without app.js, as in unit tests.
+  function _esc(s, exact) {
+    if (typeof window !== 'undefined' && typeof window.escapeHtml === 'function') return window.escapeHtml(s, exact === true);
     return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
@@ -522,7 +526,7 @@
       var list = SavedFilters.list();
       var rows = list.map(function(f, i) {
         var del = f.builtin ? '' :
-          '<button type="button" class="fux-saved-del" data-name="' + _esc(f.name) + '" title="Delete"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>';
+          '<button type="button" class="fux-saved-del" data-name="' + _esc(f.name, true) + '" title="Delete"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>';
         return '<div class="fux-saved-item" data-idx="' + i + '">' +
           '<span class="fux-saved-name">' + _esc(f.name) + '</span>' +
           '<span class="fux-saved-expr fux-mono">' + _esc(f.expr) + '</span>' +

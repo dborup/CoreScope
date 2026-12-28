@@ -59,7 +59,7 @@ function routed(pk, hours) {
     anchor: { kind: 'node', id: pk, name: 'Routed' },
     window: { hours, since: new Date(Date.now() - hours * 3600e3).toISOString(), max_hours: 168, max_packets: 2000 },
     totals: { packets: 812, observations: 9100, flood_observations: 8900, direct_observations: 200, direct_packets: 0, zero_hop_packets: 12,
-      hops: 22000, unresolved_hops: 880, one_byte_packets: 0, withheld_hops: 1, withheld_dependency: false, truncated: false },
+      hops: 22000, unresolved_hops: 880, one_byte_packets: 0, withheld_hops: 1, withheld_dependency: false, truncated: false, skipped_copies: 1234 },
     rules: { dependency_min_sole_share: 0.2, dependency_min_packets: 50, dependency_min_sender_areas: 2, min_edge_count: 3 },
     nodes, edges: [],
   };
@@ -153,6 +153,7 @@ const relaysAsked = (page, list) => page.on('request', r => {
     assert.ok(s.text.includes('Only way out (all copies went on through it)'), s.text);
     assert.ok(s.text.includes('In the last 7 d, 52% of packets went on only through DK_5550_R01_BIRKENDE. If it goes down, other routes may or may not take over.'), s.text);
     assert.ok(s.text.includes('1 hop withheld.'), s.text);
+    assert.ok(s.text.includes('1,234 copies on which this node could not be named (another route, or a hash it shares) are left out.'), s.text); // #1719
     assert.ok(s.text.includes(HOSTILE), 'hostile name kept as text');
     assert.equal(await page.evaluate(() => window.__pwn951n), undefined, 'hostile name ran');
     // The deep-link scroll holds the card in view while the page fills in.
@@ -250,6 +251,7 @@ const relaysAsked = (page, list) => page.on('request', r => {
           rows: rows.length,
         };
       });
+      assert.ok((await page.locator('#node-relays').innerText()).includes('1,234 copies on which this node could not be named (another route, or a hash it shares) are left out.'), 'the skipped-copies note (#1719)');
       assert.equal(r.rows, 10);
       assert.equal(r.outside, 0, 'rows outside the screen');
       assert(r.cardLeft >= 0 && r.cardRight <= 375 + 0.5 && r.cardOverflow <= 0, 'card wider than the screen: ' + JSON.stringify(r));

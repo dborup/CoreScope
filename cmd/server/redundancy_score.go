@@ -183,12 +183,33 @@ type cutPieces struct {
 	comp  []int32   // node id → component
 	comps []cutRun  // component → its run of order
 	sep   [][]int32 // node id → the DFS children whose subtree its removal cuts off
+	// counted[i] is how many of order[:i] count (countOnly); nil: all do.
+	counted []int32
 }
+
+// countOnly makes every size, and so the largest component and the piece
+// that stays, count only the nodes in accepts; cutOff visits only those. The
+// other nodes still connect. O(V).
+func (cp *cutPieces) countOnly(in func(u int32) bool) {
+	cp.counted = make([]int32, len(cp.order)+1)
+	for i, u := range cp.order {
+		cp.counted[i+1] = cp.counted[i] + int32(btoi(in(u)))
+	}
+}
+
+// count is how many nodes of order[start:end] count.
+func (cp *cutPieces) count(start, end int32) int32 {
+	if cp.counted == nil {
+		return end - start
+	}
+	return cp.counted[end] - cp.counted[start]
+}
+
+// own is 1 when v itself counts, else 0.
+func (cp *cutPieces) own(v int32) int32 { return cp.count(cp.pos[v], cp.pos[v]+1) }
 
 // cutRun is a half-open range [start, end) of cutPieces.order.
 type cutRun struct{ start, end int32 }
-
-func (r cutRun) len() int32 { return r.end - r.start }
 
 // computeCutPieces is the articulation structure of the graph newCutGraph
 // made (adj sorted, no self-loops, no parallel edges).
@@ -243,7 +264,7 @@ func computeCutPieces(keys []string, adj [][]int32) *cutPieces {
 	return cp
 }
 
-func (cp *cutPieces) compSize(c int32) int32 { return cp.comps[c].len() }
+func (cp *cutPieces) compSize(c int32) int32 { return cp.count(cp.comps[c].start, cp.comps[c].end) }
 
 // largestComp is the component with the most nodes; ties: the one holding
 // the lowest id (components start at their lowest id, in id order).
@@ -257,7 +278,7 @@ func (cp *cutPieces) largestComp() int32 {
 	return best
 }
 
-// isCut reports whether removing v splits its component.
+// isCut reports whether removing v splits its component (every node counted).
 func (cp *cutPieces) isCut(v int32) bool {
 	pieces, rest := cp.pieceSizes(v)
 	return len(pieces)+btoi(rest > 0) > 1
@@ -281,10 +302,10 @@ func btoi(b bool) int {
 // rest of its component (0 when nothing is left: v is a DFS root, alone).
 func (cp *cutPieces) pieceSizes(v int32) (pieces []int32, rest int32) {
 	pieces = make([]int32, len(cp.sep[v]))
-	rest = cp.compSize(cp.comp[v]) - 1
+	rest = cp.compSize(cp.comp[v]) - cp.own(v)
 	for i, c := range cp.sep[v] {
-		pieces[i] = cp.size[c]
-		rest -= cp.size[c]
+		pieces[i] = cp.count(cp.pos[c], cp.pos[c]+cp.size[c])
+		rest -= pieces[i]
 	}
 	return pieces, rest
 }
@@ -346,15 +367,24 @@ func (cp *cutPieces) eachRest(v int32, visit func(int32)) {
 func (cp *cutPieces) cutOffCount(v int32) int {
 	k := cp.keep(v)
 	pieces, rest := cp.pieceSizes(v)
-	if k < 0 {
-		return int(cp.compSize(cp.comp[v]) - 1 - rest)
+	stays := rest
+	if k >= 0 {
+		stays = pieces[k]
 	}
-	return int(cp.compSize(cp.comp[v]) - 1 - pieces[k])
+	return int(cp.compSize(cp.comp[v]) - cp.own(v) - stays)
 }
 
 // cutOff visits every node v's removal cuts off from the piece that stays.
 // O(the nodes visited, or the component for the rare tie).
 func (cp *cutPieces) cutOff(v int32, visit func(int32)) {
+	if cp.counted != nil {
+		all := visit
+		visit = func(u int32) {
+			if cp.own(u) == 1 {
+				all(u)
+			}
+		}
+	}
 	k := cp.keep(v)
 	for i, c := range cp.sep[v] {
 		if i == k {

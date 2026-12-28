@@ -128,7 +128,7 @@ func TestCoverage941M2_NodesInReachOrderAndCounts(t *testing.T) {
 			"3": {"West far, tall", "repeater", 11, 25, "operator-node"},
 			"2": {"Behind the ridge", "repeater", 8, 10, "role-default"},
 		}
-		budget := 22 + 3 + 3 - 0 + 130.0
+		budget := 22 + 3 + 3 - 0 + 125.0
 		var counts CoverageReachCounts
 		spec := dhm.CoverageSpec{Center: dhm.LatLon{Lat: reachLat, Lon: reachLon}, RadiusM: 12000, ResolutionM: res,
 			TxHeightM: 10, FreqMHz: dhm.FirmwareFreqMHz, K: dhm.DefaultKFactor, Model: dhm.PathModel(model)}
@@ -738,11 +738,11 @@ func TestCoverage941M2_OpenAPIReach(t *testing.T) {
 }
 
 // TestCoverage941M2_CountsPerClass: the counts are the listed nodes'
-// classes at the operator's link budget, one per class here (158 dB:
+// classes at the operator's link budget, one per class here (153 dB:
 // margins 18, 8, 2 and −2 dB), boundaries to the better class.
 func TestCoverage941M2_CountsPerClass(t *testing.T) {
 	env := newCoverageEnv(t, newFakeElevation(t, flatElev(3)), CoverageConfig{}, nil, nil)
-	losses := []float64{140, 150, 156, 160, 148, 155, 158}
+	losses := []float64{135, 145, 151, 155, 143, 150, 153}
 	meta := &coverageReachMeta{}
 	for i, l := range losses {
 		pk := fmt.Sprintf("%064x", i+1)
@@ -751,8 +751,8 @@ func TestCoverage941M2_CountsPerClass(t *testing.T) {
 	}
 	env.srv.store.InvalidateNodeCache()
 	r := env.srv.coverageReachView(context.Background(), env.c, meta)
-	// 148 is exactly 10 dB (good), 155 exactly 3 (marginal), 158 exactly 0 (weak).
-	if want := (CoverageReachCounts{Good: 2, Marginal: 2, Weak: 2, None: 1}); r.Counts != want || r.BudgetDb != 158 || len(r.Nodes) != 7 {
+	// 143 is exactly 10 dB (good), 150 exactly 3 (marginal), 153 exactly 0 (weak).
+	if want := (CoverageReachCounts{Good: 2, Marginal: 2, Weak: 2, None: 1}); r.Counts != want || r.BudgetDb != 153 || len(r.Nodes) != 7 {
 		t.Fatalf("counts %+v at %v dB, want %+v", r.Counts, r.BudgetDb, want)
 	}
 }

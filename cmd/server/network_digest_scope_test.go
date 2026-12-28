@@ -364,8 +364,8 @@ var digestTimestamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
 
 // digestNoSectionsJSON is the M2 sections (#1042) of a digest in which
 // nothing went quiet or missing and nothing was relayed: lists are [], not
-// null.
-const digestNoSectionsJSON = `,"goneQuiet":{"nodes":[],"repeaters":0,"rooms":0,"companions":0,"sensors":0},"missingObservers":{"observers":[],"count":0,"missingBefore":0,"gapList":"#/analytics?tab=dagi-areas\u0026gap=observer"},"busiestRepeaters":{"windowFrom":"<ts>","windowTo":"<ts>","partialWindow":false,"repeaters":[]}`
+// null. No traffic walk ran, so the busiest list is pending (#1782).
+const digestNoSectionsJSON = `,"goneQuiet":{"nodes":[],"repeaters":0,"rooms":0,"companions":0,"sensors":0},"missingObservers":{"observers":[],"count":0,"missingBefore":0,"gapList":"#/analytics?tab=dagi-areas\u0026gap=observer"},"busiestRepeaters":{"windowFrom":"<ts>","windowTo":"<ts>","partialWindow":false,"repeaters":[],"pending":true}`
 
 // Without DAGI params the response is byte for byte what it was before
 // #1042 (timestamps aside, which move with the clock), plus M2's sections.

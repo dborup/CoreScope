@@ -7,8 +7,8 @@
  *   (b) /map?packet=<hash>&obs=<id> (multi-path CHAN fixture) — route
  *       overlay sidebar collapse button renders Phosphor caret.
  *   (c) /packets — replay button renders Phosphor play sprite (no ▶ char).
- *   (d) /analytics — distance map-jump buttons render ph-map-trifold and
- *       the Network Overview chevron renders a sprite.
+ *   (d) /analytics — the Distance tab's "View path" buttons render ph-path
+ *       and the Network Overview chevron renders a sprite.
  *   (e) /area-map standalone — clear/undo buttons render sprites.
  *   (f) NO .notdef anywhere — every <use> resolves to a defined symbol id.
  *
@@ -137,7 +137,7 @@ async function main() {
   if (packets.pageSprites < 5) fail(`(c) /packets: only ${packets.pageSprites} sprite refs (expected ≥5)`);
   else pass(`(c) /packets: ${packets.pageSprites} sprite refs on page`);
 
-  // (d) /analytics — Network Overview chevron + distance map-jump buttons
+  // (d) /analytics — Network Overview chevron (the Distance tab follows)
   await gotoSpa(page, '/analytics?tab=prefix-tool');
   await page.waitForTimeout(1500);
   const analytics = await page.evaluate(() => {
@@ -159,18 +159,28 @@ async function main() {
   if (analytics.pageSprites < 10) fail(`(d) /analytics: only ${analytics.pageSprites} sprite refs`);
   else pass(`(d) /analytics: ${analytics.pageSprites} sprite refs on page`);
 
-  // Also check distance tab if reachable
+  // Distance tab: the old map-jump buttons (.dist-map-hop/.dist-map-path)
+  // are gone; each hop and path row with a packet hash now has a "View
+  // path" button (.dist-view-path, test-analytics-distance-view-path.js).
+  // The fixture has such rows, so a missing button fails (#1735: the old
+  // selector matched nothing and only warned).
   await gotoSpa(page, '/analytics?tab=distance');
-  await page.waitForTimeout(2000);
-  const dist = await page.evaluate(() => {
-    const btn = document.querySelector('.dist-map-hop, .dist-map-path');
-    return {
-      mapBtnSprites: btn ? btn.querySelectorAll('svg.ph-icon use').length : null,
-    };
-  });
-  if (dist.mapBtnSprites === 0) fail('(d) /analytics distance: map-jump button missing sprite');
-  else if (dist.mapBtnSprites > 0) pass('(d) /analytics distance: map-jump button has sprite');
-  else console.warn('  ⚠ (d) /analytics distance: no map-jump button rendered (empty dataset)');
+  const distBtn = await page.waitForSelector('.dist-view-path', { timeout: 20000 }).catch(() => null);
+  if (!distBtn) {
+    fail('(d) /analytics distance: no "View path" button rendered');
+  } else {
+    const dist = await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('.dist-view-path'));
+      return {
+        count: btns.length,
+        withSprite: btns.filter(b => b.querySelector('svg.ph-icon use[href$="#ph-path"]')).length,
+        text: btns.map(b => b.textContent).join(''),
+      };
+    });
+    if (dist.withSprite !== dist.count) fail(`(d) /analytics distance: ${dist.count - dist.withSprite} of ${dist.count} "View path" buttons lack the ph-path sprite`);
+    else pass(`(d) /analytics distance: all ${dist.count} "View path" buttons have the ph-path sprite`);
+    if (M4_FORBIDDEN_RE.test(dist.text)) fail('(d) /analytics distance: a "View path" button has an emoji/symbol char');
+  }
 
   // (e) /area-map (standalone HTML)
   await page.goto(`${BASE}/area-map.html`, { waitUntil: 'domcontentloaded' });

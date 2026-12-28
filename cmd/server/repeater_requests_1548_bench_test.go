@@ -15,7 +15,7 @@ import (
 // "all" gives every pair one, 512 an hour over the 128 hours before the
 // requests. rate is listRequestersFromPerDay: at 0 every pair can name.
 func req1548Full(b *testing.B, rate float64, logins string) (*Server, http.Handler) {
-	s, h := requestServer(b, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 7, rate}})
+	s, h := requestServer(b, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 7, rate, 0}})
 	requestProof1335(s.store, eh1282Now.Add(-8*24*time.Hour))
 	for i := range 2000 {
 		requestNode(b, s.db, eh1282SynthID(i), "node", "repeater")

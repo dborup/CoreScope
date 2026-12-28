@@ -42,9 +42,12 @@ type nodeAnalyticsHistory struct {
 
 	// evictedQueryFrom is evictedFrom as packet queries need it (#1533):
 	// the same, except that a transmission whose FirstSeen does not parse
-	// counts by its newest observation (+1 ns), the time SQLite's
-	// since/until select it by, and one without any leaves it alone,
-	// rather than moving it to the moment of eviction (#1653).
+	// counts by its newest observation (+1 ns), and one without any leaves
+	// it alone, rather than moving it to the moment of eviction (#1653).
+	// SQLite selects such a row by a string compare of first_seen (#1692);
+	// a "YYYY-MM-DD HH:MM:SS" first_seen sorts before every RFC3339 time
+	// of its own day, so the newest observation is a later edge than it
+	// needs.
 	evictedQueryFrom time.Time
 }
 

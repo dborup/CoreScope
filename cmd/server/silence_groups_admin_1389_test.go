@@ -30,7 +30,7 @@ const stSchema = `
 CREATE TABLE silence_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, state TEXT NOT NULL,
 	opened_at INTEGER NOT NULL, since INTEGER NOT NULL, ended_at INTEGER, end_reason TEXT, repeaters INTEGER NOT NULL,
 	sites INTEGER NOT NULL DEFAULT 0, still_heard INTEGER NOT NULL DEFAULT 0, spread_sec INTEGER NOT NULL DEFAULT 0,
-	verdict TEXT NOT NULL DEFAULT '', verdict_at INTEGER);
+	verdict TEXT NOT NULL DEFAULT '', verdict_at INTEGER, explanation TEXT);
 CREATE TABLE silence_group_nodes (group_id INTEGER NOT NULL, kind TEXT NOT NULL, public_key TEXT NOT NULL,
 	name TEXT NOT NULL DEFAULT '', lat REAL NOT NULL, lon REAL NOT NULL, last_heard INTEGER NOT NULL,
 	normal_gap_sec INTEGER NOT NULL, PRIMARY KEY (group_id, public_key)) WITHOUT ROWID;
@@ -97,10 +97,13 @@ func (f *stServerFix) seed() {
 	set.Enabled = true
 	b, _ := json.Marshal(set)
 	f.exec(`INSERT INTO silence_trial_status VALUES (1, ?, ?, 326, 4, 0, 0, ?)`, ms(-3*time.Hour), ms(time.Hour), string(b))
-	f.exec(`INSERT INTO silence_groups (kind, state, opened_at, since, ended_at, end_reason, repeaters, sites, still_heard, spread_sec, verdict, verdict_at)
-		VALUES ('network-wide', 'ended', ?, ?, ?, 'cleared', 90, 0, 236, 0, 'false-alarm', ?)`, ms(-2*time.Hour), ms(-2*time.Hour), ms(-time.Hour), ms(-30*time.Minute))
-	f.exec(`INSERT INTO silence_groups (kind, state, opened_at, since, repeaters, sites, still_heard, spread_sec)
-		VALUES ('group', 'open', ?, ?, 3, 2, 1, 240)`, ms(46*time.Minute), ms(0))
+	// M2: the explanation the ingestor found when it logged each entry.
+	f.exec(`INSERT INTO silence_groups (kind, state, opened_at, since, ended_at, end_reason, repeaters, sites, still_heard, spread_sec, verdict, verdict_at, explanation)
+		VALUES ('network-wide', 'ended', ?, ?, ?, 'cleared', 90, 0, 236, 0, 'false-alarm', ?, ?)`, ms(-2*time.Hour), ms(-2*time.Hour), ms(-time.Hour), ms(-30*time.Minute),
+		`{"reasons":["network-wide"],"nearbyObservers":0}`)
+	f.exec(`INSERT INTO silence_groups (kind, state, opened_at, since, repeaters, sites, still_heard, spread_sec, explanation)
+		VALUES ('group', 'open', ?, ?, 3, 2, 1, 240, ?)`, ms(46*time.Minute), ms(0),
+		fmt.Sprintf(`{"reasons":[],"quietObservers":[{"observer":"obs-north","lastPacketAt":%d,"near":true,"onlyMembers":2}],"quietOnlyMembers":2,"cannotTell":true,"nearbyObservers":1}`, ms(5*time.Minute)))
 	for _, n := range []struct {
 		kind, pk, name string
 		lat, lon       float64
@@ -334,7 +337,9 @@ func TestSilenceGroupsLeaveNoPublicTrace1389(t *testing.T) {
 
 // stMentionsTrial reports whether low (lower case) names the trial log.
 func stMentionsTrial(low string) bool {
-	for _, s := range []string{"silence-group", "silencegroup", "silence_group", "silence-trial", "silencetrial", "silence_trial"} {
+	for _, s := range []string{"silence-group", "silencegroup", "silence_group", "silence-trial", "silencetrial", "silence_trial",
+		// M2: the explanations' words and keys.
+		"observer-quiet", "thin-coverage", "one-packet", "cannottell", "quietobservers", "quietonlymembers", "nearbyobservers"} {
 		if strings.Contains(low, s) {
 			return true
 		}
@@ -385,12 +390,24 @@ func TestSilenceGroupsAdminTrafficIsNotInPerf1389(t *testing.T) {
 // earlier trial left its tables, its verdict queue and a stats file whose
 // writer_perf holds the trial's component (an older ingestor build wrote
 // it). The test walks the router: every GET route without path variables
-// under a diagnostic prefix is asked, so a diagnostic endpoint added later
-// is covered without editing the list.
+// is asked without a key, so an endpoint added later is covered without
+// editing the list. M2 (#1389) widened the walk from the diagnostic
+// prefixes to every such route, with the entries' explanations (reasons,
+// quiet observers) in the log; the diagnostic ones must also answer
+// without a 500.
 func TestSilenceTrialLeavesNoTraceOnPublicDiagnostics1389(t *testing.T) {
 	prefixes := []string{"/api/perf", "/api/health", "/api/stats", "/api/config", "/api/mqtt", "/api/spec", "/api/docs"}
 	mustWalk := []string{"/api/perf", "/api/perf/io", "/api/perf/sqlite", "/api/perf/write-sources", "/api/perf/ws-clients",
-		"/api/healthz", "/api/health", "/api/stats", "/api/mqtt/status", "/api/config/client", "/api/config/cache", "/api/spec"}
+		"/api/healthz", "/api/health", "/api/stats", "/api/mqtt/status", "/api/config/client", "/api/config/cache", "/api/spec",
+		"/api/nodes", "/api/observers", "/api/packets", "/api/analytics/stations", "/api/moments"}
+	diagnostic := func(p string) bool {
+		for _, pre := range prefixes {
+			if strings.HasPrefix(p, pre) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, enabled := range []bool{true, false} {
 		f := newSTServerFix(t, enabled, true)
 		f.seed()
@@ -424,12 +441,7 @@ func TestSilenceTrialLeavesNoTraceOnPublicDiagnostics1389(t *testing.T) {
 			if ms, err := route.GetMethods(); err != nil || !stHas(ms, "GET") {
 				return nil
 			}
-			for _, p := range prefixes {
-				if strings.HasPrefix(tmpl, p) {
-					walked = append(walked, tmpl)
-					break
-				}
-			}
+			walked = append(walked, tmpl)
 			return nil
 		})
 		if err != nil {
@@ -442,7 +454,11 @@ func TestSilenceTrialLeavesNoTraceOnPublicDiagnostics1389(t *testing.T) {
 		}
 		for _, p := range walked {
 			w := f.do("GET", p, "", "")
-			if w.Code == http.StatusInternalServerError { // 503 is healthz without a loaded store
+			// 503 is healthz without a loaded store; other routes may fail
+			// on this bare fixture, but must still name nothing.
+			// The routes the walk must reach answer too (review F4), so
+			// the check on their body means something.
+			if (diagnostic(p) || stHas(mustWalk, p)) && w.Code == http.StatusInternalServerError {
 				t.Errorf("enabled=%v %s = %d", enabled, p, w.Code)
 			}
 			if low := strings.ToLower(w.Body.String() + fmt.Sprint(w.Header())); stMentionsTrial(low) {

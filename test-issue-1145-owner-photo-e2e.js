@@ -291,7 +291,7 @@ async function main() {
     async function expectHeld(p, claimId, label) {
       await p.page.waitForSelector(BLOCK + ':not([hidden]) [data-testid="ac-owner-photo-note"]', { timeout: 15000 });
       if (claimId) await p.page.waitForSelector(HELD_HOST + ' [data-testid="ac-photo-choose"]', { timeout: 15000 });
-      assert.strictEqual(await p.page.$(OPEN), null, label + ': "Upload photo" while an edit waits for review');
+      assert.strictEqual(await p.page.locator(OPEN).count(), 0, label + ': "Upload photo" while an edit waits for review');
       const note = await p.page.textContent(BLOCK + ' [data-testid="ac-owner-photo-note"]');
       assert.ok(/administrator/i.test(note), label + ': ' + note);
       assert.ok(!/save station details first/i.test(await p.page.textContent(BLOCK)), label + ': says "Save station details first."');
@@ -424,8 +424,8 @@ async function main() {
         await openNode(p, REP.mast);
         assert.ok(await p.page.isEnabled(OPEN), 'the button is disabled');
         assert.strictEqual((await p.page.textContent(OPEN)).trim(), 'Upload photo');
-        assert.strictEqual(await p.page.$(REASON), null, 'a reason next to an enabled button');
-        assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'the "Saved." upload without a Save');
+        assert.strictEqual(await p.page.locator(REASON).count(), 0, 'a reason next to an enabled button');
+        assert.strictEqual(await p.page.locator(OWNER + ' [data-testid="ac-owner-photo-host"]').count(), 0, 'the "Saved." upload without a Save');
         // #1306 M2: the upload is in Edit, under its fields.
         const order = await p.page.evaluate((o) => {
           const kids = [...document.querySelector(o + ' [data-testid="ac-edit"]').children];
@@ -474,7 +474,7 @@ async function main() {
         await p.page.waitForTimeout(500);
         p.page.off('filechooser', on);
         assert.ok(!chooser, 'a disabled button opened the picker');
-        assert.strictEqual(await p.page.$(BLOCK + ' [data-testid="ac-photo-upload"]'), null);
+        assert.strictEqual(await p.page.locator(BLOCK + ' [data-testid="ac-photo-upload"]').count(), 0);
         await p.shot('1145-4-phone-disabled');
       });
 
@@ -577,7 +577,7 @@ async function main() {
              VALUES ('c1145e2e000000c6', '${REP.co.pk}', '', 'proven', ${t}, ${t}, ${t}, ${REP.co.lat}, ${REP.co.lon}, 1, 'set', 'yagi', 'link', '${co.aid}', '${co.lid}')`);
         await openNode(p, REP.co, 'ac-owner-photo-note');
         await expectHeld(p, '', 'a co-owner\'s held edit');
-        assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'an upload for another owner\'s edit');
+        assert.strictEqual(await p.page.locator(OWNER + ' [data-testid="ac-owner-photo-host"]').count(), 0, 'an upload for another owner\'s edit');
         const r = await ownerRouteStatus(p, REP.co);
         assert.strictEqual(r.status, 409, JSON.stringify(r));
         assert.ok(!r.body.includes(co.aid) && !/co-owner/i.test(r.body), r.body);
@@ -595,7 +595,7 @@ async function main() {
              VALUES ('${advId}', '${REP.adv.pk}', 'QM7KX9', 'proven', ${t}, ${t + DAY}, ${t}, ${REP.adv.lat}, ${REP.adv.lon}, 'set', 'yagi', 'roof')`);
         await openNode(p, REP.adv, 'ac-owner-photo-note');
         await expectHeld(p, '', 'a held advert claim');
-        assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'an upload for the advert claim');
+        assert.strictEqual(await p.page.locator(OWNER + ' [data-testid="ac-owner-photo-host"]').count(), 0, 'an upload for the advert claim');
         const r = await ownerRouteStatus(p, REP.adv);
         assert.strictEqual(r.status, 409, JSON.stringify(r));
         assert.ok(/wait for the administrator/.test(r.body), r.body);
@@ -664,8 +664,8 @@ async function main() {
         // Save closed Edit (#1306 M2): Edit again, the button enabled at once.
         await reopenEdit(p);
         await p.page.waitForSelector(OPEN + ':enabled', { timeout: 15000 });
-        assert.strictEqual(await p.page.$(REASON), null);
-        assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'a second upload under "Saved."');
+        assert.strictEqual(await p.page.locator(REASON).count(), 0);
+        assert.strictEqual(await p.page.locator(OWNER + ' [data-testid="ac-owner-photo-host"]').count(), 0, 'a second upload under "Saved."');
         assert.strictEqual(await p.page.$$eval(OWNER + ' [data-testid="ac-photo-upload"]', (l) => l.length), 0);
         await p.shot('1145-5-desktop-enabled');
       });
@@ -689,7 +689,7 @@ async function main() {
       await page.waitForSelector(THUMBS, { timeout: 15000 });
       await page.waitForTimeout(1000);
       assert.ok(await page.isHidden(BLOCK), 'the owner block is visible signed out');
-      assert.strictEqual(await page.$(OPEN), null);
+      assert.strictEqual(await page.locator(OPEN).count(), 0);
       assert.deepStrictEqual(asked, []);
       await ctx.close();
     });

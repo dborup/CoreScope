@@ -57,6 +57,16 @@ type Settings struct {
 	WarmupMinutes int `json:"warmupMinutes"`
 	// RetentionDays: entries older than this are pruned.
 	RetentionDays int `json:"retentionDays"`
+	// ObserverLookbackHours (M2): an observer counts for a silent member
+	// when it heard the member at most this long before the member's last
+	// heard, and for the coverage of a group when it delivered a packet at
+	// most this long before the group's since.
+	ObserverLookbackHours int `json:"observerLookbackHours"`
+	// ObserverKm (M2): observers within this of a member are near the
+	// group. Coverage is thin when at most one is; a quiet observer this
+	// near (or of unknown position) may be down in the same cut, so its
+	// silence explains nothing.
+	ObserverKm float64 `json:"observerKm"`
 }
 
 // Defaults is the plan's settings, off.
@@ -74,6 +84,9 @@ func Defaults() Settings {
 		NationalGuardPct:    20,
 		WarmupMinutes:       120,
 		RetentionDays:       90,
+		// M2, the plan's values (#1389 §4).
+		ObserverLookbackHours: 6,
+		ObserverKm:            10,
 	}
 }
 
@@ -98,6 +111,7 @@ func (s *Settings) Normalize(logf func(string, ...interface{})) {
 		{"nationalGuardPct", &s.NationalGuardPct, d.NationalGuardPct, 1, 100},
 		{"warmupMinutes", &s.WarmupMinutes, d.WarmupMinutes, 1, 1440},
 		{"retentionDays", &s.RetentionDays, d.RetentionDays, 7, 730},
+		{"observerLookbackHours", &s.ObserverLookbackHours, d.ObserverLookbackHours, 1, 72},
 	}
 	for _, f := range ints {
 		switch {
@@ -122,6 +136,7 @@ func (s *Settings) Normalize(logf func(string, ...interface{})) {
 	}{
 		{"gapFactor", &s.GapFactor, d.GapFactor, 1, 20},
 		{"radiusKm", &s.RadiusKm, d.RadiusKm, 0.5, 50},
+		{"observerKm", &s.ObserverKm, d.ObserverKm, 1, 100},
 	}
 	for _, f := range floats {
 		switch {
@@ -152,6 +167,71 @@ const (
 	EndTimeout    = "timeout"     // open longer than maxSilenceHours
 	EndRestart    = "restart"     // the ingestor stopped while it was open
 )
+
+// Reasons an entry is explained away by (#1389 M2). An explained entry
+// stays in the log, so the owner can score it like any other.
+const (
+	// ReasonNetworkWide: the national guard tripped (every network-wide
+	// entry has it).
+	ReasonNetworkWide = "network-wide"
+	// ReasonOnePacket: every member's last heard is one observation of one
+	// transmission (the same second and the same observer), so they look
+	// silent together only because one packet stamped them all.
+	ReasonOnePacket = "one-packet"
+	// ReasonObserverQuiet: observers that heard members went quiet with
+	// them, the group stands only on the members only they heard, and
+	// every one of those observers is known to be more than observerKm
+	// from every member, so not in the same cut.
+	ReasonObserverQuiet = "observer-quiet"
+	// ReasonThinCoverage: at most one observer is within observerKm, and
+	// no quiet observer of members is near the group (that one may be
+	// down in the same cut).
+	ReasonThinCoverage = "thin-coverage"
+)
+
+// ValidReason reports whether r is one of the reasons, spelled exactly.
+func ValidReason(r string) bool {
+	return r == ReasonNetworkWide || r == ReasonOnePacket || r == ReasonObserverQuiet || r == ReasonThinCoverage
+}
+
+// Explanation is what the ingestor found about an entry when it logged it
+// (#1389 M2), stored as JSON on the entry. An entry logged before M2 has
+// none.
+type Explanation struct {
+	// Reasons explain the entry away; empty when nothing does, and the
+	// entry is a candidate.
+	Reasons []string `json:"reasons"`
+	// QuietObservers are the observers that heard members within
+	// observerLookbackHours and are themselves silent longer than
+	// minSilenceMinutes.
+	QuietObservers []QuietObserver `json:"quietObservers,omitempty"`
+	// QuietOnlyMembers is how many members only quiet observers heard.
+	QuietOnlyMembers int `json:"quietOnlyMembers,omitempty"`
+	// CannotTell: the group stands only on members that quiet observers
+	// alone heard, and one of those observers is near the group or of
+	// unknown position. It may be down in the same cut, so neither its
+	// silence nor thin coverage explains the entry; it stays a candidate
+	// for scoring.
+	CannotTell bool `json:"cannotTell,omitempty"`
+	// NearbyObservers is how many observers with a known position within
+	// observerKm of a member delivered a packet within
+	// observerLookbackHours before the group's since.
+	NearbyObservers int `json:"nearbyObservers"`
+}
+
+// Explained reports whether a reason explains the entry away.
+func (e Explanation) Explained() bool { return len(e.Reasons) > 0 }
+
+// QuietObserver is one observer that went quiet with members of an entry.
+type QuietObserver struct {
+	Observer     string `json:"observer"`     // the observer's id
+	LastPacketAt int64  `json:"lastPacketAt"` // unix ms of its last packet
+	// Near: within observerKm of a member, or of unknown position.
+	Near bool `json:"near"`
+	// OnlyMembers is how many members it heard that only quiet observers
+	// heard.
+	OnlyMembers int `json:"onlyMembers"`
+}
 
 // Verdicts an admin gives an entry when scoring the trial. VerdictNone is
 // "not scored yet" and also clears an earlier verdict.

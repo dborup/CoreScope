@@ -21,7 +21,7 @@ function answer(over) {
     row: { code: '0751', name: 'Aarhus', areaKm2: 468.9, nodes: 87, repeaters: 71, rooms: 9, companions: 5, sensors: 2, otherRoles: 0,
       active: 64, degraded: 15, silent: 8, new7d: 3, observers: 12, heard: 14233, relayed: 9001, avgHopsHeard: 4.24, avgHopsRelayed: 3.96, repeatersPer100Km2: 15.14 },
     heardPerHour: Array.from({ length: 24 }, (_, i) => i * 10), relayedPerHour: Array.from({ length: 24 }, () => 5),
-    busiestRepeaters: [{ publicKey: 'ab'.repeat(32), name: 'AAR-Rptr-01', relayed: 1204 }],
+    busiestRepeaters: [{ publicKey: 'ab'.repeat(32), name: 'AAR-Rptr-01', relayed: 1204, passedOn: 1100 }],
     totals: { nodes: 2500, unpositioned: 3, outsideDenmark: 2 },
   }, over || {});
 }
@@ -54,7 +54,7 @@ function world(opts) {
     calls.push(url);
     return new Promise((resolve, reject) => pending.push({ url, resolve, reject }));
   };
-  const w = loadPublic('analytics-dagi-areas.js', { document: doc, AbortController });
+  const w = loadPublic('analytics-dagi-areas.js', { document: doc, AbortController, window: opts.badgesOff ? { MC_NODE_BADGES: false } : {} });
   const box = doc.createElement('div');
   world.readyDone = false;
   return {
@@ -137,6 +137,24 @@ test('the card: title, meta, every number, quiet = degraded + silent', async () 
   assert.strictEqual(rank.length, 1);
   assert.strictEqual(rank[0].textContent, '1.', 'a visible rank: the flex li draws no list marker');
   assert.strictEqual(rank[0].getAttribute('aria-hidden'), 'true');
+  // #1782: the number is passedOn, and the heading and note say what counts.
+  assert.strictEqual(w.find('analytics-dagi-busiest-count')[0].textContent, '1,100 passed on', 'labelled as on Home and in the Digest (review F5)');
+  const busy = w.find('analytics-dagi-busiest')[0];
+  assert.strictEqual(busy.all().find((e) => e.tagName === 'H4').textContent, 'Repeaters by packets passed on (24 h)');
+  assert.strictEqual(w.find('analytics-dagi-busiest-note')[0].textContent, w.mod._test.BUSIEST_NOTE);
+  assert.strictEqual(w.mod._test.BUSIEST_NOTE, 'Only packets another repeater carried on count. Only routes that reached an observer are seen.');
+  assert.ok(!/15 minutes/.test(w.mod._test.BUSIEST_PENDING) && /loaded its data/.test(w.mod._test.BUSIEST_PENDING), w.mod._test.BUSIEST_PENDING);
+});
+
+test('#1782: before the first traffic count the list says so, never the old measure', async () => {
+  const w = world();
+  const done = w.render();
+  await settle();
+  w.reply(0, answer({ busiestRepeaters: [], busiestPending: true }));
+  await done;
+  assert.strictEqual(w.find('analytics-dagi-busiest-list').length, 0);
+  assert.strictEqual(w.find('analytics-dagi-busiest-empty')[0].textContent, w.mod._test.BUSIEST_PENDING);
+  assert.ok(!w.text().includes('No repeater in this area'), w.text());
 });
 
 test('nulls read as a dash: no density (Christiansø), no hops', async () => {
@@ -183,6 +201,26 @@ test('#1042 M3: the card links to the area\'s 7-day Network Digest', async () =>
   assert.strictEqual(g.find('analytics-dagi-digest-link')[0].href, '#/tools/network-digest?window=7d&postnr=1050%26x%3D1');
 });
 
+test('#1834: the card links to the badges of the area (Tools › Badges, searched by its name)', async () => {
+  const w = world({ entry: { layer: 'kommune', param: 'kommune', code: '0751', name: 'Århus & Co', label: 'Århus & Co', title: 'Kommune' } });
+  const done = w.render();
+  await settle();
+  w.reply(0, answer());
+  await done;
+  const links = w.find('analytics-dagi-badges-link');
+  assert.strictEqual(links.length, 1);
+  assert.strictEqual(links[0].tagName, 'A');
+  assert.strictEqual(links[0].textContent, 'Badges in this area →');
+  assert.strictEqual(links[0].href, '#/tools/badges?q=%C3%85rhus%20%26%20Co');
+  // Badges off in the client config: no link to a page that says so.
+  const off = world({ badgesOff: true });
+  const offDone = off.render();
+  await settle();
+  off.reply(0, answer());
+  await offDone;
+  assert.strictEqual(off.find('analytics-dagi-badges-link').length, 0);
+});
+
 test('no busiest repeaters: says so', async () => {
   const w = world();
   const done = w.render();
@@ -190,7 +228,7 @@ test('no busiest repeaters: says so', async () => {
   w.reply(0, answer({ busiestRepeaters: [] }));
   await done;
   assert.strictEqual(w.find('analytics-dagi-busiest-list').length, 0);
-  assert.ok(w.text().includes('No repeater in this area relayed'));
+  assert.ok(w.text().includes('No repeater in this area had a packet passed on by another repeater'), w.text());
 });
 
 test('notices: unpositioned and outside counts, no coastal note (postnumre are land-only since #1032), partial window', () => {

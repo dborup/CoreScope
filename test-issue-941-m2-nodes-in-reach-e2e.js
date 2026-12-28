@@ -19,7 +19,7 @@
  *      in reach in loss order;
  *   2. moving the power slider recounts and recolours the chips and the
  *      list with no new request of any kind to /api/;
- *   3. the model select asks again once, with model=delta, puts
+ *   3. the model select asks again once on Calculate (#1778), with model=delta, puts
  *      rmodel=delta in the address bar and names the model; a deep link
  *      with rmodel and rlist restores both;
  *   4. 375×560, 360×640, 320×568 and, landscape, 640×360 and 568×320 with touch, from a cold #/map, with 66 nodes
@@ -47,6 +47,7 @@
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
+const { openReachAdvanced } = require('./tests/reach-advanced');
 const { touchSwipe, TOUCH_SLOP_PX } = require('./tests/e2e-touch-swipe');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -195,6 +196,8 @@ function rasterFor(c, radiusKm) {
       return c && c.width > 0 && nir && !nir.hidden && !document.querySelector('[data-testid="reach-panel"].is-busy');
     }, null, { timeout: 15000 });
     await page.waitForTimeout(150);
+    // #1833: the power slider and the model are under Advanced.
+    await openReachAdvanced(page);
   }
 
   function chips(page) {
@@ -283,8 +286,9 @@ function rasterFor(c, radiusKm) {
         assert(/5 of 5/.test(await page.textContent('[data-testid="reach-nir-note"]')), 'note after the budget change');
         await shot(page, `941-m2-nodes-30dbm-${theme}.jpg`, '[data-testid="reach-panel"]');
 
-        // 3: the model asks again, once, and is in the link.
+        // 3: the model asks again, once, and is in the link (#1778: on Calculate).
         await page.selectOption('[data-testid="reach-model-select"]', 'delta');
+        await page.click('[data-testid="reach-calculate"]');
         for (let i = 0; i < 60 && rec.coverage.length === before.coverage; i++) await page.waitForTimeout(50);
         await page.waitForFunction(() => /delta-Bullington/.test(document.querySelector('[data-testid="reach-model"]').textContent), null, { timeout: 5000 });
         assert(rec.coverage.length === before.coverage + 1 && new URLSearchParams(rec.coverage[rec.coverage.length - 1]).get('model') === 'delta',

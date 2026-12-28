@@ -77,7 +77,6 @@ type Store struct {
 
 	stmtGetTxByHash            *sql.Stmt
 	stmtInsertTransmission     *sql.Stmt
-	stmtUpdateTxFirstSeen      *sql.Stmt
 	stmtOrTxRouteMask          *sql.Stmt
 	stmtInsertRouteMaskChange  *sql.Stmt
 	stmtBumpTxLastSeen         *sql.Stmt
@@ -939,7 +938,7 @@ func applySchema(db *sql.DB) error {
 func (s *Store) prepareStatements() error {
 	var err error
 
-	s.stmtGetTxByHash, err = s.db.Prepare("SELECT id, first_seen, route_mask FROM transmissions WHERE hash = ?")
+	s.stmtGetTxByHash, err = s.db.Prepare("SELECT id, route_mask FROM transmissions WHERE hash = ?")
 	if err != nil {
 		return err
 	}
@@ -948,11 +947,6 @@ func (s *Store) prepareStatements() error {
 		INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, channel_hash, scope_name, from_pubkey, last_seen, route_mask)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
-	if err != nil {
-		return err
-	}
-
-	s.stmtUpdateTxFirstSeen, err = s.db.Prepare("UPDATE transmissions SET first_seen = ? WHERE id = ?")
 	if err != nil {
 		return err
 	}
@@ -1276,17 +1270,17 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 
 	// Check for existing transmission
 	var existingID int64
-	var existingFirstSeen string
 	var existingMask sql.NullInt64
 	routeBit := packetpath.RouteMaskBit(data.RouteType)
-	err := s.stmtGetTxByHash.QueryRow(hash).Scan(&existingID, &existingFirstSeen, &existingMask)
+	err := s.stmtGetTxByHash.QueryRow(hash).Scan(&existingID, &existingMask)
 	if err == nil {
-		// Existing transmission
+		// Existing transmission. first_seen is never lowered (#1725): the
+		// server's store reads it once, when it ingests the row, and does
+		// not read it again before a restart. Copies are stamped with this
+		// process's clock in arrival order (BuildPacketData, #1370), so a
+		// later copy is earlier only when the host clock stepped back; it
+		// keeps that time on its own observation row.
 		txID = existingID
-		if rxTime < existingFirstSeen {
-			_, _ = s.stmtUpdateTxFirstSeen.Exec(rxTime, txID)
-			s.noteFirstSeen(rxTime)
-		}
 	} else {
 		// New transmission
 		isNew = true
@@ -1375,7 +1369,7 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	snr, rssi := lora.ReceptionSignal(direction, data.SNR, data.RSSI)
 	obsArgs := []interface{}{
 		txID, observerIdx, data.Direction,
-		snr, rssi, data.Score,
+		snr, rssi, storedScore(data.Score),
 		data.PathJSON, epochTs, nilIfEmpty(data.RawHex),
 		nilIfEmpty(resolvedJSON),
 	}
@@ -2287,6 +2281,19 @@ type PacketData struct {
 	Region            string // observer region: payload > topic > source config (#788)
 	Foreign           bool   // true when ADVERT GPS lies outside configured geofilter (#730)
 	FromPubkey        string // pubkey of the originating node, for exact-match attribution (#1143)
+}
+
+// storedScore is the observations.score value of a reported score: the
+// whole number 0..1000 the firmware reports, or NULL for anything else
+// (#1742, lora.ReportedScore).
+func storedScore(v *float64) interface{} {
+	if v == nil {
+		return nil
+	}
+	if n, ok := lora.ReportedScore(*v); ok {
+		return int64(n)
+	}
+	return nil
 }
 
 // nilIfEmpty returns nil for empty strings (for nullable DB columns).

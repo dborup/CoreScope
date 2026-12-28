@@ -285,10 +285,7 @@ const _inflight = new Map();
 // Client-side TTLs (ms) — loaded from server config, with defaults
 const CLIENT_TTL = {
   stats: 10000, nodeDetail: 240000, nodeHealth: 240000, nodeList: 90000,
-  bulkHealth: 300000, networkStatus: 300000, observers: 120000,
-  channels: 15000, channelMessages: 10000, analyticsRF: 300000,
-  analyticsTopology: 300000, analyticsChannels: 300000, analyticsHashSizes: 300000,
-  analyticsSubpaths: 300000, analyticsSubpathDetail: 300000,
+  observers: 120000, channels: 15000, channelMessages: 10000, analyticsRF: 300000,
   nodeAnalytics: 60000, nodeSearch: 10000, observerComparison: 20000,
   // #1034 M3: the Home card's DAGI comparison (one analytics pass is minutes).
   analyticsDagiAreas: 300000
@@ -1501,10 +1498,35 @@ window.connectWS = connectWS;
      - ~/.openclaw/skills/pr-preflight/scripts/check-xss-sinks.sh  (canonical)
      - test-preflight-xss-gate.js                            (CI gate)
    See also: escapeAttr (public/home.js, public/path-inspector.js) for
-   attribute-only contexts. */
+   attribute-only contexts.
+
+   #1740: it also removes a name's invisible direction marks (embeddings and
+   overrides U+202A-U+202E, isolates U+2066-U+2069) for display. An override
+   turns the text after the name, and a stray U+2069 closes the isolate around
+   it early, <bdi> included. Emoji, joiners (U+200D), LRM/RLM and right-to-left
+   names are untouched. The stored name, search, the API and exports keep the
+   marks. Pass true as a second argument (escapeHtml(s, true)) for an
+   attribute whose value is read back and compared with the stored name
+   (e.g. the Packets filter cells).
+   The signature stays escapeHtml(s) and the regexes stay inside the body:
+   several tests cut this exact function out of app.js and run it alone. */
 function escapeHtml(s) {
   if (s == null) return '';
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  var t = String(s);
+  // Most names hold none of these, so one test returns them as they are.
+  if (!/[&<>"'\u202A-\u202E\u2066-\u2069]/.test(t)) return t;
+  if (arguments[1] !== true) t = t.replace(/[\u202A-\u202E\u2066-\u2069]/g, '');
+  return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+/* #1751: the same marks out of a name that is written with textContent, a
+   title or document.title, where escapeHtml does not apply. Display only:
+   pass the exact name wherever it is read back or compared. escapeHtml keeps
+   its own copy of the pattern because tests run it alone. */
+function stripDirectionMarks(s) {
+  if (s == null) return '';
+  var t = String(s);
+  return /[\u202a-\u202e\u2066-\u2069]/.test(t) ? t.replace(/[\u202a-\u202e\u2066-\u2069]/g, '') : t;
 }
 
 /* Global debounce */
@@ -1636,6 +1658,7 @@ registerPage('tools-landing', {
           '<h3 class="tools-section-title">Fun</h3>' +
           '<div class="tools-menu">' +
             '<a href="#/ping-scores" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Ping Scores</h3><p>Global highscore board and leaderboards from every "ping" ever sent in a channel.</p></a>' +
+            '<a href="#/tools/badges" class="tools-card" data-testid="tools-badges-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-seal-check"/></svg> Badges</h3><p>Which repeaters hold a badge: links between regions, main hubs, key relays and the ones others depend on.</p></a>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -1761,6 +1784,9 @@ function navigate() {
     } else if (routeParam === 'node-owners') {
       basePage = 'node-owners-tool';
       routeParam = null;
+    } else if (routeParam === 'badges') {
+      basePage = 'badges-tool';
+      routeParam = null;
     } else if (!routeParam) {
       // Default tools landing shows menu with both entries.
       basePage = 'tools-landing';
@@ -1773,7 +1799,7 @@ function navigate() {
 
   // Update nav active state
   document.querySelectorAll('.nav-link[data-route]').forEach(el => {
-    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'node-owners-tool' || basePage === 'tools-landing')));
+    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'node-owners-tool' || basePage === 'badges-tool' || basePage === 'tools-landing')));
   });
   // Update "More" button to show active state if a low-priority page is selected
   var moreBtn = document.getElementById('navMoreBtn');

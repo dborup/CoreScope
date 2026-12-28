@@ -48,6 +48,7 @@
             var err = new Error((data && data.error) || ('Request failed (' + res.status + ')'));
             err.status = res.status;
             err.reason = data && typeof data.reason === 'string' ? data.reason : '';
+            err.body = data; // the parsed answer, or null (queued: false, MeshSession.notQueued)
             throw err;
           }
           return data;

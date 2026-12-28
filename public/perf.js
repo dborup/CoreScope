@@ -211,6 +211,7 @@ function renderVersionCard(health) {
   var ver = health.version && health.version !== 'unknown' ? String(health.version) : null;
   var sha = health.commit && health.commit !== 'unknown' ? String(health.commit) : null;
   if (!ver && !sha) return '';
+  // #1751: stays local: only the server's own version, commit and source URL.
   function esc(s) {
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }

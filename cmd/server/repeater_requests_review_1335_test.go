@@ -61,7 +61,7 @@ func TestRepeaterRequestsLoginTiming1335(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Run with the exit hint disabled: it cannot supply coverage or
 			// change the result of the independent request stats feature.
-			cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}, ExitNodeHint: &ExitNodeHintConfig{}}
+			cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0, 0}, ExitNodeHint: &ExitNodeHintConfig{}}
 			s, h := requestServer(t, cfg)
 			requestNode(t, s.db, eh1282Exit, "first", "companion")
 			requestNode(t, s.db, eh1282SameByte, "second", "companion")
@@ -112,7 +112,7 @@ func TestRepeaterRequestsLoginTiming1335(t *testing.T) {
 
 func TestRepeaterRequestsTimingRollover1335(t *testing.T) {
 	start := eh1282Now.Truncate(time.Hour).Add(-23 * time.Hour)
-	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}, ExitNodeHint: &ExitNodeHintConfig{}})
+	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0, 0}, ExitNodeHint: &ExitNodeHintConfig{}})
 	requestProof1335(s.store, start)
 	requestNode(t, s.db, eh1282Exit, "client", "companion")
 	c := s.store.exitHint
@@ -143,7 +143,7 @@ func TestRepeaterRequestsPartialRestart1335(t *testing.T) {
 	d.observe(t, 1, 101, login)
 	d.tx(t, 2, PayloadREQ, eh1282Req("ab", "11"), req)
 	d.observe(t, 2, 101, req)
-	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}, ExitNodeHint: &ExitNodeHintConfig{}}
+	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0, 0}, ExitNodeHint: &ExitNodeHintConfig{}}
 	s := NewServer(d.db, cfg, NewHub())
 	s.store = NewPacketStore(d.db, &PacketStoreConfig{RetentionHours: 12})
 	s.store.exitHint = newTrafficCounter(cfg)
@@ -195,7 +195,7 @@ func TestRepeaterRequestsStartCoverageRealLoad1335(t *testing.T) {
 			d.observe(t, 2, 101, login)
 			d.tx(t, 3, PayloadREQ, eh1282Req("ab", "11"), req)
 			d.observe(t, 3, 101, req)
-			cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}, ExitNodeHint: &ExitNodeHintConfig{}}
+			cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0, 0}, ExitNodeHint: &ExitNodeHintConfig{}}
 			s := NewServer(d.db, cfg, NewHub())
 			s.store = NewPacketStore(d.db, &PacketStoreConfig{RetentionHours: 48})
 			s.store.exitHint = newTrafficCounter(cfg)

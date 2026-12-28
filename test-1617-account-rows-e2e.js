@@ -242,7 +242,8 @@ function makeLinks(n) {
       assert.strictEqual(await expanded(page, toggle(K(1))), 'true');
       assert.strictEqual(await expanded(page, toggle(K(2))), 'true');
       const lines = await page.$$eval(card(K(1)) + ' .acct-owner-action', (as) => as.map((a) => [a.textContent.trim(), Math.round(a.getBoundingClientRect().height)]));
-      assert.deepStrictEqual(lines.map((l) => l[0]), ['Open node page', 'Edit station data', 'Show me publicly as owner', 'Leave this node']);
+      // #1762: the row says the node's place in My Mesh and changes it.
+      assert.deepStrictEqual(lines.map((l) => l[0]), ['Open node page', 'Edit station data', 'Show me publicly as owner', 'Add to My Mesh', 'Leave this node']);
       lines.forEach((l) => assert(l[1] >= 44, l[0] + ' is ' + l[1] + ' px'));
       assert(/Linked 1 Nov 2026 with a code/.test(await page.$eval(card(K(1)) + ' [data-testid="account-owner-panel"]', (e) => e.textContent)));
       assert(/companion reported the login itself/.test(await page.$eval(card(K(2)) + ' [data-testid="account-owner-panel"]', (e) => e.textContent)));
@@ -345,8 +346,12 @@ function makeLinks(n) {
   // ── One page: every section shares the heading row and the rows ──────
   for (const vp of [{ width: 375, height: 560, theme: 'light' }, { width: 360, height: 640, theme: 'dark' }]) {
     const { ctx, page, errors } = await newCtx({ viewport: { width: vp.width, height: vp.height }, touch: true, theme: vp.theme, nodes: 3, full: true });
-    await step(`${vp.width}x${vp.height} ${vp.theme}: My nodes, Favorites, Nodes you own, Notices, Your companions, Login methods and Display name look like one page`, async () => {
+    // #1762: My nodes is now "You follow", Nodes you own "You own"; the
+    // companions and login methods sit in the Sign-in row (opened here),
+    // Favorites, Notices and Display name in rows whose summary names them.
+    await step(`${vp.width}x${vp.height} ${vp.theme}: You own, You follow, Your companions and Login methods look like one page`, async () => {
       await open(page);
+      await tapWhenSettled(page, '[data-testid="account-row-signin-toggle"]');
       await page.waitForSelector('[data-testid="account-login-methods"]', { timeout: 10000 });
       const look = await page.evaluate(() => {
         const px = (e, p) => getComputedStyle(e)[p];
@@ -357,7 +362,7 @@ function makeLinks(n) {
           rows: [...document.querySelectorAll('.acct-row-item:not(.acct-owner-card)')].filter((e) => e.offsetParent).map((e) => [px(e, 'paddingTop'), px(e, 'borderBottomWidth')]),
         };
       });
-      assert.deepStrictEqual(look.heads.map((h) => h[0]), ['My', 'Favorites', 'Nodes', 'Notices', 'Your', 'Login', 'Display'], JSON.stringify(look.heads));
+      assert.deepStrictEqual(look.heads.map((h) => h[0]), ['You', 'You', 'Your', 'Login'], JSON.stringify(look.heads));
       const same = (i) => new Set(look.heads.map((h) => h[i])).size === 1;
       assert(same(1) && same(2) && same(3) && same(4), 'headings differ: ' + JSON.stringify(look.heads));
       assert(look.rows.length >= 6 && new Set(look.rows.map((r) => r.join())).size === 1, 'rows differ: ' + JSON.stringify(look.rows));
@@ -390,6 +395,8 @@ function makeLinks(n) {
       await redrawn(page);
       assert.deepStrictEqual(await focusedIn(page), { testid: 'account-show-public', pubkey: K(1), tag: 'INPUT' });
       assert.strictEqual(await expanded(page, toggle(K(1))), 'true');
+      await page.keyboard.press('Tab');
+      assert.strictEqual((await focusedIn(page)).testid, 'account-owner-mymesh'); // #1762
       await page.keyboard.press('Tab');
       assert.strictEqual((await focusedIn(page)).testid, 'account-leave');
       await page.keyboard.press('Enter');

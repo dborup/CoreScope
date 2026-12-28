@@ -27,6 +27,10 @@
  *      sideways and a size label takes at most two lines; at 1280x800 the
  *      table keeps its natural width.
  *
+ * #1764: the table sits in the closed "All numbers" fold under the headline
+ * numbers and bars (test-issue-1764-hygiene-view-e2e.js). Each step that
+ * measures the table opens the fold first, with a real tap on a phone.
+ *
  * Optional SCREENSHOT_DIR writes one screenshot per viewport and theme.
  */
 'use strict';
@@ -92,7 +96,7 @@ async function checkReal(browser) {
   await step('real server: deep link shows the section with the API totals', async () => {
     const api = await page.evaluate(async (u) => (await fetch(u)).json(), API);
     const box = page.locator('#scopes-message-hash-scope');
-    assert.match(await box.innerText(), /Messages by Hash Size and Scope/);
+    assert.match(await box.innerText(), /How messages are sent/);
     assert.ok(await box.isVisible(), 'section visible on the Hygiene view');
     if (api.building) {
       assert.match(await box.innerText(), /Counting messages/);
@@ -165,6 +169,14 @@ const labelFit = (page) => page.$eval('#scopes-message-hash-scope tbody[data-kin
   const text = th.getBoundingClientRect().height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
   return { width: Math.round(th.getBoundingClientRect().width), lines: Math.round(text / (parseFloat(cs.lineHeight) || 16)) };
 });
+// #1764: the table is in the closed "All numbers" fold; open it to lay it out.
+const FOLD = '#scopes-message-hash-scope .mhs-fold[data-key="all-numbers"]';
+async function openTable(page, touch) {
+  if (await page.$eval(FOLD, (d) => d.open)) return;
+  if (touch) await tapWhenSettled(page, FOLD + ' > summary', { minHeight: 44 });
+  else await page.click(FOLD + ' > summary');
+  await page.waitForFunction((sel) => document.querySelector(sel).open, FOLD, { timeout: 5000 });
+}
 const settle = (page) => page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 1200)));
 
 const cells = (page, kind, key, part) => page.$$eval('#scopes-message-hash-scope tbody[data-kind="' + kind + '"] tr[data-row="' + key + '"] td .mhs-' + part,
@@ -192,6 +204,7 @@ async function checkFixed(browser, label, ctxOpts, theme) {
     await page.goto(BASE + HASH, { waitUntil: 'domcontentloaded' });
     await waitForSection(page);
   }
+  await step(label + ': All numbers opens the table', async () => openTable(page, !!ctxOpts.hasTouch));
 
   await step(label + ': columns, honest coverage, unknown row, direct-routed note', async () => {
     const box = page.locator('#scopes-message-hash-scope');
@@ -203,8 +216,8 @@ async function checkFixed(browser, label, ctxOpts, theme) {
       { label: '30 days', note: 'only 3.2 days of data' },
     ]);
     const text = await box.textContent();
-    assert.match(text, /Messages by Hash Size and Scope/);
-    assert.match(text, /on an "of these, no scope" row it is of that hash size's messages/);
+    assert.match(text, /How messages are sent/);
+    assert.match(text, /the share on an "of these, no scope" row under All numbers, is of that hash size's messages/);
     assert.match(text, /Sent with 1-byte hash/);
     assert.match(text, /No scope/);
     assert.match(text, /Hash size unknown/);
@@ -271,7 +284,12 @@ async function checkOld(browser) {
   await step('older answer: no 2/3-byte rows, the 1-byte "of these" row as a share of the 1-byte messages', async () => {
     const order = await page.$$eval('#scopes-message-hash-scope tbody[data-kind="all"] tr[data-row]', (els) => els.map((e) => e.dataset.row));
     assert.deepEqual(order, ['total', 'oneByte', 'both', 'noScope', 'unknownHashSize']);
-    assert.doesNotMatch(await page.locator('#scopes-message-hash-scope').textContent(), /[23]-byte/);
+    // #1764: the line under the title recommends 2- or 3-byte hashes; no row or bar shows one.
+    const text = await page.$eval('#scopes-message-hash-scope', (b) => b.textContent.replace(b.querySelector('.mhs-lead').textContent, ''));
+    assert.doesNotMatch(text, /[23]-byte/);
+    // #1764 review F7: one short line says why the other sizes are missing.
+    assert.equal(await page.$eval('#scopes-message-hash-scope .mhs-bars .mhs-sizes-missing', (e) => e.textContent),
+      'This server does not report counts for hash sizes of 2 and 3 bytes.');
     assert.deepEqual(await cells(page, 'all', 'both', 'share'), ['75.0%', '75.0%', '75.0%']);
     assert.deepEqual(errors, []);
   });
@@ -284,8 +302,9 @@ async function checkOrder(browser, label, viewport, order) {
   const opts = viewport.width < 480 ? { viewport, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport };
   const { ctx, page, errors } = await fixedContext(browser, opts, 'light', FIXED, order);
   await page.goto(BASE + HASH, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#scopes-message-hash-scope table.mhs-table', { timeout: 30000 });
+  await page.waitForSelector('#scopes-message-hash-scope table.mhs-table', { state: 'attached', timeout: 30000 });
   if (order === 'answer-first') await page.waitForFunction(() => window.__mhsReleasedAfterTable > 0, null, { timeout: 15000 });
+  await openTable(page, viewport.width < 480);
   await settle(page);
   await step(label + ' ' + order + ': the table fits its own scroll box', async () => {
     if (order === 'answer-first') {

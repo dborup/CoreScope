@@ -153,7 +153,8 @@ function owners(st) {
     return page.$eval('.own-an-owner .own-an-owner-name', (e) => e.textContent.trim());
   };
   const openAccount = async (page) => {
-    await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
+    // #1762: the name sits in the Display name row; its link opens it.
+    await page.goto(BASE + '/#/account?tab=name', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(BOX, { state: 'attached', timeout: 15000 });
   };
   const savedWith = (page, re) => page.waitForFunction((src) => new RegExp(src).test((document.querySelector('#acctStatus') || {}).textContent || ''), re.source, { timeout: 20000 });

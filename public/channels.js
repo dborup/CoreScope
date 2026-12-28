@@ -193,7 +193,7 @@
     if (!textEl) return;
     var days = window.MC_PACKET_RETENTION_DAYS || 0;
     var tz = typeof getTimestampTimezone === 'function' ? getTimestampTimezone() : 'local';
-    var info = channelHeaderInfo(name, count, oldestIso, suffix, days, tz);
+    var info = channelHeaderInfo(plainName(name), count, oldestIso, suffix, days, tz);
     textEl.textContent = info.text;
     textEl.title = info.title; // '' clears it
   }
@@ -665,9 +665,18 @@
     return palette[hashCode(String(name)) % palette.length];
   }
 
-  function escapeHtml(str) {
+  // #1751: the shared escapeHtml and stripDirectionMarks of app.js, which
+  // also drop a name's direction marks for display. Pass exact=true for an
+  // attribute that is read back and compared (a channel hash is the name of a
+  // hashtag channel). The bodies below only run where app.js is not loaded,
+  // as in the unit tests that load channels.js alone.
+  function escapeHtml(str, exact) {
+    if (typeof window.escapeHtml === 'function' && window.escapeHtml !== escapeHtml) return window.escapeHtml(str, exact === true);
     if (!str) return '';
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function plainName(str) {
+    return typeof window.stripDirectionMarks === 'function' ? window.stripDirectionMarks(str) : (str == null ? '' : String(str));
   }
 
   function truncate(str, len) {
@@ -685,10 +694,12 @@
 
   function highlightMentions(text) {
     if (!text) return '';
-    return escapeHtml(text).replace(/@\[([^\]]+)\]/g, function(_, name) {
+    // #1751: escaped with the marks so data-node looks up the exact name;
+    // the visible text drops them (data-node is base64, it has none).
+    return plainName(escapeHtml(text, true).replace(/@\[([^\]]+)\]/g, function(_, name) {
       const safeId = btoa(encodeURIComponent(name));
       return '<span class="ch-mention ch-sender-link" tabindex="0" role="button" data-node="' + safeId + '">@' + name + '</span>';
-    });
+    }));
   }
 
   let regionChangeHandler = null;
@@ -1417,7 +1428,7 @@
       _shareModalTrigger = document.activeElement;
       var safeName = _truncateForQr(displayName);
       var title = document.getElementById('chShareModalTitle');
-      if (title) title.textContent = 'Share: ' + safeName;
+      if (title) title.textContent = 'Share: ' + plainName(safeName);
       var qrHolder = document.getElementById('chShareQr');
       var keyField = document.getElementById('chShareKey');
       var fieldsWrap = shareModalEl.querySelectorAll('.ch-share-field-group');
@@ -1447,7 +1458,7 @@
       if (!shareModalEl) return;
       _shareModalTrigger = document.activeElement;
       var title = document.getElementById('chShareModalTitle');
-      if (title) title.textContent = 'Share: ' + displayName;
+      if (title) title.textContent = 'Share: ' + plainName(displayName);
       var qrHolder = document.getElementById('chShareQr');
       if (qrHolder) {
         qrHolder.innerHTML = '';
@@ -2213,8 +2224,6 @@
     _suggestOn = false;
     _pendingAdd = null;
     _suggestArea = '';
-    _suggestShowAll = false;
-    _suggestOpen = null;
     // #314: the message pane's scroll listener goes with the page.
     if (_chScrollEl) _chScrollEl.removeEventListener('scroll', onChMessagesScroll);
     _chScrollEl = null;
@@ -2342,7 +2351,7 @@
   function renderUnreadBadge(ch) {
     if (!(ch.unread && ch.unread > 0)) return '';
     const count = escapeHtml(String(ch.unread));
-    return '<span class="ch-unread-badge" data-unread-channel="' + escapeHtml(ch.hash) + '" title="' + count + ' new" aria-label="' + count + ' unread">' + (ch.unread > 99 ? '99+' : count) + '</span>';
+    return '<span class="ch-unread-badge" data-unread-channel="' + escapeHtml(ch.hash, true) + '" title="' + count + ' new" aria-label="' + count + ' unread">' + (ch.unread > 99 ? '99+' : count) + '</span>';
   }
 
   // #1034 PR1: render a single channel row (used by all sidebar sections).
@@ -2437,7 +2446,7 @@
     const menuOpen = openRowMenuHash === ch.hash;
     const menuBtn = managesLocalKey
       ? '<span class="ch-icon-btn ch-row-menu-btn" role="button" tabindex="0"'
-        + ' data-row-menu="' + escapeHtml(ch.hash) + '"'
+        + ' data-row-menu="' + escapeHtml(ch.hash, true) + '"'
         + ' aria-haspopup="menu" aria-expanded="' + (menuOpen ? 'true' : 'false') + '" aria-controls="chRowMenu"'
         + ' title="Channel actions"'
         + ' aria-label="Actions for ' + escapeHtml(name) + '">'
@@ -2447,13 +2456,13 @@
     const sharedBadge = isShared ? ' <span class="ch-shared-badge" title="Shared channel approved for everyone on this site">Shared</span>' : '';
     const unreadBadge = renderUnreadBadge(ch);
 
-    return `<button class="ch-item${sel}${encClass}" data-hash="${escapeHtml(ch.hash)}"${borderStyle} type="button" role="option" aria-selected="${selectedHash === ch.hash ? 'true' : 'false'}" aria-label="${escapeHtml(name)}"${isEncrypted ? ' data-encrypted="true"' : ''}${managesLocalKey ? ' data-user-added="true"' : ''}${isShared ? ' data-shared="true"' : ''}>
+    return `<button class="ch-item${sel}${encClass}" data-hash="${escapeHtml(ch.hash, true)}"${borderStyle} type="button" role="option" aria-selected="${selectedHash === ch.hash ? 'true' : 'false'}" aria-label="${escapeHtml(name)}"${isEncrypted ? ' data-encrypted="true"' : ''}${managesLocalKey ? ' data-user-added="true"' : ''}${isShared ? ' data-shared="true"' : ''}>
       <div class="ch-badge" style="background:${color}" aria-hidden="true">${badgeIcon ? badgeIcon : escapeHtml(abbr)}</div>
       <div class="ch-item-body">
         <div class="ch-item-top">
           <span class="ch-item-name">${escapeHtml(name)}</span>${sharedBadge}${userBadge}${unreadBadge ? ' ' + unreadBadge : ''}
-          <span class="ch-color-dot" data-channel="${escapeHtml(ch.hash)}"${dotStyle} title="Change channel color" aria-label="Change color for ${escapeHtml(name)}"></span>${chColor ? '<span class="ch-color-clear" data-channel="' + escapeHtml(ch.hash) + '" title="Clear color" aria-label="Clear color for ' + escapeHtml(name) + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></span>' : ''}
-          <span class="ch-item-time" data-channel-hash="${escapeHtml(ch.hash)}">${time}</span>
+          <span class="ch-color-dot" data-channel="${escapeHtml(ch.hash, true)}"${dotStyle} title="Change channel color" aria-label="Change color for ${escapeHtml(name)}"></span>${chColor ? '<span class="ch-color-clear" data-channel="' + escapeHtml(ch.hash, true) + '" title="Clear color" aria-label="Clear color for ' + escapeHtml(name) + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></span>' : ''}
+          <span class="ch-item-time" data-channel-hash="${escapeHtml(ch.hash, true)}">${time}</span>
         </div>
         <div class="ch-item-preview">${escapeHtml(preview)}</div>
       </div>${menuBtn}
@@ -2502,7 +2511,7 @@
     // abbr may be a Phosphor sprite (HTML) or plain text — detect & emit raw vs escaped.
     const isHtmlAbbr = typeof abbr === 'string' && abbr.startsWith('<svg');
     const sel = selectedHash === ch.hash ? ' selected' : '';
-    return '<button type="button" class="ch-row' + sel + '" data-hash="' + escapeHtml(ch.hash) +
+    return '<button type="button" class="ch-row' + sel + '" data-hash="' + escapeHtml(ch.hash, true) +
       '" role="option" aria-selected="' + (selectedHash === ch.hash ? 'true' : 'false') +
       '" aria-label="' + escapeHtml(name) + '">' +
       '<div class="ch-avatar ch-row-avatar" style="background:' + color +
@@ -2558,7 +2567,7 @@
         __knownChannelsErrorAt = 0;
         __knownChannelsLoading = false;
         renderChannelList();
-        if (_suggestOn) handlePendingAdd();
+        handlePendingAdd();
       })
       .catch(function (err) {
         __knownChannelsError = String(err && err.message || err);
@@ -2566,34 +2575,35 @@
         __knownChannels = [];
         __knownChannelsLoading = false;
         renderChannelList();
-        if (_suggestOn) handlePendingAdd();
+        handlePendingAdd();
       });
   }
 
-  // #1326 M4: suggested channels. On only while the client config says the
-  // server has meshguide rows (channelSuggestions); off, nothing below runs
-  // and the page is as before. The rows are the /api/known-channels entries
-  // with source "meshguide" (one request per page session, the loader
-  // above); ?suggest=<area> adds one ?area= request for that area's rows,
-  // and ?add=<name> adds a listed suggestion once.
+  // #1326 M4, #1791: suggested channels, on an area link only. On only while
+  // the client config says the server has meshguide rows
+  // (channelSuggestions); off, nothing below runs and the page is as before.
+  // ?suggest=<area> asks /api/known-channels?area= once per page session and
+  // the block lists that answer's rows; ?add=<name> loads the full list
+  // (loader above) and adds a listed suggestion once. A plain visit asks for
+  // neither.
   var _suggestOn = false;
   var _suggestGen = 0;          // bumped by init/destroy: a late config answer is dropped
   var _suggestArea = '';        // the ?suggest= area, as ?area= takes it
-  var _suggestAreaState = null; // {area, name, entries} of the last area asked for
+  var _suggestAreaState = null; // {area, name, rows, failed} of the last area asked for; rows null while loading
   var _pendingAdd = null;       // the ?add= value, until the suggestions are known
-  var _suggestShowAll = false;  // the phone's "Show all N" was tapped
-  var _suggestOpen = null;      // the block's open state in this page view (null: not shown yet)
-  var SUGGEST_PHONE_ROWS = 3;   // rows the phone shows before "Show all N" (rule 8: a constant for now)
 
   function startSuggestions(gen, addParam, suggestParam) {
     Promise.resolve(window.MeshConfigReady).then(function () {
       if (gen !== _suggestGen || window.MC_CHANNEL_SUGGESTIONS !== true || !window.ChannelSuggestions) return;
       _suggestOn = true;
-      _pendingAdd = addParam;
       _suggestArea = window.ChannelSuggestions.parseSuggest(suggestParam);
       if (_suggestArea) loadSuggestArea(_suggestArea);
+      // A cached area answer shows at once; the catalogue section now leaves
+      // the meshguide rows out.
+      if ((_suggestArea && _suggestAreaState.rows) || __knownChannels !== null) renderChannelList();
+      if (addParam == null) return;
+      _pendingAdd = addParam;
       if (__knownChannels !== null && !__knownChannelsError) {
-        renderChannelList();
         handlePendingAdd();
       } else {
         loadKnownChannels();
@@ -2604,24 +2614,16 @@
   }
 
   function loadSuggestArea(area) {
-    if (_suggestAreaState && _suggestAreaState.area === area) return;
-    _suggestAreaState = { area: area, name: '', entries: [] };
-    fetch('/api/known-channels?area=' + encodeURIComponent(area))
+    var st = _suggestAreaState;
+    if (st && st.area === area && !st.failed) return;
+    st = _suggestAreaState = { area: area, name: '', rows: null, failed: false };
+    fetch('/api' + window.ChannelSuggestions.areaPath(area))
       .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
       .then(function (snap) {
-        if (!_suggestAreaState || _suggestAreaState.area !== area) return;
-        _suggestAreaState.name = snap && typeof snap.areaName === 'string' ? snap.areaName : '';
-        _suggestAreaState.entries = snap && Array.isArray(snap.entries) ? snap.entries : [];
-        if (_suggestOn) renderChannelList();
-      })
-      .catch(function () {
-        // The block stays as the full list; a later visit asks again.
-        if (_suggestAreaState && _suggestAreaState.area === area) _suggestAreaState = null;
-      });
-  }
-
-  function currentSuggestions() {
-    return (_suggestOn && Array.isArray(__knownChannels)) ? window.ChannelSuggestions.split(__knownChannels).suggestions : [];
+        st.name = snap && typeof snap.areaName === 'string' ? snap.areaName : '';
+        st.rows = window.ChannelSuggestions.areaRows(snap && snap.entries);
+      }, function () { st.failed = true; }) // a later visit asks again
+      .then(function () { if (_suggestOn && _suggestAreaState === st && _suggestArea === area) renderChannelList(); });
   }
 
   // Acts on ?add= once: a name in the suggestion list is added (and opened)
@@ -2636,49 +2638,24 @@
     var q = params.toString();
     var path = String(location.hash || '').split('?')[0];
     history.replaceState(null, '', q ? path + '?' + q : path);
-    var name = window.ChannelSuggestions.pickAdd(raw, currentSuggestions());
+    var name = window.ChannelSuggestions.pickAdd(raw, window.ChannelSuggestions.split(__knownChannels).suggestions);
     if (name) addUserChannel(name, '');
   }
 
-  // The "Suggested channels" block, or null when there is nothing to show.
-  function buildSuggestedBlock(ownCount, phone) {
-    var CS = window.ChannelSuggestions;
-    var rows = currentSuggestions();
-    if (!rows.length) return null;
-    var title = 'Suggested channels';
-    var limit = phone && !_suggestShowAll ? SUGGEST_PHONE_ROWS : 0;
-    var open;
-    if (_suggestArea && _suggestAreaState) {
-      var o = CS.order(rows, _suggestAreaState.entries);
-      rows = o.area.concat(o.rest);
-      if (_suggestAreaState.name) title = 'Suggested for ' + _suggestAreaState.name;
-      if (limit) limit = Math.max(limit, o.area.length);
-      // Open on the first build; after that as the visitor left it.
-      if (_suggestOpen === null) _suggestOpen = true;
-      open = _suggestOpen;
-    } else {
-      // Decided once per page view, so adding a channel does not fold the
-      // block under the visitor's finger.
-      if (_suggestOpen === null) {
-        var stored = null;
-        try { stored = localStorage.getItem('ch-suggested-collapsed'); } catch (e) { /* private mode */ }
-        _suggestOpen = CS.isOpen(stored, ownCount);
-      }
-      open = _suggestOpen;
-    }
+  // The "Suggested for <area>" block, or null: no area link, or its answer
+  // is still on its way.
+  function buildSuggestedBlock() {
+    var st = _suggestAreaState;
+    if (!_suggestOn || !_suggestArea || !st || st.area !== _suggestArea || (!st.rows && !st.failed)) return null;
     var added = new Set();
     try {
       var keys = ChannelDecrypt.getStoredKeys() || {};
       Object.keys(keys).forEach(function (k) { added.add(k); });
     } catch (e) { /* no stored keys */ }
-    return CS.buildBlock(document, {
-      title: title, rows: rows, added: added, open: open, limit: limit, formatAgo: timeAgo,
-      onToggle: function (isOpenNow) {
-        _suggestOpen = isOpenNow;
-        if (_suggestArea) return; // an area link's state is not the saved preference
-        try { localStorage.setItem('ch-suggested-collapsed', isOpenNow ? 'false' : 'true'); } catch (e) { /* quota */ }
-      },
-      onShowAll: function () { _suggestShowAll = true; }
+    var area = st.name || 'this area';
+    return window.ChannelSuggestions.buildBlock(document, {
+      title: 'Suggested for ' + area, rows: st.rows || [], added: added, formatAgo: timeAgo,
+      empty: st.failed ? 'Suggestions for this area could not be loaded.' : 'No suggested channels for ' + area + '.'
     });
   }
 
@@ -2703,7 +2680,8 @@
   }
 
   // The catalogue section lists the catalogue alone while suggestions are
-  // on (the meshguide rows are in their own block); else every entry.
+  // on (the meshguide rows are only offered on an area link); else every
+  // entry.
   function knownCatalogueEntries() {
     if (!Array.isArray(__knownChannels)) return __knownChannels;
     return _suggestOn ? window.ChannelSuggestions.split(__knownChannels).catalogue : __knownChannels;
@@ -2749,17 +2727,16 @@
   function renderKnownChannelRow(entry) {
     // entry: {channel, description, region, regionName, key?}
     // The catalogue comes from a third-party URL: every field is escaped.
-    function escCatalogue(v) {
-      return String(v).replace(/[<>&"]/g, function (c) { return ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'})[c]; });
-    }
+    // #1751: the name in the data attributes (read back to add the channel)
+    // keeps its marks; the visible name drops them.
     var chName = String(entry.channel || '').toLowerCase();
-    var safeName = escCatalogue(chName);
-    var desc = escCatalogue(entry.description || '');
-    var region = escCatalogue(String(entry.region || '').toUpperCase());
+    var safeName = escapeHtml(chName, true);
+    var desc = escapeHtml(String(entry.description || ''));
+    var region = escapeHtml(String(entry.region || '').toUpperCase());
     return '' +
       '<div class="ch-channel ch-channel-catalogue" data-known-channel="' + safeName + '">' +
         '<div class="ch-channel-info">' +
-          '<div class="ch-channel-name">' + safeName + '</div>' +
+          '<div class="ch-channel-name">' + escapeHtml(chName) + '</div>' +
           '<div class="ch-channel-sub">' + region + (desc ? ' · ' + desc : '') + '</div>' +
         '</div>' +
         '<button type="button" class="ch-known-add-btn" data-action="ch-known-add" data-channel="' + safeName + '" title="Add to my channels">+ Add</button>' +
@@ -2820,11 +2797,10 @@
   function renderChannelList() {
     const el = document.getElementById('chList');
     if (!el) return;
-    const ownCount = channels.filter(c => c.userAdded === true && c.shared !== true).length;
     if (channels.length === 0) {
       el.innerHTML = '<div class="ch-empty">No channels found</div>';
       // #1326 M4: suggestions also show when the list is empty.
-      const emptyBlock = _suggestOn ? buildSuggestedBlock(0, isMobileChannels()) : null;
+      const emptyBlock = buildSuggestedBlock();
       if (emptyBlock) { el.appendChild(emptyBlock); bindKnownChannelsHandlers(); }
       return;
     }
@@ -2835,7 +2811,7 @@
       const sorted = channels.slice().sort(sortByActivity);
       el.innerHTML = sorted.map(renderChannelRowMobile).join('');
       // #1326 M4: the suggestions sit above the flat list on phones.
-      const phoneBlock = _suggestOn ? buildSuggestedBlock(ownCount, true) : null;
+      const phoneBlock = buildSuggestedBlock();
       if (phoneBlock) { el.insertBefore(phoneBlock, el.firstChild); bindKnownChannelsHandlers(); }
       return;
     }
@@ -2862,8 +2838,7 @@
       );
     }
     // #1326 M4: the suggestions sit above Network; the block is built with
-    // createElement and put in this slot after the innerHTML below.
-    if (_suggestOn) sections.push('<div id="chSuggestedSlot"></div>');
+    // createElement and put before it after the innerHTML below.
     sections.push(
       `<div class="ch-section ch-section-network" data-section="network">
         <div class="ch-section-header">Network</div>
@@ -2885,15 +2860,10 @@
     // #1323: Known channels (catalogue) section — community-maintained
     // hashtag list, fetched once per page-load from /api/known-channels
     // and rendered with a one-click "Add to my channels" button.
-    // #1326 M4: with suggestions on, the catalogue section shows only when
-    // the catalogue has entries of its own.
-    if (!_suggestOn || (knownCatalogueEntries() || []).length) sections.push(renderKnownChannelsSection());
+    sections.push(renderKnownChannelsSection());
     el.innerHTML = sections.join('');
-    const slot = _suggestOn ? document.getElementById('chSuggestedSlot') : null;
-    if (slot) {
-      const block = buildSuggestedBlock(ownCount, false);
-      if (block) slot.parentNode.replaceChild(block, slot); else slot.parentNode.removeChild(slot);
-    }
+    const block = buildSuggestedBlock();
+    if (block) el.insertBefore(block, el.querySelector('.ch-section-network'));
     bindKnownChannelsHandlers();
 
     // Toggle expand/collapse for the Encrypted section.
@@ -3224,7 +3194,7 @@
         <div class="ch-avatar" aria-hidden="true" style="background:var(--text-muted)">🤖</div>
         <div class="ch-msg-content ch-message-content">
           <div class="ch-msg-sender ch-message-sender" style="color:var(--text-muted)">${escapeHtml(msg.botReply.sender || 'CoreScopeBot')}</div>
-          <div class="ch-msg-bubble ch-message-bubble">${escapeHtml(msg.botReply.text || '')}</div>
+          <div class="ch-msg-bubble ch-message-bubble" dir="auto">${escapeHtml(msg.botReply.text || '')}</div>
           <div class="ch-msg-meta ch-message-meta">Not sent to the mesh — CoreScope-only reply${viewPathHtml}${pingScoresLinkHtml}</div>
         </div>
       </div>` : '';
@@ -3236,7 +3206,7 @@
         <div class="ch-avatar ch-tappable" style="background:${senderColor}" tabindex="0" role="button" data-node="${safeId}">${senderLetter}</div>
         <div class="ch-msg-content ch-message-content">
           <div class="ch-msg-sender ch-message-sender ch-sender-link ch-tappable" style="color:${senderColor}" tabindex="0" role="button" data-node="${safeId}">${escapeHtml(sender)}</div>
-          <div class="ch-msg-bubble ch-message-bubble">${displayText}</div>
+          <div class="ch-msg-bubble ch-message-bubble" dir="auto">${displayText}</div>
           <div class="ch-msg-meta ch-message-meta">${pathHashBadgeHtml}${pathHashBadgeHtml && meta.length ? ' · ' : ''}${meta.join(' · ')}${msg.packetHash ? ` · <a href="#/packets/${escapeHtml(msg.packetHash)}" class="ch-analyze-link">View packet →</a> · <button type="button" class="ch-analyze-link" data-view-path="${escapeHtml(msg.packetHash)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit">View path →</button>` : ''}</div>
         </div>
       </div>${botReplyHtml}`;
@@ -3272,6 +3242,8 @@
   window._channelsDeduplicateAndMergeForTest = deduplicateAndMerge;
   window._channelsLoadChannelsForTest = loadChannels;
   window._channelsRenderChannelRowForTest = renderChannelRow;
+  window._channelsRenderChannelRowMobileForTest = renderChannelRowMobile;
+  window._channelsSetChannelHeaderForTest = setChannelHeader;
   window._channelsRowMenuNextIndexForTest = rowMenuNextIndex;
   window._channelsRowMenuItemsForTest = ROW_MENU_ITEMS;
   window._channelsTickChannelTimesForTest = tickChannelTimes;

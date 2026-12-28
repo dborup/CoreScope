@@ -7,7 +7,8 @@
  *
  * Covered: /p?node=<64-hex> lands on #/nodes/<key> (lower-cased) with
  * replaceState, carrying the key and nothing else; anything that is not a
- * full key (a #772 prefix, 63/65 characters, non-hex, markup) lands on the
+ * full key or (#1770, test-issue-1770-short-link-card.js) a prefix of at
+ * least 8 hex characters (7/65 characters, non-hex, markup) lands on the
  * #/nodes list with nothing from the request; a node link never becomes a
  * map link; the profile handoff is unchanged.
  *
@@ -65,8 +66,8 @@ test('node= carries the key and nothing else', () => {
   assert.deepStrictEqual(c.replaceState, ['/#/nodes/' + PK]);
 });
 
-test('anything but a full key lands on the node list, carrying nothing', () => {
-  for (const bad of [PK.slice(0, 8), PK.slice(0, 63), PK + 'a', 'g'.repeat(64), '', '%3Cscript%3Ealert(1)%3C%2Fscript%3E',
+test('anything but a full key or a prefix (#1770) lands on the node list, carrying nothing', () => {
+  for (const bad of [PK.slice(0, 7), PK + 'a', 'g'.repeat(64), '', '%3Cscript%3Ealert(1)%3C%2Fscript%3E',
     encodeURIComponent('../../#/map'), PK.slice(0, 60) + '%0A%0D']) {
     const c = handoff('/p', '?node=' + bad);
     assert.deepStrictEqual(c.replaceState, ['/#/nodes'], bad);

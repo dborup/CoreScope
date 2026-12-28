@@ -9,12 +9,12 @@ import (
 // last reported downlink object (docs/specs/gateway-downlink.md §6), the
 // time it reported it, and the MQTT source it came through. The server
 // reads them only behind its self-healing hasGateway flag, which probes
-// downlink_source. downlink_cli (phase 2) comes last: a database migrated
-// before it gets it after the log table, so a server that reads it must
-// probe for it itself.
+// downlink_source. downlink_cli (phase 2) and then downlink_update (a
+// Scout's update, §6) come last: a database migrated before them gets them
+// after the log table, so a server that reads one must probe for it itself.
 var GatewayObserverColumns = []string{
 	"downlink_v", "downlink_state", "downlink_budget_ms", "downlink_left_ms", "downlink_at", "downlink_source",
-	"downlink_cli",
+	"downlink_cli", "downlink_update",
 }
 
 var gatewayObserverColumnTypes = map[string]string{
@@ -25,6 +25,7 @@ var gatewayObserverColumnTypes = map[string]string{
 	"downlink_at":        "INTEGER",
 	"downlink_source":    "TEXT",
 	"downlink_cli":       "INTEGER",
+	"downlink_update":    "INTEGER",
 }
 
 // ObserverIDNocaseIndex is the index on observers(id COLLATE NOCASE). The
@@ -60,6 +61,15 @@ func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 			return err
 		}
 		logf("[dbschema] added %s column to observers", col)
+	}
+	// downlink_result_published_at is the published_at of the command whose
+	// result last moved downlink_left_ms, so an older decision that arrives
+	// later does not replace a newer one. NULL until a result moves it, and
+	// again after each live status: a status starts the comparison afresh.
+	// The ingestor's own: the server does not read it, so it is not one of
+	// GatewayObserverColumns.
+	if err := addColumnIfMissing(rw, "observers", "downlink_result_published_at", "INTEGER", logf); err != nil {
+		return err
 	}
 	// Made before the gateway tables the server probes for, so a server that
 	// reads observer names for the gateway finds it.
@@ -114,12 +124,41 @@ func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 	if err := addColumnIfMissing(rw, "gateway_log", "site_admin", "INTEGER", logf); err != nil {
 		return err
 	}
+	// started_at is when a Scout answered an update message (kind
+	// 'update') started, our clock, set once: the per-Scout limit counts
+	// it whatever result follows. NULL otherwise. It comes after kind, so
+	// a server that probes it may read kind.
+	if err := addColumnIfMissing(rw, "gateway_log", "started_at", "INTEGER", logf); err != nil {
+		return err
+	}
+	// What became of an update the Scout answered started (gateway's
+	// Outcome* names), all NULL on other rows: firmware_before is the build
+	// the Scout reported when the update was published, firmware_after the
+	// other build a status showed after started (set with the outcome
+	// "unconfirmed" and kept after it), outcome_at when the outcome was
+	// decided (Unix s, our clock). outcome comes last, so a server that
+	// reads these probes it.
+	for _, c := range []struct{ col, decl string }{
+		{"firmware_before", "TEXT"},
+		{"firmware_after", "TEXT"},
+		{"outcome_at", "INTEGER"},
+		{"outcome", "TEXT"},
+	} {
+		if err := addColumnIfMissing(rw, "gateway_log", c.col, c.decl, logf); err != nil {
+			return err
+		}
+	}
 	for _, stmt := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_gateway_log_seq ON gateway_log(seq)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_created ON gateway_log(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_hash ON gateway_log(packet_hash)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_observer ON gateway_log(observer, published_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_account ON gateway_log(account_id, created_at)`,
+		// The update rows of one Scout, for the update runner's two reads
+		// (gateway.SQLUpdateInProgress and SQLUpdatesStarted), which name
+		// the kind as this literal.
+		// PREFLIGHT: async=true reason="partial index over the update rows only (a handful per Scout); building it reads gateway_log once, which logDays bounds (30 days by default)"
+		`CREATE INDEX IF NOT EXISTS idx_gateway_log_update ON gateway_log(observer) WHERE kind = 'update'`,
 	} {
 		if _, err := rw.Exec(stmt); err != nil {
 			return fmt.Errorf("gateway_log index: %w", err)
@@ -330,7 +369,7 @@ func addColumnIfMissing(rw *sql.DB, table, col, decl string, logf Logger) error 
 	if err != nil || has {
 		return err
 	}
-	// PREFLIGHT: async=true reason="nullable or constant-default column ALTER on a gateway table (small, new with the gateway), SQLite only updates the schema, no row scan"
+	// PREFLIGHT: async=true reason="nullable or constant-default column ALTER on a gateway table (small, new with the gateway) or on observers (~1k rows in prod), SQLite only updates the schema, no row scan"
 	if _, err := rw.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, col, decl)); err != nil {
 		return err
 	}

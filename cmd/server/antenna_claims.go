@@ -96,6 +96,10 @@ type AntennaClaimConfigResponse struct {
 	PhotosEnabled      bool `json:"photosEnabled"`
 	MaxPendingPerNode  int  `json:"maxPendingPerNode"`
 	MaxApprovedPerNode int  `json:"maxApprovedPerNode"`
+	// AntennaHeights (#1734): GET /api/nodes/{pubkey}/antenna answers, i.e.
+	// the terrain profile is on; off it is 503, and the node page does not
+	// ask. Always present, so a page can tell an older server (absent).
+	AntennaHeights bool `json:"antennaHeights"`
 	antennaclaim.ClientSettings
 }
 
@@ -516,7 +520,7 @@ func (s *Server) handleAntennaClaimConfig(w http.ResponseWriter, r *http.Request
 	c := s.antennaClaims()
 	writeJSON(w, AntennaClaimConfigResponse{Enabled: c.enabled, DetailsEnabled: c.detailsEnabled, AutoApproveDetails: c.autoDetails,
 		PhotosEnabled: c.photos.enabled, MaxPendingPerNode: c.photos.limits.MaxPendingPerNode,
-		MaxApprovedPerNode: c.photos.limits.MaxApprovedPerNode, ClientSettings: c.client})
+		MaxApprovedPerNode: c.photos.limits.MaxApprovedPerNode, AntennaHeights: s.terrain != nil, ClientSettings: c.client})
 }
 
 // GET /api/nodes/{pubkey}/station (#898): the node's approved station

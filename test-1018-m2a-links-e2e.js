@@ -47,7 +47,7 @@
  *      it, leave it (offered again), remove it from My nodes (gone at once);
  *      a node another device adds is offered once Account opens again;
  *  10. the migration (review PR#1062 F5): a node this browser saved before
- *      signing in, "Add all", "Saving your My nodes list…", then the picker
+ *      signing in, "Add all", "Saving your My Mesh list…", then the picker
  *      offers it on the same page; a re-read while a My nodes write is
  *      still queued keeps this browser's list;
  *  11. Mark all read that cannot be sent says so and can be tapped again.
@@ -378,9 +378,12 @@ function accountBody(rec) {
       assert(rec.posts.some((x) => x.p.endsWith('/visibility') && x.body.showPublic === true && x.body.consent === 1), 'visibility posted with the owner-list consent (#1114 M2)');
       // A send that fails says so and gives the button back (review N8 K8).
       rec.failRead = true;
+      // #1762: the notices sit in the Notices row, closed at this
+      // address (?tab=links&node=…), with their own status line.
+      await tapWhenSettled(page, '[data-testid="account-row-notices-toggle"]');
       await tapWhenSettled(page, '[data-testid="account-notices-read"]');
-      await page.waitForFunction(() => /The notices were not marked read\. Try again/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 10000 });
-      assert(await page.locator('[data-testid="account-links-status"]').getAttribute('data-kind') === 'error', 'the failed mark read is an error');
+      await page.waitForFunction(() => /The notices were not marked read\. Try again/.test((document.querySelector('[data-testid="account-notices-status"]') || {}).textContent || ''), null, { timeout: 10000 });
+      assert(await page.locator('[data-testid="account-notices-status"]').getAttribute('data-kind') === 'error', 'the failed mark read is an error');
       assert(await page.locator('[data-testid="account-notices-read"]').isEnabled(), 'Mark all read can be tapped again');
       await tapWhenSettled(page, '[data-testid="account-notices-read"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="account-notices-read"]'), null, { timeout: 20000 });
@@ -455,7 +458,7 @@ function accountBody(rec) {
     const pickNames = async () => (await page.locator('.acct-pick-node').allTextContents()).map((s) => s.trim());
     await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="account-link-flow"]', { timeout: 15000 });
-    assert(/Add your repeaters and room servers to My nodes first/.test(await page.locator('[data-testid="account-link-flow"]').textContent()), 'an empty account offers nothing');
+    assert(/Add your repeaters and room servers to My Mesh first/.test(await page.locator('[data-testid="account-link-flow"]').textContent()), 'an empty account offers nothing');
     // One page load from here on: a reload would drop this mark.
     await page.evaluate(() => { window.__e2eOnePageLoad = true; });
 
@@ -485,7 +488,10 @@ function accountBody(rec) {
     await page.waitForFunction(() => /Every node is decided/.test((document.querySelector('[data-testid="account-link-status"]') || {}).textContent || ''), null, { timeout: 30000 });
     await tapWhenSettled(page, '[data-testid="account-link-done"]');
     await page.waitForSelector('[data-testid="account-owner-card"][data-pubkey="' + fixtureRepeater + '"]', { timeout: 10000 });
-    assert(/My nodes first/.test(await page.locator('[data-testid="account-link-flow"]').textContent()), 'an owned node is not offered again');
+    // #1762: the owned row shows as soon as the node is linked, before
+    // Done; wait for Done's redraw itself.
+    await page.waitForFunction(() => /My Mesh first/.test((document.querySelector('[data-testid="account-link-flow"]') || {}).textContent || ''), null, { timeout: 10000 })
+      .catch(() => { throw new Error('an owned node is not offered again'); });
 
     // Leave it: offered again. #1617: open the node's row first.
     await tapWhenSettled(page, '[data-testid="account-owner-card"][data-pubkey="' + fixtureRepeater + '"] [data-testid="account-owner-toggle"]');
@@ -499,7 +505,7 @@ function accountBody(rec) {
     // Remove it from My nodes on this page: not offered, at once.
     await tapWhenSettled(page, '.acct-remove[data-key="' + fixtureRepeater + '"]');
     assert((await pickNames()).length === 0, 'still offered after Remove: ' + (await pickNames()).join(' | '));
-    await page.waitForFunction(() => /My nodes first/.test((document.querySelector('[data-testid="account-link-flow"]') || {}).textContent || ''), null, { timeout: 5000 });
+    await page.waitForFunction(() => /My Mesh first/.test((document.querySelector('[data-testid="account-link-flow"]') || {}).textContent || ''), null, { timeout: 5000 });
     const rm = () => rec.queued.f000000000000102;
     for (let i = 0; i < 100 && !(rm() && rm().applied); i++) await page.waitForTimeout(100);
     assert(rm() && rm().applied, 'the remove was applied: ' + JSON.stringify(rm()));
@@ -542,13 +548,13 @@ function accountBody(rec) {
     const flowText = () => page.evaluate(() => (document.querySelector('[data-testid="account-link-flow"]') || {}).textContent || '');
     await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="account-migrate"]', { timeout: 15000 });
-    assert(/My nodes first/.test(await flowText()), 'nothing offered before Add all');
+    assert(/My Mesh first/.test(await flowText()), 'nothing offered before Add all');
     await page.evaluate(() => { window.__e2eOnePageLoad = true; });
 
     await tapWhenSettled(page, '[data-testid="account-migrate-add"]');
     await page.waitForFunction((n) => [...document.querySelectorAll('[data-testid="account-nodes"] .acct-node a')].some((a) => a.textContent.includes(n)), fixtureRepeaterName, { timeout: 10000 });
     // Queued, not applied yet: the picker says so (review N8 K6) ...
-    assert(/Saving your My nodes list…/.test(await flowText()), 'the picker waits for the set: ' + await flowText());
+    assert(/Saving your My Mesh list…/.test(await flowText()), 'the picker waits for the set: ' + await flowText());
     assert(!rec.queued.f000000000000101.applied, 'the set is still queued here');
     // ... and offers the node once it is, on the same page (F5).
     await page.waitForFunction((n) => [...document.querySelectorAll('.acct-pick-node')].some((l) => l.textContent.includes(n)), fixtureRepeaterName, { timeout: 20000 });

@@ -121,7 +121,7 @@ func TestHealSchemaFlagsLatchesObserverMetricsTable(t *testing.T) {
 		&db.hasDefaultScopeFlag, &db.hasConfiguredScopeFlag, &db.hasDefaultScopeConfirmedAtFlag,
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag,
-		&db.hasGatewayFlag, &db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag} {
+		&db.hasGatewayFlag, &db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag} {
 		f.forceTrue()
 	}
 	db.schemaHealerStop = make(chan struct{})

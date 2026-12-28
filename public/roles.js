@@ -981,6 +981,9 @@
     estimatedPositionsEnabled = !ep || ep.enabled !== false;
     observerPlacementEnabled = ep && typeof ep.observers === 'boolean' ? ep.observers : estimatedPositionsEnabled;
     window.MC_CLIENT_RX_COVERAGE = cfg.clientRxCoverage === true;
+    // #1726: request statistics are on unless the server says off (an
+    // older server does not say).
+    window.MC_REQUEST_STATS = cfg.requestStats !== false;
     // Coverage is opt-in: the nav link is NOT in static HTML (so the default-off
     // nav matches upstream and the nav-overflow tests). Inject it after Analytics
     // only when enabled, then nudge applyNavPriority (it re-runs on 'resize').
@@ -1067,6 +1070,9 @@
     window.MC_GROWTH_EVENTS = cfg.growth && Array.isArray(cfg.growth.events) ? cfg.growth.events : [];
     // #1039 M1 — whether the DAGI endpoints answer (Home's Find your area).
     window.MC_DAGI = cfg.dagi === true;
+    // #1780 — whether GET /api/analytics/node-badges answers; false (DAGI
+    // off, nodeBadges.enabled false, an older server): no request at all.
+    window.MC_NODE_BADGES = cfg.nodeBadges === true;
     // #1326 M4 — whether /api/known-channels has meshguide suggestions; absent
     // unless meshguideChatsPath is set, and Channels then stays as before.
     window.MC_CHANNEL_SUGGESTIONS = cfg.channelSuggestions === true;
@@ -1102,6 +1108,9 @@
     // Gateway telemetry — a repeater's public Telemetry section (node-telemetry.js)
     // asks for readings only while the server collects them.
     window.MC_GATEWAY_TELEMETRY = cfg.gatewayTelemetry === true;
+    // Gateway updates — a site admin's node page (node-scout-update.js)
+    // reads a Scout's update state only while updates through MeshView are on.
+    window.MC_GATEWAY_UPDATES = cfg.gatewayUpdates === true;
     // #1645 M2 — Analytics › Automatic senders shows, and asks its
     // endpoint, only while the server has automaticSenders.enabled on.
     window.MC_AUTOMATIC_SENDERS = cfg.automaticSenders === true;

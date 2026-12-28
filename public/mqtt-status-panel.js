@@ -52,7 +52,11 @@
   // escapeHTML keeps masked-but-still-attacker-controllable broker strings
   // safe in innerHTML. The server already redacts passwords; this defends
   // against a hostname containing < or & breaking the panel.
-  function escapeHTML(s) {
+  // #1751: the shared escapeHtml of app.js, which also drops a name's
+  // direction marks; exact=true keeps them for a value that is read back.
+  // The body below only runs without app.js, as in unit tests.
+  function escapeHTML(s, exact) {
+    if (typeof window !== 'undefined' && typeof window.escapeHtml === 'function') return window.escapeHtml(s, exact === true);
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')

@@ -153,12 +153,13 @@ type PruneResult struct {
 // completed run records its packet cutoff as the floor of the next, so the
 // daily run walks one day, not channelDays.
 //
-// first_seen is not the ingest time: it is the observer's receive time,
-// which resolveRxTime accepts up to 30 days old, and a later observation can
-// lower it. So a row can be written below a completed run's cutoff. The
-// ingest path records the lowest first_seen it writes (noteFirstSeen), and
-// each run starts at that or the floor, whichever is lower. A failed run
-// keeps its start as the floor, so nothing it took is lost.
+// first_seen is the time this process stored the first copy (its own clock,
+// #1370); a later copy never lowers it (#1725). A row can still be written
+// below a completed run's cutoff when a caller passes an older timestamp or
+// the host clock steps back. The ingest path records the lowest first_seen
+// it writes (noteFirstSeen), and each run starts at that or the floor,
+// whichever is lower. A failed run keeps its start as the floor, so nothing
+// it took is lost.
 func (s *Store) PruneTransmissions(packetDays, channelDays int) (PruneResult, error) {
 	return s.PruneTransmissionsCtx(context.Background(), packetDays, channelDays)
 }

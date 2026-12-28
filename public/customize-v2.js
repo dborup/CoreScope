@@ -2632,6 +2632,7 @@
   var _gfClosingLine = null;
   var _gfLoaded = false; // true after initial server load
 
+  // #1751: stays local: operator text from the theme (textareas read back), no names from the mesh.
   function esc(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
   function escAttr(s) { return (s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 
@@ -2693,6 +2694,8 @@
       '.cv2-local-banner{font-size:10px;color:var(--text-muted);padding:4px 16px;background:var(--surface-1);border-bottom:1px solid var(--border);text-align:center;flex-shrink:0}',
       '.cust-close{background:none;border:none;font-size:18px;cursor:pointer;color:var(--text-muted);padding:4px 8px;border-radius:4px}',
       '.cust-close:hover{background:var(--surface-3);color:var(--text)}',
+      // #1730: 44 px to hit on touch; the negative margin keeps the header's height.
+      '@media (pointer: coarse){.cust-close{min-width:44px;min-height:44px;margin:-8px -8px -8px 0}}',
       '.cust-inner{flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0}',
       '.cust-body{flex:1;overflow-y:auto;min-height:0}',
       '.cust-tabs{display:flex;gap:0;border-bottom:1px solid var(--border);flex-shrink:0}',
@@ -6184,11 +6187,20 @@
     }
   }
 
-  // 3. Wire up toggle button + watch dark mode changes (needs DOM)
+  // 3. The header has already been parsed. Accept a click as soon as the
+  // handler is ready; build the panel only after the remaining DOM is ready.
+  // Multiple clicks during loading still ask to open the panel just once.
+  var customizeReady = false;
+  var openWhenReady = false;
+  var customizeButton = document.getElementById('customizeToggle');
+  if (customizeButton) {
+    customizeButton.addEventListener('click', function () {
+      if (customizeReady) toggle();
+      else openWhenReady = true;
+    });
+    customizeButton.disabled = false;
+  }
   document.addEventListener('DOMContentLoaded', function () {
-    var btn = document.getElementById('customizeToggle');
-    if (btn) btn.addEventListener('click', toggle);
-
     // Re-apply branding from overrides once DOM is ready
     var overrides = readOverrides();
     if (overrides.branding) {
@@ -6214,6 +6226,9 @@
       _runPipeline();
       if (_panelEl && !_panelEl.classList.contains('hidden')) _refreshPanel();
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+    customizeReady = true;
+    if (openWhenReady) toggle();
   });
 
   // ── Reset All (#1496) ──

@@ -202,8 +202,25 @@ func render(in NodeCardInput, opt Options) (*image.RGBA, []textRun, error) {
 	draw.Draw(img, img.Rect, image.NewUniform(cardkit.Opaque(pal.Background)), image.Point{}, draw.Src)
 	r := &renderer{cv: cardkit.Canvas{Img: img}, fs: fs, pal: pal}
 	r.header(in, opt)
-	if ts := tiles(in); in.Photo != nil {
-		r.photo(in.Photo)
+	if ts := tiles(in); in.Role == "repeater" && len(in.Badges) > 0 {
+		r.badges(in.Badges)
+		cols, w := denseCols, denseTileW
+		if in.Photo != nil {
+			cols, w = photoGridCols, tileW
+			ts = ts[:min(len(ts), maxPhotoTiles)]
+			// Same centred crop, below both rows of labels.
+			r.photoIn(in.Photo, image.Rect(photoPanel.Max.X-300, 237, photoPanel.Max.X, 537))
+		}
+		r.tilesIn(ts, func(n int) grid {
+			g := denseGrid
+			g.cols, g.w, g.top, g.rowH = cols, w, 256, 102
+			if n <= 2*cols {
+				g.top, g.rowH = 273, 132
+			}
+			return g
+		})
+	} else if in.Photo != nil {
+		r.photoIn(in.Photo, photoPanel)
 		r.tilesIn(ts[:min(len(ts), maxPhotoTiles)], gridForPhoto)
 	} else {
 		r.tilesIn(ts, gridFor)
@@ -549,11 +566,27 @@ func gridForPhoto(n int) grid {
 	return photoDenseGrid
 }
 
-// photo draws p in photoPanel: its centre, 1:1, cropped to the panel on
+// badges uses the extra width of the first column for a pair of areas.
+func (r *renderer) badges(labels []string) {
+	for i, label := range labels[:min(len(labels), 4)] {
+		x, w := safeMargin, 660
+		if i%2 != 0 {
+			x, w = 700, Width-safeMargin-700
+		}
+		y := 148 + 38*(i/2)
+		size, text := r.fit(label, 21, 16, true, w-32)
+		width := r.fs.Measure(text, size, true) + 32
+		r.cv.Pill(image.Rect(x, y, x+width, y+33), cardkit.Opaque(r.pal.Surface))
+		r.text("achievement", text, x+16, y+24, size, true, cardkit.Opaque(r.pal.Text))
+	}
+}
+
+// photoIn draws p in photoPanel: its centre, 1:1, cropped to the panel on
 // any side longer than photoPx; on a shorter side it is centred on
 // Surface. Never scaled, so no float maths and the same pixels on every
 // architecture. Then the Border frame, inside the panel.
-func (r *renderer) photo(p image.Image) {
+func (r *renderer) photoIn(p image.Image, photoPanel image.Rectangle) {
+	photoPx := photoPanel.Dx()
 	b := p.Bounds()
 	dw, dh := min(b.Dx(), photoPx), min(b.Dy(), photoPx)
 	r.cv.FillRect(photoPanel, cardkit.Opaque(r.pal.Surface))

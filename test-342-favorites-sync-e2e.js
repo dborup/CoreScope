@@ -158,7 +158,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         for (const k of [A, B, C]) await page.waitForSelector(star(k), { state: 'attached', timeout: 20000 });
       }
       async function openAccount() {
-        await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
+        // #1762: the switch sits in the Favorites row; its link opens it.
+        await page.goto(BASE + '/#/account?tab=favorites', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('[data-testid="account-favorites"]', { timeout: 15000 });
       }
       async function shot(name) {

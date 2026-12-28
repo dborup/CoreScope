@@ -118,14 +118,14 @@ func TestInsertTransmission_AdvertRouteIsFirstIngested(t *testing.T) {
 		},
 		{
 			// A delayed zero-hop observation inserted first keeps its route even
-			// though the flood observation was received earlier: first_seen moves
-			// back, route_type and raw_hex do not.
+			// though the flood observation was received earlier: first_seen,
+			// route_type and raw_hex all stay with the first inserted copy (#1725).
 			name: "zero-hop inserted first but received later",
 			obs: []advertObservation{
 				{firstIngestedZeroHopRaw, "obs-b", "2026-09-23T10:05:00Z"},
 				{firstIngestedFloodRaw, "obs-a", "2026-09-23T10:00:00Z"},
 			},
-			wantRoute: RouteTransportDirect, wantRaw: firstIngestedZeroHopRaw, wantFirstSeen: "2026-09-23T10:00:00Z",
+			wantRoute: RouteTransportDirect, wantRaw: firstIngestedZeroHopRaw, wantFirstSeen: "2026-09-23T10:05:00Z",
 		},
 	}
 	for _, tc := range cases {
@@ -141,7 +141,7 @@ func TestInsertTransmission_AdvertRouteIsFirstIngested(t *testing.T) {
 				t.Errorf("raw_hex header %s, want %s: raw_hex must stay consistent with route_type", got.rawHex[:2], tc.wantRaw[:2])
 			}
 			if got.firstSeen != tc.wantFirstSeen {
-				t.Errorf("first_seen = %s, want %s (earliest rx time)", got.firstSeen, tc.wantFirstSeen)
+				t.Errorf("first_seen = %s, want %s (first inserted copy's rx time)", got.firstSeen, tc.wantFirstSeen)
 			}
 		})
 	}

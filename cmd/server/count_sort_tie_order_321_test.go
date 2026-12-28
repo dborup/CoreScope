@@ -224,7 +224,7 @@ func TestHashCollisionsTieOrder_321(t *testing.T) {
 	sort.Strings(want)
 	assertSameEveryRun(t, "hash collisions prefix (2-byte)", want, func() interface{} {
 		s.hashSizeInfoCache = nil
-		res := s.computeHashCollisions("", "")
+		res := s.hashCollisionsOnly("", "")
 		bySize := res["by_size"].(map[string]interface{})
 		two := bySize["2"].(map[string]interface{})
 		out := []string{}

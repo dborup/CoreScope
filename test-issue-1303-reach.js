@@ -126,7 +126,8 @@ test('NodeShare.shortURL: the #772 8-character link, one helper for the node pag
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'node-share.js'), 'utf8'), c3);
   assert.strictEqual(c3.NodeShare.shortURL({ origin: 'https://m.example' }, k('a')), 'https://m.example/#/nodes/aaaaaaaa');
   const nodes = fs.readFileSync(path.join(__dirname, 'public', 'nodes.js'), 'utf8');
-  assert(/NodeShare\.shortURL\(location, n\.public_key\)/.test(nodes), 'nodes.js uses it');
+  // #1770: through shortCopyURL, read at copy time with the role.
+  assert(/NodeShare\.shortCopyURL\(n\.public_key, n\.role\)/.test(nodes), 'nodes.js uses it');
   assert(!/'\/#\/nodes\/' \+ n\.public_key\.slice\(0, 8\)/.test(nodes), 'nodes.js keeps no copy');
 });
 

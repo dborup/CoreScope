@@ -83,8 +83,8 @@ test('heard is explained as not traffic', () => {
 test('links not placed are counted, never hidden, in one sentence per kind (F10)', () => {
   // A shared hop prefix is counted before the role test, so its link may
   // not be a repeater link: the sentence says so.
-  assert.strictEqual(T.notPlacedText(answer().totals), '6 links could not be placed: 2 with a repeater that has no position, 3 with an end known only by a hop prefix that several nodes share (it may not be a repeater), 1 with an end outside Denmark or at sea.');
-  assert.strictEqual(T.notPlacedText({ unpositioned: 1, ambiguous: 0, abroad: 0 }), '1 link could not be placed: 1 with a repeater that has no position.');
+  assert.strictEqual(T.notPlacedText(answer().totals), '6 links could not be placed: 2 with a relay that has no position, 3 with an end known only by a hop prefix that several nodes share (it may not be a relay), 1 with an end outside Denmark or at sea.');
+  assert.strictEqual(T.notPlacedText({ unpositioned: 1, ambiguous: 0, abroad: 0 }), '1 link could not be placed: 1 with a relay that has no position.');
   assert.strictEqual(T.notPlacedText({ unpositioned: 0, ambiguous: 0, abroad: 0 }), '');
 });
 
@@ -291,7 +291,7 @@ test('the caveat names few observers, the thresholds and the links left out (hid
   const none = T.cutsCaveat(cutsAnswer(), false);
   assert(none.indexOf(T.FEW_OBSERVERS_NONE) >= 0 && !/look critical/.test(none), none);
   assert(/fewer than 5 times or longer than 120 km/.test(s), s);
-  assert(/Left out on the whole site: 6 links that could not be placed and 2 links with a hidden repeater\. Any of them may be a second path\./.test(s), s);
+  assert(/Left out on the whole site: 5 links that could not be placed and 2 links with a hidden relay\. Any of them may be a second path\./.test(s), s);
   assert(!/will|fail/i.test(s), s);
   const clean = T.cutsCaveat(cutsAnswer({ totals: { withheld: 0 } }), true);
   assert(!/Left out/.test(clean), clean);
@@ -299,6 +299,31 @@ test('the caveat names few observers, the thresholds and the links left out (hid
   assert(/Any of them may connect this network to the main one\.$/.test(T.cutsCaveat(cutsAnswer(), false, { repeaters: 3, separate: 3 })));
   assert(/Any of them may be a second path, or connect the separate network to the main one\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 2 })));
   assert(/Any of them may be a second path\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 0 })));
+});
+
+test('no cut listed and no separate network: the caveat names no second path, as none is described (#1719, PR 1674 F6)', () => {
+  for (const e of [{ repeaters: 7, separate: 0 }, { repeaters: 0, separate: 0 }, undefined]) {
+    const s = T.cutsCaveat(cutsAnswer(), false, e);
+    assert(!/second path/.test(s), s);
+    assert(/Left out on the whole site: .*\. Any of them may change what is shown here\.$/.test(s), s);
+  }
+});
+
+test('#1813: a repeater abroad that an area depends on says it is outside Denmark', () => {
+  const r = cutsAnswer(), e = r.areas[0];
+  const abroad = Object.assign({}, e.cuts[0], { repeater: { pubkey: PKS, name: 'SE-HEL', area: { code: '', name: '' } } });
+  assert(/ It is outside Denmark\./.test(T.dependsText(abroad, e, GULD.code, 'Guldborgsund', 'the last 7 days')));
+  assert(!/outside Denmark/.test(T.dependsText(e.cuts[0], e, GULD.code, 'Guldborgsund', 'the last 7 days')));
+});
+
+test('#1813: a pending cuts answer says so and claims nothing', async () => {
+  const r = cutsAnswer({ pending: true, areas: [{ area: GULD, repeaters: 0, separate: 0, cuts: [] }], repeaters: 0, mainRepeaters: 0 });
+  const fetch = (url) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(/\/cuts\?/.test(url) ? r : answer({ area: GULD, pairs: [] })) });
+  const c = L.areaCard({ doc: makeDoc(), fetch: fetch, layer: 'kommune', code: '0376', name: 'Guldborgsund' });
+  await c.load();
+  const dep = byClass(c.el, 'analytics-dagi-cuts')[0];
+  assert(textOf(dep).indexOf(T.CUTS_PENDING) >= 0, textOf(dep));
+  assert(!/no single relay|has a counted link|few observers/i.test(textOf(dep)), textOf(dep));
 });
 
 test('more than four areas, and more cuts than listed, are counted in words', async () => {
@@ -312,9 +337,16 @@ test('more than four areas, and more cuts than listed, are counted in words', as
     await c.load();
     return textOf(byClass(c.el, 'analytics-dagi-cuts')[0]);
   };
-  assert(/3 more repeaters like these are not listed\./.test(await txt(4)));
-  assert(/1 more repeater like these is not listed\./.test(await txt(2)));
+  assert(/3 more relays like these are not listed\./.test(await txt(4)));
+  assert(/1 more relay like these is not listed\./.test(await txt(2)));
   assert(!/not listed/.test(await txt(1)));
+});
+
+test('rooms stay separate from repeater counts even on an island or a room-only network', () => {
+  const e = { area: FYN, rooms: 1, repeaters: 2, separateRooms: 1, separate: 0 };
+  assert(T.isolatedText(e, 'the last day').includes('2 repeaters and 1 relaying room server'));
+  assert(T.separateText(e, 'Fyn', 'the last day', 1).includes('1 room server in Fyn in 1 separate network'));
+  assert(T.pairSummary({ links: 2, heard: 50, busiest: { name: 'R', room: true } }).includes('R (room server)'));
 });
 
 test('a separate network says separate radio network, whole or in part', () => {
@@ -332,7 +364,7 @@ test('a separate network says separate radio network, whole or in part', () => {
   assert(/^4 of the 10 repeaters with counted links in Region Sjælland are in 2 separate radio networks with/.test(T.separateText({ repeaters: 10, separate: 4 }, 'Region Sjælland', win, 2)));
   // No cut: said plainly, and nothing for an area that is all separate.
   assert.strictEqual(T.noCutText({ repeaters: 7, separate: 0 }, 'Fyn', win, 3),
-    'In the last 7 days, no single repeater carried every counted link from 3 or more of the repeaters in Fyn to the rest of the network.');
+    'In the last 7 days, no single relay carried every counted link from 3 or more of the repeaters in Fyn to the rest of the network.');
   assert.strictEqual(T.noCutText({ repeaters: 29, separate: 29 }, 'Bornholm', win, 3), '');
   assert(/No repeater in Fyn has a counted link/.test(T.noCutText({ repeaters: 0, separate: 0 }, 'Fyn', win, 3)));
 });
@@ -362,15 +394,15 @@ test('the area card lists what the area depends on, linked to the repeater', asy
   assert.strictEqual(log.filter((u) => /\/cuts\?layer=kommune&area=0376$/.test(u)).length, 1);
 });
 
-test('a hidden repeater is never named: the card draws only what the answer has', async () => {
+test('a hidden relay is never named: the card draws only what the answer has', async () => {
   const doc = makeDoc();
   const r = cutsAnswer({ areas: [{ area: GULD, repeaters: 4, separate: 0, cuts: [] }], totals: { withheld: 4 } });
   const fetch = (url) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(/\/cuts\?/.test(url) ? r : answer({ area: GULD, pairs: [] })) });
   const c = L.areaCard({ doc: doc, fetch: fetch, layer: 'kommune', code: '0376', name: 'Guldborgsund' });
   await c.load();
   const txt = textOf(byClass(c.el, 'analytics-dagi-cuts')[0]);
-  assert(/no single repeater carried every counted link/.test(txt), txt);
-  assert(/4 links with a hidden repeater/.test(txt), txt);
+  assert(/no single relay carried every counted link/.test(txt), txt);
+  assert(/4 links with a hidden relay/.test(txt), txt);
 });
 
 test('Bornholm\'s card says separate radio network; a failed cuts request says so and keeps the links', async () => {
@@ -383,7 +415,7 @@ test('Bornholm\'s card says separate radio network; a failed cuts request says s
   await c.load();
   const txt = textOf(byClass(c.el, 'analytics-dagi-cuts')[0]);
   assert(/are a separate radio network/.test(txt), txt);
-  assert(!/no single repeater/.test(txt), txt);
+  assert(!/no single relay/.test(txt), txt);
   assert(/connect this network to the main one\./.test(txt), txt);
   // Two separate networks: the card counts them from the answer.
   const two = Object.assign({}, bh, { areas: [{ area: BORNHOLM, repeaters: 4, separate: 4, cuts: [] }],

@@ -33,7 +33,11 @@
   var dagiHandler = null;   // DagiFilter.onChange listener while mounted
   var dagiEl = null;        // the control's container while mounted
 
-  function escapeHtml(s) {
+  // #1751: the shared escapeHtml of app.js, which also drops a name's
+  // direction marks; exact=true keeps them for a value that is read back.
+  // The body below only runs without app.js, as in unit tests.
+  function escapeHtml(s, exact) {
+    if (typeof window !== 'undefined' && typeof window.escapeHtml === 'function') return window.escapeHtml(s, exact === true);
     return s == null ? '' : String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
@@ -278,7 +282,7 @@
     var isOpen = hasNodes && !!expandedAreas[a.label];
     var arrow = hasNodes ? (isOpen ? ' ▾' : ' ▸') : '';
     var header =
-      '<div class="area-breakdown-row" data-area-label="' + escapeHtml(a.label) + '" style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);cursor:' + (hasNodes ? 'pointer' : 'default') + '">' +
+      '<div class="area-breakdown-row" data-area-label="' + escapeHtml(a.label, true) + '" style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);cursor:' + (hasNodes ? 'pointer' : 'default') + '">' +
         '<span class="badge-region">' + escapeHtml(a.label) + '</span>' +
         '<span>' + a.count + ' new node' + (a.count === 1 ? '' : 's') + arrow + '</span>' +
       '</div>';
@@ -438,12 +442,15 @@
   }
 
   function busiestSection(doc, b) {
-    var box = sectionBox(doc, 'busiest', 'Busiest repeaters — last 24 h', 'broadcast');
+    // #1782: ranked by packets another repeater passed on, the list the
+    // Areas (DAGI) card, Home and the kiosk show.
+    var box = sectionBox(doc, 'busiest', 'Repeaters by packets passed on (24 h)', 'broadcast');
     box.appendChild(make(doc, 'p', 'help-text network-digest-section-note',
-      'Packets relayed in the last 24 hours, whatever window is picked above.'));
+      'The last 24 hours, whatever window is picked above. Only packets another repeater carried on count. Only routes that reached an observer are seen.'));
     var list = Array.isArray(b.repeaters) ? b.repeaters : [];
     if (!list.length) {
-      box.appendChild(make(doc, 'p', 'text-muted network-digest-empty', 'No repeater relayed a packet here in the last 24 h.'));
+      box.appendChild(make(doc, 'p', 'text-muted network-digest-empty', b.pending === true ? 'Still counting: this list fills once the server has loaded its data.'
+        : 'No repeater had a packet passed on by another repeater here in the last 24 h.'));
     } else {
       var ol = make(doc, 'ol', 'network-digest-list network-digest-ranked');
       list.forEach(function (r, i) {
@@ -452,7 +459,7 @@
         rank.setAttribute('aria-hidden', 'true');
         li.appendChild(rank);
         li.appendChild(nodeLink(doc, 'network-digest-name', r.name, r.publicKey));
-        li.appendChild(make(doc, 'span', 'network-digest-count', (Number(r.relayed) || 0) + ' relayed'));
+        li.appendChild(make(doc, 'span', 'network-digest-count', (Number(r.passedOn) || 0) + ' passed on'));
         ol.appendChild(li);
       });
       box.appendChild(ol);

@@ -130,6 +130,11 @@ type AccountLink struct {
 	// others and its power source is not known. Only on the owner's own
 	// answer; absent otherwise.
 	PowerHint *AccountPowerHint `json:"powerHint,omitempty"`
+	// NameCarriesCode (#1154): the node's current name carries one of this
+	// account's own link codes for this node (pending and unexpired, or
+	// proven) as a whole token, e.g. after a one-click run whose restore
+	// failed. Another account's code never sets it. Absent when false.
+	NameCarriesCode bool `json:"nameCarriesCode,omitempty"`
 }
 
 // AccountNotice is one notice to the account.
@@ -570,11 +575,19 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 	nowMs := a.now().UnixMilli()
 	window := a.limits.ObjectionWindow.Milliseconds()
 	resp.Links, resp.Notices = []AccountLink{}, []AccountNotice{}
+	// codes (#1154) is this account's own link codes for the node, on its
+	// own row only: pending and unexpired, or proven. One indexed lookup
+	// per own link (idx_account_proofs_pubkey_status), at most
+	// MaxPendingLinksPerNode pending rows plus the proven ones kept for
+	// ProofRetention.
 	rows, err := queryLinks(ctx, a.db, `SELECT l.link_id, l.pubkey, l.account_id = ?1, l.tier, l.method, l.created_at, l.show_public,
-		`+linkConsentCol+`, COALESCE(n.name, ''), COALESCE(n.role, '')
+		`+linkConsentCol+`, COALESCE(n.name, ''), COALESCE(n.role, ''),
+		CASE WHEN l.account_id = ?1 THEN (SELECT group_concat(p.code, ' ') FROM account_proofs p
+			WHERE p.pubkey = l.pubkey AND p.status IN ('pending', 'proven') AND p.kind = 'link' AND p.account_id = ?1
+			AND (p.status = 'proven' OR p.expires_at >= ?3)) END
 		FROM account_node_links l LEFT JOIN nodes n ON n.public_key = l.pubkey
 		WHERE l.status = 'active' AND l.pubkey IN (SELECT pubkey FROM account_node_links WHERE account_id = ?1 AND status = 'active')
-		ORDER BY l.pubkey, l.created_at, l.link_id LIMIT ?2`, aid, a.limits.MaxLinkedNodes*account.HardMaxOwnersPerNode)
+		ORDER BY l.pubkey, l.created_at, l.link_id LIMIT ?2`, aid, a.limits.MaxLinkedNodes*account.HardMaxOwnersPerNode, nowMs)
 	if isMissingAccountTable(err) {
 		return nil
 	}
@@ -586,11 +599,12 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 		mine, public                       bool
 		created                            int64
 		consent                            int
+		codes                              sql.NullString
 	}
 	var all []row
 	for rows.Next() {
 		var x row
-		if err := rows.Scan(&x.link, &x.pk, &x.mine, &x.tier, &x.method, &x.created, &x.public, &x.consent, &x.name, &x.role); err != nil {
+		if err := rows.Scan(&x.link, &x.pk, &x.mine, &x.tier, &x.method, &x.created, &x.public, &x.consent, &x.name, &x.role, &x.codes); err != nil {
 			rows.Close()
 			return err
 		}
@@ -664,7 +678,7 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 		}
 		l := AccountLink{PubKey: me.pk, Name: me.name, Role: me.role, LinkID: me.link, Tier: me.tier, Method: me.method,
 			LinkedAt: me.created, ShowPublic: me.public, ShowPublicConsent: me.consent, ObjectionOpen: againstMe[me.link], CoOwners: []AccountCoOwner{},
-			PowerHint: powerHint(cutLinks, power, strings.ToLower(me.pk))}
+			PowerHint: powerHint(cutLinks, power, strings.ToLower(me.pk)), NameCarriesCode: nameCarriesCode(me.name, me.codes.String)}
 		for _, x := range group {
 			if x.mine {
 				continue
@@ -716,6 +730,19 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 		resp.Notices = append(resp.Notices, n)
 	}
 	return nil
+}
+
+// nameCarriesCode reports whether name carries one of codes (space
+// separated; a code has no space) as a whole token, the ingestor's proof
+// rule (antennaclaim.ContainsCode). name is the stored name, already the
+// on-air one, so the whole of it counts.
+func nameCarriesCode(name, codes string) bool {
+	for _, c := range strings.Fields(codes) {
+		if antennaclaim.ContainsCode(name, len(name), c) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownsNode reports whether the account has an active link to pk (verified

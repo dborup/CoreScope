@@ -222,7 +222,8 @@ type CoverageRadio struct {
 
 // resolveCoverageRadio applies the link-budget defaults (#941 M0 §3.5,
 // owner decision 7): 22 dBm, the firmware's most common LORA_TX_POWER;
-// 3 dBi at both ends; no cable loss; −130 dBm, SF8 at 62.5 kHz.
+// 3 dBi at both ends; no cable loss; −125 dBm, from a receiver noise
+// floor of about −115 dBm plus the SF8 SNR threshold of −10 dB (#1830).
 func resolveCoverageRadio(rc *RadioConfig, logf func(string, ...interface{})) CoverageRadio {
 	if rc == nil {
 		rc = &RadioConfig{}
@@ -233,7 +234,7 @@ func resolveCoverageRadio(rc *RadioConfig, logf func(string, ...interface{})) Co
 		AntennaGainDbi: k.num("antennaGainDbi", rc.AntennaGainDbi, 3, -10, 20, false),
 		RxGainDbi:      k.num("rxGainDbi", rc.RxGainDbi, 3, -10, 20, false),
 		LossDb:         k.num("lossDb", rc.LossDb, 0, 0, 30, false),
-		SensitivityDbm: k.num("sensitivityDbm", rc.SensitivityDbm, -130, -150, -80, false),
+		SensitivityDbm: k.num("sensitivityDbm", rc.SensitivityDbm, -125, -150, -80, false),
 	}
 }
 

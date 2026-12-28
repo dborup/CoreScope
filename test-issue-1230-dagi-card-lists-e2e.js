@@ -32,9 +32,8 @@
  *   7. Phone, cold start on Home (#1231 review F7), real taps: More,
  *      Analytics, Areas (DAGI), the Aarhus row, then Quiet: the list
  *      matches the card and is on screen.
- *   8. No console errors. One is known and allowed: the node page asks
- *      /api/nodes/<key>/clock-skew, which is 404 for a seeded node with no
- *      clock data (#1231 review F2); only that URL, for a seeded key.
+ *   8. No console errors. (The node page's clock-skew read, once a known
+ *      404 for a seeded node with no clock data, is 200 since #1745.)
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -62,9 +61,6 @@ const BLACK_PK = 'e1230d02000000000000000000000000000000000000000000000000000000
 const OBSERVER_PK = 'e1230a0100000000000000000000000000000000000000000000000000000001';
 const CONFIG = { hiddenNamePrefixes: ['🚫'], nodeBlacklist: [BLACK_PK] };
 const TITLES = { quiet: 'Quiet nodes', new: 'New nodes (7 days)', observers: 'Observers', nodes: 'Nodes' };
-// #1231 review F2: the node page's clock-skew request is 404 for a seeded
-// node (no clock data); Chromium logs it as a console error. Only this.
-const KNOWN_404 = /\/api\/nodes\/e1230[0-9a-f]{59}\/clock-skew(\?|$)/;
 
 let passed = 0;
 async function step(name, fn) {
@@ -127,13 +123,12 @@ async function listInView(page, what) {
   }
 }
 
-// Console errors, but the known clock-skew 404 (KNOWN_404).
+// Console errors (#1745: the clock-skew 404 that was left out here is gone).
 function watchErrors(page) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => {
     if (m.type() !== 'error' || /favicon|ERR_ABORTED|net::/.test(m.text())) return;
-    if (/status of 404/.test(m.text()) && KNOWN_404.test((m.location() || {}).url || '')) return;
     errors.push(m.text() + ' @ ' + ((m.location() || {}).url || ''));
   });
   return errors;
