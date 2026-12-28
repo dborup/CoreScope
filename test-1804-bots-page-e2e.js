@@ -13,6 +13,15 @@
  * failed request; the wording (no row, detail, title or aria-label calls a
  * sender a bot); 500 rows drawn under 50 ms and a refresh that rebuilds
  * only the row that changed.
+ *
+ * PR 1846 review: a refresh keeps the focus (a changed row, an unchanged
+ * row, a link in an open detail) and places only the changed row; a
+ * chart's numbers open as a table on touch; packet and Wardriving links
+ * at least 24 px tall on a phone; the hour chart in another time zone
+ * (America/New_York, Europe/Copenhagen) with a fixed clock; the minute
+ * timer on Playwright's clock (one request a minute, a failed refresh
+ * said, none while hidden, stopped when the tab is left); the Wardriving
+ * link after the time window changes.
  */
 'use strict';
 const assert = require('node:assert/strict');
@@ -78,8 +87,9 @@ const flat = s => s.replace(/\s+/g, ' ');
   let passed = 0;
   async function check(name, run, opts = {}) {
     const { width = 1280, height = 800, theme = 'light', status = 200 } = opts;
-    const st = { answer: opts.answer || sample, calls: [] };
-    const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: width <= 640 });
+    const st = { answer: opts.answer || sample, calls: [], status };
+    const ctx = await browser.newContext(Object.assign({ viewport: { width, height }, hasTouch: true, isMobile: width <= 640 },
+      opts.timezoneId ? { timezoneId: opts.timezoneId } : {}));
     const errors = [];
     await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/i, route => route.abort());
     await ctx.route(url => url.pathname === '/api/config/client', async route => {
@@ -90,7 +100,7 @@ const flat = s => s.replace(/\s+/g, ' ');
     });
     await ctx.route(url => url.pathname === '/api/analytics/automatic-senders', route => {
       st.calls.push(route.request().url());
-      return status === 200 ? route.fulfill({ json: st.answer }) : route.fulfill({ status, json: { error: 'x' } });
+      return st.status === 200 ? route.fulfill({ json: st.answer }) : route.fulfill({ status: st.status, json: { error: 'x' } });
     });
     await ctx.addInitScript(theme => {
       localStorage.setItem('meshcore-theme', theme);
@@ -98,6 +108,8 @@ const flat = s => s.replace(/\s+/g, ' ');
         .forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
     }, theme);
     const page = await ctx.newPage();
+    // A fixed December time (no clock change near) for the timer and offset cases.
+    if (opts.clock) await page.clock.install({ time: opts.clock });
     page.on('pageerror', e => errors.push(e.message));
     page.setDefaultTimeout(10000);
     try {
@@ -328,7 +340,7 @@ const flat = s => s.replace(/\s+/g, ' ');
     await check('an empty list says so in each view', async (page) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders&view=answers');
       await page.waitForSelector('.as-empty');
-      assert.equal(await page.locator('.as-empty').innerText(), 'No sender answered commands in the last 7 days.');
+      assert.equal(await page.locator('.as-empty').innerText(), 'No sender is listed as answering commands.');
       assert.deepEqual(await page.locator('.as-kpi-value').allInnerTexts(), ['0', '17 %', '22 %', '7,920']);
     }, { answer: Object.assign({}, sample, { entries: [], senders: [] }) });
 
@@ -337,6 +349,144 @@ const flat = s => s.replace(/\s+/g, ' ');
       await page.waitForSelector('.as-error');
       assert.equal(await page.locator('.as-error').innerText(), 'Could not load the list. Try again in a minute.');
     }, { status: 500 });
+
+    // ---- PR 1846 review ----
+    await check('F1: a refresh keeps the focus on a changed row, an unchanged row and a link in an open detail; one row placed', async (page, st) => {
+      await page.goto(BASE + '/#/analytics?tab=automatic-senders&bot=' + encodeURIComponent('Sender 020'));
+      await page.waitForFunction(() => document.querySelectorAll('tr.as-row').length === 500 && document.querySelector('.as-detail'));
+      // Count the rows put into the table during a refresh.
+      await page.evaluate(() => {
+        window.__bpPlaced = 0;
+        new MutationObserver(ms => ms.forEach(m => { window.__bpPlaced += [...m.addedNodes].filter(n => n.matches && n.matches('tr.as-row')).length; }))
+          .observe(document.querySelector('.as-table tbody'), { childList: true });
+      });
+      // An unchanged row below a changed one.
+      await page.locator('.as-toggle[data-key="n|Sender 300"]').focus();
+      await page.evaluate(() => { document.activeElement.__bpMark = true; });
+      st.answer = big(true); // Sender 007 changes and moves to the top
+      assert.equal(await page.evaluate(() => window.AnalyticsAutomaticSenders.refresh()), true);
+      assert.deepEqual(await page.evaluate(() => [document.activeElement.dataset.key, document.activeElement.__bpMark === true]), ['n|Sender 300', true]);
+      assert.equal(await page.evaluate(() => window.__bpPlaced), 1, 'only the changed row is placed');
+      // The focused row changes itself: its new More button holds the focus.
+      await page.locator('.as-toggle[data-key="n|Sender 007"]').focus();
+      const b2 = big(true);
+      b2.senders[7].answers.askers = 3;
+      st.answer = b2;
+      await page.evaluate(() => window.AnalyticsAutomaticSenders.refresh());
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'n|Sender 007');
+      assert.match(await page.evaluate(() => document.activeElement.closest('tr').innerText), /from 3 senders/);
+      // A link inside the open detail, kept while its detail is rebuilt.
+      await page.locator('.as-detail a[href="#/packets/c1d2e3f4a5b60718"]').last().focus();
+      const b3 = JSON.parse(JSON.stringify(b2));
+      b3.senders[20].airtimeMs = 70000;
+      st.answer = b3;
+      await page.evaluate(() => window.AnalyticsAutomaticSenders.refresh());
+      assert.deepEqual(await page.evaluate(() => [document.activeElement.getAttribute('href'), !!document.activeElement.closest('.as-detail')]),
+        ['#/packets/c1d2e3f4a5b60718', true]);
+      assert.match(await page.evaluate(() => document.querySelector('tr.as-row[data-key="n|Sender 020"]').innerText), /70 s/);
+    }, { answer: big(false) });
+
+    await check('375x560 F7: the numbers of a chart open as a table on touch; links are at least 24 px tall', async (page) => {
+      await page.goto(BASE + '/#/analytics?tab=automatic-senders&window=7d&bot=HarbourBot');
+      await page.waitForSelector('.as-detail .as-chart-hist');
+      const hour = page.locator('.as-overview .as-chart-hour');
+      assert.match(await hour.locator('.as-scale').innerText(), /^Highest: \d/);
+      assert.equal(await hour.locator('.as-nums table').isVisible(), false, 'closed at first');
+      await hour.locator('.as-nums summary').tap();
+      await page.waitForFunction(() => document.querySelector('.as-overview .as-chart-hour .as-nums').open);
+      assert.equal(await hour.locator('.as-nums table').isVisible(), true);
+      const cells = await hour.locator('.as-nums tr').evaluateAll(trs => trs.slice(1, 3).map(tr => tr.innerText.replace(/\s+/g, ' ').trim()));
+      assert.equal(cells.length, 2);
+      assert.match(cells[0], /^00 \d+$/);
+      await noSidewaysScroll(page);
+      const small = await page.evaluate(() => [...document.querySelectorAll('.as-an button, .as-an summary')]
+        .filter(b => b.getBoundingClientRect().height && b.getBoundingClientRect().height < 43.5).map(b => b.textContent));
+      assert.deepEqual(small, [], 'touch targets under 44px');
+      // Packet and Wardriving links: at least 24 px tall, the line height of the text unchanged.
+      const links = await page.evaluate(() => [...document.querySelectorAll('.as-packets a, .as-wardriving a')].map(a => {
+        const p = a.closest('p');
+        return { h: a.getBoundingClientRect().height, lh: getComputedStyle(p).lineHeight, plh: getComputedStyle(a).lineHeight };
+      }));
+      assert(links.length >= 2, 'links found');
+      links.forEach(l => assert(l.h >= 24, 'link height ' + JSON.stringify(l)));
+      links.forEach(l => assert.equal(l.plh, l.lh, 'the text is not spread'));
+    }, { width: 375, height: 560 });
+
+    await check('the hour chart shifts by the viewer\'s offset (America/New_York, UTC−5)', async (page) => {
+      await page.goto(BASE + '/#/analytics?tab=automatic-senders');
+      await page.waitForSelector('.as-overview .as-chart-hour');
+      const hour = page.locator('.as-overview .as-chart-hour');
+      assert.equal(await hour.locator('figcaption').innerText(), 'Messages of the senders listed, per hour of the day (UTC−5)');
+      const rows = await hour.locator('.as-nums tr').evaluateAll(trs => trs.slice(1).map(tr => [...tr.children].map(c => c.textContent)));
+      // perHour[i] = 40 + i % 6: UTC 05 is 00 at UTC−5.
+      assert.deepEqual(rows[0], ['00', String(40 + 5 % 6)]);
+      assert.deepEqual(rows[1], ['01', String(40 + 6 % 6)]);
+    }, { timezoneId: 'America/New_York', clock: new Date('2026-12-28T12:00:00Z') });
+
+    await check('the hour chart says UTC+1 in Europe/Copenhagen, never "your time"', async (page) => {
+      await page.goto(BASE + '/#/analytics?tab=automatic-senders');
+      await page.waitForSelector('.as-overview .as-chart-hour');
+      const cap = await page.locator('.as-overview .as-chart-hour figcaption').innerText();
+      assert.equal(cap, 'Messages of the senders listed, per hour of the day (UTC+1)');
+      const rows = await page.locator('.as-overview .as-chart-hour .as-nums tr').evaluateAll(trs => trs.slice(1).map(tr => [...tr.children].map(c => c.textContent)));
+      assert.deepEqual(rows[0], ['00', String(40 + 23 % 6)], 'UTC 23 is 00 at UTC+1');
+    }, { timezoneId: 'Europe/Copenhagen', clock: new Date('2026-12-28T12:00:00Z') });
+
+    await check('the minute refresh: one request a minute, none while hidden, the timer stops when the tab is left', async (page, st) => {
+      await page.goto(BASE + '/#/');
+      await page.waitForFunction(() => window.MeshConfigReady !== undefined);
+      await page.evaluate(() => window.MeshConfigReady);
+      // Note the timers the tab starts and stops (wrapping the fake clock's).
+      await page.evaluate(() => {
+        const si = window.setInterval, ci = window.clearInterval;
+        window.__bpMinute = [];
+        window.__bpCleared = [];
+        window.setInterval = function (f, ms) { const id = si.apply(this, arguments); if (ms === 60000) window.__bpMinute.push(id); return id; };
+        window.clearInterval = function (id) { window.__bpCleared.push(id); return ci.apply(this, arguments); };
+        location.hash = '#/analytics?tab=automatic-senders';
+      });
+      await page.waitForSelector('.as-table');
+      assert.equal(st.calls.length, 1);
+      await page.clock.runFor(60000);
+      await page.waitForFunction(() => /Updated/.test(document.querySelector('.as-updated').textContent));
+      assert.equal(st.calls.length, 2, 'one more request after a minute');
+      // A failed refresh says so and keeps the list.
+      st.status = 500;
+      await page.clock.runFor(60000);
+      await page.waitForFunction(() => /Could not refresh/.test(document.querySelector('.as-updated').textContent));
+      assert.equal(st.calls.length, 3);
+      assert.equal(await page.locator('tr.as-row').count(), 4);
+      st.status = 200;
+      // Hidden: no request.
+      await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); });
+      await page.clock.runFor(180000);
+      assert.equal(st.calls.length, 3, 'none while hidden');
+      await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); });
+      await page.clock.runFor(60000);
+      await page.waitForFunction(() => /Updated/.test(document.querySelector('.as-updated').textContent));
+      assert.equal(st.calls.length, 4, 'again once shown');
+      // Another tab: no more requests, and the minute timer is stopped.
+      await page.locator('#analyticsTabs [data-tab="wardriving"]').click();
+      await page.waitForFunction(() => /tab=wardriving/.test(location.hash));
+      const n = st.calls.length;
+      await page.clock.runFor(120000);
+      assert.equal(st.calls.length, n, 'none after leaving the tab');
+      const t = await page.evaluate(() => ({ minute: window.__bpMinute, cleared: window.__bpCleared }));
+      assert.equal(t.minute.length, 1, 'one minute timer');
+      assert(t.cleared.includes(t.minute[0]), 'the minute timer is stopped: ' + JSON.stringify(t));
+    }, { clock: new Date('2026-12-28T12:00:00Z') });
+
+    await check('F6: the Wardriving link follows a changed time window', async (page) => {
+      await page.goto(BASE + '/#/analytics?tab=automatic-senders&window=7d');
+      await page.waitForSelector('.as-wardriving a');
+      await page.selectOption('#analyticsTimeWindow', '24h');
+      await page.waitForFunction(() => /window=24h/.test(location.hash));
+      await page.locator('.as-wardriving a').hover();
+      assert.equal(await page.locator('.as-wardriving a').getAttribute('href'), '#/analytics?tab=wardriving&window=24h');
+      await page.locator('.as-wardriving a').click();
+      await page.waitForSelector('#analyticsTabs [data-tab="wardriving"].active');
+      assert.equal((await hashParams(page)).window, '24h');
+    });
 
     await check('500 rows draw under 50 ms; a refresh rebuilds only the row that changed', async (page, st) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders');

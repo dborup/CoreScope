@@ -36,6 +36,9 @@
  * Refresh: the list is fetched again every minute while the tab is shown.
  * Rows are kept by key and only a row whose content changed is rebuilt;
  * the list is never rebuilt whole (500 rows draw in well under 50 ms).
+ * Only rows out of place are moved, and the focus stays on its control
+ * (or the same control in a rebuilt row). "Updated" says when the list
+ * shown was made, and a failed refresh says so.
  *
  * The DOM is built with createElement + textContent; no server value goes
  * into markup. Names from the network are wrapped in <bdi>.
@@ -60,6 +63,10 @@
   // The global time picker's values (analytics.js #analyticsTimeWindow),
   // carried over to the Wardriving tab's link.
   var WINDOWS = ['1h', '24h', '7d', '30d'];
+  // The one text for a steady entry without a sender name, in the row and
+  // in its detail. It states only what the row has (PR 1846 F2).
+  var NO_NAME = 'No sender name';
+  var DAY_MS = 86400e3;
   var INTRO = 'Senders that answer commands, and channel messages that arrive at a steady rhythm. A row says what was measured, not who sends.';
 
   function list(v) { return Array.isArray(v) ? v : []; }
@@ -356,9 +363,11 @@
   // "24 % of #ping": the share of that channel's readable messages.
   function channelShareText(c) { return pctText(c.shareOfChannel, 1) + ' of ' + senderChannelText(c); }
 
-  // The hours of a day profile as shown: UTC, or the viewer's own hours
-  // when the site shows local times and the offset is whole hours (the
-  // server counts whole UTC hours). offsetMin: minutes east of UTC.
+  // The hours of a day profile as shown: UTC, or shifted by the viewer's
+  // offset of today when the site shows local times and the offset is whole
+  // hours (the server counts whole UTC hours). offsetMin: minutes east of
+  // UTC. The label names the offset only: days before a clock change had
+  // another one, so it never says "your time".
   function hourProfile(perHour, offsetMin) {
     var h = hourList(perHour);
     var off = typeof offsetMin === 'number' && isFinite(offsetMin) ? offsetMin : 0;
@@ -367,7 +376,7 @@
     var out = [];
     for (var i = 0; i < 24; i++) out.push(h[((i - k) % 24 + 24) % 24]);
     var sign = k > 0 ? '+' : '−';
-    return { hours: out, label: 'your time, UTC' + sign + Math.abs(k) };
+    return { hours: out, label: 'UTC' + sign + Math.abs(k) };
   }
 
   function channelText(e) {
@@ -525,9 +534,17 @@
     var days = num(d.replyRule && d.replyRule.windowDays) || 7;
     var from = str(d.coverageFrom);
     var restart = 'The list lives in the server\'s memory: a restart rebuilds it from the packets the server holds, so it never reaches further back than those.';
-    var coverage = (state === 'on' ? 'Answers: the last ' + plural(days, 'day', 'days') + '. Steady rhythm: ' : '') +
-      (from ? 'seen since ' + fmt(from) + '. ' : 'the server has not seen any data yet. ') + restart;
-    coverage = coverage.charAt(0).toUpperCase() + coverage.slice(1);
+    // The answers period is UTC days, today included; when the server has
+    // seen less than that, it is bounded by what it has seen (F5).
+    var bounded = state === 'on' && !!from && ms(from) > windowStart(d, days);
+    var answersPeriod = bounded ? 'since ' + fmt(from) : 'in the last ' + plural(days, 'day', 'days');
+    var coverage;
+    if (bounded) coverage = 'Answers and steady rhythm: seen since ' + fmt(from) + '. ' + restart;
+    else {
+      coverage = (state === 'on' ? 'Answers: the last ' + plural(days, 'day', 'days') + '. Steady rhythm: ' : '') +
+        (from ? 'seen since ' + fmt(from) + '. ' : 'the server has not seen any data yet. ') + restart;
+      coverage = coverage.charAt(0).toUpperCase() + coverage.slice(1);
+    }
     var notes = [];
     if (state === 'off') notes.push('Finding senders that answer commands is switched off on this site, so only steady rhythms are listed.');
     if (state === 'old') notes.push('This server does not report senders that answer commands yet, so only steady rhythms are listed.');
@@ -544,13 +561,20 @@
           ? 'None is running now. Choose All to see the ones that stopped.'
           : 'No channel messages at a steady rhythm' + (from ? ' seen since ' + fmt(from) + '.' : ' seen yet.');
       } else if (view.view === 'answers') {
-        empty = 'No sender answered commands in the last ' + plural(days, 'day', 'days') + '.';
+        empty = 'No sender is listed as answering commands.';
       } else {
-        empty = 'No sender answered commands in the last ' + plural(days, 'day', 'days') + ', and no channel messages at a steady rhythm were seen.';
+        empty = 'No sender is listed as answering commands, and no channel messages at a steady rhythm were seen.';
       }
     }
-    return { rows: rows, all: all, state: state, counts: c, coverage: coverage, notes: notes, empty: empty, days: days,
+    return { rows: rows, all: all, state: state, counts: c, coverage: coverage, notes: notes, empty: empty, days: days, answersPeriod: answersPeriod,
       kpis: state === 'on' ? kpis(d, c) : [], rule: ruleText(d.rule), replyRule: state === 'on' ? replyRuleText(d.replyRule) : '' };
+  }
+
+  // When the answers window begins: UTC midnight, days - 1 days before the
+  // day of generatedAt (the server's clock; the viewer's when it is missing).
+  function windowStart(d, days) {
+    var now = ms(d.generatedAt) || Date.now();
+    return Math.floor(now / DAY_MS) * DAY_MS - (days - 1) * DAY_MS;
   }
 
   function errorText(err) {
@@ -603,8 +627,10 @@
   }
 
   // A chart of bars from CSS variables only. Each series has a fill class
-  // and a legend with its words, so colour is never the only sign; the
-  // numbers are in a table for screen readers (the bars are hidden).
+  // and a legend with its words, so colour is never the only sign. The
+  // highest bar's value gives the scale; the numbers open as a table under
+  // the chart (Numbers), for touch, keyboard and screen readers alike (the
+  // bars themselves are hidden from screen readers).
   // opts: { cls, title, labels, series: [{ name, cls, values }], axisEvery }
   function barChart(opts) {
     var fig = h('figure', 'as-chart ' + (opts.cls || ''));
@@ -626,6 +652,7 @@
       series.forEach(function (s) { t += num(s.values[i]); });
       if (t > max) max = t;
     });
+    fig.appendChild(h('p', 'as-scale', 'Highest: ' + fmtNum(max)));
     var bars = h('div', 'as-bars');
     bars.setAttribute('aria-hidden', 'true');
     var axis = h('div', 'as-axis');
@@ -646,12 +673,10 @@
     });
     fig.appendChild(bars);
     fig.appendChild(axis);
-    // In a div: a table is never narrower than its content, so .sr-only on
-    // the table itself would still widen a phone page.
-    var srWrap = h('div', 'sr-only');
+    var nums = h('details', 'as-nums');
+    nums.appendChild(h('summary', null, 'Numbers'));
     var t = h('table', null);
-    srWrap.appendChild(t);
-    t.appendChild(h('caption', null, opts.title));
+    nums.appendChild(t);
     var hr = h('tr');
     var corner = h('th', null, opts.axisName || '');
     corner.scope = 'col';
@@ -666,7 +691,7 @@
       series.forEach(function (s) { tr.appendChild(h('td', null, fmtNum(num(s.values[i])))); });
       t.appendChild(tr);
     });
-    fig.appendChild(srWrap);
+    fig.appendChild(nums);
     return fig;
   }
 
@@ -691,14 +716,20 @@
     var e = row.head;
     var name = rowSender(e);
     if (name) td.appendChild(bdi(name));
-    else td.appendChild(h('span', 'as-muted', 'name not known'));
+    else td.appendChild(h('span', 'as-muted', senderList(e).length > 1 ? 'more than one sender name' : NO_NAME));
     if (routeText(e)) td.appendChild(h('span', 'as-sub', routeText(e)));
   }
 
   function whatCell(td, row, fmt) {
     if (row.answers) {
       td.appendChild(txt(answersText(row.answers)));
-      if (row.head) td.appendChild(h('span', 'as-sub', 'also posts every ' + periodText(row.head.periodSec)));
+      // Its steady rhythm too, and whether that still runs (F3).
+      if (row.head) {
+        var also = h('span', 'as-sub as-also');
+        also.appendChild(h('span', 'as-dot' + (row.running ? ' as-dot-on' : ''), null));
+        also.appendChild(txt((row.running ? 'also posts every ' : 'also posted every ') + periodText(row.head.periodSec) + ' · ' + stateText(row.head, fmt)));
+        td.appendChild(also);
+      }
       return;
     }
     var e = row.head;
@@ -806,7 +837,7 @@
         sp.appendChild(txt(' (' + fmtNum(s.messages) + ')'));
       });
     } else {
-      sp.textContent = 'No message of this run was decrypted here, so no sender name is known.';
+      sp.textContent = NO_NAME + '.';
     }
     box.appendChild(sp);
     box.appendChild(packetLinks(sampleHashes(sel.samplePackets)));
@@ -856,7 +887,7 @@
       }
     }
     section(box, 'Messages');
-    box.appendChild(h('p', 'as-facts', plural(row.messages, 'message', 'messages') + ' in the last ' + plural(ctx.days, 'day', 'days') +
+    box.appendChild(h('p', 'as-facts', plural(row.messages, 'message', 'messages') + ' ' + ctx.period +
       ' · ' + airtimeText(s.airtimeMs) + ' of airtime' + (s.lastSeen ? ' · last heard ' + fmt(s.lastSeen) : '')));
     if (s.perDay.length) {
       box.appendChild(barChart({ cls: 'as-chart-day', title: 'Messages per day (UTC)', axisName: 'Day', labels: s.perDay.map(function (x) { return dayLabel(x.date); }),
@@ -907,12 +938,47 @@
       row.groups.map(function (g) { return [g.messages, g.since, g.runs.length, g.head]; }), row.running, isOpen]);
   }
 
-  function detailSig(row, view) {
-    return JSON.stringify([row.sender, row.groups.map(function (g) { return g.runs; }), view.id]);
+  function detailSig(row, view, ctx) {
+    return JSON.stringify([row.sender, row.groups.map(function (g) { return g.runs; }), view.id, ctx.period, ctx.offsetMin]);
+  }
+
+  // Which wanted positions keep their element where it is: the longest run
+  // of elements already in the wanted order (longest increasing subsequence
+  // of their current positions; -1 for a new element). O(n log n).
+  function keptInPlace(pos) {
+    var tails = []; // index in pos of the smallest tail of each length
+    var prev = new Array(pos.length);
+    for (var i = 0; i < pos.length; i++) {
+      if (pos[i] < 0) continue;
+      var lo = 0, hi = tails.length;
+      while (lo < hi) { var mid = (lo + hi) >> 1; if (pos[tails[mid]] < pos[i]) lo = mid + 1; else hi = mid; }
+      prev[i] = lo ? tails[lo - 1] : -1;
+      tails[lo] = i;
+    }
+    var stay = {};
+    for (var k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = prev[k]) stay[k] = true;
+    return stay;
+  }
+
+  // Puts parent's children in the order of want with as few moves as
+  // possible: elements not wanted any more are taken out first, then only
+  // the elements out of place are moved (a moved element loses the focus).
+  function placeChildren(parent, want) {
+    var keep = new Set(want);
+    var kids = parent.children;
+    for (var i = kids.length - 1; i >= 0; i--) if (!keep.has(kids[i])) parent.removeChild(kids[i]);
+    var at = new Map();
+    for (i = 0; i < kids.length; i++) at.set(kids[i], i);
+    var stay = keptInPlace(want.map(function (el) { return at.has(el) ? at.get(el) : -1; }));
+    var next = null;
+    for (i = want.length - 1; i >= 0; i--) {
+      if (!stay[i]) parent.insertBefore(want[i], next);
+      next = want[i];
+    }
   }
 
   // The table, kept between draws: rows by key, rebuilt only when their
-  // signature changed, moved only when out of place. O(rows).
+  // signature changed, moved only when out of place. O(rows log rows).
   function makeTable() {
     var t = h('table', 'as-table');
     var cap = h('caption', 'sr-only', '');
@@ -933,6 +999,7 @@
     var kept = {}; // key -> { tr, sig, det, dsig }
     return {
       el: t,
+      body: tbody,
       update: function (rows, view, open, fmt, onToggle, onPick, ctx) {
         cap.textContent = 'Senders listed, ' + plural(rows.length, 'row', 'rows');
         var want = [];
@@ -944,7 +1011,7 @@
           var rec = k && k.sig === sig ? k : { tr: rowTr(row, isOpen, fmt, onToggle), sig: sig, det: null, dsig: '' };
           if (k && rec !== k) { rec.det = k.det; rec.dsig = k.dsig; }
           if (isOpen) {
-            var ds = detailSig(row, view);
+            var ds = detailSig(row, view, ctx);
             if (!rec.det || rec.dsig !== ds) { rec.det = detailTr(row, view, fmt, onPick, ctx); rec.dsig = ds; }
           } else { rec.det = null; rec.dsig = ''; }
           next[row.key] = rec;
@@ -952,13 +1019,56 @@
           if (rec.det) want.push(rec.det);
         });
         kept = next;
-        var kids = tbody.children;
-        for (var i = 0; i < want.length; i++) {
-          if (kids[i] !== want[i]) tbody.insertBefore(want[i], kids[i] || null);
-        }
-        while (kids.length > want.length) tbody.removeChild(kids[kids.length - 1]);
+        placeChildren(tbody, want);
       },
     };
+  }
+
+  // ---- focus across a refresh (F1) ----
+
+  function inside(n, rootEl) {
+    for (; n; n = n.parentNode) if (n === rootEl) return true;
+    return false;
+  }
+
+  function sameControl(a, b) {
+    return a.tagName === b.tagName && a.className === b.className && str(a.href) === str(b.href) && str(a.dataset && a.dataset.id) === str(b.dataset && b.dataset.id);
+  }
+
+  function controls(n, like, out) {
+    out = out || [];
+    var kids = n.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (sameControl(kids[i], like)) out.push(kids[i]);
+      controls(kids[i], like, out);
+    }
+    return out;
+  }
+
+  // Where the focus is in the table: the row (or detail) by key, and which
+  // control in it. null when the focus is elsewhere.
+  function focusMark(tbody) {
+    var a = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!a || !inside(a, tbody)) return null;
+    var tr = a;
+    while (tr && !(tr.tagName === 'TR' && tr.parentNode === tbody)) tr = tr.parentNode;
+    if (!tr) return null;
+    return { el: a, key: tr.dataset.key, cls: tr.className, n: controls(tr, a).indexOf(a), like: a };
+  }
+
+  // After a draw: the focused control was kept, or the same control in the
+  // rebuilt row gets the focus, without scrolling.
+  function restoreFocus(tbody, mark) {
+    if (!mark || document.activeElement === mark.el) return;
+    var kids = tbody.children;
+    for (var i = 0; i < kids.length; i++) {
+      var tr = kids[i];
+      if (tr.dataset.key !== mark.key || (tr.className.indexOf('as-detail') >= 0) !== (mark.cls.indexOf('as-detail') >= 0)) continue;
+      var c = controls(tr, mark.like);
+      var again = c[mark.n] || c[c.length - 1];
+      if (again) again.focus({ preventScroll: true });
+      return;
+    }
   }
 
   function hashParams(getHash) {
@@ -1055,11 +1165,12 @@
 
     function mount(d) {
       var ctx = { offsetMin: typeof deps.offsetMin === 'number' ? deps.offsetMin : defaultOffset(), days: 7, maxDelaySec: 60 };
-      var state, rows, warming, view;
+      var state, rows, warming, view, shownAt;
       function load(dn) {
         d = dn;
         state = answersState(d);
         rows = buildRows(d);
+        shownAt = str(d.generatedAt) || new Date().toISOString();
         // While warming up a row may not be rebuilt yet: keep its link.
         warming = d.warmingUp === true;
         ctx.days = num(d.replyRule && d.replyRule.windowDays) || 7;
@@ -1087,6 +1198,15 @@
       wrap.appendChild(how);
       var coverage = h('p', 'as-note as-coverage', '');
       wrap.appendChild(coverage);
+      // When the list shown was made, and whether the last refresh failed (F8).
+      var updated = h('p', 'as-note as-updated', '');
+      wrap.appendChild(updated);
+      // shownAt is set by load(), which runs before this line.
+      function showUpdated(ok) {
+        updated.className = 'as-note as-updated' + (ok ? '' : ' as-warn');
+        updated.textContent = ok ? 'Updated ' + fmt(shownAt) + '.'
+          : 'Could not refresh the list. It shows the list from ' + fmt(shownAt) + '; the next try is in a minute.';
+      }
       wrap.appendChild(h('p', 'as-note as-scope', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here.'));
       var wdSlot = h('div', 'as-wd-slot');
       wrap.appendChild(wdSlot);
@@ -1146,6 +1266,11 @@
       wrap.appendChild(slot);
       el.appendChild(wrap);
 
+      // The Wardriving link follows the time window, which the page may
+      // change after the draw (F6): set again on every draw and right
+      // before it is used.
+      var wdLink = null;
+      function setWdHref() { if (wdLink) wdLink.href = wardrivingHref(hashParams(getHash)); }
       var headSig = '';
       function drawHead(model) {
         var sig = JSON.stringify([d.totals, d.replyRule, d.rule, d.coverageFrom, model.notes, model.state, model.counts.answers]);
@@ -1156,10 +1281,11 @@
         howSteady.textContent = (model.replyRule ? 'Steady rhythm. ' : '') + model.rule;
         coverage.textContent = model.coverage;
         wdSlot.textContent = '';
+        wdLink = null;
         if (excludedHashes(d.rule).indexOf(WARDRIVING_HASH) >= 0) {
           var wd = h('p', 'as-note as-wardriving', 'Wardriving messages (#wardriving) are left out here. They are on the ');
-          var wdLink = h('a', null, 'Wardriving tab');
-          wdLink.href = wardrivingHref(hashParams(getHash));
+          wdLink = h('a', null, 'Wardriving tab');
+          ['pointerenter', 'pointerdown', 'focus', 'click'].forEach(function (t) { wdLink.addEventListener(t, setWdHref); });
           wd.appendChild(wdLink);
           wd.appendChild(txt('.'));
           wdSlot.appendChild(wd);
@@ -1176,7 +1302,11 @@
       function draw(focus, reveal) {
         var t0 = (root.performance && root.performance.now) ? root.performance.now() : Date.now();
         var model = buildModel(d, view, fmt);
+        ctx.period = model.answersPeriod;
         drawHead(model);
+        setWdHref();
+        // A draw without a named focus (a refresh) keeps the focus where it is.
+        var mark = focus ? null : focusMark(table.body);
         views.hidden = model.state !== 'on';
         Object.keys(viewBtns).forEach(function (k) {
           viewBtns[k].el.textContent = viewBtns[k].label + ' (' + fmtNum(model.counts[k]) + ')';
@@ -1194,6 +1324,7 @@
           if (table.el.parentNode !== slot) { slot.textContent = ''; slot.appendChild(table.el); }
           table.update(model.rows, view, openRow(model.all, view), fmt, onToggle, onPick, ctx);
         }
+        restoreFocus(table.body, mark);
         // Keep the focus where it was. The key and id are compared, never
         // put in a selector (they come from the API).
         if (focus) {
@@ -1222,6 +1353,7 @@
         draw({ cls: 'as-run-btn', id: id });
       }
       draw();
+      showUpdated(true);
 
       // The refresh: a new answer, the same view where it still applies,
       // only the rows that changed rebuilt.
@@ -1236,8 +1368,13 @@
           view = resolveView(view, rows, warming, state);
           syncUrl();
           draw();
+          showUpdated(true);
           return true;
-        }, function () { busy = false; return false; });
+        }, function () {
+          busy = false;
+          if (live()) showUpdated(false);
+          return false;
+        });
       }
       activeRefresh = refresh;
       if (refreshMs > 0 && typeof root.setInterval === 'function') {

@@ -211,7 +211,8 @@ const flat = s => s.replace(/\s+/g, ' ');
           await tap(page, `.as-run[data-id="${ID(3)}"] .as-run-btn`);
           await page.waitForSelector(`.as-run[data-id="${ID(3)}"][aria-current="true"]`);
           assert.equal((await hashParams(page)).as, ID(3));
-          assert(flat(await root.locator('.as-detail').innerText()).includes('No message of this run was decrypted here'));
+          // A run without a sender name: one neutral text (PR 1846 F2).
+          assert.equal(await root.locator('.as-detail .as-senders').innerText(), 'No sender name.');
           // A packet link opens the packet.
           await tap(page, `.as-run[data-id="${ID(5)}"] .as-run-btn`);
           await tap(page, '.as-detail a[href="#/packets/a1b2c3d4e5f60718"]');

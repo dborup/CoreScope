@@ -23,7 +23,13 @@
  *      a 404 and a 503 say so;
  *   7. analytics.js: the tab button is hidden until /api/config/client
  *      says the feature is on, and its URL keys are owned by the tab;
- *   8. no HTML built from data, no hardcoded colour in the new code.
+ *   8. no HTML built from data, no hardcoded colour in the new code;
+ *   9. PR 1846 review: a refresh keeps the focus and moves only rows out
+ *      of place, one neutral text for an entry without a name, a stopped
+ *      run said on a row that answers commands, the period bounded by
+ *      coverage, a failed refresh said, the Wardriving link following the
+ *      window, a chart's numbers as a table, and the mutants the review
+ *      left alive (5 s steps, answer numbers, the view on refresh).
  *
  * Usage: node test-1645-automatic-senders.js
  */
@@ -46,6 +52,10 @@ function test(name, fn) {
     passed++; console.log('  ✓ ' + name);
   } catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
 }
+// Tests that use AS.refresh() (the newest render's refresh) run one after
+// another, after every other test has finished.
+const serial = [];
+function testSerial(name, fn) { serial.push([name, fn]); }
 function eq(a, b, m) { const x = JSON.stringify(a), y = JSON.stringify(b); assert.ok(x === y, (m ? m + ': ' : '') + x + ' !== ' + y); }
 
 // ---- a small DOM, enough for createElement + textContent rendering ----
@@ -65,7 +75,12 @@ function makeDoc() {
     }
     get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === doc.body; }
     appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
-    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; }
+    // As in a browser, taking out (or moving) an element that holds the
+    // focus drops the focus to the body.
+    removeChild(c) {
+      for (let n = doc.activeElement; n; n = n.parentNode) if (n === c) { doc.activeElement = doc.body; break; }
+      const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c;
+    }
     insertBefore(c, ref) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; const i = this.children.indexOf(ref); this.children.splice(i < 0 ? this.children.length : i, 0, c); return c; }
     get firstChild() { return this.children[0] || null; }
     set textContent(v) { this.children.forEach(c => { c.parentNode = null; }); this.children = []; this._text = String(v); }
@@ -77,7 +92,7 @@ function makeDoc() {
     addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
     dispatch(t) { (this.listeners[t] || []).forEach(f => f({ type: t, target: this, preventDefault() {} })); }
     click() { this.dispatch('click'); }
-    focus() { doc.activeElement = this; }
+    focus(o) { doc.activeElement = this; doc.focusOpts = o; }
     scrollIntoView(o) { doc.scrolled.push([this, o]); }
     all(pred, out) { out = out || []; this.children.forEach(c => { if (pred(c)) out.push(c); c.all(pred, out); }); return out; }
     byClass(c) { return this.all(n => n.classList && n.classList.contains(c)); }
@@ -636,7 +651,8 @@ test('#1804 formatting: the hour profile in UTC, or shifted to whole local hours
   const ph = Array.from({ length: 24 }, (_, i) => i);
   eq(AS.hourProfile(ph, 0), { hours: ph, label: 'UTC' });
   const p1 = AS.hourProfile(ph, 60);
-  eq(p1.label, 'your time, UTC+1');
+  eq(p1.label, 'UTC+1', 'the offset only: days before a clock change differ, so never "your time"');
+  eq(AS.hourProfile(ph, -300).label, 'UTC−5');
   eq([p1.hours[0], p1.hours[1], p1.hours[23]], [23, 0, 22], 'UTC 23 is 00 at UTC+1');
   eq(AS.hourProfile(ph, -300).hours[0], 5, 'UTC 05 is 00 at UTC−5');
   eq(AS.hourProfile(ph, 330).label, 'UTC', 'a half-hour offset stays UTC: the server counts whole UTC hours');
@@ -700,7 +716,7 @@ test('#1804 model: replyBots off, an older server, coverage reduced and empty li
   const red = AS.buildModel(Object.assign({}, REPLY, { coverageReduced: true }), V({}), fmtId);
   assert.ok(red.notes.some(n => /capacity limit/.test(n)), red.notes.join('|'));
   const none = Object.assign({}, REPLY, { entries: [], senders: [] });
-  assert.ok(/No sender answered commands in the last 7 days\.$/.test(AS.buildModel(none, V({ view: 'answers' }), fmtId).empty));
+  eq(AS.buildModel(none, V({ view: 'answers' }), fmtId).empty, 'No sender is listed as answering commands.');
   assert.ok(/no channel messages at a steady rhythm/.test(AS.buildModel(none, V({}), fmtId).empty));
   assert.ok(/No channel messages at a steady rhythm/.test(AS.buildModel(none, V({ view: 'steady' }), fmtId).empty));
 });
@@ -733,7 +749,8 @@ test('#1804 render: KPI tiles, the two charts with their numbers as text, view b
   eq(charts[0].byClass('as-col').length, 7);
   eq(charts[1].byClass('as-col').length, 24);
   eq(charts[0].byClass('as-legend')[0].byTag('li').map(l => l.textContent), ['From the senders listed', 'Other readable messages'], 'a legend in words');
-  assert.ok(charts[0].byClass('sr-only')[0].textContent.indexOf('1,200') < 0 && /1,000/.test(charts[0].byClass('sr-only')[0].textContent), 'other = all − listed');
+  const nums0 = charts[0].byClass('as-nums')[0].textContent;
+  assert.ok(nums0.indexOf('1,200') < 0 && /1,000/.test(nums0), 'other = all − listed');
   eq(charts[0].byClass('as-bars')[0].getAttribute('aria-hidden'), 'true');
   eq(st.el.byClass('as-row').length, 6);
   assert.ok(st.el.byClass('as-states')[0].hidden, 'no Running switch in All');
@@ -787,12 +804,12 @@ test('#1804 wording: no row, detail, title or aria-label calls a sender a bot', 
   // Each node's text apart, as a reader sees separate elements: joined
   // text nodes ("senders" + "bot ...") would hide a word from \b.
   const words = n => [n._text].concat(n.children.map(words)).join(' ');
-  // HarbourBot also posts at a steady rhythm here (entry 8): its row says "also posts every".
+  // HarbourBot also posted at a steady rhythm here (entry 8, stopped): its row says "also posted every".
   const both = JSON.parse(JSON.stringify(REPLY));
   both.senders[0].steadyEntryIds = [ID(8)];
   for (const hash of ['bot=HarbourBot', 'bot=WX-Station', 'bot=Echo%20One', 'as=' + ID(5)]) {
     const st = await renderReply(both, '#/analytics?tab=automatic-senders&' + hash);
-    if (hash === 'bot=HarbourBot') assert.ok(/also posts every 10 min/.test(texts(st.el.byClass('as-row')[0])), texts(st.el.byClass('as-row')[0]));
+    if (hash === 'bot=HarbourBot') assert.ok(/also posted every 10 min · stopped/.test(texts(st.el.byClass('as-row')[0])), texts(st.el.byClass('as-row')[0]));
     const el = st.el;
     // names first, so a name like "HarbourBot" is shown but not counted as our word
     const attrs = el.all(n => n.attrs && (n.attrs['aria-label'] || n.title)).map(n => iso(n.attrs['aria-label'] || '') + ' ' + n.title.replace(/HarbourBot/g, ''));
@@ -834,7 +851,7 @@ test('#1804 render: replyBots off, an older server and a failed request each sho
   await AS.render(el, () => Promise.reject(new Error('net')), () => true, { enabled: () => Promise.resolve(true), getHash: () => '', setHash() {}, refreshMs: 0 });
   assert.ok(/Could not load the list/.test(texts(el)), texts(el));
 });
-test('#1804 refresh: rows that did not change keep their element; only the changed row is rebuilt', async () => {
+testSerial('#1804 refresh: rows that did not change keep their element; only the changed row is rebuilt', async () => {
   const st = await renderReply(REPLY, '#/analytics?tab=automatic-senders&bot=HarbourBot');
   const before = new Map(st.el.byClass('as-row').map(r => [r.dataset.key, r]));
   const detBefore = st.el.byClass('as-detail')[0];
@@ -845,17 +862,217 @@ test('#1804 refresh: rows that did not change keep their element; only the chang
   eq(ok, true);
   const after = st.el.byClass('as-row');
   eq(after.map(r => r.dataset.key)[0], 'n|Echo One', 'the new order');
-  assert.strictEqual(st.el.byTag('tbody')[0], tbody, 'the same table');
+  assert.ok(st.el.byTag('tbody')[0] === tbody, 'the same table');
   for (const r of after) {
     if (r.dataset.key === 'n|Echo One') assert.ok(r !== before.get(r.dataset.key), 'the changed row is rebuilt');
     else assert.ok(r === before.get(r.dataset.key), r.dataset.key + ' kept');
   }
-  assert.strictEqual(st.el.byClass('as-detail')[0], detBefore, 'the open detail kept');
+  assert.ok(st.el.byClass('as-detail')[0] === detBefore, 'the open detail kept');
   eq(st.hash, '#/analytics?tab=automatic-senders&bot=HarbourBot');
   // A view switch moves rows, it does not rebuild them.
   const hb = rowByKey(st.el, 'n|HarbourBot');
   viewBtn(st.el, 'answers').click();
-  assert.strictEqual(rowByKey(st.el, 'n|HarbourBot'), hb);
+  assert.ok(rowByKey(st.el, 'n|HarbourBot') === hb);
+});
+
+// ---- PR 1846 review: F1-F8 and the surviving mutants ----
+function renderLive(d, hash0, extra) {
+  const el = mount();
+  const st = { hash: hash0 || '#/analytics?tab=automatic-senders', el, data: d, fail: false };
+  return AS.render(el, () => (st.fail ? Promise.reject(new Error('net')) : Promise.resolve(st.data)), () => true, Object.assign({
+    enabled: () => Promise.resolve(true), getHash: () => st.hash, setHash: h => { st.hash = h; }, urlState: ctx.URLState, fmt: fmtId, offsetMin: 0, refreshMs: 0,
+  }, extra || {})).then(() => st);
+}
+const clone = d => JSON.parse(JSON.stringify(d));
+// 20 senders that answer commands, most messages first.
+function many() {
+  const d = clone(REPLY);
+  d.senders = Array.from({ length: 20 }, (_, i) => sender({ name: 'S' + String(i).padStart(2, '0'), messages: 2000 - i * 10, answers: answers() }));
+  d.entries = [];
+  return d;
+}
+function countInserts(tbody) {
+  const c = { n: 0 };
+  const orig = tbody.insertBefore.bind(tbody);
+  const origAppend = tbody.appendChild.bind(tbody);
+  tbody.insertBefore = (a, b) => { c.n++; return orig(a, b); };
+  tbody.appendChild = a => { c.n++; return origAppend(a); };
+  return c;
+}
+
+testSerial('F1: a refresh moves only the rows that are out of place', async () => {
+  const st = await renderLive(many());
+  const tbody = st.el.byTag('tbody')[0];
+  const c = countInserts(tbody);
+  // S00 drops to the bottom: only its rebuilt row is placed, no other row moves.
+  st.data = many();
+  st.data.senders[0].messages = 1;
+  eq(await AS.refresh(), true);
+  eq(st.el.byClass('as-row').map(r => r.dataset.key).slice(-2), ['n|S19', 'n|S00']);
+  eq(c.n, 1, 'one row placed');
+  // S10 rises to the top with the same content otherwise: one row placed.
+  c.n = 0;
+  st.data = clone(st.data);
+  st.data.senders[10].messages = 5000;
+  eq(await AS.refresh(), true);
+  eq(st.el.byClass('as-row')[0].dataset.key, 'n|S10');
+  eq(c.n, 1, 'one row placed');
+  eq(tbody.children.length, 20, 'no stale row left');
+});
+testSerial('F1: a refresh keeps the focus on an unchanged row below a changed one, and on a changed row', async () => {
+  const st = await renderLive(many());
+  const s15 = rowByKey(st.el, 'n|S15').byClass('as-toggle')[0];
+  s15.focus();
+  st.data = many();
+  st.data.senders[0].messages = 1; // S00 changes and moves below S15
+  await AS.refresh();
+  assert.ok(doc.activeElement === s15, 'the same, unchanged button keeps the focus');
+  assert.ok(s15.isConnected);
+  // The focused row itself changes (rebuilt): its new More button gets the focus.
+  st.data = clone(st.data);
+  st.data.senders[15].messages = 1555;
+  st.data.senders[15].answers.askers = 9;
+  await AS.refresh();
+  const now = doc.activeElement;
+  assert.ok(now && now !== s15 && now.isConnected && now.classList.contains('as-toggle') && now.dataset.key === 'n|S15', 'focus on the rebuilt More');
+  eq(doc.focusOpts, { preventScroll: true }, 'restoring the focus never scrolls');
+});
+testSerial('F1: a refresh keeps the focus on a link inside an open detail, also when the detail is rebuilt', async () => {
+  const d = clone(REPLY);
+  d.senders[0].samplePackets = ['c1d2e3f4a5b60718', 'aaaaaaaabbbbbbbb'];
+  const st = await renderLive(d, '#/analytics?tab=automatic-senders&bot=HarbourBot');
+  const link = () => st.el.byClass('as-detail')[0].byTag('a').filter(a => a.href === '#/packets/aaaaaaaabbbbbbbb').pop();
+  const l0 = link();
+  l0.focus();
+  st.data = clone(d);
+  st.data.senders[2].messages = 999; // another row changes and moves
+  await AS.refresh();
+  assert.ok(doc.activeElement === l0, 'kept');
+  st.data = clone(st.data);
+  st.data.senders[0].airtimeMs = 300000; // the open row and its detail are rebuilt
+  await AS.refresh();
+  assert.ok(doc.activeElement !== l0 && doc.activeElement === link() && link().isConnected, 'the same link in the rebuilt detail');
+});
+testSerial('mutant: a row is rebuilt when only its answer numbers change', async () => {
+  const st = await renderLive(clone(REPLY));
+  st.data = clone(REPLY);
+  st.data.senders[0].answers.askers = 20;
+  st.data.senders[0].answers.askersCapped = false;
+  st.data.senders[0].answers.medianSec = 3;
+  await AS.refresh();
+  const hb = rowByKey(st.el, 'n|HarbourBot');
+  eq(hb.byClass('as-what')[0].textContent, 'Answers commands from 20 senders');
+  eq(hb.byClass('as-median')[0].textContent, '3 s');
+});
+testSerial('mutant: a refresh resolves the view again: a row that left closes and leaves the URL', async () => {
+  const st = await renderLive(clone(REPLY), '#/analytics?tab=automatic-senders&view=answers&bot=Echo%20One');
+  eq(st.el.byClass('as-detail')[0].dataset.key, 'n|Echo One');
+  st.data = clone(REPLY);
+  st.data.senders.splice(2, 1);
+  await AS.refresh();
+  eq(st.hash, '#/analytics?tab=automatic-senders&view=answers');
+  eq(st.el.byClass('as-detail').length, 0);
+});
+testSerial('F8: a failed refresh says so and when the list shown is from; a good one says when it was updated', async () => {
+  const d = clone(REPLY);
+  const st = await renderLive(d);
+  const upd = () => st.el.byClass('as-updated')[0];
+  eq(upd().textContent, 'Updated ' + d.generatedAt + '.');
+  assert.ok(!upd().classList.contains('as-warn'));
+  st.fail = true;
+  eq(await AS.refresh(), false);
+  eq(upd().textContent, 'Could not refresh the list. It shows the list from ' + d.generatedAt + '; the next try is in a minute.');
+  assert.ok(upd().classList.contains('as-warn'));
+  eq(st.el.byClass('as-row').length, 6, 'the old list stays');
+  st.fail = false;
+  st.data = clone(d);
+  st.data.generatedAt = T(201);
+  eq(await AS.refresh(), true);
+  eq(upd().textContent, 'Updated ' + T(201) + '.');
+  assert.ok(!upd().classList.contains('as-warn'));
+});
+testSerial('F6: the Wardriving link follows a changed time window', async () => {
+  const st = await renderLive(clone(REPLY), '#/analytics?tab=automatic-senders&window=7d');
+  const a = () => st.el.byClass('as-wardriving')[0].byTag('a')[0];
+  eq(a().href, '#/analytics?tab=wardriving&window=7d');
+  st.hash = '#/analytics?tab=automatic-senders&window=24h';
+  for (const ev of ['pointerenter', 'focus', 'pointerdown', 'click']) {
+    st.hash = '#/analytics?tab=automatic-senders&window=' + (ev === 'click' ? '30d' : '24h');
+    a().dispatch(ev);
+    eq(a().href, st.hash.replace('automatic-senders', 'wardriving'), ev);
+  }
+  st.hash = '#/analytics?tab=automatic-senders&window=1h';
+  await AS.refresh();
+  eq(a().href, '#/analytics?tab=wardriving&window=1h', 'a refresh too');
+});
+
+test('F2: one neutral text for every entry without a sender name, row and detail alike', async () => {
+  const NEUTRAL = 'No sender name';
+  const BAD = /decrypt|not known|unknown|hidden|withheld|blacklist|not shown|secret|private/i;
+  for (const e of [entry({ id: ID(1), channelName: '#bots', senders: [] }), entry({ id: ID(1), channelHash: '33' })]) {
+    const st = await renderWith(withEntries([e]), '#/analytics?tab=automatic-senders&as=' + ID(1));
+    const row = st.el.byClass('as-row')[0];
+    eq(row.byClass('as-sender')[0].byClass('as-muted')[0].textContent, NEUTRAL);
+    const sp = st.el.byClass('as-detail')[0].byClass('as-senders')[0];
+    eq(sp.textContent, NEUTRAL + '.');
+    assert.ok(!BAD.test(texts(row.byClass('as-sender')[0]) + ' ' + sp.textContent), texts(row) + ' | ' + sp.textContent);
+  }
+  // Several names: the row says so, the detail lists them.
+  const st = await renderWith(withEntries([entry({ id: ID(1), senders: [{ name: 'A', messages: 5 }, { name: 'B', messages: 4 }] })]), '#/analytics?tab=automatic-senders&as=' + ID(1));
+  eq(st.el.byClass('as-row')[0].byClass('as-sender')[0].byClass('as-muted')[0].textContent, 'more than one sender name');
+  assert.ok(/A \(5\), B \(4\)/.test(st.el.byClass('as-detail')[0].byClass('as-senders')[0].textContent));
+});
+test('F3: a row that answers commands says whether its steady run still runs, in every view', async () => {
+  for (const view of ['', '&view=steady']) {
+    const both = clone(REPLY);
+    both.senders[0].steadyEntryIds = [ID(8)]; // entry 8 stopped
+    const st = await renderWith(both, '#/analytics?tab=automatic-senders' + view);
+    const w = texts(rowByKey(st.el, 'n|HarbourBot').byClass('as-what')[0]);
+    assert.ok(/also posted every 10 min · stopped /.test(w) && !/also posts/.test(w), view + ': ' + w);
+    both.entries.find(e => e.id === ID(8)).running = true;
+    delete both.entries.find(e => e.id === ID(8)).stoppedAt;
+    const st2 = await renderWith(both, '#/analytics?tab=automatic-senders' + view);
+    const w2 = texts(rowByKey(st2.el, 'n|HarbourBot').byClass('as-what')[0]);
+    assert.ok(/also posts every 10 min · running/.test(w2), view + ': ' + w2);
+    eq(rowByKey(st2.el, 'n|HarbourBot').byClass('as-dot-on').length, 1, 'the running dot');
+  }
+});
+test('F5: the empty texts claim only the rule; the answer period is bounded by coverage', () => {
+  const none = Object.assign({}, REPLY, { entries: [], senders: [] });
+  eq(AS.buildModel(none, V({}), fmtId).empty, 'No sender is listed as answering commands, and no channel messages at a steady rhythm were seen.');
+  // generatedAt T(200) is 2026-12-25 08:00 UTC: 7 UTC days start on 12-19.
+  const full = AS.buildModel(REPLY, V({}), fmtId);
+  assert.ok(/^Answers: the last 7 days\. /.test(full.coverage), full.coverage);
+  const short = AS.buildModel(Object.assign({}, REPLY, { coverageFrom: T(190) }), V({}), fmtId);
+  assert.ok(short.coverage.startsWith('Answers and steady rhythm: seen since ' + T(190) + '. '), short.coverage);
+  assert.ok(!/last 7 days/.test(short.coverage), short.coverage);
+  eq([full.answersPeriod, short.answersPeriod], ['in the last 7 days', 'since ' + T(190)]);
+});
+test('F5: a sender detail names the same period', async () => {
+  const st = await renderWith(Object.assign({}, REPLY, { coverageFrom: T(190) }), '#/analytics?tab=automatic-senders&bot=HarbourBot');
+  assert.ok(/504 messages since /.test(texts(st.el.byClass('as-detail')[0])), texts(st.el.byClass('as-detail')[0]));
+});
+test('F7: every chart shows its highest value and opens its numbers as a table', async () => {
+  const st = await renderWith(REPLY, '#/analytics?tab=automatic-senders&bot=HarbourBot');
+  const charts = st.el.byClass('as-chart');
+  eq(charts.length, 5, 'two above the list, three in the detail');
+  for (const c of charts) {
+    const nums = c.byClass('as-nums')[0];
+    eq(nums.tagName, 'DETAILS');
+    eq(nums.byTag('summary')[0].textContent, 'Numbers');
+    assert.ok(nums.byTag('table').length === 1, 'a table');
+    assert.ok(/^Highest: [\d,]+$/.test(c.byClass('as-scale')[0].textContent), c.byClass('as-scale')[0].textContent);
+    eq(c.byClass('sr-only').length, 0, 'the numbers are for everyone');
+  }
+  const day = charts[0];
+  eq(day.byClass('as-scale')[0].textContent, 'Highest: 1,206', 'the tallest stacked bar: 206 + 1,000');
+});
+test('mutant: the reply-time chart counts in 5 s steps', async () => {
+  const st = await renderWith(REPLY, '#/analytics?tab=automatic-senders&bot=HarbourBot');
+  const rowsTh = st.el.byClass('as-chart-hist')[0].byClass('as-nums')[0].byTag('th').filter(t => t.scope === 'row').map(t => t.textContent);
+  eq(rowsTh.slice(0, 3).concat(rowsTh.slice(-1)), ['0–5 s', '5–10 s', '10–15 s', '55–60 s']);
+  const cells = st.el.byClass('as-chart-hist')[0].byClass('as-nums')[0].byTag('td').map(t => t.textContent);
+  eq(cells.slice(0, 3), ['5', '40', '30']);
 });
 
 // ---- 7. analytics.js wiring ----
@@ -889,7 +1106,10 @@ test('no HTML from data and no hardcoded colour in the new code', () => {
   assert.ok(!/#[0-9a-f]{3,8}\s*[;,)!]|rgba?\(|hsla?\(/i.test(block), 'colours only from CSS variables');
 });
 
-Promise.all(pending).then(() => {
+Promise.all(pending).then(async () => {
+  for (const [name, fn] of serial) {
+    try { await fn(); passed++; console.log('  ✓ ' + name); } catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+  }
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 });
