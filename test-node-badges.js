@@ -97,7 +97,24 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
 
   await t('several pairs: the others are named', () => {
     const b = Object.assign({}, links, { also: [{ area: area('landsdel', 'landsdel', '218548', 'Landsdel Nordjylland'), other: { code: '218546', name: 'Landsdel Østjylland' }, share: 0.6, packets: 300 }] });
-    assert.match(B.sentence(b), / Also the busiest between Landsdel Nordjylland and Landsdel Østjylland \(60%\)\.$/);
+    assert.match(B.sentence(b), / Also carries the most traffic between Landsdel Nordjylland and Landsdel Østjylland \(60%\)\.$/);
+    assert.doesNotMatch(B.sentence(b), /busiest/i, 'no "busiest" (#1829 M1, #1849)');
+  });
+
+  await t('two extra pairs: both are named, in order (#1849 M1)', () => {
+    const b = Object.assign({}, links, { also: [
+      { area: area('landsdel', 'landsdel', '218548', 'Landsdel Nordjylland'), other: { code: '218546', name: 'Landsdel Østjylland' }, share: 0.6, packets: 300 },
+      { area: area('landsdel', 'landsdel', '218546', 'Landsdel Østjylland'), other: { code: '218547', name: 'Landsdel Sydjylland' }, share: 0.25, packets: 120 },
+    ] });
+    assert.match(B.sentence(b), / Also carries the most traffic between Landsdel Nordjylland and Landsdel Østjylland \(60%\), Landsdel Østjylland and Landsdel Sydjylland \(25%\)\.$/);
+  });
+
+  await t('the user guide says the same about the other pairs (#1849)', () => {
+    const md = require('fs').readFileSync(require('path').join(__dirname, 'docs/user-guide/nodes.md'), 'utf8');
+    const linksLine = md.split('\n').find((l) => l.startsWith('- **Links '));
+    assert.ok(linksLine, 'the Links badge line');
+    assert.match(linksLine, /When it also carries the most traffic between other pairs, the sentence names them with its share of each\./);
+    assert.doesNotMatch(md, /busiest between/i);
   });
 
   await t('the link is the Areas (DAGI) tab deep link for the area', () => {

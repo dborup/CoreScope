@@ -1811,6 +1811,29 @@ img.brand-logo {
 /* Decision buttons are never ellipsized: the narrow-viewport .data-table td
  * rule (max-width + text-overflow) would paint an overflowing button as "…". */
 .data-table td.obs-nb-scope-actions { max-width: none; overflow: visible; white-space: nowrap; }
+/* #1832: a column that holds a button under a header with no visible text
+ * (the Neighbors table's Map). width: 1% makes the column as wide as its
+ * button and leaves the rest to the other columns; max-width: none undoes the
+ * td's max-width: 0, which would let the column shrink below the button and
+ * clip it. Name the header for screen readers with a .sr-only span. */
+.data-table th.col-action,
+.data-table td.col-action { width: 1%; max-width: none; overflow: visible; text-overflow: clip; white-space: nowrap; }
+/* #1832: a scroll box is a scroll container, so it takes the sticky header
+ * from the page's scroller. The full node page's Neighbors table fits its card
+ * from 641 px; there the wrap stays open and the header sticks. Phones and the
+ * side pane (no .neighbors-full-page) keep the sideways scroll box. */
+@media (min-width: 641px) {
+  .neighbors-full-page .table-fluid-wrap { overflow-x: visible; }
+}
+/* The Map column stays at the right edge of the scroll box, so the button is
+ * there without a sideways scroll. Opaque, in the row's own colour: the other
+ * columns pass under it. */
+.neighbor-sort-table .col-action { position: sticky; right: 0; box-shadow: inset 1px 0 0 var(--border); }
+.neighbor-sort-table td.col-action { background: var(--card-bg); }
+/* A header reached by keyboard scrolls clear of that column, not under it. */
+.table-fluid-wrap:has(> .neighbor-sort-table) { scroll-padding-right: 70px; }
+.neighbor-sort-table tbody tr:nth-child(even) td.col-action { background: var(--row-stripe); }
+.neighbor-sort-table tbody tr:hover td.col-action { background: var(--row-hover); }
 
 /* #633 M2: the observer page's Direct Neighbors section (was inline style=).
  * Existing variables only; the heading is the ?section=neighbors target. */
@@ -4148,8 +4171,9 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   .reach-ring { flex-wrap: wrap; }
   .analytics-page { padding: 12px 12px calc(12px + var(--bottom-nav-reserve, 0px)); }
   .analytics-grid { grid-template-columns: 1fr; }
-  /* #1180 review F7 — Distance tab's 800 px "Average Distance Over Time"
-     sparkline: scale it to the card instead of widening the page. */
+  /* #1180 review F7 — a fixed-size chart scales to its card instead of
+     widening the page. The Distance tab's sparkline is fluid at every
+     width since #1849 (sparkSvg fluid). */
   .analytics-section > svg { max-width: 100%; }
 }
 .observer-selector { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
@@ -8935,8 +8959,10 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
 /* #1042 M3: the area's 7-day Network Digest, a 44 px tap target. */
 /* #1834: and the area's badges (Tools › Badges), beside it. */
-.analytics-dagi-digest-link, .analytics-dagi-badges-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
-.analytics-dagi-digest-link + .analytics-dagi-badges-link { margin-left: 16px; }
+.analytics-dagi-digest-link, .analytics-dagi-badges-link, .analytics-dagi-wire-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
+/* The space is after each link, so a link that wraps to its own line starts
+   at the edge instead of indented (#1806 N2). */
+.analytics-dagi-digest-link, .analytics-dagi-badges-link, .analytics-dagi-wire-link { margin-right: 16px; }
 .analytics-dagi-stats { margin-bottom: 12px; }
 .analytics-dagi-sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .analytics-dagi-spark-label { font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); margin-bottom: 4px; }

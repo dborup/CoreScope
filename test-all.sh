@@ -155,6 +155,7 @@ run test-analytics-nodes-without-scope.js
 run test-issue-560-role-breakdown.js
 run test-analytics-table-ids-unique.js
 run test-analytics-relay-airtime-dumbbell.js
+run test-analytics-1849.js
 run test-live-vcr-mode-contrast.js
 run test-observers-headings.js
 run test-issue-1789-observer-firmware-cols.js
@@ -550,6 +551,7 @@ run test-issue-1166-first-seen-column.js
 run test-issue-199-missing-node.js
 run test-1340-node-replacement.js
 run test-issue-740-node-place.js
+run test-issue-1852-relay-totals.js
 run test-issue-1189-composed-cell.js
 run test-issue-1189-live-iata-badge.js
 run test-issue-217-full-names.js

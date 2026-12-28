@@ -72,6 +72,8 @@ async function mobile(browser) {
   const base = await setup(page, state);
   await page.goto(base + '/#/wire?window=7d&kommune=0851&kinds=new,role&big=1', { waitUntil: 'domcontentloaded' });
   await waitText(page, '.wire-list', 'Town is now a room server');
+  // Part B: on a phone the filters sit behind the Filters button.
+  await page.getByRole('button', { name: /^Filters/ }).tap();
   await page.getByRole('option', { name: 'Aalborg' }).waitFor({ state: 'attached' });
   assert.equal(state.queries[0].get('window'), '7d');
   assert.equal(state.queries[0].get('kommune'), '0851');
@@ -84,7 +86,7 @@ async function mobile(browser) {
   assert.equal(await page.locator('.wire-line').first().getAttribute('href'), '#/nodes/' + key);
   assert.equal(await page.locator('#app').evaluate(el => getComputedStyle(el).animationName), 'none');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
-  const measures = await page.locator('.wire-controls .wire-button, .wire-controls .wire-option, .wire-controls select').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().height));
+  const measures = await page.locator('.wire-controls .wire-button, .wire-controls .wire-option, .wire-controls select').evaluateAll(nodes => nodes.filter(n => n.getClientRects().length).map(n => n.getBoundingClientRect().height));
   assert(measures.every(height => height >= 44), String(measures));
   if (process.env.WIRE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.WIRE_SCREENSHOT_DIR, 'wire-mobile.png') });
   await page.getByText('Big news only', { exact: true }).tap();
@@ -222,7 +224,10 @@ async function recovery(browser, mobile, colorScheme, reading = 'follow') {
     path: path.join(process.env.WIRE_SCREENSHOT_DIR, 'wire-' + viewport.width + '-' + colorScheme + '.png'),
   });
 
+  const filters = page.getByRole('button', { name: /^Filters/ });
+  if (mobile) await filters.tap(); // part B: the phone's filters panel
   await page.getByLabel('Announce new lines').tap();
+  if (mobile) await filters.tap();
   state.events = events.concat(story('backlog', 'Reconnect backlog'));
   await refresh(page, state);
   await waitText(page, '.wire-list', 'Reconnect backlog');

@@ -315,9 +315,9 @@ All filters are optional and each may appear once.
 | Parameter | Values | Default |
 |---|---|---|
 | `window` | `24h` or `7d` | `24h` |
-| `kinds` | Comma-separated selection of `new`, `back`, `role` | All three |
+| `kinds` | Comma-separated selection of `new`, `back`, `role`, `lifted` | All four |
 | `kommune` | Four-digit municipality code known to DAGI. Requires DAGI when Wire is on. | All areas |
-| `big` | `1` for returns after at least 30 full days away, `0` for all | `0` |
+| `big` | `1` for returns after at least 30 full days away and LIFTED, `0` for all | `0` |
 
 ### Response `200`
 
@@ -333,6 +333,22 @@ digits), `role` (`repeater`, `room` or `sensor`) and optional `name`.
 A return may include `awayDays` (whole days) when the previous last-seen time
 is known. Role changes must remain current for 30 minutes. Consecutive
 returns less than 24 hours apart form one episode.
+
+A `lifted` event is an opening of the Propagation tab (`openings` of
+`/api/analytics/propagation`, with its hidden and persistent rules) in which
+two full UTC hours in a row are lifted. `at` is the end of the second such
+hour, `since` the opening's first hour, `links` its distinct long links, and
+`big` is always true.
+It has no node or `kommune` fields and is left out when `kommune` is set.
+One opening gives one line (a stable `id` from its first hour), and at most
+one line is given in 24 hours. While the server's Propagation history is
+still loading, no `lifted` event is sent and the answer carries
+`liftedPending: true` (only when `kinds` includes `lifted` and no `kommune`
+is set); a client keeps the LIFTED lines it already shows until the flag is
+gone.
+LIFTED follows the Propagation tab's present judgement, so an opening can
+later leave the list when its links turn out to be heard every day
+(persistent).
 
 After filtering, six or more events of one kind in the same area and UTC
 quarter-hour form one line with `count` and no node fields. Unknown areas
@@ -833,7 +849,7 @@ with full keys was about 290 KB gzipped on the same set.
 
 Node detail page data.
 
-A visible repeater can include `node.area_relay_24h` when DAGI and node badges are enabled and both passes are available. `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
+A visible repeater can include `node.area_relay_24h` when DAGI is enabled and both passes are available, also with node badges off (#1852). `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
 
 ### Path Parameters
 
