@@ -36,6 +36,8 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+// #1857: positive steps wait for the drawn map, not for a fixed time.
+const { trackMapTraffic, waitForTileMapReady } = require('./tests/e2e-skaermkort-settle');
 const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
@@ -178,6 +180,7 @@ const allRequests = [];
       document.addEventListener('DOMContentLoaded', apply);
     }, { theme, storage });
     const page = await ctx.newPage();
+    trackMapTraffic(page);
     page.on('request', r => allRequests.push(r.url()));
     page.on('console', m => { if (m.type() === 'error') rec.errors.push(m.text()); });
     page.on('pageerror', e => rec.errors.push(String(e)));
@@ -188,7 +191,7 @@ const allRequests = [];
     await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 10000 });
     await page.evaluate(() => window.MeshConfigReady).catch(() => {});
-    await page.waitForTimeout(1200);
+    await waitForTileMapReady(page);
   }
   async function gotoMap(page, hash, view = VIEWS.copenhagen, extra = '') {
     await page.goto(`${BASE}/${hash}?lat=${view.lat}&lon=${view.lon}&zoom=${view.zoom}${extra}`, { waitUntil: 'domcontentloaded' });
@@ -208,7 +211,7 @@ const allRequests = [];
       if (!input) throw new Error('no base layer ' + tid);
       input.click();
     }, id);
-    await page.waitForTimeout(1200);
+    await waitForTileMapReady(page);
   }
   async function state(page) {
     return page.evaluate(() => {
@@ -241,9 +244,9 @@ const allRequests = [];
     await page.mouse.down();
     await page.mouse.move(b.x + dx, b.y + dy, { steps: 8 });
     await page.mouse.up();
-    await page.waitForTimeout(800);
+    await waitForTileMapReady(page);
   }
-  async function zoomIn(page) { await page.click('.leaflet-control-zoom-in'); await page.waitForTimeout(1000); }
+  async function zoomIn(page) { await page.click('.leaflet-control-zoom-in'); await waitForTileMapReady(page); }
   async function shot(page, name) {
     if (!SHOT_DIR) return;
     await page.screenshot({ path: path.join(SHOT_DIR, name), type: 'jpeg', quality: 55 });
