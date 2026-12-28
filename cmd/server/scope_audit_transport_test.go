@@ -554,6 +554,7 @@ func BenchmarkScopeTransportRetainedHeap(b *testing.B) {
 // the candidates would be judged as not carrying dk.
 func TestScopeTransportAmbiguousHopKeepsEveryScopeKind(t *testing.T) {
 	f := transportFixture(t)
+	sampleScopeSupport(t, f.s.db, "#dk", "#eu")
 	dk, eu := "dk", "eu"
 	f.node(transportPKC, "collides-1", nil)
 	f.node("c3ffff0000000000000000000000000000000000000000000000000000000000", "collides-2", nil)
@@ -576,6 +577,7 @@ func TestScopeTransportAmbiguousHopKeepsEveryScopeKind(t *testing.T) {
 // one transmission for the repeater and for the population.
 func TestScopeTransportCountsEachTransmissionOnce(t *testing.T) {
 	f := transportFixture(t)
+	sampleScopeSupport(t, f.s.db, "#dk")
 	dk := "dk"
 	f.node(transportPKA, "relay", nil)
 	f.forward(1, 0, &dk, `["a10000","b2","a10000"]`, 1, f.now)

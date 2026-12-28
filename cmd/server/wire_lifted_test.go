@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -29,17 +30,23 @@ func wireLiftStore(t *testing.T, extra ...nodeInfo) (*PacketStore, *propM2aFeed)
 	return s, &propM2aFeed{s: s, r: r}
 }
 
+// wireLiftedFacts is wireLifted without the pending flag.
+func wireLiftedFacts(s *PacketStore, now time.Time) []wireFact {
+	facts, _ := s.wireLifted(now)
+	return facts
+}
+
 // lift makes hour k lifted with set: 10 packets over 5 unrelated edges.
 func (f *propM2aFeed) lift(k, set int) { f.set(wireLiftHour(k), 2, set, 5) }
 
 func TestWireLiftedNeedsTwoFullHours(t *testing.T) {
 	s, f := wireLiftStore(t)
 	f.lift(-6, 1) // one lifted hour alone
-	if got := s.wireLifted(propTestNow); len(got) != 0 {
+	if got := wireLiftedFacts(s, propTestNow); len(got) != 0 {
 		t.Fatalf("one lifted hour made news: %+v", got)
 	}
 	f.lift(-5, 1)
-	got := s.wireLifted(propTestNow)
+	got := wireLiftedFacts(s, propTestNow)
 	if len(got) != 1 {
 		t.Fatalf("two full lifted hours: got %+v, want one fact", got)
 	}
@@ -52,10 +59,10 @@ func TestWireLiftedNeedsTwoFullHours(t *testing.T) {
 	s2, f2 := wireLiftStore(t)
 	f2.lift(-1, 2)
 	f2.lift(0, 2)
-	if got := s2.wireLifted(propTestNow.Add(40 * time.Minute)); len(got) != 0 {
+	if got := wireLiftedFacts(s2, propTestNow.Add(40*time.Minute)); len(got) != 0 {
 		t.Fatalf("the current hour counted as full: %+v", got)
 	}
-	if got := s2.wireLifted(propTestNow.Add(time.Hour)); len(got) != 1 {
+	if got := wireLiftedFacts(s2, propTestNow.Add(time.Hour)); len(got) != 1 {
 		t.Fatalf("after the hour ended: %+v, want one fact", got)
 	}
 }
@@ -69,7 +76,7 @@ func TestWireLiftedOncePerOpeningAndPerDay(t *testing.T) {
 	f.lift(-29, 2)
 	f.lift(-10, 3) // C: 30 hours after A's news
 	f.lift(-9, 3)
-	got := s.wireLifted(propTestNow)
+	got := wireLiftedFacts(s, propTestNow)
 	if len(got) != 2 {
 		t.Fatalf("facts %+v, want A and C", got)
 	}
@@ -78,7 +85,7 @@ func TestWireLiftedOncePerOpeningAndPerDay(t *testing.T) {
 		t.Fatalf("facts %+v, want openings from %v and %v", got, a, c)
 	}
 	// An hour later the same openings give the same subjects (stable ids).
-	later := s.wireLifted(propTestNow.Add(time.Hour))
+	later := wireLiftedFacts(s, propTestNow.Add(time.Hour))
 	if len(later) != 2 || !later[0].since.Equal(a) || !later[1].since.Equal(c) {
 		t.Fatalf("an hour later: %+v", later)
 	}
@@ -93,13 +100,13 @@ func TestWireLiftedHiddenAndPersistentRules(t *testing.T) {
 	f.lift(-4, 4)
 	f.set(wireLiftHour(-3), 2, 5, 4)
 	f.edges(wireLiftHour(-3), 3, [2]string{"F100", "F200"})
-	if got := s.wireLifted(propTestNow); len(got) != 0 {
+	if got := wireLiftedFacts(s, propTestNow); len(got) != 0 {
 		t.Fatalf("a hidden edge lifted an hour: %+v", got)
 	}
 	// With a fifth visible edge both hours are lifted; the count leaves
 	// the hidden edge out.
 	f.edges(wireLiftHour(-3), 1, propM2aPair(5, 4))
-	got := s.wireLifted(propTestNow)
+	got := wireLiftedFacts(s, propTestNow)
 	if len(got) != 1 || got[0].links != 10 {
 		t.Fatalf("facts %+v, want one opening with 10 visible links", got)
 	}
@@ -110,32 +117,94 @@ func TestWireLiftedHiddenAndPersistentRules(t *testing.T) {
 	}
 	f2.lift(-3, 6)
 	f2.lift(-2, 6)
-	if got := s2.wireLifted(propTestNow); len(got) != 0 {
+	if got := wireLiftedFacts(s2, propTestNow); len(got) != 0 {
 		t.Fatalf("persistent edges lifted hours: %+v", got)
 	}
 }
 
 func TestWireLiftedNeedsAnIndexWithoutJudging(t *testing.T) {
-	if got := (&PacketStore{}).wireLifted(propTestNow); got != nil {
-		t.Fatalf("no index: %+v", got)
+	if got, pending := (&PacketStore{}).wireLifted(propTestNow); got != nil || pending {
+		t.Fatalf("no index: %+v pending=%v", got, pending)
 	}
 	var nilStore *PacketStore
-	if got := nilStore.wireLifted(propTestNow); got != nil {
-		t.Fatalf("nil store: %+v", got)
+	if got, pending := nilStore.wireLifted(propTestNow); got != nil || pending {
+		t.Fatalf("nil store: %+v pending=%v", got, pending)
 	}
 	s, f := wireLiftStore(t)
 	f.lift(-3, 1)
 	f.lift(-2, 1)
 	s.prop.hist.loading.Store(true) // persistence is not known yet
-	if got := s.wireLifted(propTestNow); len(got) != 0 {
-		t.Fatalf("history walk still running: %+v", got)
+	if got, pending := s.wireLifted(propTestNow); len(got) != 0 || !pending {
+		t.Fatalf("history walk still running: %+v pending=%v, want none and pending", got, pending)
 	}
 	s.prop.hist.loading.Store(false)
-	if got := s.wireLifted(propTestNow); len(got) != 1 {
-		t.Fatalf("after the walk: %+v", got)
+	if got, pending := s.wireLifted(propTestNow); len(got) != 1 || pending {
+		t.Fatalf("after the walk: %+v pending=%v", got, pending)
 	}
 	if n := s.prop.judgeRuns.Load(); n != 0 {
 		t.Fatalf("the Wire started %d Propagation judgements", n)
+	}
+}
+
+// Two lifted hours with an unlifted hour between them are one opening
+// (the tab merges the gap) but not two lifted hours in a row: no news.
+func TestWireLiftedNeedsTheHoursInARow(t *testing.T) {
+	s, f := wireLiftStore(t)
+	f.lift(-6, 1)
+	f.lift(-4, 1)
+	if got := wireLiftedFacts(s, propTestNow); len(got) != 0 {
+		t.Fatalf("lifted, unlifted, lifted made news: %+v", got)
+	}
+	f.lift(-3, 1) // now -4 and -3 are in a row, inside the same opening
+	got := wireLiftedFacts(s, propTestNow)
+	if len(got) != 1 {
+		t.Fatalf("facts %+v, want one", got)
+	}
+	start := wireLiftHour(-6).Truncate(time.Hour)
+	if !got[0].since.Equal(start) || !got[0].at.Equal(start.Add(4*time.Hour)) {
+		t.Fatalf("fact %+v, want since %v at %v (the end of the second hour in a row)", got[0], start, start.Add(4*time.Hour))
+	}
+}
+
+// While the history walk runs the answer says LIFTED is pending, so the
+// page keeps the LIFTED lines it shows instead of dropping them and
+// counting them as new when the walk ends (F1). Only views that can hold
+// LIFTED lines are pending.
+func TestWireLiftedPendingInTheAnswer(t *testing.T) {
+	srv := wireTestServer(t)
+	s, f := wireLiftStore(t)
+	s.config = srv.cfg
+	srv.store = s
+	f.lift(-5, 1)
+	f.lift(-4, 1)
+	s.prop.hist.loading.Store(true)
+	now := propTestNow
+	all := wireResponse(t, srv, now, "")
+	if !all.LiftedPending || len(all.Events) != 0 {
+		t.Fatalf("during the walk: pending=%v events=%+v", all.LiftedPending, all.Events)
+	}
+	if got := wireResponse(t, srv, now, "?kinds=new,back,role"); got.LiftedPending {
+		t.Fatal("a view without LIFTED is pending")
+	}
+	body := httptest.NewRecorder()
+	srv.serveWire(body, httptest.NewRequest("GET", "/api/wire", nil), now)
+	if !strings.Contains(body.Body.String(), `"liftedPending":true`) {
+		t.Fatalf("the answer has no liftedPending: %s", body.Body)
+	}
+	// The walk ends; the next snapshot (a minute later) has the line and
+	// is no longer pending.
+	s.prop.hist.loading.Store(false)
+	if got := wireResponse(t, srv, now.Add(10*time.Second), ""); !got.LiftedPending {
+		t.Fatal("the cached snapshot from the walk lost its pending flag")
+	}
+	after := wireResponse(t, srv, now.Add(wireSnapshotTTL), "")
+	if after.LiftedPending || len(after.Events) != 1 || after.Events[0].Kind != "lifted" {
+		t.Fatalf("after the walk: pending=%v events=%+v", after.LiftedPending, after.Events)
+	}
+	body = httptest.NewRecorder()
+	srv.serveWire(body, httptest.NewRequest("GET", "/api/wire", nil), now.Add(wireSnapshotTTL))
+	if strings.Contains(body.Body.String(), "liftedPending") {
+		t.Fatalf("liftedPending is sent when false: %s", body.Body)
 	}
 }
 

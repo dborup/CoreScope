@@ -25,6 +25,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { openMyMeshCards } = require('./tests/e2e-my-mesh-card');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
@@ -76,6 +77,7 @@ async function open(browser, viewport, rec) {
   await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => performance.now() - window.__lastThemeChange > 1000 &&
     document.querySelectorAll('.my-node-card .rec-adverts').length === 2, null, { timeout: 20000, polling: 100 });
+  if (viewport.width <= 768) await openMyMeshCards(page);
   return { ctx, page, errors, card: k => page.locator(`.my-node-card[data-key="${k}"]`) };
 }
 

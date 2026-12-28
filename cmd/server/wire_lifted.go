@@ -20,22 +20,25 @@ const wireLiftedHours = int32((wireWeek + wireDay) / time.Hour)
 // wireLifted returns the LIFTED facts up to now, oldest first: at is the end
 // of the opening's second lifted full hour in a row, since the opening's
 // first hour (its stable subject), links its distinct visible long links.
-// It returns nil without an index and while the history walk runs
-// (persistent links are not known before it ends, as for the badge).
-func (s *PacketStore) wireLifted(now time.Time) []wireFact {
-	if s == nil || s.prop == nil || s.prop.hist.loading.Load() {
-		return nil
+// It returns nil without an index, and nil with pending set while the
+// history walk runs (persistent links are not known before it ends, as for
+// the badge): the page then keeps the LIFTED lines it already shows.
+func (s *PacketStore) wireLifted(now time.Time) (facts []wireFact, pending bool) {
+	if s == nil || s.prop == nil {
+		return nil, false
+	}
+	if s.prop.hist.loading.Load() {
+		return nil, true
 	}
 	nowHour := int32(now.Unix() / 3600)
 	toHour := nowHour - 1 // the running hour is not a full hour
 	fromHour := max(toHour-wireLiftedHours+1, nowHour-int32(s.propMaxHours())+1)
 	if fromHour > toHour {
-		return nil
+		return nil, false
 	}
 	resp, w := propNewRangeResponse(fromHour, toHour, s.propMaxHours(), now)
 	snap := s.prop.snapshot(w.fromUnix, false)
 	views, byHour := propBuildHours(&resp, &snap, &propJudged{}, s.hiddenRowPredicate(), w)
-	var out []wireFact
 	var last time.Time
 	for _, o := range propOpenings(resp.Buckets, views, byHour) {
 		first, err := time.Parse(time.RFC3339, o.Start)
@@ -57,7 +60,7 @@ func (s *PacketStore) wireLifted(now time.Time) []wireFact {
 			continue
 		}
 		last = at
-		out = append(out, wireFact{kind: "lifted", at: at, since: first.UTC(), links: o.DistinctEdges})
+		facts = append(facts, wireFact{kind: "lifted", at: at, since: first.UTC(), links: o.DistinctEdges})
 	}
-	return out
+	return facts, false
 }

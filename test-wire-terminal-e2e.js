@@ -17,7 +17,8 @@ installOffsiteStub();
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const at = new Date(Date.now() - 3600 * 1000).toISOString();
 const key = 'e'.repeat(64);
-const lifted = { id: 'lift-1', kind: 'lifted', at, big: true, links: 9, since: '2026-01-02T01:00:00Z' };
+const liftedSince = new Date(Date.parse(at) - 2 * 3600 * 1000).toISOString().slice(0, 13) + ':00:00Z';
+const lifted = { id: 'lift-1', kind: 'lifted', at, big: true, links: 9, since: liftedSince };
 const story = { id: 'new-1', kind: 'new', at, big: false, publicKey: key, name: 'Hill' };
 
 async function setup(page, opts) {
@@ -49,7 +50,10 @@ async function setup(page, opts) {
   await page.route('**/api/stats', route => route.fulfill({ json: { totalPackets: 42000, totalNodes: 2000, totalObservers: 37, packetsLastHour: 1412 } }));
   await page.route('**/api/wire?*', route => {
     state.wire.push(new URL(route.request().url()).searchParams);
-    return route.fulfill({ json: { enabled: opts.on, dagi: false, window: '24h', asOf: new Date().toISOString(), truncated: false, events: opts.events || [] } });
+    const answer = opts.answer ? opts.answer() : {};
+    // The server sends the lines oldest first.
+    if (answer.events) answer.events = answer.events.slice().sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+    return route.fulfill({ json: { enabled: opts.on, dagi: opts.dagi === true, window: '24h', asOf: new Date().toISOString(), truncated: false, events: opts.events || [], ...answer } });
   });
   return state;
 }
@@ -100,7 +104,7 @@ async function statusAndLifted(browser, mobile) {
     assert.equal(await row.locator('.wire-message').textContent(), 'Lifted conditions: 9 unusually long links');
     assert.equal(await row.locator('.wire-kind').textContent(), 'Lifted · Big');
     assert.equal(await row.evaluate(el => el.classList.contains('wire-big')), true);
-    assert.equal(await row.locator('a').getAttribute('href'), '#/analytics?tab=propagation&pwin=7d&popen=2026-01-02T01');
+    assert.equal(await row.locator('a').getAttribute('href'), '#/analytics?tab=propagation&pwin=7d&popen=' + liftedSince.slice(0, 13));
     assert.equal(state.wire[0].get('kinds'), 'new,back,role,lifted');
     if (mobile) await page.locator('.wire-filters-toggle').tap(); // the filters panel
     const kind = page.getByRole('checkbox', { name: 'Lifted' });
@@ -164,6 +168,33 @@ async function wall(browser, mobile) {
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !location.hash.includes('wall=1'));
     assert.equal(await page.locator('.wire-wall').count(), 0);
+
+    // Leaving the page from wall display (system Back, a link, a hash
+    // change) releases the screen lock: destroy lets go of it (F5).
+    await page.evaluate(() => { location.hash = '#/wire?wall=1'; });
+    await exit.waitFor();
+    await page.waitForFunction(() => window.__wake.requested > window.__wake.released);
+    await page.evaluate(() => { location.hash = '#/home'; });
+    await page.waitForFunction(() => !document.querySelector('.wire-page'));
+    await page.waitForFunction(() => window.__wake.requested === window.__wake.released, null, { timeout: 3000 })
+      .catch(async () => assert.fail('the lock is held after leaving: ' + JSON.stringify(await page.evaluate(() => window.__wake))));
+
+    // Leaving the browser's full screen from outside the page (Esc, the
+    // browser's own control) leaves wall display too. Headless Chromium
+    // has no real full screen: stand in for it.
+    await page.evaluate(() => { location.hash = '#/wire?wall=1'; });
+    await exit.waitFor();
+    await page.evaluate(() => {
+      const el = document.querySelector('.wire-page');
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => window.__full || null });
+      window.__full = el;
+      document.dispatchEvent(new Event('fullscreenchange'));
+      window.__full = null;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    await page.waitForFunction(() => !location.hash.includes('wall=1'), null, { timeout: 3000 })
+      .catch(() => assert.fail('leaving full screen kept wall display'));
+    assert.equal(await page.locator('.wire-wall').count(), 0);
     assert.equal(errors.length, 0, errors.join('\n'));
   } finally { await context.close(); }
 }
@@ -215,7 +246,12 @@ async function areaLink(browser, mobile, on) {
     if (!on) { assert.equal(await link.count(), 0, 'News link with the Wire off'); return; }
     assert.equal(await link.textContent(), 'News from Aalborg →');
     assert.equal(await link.getAttribute('href'), '#/wire?kommune=0851');
-    assert((await link.boundingBox()).height >= 44);
+    const lb = await link.boundingBox();
+    assert(lb.height >= 44);
+    // On its own line it starts where the digest link starts (N2).
+    const db = await page.locator('.analytics-dagi-digest-link').boundingBox();
+    if (lb.y >= db.y + db.height - 1) assert(Math.abs(lb.x - db.x) <= 1, 'the wrapped link is indented: ' + JSON.stringify({ lb, db }));
+    else assert(lb.x > db.x + db.width + 8, 'no space before the link: ' + JSON.stringify({ lb, db }));
     assert.equal(await noSidewaysScroll(page), true);
     await link.tap();
     await page.waitForFunction(() => location.hash === '#/wire?kommune=0851');
@@ -228,11 +264,17 @@ async function areaLink(browser, mobile, on) {
 // not in the address.
 const many = Array.from({ length: 40 }, (_, i) => ({ id: 'm' + i, kind: 'new', at, big: false, publicKey: key, name: 'Node ' + i }));
 
-async function filters(browser, mobile, scheme) {
-  const { context, page, errors, state } = await open(browser, mobile, { on: true, events: many, scheme });
+async function filters(browser, mobile, scheme, dagi) {
+  const { context, page, errors, state } = await open(browser, mobile, { on: true, events: many, scheme, dagi });
   try {
     await page.goto(BASE + '/#/wire?window=7d&kinds=new,back', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => document.querySelector('.wire-list')?.textContent.includes('Node 39'));
+    if (dagi) {
+      // The server's real DAGI directory (its credit, all kommuner): the
+      // credit is shown (the licence asks for it), the list is loaded.
+      await page.waitForFunction(() => document.querySelector('.wire-credit')?.textContent.length > 20);
+      await page.waitForFunction(() => document.querySelectorAll('.wire-controls select option').length > 50);
+    }
     const toggle = page.locator('.wire-filters-toggle');
     const windowSelect = page.getByLabel('Window');
     if (!mobile) {
@@ -246,6 +288,11 @@ async function filters(browser, mobile, scheme) {
       for (let i = 1; i < boxes.length; i++) {
         assert(boxes[i][0] > boxes[i - 1][0] + 2 || (Math.abs(boxes[i][0] - boxes[i - 1][0]) <= 2 && boxes[i][1] > boxes[i - 1][1]), 'desktop order changed: ' + JSON.stringify(boxes));
       }
+      // At 1280 px every control is on one row, as in part A (N1).
+      const tops = await page.locator('.wire-controls .wire-button, .wire-controls .wire-option').evaluateAll(n =>
+        n.filter(e => e.getClientRects().length).map(e => [e.textContent.trim(), Math.round(e.getBoundingClientRect().top)]));
+      assert(tops.every(([, top]) => Math.abs(top - tops[0][1]) <= 2), 'the controls take more than one row at 1280 px: ' + JSON.stringify(tops));
+      if (dagi) assert.equal(await page.locator('.wire-credit').isVisible(), true);
       assert.equal(await windowSelect.isVisible(), true);
       assert.equal(errors.length, 0, errors.join('\n'));
       return;
@@ -258,7 +305,14 @@ async function filters(browser, mobile, scheme) {
     const pb = await page.getByRole('button', { name: 'Pause' }).boundingBox();
     assert(tb.height >= 44 && pb.height >= 44 && Math.abs(tb.y - pb.y) <= 2, 'Filters and Pause on one row: ' + JSON.stringify({ tb, pb }));
     const feed = await page.locator('.wire-scroll').evaluate(el => el.clientHeight);
-    assert(feed >= 300, 'the feed has only ' + feed + ' px at 375x560');
+    assert(feed >= 300, 'the feed has only ' + feed + ' px at 375x560' + (dagi ? ' with DAGI on' : ''));
+    if (dagi) {
+      // The credit is at the end of the feed: scrolled to the end, it is in view.
+      await page.locator('.wire-scroll').evaluate(el => { el.scrollTop = el.scrollHeight; });
+      const cb = await page.locator('.wire-credit').boundingBox();
+      const sb = await page.locator('.wire-scroll').boundingBox();
+      assert(cb && cb.height > 0 && cb.y >= sb.y - 1 && cb.y + cb.height <= sb.y + sb.height + 1, 'credit not at the end of the feed: ' + JSON.stringify({ cb, sb }));
+    }
     assert.equal(await noSidewaysScroll(page), true);
 
     await toggle.tap();
@@ -292,6 +346,74 @@ async function filters(browser, mobile, scheme) {
   } finally { await context.close(); }
 }
 
+// F1: while the server's history walk runs (liftedPending) the LIFTED
+// line stays; when the walk ends it is not counted or announced as new.
+// A line that is older than the newest line shown (an opening that takes
+// another's place) is not new either; a real new line still is.
+async function liftedThroughTheWalk(browser, mobile) {
+  const min = m => new Date(Date.now() - m * 60000).toISOString();
+  const lines = Array.from({ length: 40 }, (_, i) => ({ id: 'w' + i, kind: 'new', at: min(100 - i), big: false, publicKey: key, name: 'Node ' + i }));
+  const lift = { id: 'lift-w', kind: 'lifted', at: min(130), big: true, links: 7, since: min(250) };
+  let answer = { events: [lift, ...lines] };
+  const { context, page, errors, state } = await open(browser, mobile, { on: true, answer: () => answer });
+  try {
+    // The fake clock jumps a minute per poll, which would trip the socket
+    // watchdog; a reconnect skips announcements by design. A socket that
+    // never opens keeps this test about the polls.
+    await page.addInitScript(() => { window.WebSocket = function () { this.close = () => {}; }; });
+    await page.clock.install();
+    await page.goto(BASE + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('.wire-list')?.textContent.includes('Node 39'));
+    const liftedRow = page.locator('.wire-row', { hasText: 'Lifted conditions: 7' });
+    assert.equal(await liftedRow.count(), 1);
+    const poll = async () => {
+      const n = state.wire.length;
+      await page.clock.runFor(61000);
+      for (let i = 0; i < 50 && state.wire.length <= n; i++) await page.waitForTimeout(100);
+      assert(state.wire.length > n, 'no poll');
+      await page.waitForTimeout(400); // the answer is drawn
+    };
+    const arrivals = () => page.locator('.wire-actions .wire-button', { hasText: /new line/ }).evaluate(el => el.hidden ? '' : el.textContent).catch(() => '');
+    // Scrolled up: a new line waits behind the button instead of moving the feed.
+    await page.locator('.wire-scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
+
+    answer = { events: lines, liftedPending: true }; // the walk runs
+    await poll();
+    assert.equal(await liftedRow.count(), 1, 'the LIFTED line vanished while the walk ran');
+    answer = { events: [lift, ...lines] }; // the walk ended
+    await poll();
+    assert.equal(await liftedRow.count(), 1);
+    assert.equal(await arrivals(), '', 'the returning LIFTED line counted as new');
+
+    // An opening that takes another's place, older than the newest line.
+    const replace = { ...lift, id: 'lift-x', links: 8, at: min(120) };
+    answer = { events: [replace, ...lines] };
+    await poll();
+    assert.equal(await arrivals(), '', 'an old line counted as new');
+    assert.equal(await page.locator('.wire-row', { hasText: 'Lifted conditions: 8' }).count(), 1);
+    // A real new line is still counted.
+    answer = { events: [replace, ...lines, { ...story, id: 'n-new', at: min(1), name: 'Fresh' }] };
+    await poll();
+    assert.equal(await arrivals(), '1 new line');
+
+    // At the end of the feed: an old line is not announced, a new one is.
+    await page.locator('.wire-actions .wire-button', { hasText: /new line/ }).click();
+    await page.locator('.wire-scroll').evaluate(el => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event('scroll')); });
+    if (mobile) await page.locator('.wire-filters-toggle').tap();
+    await page.getByText('Announce new lines').click();
+    if (mobile) await page.keyboard.press('Escape');
+    const announced = () => page.locator('.wire-page .sr-only[aria-live]').textContent();
+    answer = { events: [replace, ...lines, { ...story, id: 'n-new', at: min(1), name: 'Fresh' }, { ...lift, id: 'lift-y', links: 6, at: min(110) }] };
+    await poll();
+    assert.equal(await page.locator('.wire-row', { hasText: 'Lifted conditions: 6' }).count(), 1);
+    assert.equal(await announced(), '', 'an old line was announced');
+    answer = { events: [...answer.events, { ...story, id: 'n-new2', at: new Date(Date.now()).toISOString(), name: 'Newest' }] };
+    await poll();
+    assert.match(await announced(), /Newest heard for the first time/);
+    assert.equal(errors.length, 0, errors.join('\n'));
+  } finally { await context.close(); }
+}
+
 // The router focuses the heading for screen readers; a heading is not a
 // control, so it gets no visible frame. Real controls keep their ring.
 async function headingFocus(browser, mobile, scheme) {
@@ -318,6 +440,7 @@ async function headingFocus(browser, mobile, scheme) {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
     for (const mobile of [true, false]) {
+      await liftedThroughTheWalk(browser, mobile);
       await statusAndLifted(browser, mobile);
       await wall(browser, mobile);
       await liveButton(browser, mobile, true);
@@ -325,7 +448,8 @@ async function headingFocus(browser, mobile, scheme) {
     }
     for (const scheme of ['light', 'dark']) {
       for (const mobile of [true, false]) {
-        await filters(browser, mobile, scheme);
+        await filters(browser, mobile, scheme, false);
+        await filters(browser, mobile, scheme, true);
         await headingFocus(browser, mobile, scheme);
       }
     }

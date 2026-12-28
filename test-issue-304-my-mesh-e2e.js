@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { openMyMeshCards } = require('./tests/e2e-my-mesh-card');
 const { SOURCE: SUMMARY_SOURCE } = require('./tests/e2e-my-mesh-summary.js');
 
 const ROOT = path.join(__dirname, 'public');
@@ -56,6 +57,7 @@ async function render(page, responses, width, height) {
   for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-settings.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js', 'geo-distance.js', 'my-mesh-reach.js', 'my-mesh-map.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
   await page.evaluate(({ data, summarySource }) => {
     window.removeEventListener('hashchange', navigate);
+    history.replaceState(history.state, '', '#/home?sort=name');
     window.fixturePages = {};
     registerPage = (name, mod) => { window.fixturePages[name] = mod; };
     // #1303 M2: one summary for every card, from the same health fixtures;
@@ -120,6 +122,7 @@ async function render(page, responses, width, height) {
         advertRouteBackfill: spec.backfill, advertIntervals: spec.intervals,
       }]));
       await render(page, data, width, height);
+      if (width < 500) await openMyMeshCards(page);
       if (process.env.SCREENSHOT_PATH && width === 1280) {
         await page.screenshot({ path: process.env.SCREENSHOT_PATH, fullPage: true });
       }
@@ -276,7 +279,10 @@ async function render(page, responses, width, height) {
       }));
       const reachMax = width < 500 ? 52 : 32;
       assert(reachH.every(r => r <= reachMax), `the folded M4 disclosure is too tall: ${reachH} at ${width}px (max ${reachMax})`);
-      const heights = await cards.evaluateAll((els, r) => els.map((el, i) => el.getBoundingClientRect().height - r[i]), reachH);
+      // Measure the same card body as before, apart from the new compact
+      // row control (covered by #1763's own phone layout test).
+      const heights = await cards.evaluateAll((els, r) => els.map((el, i) => el.getBoundingClientRect().height - r[i]
+        - el.querySelector('.mm-compact-toggle').getBoundingClientRect().height), reachH);
       // #304 compactness, two independent bounds:
       // 1. Absolute: 350 px, unchanged on Linux. macOS resolves the page's
       //    `-apple-system` font to San Francisco, whose taller rows make the same
@@ -336,7 +342,11 @@ async function render(page, responses, width, height) {
       await page.keyboard.press('Escape');
       assert.equal(await dialog.isVisible(), false);
       // #1303 M4: without the folded disclosure (bounded above).
-      const h = await cards.evaluateAll(els => els.map(el => { const d = el.querySelector('.mnc-reach'); return el.getBoundingClientRect().height - (d ? d.getBoundingClientRect().height + parseFloat(getComputedStyle(d).marginBottom) : 0); }));
+      const h = await cards.evaluateAll(els => els.map(el => {
+        const d = el.querySelector('.mnc-reach');
+        return el.getBoundingClientRect().height - el.querySelector('.mm-compact-toggle').getBoundingClientRect().height
+          - (d ? d.getBoundingClientRect().height + parseFloat(getComputedStyle(d).marginBottom) : 0);
+      }));
       assert(h[3] < 350 && h[4] < 350, `clipped cards too tall: ${h[3]}, ${h[4]} at ${width}px`);
 
       // #351 R1: "clipped" is what the browser rendered, not a character

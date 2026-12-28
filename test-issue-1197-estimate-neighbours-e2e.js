@@ -56,6 +56,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
+const { openMyMeshCards } = require('./tests/e2e-my-mesh-card');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
 
@@ -298,6 +299,7 @@ const CARD = id => '.my-node-card[data-key="' + id + '"]';
 async function myMesh(page, base, sets, theme, phoneView) {
   await page.goto(base + '/#/home');
   await page.waitForFunction(sel => document.querySelectorAll(sel).length === 2, '.my-node-card .mnc-observer-placed:not([hidden])', { timeout: 20000 });
+  if (phoneView) await openMyMeshCards(page);
   const calls = nbCalls(page);
   assert.equal(calls.length, 1, 'one request for both cards: ' + JSON.stringify(calls));
   const q = new URLSearchParams(calls[0].split('?')[1]);

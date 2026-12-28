@@ -37,7 +37,7 @@ assert.equal(wire.describe({ id: 'group', at, kind: 'new', count: 5, kommune: '0
 const lifted = { id: 'lift', at, kind: 'lifted', big: true, links: 9, since: '2026-01-02T01:00:00Z' };
 const liftedLine = wire.describe(lifted, state);
 assert.equal(liftedLine.text, 'Lifted conditions: 9 unusually long links');
-assert.equal(liftedLine.href, '#/analytics?tab=propagation&pwin=7d&popen=2026-01-02T01');
+assert.equal(wire.describe(lifted, state, Date.parse('2026-01-03T00:00:00Z')).href, '#/analytics?tab=propagation&pwin=7d&popen=2026-01-02T01');
 assert.equal(liftedLine.big, true);
 assert.equal(wire.describe({ ...lifted, big: false }, state).big, true, 'LIFTED is always big');
 assert.equal(wire.describe({ ...lifted, links: 1 }, state).text, 'Lifted conditions: 1 unusually long link');
@@ -83,5 +83,39 @@ const updated = { id: 'old', text: 'updated' };
 const fresh = { id: 'fresh', text: 'fresh' };
 assert.deepEqual(wire.splitSnapshot([old, gone], [updated, fresh], true), { visible: [updated], waiting: [fresh] });
 assert.deepEqual(wire.splitSnapshot([old, gone], [updated, fresh], false), { visible: [updated, fresh], waiting: [] });
+
+// F1: a returning line older than the newest line shown is not new: not
+// held behind the "new lines" button, not announced. Lines without a
+// parseable time stay new.
+const t = h => new Date(Date.UTC(2026, 0, 2, h)).toISOString();
+const a = { id: 'a', at: t(3), text: 'a' };
+const b = { id: 'b', at: t(5), text: 'b' };
+const back = { id: 'lift', at: t(1), text: 'lifted, hours old' };
+const later = { id: 'c', at: t(6), text: 'c' };
+const same = { id: 'd', at: t(5), text: 'd, same time as the newest' };
+assert.deepEqual(wire.splitSnapshot([a, b], [back, a, b, later], true), { visible: [back, a, b], waiting: [later] });
+assert.deepEqual(wire.splitSnapshot([a, b], [a, b, same], true), { visible: [a, b], waiting: [same] }, 'equal time is not older');
+assert.deepEqual(wire.arrivals([a, b], [back, a, b, later]), [later]);
+assert.deepEqual(wire.arrivals([], [back, a]), [back, a], 'an empty page has nothing older');
+assert.deepEqual(wire.arrivals([a, { id: 'x', at: 'nope' }], [back, a]), [], 'an unparseable time is ignored as newest');
+
+// F1: while LIFTED is pending, the page keeps the LIFTED lines it shows,
+// in time order; when it is not pending the answer is used as it is.
+const shownLift = { id: 'lift', kind: 'lifted', at: t(4), text: 'Lifted' };
+const n1 = { id: 'a', kind: 'new', at: t(3), text: 'a' };
+const n2 = { id: 'b', kind: 'new', at: t(5), text: 'b' };
+assert.deepEqual(wire.keepLifted([n1, shownLift, n2], [n1, n2], true), [n1, shownLift, n2]);
+assert.deepEqual(wire.keepLifted([n1, shownLift, n2], [n1, n2], false), [n1, n2]);
+assert.deepEqual(wire.keepLifted([shownLift], [n1, shownLift], true), [n1, shownLift], 'no duplicate');
+assert.deepEqual(wire.keepLifted([n1], [n2], true), [n2], 'only LIFTED lines are kept');
+
+// N4: the link opens the opening; an opening that started before the
+// tab's 7-day window (its first hour is 167 hours before the running one)
+// opens the 30-day window instead, so the tab does not clip it.
+const nowMs = Date.UTC(2026, 0, 10, 12, 30);
+const sinceIn = new Date(Date.UTC(2026, 0, 10, 12) - 167 * 3600000).toISOString();
+const sinceOut = new Date(Date.UTC(2026, 0, 10, 12) - 168 * 3600000).toISOString();
+assert.equal(wire.describe({ ...lifted, since: sinceIn }, state, nowMs).href, '#/analytics?tab=propagation&pwin=7d&popen=' + sinceIn.slice(0, 13));
+assert.equal(wire.describe({ ...lifted, since: sinceOut }, state, nowMs).href, '#/analytics?tab=propagation&pwin=30d&popen=' + sinceOut.slice(0, 13));
 
 console.log('MeshView Wire unit tests passed');

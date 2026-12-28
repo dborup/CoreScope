@@ -27,6 +27,8 @@ Once you have claimed a node, the heading changes to **My Mesh** and each node g
 
 ### The My Mesh cards
 
+On **Overview**, use **Find a node** to match any part of a name or public key in your list. **Sort by** defaults to **My order**, the saved order within each group. You can also sort by attention, name, last heard, or score (lowest first). The filter and any non-default sort stay in the page address; **Show all nodes** clears a search with no matches. On a phone, tap the compact row to open the full card.
+
 Each card shows:
 
 - **Status**: **Active**, **Degraded** or **Silent**, with how long ago the node was heard. Companions and sensors are not expected to transmit all the time, so they show **Quiet** instead of Degraded.
@@ -44,7 +46,7 @@ Customize → Display → **My Mesh (Home)** sets the view Home opens with, whet
 
 ### Full health
 
-Click a card, or **Full health →**, to open the node's health below the cards. It adds **Last seen**, **Avg observed path length** (in hops), the observers that heard it via a relay, a small map when the node has a position, and **Recent Activity**: the node's latest packets. Click a packet there to see its **Packet Journey**, from the sender to the observer that heard it.
+Click a desktop card, or choose **Full health →** on an open card, to open the node's health below the cards. It adds **Last seen**, **Avg observed path length** (in hops), the observers that heard it via a relay, a small map when the node has a position, and **Recent Activity**: the node's latest packets. Click a packet there to see its **Packet Journey**, from the sender to the observer that heard it.
 
 ### Network stats
 
@@ -123,11 +125,13 @@ live arrivals aloud. It stays silent on first load and automatic reconnect.
 When you tap **Resume** or the new-line count, it announces the lines you
 chose to reveal, including any that arrived while you were offline.
 
-The line under the title shows packets heard in the last hour, the number
-of observers and how long ago the last packet arrived. **Lifted conditions**
-lines appear when two full hours in a row on the Propagation tab are lifted:
-one line per opening and at most one a day, always big, and only without a
-municipality filter. Tap it to open the opening on Propagation.
+The status line beside the title shows packets heard in the last hour, the
+number of observers and how long ago the last packet arrived. **Lifted
+conditions** lines appear when two full hours in a row on the Propagation
+tab are lifted: one line per opening and at most one a day, always big, and
+only without a municipality filter. Tap it to open the opening on
+Propagation. A Lifted line follows the Propagation tab, so it can later
+leave the list when its long links turn out to be heard every day.
 
 **Wall display** fills the screen with larger text for a screen on a wall,
 and keeps the screen awake where the browser allows it. **Exit wall

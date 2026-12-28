@@ -46,7 +46,7 @@ func wireLiftedBenchStore(b *testing.B) *PacketStore {
 
 func BenchmarkWireLifted(b *testing.B) {
 	s := wireLiftedBenchStore(b)
-	if got := s.wireLifted(propTestNow); len(got) == 0 {
+	if got := wireLiftedFacts(s, propTestNow); len(got) == 0 {
 		b.Fatal("the benchmark's opening gave no LIFTED fact")
 	}
 	b.ReportAllocs()

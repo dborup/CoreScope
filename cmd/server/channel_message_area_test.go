@@ -16,6 +16,7 @@ import (
 // carry path[0] through to the resolution step never reaches the client.
 func TestHandleChannelMessages_EntryPointArea(t *testing.T) {
 	srv, router := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#dk")
 	if _, err := srv.db.conn.Exec(`DELETE FROM transmissions`); err != nil {
 		t.Fatalf("clear transmissions: %v", err)
 	}

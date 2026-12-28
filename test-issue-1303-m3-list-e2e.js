@@ -220,9 +220,9 @@ async function newPage(ctx) {
 async function openHome(page, hash) {
   await page.goto(BASE + '/' + (hash || '#/home'), { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#myMeshOverview:not([hidden]) .mm-strip', { timeout: 15000 });
-  // The account's links have arrived when the owner badge shows (above
-  // the owned cards, or on a List row).
-  await page.waitForSelector('.mnc-owner, .mm-att-owner', { timeout: 15000 });
+  // The account's links have arrived when an owner badge has been drawn.
+  // On a phone the Overview badge is inside the initially folded card.
+  await page.waitForSelector('.mnc-owner, .mm-att-owner', { state: 'attached', timeout: 15000 });
 }
 async function tap(page, loc, touch) {
   await loc.scrollIntoViewIfNeeded();
@@ -555,10 +555,12 @@ async function main() {
         const h = await hashOf(page);
         assert(/view=list/.test(h) && /sort=name/.test(h), 'the keys stay for a desktop: ' + h);
         // A real tap still works on the Overview (a card's evidence).
-        const ev = page.locator('#myNodesGrid .my-node-card .mnc-evidence').first();
+        const card = page.locator('#myNodesGrid .my-node-card').first();
+        await tap(page, card.locator('.mm-compact-toggle'), true);
+        const ev = card.locator('.mnc-evidence');
         await tap(page, ev.locator('summary'), true);
         await page.waitForFunction(() => document.querySelector('#myNodesGrid .my-node-card .mnc-evidence').open);
-        eq(await hashOf(page), h, 'the tap leaves the keys');
+        eq(await hashOf(page), h, 'the taps leave the keys');
         assert(await sideways(page) <= 0, 'no sideways scroll');
         if (shots) await page.screenshot({ path: shots + '/m3-phone-375x560-' + theme + '.png', fullPage: false });
         eq(rec.summary, 1, 'one summary request');

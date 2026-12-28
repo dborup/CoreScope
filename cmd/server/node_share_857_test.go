@@ -75,6 +75,7 @@ func estimate(sec int64, conf string) AdvertIntervalEstimate {
 func newFullEnv(t *testing.T) *nodeShareEnv {
 	t.Helper()
 	e := newNodeShareEnv(t, true, nil)
+	sampleScopeSupport(t, e.srv.db, "#dk", "#dk-aarhus")
 	e.addScopeColumns(t)
 	e.setScope(t, nsRepeater, "#dk-midtjylland", "2026-11-15T10:00:00Z")
 	e.setRelay(map[string]RepeaterRelayInfo{nsRepeater: {RelayCount24h: 1234, RelayCount1h: 56, TransportedScopes: []string{"#dk", "#dk-aarhus"}}})

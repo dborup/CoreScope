@@ -455,7 +455,7 @@ func (s *PacketStore) publishedRelayInfo(pk string) (info RepeaterRelayInfo, ok 
 		return RepeaterRelayInfo{}, false
 	}
 	info, _ = lookupRelayInfo(m, pk)
-	return info, true
+	return relayScopesForRead(info, currentScopeSupport(s.db)), true
 }
 
 // nodeNeighborCount is the number of rows the node page's neighbour list
