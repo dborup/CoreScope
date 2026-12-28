@@ -8959,8 +8959,10 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
 /* #1042 M3: the area's 7-day Network Digest, a 44 px tap target. */
 /* #1834: and the area's badges (Tools › Badges), beside it. */
-.analytics-dagi-digest-link, .analytics-dagi-badges-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
-.analytics-dagi-digest-link + .analytics-dagi-badges-link { margin-left: 16px; }
+.analytics-dagi-digest-link, .analytics-dagi-badges-link, .analytics-dagi-wire-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
+/* The space is after each link, so a link that wraps to its own line starts
+   at the edge instead of indented (#1806 N2). */
+.analytics-dagi-digest-link, .analytics-dagi-badges-link, .analytics-dagi-wire-link { margin-right: 16px; }
 .analytics-dagi-stats { margin-bottom: 12px; }
 .analytics-dagi-sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .analytics-dagi-spark-label { font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); margin-bottom: 4px; }

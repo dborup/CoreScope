@@ -2888,6 +2888,8 @@ select.live-heard-select {
  * Theme tokens only; every target is at least 44 px; at 375x560 the panel
  * scrolls inside. */
 .live-tv-btn { min-height: 44px; min-width: 44px; padding: 2px 8px; font: inherit; }
+.live-wire-link { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; text-decoration: none; color: inherit; }
+.live-wire-link[hidden] { display: none; }
 .live-tv-overlay {
   position: fixed; inset: 0; z-index: var(--z-modal);
   display: flex; align-items: center; justify-content: center;
