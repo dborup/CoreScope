@@ -425,7 +425,7 @@
     var page = el(doc, 'div', 'tools-landing badges-page');
     // The header as Analytics draws it (.analytics-header): room under the
     // heading for its focus frame, and under the block.
-    var head = el(doc, 'div', 'badges-header');
+    var head = el(doc, 'div', 'tools-header');
     head.appendChild(el(doc, 'h2', '', 'Badges'));
     head.appendChild(el(doc, 'p', 'help-text', 'Repeaters that hold a badge for what they do for the mesh around them, measured by the server. Tap a name to open its node page, or Why? for what a badge means.'));
     page.appendChild(head);

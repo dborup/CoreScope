@@ -3277,9 +3277,11 @@
     });
     container.textContent = '';
     var page = el('div', 'tools-landing ac-admin');
-    page.appendChild(el('h2', null, 'Antenna Height Claims'));
-    page.appendChild(el('p', 'help-text', 'Node owners claim an antenna height, and where this site allows it station details, by putting a code into the node’s name and sending an advert. ' +
+    var head = el('div', 'tools-header');
+    head.appendChild(el('h2', null, 'Antenna Height Claims'));
+    head.appendChild(el('p', 'help-text', 'Node owners claim an antenna height, and where this site allows it station details, by putting a code into the node’s name and sending an advert. ' +
       'Review proven claims here; Approve and Reject decide the whole claim. Each node can have at most 3 claims waiting for an advert; if unproven claims block the real owner, reject them under “Waiting for advert”.'));
+    page.appendChild(head);
     // List-level messages sit above the list, where a long queue cannot push
     // them out of sight; a decision's result goes into its row (#868 F2).
     var st = el('div', 'ac-status ac-admin-status');

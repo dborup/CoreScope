@@ -1628,7 +1628,7 @@ registerPage('tools-landing', {
   init: function (container) {
     container.innerHTML =
       '<div class="tools-landing" style="max-width:1100px">' +
-        '<h2>Tools</h2>' +
+        '<div class="tools-header"><h2>Tools</h2></div>' +
         '<div class="tools-section">' +
           '<h3 class="tools-section-title">Network Activity</h3>' +
           '<div class="tools-menu">' +

@@ -86,8 +86,10 @@
 
     container.innerHTML =
       '<div class="tools-landing" style="max-width:1100px">' +
-        '<h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-pulse"/></svg> Node Changes</h2>' +
-        '<p class="help-text">Audit log of role/name/position changes and nodes returning after being pruned for inactivity, network-wide. Written as it happens, not inferred from periodic snapshots. Click a column header to sort.</p>' +
+        '<div class="tools-header">' +
+          '<h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-pulse"/></svg> Node Changes</h2>' +
+          '<p class="help-text">Audit log of role/name/position changes and nodes returning after being pruned for inactivity, network-wide. Written as it happens, not inferred from periodic snapshots. Click a column header to sort.</p>' +
+        '</div>' +
         '<div id="node-changes-origin-tabs" style="display:flex;gap:6px;margin:12px 0 8px">' + originTabsHtml() + '</div>' +
         '<div id="node-changes-role-filters" style="margin:0 0 8px"></div>' +
         '<div id="node-changes-type-filters" style="margin:0 0 12px"></div>' +
