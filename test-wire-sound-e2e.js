@@ -334,6 +334,77 @@ async function partBRule(browser) {
   } finally { await context.close(); }
 }
 
+// Review 3 N3: the server says the Wire is off after the tone was turned on.
+// The tone turns off with it and its control is hidden, like on a visit
+// that finds the Wire off.
+async function turnedOffLater(browser) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 560 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  const state = { requests: 0, events: [story(1)] };
+  await setup(page, state);
+  await page.clock.install({ time: START });
+  try {
+    await page.goto(LOCAL + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.locator('.wire-line').first().waitFor();
+    const sound = page.getByRole('checkbox', { name: 'Tone for new lines' });
+    await sound.tap();
+    assert.equal(await sound.isChecked(), true);
+    state.enabled = false;
+    await poll(page, state);
+    await page.getByText('The operator has not turned on MeshView Wire.').waitFor();
+    assert.equal(await page.locator('.wire-sound').getAttribute('hidden'), '', 'the tone control is not hidden');
+    assert.equal(await page.locator('.wire-sound input').isChecked(), false, 'the tone stayed on with the Wire off');
+  } finally { await context.close(); }
+}
+
+// Review 3 N2: Tab follows the screen. On a phone the row is Filters, Tone,
+// Pause; on the desktop the tone is the last control on the screen and for
+// Tab. Turning the phone moves it.
+async function tabOrder(browser) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 560 } });
+  const page = await context.newPage();
+  const state = { requests: 0, events: [story(1)] };
+  await setup(page, state);
+  const name = () => page.evaluate(() => {
+    const el = document.activeElement;
+    return (el.closest('label') || el).textContent.trim();
+  });
+  const tabs = async (from, n) => {
+    await page.locator(from).focus();
+    const seen = [await name()];
+    for (let i = 0; i < n; i++) { await page.keyboard.press('Tab'); seen.push(await name()); }
+    return seen;
+  };
+  const phone = async () => {
+    assert.deepEqual(await tabs('.wire-filters-toggle', 2), ['Filters', 'Tone for new lines', 'Pause'], 'phone Tab order');
+    const [f, t, p] = await Promise.all(['.wire-filters-toggle', '.wire-sound', '.wire-pause'].map(sel => page.locator(sel).boundingBox()));
+    assert(f.x < t.x && t.x < p.x && Math.abs(f.y - p.y) < 2 && Math.abs(t.y - p.y) < 2, `phone screen order ${JSON.stringify([f, t, p])}`);
+  };
+  const desktop = async () => {
+    assert.deepEqual(await tabs('.wire-pause', 2), ['Pause', 'Wall display', 'Tone for new lines'], 'desktop Tab order');
+    const controls = await page.locator('.wire-controls').evaluate(bar => {
+      const boxes = [...bar.querySelectorAll('button, label')].filter(el => el.offsetParent).map(el => el.getBoundingClientRect());
+      const tone = bar.querySelector('.wire-sound').getBoundingClientRect();
+      return boxes.every(b => b.top < tone.top - 2 || (Math.abs(b.top - tone.top) < 2 && b.left <= tone.left));
+    });
+    assert(controls, 'the tone is not the last control on the desktop screen');
+  };
+  try {
+    await page.goto(LOCAL + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.locator('.wire-line').first().waitFor();
+    await page.locator('.wire-sound').waitFor();
+    await phone();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForFunction(() => document.querySelector('.wire-controls').lastElementChild.matches('.wire-sound'));
+    await desktop();
+    if (process.env.WIRE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.WIRE_SCREENSHOT_DIR, 'wire-sound-tab-1280.png') });
+    await page.setViewportSize({ width: 375, height: 560 });
+    await page.waitForFunction(() => document.querySelector('.wire-sound').nextElementSibling?.matches('.wire-pause'));
+    await phone();
+    if (process.env.WIRE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.WIRE_SCREENSHOT_DIR, 'wire-sound-tab-375.png') });
+  } finally { await context.close(); }
+}
+
 // Review 2 F3, F4: the Wire off on the server. While the config is still
 // loading and after it says off, the tone control is not shown, a click on
 // it (forced through the hidden box) makes no audio context, and the Wire
@@ -373,6 +444,8 @@ async function wireOff(browser) {
     await filterChange(browser);
     await wireOff(browser);
     await partBRule(browser);
-    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off; walk end, failed poll and late lines)');
+    await turnedOffLater(browser);
+    await tabOrder(browser);
+    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off; walk end, failed poll and late lines; Wire turned off later; Tab order)');
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

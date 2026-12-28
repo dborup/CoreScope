@@ -276,4 +276,23 @@ for (const kind of ['role', 'new', 'back']) {
   assert.deepEqual(heard, [S.TONES.normal]);
 }
 
+// Review 3 N1: Live's slider moved before any audio context exists. The
+// number is kept and saved, no context is made, and the first tap starts
+// the context at that volume.
+{
+  const made = [];
+  const writes = [];
+  const w = load([], writes, 'running', {}, made);
+  w.MeshAudio.setVolume(0.6);
+  assert.equal(made.length, 0, 'setVolume() made an audio context');
+  assert.equal(w.MeshAudio.getVolume(), 0.6, 'setVolume() before a context was lost');
+  assert.deepEqual(writes, ['live-audio-volume']);
+  w.MeshAudio.setVolume(3);
+  assert.equal(w.MeshAudio.getVolume(), 1, 'a volume above 1 is clamped before a context');
+  w.MeshAudio.setVolume(0.25);
+  w.MeshAudio.unlock();
+  assert.equal(made.length, 1);
+  assert.equal(w.MeshAudio.getVolume(), 0.25, 'the first context ignored the volume set before it');
+}
+
 console.log('MeshView Wire sound unit tests passed');

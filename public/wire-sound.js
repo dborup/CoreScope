@@ -79,6 +79,7 @@
       box.checked = player.isOn();
     });
     parent.appendChild(label);
+    player.element = label; // the page may move it (Tab order on phones)
     var setAvailable = player.setAvailable;
     player.setAvailable = function (value) {
       setAvailable(value);
