@@ -70,6 +70,22 @@ var (
 	shutdownTimeout      = 25 * time.Second
 )
 
+// startLastKnownThenAnalytics loads the #807/#848 last-known-advert
+// snapshot, then starts the analytics recomputers, in that order (#1852):
+// their synchronous first pass builds the first hash-sizes snapshot, which
+// takes a node's width from that snapshot when the store has none. Started
+// the other way round, Hash Sizes' default view missed those nodes for up
+// to one recompute interval after a restart. Both still run at start-up,
+// as before; only the order changed.
+func startLastKnownThenAnalytics(store *PacketStore, cfg *Config) (stopLastKnown, stopAnalytics func()) {
+	stopLastKnown = store.StartLastKnownAdvertRecomputer(lastKnownAdvertRefreshInterval)
+	stopAnalytics = store.StartAnalyticsRecomputers(
+		cfg.AnalyticsDefaultRecomputeInterval(),
+		cfg.AnalyticsRecomputeIntervals(),
+	)
+	return stopLastKnown, stopAnalytics
+}
+
 // listenHTTP opens the HTTP listener. A variable so the server-process tests
 // can let the server pick and report its own port (#1254).
 var listenHTTP = net.Listen
@@ -455,14 +471,19 @@ func main() {
 	stopRegionIndex := database.StartRegionIndexWarmer()
 	defer stopRegionIndex()
 
+	// #807/#848: last known advert facts per node (hash size, newest own
+	// ADVERT), read from SQLite (one indexed statement) so a node keeps its
+	// hash_size and health lastAdvert after its last advert leaves the
+	// packet-store window and right after a restart. Synchronous prewarm,
+	// then a background refresh.
+	//
 	// Steady-state analytics recomputers (issue #1240). Replaces the
 	// on-request compute-then-cache pattern for the default (region="",
 	// zero-window) analytics queries with a background refresh loop so
-	// reads always hit cache in <1ms.
-	stopAnalyticsRecomp := store.StartAnalyticsRecomputers(
-		cfg.AnalyticsDefaultRecomputeInterval(),
-		cfg.AnalyticsRecomputeIntervals(),
-	)
+	// reads always hit cache in <1ms. Started after the last-known
+	// snapshot, so their first hash-sizes pass already has it (#1852).
+	stopLastKnownAdverts, stopAnalyticsRecomp := startLastKnownThenAnalytics(store, cfg)
+	defer stopLastKnownAdverts()
 	defer stopAnalyticsRecomp()
 	log.Printf("[analytics-recompute] background recompute enabled (default=%s, pauseWhenIdle=%v)", cfg.AnalyticsDefaultRecomputeInterval(), cfg.AnalyticsPauseWhenIdle())
 
@@ -530,14 +551,6 @@ func main() {
 	defer stopRepeaterEnrichRecomp()
 	log.Printf("[repeater-enrich-recompute] background recompute enabled (window=%.1fh, interval=%s)",
 		relayWindowHours, cfg.AnalyticsDefaultRecomputeInterval())
-
-	// #807/#848: last known advert facts per node (hash size, newest own
-	// ADVERT), read from SQLite (one indexed statement) so a node keeps its
-	// hash_size and health lastAdvert after its last advert leaves the
-	// packet-store window and right after a restart. Synchronous prewarm,
-	// then a background refresh.
-	stopLastKnownAdverts := store.StartLastKnownAdvertRecomputer(lastKnownAdvertRefreshInterval)
-	defer stopLastKnownAdverts()
 
 	// Steady-state bridge-centrality recomputer (issue #672 axis 2).
 	// Computes betweenness centrality over the in-memory neighbor
