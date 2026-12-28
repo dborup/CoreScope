@@ -4148,8 +4148,9 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   .reach-ring { flex-wrap: wrap; }
   .analytics-page { padding: 12px 12px calc(12px + var(--bottom-nav-reserve, 0px)); }
   .analytics-grid { grid-template-columns: 1fr; }
-  /* #1180 review F7 — Distance tab's 800 px "Average Distance Over Time"
-     sparkline: scale it to the card instead of widening the page. */
+  /* #1180 review F7 — a fixed-size chart scales to its card instead of
+     widening the page. The Distance tab's sparkline is fluid at every
+     width since #1849 (sparkSvg fluid). */
   .analytics-section > svg { max-width: 100%; }
 }
 .observer-selector { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }

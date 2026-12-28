@@ -168,7 +168,10 @@
   function snrColor(snr) { return snr > 6 ? statusGreen() : snr > 0 ? statusYellow() : statusRed(); }
 
   // --- SVG helpers ---
-  function sparkSvg(data, color, w = 120, h = 32) {
+  // fluid (#1849): as wide as its box at every width and h px high; the
+  // line stretches with the box and keeps its 1.5 px stroke. Without it the
+  // chart is w x h px.
+  function sparkSvg(data, color, w = 120, h = 32, fluid = false) {
     if (!data.length) return '';
     const max = Math.max(...data, 1);
     const pts = data.map((v, i) => {
@@ -176,7 +179,11 @@
       const y = h - 2 - (v / max) * (h - 4);
       return `${x},${y}`;
     }).join(' ');
-    return `<svg viewBox="0 0 ${w} ${h}" style="width:${w}px;height:${h}px" role="img" aria-label="Sparkline showing trend of ${data.length} data points"><title>Sparkline showing trend of ${data.length} data points</title><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5"/></svg>`;
+    const size = fluid
+      ? `style="display:block;width:100%;height:${h}px" preserveAspectRatio="none"`
+      : `style="width:${w}px;height:${h}px"`;
+    const stroke = fluid ? ' vector-effect="non-scaling-stroke"' : '';
+    return `<svg viewBox="0 0 ${w} ${h}" ${size} role="img" aria-label="Sparkline showing trend of ${data.length} data points"><title>Sparkline showing trend of ${data.length} data points</title><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5"${stroke}/></svg>`;
   }
 
   function barChart(data, labels, colors, w = 800, h = 220, pad = 40) {
@@ -4046,7 +4053,7 @@
 
       // Distance over time
       if (data.distOverTime && data.distOverTime.length > 1) {
-        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120)}</div>`;
+        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120, true)}</div>`;
       }
 
       // Top hops leaderboard
@@ -4106,6 +4113,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
   // Expose for testing
   if (typeof window !== 'undefined') {
     window._analyticsDistHistogram = distHistogramSection;
+    window._analyticsSparkSvg = sparkSvg;
     window._analyticsAssignTableIds = assignAnalyticsTableIds;
     window._analyticsRenderScopesTab = renderScopesTab;
     window._analyticsWithQuery = withQuery;
