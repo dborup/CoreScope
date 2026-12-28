@@ -285,7 +285,7 @@ test('view: busiest repeaters link to their node page; a missing population is b
     { name: 'ab', href: '#/nodes/ab', count: '1 passed on' },
   ]);
   assert.strictEqual(v.repeatersPending, '');
-  assert.strictEqual(s.HA.TEXT.busiestTitle, 'Busiest repeaters (packets passed on, 24 h)');
+  assert.strictEqual(s.HA.TEXT.busiestTitle, 'Repeaters by packets passed on (24 h)');
   assert.strictEqual(s.HA.TEXT.busiestNote, 'Only packets another repeater carried on count. Only routes that reached an observer are seen.');
   assert.strictEqual(v.population, '');
   assert.strictEqual(v.populationSource, null, 'no population, no population credit');

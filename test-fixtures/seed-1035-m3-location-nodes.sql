@@ -55,3 +55,10 @@ INSERT OR REPLACE INTO transmissions (raw_hex, hash, first_seen, route_type, pay
   ('10aabb0000e1035305', 'e103530505advert', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hours'), 0, 4, 0,
    '{"type":"ADVERT","name":"M3 Roskilde","pubKey":"e103530500000000000000000000000000000000000000000000000000000005"}',
    'e103530500000000000000000000000000000000000000000000000000000005', '');
+
+-- Independent declaration for the out-of-area scope examples. This node is
+-- not a repeater/room, so it does not change the Location view population.
+INSERT OR REPLACE INTO nodes (public_key, name, role, last_seen, first_seen, configured_scope, configured_scope_at)
+VALUES ('e103530a0000000000000000000000000000000000000000000000000000000a',
+        'M3 corroborating declaration', 'companion', strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+        strftime('%Y-%m-%dT%H:%M:%SZ','now'), '#dk2100,#dk-sjl', strftime('%Y-%m-%dT%H:%M:%SZ','now'));

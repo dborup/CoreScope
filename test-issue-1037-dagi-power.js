@@ -173,6 +173,14 @@ async function depends(cuts) {
   return c.el.find('analytics-dagi-cuts')[0];
 }
 
+test('a listed room keeps its power class and is counted as a relay in this list only', async () => {
+  const room = cut('aa'.repeat(32), 'Bridge', 'rides-through');
+  room.repeater.room = true;
+  const sec = await depends([room, cut('bb'.repeat(32), 'R01', 'unknown')]);
+  assert(sec.textContent.includes('Bridge (room server)'));
+  assert(sec.textContent.includes('Power source known for 1 of 2 relays listed.'));
+});
+
 test('each listed repeater gets its power class, and the list "known for N of M listed"', async () => {
   const sec = await depends([cut('aa'.repeat(32), 'Stubbekøbing S', 'unknown'), cut('bb'.repeat(32), 'Vordingborg R01', 'rides-through')]);
   const lines = sec.find('analytics-dagi-cuts-power').map((p) => p.textContent);

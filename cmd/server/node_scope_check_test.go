@@ -103,6 +103,7 @@ var scAdverts = []scAdvert{
 func setupScopeCheckServer(t *testing.T, mutate func(*Config)) (*Server, http.Handler) {
 	t.Helper()
 	srv, _ := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#dk", "#dk-sjl", "#dk-fyn", "#dk-aarhus", "#dk-bhm", "#europe", "#se", "#dk2100")
 	for _, col := range []string{"default_scope", "configured_scope", "configured_scope_at", "default_scope_confirmed_at"} {
 		if _, err := srv.db.conn.Exec(`ALTER TABLE nodes ADD COLUMN ` + col + ` TEXT`); err != nil {
 			t.Fatalf("alter nodes add %s: %v", col, err)

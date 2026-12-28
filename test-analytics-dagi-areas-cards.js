@@ -190,7 +190,7 @@ test('the back button closes the list; another card switches it', async () => {
   assert.strictEqual(links[1].children.length, 0);
   const back = box.find('analytics-dagi-list-back')[0];
   assert.strictEqual(back.tagName, 'BUTTON');
-  assert.strictEqual(back.textContent, 'Back to busiest repeaters');
+  assert.strictEqual(back.textContent, 'Back to repeater rankings');
   back.click();
   await settle();
   assert.strictEqual(w.find('analytics-dagi-list').length, 0);

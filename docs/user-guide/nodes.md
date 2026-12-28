@@ -73,10 +73,27 @@ A repeater can also have **badges** that say what it means for the mesh around i
 
 - **Links Nordjylland and Midtjylland**: of the packets that crossed between two regions (or two landsdele), this repeater carried the most. The sentence gives its share and the period counted. Only pairs with at least 100 packets count.
 - **Main hub in Aalborg**: more of the mesh's shortest routes go through it than through any other repeater in its kommune, clearly ahead of the next one.
-- **Busiest in Aalborg**: it had the most packets passed on by another repeater in its kommune in the last 24 hours (at least 50, in a kommune with at least 3 active repeaters).
+- **Key relay in Aalborg** goes to the repeater in the kommune with the most packets passed on by other repeaters in the last 24 hours. It needs at least 50 such packets and at least 3 active repeaters in the kommune. While the holder stays in the top five, the leader must be at least 10% ahead on two consecutive checks to take the badge.
 - **41 repeaters depend on it**: those repeaters have their only known link to the rest of the mesh through this one. That is not a prize: a second path would help there.
 
-Badges follow the measured traffic and need no owner link. They change slowly: the holder of Busiest or Main hub keeps it until another repeater is clearly ahead. After a server restart, Busiest and Main hub stay away until the server has loaded all its packets and counted them once; they never come from part of the data. They sit right under the name, on the node page, in the side pane and in the panel that slides in; on a phone and in the side pane, tap them to read what they mean. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.
+The line below the badges also appears on repeaters without a badge. **Relayed** counts resolved packets including adverts, as on Areas. **Last Relayed** in the overview counts non-advert relays. For **Key relay**, another hop must follow the repeater on a flood path with two- or three-byte hops. The two numbers below the badges cover the same 24 hours and only routes that reached an observer. The overview updates separately. The line waits for the first traffic calculation.
+
+Badges follow the measured traffic and need no owner link. After a server restart, Key relay and Main hub appear once the server has loaded all its packets and counted them. They sit right under the name, on the node page, in the side pane and in the panel that slides in; on a phone and in the side pane, tap them to read what they mean. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.
+
+When node previews are enabled, the preview image for a shared repeater link shows the same badge labels as the node page, such as **Key relay in Aalborg**. A badge still waiting for its data is left out. A messaging app may keep an older preview.
+
+#### All badges: Tools › Badges
+
+**Tools › Fun › Badges** (`#/tools/badges`) lists every repeater that holds a badge, one short card each: its name (a tap opens the node page) and one row per badge with its label and the number behind it, such as **Main hub in Vejle** and "Bridge score 20.7%". **Why?** at the bottom of a card opens the full sentences and the links to the Areas (DAGI) tab. A repeater that links several pairs of areas says "+1 more pair" in its row, and **Why?** names them.
+
+- The buttons **All**, **Links**, **Main hub**, **Key relay** and **Depend on it** show one kind. Their numbers count all cards, whatever you search for.
+- The search field finds a repeater by its name or by the name of an area in its badges, such as `Vejle`. Upper and lower case do not matter, æ, ø and å included.
+- The repeaters with the most badges come first, then by name. **Depend on it** does not count here and is drawn in the warning colour: it is not a prize, it says that a second path is missing.
+- The button you chose and the search text are in the address (`#/tools/badges?kind=busiest&q=Vejle`), so you can share or bookmark the view.
+- **How a repeater gets a badge**, at the bottom, gives the rules and the period each badge is measured over.
+- On the **Areas (DAGI)** tab, **Badges in this area →** opens the page searched for the area's name.
+
+When the server has badges switched off, or no repeater holds one, the page says so in one sentence. When the badges cannot be loaded, **Try again** asks once more.
 
 Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh; when **Copy URL** gives a link with a preview card, so does this one, as `/p?node=` and the first 8 characters of the key), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
 
@@ -95,8 +112,8 @@ The table under the map can hold:
 | **Last Relayed** | Repeaters and rooms: when it last relayed a packet, and how many in the last hour and 24 hours. Only hops that point to this node with certainty count. |
 | **Traffic share** | Repeaters and rooms: the share of all non-advert traffic in memory that passed through this node, with a label from **Critical** to **Redundant**. |
 | **Bridge score** | Repeaters and rooms: how often this node lies on the shortest path between two other nodes, from 0 to 100 %, labelled **Critical bridge**, **Important**, **Some role**, **Marginal** or **No bridge role**. A high bridge score with a low traffic share means a quiet node the mesh still depends on. |
-| **Own scope** | The region scope the node itself sends with. A green check means the node confirmed it itself. |
-| **Transported scopes** | Repeaters and rooms: the region scopes of the traffic it has relayed for others. |
+| **Own scope** | The node's own region scope, when reported or supported by packet evidence. A green check means the node confirmed it itself. |
+| **Transported scopes** | Repeaters and rooms: supported region names on traffic it has relayed for others. A name appears after three retained transmissions across the site, or if a node has reported it in its configured scope list. One received copy per observer is still one transmission. |
 | **Configured scope** | The scopes the node reported as configured, when an observer asked it. |
 | **First Seen** | When this site first heard it. |
 | **Total Packets** | How many packets involve this node; hover the ⓘ for what counts. |

@@ -47,8 +47,9 @@ type RequestSenderRow struct {
 
 // The row's probable name: given only when every pair named by the
 // #1335 rule names this one key, and those pairs' requests are at least
-// repeaterRequestStats.nameMinSharePercent of the row's (#1765). It holds
-// only for those pairs' receivers and requests, never for the whole row.
+// repeaterRequestStats.nameMinSharePercent of its worst-case total
+// (#1765/#1772). It holds only for those pairs' receivers and requests,
+// never for the whole row.
 type RequestSenderName struct {
 	RequesterIdentity
 	Receivers int    `json:"receivers"`
@@ -197,9 +198,10 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, vis r
 		for _, rank := range v.keyed {
 			claim(rank, pairName(rank, rank.src))
 		}
-		// #1765: and only when those pairs carry enough of the row. Below
-		// that, each listed receiver still shows the name it gives.
-		if single && name.Pubkey != "" && requestNameShareEnough(name.Requests, row.Requests, cfg.NameMinSharePercent) {
+		// #1772: require the share even if every request this sender could
+		// have sent without a retained pair belongs in its total. The public
+		// counts and each listed receiver's name are unchanged.
+		if single && name.Pubkey != "" && requestNameShareEnough(name.Requests, uint64(row.Requests)+v.missingRequests, cfg.NameMinSharePercent) {
 			row.Name = &name
 		}
 		out.Senders.Rows = append(out.Senders.Rows, row)
@@ -234,8 +236,9 @@ func requestRoleRank(role string) int {
 }
 
 // requestNameShareEnough reports whether named requests are at least
-// percent of total (#1765), exactly at the limit included. In uint64 a
-// uint32 times 100 cannot overflow, and no division can round.
-func requestNameShareEnough(named, total uint32, percent int) bool {
-	return uint64(named)*100 >= uint64(percent)*uint64(total)
+// percent of total (#1765), exactly at the limit included. The total
+// includes up to 256 receivers' missing uint32 counts (#1772), so use
+// uint64 throughout the comparison and do not round by dividing.
+func requestNameShareEnough(named uint32, total uint64, percent int) bool {
+	return uint64(named)*100 >= uint64(percent)*total
 }

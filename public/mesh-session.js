@@ -783,7 +783,7 @@
 
   var api = {
     ANSWER_MS: ANSWER_MS, MAX_FIRMWARE_LEVEL: MAX_FIRMWARE_LEVEL, QUIET_MS: QUIET_MS, SETTLE_MAX_MS: SETTLE_MAX_MS, FLOOD_WAIT_TEXT: FLOOD_WAIT_TEXT, HOP_WAIT_TEXT: HOP_WAIT_TEXT,
-    refusalText: refusalText, resultText: resultText, notSent: notSent, onAir: onAir, UNKNOWN_TEXT: UNKNOWN_TEXT,
+    refusalText: refusalText, resultText: resultText, notSent: notSent, onAir: onAir, notQueued: notQueued, UNKNOWN_TEXT: UNKNOWN_TEXT,
     lostAnswerText: lostAnswerText, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
     OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE, NO_OWN_SCOUT: NO_OWN_SCOUT, OWN_SCOUT_QUIET: OWN_SCOUT_QUIET, noOwnScout: noOwnScout, ownOnly: ownOnly,
     firmwareVersion: firmwareVersion, oldFirmwareText: oldFirmwareText,

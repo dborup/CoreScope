@@ -4448,6 +4448,7 @@ func TestPacketDetailPrefersStoreOverDB(t *testing.T) {
 
 func TestHandleScopeStats(t *testing.T) {
 	srv, _ := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#belgium")
 	if _, err := srv.db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT DEFAULT NULL`); err != nil {
 		t.Fatalf("add scope_name column: %v", err)
 	}
@@ -4541,6 +4542,7 @@ func TestHandleScopeStats(t *testing.T) {
 // hour-of-day (UTC), grouped separately per region.
 func TestHandleScopeStats_HourlyActivityByRegion(t *testing.T) {
 	srv, _ := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#belgium", "#france")
 	if _, err := srv.db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT DEFAULT NULL`); err != nil {
 		t.Fatalf("add scope_name column: %v", err)
 	}
@@ -4620,6 +4622,7 @@ func TestHandleScopeStats_HourlyActivityByRegion(t *testing.T) {
 // reported separately, ordered by total message volume.
 func TestHandleScopeStats_ChannelScopeAdoption(t *testing.T) {
 	srv, _ := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#belgium")
 	if _, err := srv.db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT DEFAULT NULL`); err != nil {
 		t.Fatalf("add scope_name column: %v", err)
 	}
@@ -4689,6 +4692,7 @@ func TestHandleScopeStats_ChannelScopeAdoption(t *testing.T) {
 // areas) must list every region it's seen, not just the top one.
 func TestHandleScopeStats_ChannelScopeAdoption_RegionsOrderedByUsage(t *testing.T) {
 	srv, _ := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#dk", "#dk-oj", "#se")
 	if _, err := srv.db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT DEFAULT NULL`); err != nil {
 		t.Fatalf("add scope_name column: %v", err)
 	}
@@ -4831,6 +4835,7 @@ func TestHandleScopeStats_ChannelMessagesExcludesOtherPayloadTypes(t *testing.T)
 // an operator can see how much of their region list is dead weight.
 func TestHandleScopeStats_UnusedRegions(t *testing.T) {
 	srv, _ := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#belgium")
 	if _, err := srv.db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT DEFAULT NULL`); err != nil {
 		t.Fatalf("add scope_name column: %v", err)
 	}
@@ -4928,6 +4933,7 @@ func TestHandleScopeStats_RepeatersByRegion(t *testing.T) {
 		ScopeName:   "#belgium",
 	}
 	srv.store = &PacketStore{
+		db:     sampleScopeSupport(t, nil, "#belgium"),
 		nodePM: buildPrefixMap([]nodeInfo{{PublicKey: "aabbccdd0011", Role: "repeater"}}),
 		byPathHop: map[string][]*StoreTx{
 			"aabbccdd0011": {tx},
@@ -4991,6 +4997,7 @@ func TestHandleScopeStats_BridgeRepeaters(t *testing.T) {
 	txBelgium2.RouteType, txBelgium2.PathJSON = &flood, `["cc"]`
 
 	srv.store = &PacketStore{
+		db:     sampleScopeSupport(t, nil, "#belgium", "#france"),
 		nodePM: buildPrefixMap([]nodeInfo{{PublicKey: "bbbbccdd0011", Role: "repeater"}, {PublicKey: "ccccccdd0011", Role: "repeater"}}),
 		byPathHop: map[string][]*StoreTx{
 			"bbbbccdd0011": {txBelgium, txFrance}, // relayed BOTH regions — a bridge
@@ -5039,6 +5046,7 @@ func TestHandleScopeStats_BridgeRepeaters(t *testing.T) {
 // scoped traffic.
 func TestHandleScopeStats_OriginatingNodesByRegion(t *testing.T) {
 	srv, _ := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#belgium")
 	if _, err := srv.db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT DEFAULT NULL`); err != nil {
 		t.Fatalf("add scope_name column: %v", err)
 	}
@@ -5081,6 +5089,7 @@ func TestHandleScopeStats_OriginatingNodesByRegion(t *testing.T) {
 
 func TestHandleScopeStats_ScopeAdoptionByArea(t *testing.T) {
 	srv, _ := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#dk-fyn-odense", "#dk-aarhus")
 	if _, err := srv.db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT DEFAULT NULL`); err != nil {
 		t.Fatalf("add scope_name column: %v", err)
 	}

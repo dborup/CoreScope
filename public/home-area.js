@@ -63,7 +63,7 @@
     national: 'Whole country:',
     // #1782: the busiest list ranks by packets another repeater passed on,
     // as on Areas (DAGI), the digest and the kiosk.
-    busiestTitle: 'Busiest repeaters (packets passed on, 24 h)',
+    busiestTitle: 'Repeaters by packets passed on (24 h)',
     busiestNote: 'Only packets another repeater carried on count. Only routes that reached an observer are seen.',
     busiestPending: 'Still counting: this list fills once the server has loaded its data.',
   };

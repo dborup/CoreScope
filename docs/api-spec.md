@@ -60,7 +60,7 @@
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
 - [GET /api/analytics/dagi-links](#get-apianalyticsdagi-links)
 - [GET /api/analytics/dagi-links/cuts](#get-apianalyticsdagi-linkscuts)
-- [Busiest repeaters (dagi-area, network-digest)](#busiest-repeaters-dagi-area-network-digest)
+- [Repeaters by packets passed on (dagi-area, network-digest)](#repeaters-by-packets-passed-on-dagi-area-network-digest)
 - [GET /api/analytics/node-badges](#get-apianalyticsnode-badges)
 - [GET /api/analytics/automatic-senders](#get-apianalyticsautomatic-senders)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
@@ -785,6 +785,8 @@ with full keys was about 290 KB gzipped on the same set.
 ## GET /api/nodes/:pubkey
 
 Node detail page data.
+
+A visible repeater can include `node.area_relay_24h` when DAGI and node badges are enabled and both passes are available. `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
 
 ### Path Parameters
 
@@ -3671,9 +3673,13 @@ apply.
   `name` is given only when every pair that the rule names, at all of the
   sender's receivers, names this one key, and those pairs' requests are
   at least `repeaterRequestStats.nameMinSharePercent` (default 50) percent
-  of the row's `requests`, exactly at the limit included; `0` drops this
-  condition. Below it the row has no `name`, and each pair in
-  `topReceivers` keeps its own `sender`; a pair beyond the five busiest
+  of the row's worst-case total, exactly at the limit included; `0` drops
+  this condition. The worst-case total adds to the row's `requests` all
+  requests without a retained pair at each receiver that heard its sender
+  prefix. The reported counts do not change, and an `incomplete` answer
+  does not by itself suppress the row's `name`. Below the limit the row
+  has no `name`; each pair in `topReceivers` keeps its own `sender` when
+  known. A pair beyond the five busiest
   is not listed here. Beyond its five busiest
   receivers a sender keeps at most 32 pairs that have a login and reach
   the naming rate; a sender with more gets no row `name` (its
@@ -3800,14 +3806,23 @@ visible and show a badge only for `state: "lifted"`. Documented in OpenAPI
 ## GET /api/analytics/dagi-links
 
 Radio links between the Danish administrative areas (DAGI) of one layer: which
-areas have a repeater in one that hears a repeater in the other. Built from the
+areas have a relay in one that hears a relay in the other. Built from the
 neighbour graph each time the graph is rebuilt; read-only. `404` while DAGI is
 off.
 
-A link counts only between two repeaters in the node list, both resolved to one
+A relay is a repeater or a room server (`room` includes `room_server`) seen
+as an unambiguous flood hop in the current store window. Only rooms need
+this extra proof. The 15-minute traffic walk names the hop using the same
+resolver as the relay lists. A single-hop path qualifies, an advert alone
+does not. Unproven rooms fall in `totals.nonRepeater`. The optional
+`room: true` on a named relay identifies a room. Pairs and isolated areas
+report `rooms` separately from `repeaters` (zero omitted). The existing
+`traffic.repeaters` field counts all crossing relays, including hidden ones.
+
+A link counts only between two relays in the node list, both resolved to one
 key (an ambiguous hop prefix is never guessed), both with their own position in
 a kommune (estimated positions are not used), heard at least `rules.minHeard`
-times and at most `rules.maxKm` apart. `heard` is how often the two repeaters
+times and at most `rules.maxKm` apart. `heard` is how often the two relays
 were heard hearing each other (mostly from adverts), not the packets carried
 across the link. Hidden identities are left out and counted in
 `totals.withheld`.
@@ -3827,7 +3842,7 @@ across the link. Hidden identities are left out and counted in
   "area": { "code": string, "name": string },   // only with area=
   "builtAt": "2026-12-25T05:00:03Z",            // when the graph was built
   "hours": 0,                                   // the store window; 0 = unlimited
-  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater"] },
+  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater", "room"] },
   "totals": {                // every graph edge in exactly one bucket, whole network also with area=
     "links": 158, "placed": 12, "ambiguous": 28, "withheld": 0,
     "nonRepeater": 41, "belowMinHeard": 71, "unpositioned": 0,
@@ -3842,7 +3857,7 @@ across the link. Hidden identities are left out and counted in
       "links": 3, "heard": 140,
       "repeaters": 4,        // distinct repeaters on the pair's links
       "busiest": { "pubkey": string, "name": string, "area": { "code": string, "name": string } },
-      "topShare": 0.6,       // the busiest repeater's share of heard, 0..1
+      "topShare": 0.6,       // the busiest relay's share of heard, 0..1
       "top": [               // at most 5, by heard; from is in a
         { "from": { "pubkey": string, "name": string, "area": {…} },
           "to":   { "pubkey": string, "name": string, "area": {…} },
@@ -3867,14 +3882,22 @@ across the link. Hidden identities are left out and counted in
 
 ## GET /api/analytics/dagi-links/cuts
 
-Single points of failure per area: the repeaters whose removal cuts at least
+The optional fields `rooms` and `mainRooms` count placed room servers in
+the graph and its largest network. Area entries include `rooms` and
+`separateRooms`. Separate networks and their area entries include `rooms`.
+All omit zero. The existing `cuts[].repeater` field identifies the relay
+and includes `room: true` for a room. Rooms can connect components and
+be cuts. Only placed repeaters determine component and piece sizes, the
+cut threshold and the affected counts.
+
+Single points of failure per area: the relays whose removal cuts at least
 `rules.minCutOff` of the area's repeaters off the largest radio network, and
 the separate networks. It uses the placed links of
 [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links) with the same rules
 and the same parameters (`layer`, `area`), and the routes in the packets
-(#1813): two repeaters next to each other in the path of at least
+(#1813): two relays next to each other in the path of at least
 `rules.minHeard` flood packets, both placed and at most `rules.maxKm` apart. The
-15-minute traffic walk counts them. Repeaters abroad with a position are in the
+15-minute traffic walk counts them. Relays abroad with a position are in the
 network too, as a way around; no count includes them, and a critical one has an
 empty `area`. After a restart the answer is `pending`, with
 nothing listed, until the graph and that walk cover every packet in memory. A link that is heard less often,
@@ -3888,7 +3911,7 @@ longer, unplaced, hidden or not seen may still be a second path.
   "area": { "code": string, "name": string },   // only with area=
   "builtAt": "2026-12-25T05:00:03Z",
   "hours": 0,
-  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater"], "minCutOff": 3 },
+  "rules": { "minHeard": 5, "maxKm": 120, "roles": ["repeater", "room"], "minCutOff": 3 },
   "totals": { /* as dagi-links */ },
   "repeaters": 120,          // repeaters with a placed link
   "mainRepeaters": 110,      // of them in the largest network
@@ -3918,18 +3941,21 @@ Errors as `/api/analytics/dagi-links`.
 
 ---
 
-## Busiest repeaters (dagi-area, network-digest)
+<a id="busiest-repeaters-dagi-area-network-digest"></a>
+
+## Repeaters by packets passed on (dagi-area, network-digest)
 
 `GET /api/analytics/dagi-area` returns an area's `busiestRepeaters`, and
 `GET /api/analytics/network-digest` returns `busiestRepeaters.repeaters` for
-its scope or the whole network. Both come from the same Areas (DAGI) pass, so
-they have the same order and numbers.
+its scope or the whole network. Both rank repeaters by the number of packets
+other repeaters passed on in the last 24 hours. Both use the same Areas
+(DAGI) pass, so the order and numbers match for the same scope.
 
 ```jsonc
 // dagi-area
 "busiestRepeaters": [        // at most 5
   { "publicKey": string, "name": string,
-    "relayed": 1531,         // distinct transmissions it relayed in the pass's 24 h (every resolved relay hop)
+    "relayed": 1531,         // distinct transmissions it relayed in the same 24 h as passedOn
     "passedOn": 1222 }       // #1782: of the last 24 h, packets another repeater passed on after it
 ],
 "busiestPending": true,      // #1782: only until the first traffic walk; the list is then []
@@ -3940,6 +3966,11 @@ they have the same order and numbers.
 
 - **Order:** `passedOn`, then `relayed` (highest first), then name, then key.
   A repeater with `passedOn` 0 is not listed (#1782).
+- **`relayed`** counts each transmission once per repeater if the resolved
+  index names it or the traffic walk identifies it on a flood copy. This
+  includes adverts, final hops and one-byte hops resolved by the index.
+  The area-wide `row.relayed` still counts transmissions once per area
+  from the index at the area pass cutoff.
 - **`passedOn`** counts a packet when, on one of its flood copies, the
   repeater is named (a 2- or 3-byte hash that fits exactly one relay) and
   another hop comes after it. That hop counts when it cannot be named too.
@@ -3958,17 +3989,18 @@ they have the same order and numbers.
 - **A lower bound:** only routes that reached an observer are seen. A
   repeater whose copies are heard by an observer at once can still be passed
   on by repeaters nobody heard.
-- **When:** the 15-minute traffic walk counts `passedOn` (the same walk as the
+- **When:** the 15-minute traffic walk counts both `relayed` and `passedOn` for each repeater (the same walk as the
   traffic in [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links)).
   Its 24 h can end up to 15 minutes before `windowTo`. The first walk runs
   as soon as the startup load (including the hot-startup background fill)
   has ended; until then the list is pending. The pass ranks only
-  repeaters visible at its own time. Network Digest also removes newly
-  hidden or blacklisted repeaters at read time; it does not fill the vacated
-  places until the next pass.
-- The node page's relayed counts and the network-wide **Busiest Repeaters**
-  table (Analytics › Repeater Metrics, `relay_count_24h` on `/api/nodes`)
-  still count every packet a repeater relayed.
+  repeaters visible at its own time: a blacklist or hidden-prefix change is
+  answered by a new pass. Network Digest also removes newly hidden or
+  blacklisted repeaters at read time; it does not fill the vacated places
+  until the next pass.
+- The network-wide **Busiest Repeaters** table in Analytics › Repeater
+  Metrics uses `relay_count_24h` on `/api/nodes`. That count covers
+  non-advert packets relayed, including those with no following hop.
 
 ## Network Digest share links
 
@@ -4004,8 +4036,8 @@ fetch once. Built from the answers the Areas (DAGI) tab serves, so the
 numbers are theirs: the traffic of
 [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links) (`links`), the
 cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
-(`depends`, the layer-free `cutOff`), the busiest repeaters of
-`/api/analytics/dagi-area` (`busiest`) and the bridge score of
+(`depends`, the layer-free `cutOff`), the `passedOn` ranking from
+`/api/analytics/dagi-area` (`busiest`, shown as **Key relay**) and the bridge score of
 `/api/nodes` (`hub`). Hidden and blacklisted repeaters never get a badge.
 404 with DAGI off or `nodeBadges.enabled` false.
 
@@ -4044,10 +4076,12 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
   included: a hidden leader means none), at least `hubMinScore` and
   `hubLead` times the next; the holder keeps it down to `hubKeepScore` and
   `hubKeepLead` times the next. Needs `kommuneMinActive` active repeaters.
-- `busiest`: the kommune's busiest list holder with at least
-  `kommuneMinPassedOn`; another takes it when `leadPercent` ahead on
-  `leadPasses` scheduled DAGI passes in a row (a pass forced by a blacklist
-  change never counts). Needs `kommuneMinActive`.
+- `busiest` is the **Key relay** badge. It goes to the kommune's leader by
+  `passedOn` over the last 24 hours. The badge requires `kommuneMinPassedOn`
+  packets passed on by other repeaters and `kommuneMinActive` active repeaters.
+  While the holder stays in the top five, a challenger needs a lead of
+  `leadPercent` percent over `leadPasses` consecutive scheduled DAGI passes.
+  A pass forced by a blacklist change does not count.
 - After a restart `busiest` and `hub` are absent until the first DAGI pass
   and the first bridge-score pass that began after the startup load: never
   from part of the data. `busiest` also needs the first traffic walk, which
@@ -4612,7 +4646,7 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
     "transportTotal": number,        // scoped + unscoped transport-route packets
     "scoped":         number,        // Code1 ≠ 0000 (named + unknown regions)
     "unscoped":       number,        // transport-route with Code1 = 0000
-    "unknownScope":   number         // scoped but no configured region matched (subset of scoped)
+    "unknownScope":   number         // scoped but no supported name is known (subset of scoped)
   },
   "byRegion": [
     { "name": string, "count": number }  // region name and packet count
@@ -4627,7 +4661,7 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 - `transportTotal` = `scoped` + `unscoped` (only route_type 0 or 3 packets)
 - `scoped` = packets with Code1 ≠ 0000
 - `unscoped` = transport-route packets with Code1 = 0000
-- `unknownScope` = scoped packets that did not match any configured region name
+- `unknownScope` = scoped packets with no stored name or whose stored name lacks support. A name has support after three retained transmissions across the site (not three observations), or if it is in a node's reported `configured_scope`. Inferred `default_scope` is not evidence; a firmware-confirmed Own scope is still shown for that node. The same label rule applies to node/packet cards, transported scopes, Scope Audit, and packet and channel views. The support snapshot refreshes in the background. Until it is available, or if it fails, only inferred labels are withheld; confirmed declarations and packet totals are unchanged. Existing relay/analytics snapshots may take another refresh to show newly supported names.
 - Time-series bucket size depends on window:
   - `1h` window → 5-minute buckets
   - `24h` window → 1-hour buckets
@@ -5152,6 +5186,15 @@ Client-side configuration values.
 
 When the site configures media milestones, the optional `growth.events` field contains up to 128 entries in date order. Each has a calendar `date` (YYYY-MM-DD), a plain-text `label` and an optional `url` (absolute HTTPS link). When no valid entries exist, the server omits `growth`.
 
+When Predicted reach is enabled, `coverage.radio.sensitivityDbm` is the
+receiver sensitivity used for the link budget: the operator's
+`radio.sensitivityDbm` (−150 to −80 dBm), or **−125 dBm** by default. The
+browser uses the same fallback and still honours a map link with `rsens`.
+`GET /api/terrain/coverage` does not accept a sensitivity parameter; its
+raster contains path loss. `GET /api/terrain/profile` uses the resolved
+operator value for `link.sensitivityDbm` and its margins in both directions.
+The default environment loss (`coverage.environmentLossDb`) remains 25 dB.
+
 ### Response `200`
 
 ```jsonc
@@ -5194,6 +5237,7 @@ When the site configures media milestones, the optional `growth.events` field co
   "growth": { "events": [ { "date": "YYYY-MM-DD", "label": string, "url": string } ] }, // omitted without valid milestones; url optional
   "channelSuggestions": true,            // omitted unless meshguideChatsPath is set
   "gatewayTelemetry":   true,            // omitted unless the gateway's background telemetry is on
+  "gatewayUpdates":     true,            // omitted unless gateway.enabled and gateway.updates.enabled: a site admin's node page reads a Scout's update state only then
   "automaticSenders":   true,            // omitted unless automaticSenders.enabled
   "customizer": {
     "disabledTabs":       string[],      // default: []

@@ -81,6 +81,7 @@ func TestRepeaterRelayActivity_CollisionAndHeuristicFullKeyFailClosed(t *testing
 		}
 	}
 	store := NewPacketStore(db, nil)
+	sampleScopeSupport(t, db, "#confirmed", "#ambiguous")
 	pt, rt := 3, routeTypeFlood
 	ambiguous := &StoreTx{ID: 1, PayloadType: &pt, RouteType: &rt, FirstSeen: recentTS(0), PathJSON: `["AA"]`, ScopeName: "ambiguous"}
 	confirmed := &StoreTx{ID: 2, PayloadType: &pt, RouteType: &rt, FirstSeen: recentTS(0), PathJSON: `["AA22"]`, ScopeName: "confirmed"}
