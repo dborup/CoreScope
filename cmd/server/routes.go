@@ -171,6 +171,8 @@ type Server struct {
 	areaCards *areaCards
 	// #1038 M4: the network-growth share card; nil unless share.growth.enabled.
 	growthCards *growthCards
+	// #1781: Tools > Network Digest share previews.
+	digestCards *digestCards
 	// masts is the #724 antenna sites proxy; nil while map.masts is off
 	// (the endpoint then answers 404).
 	masts *mastsProxy
@@ -372,6 +374,7 @@ func NewServer(db *DB, cfg *Config, hub *Hub) *Server {
 	s.initPacketCards()
 	s.initAreaCards()
 	s.initGrowthCards()
+	s.initDigestCards()
 	s.heritage = newHeritageQueryFromConfig(cfg)
 	s.skraafoto = newSkraafotoProxyFromConfig(cfg)
 	return s
@@ -789,6 +792,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/moments", s.handleMoments).Methods("GET")
 	r.HandleFunc("/api/analytics/node-changes", s.handleNodeChanges).Methods("GET")
 	r.HandleFunc("/api/analytics/network-digest", s.handleNetworkDigest).Methods("GET")
+	r.HandleFunc(digestPNGPath, s.handleDigestCard).Methods("GET")
 	r.HandleFunc("/api/wire", s.handleWire).Methods("GET")
 	r.HandleFunc("/api/observers/{id}", s.handleObserverDetail).Methods("GET")
 	r.HandleFunc("/api/observers", s.handleObservers).Methods("GET")

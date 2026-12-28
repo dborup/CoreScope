@@ -1839,7 +1839,13 @@ function navigate() {
   // lookup: it never sets (or saves) the site-wide filter. Home's other
   // DAGI params (?kommune=, …) still do.
   // Wire owns its kommune filter and must not change the site-wide choice.
-  if (window.DagiFilter && basePage !== 'wire') DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined);
+  if (window.DagiFilter && basePage !== 'wire') {
+    // #1781: a Digest share link (areaMode=link) owns its area, or none for
+    // the whole network, across reloads. It neither reads nor writes the
+    // saved choice; the visitor's own pick on the page ends it (DagiFilter).
+    const linkOnly = basePage === 'network-digest-tool' && new URLSearchParams(hash.slice(route.length + 1)).get('areaMode') === 'link';
+    DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined, { linkOnly });
+  }
 
   // #1572 — defensive: ensure body.live-fullscreen is cleared whenever
   // we navigate to a non-live route. Live page's destroy() also clears

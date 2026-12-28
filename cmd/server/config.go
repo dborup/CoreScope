@@ -962,6 +962,16 @@ type ShareConfig struct {
 	// Growth is the network-growth share card (#1038 M4):
 	// /p?growth=<YYYY-MM> and GET /api/analytics/growth/{month}/card.png.
 	Growth ShareGrowthConfig `json:"growth"`
+	// Digest is the Network Digest share card (#1781):
+	// /p?digest=<scope> and GET /api/analytics/network-digest/card.png.
+	Digest ShareDigestConfig `json:"digest"`
+}
+
+// ShareDigestConfig is config.json `share.digest` (#1781). Off unless
+// Enabled, as the other share cards. The card's theme and names setting
+// are map.dhm.profile.card's.
+type ShareDigestConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 // ShareGrowthConfig is config.json `share.growth` (#1038 M4). Off unless
@@ -1376,6 +1386,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.Share.Packets.Enabled = keys.On("share", "packets", "enabled")
 	c.Share.Areas.Enabled = keys.On("share", "areas", "enabled")
 	c.Share.Growth.Enabled = keys.On("share", "growth", "enabled")
+	c.Share.Digest.Enabled = keys.On("share", "digest", "enabled")
 	c.AntennaClaims.ApplyGates(keys.On)
 	c.AntennaClaims.ApplyPhotoGate(keys.Bool)
 	c.Accounts.ApplyGates(keys.On)

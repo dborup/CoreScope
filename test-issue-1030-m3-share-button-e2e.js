@@ -160,7 +160,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         assert(lay.w >= 44 && lay.h >= 44, 'Share target ' + lay.w + 'x' + lay.h);
         assert(lay.right <= PHONE.width && lay.sw <= PHONE.width, 'off the screen: ' + JSON.stringify(lay));
         assert(lay.label >= 60, 'the trigger label is squeezed to ' + lay.label + ' px');
-        assert(lay.name === 'Share a link to this area' && lay.title === 'Share a link to this area', 'name/title: ' + JSON.stringify(lay));
+        assert(lay.name === 'Share a link to this area on the map' && lay.title === 'Share a link to this area on the map', 'name/title: ' + JSON.stringify(lay));
         await shot(page, `375-${theme}-1-selected`);
 
         await setClip(page, 'before');
@@ -175,7 +175,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await pickOnPhone(page, '7620', '7620 Lemvig');
         await page.waitForFunction(() => /[?&]postnr=7620(&|$)/.test(location.hash));
         const title = await page.getAttribute('#mapDagiFilter .dagi-share', 'title');
-        assert(title === 'Share a link to this area', 'postnummer tooltip: ' + title);
+        assert(title === 'Share a link to this area on the map', 'postnummer tooltip: ' + title);
         await tapWhenSettled(page, '#mapDagiFilter .dagi-share');
         await clipIs(page, BASE + '/p?postnr=7620');
 

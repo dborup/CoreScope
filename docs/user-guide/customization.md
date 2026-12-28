@@ -140,6 +140,12 @@ switch decides what **Share** on Analytics → Growth hands out: a
 Growth link. See
 [Share previews for growth links](../share-previews.md#growth-links).
 
+When the server shares Network Digest cards (`share.digest.enabled`), the
+same switch decides what **Copy link** on Tools → Network Digest hands out:
+a `/p?digest=` link that shows a card of the last seven days, or the plain
+Digest link. See
+[Share previews for Network Digest links](../share-previews.md#network-digest-links).
+
 ### Danish Areas (Display tab)
 
 Shown only where the server has DAGI on: **Show the Danish area filter**

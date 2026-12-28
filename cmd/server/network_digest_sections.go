@@ -35,10 +35,12 @@ package main
 // from a pass that never ranks a hidden relay and is replaced on a
 // blacklist or hidden-prefix change.
 //
-// Cost per request: one pass over the node snapshot, the observer roster
-// (one read) and its hidden names (one bulk read, only with hidden-name
-// prefixes), at most digestInactiveReadCap inactive rows per role group, and a DAGI
-// lookup only for an inactive row that went quiet inside a scoped window.
+// Cost per request: one pass over the node snapshot and the observer roster
+// (one read), at most digestInactiveReadCap inactive rows per role group,
+// and a DAGI lookup only for an inactive row that went quiet in a scoped
+// window. One bulk hiding-name lookup (only with hidden-name prefixes)
+// covers quiet candidates, observers and the busiest shortlist; for large
+// key sets it scans names before testing membership in those keys.
 // No store lock: GetDagiAreaStats is an atomic load while the recomputers
 // run, as they do in production.
 //
@@ -51,11 +53,22 @@ import (
 	"encoding/json"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 )
 
 // digestListCap is how many nodes and observers a section lists.
 const digestListCap = 20
+
+// Bound the current-name check even on installations with very large node
+// snapshots. Above this many candidates the whole quiet section is omitted
+// rather than returning an unverified total or inventing a zero.
+const digestQuietCandidateCap = 4096
+
+// For broad Digests, the prefix-first variant costs less than looking up
+// every candidate's node and archived name by key. Small requests still
+// use indexed lookups, without reading unrelated historical names.
+const digestPrefixFirstAt = 128
 
 // digestInactiveReadCap bounds each inactive_nodes range read (a var only so
 // a test can hit it with a few rows).
@@ -89,6 +102,9 @@ type DigestGoneQuiet struct {
 	// InactiveCapped: an inactive_nodes read (listed roles, or counted
 	// roles) hit its cap, so the counts can be a floor.
 	InactiveCapped bool `json:"inactiveCapped,omitempty"`
+	// repeaterKeys are the keys behind Repeaters (#1781), for the share
+	// card's visibility recheck of a reused digest.
+	repeaterKeys []string
 }
 
 // DigestMissingObserver is a listed observer that went offline in the
@@ -203,15 +219,22 @@ func digestQuietReadRange(now, since time.Time, th HealthThresholds) (lo, hi str
 	return lo, hi
 }
 
-// digestQuietBuilder collects the gone-quiet section.
+// The role, scope and time rules select candidates before the current-name
+// bulk lookup. Keep the two stages separate so verification precedes both
+// tallying and the final presentation cap.
+type digestQuietCandidate struct {
+	pk, name, role string
+	lastSeen, at   time.Time
+	inactive       bool
+}
+
 type digestQuietBuilder struct {
-	now, since time.Time
+	since      time.Time
 	nowMs      int64
 	th         HealthThresholds
 	cfg        *Config
 	obs        ObserverReports
-	out        DigestGoneQuiet
-	listed     []DigestQuietNode
+	candidates []digestQuietCandidate
 }
 
 // silentSince is when a node with this role and last_seen crossed into
@@ -229,51 +252,78 @@ func (b *digestQuietBuilder) silentSince(role, pk string, lastSeen time.Time) (t
 	return at, !at.Before(b.since)
 }
 
-// add counts one node that went quiet; in reports whether it is in the
-// scope, asked only once the node qualifies (an inactive row's lookup).
-func (b *digestQuietBuilder) add(pk, name, rawRole string, lastSeen time.Time, inactive bool, in func() bool) {
+// add collects one candidate and reports whether the work still fits the
+// candidate limit. in is called only for qualifying rows (it can need an
+// inactive row's polygon lookup).
+func (b *digestQuietBuilder) add(pk, name, rawRole string, lastSeen time.Time, inactive bool, in func() bool) bool {
 	role := normalizeRole(rawRole)
+	switch role {
+	case "repeater", "room", "room_server", "companion", "sensor":
+	default:
+		return true // no other role is counted
+	}
 	at, ok := b.silentSince(role, pk, lastSeen)
 	if !ok || identityHidden(b.cfg, pk, name) || !in() {
-		return
+		return true
 	}
-	switch role {
-	case "repeater":
-		b.out.Repeaters++
-	case "room", "room_server":
-		b.out.Rooms++
-	case "companion":
-		b.out.Companions++
-		return
-	case "sensor":
-		b.out.Sensors++
-		return
-	default:
-		return // no other role is counted
+	if len(b.candidates) == digestQuietCandidateCap {
+		return false
 	}
-	b.listed = append(b.listed, DigestQuietNode{PublicKey: pk, Name: name, Role: role,
-		LastSeen: lastSeen.UTC().Format(time.RFC3339), SilentSince: at.UTC().Format(time.RFC3339), Inactive: inactive})
+	b.candidates = append(b.candidates, digestQuietCandidate{pk, name, role, lastSeen, at, inactive})
+	return true
 }
 
-// digestGoneQuiet is the gone-quiet section over the node snapshot and the
-// inactive rows read for the window (inactiveCapped: that read hit its cap).
-func digestGoneQuiet(nodes []nodeInfo, inactive []inactiveNodeRow, inactiveCapped bool, now, since time.Time, cfg *Config, obs ObserverReports, place *digestPlacer) *DigestGoneQuiet {
-	b := &digestQuietBuilder{now: now, since: since, nowMs: now.UnixMilli(), th: cfg.GetHealthThresholds(), cfg: cfg, obs: obs}
+// collectDigestQuiet reads the immutable inputs without taking the store
+// lock. A nil result means the quiet section could not be verified in full.
+func collectDigestQuiet(nodes []nodeInfo, inactive []inactiveNodeRow, now, since time.Time, cfg *Config, obs ObserverReports, place *digestPlacer) *digestQuietBuilder {
+	b := &digestQuietBuilder{since: since, nowMs: now.UnixMilli(), th: cfg.GetHealthThresholds(), cfg: cfg, obs: obs}
 	inSnapshot := make(map[string]bool, len(nodes))
 	for i := range nodes {
 		n := &nodes[i]
 		inSnapshot[n.PublicKey] = true
-		b.add(n.PublicKey, n.Name, n.Role, n.LastSeen, false, func() bool { return place.node(n.PublicKey) })
+		if !b.add(n.PublicKey, n.Name, n.Role, n.LastSeen, false, func() bool { return place.node(n.PublicKey) }) {
+			return nil
+		}
 	}
 	for i := range inactive {
 		r := &inactive[i]
 		if inSnapshot[r.PublicKey] {
 			continue // back in the node list: the snapshot's row is current
 		}
-		b.add(r.PublicKey, r.Name, r.Role, parseNodeTimestamp(r.LastSeen), true, func() bool { return place.position(r.Lat, r.Lon) })
+		if !b.add(r.PublicKey, r.Name, r.Role, parseNodeTimestamp(r.LastSeen), true, func() bool { return place.position(r.Lat, r.Lon) }) {
+			return nil
+		}
 	}
-	sort.Slice(b.listed, func(i, j int) bool {
-		x, y := b.listed[i], b.listed[j]
+	return b
+}
+
+func (b *digestQuietBuilder) finish(inactiveCapped bool, hiddenNames map[string][]string) *DigestGoneQuiet {
+	if b == nil {
+		return nil
+	}
+	out := &DigestGoneQuiet{Nodes: []DigestQuietNode{}, InactiveCapped: inactiveCapped}
+	for _, r := range b.candidates {
+		if identityHidden(b.cfg, r.pk, r.name) || identityHidden(b.cfg, r.pk, hiddenNames[strings.ToLower(r.pk)]...) {
+			continue
+		}
+		switch r.role {
+		case "repeater":
+			out.Repeaters++
+			out.repeaterKeys = append(out.repeaterKeys, r.pk)
+		case "room", "room_server":
+			out.Rooms++
+		case "companion":
+			out.Companions++
+			continue
+		case "sensor":
+			out.Sensors++
+			continue
+		}
+		out.Nodes = append(out.Nodes, DigestQuietNode{PublicKey: r.pk, Name: r.name, Role: r.role,
+			LastSeen: r.lastSeen.UTC().Format(time.RFC3339), SilentSince: r.at.UTC().Format(time.RFC3339), Inactive: r.inactive})
+	}
+	sort.Slice(out.Nodes, func(i, j int) bool {
+		x, y := out.Nodes[i], out.Nodes[j]
 		if x.SilentSince != y.SilentSince {
 			return x.SilentSince > y.SilentSince
 		}
@@ -282,15 +332,10 @@ func digestGoneQuiet(nodes []nodeInfo, inactive []inactiveNodeRow, inactiveCappe
 		}
 		return x.PublicKey < y.PublicKey
 	})
-	b.out.Nodes = b.listed
-	if len(b.out.Nodes) > digestListCap {
-		b.out.Nodes, b.out.Capped = b.out.Nodes[:digestListCap], true
+	if len(out.Nodes) > digestListCap {
+		out.Nodes, out.Capped = out.Nodes[:digestListCap], true
 	}
-	if b.out.Nodes == nil {
-		b.out.Nodes = []DigestQuietNode{}
-	}
-	b.out.InactiveCapped = inactiveCapped
-	return &b.out
+	return out
 }
 
 // digestMissingObservers is the missing-observers section over the listed
@@ -405,15 +450,11 @@ func (s *Server) addDigestSections(ctx context.Context, d *NetworkDigest, now, s
 	if err != nil {
 		return err
 	}
-	keys := make([]string, 0, len(listed))
-	for _, o := range listed {
-		if k, ok := normalizeObserverKey(o.ID); ok {
-			keys = append(keys, k)
+	idx := s.dagiIndex()
+	if idx != nil {
+		if st := s.store.GetDagiAreaStats(); st != nil && st.idx == idx {
+			d.BusiestRepeaters = digestBusiest(st, sc)
 		}
-	}
-	hiddenNames, err := s.hiddenIdentityNames(ctx, keys)
-	if err != nil {
-		return err
 	}
 	lo, hi := digestQuietReadRange(now, since, s.cfg.GetHealthThresholds())
 	inactive, inactiveCapped, err := s.db.inactiveNodesLastSeenBetween(lo, hi, digestListedRoles, digestInactiveReadCap)
@@ -429,13 +470,50 @@ func (s *Server) addDigestSections(ctx context.Context, d *NetworkDigest, now, s
 	if sc != nil {
 		place = &digestPlacer{members: sc.members, idx: sc.snap.idx, sel: sc.sel}
 	}
-	d.GoneQuiet = digestGoneQuiet(nodes, inactive, inactiveCapped, now, since, s.cfg, observerReportsOf(listed), place)
-	d.MissingObservers = digestMissingObservers(listed, nodes, hiddenNames, now, since, s.cfg, place)
-	if idx := s.dagiIndex(); idx != nil {
-		d.MissingObservers.GapList = digestGapList(sc)
-		if st := s.store.GetDagiAreaStats(); st != nil && st.idx == idx {
-			d.BusiestRepeaters = digestBusiest(st, sc)
+	quiet := collectDigestQuiet(nodes, inactive, now, since, s.cfg, observerReportsOf(listed), place)
+	keys := make([]string, 0, len(listed)+digestListCap)
+	for _, o := range listed {
+		if k, ok := normalizeObserverKey(o.ID); ok {
+			keys = append(keys, k)
 		}
+	}
+	if b := d.BusiestRepeaters; b != nil {
+		for _, r := range b.Repeaters {
+			keys = append(keys, r.PublicKey)
+		}
+	}
+	if quiet != nil && len(s.cfg.EnforcedHiddenNamePrefixes()) != 0 {
+		for _, n := range quiet.candidates {
+			keys = append(keys, n.pk)
+		}
+	}
+	lookup := hiddenNamesSQL
+	if len(keys) >= digestPrefixFirstAt {
+		lookup = hiddenNamesPrefixFirstSQL
+	}
+	var hiddenNames map[string][]string
+	if len(keys) > 0 {
+		hiddenNames, err = s.lookupHiddenIdentityNamesWith(ctx, keys, lookup)
+	}
+	if err != nil {
+		return err
+	}
+	// The traffic pass is cached. Reapply the same identity gate to its
+	// bounded top list, using both the snapshot and current names. Do not
+	// rerank its unpublished rows when a candidate becomes hidden.
+	if b := d.BusiestRepeaters; b != nil {
+		visible := b.Repeaters[:0] // digestBusiest copied the published list
+		for _, r := range b.Repeaters {
+			if !identityHidden(s.cfg, r.PublicKey, r.Name) && !identityHidden(s.cfg, r.PublicKey, hiddenNames[strings.ToLower(r.PublicKey)]...) {
+				visible = append(visible, r)
+			}
+		}
+		b.Repeaters = visible
+	}
+	d.GoneQuiet = quiet.finish(inactiveCapped, hiddenNames)
+	d.MissingObservers = digestMissingObservers(listed, nodes, hiddenNames, now, since, s.cfg, place)
+	if idx != nil {
+		d.MissingObservers.GapList = digestGapList(sc)
 	}
 	return nil
 }

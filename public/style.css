@@ -9810,6 +9810,8 @@ p.scope-check-note { margin: 6px 0 0; }
 .network-digest-scope { margin: 0 0 8px; }
 .network-digest-scope-name { font-size: 16px; font-weight: var(--fw-medium); color: var(--text); overflow-wrap: anywhere; }
 .network-digest-scope-note { font-size: 12px; margin-top: 2px; }
+.network-digest-share { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-bottom: 12px; }
+.network-digest-share button { min-height: 44px; }
 .network-digest-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 16px; }
 .network-digest-sections > .network-digest-origin-note { grid-column: 1 / -1; margin: 0; }
 .network-digest-section-list { display: contents; }
