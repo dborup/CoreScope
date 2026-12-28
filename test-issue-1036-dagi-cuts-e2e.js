@@ -23,7 +23,7 @@
  *      scroll. A tap on it opens the node page.
  *   3. Bornholm (kommune=0400) says "separate radio network" and lists no
  *      repeater.
- *   4. Nyborg (kommune=0450) says no single repeater carried every counted
+ *   4. Nyborg (kommune=0450) says no single relay carried every counted
  *      link from 3 or more of its repeaters.
  *   5. No console errors.
  *
@@ -49,6 +49,7 @@ const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
 const SHOTS = process.env.SCREENSHOT_DIR || '';
 const SEEDS = ['test-fixtures/seed-1036-dagi-links.sql', 'test-fixtures/seed-1036-dagi-cuts.sql'];
 const STUBBE = 'e1036d0200000000000000000000000000000000000000000000000000000002';
+const ROOM = 'e1767a' + STUBBE.slice(6);
 const GULD = '0376';
 const BORNHOLM = '0400';
 const NYBORG = '0450';
@@ -86,8 +87,8 @@ async function api(base, url) {
   return r.json();
 }
 
-async function apiShape(base) {
-  await step('the cuts endpoint lists Guldborgsund\'s one cut and Bornholm as a separate network', async () => {
+async function apiShape(base, room) {
+  await step('the cuts endpoint lists Guldborgsund\'s bridge and Bornholm as a separate network', async () => {
     // #1813: pending until the server has read every packet and walked them.
     let k = await api(base, '/api/analytics/dagi-links/cuts?layer=kommune');
     for (let i = 0; k.pending && i < 60; i++) {
@@ -98,12 +99,17 @@ async function apiShape(base) {
     assert.equal(k.layer, 'kommune');
     assert.deepEqual(k.areas.map((a) => a.area.code), [GULD]);
     const g = k.areas[0];
-    assert.equal(g.repeaters, 4);
-    assert.equal(g.cuts.length, 1);
-    assert.equal(g.cuts[0].repeater.pubkey, STUBBE);
-    assert.equal(g.cuts[0].cutOffHere, 3);
-    assert.equal(g.cuts[0].cutOff, 3);
-    assert.equal(k.mainRepeaters, 8);
+    assert.equal(g.repeaters, room ? 3 : 4);
+    assert.deepEqual(k.rules.roles, ['repeater', 'room']);
+    assert.equal(g.rooms || 0, room ? 1 : 0);
+    if (!room) assert.equal(g.cuts.length, 1);
+    const bridge = g.cuts.find((c) => c.repeater.pubkey === (room ? ROOM : STUBBE));
+    assert.ok(bridge, JSON.stringify(g.cuts));
+    assert.equal(!!bridge.repeater.room, room);
+    assert.equal(bridge.repeater.pubkey, room ? ROOM : STUBBE);
+    assert.equal(bridge.cutOffHere, 3);
+    assert.equal(bridge.cutOff, 3);
+    assert.equal(k.mainRepeaters, room ? 7 : 8);
     assert.equal(k.networks.length, 1);
     assert.equal(k.networks[0].repeaters, 3);
     assert.deepEqual(k.networks[0].areas.map((a) => [a.area.code, a.count]), [[BORNHOLM, 3]]);
@@ -111,30 +117,35 @@ async function apiShape(base) {
   });
 }
 
-async function run(browser, base, phone, theme) {
+async function run(browser, base, phone, theme, room) {
+  const key = room ? ROOM : STUBBE;
   const viewport = phone ? { width: 375, height: 560 } : { width: 1280, height: 800 };
-  const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone, baseURL: base, colorScheme: theme });
+  const ctx = await browser.newContext({ viewport, hasTouch: true, isMobile: phone, baseURL: base, colorScheme: theme });
   await ctx.addInitScript((t) => { try { localStorage.setItem('meshcore-theme', t); } catch (e) { /* none */ } }, theme);
   const page = await ctx.newPage();
   const errors = watchErrors(page);
   const cuts = [];
   page.on('request', (r) => { if (/\/api\/analytics\/dagi-links\/cuts\?/.test(r.url())) cuts.push(new URL(r.url()).search); });
   const label = `${phone ? '375x560' : '1280x800'} ${theme}`;
-  const tag = `${phone ? 'phone' : 'desktop'}-${theme}`;
+  const tag = `${room ? 'room-' : ''}${phone ? 'phone' : 'desktop'}-${theme}`;
   const dep = page.locator('[data-testid="dagi-links-card"] [data-testid="dagi-cuts"]');
 
   await step(`${label}: Guldborgsund depends on Stubbekøbing S`, async () => {
     await page.goto(`/#/analytics?tab=dagi-areas&kommune=${GULD}`);
     await dep.locator('.analytics-dagi-cuts-caveat').waitFor({ timeout: 20000 });
     assert.equal((await dep.locator('h5').textContent()).trim(), 'Depends on');
-    const items = dep.locator('.analytics-dagi-cuts-item');
+    const items = dep.locator('.analytics-dagi-cuts-item').filter({ hasText: 'DK1036 Stubbekoebing' });
     assert.equal(await items.count(), 1);
     const link = items.locator('a');
-    assert.equal(await link.getAttribute('href'), '#/nodes/' + STUBBE);
-    assert.equal((await link.textContent()).trim(), 'DK1036 Stubbekoebing');
+    assert.equal(await link.getAttribute('href'), '#/nodes/' + key);
+    assert.equal((await link.textContent()).trim(), room ? 'DK1036 Stubbekoebing (room server)' : 'DK1036 Stubbekoebing');
+    if (room) {
+      assert.match(await dep.textContent(), /3 repeaters and 1 relaying room server/);
+      assert.match(await page.locator('[data-testid="dagi-links-card"]').textContent(), /room servers seen relaying in a flood path/);
+    }
     const text = await dep.textContent();
-    assert.match(await items.locator('.analytics-dagi-cuts-text').textContent(), /^Every counted link from 3 of the 4 repeaters in Guldborgsund to the rest of the network went through it in .*\.$/);
-    assert.match(text, /A repeater can look critical only because we have few observers there/);
+    assert.match(await items.locator('.analytics-dagi-cuts-text').textContent(), room ? /^Every counted link from all 3 repeaters in Guldborgsund/ : /^Every counted link from 3 of the 4 repeaters in Guldborgsund to the rest of the network went through it in .*\.$/);
+    assert.match(text, /A relay can look critical only because we have few observers there/);
     assert.doesNotMatch(text, /\bwill\b/i);
     assert.deepEqual(cuts, ['?layer=kommune&area=' + GULD]);
     const box = await link.evaluate((a) => { const r = a.getBoundingClientRect(); return [r.width, r.height]; });
@@ -143,11 +154,10 @@ async function run(browser, base, phone, theme) {
     await shot(page, `${tag}-guldborgsund`);
   });
 
-  await step(`${label}: a tap on the repeater opens its node page`, async () => {
-    const sel = '[data-testid="dagi-cuts"] .analytics-dagi-cuts-item a';
-    if (phone) await tapWhenSettled(page, sel);
-    else await page.click(sel);
-    await page.waitForFunction((pk) => location.hash.indexOf('#/nodes/' + pk) === 0, STUBBE, { timeout: 10000 });
+  await step(`${label}: a tap on the relay opens its node page`, async () => {
+    const sel = '[data-testid="dagi-cuts"] .analytics-dagi-cuts-item a[href="#/nodes/' + key + '"]';
+    await tapWhenSettled(page, sel);
+    await page.waitForFunction((pk) => location.hash.indexOf('#/nodes/' + pk) === 0, key, { timeout: 10000 });
   });
 
   await step(`${label}: Bornholm is a separate radio network`, async () => {
@@ -163,12 +173,12 @@ async function run(browser, base, phone, theme) {
     await shot(page, `${tag}-bornholm`);
   });
 
-  await step(`${label}: Nyborg depends on no single repeater`, async () => {
+  await step(`${label}: Nyborg depends on no single relay`, async () => {
     await page.goto(`/#/analytics?tab=dagi-areas&kommune=${NYBORG}`);
     await page.reload();
     const none = dep.locator('.analytics-dagi-cuts-none');
     await none.waitFor({ timeout: 20000 });
-    assert.match(await none.textContent(), /no single repeater carried every counted link from 3 or more of the repeaters in Nyborg to the rest of the network\./);
+    assert.match(await none.textContent(), /no single relay carried every counted link from 3 or more of the repeaters in Nyborg to the rest of the network\./);
     await noSideways(page);
   });
 
@@ -183,12 +193,17 @@ async function run(browser, base, phone, theme) {
   let server = null;
   let browser = null;
   try {
-    server = await startServer(serverBin, path.join(scratch, 'srv'), {}, SEEDS, {});
-    await apiShape(server.base);
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
-    for (const theme of ['light', 'dark']) {
-      await run(browser, server.base, true, theme);
-      await run(browser, server.base, false, theme);
+    for (const room of [false, true]) {
+      const seeds = room ? SEEDS.concat('test-fixtures/seed-1767-dagi-rooms.sql') : SEEDS;
+      server = await startServer(serverBin, path.join(scratch, room ? 'room' : 'srv'), {}, seeds, {});
+      await apiShape(server.base, room);
+      for (const theme of ['light', 'dark']) {
+        await run(browser, server.base, true, theme, room);
+        await run(browser, server.base, false, theme, room);
+      }
+      await stop(server.child);
+      server = null;
     }
     console.log(`\n${passed} passed`);
   } catch (e) {

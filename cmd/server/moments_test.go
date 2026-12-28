@@ -206,17 +206,17 @@ func TestMomentsRetiredKeyIsBackOnlineNotNew_881(t *testing.T) {
 	h := seeded(t, nil)
 	h.now = momentsT0.Add(15 * time.Second)
 	r := nodeRow(momentPK(2), "repeater", h.now, h.now)
-	r.Retired, r.RetiredLastSeen = true, h.now.Add(-30*time.Hour).Format(rfc)
+	r.Retired, r.RetiredLastSeen = true, h.now.Add(-96*time.Hour).Format(rfc)
 	got := h.tick(r)
 	wantKinds(t, got, "back_online:0002")
-	if got[0].SilentHours == nil || *got[0].SilentHours != 30 {
+	if got[0].SilentHours == nil || *got[0].SilentHours != 96 {
 		t.Fatalf("silentHours %v", got[0].SilentHours)
 	}
 	// A retired room is neither new nor back online.
 	h = seeded(t, nil)
 	h.now = momentsT0.Add(15 * time.Second)
 	r = nodeRow(momentPK(3), "room", h.now, h.now)
-	r.Retired, r.RetiredLastSeen = true, h.now.Add(-30*time.Hour).Format(rfc)
+	r.Retired, r.RetiredLastSeen = true, h.now.Add(-96*time.Hour).Format(rfc)
 	wantKinds(t, h.tick(r))
 }
 
@@ -294,7 +294,7 @@ func TestMomentsBackOnlineThreshold_881(t *testing.T) {
 	for _, c := range []struct {
 		gap  time.Duration
 		fire bool
-	}{{24*time.Hour + time.Second, true}, {24 * time.Hour, true}, {23*time.Hour + 59*time.Minute, false}} {
+	}{{96*time.Hour + time.Second, true}, {96 * time.Hour, true}, {96*time.Hour - time.Second, false}, {47 * time.Hour, false}, {94 * time.Hour, false}} {
 		h := seeded(t, nil, nodeRow(pk, "repeater", momentsT0, momentsT0.Add(-90*24*time.Hour)))
 		h.now = momentsT0.Add(c.gap)
 		got := h.tick(nodeRow(pk, "repeater", h.now, momentsT0.Add(-90*24*time.Hour)))
@@ -308,7 +308,7 @@ func TestMomentsBackOnlineRepeaterOnly_881(t *testing.T) {
 	for _, role := range []string{"room", "sensor", "companion"} {
 		pk := momentPK(7)
 		h := seeded(t, nil, nodeRow(pk, role, momentsT0, momentsT0.Add(-90*24*time.Hour)))
-		h.now = momentsT0.Add(48 * time.Hour)
+		h.now = momentsT0.Add(96 * time.Hour)
 		wantKinds(t, h.tick(nodeRow(pk, role, h.now, momentsT0.Add(-90*24*time.Hour))))
 	}
 }
@@ -333,12 +333,12 @@ func TestMomentsTimestampFormats_881(t *testing.T) {
 		seed := nodeRow(pk, "repeater", momentsT0, first)
 		seed.LastSeen = momentsT0.Format(c.prev)
 		h := seeded(t, nil, seed)
-		h.now = momentsT0.Add(25 * time.Hour)
+		h.now = momentsT0.Add(97 * time.Hour)
 		cur := nodeRow(pk, "repeater", h.now, first)
 		cur.LastSeen = h.now.Format(c.cur)
 		got := h.tick(cur)
 		wantKinds(t, got, "back_online:0007")
-		if *got[0].SilentHours != 25 {
+		if *got[0].SilentHours != 97 {
 			t.Fatalf("%s → %s: silentHours %v", c.prev, c.cur, *got[0].SilentHours)
 		}
 	}
@@ -629,7 +629,7 @@ func TestMomentsGlobalBucketDropsOverflow_881(t *testing.T) {
 	h := seeded(t, enabledMomentsConfig(MomentsConfig{MaxPerMinute: 1}),
 		nodeRow(momentPK(7), "repeater", momentsT0, momentsT0.Add(-2000*time.Hour)),
 		nodeRow(momentPK(8), "repeater", momentsT0, momentsT0.Add(-2000*time.Hour)))
-	h.now = momentsT0.Add(25 * time.Hour)
+	h.now = momentsT0.Add(96 * time.Hour)
 	rows := []momentNodeRow{
 		nodeRow(momentPK(1), "repeater", h.now, h.now), nodeRow(momentPK(2), "room", h.now, h.now),
 		nodeRow(momentPK(7), "repeater", h.now, momentsT0), nodeRow(momentPK(8), "repeater", h.now, momentsT0),
@@ -707,7 +707,7 @@ func TestMomentsConfigDefaultsAndClamps_881(t *testing.T) {
 		t.Fatal("moments on without config")
 	}
 	s := (&Config{}).momentsSettings()
-	want := momentsSettings{backOnline: 24 * time.Hour, recordWindow: 24 * time.Hour, recordMinKm: 5, busyWindow: 10 * time.Minute, busyMinRelays: 20, maxPerMinute: 6, historySize: 50}
+	want := momentsSettings{backOnline: 96 * time.Hour, recordWindow: 24 * time.Hour, recordMinKm: 5, busyWindow: 10 * time.Minute, busyMinRelays: 20, maxPerMinute: 6, historySize: 50}
 	if s != want {
 		t.Fatalf("defaults %+v", s)
 	}
@@ -725,6 +725,12 @@ func TestMomentsConfigDefaultsAndClamps_881(t *testing.T) {
 	}
 	if (&Config{Moments: &MomentsConfig{}}).momentsClientConfig() != nil {
 		t.Fatal("client block present while off")
+	}
+	for _, hours := range []time.Duration{24, 168, 336} {
+		cfg, _ := loadConfigLogged(t, fmt.Sprintf(`{"moments":{"enabled":true,"backOnlineHours":%d}}`, hours))
+		if got := cfg.momentsSettings().backOnline; got != hours*time.Hour {
+			t.Errorf("explicit %d h became %s", hours, got)
+		}
 	}
 }
 
@@ -753,7 +759,7 @@ func TestMomentsExampleAndDocsMatchDefaults_881(t *testing.T) {
 		t.Fatalf("example values %+v differ from the code defaults %+v", spelled, bare)
 	}
 	for _, p := range []struct{ field, def string }{
-		{"enabled", "false"}, {"backOnlineHours", "24"}, {"recordWindowHours", "24"}, {"recordMinKm", "5"},
+		{"enabled", "false"}, {"backOnlineHours", "96"}, {"recordWindowHours", "24"}, {"recordMinKm", "5"},
 		{"busyWindowMinutes", "10"}, {"busyMinRelays", "20"}, {"maxPerMinute", "6"}, {"historySize", "50"},
 	} {
 		row := "| `" + p.field + "` | `" + p.def + "` |"

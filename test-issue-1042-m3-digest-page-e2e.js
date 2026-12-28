@@ -23,7 +23,7 @@
  *     taps only: the area trigger opens the sheet, a pick of Østjylland puts
  *     landsdel=218546 in the URL and asks once for it, the tiles change
  *     (national and scoped), the scope line, the three sections
- *     (busiest labelled "last 24 h"), no hidden node, the observer's name as
+ *     (passed on labelled "24 h"), no hidden node, the observer's name as
  *     text, 44 px rows, no sideways scroll; a tap on a gone-quiet node opens
  *     its page and Back returns to the scoped digest.
  *  2. 1280x800, light and dark, cold load of a deep link with window, origin
@@ -200,7 +200,7 @@ async function main() {
       const s = document.querySelector('[data-section="busiest"]');
       return { title: s.querySelector('h3').textContent, rows: Array.from(s.querySelectorAll('li')).map((li) => li.textContent) };
     });
-    assert.equal(busiest.title, 'Busiest repeaters — packets passed on, last 24 h');
+    assert.equal(busiest.title, 'Repeaters by packets passed on (24 h)');
     const rb = a.busiestRepeaters.repeaters;
     assert.deepEqual(busiest.rows, rb.map((r, i) => (i + 1) + '.' + r.name + r.passedOn + ' passed on'));
     // #1782: ranked by passed on; relayed keeps every resolved relay hop.

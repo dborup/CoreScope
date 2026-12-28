@@ -93,7 +93,7 @@ func TestCoverage962_ClientConfigCarriesTheEnvironmentLoss(t *testing.T) {
 		if cc.EnvironmentLossDb != tc.want {
 			t.Fatalf("client environmentLossDb %v, want %v", cc.EnvironmentLossDb, tc.want)
 		}
-		if cc.Radio != (CoverageRadio{TxPowerDbm: 22, AntennaGainDbi: 3, RxGainDbi: 3, LossDb: 0, SensitivityDbm: -130}) {
+		if cc.Radio != (CoverageRadio{TxPowerDbm: 22, AntennaGainDbi: 3, RxGainDbi: 3, LossDb: 0, SensitivityDbm: -125}) {
 			t.Fatalf("radio %+v", cc.Radio)
 		}
 		b, _ := json.Marshal(cc)
@@ -150,8 +150,8 @@ func TestCoverage962_ValidationReportStaysRaw(t *testing.T) {
 	}
 	rep := buildReachValidationReport(&reachValidationInput{asOf: time.Now()}, c, nil,
 		reachValidationOptions{radiusM: 40000, window: 7 * 24 * time.Hour, minEdgeCount: 3}, 0, 0)
-	if rep.Params.BudgetDb != 158 {
-		t.Fatalf("budgetDb %v, want the raw 158", rep.Params.BudgetDb)
+	if rep.Params.BudgetDb != 153 {
+		t.Fatalf("budgetDb %v, want the raw 153", rep.Params.BudgetDb)
 	}
 	if rep.Params.EnvironmentLossDb != 35 {
 		t.Fatalf("environmentLossDb %v, want 35", rep.Params.EnvironmentLossDb)

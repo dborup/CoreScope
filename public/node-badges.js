@@ -9,8 +9,8 @@
  * two regioner or landsdele), hub (highest bridge score in its kommune),
  * busiest (most packets passed on by another repeater, in its kommune),
  * depends (others have their only known link through it). Wording (#1780):
- * "busiest", never "best"; "known link"; depends is a responsibility, not a prize, so it is drawn
- * like the others, neither green nor red.
+ * "Key relay" for busiest (#1829) and "known link" for depends. Draw
+ * depends like the others, neither green nor red.
  *
  * The answer (review F3, F6, F7):
  *   - the pages start load() when their route is entered, beside their
@@ -32,6 +32,9 @@
  * cannot inject markup. The explanation is always visible text or one tap
  * away, never only a title.
  *
+ * #1834: the Badges page (badges-page.js) also reads KINDS, NAMES, short,
+ * rule, whyEl, kindIcon, state, rules and retry.
+ *
  * The pure functions (index, label, sentence, href, compact, period) are
  * exported for test-node-badges.js, which runs this file in
  * vm.createContext.
@@ -43,6 +46,10 @@
   var SPRITE = '/icons/phosphor-sprite.svg#';
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var ICONS = { links: 'ph-link', hub: 'ph-share-network', busiest: 'ph-pulse', depends: 'ph-path' };
+  // The kinds in the server's order and their shown names (#1834: the
+  // Badges page's filters).
+  var KINDS = ['links', 'hub', 'busiest', 'depends'];
+  var NAMES = { links: 'Links', hub: 'Main hub', busiest: 'Key relay', depends: 'Depend on it' };
   // My Mesh's line shows this many badges, then "+N"; one whole pill and
   // "+N" when the second would not fit uncut (fitLine).
   var LINE_MAX = 2;
@@ -77,7 +84,7 @@
     switch (b && b.kind) {
       case 'links': return 'Links ' + shortName(b.area) + ' and ' + shortName(b.other);
       case 'hub': return 'Main hub in ' + nameOf(b.area);
-      case 'busiest': return 'Busiest in ' + nameOf(b.area);
+      case 'busiest': return 'Key relay in ' + nameOf(b.area);
       case 'depends': {
         var n = Number(b.cutOff) || 0;
         return n + (n === 1 ? ' repeater depends' : ' repeaters depend') + ' on it';
@@ -96,7 +103,7 @@
   }
 
   /** The badge's explanation: one plain sentence with the number behind
-   *  it (two for links on several pairs and for depends). */
+   *  it (two for links on several pairs, Key relay and depends). */
   function sentence(b) {
     switch (b && b.kind) {
       case 'links': {
@@ -115,12 +122,56 @@
         return 'More of the mesh’s shortest routes go through this repeater than through any other in ' + nameOf(b.area) +
           ' (bridge score ' + ((Number(b.score) || 0) * 100).toFixed(1) + '%).';
       case 'busiest':
-        return num(b.passedOn) + ' of the packets it repeated in the last 24 hours were passed on by another repeater. No other repeater shown in ' + nameOf(b.area) +
-          ' has been clearly busier.';
+        return 'Other repeaters passed on ' + num(b.passedOn) + ' packets from this one in the last 24 hours. ' +
+          'The badge goes to the leader in ' + nameOf(b.area) + ' and stays with it while the counts are close.';
       case 'depends': {
         var n = Number(b.cutOff) || 0;
         return n + ' repeater' + (n === 1 ? ' has its' : 's have their') + ' only known link to the rest of the mesh through this one. A second path would help.';
       }
+    }
+    return '';
+  }
+
+  /** #1834: the badge's number in one short line, for the compact cards of
+   *  the Badges page; the sentence above says the rest. */
+  function short(b) {
+    switch (b && b.kind) {
+      case 'links': {
+        var n = Array.isArray(b.also) ? b.also.length : 0;
+        return 'Carries ' + pct(b.share) + ' of the traffic between them' + (n ? ' (+' + n + ' more pair' + (n === 1 ? '' : 's') + ')' : '');
+      }
+      case 'hub': return 'Bridge score ' + ((Number(b.score) || 0) * 100).toFixed(1) + '%';
+      case 'busiest': return num(b.passedOn) + ' packets passed on by others in 24 hours';
+      case 'depends': return label(b);
+    }
+    return '';
+  }
+
+  function fixed(v, d) { return String(Number((Number(v) || 0).toFixed(d))); }
+
+  /** #1834: how a repeater gets a badge of kind, from the answer's rules
+   *  (cmd/server/node_badges.go NodeBadgeRules) and, for links, the
+   *  traffic walk's window (null when no links badge says it: then no
+   *  period is claimed); '' without rules. */
+  function rule(kind, r, hours) {
+    if (!r) return '';
+    var active = ' Its kommune needs at least ' + num(r.kommuneMinActive) + ' active repeaters.';
+    var graph = 'the neighbour graph of the traffic the server holds';
+    switch (kind) {
+      case 'links':
+        return 'The repeater that carried the most packets between two regions or two landsdele, when at least ' +
+          num(r.linkMinPackets) + ' packets crossed' + (hours == null ? '' : ' ' + period(hours)) + '.';
+      case 'hub':
+        return 'The repeater with the highest bridge score in its kommune, from ' + graph + ': at least ' +
+          fixed(r.hubMinScore * 100, 1) + '% and ' + fixed(r.hubLead, 2) + ' times the next one. It keeps the badge until it falls below ' +
+          fixed(r.hubKeepScore * 100, 1) + '% or ' + fixed(r.hubKeepLead, 2) + ' times the next.' + active;
+      case 'busiest':
+        return 'The repeater in its kommune whose packets other repeaters passed on most in the last 24 hours, at least ' +
+          num(r.kommuneMinPassedOn) + '. Another repeater takes it over only when it is ' + num(r.leadPercent) + '% ahead on ' +
+          num(r.leadPasses) + ' area passes in a row.' + active;
+      case 'depends':
+        return 'A repeater whose loss would cut at least ' + num(r.minCutOff) + ' repeaters off the main network, from ' + graph +
+          '. It is not a prize: it says that a second path is missing.';
     }
     return '';
   }
@@ -156,6 +207,8 @@
     svg.appendChild(use);
     return svg;
   }
+  /** #1834: the icon of a badge kind; null for an unknown kind. */
+  function kindIcon(doc, kind) { return ICONS[kind] ? icon(doc, ICONS[kind]) : null; }
   /** The pill: icon and label, a link to the Areas tab when asked. */
   function pill(doc, b, asLink, cls) {
     var h = asLink ? href(b) : '';
@@ -272,8 +325,12 @@
   var clock = function () { return Date.now(); };
   var pending = null;
   var loaded = null;   // Map of the last good answer
+  var loadedRules = null;
   var loadedAt = 0;
   var failedAt = -Infinity;
+  // #1834: how the last load ended: idle (not asked), ok, off (the client
+  // config or a 404: DAGI or the badges off) or failed.
+  var status = 'idle';
   var EMPTY = new Map();
 
   function off() { return root.MC_NODE_BADGES === false; }
@@ -286,23 +343,37 @@
     if (fresh()) return Promise.resolve(loaded);
     if (pending) return pending;
     pending = Promise.resolve(root.MeshConfigReady).catch(function () {}).then(function () {
-      if (off()) return EMPTY;
+      if (off()) { status = 'off'; return EMPTY; }
       if (clock() - failedAt < RETRY_MS) return EMPTY;
       var get = typeof root.fetch === 'function' ? root.fetch(API, { credentials: 'same-origin' }) : Promise.reject(new Error('no fetch'));
       return get.then(function (r) {
-        if (!r || !r.ok) throw new Error('status ' + (r && r.status));
+        if (!r || !r.ok) throw new Error(r && r.status === 404 ? 'off' : 'status ' + (r && r.status));
         return r.json();
       }).then(function (resp) {
         loaded = index(resp);
+        loadedRules = resp && resp.rules && typeof resp.rules === 'object' ? resp.rules : null;
         loadedAt = clock();
+        status = 'ok';
         return loaded;
-      }, function () {
+      }, function (e) {
         failedAt = clock();
+        status = e && e.message === 'off' ? 'off' : 'failed';
         return EMPTY;
       });
     }).then(function (m) { pending = null; return m; });
     return pending;
   }
+
+  /** #1834 "Try again": ask now, also inside the retry minute; a fresh
+   *  answer is still not asked for again. */
+  function retry() {
+    failedAt = -Infinity;
+    return load();
+  }
+  /** How the last load ended: 'idle', 'ok', 'off' or 'failed'. */
+  function state() { return status; }
+  /** The rules of the last good answer; null before one. */
+  function rules() { return loadedRules; }
 
   /** The badges of pubkey from a fresh answer, synchronously; null when
    *  there is none (not asked yet, older than KEEP_MS, failed). */
@@ -317,28 +388,34 @@
    *  badges in drawing kind ('list', 'fold' or 'line'): at once from a
    *  fresh answer, else when the answer lands, if slot is still in the
    *  page then. A card not in the page yet (My Mesh builds it off the
-   *  document) is drawn at once. A cache-only redraw may join an existing
-   *  pending request but may not start a request or retry. */
+   *  document) is drawn at once. opts (optional): cacheOnly, a redraw that
+   *  may join an existing pending request but may not start a request or
+   *  retry; reopen, a fold the viewer had open is drawn open again. */
   function fill(slot, pubkey, kind, opts) {
     if (!slot) return;
+    var reopen = !!(opts && opts.reopen);
     var draw = function (badges, late) {
       if ((late && !slot.isConnected) || !badges || !badges.length) return;
-      slot.replaceChildren((DRAW[kind] || listEl)(slot.ownerDocument, badges));
+      var content = (DRAW[kind] || listEl)(slot.ownerDocument, badges);
+      if (kind === 'fold' && reopen) content.open = true;
+      slot.replaceChildren(content);
       slot.hidden = false;
     };
     var now = peek(pubkey);
     if (now) { draw(now); return; }
+    if (reopen) slot.setAttribute('data-reopen-badges', '');
     var answer = opts && opts.cacheOnly ? pending : load();
     if (answer) answer.then(function () { draw(peek(pubkey), true); });
   }
 
   /** Tests: forget the answer; set the clock. */
-  function reset() { pending = null; loaded = null; loadedAt = 0; failedAt = -Infinity; }
+  function reset() { pending = null; loaded = null; loadedRules = null; loadedAt = 0; failedAt = -Infinity; status = 'idle'; }
   function setClock(fn) { clock = fn; }
 
   root.NodeBadges = {
-    API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS,
-    index: index, label: label, sentence: sentence, href: href, compact: compact, period: period, labelsFit: labelsFit,
-    listEl: listEl, foldEl: foldEl, lineEl: lineEl, load: load, peek: peek, fill: fill, reset: reset, setClock: setClock
+    API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS, KINDS: KINDS, NAMES: NAMES,
+    index: index, label: label, sentence: sentence, short: short, href: href, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
+    listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, load: load, retry: retry, state: state, rules: rules,
+    peek: peek, fill: fill, reset: reset, setClock: setClock
   };
 })(typeof window !== 'undefined' ? window : this);

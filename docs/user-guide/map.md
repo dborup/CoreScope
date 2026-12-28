@@ -122,7 +122,17 @@ Links and tools at the bottom:
 - **View Node →** opens the node's page.
 - **Show Neighbors** shows only this node and its direct neighbours (see [Filters](#filters)).
 - **Terrain profile** starts a [terrain profile](terrain-profile.md) from this node. It is offered on sites with the Danish height model, for nodes with a real position.
-- **Predicted reach** draws the node's predicted coverage, on sites where the operator has turned it on. In its panel, a new antenna height, receiver height, radius or model is only calculated when you press **Calculate** or Enter in a field, so you can change several first. Until then the map keeps the last result, and the panel says "Settings changed, not calculated yet." If the server asks you to wait, the button counts down until you can press it again. The link budget sliders recolour the map at once.
+- **Predicted reach** draws the node's predicted coverage, on sites where the operator has turned it on. Its panel first shows only the antenna height, the radius and **Calculate**; every other value starts at a sensible default. The colours are explained in words: Good "should work well" (10 dB margin or more), Marginal "may drop out at times" (3–10 dB) and Weak "may only work now and then" (0–3 dB).
+
+  **Advanced** folds out the link budget (the TX power, the TX and RX antenna gain, the cable loss, the sensitivity and the environment loss, with the maximum path loss they give), then the receiver height and the model. It is closed when the panel opens. When any of these differ from the values the panel starts with, the closed line says how many, for example "Advanced · 2 changed", also when a shared link brought them. **Reset advanced settings** puts them all back. Every field has a small **i** button: tap, click or press Enter or Space on it to read one or two sentences about the value, and again to hide them.
+
+  A new antenna height, receiver height, radius or model is only calculated when you press **Calculate** or Enter in a field, so you can change several first. Until then the map keeps the last result, and the panel says "Settings changed, not calculated yet." If the server asks you to wait, the button counts down until you can press it again. The link budget sliders recolour the map at once. When the node's owner has stated their radio, **Use the owner's values for this node** stays in view outside Advanced.
+
+Predicted reach starts from a receiver sensitivity of **−125 dBm** unless
+the operator sets a different value. A shared reach link that includes a
+sensitivity (`rsens`) still uses that value, and the closed Advanced line
+counts it as changed. This is a prediction, not a measurement of which
+nodes can hear the transmitter.
 
 When a popup is taller than the map has room for, for example on a phone turned sideways, it scrolls, and its links and tools stay in view at its bottom edge.
 

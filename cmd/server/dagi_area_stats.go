@@ -193,6 +193,7 @@ type dagiAreaStats struct {
 	busiest []DagiAreaRepeater
 	// passedOn is the walk's counts the lists were ranked by (#1782); nil:
 	// none yet, the lists are empty (pending).
+	relayTotals   map[string]nodeAreaRelay // #1824: visible repeaters, including those outside the top five
 	passedOn      *passedOnCounts
 	blacklistGen  uint64
 	prefixGen     uint64
@@ -369,12 +370,13 @@ type dagiAreaBuilder struct {
 	heardAt  []int32                    // per slot: the last tx (seq) that counted, for the per-tx dedupe
 	relayAt  []int32
 	seq      int32
-	relays   map[*dagiAreaNode]int
 	seenObs  map[*dagiAreaNode]bool
 	from     time.Time // now - 24 h: hour 0 starts here
 	totals   DagiAreaTotals
 	busiest  []DagiAreaRepeater // national (#1042 M2)
-	passed   *passedOnCounts    // #1782; nil before the first walk
+
+	relayTotals map[string]nodeAreaRelay
+	passed      *passedOnCounts // #1782; nil before the first walk
 
 	listed map[*dagiAreaNode]bool  // #1030 M2: visible listed observers
 	snap   *dagiMembershipSnapshot // #1034: candidate positions
@@ -403,7 +405,7 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 		cfg: in.cfg, table: t, rows: make([]dagiAreaCounts, len(t.slots)),
 		nodes: map[string]*dagiAreaNode{}, observer: map[string]dagiObserverVis{}, roster: in.roster,
 		heardAt: make([]int32, len(t.slots)), relayAt: make([]int32, len(t.slots)),
-		relays: map[*dagiAreaNode]int{}, seenObs: map[*dagiAreaNode]bool{}, listed: map[*dagiAreaNode]bool{},
+		seenObs: map[*dagiAreaNode]bool{}, listed: map[*dagiAreaNode]bool{},
 		from: in.now.Add(-dagiAreaWindow), snap: in.snap, passed: in.passed,
 	}
 	byPK := make(map[string]*nodeInfo, len(in.nodes))
@@ -591,7 +593,6 @@ func (b *dagiAreaBuilder) addTx(tx *StoreTx, relayHashes []uint64) {
 		if an == nil {
 			continue
 		}
-		b.relays[an]++
 		for _, si := range an.slots {
 			if si < 0 || b.relayAt[si] == b.seq {
 				continue
@@ -659,21 +660,23 @@ func (b *dagiAreaBuilder) finish() ([]dagiAreaCounts, []dagiAreaMember, [][]int3
 			}
 		}
 	}
-	// #1782: every visible relay identity (relayBy) that is a repeater
-	// with a packet passed on; relayed is this pass's own count.
-	var passed map[string]int32
-	if b.passed != nil {
-		passed = b.passed.byPK
+	// #1824: never mix the area pass's newer window or index-only
+	// counts with the walk. Keep the pair even for unranked repeaters.
+	if b.passed == nil {
+		return b.rows, members, bySlot
 	}
+	b.relayTotals = make(map[string]nodeAreaRelay, len(b.passed.byPK))
 	for _, an := range b.relayBy {
 		if normalizeRole(an.n.Role) != "repeater" {
 			continue
 		}
-		p := passed[strings.ToLower(an.n.PublicKey)]
-		if p <= 0 {
+		pk := strings.ToLower(an.n.PublicKey)
+		counts := b.passed.byPK[pk]
+		b.relayTotals[pk] = counts
+		if counts.PassedOn <= 0 {
 			continue
 		}
-		r := DagiAreaRepeater{PublicKey: an.n.PublicKey, Name: an.n.Name, Relayed: b.relays[an], PassedOn: int(p)}
+		r := DagiAreaRepeater{PublicKey: an.n.PublicKey, Name: an.n.Name, Relayed: counts.Relayed, PassedOn: int(counts.PassedOn)}
 		b.busiest = addBusiest(b.busiest, r)
 		for _, si := range an.slots {
 			if si >= 0 {
@@ -792,6 +795,7 @@ func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagi
 	st.lockHeld = time.Since(t0)
 	st.rows, st.members, st.bySlot = b.finish()
 	st.totals, st.busiest = b.totals, b.busiest
+	st.relayTotals = b.relayTotals
 	s.dagiHoldMu.Lock()
 	st.holders = s.nextKommuneHolders(st, loaded, forced)
 	s.dagiHoldMu.Unlock()
@@ -940,6 +944,31 @@ func (s *PacketStore) GetDagiAreaStats() *dagiAreaStats {
 		st, _ = rc.Load().(*dagiAreaStats)
 	}
 	return st
+}
+
+type nodeAreaRelay struct {
+	Relayed  int   `json:"relayed"`
+	PassedOn int32 `json:"passedOn"`
+}
+
+// Only read a published pass. GetDagiAreaStats may force a rebuild, which
+// belongs on the area page, never on a node detail request.
+func (s *Server) nodeAreaRelay(pk, name string) (nodeAreaRelay, bool) {
+	rc := s.store.recomputer(&s.store.recompDagiAreas)
+	if rc == nil || !s.cfg.NodeBadgesEnabled() {
+		return nodeAreaRelay{}, false
+	}
+	st, _ := rc.Load().(*dagiAreaStats)
+	if st == nil || st.passedOn == nil || st.idx == nil || st.idx != s.dagiIndex() ||
+		st.blacklistGen != s.cfg.BlacklistGeneration() || st.prefixGen != s.cfg.HiddenNamePrefixesGeneration() {
+		return nodeAreaRelay{}, false
+	}
+	pk = strings.ToLower(pk)
+	count, ok := st.relayTotals[pk]
+	if !ok || s.hiddenIdentities().hidesIdentity(pk, name) {
+		return nodeAreaRelay{}, false
+	}
+	return count, true
 }
 
 // handleAnalyticsDagiArea serves GET /api/analytics/dagi-area?<one of

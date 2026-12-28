@@ -53,11 +53,11 @@ console.log('\n=== #962 Predicted reach: the environment loss ===\n');
 
 // ── 1. The budget ────────────────────────────────────────────────────────
 
-test('the default budget 158 dB less the default 25 dB environment loss is 133 dB', () => {
+test('the default 25 dB environment loss applies with the operator radio or the built-in fallback', () => {
   assert.strictEqual(PR.DEFAULT_ENV_LOSS_DB, 25);
   assert.strictEqual(PR.budgetOf({}, PR.operatorRadio({ radio: RADIO, environmentLossDb: 25 })), 133);
   assert.strictEqual(PR.budgetOf({}, PR.operatorRadio({ radio: RADIO })), 133, 'no operator value: 25 dB');
-  assert.strictEqual(PR.budgetOf({}, null), 133, 'no config at all: 25 dB');
+  assert.strictEqual(PR.budgetOf({}, null), 128, 'no config at all: 153 dB minus 25 dB');
 });
 
 test('the operator value is the budget term, and the state overrides it', () => {
@@ -75,7 +75,7 @@ test('operatorRadio keeps the radio block and adds only the environment loss', (
   assert.deepStrictEqual(J(op), Object.assign({}, RADIO, { environmentLossDb: 7 }));
   assert.deepStrictEqual(J(RADIO), { txPowerDbm: 22, antennaGainDbi: 3, rxGainDbi: 3, lossDb: 0, sensitivityDbm: -130 }, 'radio mutated');
   assert.strictEqual(PR.budgetOf({}, PR.operatorRadio({ radio: RADIO, environmentLossDb: 'x' })), 133, 'junk operator value: 25 dB');
-  assert.strictEqual(PR.budgetOf({}, PR.operatorRadio(null)), 133);
+  assert.strictEqual(PR.budgetOf({}, PR.operatorRadio(null)), 128);
 });
 
 // ── 2. The link and the request ──────────────────────────────────────────

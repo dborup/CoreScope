@@ -12,7 +12,7 @@
  *   1. the full node page of A: its two badges (links, depends) with their
  *      sentences (the real 95 %, the window "in the last 7 days", "41
  *      repeaters ... A second path would help"); B: Main hub (bridge score
- *      as the page's percent) and Busiest; C: no badge block. At 1280 the
+ *      as the page's percent) and Key relay; C: no badge block. At 1280 the
  *      sentences are visible and a pill opens the Areas (DAGI) tab; at 375
  *      the pills sit under the name and one tap opens the sentences and the
  *      Areas link. One badge request for the whole visit; no sideways
@@ -35,6 +35,7 @@
 const assert = require('assert');
 const path = require('path');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub();
 const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
@@ -140,6 +141,13 @@ async function step(name, fn) {
       const tag = size.name + ' ' + theme;
       await step(tag + ': the node page shows each badge, its sentence and its link to the Areas tab', async () => {
         const { ctx, page, errors, badgeReqs } = await newCtx({ viewport: size.viewport, touch: size.touch, theme });
+        await page.route((u) => [B, C].includes(u.pathname.split('/').pop().toLowerCase()) && u.pathname.startsWith('/api/nodes/'), async (route) => {
+          const response = await route.fetch();
+          const json = await response.json();
+          json.node.area_relay_24h = { relayed: 4882, passedOn: json.node.public_key.toLowerCase() === B ? 812 : 0 };
+          await route.fulfill({ response, json });
+        });
+        const totals = () => page.locator('#node-stats .node-area-relay').textContent({ timeout: 3000 });
         const slot = '.node-full-card [data-node-badges]:not([hidden])';
         const tap = (sel) => (size.touch ? tapWhenSettled(page, sel, { minHeight: 24 }) : page.click(sel));
         // The sentences: visible on a wide screen, one tap away on a phone.
@@ -178,16 +186,22 @@ async function step(name, fn) {
             return s && s.querySelectorAll('.node-badge').length === 2;
           }, B, { timeout: 15000 });
           assert.deepStrictEqual(await kindsOf(), ['hub', 'busiest']);
+          assert.strictEqual(await page.locator(slot + ' [data-kind="busiest"] .node-badge-label').textContent(), 'Key relay in Aalborg');
           await openWhys();
           const wB = await whys();
           assert.match(wB[0], /shortest routes go through this repeater than through any other in Aalborg \(bridge score 12\.3%\)/);
-          assert.match(wB[1], /^812 of the packets it repeated in the last 24 hours were passed on by another repeater\./);
+          assert.match(wB[1], /^Other repeaters passed on 812 packets from this one in the last 24 hours\..*Aalborg/);
+          assert.match(await totals(), /Relayed 4,882 packets.*passing on 812.*Key relay/);
+          assert.ok(await noSideways(page));
           await shot(page, 'node-page-hub-busiest-' + size.name + '-' + theme);
 
           // C: no badge, no block.
           await page.evaluate((k) => { location.hash = '#/nodes/' + k; }, C);
           await page.waitForFunction((k) => !!document.querySelector('[data-node="' + k + '"] [data-node-badges], [data-node="' + k.toUpperCase() + '"] [data-node-badges]'), C, { timeout: 15000 });
           assert.strictEqual(await page.$$eval(slot, (s) => s.length), 0, 'no badge block for C');
+
+          assert.match(await totals(), /passing on 0.*Key relay.*observer/);
+          assert.ok(await noSideways(page));
 
           // D: long landsdel names wrap; the Areas link opens the tab.
           await page.evaluate((k) => { location.hash = '#/nodes/' + k; }, D);
@@ -236,20 +250,77 @@ async function step(name, fn) {
       });
 
       if (!size.touch) {
-        await step(tag + ': the side pane shows the badges in their order', async () => {
+        const fold = '#nodesRight [data-node-badges]:not([hidden]) .node-badges-fold';
+        // #1390: hold the actual debounced refresh until pointerdown.
+        const holdTheme = (page) => page.addInitScript(() => {
+          window.addEventListener('theme-refresh', function hold(e) {
+            if (!window._customizerV2?.initDone || !Number.isFinite(e.detail?.changedAt)) return;
+            window.removeEventListener('theme-refresh', hold);
+            e.stopImmediatePropagation();
+            window.__bootTheme = e.detail;
+          });
+        });
+        const clickAcrossTheme = async (page, original, timestamp = false) => {
+          await original.evaluate((d, mode) => d.addEventListener('pointerdown', () => {
+            if (mode) window.dispatchEvent(new CustomEvent('timestamp-mode-changed'));
+            else window.dispatchEvent(new CustomEvent('theme-refresh', { detail: window.__bootTheme }));
+          }, { once: true }), timestamp);
+          await page.click(fold + ' > summary', { delay: 140 }); // hold the mouse down across the refresh
+        };
+        await step(tag + ': a click across the startup refresh opens the side pane badges in order', async () => {
           const { ctx, page, errors } = await newCtx({ viewport: size.viewport, theme });
           try {
+            // #1390: draw with the theme applied, then deliver its debounced
+            // refresh during the press, regardless of how fast the host is.
+            await holdTheme(page);
+            await page.route((u) => u.pathname.toLowerCase() === '/api/nodes/' + D, async (route) => {
+              await page.waitForFunction(() => window.__bootTheme);
+              await route.continue();
+            });
             await page.goto(BASE + '/#/nodes?node=' + D, { waitUntil: 'domcontentloaded' });
             // The pane is narrow on a wide screen too: the sentences start folded.
-            const fold = '#nodesRight [data-node-badges]:not([hidden]) .node-badges-fold';
             await page.waitForSelector(fold + ' > summary', { timeout: 20000 });
             assert.strictEqual(await page.$eval(fold, (d) => d.open), false, 'the pane starts folded');
-            await page.click(fold + ' > summary');
+            const original = await page.$(fold);
+            await clickAcrossTheme(page, original);
+            assert.ok(await original.evaluate((d) => d.isConnected), 'startup refresh replaced the fold during the click');
             await page.waitForFunction((s) => document.querySelector(s).open, fold, { timeout: 5000 });
             const kinds = await page.$$eval(fold + ' > summary .node-badge', (p) => p.map((x) => x.dataset.kind));
             assert.deepStrictEqual(kinds, ['links', 'hub', 'busiest', 'depends']);
             assert.match(await page.$eval('#nodesRight .node-badge-why', (x) => x.textContent), /^Carries 36% of the traffic heard between/);
             await shot(page, 'side-pane-' + size.name + '-' + theme);
+            await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-changed')));
+            await page.waitForFunction((d) => !d.isConnected, original, { timeout: 5000 });
+            const refreshed = await page.waitForSelector(fold);
+            await page.evaluate(() => window.dispatchEvent(new CustomEvent('timestamp-mode-changed')));
+            await page.waitForFunction((d) => !d.isConnected, refreshed, { timeout: 5000 });
+            assert.deepStrictEqual(errors, []);
+          } finally { await ctx.close(); }
+        });
+        await step(tag + ': a theme applied after the pane was drawn preserves both clicks across redraws', async () => {
+          const { ctx, page, errors, badgeReqs } = await newCtx({ viewport: size.viewport, theme });
+          try {
+            await holdTheme(page);
+            await page.route((u) => u.pathname === '/api/config/theme', async (route) => {
+              await page.waitForSelector(fold);
+              await route.continue();
+            });
+            await page.goto(BASE + '/#/nodes?node=' + D, { waitUntil: 'domcontentloaded' });
+            await page.waitForFunction(() => window.__bootTheme);
+            const original = await page.waitForSelector(fold);
+            await clickAcrossTheme(page, original);
+            await page.waitForFunction((d) => !d.isConnected, original, { timeout: 5000 });
+            const opened = await page.waitForSelector(fold);
+            assert.ok(await opened.evaluate((d) => d.open), 'late theme lost the opening click');
+            await clickAcrossTheme(page, opened, true);
+            await page.waitForFunction((d) => !d.isConnected, opened, { timeout: 5000 });
+            assert.strictEqual(await page.$eval(fold, (d) => d.open), false, 'redraw lost the closing click');
+            await page.click(fold + ' > summary');
+            assert.ok(await page.$eval(fold, (d) => d.open));
+            await page.evaluate((k) => { location.hash = '#/nodes?node=' + k; }, A);
+            await page.waitForSelector(fold + ' [data-kind="links"] .node-badge-label:text("Links Nordjylland")');
+            assert.strictEqual(await page.$eval(fold, (d) => d.open), false, 'another repeater starts folded');
+            assert.strictEqual(badgeReqs.length, 1, 'redraws reuse the badge request');
             assert.deepStrictEqual(errors, []);
           } finally { await ctx.close(); }
         });

@@ -71,7 +71,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.strictEqual(B.label(Object.assign({}, links, { area: area('landsdel', 'landsdel', 'x', 'Landsdel Vest- og Sydsjælland'), other: { name: 'Landsdel Københavns omegn' } })),
       'Links Vest- og Sydsjælland and Københavns omegn');
     assert.strictEqual(B.label(hub), 'Main hub in Aalborg');
-    assert.strictEqual(B.label(busiest), 'Busiest in Aalborg');
+    assert.strictEqual(B.label(busiest), 'Key relay in Aalborg');
     assert.strictEqual(B.label(depends), '41 repeaters depend on it');
     assert.strictEqual(B.label({ kind: 'depends', cutOff: 1 }), '1 repeater depends on it');
     assert.strictEqual(B.label({ kind: 'unknown' }), '');
@@ -83,9 +83,9 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.match(B.sentence(Object.assign({}, links, { hours: 36 })), /crossed in the last 36 hours\)\.$/);
     assert.match(B.sentence(Object.assign({}, links, { hours: 0 })), /crossed in all the traffic the server holds\)\.$/);
     assert.strictEqual(B.sentence(hub), 'More of the mesh’s shortest routes go through this repeater than through any other in Aalborg (bridge score 25.0%).');
-    assert.strictEqual(B.sentence(busiest), '812 of the packets it repeated in the last 24 hours were passed on by another repeater. No other repeater shown in Aalborg has been clearly busier.');
+    assert.strictEqual(B.sentence(busiest), 'Other repeaters passed on 812 packets from this one in the last 24 hours. The badge goes to the leader in Aalborg and stays with it while the counts are close.');
     assert.strictEqual(B.sentence(depends), '41 repeaters have their only known link to the rest of the mesh through this one. A second path would help.');
-    assert.doesNotMatch(B.sentence(busiest) + B.sentence(hub), /best/i, 'busiest, never best');
+    assert.doesNotMatch(B.sentence(busiest) + B.sentence(hub), /best|busiest|busier/i);
   });
 
   await t('period words', () => {
@@ -242,6 +242,8 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     const N = load(() => new Promise(r => { resolve = r; }));
     const doc = fakeDoc();
     const inPage = doc.createElement('div'); inPage.hidden = true; doc.body.appendChild(inPage);
+    const reopened = doc.createElement('div'); reopened.hidden = true; doc.body.appendChild(reopened);
+    N.fill(reopened, 'aa', 'fold', { reopen: true });
     const gone = doc.createElement('div'); gone.hidden = true;
     N.fill(inPage, 'AA', 'list');
     N.fill(gone, 'aa', 'list');
@@ -250,6 +252,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     await N.load();
     await tick();
     assert.strictEqual(inPage.hidden, false);
+    assert.strictEqual(reopened.children[0].open, true, 'a late badge answer restores the open fold');
     assert.strictEqual(all(inPage, n => n.className === 'node-badges-item').length, 2);
     assert.strictEqual(gone.hidden, true, 'a slot that left the page stays untouched');
     // Once loaded, a new slot (a card built off the document) fills at once.
@@ -267,12 +270,105 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.strictEqual(none.children.length, 0);
   });
 
+  // #1834: the Badges page (Tools › Fun) tells off, failed and empty apart,
+  // offers "Try again", shows the rules of the answer and names the kinds.
+  await t('#1834 state: idle, ok, failed, off (client config or 404)', async () => {
+    const N = load(() => ok({ rules: { minCutOff: 3 }, nodes: [] }));
+    assert.strictEqual(N.state(), 'idle');
+    assert.strictEqual(N.rules(), null);
+    await N.load();
+    assert.strictEqual(N.state(), 'ok');
+    assert.strictEqual(N.rules().minCutOff, 3, 'the rules of the answer are kept');
+    const down = load(() => Promise.reject(new Error('net')));
+    await down.load();
+    assert.strictEqual(down.state(), 'failed');
+    await down.load();
+    assert.strictEqual(down.state(), 'failed', 'still failed inside the retry minute');
+    const gone = load(() => Promise.resolve({ ok: false, status: 404 }));
+    await gone.load();
+    assert.strictEqual(gone.state(), 'off', 'the server says DAGI or the badges are off');
+    const err = load(() => Promise.resolve({ ok: false, status: 500 }));
+    await err.load();
+    assert.strictEqual(err.state(), 'failed');
+    const cfgOff = load(() => ok({ nodes: [] }), { MC_NODE_BADGES: false });
+    await cfgOff.load();
+    assert.strictEqual(cfgOff.state(), 'off');
+  });
+
+  await t('#1834 retry: "Try again" asks at once, inside the retry minute', async () => {
+    let calls = 0, fail = true;
+    const N = load(() => { calls++; return fail ? Promise.reject(new Error('net')) : ok({ nodes: [{ pubkey: 'aa', badges: [links] }] }); });
+    N.setClock(() => 5000);
+    await N.load();
+    assert.strictEqual(calls, 1);
+    fail = false;
+    const m = await N.retry();
+    assert.strictEqual(calls, 2, 'asked again although the minute has not passed');
+    assert.strictEqual(m.get('aa')[0].kind, 'links');
+    assert.strictEqual(N.state(), 'ok');
+    await N.retry();
+    assert.strictEqual(calls, 2, 'a fresh answer is not asked for again');
+  });
+
+  await t('#1834 the kinds and their shown names ("Key relay" is busiest)', () => {
+    assert.deepStrictEqual(Array.from(B.KINDS), ['links', 'hub', 'busiest', 'depends']);
+    assert.deepStrictEqual(Object.assign({}, B.NAMES), { links: 'Links', hub: 'Main hub', busiest: 'Key relay', depends: 'Depend on it' });
+  });
+
+  await t('#1834 short: one line with only the number behind the badge', () => {
+    assert.strictEqual(B.short(links), 'Carries 95% of the traffic between them');
+    const two = Object.assign({}, links, { also: [{ area: NJ, other: MJ, share: 0.4, packets: 300 }] });
+    assert.strictEqual(B.short(two), 'Carries 95% of the traffic between them (+1 more pair)');
+    assert.strictEqual(B.short(Object.assign({}, two, { also: [two.also[0], two.also[0]] })), 'Carries 95% of the traffic between them (+2 more pairs)');
+    assert.strictEqual(B.short({ kind: 'hub', score: 0.207 }), 'Bridge score 20.7%');
+    assert.strictEqual(B.short({ kind: 'busiest', passedOn: 2976 }), '2,976 packets passed on by others in 24 hours');
+    assert.strictEqual(B.short({ kind: 'depends', cutOff: 4 }), '4 repeaters depend on it');
+    assert.strictEqual(B.short({ kind: 'depends', cutOff: 1 }), '1 repeater depends on it');
+    assert.strictEqual(B.short({ kind: 'nope' }), '');
+    assert.strictEqual(B.short(null), '');
+  });
+
+  await t('#1834 whyEl and kindIcon are shared: the Why? fold holds the existing sentences and Areas links', () => {
+    const doc = fakeDoc();
+    const ul = B.whyEl(doc, [links, depends]);
+    assert.strictEqual(all(ul, n => n.className === 'node-badge-why').map(n => n.textContent).join('|'), B.sentence(links) + '|' + B.sentence(depends));
+    assert.strictEqual(all(ul, n => n.tagName === 'A').length, 2, 'one Areas link per badge with an area');
+    const svg = B.kindIcon(doc, 'hub');
+    assert.strictEqual(svg.children[0].getAttribute('href'), '/icons/phosphor-sprite.svg#ph-share-network');
+    assert.strictEqual(B.kindIcon(doc, 'nope'), null);
+  });
+
+  await t('#1834 rule: how a repeater gets each badge, with the limits and the period of the answer', () => {
+    const R = { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinPassedOn: 50, leadPercent: 10, leadPasses: 2, hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3 };
+    const l = B.rule('links', R, 168);
+    assert.match(l, /most packets between two regions or two landsdele/);
+    assert.match(l, /at least 100 packets crossed in the last 7 days/);
+    assert.match(B.rule('links', R, 0), /in all the traffic the server holds/);
+    assert.match(B.rule('links', R, null), /at least 100 packets crossed\./, 'no links badge: no period claimed');
+    const h = B.rule('hub', R);
+    assert.match(h, /highest bridge score in its kommune/);
+    assert.match(h, /at least 5% and 1\.5 times/);
+    assert.match(h, /below 4% or 1\.3 times/);
+    assert.match(h, /at least 3 active repeaters/);
+    const k = B.rule('busiest', R);
+    assert.match(k, /in the last 24 hours/);
+    assert.match(k, /at least 50/);
+    assert.match(k, /10% ahead on 2 area passes in a row/);
+    const d = B.rule('depends', R);
+    assert.match(d, /at least 3 repeaters off the main network/);
+    assert.match(d, /not a prize/);
+    assert.match(d, /second path/);
+    assert.strictEqual(B.rule('hub', null), '');
+    assert.strictEqual(B.rule('nope', R), '');
+  });
+
   await t('wired in: node page (page, side pane, slide-over) and My Mesh, the load at route entry', () => {
     const nodes = fs.readFileSync(path.join(__dirname, 'public/nodes.js'), 'utf8');
     assert.strictEqual((nodes.match(/data-node-badges hidden/g) || []).length, 3);
     assert.strictEqual((nodes.match(/fillRepeaterBadges\(body, n\)/g) || []).length, 1, 'the full page');
     // The slide-over and the side pane are narrow on a wide screen too: they always fold.
-    assert.strictEqual((nodes.match(/fillRepeaterBadges\((body|panel), n, true\)/g) || []).length, 2, 'slide-over and side pane');
+    assert.strictEqual((nodes.match(/fillRepeaterBadges\(body, n, true\)/g) || []).length, 1, 'slide-over');
+    assert.strictEqual((nodes.match(/fillRepeaterBadges\(panel, n, true, badgesOpen\)/g) || []).length, 1, 'side pane');
     assert.match(nodes, /matchMedia\('\(max-width: 767px\)'\)/);
     assert.match(nodes, /narrow \? 'fold' : 'list'/);
     const init = nodes.slice(nodes.indexOf('function init(app, routeParam)'), nodes.indexOf('function init(app, routeParam)') + 1200);
