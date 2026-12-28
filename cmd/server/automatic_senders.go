@@ -191,15 +191,10 @@ func asRecordOf(tx *StoreTx, obs *StoreObs, fx *asTxFacts) (asRecord, bool) {
 			return asRecord{}, false
 		}
 	}
-	r := asRecord{fx: fx, obsID: obs.ID, ts: t.UnixNano(), firstTs: t.UnixNano(), route: anomaly.RouteClassUnknown}
-	if first := tx.Observations[0]; first != obs {
-		if ft, ok := first.ParsedTime(); ok {
-			r.firstTs = ft.UnixNano()
-		}
-	}
 	if fx.first == 0 {
-		fx.first = r.firstTs
+		fx.first = t.UnixNano()
 	}
+	r := asRecord{fx: fx, obsID: obs.ID, ts: t.UnixNano(), firstTs: fx.first, route: anomaly.RouteClassUnknown}
 	if rt, ok := observationRouteType(obs, tx); ok {
 		r.route = asRouteClass(rt)
 	}
@@ -224,6 +219,28 @@ func asRouteClass(rt int) anomaly.RouteClass {
 	return anomaly.RouteClassUnknown
 }
 
+// asFirstObsTime is the time of the transmission's first stored observation,
+// the one with the lowest ID, or 0. tx.Observations is in stored order only
+// for what came in live: every load from the database lists a transmission's
+// observations newest first (ORDER BY o.timestamp DESC), so its first element
+// is then the last hearing, up to a minute late.
+func asFirstObsTime(tx *StoreTx) int64 {
+	var first *StoreObs
+	for _, o := range tx.Observations {
+		if first == nil || o.ID < first.ID {
+			first = o
+		}
+	}
+	if first == nil {
+		return 0
+	}
+	t, ok := first.ParsedTime()
+	if !ok {
+		return 0
+	}
+	return t.UnixNano()
+}
+
 // asFactsOf reads a GRP_TXT transmission's channel byte and payload size
 // from its frame (firmware Mesh.cpp: payload[0] is the channel hash), and
 // the channel name and sender from its decoded message when it was
@@ -233,7 +250,7 @@ func asFactsOf(tx *StoreTx) (*asTxFacts, bool) {
 	if !ok {
 		return nil, false
 	}
-	fx := &asTxFacts{hash: tx.Hash, channel: ch, frameLen: uint16(min(len(tx.RawHex)/2, 0xffff))}
+	fx := &asTxFacts{hash: tx.Hash, channel: ch, first: asFirstObsTime(tx), frameLen: uint16(min(len(tx.RawHex)/2, 0xffff))}
 	if payload >= 0 && payload <= anomaly.MaxPayloadBytes {
 		fx.payload, fx.payloadKnown = uint8(payload), true
 	}
