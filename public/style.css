@@ -10091,12 +10091,46 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .as-table tr.as-row { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin-top: 8px; background: var(--card-bg); }
   .as-table tr.as-row td { border: 0; padding: 2px 0; text-align: left; }
   .as-table tr.as-row td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--text-muted); }
-  .as-table tr.as-row .as-channel { font-weight: 600; }
+  .as-table tr.as-row .as-sender { font-weight: 600; }
+  .as-table tr.as-row td.as-na { display: none; }
   .as-table .as-num { white-space: normal; }
   .as-sub { display: inline; margin-left: 4px; }
   .as-table tr.as-detail td { border: 1px solid var(--border); border-top: 0; border-radius: 0 0 8px 8px; padding: 8px; }
   .as-filter-btn, .as-toggle, .as-run-btn { min-height: 44px; }
   .as-toggle { width: 100%; }
+}
+/* #1804 M2 — KPI tiles, bar charts and the row detail. A series is told
+   apart by its fill and its legend words (solid vs outlined), never by
+   colour alone; the numbers are in an sr-only table. */
+.as-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.as-kpi { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); min-width: 0; }
+.as-kpi-value { font-size: 20px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.as-kpi-label { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.as-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.as-chart { margin: 0; min-width: 0; }
+.as-chart-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
+.as-legend { list-style: none; margin: 0 0 4px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-muted); }
+.as-legend li { display: flex; align-items: center; gap: 4px; }
+.as-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 2px; box-sizing: border-box; }
+.as-bars { display: flex; align-items: stretch; gap: 2px; height: 80px; border-bottom: 1px solid var(--border); }
+.as-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+.as-seg { width: 100%; box-sizing: border-box; }
+.as-fill-main { background: var(--accent); }
+.as-fill-rest { background: transparent; border: 1px dashed var(--text-muted); }
+.as-seg.as-fill-rest { border-bottom: 0; }
+.as-axis { display: flex; gap: 2px; font-size: 11px; color: var(--text-muted); }
+.as-tick { flex: 1 1 0; min-width: 0; overflow: visible; white-space: nowrap; }
+.as-chart-hist, .as-detail-body .as-chart { max-width: 480px; margin-bottom: 8px; }
+.as-detail-title { margin: 10px 0 4px; font-size: 13px; }
+.as-detail-title:first-child { margin-top: 0; }
+.as-channels { margin: 0 0 6px; padding-left: 18px; font-size: 13px; }
+.as-steady { margin-bottom: 6px; }
+.as-views[hidden], .as-states[hidden] { display: none; }
+@media (max-width: 640px) {
+  .as-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .as-charts { grid-template-columns: minmax(0, 1fr); }
+  .as-kpi-value { font-size: 18px; }
+  .as-how summary { min-height: 44px; }
 }
 /* /#1645 M2 */
 

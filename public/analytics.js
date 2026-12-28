@@ -626,9 +626,10 @@
     // #1548 — the Requests tab's table and its order
     // (public/analytics-requests.js URL_PARAMS).
     'requests': ['rtable', 'rsort'],
-    // #1645 M2 — the Automatic senders tab's selected run and filter
+    // #1645 M2 — the Automatic senders tab's selected run and filter;
+    // #1804 M2 — its list (view) and the sender row it opens (bot)
     // (public/analytics-automatic-senders.js URL_PARAMS).
-    'automatic-senders': ['as', 'asstate'],
+    'automatic-senders': ['as', 'asstate', 'view', 'bot'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
