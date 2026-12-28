@@ -181,7 +181,7 @@ test('What: airtime per packet is score / count / 1e9 seconds', () => {
 
 test('What: the channel message sentence carries the measured value', () => {
   const m = AA.whatModel(SHARE);
-  eq(m.sentence, 'One channel message costs about 49 s of airtime in all, over every repeater seen passing it on.');
+  eq(m.sentence, 'One channel message costs about 49 s of airtime in all, over every repeater counted for it.');
   const noChannel = AA.whatModel({ rows: SHARE.rows.filter(r => r.type !== 5 && r.type !== 6), total_count: 1, total_score: 1 });
   eq(noChannel.sentence, '', 'no sentence without channel messages');
 });
