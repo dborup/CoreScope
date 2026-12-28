@@ -101,7 +101,7 @@ The Overview tab shows the network at a glance.
 
   Adverts get a row per route: **ADVERT (flood)**, **ADVERT (zero-hop)**, and **ADVERT (mixed)** for an advert heard on both kinds of route. A plain **ADVERT** row holds adverts whose route is not known.
 
-  A type whose coloured dot sits far right of its grey dot uses more airtime than its packet count suggests. Airtime is the packet's LoRa time on air multiplied by the number of repeaters that forwarded it. It is computed with the LoRa preset named above the rows, so it cannot be compared with another mesh. Hover over a row for the exact numbers.
+  A type whose coloured dot sits far right of its grey dot uses more airtime than its packet count suggests. Airtime is the packet's LoRa time on air multiplied by the number of different repeaters we could identify in the paths the observers heard. For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not; a repeater whose short prefix fits several nodes counts only when its neighbours in the path show which node it is. The sender's own transmission is not counted. It is computed with the LoRa preset named above the rows, so it cannot be compared with another mesh. Hover over a row for the exact numbers.
 
 ## RF / Signal
 

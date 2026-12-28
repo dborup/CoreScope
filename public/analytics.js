@@ -856,6 +856,17 @@
   }
 
   // ===================== OVERVIEW =====================
+  // What the Relay Airtime Share score counts (#1768, #1849), in the words
+  // the Airtime tab of PR #1839 (#1805) uses for the same score: the
+  // repeaters the resolved paths name (cmd/server/relay_airtime_share.go
+  // distinctRelayCount reads the resolved-pubkey index), so a direct
+  // packet's hops still ahead count, and a hop prefix that fits several
+  // nodes counts only when the neighbour graph leaves one candidate next to
+  // its anchor (cmd/ingestor/path_resolver.go resolveHopWithContext).
+  const RELAY_AIRTIME_CAPTION = 'Score = LoRa Time-on-Air × the number of different repeaters we could identify in the paths the observers heard. ' +
+    'For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not; a repeater whose short prefix fits several nodes counts only when its neighbours in the path show which node it is. ' +
+    'The sender\'s own transmission is not counted. Not comparable across meshes — see preset caption below.';
+
   function renderOverview(el, d) {
     const rf = d.rfData, topo = d.topoData, ch = d.chanData, hs = d.hashData;
     el.innerHTML = `
@@ -943,7 +954,7 @@
       <div class="analytics-row">
         <div class="analytics-card flex-1">
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Relay Airtime Share</h3>
-          <p class="text-muted" style="margin-top:-4px;font-size:12px">Score = LoRa Time-on-Air × distinct repeaters that forwarded the packet (issue #1768). Counts relay re-transmissions; originator TX excluded. Not comparable across meshes — see preset caption below.</p>
+          <p class="text-muted" style="margin-top:-4px;font-size:12px">${esc(RELAY_AIRTIME_CAPTION)}</p>
           ${renderRelayAirtimeDumbbell(d.airtimeData)}
         </div>
       </div>
@@ -4114,6 +4125,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
   if (typeof window !== 'undefined') {
     window._analyticsDistHistogram = distHistogramSection;
     window._analyticsSparkSvg = sparkSvg;
+    window._analyticsRelayAirtimeCaption = RELAY_AIRTIME_CAPTION;
     window._analyticsAssignTableIds = assignAnalyticsTableIds;
     window._analyticsRenderScopesTab = renderScopesTab;
     window._analyticsWithQuery = withQuery;

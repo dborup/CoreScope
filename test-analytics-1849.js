@@ -5,6 +5,14 @@
  * as wide as its box at every width, 120 px high, its stroke not scaled.
  * The small Overview sparkline keeps its fixed 120 x 32 px.
  *
+ * Point 2: the Overview card's Relay Airtime Share caption and the user
+ * guide say what cmd/server/relay_airtime_share.go counts, in the words
+ * the Airtime tab of PR #1839 (#1805) uses: the repeaters identified in the
+ * heard paths and the ones still ahead on a known route. A repeater whose
+ * short prefix fits several nodes counts only when the neighbour graph
+ * picks one (cmd/ingestor/path_resolver.go resolveHopWithContext), so the
+ * text says that instead of "is not counted".
+ *
  * Drives the real sparkSvg from public/analytics.js in a vm context.
  */
 'use strict';
@@ -96,6 +104,42 @@ if (typeof spark === 'function') {
 test('the Distance tab asks for the fluid chart', () => {
   const src = fs.readFileSync('public/analytics.js', 'utf8');
   assert.match(src, /sparkSvg\(data\.distOverTime\.map\(d => d\.avg\), 'var\(--accent\)', 800, 120, true\)/);
+});
+
+// The words for the same score (Airtime tab, #1805), the prefix rule as
+// the ingestor's resolver applies it.
+const SAME_WORDS = [
+  'different repeaters we could identify in the paths the observers heard',
+  'For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not',
+  'a repeater whose short prefix fits several nodes counts only when its neighbours in the path show which node it is',
+  'The sender\'s own transmission is not counted',
+];
+const caption = ctx._analyticsRelayAirtimeCaption;
+
+test('the Relay Airtime Share caption is exposed for tests', () => {
+  assert.strictEqual(typeof caption, 'string');
+});
+
+test('the caption says what the score counts, in the Airtime tab\'s words', () => {
+  const c = String(caption);
+  for (const w of SAME_WORDS) assert.ok(c.toLowerCase().includes(w.toLowerCase()), 'missing: ' + w);
+  assert.ok(!/that forwarded the packet/.test(c), 'no "repeaters that forwarded the packet"');
+  assert.ok(!/fits several nodes is not counted/.test(c), 'an ambiguous prefix can count (resolveHopWithContext)');
+  assert.ok(c.includes('Not comparable across meshes'), 'keeps the preset caveat');
+});
+
+test('the Overview card shows the caption', () => {
+  const src = fs.readFileSync('public/analytics.js', 'utf8');
+  assert.ok(!src.includes('distinct repeaters that forwarded the packet'), 'the old text is gone from analytics.js');
+  assert.match(src, /Relay Airtime Share<\/h3>\s*<p class="text-muted"[^>]*>\$\{esc\(RELAY_AIRTIME_CAPTION\)\}<\/p>/);
+});
+
+test('the user guide says the same', () => {
+  const md = fs.readFileSync('docs/user-guide/analytics.md', 'utf8');
+  const overview = md.slice(md.indexOf('- **Relay Airtime Share:**'), md.indexOf('## RF / Signal'));
+  assert.ok(overview.length > 0, 'the Overview part of the guide');
+  for (const w of SAME_WORDS) assert.ok(overview.toLowerCase().includes(w.toLowerCase()), 'guide missing: ' + w);
+  assert.ok(!/repeaters that forwarded it/.test(md), 'no "repeaters that forwarded it"');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
