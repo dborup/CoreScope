@@ -1825,6 +1825,13 @@ img.brand-logo {
 @media (min-width: 641px) {
   .neighbors-full-page .table-fluid-wrap { overflow-x: visible; }
 }
+/* The Map column stays at the right edge of the scroll box, so the button is
+ * there without a sideways scroll. Opaque, in the row's own colour: the other
+ * columns pass under it. */
+.neighbor-sort-table .col-action { position: sticky; right: 0; box-shadow: inset 1px 0 0 var(--border); }
+.neighbor-sort-table td.col-action { background: var(--card-bg); }
+.neighbor-sort-table tbody tr:nth-child(even) td.col-action { background: var(--row-stripe); }
+.neighbor-sort-table tbody tr:hover td.col-action { background: var(--row-hover); }
 
 /* #633 M2: the observer page's Direct Neighbors section (was inline style=).
  * Existing variables only; the heading is the ?section=neighbors target. */

@@ -14,6 +14,7 @@
  * 375x560 (touch), 768x800, 1280x800 and 1900x1000, light and dark:
  *   1. every Map button lies wholly inside its cell and inside its card (or
  *      the card's sideways scroll box), and is at least 44 px wide and high;
+ *      without a sideways scroll: the column is sticky at the right edge;
  *   2. the button column's header has a name for screen readers;
  *   3. elementFromPoint at the centre of the first button is that button;
  *   4. a tap (click on desktop) on it opens the map with that neighbour's
@@ -179,6 +180,21 @@ async function viewChecks(browser, base, list, size, theme, view) {
       await page.waitForFunction(([s, n]) => document.querySelectorAll(s + ' .neighbor-show-map').length === n, [view.content, N_NEIGHBORS], { timeout: 10000 });
       await waitForArrivalScroll(page); // the deep link's own scroll to Neighbors
       assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), theme);
+      // Before any sideways scroll: the whole button is inside the box, on
+      // an opaque cell, so the columns passing under it do not show.
+      const still = await page.evaluate((sel) => {
+        const wrap = document.querySelector(sel + ' .table-fluid-wrap');
+        const w = wrap.getBoundingClientRect();
+        const out = [];
+        wrap.querySelectorAll('.neighbor-show-map').forEach((b) => {
+          const r = b.getBoundingClientRect();
+          const bg = getComputedStyle(b.closest('td')).backgroundColor;
+          if (r.left < w.left - 1 || r.right > w.right + 1 || /^rgba\(.*, 0(\.\d+)?\)$/.test(bg)) out.push(Math.round(r.left) + '-' + Math.round(r.right) + ' in ' + Math.round(w.left) + '-' + Math.round(w.right) + ' ' + bg);
+        });
+        return { scrollLeft: wrap.scrollLeft, out };
+      }, view.content);
+      assert.equal(still.scrollLeft, 0);
+      assert.deepEqual(still.out.slice(0, 3), [], still.out.length + ' buttons need a sideways scroll');
       const m = await measure(page, view.content, view.scroller);
       assert.equal(m.n, N_NEIGHBORS);
       // Every problem is named, not only the first: each check has its own
@@ -291,15 +307,16 @@ async function coldWalk(browser, base, list) {
       }
       const wy = await page.$eval(wrapSel, (w) => { const r = w.getBoundingClientRect(); return Math.round(r.top + Math.min(r.height, 300) / 2); });
       assert(wy > 60 && wy < 500, 'the Neighbors table is not on screen: ' + wy);
-      // Swipe the table to the left until the first Map button is whole.
+      // The Map button is whole at once; a finger can still scroll the other
+      // columns into view under it.
       const first = '#fullNeighborsContent .neighbor-show-map';
       const whole = () => page.$eval(first, (b) => {
         const r = b.getBoundingClientRect();
         return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
       });
-      for (let i = 0; i < 6 && !(await whole()); i++) {
-        await fingerSwipe(cdp, { x: 320, y: wy }, { x: 60, y: wy }, 8);
-      }
+      assert(await whole(), 'the first Map button needs a sideways swipe');
+      await fingerSwipe(cdp, { x: 260, y: wy }, { x: 60, y: wy }, 8);
+      assert(await whole(), 'the first Map button left the screen after a sideways swipe');
       const sc = await page.evaluate((w) => ({
         wrap: document.querySelector(w).parentElement.scrollLeft,
         body: document.getElementById('nodeFullBody').scrollLeft,
