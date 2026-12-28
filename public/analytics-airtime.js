@@ -16,8 +16,8 @@
  *           with the most seen airtime in their busiest hour.
  *
  * No airtime is computed here: every figure is the server's (one formula,
- * relay_airtime_share.go). All of them are lower bounds, and the wording
- * stays neutral: a busy repeater serves others.
+ * relay_airtime_share.go). Who and Where are lower bounds, What shows
+ * shares and averages that can err either way, and the wording stays neutral: a busy repeater serves others.
  *
  * The DOM is built with createElement + textContent; no server value goes
  * into markup. Colours are CSS variables (style.css .air-an-*).
@@ -120,7 +120,7 @@
       groups: groups,
       totalCount: num(d.total_count),
       preset: presetText(d.preset),
-      sentence: perChannel == null ? '' : 'One channel message costs about ' + secondsText(perChannel) + ' of airtime in all, over every repeater seen passing it on.',
+      sentence: perChannel == null ? '' : 'One channel message costs about ' + secondsText(perChannel) + ' of airtime in all, over every repeater counted for it.',
     };
   }
 
@@ -260,9 +260,9 @@
     if (m.sentence) body.appendChild(h('p', 'air-an-sentence', m.sentence));
     var det = h('details', 'air-an-how');
     det.appendChild(h('summary', null, 'How it is counted'));
-    det.appendChild(h('p', null, 'Each distinct packet counts once. Its airtime is the LoRa time on air of its bytes, times the number of repeaters the observers saw passing it on. The sender\'s own transmission is not counted, so a message that reaches its receiver without a repeater counts zero.' +
+    det.appendChild(h('p', null, 'Each distinct packet counts once. Its airtime is the LoRa time on air of its bytes, times the number of repeaters in the paths the observers heard. For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not. The sender\'s own transmission is not counted, so a message that reaches its receiver without a repeater counts zero.' +
       (m.preset ? ' Assumed radio preset: ' + m.preset + '.' : '')));
-    det.appendChild(h('p', null, 'Airtime per packet is the airtime of the group divided by its packets: what one packet costs on average, over every repeater seen passing it on.'));
+    det.appendChild(h('p', null, 'Airtime per packet is the airtime of the group divided by its packets: what one packet costs on average, over every repeater counted for it.'));
     var ul = h('ul', 'air-an-members');
     m.groups.forEach(function (g) {
       var li = h('li');
@@ -423,7 +423,7 @@
     wrap.appendChild(h('h3', 'air-an-title', 'Airtime'));
     var intro = h('div', 'air-an-intro');
     intro.appendChild(h('p', null, 'What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others.'));
-    intro.appendChild(h('p', null, 'Every figure here is a lower bound: only what the observers hear is counted. The first part leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.'));
+    intro.appendChild(h('p', null, 'The airtime under Who and Where is a lower bound: only what the observers hear is counted. The first part shows shares and averages, which can be too high or too low. It leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.'));
     wrap.appendChild(intro);
     var sections = {};
     [['what', 'What uses the airtime'], ['who', 'Who: requests over the mesh'], ['where', 'Where: the busiest repeaters']].forEach(function (s) {

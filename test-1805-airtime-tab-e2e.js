@@ -125,12 +125,12 @@ const SOURCES = {
         assert.match(await page.evaluate(() => location.hash), /tab=airtime/);
         const root = page.locator('.air-an');
         const text = flat(await root.innerText());
-        for (const t of ['lower bound', 'leaves out the sender\'s own transmission', 'under Who includes it', 'not a fault', 'serves others',
+        for (const t of ['under Who and Where is a lower bound', 'can be too high or too low', 'leaves out the sender\'s own transmission', 'under Who includes it', 'not a fault', 'serves others',
           'Channel messages', 'Requests and answers', 'Adverts that spread', 'Private messages', 'Paths',
           'Time span: every packet the server holds in memory', 'filters do not apply to this part',
           'Time span: the last 7 days', 'network-wide',
           'Time span: the last 24 hours', 'filters apply; the time window above does not',
-          'One channel message costs about', 'of airtime in all, over every repeater seen passing it on',
+          'One channel message costs about', 'of airtime in all, over every repeater counted for it',
           'The 10 senders with the most requests, of 14 sender prefixes.', hostileName, longName, 'Hidden sender', 'Hill top']) {
           assert(text.includes(t), 'missing ' + t);
         }
@@ -171,7 +171,7 @@ const SOURCES = {
           await page.locator('.air-an-how summary').click();
         }
         const how = flat(await root.locator('.air-an-how').innerText());
-        for (const t of ['GRP_TXT and GRP_DATA', 'REQ, ANON_REQ and RESPONSE', 'TXT_MSG', 'PATH', 'Assumed radio preset']) assert(how.includes(t), 'How it is counted: ' + t);
+        for (const t of ['in the paths the observers heard', 'still ahead in its path count too, seen or not', 'GRP_TXT and GRP_DATA', 'REQ, ANON_REQ and RESPONSE', 'TXT_MSG', 'PATH', 'Assumed radio preset']) assert(how.includes(t), 'How it is counted: ' + t);
         if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1805-${width}x${height}-${theme}.png`), fullPage: true });
         assert.equal(calls.what.length, 1, 'what: ' + calls.what.join(', '));
         assert.equal(calls.who.length, 1, 'who: ' + calls.who.join(', '));
