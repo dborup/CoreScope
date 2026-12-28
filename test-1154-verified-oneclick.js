@@ -987,6 +987,60 @@ test('#1864 a drop during `get name` (the line throws): "nothing changed", no co
   assert.match(O.outcomeText(r), /Nothing changed on the node/);
 });
 
+// A drop between `set name <code>` going out and its reply: the node may
+// carry the code, so the page must never say "Nothing changed on the node"
+// (review finding 1 on PR #1868). Both are red without `!cx.changed &&` in
+// runVerifiedLink.
+function assertDroppedMidRename(r, after, storage) {
+  assert.doesNotMatch(O.outcomeText(r), /Nothing changed/);
+  assert.deepStrictEqual([r.outcome, r.restored, r.dropped], ['error', false, true]);
+  assert.deepStrictEqual(plain(r.restoreLines), RESTORE);
+  assert.strictEqual(r.originalName, 'Hilltop');
+  assert.strictEqual(r.tempName, 'Hilltop ' + CODE);
+  assert.deepStrictEqual(after, [], 'no restore line and no logout on the dropped link');
+  assert.strictEqual(records(storage)[0].originalName, 'Hilltop', 'the record stays');
+  assert.match(O.outcomeText(r), /^The connection to your companion was lost/);
+  assert.match(O.outcomeText(r), /The name still has to be restored/);
+}
+
+test('#1864 a drop during `set name <code>` (the line throws): the name still has to be restored, never "nothing changed"', async () => {
+  const s = setup({ node: { on: (t) => { if (t === 'set name Hilltop ' + CODE) { s.link.down = true; return { throw: new Error('NetworkError') }; } return null; } } });
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual(lines(s), ['get name', 'set name Hilltop ' + CODE]);
+  assert.ok(s.steps.indexOf('restore:failed') >= 0);
+  assertDroppedMidRename(r, s.link.after, s.storage);
+});
+
+test('#1864 a drop after `set name <code>` went out, no reply (real NodeCli: its next read fails on the dead link): never "nothing changed"', async () => {
+  const clock = makeClock(T0), storage = fakeStorage(), adverts = [];
+  const link = { down: false, after: [], connected: () => !link.down };
+  const comp = frameCompanion(clock, (text) => {
+    if (text === 'get name') return { reply: '> Hilltop' };
+    // The companion took the line (RESP_CODE_SENT), then the link drops:
+    // the node's reply never reaches the browser.
+    clock.setTimeout(() => { link.down = true; }, 200);
+    return null;
+  });
+  const transport = {
+    onFrame: comp.transport.onFrame,
+    send(raw) {
+      if (link.down) { link.after.push('frame ' + raw[0]); return Promise.reject(new Error('NetworkError: The device has been lost.')); }
+      return comp.transport.send(raw);
+    },
+  };
+  const cli = K.createChannel({ transport, pubkey: NODE, clock });
+  const drops = [];
+  const r = await clock.run(O.runVerifiedLink({ session: fakeSession(clock, {}, link), cli, api: fakeApi(clock, { adverts }, {}), clock, storage, link,
+    node: { pubkey: NODE, role: 'repeater' }, password: PW, onDrop: (info) => drops.push(plain(info)) }));
+  cli.dispose();
+  assert.deepStrictEqual(comp.state.cli, ['get name', 'set name Hilltop ' + CODE], 'one code line, no reply');
+  assert.deepStrictEqual(drops, [{ originalName: 'Hilltop', restoreLines: RESTORE, tempName: 'Hilltop ' + CODE }], 'the recovery is shown at once');
+  // NodeCli's own read for the reply (frame 10) is the one thing that met
+  // the dead link: no restore line, no advert, no logout.
+  assert.deepStrictEqual(link.after, ['frame 10']);
+  assertDroppedMidRename(r, [], storage);
+});
+
 test('#1864 a drop during the wait: the recovery is reported at once, MeshView is still asked, the proof is said, nothing is sent after', async () => {
   const s = dropInWait({ api: { hearMs: 60000 } }, 10000);
   const r = await s.clock.run(O.runVerifiedLink(s.deps));
