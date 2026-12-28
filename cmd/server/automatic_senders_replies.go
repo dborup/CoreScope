@@ -42,9 +42,9 @@ import (
 // 8 command tokens), up to limits.maxAskers asker hashes (never names) and
 // up to 20 sample hashes. Per channel (at most limits.maxChannels): a ring
 // of the last limits.maxCommandsPerChannel possible commands and per-day
-// message counts. A sender is keyed by its exact name: group messages carry
-// no sender key, so a renamed sender is a new row and two nodes with one
-// name are one.
+// message counts; overwriting one still within maxDelay is a cut. A sender
+// is keyed by its exact name: group messages carry no sender key, so a
+// renamed sender is a new row and two nodes with one name are one.
 //
 // Days are UTC days; the window is the windowDays days that end with the
 // day of the arrival clock (today included). Hours of day are UTC.
@@ -466,7 +466,9 @@ func (t *rbTracker) apply(m rbMsg) {
 		}
 	}
 	if generic || t.cfg.AddressedByName && rbNormLen(low[:n]) >= rbByNameMin {
-		ch.push(rbCmd{t: ts, asker: asker, low: low, n: uint8(n), generic: generic})
+		if ch.push(rbCmd{t: ts, asker: asker, low: low, n: uint8(n), generic: generic}, t.maxDelay) {
+			t.cuts++
+		}
 	}
 }
 
@@ -528,13 +530,18 @@ func (c *rbChan) count(t *rbTracker, d int32) {
 	c.msgs[i] = sat32(c.msgs[i])
 }
 
-func (c *rbChan) push(x rbCmd) {
+// push puts a possible command into the ring. It reports whether a full
+// ring overwrote one that an answer at x's time or later could still match
+// (at most maxDelay older than x): that is evidence cut by the limit.
+func (c *rbChan) push(x rbCmd, maxDelay int64) bool {
 	if len(c.ring) < cap(c.ring) {
 		c.ring = append(c.ring, x)
-		return
+		return false
 	}
+	old := c.ring[c.head].t
 	c.ring[c.head] = x
 	c.head = (c.head + 1) % len(c.ring)
+	return x.t-old <= maxDelay
 }
 
 // match returns the newest command in the ring that another sender sent at

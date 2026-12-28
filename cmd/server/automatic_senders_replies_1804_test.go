@@ -150,7 +150,7 @@ func TestReplyBotsCommandDetection1804(t *testing.T) {
 	ch := &rbChan{ring: make([]rbCmd, 0, 4)}
 	var low [rbWordMax]byte
 	n := rbLower(&low, "HARBOURbot,")
-	ch.push(rbCmd{t: 100, asker: rbHash("Asker"), low: low, n: uint8(n)})
+	ch.push(rbCmd{t: 100, asker: rbHash("Asker"), low: low, n: uint8(n)}, int64(time.Minute))
 	if ch.match(110, rbHash("HARBOUR BOT"), rbNorm("HARBOUR BOT"), int64(time.Minute), true) == nil {
 		t.Fatal("a first word that starts the answering sender's name must address it")
 	}
@@ -195,18 +195,51 @@ func TestReplyBotsListsSenderThatAnswersCommands1804(t *testing.T) {
 	}
 }
 
-// A command is not an answer: people sending /ping right after other
-// people's /ping are not listed.
+// rbCounts is what the tracker counted for one sender over the window:
+// messages and answers (0, 0 for a sender it does not hold).
+func rbCounts(h *asHarness, name string) (msgs, answers int) {
+	tr := h.w.replies
+	if s := tr.senders[name]; s != nil {
+		return s.window(tr, tr.day)
+	}
+	return 0, 0
+}
+
+// A command is never an answer: people sending /ping right after other
+// people's /ping are not listed and have no answers counted. Every pinger
+// follows each of the four others (steps 1 to 4 through the five, three
+// times), so the asker limit alone would not keep them out.
 func TestReplyBotsCommandIsNotAnAnswer1804(t *testing.T) {
 	h := newASHarness(t, nil)
 	askers := rbAskers("Pinger", 5)
 	var msgs []rbSay
+	follows := map[string]map[string]bool{}
+	prev := ""
 	for i := 0; i < 60; i++ {
-		msgs = append(msgs, rbSay{asAt(time.Duration(i) * 20 * time.Second), rbCh, rbChName, askers[i%5], "/ping"})
+		step, j := 1+(i/5)%4, i%5
+		p := askers[j*step%5]
+		if prev != "" && prev != p {
+			if follows[p] == nil {
+				follows[p] = map[string]bool{}
+			}
+			follows[p][prev] = true
+		}
+		prev = p
+		msgs = append(msgs, rbSay{asAt(time.Duration(i) * 20 * time.Second), rbCh, rbChName, p, "/ping"})
+	}
+	for _, p := range askers {
+		if len(follows[p]) != 4 {
+			t.Fatalf("fixture: %s follows %d others, want 4", p, len(follows[p]))
+		}
 	}
 	h.talk(asAt(2*time.Hour), msgs)
 	if got := rbListed(t, h.snap()); len(got) != 0 {
 		t.Fatalf("commands counted as answers: %v", got)
+	}
+	for _, p := range askers {
+		if m, a := rbCounts(h, p); m != 12 || a != 0 {
+			t.Fatalf("%s: %d messages, %d answers; want 12, 0", p, m, a)
+		}
 	}
 }
 
@@ -252,6 +285,124 @@ func TestReplyBotsAnswerMatchedToCommandNotPrevious1804(t *testing.T) {
 	// both post every 10 min, so they have rows as steady senders
 	if a := rows["Echo-Slow"].Answers; a != nil {
 		t.Fatalf("answers after maxDelay are not answers: %+v", a)
+	}
+}
+
+// rbLimitCase: one sender, Echo-X, sends msgs messages on one channel, 10
+// minutes apart. The first answers of them come delay after a /ping from
+// Asker-(i mod askers); the rest stand alone.
+func rbLimitCase(msgs, answers, askers int, delay time.Duration) []rbSay {
+	ask := rbAskers("Asker", askers)
+	var out []rbSay
+	for i := 0; i < msgs; i++ {
+		at := asAt(time.Duration(i) * 10 * time.Minute)
+		if i < answers {
+			out = append(out, rbSay{at, rbCh, rbChName, ask[i%askers], "/ping"}, rbSay{at.Add(delay), rbCh, rbChName, "Echo-X", "pong"})
+			continue
+		}
+		out = append(out, rbSay{at, rbCh, rbChName, "Echo-X", "all quiet here"})
+	}
+	return out
+}
+
+// Both sides of every limit of the rule (defaults: 10 messages, share 0.5,
+// 4 askers, 60 s): exactly at a limit is listed, one step under is not.
+func TestReplyBotsRuleLimitsBothSides1804(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		msgs, answers, askers int
+		delay                 time.Duration
+		wantMsgs, wantAnswers int
+		listed                bool
+	}{
+		{"all limits exactly", 10, 5, 4, 10 * time.Second, 10, 5, true},
+		{"9 messages", 9, 5, 4, 10 * time.Second, 9, 5, false},
+		{"share 0.45", 20, 9, 4, 10 * time.Second, 20, 9, false},
+		{"share 0.4", 10, 4, 4, 10 * time.Second, 10, 4, false},
+		{"3 askers", 10, 5, 3, 10 * time.Second, 10, 5, false},
+		{"delay 60 s", 10, 5, 4, 60 * time.Second, 10, 5, true},
+		{"delay 61 s", 10, 5, 4, 61 * time.Second, 10, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newASHarness(t, nil)
+			h.talk(asAt(4*time.Hour), rbLimitCase(c.msgs, c.answers, c.askers, c.delay))
+			if m, a := rbCounts(h, "Echo-X"); m != c.wantMsgs || a != c.wantAnswers {
+				t.Fatalf("%d messages, %d answers; want %d, %d", m, a, c.wantMsgs, c.wantAnswers)
+			}
+			got := rbRows(t, h.snap())["Echo-X"].Answers
+			if c.listed != (got != nil) {
+				t.Fatalf("listed %v, want %v: %+v", got != nil, c.listed, got)
+			}
+			if c.listed && got.Askers != c.askers {
+				t.Fatalf("askers %d, want %d", got.Askers, c.askers)
+			}
+		})
+	}
+}
+
+// Two commands within maxDelay before an answer: it is timed from the
+// newer one (10 s, after /ping), not the older one (40 s, after /wx).
+func TestReplyBotsNewestCommandWins1804(t *testing.T) {
+	h := newASHarness(t, nil)
+	askers := rbAskers("Asker", 6)
+	var msgs []rbSay
+	for i := 0; i < 12; i++ {
+		at := asAt(time.Duration(i) * 10 * time.Minute)
+		msgs = append(msgs, rbSay{at, rbCh, rbChName, askers[i%6], "/wx"},
+			rbSay{at.Add(30 * time.Second), rbCh, rbChName, askers[(i+1)%6], "/ping"},
+			rbSay{at.Add(40 * time.Second), rbCh, rbChName, "Echo-N", "pong"})
+	}
+	h.talk(asAt(3*time.Hour), msgs)
+	a := rbRows(t, h.snap())["Echo-N"].Answers
+	if a == nil || a.Histogram[2] != 12 || len(a.Starts) != 1 || a.Starts[0] != (AutomaticSenderStart{"/ping", 12}) {
+		t.Fatalf("Echo-N must be timed from the newest command (/ping, 10 s, bucket 10-15 s): %+v", a)
+	}
+}
+
+// A sender never answers its own command. Echo-S answers /ping from three
+// askers and, every fourth round, its own /ping: only the nine answers to
+// others count, so it has 3 askers and stays out.
+func TestReplyBotsOwnCommandIsNotAnswered1804(t *testing.T) {
+	h := newASHarness(t, nil)
+	askers := rbAskers("Asker", 3)
+	var msgs []rbSay
+	for i := 0; i < 12; i++ {
+		at := asAt(time.Duration(i) * 10 * time.Minute)
+		from := "Echo-S"
+		if i%4 != 3 {
+			from = askers[i%4]
+		}
+		msgs = append(msgs, rbSay{at, rbCh, rbChName, from, "/ping"}, rbSay{at.Add(10 * time.Second), rbCh, rbChName, "Echo-S", "pong"})
+	}
+	h.talk(asAt(3*time.Hour), msgs)
+	if m, a := rbCounts(h, "Echo-S"); m != 15 || a != 9 {
+		t.Fatalf("%d messages, %d answers; want 15, 9 (its own commands answer nothing)", m, a)
+	}
+	if got := rbListed(t, h.snap()); len(got) != 0 {
+		t.Fatalf("listed %v: answers to its own commands made a fourth asker", got)
+	}
+}
+
+// A full command ring that overwrites a possible command an answer could
+// still match is a cut (coverageReduced); overwriting one older than
+// maxDelay is not.
+func TestReplyBotsRingOverwriteInsideMaxDelayIsCut1804(t *testing.T) {
+	for _, c := range []struct {
+		gap  time.Duration
+		cuts uint64
+	}{{10 * time.Second, 1}, {31 * time.Second, 0}} {
+		h := newASHarness(t, func(cfg *AutomaticSendersConfig) { cfg.Replies.Limits.MaxCommandsPerChannel = 2 })
+		var msgs []rbSay
+		for i := 0; i < 3; i++ {
+			msgs = append(msgs, rbSay{asAt(time.Duration(i) * c.gap), rbCh, rbChName, fmt.Sprintf("Asker-%d", i), "/ping"})
+		}
+		h.talk(asAt(time.Hour), msgs)
+		if got := h.w.replies.cuts; got != c.cuts {
+			t.Fatalf("gap %v: %d cuts, want %d", c.gap, got, c.cuts)
+		}
+		if got := h.snap().coverageReduced; got != (c.cuts > 0) {
+			t.Fatalf("gap %v: coverageReduced %v", c.gap, got)
+		}
 	}
 }
 

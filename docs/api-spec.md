@@ -4114,7 +4114,9 @@ still finds it.
   a restart. Per sender at most about 1.5 KB (`limits.maxSenders`, default
   5,000, least recently heard evicted first; evicting one with
   `minMessages` sets `coverageReduced`), per channel a ring of
-  `limits.maxCommandsPerChannel` possible commands (`limits.maxChannels`).
+  the last `limits.maxCommandsPerChannel` possible commands
+  (`limits.maxChannels`; overwriting one still within `maxDelay` sets
+  `coverageReduced`).
 
 ```jsonc
 {
