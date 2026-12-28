@@ -31,6 +31,8 @@ type AutomaticSendersConfig struct {
 	EventTime     anomaly.EventTime
 	Rule          AutomaticSendersRuleConfig
 	Limits        AutomaticSendersLimits
+	// Replies is replyBots (#1804, automatic_senders_replies.go).
+	Replies AutomaticSendersReplyConfig
 }
 
 // AutomaticSendersRuleConfig is the periodic rule. The defaults are the
@@ -87,6 +89,7 @@ func defaultAutomaticSendersConfig() AutomaticSendersConfig {
 		EventTime:       anomaly.EventTimeMedian,
 		Rule:            defaultAutomaticSendersRule(),
 		Limits:          defaultAutomaticSendersLimits(),
+		Replies:         defaultAutomaticSendersReplyConfig(),
 	}
 	c.excluded = []byte{hashtagChannelHash("#wardriving")}
 	return c
@@ -255,6 +258,37 @@ func readAutomaticSendersConfig(keys *configkey.Doc, logf func(string, ...interf
 		logf("[config] %s.rule and %s.limits do not form a valid detector (%v); using the defaults for both", name, name, err)
 		c.Rule, c.Limits = defaultAutomaticSendersRule(), defaultAutomaticSendersLimits()
 	}
+
+	// #1804: replyBots
+	rb := &c.Replies
+	if get(&on, func() bool { return true }, "replyBots", "enabled") {
+		rb.Enabled = on
+	}
+	getDur(&rb.MaxDelay, 5*time.Second, 10*time.Minute, "replyBots", "maxDelay")
+	getInt(&rb.MinMessages, 1, 100_000, "replyBots", "minMessages")
+	getFloat(&rb.MinCommandShare, 0, 1, "replyBots", "minCommandShare")
+	getInt(&rb.MinAskers, 1, 64, "replyBots", "minAskers")
+	var list []string
+	if get(&list, func() bool { return rbValidList(list, 16, 4) }, "replyBots", "commandPrefixes") {
+		rb.CommandPrefixes = rbLowerList(list)
+	}
+	list = nil
+	if get(&list, func() bool { return rbValidList(list, 256, rbWordMax) }, "replyBots", "commandWords") {
+		rb.CommandWords = rbLowerList(list)
+	}
+	var byName bool
+	if get(&byName, func() bool { return true }, "replyBots", "addressedByName") {
+		rb.AddressedByName = byName
+	}
+	getInt(&rb.Limits.MaxSenders, 1, 100_000, "replyBots", "limits", "maxSenders")
+	getInt(&rb.Limits.MaxCommandsPerChannel, 1, 256, "replyBots", "limits", "maxCommandsPerChannel")
+	getInt(&rb.Limits.MaxChannels, 1, 4096, "replyBots", "limits", "maxChannels")
+	getInt(&rb.Limits.MaxAskers, 1, 64, "replyBots", "limits", "maxAskers")
+	if rb.MinAskers > rb.Limits.MaxAskers {
+		logf("[config] %s.replyBots.minAskers (%d) is more than replyBots.limits.maxAskers (%d); using the defaults for both", name, rb.MinAskers, rb.Limits.MaxAskers)
+		d := defaultAutomaticSendersReplyConfig()
+		rb.MinAskers, rb.Limits.MaxAskers = d.MinAskers, d.Limits.MaxAskers
+	}
 	return &c
 }
 
@@ -326,4 +360,27 @@ func (c AutomaticSendersConfig) isExcluded(b byte) bool {
 		}
 	}
 	return false
+}
+
+// rbValidList: at most max entries, each 1..maxLen bytes without spaces.
+func rbValidList(l []string, max, maxLen int) bool {
+	if len(l) > max {
+		return false
+	}
+	for _, x := range l {
+		if x == "" || len(x) > maxLen || strings.ContainsAny(x, " \t\n\r") {
+			return false
+		}
+	}
+	return true
+}
+
+// rbLowerList lower-cases a list as the tracker compares first words.
+func rbLowerList(l []string) []string {
+	out := make([]string, 0, len(l))
+	for _, x := range l {
+		var buf [rbWordMax]byte
+		out = append(out, string(buf[:rbLower(&buf, x)]))
+	}
+	return out
 }

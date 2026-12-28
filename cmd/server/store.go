@@ -825,6 +825,10 @@ type PacketStore struct {
 	dagiHoldMu     sync.Mutex
 	dagiHolders    map[string]kommuneHold
 	dagiHoldSeeded bool
+	// dagiPassReadHook, when set, runs in computeDagiAreaStatsPass after
+	// the pass read the store and before it steps the holders. Test-only
+	// (#1855): it ends the startup load in the middle of a pass.
+	dagiPassReadHook func()
 	// #1780: whether RunStartupLoad began (startupLoaded), and the last
 	// bridge score map whose pass started after the startup load (the
 	// Main hub badge reads only that one).

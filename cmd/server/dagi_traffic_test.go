@@ -652,6 +652,48 @@ func TestAreaTrafficLoopRetriesUntilFirstBuild(t *testing.T) {
 	}
 }
 
+// #1855 (review of PR 1758, N1): a "not ready" try after the first build
+// still waits the full interval, not the retry. Mutant M11 (done =
+// last == areaTrafficBuilt, so the loop forgets the earlier build) retries
+// after the second try and fails here.
+func TestAreaTrafficLoopNotReadyAfterBuildWaitsInterval(t *testing.T) {
+	const interval = 40 * time.Millisecond
+	var mu sync.Mutex
+	var calls []time.Time
+	build := func() areaTrafficTry {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, time.Now())
+		if len(calls) == 1 {
+			return areaTrafficBuilt
+		}
+		return areaTrafficNotReady // the snapshot or the resolver dropped out
+	}
+	stop := make(chan struct{})
+	go runAreaTrafficLoop(build, interval, time.Millisecond, nil, stop)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		n := len(calls)
+		mu.Unlock()
+		if n >= 4 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	close(stop)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) < 4 {
+		t.Fatalf("builds = %d in 10 s, want at least 4", len(calls))
+	}
+	for i := 1; i < 4; i++ {
+		if gap := calls[i].Sub(calls[i-1]); gap < interval {
+			t.Errorf("try %d came %v after the one before, want the interval %v (no retry after the first build)", i+1, gap, interval)
+		}
+	}
+}
+
 // A walk that panicked is not tried again every retry (it would log the
 // same stack every 10 s for as long as the process runs, review F8): the
 // loop waits the interval, also before the first walk ran.

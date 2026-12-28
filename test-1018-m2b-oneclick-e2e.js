@@ -434,7 +434,7 @@ function accountBody(rec) {
     await step('375x560: without Bluetooth and Serial, one line and the manual flow', async () => {
       await openLinks(page);
       const sec = page.locator('[data-testid="account-oneclick"]');
-      assert(/needs Chrome, Edge or Brave with Bluetooth or USB/.test(await sec.textContent()), 'note: ' + await sec.textContent());
+      assert(/needs Chrome, Edge or Brave on a computer or an Android phone, with Bluetooth or USB\. In Safari, Firefox and on iPhone, use the steps below/.test(await sec.textContent()), 'note: ' + await sec.textContent());
       assert(await page.locator('[data-testid="account-oneclick"] button[data-kind]').count() === 0, 'no start button');
       assert(await page.locator('[data-testid="account-link-get-code"]').count() === 1, 'the manual flow');
     });

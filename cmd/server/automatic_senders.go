@@ -87,6 +87,13 @@ type asTxFacts struct {
 	decrypted    bool   // decoded type CHAN: a message decrypted with this site's key
 	chanName     string // set only when decrypted
 	sender       string // set only when decrypted
+	// #1804: the time of the transmission's first stored observation, the
+	// frame length (airtime), and the body's first word (a substring of the
+	// decoded text, at most rbWordMax bytes) with its word count (up to 5)
+	first    int64
+	frameLen uint16
+	word     string
+	words    uint8
 }
 
 // asRecord is one queued observation (40 bytes plus the shared facts).
@@ -135,9 +142,10 @@ func newAutomaticSenders(cfg *Config) *automaticSenders {
 	if !c.Enabled {
 		return nil
 	}
+	c.Replies.preset = resolveLoRaPresetConfig(cfg, nil)
 	a := &automaticSenders{cfg: c, now: time.Now, tick: asTickInterval, wake: make(chan struct{}, 1),
 		stop: make(chan struct{}), done: make(chan struct{})}
-	a.snap.Store(&asSnapshot{warmingUp: true, rule: c.ruleView()})
+	a.snap.Store(&asSnapshot{warmingUp: true, rule: c.ruleView(), replyRule: c.replyRuleView()})
 	return a
 }
 
@@ -189,6 +197,9 @@ func asRecordOf(tx *StoreTx, obs *StoreObs, fx *asTxFacts) (asRecord, bool) {
 			r.firstTs = ft.UnixNano()
 		}
 	}
+	if fx.first == 0 {
+		fx.first = r.firstTs
+	}
 	if rt, ok := observationRouteType(obs, tx); ok {
 		r.route = asRouteClass(rt)
 	}
@@ -222,7 +233,7 @@ func asFactsOf(tx *StoreTx) (*asTxFacts, bool) {
 	if !ok {
 		return nil, false
 	}
-	fx := &asTxFacts{hash: tx.Hash, channel: ch}
+	fx := &asTxFacts{hash: tx.Hash, channel: ch, frameLen: uint16(min(len(tx.RawHex)/2, 0xffff))}
 	if payload >= 0 && payload <= anomaly.MaxPayloadBytes {
 		fx.payload, fx.payloadKnown = uint8(payload), true
 	}
@@ -231,6 +242,8 @@ func asFactsOf(tx *StoreTx) (*asTxFacts, bool) {
 			fx.decrypted = true
 			fx.chanName, _ = d["channel"].(string)
 			fx.sender, _ = d["sender"].(string)
+			text, _ := d["text"].(string)
+			fx.word, fx.words = asFirstWord(text, fx.sender)
 		}
 	}
 	return fx, true
@@ -451,6 +464,7 @@ type asEntry struct {
 	// has the most, leadN; only one with strictly more replaces it, so a tie
 	// never flips it.
 	origin     bool
+	originName string // the sender name of a sender key (#1804: its row)
 	hops       map[asHop]int
 	leadN      int
 	period     time.Duration
@@ -577,6 +591,9 @@ type asWorker struct {
 	// until the clock reaches it (release)
 	hold       asHoldHeap
 	holdForced uint64
+	// replies tracks senders that answer commands (#1804); nil when
+	// replyBots is off
+	replies *rbTracker
 }
 
 func newASWorker(cfg AutomaticSendersConfig, now func() time.Time) (*asWorker, error) {
@@ -588,8 +605,12 @@ func newASWorker(cfg AutomaticSendersConfig, now func() time.Time) (*asWorker, e
 	if err != nil {
 		return nil, err
 	}
-	return &asWorker{cfg: cfg, now: now, norm: n, det: d, facts: make(map[anomaly.TxID]*asTxFacts),
-		entries: make(map[string]*asEntry), byKey: make(map[string]*asEntry), warm: true}, nil
+	w := &asWorker{cfg: cfg, now: now, norm: n, det: d, facts: make(map[anomaly.TxID]*asTxFacts),
+		entries: make(map[string]*asEntry), byKey: make(map[string]*asEntry), warm: true}
+	if cfg.Replies.Enabled {
+		w.replies = newRBTracker(cfg)
+	}
+	return w, nil
 }
 
 // feedAll feeds records in row-ID order, then applies what the detector
@@ -698,6 +719,14 @@ func (w *asWorker) release() {
 }
 
 func (w *asWorker) detect(e anomaly.Event, fx *asTxFacts) {
+	// The reply tracker's hold releases as the clock moves: a rebuild
+	// feeds every stored row in one call (#1804).
+	if w.replies != nil && fx != nil {
+		over := w.replies.push(fx)
+		if w.replies.release(w.clock) || over {
+			w.dirty = true
+		}
+	}
 	e.Origin = asOrigin(fx)
 	res := w.det.Observe(e)
 	if res.Status == anomaly.StatusAccepted && fx != nil {
@@ -807,6 +836,9 @@ func (w *asWorker) settle() {
 		default:
 			clear(w.cands)
 			w.cands = w.cands[:0]
+			if w.replies != nil && w.replies.release(w.clock) {
+				w.dirty = true
+			}
 			w.noteCuts()
 			w.expire()
 			return
@@ -923,6 +955,9 @@ func (w *asWorker) applyEvent(p asPending) {
 	e.addSample(p.fx.hash)
 	if e.origin {
 		e.countHop(p.hop)
+		if e.originName == "" && p.fx.decrypted {
+			e.originName = p.fx.sender
+		}
 	}
 	if p.fx.payloadKnown {
 		if e.sizes == nil {
@@ -957,6 +992,9 @@ func (w *asWorker) noteCuts() {
 	for _, n := range ds.CapacityEvictions {
 		dc += n
 	}
+	if w.replies != nil {
+		dc += w.replies.cuts
+	}
 	if nc != w.lastNormCut || dc != w.lastDetCut {
 		w.lastNormCut, w.lastDetCut = nc, dc
 		w.reducedAt, w.reducedSet = w.clock, true
@@ -986,6 +1024,10 @@ type asSnapshot struct {
 	coverageReduced bool
 	rule            AutomaticSenderRule
 	entries         []asEntryView // running first, then lastSeen desc, then ID
+	// #1804: senders that answer commands; replies is nil while replyBots
+	// is off
+	replyRule AutomaticSendersReplyRule
+	replies   *rbSnapshot
 }
 
 type asEntryView struct {
@@ -1009,6 +1051,7 @@ type asEntryView struct {
 	Senders    []AutomaticSenderName // most messages first, at most asSnapshotSenders
 	Samples    []string              // newest first
 	SendersCut bool
+	Origin     string // the sender name of a sender key, else ""
 }
 
 func (v asEntryView) hopHex() string {
@@ -1033,7 +1076,7 @@ func (w *asWorker) snapshot(queueDrops uint64) *asSnapshot {
 		w.lastQueueDrops = queueDrops
 		w.reducedAt, w.reducedSet = w.clock, true
 	}
-	s := &asSnapshot{warmingUp: w.warm, coverageFrom: w.firstData, clock: w.clock, rule: w.cfg.ruleView(),
+	s := &asSnapshot{warmingUp: w.warm, coverageFrom: w.firstData, clock: w.clock, rule: w.cfg.ruleView(), replyRule: w.cfg.replyRuleView(),
 		truncated:       w.truncatedSet && w.truncatedAt >= w.clock-window,
 		coverageReduced: w.reducedSet && w.reducedAt >= w.clock-window}
 	if s.coverageFrom != 0 && s.coverageFrom < w.clock-window {
@@ -1052,7 +1095,8 @@ func (w *asWorker) snapshot(queueDrops uint64) *asSnapshot {
 	for _, e := range w.entries {
 		v := asEntryView{ID: e.id, Key: e.key, Channel: e.channel, ChanName: e.chanName, Direct: e.direct,
 			Route: e.route, HopW: e.hopW, Hop: e.hop, Period: e.period, Jitter: e.jitter, Messages: e.messages, Since: e.since,
-			LastSeen: e.lastSeen, Running: e.running, StoppedAt: e.stoppedAt, Breaks: e.breaks, SendersCut: e.sendersCut}
+			LastSeen: e.lastSeen, Running: e.running, StoppedAt: e.stoppedAt, Breaks: e.breaks, SendersCut: e.sendersCut,
+			Origin: e.originName}
 		v.Group = oldest[e.key].id
 		best := -1
 		for size, n := range e.sizes {
@@ -1083,6 +1127,15 @@ func (w *asWorker) snapshot(queueDrops uint64) *asSnapshot {
 			v.Samples = append(v.Samples, e.samples[(e.samplesHd+i)%asMaxSamples])
 		}
 		s.entries = append(s.entries, v)
+	}
+	if w.replies != nil {
+		steady := make(map[string]bool)
+		for _, e := range w.entries {
+			if e.originName != "" {
+				steady[e.originName] = true
+			}
+		}
+		s.replies = w.replies.snapshot(w.clock, steady)
 	}
 	slices.SortFunc(s.entries, func(a, b asEntryView) int {
 		if a.Running != b.Running {
