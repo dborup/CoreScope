@@ -518,7 +518,7 @@
       'Each answer is timed from the newest command before it, not from the previous message, so two senders that answer one command do not disturb each other. How fast a sender answers is shown, but it never decides.',
       'Channels this site cannot read are only counted: without the channel key there is no sender and no text, so nothing can be found there.',
       repeats
-        ? 'Messages count each message once. Airtime counts its repeats: the message\'s LoRa time on air multiplied by the number of different repeaters we could identify in the paths the observers heard. The sender\'s own transmission is not counted. These numbers can be too high or too low: a packet no observer heard is missing, a repeater whose short prefix fits several nodes is not counted, and for a packet sent along a known route the repeaters still ahead in its path count, seen or not.'
+        ? 'Messages count each message once. Airtime counts its repeats: the message\'s LoRa time on air multiplied by the number of different repeaters we could identify in the paths the observers heard. The sender\'s own transmission is not counted. These numbers can be too high or too low: a packet no observer heard is missing, a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is, and for a packet sent along a known route the repeaters still ahead in its path count, seen or not.'
         : 'Messages and airtime count each message once (one transmission, not its repeats).',
     ];
     return parts.join(' ');

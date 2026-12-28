@@ -370,10 +370,18 @@ func TestBotsRelayAirtimeDocumented1804(t *testing.T) {
 		}
 		if c.field == "relayAirtimeMs" {
 			d := s.Properties[c.field].Description
-			for _, w := range []string{"own transmission is not counted", "too high or too low", "still ahead", "seen or not"} {
+			// The prefix rule in the words of relay-airtime-share (PR 1850):
+			// the resolver looks among repeaters and room servers only and
+			// uses the neighbours in the path, so an ambiguous prefix can count.
+			for _, w := range []string{"own transmission is not counted", "too high or too low", "still ahead", "seen or not",
+				"a hop prefix that fits several repeaters counts only when the neighbour graph leaves one candidate next to a neighbouring node in the path or to the observer",
+				"a hop no repeater can be named for is not counted"} {
 				if !strings.Contains(d, w) {
 					t.Errorf("%s.%s: description lacks %q: %s", c.schema, c.field, w, d)
 				}
+			}
+			if strings.Contains(d, "several nodes") {
+				t.Errorf("%s.%s: the prefix index holds repeaters only, not every node: %s", c.schema, c.field, d)
 			}
 		}
 	}

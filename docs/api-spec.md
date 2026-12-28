@@ -4164,8 +4164,10 @@ still finds it.
   paths of the copies the observers heard: the score of Relay Airtime Share
   and the Airtime tab, by the same function. The sender's own transmission
   is not counted (`airtimeMs` is that one). Like the Airtime tab's shares it
-  can be too high or too low: a copy no observer heard is missing, a
-  repeater whose short prefix fits several nodes is not counted, and for a
+  can be too high or too low: a copy no observer heard is missing, a hop
+  prefix that fits several repeaters counts only when the neighbour graph
+  leaves one candidate next to a neighbouring node in the path or to the
+  observer, a hop no repeater can be named for is not counted, and for a
   packet sent along a known route the repeaters still ahead in its path
   count, seen or not. The count is read when the message is counted
   (`limits.reorderDelay` after its first copy); a copy heard later adds its

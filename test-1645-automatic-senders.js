@@ -1114,9 +1114,32 @@ test('#1804 M3 KPI: the airtime tile counts the repeats when the server does, on
 test('#1804 M3 help text: in the Airtime tab\'s words; an older server keeps one transmission each', () => {
   const t = AS.replyRuleText(RELAY.replyRule, true);
   for (const re of [/multiplied by the number of different repeaters/, /own transmission is not counted/, /too high or too low/,
-    /no observer heard is missing/, /repeaters still ahead in its path count, seen or not/]) assert.ok(re.test(t), re + ' in: ' + t);
+    /no observer heard is missing/, /repeaters still ahead in its path count, seen or not/,
+    /a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is/]) assert.ok(re.test(t), re + ' in: ' + t);
   const o = AS.replyRuleText(REPLY.replyRule, false);
   assert.ok(/one transmission, not its repeats/.test(o) && !/still ahead/.test(o), o);
+});
+// The resolver looks among repeaters and room servers only and uses the
+// neighbours in the path (resolveHopWithContext, neighbor_builder.go
+// isRelayRole): an ambiguous prefix can count, and "nodes" is wrong. The
+// words are those of the Overview's Relay Airtime Share (PR 1850).
+test('#1804 M3 fix 1: the page, the guide and the api-spec give the prefix rule of Relay Airtime Share', () => {
+  const page = AS.replyRuleText(RELAY.replyRule, true);
+  const guide = fs.readFileSync(path.join(__dirname, 'docs', 'user-guide', 'analytics.md'), 'utf8');
+  const bots = guide.split('\n').filter(l => l.startsWith('- **Airtime with repeats.**'));
+  eq(bots.length, 1, 'the Bots part of the guide has one airtime paragraph');
+  const spec = fs.readFileSync(path.join(__dirname, 'docs', 'api-spec.md'), 'utf8');
+  const i = spec.indexOf('- **Airtime with repeats (#1804 M3).**');
+  assert.ok(i >= 0, 'the api-spec has the airtime paragraph');
+  const specPara = spec.slice(i, spec.indexOf('\n- **', i + 1)).replace(/\s+/g, ' ');
+  for (const [name, t] of [['page', page], ['guide', bots[0]], ['api-spec', specPara]]) {
+    assert.ok(!/fits several nodes/.test(t), name + ': the prefix index holds repeaters only, not every node: ' + t);
+    assert.ok(!/prefix fits several \w+ is not counted/.test(t), name + ': an ambiguous prefix can count: ' + t);
+  }
+  const rule = 'a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is';
+  assert.ok(bots[0].includes(rule), bots[0]);
+  assert.ok(specPara.includes('a hop prefix that fits several repeaters counts only when the neighbour graph leaves one candidate next to a neighbouring node in the path or to the observer'), specPara);
+  assert.ok(specPara.includes('a hop no repeater can be named for is not counted'), specPara);
 });
 test('#1804 M3 render: the share per day as charts with their numbers; the table and detail show the repeats', async () => {
   const st = await renderReply(RELAY, '#/analytics?tab=automatic-senders&bot=HarbourBot');
