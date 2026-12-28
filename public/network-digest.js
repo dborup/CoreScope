@@ -32,7 +32,9 @@
   var mountGen = 0;         // one per init()/destroy(), for ready()'s late load
   var dagiHandler = null;   // DagiFilter.onChange listener while mounted
   var dagiEl = null;        // the control's container while mounted
-  var copyLinkPath = '';
+  // #1781: the scope Copy link shares: undefined until a digest is drawn,
+  // null for the whole network, else the answer's {param, code}.
+  var copyScope;
 
   // #1751: the shared escapeHtml of app.js, which also drops a name's
   // direction marks; exact=true keeps them for a value that is read back.
@@ -96,18 +98,22 @@
     return window.DagiFilter ? window.DagiFilter.queryString() : '';
   }
 
-  function digestSharePath(scope) {
-    var code = scope ? String(scope.code || '') : '';
-    var layer = scope && scope.param;
-    if (!scope) return '/p?digest=dk';
-    if (!/^[0-9]{1,8}$/.test(code) || ['kommune', 'landsdel', 'dkregion'].indexOf(layer) < 0) return '';
-    return '/p?digest=' + (layer === 'dkregion' ? 'region' : layer) + ':' + code;
+  var COPY_NOTE = 'A shared link opens the latest 7 days, all origins.';
+  var COPY_LABEL = 'Copy link to this Network Digest';
+
+  /** copyNote: what Copy link hands out for scope (undefined: nothing yet).
+   *  The link itself (window.DigestShare) is read at click time. */
+  function copyNote(scope, DS) {
+    if (scope === undefined || !DS) return COPY_NOTE;
+    if (!DS.key(scope)) return 'Links are available for a kommune, landsdel, region or the whole network.';
+    return DS.previewed() ? 'Opens the latest 7 days, all origins. A chat may keep an older preview.' : 'Opens the latest 7 days, all origins.';
   }
 
-  function updateCopyLink(path, explanation) {
-    copyLinkPath = path;
-    document.getElementById('network-digest-copy').disabled = !path;
-    document.getElementById('network-digest-copy-note').textContent = explanation;
+  function updateCopyLink(scope) {
+    var DS = window.DigestShare;
+    copyScope = scope;
+    document.getElementById('network-digest-copy').disabled = scope === undefined || !DS || !DS.key(scope);
+    document.getElementById('network-digest-copy-note').textContent = copyNote(scope, DS);
     document.getElementById('network-digest-copy-status').textContent = '';
   }
 
@@ -144,8 +150,10 @@
         '</div>' +
         '<div id="network-digest-scope" class="network-digest-scope"></div>' +
         '<div class="network-digest-share">' +
-          '<button type="button" class="btn-secondary" id="network-digest-copy" aria-describedby="network-digest-copy-note" disabled>Copy link</button>' +
-          '<span class="help-text" id="network-digest-copy-note">A shared link opens the latest 7 days, all origins.</span>' +
+          // #1781 N3: named apart from the area control's Share button,
+          // which shares the area on the map.
+          '<button type="button" class="btn-secondary" id="network-digest-copy" aria-label="' + COPY_LABEL + '" title="' + COPY_LABEL + '" aria-describedby="network-digest-copy-note" disabled>Copy link</button>' +
+          '<span class="help-text" id="network-digest-copy-note">' + COPY_NOTE + '</span>' +
           '<span role="status" id="network-digest-copy-status"></span>' +
         '</div>' +
         '<div id="network-digest-status" class="text-muted" style="font-size:12px;margin-bottom:8px"></div>' +
@@ -153,12 +161,12 @@
         '<div id="network-digest-sections" class="network-digest-sections"></div>' +
       '</div>';
     writeState();
-    copyLinkPath = '';
+    copyScope = undefined;
     document.getElementById('network-digest-copy').addEventListener('click', function () {
-      if (!copyLinkPath || typeof window.copyToClipboard !== 'function') return;
+      var link = copyScope !== undefined && window.DigestShare ? window.DigestShare.copyURL(copyScope) : '';
+      if (!link || typeof window.copyToClipboard !== 'function') return;
       var status = document.getElementById('network-digest-copy-status');
-      var base = window.location.href.split(/[?#]/)[0];
-      window.copyToClipboard(new URL(copyLinkPath.slice(1), base).href,
+      window.copyToClipboard(link,
         function () { status.textContent = 'Link copied'; },
         function () { status.textContent = 'Could not copy link'; });
     });
@@ -241,7 +249,7 @@
     }
     dagiHandler = null;
     dagiEl = null;
-    copyLinkPath = '';
+    copyScope = undefined;
     container = null;
   }
 
@@ -254,7 +262,7 @@
     var statusEl = document.getElementById('network-digest-status');
     var contentEl = document.getElementById('network-digest-content');
     areaShowAllExpanded = false;
-    updateCopyLink('', 'A shared link opens the latest 7 days, all origins.');
+    updateCopyLink(undefined);
     expandedAreas = {};
     if (contentEl) contentEl.innerHTML = '<p class="text-muted">Loading…</p>';
     if (statusEl) statusEl.textContent = '';
@@ -544,9 +552,7 @@
     var statusEl = document.getElementById('network-digest-status');
     var contentEl = document.getElementById('network-digest-content');
     if (!contentEl) return;
-    var share = digestSharePath(data.scope);
-    updateCopyLink(share, share ? 'Opens the latest 7 days, all origins. A chat may keep an older preview.' :
-      'Share previews are available for a kommune, landsdel, region or the whole network.');
+    updateCopyLink(data.scope ? { param: data.scope.param, code: data.scope.code } : null);
 
     if (statusEl) {
       var statusText = 'Since ' + data.since + (typeof timeAgo === 'function' ? ' (' + timeAgo(data.since) + ')' : '');
@@ -586,6 +592,6 @@
     renderSections(data);
   }
 
-  window.NetworkDigestTool = { init: init, destroy: destroy, parseState: parseState, stateHash: stateHash, buildSections: buildSections, digestSharePath: digestSharePath };
+  window.NetworkDigestTool = { init: init, destroy: destroy, parseState: parseState, stateHash: stateHash, buildSections: buildSections, copyNote: copyNote };
   if (typeof registerPage === 'function') registerPage('network-digest-tool', { init: init, destroy: destroy });
 })();

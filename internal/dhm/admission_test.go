@@ -168,3 +168,56 @@ func TestClientLogRefusalHasItsOwnTextAndThrottle(t *testing.T) {
 		t.Fatalf("log:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// #1781 — a Share holds at most its own n of the parent's slots, so the
+// parent always keeps a slot for other kinds of call; the parent's slot is
+// returned with the share's, and a full parent refuses the share too.
+func TestAdmissionShareCapsItsPartOfTheParent(t *testing.T) {
+	parent := NewAdmission(4)
+	share := parent.Share(2)
+	if share.Cap() != 2 {
+		t.Fatalf("share cap %d", share.Cap())
+	}
+	var g Flight[int]
+	release := make(chan struct{})
+	var running atomic.Int64
+	block := func(context.Context) (int, error) { running.Add(1); <-release; return 1, nil }
+	done := make(chan error, 2)
+	for _, k := range []string{"a", "b"} {
+		go func(k string) { _, _, err := g.DoAdmitted(context.Background(), k, 0, share, block); done <- err }(k)
+	}
+	waitFor(t, "two shared calls running", func() bool { return running.Load() == 2 })
+	if _, _, err := g.DoAdmitted(context.Background(), "c", 0, share, block); !errors.Is(err, ErrAdmissionFull) {
+		t.Fatalf("third shared call: err %v, want ErrAdmissionFull", err)
+	}
+	if parent.InUse() != 2 {
+		t.Fatalf("parent in use %d, want 2", parent.InUse())
+	}
+	var other Flight[int]
+	if _, _, err := other.DoAdmitted(context.Background(), "other", 0, parent, func(context.Context) (int, error) { return 3, nil }); err != nil {
+		t.Fatalf("another kind of call was refused while the share was full: %v", err)
+	}
+	close(release)
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "slots returned", func() bool { return parent.InUse() == 0 && share.InUse() == 0 })
+
+	full := NewAdmission(1)
+	small := full.Share(1)
+	if !full.tryAcquire() {
+		t.Fatal("parent slot")
+	}
+	if small.tryAcquire() {
+		t.Fatal("share admitted while its parent was full")
+	}
+	if small.InUse() != 0 {
+		t.Fatalf("refused share kept a slot: %d", small.InUse())
+	}
+	full.release()
+	if (*Admission)(nil).Share(3).Cap() != 3 {
+		t.Fatal("nil parent")
+	}
+}

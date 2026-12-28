@@ -1832,8 +1832,9 @@ function navigate() {
   // lookup: it never sets (or saves) the site-wide filter. Home's other
   // DAGI params (?kommune=, …) still do.
   if (window.DagiFilter) {
-    // #1781: a Whole network Digest link owns its area (initially none),
-    // including across reloads. It must not read or write the saved choice.
+    // #1781: a Digest share link (areaMode=link) owns its area, or none for
+    // the whole network, across reloads. It neither reads nor writes the
+    // saved choice; the visitor's own pick on the page ends it (DagiFilter).
     const linkOnly = basePage === 'network-digest-tool' && new URLSearchParams(hash.slice(route.length + 1)).get('areaMode') === 'link';
     DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined, { linkOnly });
   }

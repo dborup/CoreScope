@@ -3684,7 +3684,9 @@
     var areas = !!cfg && cfg.areas === true;
     // #1038 M4: growth links (a card of a month).
     var growth = !!cfg && cfg.growth === true;
-    return nodes || packets || areas || growth ? { nodes: nodes, packets: packets, areas: areas, growth: growth, card: cfg.card } : null;
+    // #1781: Network Digest links (a card of the last 7 days).
+    var digest = !!cfg && cfg.digest === true;
+    return nodes || packets || areas || growth || digest ? { nodes: nodes, packets: packets, areas: areas, growth: growth, digest: digest, card: cfg.card } : null;
   }
 
   /** The switch's hint, naming exactly the link types the server previews.
@@ -3699,11 +3701,13 @@
     var areas = !!(share && share.areas);
     if (areas) kinds.push(['an area link (kommune, landsdel or region)', 'map']);
     if (share && share.growth) kinds.push(['a growth link (Analytics, Growth)', 'Growth tab']); // #1038 M4
+    if (share && share.digest) kinds.push(['a Network Digest link (Tools)', 'Network Digest']); // #1781
     if (kinds.length === 1) {
       if (profiles) return 'Pasted into a chat, the link shows a card of the profile. Off: the plain map link, without a card.';
       if (share.nodes) return 'Pasted into a chat, a node link (repeaters, rooms and sensors) shows a card of the node. Off: the plain node link, without a card.';
       if (share.packets) return 'Pasted into a chat, a packet link (the packet page and View Path) shows a card of the packet\u2019s path. Off: the plain packet link, without a card.';
       if (share.growth) return 'Pasted into a chat, a growth link (Analytics, Growth) shows a card of the month. Off: the plain Growth tab link, without a card.';
+      if (share.digest) return 'Pasted into a chat, a Network Digest link (Tools) shows a card of the last 7 days. Off: the plain Network Digest link, without a card.';
       return 'Pasted into a chat, an area link (kommune, landsdel or region) shows a preview naming the area. Off: the plain map link, without a preview.';
     }
     var list = function (i) {

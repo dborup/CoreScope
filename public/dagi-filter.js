@@ -33,7 +33,7 @@
   var SHEET_QUERY = '(max-width: 600px)'; // keep in step with style.css
   var BESIDE_GAP = 8;            // px between a `beside` popover and its anchor
   var SHARE_FEEDBACK_MS = 1500;  // the Share button's check after a copy (#1030 M3)
-  var SHARE_LABEL = 'Share a link to this area';
+  var SHARE_LABEL = 'Share a link to this area on the map';
 
   var _sel = null;       // {param, code}, or null for all of Denmark
   var _valid = false;    // _sel has been checked against the config
@@ -42,10 +42,14 @@
   var _listeners = [];
   var _container = null;
   var _ui = null;        // the rendered control (see render())
-  // #1040 M1 and #1781: a kiosk or link-only route takes its area from the
-  // link (none without a DAGI param). Nothing is saved; leaving restores
-  // the saved choice unless the destination explicitly picks another area.
+  // #1040 M1 and #1781: a kiosk ('kiosk') or link-only route ('link') takes
+  // its area from the link (none without a DAGI param). Nothing is saved;
+  // leaving restores the saved choice unless the destination explicitly
+  // picks another area. On a link-only route the visitor's own pick in the
+  // control ends it: that pick is saved as anywhere else, and LINK_PARAM
+  // leaves the URL so a reload keeps it.
   var _linkOnly = false;
+  var LINK_PARAM = 'areaMode';
   var _opts = null;      // init()'s opts, to draw the control again (#740 M3d)
 
   /* ---------- #740 M3d: the viewer's settings ---------- */
@@ -440,12 +444,13 @@
 
   /** Put the selection in the current hash with replaceState: its param
    *  set, every other DAGI param removed, other params kept. */
-  function writeUrl() {
+  function writeUrl(drop) {
     if (!window.URLState || !window.location || !window.history) return;
     var hash = String(window.location.hash || '');
     if (hash.indexOf('#/') !== 0) return;
     var upd = {};
     PARAMS.forEach(function (p) { upd[p] = ''; });
+    if (drop) upd[drop] = '';
     if (_sel) upd[_sel.param] = _sel.code;
     var next = window.URLState.updateHashParams(upd, hash);
     if (next === hash) return;
@@ -549,7 +554,7 @@
       src = window.URLState.updateHashParams(drop, String(hash || ''));
     }
     var u = parseUrl(src);
-    var linkOnly = u.kiosk || !!(options && options.linkOnly);
+    var linkOnly = u.kiosk ? 'kiosk' : (options && options.linkOnly ? 'link' : false);
     // #740 M3d: with the control off a link's DAGI params are stripped and
     // ignored (owner decision 6); nothing is applied or saved.
     if (_off) {
@@ -560,7 +565,7 @@
     var next = u.sel;
     var stored = false; // next came from the storage: nothing to save
     if (linkOnly) {
-      _linkOnly = true;
+      _linkOnly = linkOnly;
     } else if (_linkOnly) {
       _linkOnly = false;
       if (!next) { next = loadFromStorage(); stored = true; }
@@ -699,13 +704,18 @@
   }
 
   /** The one path a pick or a clear takes: saved, in the URL, rendered and
-   *  announced once. The same selection again changes nothing. */
+   *  announced once. The same selection again changes nothing. On a
+   *  link-only route (#1781) the pick is the visitor's own: the route stops
+   *  owning the area, so it is saved and LINK_PARAM leaves the URL. A kiosk
+   *  stays a kiosk. */
   function applySelection(next) {
     if (sameSel(_sel, next)) return false;
+    var released = _linkOnly === 'link';
+    if (released) _linkOnly = false;
     _sel = next;
     _valid = !!next;
     saveToStorage();
-    writeUrl();
+    writeUrl(released ? LINK_PARAM : '');
     if (_ui) updateTrigger();
     notify();
     return true;

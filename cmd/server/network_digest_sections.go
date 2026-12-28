@@ -102,6 +102,9 @@ type DigestGoneQuiet struct {
 	// InactiveCapped: an inactive_nodes read (listed roles, or counted
 	// roles) hit its cap, so the counts can be a floor.
 	InactiveCapped bool `json:"inactiveCapped,omitempty"`
+	// repeaterKeys are the keys behind Repeaters (#1781), for the share
+	// card's visibility recheck of a reused digest.
+	repeaterKeys []string
 }
 
 // DigestMissingObserver is a listed observer that went offline in the
@@ -306,6 +309,7 @@ func (b *digestQuietBuilder) finish(inactiveCapped bool, hiddenNames map[string]
 		switch r.role {
 		case "repeater":
 			out.Repeaters++
+			out.repeaterKeys = append(out.repeaterKeys, r.pk)
 		case "room", "room_server":
 			out.Rooms++
 		case "companion":

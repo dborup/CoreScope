@@ -796,14 +796,14 @@ function section(box, kind) {
     assert.ok(section(sb.__dom['network-digest-sections'], 'gone-quiet'), 'sections dropped');
   });
 
-  await test('#1781: Copy link only carries a supported validated Digest scope', () => {
-    const make = createSandbox(makeDigest()).window.NetworkDigestTool.digestSharePath;
-    assert.strictEqual(make(), '/p?digest=dk');
-    assert.strictEqual(make({ param: 'kommune', code: '0751', window: '30d', origin: 'domestic' }), '/p?digest=kommune:0751');
-    assert.strictEqual(make({ param: 'landsdel', code: '218546' }), '/p?digest=landsdel:218546');
-    assert.strictEqual(make({ param: 'dkregion', code: '1082' }), '/p?digest=region:1082');
-    assert.strictEqual(make({ param: 'postnr', code: '8000' }), '');
-    assert.strictEqual(make({ param: 'kommune', code: '0751&window=30d' }), '');
+  await test('#1781: the Copy link note follows the scope and whether a preview is handed out', () => {
+    const note = createSandbox(makeDigest()).window.NetworkDigestTool.copyNote;
+    const DS = (preview) => ({ key: (s) => (!s || s.param !== 'postnr' ? 'k' : ''), previewed: () => preview });
+    assert.strictEqual(note(undefined, DS(true)), 'A shared link opens the latest 7 days, all origins.');
+    assert.strictEqual(note(null, null), 'A shared link opens the latest 7 days, all origins.');
+    assert.strictEqual(note(null, DS(true)), 'Opens the latest 7 days, all origins. A chat may keep an older preview.');
+    assert.strictEqual(note({ param: 'kommune', code: '0751' }, DS(false)), 'Opens the latest 7 days, all origins.');
+    assert.strictEqual(note({ param: 'postnr', code: '8000' }, DS(true)), 'Links are available for a kommune, landsdel, region or the whole network.');
   });
 
   console.log('\n════════════════════════════════════════');

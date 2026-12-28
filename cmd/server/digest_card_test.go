@@ -2,15 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html"
 	"image/png"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -21,8 +24,17 @@ import (
 
 var digestOGImage = regexp.MustCompile(`<meta property="og:image" content="([^"]+)"`)
 
+// enableDigestShare turns share.digest on for a test server built without
+// it; build the router (newHTTPRouter) after it.
+func enableDigestShare(s *Server) *digestCards {
+	s.cfg.Share.Digest.Enabled = true
+	s.initDigestCards()
+	return s.digestCards
+}
+
 func TestDigestSharePreviewAndPNG(t *testing.T) {
 	s, _ := newDigestScopeServer(t, digestScopeConfig())
+	enableDigestShare(s)
 	router := newHTTPRouter(s, NewHub(), sharePublicDir)
 	d := digestGet(t, router, "?kommune=0751")
 	if d.NewNodes != 2 || d.Resurrections != 0 || d.GoneQuiet == nil {
@@ -82,10 +94,11 @@ func TestDigestSharePreviewAndPNG(t *testing.T) {
 
 func TestDigestShareCachedHiddenRepeater(t *testing.T) {
 	w := newWorldM2(t, cfgM2())
+	c := enableDigestShare(w.srv)
 	router := newHTTPRouter(w.srv, NewHub(), sharePublicDir)
 	const share = "/p?digest=kommune:0751"
 	before := dagiGet(t, router, share).Body.String()
-	if !strings.Contains(before, "Busiest repeater: Aarhus C") {
+	if !strings.Contains(before, "Most passed on: Aarhus C") || strings.Contains(before, "Busiest") {
 		t.Fatal("visible fixture leader missing from preview")
 	}
 	m := digestOGImage.FindStringSubmatch(before)
@@ -106,17 +119,30 @@ func TestDigestShareCachedHiddenRepeater(t *testing.T) {
 	if d := digestGet(t, router, "?kommune=0751"); d.BusiestRepeaters == nil || len(d.BusiestRepeaters.Repeaters) != 1 || d.BusiestRepeaters.Repeaters[0].PublicKey != pk1002(n1002AarN) {
 		t.Fatalf("digest disclosed stale ranking: %+v", d.BusiestRepeaters)
 	}
+	// This preview reuses the digest built for the first one (F3): the
+	// visibility recheck, not a rebuild, must drop the renamed leader.
+	if e := c.entries["kommune:0751"]; e == nil || e.src == nil {
+		t.Fatal("the first preview's digest was not kept for reuse")
+	}
+	builtAt := c.entries["kommune:0751"].srcAt
 	after := dagiGet(t, router, share).Body.String()
-	if strings.Contains(after, "Busiest repeater: Aarhus C") || strings.Contains(after, "zzHidden live rename") || !strings.Contains(after, "Busiest repeater: Aarhus N") {
+	if c.entries["kommune:0751"].srcAt != builtAt {
+		t.Fatal("a digest under 60 s old was rebuilt instead of reused")
+	}
+	if strings.Contains(after, "Most passed on: Aarhus C") || strings.Contains(after, "zzHidden live rename") || !strings.Contains(after, "Most passed on: Aarhus N") {
 		t.Fatal("leader was not re-filtered on the preview")
 	}
 	current := dagiGet(t, router, img.RequestURI())
 	if current.Code != 200 || current.Header().Get("X-CoreScope-Card") != "miss" || bytes.Equal(old.Body.Bytes(), current.Body.Bytes()) {
 		t.Fatalf("old image URL returned stale card, HTTP %d headers %v", current.Code, current.Header())
 	}
+	// N1: one entry per scope; the new image replaced the old one.
+	if len(c.entries) != 1 || !bytes.Equal(c.entries["kommune:0751"].png, current.Body.Bytes()) {
+		t.Fatalf("cache holds %d entries, or still the old image", len(c.entries))
+	}
 	w.srv.cfg.SetNodeBlacklist([]string{pk1002(n1002AarN)})
 	bl := dagiGet(t, router, share).Body.String()
-	if strings.Contains(bl, "Busiest repeater: Aarhus") {
+	if strings.Contains(bl, "Most passed on: Aarhus") {
 		t.Fatal("blacklisted leader still appears in the preview")
 	}
 	blocked := dagiGet(t, router, img.RequestURI())
@@ -127,6 +153,7 @@ func TestDigestShareCachedHiddenRepeater(t *testing.T) {
 
 func TestDigestShareCachedHiddenQuietRepeater(t *testing.T) {
 	w := newWorldM2(t, cfgM2())
+	enableDigestShare(w.srv)
 	router := newHTTPRouter(w.srv, NewHub(), sharePublicDir)
 	const share = "/p?digest=kommune:0751"
 	before := dagiGet(t, router, share).Body.String()
@@ -195,8 +222,13 @@ func TestDigestCardProjection(t *testing.T) {
 		BusiestRepeaters: &DigestBusiest{PartialWindow: true, Repeaters: []DagiAreaRepeater{{Name: "Public repeater", Relayed: 99, PassedOn: 6}}}}
 	in := digestCardProjection(capped, now.Add(2*time.Minute), false)
 	if in.Counts != [3]string{"at least 1 new node", "at least 0 back on the air", "at least 0 repeaters went quiet"} ||
-		in.Date != "Made 27 Dec 2026 (UTC)" || in.Busiest != "Busiest repeater" || in.PassedOn != "6 passed on in less than 24 h of data" {
+		in.Date != "Made 27 Dec 2026 (UTC)" || in.Busiest != "Repeaters by packets passed on" || in.PassedOn != "Most passed on: 6 in less than 24 h of data" {
 		t.Fatalf("capped card %+v", in)
+	}
+	// F2: the page's words, never "Busiest" (the Key relay badge's).
+	named := digestCardProjection(capped, now, true)
+	if named.Busiest != "Most passed on: Public repeater" || named.PassedOn != "6 passed on in less than 24 h of data" {
+		t.Fatalf("named card %+v", named)
 	}
 }
 
@@ -233,6 +265,7 @@ func TestDigestCardLongestKommune(t *testing.T) {
 		}
 	}
 	s, _ := newDigestScopeServer(t, digestScopeConfig())
+	enableDigestShare(s)
 	router := newHTTPRouter(s, NewHub(), sharePublicDir)
 	w := dagiGet(t, router, digestPNGPath+"?digest=kommune:"+longest.key)
 	if w.Code != 200 {
@@ -254,6 +287,7 @@ func TestDigestCardColdWarmCost(t *testing.T) {
 		t.Skip("plain-build synthetic measurement")
 	}
 	s, _ := digestPerfServer(t) // 3K nodes, 2K inactive rows, 300 observers
+	enableDigestShare(s)
 	router := newHTTPRouter(s, NewHub(), sharePublicDir)
 	const samples = 5
 	var site, cold, warm []time.Duration
@@ -269,7 +303,7 @@ func TestDigestCardColdWarmCost(t *testing.T) {
 	}
 	const target = digestPNGPath + "?digest=kommune:0751"
 	for i := 0; i < samples; i++ {
-		s.digestCards.cache = dhm.NewCache[string](digestCardEntries, digestCardEntries*digestCardMaxBytes, digestCardTTL)
+		s.digestCards.entries = map[string]*digestCardEntry{} // a cold digest and a cold image
 		site = append(site, measure("/p?digest=kommune:0751", ""))
 		cold = append(cold, measure(target, "miss"))
 		warm = append(warm, measure(target, "hit"))
@@ -277,5 +311,187 @@ func TestDigestCardColdWarmCost(t *testing.T) {
 	for _, a := range [][]time.Duration{site, cold, warm} {
 		sort.Slice(a, func(i, j int) bool { return a[i] < a[j] })
 	}
-	t.Logf("median of %d with warm DB, including visibility and digest DB work: /p HTML %v, PNG cold %v, PNG warm %v", samples, site[samples/2], cold[samples/2], warm[samples/2])
+	t.Logf("median of %d with warm DB: /p HTML with a digest build %v; PNG cold (digest reused after the visibility check) %v, PNG warm %v", samples, site[samples/2], cold[samples/2], warm[samples/2])
+}
+
+// F4: share.digest is off by default, as the other share cards: the link
+// gets the site's own preview, the image is 404 and the browser is not
+// told to hand out /p?digest= links.
+func TestDigestShareOffByDefault(t *testing.T) {
+	s, _ := newDigestScopeServer(t, digestScopeConfig())
+	if s.digestCards != nil {
+		t.Fatal("digest cards on without share.digest.enabled")
+	}
+	router := newHTTPRouter(s, NewHub(), sharePublicDir)
+	w := dagiGet(t, router, "/p?digest=kommune:0751")
+	if w.Code != 200 || strings.Contains(w.Body.String(), digestPNGPath) || strings.Contains(w.Body.String(), "Aarhus: the last 7 days") {
+		t.Fatalf("off: HTTP %d, want the site preview", w.Code)
+	}
+	if card := dagiGet(t, router, digestPNGPath+"?digest=kommune:0751"); card.Code != 404 {
+		t.Fatalf("off: card HTTP %d, want 404", card.Code)
+	}
+	if sc := s.shareClientConfig(); sc != nil && sc.Digest {
+		t.Fatal("off: client config offers digest links")
+	}
+	enableDigestShare(s)
+	if sc := s.shareClientConfig(); sc == nil || !sc.Digest || sc.Card == nil {
+		t.Fatalf("on: client config %+v", sc)
+	}
+}
+
+// F3: every request that has to build a digest is charged to the client's
+// budget, and so is one that has to draw a card; a digest under 60 s old
+// is reused uncharged. With the limiter removed this test fails.
+func TestDigestShareChargesEveryBuild(t *testing.T) {
+	one := 1
+	cfg := digestScopeConfig()
+	cfg.DHM.Profile.RateLimitPerMin = &one
+	s, _ := newDigestScopeServer(t, cfg)
+	enableDigestShare(s)
+	router := newHTTPRouter(s, NewHub(), sharePublicDir)
+	if w := dagiGet(t, router, "/p?digest=kommune:0751"); w.Code != 200 || !strings.Contains(w.Body.String(), digestPNGPath) {
+		t.Fatalf("first build HTTP %d", w.Code)
+	}
+	if w := dagiGet(t, router, "/p?digest=kommune:0751"); w.Code != 200 || !strings.Contains(w.Body.String(), digestPNGPath) {
+		t.Fatalf("reused digest HTTP %d, want 200 uncharged", w.Code)
+	}
+	w := dagiGet(t, router, "/p?digest=landsdel:"+dagiLandsdelOestjylland)
+	if w.Code != 429 || w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), digestPNGPath) {
+		t.Fatalf("second build: HTTP %d, want 429 with the site preview", w.Code)
+	}
+	if card := dagiGet(t, router, digestPNGPath+"?digest=region:1082"); card.Code != 429 || card.Header().Get("X-CoreScope-Card") != "refused" {
+		t.Fatalf("card that has to build: HTTP %d, want 429", card.Code)
+	}
+	if card := dagiGet(t, router, digestPNGPath+"?digest=kommune:0751"); card.Code != 429 {
+		t.Fatalf("card that has to be drawn: HTTP %d, want 429", card.Code)
+	}
+	other := httptest.NewRequest("GET", digestPNGPath+"?digest=kommune:0751", nil)
+	other.RemoteAddr = "198.51.100.7:1"
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, other)
+	if rec.Code != 200 || rec.Header().Get("X-CoreScope-Card") != "miss" {
+		t.Fatalf("another client: HTTP %d", rec.Code)
+	}
+}
+
+// F3: one scope's digest is reused for 60 s, then built again.
+func TestDigestShareReusesDigestFor60s(t *testing.T) {
+	s, _ := newDigestScopeServer(t, digestScopeConfig())
+	c := enableDigestShare(s)
+	router := newHTTPRouter(s, NewHub(), sharePublicDir)
+	start := time.Now()
+	now := start
+	c.now = func() time.Time { return now }
+	dagiGet(t, router, "/p?digest=kommune:0751")
+	first := c.entries["kommune:0751"]
+	if first == nil || !first.srcAt.Equal(start.UTC()) {
+		t.Fatal("first build not kept")
+	}
+	now = start.Add(59 * time.Second)
+	dagiGet(t, router, "/p?digest=kommune:0751")
+	if !c.entries["kommune:0751"].srcAt.Equal(start.UTC()) {
+		t.Fatal("rebuilt under 60 s")
+	}
+	now = start.Add(60 * time.Second)
+	dagiGet(t, router, "/p?digest=kommune:0751")
+	if !c.entries["kommune:0751"].srcAt.Equal(now.UTC()) {
+		t.Fatal("not rebuilt at 60 s")
+	}
+	if len(c.entries) != 1 {
+		t.Fatalf("%d entries for one scope", len(c.entries))
+	}
+}
+
+// N2: the card's numbers are the page's, for the whole network, a region,
+// a landsdel and a kommune.
+func TestDigestShareCardEqualsPage(t *testing.T) {
+	s, _ := newDigestScopeServer(t, digestScopeConfig())
+	enableDigestShare(s)
+	router := newHTTPRouter(s, NewHub(), sharePublicDir)
+	for _, tc := range []struct{ share, query string }{
+		{"dk", ""},
+		{"region:1082", "?dkregion=1082"},
+		{"landsdel:" + dagiLandsdelOestjylland, "?landsdel=" + dagiLandsdelOestjylland},
+		{"kommune:0751", "?kommune=0751"},
+	} {
+		d := digestGet(t, router, tc.query)
+		if d.NewNodes == 0 || d.GoneQuiet == nil {
+			t.Fatalf("%s: the fixture has nothing to compare: %+v", tc.share, d)
+		}
+		want := digestCardProjection(&d, time.Now().UTC(), s.digestCards.names)
+		body := dagiGet(t, router, "/p?digest="+tc.share).Body.String()
+		for _, part := range append(want.Counts[:], want.Title, want.Busiest, want.PassedOn) {
+			if part != "" && !strings.Contains(body, html.EscapeString(part)) {
+				t.Errorf("%s: the card is missing the page's %q", tc.share, part)
+			}
+		}
+	}
+}
+
+// F3: digest work never takes every shared render slot, and slots full is
+// a 503 with the charge refunded.
+func TestDigestCardSlotsLeaveOthersASlot(t *testing.T) {
+	for n, want := range map[int]int{1: 1, 2: 1, 3: 1, 4: 2} {
+		if got := digestCardSlots(dhm.NewAdmission(n)).Cap(); got != want {
+			t.Errorf("%d shared slots: the digest may take %d, want %d", n, got, want)
+		}
+	}
+	cfg := digestScopeConfig()
+	cfg.Share.Areas.Enabled = true // a card built before: its slots are the shared ones
+	s, _ := newDigestScopeServer(t, cfg)
+	c := enableDigestShare(s)
+	shared := s.areaCards.admit
+	if shared == nil || c.admit.Cap() != digestCardSlots(shared).Cap() {
+		t.Fatal("the digest has no share of the area card's slots")
+	}
+	if shared.Cap() >= 2 {
+		var f dhm.Flight[int]
+		release := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < c.admit.Cap(); i++ {
+			wg.Add(1)
+			go func(k string) {
+				defer wg.Done()
+				f.DoAdmitted(context.Background(), k, 0, c.admit, func(context.Context) (int, error) { <-release; return 0, nil })
+			}(fmt.Sprint(i))
+		}
+		for deadline := time.Now().Add(5 * time.Second); c.admit.InUse() < c.admit.Cap(); {
+			if time.Now().After(deadline) {
+				t.Fatal("digest slots never filled")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if shared.InUse() >= shared.Cap() {
+			t.Errorf("digest work holds all %d shared slots", shared.Cap())
+		}
+		close(release)
+		wg.Wait()
+	}
+
+	one := 1
+	cfg = digestScopeConfig()
+	cfg.DHM.Profile.RateLimitPerMin = &one
+	s, _ = newDigestScopeServer(t, cfg)
+	c = enableDigestShare(s)
+	router := newHTTPRouter(s, NewHub(), sharePublicDir)
+	c.admit = dhm.NewAdmission(1)
+	var f dhm.Flight[int]
+	release, started := make(chan struct{}), make(chan struct{})
+	go f.DoAdmitted(context.Background(), "hold", 0, c.admit, func(context.Context) (int, error) { close(started); <-release; return 0, nil })
+	<-started
+	if w := dagiGet(t, router, "/p?digest=kommune:0751"); w.Code != 503 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("preview with slots full: HTTP %d, want 503", w.Code)
+	}
+	if w := dagiGet(t, router, digestPNGPath+"?digest=kommune:0751"); w.Code != 503 {
+		t.Fatalf("card with slots full: HTTP %d, want 503", w.Code)
+	}
+	close(release)
+	for deadline := time.Now().Add(5 * time.Second); c.admit.InUse() > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("slot never returned")
+		}
+	}
+	if w := dagiGet(t, router, "/p?digest=kommune:0751"); w.Code != 200 || !strings.Contains(w.Body.String(), digestPNGPath) {
+		t.Fatalf("after the refunds: HTTP %d, want 200", w.Code)
+	}
 }

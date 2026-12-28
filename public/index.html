@@ -57,7 +57,9 @@
        #1038 M4: /p?growth=<YYYY-MM> is a growth share link and moves on to
        #/analytics?tab=growth, carrying scope only when it is region:<code>
        or area:<code>. #1781: digest share links open Network Digest at
-       its default window and origin, carrying at most one DAGI scope. -->
+       its default window and origin, carrying at most one DAGI scope, with
+       areaMode=link so the visitor's saved area is neither used nor
+       replaced. -->
   <script data-share-handoff>
     (function () {
       var path = location.pathname;
@@ -80,8 +82,10 @@
       } else if (src.has('digest')) {
         var digestParts = src.getAll('digest');
         var digestScope = digestParts.length === 1 && /^(kommune|landsdel|region):([0-9]{1,8})$/.exec(digestParts[0]);
+        // areaMode=link: the link owns the area (or none for dk), so it
+        // never reads or replaces the visitor's saved one (app.js).
         next += '#/tools/network-digest';
-        if (digestScope) next += '?' + (digestScope[1] === 'region' ? 'dkregion' : digestScope[1]) + '=' + digestScope[2];
+        if (digestScope) next += '?areaMode=link&' + (digestScope[1] === 'region' ? 'dkregion' : digestScope[1]) + '=' + digestScope[2];
         else if (digestParts.length === 1 && digestParts[0] === 'dk') next += '?areaMode=link';
       } else if (['postnr', 'kommune', 'landsdel', 'dkregion'].some(function (k) { return src.has(k); })) {
         // #1030: an area link opens the map with that area; only a numeric

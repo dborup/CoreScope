@@ -74,6 +74,10 @@ type NetworkDigest struct {
 	GoneQuiet        *DigestGoneQuiet        `json:"goneQuiet,omitempty"`
 	MissingObservers *DigestMissingObservers `json:"missingObservers,omitempty"`
 	BusiestRepeaters *DigestBusiest          `json:"busiestRepeaters,omitempty"`
+	// newKeys and backKeys are the keys behind NewNodes and Resurrections,
+	// one per counted row (#1781): a share card that reuses this digest
+	// drops the identities hidden since it was built (digestCardVisible).
+	newKeys, backKeys []string
 }
 
 // DigestScope names the DAGI area of a scoped digest.
@@ -150,6 +154,7 @@ func (s *Server) computeNetworkDigest(since time.Time, origin string, members ma
 			continue
 		}
 		digest.NewNodes++
+		digest.newKeys = append(digest.newKeys, n.PublicKey)
 		// Most-specific area only (AreaForPoint), not every overlapping
 		// area (AreaKeysForPoint/n.Areas) -- a broad umbrella area like
 		// "Europa" contains virtually every node, so tallying all
@@ -209,6 +214,7 @@ func (s *Server) computeNetworkDigest(since time.Time, origin string, members ma
 			digest.PositionMoves++
 		case "resurrected":
 			digest.Resurrections++
+			digest.backKeys = append(digest.backKeys, c.PublicKey)
 		}
 	}
 	// Based on what SQL returned, before identity filtering (#1015): hidden
