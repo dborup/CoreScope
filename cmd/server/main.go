@@ -244,6 +244,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("[db] schema not ready (ingestor must run migrations first): %v", err)
 	}
+	defer database.startScopeSupport(cfg.Retention)()
 
 	// In-memory packet store
 	store := NewPacketStore(database, cfg.PacketStore, cfg.CacheTTL)

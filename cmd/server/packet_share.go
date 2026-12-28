@@ -222,7 +222,7 @@ func (s *PacketStore) packetShareMeta(hash string) (packetShareMeta, bool) {
 	if tx.RouteType != nil {
 		m.RouteType = *tx.RouteType
 	}
-	m.Scope = tx.ScopeName
+	m.Scope = currentScopeSupport(s.db).Label(tx.ScopeName)
 	if m.PayloadType == payloadTypeAdvert {
 		m.Decoded = tx.DecodedJSON
 	}
@@ -231,6 +231,7 @@ func (s *PacketStore) packetShareMeta(hash string) (packetShareMeta, bool) {
 
 // packetShareMeta is hash's transmission row: one indexed lookup.
 func (db *DB) packetShareMeta(hash string) (packetShareMeta, bool, error) {
+	support := db.packetScopeSupport(context.Background())
 	var firstSeen, decoded, scope sql.NullString
 	var pt, rt sql.NullInt64
 	scopeCol := "NULL"
@@ -246,7 +247,7 @@ func (db *DB) packetShareMeta(hash string) (packetShareMeta, bool, error) {
 	if err != nil {
 		return packetShareMeta{}, false, err
 	}
-	m := packetShareMeta{PayloadType: -1, RouteType: -1, FirstSeen: firstSeen.String, Decoded: decoded.String, Scope: scope.String}
+	m := packetShareMeta{PayloadType: -1, RouteType: -1, FirstSeen: firstSeen.String, Decoded: decoded.String, Scope: support.Label(scope.String)}
 	if pt.Valid {
 		m.PayloadType = int(pt.Int64)
 	}

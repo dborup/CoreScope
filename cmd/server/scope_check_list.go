@@ -127,6 +127,7 @@ func validScopeCheckURL(raw string) string {
 // nodeScopeListRows reads every repeater and room, each with its newest
 // flood advert, in one query.
 func (db *DB) nodeScopeListRows(ctx context.Context) ([]nodeScopeListRow, error) {
+	support := db.scopeSupportSnapshot(ctx)
 	var sc nodeScopeScan
 	cols, from, args := db.nodeScopeSelect(&sc)
 	var pk string
@@ -142,7 +143,7 @@ func (db *DB) nodeScopeListRows(ctx context.Context) ([]nodeScopeListRow, error)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		out = append(out, nodeScopeListRow{pubkey: pk, name: sc.name.String, row: sc.row()})
+		out = append(out, nodeScopeListRow{pubkey: pk, name: sc.name.String, row: sc.row(support)})
 	}
 	return out, rows.Err()
 }

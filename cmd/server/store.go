@@ -24,6 +24,7 @@ import (
 	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
+	"github.com/meshcore-analyzer/regions"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -3033,11 +3034,12 @@ func (s *PacketStore) cacheGroupedPackets(txs []*StoreTx, cacheKey string, evict
 // (#470). The SQL runs after it is released, as one batched read per page
 // (fetchResolvedPathsForObsIDs) rather than one per row.
 func (s *PacketStore) groupedPageWithRP(txs []*StoreTx, total, offset, limit int) *PacketResult {
+	support := currentScopeSupport(s.db)
 	var res *PacketResult
 	var ids []int
 	s.withRLock(func() {
 		var start int
-		res, start = groupedTxsToPage(txs, total, offset, limit)
+		res, start = groupedTxsToPage(txs, total, offset, limit, support)
 		ids = make([]int, len(res.Packets))
 		for i := range ids {
 			ids[i] = headerObservationID(txs[start+i])
@@ -3097,7 +3099,11 @@ func packetPageBounds(total, offset, limit int) (int, int) {
 // This avoids allocating maps for all 30K+ transmissions when only 50 are needed.
 // It returns the clamped start so observation IDs use the very same page bounds.
 // Caller holds s.mu (it reads the transmissions' observations and header fields, #470).
-func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) (*PacketResult, int) {
+func groupedTxsToPage(txs []*StoreTx, total, offset, limit int, snapshots ...*regions.ScopeSupport) (*PacketResult, int) {
+	var support *regions.ScopeSupport
+	if len(snapshots) > 0 {
+		support = snapshots[0]
+	}
 	offset, end := packetPageBounds(len(txs), offset, limit)
 	page := txs[offset:end]
 
@@ -3127,7 +3133,7 @@ func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) (*PacketResult, 
 			"decoded_json":      strOrNil(tx.DecodedJSON),
 			"snr":               floatPtrOrNil(tx.SNR),
 			"rssi":              floatPtrOrNil(tx.RSSI),
-			"scope_name":        strOrNil(tx.ScopeName),
+			"scope_name":        storeScopeNameValue(support, tx.ScopeName),
 		}
 		// resolved_path is added by groupedPageWithRP (#165).
 		packets[i] = m
@@ -3775,6 +3781,7 @@ func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int,
 // IngestNewFromDB loads new transmissions from SQLite into memory and returns
 // broadcast-ready maps plus the new max transmission ID.
 func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interface{}, int) {
+	support := currentScopeSupport(s.db)
 	if limit <= 0 {
 		limit = 100
 	}
@@ -4201,7 +4208,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 				"path_json":         strOrNil(obs.PathJSON),
 				"direction":         strOrNil(obs.Direction),
 				"observation_count": tx.ObservationCount,
-				"scope_name":        strOrNil(tx.ScopeName),
+				"scope_name":        storeScopeNameValue(support, tx.ScopeName),
 			}
 			if tx.PayloadType != nil && *tx.PayloadType == PayloadGRP_TXT {
 				pkt["observed_path_hash_sizes"] = tx.observedPathHashSizes()
@@ -4297,6 +4304,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 // The returned cursor belongs to this exact read batch (not the loaded maximum).
 // Any query, Scan or iteration failure leaves it at sinceObsID and merges nothing.
 func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string]interface{}, int) {
+	support := currentScopeSupport(s.db)
 	if limit <= 0 {
 		limit = 500
 	}
@@ -4542,7 +4550,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 			"path_json":         strOrNil(obs.PathJSON),
 			"direction":         strOrNil(obs.Direction),
 			"observation_count": tx.ObservationCount,
-			"scope_name":        strOrNil(tx.ScopeName),
+			"scope_name":        storeScopeNameValue(support, tx.ScopeName),
 		}
 		if tx.PayloadType != nil && *tx.PayloadType == PayloadGRP_TXT {
 			pkt["observed_path_hash_sizes"] = tx.observedPathHashSizes()
@@ -5390,6 +5398,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 // held. The jobs run only after unlocking. No mutable StoreTx is read by them.
 func (s *PacketStore) txToMapDeferredRP(tx *StoreTx, jobs *[]resolvedPathJob, includeObservations ...bool) map[string]interface{} {
 	m := txToMap(tx, includeObservations...)
+	m["scope_name"] = storeScopeNameValue(currentScopeSupport(s.db), tx.ScopeName)
 	*jobs = append(*jobs, resolvedPathJob{forTx: true, txID: tx.ID, observations: slices.Clone(tx.Observations), set: func(rp []*string) { m["resolved_path"] = rp }})
 	// Also add resolved_path to observation sub-maps if present
 	if len(includeObservations) > 0 && includeObservations[0] {
@@ -7145,6 +7154,7 @@ func (s *PacketStore) GetEncryptedChannels(region string) []map[string]interface
 
 // GetChannelMessages returns deduplicated messages for a channel from in-memory packets.
 func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, region ...string) ([]map[string]interface{}, int) {
+	support := currentScopeSupport(s.db)
 	if limit <= 0 {
 		limit = 100
 	}
@@ -7305,7 +7315,7 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 					"observers":             observers,
 					"hops":                  hops,
 					"snr":                   snrVal,
-					"scope":                 strOrNil(tx.ScopeName),
+					"scope":                 storeScopeNameValue(support, tx.ScopeName),
 					"routeType":             intPtrOrNil(tx.RouteType),
 					"entryPrefix":           pathFirstHop(tx.PathJSON),
 					"observedPathHashSizes": tx.observedPathHashSizes(),
