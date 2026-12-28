@@ -62,6 +62,16 @@
 .wire-option, .wire-button { cursor: pointer; }
 .wire-option input { margin: 0; accent-color: var(--wire-green); }
 .wire-option:focus-within, .wire-page :focus-visible { outline: 2px solid var(--wire-green); outline-offset: -2px; }
+/* The router focuses the heading (and a failure focuses the status) for
+   screen readers: they are not controls, so no visible frame. */
+.wire-page [tabindex="-1"]:focus { outline: none; }
+
+/* The filter panel is part of the row on the desktop (as before part B's
+   phone panel); Pause and Wall display keep their place before Announce. */
+.wire-filter-panel { display: contents; }
+.wire-filters-toggle { display: none; }
+.wire-controls .wire-pause, .wire-controls .wire-wall-open { order: 1; }
+.wire-controls .wire-announce { order: 2; }
 .wire-select-option { flex-direction: row-reverse; border: 0; padding: 0; max-width: 100%; background: transparent; }
 .wire-select { min-width: 0; }
 .wire-button[aria-pressed="true"] { color: var(--wire-big); }
@@ -155,8 +165,21 @@
   .wire-pulse { font-size: 0.75rem; }
   .wire-pulse-long { display: none; }
   .wire-pulse-short { display: inline; }
-  /* A wall screen is not a phone: the button would cost the feed a row.
-     A wall=1 link still opens wall display. */
+}
+
+/* Phone: one Filters button and Pause on a row; the panel opens below. */
+@media (max-width: 640px) {
+  .wire-controls .wire-filters-toggle { display: inline-flex; }
+  .wire-filter-panel { display: none; }
+  .wire-filter-panel.wire-open {
+    order: 2;
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  /* A wall screen is not a phone; a wall=1 link still opens it. */
   .wire-controls .wire-wall-open { display: none; }
 }
 

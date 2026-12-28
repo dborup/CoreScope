@@ -55,9 +55,10 @@ async function setup(page, opts) {
 }
 
 async function open(browser, mobile, opts) {
+  const colorScheme = opts.scheme || (mobile ? 'light' : 'dark');
   const context = await browser.newContext(mobile
-    ? { viewport: { width: 375, height: 560 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' }
-    : { viewport: { width: 1280, height: 800 }, hasTouch: true, colorScheme: 'dark', reducedMotion: 'reduce' });
+    ? { viewport: { width: 375, height: 560 }, isMobile: true, hasTouch: true, colorScheme, reducedMotion: 'reduce' }
+    : { viewport: { width: 1280, height: 800 }, hasTouch: true, colorScheme, reducedMotion: 'reduce' });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -101,6 +102,7 @@ async function statusAndLifted(browser, mobile) {
     assert.equal(await row.evaluate(el => el.classList.contains('wire-big')), true);
     assert.equal(await row.locator('a').getAttribute('href'), '#/analytics?tab=propagation&pwin=7d&popen=2026-01-02T01');
     assert.equal(state.wire[0].get('kinds'), 'new,back,role,lifted');
+    if (mobile) await page.locator('.wire-filters-toggle').tap(); // the filters panel
     const kind = page.getByRole('checkbox', { name: 'Lifted' });
     assert.equal(await kind.isChecked(), true);
     await page.getByText('Lifted', { exact: true }).tap();
@@ -220,6 +222,98 @@ async function areaLink(browser, mobile, on) {
   } finally { await context.close(); }
 }
 
+// Phone (up to 640 px): the filters sit behind one "Filters" button that
+// counts the filters off their default; Pause stays beside it; the feed
+// keeps at least 300 px. The desktop row is unchanged. Open or closed is
+// not in the address.
+const many = Array.from({ length: 40 }, (_, i) => ({ id: 'm' + i, kind: 'new', at, big: false, publicKey: key, name: 'Node ' + i }));
+
+async function filters(browser, mobile, scheme) {
+  const { context, page, errors, state } = await open(browser, mobile, { on: true, events: many, scheme });
+  try {
+    await page.goto(BASE + '/#/wire?window=7d&kinds=new,back', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('.wire-list')?.textContent.includes('Node 39'));
+    const toggle = page.locator('.wire-filters-toggle');
+    const windowSelect = page.getByLabel('Window');
+    if (!mobile) {
+      assert.equal(await toggle.isVisible(), false, 'Filters button on the desktop');
+      // The desktop row as before: Window, kinds, Big news only, Pause, Announce.
+      const boxes = await page.evaluate(() => ['Window', 'Big news only', 'Pause', 'Announce new lines'].map(name => {
+        const el = [...document.querySelectorAll('.wire-controls label, .wire-controls button')].find(e => e.textContent.trim().includes(name));
+        const r = el.getBoundingClientRect();
+        return [Math.round(r.top), Math.round(r.left)];
+      }));
+      for (let i = 1; i < boxes.length; i++) {
+        assert(boxes[i][0] > boxes[i - 1][0] + 2 || (Math.abs(boxes[i][0] - boxes[i - 1][0]) <= 2 && boxes[i][1] > boxes[i - 1][1]), 'desktop order changed: ' + JSON.stringify(boxes));
+      }
+      assert.equal(await windowSelect.isVisible(), true);
+      assert.equal(errors.length, 0, errors.join('\n'));
+      return;
+    }
+    // Closed on arrival, the count says the list is cut.
+    assert.equal(await toggle.textContent(), 'Filters · 2');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await windowSelect.isVisible(), false);
+    const tb = await toggle.boundingBox();
+    const pb = await page.getByRole('button', { name: 'Pause' }).boundingBox();
+    assert(tb.height >= 44 && pb.height >= 44 && Math.abs(tb.y - pb.y) <= 2, 'Filters and Pause on one row: ' + JSON.stringify({ tb, pb }));
+    const feed = await page.locator('.wire-scroll').evaluate(el => el.clientHeight);
+    assert(feed >= 300, 'the feed has only ' + feed + ' px at 375x560');
+    assert.equal(await noSidewaysScroll(page), true);
+
+    await toggle.tap();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    await windowSelect.waitFor({ state: 'visible' });
+    assert.equal(await page.getByText('Announce new lines').isVisible(), true);
+    const heights = await page.locator('.wire-controls .wire-button, .wire-controls .wire-option').evaluateAll(n => n.filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect().height));
+    assert(heights.every(h => h >= 44), String(heights));
+    await page.getByText('Big news only', { exact: true }).tap();
+    await page.waitForFunction(() => location.hash.includes('big=1'));
+    await page.waitForFunction(() => document.querySelector('.wire-filters-toggle').textContent === 'Filters · 3');
+    assert.equal(state.wire.at(-1).get('big'), '1');
+    assert.equal(await page.evaluate(() => /open|filters/i.test(location.hash)), false, 'open state in the address');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'a filter change closed the panel');
+    assert.equal(await noSidewaysScroll(page), true);
+
+    // Escape closes and gives focus back to the button.
+    await page.keyboard.press('Escape');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await windowSelect.isVisible(), false);
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('.wire-filters-toggle')), true);
+
+    // A fresh arrival with the same address: filters kept, panel closed.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('.wire-filters-toggle')?.textContent === 'Filters · 3');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    // Defaults: no count.
+    await page.goto(BASE + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('.wire-filters-toggle')?.textContent === 'Filters');
+    assert.equal(errors.length, 0, errors.join('\n'));
+  } finally { await context.close(); }
+}
+
+// The router focuses the heading for screen readers; a heading is not a
+// control, so it gets no visible frame. Real controls keep their ring.
+async function headingFocus(browser, mobile, scheme) {
+  const { context, page } = await open(browser, mobile, { on: true, events: [story], scheme });
+  try {
+    await page.goto(BASE + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('.wire-list')?.textContent.includes('Hill heard'));
+    await page.waitForFunction(() => document.activeElement && document.activeElement.matches('.wire-head h2'));
+    const ring = sel => page.evaluate(s => { const cs = getComputedStyle(document.querySelector(s)); return cs.outlineStyle === 'none' ? 0 : parseFloat(cs.outlineWidth); }, sel);
+    assert.equal(await ring('.wire-head h2'), 0, 'focus frame on the heading');
+    await page.keyboard.press('Tab');
+    const control = await page.evaluate(() => { const el = document.activeElement; el.setAttribute('data-ring-probe', ''); return el.tagName + (el.className ? '.' + el.className : ''); });
+    // The outline can transition (one frame with reduced motion): wait for it.
+    await page.waitForFunction(() => { const cs = getComputedStyle(document.querySelector('[data-ring-probe]')); return cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) >= 2; }, null, { timeout: 3000 })
+      .catch(() => assert.fail('no focus ring on the next control: ' + control));
+    // The heading's own frame stays off after the same wait.
+    await page.locator('.wire-head h2').evaluate(el => el.focus());
+    await page.waitForTimeout(100);
+    assert.equal(await ring('.wire-head h2'), 0, 'focus frame on the heading after a wait');
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
@@ -228,6 +322,12 @@ async function areaLink(browser, mobile, on) {
       await wall(browser, mobile);
       await liveButton(browser, mobile, true);
       await areaLink(browser, mobile, true);
+    }
+    for (const scheme of ['light', 'dark']) {
+      for (const mobile of [true, false]) {
+        await filters(browser, mobile, scheme);
+        await headingFocus(browser, mobile, scheme);
+      }
     }
     await wallWhenOff(browser);
     await liveButton(browser, true, false);

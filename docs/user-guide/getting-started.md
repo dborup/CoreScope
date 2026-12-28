@@ -107,7 +107,9 @@ role changes for repeaters, room servers and sensors. The operator can
 [turn Wire on](configuration.md#meshview-wire) with `wire.enabled`.
 Choose 24 hours or 7 days, the kinds of news and, where available, a
 municipality. **Big news only** shows returns after at least 30 days away.
-Copy the page address to share your filters.
+Copy the page address to share your filters. On a phone the filters sit
+behind **Filters**; the button shows how many differ from the defaults
+(**Filters · 2**), so a shortened list is never a surprise. Esc closes it.
 
 Read down the list from oldest to newest. Each line shows your local date
 and time. Tap a node to open it. Six or more events of one kind in one area

@@ -46,6 +46,12 @@
     return '#/wire' + (p.toString() ? '?' + p.toString() : '');
   }
 
+  // Filters off their default, for the phone's "Filters · n" button.
+  function filterCount(state) {
+    return (state.window !== '24h' ? 1 : 0) + (state.kommune ? 1 : 0) +
+      (state.kinds.length !== KINDS.length ? 1 : 0) + (state.big ? 1 : 0);
+  }
+
   function describe(event, state) {
     if (!event || KINDS.indexOf(event.kind) === -1 || typeof event.id !== 'string' ||
         !event.id || typeof event.at !== 'string' || !Number.isFinite(Date.parse(event.at))) return null;
@@ -302,6 +308,8 @@
       selectOption(v.kommune, v.state.kommune, v.state.kommune);
     }
     v.kommune.value = v.state.kommune;
+    var n = filterCount(v.state);
+    setText(v.filtersToggle, n ? 'Filters · ' + n : 'Filters');
     applyWall(v);
   }
 
@@ -522,8 +530,24 @@
     load(v, 'replace');
   }
 
+  // Phone (up to 640 px): the filters sit behind one button and open as a
+  // panel. On the desktop the panel is display: contents (wire.css), so the
+  // row is as before. Open or closed is not part of the address.
+  function setFilters(v, open) {
+    v.filtersOpen = open;
+    v.filterPanel.classList.toggle('wire-open', open);
+    v.filtersToggle.setAttribute('aria-expanded', String(open));
+  }
+
   function buildControls(v) {
-    var c = v.controls;
+    var bar = v.controls;
+    var c = v.filterPanel = element('div', 'wire-filter-panel');
+    c.id = 'wire-filter-panel';
+    v.filtersToggle = button('Filters', function () { setFilters(v, !v.filtersOpen); });
+    v.filtersToggle.classList.add('wire-filters-toggle');
+    v.filtersToggle.setAttribute('aria-controls', c.id);
+    bar.append(v.filtersToggle, c);
+    setFilters(v, false);
     function change(next) { useState(v, Object.assign({}, v.state, next), true); }
     v.window = element('select', 'wire-select');
     selectOption(v.window, '24h', '24 hours');
@@ -567,15 +591,16 @@
       else v.arrivals.hidden = true;
     });
     pause.setAttribute('aria-pressed', 'false');
-    c.appendChild(pause);
+    pause.classList.add('wire-pause');
+    bar.appendChild(pause);
 
     v.wallButton = button('Wall display', function () { setWall(v, true); });
     v.wallButton.classList.add('wire-wall-open');
-    c.appendChild(v.wallButton);
+    bar.appendChild(v.wallButton);
 
     v.announce = element('input');
     v.announce.type = 'checkbox';
-    labelled(c, 'Announce new lines', v.announce);
+    labelled(c, 'Announce new lines', v.announce).classList.add('wire-announce');
     v.announce.addEventListener('change', function () { v.announcement.textContent = ''; });
   }
 
@@ -654,6 +679,11 @@
       v.wasFullscreen = full;
     };
     v.keydown = function (event) {
+      if (event.key === 'Escape' && v.filtersOpen) {
+        setFilters(v, false);
+        if (v.filtersToggle.getClientRects().length) v.filtersToggle.focus();
+        return;
+      }
       if (event.key === 'Escape' && v.state.wall && !document.fullscreenElement) setWall(v, false);
     };
     v.pageshow = function (event) { if (event.persisted) v.visibility(); };
@@ -718,5 +748,5 @@
     destroy: destroy,
     update: function () { if (!mount) return false; useState(mount, parseState(root.location.hash), true); return true; },
   });
-  if (typeof module !== 'undefined') module.exports = { parseState: parseState, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, pulseText: pulseText };
+  if (typeof module !== 'undefined') module.exports = { parseState: parseState, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, pulseText: pulseText, filterCount: filterCount };
 })(typeof window !== 'undefined' ? window : null);

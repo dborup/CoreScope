@@ -71,6 +71,12 @@ assert.equal(wire.pulseText({ packetsLastHour: '12', totalObservers: -1 }, 9000,
 assert.equal(wire.pulseText({ packetsLastHour: 1412, totalObservers: 37 }, 1000, 13000, true), '1,412/h · 37 obs · 12 s ago');
 assert.equal(wire.pulseText(null, null, 5, true), '—/h · — obs · no packet yet');
 
+// The phone's Filters button counts the filters off their default.
+assert.equal(wire.filterCount(wire.parseState('#/wire')), 0);
+assert.equal(wire.filterCount(wire.parseState('#/wire?wall=1')), 0, 'wall display is not a filter');
+assert.equal(wire.filterCount(wire.parseState('#/wire?window=7d&kinds=new,back')), 2);
+assert.equal(wire.filterCount(wire.parseState('#/wire?window=7d&kommune=0851&kinds=role&big=1')), 4);
+
 const old = { id: 'old', text: 'old' };
 const gone = { id: 'gone', text: 'gone' };
 const updated = { id: 'old', text: 'updated' };
