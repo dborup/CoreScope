@@ -201,7 +201,7 @@ const flat = s => s.replace(/\s+/g, ' ');
           assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
           const root = page.locator('.as-an');
           assert.deepEqual(await root.locator('.as-kpi-value').allInnerTexts(), ['2', '17 %', '22 %', '7,920']);
-          assert.equal(await root.locator('.as-overview .as-chart').count(), 2);
+          assert.equal(await root.locator('.as-overview .as-chart').count(), 3, 'messages per day, their share per day (#1804 M3), per hour');
           // The bars are drawn (non-zero height) and the series differ by more than colour.
           const bars = await page.evaluate(() => {
             const main = document.querySelector('.as-overview .as-fill-main:not(.as-swatch)');
