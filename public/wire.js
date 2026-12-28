@@ -493,7 +493,7 @@
       return true;
     }), pending).slice(-MAX_LINES);
     v.lifted = v.snapshot.filter(function (line) { return line.kind === 'lifted'; });
-    if (v.sound) v.sound.hear(v.snapshot, { live: v.hasHistory, paused: v.paused, hidden: document.hidden });
+    if (v.sound) v.sound.hear(v.snapshot, { live: v.hasHistory, walked: v.walked, paused: v.paused, hidden: document.hidden });
     v.truncated.hidden = page.truncated !== true;
     setStatus(v, v.snapshot.length ? '' : 'Nothing new in this window.', false, !v.snapshot.length && v.state.window === '24h');
     draw(v, false);
@@ -689,7 +689,7 @@
     v.announcement = element('div', 'sr-only');
     v.announcement.setAttribute('aria-live', 'polite');
     buildControls(v);
-    v.sound = root.WireSound ? root.WireSound.mount(v.controls) : null;
+    v.sound = root.WireSound ? root.WireSound.mount(v.controls, isNew) : null;
     syncControls(v);
     var actions = element('div', 'wire-actions');
     actions.append(v.status, v.retry, v.longer, v.arrivals);
@@ -809,5 +809,5 @@
     destroy: destroy,
     update: function () { if (!mount) return false; useState(mount, parseState(root.location.hash), true); return true; },
   });
-  if (typeof module !== 'undefined') module.exports = { parseState: parseState, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, arrivals: arrivals, keepLifted: keepLifted, pulseText: pulseText, filterCount: filterCount };
+  if (typeof module !== 'undefined') module.exports = { parseState: parseState, isNew: isNew, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, arrivals: arrivals, keepLifted: keepLifted, pulseText: pulseText, filterCount: filterCount };
 })(typeof window !== 'undefined' ? window : null);

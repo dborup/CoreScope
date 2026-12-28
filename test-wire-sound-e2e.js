@@ -27,9 +27,10 @@ async function setup(page, state) {
     }
     if (url.pathname === '/api/wire') {
       state.requests++;
+      if (state.status) return route.fulfill({ status: state.status, body: 'Bad gateway' });
       // "Big news only" is a server filter (big=1), as on the real server.
       const events = url.searchParams.get('big') === '1' ? state.events.filter(e => e.big) : state.events;
-      return route.fulfill({ json: { enabled: true, dagi: false, window: '24h', asOf: new Date(START).toISOString(), truncated: false, events } });
+      return route.fulfill({ json: { enabled: state.enabled !== false, dagi: false, window: '24h', asOf: new Date(START).toISOString(), truncated: false, events, ...state.extra } });
     }
     if (url.pathname.startsWith('/api/')) return route.fulfill({ json: {} });
     const file = path.join(ROOT, url.pathname === '/' ? 'index.html' : url.pathname);
@@ -271,6 +272,68 @@ async function filterChange(browser) {
   } finally { await context.close(); }
 }
 
+const ago = minutes => new Date(START - minutes * 60000).toISOString();
+const liftedLine = (id, minutes, links) => ({ id, kind: 'lifted', at: ago(minutes), big: true, links, since: ago(minutes + 120) });
+
+// Part B's rule for a new line (#1806 R1, R4), as the count and the
+// announcement follow it. The server's history walk runs after a start
+// (liftedPending): the LIFTED lines of the first answer after it are hours
+// old, also after a failed poll while the server restarted. A role line
+// that comes half an hour late and a group line at its quarter's start are
+// new, although a newer line is shown.
+async function partBRule(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const state = { requests: 0, events: [], extra: { liftedPending: true } };
+  await setup(page, state);
+  await page.clock.install({ time: START });
+  const shown = text => page.locator('.wire-line', { hasText: text }).waitFor();
+  try {
+    await page.goto(LOCAL + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.getByText('Nothing new in this window.').waitFor();
+    await page.getByRole('checkbox', { name: 'Tone for new lines' }).click();
+    await poll(page, state);
+
+    // The walk ends: its LIFTED line, the only line shown, is history.
+    state.events = [liftedLine('lift-1', 60, 9)];
+    state.extra = {};
+    await poll(page, state);
+    await shown('9 unusually long links');
+    assert.deepEqual(await tones(page), [], 'an old LIFTED line played a tone as the walk ended');
+
+    // The server restarts: failed polls, an answer while it walks, then the
+    // answer after the walk with another LIFTED line it found.
+    state.status = 502;
+    await poll(page, state);
+    await poll(page, state);
+    state.status = 0;
+    state.extra = { liftedPending: true };
+    await poll(page, state);
+    await shown('9 unusually long links');
+    state.events = [liftedLine('lift-1', 60, 9), liftedLine('lift-2', 50, 11)];
+    state.extra = {};
+    await poll(page, state);
+    await shown('11 unusually long links');
+    assert.deepEqual(await tones(page), [], 'an old LIFTED line played a tone after a failed poll');
+
+    // A role change, older than the newest line shown, is still news.
+    state.events = [...state.events, story(1, { id: 'role-late', kind: 'role', at: ago(55), role: 'room', name: 'Town' })];
+    await poll(page, state);
+    await shown('Town is now a room server');
+    assert.equal((await tones(page)).length, 1, 'a late role line played no tone');
+
+    // A group line has its quarter's start as its time.
+    await page.clock.fastForward(31000);
+    state.events = [...state.events, { id: 'group-late', kind: 'new', at: ago(58), count: 8, kommune: '0851' }];
+    await poll(page, state);
+    await shown('8 nodes heard for the first time');
+    assert.equal((await tones(page)).length, 2, 'a late group line played no tone');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+}
+
 // Review 2 F3, F4: the Wire off on the server. While the config is still
 // loading and after it says off, the tone control is not shown, a click on
 // it (forced through the hidden box) makes no audio context, and the Wire
@@ -309,6 +372,7 @@ async function wireOff(browser) {
     await liveVolume(browser);
     await filterChange(browser);
     await wireOff(browser);
-    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off)');
+    await partBRule(browser);
+    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off; walk end, failed poll and late lines)');
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

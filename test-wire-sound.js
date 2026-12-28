@@ -7,6 +7,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+// The page's rule for a new line; the tone asks the same one (#1806 R1, R4).
+const { isNew } = require('./public/wire.js');
 
 function fakeAudio(tones, state = 'running', made = []) {
   return function AudioContext() {
@@ -52,7 +54,7 @@ assert.equal(S.GAP_MS, 30000);
 assert.ok(S.TONES.big < S.TONES.normal, 'big news has the lower tone');
 
 const line = (id, big = false) => ({ id, big });
-const live = (now, extra = {}) => ({ now, on: true, live: true, paused: false, hidden: false, ...extra });
+const live = (now, extra = {}) => ({ now, on: true, live: true, paused: false, hidden: false, isNew, ...extra });
 
 // decide(): the first snapshot is old lines, even when "live".
 let r = S.decide(S.initialState(), [line('a'), line('b', true)], live(0));
@@ -82,12 +84,12 @@ for (const ctx of [{ on: false }, { paused: true }, { hidden: true }, { live: fa
   assert.equal(S.decide(muted.state, [line('h'), line('x')], live(500000)).tone, null, 'still old: ' + JSON.stringify(ctx));
 }
 
-// The remembered ids are only the newest snapshot (bounded by MAX_LINES).
-assert.deepEqual([...S.decide(t.state, [line('z')], live(0, { on: false })).state.seen], ['z']);
+// The remembered lines are only the newest snapshot (bounded by MAX_LINES).
+assert.deepEqual(S.decide(t.state, [line('z')], live(0, { on: false })).state.previous.map(l => l.id), ['z']);
 
 // The player: off at every visit, a fake clock, the shared engine.
 let now = 0;
-const player = S.createPlayer({ clock: () => now, engine: win.MeshAudio });
+const player = S.createPlayer({ clock: () => now, engine: win.MeshAudio, isNew });
 assert.equal(player.isOn(), false, 'off at every visit');
 player.hear([line('a')], { live: false });
 now = 60000;
@@ -225,17 +227,53 @@ assert.equal(w7.MeshAudio.getVolume(), 0.5, 'a tap after Live keeps the volume L
   assert.equal(load([], [], 'running').MeshAudio.getVolume(), 0.3, 'nothing saved: the default');
 }
 
-// #1806 F1: a line older than the newest line already shown is old news
-// (a LIFTED opening that takes another's place): no tone. A line at or
-// after the newest one still plays.
+// #1806 F1: a LIFTED line older than the newest line already shown is old
+// news (an opening that takes another's place): no tone. A line at or after
+// the newest one still plays.
+const at = h => new Date(Date.UTC(2026, 0, 2, h)).toISOString();
+const timed = (id, h, kind = 'new', big = false) => ({ id, kind, big, at: at(h) });
 {
-  const at = h => new Date(Date.UTC(2026, 0, 2, h)).toISOString();
-  const timed = (id, h, big = false) => ({ id, big, at: at(h) });
   let s = S.decide(S.initialState(), [timed('a', 3), timed('b', 5)], live(0));
-  s = S.decide(s.state, [timed('old', 1, true), timed('a', 3), timed('b', 5)], live(60000));
-  assert.equal(s.tone, null, 'an old line played a tone');
-  s = S.decide(s.state, [timed('old', 1, true), timed('a', 3), timed('b', 5), timed('same', 5)], live(120000));
+  s = S.decide(s.state, [timed('old', 1, 'lifted', true), timed('a', 3), timed('b', 5)], live(60000));
+  assert.equal(s.tone, null, 'an old LIFTED line played a tone');
+  s = S.decide(s.state, [timed('old', 1, 'lifted', true), timed('a', 3), timed('b', 5), timed('same', 5)], live(120000));
   assert.equal(s.tone, 'normal', 'a line as new as the newest plays');
+}
+
+// #1806 R1 (part B): only LIFTED can be old news. A role line comes half an
+// hour after its time and a group line has its quarter's start as its time:
+// both play although a newer line is shown, also as the walk ends.
+for (const kind of ['role', 'new', 'back']) {
+  for (const walked of [false, true]) {
+    const s = S.decide(S.decide(S.initialState(), [timed('a', 3), timed('b', 5)], live(0)).state,
+      [timed('late', 1, kind), timed('a', 3), timed('b', 5)], live(60000, { walked }));
+    assert.equal(s.tone, 'normal', `a late ${kind} line played no tone (walked: ${walked})`);
+  }
+}
+
+// #1806 R4 (part B): the first answer after the server's history walk brings
+// the LIFTED lines the walk found. They are history, also when nothing else
+// is shown (only LIFTED chosen); a LIFTED line in a later answer is news.
+{
+  let s = S.decide(S.initialState(), [], live(0));
+  s = S.decide(s.state, [timed('lift', 1, 'lifted', true)], live(60000, { walked: true }));
+  assert.equal(s.tone, null, 'an old LIFTED line played a tone as the walk ended');
+  s = S.decide(s.state, [timed('lift', 1, 'lifted', true), timed('lift2', 2, 'lifted', true)], live(120000));
+  assert.equal(s.tone, 'big', 'a new LIFTED opening after the walk played no tone');
+}
+
+// The player hands the page's walk flag to the rule.
+{
+  let clock = 0;
+  const heard = [];
+  const p = S.createPlayer({ clock: () => clock, engine: { unlock() {}, playTone: hz => heard.push(hz) }, isNew });
+  p.setOn(true);
+  p.hear([], { live: false });
+  clock = 60000;
+  assert.equal(p.hear([timed('lift', 1, 'lifted', true)], { live: true, walked: true }), null, 'the player dropped walked');
+  clock = 120000;
+  assert.equal(p.hear([timed('lift', 1, 'lifted', true), timed('role', 0, 'role')], { live: true }), 'normal');
+  assert.deepEqual(heard, [S.TONES.normal]);
 }
 
 console.log('MeshView Wire sound unit tests passed');
