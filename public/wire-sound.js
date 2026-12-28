@@ -10,17 +10,25 @@
   var TONES = { normal: 880, big: 440 };
   var TONE_SECONDS = 0.35;
 
-  function initialState() { return { seen: null, lastToneAt: -Infinity }; }
+  function initialState() { return { seen: null, newest: -Infinity, lastToneAt: -Infinity }; }
+
+  function newestAt(lines) {
+    var newest = -Infinity;
+    lines.forEach(function (line) { var at = Date.parse(line.at); if (at > newest) newest = at; });
+    return newest;
+  }
 
   // ctx: { now, on, live, paused, hidden }. live is false for the first
   // answer of a visit, after a reconnect, a return to the tab or a filter
   // change: those lines are old. Every snapshot becomes the remembered set,
-  // so a muted or refused line never plays later.
+  // so a muted or refused line never plays later. A line older than the
+  // newest one already there is old news too (#1806 F1: a LIFTED opening
+  // that takes another's place), as for the page's count and announcement.
   function decide(state, lines, ctx) {
     var seen = state.seen;
-    var next = { seen: new Set(lines.map(function (line) { return line.id; })), lastToneAt: state.lastToneAt };
+    var next = { seen: new Set(lines.map(function (line) { return line.id; })), newest: newestAt(lines), lastToneAt: state.lastToneAt };
     if (!seen || !ctx.live || !ctx.on || ctx.paused || ctx.hidden) return { state: next, tone: null };
-    var fresh = lines.filter(function (line) { return !seen.has(line.id); });
+    var fresh = lines.filter(function (line) { return !seen.has(line.id) && !(Date.parse(line.at) < state.newest); });
     if (!fresh.length || ctx.now - state.lastToneAt < GAP_MS) return { state: next, tone: null };
     next.lastToneAt = ctx.now;
     return { state: next, tone: fresh.some(function (line) { return line.big; }) ? 'big' : 'normal' };

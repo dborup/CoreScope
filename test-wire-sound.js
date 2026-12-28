@@ -169,4 +169,17 @@ w7.MeshAudio.setVolume(0.5);
 w7.MeshAudio.unlock();
 assert.equal(w7.MeshAudio.getVolume(), 0.5, 'a tap after Live keeps the volume Live set');
 
+// #1806 F1: a line older than the newest line already shown is old news
+// (a LIFTED opening that takes another's place): no tone. A line at or
+// after the newest one still plays.
+{
+  const at = h => new Date(Date.UTC(2026, 0, 2, h)).toISOString();
+  const timed = (id, h, big = false) => ({ id, big, at: at(h) });
+  let s = S.decide(S.initialState(), [timed('a', 3), timed('b', 5)], live(0));
+  s = S.decide(s.state, [timed('old', 1, true), timed('a', 3), timed('b', 5)], live(60000));
+  assert.equal(s.tone, null, 'an old line played a tone');
+  s = S.decide(s.state, [timed('old', 1, true), timed('a', 3), timed('b', 5), timed('same', 5)], live(120000));
+  assert.equal(s.tone, 'normal', 'a line as new as the newest plays');
+}
+
 console.log('MeshView Wire sound unit tests passed');
