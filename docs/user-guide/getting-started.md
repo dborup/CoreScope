@@ -131,7 +131,8 @@ conditions** lines appear when two full hours in a row on the Propagation
 tab are lifted: one line per opening and at most one a day, always big, and
 only without a municipality filter. Tap it to open the opening on
 Propagation. A Lifted line follows the Propagation tab, so it can later
-leave the list when its long links turn out to be heard every day.
+leave the list when its long links turn out to be heard every day, and
+another opening can take its place.
 
 **Wall display** fills the screen with larger text for a screen on a wall,
 and keeps the screen awake where the browser allows it. **Exit wall

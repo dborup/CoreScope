@@ -53,6 +53,7 @@ async function setup(page, opts) {
     const answer = opts.answer ? opts.answer() : {};
     // The server sends the lines oldest first.
     if (answer.events) answer.events = answer.events.slice().sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+    if (answer.status) return route.fulfill({ status: answer.status, body: 'Bad gateway' });
     return route.fulfill({ json: { enabled: opts.on, dagi: opts.dagi === true, window: '24h', asOf: new Date().toISOString(), truncated: false, events: opts.events || [], ...answer } });
   });
   return state;
@@ -238,7 +239,8 @@ async function liveButton(browser, mobile, on) {
 }
 
 async function areaLink(browser, mobile, on) {
-  const { context, page } = await open(browser, mobile, { on });
+  // dagi: a Wire answer without it would drop the kommune from the address.
+  const { context, page } = await open(browser, mobile, { on, dagi: true });
   try {
     await page.goto(BASE + '/#/analytics?tab=dagi-areas&kommune=0851', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.analytics-dagi-digest-link', { timeout: 20000 });
@@ -385,6 +387,21 @@ async function liftedThroughTheWalk(browser, mobile) {
     assert.equal(await liftedRow.count(), 1);
     assert.equal(await arrivals(), '', 'the returning LIFTED line counted as new');
 
+    // R2: a restart answers with an error before its walk: the LIFTED line
+    // is back with the first answer, and is not new when the walk ends.
+    answer = { status: 502 };
+    await poll();
+    assert.equal(await page.locator('.wire-row').count(), 0);
+    await poll(); // a second failure must not forget it
+    answer = { events: lines, liftedPending: true };
+    await poll();
+    assert.equal(await liftedRow.count(), 1, 'a failed poll lost the LIFTED line');
+    answer = { events: [lift, ...lines] };
+    await poll();
+    assert.equal(await liftedRow.count(), 1);
+    assert.equal(await arrivals(), '', 'the LIFTED line counted as new after a failed poll');
+    await page.locator('.wire-scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
+
     // An opening that takes another's place, older than the newest line.
     const replace = { ...lift, id: 'lift-x', links: 8, at: min(120) };
     answer = { events: [replace, ...lines] };
@@ -410,7 +427,57 @@ async function liftedThroughTheWalk(browser, mobile) {
     answer = { events: [...answer.events, { ...story, id: 'n-new2', at: new Date(Date.now()).toISOString(), name: 'Newest' }] };
     await poll();
     assert.match(await announced(), /Newest heard for the first time/);
+    // R1: a role change is reported half an hour after its time. It is new,
+    // although a newer line is already shown.
+    answer = { events: [...answer.events, { id: 'role-late', kind: 'role', at: min(40), big: true, publicKey: key, name: 'Town', role: 'room' }] };
+    await poll();
+    assert.match(await announced(), /Town is now a room server/);
     assert.equal(errors.length, 0, errors.join('\n'));
+  } finally { await context.close(); }
+}
+
+// R4: only LIFTED chosen and the page opened while the walk runs: the line
+// that comes when the walk ends is hours old, not news. The next opening is.
+async function liftedOnlyOpenedInTheWalk(browser) {
+  let answer = { events: [], liftedPending: true };
+  const { context, page, errors, state } = await open(browser, false, { on: true, answer: () => answer });
+  try {
+    await page.addInitScript(() => { window.WebSocket = function () { this.close = () => {}; }; });
+    await page.clock.install();
+    await page.goto(BASE + '/#/wire?kinds=lifted', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => /Nothing new/.test(document.querySelector('.wire-page')?.textContent || ''));
+    await page.getByText('Announce new lines').click();
+    const announced = () => page.locator('.wire-page .sr-only[aria-live]').textContent();
+    const poll = async text => {
+      await page.clock.runFor(61000);
+      await page.waitForFunction(t => document.querySelector('.wire-list').textContent.includes(t), text);
+    };
+    answer = { events: [lifted] };
+    await poll('9 unusually long links');
+    assert.equal(await announced(), '', 'an hours-old LIFTED line was announced');
+    answer = { events: [lifted, { ...lifted, id: 'lift-2', links: 12, at: new Date().toISOString() }] };
+    await poll('12 unusually long links');
+    assert.match(await announced(), /12 unusually long links/);
+    assert(state.wire.length >= 3);
+    assert.equal(errors.length, 0, errors.join('\n'));
+  } finally { await context.close(); }
+}
+
+// Turning a phone (375 to 700 px wide) moves the DAGI credit out of the
+// feed, and back.
+async function creditFollowsTheWidth(browser) {
+  const { context, page } = await open(browser, true, { on: true, events: many, dagi: true });
+  try {
+    await page.goto(BASE + '/#/wire', { waitUntil: 'domcontentloaded' });
+    const inFeed = want => page.waitForFunction(w => {
+      const credit = document.querySelector('.wire-credit');
+      return !!credit && !!credit.closest('.wire-scroll') === w;
+    }, want, { timeout: 5000 });
+    await inFeed(true);
+    await page.setViewportSize({ width: 700, height: 375 });
+    await inFeed(false);
+    await page.setViewportSize({ width: 375, height: 700 });
+    await inFeed(true);
   } finally { await context.close(); }
 }
 
@@ -453,6 +520,8 @@ async function headingFocus(browser, mobile, scheme) {
         await headingFocus(browser, mobile, scheme);
       }
     }
+    await liftedOnlyOpenedInTheWalk(browser);
+    await creditFollowsTheWidth(browser);
     await wallWhenOff(browser);
     await liveButton(browser, true, false);
     await areaLink(browser, false, false);

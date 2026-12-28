@@ -173,6 +173,7 @@ func TestWireLiftedNeedsTheHoursInARow(t *testing.T) {
 func TestWireLiftedPendingInTheAnswer(t *testing.T) {
 	srv := wireTestServer(t)
 	s, f := wireLiftStore(t)
+	srv.cfg.Dagi.Enabled = wireBool(true)
 	s.config = srv.cfg
 	srv.store = s
 	f.lift(-5, 1)
@@ -185,6 +186,10 @@ func TestWireLiftedPendingInTheAnswer(t *testing.T) {
 	}
 	if got := wireResponse(t, srv, now, "?kinds=new,back,role"); got.LiftedPending {
 		t.Fatal("a view without LIFTED is pending")
+	}
+	// LIFTED names no kommune, so a view of one kommune never holds it.
+	if got := wireResponse(t, srv, now, "?kommune=0851"); !got.Dagi || got.LiftedPending {
+		t.Fatalf("a view of one kommune: dagi=%v pending=%v, want true and false", got.Dagi, got.LiftedPending)
 	}
 	body := httptest.NewRecorder()
 	srv.serveWire(body, httptest.NewRequest("GET", "/api/wire", nil), now)

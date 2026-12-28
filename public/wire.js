@@ -139,25 +139,31 @@
       (heard ? 'last packet ' + ago(now - lastPacket) : 'waiting for a packet');
   }
 
-  // A line is new when its id is not shown and it is not older than the
-  // newest line shown: a line that comes back (LIFTED after the history
-  // walk, an opening that takes another's place) is old news (#1806 F1).
-  function isNew(previous) {
+  // A line is new when its id is not shown. A LIFTED line can also turn up
+  // late although it is old news (#1806 F1): when an opening takes another's
+  // place it is older than the newest line shown, and when the server's
+  // history walk has just ended (walked) every LIFTED line is history. The
+  // other kinds may be older than the newest line and still be new: a role
+  // line comes half an hour after its time, a group at its quarter's start.
+  function isNew(previous, walked) {
     var known = new Set(), newest = -Infinity;
     previous.forEach(function (line) {
       known.add(line.id);
       var at = Date.parse(line.at);
       if (at > newest) newest = at;
     });
-    return function (line) { return !known.has(line.id) && !(Date.parse(line.at) < newest); };
+    return function (line) {
+      if (known.has(line.id)) return false;
+      return line.kind !== 'lifted' || !(walked || Date.parse(line.at) < newest);
+    };
   }
 
-  function arrivals(previous, lines) { return lines.filter(isNew(previous)); }
+  function arrivals(previous, lines, walked) { return lines.filter(isNew(previous, walked)); }
 
   // Freezing arrivals must not freeze removals or changes to visible labels.
-  function splitSnapshot(previous, snapshot, hold) {
+  function splitSnapshot(previous, snapshot, hold, walked) {
     if (!hold) return { visible: snapshot, waiting: [] };
-    var fresh = isNew(previous);
+    var fresh = isNew(previous, walked);
     var visible = [], waiting = [];
     snapshot.forEach(function (line) { (fresh(line) ? waiting : visible).push(line); });
     return { visible: visible, waiting: waiting };
@@ -297,8 +303,8 @@
     var scrolledAway = recovery ? recovery.away : (v.visible.length ? !isAtEnd(v) : v.holding);
     var hold = !v.seedSnapshot && (v.paused || (!force && scrolledAway));
     v.seedSnapshot = false;
-    var next = splitSnapshot(previous, v.snapshot, hold);
-    var arriving = arrivals(previous, next.visible);
+    var next = splitSnapshot(previous, v.snapshot, hold, v.walked);
+    var arriving = arrivals(previous, next.visible, v.walked);
     v.holding = hold && next.waiting.length > 0;
     if (!next.waiting.length && document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = !next.waiting.length || v.paused;
@@ -316,6 +322,7 @@
   function clearLines(v) {
     v.recovery = null;
     v.snapshot = [];
+    v.lifted = [];
     patchList(v, [], false);
     if (document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = true;
@@ -475,11 +482,15 @@
     }
     var seen = new Set();
     var now = Date.now();
-    v.snapshot = keepLifted(v.snapshot, page.events.slice(-MAX_LINES).map(function (event) { return describe(event, v.state, now); }).filter(function (line) {
+    var pending = page.liftedPending === true;
+    v.walked = v.pending === true && !pending;
+    v.pending = pending;
+    v.snapshot = keepLifted(v.lifted, page.events.slice(-MAX_LINES).map(function (event) { return describe(event, v.state, now); }).filter(function (line) {
       if (!line || seen.has(line.id)) return false;
       seen.add(line.id);
       return true;
-    }), page.liftedPending === true).slice(-MAX_LINES);
+    }), pending).slice(-MAX_LINES);
+    v.lifted = v.snapshot.filter(function (line) { return line.kind === 'lifted'; });
     v.truncated.hidden = page.truncated !== true;
     setStatus(v, v.snapshot.length ? '' : 'Nothing new in this window.', false, !v.snapshot.length && v.state.window === '24h');
     draw(v, false);
@@ -488,7 +499,9 @@
 
   function fail(v, unreachable) {
     var recovery = v.recovery || { position: readingPosition(v), away: v.visible.length ? !isAtEnd(v) : v.holding };
+    var lifted = v.lifted; // a restart can answer with errors before its walk
     clearLines(v);
+    v.lifted = lifted;
     v.recovery = recovery;
     v.scroller.classList.remove('wire-revalidating');
     setStatus(v, unreachable && v.lastContact ? 'No contact since ' + timeLabel(v.lastContact, true) + '.' :
@@ -639,7 +652,7 @@
   }
 
   function init(app) {
-    var v = mount = { state: parseState(root.location.hash), rows: new Map(), snapshot: [], visible: [], paused: false, seedSnapshot: true };
+    var v = mount = { state: parseState(root.location.hash), rows: new Map(), snapshot: [], lifted: [], visible: [], paused: false, seedSnapshot: true };
     var page = v.page = element('section', 'wire-page');
     var title = element('h2', '', 'MeshView Wire');
     v.exitWall = button('Exit wall display', function () { setWall(v, false); });
