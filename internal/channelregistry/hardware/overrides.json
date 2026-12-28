@@ -219,6 +219,9 @@
     "Seeed Studio Wio Tracker L2 Pro": {
       "key": "seeed-wio-tracker-l2-pro"
     },
+    "Seeed Studio MeshPager X2": {
+      "key": "seeed-meshpager-x2"
+    },
     "Elecrow ThinkNode M9": {
       "key": "elecrow-thinknode-m9",
       "variant": "thinknode_m9",

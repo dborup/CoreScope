@@ -1,5 +1,5 @@
 {
-  "version": "8a005d7901d4eac3",
+  "version": "ed6486350dd366b3",
   "source": {
     "name": "MeshCore web flasher device list",
     "url": "https://flasher.meshcore.io/config.json"
@@ -531,6 +531,13 @@
       "mcu": "rp2350",
       "radio": "SX1262",
       "repeaterCapable": true
+    },
+    {
+      "key": "seeed-meshpager-x2",
+      "name": "Seeed Studio MeshPager X2",
+      "maker": "Seeed Studio",
+      "group": "esp",
+      "repeaterCapable": false
     },
     {
       "key": "seeed-sensecap-meshtracker-x1",
