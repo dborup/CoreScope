@@ -82,6 +82,7 @@ const ROUTES = [
   '/analytics?tab=my-repeaters',
   '/analytics?tab=repeater-metrics',
   '/analytics?tab=requests',  // #1548 (the fixture's real counts)
+  '/analytics?tab=airtime',   // #1805 (the fixture's share, requests and repeaters)
   '/analytics?tab=foreign-traffic',
   '/analytics?tab=wardriving',
   '/analytics?tab=automatic-senders', // #1645 M2 (off on the CI server: the note)
@@ -112,7 +113,7 @@ const REGISTERED_ANALYTICS_TABS = [
   'overview', 'rf', 'topology', 'channels', 'hashsizes', 'collisions',
   'subpaths', 'nodes', 'distance', 'neighbor-graph', 'rf-health',
   'clock-health', 'roles', 'prefix-tool', 'scopes', 'my-repeaters',
-  'repeater-metrics', 'requests', 'foreign-traffic', 'wardriving', 'automatic-senders', 'areas', 'dagi-areas',
+  'repeater-metrics', 'requests', 'airtime', 'foreign-traffic', 'wardriving', 'automatic-senders', 'areas', 'dagi-areas',
   'advert-intervals', 'hardware', 'power', 'owners', 'propagation', 'growth',
 ];
 

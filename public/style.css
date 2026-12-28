@@ -10053,6 +10053,53 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .req-an-sort, .req-an-switch-btn { min-height: 44px; }
 }
 
+/* #1805 — Analytics › Airtime (public/analytics-airtime.js): three parts,
+   each a table that fits a phone without sideways scroll. The Who part
+   reuses the Requests tab's .req-an-* cells. Colours only from variables. */
+.air-an { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.air-an-title { margin: 0; font-size: 18px; }
+.air-an-intro p, .air-an-note, .air-an-span, .air-an-count, .air-an-legend { color: var(--text-muted); font-size: 13px; margin: 0 0 6px; max-width: 72ch; }
+.air-an-note { color: var(--text); }
+.air-an-part { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); }
+.air-an-h4 { margin: 0 0 4px; font-size: 16px; }
+.air-an-h5 { margin: 8px 0 4px; font-size: 14px; }
+.air-an-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.air-an-sub { min-width: 0; }
+.air-an-loading, .air-an-empty, .air-an-error { margin: 0; font-size: 13px; color: var(--text-muted); }
+.air-an-error { color: var(--text); }
+.air-an-retry { align-self: flex-start; min-height: 44px; min-width: 44px; padding: 6px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.air-an-retry:focus-visible, .air-an-more:focus-visible, .air-an-how summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.air-an-more { display: inline-flex; align-items: center; min-height: 44px; color: var(--link-color); font-size: 13px; }
+.air-an-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.air-an-table th, .air-an-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.air-an-table thead th { color: var(--text-muted); font-weight: 600; overflow-wrap: normal; }
+.air-an-table th.air-an-kind { font-weight: 600; color: var(--text); }
+.air-an-table .air-an-num { text-align: right; font-variant-numeric: tabular-nums; }
+.air-an-table thead .air-an-num { width: 96px; }
+.air-an-table thead .air-an-rank { width: 2.5em; }
+.air-an-table thead .air-an-bar-col { width: 34%; }
+.air-an-table a { color: var(--link-color); }
+.air-an-muted, .air-an-tag { color: var(--text-muted); }
+.air-an-bars { display: flex; flex-direction: column; gap: 2px; margin: 3px 0 2px; background: var(--border); border-radius: 3px; }
+.air-an-bar { height: 10px; min-width: 1px; border-radius: 3px; background: var(--accent); }
+.air-an-bar-packets { height: 4px; background: var(--text-muted); }
+.air-an-value { font-variant-numeric: tabular-nums; font-weight: 600; }
+.air-an-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.air-an-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.air-an-key { display: inline-block; width: 14px; height: 10px; border-radius: 3px; background: var(--accent); }
+.air-an-key-packets { height: 4px; background: var(--text-muted); }
+.air-an-sentence { margin: 4px 0; font-size: 14px; max-width: 72ch; }
+.air-an-how { font-size: 13px; max-width: 72ch; }
+.air-an-how summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; color: var(--link-color); }
+.air-an-how p { margin: 0 0 6px; }
+.air-an-members { margin: 0 0 6px; padding-left: 18px; }
+@media (max-width: 640px) {
+  .air-an-part { padding: 10px 8px; }
+  .air-an-table th, .air-an-table td { padding: 6px 4px; }
+  .air-an-table thead .air-an-num { width: 72px; }
+  .air-an-table thead .air-an-bar-col { width: 30%; }
+}
+
 /* #1645 M2 — Analytics › Automatic senders (public/analytics-automatic-senders.js).
    A table at desktop; at 640 px and below each row becomes a card, so
    nothing scrolls sideways. Colours only from variables. */
