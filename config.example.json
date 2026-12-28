@@ -77,8 +77,8 @@
     "_comment_rxGainDbi": "#941 - receiver antenna gain in dBi (-10 to 20) for the predicted reach.",
     "lossDb": 0,
     "_comment_lossDb": "#941 - cable and connector loss in dB (0-30) for the predicted reach.",
-    "sensitivityDbm": -130,
-    "_comment_sensitivityDbm": "#941 - receiver sensitivity in dBm (-150 to -80) for the predicted reach: about SF8 at 62.5 kHz, the firmware's default preset (thermal noise -174 + 10*log10(62500) + a 6 dB noise figure + the SF8 SNR limit). Interim until validation against observed links calibrates it."
+    "sensitivityDbm": -125,
+    "_comment_sensitivityDbm": "#1830 - receiver sensitivity in dBm (-150 to -80) for Predicted reach and the terrain profile. The -125 dBm default combines a representative receiver noise floor of about -115 dBm with the SF8 SNR threshold of -10 dB. It is a model assumption, not a calibration against observed links."
   },
   "webSocket": {
     "maxClients": 512,

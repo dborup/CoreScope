@@ -27,7 +27,9 @@
  *      link budget, the sticky head's × is still on top and closes it;
  *   6. dark and light: the layer's colours are the theme's CSS variables;
  *   7. a refusal shows the panel's words, not the server's text;
- *   8. no console error, and no request leaves localhost.
+ *   8. no console error, and no request leaves localhost;
+ *   9. the fallback sensitivity is -125 dBm; an explicit old share still
+ *      uses -130 dBm (#1830 M1).
  *
  * SHOTS_DIR, when set, receives small JPEG screenshots.
  *
@@ -57,7 +59,7 @@ const RADIO = { txPowerDbm: 22, antennaGainDbi: 3, rxGainDbi: 3, lossDb: 0, sens
 const COVERAGE_BLOCK = {
   enabled: true, maxRadiusKm: 40, radiusKm: 40, resolutionM: 30, rxHeightM: 2,
   pointAntenna: { m: 2, source: 'point-default' }, radio: RADIO, dhm: true,
-  // #962: no environment loss, so these numbers stay the 158 dB budget's.
+  // Pin the original 158 dB fixture budget with explicit operator values.
   environmentLossDb: 0,
 };
 const AARHUS = { lat: 56.1629, lon: 10.2039 };
@@ -133,7 +135,7 @@ function rasterFor(c, radiusKm) {
       const response = await route.fetch();
       const config = await response.json();
       config.dhm = DHM_BLOCK;
-      config.coverage = COVERAGE_BLOCK;
+      config.coverage = o.bareBudget ? { ...COVERAGE_BLOCK, radio: {}, environmentLossDb: undefined } : COVERAGE_BLOCK;
       await route.fulfill({ response, json: config });
     });
     const rasters = new Map();
@@ -412,6 +414,22 @@ function rasterFor(c, radiusKm) {
       assert(!/reach=|rpwr|rkm/.test(await page.evaluate(() => location.hash)), 'link left after close');
       noNetwork(rec);
     } finally { await ctx.close(); }
+  });
+
+  await step('#1830: default sensitivity is -125 dBm and an explicit -130 dBm share is preserved', async () => {
+    const url = `${BASE}/#/map?reach=${AARHUS.lat},${AARHUS.lon}&rkm=20`;
+    for (const [suffix, sensitivity, budget] of [['', '-125', 128], ['&rsens=-130', '-130', 133]]) {
+      const { ctx, page, rec } = await newCtx({ bareBudget: true, viewport: { width: 375, height: 560 }, touch: true });
+      try {
+        await page.goto(url + suffix, { waitUntil: 'domcontentloaded' });
+        await waitLayer(page);
+        assert(await page.inputValue('[data-testid="reach-sens"]') === sensitivity, 'sensitivity should be ' + sensitivity);
+        assert(await page.textContent('[data-testid="reach-budget"]') === `Maximum path loss ${budget} dB`, 'default budget should be ' + budget);
+        assert(rec.coverage.length === 1 && !/sens|130|125/.test(rec.coverage[0]), 'the budget reached the server: ' + rec.coverage);
+        await shot(page, `1830-sensitivity-${sensitivity}-375.jpg`, '[data-testid="reach-panel"]');
+        noNetwork(rec);
+      } finally { await ctx.close(); }
+    }
   });
 
   // ── 4: node detail chip ─────────────────────────────────────────────────

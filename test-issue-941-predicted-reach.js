@@ -131,11 +131,18 @@ test('the request carries the centre and the geometry, never the budget', () => 
 
 // ── 3. Budget and classes ────────────────────────────────────────────────
 
-test('the default budget is 22 + 3 + 3 + 130 = 158 dB (M0 §3.5), less the environment loss (#962)', () => {
-  assert.strictEqual(PR.budgetOf({}, { environmentLossDb: 0 }), 158);
-  assert.strictEqual(PR.budgetOf({}, null), 133, '#962: 25 dB environment loss by default');
+test('#1830: the default budget is 22 + 3 + 3 + 125 = 153 dB, less the environment loss (#962)', () => {
+  assert.strictEqual(PR.budgetOf({}, { environmentLossDb: 0 }), 153);
+  assert.strictEqual(PR.budgetOf({}, null), 128, '#962: 25 dB environment loss by default');
   assert.strictEqual(PR.budgetOf(null, { txPowerDbm: 20, antennaGainDbi: 5, rxGainDbi: 3, lossDb: 1, sensitivityDbm: -125, environmentLossDb: 0 }), 152);
   assert.strictEqual(PR.budgetOf({ power: 10, loss: 4 }, { txPowerDbm: 20, antennaGainDbi: 5, rxGainDbi: 3, lossDb: 1, sensitivityDbm: -125, environmentLossDb: 0 }), 139);
+});
+
+test('#1830: operator sensitivity and an explicit older shared sensitivity keep their values', () => {
+  assert.strictEqual(PR.budgetOf({}, { sensitivityDbm: -130 }), 133);
+  const link = PR.parseState('reach=56.1,10.2&rsens=-130');
+  assert.strictEqual(PR.budgetOf(link, { sensitivityDbm: -115 }), 133);
+  assert.strictEqual(PR.serializeState(link).rsens, '-130');
 });
 
 test('margin classes: a boundary belongs to the better class', () => {
@@ -177,7 +184,7 @@ test('the table colours each loss byte by its margin, at the class boundaries', 
 });
 
 test('a budget change moves the boundaries: +8 dB turns weak into good', () => {
-  const v = (155.5 - 60) / 0.5; // margin 2.5 dB at the default budget
+  const v = (155.5 - 60) / 0.5; // margin 2.5 dB at the fixture budget
   assert.deepStrictEqual(lutAt(PR.buildLut(158, META, COLORS), v).slice(0, 3), COLORS.weak);
   assert.deepStrictEqual(lutAt(PR.buildLut(160, META, COLORS), v).slice(0, 3), COLORS.marginal);
   assert.deepStrictEqual(lutAt(PR.buildLut(166, META, COLORS), v).slice(0, 3), COLORS.good);
