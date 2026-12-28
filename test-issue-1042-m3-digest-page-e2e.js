@@ -413,6 +413,8 @@ async function main() {
         assert.deepEqual(await savedArea(page), { param: 'landsdel', code: OST }, 'the visitor\'s own pick was not saved');
         await page.evaluate(() => { location.hash = '#/nodes'; });
         await page.waitForFunction((c) => { const s = window.DagiFilter.getSelected(); return !!s && s.code === c; }, OST);
+        // The list is there: a reload must not cut off its /api/nodes request.
+        await page.waitForSelector('#nodesBody tr[data-key]', { state: 'attached' });
         await page.reload({ waitUntil: 'domcontentloaded' });
         assert.deepEqual(await savedArea(page), { param: 'landsdel', code: OST });
       } finally {
@@ -438,6 +440,7 @@ async function main() {
         const page = await ctx.newPage();
         page.setDefaultTimeout(20000);
         const opened = page.waitForResponse((r) => DIGEST_API.test(r.url()) && r.ok());
+        opened.catch(() => {}); // a failed assert below must keep its own message
         const res = await page.goto(off.base + '/p?digest=kommune:0751', { waitUntil: 'domcontentloaded' });
         const doc = await res.text();
         assert.equal(res.status(), 200);

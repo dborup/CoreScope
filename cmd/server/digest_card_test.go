@@ -151,6 +151,33 @@ func TestDigestShareCachedHiddenRepeater(t *testing.T) {
 	}
 }
 
+// A kept digest also loses new and returned nodes that were blacklisted or
+// renamed to a hidden name since it was built.
+func TestDigestCardVisibleDropsNewAndReturnedNodes(t *testing.T) {
+	w := newWorldM2(t, cfgM2())
+	src := &NetworkDigest{NewNodes: 2, Resurrections: 2,
+		newKeys:  []string{pk1002(n1002AarC), pk1002(n1002AarN)},
+		backKeys: []string{pk1002(n1002AarC), pk1002(m2AarGone)}}
+	counts := func(wantNew, wantBack int) {
+		t.Helper()
+		v, err := w.srv.digestCardVisible(context.Background(), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.NewNodes != wantNew || v.Resurrections != wantBack {
+			t.Fatalf("new %d, returned %d; want %d and %d", v.NewNodes, v.Resurrections, wantNew, wantBack)
+		}
+	}
+	counts(2, 2)
+	w.srv.cfg.SetNodeBlacklist([]string{pk1002(n1002AarC)})
+	counts(1, 1)
+	mustExec(t, w.srv.db, `UPDATE nodes SET name = 'zzHidden now' WHERE public_key IN (?, ?)`, pk1002(n1002AarN), pk1002(m2AarGone))
+	counts(0, 0)
+	if src.NewNodes != 2 || src.Resurrections != 2 {
+		t.Fatal("the kept digest was changed")
+	}
+}
+
 func TestDigestShareCachedHiddenQuietRepeater(t *testing.T) {
 	w := newWorldM2(t, cfgM2())
 	enableDigestShare(w.srv)
