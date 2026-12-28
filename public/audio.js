@@ -161,20 +161,25 @@
   function getBPM() { return bpm; }
 
   function setVolume(val) {
-    if (masterGain) masterGain.gain.value = Math.max(0, Math.min(1, val));
+    _pendingVolume = Math.max(0, Math.min(1, val));
+    if (masterGain) masterGain.gain.value = _pendingVolume;
     localStorage.setItem('live-audio-volume', val);
   }
 
   // Live's saved volume (read only). It also reaches a context that already
   // exists: MeshView Wire or Audio Lab may have created it at the default
   // before Live was opened (#1806).
+  // A saved "0" is a muted Live and stays 0 (#1806 review 2 F1).
   function loadSavedVolume() {
     const savedVol = localStorage.getItem('live-audio-volume');
-    if (savedVol) _pendingVolume = parseFloat(savedVol) || 0.3;
+    const vol = savedVol === null ? NaN : parseFloat(savedVol);
+    if (Number.isFinite(vol)) _pendingVolume = Math.max(0, Math.min(1, vol));
     if (masterGain) masterGain.gain.value = _pendingVolume;
   }
 
-  function getVolume() { return masterGain ? masterGain.gain.value : 0.3; }
+  // The same number in every order: the volume a context would get when
+  // there is none yet (#1806 review 2 F5).
+  function getVolume() { return masterGain ? masterGain.gain.value : _pendingVolume; }
 
   function restore() {
     const saved = localStorage.getItem('live-audio-enabled');

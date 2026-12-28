@@ -169,6 +169,62 @@ w7.MeshAudio.setVolume(0.5);
 w7.MeshAudio.unlock();
 assert.equal(w7.MeshAudio.getVolume(), 0.5, 'a tap after Live keeps the volume Live set');
 
+// Review 2 F4: until the page knows the Wire is on, a tap does nothing:
+// no tone, no audio context. Turning it unavailable again switches it off.
+{
+  const made = [];
+  const w = load([], [], 'suspended', {}, made);
+  const p = w.WireSound.createPlayer({ engine: w.MeshAudio, available: false });
+  p.setOn(true);
+  assert.equal(p.isOn(), false, 'a tap before the Wire is on turned the tone on');
+  assert.equal(made.length, 0, 'a tap before the Wire is on made an audio context');
+  p.setAvailable(true);
+  p.setOn(true);
+  assert.equal(p.isOn(), true);
+  assert.equal(made.length, 1);
+  p.setAvailable(false);
+  assert.equal(p.isOn(), false, 'the Wire turned off keeps the tone on');
+}
+
+// Review 2 F1: a saved Live volume of 0 stays 0. Live muted with the
+// slider, then another page and back to Live (restore() again) stays
+// silent; so does a cold load with "0" saved, with or without Live's sound.
+{
+  const mute = load([], [], 'running', { 'live-audio-enabled': 'true', 'live-audio-volume': '0.8' });
+  mute.MeshAudio.restore();
+  mute.MeshAudio.setVolume(0);
+  mute.MeshAudio.restore();
+  assert.equal(mute.MeshAudio.getVolume(), 0, 'a muted Live came back audible after leaving and returning');
+  const coldOn = load([], [], 'running', { 'live-audio-enabled': 'true', 'live-audio-volume': '0' });
+  coldOn.MeshAudio.restore();
+  assert.equal(coldOn.MeshAudio.getVolume(), 0, 'a saved 0 became audible on a cold load');
+  const coldWire = load([], [], 'running', { 'live-audio-volume': '0' });
+  coldWire.MeshAudio.unlock();
+  assert.equal(coldWire.MeshAudio.getVolume(), 0, 'the Wire tone ignored a saved 0');
+  // A broken or out-of-range value still falls back or is clamped.
+  const junk = load([], [], 'running', { 'live-audio-volume': 'abc' });
+  junk.MeshAudio.unlock();
+  assert.equal(junk.MeshAudio.getVolume(), 0.3, 'an invalid saved volume falls back to the default');
+  const loud = load([], [], 'running', { 'live-audio-volume': '7' });
+  loud.MeshAudio.unlock();
+  assert.equal(loud.MeshAudio.getVolume(), 1, 'a saved volume above 1 is clamped');
+}
+
+// Review 2 F5: getVolume() gives the same number in every order. With Live's
+// sound off and 0.8 saved, no context exists after restore(); the number
+// shown is still 0.8, as after a Wire tap.
+{
+  const off = { 'live-audio-volume': '0.8' };
+  const cold = load([], [], 'running', off);
+  cold.MeshAudio.restore();
+  assert.equal(cold.MeshAudio.getVolume(), 0.8, 'without a context getVolume() showed the default, not the saved volume');
+  const tapped = load([], [], 'running', off);
+  tapped.MeshAudio.unlock();
+  tapped.MeshAudio.restore();
+  assert.equal(tapped.MeshAudio.getVolume(), 0.8);
+  assert.equal(load([], [], 'running').MeshAudio.getVolume(), 0.3, 'nothing saved: the default');
+}
+
 // #1806 F1: a line older than the newest line already shown is old news
 // (a LIFTED opening that takes another's place): no tone. A line at or
 // after the newest one still plays.

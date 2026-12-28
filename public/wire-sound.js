@@ -39,11 +39,18 @@
     var engine = deps.engine;
     var state = initialState();
     var on = false;
+    var available = deps.available !== false;
     return {
       isOn: function () { return on; },
+      // False until the page knows the Wire is on (#1806 review 2 F4): no
+      // tone and no audio context while the config is still loading or off.
+      setAvailable: function (value) {
+        available = value === true;
+        if (!available) on = false;
+      },
       // Called from the tap, so the engine may start its audio context.
       setOn: function (value) {
-        on = value === true;
+        on = value === true && available;
         if (on && engine && engine.unlock) engine.unlock();
       },
       hear: function (lines, ctx) {
@@ -57,19 +64,30 @@
 
   // A checkbox like "Announce new lines" (styled by .wire-option), so on and
   // off show by more than colour. It is added to the page's controls.
+  // Hidden until setAvailable(true): the page calls it once the Wire is on.
   function mount(parent) {
-    var player = createPlayer({ engine: root.MeshAudio });
+    var player = createPlayer({ engine: root.MeshAudio, available: false });
     var doc = root.document;
     var label = doc.createElement('label');
     label.className = 'wire-option wire-sound';
+    label.hidden = true;
     var box = doc.createElement('input');
     box.type = 'checkbox';
     var text = doc.createElement('span');
     text.textContent = 'Tone for new lines';
     label.append(box, text);
     // click, not change: iOS starts audio only inside the tap's own event.
-    box.addEventListener('click', function () { player.setOn(box.checked); });
+    box.addEventListener('click', function () {
+      player.setOn(box.checked);
+      box.checked = player.isOn();
+    });
     parent.appendChild(label);
+    var setAvailable = player.setAvailable;
+    player.setAvailable = function (value) {
+      setAvailable(value);
+      label.hidden = value !== true;
+      box.checked = player.isOn();
+    };
     return player;
   }
 

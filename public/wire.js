@@ -451,6 +451,7 @@
     if (!page.enabled) {
       v.enabled = false;
       v.controls.hidden = true;
+      if (v.sound) v.sound.setAvailable(false);
       v.scroller.hidden = true;
       v.pulse.hidden = true;
       if (v.state.wall) setWall(v, false);
@@ -462,6 +463,7 @@
     if (!Array.isArray(page.events)) throw new Error('Invalid Wire events');
     v.enabled = true;
     v.controls.hidden = false;
+    if (v.sound) v.sound.setAvailable(true);
     v.scroller.hidden = false;
     v.pulse.hidden = false;
     v.scroller.classList.remove('wire-revalidating');

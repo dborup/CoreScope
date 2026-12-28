@@ -21,10 +21,15 @@ const TYPES = { '.js': 'application/javascript', '.css': 'text/css', '.svg': 'im
 async function setup(page, state) {
   await page.route(LOCAL + '/**', route => {
     const url = new URL(route.request().url());
-    if (url.pathname === '/api/config/client') return route.fulfill({ json: { wireEnabled: true, dagi: false } });
+    if (url.pathname === '/api/config/client') {
+      const answer = () => route.fulfill({ json: { wireEnabled: state.wireEnabled !== false, dagi: false } });
+      return state.configGate ? state.configGate.then(answer) : answer();
+    }
     if (url.pathname === '/api/wire') {
       state.requests++;
-      return route.fulfill({ json: { enabled: true, dagi: false, window: '24h', asOf: new Date(START).toISOString(), truncated: false, events: state.events } });
+      // "Big news only" is a server filter (big=1), as on the real server.
+      const events = url.searchParams.get('big') === '1' ? state.events.filter(e => e.big) : state.events;
+      return route.fulfill({ json: { enabled: true, dagi: false, window: '24h', asOf: new Date(START).toISOString(), truncated: false, events } });
     }
     if (url.pathname.startsWith('/api/')) return route.fulfill({ json: {} });
     const file = path.join(ROOT, url.pathname === '/' ? 'index.html' : url.pathname);
@@ -235,6 +240,66 @@ async function liveVolume(browser) {
   } finally { await context.close(); }
 }
 
+// Review 2 F2: a filter change shows lines that were not in the last
+// snapshot, but they are old news: no tone. Turning "Big news only" on and
+// off again brings back two lines that the tone has not seen.
+async function filterChange(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  const state = { requests: 0, events: [story(1), story(2, { kind: 'back', awayDays: 40, big: true }), story(3)] };
+  await setup(page, state);
+  await page.clock.install({ time: START });
+  try {
+    await page.goto(LOCAL + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.locator('.wire-line').nth(2).waitFor();
+    await page.getByRole('checkbox', { name: 'Tone for new lines' }).click();
+    await poll(page, state);
+    const big = page.getByRole('checkbox', { name: 'Big news only' });
+    await Promise.all([page.waitForResponse(r => r.url().includes('big=1')), big.click()]);
+    await page.waitForFunction(() => document.querySelectorAll('.wire-line').length === 1);
+    await Promise.all([page.waitForResponse(r => r.url().includes('/api/wire?') && !r.url().includes('big=1')), big.click()]);
+    await page.waitForFunction(() => document.querySelectorAll('.wire-line').length === 3);
+    await page.waitForTimeout(50);
+    assert.deepEqual(await tones(page), [], 'a filter change played a tone for the lines it brought back');
+    await poll(page, state);
+    assert.deepEqual(await tones(page), [], 'the next poll after a filter change played a tone');
+    // A really new line after that still plays: the filter change only made
+    // that one answer old.
+    state.events = [...state.events, story(4)];
+    await poll(page, state);
+    assert.equal((await tones(page)).length, 1, 'a new line after the filter change is still heard');
+  } finally { await context.close(); }
+}
+
+// Review 2 F3, F4: the Wire off on the server. While the config is still
+// loading and after it says off, the tone control is not shown, a click on
+// it (forced through the hidden box) makes no audio context, and the Wire
+// asks nothing. The control is part of the controls bar that the Wire-off
+// state hides, not of the status row next to "has not turned on".
+async function wireOff(browser) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 560 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  let release;
+  const state = { requests: 0, events: [story(1)], wireEnabled: false, configGate: new Promise(r => { release = r; }) };
+  await setup(page, state);
+  try {
+    await page.goto(LOCAL + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.locator('.wire-sound').waitFor({ state: 'attached' });
+    const offChecks = async when => {
+      assert.equal(await page.locator('.wire-sound').isVisible(), false, `${when}: the tone control is shown`);
+      await page.evaluate(() => document.querySelector('.wire-sound input').click());
+      assert.equal(await page.locator('.wire-sound input').isChecked(), false, `${when}: the hidden box stayed ticked`);
+      assert.equal((await audio(page)).contexts.length, 0, `${when}: an audio context was made`);
+    };
+    await offChecks('config still loading');
+    release();
+    await page.getByText('The operator has not turned on MeshView Wire.').waitFor();
+    await offChecks('the Wire off');
+    assert.equal(await page.locator('.wire-controls .wire-sound').count(), 1, 'the tone control is outside the controls bar');
+    assert.equal(state.requests, 0, 'the Wire off asked /api/wire');
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
@@ -242,6 +307,8 @@ async function liveVolume(browser) {
       for (const scheme of ['light', 'dark']) await scenario(browser, viewport, scheme);
     }
     await liveVolume(browser);
-    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap)');
+    await filterChange(browser);
+    await wireOff(browser);
+    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off)');
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });
