@@ -111,7 +111,7 @@
           ' (' + num(b.packets) + ' packets crossed ' + period(b.hours) + ').';
         var also = Array.isArray(b.also) ? b.also : [];
         if (also.length) {
-          s += ' Also the busiest between ' + also.map(function (p) {
+          s += ' Also carries the most traffic between ' + also.map(function (p) {
             return nameOf(p.area) + ' and ' + nameOf(p.other) + ' (' + pct(p.share) + ')';
           }).join(', ') + '.';
         }

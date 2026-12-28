@@ -181,7 +181,7 @@ t('a card: the name as text without direction marks (#1751), a link to the node 
   assert.strictEqual(why.children[0].tagName, 'SUMMARY');
   assert.strictEqual(why.children[0].textContent, 'Why?');
   assert.deepStrictEqual(why.find('node-badge-why').map((e) => e.textContent), card.badges.map((b) => W2.NodeBadges.sentence(b)), 'the existing sentences');
-  assert.match(why.find('node-badge-why')[0].textContent, /Also the busiest between Landsdel Sydjylland and Landsdel Østjylland \(40%\)/, 'the also pairs on the same card');
+  assert.match(why.find('node-badge-why')[0].textContent, /Also carries the most traffic between Landsdel Sydjylland and Landsdel Østjylland \(40%\)/, 'the also pairs on the same card');
 });
 
 t('a depends row: the kind name in bold, its number below (no line twice)', () => {
