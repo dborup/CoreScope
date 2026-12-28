@@ -981,6 +981,7 @@
     estimatedPositionsEnabled = !ep || ep.enabled !== false;
     observerPlacementEnabled = ep && typeof ep.observers === 'boolean' ? ep.observers : estimatedPositionsEnabled;
     window.MC_CLIENT_RX_COVERAGE = cfg.clientRxCoverage === true;
+    window.MC_WIRE_ENABLED = cfg.wireEnabled === true;
     // #1726: request statistics are on unless the server says off (an
     // older server does not say).
     window.MC_REQUEST_STATS = cfg.requestStats !== false;

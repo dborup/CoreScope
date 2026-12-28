@@ -305,6 +305,7 @@ func TestHandleAllObserverNeighbors_FileScopesAreNotUnknown(t *testing.T) {
 func TestHandleScopeStats_FileScopesCountAsConfigured(t *testing.T) {
 	t.Setenv(regionutil.PathEnvVar, "")
 	srv, _ := setupTestServer(t)
+	sampleScopeSupport(t, srv.db, "#from-file")
 	if _, err := srv.db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT DEFAULT NULL`); err != nil {
 		t.Fatalf("add scope_name column: %v", err)
 	}

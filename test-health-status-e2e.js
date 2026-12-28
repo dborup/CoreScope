@@ -130,6 +130,7 @@ const server = http.createServer((req, res) => {
       assert.equal(await page.locator('html').getAttribute('data-theme'), mode.theme, 'requested theme is applied'); checks++;
       for (const f of fixtures) {
         const card = page.locator('#myNodesGrid .my-node-card[data-key="' + f.key + '"]');
+        if (mode.width <= 768) await card.locator('.mm-compact-toggle').click();
         assert.ok((await card.getAttribute('class')).split(/\s+/).includes(expected(f)), `${mode.width} ${f.name}: My Mesh status`); checks++;
         const visibleTime = await card.locator('.mnc-status-text').innerText();
         assert.equal(visibleTime.includes('·'), !f.unknown && !f.invalid, f.name + ': time follows safe evidence'); checks++;

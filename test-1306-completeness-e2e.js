@@ -461,6 +461,7 @@ async function main() {
           await p.page.reload({ waitUntil: 'domcontentloaded' });
           const keys = Object.keys(WANT);
           for (const k of keys) await waitShown(p, '.my-node-card[data-key="' + REP[k].pk + '"]', 30000);
+          if (combo.phone) await p.page.locator('.my-node-card[data-key="' + REP.four.pk + '"] .mm-compact-toggle').tap();
           await waitShown(p, '.my-node-card[data-key="' + REP.four.pk + '"] [data-testid="mnc-meter"]');
           const home = {};
           for (const k of keys) {
