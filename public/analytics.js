@@ -168,7 +168,10 @@
   function snrColor(snr) { return snr > 6 ? statusGreen() : snr > 0 ? statusYellow() : statusRed(); }
 
   // --- SVG helpers ---
-  function sparkSvg(data, color, w = 120, h = 32) {
+  // fluid (#1849): as wide as its box at every width and h px high; the
+  // line stretches with the box and keeps its 1.5 px stroke. Without it the
+  // chart is w x h px.
+  function sparkSvg(data, color, w = 120, h = 32, fluid = false) {
     if (!data.length) return '';
     const max = Math.max(...data, 1);
     const pts = data.map((v, i) => {
@@ -176,7 +179,11 @@
       const y = h - 2 - (v / max) * (h - 4);
       return `${x},${y}`;
     }).join(' ');
-    return `<svg viewBox="0 0 ${w} ${h}" style="width:${w}px;height:${h}px" role="img" aria-label="Sparkline showing trend of ${data.length} data points"><title>Sparkline showing trend of ${data.length} data points</title><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5"/></svg>`;
+    const size = fluid
+      ? `style="display:block;width:100%;height:${h}px" preserveAspectRatio="none"`
+      : `style="width:${w}px;height:${h}px"`;
+    const stroke = fluid ? ' vector-effect="non-scaling-stroke"' : '';
+    return `<svg viewBox="0 0 ${w} ${h}" ${size} role="img" aria-label="Sparkline showing trend of ${data.length} data points"><title>Sparkline showing trend of ${data.length} data points</title><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5"${stroke}/></svg>`;
   }
 
   function barChart(data, labels, colors, w = 800, h = 220, pad = 40) {
@@ -879,6 +886,20 @@
   }
 
   // ===================== OVERVIEW =====================
+  // What the Relay Airtime Share score counts (#1768, #1849), in the words
+  // the Airtime tab of PR #1839 (#1805) uses for the same score: the
+  // repeaters the resolved paths name (cmd/server/relay_airtime_share.go
+  // distinctRelayCount reads the resolved-pubkey index), so a direct
+  // packet's hops still ahead count, and a hop prefix that fits several
+  // repeaters counts only when the neighbour graph leaves one candidate next
+  // to its anchor (cmd/ingestor/path_resolver.go resolveHopWithContext; the
+  // prefix index holds only repeaters and room servers,
+  // cmd/ingestor/neighbor_builder.go isRelayRole, so a prefix a repeater
+  // shares with companions or sensors counts without that evidence).
+  const RELAY_AIRTIME_CAPTION = 'Score = LoRa Time-on-Air × the number of different repeaters we could identify in the paths the observers heard. ' +
+    'For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not; a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is. ' +
+    'The sender\'s own transmission is not counted. Not comparable across meshes — see preset caption below.';
+
   function renderOverview(el, d) {
     const rf = d.rfData, topo = d.topoData, ch = d.chanData, hs = d.hashData;
     el.innerHTML = `
@@ -966,7 +987,7 @@
       <div class="analytics-row">
         <div class="analytics-card flex-1">
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Relay Airtime Share</h3>
-          <p class="text-muted" style="margin-top:-4px;font-size:12px">Score = LoRa Time-on-Air × distinct repeaters that forwarded the packet (issue #1768). Counts relay re-transmissions; originator TX excluded. Not comparable across meshes — see preset caption below.</p>
+          <p class="text-muted" style="margin-top:-4px;font-size:12px">${esc(RELAY_AIRTIME_CAPTION)}</p>
           ${renderRelayAirtimeDumbbell(d.airtimeData)}
         </div>
       </div>
@@ -4052,7 +4073,7 @@
 
       // Distance over time
       if (data.distOverTime && data.distOverTime.length > 1) {
-        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120)}</div>`;
+        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120, true)}</div>`;
       }
 
       // Top hops leaderboard
@@ -4112,6 +4133,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
   // Expose for testing
   if (typeof window !== 'undefined') {
     window._analyticsDistHistogram = distHistogramSection;
+    window._analyticsSparkSvg = sparkSvg;
+    window._analyticsRelayAirtimeCaption = RELAY_AIRTIME_CAPTION;
     window._analyticsAssignTableIds = assignAnalyticsTableIds;
     window._analyticsRenderScopesTab = renderScopesTab;
     window._analyticsWithQuery = withQuery;

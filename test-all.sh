@@ -155,6 +155,7 @@ run test-analytics-nodes-without-scope.js
 run test-issue-560-role-breakdown.js
 run test-analytics-table-ids-unique.js
 run test-analytics-relay-airtime-dumbbell.js
+run test-analytics-1849.js
 run test-live-vcr-mode-contrast.js
 run test-observers-headings.js
 run test-issue-1789-observer-firmware-cols.js
