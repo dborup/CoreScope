@@ -84,20 +84,35 @@ const fresh = { id: 'fresh', text: 'fresh' };
 assert.deepEqual(wire.splitSnapshot([old, gone], [updated, fresh], true), { visible: [updated], waiting: [fresh] });
 assert.deepEqual(wire.splitSnapshot([old, gone], [updated, fresh], false), { visible: [updated, fresh], waiting: [] });
 
-// F1: a returning line older than the newest line shown is not new: not
-// held behind the "new lines" button, not announced. Lines without a
-// parseable time stay new.
+// F1: a returning LIFTED line older than the newest line shown is not new:
+// not held behind the "new lines" button, not announced.
 const t = h => new Date(Date.UTC(2026, 0, 2, h)).toISOString();
 const a = { id: 'a', at: t(3), text: 'a' };
 const b = { id: 'b', at: t(5), text: 'b' };
-const back = { id: 'lift', at: t(1), text: 'lifted, hours old' };
+const back = { id: 'lift', kind: 'lifted', at: t(1), text: 'lifted, hours old' };
 const later = { id: 'c', at: t(6), text: 'c' };
-const same = { id: 'd', at: t(5), text: 'd, same time as the newest' };
+const same = { id: 'd', kind: 'lifted', at: t(5), text: 'd, same time as the newest' };
 assert.deepEqual(wire.splitSnapshot([a, b], [back, a, b, later], true), { visible: [back, a, b], waiting: [later] });
 assert.deepEqual(wire.splitSnapshot([a, b], [a, b, same], true), { visible: [a, b], waiting: [same] }, 'equal time is not older');
 assert.deepEqual(wire.arrivals([a, b], [back, a, b, later]), [later]);
 assert.deepEqual(wire.arrivals([], [back, a]), [back, a], 'an empty page has nothing older');
 assert.deepEqual(wire.arrivals([a, { id: 'x', at: 'nope' }], [back, a]), [], 'an unparseable time is ignored as newest');
+
+// R1: only LIFTED lines can be old news. A role line comes half an hour
+// after its time and a group line has its quarter's start as its time: both
+// are new although a newer line is shown.
+for (const kind of ['role', 'new', 'back']) {
+  const late = { id: 'late', kind, at: t(1), text: 'late' };
+  assert.deepEqual(wire.arrivals([a, b], [late, a, b]), [late], kind + ' line heard of late');
+  assert.deepEqual(wire.splitSnapshot([a, b], [late, a, b], true), { visible: [a, b], waiting: [late] }, kind + ' line heard of late');
+  assert.deepEqual(wire.arrivals([a, b], [late, a, b], true), [late], kind + ' line as the walk ends');
+}
+
+// R4: a LIFTED line in the first answer after the walk is history, also
+// when nothing is shown; in any other answer it is news.
+assert.deepEqual(wire.arrivals([], [back], true), []);
+assert.deepEqual(wire.splitSnapshot([], [back], true, true), { visible: [back], waiting: [] });
+assert.deepEqual(wire.arrivals([], [back], false), [back]);
 
 // F1: while LIFTED is pending, the page keeps the LIFTED lines it shows,
 // in time order; when it is not pending the answer is used as it is.
