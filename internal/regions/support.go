@@ -18,9 +18,15 @@ type ScopeSupport struct {
 const (
 	minScopeSupport = 3
 	maxScopeNames   = 16384
-	// ScopeSupportInterval is the refresh cadence. Snapshots hard-expire after
-	// two intervals so an in-flight scheduled refresh doesn't create a gap.
+	// ScopeSupportInterval is the background refresh cadence.
 	ScopeSupportInterval = time.Minute
+	// ScopeSupportMaxAge bounds reuse of the last successful read, even when
+	// repeated refreshes fail. It does not change the refresh cadence.
+	ScopeSupportMaxAge = 30 * time.Minute
+	// ScopeSupportStartupTimeout allows the first background scan a cold disk.
+	ScopeSupportStartupTimeout = 60 * time.Second
+	// ScopeSupportReadTimeout bounds later background and lazy server scans.
+	ScopeSupportReadTimeout = 5 * time.Second
 )
 
 func scopeSupportName(raw string) string {
@@ -188,6 +194,19 @@ func (c *SupportCache) Current(now time.Time) (*ScopeSupport, bool) {
 		return v.set, true
 	}
 	return nil, false
+}
+
+// Refresh replaces the cache only after a successful read. On a failure it
+// returns the last good set if it is still within its original expiry.
+func (c *SupportCache) Refresh(ctx context.Context, db *sql.DB, opts SupportOptions) (*ScopeSupport, error) {
+	started := time.Now()
+	set, err := ReadScopeSupport(ctx, db, started, opts)
+	if err != nil {
+		previous, _ := c.Current(time.Now())
+		return previous, err
+	}
+	c.Publish(set, started.Add(ScopeSupportMaxAge))
+	return set, nil
 }
 
 func (c *SupportCache) Publish(set *ScopeSupport, expires time.Time) {

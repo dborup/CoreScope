@@ -27,15 +27,10 @@ func (s *Store) startScopeSupport(packetDays, channelDays int) func() {
 		opts := regions.SupportOptions{HasScopeName: true, HasConfiguredScope: true, PacketDays: packetDays, ChannelDays: channelDays}
 		ticker := time.NewTicker(regions.ScopeSupportInterval)
 		defer ticker.Stop()
+		timeout := regions.ScopeSupportStartupTimeout
 		for {
-			now := time.Now()
-			qctx, stop := context.WithTimeout(ctx, 5*time.Second)
-			set, err := regions.ReadScopeSupport(qctx, db, now, opts)
-			stop()
-			s.scopeSupport.Publish(set, now.Add(2*regions.ScopeSupportInterval))
-			if err != nil && ctx.Err() == nil {
-				log.Printf("[regions] scope support refresh failed: %v", err)
-			}
+			s.refreshScopeSupport(ctx, db, opts, timeout)
+			timeout = regions.ScopeSupportReadTimeout
 			select {
 			case <-ctx.Done():
 				return
@@ -46,5 +41,14 @@ func (s *Store) startScopeSupport(packetDays, channelDays int) func() {
 	return func() {
 		cancel()
 		<-done
+	}
+}
+
+func (s *Store) refreshScopeSupport(ctx context.Context, db *sql.DB, opts regions.SupportOptions, timeout time.Duration) {
+	qctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, err := s.scopeSupport.Refresh(qctx, db, opts)
+	if err != nil && ctx.Err() == nil {
+		log.Printf("[regions] scope support refresh failed: %v", err)
 	}
 }

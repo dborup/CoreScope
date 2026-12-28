@@ -23,26 +23,12 @@ func (db *DB) scopeSupportSnapshot(ctx context.Context) *regions.ScopeSupport {
 	if db.scopeSupportBackground {
 		return nil
 	}
-	return db.refreshScopeSupport(ctx)
-}
-
-func (db *DB) refreshScopeSupport(ctx context.Context) *regions.ScopeSupport {
 	ch := db.scopeSupportLoad.DoChan("snapshot", func() (any, error) {
-		now := time.Now()
-		if !db.scopeSupportBackground {
-			if set, current := db.scopeSupport.Current(now); current {
-				return set, nil
-			}
+		if set, current := db.scopeSupport.Current(time.Now()); current {
+			return set, nil
 		}
-		opts := regions.SupportOptions{HasScopeName: db.hasScopeName(), HasConfiguredScope: db.hasConfiguredScope(), PacketDays: db.scopeSupportPacketDays, ChannelDays: db.scopeSupportChannelDays}
-		qctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		set, err := regions.ReadScopeSupport(qctx, db.conn, now, opts)
-		db.scopeSupport.Publish(set, now.Add(2*regions.ScopeSupportInterval))
-		if err != nil {
-			log.Printf("[regions] scope support refresh failed: %v", err)
-		}
-		return set, nil
+		// A single request going away must not cancel the coalesced read.
+		return db.refreshScopeSupport(context.Background(), regions.ScopeSupportReadTimeout), nil
 	})
 	select {
 	case <-ctx.Done():
@@ -51,6 +37,17 @@ func (db *DB) refreshScopeSupport(ctx context.Context) *regions.ScopeSupport {
 		set, _ := result.Val.(*regions.ScopeSupport)
 		return set
 	}
+}
+
+func (db *DB) refreshScopeSupport(ctx context.Context, timeout time.Duration) *regions.ScopeSupport {
+	opts := regions.SupportOptions{HasScopeName: db.hasScopeName(), HasConfiguredScope: db.hasConfiguredScope(), PacketDays: db.scopeSupportPacketDays, ChannelDays: db.scopeSupportChannelDays}
+	qctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	set, err := db.scopeSupport.Refresh(qctx, db.conn, opts)
+	if err != nil && ctx.Err() == nil {
+		log.Printf("[regions] scope support refresh failed: %v", err)
+	}
+	return set
 }
 
 // currentScopeSupport is safe while a store lock or cursor is already held.
@@ -73,8 +70,10 @@ func (db *DB) startScopeSupport(retention *RetentionConfig) func() {
 		defer close(done)
 		ticker := time.NewTicker(regions.ScopeSupportInterval)
 		defer ticker.Stop()
+		timeout := regions.ScopeSupportStartupTimeout
 		for {
-			db.refreshScopeSupport(ctx)
+			db.refreshScopeSupport(ctx, timeout)
+			timeout = regions.ScopeSupportReadTimeout
 			select {
 			case <-ctx.Done():
 				return

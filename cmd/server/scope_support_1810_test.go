@@ -212,6 +212,56 @@ func TestScopeSupport1810_BackgroundStartupReadDoesNotWaitForSQL(t *testing.T) {
 	}
 }
 
+func TestScopeSupport1810_RefreshFailureAndRecovery(t *testing.T) {
+	conn, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	db := &DB{conn: conn, scopeSupportBackground: true}
+	db.hasConfiguredScopeFlag.forceTrue()
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := conn.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if got := db.refreshScopeSupport(ctx, regions.ScopeSupportStartupTimeout); got != nil {
+		t.Errorf("failed cold refresh returned evidence: %v", got)
+	}
+	if got, current := db.scopeSupport.Current(time.Now()); current || got != nil {
+		t.Errorf("failed cold refresh published a snapshot: %v, %v", got, current)
+	}
+	exec(`CREATE TABLE nodes(configured_scope TEXT); INSERT INTO nodes VALUES ('#declared')`)
+	started := time.Now()
+	good := db.refreshScopeSupport(ctx, regions.ScopeSupportReadTimeout)
+	finished := time.Now()
+	if !good.Has("#declared") || db.scopeSupportSnapshot(ctx) != good {
+		t.Fatal("successful retry did not publish the configured scope")
+	}
+	if _, current := db.scopeSupport.Current(started.Add(29 * time.Minute)); !current {
+		t.Error("the last good snapshot must last for 30 minutes")
+	}
+	if _, current := db.scopeSupport.Current(finished.Add(30 * time.Minute)); current {
+		t.Error("the last good snapshot must not outlive 30 minutes")
+	}
+	expires := time.Now().Add(10 * time.Minute)
+	db.scopeSupport.Publish(good, expires)
+	exec(`DROP TABLE nodes`)
+	if got := db.refreshScopeSupport(ctx, regions.ScopeSupportReadTimeout); got != good || db.scopeSupportSnapshot(ctx) != good {
+		t.Errorf("failed refresh lost the last good snapshot: %v", got)
+	}
+	if got, current := db.scopeSupport.Current(expires); current || got != nil {
+		t.Errorf("failed refresh renewed the original expiry: %v, %v", got, current)
+	}
+	db.scopeSupport.Publish(good, time.Now().Add(-time.Minute))
+	if got := db.refreshScopeSupport(ctx, regions.ScopeSupportReadTimeout); got != nil || db.scopeSupportSnapshot(ctx) != nil {
+		t.Errorf("failed refresh returned expired evidence: %v", got)
+	}
+}
+
 func BenchmarkScopeSupport1810_300K(b *testing.B) {
 	for _, sparse := range []bool{true, false} {
 		name := "all-named"
