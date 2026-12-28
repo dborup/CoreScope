@@ -195,6 +195,22 @@ async function viewChecks(browser, base, list, size, theme, view) {
       }, view.content);
       assert.equal(still.scrollLeft, 0);
       assert.deepEqual(still.out.slice(0, 3), [], still.out.length + ' buttons need a sideways scroll');
+      // A header that gets the keyboard focus is never left wholly under the
+      // column (WCAG 2.4.11): the browser scrolls it clear of it.
+      const covered = await page.evaluate((sel) => {
+        const wrap = document.querySelector(sel + ' .table-fluid-wrap');
+        const out = [];
+        wrap.querySelectorAll('th[data-sort-key]').forEach((th) => {
+          th.focus();
+          const edge = wrap.querySelector('th.col-action').getBoundingClientRect().left;
+          const r = th.getBoundingClientRect();
+          if (document.activeElement !== th || r.left >= edge) out.push(th.dataset.sortKey + ' from ' + Math.round(r.left) + ', the column from ' + Math.round(edge));
+        });
+        document.activeElement.blur();
+        wrap.scrollLeft = 0;
+        return out;
+      }, view.content);
+      assert.deepEqual(covered, [], 'focused headers under the Map column');
       const m = await measure(page, view.content, view.scroller);
       assert.equal(m.n, N_NEIGHBORS);
       // Every problem is named, not only the first: each check has its own

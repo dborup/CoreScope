@@ -1830,6 +1830,8 @@ img.brand-logo {
  * columns pass under it. */
 .neighbor-sort-table .col-action { position: sticky; right: 0; box-shadow: inset 1px 0 0 var(--border); }
 .neighbor-sort-table td.col-action { background: var(--card-bg); }
+/* A header reached by keyboard scrolls clear of that column, not under it. */
+.table-fluid-wrap:has(> .neighbor-sort-table) { scroll-padding-right: 70px; }
 .neighbor-sort-table tbody tr:nth-child(even) td.col-action { background: var(--row-stripe); }
 .neighbor-sort-table tbody tr:hover td.col-action { background: var(--row-hover); }
 
