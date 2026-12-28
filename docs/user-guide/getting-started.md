@@ -121,6 +121,19 @@ live arrivals aloud. It stays silent on first load and automatic reconnect.
 When you tap **Resume** or the new-line count, it announces the lines you
 chose to reveal, including any that arrived while you were offline.
 
+The line under the title shows packets heard in the last hour, the number
+of observers and how long ago the last packet arrived. **Lifted conditions**
+lines appear when two full hours in a row on the Propagation tab are lifted:
+one line per opening and at most one a day, always big, and only without a
+municipality filter. Tap it to open the opening on Propagation.
+
+**Wall display** fills the screen with larger text for a screen on a wall,
+and keeps the screen awake where the browser allows it. **Exit wall
+display** (or Esc) leaves it. On a phone the button is hidden; add
+`wall=1` to the address to open it there. The **Wire** button on Live and
+**News from** a municipality on its Areas (DAGI) page open the Wire when the
+operator has turned it on.
+
 ## Running your own instance
 
 Installing and running a CoreScope server is covered in the deployment guides:

@@ -100,6 +100,46 @@
 .wire-line:hover, .wire-line:focus-visible { background: var(--wire-control); }
 .wire-line:hover .wire-message, .wire-line:focus-visible .wire-message { text-decoration: underline; }
 
+/* #1806 part B: the status line that always moves, beside the title. */
+.wire-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+}
+.wire-pulse {
+  margin: 0;
+  color: var(--wire-green);
+  font: 0.875rem/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.wire-pulse-short { display: none; }
+
+/* Wall display: the whole viewport (also without the Fullscreen API),
+   larger text, and an exit that stays in view. */
+.wire-page.wire-wall {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  max-width: none;
+  height: auto;
+  font-size: 1.375rem;
+}
+@media (min-width: 900px) { .wire-page.wire-wall { font-size: 1.75rem; } }
+@media (min-width: 1600px) { .wire-page.wire-wall { font-size: 2.25rem; } }
+.wire-page.wire-wall:fullscreen { width: 100%; height: 100%; }
+.wire-wall .wire-controls { display: none; }
+.wire-wall .wire-pulse { font-size: 0.875em; }
+.wire-wall .wire-line { grid-template-columns: max-content 8em minmax(0, 1fr); min-height: 2.5em; }
+.wire-exit {
+  position: fixed;
+  top: max(0.5rem, env(safe-area-inset-top));
+  right: max(0.5rem, env(safe-area-inset-right));
+  z-index: 1;
+  font-size: 1rem;
+}
+.wire-wall .wire-head { padding-right: 12rem; }
+
 @media (max-width: 600px) {
   .wire-page { gap: 0.375rem; padding-block: 0.375rem; }
   .wire-controls, .wire-kinds { gap: 0.25rem; }
@@ -109,6 +149,15 @@
   .wire-select-option span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .wire-line { grid-template-columns: max-content minmax(0, 1fr); }
   .wire-message { grid-column: 1 / -1; }
+  .wire-wall .wire-line { grid-template-columns: max-content minmax(0, 1fr); }
+  .wire-wall .wire-head { padding-right: 0; margin-top: 3rem; }
+  .wire-head { column-gap: 0.5rem; }
+  .wire-pulse { font-size: 0.75rem; }
+  .wire-pulse-long { display: none; }
+  .wire-pulse-short { display: inline; }
+  /* A wall screen is not a phone: the button would cost the feed a row.
+     A wall=1 link still opens wall display. */
+  .wire-controls .wire-wall-open { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

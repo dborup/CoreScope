@@ -84,7 +84,7 @@ async function mobile(browser) {
   assert.equal(await page.locator('.wire-line').first().getAttribute('href'), '#/nodes/' + key);
   assert.equal(await page.locator('#app').evaluate(el => getComputedStyle(el).animationName), 'none');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
-  const measures = await page.locator('.wire-controls .wire-button, .wire-controls .wire-option, .wire-controls select').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().height));
+  const measures = await page.locator('.wire-controls .wire-button, .wire-controls .wire-option, .wire-controls select').evaluateAll(nodes => nodes.filter(n => n.getClientRects().length).map(n => n.getBoundingClientRect().height));
   assert(measures.every(height => height >= 44), String(measures));
   if (process.env.WIRE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.WIRE_SCREENSHOT_DIR, 'wire-mobile.png') });
   await page.getByText('Big news only', { exact: true }).tap();
