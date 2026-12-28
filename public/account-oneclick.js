@@ -1030,6 +1030,25 @@
     });
   }
 
+  // focusedIn: the aria-label of the focused element in box ('' when it
+  // has none), or null when the focus is elsewhere.
+  function focusedIn(box) {
+    var a = document.activeElement;
+    return a && box.contains(a) ? a.getAttribute('aria-label') || '' : null;
+  }
+  // refocus: the button with the same label in the result box (a Copy
+  // button has one per line), else the box's heading, else the status line.
+  function refocus(box, label, line) {
+    var t = null;
+    var buttons = box && label ? box.querySelectorAll('button') : [];
+    for (var i = 0; i < buttons.length && !t; i++) if (buttons[i].getAttribute('aria-label') === label) t = buttons[i];
+    if (!t) {
+      t = (box && box.querySelector('strong')) || line;
+      t.setAttribute('tabindex', '-1');
+    }
+    t.focus();
+  }
+
   // showNow scrolls e into view, clear of the fixed bars (scroll-margin in
   // account.css), only as far as needed: the result panel, and the line
   // under the buttons for a refusal or a failed connect (it can sit under
@@ -1193,6 +1212,7 @@
     var unprotect = d.verified ? protectRun(sec) : noop;
     function done(result, kind) {
       unprotect();
+      var focused = dropBox && focusedIn(dropBox);
       if (dropBox) dropBox.remove();
       running = null;
       if (d.verified && !panel.forgotten) completed = panel;
@@ -1221,6 +1241,9 @@
       actions.appendChild(close);
       showNow(actions);
       showNow(box || line);
+      // The focus was in the live box: keep the owner's place (review F2
+      // on PR #1868) instead of dropping it to the page.
+      if (focused != null) refocus(box, focused, line);
     }
 
     setStatus(line, 'Working: keep this page open.', 'info');

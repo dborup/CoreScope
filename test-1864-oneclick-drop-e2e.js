@@ -8,7 +8,8 @@
 //     saved name and the lines, while MeshView is still asked; the proof
 //     then arrives and the result says the name still has to be restored;
 //     no frame reaches the companion after the drop; Restore now over a new
-//     connection puts the name back;
+//     connection puts the name back; a focus in the live box moves to
+//     the same control in the result box, or to its heading;
 //   - a drop before the name was changed says that nothing changed.
 const assert = require('assert');
 const { chromium } = require('playwright');
@@ -93,6 +94,19 @@ async function run(browser, { width, height, theme, kind, mouse, scenario }) {
     await layout(page);
     if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCREENSHOT_DIR + '/1864-' + width + '-live.png' });
 
+    // The focus in the live box keeps its place when the box gives way to
+    // the result (review F2 on PR #1868): the same Copy button, or the
+    // result's heading for an element the result does not have (the live
+    // box has none of its own; one is made focusable here).
+    if (width < 600) {
+      // As a keyboard user gets there: Tab from the first Copy button.
+      await live.locator('button.acct-copy').first().focus();
+      await page.keyboard.press('Tab');
+      assert.strictEqual(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Copy: advert');
+    }
+    else await live.locator('p.acct-note').last().evaluate(p => { p.tabIndex = -1; p.focus(); });
+    assert.ok(await live.evaluate(b => b.contains(document.activeElement)), 'the focus is in the live box');
+
     // The proof still arrives.
     proof = true;
     await page.waitForSelector(id('oneclick-done'), { timeout: 15000 });
@@ -104,6 +118,12 @@ async function run(browser, { width, height, theme, kind, mouse, scenario }) {
     assert.strictEqual(await live.count(), 0, 'the live box gave way to the result');
     assert.strictEqual(await page.locator(id('restore')).count(), 1);
     assert.strictEqual(await page.locator(id('restore-password')).count(), 1, 'Restore now is offered');
+    const focus = await page.evaluate(() => {
+      const a = document.activeElement, box = a && a.closest('[data-testid="account-restore"]');
+      return { inResult: !!box && !box.hasAttribute('data-live'), tag: a.tagName, label: a.getAttribute('aria-label'), text: (a.textContent || '').slice(0, 60) };
+    });
+    if (width < 600) assert.deepStrictEqual([focus.inResult, focus.tag, focus.label], [true, 'BUTTON', 'Copy: advert'], JSON.stringify(focus));
+    else assert.deepStrictEqual([focus.inResult, focus.tag, focus.text.startsWith('Check the name of ')], [true, 'STRONG', true], JSON.stringify(focus));
     assert.strictEqual(await page.evaluate(() => window.__radio.state.sent.length), sentBefore, 'no frame after the drop');
     assert.strictEqual(await page.evaluate(() => window.__radio.state.nodeName), name);
     const rec = await page.evaluate(k => JSON.parse(localStorage.getItem(k)), key);
