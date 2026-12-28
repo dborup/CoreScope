@@ -133,6 +133,7 @@ async function step(name, fn) {
     if (o.config) {
       await page.route((u) => u.pathname === '/api/config/client', async (route) => {
         if (o.config === 'abort') return route.abort('failed');
+        if (o.config === 'error') return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' });
         const r = await route.fetch();
         const body = await r.json();
         if (o.config.delayMs) await new Promise((res) => setTimeout(res, o.config.delayMs));
@@ -390,6 +391,32 @@ async function step(name, fn) {
     } finally { await ctx.close(); }
   });
 
+  // The same with the DAGI list already loaded: only then could a call into
+  // the site's filter take effect.
+  await step('1280x800: from Areas on 0101 to area=kommune:0630: the loaded site filter and its storage keep 0101', async () => {
+    const saved = { param: 'kommune', code: '0101' };
+    const { ctx, page, errors } = await newCtx({ viewport: { width: 1280, height: 800 }, dagi: saved });
+    try {
+      await page.goto(BASE + '/#/analytics?tab=dagi-areas&kommune=0101', { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => !!(window.DagiFilter && window.DagiFilter.entryFor && window.DagiFilter.entryFor({ param: 'kommune', code: '0630' })), null, { timeout: 15000 });
+      const before = await dagiState(page);
+      assert.deepStrictEqual(before.selected, saved);
+      await page.evaluate(() => { location.hash = '#/tools/badges?area=kommune:0630'; });
+      await page.waitForSelector('.badges-card:not([hidden])', { timeout: 15000 });
+      assert.deepStrictEqual(await shownKeys(page), inOrder([A, B, C]));
+      assert.deepStrictEqual(await dagiState(page), before, 'opening the page');
+      assert.strictEqual(await hash(page), '#/tools/badges?area=kommune:0630');
+      await page.click('.badges-area-clear');
+      assert.deepStrictEqual(await dagiState(page), before, 'removing the area');
+      await page.evaluate(() => { location.hash = '#/analytics?tab=dagi-areas'; });
+      await page.waitForFunction(() => /dagi-areas/.test(location.hash) && !document.querySelector('.badges-area'), null, { timeout: 15000 });
+      await page.waitForTimeout(500);
+      assert.ok(!/0630/.test(await hash(page)), 'the page\'s area is not in the next address: ' + await hash(page));
+      assert.deepStrictEqual(await dagiState(page), before, 'after leaving');
+      assert.deepStrictEqual(errors, []);
+    } finally { await ctx.close(); }
+  });
+
   // 7. No new API calls.
   await step('375x560: the same API requests with and without area=; a bare Tools page asks for no badges', async () => {
     const run = async (h) => {
@@ -445,13 +472,17 @@ async function step(name, fn) {
       assert.deepStrictEqual(r.errors, []);
     } finally { await r.ctx.close(); }
   });
-  await step('375x560: a config that could not be read does not hide the Tools card', async () => {
-    const r = await toolsCard({ config: 'abort' });
-    try {
-      assert.strictEqual(r.shown, true);
-      assert.strictEqual(r.badgeReqs.length, 0);
-    } finally { await r.ctx.close(); }
-  });
+  for (const config of ['abort', 'error']) {
+    await step('375x560: a config that could not be read (' + config + ') does not hide the Tools card', async () => {
+      const r = await toolsCard({ config });
+      try {
+        assert.strictEqual(r.shown, true);
+        assert.strictEqual(r.badgeReqs.length, 0);
+        await r.page.evaluate(() => { location.hash = '#/tools/badges'; });
+        await r.page.waitForSelector('.badges-card:not([hidden])', { timeout: 15000 });
+      } finally { await r.ctx.close(); }
+    });
+  }
   for (const c of [
     { name: 'a failed badge answer (500)', reply: () => ({ status: 500, body: { error: 'boom' } }) },
     { name: 'an empty badge answer', reply: () => ({ status: 200, body: { rules: FIX.rules, nodes: [] } }) },
