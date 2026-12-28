@@ -627,6 +627,7 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 - Charts of the packets heard and relayed per hour.
 - **Repeaters by packets passed on (24 h)** ranks repeaters by how many of their packets other repeaters carried onward (see [Area filter](area-filter.md)). The **Busiest Repeaters** table under Repeater Metrics ranks by non-advert packets relayed.
 - **Digest for this area →** opens the network digest for it.
+- **Badges in this area →** opens **Tools › Badges** searched for the area's name (see [Nodes](nodes.md#all-badges-tools--badges)).
 
 **Compare:**
 - Pick the level with **Region**, **Landsdel**, **Kommune** or **Postnummer**.
