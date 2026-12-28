@@ -30,18 +30,22 @@ const (
 )
 
 // WireEvent carries facts only. A group has Count and no node fields. A
-// BACK with an unknown previous last-seen omits AwayDays.
+// BACK with an unknown previous last-seen omits AwayDays. A LIFTED event
+// has Links (distinct unusually long links of the opening) and Since (its
+// first hour), and no node or kommune fields.
 type WireEvent struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	At        time.Time `json:"at"`
-	Big       bool      `json:"big"`
-	Count     int       `json:"count,omitempty"`
-	Kommune   string    `json:"kommune,omitempty"`
-	PublicKey string    `json:"publicKey,omitempty"`
-	Name      string    `json:"name,omitempty"`
-	Role      string    `json:"role,omitempty"`
-	AwayDays  *int      `json:"awayDays,omitempty"`
+	ID        string     `json:"id"`
+	Kind      string     `json:"kind"`
+	At        time.Time  `json:"at"`
+	Big       bool       `json:"big"`
+	Count     int        `json:"count,omitempty"`
+	Kommune   string     `json:"kommune,omitempty"`
+	PublicKey string     `json:"publicKey,omitempty"`
+	Name      string     `json:"name,omitempty"`
+	Role      string     `json:"role,omitempty"`
+	AwayDays  *int       `json:"awayDays,omitempty"`
+	Links     int        `json:"links,omitempty"`
+	Since     *time.Time `json:"since,omitempty"`
 }
 
 type WireResponse struct {
@@ -57,11 +61,12 @@ type wireQuery struct {
 	window, kommune string
 	lookback        time.Duration
 	new, back, role bool
+	lifted          bool
 	big             bool
 }
 
 func parseWireQuery(q url.Values, idx *dagiIndex, enabled bool) (wireQuery, error) {
-	p := wireQuery{window: "24h", lookback: wireDay, new: true, back: true, role: true}
+	p := wireQuery{window: "24h", lookback: wireDay, new: true, back: true, role: true, lifted: true}
 	for key, values := range q {
 		if len(values) != 1 || values[0] == "" {
 			return p, errors.New("Wire filters must each have one value")
@@ -91,10 +96,10 @@ func parseWireQuery(q url.Values, idx *dagiIndex, enabled bool) (wireQuery, erro
 			}
 			p.kommune = value
 		case "kinds":
-			if len(value) > len("new,back,role") {
-				return p, errors.New("kinds must be a comma-separated selection of new, back, role")
+			if len(value) > len("new,back,role,lifted") {
+				return p, errors.New("kinds must be a comma-separated selection of new, back, role, lifted")
 			}
-			p.new, p.back, p.role = false, false, false
+			p.new, p.back, p.role, p.lifted = false, false, false, false
 			for _, kind := range strings.Split(value, ",") {
 				switch kind {
 				case "new":
@@ -103,8 +108,10 @@ func parseWireQuery(q url.Values, idx *dagiIndex, enabled bool) (wireQuery, erro
 					p.back = true
 				case "role":
 					p.role = true
+				case "lifted":
+					p.lifted = true
 				default:
-					return p, errors.New("kinds must be new, back or role")
+					return p, errors.New("kinds must be new, back, role or lifted")
 				}
 			}
 		case "big":
@@ -125,9 +132,13 @@ type wireFact struct {
 	role               string
 	changeID           int64
 	awayDays           *int
+	since              time.Time // LIFTED: the opening's first hour
+	links              int       // LIFTED: distinct visible long links
 }
 
-// Cached evidence contains no names or visibility decisions. Cache errors
+// Cached evidence contains no names or visibility decisions, except the
+// LIFTED link counts, which leave hidden nodes out when built (at most
+// wireSnapshotTTL old). Cache errors
 // for the same interval so a failing DB cannot trigger one build per reader.
 type wireCache struct {
 	mu    sync.Mutex
@@ -209,8 +220,12 @@ func (s *Server) buildWire(ctx context.Context, now time.Time, idx *dagiIndex) (
 	if err != nil {
 		return nil, err
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	facts = append(facts, s.store.wireLifted(now)...)
 	sort.SliceStable(facts, func(i, j int) bool { return facts[i].at.Before(facts[j].at) })
-	return facts, tx.Commit()
+	return facts, nil
 }
 
 func readWireFacts(rows *sql.Rows, lower, now time.Time, idx *dagiIndex, changes bool, facts []wireFact) ([]wireFact, error) {
@@ -287,6 +302,9 @@ func (s *Server) wireIdentities(ctx context.Context, facts []wireFact) (map[stri
 	var roleKeys []string
 	seen := make(map[string]bool, len(facts))
 	for _, fact := range facts {
+		if fact.kind == "lifted" {
+			continue // about the network, not a node
+		}
 		if fact.kind == "role" {
 			roleKeys = append(roleKeys, fact.key) // at most one latest role fact per key
 		}
@@ -401,6 +419,14 @@ func wireEvents(facts []wireFact, identities map[string]wireIdentity, q wireQuer
 	lastBack := make(map[string]time.Time)
 	cutoff := now.Add(-q.lookback)
 	for _, f := range facts {
+		if f.kind == "lifted" {
+			// The whole network: left out of a kommune view. Always big.
+			if q.lifted && q.kommune == "" && !f.at.Before(cutoff) && !f.at.After(now) {
+				since := f.since
+				out = append(out, WireEvent{ID: wireID(f.kind, "", since), Kind: f.kind, At: f.at, Big: true, Links: f.links, Since: &since})
+			}
+			continue
+		}
 		identity, ok := identities[strings.ToLower(f.key)]
 		if !ok || f.at.After(now) || (q.kommune != "" && f.kommune != q.kommune) {
 			continue

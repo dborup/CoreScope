@@ -685,11 +685,11 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/node-changes": {Summary: "Recent node role/name/position changes and pruned-node returns", Description: "Tools > Node Changes, a durable audit log written by cmd/ingestor's UpsertNode as ADVERTs arrive (not a periodic snapshot diff, so nothing is missed between polls). changeType is \"role\", \"name\", \"position\" (>=1km move; GPS jitter under that is not logged), or \"resurrected\" (pubkey previously pruned to inactive_nodes for inactivity, now advertising again -- oldValue is its last_seen there before it returned). A field is only compared when both the old and new ADVERT values are present, since adverts routinely omit name/location. Each entry also carries the node's CURRENT role and foreign_advert (resolved live, not a historical snapshot) for the Tools page's role and All/Domestic/Foreign filters. Newest first. Hidden identities are excluded with the node list's rule (#1015): node-blacklisted and observer-blacklisted keys, and nodes whose current name starts with a hidden-name prefix; a name change whose old or new value is a hidden name is also left out. Empty list (not an error) when nothing has been logged yet.", Tag: "nodes",
 			QueryParams: []paramMeta{{Name: "limit", Description: "Max entries to return (default 50)", Type: "integer"}},
 			Response:    schemaRef("NodeChangesResponse")},
-		"GET /api/wire": {Summary: "MeshView Wire news", Description: "Recent first-heard infrastructure nodes, returns and confirmed role changes. The server checks current node visibility at every read, groups more than five visible events of one kind in a kommune and clock quarter, and returns at most 500 lines, oldest first among those returned. Disabled returns enabled=false and an empty events array.", Tag: "nodes",
+		"GET /api/wire": {Summary: "MeshView Wire news", Description: "Recent first-heard infrastructure nodes, returns, confirmed role changes and lifted conditions (LIFTED: an opening of the Propagation tab with two full UTC hours in a row lifted, once per opening and at most once in 24 hours, left out of a kommune view). The server checks current node visibility at every read, groups more than five visible events of one kind in a kommune and clock quarter, and returns at most 500 lines, oldest first among those returned. Disabled returns enabled=false and an empty events array.", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "window", Description: "24h (default) or 7d.", Type: "string"},
 				{Name: "kommune", Description: "Optional four-digit DAGI kommune code.", Type: "string"},
-				{Name: "kinds", Description: "Comma-separated selection of new, back, role. Defaults to all three.", Type: "string"},
+				{Name: "kinds", Description: "Comma-separated selection of new, back, role, lifted. Defaults to all four.", Type: "string"},
 				{Name: "big", Description: "1 for big news only, 0 to include all news.", Type: "string"},
 			}, Response: schemaRef("WireResponse"), Errors: []routeError{
 				{Status: "400", Description: "Invalid filter or unavailable kommune filtering."},
@@ -986,7 +986,7 @@ func wireSchemas() map[string]*openAPISchema {
 		}},
 		"WireEvent": {Type: "object", Properties: map[string]*openAPISchema{
 			"id":   {Type: "string", Description: "Stable event or group identity."},
-			"kind": {Type: "string", Enum: []string{"new", "back", "role"}},
+			"kind": {Type: "string", Enum: []string{"new", "back", "role", "lifted"}},
 			"at":   {Type: "string", Format: "date-time"}, "big": {Type: "boolean"},
 			"kommune":   {Type: "string", Description: "Omitted when unpositioned or DAGI is off."},
 			"count":     {Type: "integer", Description: "Present only on groups. Counts currently visible events."},
@@ -994,6 +994,8 @@ func wireSchemas() map[string]*openAPISchema {
 			"name":      {Type: "string", Description: "Current name when known, on individual events."},
 			"role":      {Type: "string", Enum: []string{"repeater", "room", "sensor"}},
 			"awayDays":  {Type: "integer", Description: "Complete days away, when known, on individual BACK events."},
+			"links":     {Type: "integer", Description: "LIFTED only: distinct unusually long links of the opening, hidden nodes left out."},
+			"since":     {Type: "string", Format: "date-time", Description: "LIFTED only: the opening's first hour (its popen on the Propagation tab)."},
 		}},
 	}
 }

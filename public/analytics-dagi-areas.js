@@ -512,6 +512,16 @@
     return a;
   }
 
+  /** #1806 part B: the kommune's news on MeshView Wire; null unless the
+   *  Wire is on and the entry is a kommune (the Wire filters by kommune). */
+  function wireLink(doc, entry) {
+    if (window.MC_WIRE_ENABLED !== true || !entry || entry.param !== 'kommune' ||
+        !/^\d{4}$/.test(String(entry.code)) || !entry.name) return null;
+    var a = make(doc, 'a', 'analytics-dagi-wire-link', 'News from ' + String(entry.name) + ' →');
+    a.href = '#/wire?kommune=' + String(entry.code);
+    return a;
+  }
+
   /** #1230: one row of a card's list: the name linked to the node (an
    *  observer row: to the observer), and what the list is about. */
   function listRow(doc, kind, r, refIso) {
@@ -677,6 +687,8 @@
     if (digest) head.appendChild(digest);
     var badges = badgesLink(doc, entry);
     if (badges) head.appendChild(badges);
+    var wire = wireLink(doc, entry);
+    if (wire) head.appendChild(wire);
     card.appendChild(head);
     card.appendChild(buildCards(doc, resp, parts));
     var sparks = make(doc, 'div', 'analytics-dagi-sparks');

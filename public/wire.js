@@ -1,13 +1,16 @@
-/* MeshView Wire — the read-only news feed (#1806 PR A). */
+/* MeshView Wire — the read-only news feed (#1806 PR A; status line, wall
+ * display and LIFTED: PR B). */
 'use strict';
 
 (function (root) {
-  var KINDS = ['new', 'back', 'role'];
-  var LABEL = { new: 'New', back: 'Back', role: 'Role' };
+  var KINDS = ['new', 'back', 'role', 'lifted'];
+  var LABEL = { new: 'New', back: 'Back', role: 'Role', lifted: 'Lifted' };
   var ROLES = { repeater: 'repeater', room: 'room server', sensor: 'sensor' };
   var POLL_MS = 60000;
   var REQUEST_MS = 10000;
   var MAX_LINES = 500;
+  var PULSE_MS = 1000;
+  var STATS_TTL_MS = 15000;
   var mount = null;
 
   function isKommune(code) { return typeof code === 'string' && /^\d{4}$/.test(code); }
@@ -22,6 +25,7 @@
       kommune: isKommune(p.get('kommune')) ? p.get('kommune') : '',
       kinds: KINDS.filter(function (kind) { return kinds.indexOf(kind) !== -1; }),
       big: p.get('big') === '1',
+      wall: p.get('wall') === '1',
     };
   }
 
@@ -38,7 +42,14 @@
     var p = query(state);
     if (state.window === '24h') p.delete('window');
     if (state.kinds.length === KINDS.length) p.delete('kinds');
+    if (state.wall) p.set('wall', '1'); // the page's, never the server's
     return '#/wire' + (p.toString() ? '?' + p.toString() : '');
+  }
+
+  // Filters off their default, for the phone's "Filters · n" button.
+  function filterCount(state) {
+    return (state.window !== '24h' ? 1 : 0) + (state.kommune ? 1 : 0) +
+      (state.kinds.length !== KINDS.length ? 1 : 0) + (state.big ? 1 : 0);
   }
 
   function describe(event, state) {
@@ -46,6 +57,7 @@
         !event.id || typeof event.at !== 'string' || !Number.isFinite(Date.parse(event.at))) return null;
     var kind = event.kind;
     var text, href;
+    if (kind === 'lifted') return describeLifted(event);
     if (Number.isInteger(event.count) && event.count > 5) {
       var words = kind === 'new' ? ' nodes heard for the first time' :
         kind === 'back' ? ' nodes are back' : ' nodes changed role';
@@ -76,6 +88,46 @@
       }
     }
     return { id: event.id, at: event.at, kind: kind, big: event.big === true, text: text, href: href };
+  }
+
+  // LIFTED is about the whole network: no node, always big, and a link to
+  // its opening on the Propagation tab (popen is the opening's first hour).
+  function describeLifted(event) {
+    var n = event.links;
+    if (!Number.isInteger(n) || n < 1) return null;
+    var open = typeof event.since === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}/.test(event.since) ? event.since.slice(0, 13) : '';
+    return {
+      id: event.id, at: event.at, kind: 'lifted', big: true,
+      text: 'Lifted conditions: ' + n + (n === 1 ? ' unusually long link' : ' unusually long links'),
+      href: '#/analytics?tab=propagation' + (open ? '&pwin=7d&popen=' + open : ''),
+    };
+  }
+
+  function count(n, one, many) {
+    return Number.isInteger(n) && n >= 0 ? n.toLocaleString('en') + ' ' + (n === 1 ? one : many) : '— ' + many;
+  }
+
+  function ago(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    if (s < 60) return s + ' s ago';
+    if (s < 3600) return Math.floor(s / 60) + ' min ago';
+    return Math.floor(s / 3600) + ' h ago';
+  }
+
+  // The status line: /api/stats (the cache the navigation already reads)
+  // and the time of the last packet on the socket. It is redrawn once a
+  // second, never per packet. short is the phone's form beside the title.
+  function pulseText(stats, lastPacket, now, short) {
+    stats = stats || {};
+    var heard = Number.isFinite(lastPacket);
+    if (short) {
+      var rate = Number.isInteger(stats.packetsLastHour) && stats.packetsLastHour >= 0 ? stats.packetsLastHour.toLocaleString('en') : '—';
+      return rate + '/h · ' + count(stats.totalObservers, 'obs', 'obs') + ' · ' +
+        (heard ? ago(now - lastPacket) : 'no packet yet');
+    }
+    return count(stats.packetsLastHour, 'packet', 'packets') + ' last hour · ' +
+      count(stats.totalObservers, 'observer', 'observers') + ' · ' +
+      (heard ? 'last packet ' + ago(now - lastPacket) : 'waiting for a packet');
   }
 
   // Freezing arrivals must not freeze removals or changes to visible labels.
@@ -256,6 +308,81 @@
       selectOption(v.kommune, v.state.kommune, v.state.kommune);
     }
     v.kommune.value = v.state.kommune;
+    var n = filterCount(v.state);
+    setText(v.filtersToggle, n ? 'Filters · ' + n : 'Filters');
+    applyWall(v);
+  }
+
+  function renderPulse(v) {
+    var now = Date.now();
+    setText(v.pulseLong, pulseText(v.stats, v.lastPacket, now));
+    setText(v.pulseShort, pulseText(v.stats, v.lastPacket, now, true));
+  }
+
+  function stopPulse(v) { clearInterval(v.pulseTimer); v.pulseTimer = null; }
+
+  function startPulse(v) {
+    stopPulse(v);
+    if (document.hidden) return;
+    renderPulse(v);
+    v.pulseTimer = setInterval(function () { renderPulse(v); }, PULSE_MS);
+  }
+
+  // Shares the navigation's /api/stats cache: no extra request per reader
+  // in most minutes, and none per packet.
+  function refreshStats(v) {
+    if (typeof root.api !== 'function') return;
+    root.api('/stats', { ttl: STATS_TTL_MS, retry503: false }).then(function (stats) {
+      if (mount !== v || !stats) return;
+      v.stats = stats;
+      renderPulse(v);
+    }, function () { /* the line keeps the last numbers */ });
+  }
+
+  // The screen stays on in wall display where the browser allows it (a
+  // secure context). The browser drops the lock when the page is hidden;
+  // it is taken again when the page is shown.
+  function wakeLock(v, on) {
+    var wl = root.navigator && root.navigator.wakeLock;
+    if (!on) {
+      var held = v.lock;
+      v.lock = null;
+      if (held) Promise.resolve().then(function () { return held.release(); }).catch(function () {});
+      return;
+    }
+    if (v.lock || v.lockPending || document.hidden || !wl || typeof wl.request !== 'function') return;
+    v.lockPending = true;
+    Promise.resolve().then(function () { return wl.request('screen'); }).then(function (lock) {
+      v.lockPending = false;
+      if (mount !== v || !v.state.wall) { lock.release().catch(function () {}); return; }
+      v.lock = lock;
+      lock.addEventListener('release', function () { if (v.lock === lock) v.lock = null; });
+    }, function () { v.lockPending = false; });
+  }
+
+  // Wall display is the CSS layout (the whole viewport, larger text, an
+  // exit that stays in view) with the Fullscreen API on top when a tap
+  // allows it. A direct link with wall=1 gets the CSS layout.
+  function applyWall(v) {
+    var on = v.state.wall;
+    v.page.classList.toggle('wire-wall', on);
+    v.wallButton.hidden = on;
+    v.exitWall.hidden = !on;
+    wakeLock(v, on);
+    if (!on && document.fullscreenElement === v.page && document.exitFullscreen) {
+      Promise.resolve().then(function () { return document.exitFullscreen(); }).catch(function () {});
+    }
+  }
+
+  function setWall(v, on) {
+    if (v.state.wall === on) return;
+    if (on && v.page.requestFullscreen && !document.fullscreenElement) {
+      try { Promise.resolve(v.page.requestFullscreen()).catch(function () {}); } catch (_) { /* the CSS layout is enough */ }
+    }
+    v.state = Object.assign({}, v.state, { wall: on });
+    writeState(v);
+    applyWall(v);
+    (on ? v.exitWall : v.wallButton).focus({ preventScroll: true });
   }
 
   function setDagi(v, enabled) {
@@ -292,6 +419,9 @@
       v.enabled = false;
       v.controls.hidden = true;
       v.scroller.hidden = true;
+      v.pulse.hidden = true;
+      if (v.state.wall) setWall(v, false);
+      stopPulse(v);
       clearLines(v);
       setStatus(v, 'The operator has not turned on MeshView Wire.');
       return;
@@ -300,6 +430,7 @@
     v.enabled = true;
     v.controls.hidden = false;
     v.scroller.hidden = false;
+    v.pulse.hidden = false;
     v.scroller.classList.remove('wire-revalidating');
     v.lastContact = Date.now();
     v.hasDagi = page.dagi === true;
@@ -349,6 +480,7 @@
       return;
     }
     if (!root.navigator.onLine) { fail(v, true); return; }
+    refreshStats(v);
     var request = new AbortController();
     v.request = request;
     v.coalesceResume = reason === 'resume' || reason === 'online';
@@ -384,6 +516,7 @@
   function useState(v, state, write) {
     if (v.hasDagi === false) state.kommune = '';
     if (query(state).toString() === query(v.state).toString()) {
+      v.state = state; // the same news; only the page's own state (wall) can differ
       if (write) writeState(v);
       syncControls(v);
       return;
@@ -398,8 +531,24 @@
     load(v, 'replace');
   }
 
+  // Phone (up to 640 px): the filters sit behind one button and open as a
+  // panel. On the desktop the panel is display: contents (wire.css), so the
+  // row is as before. Open or closed is not part of the address.
+  function setFilters(v, open) {
+    v.filtersOpen = open;
+    v.filterPanel.classList.toggle('wire-open', open);
+    v.filtersToggle.setAttribute('aria-expanded', String(open));
+  }
+
   function buildControls(v) {
-    var c = v.controls;
+    var bar = v.controls;
+    var c = v.filterPanel = element('div', 'wire-filter-panel');
+    c.id = 'wire-filter-panel';
+    v.filtersToggle = button('Filters', function () { setFilters(v, !v.filtersOpen); });
+    v.filtersToggle.classList.add('wire-filters-toggle');
+    v.filtersToggle.setAttribute('aria-controls', c.id);
+    bar.append(v.filtersToggle, c);
+    setFilters(v, false);
     function change(next) { useState(v, Object.assign({}, v.state, next), true); }
     v.window = element('select', 'wire-select');
     selectOption(v.window, '24h', '24 hours');
@@ -443,18 +592,33 @@
       else v.arrivals.hidden = true;
     });
     pause.setAttribute('aria-pressed', 'false');
-    c.appendChild(pause);
+    pause.classList.add('wire-pause');
+    bar.appendChild(pause);
+
+    v.wallButton = button('Wall display', function () { setWall(v, true); });
+    v.wallButton.classList.add('wire-wall-open');
+    bar.appendChild(v.wallButton);
 
     v.announce = element('input');
     v.announce.type = 'checkbox';
-    labelled(c, 'Announce new lines', v.announce);
+    labelled(c, 'Announce new lines', v.announce).classList.add('wire-announce');
     v.announce.addEventListener('change', function () { v.announcement.textContent = ''; });
   }
 
   function init(app) {
     var v = mount = { state: parseState(root.location.hash), rows: new Map(), snapshot: [], visible: [], paused: false, seedSnapshot: true };
-    var page = element('section', 'wire-page');
+    var page = v.page = element('section', 'wire-page');
     var title = element('h2', '', 'MeshView Wire');
+    v.exitWall = button('Exit wall display', function () { setWall(v, false); });
+    v.exitWall.classList.add('wire-exit');
+    v.exitWall.hidden = true;
+    v.pulse = element('p', 'wire-pulse');
+    v.pulseLong = element('span', 'wire-pulse-long', pulseText(null, null, 0));
+    v.pulseShort = element('span', 'wire-pulse-short', pulseText(null, null, 0, true));
+    v.pulse.append(v.pulseLong, v.pulseShort);
+    v.pulse.hidden = true;
+    var head = element('div', 'wire-head');
+    head.append(title, v.pulse);
     v.controls = element('div', 'wire-controls');
     v.status = element('p', 'wire-status', 'Loading news…');
     v.status.tabIndex = -1;
@@ -480,7 +644,7 @@
     syncControls(v);
     var actions = element('div', 'wire-actions');
     actions.append(v.status, v.retry, v.longer, v.arrivals);
-    page.append(title, v.controls, actions, v.truncated, v.scroller, v.credit, v.announcement);
+    page.append(v.exitWall, head, v.controls, actions, v.truncated, v.scroller, v.credit, v.announcement);
     app.replaceChildren(page);
 
     v.reconnect = function (event) {
@@ -497,13 +661,32 @@
     v.visibility = function () {
       if (document.hidden) {
         stopTimer(v);
+        stopPulse(v);
         v.scroller.classList.add('wire-revalidating');
         setText(v.announcement, '');
         if (v.request) v.request.abort();
       } else {
         v.hasHistory = false;
+        if (v.enabled !== false) startPulse(v);
+        if (v.state.wall) wakeLock(v, true);
         load(v, 'resume');
       }
+    };
+    // One timestamp per socket message; the line is redrawn by the timer.
+    v.onSocket = function (msg) { if (msg && msg.type === 'packet') v.lastPacket = Date.now(); };
+    v.fullscreen = function () {
+      var full = document.fullscreenElement === v.page;
+      // Leaving the browser's full screen (Esc) leaves wall display too.
+      if (v.wasFullscreen && !full && v.state.wall) setWall(v, false);
+      v.wasFullscreen = full;
+    };
+    v.keydown = function (event) {
+      if (event.key === 'Escape' && v.filtersOpen) {
+        setFilters(v, false);
+        if (v.filtersToggle.getClientRects().length) v.filtersToggle.focus();
+        return;
+      }
+      if (event.key === 'Escape' && v.state.wall && !document.fullscreenElement) setWall(v, false);
     };
     v.pageshow = function (event) { if (event.persisted) v.visibility(); };
     // The feed can still change size after the lines are drawn (the shell
@@ -521,6 +704,9 @@
       v.resize.observe(v.list);
     }
     document.addEventListener('visibilitychange', v.visibility);
+    document.addEventListener('fullscreenchange', v.fullscreen);
+    document.addEventListener('keydown', v.keydown);
+    if (typeof root.onWS === 'function') root.onWS(v.onSocket);
     root.addEventListener('corescope:ws-open', v.reconnect);
     root.addEventListener('online', v.reconnect);
     root.addEventListener('offline', v.offline);
@@ -530,6 +716,8 @@
       v.started = true;
       v.hasDagi = root.MC_DAGI === true;
       if (root.MC_WIRE_ENABLED === false) { settle(v, { enabled: false }); return; }
+      v.pulse.hidden = false;
+      startPulse(v);
       if (!v.hasDagi && v.state.kommune) { v.state.kommune = ''; writeState(v); syncControls(v); }
       load(v, 'resume');
     });
@@ -542,6 +730,14 @@
     stopTimer(v);
     if (v.request) v.request.abort();
     if (v.resize) v.resize.disconnect();
+    stopPulse(v);
+    wakeLock(v, false);
+    if (document.fullscreenElement === v.page && document.exitFullscreen) {
+      Promise.resolve().then(function () { return document.exitFullscreen(); }).catch(function () {});
+    }
+    if (typeof root.offWS === 'function') root.offWS(v.onSocket);
+    document.removeEventListener('fullscreenchange', v.fullscreen);
+    document.removeEventListener('keydown', v.keydown);
     document.removeEventListener('visibilitychange', v.visibility);
     root.removeEventListener('corescope:ws-open', v.reconnect);
     root.removeEventListener('online', v.reconnect);
@@ -554,5 +750,5 @@
     destroy: destroy,
     update: function () { if (!mount) return false; useState(mount, parseState(root.location.hash), true); return true; },
   });
-  if (typeof module !== 'undefined') module.exports = { parseState: parseState, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot };
+  if (typeof module !== 'undefined') module.exports = { parseState: parseState, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, pulseText: pulseText, filterCount: filterCount };
 })(typeof window !== 'undefined' ? window : null);

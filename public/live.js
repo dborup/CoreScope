@@ -2327,6 +2327,17 @@
     wireMineFilter();
     wireFollowNext();
     wireTvMode();
+    showWireLink();
+  }
+
+  // #1806 part B: the Wire button appears once the client config says the
+  // Wire is on; it stays hidden when it is off or the config fails.
+  function showWireLink() {
+    const link = document.getElementById('liveWireLink');
+    if (!link) return;
+    Promise.resolve(window.MeshConfigReady).then(() => {
+      if (link.isConnected) link.hidden = window.MC_WIRE_ENABLED !== true;
+    }, () => {});
   }
 
   // #998 — the TV mode button in the controls opens the kiosk link dialog.
@@ -2866,6 +2877,8 @@
               <!-- #998: in the node-filter row, whose 48px hit area already
                    sets its height, so the 44px button adds no row (#670). -->
               <button type="button" id="liveTvModeBtn" class="vcr-btn live-tv-btn" aria-haspopup="dialog">TV mode</button>
+              <!-- #1806 part B: MeshView Wire, only when the operator turned it on. -->
+              <a id="liveWireLink" class="vcr-btn live-tv-btn live-wire-link" href="#/wire" hidden>Wire</a>
             </div>
             <div id="liveRegionFilter" class="region-filter-container live-region-filter-container" aria-label="Filter live packets by IATA region"></div>
             <div id="liveAreaFilter" class="live-area-filter-container"></div>

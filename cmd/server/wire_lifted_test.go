@@ -1,0 +1,201 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+// #1806 part B: LIFTED. The Wire reads the Propagation hour index
+// (propOpenings and its hidden and persistent rules) and reports an
+// opening once, when two full UTC hours in a row are lifted, at most once
+// in 24 hours. It never starts the Propagation judgement.
+
+// wireLiftHour is a time inside the UTC hour k hours from propTestNow's.
+func wireLiftHour(k int) time.Time {
+	return propTestNow.Truncate(time.Hour).Add(time.Duration(k)*time.Hour + 30*time.Minute)
+}
+
+// wireLiftStore has sets 0..15 of five unrelated long pairs each.
+func wireLiftStore(t *testing.T, extra ...nodeInfo) (*PacketStore, *propM2aFeed) {
+	t.Helper()
+	var nodes []nodeInfo
+	for set := 0; set < 16; set++ {
+		nodes = append(nodes, propM2aNodes(set, 5)...)
+	}
+	nodes = append(nodes, extra...)
+	s, r := propTestStore(nodes, nil)
+	return s, &propM2aFeed{s: s, r: r}
+}
+
+// lift makes hour k lifted with set: 10 packets over 5 unrelated edges.
+func (f *propM2aFeed) lift(k, set int) { f.set(wireLiftHour(k), 2, set, 5) }
+
+func TestWireLiftedNeedsTwoFullHours(t *testing.T) {
+	s, f := wireLiftStore(t)
+	f.lift(-6, 1) // one lifted hour alone
+	if got := s.wireLifted(propTestNow); len(got) != 0 {
+		t.Fatalf("one lifted hour made news: %+v", got)
+	}
+	f.lift(-5, 1)
+	got := s.wireLifted(propTestNow)
+	if len(got) != 1 {
+		t.Fatalf("two full lifted hours: got %+v, want one fact", got)
+	}
+	start := wireLiftHour(-6).Truncate(time.Hour)
+	if g := got[0]; g.kind != "lifted" || !g.at.Equal(start.Add(2*time.Hour)) || !g.since.Equal(start) || g.links != 5 {
+		t.Fatalf("fact %+v, want lifted at %v since %v with 5 links", g, start.Add(2*time.Hour), start)
+	}
+
+	// The hour that is still running is not a full hour.
+	s2, f2 := wireLiftStore(t)
+	f2.lift(-1, 2)
+	f2.lift(0, 2)
+	if got := s2.wireLifted(propTestNow.Add(40 * time.Minute)); len(got) != 0 {
+		t.Fatalf("the current hour counted as full: %+v", got)
+	}
+	if got := s2.wireLifted(propTestNow.Add(time.Hour)); len(got) != 1 {
+		t.Fatalf("after the hour ended: %+v, want one fact", got)
+	}
+}
+
+func TestWireLiftedOncePerOpeningAndPerDay(t *testing.T) {
+	s, f := wireLiftStore(t)
+	for k := -40; k <= -37; k++ { // A: four lifted hours, one opening
+		f.lift(k, 1)
+	}
+	f.lift(-30, 2) // B: 10 hours after A's news: within 24 hours
+	f.lift(-29, 2)
+	f.lift(-10, 3) // C: 30 hours after A's news
+	f.lift(-9, 3)
+	got := s.wireLifted(propTestNow)
+	if len(got) != 2 {
+		t.Fatalf("facts %+v, want A and C", got)
+	}
+	a, c := wireLiftHour(-40).Truncate(time.Hour), wireLiftHour(-10).Truncate(time.Hour)
+	if !got[0].since.Equal(a) || !got[0].at.Equal(a.Add(2*time.Hour)) || !got[1].since.Equal(c) {
+		t.Fatalf("facts %+v, want openings from %v and %v", got, a, c)
+	}
+	// An hour later the same openings give the same subjects (stable ids).
+	later := s.wireLifted(propTestNow.Add(time.Hour))
+	if len(later) != 2 || !later[0].since.Equal(a) || !later[1].since.Equal(c) {
+		t.Fatalf("an hour later: %+v", later)
+	}
+}
+
+func TestWireLiftedHiddenAndPersistentRules(t *testing.T) {
+	hidden := []nodeInfo{propNode("f100", "repeater", 50.0), propNode("f200", "repeater", 55.8)}
+	s, f := wireLiftStore(t, hidden...)
+	s.config = &Config{NodeBlacklist: []string{propKey("f200")}}
+	// Hour -4 is lifted; hour -3 has four visible edges plus a hidden one,
+	// so it is lifted only if the hidden edge counted.
+	f.lift(-4, 4)
+	f.set(wireLiftHour(-3), 2, 5, 4)
+	f.edges(wireLiftHour(-3), 3, [2]string{"F100", "F200"})
+	if got := s.wireLifted(propTestNow); len(got) != 0 {
+		t.Fatalf("a hidden edge lifted an hour: %+v", got)
+	}
+	// With a fifth visible edge both hours are lifted; the count leaves
+	// the hidden edge out.
+	f.edges(wireLiftHour(-3), 1, propM2aPair(5, 4))
+	got := s.wireLifted(propTestNow)
+	if len(got) != 1 || got[0].links != 10 {
+		t.Fatalf("facts %+v, want one opening with 10 visible links", got)
+	}
+	// Persistent edges (heard on 7 of 14 days) never lift an hour.
+	s2, f2 := wireLiftStore(t)
+	for d := 1; d <= 7; d++ {
+		f2.set(propTestNow.Add(-time.Duration(d)*24*time.Hour-3*time.Hour), 1, 6, 5)
+	}
+	f2.lift(-3, 6)
+	f2.lift(-2, 6)
+	if got := s2.wireLifted(propTestNow); len(got) != 0 {
+		t.Fatalf("persistent edges lifted hours: %+v", got)
+	}
+}
+
+func TestWireLiftedNeedsAnIndexWithoutJudging(t *testing.T) {
+	if got := (&PacketStore{}).wireLifted(propTestNow); got != nil {
+		t.Fatalf("no index: %+v", got)
+	}
+	var nilStore *PacketStore
+	if got := nilStore.wireLifted(propTestNow); got != nil {
+		t.Fatalf("nil store: %+v", got)
+	}
+	s, f := wireLiftStore(t)
+	f.lift(-3, 1)
+	f.lift(-2, 1)
+	s.prop.hist.loading.Store(true) // persistence is not known yet
+	if got := s.wireLifted(propTestNow); len(got) != 0 {
+		t.Fatalf("history walk still running: %+v", got)
+	}
+	s.prop.hist.loading.Store(false)
+	if got := s.wireLifted(propTestNow); len(got) != 1 {
+		t.Fatalf("after the walk: %+v", got)
+	}
+	if n := s.prop.judgeRuns.Load(); n != 0 {
+		t.Fatalf("the Wire started %d Propagation judgements", n)
+	}
+}
+
+func TestWireLiftedEventsInTheAnswer(t *testing.T) {
+	srv := wireTestServer(t)
+	hidden := []nodeInfo{propNode("f100", "repeater", 50.0), propNode("f200", "repeater", 55.8)}
+	s, f := wireLiftStore(t, hidden...)
+	s.config = srv.cfg
+	srv.cfg.NodeBlacklist = []string{propKey("f200")}
+	srv.store = s
+	f.lift(-5, 1)
+	f.lift(-4, 1)
+	f.edges(wireLiftHour(-4), 3, [2]string{"F100", "F200"})
+	now := propTestNow
+
+	all := wireResponse(t, srv, now, "")
+	if len(all.Events) != 1 {
+		t.Fatalf("events %+v, want one LIFTED", all.Events)
+	}
+	e := all.Events[0]
+	start := wireLiftHour(-5).Truncate(time.Hour)
+	if e.Kind != "lifted" || !e.Big || e.Links != 5 || !e.At.Equal(start.Add(2*time.Hour)) ||
+		e.PublicKey != "" || e.Name != "" || e.Kommune != "" || e.ID != wireID("lifted", "", start) || e.Since == nil || !e.Since.Equal(start) {
+		t.Fatalf("event %+v", e)
+	}
+	body, _ := json.Marshal(all)
+	if strings.Contains(strings.ToLower(string(body)), "f200") || strings.Contains(string(body), propKey("f200")) {
+		t.Fatalf("the answer hints at a hidden node: %s", body)
+	}
+	if got := wireResponse(t, srv, now, "?big=1").Events; len(got) != 1 {
+		t.Fatalf("big=1: %+v, LIFTED is always big", got)
+	}
+	if got := wireResponse(t, srv, now, "?kinds=lifted").Events; len(got) != 1 {
+		t.Fatalf("kinds=lifted: %+v", got)
+	}
+	if got := wireResponse(t, srv, now, "?kinds=new,back,role").Events; len(got) != 0 {
+		t.Fatalf("kinds without lifted: %+v", got)
+	}
+	if got := wireResponse(t, srv, now.Add(25*time.Hour), "").Events; len(got) != 0 {
+		t.Fatalf("24h window a day later: %+v", got)
+	}
+	if got := wireResponse(t, srv, now.Add(25*time.Hour), "?window=7d").Events; len(got) != 1 {
+		t.Fatalf("7d window a day later: %+v", got)
+	}
+	if s.prop.judgeRuns.Load() != 0 {
+		t.Fatal("the Wire started a Propagation judgement")
+	}
+}
+
+// LIFTED is about the whole network, not a kommune: a kommune view leaves
+// it out instead of suggesting the opening happened there.
+func TestWireLiftedLeftOutOfAKommuneView(t *testing.T) {
+	at := wireTestTime.Add(-time.Hour)
+	facts := []wireFact{{kind: "lifted", at: at, since: at.Add(-2 * time.Hour), links: 9}}
+	q := wireQuery{window: "24h", lookback: wireDay, new: true, back: true, role: true, lifted: true}
+	if got := wireEvents(facts, map[string]wireIdentity{}, q, wireTestTime); len(got) != 1 || got[0].Links != 9 {
+		t.Fatalf("national view: %+v", got)
+	}
+	q.kommune = "0851"
+	if got := wireEvents(facts, map[string]wireIdentity{}, q, wireTestTime); len(got) != 0 {
+		t.Fatalf("kommune view: %+v", got)
+	}
+}
