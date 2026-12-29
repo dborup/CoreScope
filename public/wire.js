@@ -458,6 +458,7 @@
     if (!page.enabled) {
       v.enabled = false;
       v.controls.hidden = true;
+      if (v.sound) v.sound.setAvailable(false);
       v.scroller.hidden = true;
       v.pulse.hidden = true;
       if (v.state.wall) setWall(v, false);
@@ -469,6 +470,7 @@
     if (!Array.isArray(page.events)) throw new Error('Invalid Wire events');
     v.enabled = true;
     v.controls.hidden = false;
+    if (v.sound) v.sound.setAvailable(true);
     v.scroller.hidden = false;
     v.pulse.hidden = false;
     v.scroller.classList.remove('wire-revalidating');
@@ -491,6 +493,7 @@
       return true;
     }), pending).slice(-MAX_LINES);
     v.lifted = v.snapshot.filter(function (line) { return line.kind === 'lifted'; });
+    if (v.sound) v.sound.hear(v.snapshot, { live: v.hasHistory, walked: v.walked, paused: v.paused, hidden: document.hidden });
     v.truncated.hidden = page.truncated !== true;
     setStatus(v, v.snapshot.length ? '' : 'Nothing new in this window.', false, !v.snapshot.length && v.state.window === '24h');
     draw(v, false);
@@ -639,7 +642,7 @@
     });
     pause.setAttribute('aria-pressed', 'false');
     pause.classList.add('wire-pause');
-    bar.appendChild(pause);
+    bar.appendChild(v.pause = pause);
 
     v.wallButton = button('Wall display', function () { setWall(v, true); });
     v.wallButton.classList.add('wire-wall-open');
@@ -686,20 +689,27 @@
     v.announcement = element('div', 'sr-only');
     v.announcement.setAttribute('aria-live', 'polite');
     buildControls(v);
+    v.sound = root.WireSound ? root.WireSound.mount(v.controls, isNew) : null;
     syncControls(v);
     var actions = element('div', 'wire-actions');
     actions.append(v.status, v.retry, v.longer, v.arrivals);
     page.append(v.exitWall, head, v.controls, actions, v.truncated, v.scroller, v.credit, v.announcement);
     app.replaceChildren(page);
     // Phone (up to 640 px): the DAGI credit is the last thing in the feed,
-    // so its two lines do not take the feed's height (#1806 F3).
+    // so its two lines do not take the feed's height (#1806 F3). The tone
+    // control stands before Pause in the DOM as on the screen, so Tab goes
+    // Filters, Tone, Pause; on the desktop it is the last control (#1806 N2).
     v.phone = typeof root.matchMedia === 'function' ? root.matchMedia('(max-width: 640px)') : null;
-    v.placeCredit = function () {
-      if (v.phone && v.phone.matches) { if (v.credit.parentNode !== v.scroller) v.scroller.appendChild(v.credit); }
+    v.placeByWidth = function () {
+      var phone = !!(v.phone && v.phone.matches);
+      if (phone) { if (v.credit.parentNode !== v.scroller) v.scroller.appendChild(v.credit); }
       else if (v.credit.parentNode !== page) v.scroller.after(v.credit);
+      if (!v.sound || !v.sound.element) return;
+      if (phone) { if (v.sound.element.nextSibling !== v.pause) v.pause.before(v.sound.element); }
+      else if (v.controls.lastChild !== v.sound.element) v.controls.appendChild(v.sound.element);
     };
-    v.placeCredit();
-    if (v.phone) v.phone.addEventListener('change', v.placeCredit);
+    v.placeByWidth();
+    if (v.phone) v.phone.addEventListener('change', v.placeByWidth);
 
     v.reconnect = function (event) {
       // Reconnects can replay a backlog. Skip automatic announcements
@@ -784,7 +794,7 @@
     stopTimer(v);
     if (v.request) v.request.abort();
     if (v.resize) v.resize.disconnect();
-    if (v.phone) v.phone.removeEventListener('change', v.placeCredit);
+    if (v.phone) v.phone.removeEventListener('change', v.placeByWidth);
     stopPulse(v);
     wakeLock(v, false);
     if (document.fullscreenElement === v.page && document.exitFullscreen) {
@@ -805,5 +815,5 @@
     destroy: destroy,
     update: function () { if (!mount) return false; useState(mount, parseState(root.location.hash), true); return true; },
   });
-  if (typeof module !== 'undefined') module.exports = { parseState: parseState, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, arrivals: arrivals, keepLifted: keepLifted, pulseText: pulseText, filterCount: filterCount };
+  if (typeof module !== 'undefined') module.exports = { parseState: parseState, isNew: isNew, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, arrivals: arrivals, keepLifted: keepLifted, pulseText: pulseText, filterCount: filterCount };
 })(typeof window !== 'undefined' ? window : null);
