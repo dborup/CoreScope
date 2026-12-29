@@ -41,7 +41,8 @@ const PK = '1a2b3c4d5e6f' + '77'.repeat(26);
 // Ready selectors in the DOM ('attached'): some are laid out differently on a phone.
 const WIRE = { name: 'Wire', hash: '#/wire', ready: '.wire-page .wire-scroll' };
 const PACKETS = { name: 'Packets', hash: '#/packets', ready: '#app table tbody tr' };
-const DIGEST = { name: 'Network Digest', hash: '#/tools/network-digest', ready: '#app h1, #app h2' };
+// The numbers, not the heading: they come later and move the page under the tip.
+const DIGEST = { name: 'Network Digest', hash: '#/tools/network-digest', ready: '#network-digest-content .stat-card' };
 const ACCOUNT = { name: 'Account one-click', hash: '#/account?tab=links', ready: '[data-testid="account-restore"]' };
 const MAP = { name: 'Map', hash: '#/map', ready: '.leaflet-container .leaflet-control-zoom' };
 const ANALYTICS = { name: 'Analytics', hash: '#/analytics', ready: '#app .stat-card, #app .analytics-card' };
