@@ -5,12 +5,18 @@
  * rows packets.js builds (tr[data-hash] / tr[data-id]). Node rows carry
  * data-key and observer rows data-observer-id, and a swipe there opens nothing.
  *
- *   1. 820x1180 and 375x560 with touch, cold start: on #/packets (also with
- *      a query) the tip shows and a real left swipe on a row opens the quick
+ *   1. 375x560 and 768x1024 with touch, cold start: on #/packets (also with
+ *      a query) the tip shows and a left swipe on a row opens the quick
  *      actions.
- *   2. The same screens on #/nodes, #/observers and #/channels: no row tip
- *      after the show delay, and on the Nodes and Observers rows a real left
- *      swipe opens nothing (no overlay, no row moved).
+ *   1b. 820x1180 and 1180x820 with touch: no row tip on Packets either (the
+ *      swipe does nothing above 768 px, touch-gestures.js canSwipeRows()), and
+ *      indeed opens nothing there.
+ *   1c. A window turned from 768x1024 to 1024x768 with the tip up: it goes,
+ *      is not stored as seen, and shows again at the next visit once narrow.
+ *   2. 375x560 and 768x1024 on #/nodes, #/observers and
+ *      #/channels (Nodes and Observers also at 820x1180):
+ *      no row tip after the show delay, and on the Nodes and
+ *      Observers rows a left swipe opens nothing (no overlay, no row moved).
  *   3. A person who tapped Got it on Packets never sees it again there (the
  *      stored key is the old one), after a reload.
  *   4. 1280x800 with a mouse: no row tip anywhere.
@@ -25,7 +31,10 @@ const { pinPacketsTimeWindow } = require('./tests/e2e-packets-window');
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const TIP = '[data-gesture-hint="row-swipe"]';
 const KEY = 'meshcore-gesture-hints-row-swipe';
-const SCREENS = [{ width: 820, height: 1180, mobile: false }, { width: 375, height: 560, mobile: true }];
+// touch-gestures.js works at 768 px and below (canSwipeRows()): the row swipe and its tip there.
+const SCREENS = [{ width: 375, height: 560, mobile: true }, { width: 768, height: 1024, mobile: true }];
+// Above it the swipe does nothing, so no tip: not on Packets either.
+const WIDE = [{ width: 820, height: 1180, mobile: false }, { width: 1180, height: 820, mobile: false }];
 const PACKETS = { name: 'Packets', hash: '#/packets', row: '#pktBody tr[data-hash]' };
 const PACKETS_Q = { name: 'Packets with a query', hash: '#/packets?observer=none-such-1889&timeWindow=180', row: null };
 const NODES = { name: 'Nodes', hash: '#/nodes', row: '#nodesTable tbody tr[data-key]' };
@@ -110,13 +119,11 @@ const rowState = (page, sel) => page.evaluate((s) => {
     const tag = vp.width + 'x' + vp.height;
 
     for (const pg of [PACKETS, PACKETS_Q]) {
-      await step(tag + ' ' + pg.name + ': the tip shows' + (pg.row && vp.width <= 768 ? ', and a left swipe on a row opens the quick actions' : ''), async () => {
+      await step(tag + ' ' + pg.name + ': the tip shows' + (pg.row ? ', and a left swipe on a row opens the quick actions' : ''), async () => {
         const { ctx, page, errors } = await screen(browser, vp);
         await open(page, pg);
         assert(await page.locator(TIP).count() === 1, 'no row swipe tip on ' + pg.name);
-        if (pg.row && vp.width <= 768) {
-          // touch-gestures.js works at 768 px and below (NARROW_BP); see the
-          // note in the PR on 820x1180, where the swipe does nothing.
+        if (pg.row) {
           await swipeRow(page, pg.row);
           await page.waitForSelector('.row-action-overlay-open', { timeout: 3000 })
             .catch(() => { throw new Error('the swipe on a Packets row opened no quick actions'); });
@@ -149,7 +156,53 @@ const rowState = (page, sel) => page.evaluate((s) => {
     }
   }
 
-  await step('820x1180 Got it on Packets: the same screen never shows the tip there again, and the key is the old one', async () => {
+  for (const vp of WIDE) {
+    const tag = vp.width + 'x' + vp.height;
+    await step(tag + ' Packets: no row tip (the swipe does nothing above 768 px), and a swipe on a row opens nothing', async () => {
+      const { ctx, page, errors } = await screen(browser, vp);
+      await open(page, PACKETS);
+      assert(await page.locator(TIP).count() === 0, 'the row swipe tip shows at ' + vp.width + ' px, where the swipe does nothing');
+      assert(await page.evaluate((k) => localStorage.getItem(k), KEY) === null, 'the tip was stored as seen');
+      await swipeRow(page, PACKETS.row);
+      await page.waitForTimeout(600);
+      assert(!(await rowState(page, PACKETS.row)).overlay, 'a swipe at ' + vp.width + ' px opened quick actions: then the tip should show');
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+      await closeScreen(ctx);
+    });
+  }
+  for (const pg of [NODES, OBSERVERS]) {
+    await step('820x1180 ' + pg.name + ': no row tip, and a left swipe on a row opens nothing', async () => {
+      const { ctx, page, errors } = await screen(browser, WIDE[0]);
+      await open(page, pg);
+      assert(await page.locator(TIP).count() === 0, 'the row swipe tip shows on ' + pg.name);
+      await swipeRow(page, pg.row);
+      await page.waitForTimeout(600);
+      const st = await rowState(page, pg.row);
+      assert(!st.overlay && !st.moved, 'a swipe on a ' + pg.name + ' row did something');
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+      await closeScreen(ctx);
+    });
+  }
+
+  await step('768x1024 turned to 1024x768 with the tip up: it goes, not seen, and shows again at the next visit once narrow', async () => {
+    const { ctx, page, errors } = await screen(browser, SCREENS[1]);
+    await open(page, PACKETS);
+    assert(await page.locator(TIP).count() === 1, 'no tip to turn');
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.waitForSelector(TIP, { state: 'detached', timeout: 2000 })
+      .catch(() => { throw new Error('the tip stayed up when the window went wide'); });
+    assert(await page.evaluate((k) => localStorage.getItem(k), KEY) === null, 'the tip was stored as seen');
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.evaluate(() => { location.hash = '#/analytics'; });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { location.hash = '#/packets'; });
+    await page.waitForSelector(TIP, { state: 'attached', timeout: 5000 })
+      .catch(() => { throw new Error('the tip did not come back once the window was narrow again'); });
+    assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+    await closeScreen(ctx);
+  });
+
+  await step('375x560 Got it on Packets: the same screen never shows the tip there again, and the key is the old one', async () => {
     const { ctx, page, errors } = await screen(browser, SCREENS[0]);
     await open(page, PACKETS);
     await page.locator(TIP + ' [data-gesture-hint-dismiss]').tap();

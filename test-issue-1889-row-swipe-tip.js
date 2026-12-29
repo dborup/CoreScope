@@ -9,6 +9,10 @@
  *   - relevant() is true on #/packets, with or without a query, on a touch
  *     screen; false on #/nodes, #/observers, #/channels (list and detail), on a
  *     detail page (#/packets/<hash>) and on Live;
+ *   - only where touch-gestures.js says the row swipe works
+ *     (TouchGestures.canSwipeRows(): 768 px and below): 768x1024 yes, 769 and
+ *     820x1180 no, the rule asked and not copied; a tip up when the window goes
+ *     wide goes, not stored as seen, and comes back when it is narrow again;
  *   - the other three tips keep their rules (tab swipe, edge drawer, pull);
  *   - a tip dismissed once stays dismissed: the stored key is the one it
  *     always was (meshcore-gesture-hints-row-swipe = "seen"), and shows
@@ -60,6 +64,7 @@ function load(hash, opts) {
   const body = el('body');
   const store = Object.assign({}, opts.store);
   const listeners = {};
+  const timers = [];
   const document = {
     readyState: 'complete', body, documentElement: { style: { setProperty() {}, removeProperty() {} } },
     getElementById: () => null, createElement: el,
@@ -73,18 +78,22 @@ function load(hash, opts) {
     navigator: { maxTouchPoints: opts.touch === false ? 0 : 5 },
     location: { hash },
     localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } },
-    innerWidth: 820, innerHeight: 1180,
-    setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+    innerWidth: opts.width || 375, innerHeight: opts.height || 560,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
     dispatchEvent: () => true, Event: function (type) { this.type = type; },
-    TouchGestures: { canSwipeTabs: () => false },
+    // touch-gestures.js's own rule, here only its width part (the E2E suite runs the real one).
+    TouchGestures: { canSwipeTabs: () => false, canSwipeRows: () => ctx.innerWidth <= 768 },
     __navDrawer: { edgeSwipeOpens: () => true },
   };
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync('public/gesture-hints.js', 'utf8'), ctx, { filename: 'public/gesture-hints.js' });
   return { ctx, store, shown: () => body.children.map(c => c.attrs['data-gesture-hint']),
-    rel: (id) => ctx.__gestureHintsDefs[id].relevant() };
+    rel: (id) => ctx.__gestureHintsDefs[id].relevant(),
+    // The window takes a new size (a tablet turned), and the resize settles.
+    resize: (w, h) => { ctx.innerWidth = w; ctx.innerHeight = h; (listeners.resize || []).forEach(fn => fn());
+      timers.splice(0).forEach(t => { if (t.ms === 80) t.fn(); else timers.push(t); }); } };
 }
 
 console.log('\n#1889 — the row swipe tip shows on Packets only\n');
@@ -116,6 +125,36 @@ test('the pill itself: shown on Packets, not on Nodes or Observers', () => {
     q.ctx.GestureHints.show('row-swipe');
     assert.deepStrictEqual(q.shown(), [], h);
   }
+});
+
+test('only where the row swipe works: 375 and 768 px yes, 769 and 820x1180 no', () => {
+  for (const [w, h, want] of [[375, 560, true], [360, 640, true], [768, 1024, true], [769, 1024, false], [820, 1180, false], [1180, 820, false]]) {
+    const p = load('#/packets', { width: w, height: h });
+    assert.strictEqual(p.rel('row-swipe'), want, w + 'x' + h);
+    p.ctx.GestureHints.show('row-swipe');
+    assert.deepStrictEqual(p.shown(), want ? ['row-swipe'] : [], w + 'x' + h + ' pill');
+  }
+});
+
+test('the rule is touch-gestures.js\'s own, not a copy of 768', () => {
+  const p = load('#/packets', { width: 375 });
+  p.ctx.TouchGestures.canSwipeRows = () => false;
+  assert.strictEqual(p.rel('row-swipe'), false, 'the gestures say no at 375: no tip');
+  const q = load('#/packets', { width: 1000 });
+  q.ctx.TouchGestures.canSwipeRows = () => true;
+  assert.strictEqual(q.rel('row-swipe'), true, 'the gestures say yes at 1000: the tip');
+});
+
+test('a tip up when the window goes wide goes, not stored as seen, and shows again when narrow', () => {
+  const p = load('#/packets', { width: 768, height: 1024 });
+  p.ctx.GestureHints.show('row-swipe');
+  assert.deepStrictEqual(p.shown(), ['row-swipe']);
+  p.resize(1024, 768);
+  assert.deepStrictEqual(p.shown(), [], 'gone at 1024');
+  assert.deepStrictEqual(Object.keys(p.store), [], 'not stored as seen');
+  p.resize(768, 1024);
+  p.ctx.GestureHints.show('row-swipe');
+  assert.deepStrictEqual(p.shown(), ['row-swipe'], 'back at 768');
 });
 
 test('the other three tips are unchanged: edge drawer on Nodes (touch tablet), tab swipe by the bottom-nav route, pull by its element', () => {

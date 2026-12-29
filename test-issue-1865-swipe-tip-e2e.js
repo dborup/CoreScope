@@ -348,7 +348,8 @@ async function touchSwipe(page, vp) {
       await page.waitForSelector(pg.ready, { state: 'attached', timeout: 15000 });
       await page.waitForTimeout(1800);
       assert(await page.locator(TIP).count() === 0, 'the edge tip shows on ' + pg.name);
-      if (pg === PACKETS) assert(await page.locator('[data-gesture-hint="row-swipe"]').count() === 1, 'the row swipe tip is gone');
+      // #1889: the row swipe does nothing above 768 px, so no row tip on a tablet either.
+      if (pg === PACKETS) assert(await page.locator('[data-gesture-hint="row-swipe"]').count() === 0, 'the row swipe tip shows at ' + vp.width + ' px, where the swipe does nothing');
       await page.evaluate(() => GestureHints.reset()); // the swipe must not land on a pill
       await touchSwipe(page, vp);
       await page.waitForTimeout(600);

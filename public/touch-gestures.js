@@ -65,6 +65,14 @@
     return window.innerWidth <= NARROW_BP;
   }
 
+  // #1889: the gestures (row swipe, tab swipe, slide-over) work at NARROW_BP
+  // and below only. The one rule for it: the pointer handler asks it, and the
+  // row-swipe tip (gesture-hints.js) asks it, so the tip is never shown where
+  // the swipe does nothing.
+  function canSwipeRows() {
+    return isNarrow();
+  }
+
   function inLeaflet(target) {
     return !!(target && target.closest && target.closest('.leaflet-container'));
   }
@@ -210,7 +218,7 @@
     if (pointerActive) return;
     var t = e.target;
     if (inLeaflet(t)) return;
-    if (!isNarrow()) return;
+    if (!canSwipeRows()) return;
 
     var row = findRow(t);
     var nav = findBottomNav(t);
@@ -459,6 +467,7 @@
   window.TouchGestures = {
     dismissRowAction: dismissRowAction,
     canSwipeTabs: canSwipeTabs,
+    canSwipeRows: canSwipeRows,
     _navigateRelative: navigateRelative,
   };
 })();

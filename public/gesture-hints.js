@@ -10,8 +10,9 @@
  *   page control (placeAll()). A tap on a hint's pill, outside "Got it",
  *   dismisses that hint alone and still reaches the control underneath; a
  *   tap elsewhere, a scroll or a drag dismisses nothing. A hint shows only
- *   where its gesture works: row swipe on the Packets list only (#1889;
- *   never on a detail page such as #/packets/<hash>), tab swipe on the bottom-nav tabs' routes, the
+ *   where its gesture works: row swipe on the Packets list only, and only
+ *   where touch-gestures.js says it works (#1889; never on a detail page such
+ *   as #/packets/<hash>), tab swipe on the bottom-nav tabs' routes, the
  *   pull swipe on any page but Live, the edge swipe as below.
  * - prefers-reduced-motion: animation-name: none (style.css handles via media query).
  * - Singleton + cleanup: module-scoped guard; SPA re-mount must not re-show dismissed.
@@ -24,7 +25,9 @@
  *   pages, so no hint there. A hint up when that stops holding (a tablet
  *   turned narrow) goes, not seen (recheck, placeAll()).
  * - #1889: Row-swipe hint only on #/packets (list, with or without a query):
- *   the quick actions are packet actions and no other page's rows open them.
+ *   the quick actions are packet actions and no other page's rows open them;
+ *   and only where TouchGestures.canSwipeRows() (768px and below: wider, the
+ *   swipe does nothing). A tip up when a tablet goes wide goes, not seen.
  * - #1491: no hint on Home's first screen with Find your area above the
  *   chooser (onHomeFirstScreen()).
  * - #1499: no hint while the customizer is open (customizerOpen()).
@@ -84,6 +87,12 @@
     if (document.body && document.body.classList.contains('kiosk')) return true;
     return /[?&]kiosk=1(&|$)/.test(location.hash || '');
   }
+  // #1889: a row swipe opens the quick actions only where touch-gestures.js
+  // says so (its own rule, not a copy of its width).
+  function canSwipeRows() {
+    var tg = window.TouchGestures;
+    return !tg || !tg.canSwipeRows || tg.canSwipeRows();
+  }
   // A tab swipe switches tabs only on a bottom-nav tab's route
   // (touch-gestures.js); #/nodes is reached through More and is not one.
   function canSwipeTabs() {
@@ -109,8 +118,12 @@
       relevant: function () {
         if (!hasTouchCapability()) return false;
         if (onLiveRoute()) return false; // #1244
+        if (!canSwipeRows()) return false; // #1889
         return onPacketsListRoute();
       },
+      // #1889: the width changes when a tablet turns: a tip up when the row
+      // swipe stops working goes, not seen (placeAll()).
+      recheck: true,
       position: 'bottom',
     },
     'tab-swipe': {
