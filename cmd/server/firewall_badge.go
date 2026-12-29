@@ -1038,11 +1038,10 @@ func (s *Server) firewallInputAt(rules firewallRules, start time.Time) (firewall
 			nonRelay[strings.ToLower(k)] = struct{}{}
 		}
 	}
-	s.store.mu.RLock()
-	hidden := s.store.hiddenPredicateLocked()
-	s.store.mu.RUnlock()
+	// The badge build's predicate (hiddenIdentities: it always carries the
+	// hidden keys, and takes no store lock).
 	return firewallInput{txs: s.store.copyFirewallTxs(), r: r, active: active, nonRelay: nonRelay, from: from, now: start,
-		minEdge: rules.MinEdge, hides: badgeHides(s.cfg, hidden)}, true
+		minEdge: rules.MinEdge, hides: badgeHides(s.cfg, s.hiddenIdentities())}, true
 }
 
 // startFirewallRecomputer runs the pass now, then every interval until stop

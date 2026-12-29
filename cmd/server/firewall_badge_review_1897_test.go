@@ -293,6 +293,40 @@ func TestFirewallPassInputHides1897(t *testing.T) {
 	}
 }
 
+// N3: a key hidden only by the snapshot's SQL (here its observer name),
+// with a visible node name, while the store holds no advert of it and the
+// snapshot is fresh: the store's transmission predicate is nil then, and
+// the pass must still hide it, as the badge build does.
+func TestFirewallPassInputHiddenKey1897(t *testing.T) {
+	obsName := func(t *testing.T, db *DB, now time.Time) {
+		for _, c := range []string{"role TEXT", "lat REAL", "lon REAL"} {
+			mustExec(t, db, `ALTER TABLE inactive_nodes ADD COLUMN `+c)
+		}
+		mustExec(t, db, `INSERT INTO observers (id, name, iata, last_seen, first_seen) VALUES (?, 'zzHidden observer', 'CPH', ?, '2026-01-01T00:00:00Z')`,
+			pk1002(n1002ObsName), now.Add(-time.Minute).Format(time.RFC3339))
+	}
+	w := newWorld1002(t, cfg1002(), obsName)
+	w.addTx(time.Hour, 3, []obs1002{obsNamed(n1002AarC)})
+	w.store.rebuildHiddenIdentities()
+	w.store.signalStartupLoadDone()
+	w.store.mu.RLock()
+	locked := w.store.hiddenPredicateLocked()
+	w.store.mu.RUnlock()
+	if locked != nil {
+		t.Fatalf("precondition: the store's transmission predicate = %+v, want nil", locked)
+	}
+	in, ok := w.srv.firewallInputAt(defaultFirewallRules(), time.Now())
+	if !ok || in.hides == nil {
+		t.Fatalf("input ok=%v hides=%v", ok, in.hides != nil)
+	}
+	if !in.hides(pk1002(n1002ObsName), "Frb observer") {
+		t.Error("a key hidden by its observer name only is not hidden from the pass")
+	}
+	if in.hides(pk1002(n1002AarN), "Aarhus N") {
+		t.Error("a visible node is hidden")
+	}
+}
+
 // nodeBadges.firewall.minExpect: read like the other limits, at least 1;
 // a missing, zero or negative value keeps the default 10.
 func TestFirewallMinExpectConfig1897(t *testing.T) {
