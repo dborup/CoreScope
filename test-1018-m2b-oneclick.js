@@ -614,6 +614,28 @@ for (const kind of ['serial', 'bluetooth']) {
   });
 }
 
+for (const kind of ['serial', 'bluetooth']) {
+  test(`seam (#1864): a drop makes #1070's real ${kind} link say connected() false, and a new connection works again`, async () => {
+    const clock = makeClock(T0);
+    const fake = FakeCompanion.create({ clock, nodeKey: NODE, adminPassword: PW });
+    const open = async () => {
+      const link = withBrowser(fakeNavigator(fake), true, () => O.openLink(ctx, kind));
+      await withBrowser(fakeNavigator(fake), true, () => clock.run(link.connect()));
+      return link;
+    };
+    const a = await open();
+    assert.strictEqual(a.connected(), true);
+    fake.drop();
+    await clock.run(Promise.resolve());
+    assert.strictEqual(a.connected(), false, 'the page hears of the drop through connected()');
+    await assert.rejects(a.send(Uint8Array.from([5])), 'a write on the dropped link is refused');
+    await clock.run(a.close());
+    const b = await open();
+    assert.strictEqual(b.connected(), true, 'a new connection to the same companion');
+    await clock.run(b.close());
+  });
+}
+
 test('seam: a closed picker says nothing; a busy USB port and other failures get CompanionLink.errorText', async () => {
   const fake = FakeCompanion.create({ clock: makeClock(T0), nodeKey: NODE });
   const fail = async (kind, errors) => {
