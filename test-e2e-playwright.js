@@ -734,10 +734,9 @@ async function run() {
     await page.click('table tbody tr:not([id^=vscroll])');
     // Wait for detail pane to appear
     await page.waitForSelector('.node-detail');
-    const html = await page.content();
-    // Check for status indicator
-    const hasStatus = html.includes('\ud83d\udfe2') || html.includes('\u26aa') || html.includes('status') || html.includes('Active') || html.includes('Stale');
-    assert(hasStatus, 'No status indicator found in node detail');
+    // #1906: the word "status" is on every page. The label is in the pane's own chips.
+    const chips = await page.$eval('.node-detail :is(.node-detail-role, .node-detail-chips)', (el) => el.textContent);
+    assert(/Active|Stale/.test(chips), 'No status label in the node pane: ' + chips);
   });
 
   // Test: Node side panel Details link navigates to full detail page (#778)
@@ -1668,21 +1667,15 @@ async function run() {
 
   // Test: Live page WebSocket connects
   await test('Live page WebSocket connects', async () => {
-    // Check for live beacon indicator (shows page is in live mode)
-    const hasBeacon = await page.$('.live-beacon');
-    assert(hasBeacon, 'Live page should have beacon indicator');
-    // Check VCR mode indicator shows LIVE
-    const vcrMode = await page.$('#vcrMode, #vcrLcdMode');
-    assert(vcrMode, 'Live page should have VCR mode indicator');
-    // Verify WebSocket is connected by checking for the ws object
-    const wsConnected = await page.evaluate(() => {
-      // The live page creates a WebSocket - check if it exists
-      // Look for any WebSocket instances or connection indicators
-      const beacon = document.querySelector('.live-beacon');
-      const vcrDot = document.querySelector('.vcr-live-dot');
-      return !!(beacon || vcrDot);
-    });
-    assert(wsConnected, 'WebSocket connection indicators should be present');
+    // #1906: this looked for the beacon twice and never at a socket.
+    const opened = page.waitForEvent('websocket', { timeout: 15000 });
+    await page.reload({ waitUntil: 'load' });
+    const ws = await opened;
+    await waitLiveReady(page);
+    assert(new URL(ws.url()).host === new URL(BASE).host, 'the socket goes to ' + ws.url());
+    assert(!ws.isClosed(), 'the socket was closed again');
+    assert(await page.$('.live-beacon'), 'Live page should have beacon indicator');
+    assert(await page.$('#vcrMode, #vcrLcdMode'), 'Live page should have VCR mode indicator');
   });
 
 
@@ -1714,7 +1707,7 @@ async function run() {
     });
     assert(state.found, '#liveFeed should be present on Live page');
     assert(state.hasContent, '#liveFeed must have a .panel-content body');
-    if (state.feedHidden) return; // user hid the feed → header chrome gone too
+    assert(!state.feedHidden, 'the feed is hidden, so its placeholder is not tested');
     // Pin to the actual placeholder copy — a non-empty div with no recognisable
     // text would still be orphan chrome.
     assert(
@@ -1957,11 +1950,20 @@ async function run() {
 
   // Test 14: Live heatmap opacity stored in localStorage
   await test('Live heatmap opacity persists in localStorage', async () => {
-    // Verify localStorage key works (no page load needed \u2014 reuse current page)
-    await page.evaluate(() => localStorage.setItem('meshcore-live-heatmap-opacity', '0.6'));
-    const opacity = await page.evaluate(() => localStorage.getItem('meshcore-live-heatmap-opacity'));
-    assert(opacity === '0.6', `Live opacity should persist as "0.6" but got "${opacity}"`);
-    await page.evaluate(() => localStorage.removeItem('meshcore-live-heatmap-opacity'));
+    // #1906: this read its own localStorage value back. The Live heat layer
+    // has to be drawn with the saved opacity after a reload.
+    const heat = await page.evaluate(() => localStorage.getItem('meshcore-live-heatmap'));
+    await page.evaluate(() => { localStorage.setItem('meshcore-live-heatmap-opacity', '0.6'); localStorage.setItem('meshcore-live-heatmap', 'true'); });
+    try {
+      await page.goto(BASE + '/#/live');
+      await page.reload({ waitUntil: 'load' });
+      await waitLiveReady(page);
+      const opacity = () => page.evaluate(() => { const l = window._meshcoreLiveHeatLayer; return l && l._canvas ? l._canvas.style.opacity : null; });
+      await until(page, () => { const l = window._meshcoreLiveHeatLayer; return !!(l && l._canvas && l._canvas.style.opacity); });
+      assert(await opacity() === '0.6', `the Live heat layer should have the saved opacity 0.6 but has "${await opacity()}"`);
+    } finally {
+      await page.evaluate((h) => { localStorage.removeItem('meshcore-live-heatmap-opacity'); if (h === null) localStorage.removeItem('meshcore-live-heatmap'); else localStorage.setItem('meshcore-live-heatmap', h); }, heat);
+    }
   });
 
   // Test 15: Customizer has separate Map and Live opacity sliders
@@ -2231,36 +2233,39 @@ async function run() {
   });
 
   await test('Customizer v2: full reset clears all overrides', async () => {
+    // #1906: the test removed the overrides itself. The page's own reset does it here.
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('nav, .navbar, .nav, [class*="nav"]');
-    const result = await page.evaluate(() => {
-      if (!window._customizerV2) return { error: 'customizerV2 not loaded' };
-      localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#ff0000' }, nodeColors: { repeater: '#00ff00' } }));
-      // Simulate full reset
-      localStorage.removeItem('cs-theme-overrides');
-      const stored = localStorage.getItem('cs-theme-overrides');
-      return { stored };
-    });
-    assert(!result.error, result.error || '');
-    assert(result.stored === null, 'cs-theme-overrides should be null after full reset');
+    await page.waitForFunction(() => !!window._customizerV2);
+    const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+    const own = await accent();
+    await page.evaluate(() => localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#ff0000' }, themeDark: { accent: '#ff0000' }, nodeColors: { repeater: '#00ff00' } })));
+    await page.reload({ waitUntil: 'load' });
+    await until(page, () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#ff0000');
+    assert(await accent() === '#ff0000', 'the override is not on the page before the reset');
+    await page.click('#customizeToggle, button[title*="ustom" i], [class*="customize"]');
+    await page.click('.cust-tab[data-tab="export"]', { timeout: 5000 });
+    page.once('dialog', (d) => d.accept());
+    await page.click('#cv2ResetAll');
+    await until(page, () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() !== '#ff0000');
+    const stored = await page.evaluate(() => localStorage.getItem('cs-theme-overrides'));
+    assert(!stored || stored === '{}', 'overrides left after the full reset: ' + stored);
+    assert(await accent() === own, `accent after the reset is ${await accent()}, not the site's ${own}`);
   });
 
   await test('Customizer v2: export produces valid JSON', async () => {
+    // #1906: this parsed what it had serialised itself. It downloads the file now.
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('nav, .navbar, .nav, [class*="nav"]');
-    const result = await page.evaluate(() => {
-      if (!window._customizerV2) return { error: 'customizerV2 not loaded' };
-      // Set some overrides
-      localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#123456' } }));
-      const delta = window._customizerV2.readOverrides();
-      const json = JSON.stringify(delta, null, 2);
-      try { JSON.parse(json); return { valid: true, hasAccent: delta.theme && delta.theme.accent === '#123456' }; }
-      catch { return { valid: false }; }
-    });
-    assert(!result.error, result.error || '');
-    assert(result.valid, 'Exported JSON must be valid');
-    assert(result.hasAccent, 'Exported JSON must contain the stored override');
-    await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
+    await page.evaluate(() => localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#123456' } })));
+    try {
+      await page.reload({ waitUntil: 'load' });
+      await page.click('#customizeToggle, button[title*="ustom" i], [class*="customize"]');
+      await page.click('.cust-tab[data-tab="export"]', { timeout: 5000 });
+      const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), page.click('#cv2Download')]);
+      const file = JSON.parse(require('fs').readFileSync(await download.path(), 'utf8'));
+      assert(file.theme && file.theme.accent === '#123456', 'the exported file must hold the stored override: ' + JSON.stringify(file));
+    } finally {
+      await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
+    }
   });
 
   await test('Customizer v2: import applies overrides', async () => {
@@ -2409,7 +2414,8 @@ async function run() {
       return { hasTheme: !!stored.theme, cssAccent };
     });
     assert(result.hasTheme, 'Preset should write theme to localStorage');
-    assert(result.cssAccent.length > 0, 'CSS accent should be set after preset');
+    // #1906: --accent always has a value. It has to be Ocean's, light or dark.
+    assert(['#0077b6', '#48cae4'].includes(result.cssAccent), 'the accent should be the Ocean one after the preset, got ' + result.cssAccent);
     await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
   });
 
@@ -2912,7 +2918,7 @@ async function run() {
     await page.waitForTimeout(300);
     const url = page.url();
     assert(url.includes(encodeURIComponent(pubkey)), `URL should contain pubkey after click, got: ${url}`);
-    assert(!url.includes('node-fullscreen') || await page.$('#nodesRight:not(.empty)'), 'Split panel should be visible on desktop');
+    assert(await page.isVisible('#nodesRight:not(.empty)'), 'Split panel should be visible on desktop');
   });
 
   // Test: loading #/nodes/{pubkey} on desktop opens full-screen detail view (#823)
@@ -3088,7 +3094,10 @@ async function run() {
   // Test: per-observation raw_hex — hex pane updates when switching observations (#881)
   await test('Packet detail hex pane updates per observation', async () => {
     // #1871: open a packet with ≥2 observations; the step fails without one.
-    const hash = await gotoMultiObsPacket(page);
+    const hash = await findMultiObsPacket();
+    // The fixture stores no bytes per observation; each gets its own (#1906).
+    const unroute = await ownObservationBytes(page, hash);
+    await gotoMultiObsPacket(page);
     const row = `table tbody tr[data-hash="${hash}"][data-action]`;
     assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
     const obsCount = await page.$$eval('.detail-obs-row', (trs) => trs.length);
@@ -3104,12 +3113,8 @@ async function run() {
 
     // #1871: a pane without its hex dump is a failure, not a skip.
     assert(hex1 && hex2, `no hex dump for both observations of ${hash} (first ${hex1.length} chars, second ${hex2.length})`);
-    // If both differ, the feature works
-    if (hex1 !== hex2) {
-      console.log('    ✓ Hex pane content differs between observations');
-    } else {
-      console.log('    ℹ️  Hex same for both observations (no per-observation raw_hex in this packet)');
-    }
+    assert(hex1 !== hex2, 'the hex dump did not change with the observation');
+    await unroute();
   });
 
   // #1882: the packets the next two steps open. They took the table's first
