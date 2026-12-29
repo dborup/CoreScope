@@ -126,15 +126,18 @@
   // The status line: /api/stats (the cache the navigation already reads)
   // and the time of the last packet on the socket. It is redrawn once a
   // second, never per packet. short is the phone's form beside the title.
+  // packetsLastHour counts rows in observations: a packet heard by 25
+  // observers counts 25 times, so the line says receptions (#1863). The
+  // phone's form must fit beside the title (360 px, real numbers): it says
+  // rx and leaves the observers out, as "obs" reads as both observers and
+  // observations.
   function pulseText(stats, lastPacket, now, short) {
     stats = stats || {};
     var heard = Number.isFinite(lastPacket);
     if (short) {
-      var rate = Number.isInteger(stats.packetsLastHour) && stats.packetsLastHour >= 0 ? stats.packetsLastHour.toLocaleString('en') : '—';
-      return rate + '/h · ' + count(stats.totalObservers, 'obs', 'obs') + ' · ' +
-        (heard ? ago(now - lastPacket) : 'no packet yet');
+      return count(stats.packetsLastHour, 'rx/h', 'rx/h') + ' · ' + (heard ? ago(now - lastPacket) : 'no packet yet');
     }
-    return count(stats.packetsLastHour, 'packet', 'packets') + ' last hour · ' +
+    return count(stats.packetsLastHour, 'reception', 'receptions') + ' last hour · ' +
       count(stats.totalObservers, 'observer', 'observers') + ' · ' +
       (heard ? 'last packet ' + ago(now - lastPacket) : 'waiting for a packet');
   }
@@ -145,25 +148,39 @@
   // history walk has just ended (walked) every LIFTED line is history. The
   // other kinds may be older than the newest line and still be new: a role
   // line comes half an hour after its time, a group at its quarter's start.
-  function isNew(previous, walked) {
-    var known = new Set(), newest = -Infinity;
-    previous.forEach(function (line) {
-      known.add(line.id);
+  // A LIFTED line's time is the end of its opening's second lifted hour, so
+  // fresh news has the running hour's start as its time, and lines from
+  // later in that hour may already be shown (#1863). It is old only when it
+  // is also before the running hour. asOf is the server's time of the
+  // answer (ms), so the page and the tone (wire-sound.js) judge alike;
+  // without one no LIFTED line is ruled old by its time.
+  // held: the lines held back while the reader is scrolled up or paused.
+  // With the lines shown they are the last answer, the tone's baseline, so
+  // their times count as the newest line too (#1863). A held line was new
+  // when it came and stays new until it is shown.
+  function isNew(previous, walked, asOf, held) {
+    var known = new Set(), waiting = new Set(), newest = -Infinity;
+    var runningHour = Math.floor(asOf / HOUR_MS) * HOUR_MS;
+    function seen(line) {
       var at = Date.parse(line.at);
       if (at > newest) newest = at;
-    });
+    }
+    previous.forEach(function (line) { known.add(line.id); seen(line); });
+    (held || []).forEach(function (line) { waiting.add(line.id); seen(line); });
     return function (line) {
       if (known.has(line.id)) return false;
-      return line.kind !== 'lifted' || !(walked || Date.parse(line.at) < newest);
+      if (waiting.has(line.id) || line.kind !== 'lifted') return true;
+      var at = Date.parse(line.at);
+      return !(walked || (at < newest && at < runningHour));
     };
   }
 
-  function arrivals(previous, lines, walked) { return lines.filter(isNew(previous, walked)); }
+  function arrivals(previous, lines, walked, asOf, held) { return lines.filter(isNew(previous, walked, asOf, held)); }
 
   // Freezing arrivals must not freeze removals or changes to visible labels.
-  function splitSnapshot(previous, snapshot, hold, walked) {
+  function splitSnapshot(previous, snapshot, hold, walked, asOf, held) {
     if (!hold) return { visible: snapshot, waiting: [] };
-    var fresh = isNew(previous, walked);
+    var fresh = isNew(previous, walked, asOf, held);
     var visible = [], waiting = [];
     snapshot.forEach(function (line) { (fresh(line) ? waiting : visible).push(line); });
     return { visible: visible, waiting: waiting };
@@ -303,8 +320,10 @@
     var scrolledAway = recovery ? recovery.away : (v.visible.length ? !isAtEnd(v) : v.holding);
     var hold = !v.seedSnapshot && (v.paused || (!force && scrolledAway));
     v.seedSnapshot = false;
-    var next = splitSnapshot(previous, v.snapshot, hold, v.walked);
-    var arriving = arrivals(previous, next.visible, v.walked);
+    var held = recovery ? [] : v.waiting;
+    var next = splitSnapshot(previous, v.snapshot, hold, v.walked, v.asOf, held);
+    var arriving = arrivals(previous, next.visible, v.walked, v.asOf, held);
+    v.waiting = next.waiting;
     v.holding = hold && next.waiting.length > 0;
     if (!next.waiting.length && document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = !next.waiting.length || v.paused;
@@ -323,6 +342,7 @@
     v.recovery = null;
     v.snapshot = [];
     v.lifted = [];
+    v.waiting = [];
     patchList(v, [], false);
     if (document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = true;
@@ -353,10 +373,17 @@
     applyWall(v);
   }
 
+  // The phone's form in words, for a screen reader: "rx/h" is not spoken well.
+  function pulseSpoken(stats, lastPacket, now) {
+    return count((stats || {}).packetsLastHour, 'reception', 'receptions') + ' last hour, ' +
+      (Number.isFinite(lastPacket) ? 'last packet ' + ago(now - lastPacket) : 'no packet yet');
+  }
+
   function renderPulse(v) {
     var now = Date.now();
     setText(v.pulseLong, pulseText(v.stats, v.lastPacket, now));
     setText(v.pulseShort, pulseText(v.stats, v.lastPacket, now, true));
+    setText(v.pulseSpoken, pulseSpoken(v.stats, v.lastPacket, now));
   }
 
   function stopPulse(v) { clearInterval(v.pulseTimer); v.pulseTimer = null; }
@@ -484,6 +511,8 @@
     }
     var seen = new Set();
     var now = Date.now();
+    var asOf = Date.parse(page.asOf);
+    v.asOf = Number.isFinite(asOf) ? asOf : now; // the running hour for LIFTED (#1863)
     var pending = page.liftedPending === true;
     v.walked = v.pending === true && !pending;
     v.pending = pending;
@@ -493,7 +522,7 @@
       return true;
     }), pending).slice(-MAX_LINES);
     v.lifted = v.snapshot.filter(function (line) { return line.kind === 'lifted'; });
-    if (v.sound) v.sound.hear(v.snapshot, { live: v.hasHistory, walked: v.walked, paused: v.paused, hidden: document.hidden });
+    if (v.sound) v.sound.hear(v.snapshot, { live: v.hasHistory, walked: v.walked, asOf: v.asOf, paused: v.paused, hidden: document.hidden });
     v.truncated.hidden = page.truncated !== true;
     setStatus(v, v.snapshot.length ? '' : 'Nothing new in this window.', false, !v.snapshot.length && v.state.window === '24h');
     draw(v, false);
@@ -655,7 +684,7 @@
   }
 
   function init(app) {
-    var v = mount = { state: parseState(root.location.hash), rows: new Map(), snapshot: [], lifted: [], visible: [], paused: false, seedSnapshot: true };
+    var v = mount = { state: parseState(root.location.hash), rows: new Map(), snapshot: [], lifted: [], visible: [], waiting: [], paused: false, seedSnapshot: true };
     var page = v.page = element('section', 'wire-page');
     var title = element('h2', '', 'MeshView Wire');
     v.exitWall = button('Exit wall display', function () { setWall(v, false); });
@@ -664,7 +693,9 @@
     v.pulse = element('p', 'wire-pulse');
     v.pulseLong = element('span', 'wire-pulse-long', pulseText(null, null, 0));
     v.pulseShort = element('span', 'wire-pulse-short', pulseText(null, null, 0, true));
-    v.pulse.append(v.pulseLong, v.pulseShort);
+    v.pulseShort.setAttribute('aria-hidden', 'true');
+    v.pulseSpoken = element('span', 'wire-pulse-spoken sr-only', pulseSpoken(null, null, 0));
+    v.pulse.append(v.pulseLong, v.pulseShort, v.pulseSpoken);
     v.pulse.hidden = true;
     var head = element('div', 'wire-head');
     head.append(title, v.pulse);
@@ -705,8 +736,12 @@
       if (phone) { if (v.credit.parentNode !== v.scroller) v.scroller.appendChild(v.credit); }
       else if (v.credit.parentNode !== page) v.scroller.after(v.credit);
       if (!v.sound || !v.sound.element) return;
-      if (phone) { if (v.sound.element.nextSibling !== v.pause) v.pause.before(v.sound.element); }
-      else if (v.controls.lastChild !== v.sound.element) v.controls.appendChild(v.sound.element);
+      // Moving a node drops the focus inside it; put it back (#1863).
+      var tone = v.sound.element, focused = document.activeElement;
+      var hadFocus = tone.contains(focused);
+      if (phone) { if (tone.nextSibling !== v.pause) v.pause.before(tone); }
+      else if (v.controls.lastChild !== tone) v.controls.appendChild(tone);
+      if (hadFocus && document.activeElement !== focused) focused.focus({ preventScroll: true });
     };
     v.placeByWidth();
     if (v.phone) v.phone.addEventListener('change', v.placeByWidth);
@@ -815,5 +850,5 @@
     destroy: destroy,
     update: function () { if (!mount) return false; useState(mount, parseState(root.location.hash), true); return true; },
   });
-  if (typeof module !== 'undefined') module.exports = { parseState: parseState, isNew: isNew, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, arrivals: arrivals, keepLifted: keepLifted, pulseText: pulseText, filterCount: filterCount };
+  if (typeof module !== 'undefined') module.exports = { pulseSpoken: pulseSpoken, parseState: parseState, isNew: isNew, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, arrivals: arrivals, keepLifted: keepLifted, pulseText: pulseText, filterCount: filterCount };
 })(typeof window !== 'undefined' ? window : null);

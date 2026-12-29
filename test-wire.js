@@ -57,19 +57,33 @@ assert.equal(wire.query(wall).has('wall'), false);
 assert.equal(wire.query(wall).toString(), wire.query({ ...wall, wall: false }).toString());
 assert.equal(wire.stateHash({ ...wall, wall: false }), '#/wire?kommune=0851');
 
-// The status line: packets in the last hour, observers, last packet.
-assert.equal(wire.pulseText({ packetsLastHour: 1412, totalObservers: 37 }, 1000, 13000),
-  '1,412 packets last hour · 37 observers · last packet 12 s ago');
+// The status line: receptions in the last hour, observers, last packet.
+// packetsLastHour counts rows in observations (#1863): one packet heard by
+// 25 observers counts 25 times, so the line says receptions, not packets.
+assert.equal(wire.pulseText({ packetsLastHour: 43776, totalObservers: 132 }, 1000, 13000),
+  '43,776 receptions last hour · 132 observers · last packet 12 s ago');
 assert.equal(wire.pulseText({ packetsLastHour: 1, totalObservers: 1 }, 0, 125000),
-  '1 packet last hour · 1 observer · last packet 2 min ago');
+  '1 reception last hour · 1 observer · last packet 2 min ago');
 assert.equal(wire.pulseText({ packetsLastHour: 0, totalObservers: 3 }, 0, 3 * 3600000 + 5),
-  '0 packets last hour · 3 observers · last packet 3 h ago');
-assert.equal(wire.pulseText(null, null, 5), '— packets last hour · — observers · waiting for a packet');
+  '0 receptions last hour · 3 observers · last packet 3 h ago');
+assert.equal(wire.pulseText(null, null, 5), '— receptions last hour · — observers · waiting for a packet');
 assert.equal(wire.pulseText({ packetsLastHour: '12', totalObservers: -1 }, 9000, 5000),
-  '— packets last hour · — observers · last packet 0 s ago');
+  '— receptions last hour · — observers · last packet 0 s ago');
 
-assert.equal(wire.pulseText({ packetsLastHour: 1412, totalObservers: 37 }, 1000, 13000, true), '1,412/h · 37 obs · 12 s ago');
-assert.equal(wire.pulseText(null, null, 5, true), '—/h · — obs · no packet yet');
+// The phone's form fits beside the title at 360 px with real numbers: it
+// names receptions (rx) and leaves out the observers, as "obs" could be
+// read as observers or observations (#1863).
+assert.equal(wire.pulseText({ packetsLastHour: 43776, totalObservers: 132 }, 1000, 13000, true), '43,776 rx/h · 12 s ago');
+assert.equal(wire.pulseText({ packetsLastHour: 1, totalObservers: 1 }, 0, 125000, true), '1 rx/h · 2 min ago');
+assert.equal(wire.pulseText(null, null, 5, true), '— rx/h · no packet yet');
+// What a screen reader gets in place of "rx/h" (#1863).
+assert.equal(wire.pulseSpoken({ packetsLastHour: 43776 }, 1000, 13000), '43,776 receptions last hour, last packet 12 s ago');
+assert.equal(wire.pulseSpoken({ packetsLastHour: 1 }, 0, 125000), '1 reception last hour, last packet 2 min ago');
+assert.equal(wire.pulseSpoken(null, null, 5), '— receptions last hour, no packet yet');
+for (const short of [false, true]) {
+  const text = wire.pulseText({ packetsLastHour: 43776, totalObservers: 132 }, 0, 3540000, short);
+  assert.doesNotMatch(text, /\bpackets? last hour|\bobs\b/, 'the status line calls receptions packets: ' + text);
+}
 
 // The phone's Filters button counts the filters off their default.
 assert.equal(wire.filterCount(wire.parseState('#/wire')), 0);
@@ -92,11 +106,48 @@ const b = { id: 'b', at: t(5), text: 'b' };
 const back = { id: 'lift', kind: 'lifted', at: t(1), text: 'lifted, hours old' };
 const later = { id: 'c', at: t(6), text: 'c' };
 const same = { id: 'd', kind: 'lifted', at: t(5), text: 'd, same time as the newest' };
-assert.deepEqual(wire.splitSnapshot([a, b], [back, a, b, later], true), { visible: [back, a, b], waiting: [later] });
-assert.deepEqual(wire.splitSnapshot([a, b], [a, b, same], true), { visible: [a, b], waiting: [same] }, 'equal time is not older');
-assert.deepEqual(wire.arrivals([a, b], [back, a, b, later]), [later]);
-assert.deepEqual(wire.arrivals([], [back, a]), [back, a], 'an empty page has nothing older');
-assert.deepEqual(wire.arrivals([a, { id: 'x', at: 'nope' }], [back, a]), [], 'an unparseable time is ignored as newest');
+const asOf = Date.UTC(2026, 0, 2, 6, 30); // the answer's server time: the running hour is 06:00
+assert.deepEqual(wire.splitSnapshot([a, b], [back, a, b, later], true, false, asOf), { visible: [back, a, b], waiting: [later] });
+assert.deepEqual(wire.splitSnapshot([a, b], [a, b, same], true, false, asOf), { visible: [a, b], waiting: [same] }, 'equal time is not older');
+assert.deepEqual(wire.arrivals([a, b], [back, a, b, later], false, asOf), [later]);
+assert.deepEqual(wire.arrivals([], [back, a], false, asOf), [back, a], 'an empty page has nothing older');
+assert.deepEqual(wire.arrivals([a, { id: 'x', at: 'nope' }], [back, a], false, asOf), [], 'an unparseable time is ignored as newest');
+
+// #1863: a LIFTED line's time is the end of its opening's second lifted
+// hour, so fresh news has the running hour's start as its time while lines
+// from later in that hour are already shown. It is new; only one before the
+// running hour (by the answer's server time) can be old news.
+{
+  const inHour = { id: 'n', kind: 'new', at: new Date(Date.UTC(2026, 0, 2, 5, 10)).toISOString(), text: 'heard at 05:10' };
+  const fresh = { id: 'lift-now', kind: 'lifted', at: t(5), text: 'Lifted at the running hour' };
+  const at0520 = Date.UTC(2026, 0, 2, 5, 20);
+  assert.deepEqual(wire.arrivals([a, inHour], [a, inHour, fresh], false, at0520), [fresh], 'a LIFTED line of the running hour was not new');
+  assert.deepEqual(wire.splitSnapshot([a, inHour], [a, fresh, inHour], true, false, at0520), { visible: [a, inHour], waiting: [fresh] });
+  assert.deepEqual(wire.arrivals([a, inHour], [a, inHour, fresh], false, Date.UTC(2026, 0, 2, 5, 59, 59)), [fresh], 'the last second of the hour');
+  // The next hour has begun: the same line is before the running hour and
+  // older than a line shown, so it is old news.
+  assert.deepEqual(wire.arrivals([a, inHour], [a, inHour, fresh], false, Date.UTC(2026, 0, 2, 6, 0)), [], 'a LIFTED line before the running hour counted as new');
+  // Before the running hour but newer than every line shown: still news.
+  assert.deepEqual(wire.arrivals([a], [a, fresh], false, Date.UTC(2026, 0, 2, 7)), [fresh]);
+  // The end of the walk still makes every LIFTED line history.
+  assert.deepEqual(wire.arrivals([a, inHour], [a, inHour, fresh], true, at0520), [], 'the walk rule');
+}
+
+// #1863: lines held while scrolled up or paused are part of the baseline,
+// as they are of the tone's (the last answer). Their times count as the
+// newest line; a held line stays new until it is shown, also a LIFTED one
+// older than another held line.
+{
+  const heldLift = { id: 'hl', kind: 'lifted', at: t(4), text: 'held LIFTED' };
+  const heldNew = { id: 'hn', kind: 'new', at: t(5), text: 'held' };
+  const late = { id: 'late', kind: 'lifted', at: new Date(Date.UTC(2026, 0, 2, 4, 30)).toISOString(), text: 'LIFTED, older than a held line' };
+  assert.deepEqual(wire.splitSnapshot([a], [a, heldLift, late, heldNew], true, false, asOf, [heldLift, heldNew]),
+    { visible: [a, late], waiting: [heldLift, heldNew] }, 'held lines are part of the baseline');
+  // Revealed: the held lines are announced, the old LIFTED line is not.
+  assert.deepEqual(wire.arrivals([a], [a, heldLift, late, heldNew], false, asOf, [heldLift, heldNew]), [heldLift, heldNew]);
+  // Without held lines nothing changes.
+  assert.deepEqual(wire.splitSnapshot([a], [a, late], true, false, asOf, []), { visible: [a], waiting: [late] });
+}
 
 // R1: only LIFTED lines can be old news. A role line comes half an hour
 // after its time and a group line has its quarter's start as its time: both
