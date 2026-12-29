@@ -64,7 +64,7 @@ async function submitFound(page, prefixes) {
   await goPI(page);
   await page.fill('#path-inspector-input', prefixes);
   await page.click('#path-inspector-submit');
-  await page.waitForSelector('.path-inspector-table', { timeout: 8000 });
+  await page.waitForSelector('.path-inspector-table', { timeout: 6000 });
 }
 
 (async () => {
