@@ -60,7 +60,7 @@ func BenchmarkAutomaticSendersHook1645(b *testing.B) {
 
 // asRaceBudget scales a perf budget for a -race test binary (CI runs the
 // cmd/server shards with -race): its instrumentation makes this CPU-bound
-// code about 10-15 times slower, so the bound gets a generous multiple
+// code many times slower, so the bound gets a generous multiple
 // there and stays as the plan states it otherwise.
 func asRaceBudget(d time.Duration) time.Duration {
 	if raceBuild {
@@ -69,10 +69,11 @@ func asRaceBudget(d time.Duration) time.Duration {
 	return d
 }
 
-// The plan's bound: a hook record queued in under 1 µs, about 0.07 µs when
-// measured. Under -race the clock mostly times the race detector: 12 to 24 µs
+// The plan's bound is a hook record queued in under 1 µs. It takes about
+// 0.07 µs on a quiet laptop, 0.25 µs on a busy one and 0.16 µs on CI, so the
+// test holds it to 0.5 µs. Under -race the clock mostly times the race detector: 12 to 24 µs
 // for the same code on 29 December 2026, with all five runs alike on one
-// machine. So the time is held to the plan's bound in a build without -race
+// machine. So the time is held in a build without -race
 // (CI: the "Hook under one microsecond" step of go-shards-check), and the
 // -race shards check the allocations, which are the same on every machine.
 // The best of five counts: a busy machine makes a single run slower.
@@ -80,7 +81,7 @@ func TestAutomaticSendersHookUnderOneMicrosecond1645(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing")
 	}
-	const budget = time.Microsecond
+	const budget = 500 * time.Nanosecond
 	best := math.Inf(1)
 	for run := 1; run <= 5 && best >= float64(budget.Nanoseconds()); run++ {
 		r := testing.Benchmark(func(b *testing.B) { benchHook(b, asBenchOn(1<<20), PayloadGRP_TXT) })

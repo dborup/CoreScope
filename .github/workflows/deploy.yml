@@ -92,9 +92,10 @@ jobs:
           node scripts/run-go-server-shard.js --runtime-list
 
       # The shards run with -race, where the clock times the race detector
-      # (#1857). Here the plan's bound of 1 µs is held to the plain build.
+      # (#1857). Here the plain build is held to 0.5 µs, half the plan's bound.
       - name: Hook under one microsecond
         run: |
+          set -o pipefail
           cd cmd/server
           go test -count=1 -v -run '^TestAutomaticSendersHookUnderOneMicrosecond1645$' . | tee /tmp/hook.txt
           grep -q '^--- PASS: TestAutomaticSendersHookUnderOneMicrosecond1645' /tmp/hook.txt
