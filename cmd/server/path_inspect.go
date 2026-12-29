@@ -440,8 +440,20 @@ func sortBeam(beam []beamEntry) {
 
 // buildGraphFn is the function used by ensureNeighborGraph to rebuild the
 // neighbor graph. It's a package-level var so tests can swap it for a counter
-// wrapper. Default is BuildFromStore.
-var buildGraphFn = func(s *PacketStore) *NeighborGraph { return BuildFromStore(s) }
+// wrapper. Default is buildStoreGraph.
+var buildGraphFn = buildStoreGraph
+
+// buildStoreGraph is BuildFromStore, marked partial when it began before
+// the startup load ended (#1855): the bridge scores over such a graph never
+// count as full, so Main hub cannot rest on part of the load.
+func buildStoreGraph(s *PacketStore) *NeighborGraph {
+	loaded := s.startupLoaded() // before the store is read
+	g := BuildFromStore(s)
+	if !loaded {
+		g.markPartial()
+	}
+	return g
+}
 
 // Singleflight state for ensureNeighborGraph lives on *PacketStore
 // (see store.go: rebuildMu, rebuildInFlt). It moved off package globals in

@@ -446,13 +446,20 @@ t('computeAll: a null list or rows without an id are skipped', () => {
 });
 
 // ── Performance ──
-// The budget is 20 ms on a dev machine (about 13 ms measured). A shared CI
-// runner is slower and noisier: GitHub's runner measured a 24.22 ms median,
-// so under CI the ceiling is 60 ms. That still guards the complexity: a
-// quadratic computeAll (a linear calibration lookup per observer instead
-// of the Map index) takes about 885 ms here, failing both budgets by far.
-const PERF_BUDGET_MS = process.env.CI ? 60 : 20;
-t('perf: 5,000 observers scored in under ' + PERF_BUDGET_MS + ' ms (median of 5, real classifiers)', () => {
+// #1854: computeAll must be linear. The clock check below failed on a
+// loaded machine at 20 ms, and at 250 ms it lets a cheap quadratic through
+// (a findIndex per observer, about 86 ms). So the work is counted. Both
+// lists are Proxies that count their element reads, every calibration
+// counts its property reads, and during the call the sandbox's Map counts
+// its lookups. Each list element may be read at most twice (headroom for a
+// second pass), each calibration's properties at most 8 times (observerID
+// for the index, then Clock reads samples and offsetSec for its observer),
+// and each observer's calibration is found by one or two Map lookups (the
+// index indexCalibrations documents). A scan of the calibrations per
+// observer (a loop, find or findIndex) reads about half the list per
+// observer; a scan of a copy (say a key array and indexOf) skips the Map
+// lookup. Both fail on the first run, on any machine.
+function perfList() {
   const list = [], cals = [];
   for (let i = 0; i < 5000; i++) {
     const id = i.toString(16).padStart(8, '0').toUpperCase();
@@ -462,6 +469,44 @@ t('perf: 5,000 observers scored in under ' + PERF_BUDGET_MS + ' ms (median of 5,
     list.push(o);
     if (i % 2) cals.push({ observerID: id, offsetSec: (i % 5000) - 2500, samples: 3 });
   }
+  return { list, cals };
+}
+// A Proxy over an array that counts reads of its elements (index keys).
+function countedArray(arr, counts, key) {
+  return new Proxy(arr, { get(a, k) { if (typeof k === 'string' && /^\d+$/.test(k)) counts[key]++; return a[k]; } });
+}
+t('computeAll is linear: 5,000 observers, list elements read at most twice, a calibration\'s properties at most 8 times, 1–2 Map lookups per observer', () => {
+  const { list, cals } = perfList();
+  const counts = { obs: 0, cal: 0, calProps: 0, lookups: 0 };
+  const calObjs = cals.map(c => new Proxy(c, { get(o, k) { counts.calProps++; return o[k]; } }));
+  const SandboxMap = ctx.Map;
+  ctx.Map = class CountingMap extends SandboxMap { get(k) { counts.lookups++; return super.get(k); } };
+  let m;
+  try {
+    m = S.computeAll(countedArray(list, counts, 'obs'), { calibrations: countedArray(calObjs, counts, 'cal'), now: NOW });
+  } finally {
+    ctx.Map = SandboxMap;
+  }
+  const msg = list.length + ' observers: ' + counts.obs + ' element reads, ' + counts.lookups + ' Map lookups; ' + cals.length + ' calibrations: ' + counts.cal + ' element reads, ' + counts.calProps + ' property reads';
+  console.log('    ' + msg);
+  assert.strictEqual(m.size, 5000);
+  // The counters see the work: every calibration is indexed, and an
+  // observer with a calibration gets a Clock state from it.
+  assert.ok(counts.obs >= list.length && counts.cal >= cals.length && counts.calProps >= cals.length, 'counters not reached: ' + msg);
+  assert.notStrictEqual(comp(m.get(list[1].id), 'clock').state, 'na', msg);
+  assert.ok(counts.obs <= 2 * list.length, msg);
+  assert.ok(counts.cal <= 2 * cals.length, msg);
+  assert.ok(counts.calProps <= 8 * cals.length, msg);
+  assert.ok(counts.lookups >= list.length && counts.lookups <= 2 * list.length, msg);
+});
+
+// A loose clock check stays as a second guard: about 13–20 ms for 5,000
+// observers on a dev machine, 25 ms on GitHub's runner, 30–60 ms on a
+// loaded one. The full quadratic (a loop over the calibrations per
+// observer) takes about 1,100 ms; cheaper quadratics are the count's job.
+const PERF_BUDGET_MS = 250;
+t('perf: 5,000 observers scored in under ' + PERF_BUDGET_MS + ' ms (median of 5, real classifiers)', () => {
+  const { list, cals } = perfList();
   S.computeAll(list, { calibrations: cals }); // warm-up
   const times = [];
   for (let k = 0; k < 5; k++) {

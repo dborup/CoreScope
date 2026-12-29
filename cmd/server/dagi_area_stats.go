@@ -796,6 +796,9 @@ func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagi
 	st.rows, st.members, st.bySlot = b.finish()
 	st.totals, st.busiest = b.totals, b.busiest
 	st.relayTotals = b.relayTotals
+	if s.dagiPassReadHook != nil {
+		s.dagiPassReadHook()
+	}
 	s.dagiHoldMu.Lock()
 	st.holders = s.nextKommuneHolders(st, loaded, forced)
 	s.dagiHoldMu.Unlock()

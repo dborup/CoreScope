@@ -145,6 +145,8 @@ This option is available when the operator enables `accounts.oneClickVerified.en
 
 A late radio reply can sound like a successful restore. The page needs an acknowledgement and a newer reply with the exact original name. If either is missing or their order is unclear, the page keeps the recovery steps even if the name may already be back.
 
+**If the Bluetooth or USB connection drops**, the page says so at once. If the name already carries the code, the red box shows the saved name and the commands. The page sends nothing more to the node, but keeps checking with MeshView until the wait ends. The result then says whether you are a verified owner and that the name still has to be restored. If the connection drops before the name was changed, the page says that nothing changed. Reconnect and try again.
+
 **If interrupted**, return to **Link a node** in the same browser. Check the saved name in the red box. Reconnect, enter the admin password again and choose **Restore now**. Alternatively, use the node’s admin console to send the exact `set name` line and then `advert`. If only the advert is missing, send just `advert`. Check the name on the node before dismissing the reminder. If the operator has turned off verification, the copyable commands and dismissal are still available. Another device may show a code warning but does not have the saved name.
 
 #### Link over Bluetooth or USB

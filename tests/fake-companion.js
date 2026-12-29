@@ -136,6 +136,20 @@
       dieOn: o.dieOn == null ? null : o.dieOn // the link drops after the browser writes this code
     };
 
+    // die drops the link (#1864): the browser's own API hears of it
+    // through onDrop (browserApis: the USB read fails, the GATT server
+    // disconnects), as a pulled cable or a radio out of range does.
+    var dropCbs = [];
+    function die() {
+      if (state.dead) return;
+      state.dead = true;
+      dropCbs.slice().forEach(function (cb) { cb(); });
+    }
+    function onDrop(cb) {
+      dropCbs.push(cb);
+      return function () { dropCbs = dropCbs.filter(function (c) { return c !== cb; }); };
+    }
+
     function boot(baseS) {
       rtc.base = baseS;
       rtc.bootAt = clock.now();
@@ -223,7 +237,7 @@
         if (o.rejectName === line.slice(9)) reply = 'Error, bad chars';
         else state.nodeName = line.slice(9);
       } else reply = 'Error';
-      if (o.dropAfter === line) { o.dropAfter = ''; state.dead = true; return; }
+      if (o.dropAfter === line) { o.dropAfter = ''; die(); return; }
       if (o.loseReply === line) { o.loseReply = ''; return; }
       function queue(type, text) {
         // Both node roles use getCurrentTimeUnique for replies.
@@ -311,14 +325,15 @@
           case 33: case 34: case 35: onSign(f); break;
           default: answer(f[0], [1, 1]);
         }
-        if (state.dieOn === f[0]) clock.setTimeout(function () { state.dead = true; }, 0);
+        if (state.dieOn === f[0]) clock.setTimeout(die, 0);
         return Promise.resolve();
       }
     };
 
     // emit is exported so a test can put any frame on the link (e.g. another
     // node's login answer); companionTime is the companion's clock now.
-    return { transport: transport, state: state, emit: emit, hex: hex, companionTime: companionTime };
+    // drop() drops the link now; onDrop(cb) → unsubscribe.
+    return { transport: transport, state: state, emit: emit, hex: hex, companionTime: companionTime, drop: die, onDrop: onDrop };
   }
 
   // ── The browser's own APIs around a fake ─────────────────────────────
@@ -366,7 +381,7 @@
       return Promise.resolve(e || null);
     }
     function serialPort(fail) {
-      var off = null;
+      var off = null, offDrop = null;
       var port = {
         readable: null, writable: null,
         open: function (o2) {
@@ -377,6 +392,13 @@
           var inbuf = [];
           port.readable = new ReadableStream({
             start: function (c) {
+              offDrop = fake.onDrop(function () {
+                offDrop();
+                offDrop = null;
+                if (off) off();
+                off = null;
+                c.error(domError('NetworkError', 'The device has been lost.'));
+              });
               off = tr.onFrame(function (f) {
                 var b = new Uint8Array(3 + f.length);
                 b[0] = 0x3e; b[1] = f.length & 255; b[2] = f.length >> 8;
@@ -405,7 +427,8 @@
         },
         close: function () {
           if (off) off();
-          off = null;
+          if (offDrop) offDrop();
+          off = offDrop = null;
           rec.closed = true;
           return tr.close();
         }
@@ -414,7 +437,7 @@
     }
     function device() {
       var listeners = [];
-      var off = null;
+      var off = null, offDrop = null;
       var tx = {
         value: null,
         addEventListener: function (t, cb) { if (t === 'characteristicvaluechanged') listeners.push(cb); },
@@ -431,11 +454,20 @@
       var svc = { getCharacteristic: function (u) { return u === NUS_RX ? Promise.resolve(rx) : u === NUS_TX ? Promise.resolve(tx) : Promise.reject(domError('NotFoundError', 'No characteristic ' + u)); } };
       var gatt = {
         connected: false,
-        connect: function () { return tr.connect().then(function () { gatt.connected = true; return { getPrimaryService: function (u) {
-          if (o.firmware === 'usb') return Promise.reject(domError('NotFoundError', 'No Services matching UUID ' + u + ' found in Device.'));
-          return u === NUS_SERVICE ? Promise.resolve(svc) : Promise.reject(domError('NotFoundError', 'No service ' + u)); } }; }); },
-        disconnect: function () { gatt.connected = false; rec.disconnected = true; if (off) off(); off = null; tr.close(); }
+        connect: function () { return tr.connect().then(function () {
+          gatt.connected = true;
+          // A drop: the GATT server is gone and notifications stop.
+          offDrop = fake.onDrop(function () { gatt.connected = false; unhook(); });
+          return { getPrimaryService: function (u) {
+            if (o.firmware === 'usb') return Promise.reject(domError('NotFoundError', 'No Services matching UUID ' + u + ' found in Device.'));
+            return u === NUS_SERVICE ? Promise.resolve(svc) : Promise.reject(domError('NotFoundError', 'No service ' + u)); } }; }); },
+        disconnect: function () { gatt.connected = false; rec.disconnected = true; unhook(); tr.close(); }
       };
+      function unhook() {
+        if (off) off();
+        if (offDrop) offDrop();
+        off = offDrop = null;
+      }
       return { name: 'Fake companion', gatt: gatt };
     }
     return {

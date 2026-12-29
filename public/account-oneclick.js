@@ -60,6 +60,9 @@
 //     link frames it); it copies frame (the login frame is zeroed afterwards)
 //     and rejects when not connected; after a drop the browser API rejects
 //     the write, and the flow stops on that;
+//   - link.connected(): false once the link dropped (the USB read failed,
+//     the Bluetooth GATT server disconnected); the verified flow watches it
+//     (#1864, dropWatch);
 //   - link.onFrame(cb) → unsubscribe; every incoming frame, pushes too;
 //   - link.close(): never throws;
 //   - CompanionLink.errorText(err): the owner's words for a failed connect,
@@ -195,7 +198,9 @@
   // keeps saying so after the page closes:
   //   - from the first `set name` on, the restore runs in a finally, also
   //     when that line got no answer (the name may have changed) and when
-  //     a line throws (the link dropped);
+  //     a line throws. When the transport says the link dropped (#1864,
+  //     dropWatch), no restore line is sent: the record and the result give
+  //     the lines, and the page shows them at once;
   //   - the restore writes the exact `get name` value read before, never
   //     the heard name (cut to 23 bytes on air) or the code name;
   //   - each of RESTORE_ATTEMPTS is `set name <name>` then `get name`: the
@@ -256,6 +261,45 @@
       clearTimeout: function (id) { root.clearTimeout(id); } };
   }
   function sleep(clock, ms) { return new Promise(function (r) { clock.setTimeout(r, ms); }); }
+
+  // ── A dropped radio link (#1864) ──────────────────────────────────────
+  //
+  // The run asks link.connected() before each line it would send, and every
+  // DROP_CHECK_MS while the node may carry the code, so the owner hears of a
+  // drop during the wait at once (onDrop), not when the wait is over. After
+  // a drop the run sends nothing more to the node on its own: no restore
+  // line, no logout. It keeps asking MeshView, and the record stays for
+  // Restore now over a new connection. A drop before `set name` stops the
+  // run with outcome 'dropped': nothing changed on the node. A link without
+  // connected() never counts as dropped.
+  var DROP_CHECK_MS = 1000;
+
+  function dropWatch(link, clock) {
+    var can = !!link && typeof link.connected === 'function';
+    var seen = false, timer = null, cb = null;
+    function dropped() {
+      if (!seen && can) {
+        var up = false;
+        try { up = !!link.connected(); } catch (e) { up = false; }
+        seen = !up;
+      }
+      return seen;
+    }
+    function tick() {
+      timer = null;
+      if (!cb) return;
+      if (!dropped()) { timer = clock.setTimeout(tick, DROP_CHECK_MS); return; }
+      var fn = cb;
+      cb = null;
+      fn();
+    }
+    return {
+      dropped: dropped,
+      // watch(fn): fn() once, at the first check that finds the link down.
+      watch: function (fn) { if (can && !cb) { cb = fn; tick(); } },
+      stop: function () { cb = null; if (timer != null) clock.clearTimeout(timer); timer = null; }
+    };
+  }
 
   // ── The restore record ────────────────────────────────────────────────
 
@@ -400,9 +444,18 @@
     }
   }
 
+  // notRestored: the node still needs rec. Another tab may have dismissed
+  // it while this run was live: put it back, unless a newer one is there.
+  function notRestored(st, rec, step) {
+    if (!restoreRecord(st, rec.pubkey)) putRecord(st, rec);
+    step('restore', 'failed');
+    return { restored: false, originalName: rec.originalName, restoreLines: ['set name ' + rec.originalName, 'advert'] };
+  }
+
   // restoreName: up to RESTORE_ATTEMPTS of `set name <original>` confirmed
-  // by `get name`, then one `advert`. Never throws.
-  async function restoreName(cli, st, rec, step, lastReply) {
+  // by `get name`, then one `advert`; nothing more once drop says the link
+  // dropped. Never throws.
+  async function restoreName(cli, st, rec, step, lastReply, drop) {
     var original = rec.originalName;
     // Both firmware roles stamp their replies with getCurrentTimeUnique().
     // Receive order is unreliable. A queued pre-rename reply may arrive
@@ -412,7 +465,7 @@
     var floor = lastReply || 0;
     step('restore', 'active');
     var ok = false;
-    for (var i = 0; i < RESTORE_ATTEMPTS && !ok; i++) {
+    for (var i = 0; i < RESTORE_ATTEMPTS && !ok && !drop.dropped(); i++) {
       try {
         var set = await cli.setName(original);
         var ack = set && set.ok === true && set.ts > floor;
@@ -422,21 +475,21 @@
         floor = Math.max(floor, (g && g.ts) || 0);
       } catch (e) { ok = false; }
     }
-    var lines = ['set name ' + original, 'advert'];
     if (!ok) {
-      // Another tab may have dismissed the record while this run was live.
-      // The node still needs it: put it back, unless a newer one is there.
-      if (!restoreRecord(st, rec.pubkey)) putRecord(st, rec);
-      step('restore', 'failed');
-      return { restored: false, originalName: original, restoreLines: lines };
+      var no = notRestored(st, rec, step);
+      if (drop.dropped()) no.dropped = true;
+      return no;
     }
     var sent = false;
-    try { var a = await cli.advert(); sent = !!a && a.ok === true; } catch (e) { sent = false; }
+    if (!drop.dropped()) {
+      try { var a = await cli.advert(); sent = !!a && a.ok === true; } catch (e) { sent = false; }
+    }
     var removed = dismissRestoreRecord(st, rec.pubkey, rec);
     step('restore', 'done');
     var r = { restored: true, originalName: original, advertSent: sent };
     if (!removed) r.recordRetained = true;
     if (!sent) r.restoreLines = ['advert'];
+    if (!sent && drop.dropped()) r.dropped = true;
     return r;
   }
 
@@ -468,7 +521,7 @@
 
   // verifiedSteps: steps 2–8 of the plan. cx collects what the caller
   // reports even when a step throws.
-  async function verifiedSteps(d, cx, step) {
+  async function verifiedSteps(d, cx, step, onDrop) {
     step('name', 'active');
     var got = await d.cli.getName();
     if (!got || !got.ok) { step('name', 'failed'); return { outcome: 'name-unread', reason: got && got.reason }; }
@@ -503,11 +556,20 @@
         return current ? pendingResult(current) : { outcome: 'record-unwritable',
           reason: restoreRecords(cx.storage).length >= MAX_RESTORE_RECORDS ? 'full' : 'storage' };
       }
-      changed = true;
+      if (cx.drop.dropped()) { step('rename', 'failed'); return { outcome: 'dropped' }; }
+      changed = cx.changed = true;
+      cx.drop.watch(function () {
+        onDrop({ originalName: original, restoreLines: ['set name ' + original, 'advert'], tempName: cx.tempName });
+      });
       return await proveSteps(d, cx, step);
     } finally {
-      if (changed) cx.restore = await restoreName(d.cli, cx.storage, rec, step, cx.lastReply);
-      else if (!dismissRestoreRecord(cx.storage, cx.pk, rec)) cx.restore = { recordRetained: true };
+      cx.drop.stop();
+      if (!changed) {
+        if (!dismissRestoreRecord(cx.storage, cx.pk, rec)) cx.restore = { recordRetained: true };
+      } else if (cx.drop.dropped()) {
+        cx.restore = notRestored(cx.storage, rec, step);
+        cx.restore.dropped = true;
+      } else cx.restore = await restoreName(d.cli, cx.storage, rec, step, cx.lastReply, cx.drop);
     }
   }
 
@@ -545,17 +607,19 @@
     var prior = restoreRecord(st, d.node.pubkey);
     if (prior) { takePassword(d); return pendingResult(prior); }
     if (restoreRecords(st).length >= MAX_RESTORE_RECORDS) { takePassword(d); return { outcome: 'record-unwritable', reason: 'full' }; }
+    var clock = d.clock || realClock(), drop = dropWatch(d.link, clock);
     var li = await loginStep(d, step, warn);
-    if (li.result) return li.result;
-    var cx = { pk: String(d.node.pubkey).toLowerCase(), clock: d.clock || realClock(), storage: st, login: li.login,
+    if (li.result) return li.result.outcome === 'error' && drop.dropped() ? { outcome: 'dropped' } : li.result;
+    var cx = { pk: String(d.node.pubkey).toLowerCase(), clock: clock, storage: st, login: li.login, drop: drop, changed: false,
       requestId: null, tempName: null, originalName: null, restore: null };
     var res;
-    try { res = await verifiedSteps(d, cx, step); } catch (e) { res = { outcome: 'error', message: errText(e) }; }
+    try { res = await verifiedSteps(d, cx, step, safe(d.onDrop)); } catch (e) { res = { outcome: 'error', message: errText(e) }; }
+    if (!cx.changed && res.outcome === 'error' && drop.dropped()) res = { outcome: 'dropped' };
     if (cx.restore) {
       for (var k in cx.restore) res[k] = cx.restore[k];
       res.tempName = cx.tempName;
     }
-    await logoutStep(d.session, step);
+    if (!drop.dropped()) await logoutStep(d.session, step);
     res.drained = drainedOf(d.cli);
     return res;
   }
@@ -580,6 +644,7 @@
       return pendingResult(rec);
     }
     var lines = ['set name ' + rec.originalName, 'advert'];
+    var drop = dropWatch(d.link, d.clock || realClock());
     var li = await loginStep(d, step, warn);
     if (li.result) {
       li.result.restored = false;
@@ -592,8 +657,8 @@
       await logoutStep(d.session, step);
       return current ? pendingResult(current) : { outcome: 'nothing-to-restore' };
     }
-    var back = await restoreName(d.cli, st, rec, step);
-    await logoutStep(d.session, step);
+    var back = await restoreName(d.cli, st, rec, step, 0, drop);
+    if (!drop.dropped()) await logoutStep(d.session, step);
     var res = { outcome: back.restored ? 'restored' : 'restore-failed' };
     for (var k in back) res[k] = back[k];
     res.drained = drainedOf(d.cli);
@@ -606,8 +671,16 @@
     return linkStep(d, fallback.perms, fallback.fwLevel, d.onStep || noop);
   }
 
-  // outcomeText: the result in the owner's words.
+  // outcomeText: the result in the owner's words. A verified link, or a run
+  // that lost its link, also says when the name is not back yet (#1864).
   function outcomeText(r) {
+    var t = baseText(r);
+    if (!r || r.restored !== false || !(r.dropped || r.outcome === 'verified')) return t;
+    if (r.dropped && r.outcome !== 'error') t += ' The connection to your companion was lost.';
+    return r.outcome === 'restore-failed' ? t : t + ' The name still has to be restored: follow the steps below.';
+  }
+
+  function baseText(r) {
     var o = r && r.outcome;
     switch (o) {
       case 'verified': return 'Verified owner. MeshView heard the signed advert.';
@@ -622,6 +695,7 @@
       case 'advert-failed': return 'The node did not confirm sending the advert. Check your account before trying again.';
       case 'record-unwritable': return r.reason === 'full' ? 'Restore or dismiss an earlier name first. Nothing changed.' : 'This browser could not save the original name. Enable local storage or use the manual steps. Nothing changed.';
       case 'restore-pending': return 'An earlier link still needs a name check. Restore it first.';
+      case 'dropped': return 'The connection to your companion was lost before the name was changed. Nothing changed on the node. Reconnect it and try again.';
       case 'restored': return 'The node confirmed its original name.';
       case 'restore-failed': return 'Could not confirm the original name. Follow the recovery steps below.';
       case 'nothing-to-restore': return 'The saved name is no longer here. Check the node before linking.';
@@ -764,7 +838,10 @@
     host.appendChild(list);
   }
 
-  function recoveryBox(sec, d, rec, lines, tempName) {
+  // recoveryBox: the lines that put the name back. live: shown during a
+  // run that lost its link (#1864); Restore now and Dismiss come with the
+  // result, once MeshView has answered.
+  function recoveryBox(sec, d, rec, lines, tempName, live) {
     var box = el('div', 'acct-restore');
     box.setAttribute('data-testid', 'account-restore');
     sec.appendChild(box);
@@ -778,6 +855,10 @@
     if (rec) {
       var kinds = support(root).kinds;
       box.appendChild(el('p', 'acct-note', 'Saved name · ' + rec.originalName));
+      if (live) {
+        box.appendChild(el('p', 'acct-note', 'Restore now appears here when MeshView has answered. Then reconnect your companion.'));
+        return box;
+      }
       if (d.verified && kinds.length && rec.startedAt !== -1) {
         var form = el('form', 'acct-oneclick-form');
         box.appendChild(form);
@@ -949,6 +1030,25 @@
     });
   }
 
+  // focusedIn: the aria-label of the focused element in box ('' when it
+  // has none), or null when the focus is elsewhere.
+  function focusedIn(box) {
+    var a = document.activeElement;
+    return a && box.contains(a) ? a.getAttribute('aria-label') || '' : null;
+  }
+  // refocus: the button with the same label in the result box (a Copy
+  // button has one per line), else the box's heading, else the status line.
+  function refocus(box, label, line) {
+    var t = null;
+    var buttons = box && label ? box.querySelectorAll('button') : [];
+    for (var i = 0; i < buttons.length && !t; i++) if (buttons[i].getAttribute('aria-label') === label) t = buttons[i];
+    if (!t) {
+      t = (box && box.querySelector('strong')) || line;
+      t.setAttribute('tabindex', '-1');
+    }
+    t.focus();
+  }
+
   // showNow scrolls e into view, clear of the fixed bars (scroll-margin in
   // account.css), only as far as needed: the result panel, and the line
   // under the buttons for a refusal or a failed connect (it can sit under
@@ -1099,9 +1199,21 @@
       p.setAttribute('data-testid', 'account-oneclick-long-pw');
       warnBox.appendChild(p);
     }
+    // The link dropped while the node may carry the code: say so now. The
+    // run keeps asking MeshView and ends with the full recovery box.
+    var dropBox = null;
+    function onDrop(info) {
+      if (dropBox) return;
+      setStatus(line, 'The connection to your companion was lost. MeshView is still checking for the advert. The node’s name still has to be restored.', 'error');
+      dropBox = recoveryBox(sec, d, { pubkey: node.pubkey, originalName: info.originalName }, info.restoreLines, info.tempName, true);
+      dropBox.setAttribute('data-live', 'true');
+      showNow(dropBox);
+    }
     var unprotect = d.verified ? protectRun(sec) : noop;
     function done(result, kind) {
       unprotect();
+      var focused = dropBox && focusedIn(dropBox);
+      if (dropBox) dropBox.remove();
       running = null;
       if (d.verified && !panel.forgotten) completed = panel;
       setStatus(line, resultText(root, result, link && link.kind), kind);
@@ -1129,6 +1241,9 @@
       actions.appendChild(close);
       showNow(actions);
       showNow(box || line);
+      // The focus was in the live box: keep the owner's place (review F2
+      // on PR #1868) instead of dropping it to the page.
+      if (focused != null) refocus(box, focused, line);
     }
 
     setStatus(line, 'Working: keep this page open.', 'info');
@@ -1138,8 +1253,8 @@
         var opts = { transport: link, pubkey: node.pubkey };
         session = NL().createSession(opts);
         if (d.verified) cli = root.NodeCli.createChannel(opts);
-        var deps = { session: session, cli: cli, api: linkApi(d), node: node, password: password,
-          waitSeconds: d.waitSeconds, expectedRecord: restore, onStep: onStep, onWarn: onWarn,
+        var deps = { session: session, cli: cli, api: linkApi(d), node: node, password: password, link: link,
+          waitSeconds: d.waitSeconds, expectedRecord: restore, onStep: onStep, onWarn: onWarn, onDrop: onDrop,
           onCountdown: function (seconds) { rows.wait.chip.textContent = seconds + ' s left'; } };
         password = null;
         return await (restore ? restoreNow : d.verified ? runVerifiedLink : runLink)(deps);
@@ -1150,8 +1265,9 @@
         await closeLink(link);
       }
     }).then(function (result) {
+      // A verified link whose name is not back yet is a warning (#1864).
       var success = ['linked', 'verified', 'restored'].indexOf(result.outcome) >= 0;
-      done(result, success ? 'success' : result.outcome === 'link-unconfirmed' ? 'warn' : 'error');
+      done(result, success && result.restored !== false ? 'success' : success || result.outcome === 'link-unconfirmed' ? 'warn' : 'error');
     }, function () {
       var rec = d.verified && restoreRecord(storageOf(), node.pubkey);
       done(rec ? pendingResult(rec) : { outcome: 'error' }, 'error');

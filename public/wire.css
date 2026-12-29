@@ -84,6 +84,9 @@
   .wire-controls .wire-option { gap: 0.25rem; }
   .wire-controls .wire-select-option { padding: 0; }
   .wire-select { max-width: 9rem; }
+  /* Part C: the tone comes last, after "Announce new lines"; with DAGI on
+     it is the one control that wraps at 1280 px, so part B's row stays. */
+  .wire-controls .wire-sound { order: 2; }
 }
 .wire-button[aria-pressed="true"] { color: var(--wire-big); }
 .wire-status, .wire-truncated, .wire-credit { color: var(--wire-muted); margin: 0; }

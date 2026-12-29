@@ -130,3 +130,30 @@ func TestAutomaticSendersFirstTimeOfLoadedTransmission1804(t *testing.T) {
 		t.Fatalf("ok %v record %+v", ok, r)
 	}
 }
+
+// The first hearing is the lowest observation ID (heardFirst), not the
+// earliest stored time: an observer whose clock runs behind stamps a later
+// copy before the first one. Both orders of the list give the same answer.
+func TestAutomaticSendersFirstHearingIsTheLowestID1804(t *testing.T) {
+	at := func(s int) string { return asAt(time.Duration(s) * time.Second).Format(time.RFC3339) }
+	// ID 4 came in first, at 30 s; ID 9 came in later from an observer
+	// whose clock is 25 s behind, so it reads 5 s.
+	first, slowClock, last := &StoreObs{ID: 4, Timestamp: at(30)}, &StoreObs{ID: 9, Timestamp: at(5)}, &StoreObs{ID: 12, Timestamp: at(41)}
+	for name, list := range map[string][]*StoreObs{
+		"stored order": {first, slowClock, last},
+		"newest first": {last, slowClock, first},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tx := asTx("lo", 0x7f, 60, rbDecoded("#test", "Echo-A", "pong"))
+			tx.Observations = list
+			if got, want := asFirstObsTime(tx), asAt(30*time.Second).UnixNano(); got != want {
+				t.Fatalf("first hearing %v, want %v (ID 4), not the earliest time %v (ID 9)",
+					time.Unix(0, got).UTC(), time.Unix(0, want).UTC(), asAt(5*time.Second).UTC())
+			}
+			r, ok := asRecordOf(tx, slowClock, nil)
+			if !ok || r.firstTs != asAt(30*time.Second).UnixNano() || r.fx.first != r.firstTs {
+				t.Fatalf("ok %v record %+v", ok, r)
+			}
+		})
+	}
+}

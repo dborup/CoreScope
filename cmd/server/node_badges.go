@@ -490,6 +490,10 @@ func stepKommuneHolders(prev map[string]kommuneHold, st *dagiAreaStats) map[stri
 // and has the traffic walk's counts (#1782: without them every list is
 // empty, and a forced pass right after would not step it); that pass seeds them from scratch; after it a scheduled pass steps and a
 // forced one keeps them (a holder it no longer lists just shows no badge).
+// A forced pass (RecomputeNow) also restarts the recomputer's ticker, so
+// forced passes delay the scheduled ones: if they came more often than the
+// interval (blacklist or hidden-prefix changes), the holders would never
+// step (#1855).
 func (s *PacketStore) nextKommuneHolders(st *dagiAreaStats, loaded, forced bool) map[string]kommuneHold {
 	switch {
 	case !loaded || st.passedOn == nil:

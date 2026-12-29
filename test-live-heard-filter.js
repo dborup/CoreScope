@@ -207,33 +207,62 @@ test('predicate over 10k nodes (ISO strings, 3 fields each) stays fast', () => {
     nodes.push({ role: i % 3 ? 'repeater' : 'companion', last_seen: iso(t), last_heard: iso(t), _liveSeen: NOW, _lastHeard: i % 7 ? undefined : t });
   }
   const win = F.windowMs('6h');
-  // Baseline: bare getNodeFreshness over the in-scope nodes only. That is
-  // exactly the work the predicate has to do (companions short-circuit in
-  // inScope), so the predicate must sit within a small margin of it on any
-  // machine. Both are timed in interleaved rounds and compared on their
-  // best round, so load spikes hit both sides alike.
-  const scoped = nodes.filter((n) => F.inScope(n.role));
+  // Best of 25 rounds: a load spike slows a round, not the best one. The
+  // budget only catches a gross regression (about 5 ms measured).
   const ROUNDS = 25;
-  let base = Infinity, pred = Infinity, out = 0;
+  let best = Infinity, out = 0;
   for (let r = 0; r < ROUNDS; r++) {
-    let t0 = process.hrtime.bigint();
+    const t0 = process.hrtime.bigint();
     let c = 0;
-    for (let i = 0; i < scoped.length; i++) if (fresh(scoped[i], NOW, { includeLiveSeen: false })) c++;
-    base = Math.min(base, Number(process.hrtime.bigint() - t0) / 1e6);
-    t0 = process.hrtime.bigint();
-    c = 0;
     for (let i = 0; i < nodes.length; i++) if (F.isHidden(nodes[i], win, NOW, fresh)) c++;
-    pred = Math.min(pred, Number(process.hrtime.bigint() - t0) / 1e6);
+    best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6);
     out = c;
   }
-  console.log('     10k nodes: predicate best of ' + ROUNDS + ' = ' + pred.toFixed(2) + ' ms (' + out +
-    ' hidden); in-scope getNodeFreshness baseline = ' + base.toFixed(2) + ' ms (ratio ' + (pred / base).toFixed(2) + ')');
-  pred = { best: pred, out: out };
-  base = { best: base };
-  assert.ok(pred.out > 0 && pred.out < 10000, 'expected a mixed result, got ' + pred.out);
-  assert.ok(pred.best < 1.3 * base.best + 0.2,
-    'predicate ' + pred.best.toFixed(2) + ' ms vs freshness baseline ' + base.best.toFixed(2) + ' ms');
-  assert.ok(pred.best < 25, 'predicate over 10k nodes took ' + pred.best.toFixed(2) + ' ms');
+  console.log('     10k nodes: predicate best of ' + ROUNDS + ' = ' + best.toFixed(2) + ' ms (' + out + ' hidden)');
+  assert.ok(out > 0 && out < 10000, 'expected a mixed result, got ' + out);
+  assert.ok(best < 25, 'predicate over 10k nodes took ' + best.toFixed(2) + ' ms');
+});
+
+// #1854: the predicate must do exactly the work of getNodeFreshness over the
+// in-scope nodes, no more. That was a clock comparison with a bare
+// getNodeFreshness loop (within 1.3x), which failed on a loaded machine
+// without a fault in the code. Counted instead: one freshness call per
+// in-scope node, none for a companion or sensor, and no timestamp read by
+// the predicate itself (a second parse of the ISO strings).
+test('predicate over 10k nodes: one getNodeFreshness call per in-scope node, none for the rest, no timestamp read of its own', () => {
+  const STAMPS = ['last_seen', 'last_heard', '_lastHeard', '_liveSeen'];
+  let reads = 0;
+  const nodes = [];
+  for (let i = 0; i < 10000; i++) {
+    const t = NOW - (i % 200) * H / 10;
+    const n = { role: ['repeater', 'room', 'companion', 'sensor'][i % 4] };
+    const stamp = { last_seen: iso(t), last_heard: iso(t), _liveSeen: NOW, _lastHeard: i % 7 ? undefined : t };
+    for (const k of STAMPS) Object.defineProperty(n, k, { enumerable: true, get() { reads++; return stamp[k]; } });
+    nodes.push(n);
+  }
+  const win = F.windowMs('6h');
+  const calls = new Map();
+  let stampReadsInFreshness = 0;
+  const counted = (node, now, opts) => {
+    calls.set(node, (calls.get(node) || 0) + 1);
+    const before = reads;
+    const r = fresh(node, now, opts);
+    stampReadsInFreshness += reads - before;
+    return r;
+  };
+  let hiddenCounted = 0;
+  for (const n of nodes) if (F.isHidden(n, win, NOW, counted)) hiddenCounted++;
+  const readsAll = reads;
+  let hiddenPlain = 0;
+  for (const n of nodes) if (F.isHidden(n, win, NOW, fresh)) hiddenPlain++;
+  assert.strictEqual(hiddenCounted, hiddenPlain, 'the counting wrapper changed the answer');
+  assert.ok(hiddenCounted > 0 && hiddenCounted < 5000, 'expected a mixed result, got ' + hiddenCounted);
+  const inScope = nodes.filter((n) => F.inScope(n.role));
+  assert.strictEqual(inScope.length, 5000);
+  assert.strictEqual(calls.size, 5000, 'getNodeFreshness ran for ' + calls.size + ' nodes, in scope: 5000');
+  assert.ok(inScope.every((n) => calls.get(n) === 1), 'an in-scope node got more than one getNodeFreshness call');
+  assert.ok(stampReadsInFreshness > 0, 'the timestamp getters were never read');
+  assert.strictEqual(readsAll, stampReadsInFreshness, (readsAll - stampReadsInFreshness) + ' timestamp reads outside getNodeFreshness');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

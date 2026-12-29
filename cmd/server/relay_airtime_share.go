@@ -186,9 +186,17 @@ func (s *PacketStore) AirtimeForTransmissions(txIDs []int64) (total time.Duratio
 // AirtimeAndRelayCountForTransmission (single tx, relay count exposed).
 // Caller MUST hold s.mu at least RLock.
 func (s *PacketStore) airtimeForTx(tx *StoreTx, preset lora.Preset) (time.Duration, int) {
-	payloadBytes := len(tx.RawHex) / 2
 	relays := s.distinctRelayCount(tx)
-	return lora.TimeOnAir(payloadBytes, preset) * time.Duration(relays), relays
+	return relayAirtime(len(tx.RawHex)/2, relays, preset), relays
+}
+
+// relayAirtime is the score of one transmission: LoRa Time-on-Air of its
+// frame (frameBytes, the whole stored frame) × its distinct repeaters
+// (distinctRelayCount). The originator's own transmission is not in it.
+// Relay Airtime Share, AirtimeForTransmissions and the automatic-senders
+// worker (#1804 M3) all use it, so their totals agree.
+func relayAirtime(frameBytes, relays int, preset lora.Preset) time.Duration {
+	return lora.TimeOnAir(frameBytes, preset) * time.Duration(relays)
 }
 
 // AirtimeAndRelayCountForTransmission is AirtimeForTransmissions narrowed
@@ -399,10 +407,7 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]int
 		// payload bytes from RawHex (2 hex chars per byte). Score is
 		// LoRa Time-on-Air (nanoseconds) × distinct relays — see
 		// resolveLoRaPreset for the assumed PHY block (issue #1768).
-		payloadBytes := len(tx.RawHex) / 2
-		relays := s.distinctRelayCount(tx)
-		toa := lora.TimeOnAir(payloadBytes, preset)
-		score := int64(toa) * int64(relays)
+		score := int64(relayAirtime(len(tx.RawHex)/2, s.distinctRelayCount(tx), preset))
 		b.score += score
 		totalScore += score
 	}

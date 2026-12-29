@@ -638,6 +638,7 @@ test('#1804 formatting: shares, seconds, airtime, askers', () => {
   eq([AS.secText(10.2), AS.secText(9.94), AS.secText(0), AS.secText(24.5)], ['10 s', '9.9 s', '0 s', '25 s']);
   eq([AS.airtimeText(289000), AS.airtimeText(119000), AS.airtimeText(900000), AS.airtimeText(9000000), AS.airtimeText(0)],
     ['289 s', '119 s', '15 min', '2.5 h', '0 s']);
+  eq([AS.airtimeText(1), AS.airtimeText(499), AS.airtimeText(500)], ['<1 s', '<1 s', '1 s'], 'some airtime is never shown as 0 (PR 1856 N2)');
   eq([AS.askersText({ askers: 16, askersCapped: true }), AS.askersText({ askers: 1 }), AS.askersText({ askers: 1620 })],
     ['16+ senders', '1 sender', '1,620 senders']);
   eq(AS.answersText({ askers: 162 }), 'Answers commands from 162 senders');
@@ -740,14 +741,15 @@ function renderReply(d, hash0, extra) {
 const viewBtn = (el, v) => el.byClass('as-view-btn').filter(b => b.dataset.view === v)[0];
 const rowByKey = (el, k) => el.byClass('as-row').filter(r => r.dataset.key === k)[0];
 
-test('#1804 render: KPI tiles, the two charts with their numbers as text, view buttons in the URL', async () => {
+test('#1804 render: KPI tiles, the charts with their numbers as text, view buttons in the URL', async () => {
   const st = await renderReply(REPLY);
   eq(st.el.byClass('as-kpi').length, 4);
   eq(st.el.byClass('as-kpi-value').map(x => x.textContent), ['2', '17 %', '22 %', '7,920']);
   const charts = st.el.byClass('as-overview')[0].byClass('as-chart');
-  eq(charts.map(c => c.byTag('figcaption')[0].textContent), ['Messages per day (UTC)', 'Messages of the senders listed, per hour of the day (UTC)']);
+  eq(charts.map(c => c.byTag('figcaption')[0].textContent), ['Messages per day (UTC)', 'Share of readable messages from the senders listed, per day (UTC)',
+    'Messages of the senders listed, per hour of the day (UTC)'], 'an older server: no airtime share (#1804 M3)');
   eq(charts[0].byClass('as-col').length, 7);
-  eq(charts[1].byClass('as-col').length, 24);
+  eq(charts[2].byClass('as-col').length, 24);
   eq(charts[0].byClass('as-legend')[0].byTag('li').map(l => l.textContent), ['From the senders listed', 'Other readable messages'], 'a legend in words');
   const nums0 = charts[0].byClass('as-nums')[0].textContent;
   assert.ok(nums0.indexOf('1,200') < 0 && /1,000/.test(nums0), 'other = all − listed');
@@ -1055,13 +1057,13 @@ test('F5: a sender detail names the same period', async () => {
 test('F7: every chart shows its highest value and opens its numbers as a table', async () => {
   const st = await renderWith(REPLY, '#/analytics?tab=automatic-senders&bot=HarbourBot');
   const charts = st.el.byClass('as-chart');
-  eq(charts.length, 5, 'two above the list, three in the detail');
+  eq(charts.length, 6, 'three above the list (an older server: no airtime share), three in the detail');
   for (const c of charts) {
     const nums = c.byClass('as-nums')[0];
     eq(nums.tagName, 'DETAILS');
     eq(nums.byTag('summary')[0].textContent, 'Numbers');
     assert.ok(nums.byTag('table').length === 1, 'a table');
-    assert.ok(/^Highest: [\d,]+$/.test(c.byClass('as-scale')[0].textContent), c.byClass('as-scale')[0].textContent);
+    assert.ok(/^Highest: [\d,]+( %)?$/.test(c.byClass('as-scale')[0].textContent), c.byClass('as-scale')[0].textContent);
     eq(c.byClass('sr-only').length, 0, 'the numbers are for everyone');
   }
   const day = charts[0];
@@ -1073,6 +1075,192 @@ test('mutant: the reply-time chart counts in 5 s steps', async () => {
   eq(rowsTh.slice(0, 3).concat(rowsTh.slice(-1)), ['0–5 s', '5–10 s', '10–15 s', '55–60 s']);
   const cells = st.el.byClass('as-chart-hist')[0].byClass('as-nums')[0].byTag('td').map(t => t.textContent);
   eq(cells.slice(0, 3), ['5', '40', '30']);
+});
+
+// ---- #1804 M3: airtime with all repeats, the share over time ----
+// A newer server: relayAirtimeMs on each row, the repeat airtime in the
+// totals and their days. REPLY above is an older (M2) server's answer.
+const RELAY = Object.assign({}, REPLY, {
+  totals: Object.assign({}, REPLY.totals, { readableRelayAirtimeMs: 20000000, listedRelayAirtimeMs: 5000000,
+    perDay: DAYS.map((date, i) => ({ date, listed: 200 + i, all: 1200 + i, listedRelayAirtimeMs: 600000 + i * 1000, allRelayAirtimeMs: 2400000 })) }),
+  senders: REPLY.senders.map((x, i) => Object.assign({}, x, { relayAirtimeMs: [1734000, 900000, 60000][i] })),
+});
+test('#1804 M3 clean: the repeat airtime kept when the server sends it, null from an older server', () => {
+  const rows = AS.buildRows(RELAY);
+  eq(rows.slice(0, 3).map(r => r.sender.relayAirtimeMs), [1734000, 900000, 60000]);
+  eq(AS.buildRows(REPLY)[0].sender.relayAirtimeMs, null);
+  eq(AS.buildRows(Object.assign({}, RELAY, { senders: [Object.assign({}, RELAY.senders[0], { relayAirtimeMs: 'x' })] }))[0].sender.relayAirtimeMs, null, 'a broken value is not a number');
+});
+test('#1804 M3 shareDays: per UTC day the share of messages, and of airtime with repeats when counted', () => {
+  const d = AS.shareDays(RELAY.totals.perDay);
+  eq(d.length, 7);
+  eq(d[0].date, DAYS[0]);
+  eq(Math.round(d[0].msg * 100) / 100, 16.67, '200 of 1,200');
+  eq(d[0].msgText, '17 % (200 of 1,200)');
+  eq(d[0].air, 25, '600 s of 2,400 s');
+  eq(d[0].airText, '25 % (10 min of 40 min)');
+  const old = AS.shareDays(REPLY.totals.perDay);
+  eq([old[0].air, old[0].airText], [null, ''], 'an older server: no airtime share');
+  eq(AS.shareDays([{ date: DAYS[0], listed: 0, all: 0, listedRelayAirtimeMs: 0, allRelayAirtimeMs: 0 }])[0].msgText, '— (0 of 0)', 'a day without messages');
+  eq(AS.shareDays(null), []);
+});
+test('#1804 M3 KPI: the airtime tile counts the repeats when the server does, one transmission each otherwise', () => {
+  const k = AS.buildModel(RELAY, V({}), fmtId).kpis[2];
+  eq(k.value, '25 %');
+  assert.ok(/with their repeats \(83 min of 5\.6 h\)/.test(k.label), k.label);
+  const o = AS.buildModel(REPLY, V({}), fmtId).kpis[2];
+  eq(o.value, '22 %');
+  assert.ok(!/repeats/.test(o.label), o.label);
+});
+
+test('#1804 M3 KPI: listed senders without an identified repeater read "no repeater identified", never 0 s', () => {
+  const tile = totals => AS.buildModel(Object.assign({}, RELAY, { totals: Object.assign({}, RELAY.totals, totals) }), V({}), fmtId).kpis[2];
+  const t = { readableMessages: 100, listedMessages: 20, readableAirtimeMs: 60000, listedAirtimeMs: 9000, readableRelayAirtimeMs: 120000, listedRelayAirtimeMs: 0 };
+  eq(tile(t).value, '—');
+  assert.ok(/no repeater identified for the senders listed$/.test(tile(t).label), tile(t).label);
+  // Nobody is listed: a true zero.
+  eq(tile(Object.assign({}, t, { listedMessages: 0, listedAirtimeMs: 0 })).value, '0 %');
+  eq(tile(Object.assign({}, t, { listedRelayAirtimeMs: 30000 })).value, '25 %');
+});
+test('#1804 M3 help text: in the Airtime tab\'s words; an older server keeps one transmission each', () => {
+  const t = AS.replyRuleText(RELAY.replyRule, true);
+  for (const re of [/multiplied by the number of different repeaters/, /own transmission is not counted/, /too high or too low/,
+    /no observer heard is missing/, /repeaters still ahead in its path count, seen or not/,
+    /a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is/]) assert.ok(re.test(t), re + ' in: ' + t);
+  const o = AS.replyRuleText(REPLY.replyRule, false);
+  assert.ok(/one transmission, not its repeats/.test(o) && !/still ahead/.test(o), o);
+});
+// The resolver looks among repeaters and room servers only and uses the
+// neighbours in the path (resolveHopWithContext, neighbor_builder.go
+// isRelayRole): an ambiguous prefix can count, and "nodes" is wrong. The
+// words are those of the Overview's Relay Airtime Share (PR 1850).
+test('#1804 M3 fix 1: the page, the guide and the api-spec give the prefix rule of Relay Airtime Share', () => {
+  const page = AS.replyRuleText(RELAY.replyRule, true);
+  const guide = fs.readFileSync(path.join(__dirname, 'docs', 'user-guide', 'analytics.md'), 'utf8');
+  const bots = guide.split('\n').filter(l => l.startsWith('- **Airtime with repeats.**'));
+  eq(bots.length, 1, 'the Bots part of the guide has one airtime paragraph');
+  const spec = fs.readFileSync(path.join(__dirname, 'docs', 'api-spec.md'), 'utf8');
+  const i = spec.indexOf('- **Airtime with repeats (#1804 M3).**');
+  assert.ok(i >= 0, 'the api-spec has the airtime paragraph');
+  const specPara = spec.slice(i, spec.indexOf('\n- **', i + 1)).replace(/\s+/g, ' ');
+  for (const [name, t] of [['page', page], ['guide', bots[0]], ['api-spec', specPara]]) {
+    assert.ok(!/fits several nodes/.test(t), name + ': the prefix index holds repeaters only, not every node: ' + t);
+    assert.ok(!/prefix fits several \w+ is not counted/.test(t), name + ': an ambiguous prefix can count: ' + t);
+  }
+  const rule = 'a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is';
+  assert.ok(bots[0].includes(rule), bots[0]);
+  assert.ok(specPara.includes('a hop prefix that fits several repeaters counts only when the neighbour graph leaves one candidate next to a neighbouring node in the path or to the observer'), specPara);
+  assert.ok(specPara.includes('a hop no repeater can be named for is not counted'), specPara);
+});
+test('#1804 M3 render: the share per day as charts with their numbers; the table and detail show the repeats', async () => {
+  const st = await renderReply(RELAY, '#/analytics?tab=automatic-senders&bot=HarbourBot');
+  const charts = st.el.byClass('as-overview')[0].byClass('as-chart');
+  eq(charts.map(c => c.byTag('figcaption')[0].textContent), ['Messages per day (UTC)',
+    'Share of readable messages from the senders listed, per day (UTC)', 'Share of the airtime with repeats, per day (UTC)',
+    'Messages of the senders listed, per hour of the day (UTC)']);
+  const msg = charts[1], air = charts[2];
+  eq(msg.byClass('as-col').length, 7);
+  eq(msg.byClass('as-scale')[0].textContent, 'Highest: 17 %');
+  eq(msg.byClass('as-nums')[0].byTag('td')[0].textContent, '17 % (200 of 1,200)');
+  eq(air.byClass('as-nums')[0].byTag('td')[6].textContent, '25 % (10 min of 40 min)');
+  assert.ok(/^12-17: Senders listed 25 % \(10 min of 40 min\)$/.test(air.byClass('as-col')[6].title), air.byClass('as-col')[6].title);
+  eq(air.byClass('as-col')[6].byClass('as-seg')[0].style.height, '100%', 'the highest share fills the bar');
+  const row = rowByKey(st.el, 'n|HarbourBot');
+  eq(row.byClass('as-air')[0].textContent, '29 min', 'the Airtime column: with repeats');
+  const facts = st.el.byClass('as-detail')[0].byClass('as-facts').map(p => p.textContent).join(' | ');
+  assert.ok(/29 min of airtime with repeats \(289 s for its own transmissions\)/.test(facts), facts);
+  assert.ok(/own transmission is not counted/.test(st.el.byClass('as-how-reply')[0].textContent));
+});
+test('#1804 M3 render: an older server shows the message share and one transmission each, no airtime share', async () => {
+  const st = await renderReply(REPLY, '#/analytics?tab=automatic-senders&bot=HarbourBot');
+  const caps = st.el.byClass('as-overview')[0].byClass('as-chart').map(c => c.byTag('figcaption')[0].textContent);
+  eq(caps, ['Messages per day (UTC)', 'Share of readable messages from the senders listed, per day (UTC)', 'Messages of the senders listed, per hour of the day (UTC)']);
+  eq(rowByKey(st.el, 'n|HarbourBot').byClass('as-air')[0].textContent, '289 s');
+  const facts = st.el.byClass('as-detail')[0].byClass('as-facts').map(p => p.textContent).join(' | ');
+  assert.ok(/289 s of airtime/.test(facts) && !/repeats/.test(facts), facts);
+});
+// The share charts are kept and updated in place like the other overview
+// charts (makeChart, PR 1846 N1), so an open Numbers table stays open.
+testSerial('#1804 M3 refresh: the share charts are updated in place, the airtime share leaves with an older answer', async () => {
+  const st = await renderReply(RELAY);
+  const chart = cls => st.el.byClass('as-overview')[0].byClass(cls)[0];
+  const msg = chart('as-chart-share'), air = chart('as-chart-airshare');
+  const perDay = RELAY.totals.perDay.map((x, i) => i === 6 ? Object.assign({}, x, { listed: 400, listedRelayAirtimeMs: 1200000 }) : x);
+  st.data = Object.assign({}, RELAY, { totals: Object.assign({}, RELAY.totals, { perDay }) });
+  await AS.refresh();
+  assert.ok(chart('as-chart-share') === msg && chart('as-chart-airshare') === air, 'the same chart elements');
+  eq(msg.byClass('as-nums')[0].byTag('td')[6].textContent, '33 % (400 of 1,206)');
+  eq(air.byClass('as-nums')[0].byTag('td')[6].textContent, '50 % (20 min of 40 min)');
+  eq(air.byClass('as-scale')[0].textContent, 'Highest: 50 %');
+  st.data = REPLY; // an older server: no repeat airtime
+  await AS.refresh();
+  eq(st.el.byClass('as-overview')[0].byClass('as-chart-airshare').length, 0);
+  assert.ok(chart('as-chart-share') === msg, 'the message share stays');
+});
+testSerial('#1804 M3 refresh: a changed repeat airtime redraws the row', async () => {
+  const st = await renderReply(RELAY);
+  const before = rowByKey(st.el, 'n|Echo One');
+  st.data = Object.assign({}, RELAY, { senders: RELAY.senders.map(x => x.name === 'Echo One' ? Object.assign({}, x, { relayAirtimeMs: 120000 }) : x) });
+  await AS.refresh();
+  const after = rowByKey(st.el, 'n|Echo One');
+  assert.ok(after !== before, 'a new row element');
+  eq(after.byClass('as-air')[0].textContent, '120 s');
+});
+
+// ---- PR 1856 review: N2 (no 0 that means "not known") and N3 ----
+test('PR 1856 N2 senderAirtime: repeats when identified, else own transmissions said so, — when nothing is known', () => {
+  const s = o => Object.assign({ airtimeMs: 289000, relayAirtimeMs: null }, o);
+  eq(AS.senderAirtime(s({ relayAirtimeMs: 1734000 }), true),
+    { text: '29 min', note: '', facts: '29 min of airtime with repeats (289 s for its own transmissions)' });
+  eq(AS.senderAirtime(s({ relayAirtimeMs: 0 }), true),
+    { text: '289 s', note: '(own transmissions: no repeater identified)', facts: '289 s of airtime for its own transmissions (no repeater identified in the paths heard)' },
+    'no repeater identified: never "0 s"');
+  eq(AS.senderAirtime(s({ relayAirtimeMs: 0, airtimeMs: 0 }), true), { text: '—', note: '(no airtime known)', facts: 'airtime not known' });
+  eq(AS.senderAirtime(s({}), true), { text: '289 s', note: '(own transmissions only)', facts: '289 s of airtime for its own transmissions' },
+    'a row without the count in an answer that has it');
+  eq(AS.senderAirtime(s({}), false), { text: '289 s', note: '', facts: '289 s of airtime' }, 'an older server');
+  eq(AS.senderAirtime(s({ airtimeMs: 0 }), false).text, '—');
+  eq([AS.airtimeLabel(true), AS.airtimeLabel(false)], ['Airtime with repeats', 'Airtime']);
+  assert.ok(/no repeater identified in its messages' paths shows the airtime of its own transmissions instead, marked so, and "—" means no airtime is known/
+    .test(AS.replyRuleText(RELAY.replyRule, true)));
+  assert.ok(!/no repeater identified/.test(AS.replyRuleText(RELAY.replyRule, false)));
+});
+test('PR 1856 N2 render: the header says what is counted; a sender with no repeater identified shows its own airtime, marked', async () => {
+  const none = Object.assign({}, RELAY, { senders: RELAY.senders.map(x => x.name === 'HarbourBot' ? Object.assign({}, x, { relayAirtimeMs: 0 }) : x) });
+  const st = await renderReply(none, '#/analytics?tab=automatic-senders&bot=HarbourBot');
+  const ths = st.el.byClass('as-table')[0].byTag('th').map(t => t.textContent);
+  eq(ths[5], 'Airtime with repeats');
+  const cellEl = rowByKey(st.el, 'n|HarbourBot').byClass('as-air')[0];
+  eq(cellEl.attrs['data-label'], 'Airtime with repeats', 'the phone card says it too');
+  eq(cellEl.textContent, '289 s(own transmissions: no repeater identified)');
+  eq(cellEl.byClass('as-sub').length, 1);
+  assert.ok(!/(^|\D)0 s/.test(cellEl.textContent), cellEl.textContent);
+  eq(rowByKey(st.el, 'n|Echo One').byClass('as-air')[0].textContent, '60 s', 'a sender with repeats: the number alone');
+  const facts = st.el.byClass('as-detail')[0].byClass('as-facts').map(p => p.textContent).join(' | ');
+  assert.ok(/289 s of airtime for its own transmissions \(no repeater identified in the paths heard\)/.test(facts), facts);
+  assert.ok(!/0 s of airtime with repeats/.test(facts), facts);
+  const old = await renderReply(REPLY);
+  eq(old.el.byClass('as-table')[0].byTag('th')[5].textContent, 'Airtime', 'an older server: one transmission each, said in the help text');
+  eq(rowByKey(old.el, 'n|HarbourBot').byClass('as-air')[0].attrs['data-label'], 'Airtime');
+});
+testSerial('PR 1856 N2 refresh: the header and the rows follow the answer', async () => {
+  const st = await renderReply(RELAY);
+  const th = () => st.el.byClass('as-table')[0].byTag('th')[5].textContent;
+  eq(th(), 'Airtime with repeats');
+  st.data = REPLY;
+  await AS.refresh();
+  eq(th(), 'Airtime');
+  eq(rowByKey(st.el, 'n|Echo One').byClass('as-air')[0].attrs['data-label'], 'Airtime', 'the row is redrawn with the new label');
+});
+// The airtime share is drawn only when every day has its airtime: a day
+// without it (a partial answer) would be a bar of no value.
+test('PR 1856 N3 render: no airtime share when a day has no airtime with repeats; the message share stays', async () => {
+  const perDay = RELAY.totals.perDay.map((x, i) => i === 3 ? { date: x.date, listed: x.listed, all: x.all } : x);
+  const st = await renderReply(Object.assign({}, RELAY, { totals: Object.assign({}, RELAY.totals, { perDay }) }));
+  const ov = st.el.byClass('as-overview')[0];
+  eq(ov.byClass('as-chart-airshare').length, 0);
+  eq(ov.byClass('as-chart-share').length, 1);
+  eq(AS.buildModel(st.data, V({}), fmtId).kpis[2].value, '25 %', 'the airtime tile still counts the repeats');
 });
 
 // ---- 7. analytics.js wiring ----
