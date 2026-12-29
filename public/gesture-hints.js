@@ -10,8 +10,8 @@
  *   page control (placeAll()). A tap on a hint's pill, outside "Got it",
  *   dismisses that hint alone and still reaches the control underneath; a
  *   tap elsewhere, a scroll or a drag dismisses nothing. A hint shows only
- *   where its gesture works: row swipe on the lists (never on a detail page
- *   such as #/nodes/<key>), tab swipe on the bottom-nav tabs' routes, the
+ *   where its gesture works: row swipe on the Packets list only (#1889;
+ *   never on a detail page such as #/packets/<hash>), tab swipe on the bottom-nav tabs' routes, the
  *   pull swipe on any page but Live, the edge swipe as below.
  * - prefers-reduced-motion: animation-name: none (style.css handles via media query).
  * - Singleton + cleanup: module-scoped guard; SPA re-mount must not re-show dismissed.
@@ -23,7 +23,8 @@
  *   and below the drawer is off and the bottom nav's More opens the same
  *   pages, so no hint there. A hint up when that stops holding (a tablet
  *   turned narrow) goes, not seen (recheck, placeAll()).
- * - Row-swipe hint only on table pages: /#/packets, /#/nodes, etc.
+ * - #1889: Row-swipe hint only on #/packets (list, with or without a query):
+ *   the quick actions are packet actions and no other page's rows open them.
  * - #1491: no hint on Home's first screen with Find your area above the
  *   chooser (onHomeFirstScreen()).
  * - #1499: no hint while the customizer is open (customizerOpen()).
@@ -52,10 +53,14 @@
     var h = location.hash || '';
     return /^#\/live(\/|$|\?)/.test(h);
   }
-  // #911: a hint shows only where its gesture works. A row swipe needs the
-  // list's rows, so not on a detail page (#/nodes/<key>, #/packets/<hash>).
-  function onListRoute() {
-    return /^#\/(packets|nodes|channels|observers)\/?(\?|$)/.test(location.hash || '');
+  // #911, #1889: a hint shows only where its gesture works. A row swipe opens
+  // quick actions (Trace, Filter, Copy hash) only on the Packets list: those
+  // are packet actions, and only packets.js builds the rows touch-gestures.js
+  // findRow() accepts (tr[data-hash] / tr[data-id]). Nodes, Observers and
+  // Channels rows do not match, so no tip there; nor on a detail page
+  // (#/packets/<hash>).
+  function onPacketsListRoute() {
+    return /^#\/packets\/?(\?|$)/.test(location.hash || '');
   }
   // #1491: Home's first screen with Find your area above the chooser has
   // no free spot for a pill: the top one lies over the field and Find, the
@@ -104,7 +109,7 @@
       relevant: function () {
         if (!hasTouchCapability()) return false;
         if (onLiveRoute()) return false; // #1244
-        return onListRoute();
+        return onPacketsListRoute();
       },
       position: 'bottom',
     },

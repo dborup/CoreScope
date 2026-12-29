@@ -1,7 +1,9 @@
 /* public/touch-gestures.js — Gesture system for #1062.
  *
  * Three gestures for narrow viewports (≤768px):
- *   1. Swipe-LEFT on a packets/nodes/observers row → reveal row-action overlay.
+ *   1. Swipe-LEFT on a packets row → reveal row-action overlay (Trace, Filter,
+ *      Copy hash: packet actions; #1889: node and observer rows carry
+ *      data-key / data-observer-id, which findRow() does not take).
  *   2. Horizontal swipe on the bottom-nav strip → advance tabs in TAB order.
  *   3. Swipe-DOWN on a slide-over panel → close it.
  *
@@ -69,8 +71,8 @@
 
   function findRow(target) {
     if (!target || !target.closest) return null;
-    // Packets/nodes/observers tables — generic: any tr inside a tbody whose
-    // table is inside one of the relevant pages.
+    // #1889: the rows packets.js builds (data-hash / data-id). Node rows
+    // (data-key) and observer rows (data-observer-id) do not match.
     var tr = target.closest('tr[data-hash], tr[data-id]');
     if (!tr) return null;
     var tbody = tr.closest('tbody');

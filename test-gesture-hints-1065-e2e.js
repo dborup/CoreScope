@@ -285,23 +285,31 @@ async function main() {
     fail(`(i) #1865 — edge-drawer relevant at vw=${probe1402.vw}, where the drawer is off — state=${JSON.stringify(probe1402)}`);
   }
 
-  // ── (j) #1402 regression — at vw=393, row-swipe hint IS relevant on /#/channels ──
-  // Bug 4 in #1402: row-swipe filter was /^#\/(packets|nodes)/ — must widen to
-  // include channels and observers (both render swipable row tables).
-  await page4.goto(`${BASE}/#/channels`, { waitUntil: 'domcontentloaded' });
-  await page4.waitForTimeout(HINT_SETTLE_MS);
-  const probe1402b = await page4.evaluate(() => {
-    const hints = window.__gestureHintsDefs || null;
-    return {
-      hintsExposed: !!hints,
-      hash: location.hash,
-      rowSwipeRelevant: hints && hints['row-swipe'] ? !!hints['row-swipe'].relevant() : null,
-    };
-  });
-  if (probe1402b.hintsExposed && probe1402b.rowSwipeRelevant === true) {
-    pass(`(j) #1402 — row-swipe relevant at vw=393 on ${probe1402b.hash}`);
-  } else {
-    fail(`(j) #1402 — row-swipe NOT relevant on /#/channels — state=${JSON.stringify(probe1402b)}`);
+  // ── (j) #1889 — at vw=393, row-swipe hint is relevant on /#/packets only ──
+  // #1402 widened it to Nodes, Observers and Channels, but a row swipe opens
+  // quick actions (Trace, Filter, Copy hash) only on a Packets row: findRow()
+  // in touch-gestures.js takes tr[data-hash] / tr[data-id], and node,
+  // observer and channel rows are not those. Where the swipe does nothing,
+  // no tip.
+  const rowSwipeAt = async (hash) => {
+    await page4.goto(`${BASE}/${hash}`, { waitUntil: 'domcontentloaded' });
+    await page4.waitForTimeout(HINT_SETTLE_MS);
+    return page4.evaluate(() => {
+      const hints = window.__gestureHintsDefs || null;
+      return {
+        hintsExposed: !!hints,
+        hash: location.hash,
+        rowSwipeRelevant: hints && hints['row-swipe'] ? !!hints['row-swipe'].relevant() : null,
+      };
+    });
+  };
+  for (const [hash, want] of [['#/packets', true], ['#/channels', false], ['#/nodes', false], ['#/observers', false]]) {
+    const probe = await rowSwipeAt(hash);
+    if (probe.hintsExposed && probe.rowSwipeRelevant === want) {
+      pass(`(j) #1889 — row-swipe ${want ? '' : 'NOT '}relevant at vw=393 on ${probe.hash}`);
+    } else {
+      fail(`(j) #1889 — row-swipe relevant should be ${want} on ${hash} — state=${JSON.stringify(probe)}`);
+    }
   }
   await ctx4.close();
 

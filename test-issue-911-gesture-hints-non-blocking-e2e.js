@@ -13,14 +13,17 @@
  *   1b. Home with Find your area above the chooser (#1326 M1, DAGI on): no
  *      hint shows there (#1491: every pill would cover a control), and a tap
  *      on the button's middle reaches it;
- *   2. Nodes: no edge-swipe hint on a phone (#1865: the drawer is off at
- *      <= 768 px); the first tap on the search field focuses it and
- *      dismisses nothing;
+ *   2. Nodes: no hint at all on a phone (#1865: the drawer is off at
+ *      <= 768 px; a tab swipe does nothing there; #1889: a row swipe opens
+ *      no quick actions on a node row); the first tap on the search field
+ *      focuses it and marks nothing seen;
  *   3. the real flow Home > More > Nodes: the taps on More and Nodes
- *      dismiss nothing; on Nodes the row-swipe hint replaces the tab-swipe
- *      one (a tab swipe does nothing there); the first tap on a node row, on
- *      a point the row-swipe pill covers, opens the node; neither list hint
- *      follows onto the node page; Back to nodes takes the first tap there;
+ *      dismiss nothing; no hint shows on Nodes; the first tap on a node row
+ *      opens the node; no hint follows onto the node page; Back to nodes
+ *      takes the first tap there;
+ *   3b. on Packets (#1889: where the row swipe works) the first tap on a
+ *      row, on a point the row-swipe pill covers, opens the packet and
+ *      dismisses that hint alone;
  *   4. the node page from a cold deep link shows no hint (no row or tab
  *      swipe there, and no edge swipe on a phone), and real taps on the
  *      claim controls work: height field, Get code, Start over;
@@ -43,6 +46,9 @@
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { doubleTapWait } = require('./tests/e2e-tap');
+// The fixture is freshened once per shard: pin the packets window so the rows
+// the Packets cases tap do not depend on when this suite runs in it (#777).
+const { pinPacketsTimeWindow } = require('./tests/e2e-packets-window');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOW_WAIT_MS = 1600; // show delay 800 ms + fade-in, with margin
@@ -214,6 +220,7 @@ async function middleOf(page, sel) {
   async function coldPhone(vp) {
     const ctx = await browser.newContext({
       viewport: { width: vp.width, height: vp.height }, hasTouch: true, isMobile: true });
+    await pinPacketsTimeWindow(ctx);
     const pathOf = u => new URL(u).pathname;
     await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r =>
       r.fulfill({ status: 200, contentType: 'application/json', body: '{"enabled":true}' }));
@@ -294,13 +301,12 @@ async function middleOf(page, sel) {
     // #1865: no edge-swipe hint on a phone (the drawer is off at <= 768 px;
     // it used to lie over the search field): the first tap on the search
     // field dismisses nothing.
-    await step(vp.name + ': Nodes, no edge-swipe hint; the first tap on the search field reaches it and dismisses nothing', async () => {
+    await step(vp.name + ': Nodes, no hint at all; the first tap on the search field reaches it and marks nothing seen', async () => {
       const { ctx, page } = await coldPhone(vp);
       await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#nodeSearch', { timeout: 15000 });
-      await waitHints(page, ['row-swipe']);
       await page.waitForTimeout(SHOW_WAIT_MS);
-      assert((await hintsShown(page)).indexOf('edge-drawer') < 0, 'the edge-swipe hint shows on a phone');
+      assert((await hintsShown(page)).length === 0, 'a hint shows on Nodes on a phone: ' + (await hintsShown(page)).join(','));
       await assertNothingSwallowed(page, 'Nodes');
       const p = await middleOf(page, '#nodeSearch');
       assert((await pillUnder(page, p.x, p.y)) === null, 'a pill lies over the search field');
@@ -309,13 +315,11 @@ async function middleOf(page, sel) {
         'the first tap at (' + Math.round(p.x) + ',' + Math.round(p.y) + ') did not focus the search field');
       await page.keyboard.type('zz');
       assert((await page.inputValue('#nodeSearch')) === 'zz', 'typing after the first tap did not reach the search field');
-      const shown = await hintsShown(page);
-      assert(shown.indexOf('row-swipe') >= 0, 'want the row-swipe hint still up, shown: ' + shown.join(','));
-      assert(JSON.stringify(await flags(page)) === '{}', 'a tap outside every pill marked hints as seen: ' + JSON.stringify(await flags(page)));
+      assert(JSON.stringify(await flags(page)) === '{}', 'a tap marked hints as seen: ' + JSON.stringify(await flags(page)));
       await ctx.close();
     });
 
-    await step(vp.name + ': Home > More > Nodes, a row under the row-swipe pill opens on the first tap, no list hint follows, Back to nodes', async () => {
+    await step(vp.name + ': Home > More > Nodes, no hint there, a row opens on the first tap, no list hint follows, Back to nodes', async () => {
       const { ctx, page, errors } = await coldPhone(vp);
       // The chooser without Find your area, where the Home hints show (#1491).
       await dagiOff(ctx);
@@ -331,33 +335,22 @@ async function middleOf(page, sel) {
       await page.waitForFunction(() => /^#\/nodes\/?(\?|$)/.test(location.hash), null, { timeout: 5000 })
         .catch(() => { throw new Error('the tap on Nodes in the More sheet did not open #/nodes'); });
       await page.waitForSelector('#nodesTable tbody tr[data-action="select"]', { timeout: 15000 });
-      await waitHints(page, ['row-swipe']);
+      await page.waitForTimeout(SHOW_WAIT_MS);
+      assert((await hintsShown(page)).length === 0, 'a hint shows on Nodes: ' + (await hintsShown(page)).join(','));
       assert(JSON.stringify(await flags(page)) === '{}', 'taps outside every pill marked hints as seen: ' + JSON.stringify(await flags(page)));
-      assert((await hintsShown(page)).indexOf('tab-swipe') < 0, 'the tab-swipe hint is up on Nodes, where a tab swipe does nothing');
       await assertNothingSwallowed(page, 'Nodes after More');
-      // Bring a row under the pill the way a user's scroll would, without a
-      // tap (a tap would dismiss the hint), then tap the row there.
-      const key = await page.evaluate((H) => {
-        const pill = document.querySelector(H + '[data-gesture-hint="row-swipe"] .gesture-hint-inner').getBoundingClientRect();
+      const key = await page.evaluate(() => {
         const rows = Array.from(document.querySelectorAll('#nodesTable tbody tr[data-action="select"]'));
         const row = rows[Math.min(3, rows.length - 1)];
-        let s = row.parentElement;
-        while (s && !(s.scrollHeight > s.clientHeight && /(auto|scroll)/.test(getComputedStyle(s).overflowY))) s = s.parentElement;
-        s = s || document.scrollingElement;
-        const r = row.getBoundingClientRect();
-        s.scrollTop += (r.top + r.height / 2) - (pill.top + pill.height / 2);
+        row.scrollIntoView({ block: 'center' });
         return row.getAttribute('data-key');
-      }, HINT);
+      });
       await page.waitForTimeout(200);
-      const rowSel = '#nodesTable tbody tr[data-key="' + key + '"]';
-      p = await coveredPoint(page, rowSel);
-      assert(p && p.hint === 'row-swipe', 'the row-swipe pill does not cover the row, so this case would prove nothing');
-      await assertNothingSwallowed(page, 'Nodes with a row under the pill');
+      p = await middleOf(page, '#nodesTable tbody tr[data-key="' + key + '"]');
       await tap(page, p.x, p.y);
       await page.waitForFunction((k) => location.hash.indexOf('#/nodes/' + k) === 0, key, { timeout: 5000 })
         .catch(() => { throw new Error('the first tap at (' + Math.round(p.x) + ',' + Math.round(p.y) + ') on the row did not open the node'); });
       await page.waitForSelector('#nodeBackBtn', { timeout: 15000 });
-      assert((await flags(page))['row-swipe'] === 'seen', 'the tap through the row-swipe pill did not dismiss it');
       await page.waitForTimeout(SHOW_WAIT_MS);
       const shown = await hintsShown(page);
       assert(shown.indexOf('row-swipe') < 0 && shown.indexOf('tab-swipe') < 0, 'a list hint followed onto the node page: ' + shown.join(','));
@@ -405,6 +398,53 @@ async function middleOf(page, sel) {
       await ctx.close();
     });
 
+    // #1889: the row swipe works on Packets only, so the tap through its pill
+    // is checked there (a single-row packet, where a tap selects it).
+    await step(vp.name + ': Packets, a row under the row-swipe pill opens on the first tap and dismisses that hint alone', async () => {
+      const { ctx, page, errors } = await coldPhone(vp);
+      await page.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#pktBody tr[data-hash]', { timeout: 20000 });
+      await waitHints(page, ['row-swipe']);
+      await page.waitForTimeout(700); // past the slide-in and a placement poll: the pill is where it stays
+      // Bring a row under the pill the way a user's scroll would, without a tap.
+      await page.evaluate((H) => {
+        const pill = document.querySelector(H + '[data-gesture-hint="row-swipe"] .gesture-hint-inner').getBoundingClientRect();
+        const rows = Array.from(document.querySelectorAll('#pktBody tr[data-action="select-hash"]'));
+        // The first row below the pill's middle: the scroll brings it up (a
+        // row above it could only be brought down, past the top of the list).
+        const mid = pill.top + pill.height / 2;
+        const row = rows.find(r => r.getBoundingClientRect().top + r.getBoundingClientRect().height / 2 > mid + 20) || rows[rows.length - 1];
+        let s = row.parentElement;
+        while (s && !(s.scrollHeight > s.clientHeight && /(auto|scroll)/.test(getComputedStyle(s).overflowY))) s = s.parentElement;
+        s = s || document.scrollingElement;
+        const r = row.getBoundingClientRect();
+        s.scrollTop += (r.top + r.height / 2) - mid;
+      }, HINT);
+      await page.waitForTimeout(700); // the scroll settles and the pills are placed again
+      // The pill keeps off a control's middle, so the row it covers is one of
+      // the few that reach into it: the first row with a point under the pill.
+      const hashes = await page.evaluate((H) => {
+        const pill = document.querySelector(H + '[data-gesture-hint="row-swipe"] .gesture-hint-inner').getBoundingClientRect();
+        return Array.from(document.querySelectorAll('#pktBody tr[data-action="select-hash"]'))
+          .filter(r => { const b = r.getBoundingClientRect(); return b.bottom > pill.top && b.top < pill.bottom; })
+          .map(r => r.getAttribute('data-hash'));
+      }, HINT);
+      let p = null, rowKey = null;
+      for (const h of hashes) {
+        p = await coveredPoint(page, '#pktBody tr[data-action="select-hash"][data-hash="' + h + '"]');
+        if (p && p.hint === 'row-swipe') { rowKey = h; break; }
+      }
+      assert(rowKey, 'the row-swipe pill does not cover a row, so this case would prove nothing (rows near it: ' + hashes.length + ')');
+      await assertNothingSwallowed(page, 'Packets with a row under the pill');
+      await tap(page, p.x, p.y);
+      await page.waitForFunction((k) => location.hash.indexOf('#/packets/' + k) === 0, rowKey, { timeout: 5000 })
+        .catch(() => { throw new Error('the first tap at (' + Math.round(p.x) + ',' + Math.round(p.y) + ') on the row did not open the packet'); });
+      assert((await flags(page))['row-swipe'] === 'seen', 'the tap through the row-swipe pill did not dismiss it');
+      assert(Object.keys(await flags(page)).length === 1, 'the tap dismissed more than that hint: ' + JSON.stringify(await flags(page)));
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+      await ctx.close();
+    });
+
     await step(vp.name + ': "Got it" works on the first tap, also while the hint fades in', async () => {
       const { ctx, page } = await coldPhone(vp);
       await page.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
@@ -448,14 +488,22 @@ async function middleOf(page, sel) {
 
     await step(vp.name + ': a tap outside every pill and a scroll that starts on a pill dismiss nothing', async () => {
       const { ctx, page } = await coldPhone(vp);
-      await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('#nodesTable tbody tr[data-action="select"]', { timeout: 15000 });
+      await page.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#pktBody tr[data-hash]', { timeout: 20000 });
       await waitHints(page, ['row-swipe']);
-      // A tap on a control no pill lies over: the active role tab or the
-      // search field, a no-op for the hints.
+      // A tap on a control no pill lies over: a field put at the top of the
+      // page (Packets' own filters are folded away on a phone), a no-op for
+      // the hints.
+      await page.evaluate(() => {
+        const f = document.createElement('input');
+        f.id = 't911Free';
+        f.setAttribute('aria-label', 'free field');
+        f.style.cssText = 'position:fixed;z-index:1;left:40px;top:64px;width:200px;height:36px';
+        document.body.appendChild(f);
+      });
       const free = await page.evaluate((H) => {
         const pills = Array.from(document.querySelectorAll(H + ' .gesture-hint-inner')).map(e => e.getBoundingClientRect());
-        for (const c of document.querySelectorAll('.node-tab.active, #nodeSearch')) {
+        for (const c of document.querySelectorAll('#t911Free')) {
           const r = c.getBoundingClientRect();
           const x = r.left + r.width / 2, y = r.top + r.height / 2;
           if (!r.width || y < 0 || y > innerHeight) continue;
@@ -475,7 +523,7 @@ async function middleOf(page, sel) {
       const sx = pill.x + 24, sy = pill.y + pill.height / 2;
       assert(await pillUnder(page, sx, sy) === 'row-swipe', 'the scroll would not start on the pill');
       const scrolled = await page.evaluate(() => {
-        const t = document.querySelector('#nodesTable tbody');
+        const t = document.querySelector('#pktBody');
         let s = t && t.parentElement;
         while (s && !(s.scrollHeight > s.clientHeight && /(auto|scroll)/.test(getComputedStyle(s).overflowY))) s = s.parentElement;
         s = s || document.scrollingElement;
@@ -501,8 +549,8 @@ async function middleOf(page, sel) {
 
     await step(vp.name + ': "Got it" never lies on a control\'s middle: the hint moves off a control put under it', async () => {
       const { ctx, page } = await coldPhone(vp);
-      await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('#nodesTable tbody tr[data-action="select"]', { timeout: 15000 });
+      await page.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#pktBody tr[data-hash]', { timeout: 20000 });
       await waitHints(page, ['row-swipe']);
       // A control where each "Got it" is, as a different font or data puts
       // one there (CI's layout put Domestic under the row-swipe button).
@@ -519,7 +567,7 @@ async function middleOf(page, sel) {
       }), HINT);
       assert(before.length === 1, 'want one hint, got ' + JSON.stringify(before));
       await page.waitForTimeout(700); // more than one placement poll
-      await assertNothingSwallowed(page, 'Nodes with a control under "Got it"');
+      await assertNothingSwallowed(page, 'Packets with a control under "Got it"');
       for (const h of before) {
         const b = await page.locator('[data-gesture-hint="' + h.id + '"] [data-gesture-hint-dismiss]').boundingBox();
         assert(b && await page.locator('[data-gesture-hint="' + h.id + '"]').isVisible(), h.id + ' is not shown any more');
@@ -542,9 +590,17 @@ async function middleOf(page, sel) {
 
   await step('probe self-check: a blocking hint and a covered control are both caught', async () => {
     const { ctx, page } = await coldPhone(VIEWPORTS[0]);
-    await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('#nodeSearch', { timeout: 15000 });
+    await page.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#pktBody tr[data-hash]', { timeout: 20000 });
     await waitHints(page, ['row-swipe']);
+    // Packets' own filter fields are folded away on a phone: a field of the test's own.
+    await page.evaluate(() => {
+      const f = document.createElement('input');
+      f.id = 't911Field';
+      f.setAttribute('aria-label', 'probe field');
+      f.style.cssText = 'position:fixed;z-index:1;left:40px;top:64px;width:200px;height:36px';
+      document.body.appendChild(f);
+    });
     await page.addStyleTag({ content: '.gesture-hint-inner { pointer-events: auto !important }' });
     const s = await swallowed(page);
     assert(s.bad.some(b => /^pill of row-swipe/.test(b)), 'a blocking pill was not caught: ' + JSON.stringify(s));
@@ -555,12 +611,12 @@ async function middleOf(page, sel) {
     // sit relative to the hint, not the page.
     await page.addStyleTag({ content: '[data-gesture-hint] { translate: none !important; transform: none !important; animation: none !important }' });
     await page.evaluate(() => {
-      const c = document.getElementById('nodeSearch').getBoundingClientRect();
+      const c = document.getElementById('t911Field').getBoundingClientRect();
       const b = document.querySelector('[data-gesture-hint="row-swipe"] [data-gesture-hint-dismiss]');
       b.style.cssText += ';position:fixed;left:' + (c.left + c.width / 2 - 20) + 'px;top:' + (c.top + c.height / 2 - 20) + 'px';
     });
     const s2 = await swallowed(page);
-    assert(s2.bad.some(b => /middle of input#nodeSearch/.test(b)), 'a button over the search field was not caught: ' + JSON.stringify(s2));
+    assert(s2.bad.some(b => /middle of input#t911Field/.test(b)), 'a button over the search field was not caught: ' + JSON.stringify(s2));
     await ctx.close();
   });
 
