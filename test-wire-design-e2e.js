@@ -280,6 +280,19 @@ async function normalPage(browser, viewport, scheme) {
       assert.deepEqual(small, []);
     });
 
+    // The margins of the other pages under Tools (24 px; style.css
+    // .tools-landing): at the sides, and above the heading except on a
+    // phone, where 24 px would cost 390x844 its 12th whole line.
+    await check(label + ': the margins of the Tools pages', async () => {
+      const m = await page.evaluate(() => {
+        const nav = document.querySelector('.top-nav').getBoundingClientRect(), h2 = document.querySelector('.wire-head h2').getBoundingClientRect();
+        const card = document.querySelector('.wire-scroll').getBoundingClientRect();
+        return { left: h2.left, right: innerWidth - card.right, top: h2.top - nav.bottom };
+      });
+      assert(Math.abs(m.left - 24) <= 0.5 && Math.abs(m.right - 24) <= 0.5, JSON.stringify(m));
+      assert(Math.abs(m.top - (viewport.width <= 600 ? 16 : 24)) <= 0.5, JSON.stringify(m));
+    });
+
     // Touch targets stay at 44 px.
     await check(label + ': 44 px targets', async () => {
       const small = await page.evaluate(() => [...document.querySelectorAll('.wire-controls .wire-button, .wire-controls .wire-option, .wire-controls select, .wire-line')]
