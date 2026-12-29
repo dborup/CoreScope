@@ -40,7 +40,7 @@ const src = fs.readFileSync(__dirname + '/public/live.js', 'utf8');
   let release;
   let updates = 0;
   const ctx = {
-    liveGeneration: 1, AreaFilter: { areaQueryString: () => '' }, window: {},
+    liveGeneration: 1, loadNodesSeq: 0, AreaFilter: { areaQueryString: () => '' }, window: {},
     nodesLayer: { clearLayers() {} }, nodeMarkers: {}, nodeData: {},
     fetchAllNodes: () => new Promise(resolve => { release = resolve; }),
     document: { getElementById() { updates++; return null; } },
@@ -56,5 +56,29 @@ const src = fs.readFileSync(__dirname + '/public/live.js', 'utf8');
   await pending;
   assert.strictEqual(updates, 0, 'stale node response must not touch DOM, markers or timers');
   assert.deepStrictEqual(Object.keys(ctx.nodeData), []);
+
+  // #1903: the controls work while the nodes load, so a filter change can
+  // start a second load before the first answers. The newest one wins: the
+  // older answer, arriving last, must not add its nodes.
+  const releases = [];
+  const added = [];
+  const seqCtx = {
+    liveGeneration: 1, loadNodesSeq: 0, AreaFilter: { areaQueryString: () => '' }, window: {},
+    nodesLayer: { clearLayers() {} }, nodeMarkers: {}, nodeData: {},
+    fetchAllNodes: () => new Promise(resolve => { releases.push(resolve); }),
+    document: { getElementById() { return null; } },
+    addNodeMarker(n) { added.push(n.public_key); }, startAffinityRefresh() {}, applyHeardFilter() {},
+    console, Date, syncLiveMemberScopes() { return Promise.resolve(); },
+  };
+  vm.createContext(seqCtx);
+  vm.runInContext(src.slice(start, end), seqCtx);
+  const firstLoad = seqCtx.loadNodes();
+  const secondLoad = seqCtx.loadNodes();
+  releases[1]({ nodes: [{ public_key: 'newer', lat: 1, lon: 1 }] });
+  await secondLoad;
+  releases[0]({ nodes: [{ public_key: 'older', lat: 2, lon: 2 }] });
+  await firstLoad;
+  assert.deepStrictEqual(added, ['newer'], 'a superseded node load must not draw its late answer');
+  assert.deepStrictEqual(Object.keys(seqCtx.nodeData), ['newer']);
   console.log('Live filter readiness: markup, wiring and stale loader guards passed');
 })().catch(err => { console.error(err); process.exitCode = 1; });

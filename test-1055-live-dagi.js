@@ -711,7 +711,7 @@ test('loadNodes: the Live map waits for DAGI and sends DagiFilter.queryString() 
   const queries = [];
   let ready = 0;
   const ctx = {
-    liveGeneration: 1, console, Date,
+    liveGeneration: 1, loadNodesSeq: 0, console, Date,
     AreaFilter: { areaQueryString: () => '&area=AARHUS' },
     nodesLayer: { clearLayers() {} }, nodeMarkers: {}, nodeData: {},
     fetchAllNodes: (q) => { queries.push(q); return Promise.resolve({ nodes: [] }); },

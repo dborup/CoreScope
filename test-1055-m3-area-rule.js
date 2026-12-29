@@ -449,7 +449,7 @@ test('Live init: the rule is read from the hash after kioskOn, before the first 
   const init = liveFn('init');
   const kiosk = init.indexOf('kioskOn = !!');
   const rule = init.indexOf('areaRule = ScopeMemberFilter.parseAreaRule(');
-  const nodes = init.indexOf('await loadNodes()');
+  const nodes = init.indexOf('const nodesLoaded = loadNodes()'); // #1903: started, awaited later
   assert.ok(kiosk > 0 && rule > kiosk && rule < nodes, 'order: kiosk ' + kiosk + ', rule ' + rule + ', loadNodes ' + nodes);
   assert.ok(/getHashParams\(\)\.get\(ScopeMemberFilter\.AREA_RULE_PARAM\)/.test(init));
 });

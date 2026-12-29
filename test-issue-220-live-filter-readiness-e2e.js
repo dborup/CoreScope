@@ -54,8 +54,16 @@ async function hold(page, pattern, json) {
         await page.goto(BASE + '/#/live?node=url-node', { waitUntil: 'domcontentloaded' });
         await held.seen;
         const input = page.locator('#liveNodeFilterInput');
-        assert(await input.isDisabled(), 'input accepts typing before handlers exist');
-        assert.strictEqual(await input.getAttribute('aria-busy'), 'true');
+        if (pattern.includes('config')) {
+          assert(await input.isDisabled(), 'input accepts typing before handlers exist');
+          assert.strictEqual(await input.getAttribute('aria-busy'), 'true');
+        } else {
+          // #1903: the handlers are bound before Live awaits the node list,
+          // so the filter is ready while the nodes still load.
+          assert(!(await input.isDisabled()), 'input disabled while the nodes load, though its handlers exist (#1903)');
+          assert.strictEqual(await input.getAttribute('aria-busy'), 'false');
+          assert.strictEqual(await input.inputValue(), 'url-node', 'URL filter applied while the nodes load (#1903)');
+        }
         if (process.env.SCREENSHOT_DIR && !mobile && !failure && pattern.includes('config')) {
           await page.screenshot({ path: process.env.SCREENSHOT_DIR + '/live-filter-loading.png' });
         }
@@ -99,7 +107,8 @@ async function hold(page, pattern, json) {
       const held = await hold(page, pattern);
       await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
       await held.seen;
-      assert(await page.locator('#liveNodeFilterInput').isDisabled());
+      // #1903: held at the node list, the filter is already bound and ready.
+      assert.strictEqual(await page.locator('#liveNodeFilterInput').isDisabled(), pattern.includes('config'));
       await page.evaluate(() => { location.hash = '#/home'; });
       await page.waitForFunction(() => !document.getElementById('liveNodeFilterInput'));
       await page.evaluate(() => { location.hash = '#/live?node=second-mount'; });
