@@ -54,9 +54,11 @@ INSERT INTO seed1036m2 VALUES
   ('e1036d0500000000000000000000000000000000000000000000000000000005', 'E1036D0200000000000000000000000000000000000000000000000000000002', 15),
   ('e1036e0100000000000000000000000000000000000000000000000000000001', 'E1036B0100000000000000000000000000000000000000000000000000000001', 16);
 
+-- Each packet has its own raw_hex (the last two payload bytes are the link and the
+-- advert number): the server merges packets with the same content at start (#1935).
 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6)
 INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, from_pubkey)
-SELECT '1100e1036000', printf('e1036%02d%09d', s.link, n.i),
+SELECT printf('1100e103%02x%02x', s.link, n.i), printf('e1036%02d%09d', s.link, n.i),
        strftime('%Y-%m-%dT%H:%M:%SZ', 'now', printf('-%d minutes', s.link * 10 + n.i)), 1, 4,
        printf('{"type":"ADVERT","pubKey":"%s","name":"seed"}', s.origin), s.origin
   FROM seed1036m2 s, n;

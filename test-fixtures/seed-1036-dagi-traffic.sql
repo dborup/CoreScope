@@ -39,8 +39,10 @@ INSERT INTO seed1036t VALUES
   (5, '["AA","BB"]', 'E1036A0100000000000000000000000000000000000000000000000000000001'),
   (6, '["AA","BB"]', 'E1036A0200000000000000000000000000000000000000000000000000000002');
 
+-- Each packet has its own raw_hex (the last payload bytes are the packet number): the
+-- server merges packets with the same content at start (#1935).
 INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json)
-SELECT DISTINCT '1500f1036000', printf('f1036t%010d', pkt),
+SELECT DISTINCT printf('1500f1036%03x', pkt), printf('f1036t%010d', pkt),
        strftime('%Y-%m-%dT%H:%M:%SZ', 'now', printf('-%d minutes', pkt * 7)), 1, 5, '{"type":"GRP_TXT"}'
   FROM seed1036t;
 
