@@ -42,7 +42,7 @@ func benchHook(b *testing.B, a *automaticSenders, pt int) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		a.observe(tx, obs[i%len(obs)])
+		a.observe(tx, obs[i%len(obs)], 0)
 		if i%4096 == 4095 && a != nil {
 			b.StopTimer()
 			buf = a.swap(buf[:0])
