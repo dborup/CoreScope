@@ -716,8 +716,12 @@
       if (phone) { if (v.credit.parentNode !== v.scroller) v.scroller.appendChild(v.credit); }
       else if (v.credit.parentNode !== page) v.scroller.after(v.credit);
       if (!v.sound || !v.sound.element) return;
-      if (phone) { if (v.sound.element.nextSibling !== v.pause) v.pause.before(v.sound.element); }
-      else if (v.controls.lastChild !== v.sound.element) v.controls.appendChild(v.sound.element);
+      // Moving a node drops the focus inside it; put it back (#1863).
+      var tone = v.sound.element, focused = document.activeElement;
+      var hadFocus = tone.contains(focused);
+      if (phone) { if (tone.nextSibling !== v.pause) v.pause.before(tone); }
+      else if (v.controls.lastChild !== tone) v.controls.appendChild(tone);
+      if (hadFocus && document.activeElement !== focused) focused.focus({ preventScroll: true });
     };
     v.placeByWidth();
     if (v.phone) v.phone.addEventListener('change', v.placeByWidth);

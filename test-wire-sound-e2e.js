@@ -435,6 +435,19 @@ async function tabOrder(browser) {
     await page.waitForFunction(() => document.querySelector('.wire-sound').nextElementSibling?.matches('.wire-pause'));
     await phone();
     if (process.env.WIRE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.WIRE_SCREENSHOT_DIR, 'wire-sound-tab-375.png') });
+    // #1863: the move keeps the focus. With the tone box focused, crossing
+    // 640 px either way leaves the focus on the box, so Tab goes on from it.
+    const box = '.wire-sound input';
+    await page.locator(box).focus();
+    for (const [width, height, placed] of [[1280, 800, "document.querySelector('.wire-controls').lastElementChild.matches('.wire-sound')"],
+      [375, 560, "document.querySelector('.wire-sound').nextElementSibling?.matches('.wire-pause')"]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(placed);
+      assert.equal(await page.evaluate(sel => document.activeElement === document.querySelector(sel), box), true,
+        `the tone box lost the focus when the width became ${width} px`);
+    }
+    await page.keyboard.press('Tab');
+    assert.equal(await name(), 'Pause', 'Tab after the move');
   } finally { await context.close(); }
 }
 
@@ -480,6 +493,6 @@ async function wireOff(browser) {
     for (const viewport of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) await liftedOfTheRunningHour(browser, viewport);
     await turnedOffLater(browser);
     await tabOrder(browser);
-    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off; walk end, failed poll and late lines; Wire turned off later; Tab order)');
+    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off; walk end, failed poll and late lines; Wire turned off later; Tab order and focus across 640 px)');
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });
