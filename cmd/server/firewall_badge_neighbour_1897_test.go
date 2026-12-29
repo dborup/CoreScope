@@ -1,0 +1,130 @@
+package main
+
+// PR #1897 second review, N1: the expectation is per supplying neighbour.
+// The cases are the review's probes P3, P3b, P4 and P6 (P1 and P2 are
+// TestReviewWeakNeighbourNoFilter1897 and TestReviewWeakNeighbourNoUnscoped1897).
+
+import (
+	"math"
+	"testing"
+)
+
+// fwP3 is R (c0c0) without a filter. Its strong neighbour A (e4e4) passes
+// it far scoped floods (R relays 200 of 210) and, with farUnscoped > 0,
+// that many far unscoped ones R relays too (P3b). It hears B (b3b3) only
+// weakly: R relays 3 of B's 300 far scoped floods, and none of B's 60 far
+// unscoped ones.
+func fwP3(farUnscoped int) *fwMesh {
+	m := &fwMesh{nodes: []nodeInfo{fwNode("a0a0", "repeater"), fwNode("a1a1", "repeater"), fwNode("a2a2", "repeater"),
+		fwNode("b3b3", "repeater"), fwNode("c0c0", "repeater"), fwNode("d0d0", "repeater"), fwNode("e4e4", "repeater")}}
+	m.spread([]string{"d0d0", "c0c0"}, 48, fwOpt{cls: 'U', ptype: 5})                        // R near
+	m.spread([]string{"a0a0", "a1a1", "a2a2", "b3b3"}, 60, fwOpt{cls: 'U', ptype: 5})        // B far unscoped
+	m.spread([]string{"a0a0", "a1a1", "a2a2", "b3b3", "c0c0"}, 3, fwOpt{cls: 'S', ptype: 5}) // R relays 3 ...
+	m.spread([]string{"a0a0", "a1a1", "a2a2", "b3b3"}, 297, fwOpt{cls: 'S', ptype: 5})       // ... of B's 300
+	m.spread([]string{"a0a0", "a1a1", "e4e4", "c0c0"}, 200, fwOpt{cls: 'S', ptype: 5})       // R relays 200 ...
+	m.spread([]string{"a0a0", "a1a1", "e4e4"}, 10, fwOpt{cls: 'S', ptype: 5})                // ... of A's 210
+	m.spread([]string{"a0a0", "a1a1", "a2a2", "e4e4", "c0c0"}, farUnscoped, fwOpt{cls: 'U', ptype: 5})
+	return m
+}
+
+// P3: next to a real firewall A (no far unscoped flood from it), R's
+// share over all neighbours is 203 / 510, which gave expect 23.9 and the
+// badge. B supplied every unscoped offer, and R took 1 % of B's far scoped
+// floods: expect 0.6.
+func TestFirewallFirewallNeighbour1897(t *testing.T) {
+	rules := defaultFirewallRules()
+	s := fwP3(0).run(t, rules).of("c0c0")
+	h, ok := firewallVerdict(s, rules)
+	if s.offS.sumFrom(2) != 307 || h.Scoped != 203 || h.Offered != 60 {
+		t.Fatalf("R = %+v, scoped offers %d: want offered 60, scoped 203, scoped offers 307", h, s.offS.sumFrom(2))
+	}
+	if ok || math.Abs(h.Expect-0.6) > 1e-9 {
+		t.Errorf("R next to a firewall = %+v %v, want expect 0.6 (B's share) and no badge", h, ok)
+	}
+}
+
+// P3b: A has no filter and passes on far unscoped floods R relays: R's
+// unscoped hops reach hop 4, N = 5 > maxHop.
+func TestFirewallOpenNeighbour1897(t *testing.T) {
+	rules := defaultFirewallRules()
+	h, ok := firewallVerdict(fwP3(30).run(t, rules).of("c0c0"), rules)
+	if ok || h.Variant != firewallUpToHop || h.Hop != 5 {
+		t.Errorf("R next to an open A = %+v %v, want hop 5 and no badge", h, ok)
+	}
+}
+
+// P4: R has a general flood.max 3. R2 passed on 100 scoped floods from far
+// that R never carried, and a never-adverted prefix twin gives R 6 scoped
+// far credits (>= minScopedFar) behind a hop nobody holds, so from no
+// neighbour. R2's share is 0: no badge.
+func TestFirewallGeneralFloodMaxTwin1897(t *testing.T) {
+	m := &fwMesh{nodes: []nodeInfo{fwNode("a0a0", "repeater"), fwNode("a1a1", "repeater"), fwNode("a2a2", "repeater"), fwNode("4242", "repeater")}}
+	m.spread([]string{"a2a2", "4242"}, 48, fwOpt{cls: 'U', ptype: 5})
+	m.spread([]string{"a0a0", "a1a1", "a2a2"}, 60, fwOpt{cls: 'U', ptype: 5})
+	m.spread([]string{"a0a0", "a1a1", "a2a2"}, 100, fwOpt{cls: 'S', ptype: 5})
+	m.spread([]string{"a0a0", "a1a1", "b9b9", "4242"}, 6, fwOpt{cls: 'S', ptype: 5})
+	rules := defaultFirewallRules()
+	h, ok := firewallVerdict(m.run(t, rules).of("4242"), rules)
+	if ok || h.Scoped != 6 || h.Offered != 60 || h.Expect != 0 {
+		t.Errorf("general flood.max with twin credits = %+v %v, want scoped 6, offered 60, expect 0, no badge", h, ok)
+	}
+}
+
+// P6: a real flood.max.unscoped in a quiet area: R2 passed on 6 scoped
+// floods from far and F relayed all of them, so its 30 unscoped offers
+// would be expected: the badge.
+func TestFirewallQuietRealFilter1897(t *testing.T) {
+	rules := defaultFirewallRules()
+	h, ok := firewallVerdict(fwBase().run(t, rules).of("f0f0"), rules)
+	if !ok || h.Variant != firewallUpToHop || h.Hop != 2 || h.Expect != 30 {
+		t.Errorf("quiet real filter = %+v %v, want hop 2, expect 30 and the badge", h, ok)
+	}
+}
+
+// An offer two neighbours passed on is split between them, and a scoped
+// flood counts as taken from B only when R was named right after B: R
+// seen with it from E only is neither taken from B nor left by it.
+func TestFirewallSupplierSplit1897(t *testing.T) {
+	m := &fwMesh{nodes: []nodeInfo{fwNode("a0a0", "repeater"), fwNode("a1a1", "repeater"), fwNode("b3b3", "repeater"),
+		fwNode("c0c0", "repeater"), fwNode("d0d0", "repeater"), fwNode("e4e4", "repeater")}}
+	viaE := []string{`["a0a0","a1a1","e4e4"]`}
+	m.spread([]string{"d0d0", "c0c0"}, 48, fwOpt{cls: 'U', ptype: 5})                     // R near
+	m.spread([]string{"a0a0", "a1a1", "b3b3"}, 40, fwOpt{cls: 'U', ptype: 5, also: viaE}) // B and E, far
+	m.spread([]string{"a0a0", "a1a1", "b3b3"}, 30, fwOpt{cls: 'S', ptype: 5, also: []string{`["a0a0","a1a1","e4e4","c0c0"]`}})
+	m.spread([]string{"a0a0", "a1a1", "b3b3"}, 30, fwOpt{cls: 'S', ptype: 5})        // B's, left
+	m.spread([]string{"a0a0", "a1a1", "b3b3", "c0c0"}, 3, fwOpt{cls: 'S', ptype: 5}) // B's, taken
+	rules := defaultFirewallRules()
+	s := m.run(t, rules).of("c0c0")
+	want := []fwSupplier{{pk: fwKey("b3b3"), offered: 20, taken: 3, left: 30}, {pk: fwKey("e4e4"), offered: 20, taken: 30, left: 0}}
+	if len(s.suppliers) != 2 || s.suppliers[0] != want[0] || s.suppliers[1] != want[1] {
+		t.Fatalf("suppliers = %+v, want %+v", s.suppliers, want)
+	}
+	h, ok := firewallVerdict(s, rules)
+	if e := 20*3/33.0 + 20; !ok || math.Abs(h.Expect-e) > 1e-9 {
+		t.Errorf("R = %+v %v, want expect %v and the badge", h, ok, e)
+	}
+}
+
+// Walk 3 counts the offers walk 2 counts: per repeater, its suppliers'
+// parts add up to its unscoped offers from far on.
+func TestFirewallSupplierSum1897(t *testing.T) {
+	nodes, txs := fwSynth(300, 4000, 7, 1)
+	st := buildFirewallStats(fwSynthInput(nodes, txs))
+	with := 0
+	for pk, s := range st.byPK {
+		want := s.offU.sumFrom(s.far())
+		sum := 0.0
+		for _, x := range s.suppliers {
+			sum += x.offered
+		}
+		if math.Abs(sum-float64(want)) > 1e-6 {
+			t.Errorf("%.8s: suppliers' offers %v, offers from far %d", pk, sum, want)
+		}
+		if len(s.suppliers) > 0 {
+			with++
+		}
+	}
+	if with == 0 {
+		t.Fatal("no repeater with suppliers: the case is empty")
+	}
+}

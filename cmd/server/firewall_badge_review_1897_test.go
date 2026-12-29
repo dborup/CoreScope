@@ -48,15 +48,28 @@ func TestReviewWeakNeighbourNoUnscoped1897(t *testing.T) {
 	}
 }
 
-// F1: expect is Offered × fwdS / (fwdS + offS) over the verdict's
-// positions, and its limit is inclusive.
+// F1, N1: expect sums, over the supplying neighbours, the offers each gave
+// times the share of its own far scoped floods taken; a neighbour with
+// fewer than minJudge of them adds nothing. Its limit is inclusive.
 func TestFirewallExpectGate1897(t *testing.T) {
+	sup := func(off float64, taken, left int32) fwSupplier {
+		return fwSupplier{offered: off, taken: taken, left: left}
+	}
 	for _, c := range []struct {
-		off, fwd, offS int
-		want           float64
-	}{{60, 3, 297, 0.6}, {30, 6, 0, 30}, {90, 6, 94, 5.4}, {10, 0, 0, 0}, {0, 5, 5, 0}} {
-		if got := fwExpect(c.off, c.fwd, c.offS); math.Abs(got-c.want) > 1e-9 {
-			t.Errorf("fwExpect(%d, %d, %d) = %v, want %v", c.off, c.fwd, c.offS, got, c.want)
+		sup      []fwSupplier
+		minJudge int
+		want     float64
+	}{
+		{[]fwSupplier{sup(60, 3, 297)}, 5, 0.6},
+		{[]fwSupplier{sup(30, 6, 0)}, 5, 30},
+		{[]fwSupplier{sup(30, 6, 0), sup(30, 3, 297)}, 5, 30.3},
+		{[]fwSupplier{sup(30, 4, 0)}, 5, 0}, // too few to judge
+		{[]fwSupplier{sup(30, 4, 0)}, 4, 30},
+		{[]fwSupplier{sup(10, 0, 0)}, 1, 0},
+		{nil, 1, 0},
+	} {
+		if got := fwExpect(c.sup, c.minJudge); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("fwExpect(%+v, %d) = %v, want %v", c.sup, c.minJudge, got, c.want)
 		}
 	}
 	// The base mesh's F: 30 far offers, 6 scoped far forwards, none of
@@ -244,11 +257,14 @@ func TestFirewallPrefixTwinScopedFar1897(t *testing.T) {
 	if h, ok := firewallVerdict(st.of("4242"), scopedFar1); ok || h.Scoped != 1 || h.Expect >= 10 {
 		t.Errorf("twin with scoped offers = %+v %v, want scoped 1, expect < 10, no badge", h, ok)
 	}
-	// No scoped offer from far at all: the twin's one credit makes the
-	// scoped share 1/1. minScopedFar 1 lets it through; the default 5 not.
+	// No scoped offer from far at all. The twin's credit came from no
+	// neighbour, so it says nothing about R2, which supplied every offer
+	// and passed R no scoped flood (N1: per neighbour). Under the share
+	// per repeater it made the share 1/1 and gave the badge at
+	// minScopedFar 1; now expect is 0 at any minScopedFar.
 	st = mesh(1, 0).run(t, scopedFar1)
-	if h, ok := firewallVerdict(st.of("4242"), scopedFar1); !ok || h.Scoped != 1 || h.ScopedOffered != 0 {
-		t.Fatalf("twin, no scoped offers, minScopedFar 1 = %+v %v: the case the default guards", h, ok)
+	if h, ok := firewallVerdict(st.of("4242"), scopedFar1); ok || h.Scoped != 1 || h.ScopedOffered != 0 || h.Expect != 0 {
+		t.Errorf("twin, no scoped offers, minScopedFar 1 = %+v %v, want scoped 1, expect 0, no badge", h, ok)
 	}
 	if h, ok := firewallVerdict(st.of("4242"), def); ok {
 		t.Errorf("twin, no scoped offers, default minScopedFar %d = %+v, want none", def.MinScopedFar, h)

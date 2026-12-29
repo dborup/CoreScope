@@ -1,7 +1,7 @@
 package main
 
 // #1817 — the Firewall pass's cost. TestFirewallPassBound1817 holds the
-// shape that does not depend on the machine: two walks, each path read
+// shape that does not depend on the machine: three walks, each path read
 // once per walk, and no allocation per observation (doubling the
 // observations does not add allocations). The benchmarks measure a pass
 // and the read-locked header copy on 2 million synthetic observations:
@@ -75,7 +75,7 @@ func fwSynthInput(nodes []nodeInfo, txs []firewallTx) firewallInput {
 		hides: func(pk, _ string) bool { _, ok := hidden[pk]; return ok }}
 }
 
-// Two walks, each reading every flood observation of the window once, and
+// Three walks, each reading every flood observation of the window once, and
 // no allocation per observation: twice the observations (same mesh,
 // same neighbours) cost no more allocations than a small constant.
 func TestFirewallPassBound1817(t *testing.T) {
@@ -91,8 +91,8 @@ func TestFirewallPassBound1817(t *testing.T) {
 			}
 		}
 	}
-	if st.passes != 2 || st.paths != 2*eligible || eligible != 4000*7 {
-		t.Fatalf("passes %d, paths %d, want 2 and 2 × %d (of %d)", st.passes, st.paths, eligible, 4000*7)
+	if st.passes != 3 || st.paths != 3*eligible || eligible != 4000*7 {
+		t.Fatalf("passes %d, paths %d, want 3 and 3 × %d (of %d)", st.passes, st.paths, eligible, 4000*7)
 	}
 	half := fwSynthInput(nodes, txs[:2000])
 	allocHalf := testing.AllocsPerRun(3, func() { buildFirewallStats(half) })

@@ -184,10 +184,11 @@ func TestFirewallParityWithScript1817(t *testing.T) {
 
 	// The script has no expectation gate (PR #1897 F1): the fixture's rules
 	// have no min_expect, so the comparison above runs with it off. With
-	// the default 10, only D keeps the badge. The planted filter F relays
-	// 6 of the 100 scoped floods its neighbours passed on from far, so of
-	// its 90 unscoped offers about 5.4 would have been seen: not a clear
-	// case. D: 383 × 48 / (48 + 52).
+	// the default 10, only D keeps the badge. Every offer here has one
+	// supplying neighbour (R2), so the share per neighbour (#1897 N1) is
+	// the same number. The planted filter F relays 6 of the 100 scoped
+	// floods R2 passed on from far, so of its 90 unscoped offers about 5.4
+	// would be expected: not a clear case. D: 383 × 48 / (48 + 52).
 	gated := rules
 	gated.MinExpect = defaultFirewallRules().MinExpect
 	for _, c := range []struct {
@@ -195,7 +196,11 @@ func TestFirewallParityWithScript1817(t *testing.T) {
 		expect float64
 		held   bool
 	}{{"f0f0", 90 * 6 / 100.0, false}, {"d0d0", 383 * 48 / 100.0, true}} {
-		h, ok := firewallVerdict(st.byPK[fwKey(c.prefix)], gated)
+		s := st.byPK[fwKey(c.prefix)]
+		if len(s.suppliers) != 1 || s.suppliers[0].pk != fwKey("a2a2") {
+			t.Errorf("%s suppliers = %+v, want R2 alone", c.prefix, s.suppliers)
+		}
+		h, ok := firewallVerdict(s, gated)
 		if ok != c.held || h.Expect < c.expect-1e-9 || h.Expect > c.expect+1e-9 {
 			t.Errorf("%s with the gate = %+v %v, want expect %v, held %v", c.prefix, h, ok, c.expect, c.held)
 		}

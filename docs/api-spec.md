@@ -4200,10 +4200,12 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   (at least `minScopedFar`) scoped floods passed on from that far.
   `noUnscoped`: no unscoped flood seen passing on, though `offered` (at
   least `minOffered`), and `scoped` (at least `minScoped`) scoped floods
-  passed on. Both: expect = offered × scoped / (scoped + scoped offers) is
-  at least `minExpect`, where scoped offers are the scoped floods
-  neighbours passed on that it was not seen with, at the same hops
-  (expect is not in the answer). Placed repeaters only (its kommune is
+  passed on. Both: expect is at least `minExpect`. expect sums, over the
+  neighbours that supplied the unscoped offers (an offer several passed on
+  is split evenly), each one's part times the share of its own scoped
+  floods from that far that the repeater was seen taking from it, out of
+  those plus the ones it was not seen with. A neighbour with fewer than
+  `minScopedFar` such floods adds nothing (expect is not in the answer). Placed repeaters only (its kommune is
   the area). Observed behaviour, not settings.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link
   `#/analytics?tab=dagi-areas&<param>=<code>`.
