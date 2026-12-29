@@ -832,7 +832,7 @@ async function run() {
     // #1173: #liveDot was replaced by the brand-logo packet-pulse animation.
     // WS connectivity is now reflected by the .logo-disconnected class on the
     // SVG (added on close, removed on open). Verify the Logo state machine and
-    // the WS infra exist; actual connection is best-effort.
+    // the WS infra exist, then the connection.
     const logoExists = await page.$('.brand-logo');
     assert(logoExists, 'Brand logo (.brand-logo) not found — needed for WS state surface');
     // Verify WS infrastructure exists (onWS/offWS globals from app.js)
@@ -846,17 +846,16 @@ async function run() {
       return !!(window.__corescopeLogo && typeof window.__corescopeLogo.setConnected === 'function');
     });
     assert(hasLogoSeam, 'Logo state seam (window.__corescopeLogo.setConnected) should be available');
-    // Best-effort: if WS connects within 5s, verify the .logo-disconnected
-    // class is absent. Don't fail otherwise — CI may not have a live MQTT
-    // feed. Infra-existence assertions above are the contract.
-    try {
-      await page.waitForFunction(() => {
-        const lg = document.querySelector('.brand-logo');
-        return lg && !lg.classList.contains('logo-disconnected');
-      }, { timeout: 5000 });
-    } catch (_) {
-      // WS may not connect against remote — Logo seam existence is sufficient
-    }
+    // #1906: the connection itself. The server takes the socket without any
+    // MQTT feed, so there is no reason to let a page without one pass.
+    await until(page, () => !!ws && ws.readyState === WebSocket.OPEN);
+    const logo = () => page.evaluate(() => ({ state: ws && ws.readyState, off: document.querySelector('.brand-logo').classList.contains('logo-disconnected') }));
+    const up = await logo();
+    assert(up.state === 1 && !up.off, 'the socket should be open and the logo in its connected state: ' + JSON.stringify(up));
+    await page.evaluate(() => ws.close());
+    await page.waitForSelector('.brand-logo.logo-disconnected', { state: 'attached', timeout: 5000 });
+    // It comes back by itself.
+    await page.waitForFunction(() => !!ws && ws.readyState === WebSocket.OPEN && !document.querySelector('.brand-logo').classList.contains('logo-disconnected'), null, { timeout: 15000 });
   });
 
   // --- Group: Map page (tests 3, 9, 10, 13, 16) ---
@@ -1668,6 +1667,7 @@ async function run() {
   // Test: Live page WebSocket connects
   await test('Live page WebSocket connects', async () => {
     // #1906: this looked for the beacon twice and never at a socket.
+    await page.goto(BASE + '/#/live');
     const opened = page.waitForEvent('websocket', { timeout: 15000 });
     await page.reload({ waitUntil: 'load' });
     const ws = await opened;
@@ -3063,32 +3063,18 @@ async function run() {
     await clickChild(1);
     const url2 = page.url();
 
-    // URL should contain ?obs= with a real observation id
-    assert(url1.includes('obs=') || url2.includes('obs='), `URL should contain obs= parameter, got: ${url1}`);
-
-    // The two children should show different detail pane content (different observers)
-    // At minimum, the URL obs= values should differ
-    if (url1.includes('obs=') && url2.includes('obs=')) {
-      const obs1 = new URL(url1).hash.match(/obs=(\d+)/)?.[1];
-      const obs2 = new URL(url2).hash.match(/obs=(\d+)/)?.[1];
-      if (obs1 && obs2) {
-        assert(obs1 !== obs2, `Two children should have different obs ids, both got obs=${obs1}`);
-      }
-    }
-
-    // Verify obs id is NOT the aggregate packet id (the bug from #866)
-    const obsMatch = url2.match(/obs=(\d+)/);
-    if (obsMatch) {
-      const detailJson = await detailResp.json().catch(() => null);
-      if (detailJson?.packet?.id) {
-        const aggId = String(detailJson.packet.id);
-        // At least one child obs id should differ from the aggregate packet id
-        const obs1 = url1.match(/obs=(\d+)/)?.[1];
-        const obs2 = url2.match(/obs=(\d+)/)?.[1];
-        const allSameAsAgg = obs1 === aggId && obs2 === aggId;
-        assert(!allSameAsAgg, `Child obs ids should not all equal aggregate packet.id (${aggId})`);
-      }
-    }
+    // #1906: each click must name the child clicked in the URL. These checks
+    // were skipped when obs= was missing from one of the two.
+    const obsOf = (url) => new URLSearchParams(new URL(url).hash.split('?')[1] || '').get('obs');
+    const ids = [await childRows.nth(0).getAttribute('data-value'), await childRows.nth(1).getAttribute('data-value')];
+    assert(/^\d+$/.test(ids[0]) && /^\d+$/.test(ids[1]) && ids[0] !== ids[1], `two child rows with ids of their own expected, got ${ids}`);
+    assert(obsOf(url1) === ids[0], `the URL should name child ${ids[0]}, got: ${url1}`);
+    assert(obsOf(url2) === ids[1], `the URL should name child ${ids[1]}, got: ${url2}`);
+    // The ids are the observations' own, not the group's packet id (the bug
+    // from #866; that id is 0 for a packet read from the database, which is
+    // why the old comparison never ran).
+    const own = (await detailResp.json()).observations.map((o) => String(o.id));
+    assert(ids.every((id) => own.includes(id)), `child ids ${ids} are not among the packet's observations ${own}`);
   });
 
   // Test: per-observation raw_hex — hex pane updates when switching observations (#881)
