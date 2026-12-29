@@ -186,6 +186,11 @@
   border-radius: 50%;
 }
 .wire-pulse[data-state="live"]::before { border-color: var(--wire-green); background: var(--wire-green); }
+/* Forced colours paint every background as Canvas: keep the disc filled,
+   so live still differs from the ring by shape. */
+@media (forced-colors: active) {
+  .wire-pulse[data-state="live"]::before { forced-color-adjust: none; background: CanvasText; border-color: CanvasText; }
+}
 .wire-pulse-short,
 .wire-pulse-spoken { display: none; }
 

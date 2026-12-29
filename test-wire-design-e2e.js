@@ -387,7 +387,30 @@ async function socketDownAtStart(browser, viewport, scheme) {
   }
 }
 
-// 4. A customized theme (the customizer's own saved overrides): the page
+// 4. Forced colours paint backgrounds as Canvas: the live dot stays a
+// filled disc, so it still differs from the ring by shape.
+async function forcedColours(browser, scheme) {
+  const { context, page } = await open(browser, { width: 1280, height: 800 }, scheme);
+  try {
+    await page.emulateMedia({ forcedColors: 'active' });
+    await arrive(page);
+    const disc = () => page.evaluate(() => {
+      const cs = getComputedStyle(document.querySelector('.wire-pulse'), '::before');
+      return { state: document.querySelector('.wire-pulse').dataset.state, fill: cs.backgroundColor, edge: cs.borderTopColor };
+    });
+    await check('forced colours ' + scheme + ': live is a filled disc, paused a ring', async () => {
+      await page.waitForFunction(() => document.querySelector('.wire-pulse').dataset.state === 'live');
+      const live = await disc();
+      assert.equal(live.fill, live.edge, 'live: ' + JSON.stringify(live));
+      await page.locator('.wire-pause').click();
+      const paused = await disc();
+      // The ring's inside is Canvas or transparent, never the edge colour.
+      assert(paused.state === 'paused' && paused.edge !== paused.fill, 'paused: ' + JSON.stringify(paused));
+    });
+  } finally { await context.close(); }
+}
+
+// 5. A customized theme (the customizer's own saved overrides): the page
 // follows the site's variables.
 async function customTheme(browser) {
   const { context, page } = await open(browser, { width: 1280, height: 800 }, 'light');
@@ -409,7 +432,7 @@ async function customTheme(browser) {
   } finally { await context.close(); }
 }
 
-// 5. Wall display at 1920x1080 keeps the terminal look exactly: the
+// 6. Wall display at 1920x1080 keeps the terminal look exactly: the
 // computed styles of the page before #1908, in both themes (the pixel
 // comparison of screenshots is in the PR). Machine-independent values only.
 const WALL_PROPS = ['color', 'backgroundColor', 'colorScheme', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
@@ -484,6 +507,9 @@ async function wall(browser) {
     for (const scheme of ['light', 'dark']) {
       await socketDownAtStart(browser, { width: 375, height: 560 }, scheme);
       await socketDownAtStart(browser, { width: 1280, height: 800 }, scheme);
+    }
+    for (const scheme of ['light', 'dark']) {
+      await forcedColours(browser, scheme);
     }
     await customTheme(browser);
     if (failures.length) throw new Error(failures.length + ' checks failed:\n' + failures.join('\n'));
