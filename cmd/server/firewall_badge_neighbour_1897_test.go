@@ -128,3 +128,25 @@ func TestFirewallSupplierSum1897(t *testing.T) {
 		t.Fatal("no repeater with suppliers: the case is empty")
 	}
 }
+
+// N5: a scoped flood a neighbour passed on in a packet with an ambiguous
+// hop that could be R is set aside: no scoped offer (offS) and not left
+// by that neighbour. Only the 8 without one count.
+func TestFirewallAmbiguousScopedOffer1897(t *testing.T) {
+	m := &fwMesh{nodes: []nodeInfo{fwNode("a0a0", "repeater"), fwNode("a1a1", "repeater"), fwNode("a2a2", "repeater"),
+		fwNode("d0d0aa", "repeater"), fwNode("d0d0bb", "repeater")}}
+	m.spread([]string{"a0a000", "a1a100", "a2a200", "d0d0aa"}, 24, fwOpt{cls: 'S', ptype: 5}) // R heard R2, every hour
+	m.spread([]string{"a0a0", "a1a1", "a2a2"}, 12, fwOpt{cls: 'U', ptype: 5})                 // far unscoped offers
+	m.spread([]string{"a0a0", "a1a1", "a2a2", "d0d0"}, 20, fwOpt{cls: 'S', ptype: 5})         // could be R
+	m.spread([]string{"a0a0", "a1a1", "a2a2"}, 8, fwOpt{cls: 'S', ptype: 5})                  // left by R2
+	s := m.run(t, fwRules()).of("d0d0aa")
+	if got := s.offS.sumFrom(0); got != 8 {
+		t.Errorf("scoped offers = %d, want 8 (the 20 with an ambiguous hop set aside)", got)
+	}
+	if got := s.ambSMax.sumFrom(0); got != 20 {
+		t.Errorf("possible scoped forwards = %d, want 20", got)
+	}
+	if len(s.suppliers) != 1 || s.suppliers[0].taken != 24 || s.suppliers[0].left != 8 || s.suppliers[0].offered != 12 {
+		t.Errorf("suppliers = %+v, want R2: offered 12, taken 24, left 8", s.suppliers)
+	}
+}
