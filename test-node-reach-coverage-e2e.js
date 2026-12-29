@@ -54,7 +54,7 @@ async function openReach(browser, base, key, query) {
 
 // The fill colours of the hexes on the map: the only polygons with a fill of
 // a coverage variable. One drawn outside the visible map does not count.
-const hexesInPage = () => {
+const hexesInPage = (anywhere) => {
   const css = getComputedStyle(document.documentElement);
   const name = {};
   ['strong', 'mid', 'weak', 'grey'].forEach((k) => { name[css.getPropertyValue('--nq-cov-' + k).trim()] = k; });
@@ -63,9 +63,11 @@ const hexesInPage = () => {
     const r = p.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
     return r.width > 0 && x > map.left && x < map.right && y > map.top && y < map.bottom;
   };
-  return [...document.querySelectorAll('#nqMap path.leaflet-interactive')].filter(visible).map((p) => name[p.getAttribute('fill')]).filter(Boolean).sort();
+  return [...document.querySelectorAll('#nqMap path.leaflet-interactive')].filter((p) => anywhere || visible(p)).map((p) => name[p.getAttribute('fill')]).filter(Boolean).sort();
 };
 const hexes = (page) => page.evaluate(hexesInPage);
+// Also those outside the visible map or without a size: for "there are none".
+const allHexes = (page) => page.evaluate(hexesInPage, true);
 // Waits for the first hexes: the node's own marker is on the map before them.
 async function drawnHexes(page) {
   await page.waitForFunction(`(${hexesInPage})().length > 0`, null, { timeout: 15000 });
@@ -108,7 +110,7 @@ async function run() {
       try {
         assert.equal(await page.isChecked('#nqCoverage'), false);
         assert.equal(await page.isVisible('#nqCovLegend'), false);
-        assert.deepEqual(await hexes(page), []);
+        assert.deepEqual(await allHexes(page), []);
         assert.equal(seen.coverage.length, 0, 'coverage was asked for before the toggle');
         await page.check('#nqCoverage');
         await page.waitForFunction(() => document.querySelector('#nqCovLegend').offsetParent !== null);
@@ -119,7 +121,7 @@ async function run() {
         await page.uncheck('#nqCoverage');
         await page.waitForFunction(() => document.querySelector('#nqCovLegend').offsetParent === null);
         await page.waitForFunction(() => !/coverage=1/.test(location.hash));
-        assert.deepEqual(await hexes(page), [], 'hexes left on the map after the toggle');
+        assert.deepEqual(await allHexes(page), [], 'hexes left on the map after the toggle');
         assert.deepEqual(seen.errors, []);
       } finally { await ctx.close(); }
     });
