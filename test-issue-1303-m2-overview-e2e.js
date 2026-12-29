@@ -128,7 +128,7 @@ async function newCtx(browser, o) {
     apply();
     document.addEventListener('DOMContentLoaded', apply);
   }, [o.theme || 'light', o.local || null]);
-  const rec = { summary: [], health: 0, observers: 0, skew: 0, stats: 0, other: [], summaryStatus: [] };
+  const rec = { summary: [], answers: [], health: 0, observers: 0, skew: 0, stats: 0, other: [], summaryStatus: [] };
   ctx.on('response', (res) => { if (pathOf(res.url()) === '/api/my-mesh/summary') rec.summaryStatus.push(res.status()); });
   const json = (r, body, status) => r.fulfill({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
   const byKey = o.entries || SIX;
@@ -145,7 +145,17 @@ async function newCtx(browser, o) {
       }
       return json(r, body);
     }
-    if (p === '/api/my-mesh/summary') rec.summary.push(postedKeys(req));
+    if (p === '/api/my-mesh/summary') {
+      rec.summary.push(postedKeys(req));
+      // #1942: keep the real answers (as served) so a step can compare them.
+      if (o.recordAnswers) {
+        const res = await r.fetch();
+        const body = await res.json();
+        if (o.mutateAnswer) o.mutateAnswer(body, rec.summary.length);
+        rec.answers.push(JSON.parse(JSON.stringify(body)));
+        return r.fulfill({ response: res, body: JSON.stringify(body) });
+      }
+    }
     else if (/^\/api\/nodes\/[^/]+\/health$/.test(p)) rec.health++;
     else if (p === '/api/observers/clock-skew') rec.skew++;
     else if (p === '/api/observers') { rec.observers++; if (!o.realSummary) return json(r, { observers: [OBSERVER] }); }
@@ -301,57 +311,117 @@ async function main() {
       });
     }
 
-    for (const real of [false, true]) {
-      await step('keyed re-render' + (real ? ' (real server, review F1)' : '') + ': adding a node touches only the new card', async () => {
-        let local = [1, 3, 4, 5].map(K), added = K(2), addedName = 'Club room';
-        if (real) {
-          const res = await fetch(BASE + '/api/nodes?limit=5');
-          const keys = (await res.json()).nodes.map((n) => n.public_key);
-          local = keys.slice(0, 4); added = keys[4]; addedName = 'Fifth';
-        }
-        const { ctx, rec } = await newCtx(browser, { local, realSummary: real });
-        // A fixed client clock in both runs (review R1): a ticking "… ago" text
-        // legitimately rebuilds its card, and that is not what this step tests.
-        const { page, errors } = await newPage(ctx, { fixedClock: true });
-        await openHome(page);
-        await page.waitForFunction((n) => document.querySelectorAll('.my-node-card').length === n, local.length);
-        await page.waitForFunction(() => !document.querySelector('[data-mnc-score-slot][aria-busy]'), null, { timeout: 15000 });
-        await page.waitForTimeout(300);
-        await page.evaluate(() => {
-          window.__muts = [];
-          const grid = document.getElementById('myNodesGrid');
-          window.__before = Array.from(grid.querySelectorAll('.my-node-card'));
-          new MutationObserver((ms) => ms.forEach((m) => window.__muts.push(m))).observe(grid, { childList: true, subtree: true, attributes: true, characterData: true });
+    // Review #1942: the step compares the TWO summary answers it saw. A key
+    // whose data (the server-clock bounds aside) is equal in both keeps its
+    // element and is not touched; a key whose data changed is the only one
+    // replaced; the added key is the only card added. The server recomputes
+    // activity in the background, so which keys change is read from the
+    // answers, not assumed. mode 'mutated' also changes one field of one
+    // old node's second answer, so a replaced card is always exercised.
+    const CLOCK = { windowStart: 1, windowEnd: 1, start: 1, end: 1, generatedAt: 1 };
+    const stableOf = (e) => JSON.stringify([e, e && e.activity24h ? Math.floor(Date.parse(e.activity24h.windowEnd) / 3600e3) : null], (k, v) => (CLOCK[k] ? undefined : v));
+    async function keyedRerender(mode, patchSource) {
+      const real = mode !== 'stub';
+      let local = [1, 3, 4, 5].map(K), added = K(2), addedName = 'Club room';
+      if (real) {
+        const res = await fetch(BASE + '/api/nodes?limit=5');
+        const keys = (await res.json()).nodes.map((n) => n.public_key);
+        local = keys.slice(0, 4); added = keys[4]; addedName = 'Fifth';
+      }
+      const mutated = mode === 'mutated' ? local[1] : null;
+      const { ctx, rec } = await newCtx(browser, { local, realSummary: real, recordAnswers: real,
+        mutateAnswer: mutated ? (body, n) => { if (n === 2) body.nodes.find((e) => e.key === mutated).stats.totalPackets += 1; } : null });
+      if (patchSource) {
+        await ctx.route((u) => /\/my-mesh-overview\.js$/.test(pathOf(u)), async (r) => {
+          const res = await r.fetch();
+          const src = await res.text();
+          const out = patchSource(src);
+          assert(out !== src, 'the patch changed my-mesh-overview.js (the cardOf line moved?)');
+          return r.fulfill({ response: res, body: out });
         });
-        await page.evaluate(([k, n]) => MyNodes.add(k, n), [added, addedName]);
-        await page.waitForSelector('.my-node-card[data-key="' + added + '"]', { timeout: 15000 });
-        await page.waitForTimeout(500);
-        const r = await page.evaluate((k) => {
-          const grid = document.getElementById('myNodesGrid');
-          const now = Array.from(grid.querySelectorAll('.my-node-card'));
-          const fresh = now.find((c) => c.dataset.key === k);
-          const old = window.__before;
-          return {
-            sameNodes: old.every((c) => c.isConnected),
-            touchedOld: window.__muts.filter((m) => old.some((c) => c.contains(m.target) || c === m.target)).length,
-            added: window.__muts.reduce((n, m) => n + Array.from(m.addedNodes).filter((x) => x.nodeType === 1).length, 0),
-            removed: window.__muts.reduce((n, m) => n + m.removedNodes.length, 0),
-            addedIsFresh: window.__muts.every((m) => Array.from(m.addedNodes).every((x) => x === fresh || fresh.contains(x))),
-            oldOrder: old.map((c) => c.dataset.key),
-            order: now.map((c) => c.dataset.key),
-          };
-        }, added);
-        eq({ sameNodes: r.sameNodes, touchedOld: r.touchedOld, removed: r.removed, addedIsFresh: r.addedIsFresh },
-          { sameNodes: true, touchedOld: 0, removed: 0, addedIsFresh: true }, 'mutations');
-        // The new card, and (real server) its own "Full names" reveal at most.
-        assert(r.added >= 1, 'the new card was added');
-        eq(r.order.filter((k) => k !== added), r.oldOrder, 'adding a card leaves the existing attention order intact');
-        eq(r.order.slice().sort(), local.concat([added]).sort(), 'exactly the intended keys are drawn');
-        eq(rec.summary.length, 2, 'the changed key set asked once more');
-        eq(rec.health, 0);
-        eq(errors, [], 'page errors');
-        await ctx.close();
+      }
+      // A fixed client clock in both runs (review R1): a ticking "… ago" text
+      // legitimately rebuilds its card, and that is not what this step tests.
+      const { page, errors } = await newPage(ctx, { fixedClock: true });
+      await openHome(page);
+      await page.waitForFunction((n) => document.querySelectorAll('.my-node-card').length === n, local.length);
+      await page.waitForFunction(() => !document.querySelector('[data-mnc-score-slot][aria-busy]'), null, { timeout: 15000 });
+      await page.waitForTimeout(300);
+      await page.evaluate(() => {
+        window.__muts = [];
+        const grid = document.getElementById('myNodesGrid');
+        window.__before = Array.from(grid.querySelectorAll('.my-node-card'));
+        new MutationObserver((ms) => ms.forEach((m) => window.__muts.push(m))).observe(grid, { childList: true, subtree: true, attributes: true, characterData: true });
       });
+      await page.evaluate(([k, n]) => MyNodes.add(k, n), [added, addedName]);
+      await page.waitForSelector('.my-node-card[data-key="' + added + '"]', { timeout: 15000 });
+      await page.waitForTimeout(500);
+      // Which old keys changed between the two answers (stub: none).
+      let changed = [];
+      if (real) {
+        eq(rec.answers.length, 2, 'two summary answers');
+        const was = new Map(rec.answers[0].nodes.map((e) => [e.key, stableOf(e)]));
+        const now = new Map(rec.answers[1].nodes.map((e) => [e.key, stableOf(e)]));
+        changed = local.filter((k) => was.get(k) !== now.get(k));
+        if (mutated) assert(changed.includes(mutated), 'the mutated key counts as changed');
+      }
+      const r = await page.evaluate(([k, changedKeys]) => {
+        const grid = document.getElementById('myNodesGrid');
+        const now = Array.from(grid.querySelectorAll('.my-node-card'));
+        const nowBy = new Map(now.map((c) => [c.dataset.key, c]));
+        const old = window.__before;
+        const oldBy = new Map(old.map((c) => [c.dataset.key, c]));
+        const unchanged = old.filter((c) => !changedKeys.includes(c.dataset.key));
+        const fresh = new Set([nowBy.get(k)].concat(changedKeys.map((x) => nowBy.get(x))));
+        const inFresh = (x) => Array.from(fresh).some((f) => f && (x === f || f.contains(x)));
+        const added = window.__muts.reduce((a, m) => a.concat(Array.from(m.addedNodes).filter((x) => x.nodeType === 1 && x.classList.contains('my-node-card'))), []);
+        const removed = window.__muts.reduce((a, m) => a.concat(Array.from(m.removedNodes).filter((x) => x.nodeType === 1 && x.classList.contains('my-node-card'))), []);
+        return {
+          unchangedSame: unchanged.every((c) => c.isConnected && nowBy.get(c.dataset.key) === c),
+          touchedUnchanged: window.__muts.filter((m) => unchanged.some((c) => c.contains(m.target) || c === m.target)).length,
+          replaced: old.filter((c) => nowBy.get(c.dataset.key) !== c).map((c) => c.dataset.key).sort(),
+          removedCards: removed.map((c) => c.dataset.key).sort(),
+          addedCards: added.map((c) => c.dataset.key).sort(),
+          addedIsFresh: window.__muts.every((m) => Array.from(m.addedNodes).every(inFresh)),
+          newKeys: now.map((c) => c.dataset.key).filter((x) => !oldBy.has(x)),
+          oldOrder: old.map((c) => c.dataset.key),
+          order: now.map((c) => c.dataset.key),
+        };
+      }, [added, changed]);
+      eq({ unchangedSame: r.unchangedSame, touchedUnchanged: r.touchedUnchanged, replaced: r.replaced, removedCards: r.removedCards, addedIsFresh: r.addedIsFresh },
+        { unchangedSame: true, touchedUnchanged: 0, replaced: changed.slice().sort(), removedCards: changed.slice().sort(), addedIsFresh: true }, 'mutations (changed: ' + changed.map((k) => k.slice(0, 8)).join(',') + ')');
+      // The new card is the only card added besides the replaced ones.
+      eq(r.addedCards, changed.concat([added]).sort(), 'cards added: the new one and the replaced ones');
+      eq(r.newKeys, [added], 'the new card is the only new key');
+      eq(r.order.filter((k) => k !== added), r.oldOrder, 'adding a card leaves the existing attention order intact');
+      eq(r.order.slice().sort(), local.concat([added]).sort(), 'exactly the intended keys are drawn');
+      eq(rec.summary.length, 2, 'the changed key set asked once more');
+      eq(rec.health, 0);
+      eq(errors, [], 'page errors');
+      await ctx.close();
+      return changed;
+    }
+    const REUSE = 'if (have && have.sig === c.sig) return have.el;';
+    for (const mode of ['stub', 'real', 'mutated']) {
+      await step('keyed re-render' + (mode === 'stub' ? '' : mode === 'real' ? ' (real server, review F1)' : ' (real server, one old node\'s data changed, #1942)') + ': only the new card is added, only changed data is replaced', async () => {
+        const changed = await keyedRerender(mode);
+        if (mode !== 'stub') console.log('    keys whose data changed between the two answers: ' + changed.length);
+      });
+    }
+    // #1942 negative tests: a cardOf() that is wrong in either direction is red.
+    const NEGATIVES = [
+      ['always rebuilds', (src) => src.replace(REUSE, 'if (false) return have.el;'), ['stub', 'mutated']],
+      ['never rebuilds on changed data', (src) => src.replace(REUSE, 'if (have) return have.el;'), ['mutated']],
+    ];
+    for (const [name, patch, modes] of NEGATIVES) {
+      for (const mode of modes) {
+        await step('keyed re-render is red for a cardOf() that ' + name + ' (' + mode + ')', async () => {
+          let red = null;
+          try { await keyedRerender(mode, patch); } catch (e) { red = e; }
+          assert(red, 'the step passed with a cardOf() that ' + name);
+          assert(!/patch changed my-mesh-overview/.test(red.message), 'the patch did not apply: ' + red.message);
+        });
+      }
     }
 
     await step('review F2a: 201 local keys send 200 (no 413); only the 201st card fails, and the strip says so', async () => {
