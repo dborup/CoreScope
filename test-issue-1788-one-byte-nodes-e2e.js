@@ -71,9 +71,26 @@ async function newPage(browser, ctxOpts, theme) {
   return { ctx, page, errors };
 }
 
+// #1871: every page load sends one theme-refresh about 300 ms after load,
+// and Analytics draws the open tab again on it: innerHTML first, and the
+// tables go into their .analytics-table-scroll wrappers in the next
+// animation frame. A read made by a task between the two sees the tables
+// unwrapped (the Multi-Byte Hash Adopters table 480 px wide at 375 px: page
+// scrollWidth 480), a state no frame shows: the wrapping runs before that
+// frame is painted (0 of ~120 painted frames per case too wide). So these
+// reads are made where a frame is painted: in a ResizeObserver callback,
+// which runs after the frame's animation-frame callbacks and layout, before
+// paint. Shared by tableFit and paintedWidth.
+const IN_PAINT = `(fn) => new Promise((resolve, reject) => {
+  requestAnimationFrame(() => {
+    const ro = new ResizeObserver(() => { ro.disconnect(); try { resolve(fn()); } catch (e) { reject(e); } });
+    ro.observe(document.body);
+  });
+})`;
+
 // Where the table's columns lie relative to its scroll wrapper.
 function tableFit(page) {
-  return page.evaluate((sel) => {
+  return page.evaluate(([sel, inPaint]) => (0, eval)(inPaint)(() => {
     const wrap = document.querySelector(sel + ' .analytics-table-scroll');
     const w = wrap.getBoundingClientRect();
     const inside = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= w.left - 0.5 && r.right <= w.right + 0.5; };
@@ -96,7 +113,54 @@ function tableFit(page) {
       roleCellText: first.querySelector('td.one-byte-role-col').textContent,
       firstName: first.querySelector('td.one-byte-name strong').textContent,
     };
-  }, SEL);
+  }), [SEL, IN_PAINT]);
+}
+
+// The page's width as painted, once it has been the same for 5 frames in a
+// row (at least 150 ms), with what the step also measures from that frame.
+// When the page is wider than the viewport, widest names the element that
+// reaches furthest right with no clipping ancestor between it and <body>,
+// fixed elements left out.
+function paintedWidth(page, width) {
+  return page.evaluate(([sel, w, inPaint]) => new Promise((resolve) => {
+    const t0 = performance.now();
+    let last = -1, same = 0;
+    const name = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\s+/).join('.') : '');
+    // Fixed elements (the bottom nav) follow a widened page; they are not its cause.
+    const skip = (e) => {
+      if (getComputedStyle(e).position === 'fixed') return true;
+      for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) {
+        const cs = getComputedStyle(p);
+        if (cs.overflowX !== 'visible' || cs.position === 'fixed') return true;
+      }
+      return false;
+    };
+    const widest = () => {
+      let best = null;
+      document.querySelectorAll('body *').forEach((e) => {
+        const r = e.getBoundingClientRect();
+        if (r.right > w + 1 && (!best || r.right > best.right) && !skip(e)) best = { el: name(e), in: e.parentElement ? name(e.parentElement) : '', right: Math.round(r.right), width: Math.round(r.width) };
+      });
+      return best;
+    };
+    const read = () => {
+      const sw = document.documentElement.scrollWidth;
+      return {
+        sw,
+        card: document.querySelector(sel).getBoundingClientRect().right,
+        heights: Array.from(document.querySelectorAll(sel + ' [data-ob-filter], ' + sel + ' .one-byte-show-all')).map((b) => b.getBoundingClientRect().height),
+        widest: sw > w + 1 ? widest() : null,
+      };
+    };
+    const frame = () => (0, eval)(inPaint)(read).then((m) => {
+      same = m.sw === last ? same + 1 : 0;
+      last = m.sw;
+      const ms = performance.now() - t0;
+      if ((same >= 4 && ms >= 150) || ms > 5000) resolve(Object.assign(m, { settled: same >= 4, ms: Math.round(ms) }));
+      else frame();
+    });
+    frame();
+  }), [SEL, width, IN_PAINT]);
 }
 
 async function assertPhoneFit(page, label) {
@@ -214,12 +278,9 @@ async function checkView(browser, api, label, ctxOpts, theme) {
       // After a filter click's redraw, not only after the first render.
       await press(SEL + ' [data-ob-filter="all"]');
       await page.waitForSelector(SEL + ' .one-byte-show-all');
-      const m = await page.evaluate((sel) => ({
-        sw: document.documentElement.scrollWidth,
-        card: document.querySelector(sel).getBoundingClientRect().right,
-        heights: Array.from(document.querySelectorAll(sel + ' [data-ob-filter], ' + sel + ' .one-byte-show-all')).map((b) => b.getBoundingClientRect().height),
-      }), SEL);
-      assert.ok(m.sw <= width + 1, 'page scrollWidth ' + m.sw + ' > ' + width);
+      const m = await paintedWidth(page, width);
+      assert.ok(m.settled, 'the page width did not settle in ' + m.ms + ' ms: last ' + m.sw + ', widest ' + JSON.stringify(m.widest));
+      assert.ok(m.sw <= width + 1, 'page scrollWidth ' + m.sw + ' > ' + width + ', widest ' + JSON.stringify(m.widest));
       assert.ok(m.card <= width + 1, 'card right edge ' + m.card + ' > ' + width);
       if (touch) assert.ok(m.heights.every((h) => h >= 48), 'button heights ' + JSON.stringify(m.heights));
       if (width <= 640) await assertPhoneFit(page, 'after a filter redraw');
