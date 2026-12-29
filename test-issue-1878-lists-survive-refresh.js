@@ -182,9 +182,11 @@ const range = (n) => Array.from({ length: n }, (_, i) => i);
     ctx.document.activeElement = header;
     k = JSON.parse(JSON.stringify(keepOf(root, ['b'], '[data-x-toggle]')));
     assert.deepStrictEqual(k.b.focus, { attrs: { 'data-sort-col': 'total' } });
+    // A Wardriving Session by its sender and start, not its end, which an
+    // ongoing session moves on at each refresh.
     ctx.document.activeElement = sender;
     k = JSON.parse(JSON.stringify(keepOf(root, ['c'], '[data-x-toggle]')));
-    assert.deepStrictEqual(k.c.focus, { attrs: { 'data-wd-sender': 'Alice', 'data-wd-since': 'S', 'data-wd-until': 'U' } });
+    assert.deepStrictEqual(k.c.focus, { attrs: { 'data-wd-sender': 'Alice', 'data-wd-since': 'S' } });
   });
 
   await testAsync('#1878 topNListKeep: null on another tab (none of the lists on the page)', async () => {

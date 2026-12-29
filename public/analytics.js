@@ -2454,7 +2454,10 @@
   // aria-sort, Areas) and the control in it that had the keyboard focus.
   // Null when none of the lists is on the page. Leaving the tab, another
   // window or another filter draw the tab without it: folded, as before.
-  var KEPT_FOCUS_ATTRS = ['data-sort-col', 'data-wd-sender', 'data-wd-since', 'data-wd-until'];
+  // A Wardriving Session is found again by its sender and start: an ongoing
+  // session's end (data-wd-until) moves on with each refresh, its start
+  // does not, and two sessions of one sender start at different times.
+  var KEPT_FOCUS_ATTRS = ['data-sort-col', 'data-wd-sender', 'data-wd-since'];
   function topNListKeep(root, ids, toggleSel) {
     var active = document.activeElement;
     var keep = null;
@@ -8707,7 +8710,8 @@ ${placeCard}`;
     }
 
     // #1878: an open drill-down (one still loading too) is moved as it is
-    // under the same sender's row of the redrawn list, so a redraw sends no
+    // under the same sender's row of the redrawn list (in Sessions, the
+    // session with the same start, KEPT_FOCUS_ATTRS), so a redraw sends no
     // request for it; it goes when the new list has no such row.
     function openDrilldowns() {
       var open = [];

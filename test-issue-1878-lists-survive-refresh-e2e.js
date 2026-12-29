@@ -25,7 +25,10 @@
  *   2. Wardriving: a sender row past the first 10 (drawn by "Show all")
  *      opens its drill-down; the open list and the drill-down survive the
  *      60 s refresh and theme-refresh with no new sender-messages request,
- *      with the focus and the scroll; another window starts folded;
+ *      with the focus and the scroll; an ongoing session's drill-down and
+ *      focus survive the 60 s refresh that moves its end, and of a
+ *      sender's two sessions the one that was open stays open; another
+ *      window starts folded;
  *   3. Areas: the sort chosen by a header and the open list survive the
  *      60 s refresh and theme-refresh, with the new row, the focus on the
  *      header and the scroll, no placeholder; another time window starts
@@ -60,16 +63,31 @@ async function step(name, fn) {
 const range = (n) => Array.from({ length: n }, (_, i) => i);
 const iso = (minsAgo) => new Date(Date.now() - minsAgo * 60000).toISOString();
 
+// A session's times as the server writes them (RFC 3339, whole seconds),
+// minutes before the suite started: they stay the same from one answer to
+// the next, as a session's start does on the server (db.go).
+const T0 = Date.now();
+const at = (mins) => new Date(T0 - mins * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+// Driver 00's two sessions, most recent first: the ongoing one, whose end
+// moves on by a minute with each answer (answer: its count), and an
+// earlier one.
+const D00_NOW = at(30), D00_EARLIER = at(55);
+function sessions(n, answer) {
+  const row = (sender, startTime, endTime) => ({ sender, startTime, endTime,
+    durationMinutes: 10, messageCount: 3, entryPointCount: 1, observerCount: 1, airtimeMs: 100 });
+  return [row('Driver 00', D00_NOW, at(20 - answer)), row('Driver 00', D00_EARLIER, at(50))]
+    .concat(range(n).slice(1).map((i) => row('Driver ' + String(i).padStart(2, '0'), at(60 + i), at(58 + i))));
+}
+
 // /api/analytics/wardriving in the server's shape (route_wardriving.go),
-// n senders and n sessions.
-function wardriving(n, win) {
+// n senders and n + 1 sessions.
+function wardriving(n, win, answer) {
   return {
     window: win, channel: '#wardriving', totalMessages: 10 * n,
     timeSeries: [{ t: iso(60), count: 5 }, { t: iso(0), count: 5 }],
     topSenders: range(n).map((i) => ({ sender: 'Driver ' + String(i).padStart(2, '0'), count: 100 - i })),
     entryPoints: [], observers: [], signalTimeSeries: [],
-    sessions: range(n).map((i) => ({ sender: 'Driver ' + String(i).padStart(2, '0'), startTime: iso(30 + i), endTime: iso(20 + i),
-      durationMinutes: 10, messageCount: 3, entryPointCount: 1, observerCount: 1, airtimeMs: 100 })),
+    sessions: sessions(n, answer || 0),
     gpsShares: [],
     discovery: { requests: 0, answers: 0, timeSeries: [], observers: [], observerCount: 0, repeaters: [], repeaterCount: 0,
       unnamedAnswers: 0, fixedStationsChecked: true, fixedStations: [], fixedStationRequests: 0, fixedStationMinHours: 3 },
@@ -91,7 +109,7 @@ async function newPage(browser, ctxOpts) {
   page.on('pageerror', (e) => errors.push(String(e)));
   // n: the rows of the next answer of each faked list.
   // hold: a promise /api/nodes waits for (a slow answer), or null.
-  const state = { relays: 12, drivers: 12, areas: 12, senderRequests: 0, hold: null };
+  const state = { relays: 12, drivers: 12, areas: 12, senderRequests: 0, wardrivingAnswers: 0, hold: null };
   await page.route(/\/api\/nodes\?/, async (route) => {
     if (state.hold) await state.hold;
     const res = await route.fetch();
@@ -111,7 +129,7 @@ async function newPage(browser, ctxOpts) {
       state.senderRequests++;
       return route.fulfill({ json: { messages: [{ transmissionId: 1, timestamp: iso(25), pathPrefixes: [], observations: [], lat: null, lon: null }] } });
     }
-    return route.fulfill({ json: wardriving(state.drivers, u.searchParams.get('window') || '24h') });
+    return route.fulfill({ json: wardriving(state.drivers, u.searchParams.get('window') || '24h', state.wardrivingAnswers++) });
   });
   await page.route(/\/api\/analytics\/areas(\?|$)/, (route) => route.fulfill({ json: areas(state.areas) }));
   // The page's own timers run on this clock; time flows as usual.
@@ -262,6 +280,41 @@ async function wardrivingChecks(browser, label, ctxOpts) {
       assert.deepEqual(await drill(), opened, 'the drill-down closed at theme-refresh');
       assert(Math.abs((await scrollTop(page)) - top) <= 1, 'the page scrolled');
       assert.equal(state.senderRequests, 1, 'a redraw asked for the drill-down again');
+    });
+
+    await step(label + ': #1878 Wardriving: an ongoing session\'s drill-down survives the 60 s refresh that moves its end; two sessions of one sender stay apart', async () => {
+      const S = (since) => '#wardrivingSessions [data-wd-sender="Driver 00"][data-wd-since="' + since + '"]';
+      const sessionDrill = () => page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('#wardrivingSessions tbody > tr'));
+        const i = rows.findIndex((r) => r.hasAttribute('data-wd-expansion'));
+        const b = i > 0 ? rows[i - 1].querySelector('[data-wd-sender]') : null;
+        const a = document.activeElement;
+        return {
+          under: b ? b.dataset.wdSince : null,
+          expanded: Array.from(document.querySelectorAll('#wardrivingSessions [aria-expanded="true"]')).map((x) => x.dataset.wdSince),
+          focus: a && a.dataset && a.dataset.wdSender ? a.dataset.wdSince : null,
+        };
+      });
+      const loaded = (since) => page.waitForFunction((s) => {
+        const b = document.querySelector(s);
+        const next = b && b.closest('tr').nextElementSibling;
+        return next && next.hasAttribute('data-wd-expansion') && !/Loading/.test(next.textContent);
+      }, S(since));
+      for (const since of [D00_NOW, D00_EARLIER]) {
+        await press(page, phone, page.locator(S(since)));
+        await loaded(since);
+        await page.focus(S(since));
+        const until = await page.getAttribute(S(since), 'data-wd-until');
+        const requests = state.senderRequests;
+        const opened = await sessionDrill();
+        assert.deepEqual(opened, { under: since, expanded: [since], focus: since });
+        await markList(page, 'wardrivingSessions');
+        await refresh60(page);
+        await waitRedrawn(page, 'wardrivingSessions');
+        if (since === D00_NOW) assert.notEqual(await page.getAttribute(S(since), 'data-wd-until'), until, 'the refresh moved the session\'s end');
+        assert.deepEqual(await sessionDrill(), opened, 'the drill-down closed or moved to another session');
+        assert.equal(state.senderRequests, requests, 'the refresh asked for the drill-down again');
+      }
     });
 
     await step(label + ': #1878 Wardriving: another window starts folded', async () => {
