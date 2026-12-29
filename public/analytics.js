@@ -866,7 +866,10 @@
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
       assignAnalyticsTableIds(el, tab);
-      // #206 — Wrap analytics tables in scroll containers on mobile
+      // #206 — Wrap analytics tables in scroll containers on mobile.
+      // #1872: this runs only after a tab render; a table that a click or a
+      // timer draws again later carries the box in its own markup
+      // (test-issue-1872-analytics-scroll-box.js).
       el.querySelectorAll('.analytics-table').forEach(tbl => {
         if (!tbl.parentElement.classList.contains('analytics-table-scroll')) {
           const wrapper = document.createElement('div');
@@ -2161,7 +2164,9 @@
 
     function buildTableContent(rows, filter, sort) {
       var filtered = sortMbAdopterRows(filter === 'all' ? rows : rows.filter(function(r) { return r.status === filter; }), sort);
-      return (filtered.length ? '<table class="analytics-table" id="mbAdoptersTable" style="margin-top:12px">' +
+      // #1872: the scroll wrapper is part of the markup, so a filter or sort
+      // click's redraw keeps the table inside it (as #oneByteTable).
+      return (filtered.length ? '<div class="analytics-table-scroll"><table class="analytics-table" id="mbAdoptersTable" style="margin-top:12px">' +
           theadHtml(sort) +
           '<tbody>' +
             filtered.map(function(r) {
@@ -2177,7 +2182,7 @@
               '</tr>';
             }).join('') +
           '</tbody>' +
-        '</table>' : '<div class="text-muted" style="padding:16px">No adopters match this filter.</div>');
+        '</table></div>' : '<div class="text-muted" style="padding:16px">No adopters match this filter.</div>');
     }
 
     if (!rows.length) return '<div class="analytics-row"><div class="analytics-card flex-1">' +
@@ -2902,7 +2907,9 @@
     // #1587: explicit roles, because on a phone the rows are laid out as a
     // grid (Colliding Nodes on a line of its own) and a table whose display
     // changes can lose its table semantics in some browsers.
-    el.innerHTML = `<table class="analytics-table collision-risk-table" role="table">
+    // #1872: the scroll wrapper is in the markup; a byte-size switch redraws
+    // this list without renderTab, which adds it only after a tab render.
+    el.innerHTML = `<div class="analytics-table-scroll"><table class="analytics-table collision-risk-table" role="table">
       <thead role="rowgroup"><tr role="row">
         <th scope="col" role="columnheader">Prefix</th>
         ${showAppearances ? '<th scope="col" role="columnheader" class="collision-appearances">Appearances</th>' : ''}
@@ -2911,7 +2918,7 @@
         <th scope="col" role="columnheader" class="collision-nodes">Colliding Nodes</th>
       </tr></thead>
       <tbody role="rowgroup">${preview.map(rowHtml).join('')}</tbody>${rest.length ? '<tbody role="rowgroup" id="collisionListMore" hidden></tbody>' : ''}
-    </table>
+    </table></div>
     ${moreBar}
     <div class="text-muted" style="padding:8px;font-size:0.8em">
       The assessment follows the closest pair with known positions:
@@ -3529,7 +3536,7 @@
         if (!myEdges.length) {
           affinityHtml = `<p class="text-muted" style="padding:8px 0">No affinity links detected between your repeaters yet — they may be too far apart, or not enough shared traffic has been observed.</p>`;
         } else {
-          affinityHtml = `<table class="analytics-table">
+          affinityHtml = `<div class="analytics-table-scroll"><table class="analytics-table">
             <thead><tr><th scope="col">Link</th><th scope="col" style="text-align:right">Affinity</th><th scope="col" style="text-align:right">Packets</th><th scope="col" style="text-align:right">Avg SNR</th></tr></thead>
             <tbody>${myEdges.map(e => {
               // The affinity graph is undirected — the server marks every edge
@@ -3543,9 +3550,11 @@
                 <td style="text-align:right">${snr}</td>
               </tr>`;
             }).join('')}</tbody>
-          </table>`;
+          </table></div>`;
         }
 
+        // #1872: both tables carry their scroll wrapper, because a star
+        // toggle repaints this tab without renderTab.
         el.innerHTML = `
           <div class="analytics-section">
             <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg> My Repeaters</h3>
@@ -3560,7 +3569,7 @@
               ${_mrSummaryCard(totalRelay24.toLocaleString(), 'Relays (24h)')}
             </div>
 
-            <table class="analytics-table" id="my-repeaters-table">
+            <div class="analytics-table-scroll"><table class="analytics-table" id="my-repeaters-table">
               <thead><tr>
                 <th scope="col" aria-label="Favorite"></th>
                 <th scope="col">Repeater</th>
@@ -3576,7 +3585,7 @@
                 <th scope="col" style="text-align:right">Battery</th>
               </tr></thead>
               <tbody>${rowsHtml || '<tr><td colspan="12" class="text-muted">None of your favorites are repeaters/rooms in this view.</td></tr>'}</tbody>
-            </table>
+            </table></div>
 
             <h3 style="margin-top:28px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-graph"/></svg> Links Between My Repeaters</h3>
             <p class="text-muted">Affinity sub-graph filtered to your favorites — how much traffic flows directly between them.</p>
@@ -6306,16 +6315,18 @@ ${placeCard}`;
             '</tr>';
         }).join('');
 
+        // #1872: a filter or sort click calls render() again, without
+        // renderTab, so the scroll wrapper is part of the markup.
         el.innerHTML = '<h3 style="margin:0 0 10px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clock"/></svg> Clock Health</h3>' +
           filterHtml +
-          '<table class="data-table analytics-table" id="clock-health-table">' +
+          '<div class="analytics-table-scroll"><table class="data-table analytics-table" id="clock-health-table">' +
           '<thead><tr>' +
           '<th data-sort-col="name" style="cursor:pointer">Name</th>' +
           '<th data-sort-col="skew" style="cursor:pointer">Skew</th>' +
           '<th data-sort-col="severity" style="cursor:pointer">Severity</th>' +
           '<th data-sort-col="drift" style="cursor:pointer">Drift Rate</th>' +
           '<th>Last Advert</th>' +
-          '</tr></thead><tbody>' + rowsHtml + '</tbody></table>';
+          '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
 
         // Bind filter clicks
         el.querySelectorAll('.clock-filter-btn').forEach(function(btn) {
@@ -6534,6 +6545,9 @@ ${placeCard}`;
     // visitor had open mid-read. Captures open state by data-key (falling
     // back to summary text for nested details that don't set one, e.g. the
     // per-region groups) before replacing, then reapplies it after.
+    // #1872: the section tables put their own scroll wrapper in this html:
+    // the sections arrive after renderTab's frame and are redrawn by
+    // filters, the window buttons and the 60 s refresh.
     function setSectionHtml(container, html) {
       if (!container) return;
       var openKeys = [];
@@ -6590,10 +6604,10 @@ ${placeCard}`;
             '<td>' + esc(n.role || '—') + '</td>' +
             '<td>' + timeAgo(n.last_seen) + '</td></tr>';
         }).join('');
-        resultsBody = '<table class="data-table analytics-table">' +
+        resultsBody = '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
           '<thead><tr><th>Node</th><th>Role</th><th>Last Seen</th></tr></thead>' +
           '<tbody>' + noScopeRows + '</tbody>' +
-          '</table>';
+          '</table></div>';
       } else if (noScopeFilter.role || noScopeFilter.q || noScopeFilter.geo) {
         resultsBody = '<p class="text-muted" style="font-size:0.85em">No nodes without a default scope match this filter.</p>';
       } else {
@@ -6683,10 +6697,10 @@ ${placeCard}`;
             '<td>' + regionsHtml + '</td>' +
             '</tr>';
         }).join('');
-        adoptBody = '<table class="data-table analytics-table">' +
+        adoptBody = '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
           '<thead><tr><th>Channel</th><th>Messages</th><th>Scoped</th><th>Unscoped</th><th>Unknown</th><th>Regions Used</th></tr></thead>' +
           '<tbody>' + adoptRows + '</tbody>' +
-          '</table>';
+          '</table></div>';
       } else if (adoption.length > 0) {
         adoptBody = '<p class="text-muted" style="font-size:0.85em">No channels match this filter.</p>';
       } else {
@@ -7177,10 +7191,10 @@ ${placeCard}`;
               '<td>' + regionList + '</td>' +
               '</tr>';
           }).join('');
-          bridgeBody = '<table class="data-table analytics-table">' +
+          bridgeBody = '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
             '<thead><tr><th>Repeater</th><th># Regions</th><th>Regions</th></tr></thead>' +
             '<tbody>' + bridgeRows + '</tbody>' +
-            '</table>';
+            '</table></div>';
         } else {
           // Needs a repeater confirmed in 2+ regions — a stricter bar than
           // "Repeaters by Region" above, so it's normal for this to stay
@@ -7250,10 +7264,10 @@ ${placeCard}`;
               '<td>' + (n.relay_count_24h || 0).toLocaleString() + '</td>' +
               '<td>' + timeAgo(n.last_seen) + '</td></tr>';
           }).join('');
-          neverRelayBody = '<table class="data-table analytics-table">' +
+          neverRelayBody = '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
             '<thead><tr><th>Repeater</th><th>Role</th><th>Relays (24h)</th><th>Last Seen</th></tr></thead>' +
             '<tbody>' + neverRelayRows + '</tbody>' +
-            '</table>';
+            '</table></div>';
         } else if (neverRelayFilter.geo) {
           neverRelayBody = '<p class="text-muted" style="font-size:0.85em">No repeaters match this filter.</p>';
         } else {
@@ -7705,12 +7719,12 @@ ${placeCard}`;
           '<td>' + (hd ? hd.maxHops : '—') + '</td>' +
           '</tr>';
       }).join('');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Repeater</th><th>Role</th><th>Unscoped Relays (24h)</th><th>Total Relays (24h)</th><th>% Unscoped</th>' +
           '<th title="0-based hop index within the packet\'s resolved relay path at this repeater — how far the packet had already traveled before this hop.">Min Hops</th>' +
           '<th>Median Hops</th><th>Max Hops</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(relays.length, expanded, 'repeaters');
+        '</table></div>' + topNToggleHtml(relays.length, expanded, 'repeaters');
     }
 
     function foreignNodesHtml(foreignNodes, expanded) {
@@ -7729,10 +7743,10 @@ ${placeCard}`;
           '<td>' + timeAgo(n.last_seen) + '</td>' +
           '</tr>';
       }).join('');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Node</th><th>Role</th><th>Lat, Lon</th><th>First Seen</th><th>Last Seen</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(foreignNodes.length, expanded, 'nodes');
+        '</table></div>' + topNToggleHtml(foreignNodes.length, expanded, 'nodes');
     }
 
     async function load() {
@@ -7965,10 +7979,10 @@ ${placeCard}`;
           '<td>' + areaBadge + '</td>' +
           '<td>' + formatAirtimeMs(s.airtimeMs) + '</td></tr>';
       }).join('');
-      return '<table class="data-table analytics-table" data-wd-cols="8">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table" data-wd-cols="8">' +
         '<thead><tr><th>Sender</th><th>Started</th><th>Duration</th><th>Messages</th><th>Entry Points</th><th>Observers</th><th>Area</th><th>Airtime</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(sessions.length, expanded, 'sessions');
+        '</table></div>' + topNToggleHtml(sessions.length, expanded, 'sessions');
     }
 
     var TOP_N_LIMIT = 10;
@@ -7990,10 +8004,10 @@ ${placeCard}`;
       var rows = shown.map(function(s) {
         return '<tr><td>' + senderTriggerHtml(s.sender) + '</td><td>' + s.count.toLocaleString() + '</td><td>' + pct(s.count, totalMessages) + '</td></tr>';
       }).join('');
-      return '<table class="data-table analytics-table" data-wd-cols="3">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table" data-wd-cols="3">' +
         '<thead><tr><th>Sender</th><th>Messages</th><th>% of Total</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(senders.length, expanded, 'senders');
+        '</table></div>' + topNToggleHtml(senders.length, expanded, 'senders');
     }
 
     // Entry Points — resolve raw path[0] hash prefixes to repeater names,
@@ -8053,10 +8067,10 @@ ${placeCard}`;
         ? '<tr><td class="text-muted">Ambiguous (hash prefix collides across multiple candidate repeaters)</td>' +
           '<td>' + ambiguousObs.toLocaleString() + '</td><td>' + pct(ambiguousObs, totalObs) + '</td><td>' + ambiguousMsgs.toLocaleString() + '</td></tr>'
         : '');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Entry-Point Repeater</th><th>Observations</th><th>% of Observations</th><th>Distinct Messages</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(named.length, expanded, 'entry-point repeaters');
+        '</table></div>' + topNToggleHtml(named.length, expanded, 'entry-point repeaters');
     }
 
     function observersHtml(observers, expanded) {
@@ -8090,10 +8104,10 @@ ${placeCard}`;
           '<td>' + pct(o.observationCount, totalObsCount) + '</td>' +
           '<td>' + o.messageCount.toLocaleString() + '</td></tr>';
       }).join('');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Observer</th><th>Region</th><th>Location</th><th>Observations</th><th>% of Observations</th><th>Distinct Messages</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(observers.length, expanded, 'observers');
+        '</table></div>' + topNToggleHtml(observers.length, expanded, 'observers');
     }
 
     // ── Passive wardriving (#1643) ──────────────────────────────────────
@@ -8236,10 +8250,10 @@ ${placeCard}`;
           '<td>' + s.messageCount.toLocaleString() + '</td>' +
           '<td>' + (typeof timeAgo === 'function' ? timeAgo(s.lastSeen) : s.lastSeen) + '</td></tr>';
       }).join('');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Sender</th><th>Position (most recent)</th><th>Area</th><th>Times Shared</th><th>Last Seen</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>';
+        '</table></div>';
     }
 
     function attachWindowButtons() {
@@ -8666,7 +8680,7 @@ ${placeCard}`;
             ? '<div style="margin-top:6px;text-align:right"><button type="button" ' + opts.toggleAttr + ' class="btn-link" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">' +
               (state.expanded ? 'Show fewer' : 'Show all ' + items.length.toLocaleString() + ' ' + opts.noun) + '</button></div>'
             : '';
-          return '<table class="analytics-table"><thead><tr>' + areasTheadHtml(opts.cols, state.col, state.dir) + '</tr></thead><tbody>' + rows + '</tbody></table>' + toggle;
+          return '<div class="analytics-table-scroll"><table class="analytics-table"><thead><tr>' + areasTheadHtml(opts.cols, state.col, state.dir) + '</tr></thead><tbody>' + rows + '</tbody></table></div>' + toggle;
         }
         function attach() {
           var container = document.getElementById(opts.containerId);
@@ -9134,7 +9148,7 @@ ${placeCard}`;
         '<div class="roles-summary" style="margin-bottom:12px;color:var(--text-muted)">' +
           '<strong>' + total + '</strong> nodes across <strong>' + roles.length + '</strong> roles' +
         '</div>' +
-        '<table id="rolesTable" class="data-table analytics-table" style="width:100%">' +
+        '<div class="analytics-table-scroll"><table id="rolesTable" class="data-table analytics-table" style="width:100%">' +
           '<thead><tr>' +
             '<th>Role</th>' +
             '<th style="text-align:right">Count</th>' +
@@ -9146,7 +9160,7 @@ ${placeCard}`;
             '<th title="OK / Warning / Critical / Absurd / No-clock">Severity</th>' +
           '</tr></thead>' +
           '<tbody>' + rows + '</tbody>' +
-        '</table>';
+        '</table></div>';
     } catch (err) {
       el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load roles: ' + esc(String(err.message || err)) + '</div>';
     }

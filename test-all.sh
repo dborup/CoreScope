@@ -154,6 +154,7 @@ run test-1469-scope-transport-background.js
 run test-analytics-nodes-without-scope.js
 run test-issue-560-role-breakdown.js
 run test-analytics-table-ids-unique.js
+run test-issue-1872-analytics-scroll-box.js
 run test-analytics-relay-airtime-dumbbell.js
 run test-analytics-1849.js
 run test-live-vcr-mode-contrast.js
