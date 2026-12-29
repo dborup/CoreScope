@@ -90,8 +90,8 @@ t('merge: nothing to merge is no card; a nameless node shows its key prefix', ()
 });
 
 t('counts are for every card, per kind', () => {
-  assert.deepStrictEqual(Object.assign({}, P.counts(cards)), { all: 5, links: 1, hub: 2, busiest: 3, depends: 3 });
-  assert.deepStrictEqual(Object.assign({}, P.counts([])), { all: 0, links: 0, hub: 0, busiest: 0, depends: 0 });
+  assert.deepStrictEqual(Object.assign({}, P.counts(cards)), { all: 5, links: 1, hub: 2, busiest: 3, depends: 3, firewall: 0 });
+  assert.deepStrictEqual(Object.assign({}, P.counts([])), { all: 0, links: 0, hub: 0, busiest: 0, depends: 0, firewall: 0 });
 });
 
 t('order: most badges first, "depends" not counted, then the name (Danish order)', () => {
@@ -292,10 +292,10 @@ t('#1844: with an area, only its badges decide with the kind: "Main hub" in Vejl
 
 t('#1844: the counts follow the area (not the search)', () => {
   const c = (a) => Object.assign({}, P.counts(cards2, a));
-  assert.deepStrictEqual(c(null), { all: 4, links: 1, hub: 2, busiest: 1, depends: 2 });
-  assert.deepStrictEqual(c(VEJLE_K), { all: 2, links: 0, hub: 1, busiest: 1, depends: 1 });
-  assert.deepStrictEqual(c(AAB_K), { all: 2, links: 0, hub: 1, busiest: 0, depends: 1 });
-  assert.deepStrictEqual(c({ param: 'kommune', code: '0101' }), { all: 0, links: 0, hub: 0, busiest: 0, depends: 0 });
+  assert.deepStrictEqual(c(null), { all: 4, links: 1, hub: 2, busiest: 1, depends: 2, firewall: 0 });
+  assert.deepStrictEqual(c(VEJLE_K), { all: 2, links: 0, hub: 1, busiest: 1, depends: 1, firewall: 0 });
+  assert.deepStrictEqual(c(AAB_K), { all: 2, links: 0, hub: 1, busiest: 0, depends: 1, firewall: 0 });
+  assert.deepStrictEqual(c({ param: 'kommune', code: '0101' }), { all: 0, links: 0, hub: 0, busiest: 0, depends: 0, firewall: 0 });
 });
 
 t('#1844: the area\'s name comes from the badges (area, other, also); null when none holds one', () => {

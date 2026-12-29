@@ -24,12 +24,13 @@ func (s *Server) cardBadges(pk string) ([]string, bool) {
 	if key.dagi == nil || key.dagi.idx != idx {
 		return nil, true
 	}
+	s.firewallKey(key)
 	l := key.links
 	if l != nil && (l.dagi != key.dagi || l.gen != key.gen || l.keyEpoch != key.epoch || l.graph != s.neighborGraph.Load() || l.traffic != s.areaTrafficSnap.Load()) {
 		return nil, true
 	}
 	answer := s.badgeAnswer(key, hidden)
-	pending := l == nil || l.traffic == nil || st.passedOn == nil || key.scores == nil
+	pending := l == nil || l.traffic == nil || st.passedOn == nil || key.scores == nil || (key.fwOn && key.fw == nil)
 	return answer.labels[strings.ToLower(pk)], pending
 }
 
@@ -53,6 +54,8 @@ func cardBadgeLabels(badges []NodeBadge) []string {
 				noun = " repeater depends on it"
 			}
 			labels = append(labels, strconv.Itoa(b.CutOff)+noun)
+		case nodeBadgeFirewall:
+			labels = append(labels, "Keeps far floods out")
 		}
 	}
 	return labels

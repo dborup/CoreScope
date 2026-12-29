@@ -43,6 +43,23 @@ async function setup(page, state) {
   // The audio output: every oscillator start is one tone. Like iOS, a
   // context starts suspended and resumes only during a user activation.
   await page.addInitScript(() => {
+    // The page asks /api/wire and draws (and may play) in the same task as
+    // the answer's json(); a task later that answer is handled. A message
+    // port, since the clock is a fake one.
+    window.testWire = { asked: 0, handled: 0 };
+    const handled = () => { const port = new MessageChannel(); port.port1.onmessage = () => { window.testWire.handled++; port.port1.close(); }; port.port2.postMessage(0); };
+    const realFetch = window.fetch;
+    window.fetch = function (input) {
+      const answer = realFetch.apply(this, arguments);
+      if (!String(input && input.url || input).includes('/api/wire?')) return answer;
+      window.testWire.asked++;
+      return answer.then(response => {
+        if (!response.ok) { handled(); return response; }
+        const json = response.json.bind(response);
+        response.json = () => { const body = json(); body.then(handled, handled); return body; };
+        return response;
+      }, error => { handled(); throw error; });
+    };
     window.testTones = [];
     window.testAudio = { contexts: [], master: null };
     const active = () => !!(navigator.userActivation && navigator.userActivation.isActive);
@@ -89,8 +106,12 @@ async function poll(page, state) {
     page.clock.fastForward(61000),
   ]);
   assert.equal(state.requests, before + 1);
-  await page.waitForTimeout(50);
+  await answersHandled(page);
 }
+
+// Every answer the page asked for is drawn, so its tone has played or never
+// will: a check for no tone needs this as much as one for a tone.
+const answersHandled = page => page.waitForFunction(() => window.testWire.asked > 0 && window.testWire.asked === window.testWire.handled);
 
 async function scenario(browser, viewport, colorScheme) {
   const phone = viewport.width < 500;
@@ -260,7 +281,7 @@ async function filterChange(browser) {
     await page.waitForFunction(() => document.querySelectorAll('.wire-line').length === 1);
     await Promise.all([page.waitForResponse(r => r.url().includes('/api/wire?') && !r.url().includes('big=1')), big.click()]);
     await page.waitForFunction(() => document.querySelectorAll('.wire-line').length === 3);
-    await page.waitForTimeout(50);
+    await answersHandled(page);
     assert.deepEqual(await tones(page), [], 'a filter change played a tone for the lines it brought back');
     await poll(page, state);
     assert.deepEqual(await tones(page), [], 'the next poll after a filter change played a tone');
