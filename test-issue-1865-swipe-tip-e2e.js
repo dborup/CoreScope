@@ -13,9 +13,9 @@
  *      (the map ends above it), covering no heading or control (it waits
  *      hidden while one is under it and shows once a scroll clears the
  *      spot), not under another tip; a polite status that never takes the
- *      focus, readable (contrast >= 4.5); the touch swipe it describes
- *      really opens the drawer; nothing on the page moves at Got it; after
- *      Got it a reload shows no tip, and no room is kept for it.
+ *      focus, readable (contrast >= 4.5); nothing on the page moves at Got
+ *      it; the touch swipe it describes really opens the drawer; after Got
+ *      it a reload shows no tip, and no room is kept for it.
  *   2b. On Packets and Wire at the same sizes the edge lies in a sideways
  *      scroller, where the browser takes the swipe for a scroll and the
  *      drawer does not open (nav-drawer.js edgeSwipeOpens()): no tip, and a
@@ -44,7 +44,12 @@ const PACKETS = { name: 'Packets', hash: '#/packets', ready: '#app table tbody t
 // The numbers, not the heading: they come later and move the page under the tip.
 const DIGEST = { name: 'Network Digest', hash: '#/tools/network-digest', ready: '#network-digest-content .stat-card' };
 const ACCOUNT = { name: 'Account one-click', hash: '#/account?tab=links', ready: '[data-testid="account-restore"]' };
-const MAP = { name: 'Map', hash: '#/map', ready: '.leaflet-container .leaflet-control-zoom' };
+// settled: the page has all its content, for the layout Got it must not move.
+// The map marks data-loaded once its nodes are in and its controls built (map.js
+// loadNodes()); its zoom control is there before, and a control row moves after.
+// Only the layout waits for it: with every API answer 2 s late the map settles
+// at 8.3 s, and the tip that showed at 1.1 s fades at 9.1 s.
+const MAP = { name: 'Map', hash: '#/map', ready: '.leaflet-container .leaflet-control-zoom', settled: '#leaflet-map[data-loaded="true"]' };
 const ANALYTICS = { name: 'Analytics', hash: '#/analytics', ready: '#app .stat-card, #app .analytics-card' };
 const PHONE_PAGES = [WIRE, DIGEST, PACKETS, ACCOUNT, MAP];
 const TIP_PAGES = [DIGEST, ACCOUNT, MAP, ANALYTICS];
@@ -256,13 +261,12 @@ async function touchSwipe(page, vp) {
       const c = await contrast(page);
       assert(c >= 4.5, 'the tip text contrast is ' + c.toFixed(2));
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCREENSHOT_DIR + '/1865-' + vp.width + 'x' + vp.height + '-' + theme + '-' + pg.name.replace(/\W+/g, '-') + '.png' });
-      // What it says works here.
-      assert(!(await page.evaluate(() => window.__navDrawer.isOpen())), 'the drawer is open already');
-      await touchSwipe(page, vp);
-      await page.waitForFunction(() => window.__navDrawer.isOpen(), null, { timeout: 2000 });
-      await page.evaluate(() => window.__navDrawer.close());
-      await page.waitForTimeout(400);
-      // Got it holds, and nothing moves when the tip goes.
+      // Got it holds, and nothing moves when the tip goes. Tapped before the
+      // swipe below: that swipe lifts at full speed, which Chrome takes as a
+      // fling, and a tap while it counts one as running only stops it, with no
+      // click: tapped 0.4 s after it, 9 and 13 of 200 taps were lost (two busy
+      // cores), as were 2 of 64 in a review run; none without the swipe.
+      if (pg.settled) await page.waitForSelector(pg.settled, { state: 'attached', timeout: 15000 });
       const before = await layout(page);
       await page.locator(TIP + ' [data-gesture-hint-dismiss]').tap();
       await page.waitForSelector(TIP, { state: 'detached', timeout: 2000 });
@@ -270,6 +274,11 @@ async function touchSwipe(page, vp) {
       const moved = sameLayout(before, await layout(page));
       assert(!moved, 'the page moved when the tip went: ' + moved);
       assert(await page.evaluate(() => localStorage.getItem('meshcore-gesture-hints-edge-drawer')) === 'seen', 'Got it was not stored');
+      // What it says works here.
+      assert(!(await page.evaluate(() => window.__navDrawer.isOpen())), 'the drawer is open already');
+      await touchSwipe(page, vp);
+      await page.waitForFunction(() => window.__navDrawer.isOpen(), null, { timeout: 2000 });
+      await page.evaluate(() => window.__navDrawer.close());
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForSelector(pg.ready, { timeout: 15000 });
       await page.waitForTimeout(1800);
