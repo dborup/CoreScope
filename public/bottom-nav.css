@@ -23,14 +23,21 @@
 
 /* #1174 mesh-op review: --bottom-nav-reserve is the contract page-level
  * full-viewport rules use to subtract the bottom-nav's height from
- * 100dvh. 0px at desktop (no nav reserved); 58px + safe-area at ≤768px
+ * 100dvh. 0px at desktop (no nav reserved; while the #1865 edge swipe tip
+ * is up on a touch screen, its height, see below); 58px + safe-area at ≤768px
  * (56px tabs + the 2px connection stripe on top; 56 left the page 2px under
  * the nav).
  * Pages opt-in by referencing it (see public/live.css for /live, and
  * #app.app-fixed in style.css for the SPA fixed-page container). */
+/* #1865: above 768px there is no bottom nav, and the reserve is the room
+ * the first-visit edge swipe tip takes at the bottom of the window while it
+ * is up (--gesture-tip-h, set by gesture-hints.js; unset, so 0px, otherwise).
+ * The tip shows only there, where the edge swipe opens the drawer. */
 :root {
-  --bottom-nav-reserve: 0px;
-  --bottom-nav-h: 0px;
+  --bottom-nav-reserve: var(--gesture-tip-h, 0px);
+}
+@media (min-width: 769px) {
+  body { padding-bottom: var(--bottom-nav-reserve); }
 }
 
 /* Default: hidden on wide viewports. The bottom-nav element exists in
@@ -44,13 +51,8 @@
   /* #1174 mesh-op review: set the reserve token at the breakpoint so
    * page-level full-viewport rules (e.g. .live-page, #app.app-fixed)
    * automatically subtract the bottom-nav height. */
-  /* #1865: --gesture-tip-h is the room the first-visit swipe tip takes
-   * above the nav (gesture-hints.js, 0px or unset otherwise). Pages that
-   * reserve the nav reserve the tip with it; --bottom-nav-h is the nav
-   * alone, where the docked tip sits. */
   :root {
-    --bottom-nav-h: calc(58px + env(safe-area-inset-bottom, 0px));
-    --bottom-nav-reserve: calc(var(--bottom-nav-h) + var(--gesture-tip-h, 0px));
+    --bottom-nav-reserve: calc(58px + env(safe-area-inset-bottom, 0px));
   }
 
   .bottom-nav {

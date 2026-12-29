@@ -5,24 +5,25 @@
  * Cold start on a phone (nothing pre-seeded in localStorage, real touch
  * taps), at 375x560 and 360x640:
  *
- *   1. Home: with the tab-swipe and edge-swipe hints up, no point of a hint
- *      outside its "Got it" button takes a tap, no control's middle is
- *      covered, and the first tap on "I know what I'm doing" (on a point the
- *      tab-swipe pill covers) reaches the button and dismisses that hint
+ *   1. Home: with the tab-swipe hint up, no point of a hint outside its
+ *      "Got it" button takes a tap, no control's middle is covered, and the
+ *      first tap on "I know what I'm doing" (on a point the tab-swipe pill
+ *      covers, where it does) reaches the button and dismisses that hint
  *      alone (on the chooser without Find your area: dagi answered off);
  *   1b. Home with Find your area above the chooser (#1326 M1, DAGI on): no
  *      hint shows there (#1491: every pill would cover a control), and a tap
  *      on the button's middle reaches it;
- *   2. Nodes: the first tap on the search field, on a point the edge-swipe
- *      pill covers, focuses it and dismisses the edge-swipe hint alone;
+ *   2. Nodes: no edge-swipe hint on a phone (#1865: the drawer is off at
+ *      <= 768 px); the first tap on the search field focuses it and
+ *      dismisses nothing;
  *   3. the real flow Home > More > Nodes: the taps on More and Nodes
  *      dismiss nothing; on Nodes the row-swipe hint replaces the tab-swipe
  *      one (a tab swipe does nothing there); the first tap on a node row, on
  *      a point the row-swipe pill covers, opens the node; neither list hint
  *      follows onto the node page; Back to nodes takes the first tap there;
- *   4. the node page from a cold deep link shows the edge-swipe hint only,
- *      and real taps on the claim controls work: height field, Get code,
- *      Start over;
+ *   4. the node page from a cold deep link shows no hint (no row or tab
+ *      swipe there, and no edge swipe on a phone), and real taps on the
+ *      claim controls work: height field, Get code, Start over;
  *   5. "Got it" takes the first tap while the hint fades in: the tap hits
  *      the button itself, not the page under it;
  *   6. one hint per slot (Packets: row swipe, not tab swipe as well), and
@@ -252,7 +253,7 @@ async function middleOf(page, sel) {
       await page.goto(BASE + '/#/', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#chooseExp', { timeout: 15000 });
       assert(Object.keys(await flags(page)).length === 0, 'the cold start was not cold');
-      await waitHints(page, ['tab-swipe', 'edge-drawer']);
+      await waitHints(page, ['tab-swipe']);
       await assertNothingSwallowed(page, 'Home');
       // At 360x640 the pill sits below the button: then the middle is tapped.
       const p = (await coveredPoint(page, '#chooseExp')) || Object.assign(await middleOf(page, '#chooseExp'), { hint: 'no' });
@@ -263,7 +264,8 @@ async function middleOf(page, sel) {
         .catch(() => { throw new Error('the tap at (' + Math.round(p.x) + ',' + Math.round(p.y) + ') on the ' + p.hint + ' pill did not reach the button'); });
       // Only the hint the tap went through is dismissed; the other stays up.
       const gone = p.hint === 'no' ? [] : [p.hint];
-      const left = ['tab-swipe', 'edge-drawer'].filter(id => gone.indexOf(id) < 0);
+      const left = ['tab-swipe'].filter(id => gone.indexOf(id) < 0);
+      assert((await hintsShown(page)).indexOf('edge-drawer') < 0, 'the edge-swipe hint shows on a phone');
       const shown = await hintsShown(page);
       assert(gone.every(id => shown.indexOf(id) < 0), 'the hint the tap went through is still up: ' + shown.join(','));
       assert(left.every(id => shown.indexOf(id) >= 0), 'a hint the tap did not touch went away: ' + shown.join(','));
@@ -289,23 +291,17 @@ async function middleOf(page, sel) {
       await ctx.close();
     });
 
-    // #1865: the edge-swipe pill docks in its own space above the bottom
-    // nav (it used to lie over the search field): it covers no control, and
-    // the first tap on the search field dismisses nothing.
-    await step(vp.name + ': Nodes, the docked edge-swipe pill covers no control; the first tap on the search field reaches it and dismisses nothing', async () => {
+    // #1865: no edge-swipe hint on a phone (the drawer is off at <= 768 px;
+    // it used to lie over the search field): the first tap on the search
+    // field dismisses nothing.
+    await step(vp.name + ': Nodes, no edge-swipe hint; the first tap on the search field reaches it and dismisses nothing', async () => {
       const { ctx, page } = await coldPhone(vp);
       await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#nodeSearch', { timeout: 15000 });
-      await waitHints(page, ['edge-drawer', 'row-swipe']);
+      await waitHints(page, ['row-swipe']);
+      await page.waitForTimeout(SHOW_WAIT_MS);
+      assert((await hintsShown(page)).indexOf('edge-drawer') < 0, 'the edge-swipe hint shows on a phone');
       await assertNothingSwallowed(page, 'Nodes');
-      const over = await page.evaluate(() => {
-        const p = document.querySelector('[data-gesture-hint="edge-drawer"] .gesture-hint-inner').getBoundingClientRect();
-        return Array.from(document.querySelectorAll('#app a[href], #app button, #app input, #app select, #app [role="tab"], #app tr[data-action]'))
-          .filter(c => { const r = c.getBoundingClientRect(); return r.width && r.height && r.left < p.right && r.right > p.left && r.top < p.bottom && r.bottom > p.top && r.top < innerHeight; })
-          .filter(c => { const r = c.getBoundingClientRect(); const y = Math.max(r.top, p.top) + 1, x = Math.max(r.left, p.left) + 1; const t = document.elementFromPoint(x, y); return t && c.contains(t); })
-          .map(c => c.tagName + '.' + c.className);
-      });
-      assert(over.length === 0, 'the docked edge-swipe pill lies over: ' + over.join(', '));
       const p = await middleOf(page, '#nodeSearch');
       assert((await pillUnder(page, p.x, p.y)) === null, 'a pill lies over the search field');
       await tap(page, p.x, p.y);
@@ -314,7 +310,7 @@ async function middleOf(page, sel) {
       await page.keyboard.type('zz');
       assert((await page.inputValue('#nodeSearch')) === 'zz', 'typing after the first tap did not reach the search field');
       const shown = await hintsShown(page);
-      assert(shown.indexOf('edge-drawer') >= 0 && shown.indexOf('row-swipe') >= 0, 'want both hints still up, shown: ' + shown.join(','));
+      assert(shown.indexOf('row-swipe') >= 0, 'want the row-swipe hint still up, shown: ' + shown.join(','));
       assert(JSON.stringify(await flags(page)) === '{}', 'a tap outside every pill marked hints as seen: ' + JSON.stringify(await flags(page)));
       await ctx.close();
     });
@@ -324,7 +320,7 @@ async function middleOf(page, sel) {
       // The chooser without Find your area, where the Home hints show (#1491).
       await dagiOff(ctx);
       await page.goto(BASE + '/#/', { waitUntil: 'domcontentloaded' });
-      await waitHints(page, ['tab-swipe', 'edge-drawer']);
+      await waitHints(page, ['tab-swipe']);
       let p = await middleOf(page, '[data-bottom-nav-tab="more"]');
       assert(await pillUnder(page, p.x, p.y) === null, 'More lies under a pill: this case assumes taps that miss every pill');
       await tap(page, p.x, p.y);
@@ -374,16 +370,15 @@ async function middleOf(page, sel) {
       await ctx.close();
     });
 
-    await step(vp.name + ': node page from a cold deep link, only the edge-swipe hint, real taps on height, Get code and Start over', async () => {
+    await step(vp.name + ': node page from a cold deep link, no hint, real taps on height, Get code and Start over', async () => {
       const { ctx, page } = await coldPhone(vp);
       await page.goto(BASE + '/#/nodes/' + PK + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('[data-testid="antenna-claim"]:visible', { timeout: 15000 });
-      // The edge swipe is not tied to a page, so its hint may show here; the
-      // row and tab swipes do nothing on a node page, so theirs may not.
-      await waitHints(page, ['edge-drawer']);
-      await page.waitForTimeout(SHOW_WAIT_MS);
+      // The row and tab swipes do nothing on a node page, and the edge swipe
+      // does nothing on a phone (#1865), so no hint shows here.
+      await page.waitForTimeout(2 * SHOW_WAIT_MS);
       const shown = await hintsShown(page);
-      assert(JSON.stringify(shown) === '["edge-drawer"]', 'want only the edge-swipe hint on the node page, shown: ' + shown.join(','));
+      assert(shown.length === 0, 'want no hint on the node page, shown: ' + shown.join(','));
       await assertNothingSwallowed(page, 'claim section');
       // #1306: the code form is folded behind "Claim this node".
       let p = await middleOf(page, '[data-testid="ac-claim-open"]');
@@ -455,10 +450,9 @@ async function middleOf(page, sel) {
       const { ctx, page } = await coldPhone(vp);
       await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#nodesTable tbody tr[data-action="select"]', { timeout: 15000 });
-      await waitHints(page, ['row-swipe', 'edge-drawer']);
+      await waitHints(page, ['row-swipe']);
       // A tap on a control no pill lies over: the active role tab or the
-      // search field, a no-op for the hints. (#1865: the bottom slot sits
-      // higher above the docked tip, and can lie over the role tabs.)
+      // search field, a no-op for the hints.
       const free = await page.evaluate((H) => {
         const pills = Array.from(document.querySelectorAll(H + ' .gesture-hint-inner')).map(e => e.getBoundingClientRect());
         for (const c of document.querySelectorAll('.node-tab.active, #nodeSearch')) {
@@ -475,7 +469,7 @@ async function middleOf(page, sel) {
       await tap(page, free.x, free.y);
       await page.waitForTimeout(300);
       assert(JSON.stringify(await flags(page)) === '{}', 'a tap outside every pill marked hints as seen: ' + JSON.stringify(await flags(page)));
-      assert((await hintsShown(page)).length === 2, 'a tap outside every pill removed a hint: ' + (await hintsShown(page)).join(','));
+      assert((await hintsShown(page)).length === 1, 'a tap outside every pill removed a hint: ' + (await hintsShown(page)).join(','));
       // A touch scroll whose first touch lands on the row-swipe pill.
       const pill = await page.locator('[data-gesture-hint="row-swipe"] .gesture-hint-inner').boundingBox();
       const sx = pill.x + 24, sy = pill.y + pill.height / 2;
@@ -505,11 +499,11 @@ async function middleOf(page, sel) {
       await ctx.close();
     });
 
-    await step(vp.name + ': "Got it" never lies on a control\'s middle: the hint moves off a control put under it, the docked one waits hidden', async () => {
+    await step(vp.name + ': "Got it" never lies on a control\'s middle: the hint moves off a control put under it', async () => {
       const { ctx, page } = await coldPhone(vp);
       await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#nodesTable tbody tr[data-action="select"]', { timeout: 15000 });
-      await waitHints(page, ['row-swipe', 'edge-drawer']);
+      await waitHints(page, ['row-swipe']);
       // A control where each "Got it" is, as a different font or data puts
       // one there (CI's layout put Domestic under the row-swipe button).
       const before = await page.evaluate((H) => Array.from(document.querySelectorAll(H)).map((h) => {
@@ -523,22 +517,10 @@ async function middleOf(page, sel) {
         document.body.appendChild(c);
         return { id: h.getAttribute('data-gesture-hint'), x: b.left + b.width / 2, y: b.top + b.height / 2 };
       }), HINT);
-      assert(before.length === 2, 'want two hints, got ' + JSON.stringify(before));
+      assert(before.length === 1, 'want one hint, got ' + JSON.stringify(before));
       await page.waitForTimeout(700); // more than one placement poll
-      await assertNothingSwallowed(page, 'Nodes with a control under each "Got it"');
-      // #1865: the docked edge-swipe hint stays in its slot: it hides while a
-      // control is under it, and shows again once the control is gone.
-      assert(!(await page.locator('[data-gesture-hint="edge-drawer"]').isVisible()), 'the docked hint shows over the control put under it');
-      await page.evaluate(() => { document.querySelector('.t911-under[data-under="edge-drawer"]').remove(); });
-      await page.waitForTimeout(700);
+      await assertNothingSwallowed(page, 'Nodes with a control under "Got it"');
       for (const h of before) {
-        if (h.id === 'edge-drawer') {
-          const b = await page.locator('[data-gesture-hint="edge-drawer"] [data-gesture-hint-dismiss]').boundingBox();
-          assert(b && await page.locator('[data-gesture-hint="edge-drawer"]').isVisible(), 'the docked hint did not show again once the control went');
-          await tap(page, b.x + b.width / 2, b.y + b.height / 2);
-          await page.waitForFunction(() => !document.querySelector('[data-gesture-hint="edge-drawer"]'), null, { timeout: 2000 });
-          continue;
-        }
         const b = await page.locator('[data-gesture-hint="' + h.id + '"] [data-gesture-hint-dismiss]').boundingBox();
         assert(b && await page.locator('[data-gesture-hint="' + h.id + '"]').isVisible(), h.id + ' is not shown any more');
         const x = b.x + b.width / 2, y = b.y + b.height / 2;
@@ -549,7 +531,7 @@ async function middleOf(page, sel) {
         await page.waitForFunction((id) => !document.querySelector('[data-gesture-hint="' + id + '"]'), h.id, { timeout: 2000 });
       }
       const f = await flags(page);
-      assert(f['row-swipe'] === 'seen' && f['edge-drawer'] === 'seen', 'the moved "Got it" taps were not stored: ' + JSON.stringify(f));
+      assert(f['row-swipe'] === 'seen', 'the moved "Got it" tap was not stored: ' + JSON.stringify(f));
       await ctx.close();
     });
   }
@@ -562,19 +544,19 @@ async function middleOf(page, sel) {
     const { ctx, page } = await coldPhone(VIEWPORTS[0]);
     await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeSearch', { timeout: 15000 });
-    await waitHints(page, ['edge-drawer']);
+    await waitHints(page, ['row-swipe']);
     await page.addStyleTag({ content: '.gesture-hint-inner { pointer-events: auto !important }' });
     const s = await swallowed(page);
-    assert(s.bad.some(b => /^pill of edge-drawer/.test(b)), 'a blocking pill was not caught: ' + JSON.stringify(s));
+    assert(s.bad.some(b => /^pill of row-swipe/.test(b)), 'a blocking pill was not caught: ' + JSON.stringify(s));
     await page.addStyleTag({ content: '.gesture-hint-inner { pointer-events: none !important }' });
     // The hints' placement would move the button off the field again (the
     // product at work): pin the hints so that only the probe is under test.
-    // #1865: no animation either: the docked hint's slide-in transform
-    // would make its fixed button sit relative to the hint, not the page.
-    await page.addStyleTag({ content: '[data-gesture-hint] { translate: none !important; animation: none !important }' });
+    // No animation or transform either: they would make the fixed button
+    // sit relative to the hint, not the page.
+    await page.addStyleTag({ content: '[data-gesture-hint] { translate: none !important; transform: none !important; animation: none !important }' });
     await page.evaluate(() => {
       const c = document.getElementById('nodeSearch').getBoundingClientRect();
-      const b = document.querySelector('[data-gesture-hint="edge-drawer"] [data-gesture-hint-dismiss]');
+      const b = document.querySelector('[data-gesture-hint="row-swipe"] [data-gesture-hint-dismiss]');
       b.style.cssText += ';position:fixed;left:' + (c.left + c.width / 2 - 20) + 'px;top:' + (c.top + c.height / 2 - 20) + 'px';
     });
     const s2 = await swallowed(page);

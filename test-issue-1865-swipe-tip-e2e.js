@@ -1,28 +1,30 @@
 /**
- * E2E (#1865): on a phone's first visit, the swipe tip ("swipe in from the
- * left edge to open navigation") never covers the page's heading or
- * controls. It docks in its own space above the bottom navigation.
+ * E2E (#1865): the tip "swipe in from the left edge to open navigation"
+ * shows only where that swipe opens the navigation drawer: on a touch
+ * screen wider than 768 px (nav-drawer.js, Option A). At 768 px and below
+ * the drawer is off and the bottom bar's More opens the same pages.
  *
- * Cold start (nothing in localStorage) on a touch phone at 375x560 and
- * 360x640, light and dark, on MeshView Wire (with its filter rows), the
- * Network Digest, Account with the one-click "Check the name" result panel,
- * and the Map:
- *
- *   1. the tip shows, docked between the page and the bottom nav: no
- *      heading or control lies under it (a hit test over the pill with the
- *      pill out of the way), it does not overlap the nav, and on the map the
- *      map (its controls and docked sheet with it) ends above it; on a page
- *      that scrolls under the nav and has a control in that strip, the tip
- *      waits hidden, and shows, covering nothing, once the visitor scrolls
- *      to the end;
- *   2. it is a polite status (role=status, aria-live=polite) and it never
- *      takes the focus; its text is readable on its pill (contrast >= 4.5);
- *   3. no layout jump when it goes: every heading and control in the page
- *      keeps its box after Got it (and after the auto-fade, on the map);
- *   4. shown once: after Got it a reload shows no tip; after the auto-fade
- *      the next page does not show it again;
- *   5. not shown on a wall display (kiosk=1), nor on a computer (1280x800),
- *      where the page keeps the space it had.
+ *   1. 375x560, 360x640 and 768x1024 with touch: no edge tip on any page.
+ *      The other tips (row swipe on Packets, tab swipe on the Map) still
+ *      show, and at 375x560 and 360x640 no tip covers the bottom bar.
+ *   2. 820x1180 and 1180x820 with touch, light and dark, cold start, on
+ *      the Network Digest, Account one-click, the Map and Analytics: the tip
+ *      shows in its slot at the bottom, in room the page leaves for it
+ *      (the map ends above it), covering no heading or control (it waits
+ *      hidden while one is under it and shows once a scroll clears the
+ *      spot), not under another tip; a polite status that never takes the
+ *      focus, readable (contrast >= 4.5); the touch swipe it describes
+ *      really opens the drawer; nothing on the page moves at Got it; after
+ *      Got it a reload shows no tip, and no room is kept for it.
+ *   2b. On Packets and Wire at the same sizes the edge lies in a sideways
+ *      scroller, where the browser takes the swipe for a scroll and the
+ *      drawer does not open (nav-drawer.js edgeSwipeOpens()): no tip, and a
+ *      real swipe there indeed opens nothing.
+ *   3. After the auto-fade the next page does not show it again.
+ *   4. Turned from 1024x768 to 768x1024 while the tip is up: it goes, is
+ *      not stored as seen, and shows again once the screen is wide.
+ *   5. None with a mouse at 1280x800, in an embed (the drawer is hidden),
+ *      nor on a wall display (kiosk=1).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1865-swipe-tip-e2e.js
  */
@@ -32,15 +34,20 @@ require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never com
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const TIP = '[data-gesture-hint="edge-drawer"]';
-const PHONES = [{ width: 375, height: 560 }, { width: 360, height: 640 }];
+const PHONES = [{ width: 375, height: 560 }, { width: 360, height: 640 }, { width: 768, height: 1024 }];
+const TABLETS = [{ width: 820, height: 1180 }, { width: 1180, height: 820 }];
 const THEMES = ['light', 'dark'];
 const PK = '1a2b3c4d5e6f' + '77'.repeat(26);
-const PAGES = [
-  { name: 'Wire', hash: '#/wire', ready: '.wire-page select, .wire-page input, #app select', heading: 'h1, h2' },
-  { name: 'Network Digest', hash: '#/tools/network-digest', ready: '#app h1, #app h2', heading: 'h1, h2' },
-  { name: 'Account one-click', hash: '#/account?tab=links', ready: '[data-testid="account-restore"]', heading: '[data-testid="account-restore"] strong' },
-  { name: 'Map', hash: '#/map', ready: '.leaflet-container .leaflet-control-zoom', heading: '.leaflet-control-zoom' },
-];
+// Ready selectors in the DOM ('attached'): some are laid out differently on a phone.
+const WIRE = { name: 'Wire', hash: '#/wire', ready: '.wire-page .wire-scroll' };
+const PACKETS = { name: 'Packets', hash: '#/packets', ready: '#app table tbody tr' };
+const DIGEST = { name: 'Network Digest', hash: '#/tools/network-digest', ready: '#app h1, #app h2' };
+const ACCOUNT = { name: 'Account one-click', hash: '#/account?tab=links', ready: '[data-testid="account-restore"]' };
+const MAP = { name: 'Map', hash: '#/map', ready: '.leaflet-container .leaflet-control-zoom' };
+const ANALYTICS = { name: 'Analytics', hash: '#/analytics', ready: '#app .stat-card, #app .analytics-card' };
+const PHONE_PAGES = [WIRE, DIGEST, PACKETS, ACCOUNT, MAP];
+const TIP_PAGES = [DIGEST, ACCOUNT, MAP, ANALYTICS];
+const NO_DRAWER_PAGES = [PACKETS, WIRE];
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -49,8 +56,11 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
-async function phone(browser, vp, theme) {
-  const ctx = await browser.newContext({ viewport: vp, hasTouch: true, isMobile: true });
+// A screen of `vp`: touch unless opts.mouse; phones (<= 768) as mobile.
+async function screen(browser, vp, theme, opts) {
+  opts = opts || {};
+  const ctx = await browser.newContext(opts.mouse ? { viewport: vp }
+    : { viewport: vp, hasTouch: true, isMobile: vp.width <= 768 });
   await ctx.addInitScript(({ theme, pk }) => {
     try {
       localStorage.setItem('meshcore-theme', theme);
@@ -111,6 +121,7 @@ async function tipState(page) {
       visible: getComputedStyle(h).visibility !== 'hidden',
       pill: box(h.querySelector('.gesture-hint-inner')),
       nav: box(document.querySelector('[data-bottom-nav]')),
+      others: Array.from(document.querySelectorAll('[data-gesture-hint]:not(' + T + ') .gesture-hint-inner')).map(box),
       map: box(map),
       role: h.getAttribute('role'), live: h.getAttribute('aria-live'),
       active: document.activeElement && (document.activeElement.id || document.activeElement.tagName),
@@ -155,6 +166,28 @@ async function waitTip(page) {
   await page.waitForTimeout(400); // past the 240 ms slide-in and a placement poll
 }
 
+// The shown tips: id and pill box.
+async function hints(page) {
+  return page.evaluate(() => Array.from(document.querySelectorAll('[data-gesture-hint]')).map(h => {
+    const b = h.querySelector('.gesture-hint-inner').getBoundingClientRect();
+    return { id: h.getAttribute('data-gesture-hint'), t: b.top, b: b.bottom, visible: getComputedStyle(h).visibility !== 'hidden' };
+  }));
+}
+
+// A real touch swipe (CDP touch events, so the page gets pointerType
+// "touch") from the left edge's trigger zone (24-44 px) to the right.
+async function touchSwipe(page, vp) {
+  const cdp = await page.context().newCDPSession(page);
+  const y = Math.round(vp.height * 0.4);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 32, y }] });
+  for (let i = 1; i <= 12; i++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 32 + i * 24, y }] });
+    await page.waitForTimeout(16);
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+}
+
 (async () => {
   let browser;
   try {
@@ -165,13 +198,38 @@ async function waitTip(page) {
     console.log('test-issue-1865-swipe-tip-e2e.js: SKIP (Chromium unavailable: ' + err.message.split('\n')[0] + ')');
     process.exit(0);
   }
-  console.log('\n=== #1865 the swipe tip covers nothing, against ' + BASE + ' ===\n');
+  console.log('\n=== #1865 the edge swipe tip only where the edge swipe works, against ' + BASE + ' ===\n');
 
+  // 1. Phones and 768 px: no edge tip; the other tips still show, above the bottom bar.
+  for (const vp of PHONES) {
+    for (const pg of PHONE_PAGES) {
+      await step(vp.width + 'x' + vp.height + ' ' + pg.name + ': no edge tip; the other tips keep off the bottom bar', async () => {
+        const { ctx, page, errors } = await screen(browser, vp, 'light');
+        await page.goto(BASE + '/' + pg.hash, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(pg.ready, { state: 'attached', timeout: 15000 });
+        await page.waitForTimeout(1800); // past the 800 ms show delay
+        assert(await page.locator(TIP).count() === 0, 'the edge tip shows at ' + vp.width + ' px');
+        assert(await page.evaluate(() => window.__navDrawer && window.__navDrawer.edgeSwipeOpens(innerHeight / 2) === false), 'the drawer opens at ' + vp.width + ' px');
+        const shown = await hints(page);
+        if (pg.name === 'Packets') assert(shown.some(h => h.id === 'row-swipe'), 'the row swipe tip is gone: ' + JSON.stringify(shown));
+        if (pg.name === 'Map') assert(shown.some(h => h.id === 'tab-swipe'), 'the tab swipe tip is gone: ' + JSON.stringify(shown));
+        if (vp.width < 768) {
+          const nav = await page.locator('[data-bottom-nav]').boundingBox();
+          assert(nav && nav.height > 0, 'no bottom bar');
+          shown.forEach(h => assert(h.b <= nav.y + 0.5, h.id + ' covers the bottom bar: pill bottom ' + h.b + ', bar top ' + nav.y));
+        }
+        assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+        await ctx.close();
+      });
+    }
+  }
+
+  // 2. Tablets: the tip, covering nothing; the swipe opens the drawer; Got it holds.
   let waited = 0, shownFirst = 0;
-  for (const vp of PHONES) for (const theme of THEMES) for (const pg of PAGES) {
+  for (const vp of TABLETS) for (const theme of THEMES) for (const pg of TIP_PAGES) {
     const label = vp.width + 'x' + vp.height + ' ' + theme + ', ' + pg.name;
-    await step(label + ': docked tip covers no heading or control, polite, no focus, no jump on Got it, shown once', async () => {
-      const { ctx, page, errors } = await phone(browser, vp, theme);
+    await step(label + ': tip covers nothing, polite, the swipe opens the drawer, Got it holds', async () => {
+      const { ctx, page, errors } = await screen(browser, vp, theme);
       await page.goto(BASE + '/' + pg.hash, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector(pg.ready, { timeout: 15000 });
       const focusBefore = await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName));
@@ -179,14 +237,12 @@ async function waitTip(page) {
       let s = await tipState(page);
       assert(s.role === 'status' && s.live === 'polite', 'not a polite status: ' + JSON.stringify(s));
       assert(!s.inTip && s.active === focusBefore, 'the tip moved the focus: ' + focusBefore + ' -> ' + s.active);
-      assert(s.pill.b <= s.nav.t + 0.5, 'the tip overlaps the bottom nav: pill ' + JSON.stringify(s.pill) + ' nav ' + JSON.stringify(s.nav));
-      assert(s.pill.l >= 0 && s.pill.r <= vp.width, 'the tip leaves the screen: ' + JSON.stringify(s.pill));
-      const heading = await page.locator(pg.heading).first().boundingBox();
-      assert(heading && heading.y + heading.height <= s.pill.t, pg.name + ': the heading is not above the tip: ' + JSON.stringify(heading) + ' pill ' + JSON.stringify(s.pill));
+      assert(s.pill.l >= 0 && s.pill.r <= vp.width && s.pill.b <= vp.height, 'the tip leaves the screen: ' + JSON.stringify(s.pill));
+      assert(s.pill.t > vp.height / 2, 'the tip is not in its bottom slot: ' + JSON.stringify(s.pill));
+      s.others.forEach(o => assert(o.b <= s.pill.t || o.t >= s.pill.b, 'another tip overlaps it: ' + JSON.stringify(o) + ' / ' + JSON.stringify(s.pill)));
       if (s.map) assert(s.map.b <= s.pill.t + 0.5, 'the map runs under the tip: map ' + JSON.stringify(s.map) + ' pill ' + JSON.stringify(s.pill));
       if (!s.visible) {
-        // A page that scrolls under the nav: something is in the strip, so
-        // the tip waits; at the page's end it has its own space.
+        // Something is in the slot, so the tip waits; a scroll clears it.
         assert((await underTip(page)).length > 0, 'the tip hides with nothing under it');
         waited++;
         await page.evaluate(() => { const e = document.scrollingElement; e.scrollTop = e.scrollHeight; });
@@ -198,50 +254,109 @@ async function waitTip(page) {
       assert(under.length === 0, 'the tip lies over: ' + under.join(', '));
       const c = await contrast(page);
       assert(c >= 4.5, 'the tip text contrast is ' + c.toFixed(2));
-      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCREENSHOT_DIR + '/1865-' + vp.width + '-' + theme + '-' + pg.name.replace(/\W+/g, '-') + '.png' });
-      // No layout jump when it goes.
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCREENSHOT_DIR + '/1865-' + vp.width + 'x' + vp.height + '-' + theme + '-' + pg.name.replace(/\W+/g, '-') + '.png' });
+      // What it says works here.
+      assert(!(await page.evaluate(() => window.__navDrawer.isOpen())), 'the drawer is open already');
+      await touchSwipe(page, vp);
+      await page.waitForFunction(() => window.__navDrawer.isOpen(), null, { timeout: 2000 });
+      await page.evaluate(() => window.__navDrawer.close());
+      await page.waitForTimeout(400);
+      // Got it holds, and nothing moves when the tip goes.
       const before = await layout(page);
       await page.locator(TIP + ' [data-gesture-hint-dismiss]').tap();
       await page.waitForSelector(TIP, { state: 'detached', timeout: 2000 });
       await page.waitForTimeout(400);
       const moved = sameLayout(before, await layout(page));
       assert(!moved, 'the page moved when the tip went: ' + moved);
-      // Shown once.
+      assert(await page.evaluate(() => localStorage.getItem('meshcore-gesture-hints-edge-drawer')) === 'seen', 'Got it was not stored');
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForSelector(pg.ready, { timeout: 15000 });
       await page.waitForTimeout(1800);
       assert(await page.locator(TIP).count() === 0, 'the tip came back after Got it and a reload');
-      assert(await page.evaluate(() => !document.documentElement.style.getPropertyValue('--gesture-tip-h')), 'room kept for a tip that does not show');
+      assert(await page.evaluate(() => !document.documentElement.style.getPropertyValue('--gesture-tip-h')), 'room kept in the page for the tip');
       assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
       await ctx.close();
     });
   }
 
-  await step('the cases cover both a tip shown at once and one that waits for a scroll', async () => {
-    assert(shownFirst > 0 && waited > 0, 'shown at once: ' + shownFirst + ', waited: ' + waited);
+  for (const vp of TABLETS) for (const pg of NO_DRAWER_PAGES) {
+    await step(vp.width + 'x' + vp.height + ' ' + pg.name + ': the edge swipe opens nothing there, and no edge tip', async () => {
+      const { ctx, page, errors } = await screen(browser, vp, 'light');
+      await page.goto(BASE + '/' + pg.hash, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(pg.ready, { state: 'attached', timeout: 15000 });
+      await page.waitForTimeout(1800);
+      assert(await page.locator(TIP).count() === 0, 'the edge tip shows on ' + pg.name);
+      if (pg === PACKETS) assert(await page.locator('[data-gesture-hint="row-swipe"]').count() === 1, 'the row swipe tip is gone');
+      await page.evaluate(() => GestureHints.reset()); // the swipe must not land on a pill
+      await touchSwipe(page, vp);
+      await page.waitForTimeout(600);
+      assert(!(await page.evaluate(() => window.__navDrawer.isOpen())), 'the drawer opened: then the tip should show on ' + pg.name);
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+      await ctx.close();
+    });
+  }
+
+  await step('the tablet cases cover both a tip shown at once and one that waits for a scroll, or say which', async () => {
+    console.log('    (shown at once: ' + shownFirst + ', waited for a scroll: ' + waited + ')');
+    assert(shownFirst > 0, 'no case showed the tip at once');
   });
 
-  await step('375x560 Map: no layout jump at the auto-fade either, and the next page does not show the tip again', async () => {
-    const { ctx, page, errors } = await phone(browser, PHONES[0], 'light');
-    await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('.leaflet-control-zoom', { timeout: 15000 });
+  // 3. Shown once per visit after the auto-fade.
+  await step('820x1180: after the auto-fade the next page does not show the tip again', async () => {
+    const { ctx, page, errors } = await screen(browser, TABLETS[0], 'light');
+    await page.goto(BASE + '/#/tools/network-digest', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#app h1, #app h2', { timeout: 15000 });
     await waitTip(page);
-    const before = await layout(page);
     await page.waitForSelector(TIP, { state: 'detached', timeout: 12000 }); // 8 s auto-fade
-    await page.waitForTimeout(400);
-    const moved = sameLayout(before, await layout(page));
-    assert(!moved, 'the page moved at the auto-fade: ' + moved);
-    await page.evaluate(() => { location.hash = '#/packets'; });
+    await page.evaluate(() => { location.hash = '#/analytics'; });
     await page.waitForTimeout(2000);
     assert(await page.locator(TIP).count() === 0, 'the tip showed again on the next page');
-    assert(await page.evaluate(() => !document.documentElement.style.getPropertyValue('--gesture-tip-h')), 'the next page did not get the room back');
     assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
     await ctx.close();
   });
 
+  // 4. A tablet turned narrow while the tip is up.
+  await step('1024x768 turned to 768x1024 with the tip up: it goes, not seen, and comes back once wide', async () => {
+    const { ctx, page, errors } = await screen(browser, { width: 1024, height: 768 }, 'dark');
+    await page.goto(BASE + '/#/tools/network-digest', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#app h1, #app h2', { timeout: 15000 });
+    await waitTip(page);
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.waitForSelector(TIP, { state: 'detached', timeout: 1500 });
+    assert(await page.evaluate(() => localStorage.getItem('meshcore-gesture-hints-edge-drawer')) === null, 'stored as seen');
+    await page.waitForTimeout(8500); // past the fade it would have had
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.evaluate(() => { location.hash = '#/analytics'; });
+    await page.waitForSelector(TIP, { state: 'attached', timeout: 5000 });
+    assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+    await ctx.close();
+  });
+
+  // 5. A mouse, and a wall display.
+  await step('1280x800 with a mouse: no edge tip, and the page keeps its space', async () => {
+    const { ctx, page } = await screen(browser, { width: 1280, height: 800 }, 'light', { mouse: true });
+    await page.goto(BASE + '/#/tools/network-digest', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#app h1, #app h2', { timeout: 15000 });
+    await page.waitForTimeout(2000);
+    assert(await page.locator('[data-gesture-hint]').count() === 0, 'a tip shows with a mouse');
+    const r = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bottom-nav-reserve').trim());
+    assert(r === '0px', '--bottom-nav-reserve is ' + r);
+    await ctx.close();
+  });
+
+  await step('1180x820 embed #/map?embed=1 (the drawer is hidden there): no edge tip', async () => {
+    const { ctx, page } = await screen(browser, TABLETS[1], 'light');
+    await page.goto(BASE + '/#/map?embed=1', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.leaflet-container', { timeout: 15000 });
+    await page.waitForTimeout(2500);
+    assert(await page.evaluate(() => document.body.classList.contains('embed')), 'not in embed mode');
+    assert(await page.locator(TIP).count() === 0, 'the edge tip shows in an embed, where the drawer is hidden');
+    await ctx.close();
+  });
+
   for (const hash of ['#/map?kiosk=1', '#/live?kiosk=1']) {
-    await step('375x560 wall display ' + hash + ': no tip', async () => {
-      const { ctx, page } = await phone(browser, PHONES[0], 'dark');
+    await step('1180x820 wall display ' + hash + ': no tip', async () => {
+      const { ctx, page } = await screen(browser, TABLETS[1], 'dark');
       await page.goto(BASE + '/' + hash, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#app', { timeout: 15000 });
       await page.waitForTimeout(2500);
@@ -249,18 +364,6 @@ async function waitTip(page) {
       await ctx.close();
     });
   }
-
-  await step('1280x800 (touch): no swipe tip, and the page keeps its space', async () => {
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true });
-    const page = await ctx.newPage();
-    await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('.leaflet-control-zoom', { timeout: 15000 });
-    await page.waitForTimeout(2000);
-    assert(await page.locator(TIP).count() === 0, 'the swipe tip shows on a computer');
-    const r = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bottom-nav-reserve').trim());
-    assert(r === '0px', '--bottom-nav-reserve is ' + r);
-    await ctx.close();
-  });
 
   await browser.close();
   console.log('\ntest-issue-1865-swipe-tip-e2e.js: ' + passed + ' passed, ' + failed + ' failed');

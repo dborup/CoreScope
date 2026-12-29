@@ -7042,19 +7042,19 @@ body { touch-action: pan-y; }
 .gesture-hint-bottom {
   left: 50%;
   bottom: 80px;
-  bottom: max(80px, calc(var(--bottom-nav-reserve, 0px) + 22px));
   transform: translateX(-50%);
 }
-/* #1865: the edge swipe tip docks in the room gesture-hints.js reserves
- * above the bottom nav (--gesture-tip-h in --bottom-nav-reserve), 8px over
- * the nav; the bottom slot above (row and tab swipe) moves up with the
- * reserve, so the two never overlap. Centred by its margins (left and
- * right 16px), so it can be as wide as the bottom slot's pill allows. */
+/* #1865: the edge swipe tip (touch screens wider than 768px only, where
+ * there is no bottom nav) has its own slot at the bottom of the window, in
+ * the room the page reserves for it (--gesture-tip-h in
+ * --bottom-nav-reserve, bottom-nav.css), under the bottom slot
+ * (gesture-hints.js keeps that slot's pills above it). Centred by its
+ * margins (left and right 16px). */
 .gesture-hint-dock {
   left: 16px;
   right: 16px;
   margin: 0 auto;
-  bottom: calc(var(--bottom-nav-h, 0px) + 8px);
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   animation-name: gesture-hint-dock-in;
 }
 .gesture-hint-top {

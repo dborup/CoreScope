@@ -7,7 +7,7 @@
  *   (b) tap "Got it" → balloon disappears, localStorage `meshcore-gesture-hints-row-swipe`=`seen`
  *   (c) reload → hint NOT shown (flag persists)
  *   (d) clear flag via Settings UI ("Reset gesture hints") → reload → hint shown again
- *   (e) at 1024x800, edge-swipe hint visible
+ *   (e) at 1024x800 with touch, edge-swipe hint visible; at 393x800 not (#1865)
  *   (f) prefers-reduced-motion: reduce — animation-name 'none' (just opacity fade)
  *   (g) hint does NOT steal focus (document.activeElement === document.body after settle)
  *   (h) singleton: 5 SPA round-trips don't re-show dismissed hints
@@ -208,23 +208,35 @@ async function main() {
 
   await ctx.close();
 
-  // ── (e) at vw=393 with touch, edge-swipe hint visible on first visit ──
-  // #1065 follow-up: edge-swipe is a touch gesture. #1402 fix: edge-drawer
-  // is the MOBILE layout's nav UI (per #1064/#1184, nav-drawer.js NARROW_MAX=768);
-  // hint must appear at narrow viewports, not wide ones.
-  const ctx2 = await browser.newContext({ viewport: { width: 393, height: 800 }, hasTouch: true });
-  const page2 = await ctx2.newPage();
-  await page2.goto(`${BASE}/#/packets`, { waitUntil: 'domcontentloaded' });
-  await page2.evaluate((keys) => Object.values(keys).forEach((k) => localStorage.removeItem(k)), KEYS);
-  await page2.reload({ waitUntil: 'domcontentloaded' });
-  await page2.waitForTimeout(HINT_SETTLE_MS);
-  const edgeHint = await hintVisible(page2, 'edge-drawer');
-  if (edgeHint.present && edgeHint.visible) {
-    pass('(e) edge-drawer hint visible at 393x800 (mobile)');
-  } else {
-    fail(`(e) edge-drawer hint NOT visible at 393x800 — state=${JSON.stringify(edgeHint)}`);
+  // ── (e) at vw=1024 with touch, edge-swipe hint visible on first visit ──
+  // #1065 follow-up: edge-swipe is a touch gesture. #1865: the drawer opens
+  // only above nav-drawer.js NARROW_MAX=768 (Option A; at <=768 the bottom
+  // nav's More opens the same pages), so the hint shows on wide touch
+  // screens and not on a phone. Analytics: its left edge is no sideways
+  // scroller, so the swipe opens the drawer there.
+  for (const vp of [{ width: 1024, height: 800, want: true }, { width: 393, height: 800, want: false }]) {
+    const ctx2 = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, hasTouch: true });
+    const page2 = await ctx2.newPage();
+    await page2.goto(`${BASE}/#/analytics`, { waitUntil: 'domcontentloaded' });
+    await page2.evaluate((keys) => Object.values(keys).forEach((k) => localStorage.removeItem(k)), KEYS);
+    await page2.reload({ waitUntil: 'domcontentloaded' });
+    await page2.waitForTimeout(HINT_SETTLE_MS);
+    let edgeHint = await hintVisible(page2, 'edge-drawer');
+    if (edgeHint.present && !edgeHint.visible) {
+      // #1865: it waits hidden while content lies in its slot; the page's
+      // end leaves room for it.
+      await page2.evaluate(() => { const e = document.scrollingElement; e.scrollTop = e.scrollHeight; });
+      await page2.waitForTimeout(500);
+      edgeHint = await hintVisible(page2, 'edge-drawer');
+    }
+    const shown = !!(edgeHint.present && edgeHint.visible);
+    if (shown === vp.want) {
+      pass(`(e) edge-drawer hint ${vp.want ? 'visible' : 'absent'} at ${vp.width}x${vp.height}`);
+    } else {
+      fail(`(e) edge-drawer hint ${vp.want ? 'NOT visible' : 'shown'} at ${vp.width}x${vp.height} — state=${JSON.stringify(edgeHint)}`);
+    }
+    await ctx2.close();
   }
-  await ctx2.close();
 
   // ── (f) prefers-reduced-motion: animation-name = 'none' ──
   const ctx3 = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, reducedMotion: 'reduce' });
@@ -245,11 +257,10 @@ async function main() {
   }
   await ctx3.close();
 
-  // ── (i) #1402 regression — at vw=393 (mobile), edge-drawer hint IS relevant on /#/home ──
-  // Bug 2 in #1402: edge-drawer.relevant had window.innerWidth > 768 (inverted).
-  // nav-drawer.js NARROW_MAX=768; the edge-swipe drawer is the MOBILE feature
-  // per #1064/#1184. At vw=393 with a .nav-drawer in the DOM, the hint MUST
-  // be classified as relevant. Asserts the predicate directly so the test
+  // ── (i) #1865 — at vw=393 (mobile), edge-drawer hint is NOT relevant on /#/home ──
+  // #1402 had turned the gate to <=768, but nav-drawer.js is off there
+  // (Option A, NARROW_MAX=768, #1064 case (f)): the swipe the hint describes
+  // does nothing on a phone. Asserts the predicate directly so the test
   // does not depend on the schedule/render path.
   const ctx4 = await browser.newContext({ viewport: { width: 393, height: 800 }, hasTouch: true });
   const page4 = await ctx4.newPage();
@@ -266,12 +277,12 @@ async function main() {
       edgeDrawerRelevant: hints && hints['edge-drawer'] ? !!hints['edge-drawer'].relevant() : null,
     };
   });
-  if (probe1402.hintsExposed && probe1402.navDrawerInDom && probe1402.edgeDrawerRelevant === true) {
-    pass(`(i) #1402 — edge-drawer relevant at vw=393 on /#/home (navDrawer=${probe1402.navDrawerInDom})`);
+  if (probe1402.hintsExposed && probe1402.navDrawerInDom && probe1402.edgeDrawerRelevant === false) {
+    pass(`(i) #1865 — edge-drawer NOT relevant at vw=393 on /#/home (navDrawer=${probe1402.navDrawerInDom})`);
   } else if (!probe1402.navDrawerInDom) {
-    fail(`(i) #1402 — precondition failed: .nav-drawer NOT in DOM at vw=393 — state=${JSON.stringify(probe1402)}`);
+    fail(`(i) #1865 — precondition failed: .nav-drawer NOT in DOM at vw=393 — state=${JSON.stringify(probe1402)}`);
   } else {
-    fail(`(i) #1402 — edge-drawer NOT relevant at vw=${probe1402.vw} — state=${JSON.stringify(probe1402)}`);
+    fail(`(i) #1865 — edge-drawer relevant at vw=${probe1402.vw}, where the drawer is off — state=${JSON.stringify(probe1402)}`);
   }
 
   // ── (j) #1402 regression — at vw=393, row-swipe hint IS relevant on /#/channels ──
@@ -294,12 +305,18 @@ async function main() {
   }
   await ctx4.close();
 
-  // ── (k) #1402 negative-direction regression gate — at vw=1024 (desktop),
-  // edge-drawer.relevant() MUST return false. This locks the predicate so
-  // it cannot be re-broadened to fire on desktop (the original #1402 Bug 2
-  // had the inequality inverted; this assertion guards against the reverse
-  // mistake — over-broadening — going forward).
-  const ctx5 = await browser.newContext({ viewport: { width: 1024, height: 800 }, hasTouch: true });
+  // ── (k) #1865 — at vw=1024 with a mouse only, edge-drawer.relevant() MUST
+  // be false (the drawer takes touch and pen, never a mouse), and with touch
+  // it is true (the drawer opens there; (e) shows the hint).
+  const ctxT = await browser.newContext({ viewport: { width: 1024, height: 800 }, hasTouch: true });
+  const pageT = await ctxT.newPage();
+  await pageT.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
+  await pageT.waitForTimeout(HINT_SETTLE_MS);
+  const touchRelevant = await pageT.evaluate(() => !!window.__gestureHintsDefs['edge-drawer'].relevant());
+  if (touchRelevant) pass('(k) #1865 — edge-drawer relevant at vw=1024 with touch');
+  else fail('(k) #1865 — edge-drawer NOT relevant at vw=1024 with touch');
+  await ctxT.close();
+  const ctx5 = await browser.newContext({ viewport: { width: 1024, height: 800 } });
   const page5 = await ctx5.newPage();
   await page5.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
   await page5.evaluate((keys) => Object.values(keys).forEach((k) => localStorage.removeItem(k)), KEYS);
@@ -314,9 +331,9 @@ async function main() {
     };
   });
   if (probe1402c.hintsExposed && probe1402c.edgeDrawerRelevant === false) {
-    pass(`(k) #1402 negative gate — edge-drawer NOT relevant at vw=${probe1402c.vw} (desktop)`);
+    pass(`(k) #1865 — edge-drawer NOT relevant at vw=${probe1402c.vw} with a mouse`);
   } else {
-    fail(`(k) #1402 negative gate FAILED — edge-drawer relevant at desktop width — state=${JSON.stringify(probe1402c)}`);
+    fail(`(k) #1865 FAILED — edge-drawer relevant with a mouse — state=${JSON.stringify(probe1402c)}`);
   }
   await ctx5.close();
 

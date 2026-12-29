@@ -39,8 +39,9 @@
  *      the node's row, then the action — or "Terrain profile", a tap
  *      on the map for B (#790) and a tap on the chart — the dialog sits
  *      above the bottom nav and inside the viewport, its controls are hit
- *      by themselves, the gesture hints that are up do not cover it
- *      (#818), and the profile panel keeps its layout;
+ *      by themselves, no gesture hint covers it (#818; on the node page
+ *      none shows on a phone, #1865), and the profile panel keeps its
+ *      layout;
  *  10. a node name is text, never markup;
  *  11. a node outside the block's bounds (Denmark) has no action, while
  *      "Terrain profile" is still offered (#818);
@@ -1027,12 +1028,8 @@ function searchAnswer(q, o) {
     await cell.tap();
     await page.waitForSelector('.node-full-card', { timeout: 30000 });
     await page.waitForSelector(ACTION, { timeout: 10000 });
-    if (!o.dismiss) await hintsUp(page);
-  }
-  /* hintsUp waits for the first visit's gesture hints, shown 800 ms after
-   * a route change (gesture-hints.js) and up for 8 s. */
-  async function hintsUp(page) {
-    await page.waitForSelector('.gesture-hint:not(.gesture-hint-fading)', { timeout: 5000 });
+    // The node page's hints, if any, show 800 ms after the route change.
+    if (!o.dismiss) await page.waitForTimeout(1600);
   }
   /* dismissHints waits for the route's hints (or the one named) and taps
    * "Got it" on each, the newest first, as it lies on top: it is then
@@ -1043,32 +1040,6 @@ function searchAnswer(q, o) {
     const ids = await page.$$eval('.gesture-hint', els => els.map(e => e.getAttribute('data-gesture-hint')));
     for (const h of ids.reverse()) await page.tap(`[data-gesture-hint="${h}"] [data-gesture-hint-dismiss]`);
     await page.waitForFunction(() => !document.querySelector('.gesture-hint'), null, { timeout: 3000 });
-  }
-  /* noHintOver: on a first visit the gesture hints are up; none of them
-   * may cover the viewer (#818). Each hint that overlaps the dialog is
-   * probed at points of the overlap: what is hit there is the viewer. */
-  async function noHintOver(page) {
-    const r = await page.evaluate((sel) => {
-      const d = document.querySelector(sel).getBoundingClientRect();
-      const hints = Array.from(document.querySelectorAll('.gesture-hint'));
-      const over = [];
-      hints.forEach((h) => {
-        const b = h.getBoundingClientRect();
-        const x0 = Math.max(b.left, d.left), x1 = Math.min(b.right, d.right);
-        const y0 = Math.max(b.top, d.top), y1 = Math.min(b.bottom, d.bottom);
-        if (x1 - x0 < 1 || y1 - y0 < 1) return;
-        const hits = [];
-        for (const fx of [0.2, 0.5, 0.8]) for (const fy of [0.2, 0.5, 0.8]) {
-          const t = document.elementFromPoint(x0 + (x1 - x0) * fx, y0 + (y1 - y0) * fy);
-          hits.push(!!t && !!t.closest('[data-testid="sf-overlay"]'));
-        }
-        over.push({ id: h.getAttribute('data-gesture-hint'), hits });
-      });
-      return { shown: hints.map(h => h.getAttribute('data-gesture-hint')), over };
-    }, DIALOG);
-    assert(r.over.length > 0, 'no gesture hint over the dialog to test against; shown: ' + r.shown.join(','));
-    r.over.forEach((o) => assert(o.hits.every(Boolean), 'the gesture hint "' + o.id + '" covers the viewer: ' + JSON.stringify(o.hits)));
-    for (const sel of [CLOSE, DIR('north'), DIR('nadir'), YEAR, IMG]) assert(await hitsItself(page, sel), sel + ' is covered');
   }
   async function aboveNav(page) {
     const nav = await page.$eval('.bottom-nav', e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return { top: r.top, shown: s.display !== 'none' && r.height > 0 }; });
@@ -1131,7 +1102,11 @@ function searchAnswer(q, o) {
     });
     if (!reached) { await ctx.close(); return; }
     await step(`${label} first visit: no gesture hint covers the viewer`, async () => {
-      await noHintOver(page);
+      // On a phone no hint shows on a node page: the row and tab swipes do
+      // nothing there, and the edge swipe tip is for wider touch screens,
+      // where the drawer opens (#1865). So none covers the viewer.
+      const shown = await page.$$eval('.gesture-hint', els => els.map(e => e.getAttribute('data-gesture-hint')));
+      assert(shown.length === 0, 'a gesture hint shows on the node page at ' + viewport.width + ' px: ' + shown.join(','));
     });
     await shot(page, '818-first-visit-' + viewport.width);
     await step(`${label} node page: the dialog sits above the bottom nav, controls hit by themselves`, async () => {

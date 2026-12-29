@@ -28,7 +28,9 @@
  *   - prefers-reduced-motion: instant snap, no transition.
  *
  * Public API (also surfaced as `window.__navDrawer` for tests):
- *   open(), close(), toggle(), isOpen()
+ *   open(), close(), toggle(), isOpen(), edgeSwipeOpens(y) (whether a touch
+ *   swipe from the edge at height y opens the drawer; gesture-hints.js shows
+ *   its edge tip by it, #1865)
  */
 'use strict';
 
@@ -164,6 +166,27 @@ window.SOURCE_REPO_URL = 'https://github.com/dborup/CoreScope';
     // environments (won't trigger in browser).
     if (narrowMql && typeof narrowMql.matches === 'boolean') return !narrowMql.matches;
     return (window.innerWidth || 0) > NARROW_MAX;
+  }
+
+  // #1865: whether a touch swipe from the trigger zone at height y reaches
+  // the drawer. Not at <= NARROW_MAX (Option A). Nor where it starts inside
+  // a scroll container that lets the browser pan sideways (the lists'
+  // tables, Wire's feed): the browser takes the drag as a scroll and sends
+  // pointercancel, so the drawer never opens there. body is pan-y at this
+  // width (style.css), and an element on the way up that rules out a
+  // sideways pan (the map's touch-action: none) leaves the drag to us.
+  function edgeSwipeOpens(y) {
+    if (!isWide()) return false;
+    // Hidden (an embed hides it): nothing opens.
+    if (drawerEl && getComputedStyle(drawerEl).display === 'none') return false;
+    var el = document.elementFromPoint((EDGE_MIN_PX + EDGE_PX) / 2, y);
+    for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      var cs = getComputedStyle(el);
+      var ta = cs.touchAction || 'auto';
+      if (ta !== 'auto' && ta !== 'manipulation' && ta.indexOf('pan-x') < 0) return true;
+      if (/auto|scroll/.test(cs.overflowX + ' ' + cs.overflowY)) return false;
+    }
+    return true;
   }
 
   function prefersReducedMotion() {
@@ -495,7 +518,7 @@ window.SOURCE_REPO_URL = 'https://github.com/dborup/CoreScope';
   }
 
   // Public API for tests + manual triggers (e.g. a hamburger button).
-  window.__navDrawer = { open: open, close: close, toggle: toggle, isOpen: isOpen };
+  window.__navDrawer = { open: open, close: close, toggle: toggle, isOpen: isOpen, edgeSwipeOpens: edgeSwipeOpens };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init, { once: true });
