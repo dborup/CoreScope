@@ -15,7 +15,8 @@
  * deps.holdMs the scroll runs again every deps.checkMs for holdMs after its
  * first run, and aligner() puts the section back where it belongs.
  *
- * create(deps) returns { schedule(key, scroll), rerender(), reset() }:
+ * create(deps) returns { schedule(key, scroll), rerender(), rendered(),
+ * reset() }:
  *   schedule  runs scroll() after deps.delayMs, then (with deps.holdMs)
  *             every deps.checkMs until holdMs after that first run, unless
  *             key is the deep link already handled (a re-render of the same
@@ -24,6 +25,8 @@
  *   rerender  the page is about to render the same link again: during a
  *             pending scroll or a hold it calls scroll(true), which only
  *             looks at the page before it is replaced and must not scroll;
+ *   rendered  the re-render is over and has put scrollTop back: calls
+ *             scroll.rendered(), if the scroll has one;
  *   reset     forgets the handled link and drops a pending scroll or hold
  *             (the page was left).
  * deps: { win, setTimeout, clearTimeout, delayMs, holdMs = 0,
@@ -52,7 +55,14 @@
  * A re-render moves box too: it puts back scrollTop, or the new page, still
  * shorter, clamps it. So scroll(true), just before the re-render, does that
  * check on the page as it still is, never scrolls, and the next run starts
- * over from the new page (#1184 review F1, F3).
+ * over from the new page (#1184 review F1, F3). Unless scroll.rendered(),
+ * called once the re-render has put scrollTop back, measured the new page:
+ * then the next run tells a script's scroll after the re-render from late
+ * content above, as it does without one; before, it put the section back
+ * over that scroll (#1877). rendered() measures only when the hold knew
+ * where the box was before the re-render, with no scroll of its own on its
+ * way: before the first run the reader has been nowhere, and a moving box
+ * is no place to compare with.
  *
  * The aligner turns scroll anchoring off on box (overflow-anchor: none) from
  * its first run until the hold ends, however it ends, and then gives box its
@@ -114,12 +124,16 @@
       if (current && current(true) === false) stop();
     }
 
+    function rendered() {
+      if (current && typeof current.rendered === 'function') current.rendered();
+    }
+
     function reset() {
       stop();
       handled = null;
     }
 
-    return { schedule: schedule, rerender: rerender, reset: reset };
+    return { schedule: schedule, rerender: rerender, rendered: rendered, reset: reset };
   }
 
   // How far (px) the section may sit from the top of the box and still be
@@ -132,12 +146,22 @@
   var ARRIVED_PX = 1;
   var SCROLL_LISTEN = { passive: true };
 
+  // The box's scrollTop and the section's place in the scrolled content.
+  function place(box, el) {
+    var top = box.scrollTop;
+    return { top: top, at: top + el.getBoundingClientRect().top - box.getBoundingClientRect().top };
+  }
+
   function aligner(find) {
     // last: the box's scrollTop and the section's place in the scrolled
     // content at the previous run; mine: this aligner's own scroll
     // may still be moving the box (smooth, or an instant one since the last
     // run), with the box and the listener that sees it end.
     var last = null, mine = null, scrolled = false;
+    // rebase: scroll(true) saw the box where the last run left it (or
+    // where its moves since were taken in), so rendered() measures the new
+    // page (#1877).
+    var rebase = false;
     // anchored: the box whose scroll anchoring this aligner turned off, and
     // the inline overflow-anchor it had before.
     var anchored = null;
@@ -174,14 +198,14 @@
         if (e.type !== 'scrollend' && Math.abs(top - to) > ARRIVED_PX) return;
         settle();
         var t = find();
-        if (t && t.box === box && t.el) last = { top: top, at: top + t.el.getBoundingClientRect().top - box.getBoundingClientRect().top };
-        else last = null;
+        last = t && t.box === box && t.el ? place(box, t.el) : null;
       };
       mine = { box: box, onScroll: onScroll };
       box.addEventListener('scroll', onScroll, SCROLL_LISTEN);
       box.addEventListener('scrollend', onScroll, SCROLL_LISTEN);
     }
     var scroll = function (beforeRender) {
+      rebase = false;
       var t = find();
       var box = t && t.box, el = t && t.el;
       if (box && !beforeRender) unanchor(box);
@@ -207,7 +231,7 @@
       // The page renders again next (theme-refresh and the like), and
       // restores or clamps scrollTop: that moves the box, not the reader.
       // The next run starts over from the new page.
-      if (beforeRender) { last = null; settle(); return true; }
+      if (beforeRender) { rebase = !!last && !mine; last = null; settle(); return true; }
       settle();
       last = { top: top, at: at };
       if (Math.abs(off) <= TOLERANCE_PX) return true;
@@ -216,6 +240,15 @@
       el.scrollIntoView({ behavior: scrolled ? 'auto' : 'smooth', block: 'start' });
       scrolled = true;
       return true;
+    };
+    // rendered: the re-render is over. The new page, as it put scrollTop
+    // back (or clamped it), is where the next run compares from (#1877).
+    scroll.rendered = function () {
+      if (!rebase) return;
+      rebase = false;
+      var t = find();
+      var box = t && t.box, el = t && t.el;
+      if (box && el && !el.hidden && el.getClientRects().length) last = place(box, el);
     };
     // dispose: the hold is over (create()'s stop), also in the middle of
     // its own scroll (#1498 review F3).

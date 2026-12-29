@@ -2049,6 +2049,9 @@
 
       if (keep) body.scrollTop = keep.scrollTop;
       handOff();
+      // #1877: the hold measures the page as the redraw left it, so a
+      // script's scroll from here on is not undone by its next run.
+      if (keep && deepLinkScroll) deepLinkScroll.rendered();
     } catch (e) {
       // A failure for a view that has since been replaced or closed must not
       // touch the current page.

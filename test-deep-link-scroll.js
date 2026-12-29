@@ -479,6 +479,134 @@ test('#1184 F1 rerender() with no pending scroll or hold does nothing; during th
   assert.strictEqual(clock.pending(), 0);
 });
 
+// #1877 (found in #1871, test-issue-1832-neighbors-map-button-e2e.js): the
+// page re-renders (the load-time theme-refresh) and a page script scrolls
+// the box before the next 250 ms run. scroll(true) forgot where the box was
+// so that the re-render's own move is not taken for someone else's; the
+// next run then had nothing to compare with and put the section back over
+// the script's scroll. rendered(), once the re-render has put scrollTop
+// back, measures the new page, so the next run sees the script's scroll.
+// rendered() is looked up, not called blindly, so that this test fails on
+// the old module for the reason it is about, not with a TypeError.
+function rendered(dls) { if (typeof dls.rendered === 'function') dls.rendered(); }
+
+test('#1877 a script scroll after a re-render, before the next run, ends the hold', () => {
+  const { win, clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  const first = el;
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // in place
+  dls.rerender();
+  el = fakeSection(box, 1550); // the re-render: a new section, scrollTop put back
+  rendered(dls);
+  box.scrollTop = 1200; // a script scrolls up, no input event, before the next run
+  clock.advance(5000);
+  assert.deepStrictEqual(first.scrolls.concat(el.scrolls), [], 'scrolled back after the page was scrolled away');
+  assert.strictEqual(box.scrollTop, 1200);
+  assert.strictEqual(clock.pending(), 0, 'the hold went on');
+  assert.strictEqual(win.count(), 0, 'input listeners left behind');
+});
+
+test('#1877 a script scroll down after a re-render ends the hold too', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(550); // in place, two runs
+  dls.rerender();
+  el = fakeSection(box, 1550);
+  rendered(dls);
+  box.scrollTop = 1900;
+  clock.advance(5000);
+  assert.deepStrictEqual(el.scrolls, []);
+  assert.strictEqual(clock.pending(), 0, 'the hold went on');
+});
+
+test('#1877 a re-render that clamps scrollTop: rendered() measures the clamped page and the hold puts the section back', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // in place
+  dls.rerender();
+  el = fakeSection(box, 1550);
+  box.scrollTop = 1303; // the new page was still short when scrollTop was put back
+  rendered(dls);
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 1, 'let go: the section was not put back');
+  assert.ok(clock.pending() > 0, 'the hold ended');
+});
+
+test('#1877 content that grows above the section after a re-render is still corrected (the hold\'s purpose, #1106)', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // in place
+  dls.rerender();
+  el = fakeSection(box, 1550);
+  rendered(dls);
+  el.docTop = 1900; // the paths list above came in after the re-render
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 1, 'the section was not put back');
+  assert.ok(clock.pending() > 0, 'the hold ended');
+  // Scroll anchoring off, so only the hold moved the box: still held.
+  box.scrollTop = 1900;
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 1);
+  assert.ok(clock.pending() > 0, 'the hold ended after its own correction');
+});
+
+test('#1877 a re-render during the hold\'s own smooth scroll: the moving box is not taken for someone else\'s scroll', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  let el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // the smooth arrival scroll starts
+  assert.strictEqual(el.scrolls.length, 1);
+  box.scrollTop = 700; // on its way
+  dls.rerender();
+  el = fakeSection(box, 1550);
+  rendered(dls);
+  box.scrollTop = 1100; // still on its way after the re-render
+  clock.advance(250);
+  assert.ok(clock.pending() > 0, 'the hold let go of its own scroll');
+  assert.strictEqual(el.scrolls.length, 1, 'the first run on the new page puts the section up');
+});
+
+test('#1877 a re-render during the delay: a scroll before the first run does not cancel the arrival', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  let el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(100);
+  dls.rerender(); // nothing measured yet: the reader has not been anywhere
+  el = fakeSection(box, 1550);
+  rendered(dls);
+  box.scrollTop = 40; // the page settling before the arrival
+  clock.advance(200);
+  assert.strictEqual(el.scrolls.length, 1, 'the arrival scroll did not run');
+});
+
+test('#1877 rendered() with nothing scheduled, or after the hold, does nothing', () => {
+  const { clock, dls, api } = loadHold();
+  rendered(dls);
+  const box = fakeBox({ scrollTop: 1550 });
+  const el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(20000);
+  dls.rerender();
+  rendered(dls);
+  assert.strictEqual(clock.pending(), 0);
+  assert.deepStrictEqual(el.scrolls, []);
+});
+
+test('#1877 create() exposes rendered()', () => {
+  const { dls } = loadHold();
+  assert.strictEqual(typeof dls.rendered, 'function');
+});
+
 test('#1106 aligner: an instant correction is its own scroll, not someone else\'s', () => {
   const { api } = loadHold();
   const box = fakeBox({ scrollTop: 1550 });
