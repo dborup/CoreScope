@@ -103,6 +103,22 @@ async function findMultiObsPacket() {
   throw new Error('no packet in /api/packets opens with ≥2 observations: the fixture needs one (#1871)');
 }
 
+// A node the API has neighbors for and one it has none for. The server builds
+// the neighbor graph in the background after it starts, so this asks again
+// until one has some.
+async function nodesByNeighbors() {
+  const keys = ((await (await fetch(`${BASE}/api/nodes?limit=200`)).json()).nodes || []).map((n) => n.public_key);
+  for (const end = Date.now() + 30000; Date.now() < end; await new Promise((k) => setTimeout(k, 500))) {
+    let some, none;
+    for (const k of keys) {
+      const n = ((await (await fetch(`${BASE}/api/nodes/${k}/neighbors`)).json()).neighbors || []).length;
+      if (n) some = some || k; else none = none || k;
+      if (some && none) return { some, none };
+    }
+  }
+  throw new Error('the fixture needs a node with neighbors and one without');
+}
+
 // Opens the packets page filtered to that packet (a fresh load, as
 // gotoPackets) and returns its hash once its row is drawn.
 async function gotoMultiObsPacket(page) {
@@ -1547,6 +1563,35 @@ async function run() {
     }
   });
 
+  // No two observers of the fixture heard the same packet in the last 24 h, so
+  // the step above only ever sees the "No packets" line. Here the second
+  // observer also gets three packets of the first one's real answer.
+  await test('Compare both tab lists exactly the packets both observers heard', async () => {
+    const res = await (await fetch(`${BASE}/api/packets?limit=500`)).json();
+    const byObs = new Map();
+    for (const p of res.packets || []) if (p.observer_id) byObs.set(p.observer_id, (byObs.get(p.observer_id) || []).concat(p));
+    const [a, b] = [...byObs].sort((x, y) => y[1].length - x[1].length).map(([id]) => id);
+    assert(b && byObs.get(a).length >= 5, 'the fixture needs two observers, one with 5 packets');
+    const packets = { [a]: byObs.get(a), [b]: byObs.get(b).concat(byObs.get(a).slice(0, 3)) };
+    const isPair = (u) => u.pathname === '/api/packets' && !!packets[u.searchParams.get('observer')];
+    await page.route(isPair, (r) => r.fulfill({ json: { packets: packets[new URL(r.request().url()).searchParams.get('observer')] } }));
+    try {
+      await page.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE}/#/compare`, { waitUntil: 'domcontentloaded' });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction((id) => !!document.querySelector(`#compareObsA option[value="${CSS.escape(id)}"]`), a, { timeout: 10000 });
+      await page.selectOption('#compareObsA', a);
+      await page.selectOption('#compareObsB', b);
+      await page.click('[data-cview="both"]', { timeout: 15000 });
+      await page.waitForSelector('#compareDetail .compare-table tbody tr', { timeout: 5000 });
+      const headers = await page.$$eval('#compareDetail .compare-table th', els => els.map(e => e.textContent.trim()));
+      assert(['Hash', 'Time', 'Type', 'Observer'].every((h, i) => headers[i] === h), 'columns: ' + headers.join(', '));
+      const rows = await page.$$eval('#compareDetail .compare-table tbody tr', els => els.map(e => e.dataset.value.replace('#/packets/', '')));
+      const want = [...new Set(packets[a].slice(0, 3).map((p) => p.hash))];
+      assert(JSON.stringify(rows.sort()) === JSON.stringify(want.sort()), `rows ${rows.join(', ')}, heard by both ${want.join(', ')}`);
+    } finally { await page.unroute(isPair); }
+  });
+
   // --- Group: Live page ---
 
   // Test (issue #1046): Activating the Live nav link MUST NOT cause the
@@ -2563,38 +2608,42 @@ async function run() {
   await test('Node detail: neighbors section exists with correct columns', async () => {
     // Full-screen node view (with #node-neighbors) is mobile-only since #676 fix.
     await page.setViewportSize({ width: 390, height: 844 });
-    // Navigate to a node detail page (use the first node in the list)
-    await page.goto(BASE + '/#/nodes');
-    await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
-    // Get the first node's pubkey from the row's data-key attribute
-    const pubkey = await page.$eval('#nodesBody tr[data-key]', el => el.dataset.key);
-    // Use evaluate to change hash (reliable same-document navigation)
-    await page.evaluate((pk) => { location.hash = '#/nodes/' + pk; }, pubkey);
-    // Wait for the full-node view to render (async API fetch populates body)
-    await page.waitForSelector('.node-fullscreen', { timeout: 10000 });
-    await page.waitForSelector('#node-neighbors', { timeout: 25000 });
-    // Check the section exists
-    const header = await page.$eval('#fullNeighborsHeader', el => el.textContent);
-    assert(header.startsWith('Neighbors'), 'Header should start with "Neighbors", got: ' + header);
-    // Wait for content to load (either table or empty state)
-    await page.waitForFunction(() => {
-      const el = document.getElementById('fullNeighborsContent');
-      return el && !el.innerHTML.includes('spinner');
-    }, { timeout: 10000 });
-    const hasTable = await page.$('#fullNeighborsContent .data-table');
-    if (hasTable) {
-      // Check columns
-      const headers = await page.$$eval('#fullNeighborsContent thead th', ths => ths.map(t => t.textContent.trim().replace(/\s*[▲▼]\s*$/, '')));
-      assert(headers.includes('Neighbor'), 'Should have Neighbor column');
-      assert(headers.includes('Role'), 'Should have Role column');
-      assert(headers.includes('Score'), 'Should have Score column');
-      assert(headers.includes('Obs'), 'Should have Obs column');
-      assert(headers.includes('Last Seen'), 'Should have Last Seen column');
-      assert(headers.includes('Conf'), 'Should have Conf column');
-    } else {
-      // Empty state
-      const text = await page.$eval('#fullNeighborsContent', el => el.textContent);
-      assert(text.includes('No neighbor data') || text.includes('Could not load'), 'Should show empty or error state');
+    // One node with neighbors and one without: the first of the list has none,
+    // so the table's columns were never checked.
+    const nbrs = await nodesByNeighbors();
+    for (const [pubkey, wantTable] of [[nbrs.some, true], [nbrs.none, false]]) {
+      await page.goto(BASE + '/#/nodes');
+      await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
+      // Use evaluate to change hash (reliable same-document navigation)
+      await page.evaluate((pk) => { location.hash = '#/nodes/' + pk; }, pubkey);
+      // Wait for the full-node view to render (async API fetch populates body)
+      await page.waitForSelector('.node-fullscreen', { timeout: 10000 });
+      await page.waitForSelector('#node-neighbors', { timeout: 25000 });
+      // Check the section exists
+      const header = await page.$eval('#fullNeighborsHeader', el => el.textContent);
+      assert(header.startsWith('Neighbors'), 'Header should start with "Neighbors", got: ' + header);
+      // Wait for content to load (either table or empty state)
+      await page.waitForFunction(() => {
+        const el = document.getElementById('fullNeighborsContent');
+        return el && !el.innerHTML.includes('spinner');
+      }, { timeout: 10000 });
+      const hasTable = await page.$('#fullNeighborsContent .data-table');
+      assert(!!hasTable === wantTable, `node ${pubkey.slice(0, 8)}: ${wantTable ? 'the API has neighbors but there is no table' : 'a table without neighbors'}`);
+      if (wantTable) {
+        // Check columns
+        const headers = await page.$$eval('#fullNeighborsContent thead th', ths => ths.map(t => t.textContent.trim().replace(/\s*[▲▼]\s*$/, '')));
+        assert(headers.includes('Neighbor'), 'Should have Neighbor column');
+        assert(headers.includes('Role'), 'Should have Role column');
+        assert(headers.includes('Score'), 'Should have Score column');
+        assert(headers.includes('Obs'), 'Should have Obs column');
+        assert(headers.includes('Last Seen'), 'Should have Last Seen column');
+        assert(headers.includes('Conf'), 'Should have Conf column');
+        assert(await page.locator('#fullNeighborsContent .data-table tbody tr').count() >= 1, 'the table has no rows');
+      } else {
+        // Empty state
+        const text = await page.$eval('#fullNeighborsContent', el => el.textContent);
+        assert(text.includes('No neighbor data'), 'Should show the empty state, got: ' + text.trim().slice(0, 120));
+      }
     }
     await page.setViewportSize({ width: 1280, height: 800 });
   });
