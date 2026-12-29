@@ -81,6 +81,13 @@ function watchErrors(page) {
   return errors;
 }
 
+// A shared link in a new visit. Going from one hash to another keeps the page,
+// which can then ask for the new area before a reload starts: two requests.
+async function openCold(page, url) {
+  await page.goto('about:blank');
+  await page.goto(url);
+}
+
 async function press(page, phone, sel) {
   if (phone) await tapWhenSettled(page, sel);
   else await page.click(sel);
@@ -160,8 +167,7 @@ async function run(browser, base, phone, theme) {
 
   await step(`${label}: a picked kommune lists its neighbouring kommuner`, async () => {
     const n = links.length;
-    await page.goto('/#/analytics?tab=dagi-areas&kommune=0450');
-    await page.reload();
+    await openCold(page, '/#/analytics?tab=dagi-areas&kommune=0450');
     const card = page.locator('[data-testid="dagi-links-card"]');
     await card.locator('.analytics-dagi-links-pair').first().waitFor({ timeout: 20000 });
     assert.equal((await card.locator('h4').textContent()).trim(), 'Links to neighbouring kommuner');
@@ -173,8 +179,7 @@ async function run(browser, base, phone, theme) {
   });
 
   await step(`${label}: Bornholm says it has no counted link out`, async () => {
-    await page.goto('/#/analytics?tab=dagi-areas&landsdel=218534');
-    await page.reload();
+    await openCold(page, '/#/analytics?tab=dagi-areas&landsdel=218534');
     const island = page.locator('[data-testid="dagi-links-card"] .analytics-dagi-links-island');
     await island.waitFor({ timeout: 20000 });
     assert.match(await island.textContent(), /^Bornholm: no counted radio link to other areas/);
