@@ -2,7 +2,7 @@
 'use strict';
 
 // #1806 part B: the terminal feeling of MeshView Wire. The status line
-// (packets last hour, observers, last packet) moves with no request per
+// (receptions last hour, observers, last packet) moves with no request per
 // packet; wall display (CSS layout plus the Fullscreen API, larger text,
 // an exit in view, a screen wake lock); LIFTED lines; the Wire button on
 // Live and "News from <kommune>" on the area page, only with the Wire on.
@@ -81,7 +81,7 @@ async function statusAndLifted(browser, mobile) {
     // The phone shows the short form beside the title; the desktop the long one.
     const shown = mobile ? '.wire-pulse-short' : '.wire-pulse-long';
     const pulse = page.locator(shown);
-    const first = mobile ? '1,412/h · 37 obs · ' : '1,412 packets last hour · 37 observers · ';
+    const first = mobile ? '1,412 rx/h · ' : '1,412 receptions last hour · 37 observers · ';
     await page.waitForFunction(([sel, text]) => document.querySelector(sel)?.textContent.startsWith(text), [shown, first]);
     assert.equal(await pulse.isVisible(), true);
     assert.equal(await page.locator(mobile ? '.wire-pulse-long' : '.wire-pulse-short').isVisible(), false);

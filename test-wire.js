@@ -57,19 +57,29 @@ assert.equal(wire.query(wall).has('wall'), false);
 assert.equal(wire.query(wall).toString(), wire.query({ ...wall, wall: false }).toString());
 assert.equal(wire.stateHash({ ...wall, wall: false }), '#/wire?kommune=0851');
 
-// The status line: packets in the last hour, observers, last packet.
-assert.equal(wire.pulseText({ packetsLastHour: 1412, totalObservers: 37 }, 1000, 13000),
-  '1,412 packets last hour · 37 observers · last packet 12 s ago');
+// The status line: receptions in the last hour, observers, last packet.
+// packetsLastHour counts rows in observations (#1863): one packet heard by
+// 25 observers counts 25 times, so the line says receptions, not packets.
+assert.equal(wire.pulseText({ packetsLastHour: 43776, totalObservers: 132 }, 1000, 13000),
+  '43,776 receptions last hour · 132 observers · last packet 12 s ago');
 assert.equal(wire.pulseText({ packetsLastHour: 1, totalObservers: 1 }, 0, 125000),
-  '1 packet last hour · 1 observer · last packet 2 min ago');
+  '1 reception last hour · 1 observer · last packet 2 min ago');
 assert.equal(wire.pulseText({ packetsLastHour: 0, totalObservers: 3 }, 0, 3 * 3600000 + 5),
-  '0 packets last hour · 3 observers · last packet 3 h ago');
-assert.equal(wire.pulseText(null, null, 5), '— packets last hour · — observers · waiting for a packet');
+  '0 receptions last hour · 3 observers · last packet 3 h ago');
+assert.equal(wire.pulseText(null, null, 5), '— receptions last hour · — observers · waiting for a packet');
 assert.equal(wire.pulseText({ packetsLastHour: '12', totalObservers: -1 }, 9000, 5000),
-  '— packets last hour · — observers · last packet 0 s ago');
+  '— receptions last hour · — observers · last packet 0 s ago');
 
-assert.equal(wire.pulseText({ packetsLastHour: 1412, totalObservers: 37 }, 1000, 13000, true), '1,412/h · 37 obs · 12 s ago');
-assert.equal(wire.pulseText(null, null, 5, true), '—/h · — obs · no packet yet');
+// The phone's form fits beside the title at 360 px with real numbers: it
+// names receptions (rx) and leaves out the observers, as "obs" could be
+// read as observers or observations (#1863).
+assert.equal(wire.pulseText({ packetsLastHour: 43776, totalObservers: 132 }, 1000, 13000, true), '43,776 rx/h · 12 s ago');
+assert.equal(wire.pulseText({ packetsLastHour: 1, totalObservers: 1 }, 0, 125000, true), '1 rx/h · 2 min ago');
+assert.equal(wire.pulseText(null, null, 5, true), '— rx/h · no packet yet');
+for (const short of [false, true]) {
+  const text = wire.pulseText({ packetsLastHour: 43776, totalObservers: 132 }, 0, 3540000, short);
+  assert.doesNotMatch(text, /\bpackets? last hour|\bobs\b/, 'the status line calls receptions packets: ' + text);
+}
 
 // The phone's Filters button counts the filters off their default.
 assert.equal(wire.filterCount(wire.parseState('#/wire')), 0);

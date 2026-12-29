@@ -126,15 +126,18 @@
   // The status line: /api/stats (the cache the navigation already reads)
   // and the time of the last packet on the socket. It is redrawn once a
   // second, never per packet. short is the phone's form beside the title.
+  // packetsLastHour counts rows in observations: a packet heard by 25
+  // observers counts 25 times, so the line says receptions (#1863). The
+  // phone's form must fit beside the title (360 px, real numbers): it says
+  // rx and leaves the observers out, as "obs" reads as both observers and
+  // observations.
   function pulseText(stats, lastPacket, now, short) {
     stats = stats || {};
     var heard = Number.isFinite(lastPacket);
     if (short) {
-      var rate = Number.isInteger(stats.packetsLastHour) && stats.packetsLastHour >= 0 ? stats.packetsLastHour.toLocaleString('en') : '—';
-      return rate + '/h · ' + count(stats.totalObservers, 'obs', 'obs') + ' · ' +
-        (heard ? ago(now - lastPacket) : 'no packet yet');
+      return count(stats.packetsLastHour, 'rx/h', 'rx/h') + ' · ' + (heard ? ago(now - lastPacket) : 'no packet yet');
     }
-    return count(stats.packetsLastHour, 'packet', 'packets') + ' last hour · ' +
+    return count(stats.packetsLastHour, 'reception', 'receptions') + ' last hour · ' +
       count(stats.totalObservers, 'observer', 'observers') + ' · ' +
       (heard ? 'last packet ' + ago(now - lastPacket) : 'waiting for a packet');
   }

@@ -133,8 +133,11 @@ stays silent on first load, after a reconnect or a failed update, while
 paused and while the page is hidden, and a line it missed then does not
 play later. On a phone it sits between **Filters** and **Pause**.
 
-The status line beside the title shows packets heard in the last hour, the
-number of observers and how long ago the last packet arrived. **Lifted
+The status line beside the title shows the receptions in the last hour, the
+number of observers and how long ago the last packet arrived. A reception is
+one observer hearing one packet, so a packet heard by 25 observers counts 25
+times. On a phone the line is shorter: receptions per hour (**rx/h**) and the
+last packet. **Lifted
 conditions** lines appear when two full hours in a row on the Propagation
 tab are lifted: one line per opening and at most one a day, always big, and
 only without a municipality filter. Tap it to open the opening on
