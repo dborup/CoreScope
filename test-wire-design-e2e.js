@@ -435,6 +435,33 @@ async function noLines(browser, viewport, scheme) {
   }
 }
 
+// 5b. The lines go away under a keyboard user (an empty answer, a failed
+// one): the focus stays in the feed, never on <body>.
+async function focusWhenLinesGo(browser, viewport, scheme) {
+  for (const [why, answer, text] of [
+    ['an empty answer', { json: { enabled: true, dagi: true, window: '24h', asOf: '2026-12-29T10:01:00Z', truncated: false, events: [] } }, 'Nothing new in this window.'],
+    ['a failed answer', { status: 500, body: 'Bad gateway' }, 'Could not load MeshView Wire.'],
+  ]) {
+    for (const target of ['.wire-line', '.wire-scroll']) {
+      const { context, page } = await open(browser, viewport, scheme);
+      try {
+        await arrive(page);
+        await page.locator(target).last().focus();
+        await page.route('**/api/wire?*', route => route.fulfill(answer));
+        await page.evaluate(() => window.dispatchEvent(new Event('corescope:ws-open')));
+        await until(page, text, t => document.querySelector('.wire-status')?.textContent === t, text);
+        await check(`${viewport.width}x${viewport.height} ${scheme} ${why}, focus on ${target}: the focus stays in the feed`, async () => {
+          const at = await page.evaluate(() => {
+            const el = document.activeElement;
+            return { el: el.tagName + '.' + el.className, inFeed: !!el.closest('.wire-scroll') };
+          });
+          assert(at.inFeed, JSON.stringify(at));
+        });
+      } finally { await context.close(); }
+    }
+  }
+}
+
 // 6. A customized theme (the customizer's own saved overrides): the page
 // follows the site's variables.
 async function customTheme(browser) {
@@ -503,6 +530,9 @@ async function wallStyles(browser, scheme) {
     await page.evaluate(() => { [...document.querySelectorAll('.wire-actions .wire-button')].pop().hidden = false; });
     const out = await page.evaluate(read, [WALL_PARTS.filter(p => !p.endsWith(':hover')), WALL_PROPS]);
     out['.wire-line:hover'] = hover;
+    // Chromium on macOS reports the font keyword BlinkMacSystemFont as
+    // "system-ui"; the fixture has the stylesheet's own word.
+    for (const part of Object.values(out)) if (part.fontFamily) part.fontFamily = part.fontFamily.replace('"system-ui"', 'BlinkMacSystemFont');
     return out;
   } finally { await context.close(); }
 }
@@ -537,6 +567,8 @@ async function wall(browser) {
       await forcedColours(browser, scheme);
       await noLines(browser, { width: 375, height: 560 }, scheme);
       await noLines(browser, { width: 1280, height: 800 }, scheme);
+      await focusWhenLinesGo(browser, { width: 375, height: 560 }, scheme);
+      await focusWhenLinesGo(browser, { width: 1280, height: 800 }, scheme);
     }
     await customTheme(browser);
     if (failures.length) throw new Error(failures.length + ' checks failed:\n' + failures.join('\n'));
