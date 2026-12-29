@@ -58,6 +58,11 @@
  *        Cancel, and after Save, a re-render (theme-refresh) leaves the
  *        page where the reader put it (review PR#1348 N1 of the delta
  *        review);
+ *     8c. #1914: the card's refresh after Save comes late (/station held
+ *        behind a gate the step opens): a reader who scrolled the page away
+ *        from "Saved." meanwhile stays where they are; one who did not is
+ *        shown the line, clear of the top bar and bottom nav (review
+ *        PR#1095 F7 on a slow line);
  *     9. ⋯ → Remove details → Yes sends {clearDetails:true} only;
  *    10. an owner of a node with nothing given: the empty card with Edit;
  *        height and antenna type saved make the card's rows;
@@ -115,7 +120,8 @@ REP.deep = rep(5, 'P1306E Deep');
 REP.details = rep(6, 'P1306E Details');
 REP.empty = rep(7, 'P1306E Empty');
 REP.hidden = rep(8, 'private-1306e');
-const WITH_DETAILS = [...COMBOS.map((c) => c.label), 'deep', 'details', 'hidden'];
+REP.late = rep(9, 'P1306E Late'); // #1914: Saves with a late /station
+const WITH_DETAILS = [...COMBOS.map((c) => c.label), 'deep', 'details', 'hidden', 'late'];
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -739,6 +745,84 @@ async function main() {
         assert.strictEqual(p.edits.length, 1, 'edits: ' + JSON.stringify(p.edits));
       } finally { await p.ctx.close(); }
     });
+
+    // #1914: after Save the card above "Saved." is drawn again once /station
+    // answers, and the line is shown again if the card pushed it out of view
+    // (review PR#1095 F7). Here that answer is late: the step holds GET
+    // /station behind a gate and opens it itself (no timed wait). Round 1:
+    // the reader scrolls to the top before it comes, and stays there. Round
+    // 2: the reader does not scroll, and the line is in view.
+    for (const combo of [COMBOS[0], COMBOS[2]]) {
+      await step(combo.label + ': a late refresh after Save: scrolled away, the page stays; not scrolled, "Saved." is in view', async () => {
+        const p = await newPage(combo);
+        const STATUS = SECTION + ' [data-testid="ac-form-status"]';
+        let gate = null;
+        await p.page.route(/\/api\/nodes\/[0-9a-f]{64}\/station$/, async (r) => {
+          const g = r.request().method() === 'GET' ? gate : null;
+          if (g) { g.reached(); await g.held; }
+          await r.continue();
+        });
+        const hold = () => {
+          const g = {};
+          g.held = new Promise((k) => { g.open = k; });
+          g.asked = new Promise((k) => { g.reached = k; });
+          gate = g;
+          return g;
+        };
+        // The line against the top bar (52 px) and the bottom nav, and the
+        // page's scroll (the line's nearest scrolling box, or the document).
+        const where = () => p.page.evaluate((sel) => {
+          const line = document.querySelector(sel);
+          let box = line.parentElement;
+          while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+          box = box || document.scrollingElement;
+          const r = line.getBoundingClientRect();
+          const nav = document.querySelector('.bottom-nav');
+          const navTop = nav && nav.getBoundingClientRect().height ? nav.getBoundingClientRect().top : window.innerHeight;
+          return { top: r.top, bottom: r.bottom, navTop, scroll: box.scrollTop, inView: r.top >= 52 && r.bottom <= navTop };
+        }, STATUS);
+        try {
+          await signIn(p, 'owner');
+          await openNode(p, REP.late);
+          for (const round of ['scrolled', 'still']) {
+            await p.tap(EDIT_BTN);
+            await p.page.waitForSelector(PANEL);
+            await p.page.waitForFunction((sel) => /^\d/.test((document.querySelector(sel) || {}).value || ''), SECTION + ' [data-testid="ac-gain"]');
+            await p.page.fill(SECTION + ' [data-testid="ac-gain"]', round === 'scrolled' ? '7.0' : '7.5');
+            const g = hold();
+            await p.tap(SECTION + ' [data-testid="ac-submit"]');
+            await p.page.waitForFunction((sel) => /^Saved\./.test((document.querySelector(sel) || {}).textContent || ''), STATUS, { timeout: 30000 });
+            await g.asked; // the card's refresh is waiting for /station
+            if (round === 'scrolled') {
+              // The reader scrolls the page to the top, away from the line,
+              // and the scroll event has fired before the answer comes.
+              const moved = await p.page.evaluate((sel) => new Promise((done) => {
+                const line = document.querySelector(sel);
+                let box = line.parentElement;
+                while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+                box = box || document.scrollingElement;
+                if (box.scrollTop <= 3) { done(false); return; }
+                document.addEventListener('scroll', () => done(true), { capture: true, once: true });
+                box.scrollTop = 0;
+              }), STATUS);
+              assert.ok(moved, 'the page is at the top already, so the round proves nothing');
+              assert.ok(!(await where()).inView, 'the line is in view at the top, so the round proves nothing');
+            }
+            gate = null;
+            g.open();
+            await p.page.waitForSelector(SECTION + ' [data-testid="ac-station"]:not([hidden])');
+            await p.page.waitForFunction((sel) => !!document.querySelector(sel + ' [data-testid="acst-history"]'), SECTION, { timeout: 15000 });
+            // Two frames: the reveal runs in the refresh's own task.
+            await p.page.evaluate(() => new Promise((k) => requestAnimationFrame(() => requestAnimationFrame(k))));
+            const w = await where();
+            if (round === 'scrolled') assert.ok(w.scroll <= 3, 'the late refresh scrolled the page back to "Saved.": ' + JSON.stringify(w));
+            else assert.ok(w.inView, '"Saved." is out of view after the late refresh: ' + JSON.stringify(w));
+            assert.ok(gainRow(await state(p)).includes(round === 'scrolled' ? '7.0' : '7.5'), 'the card does not show the saved gain');
+          }
+          assert.strictEqual(p.edits.length, 2, 'edits: ' + JSON.stringify(p.edits));
+        } finally { await p.ctx.close(); }
+      });
+    }
 
     await step('desktop-light: ⋯ → Remove details → Yes sends {clearDetails:true} only; the height stays', async () => {
       const p = await newPage(COMBOS[0]);
