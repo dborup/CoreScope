@@ -1010,9 +1010,10 @@ function searchAnswer(q, o) {
    * the taps start once it has run (themeSettled). The row is tapped
    * through a locator, which scrolls by itself and finds it again.
    * o.dismiss taps "Got it" on each gesture hint as it comes up: on `/`
-   * and on the list, which between them show every hint a phone has. With
-   * Find your area above the chooser `/` shows none (#1491): they then
-   * come on the list, and on the map for coldStartProfile. */
+   * and on the list, which between them show every hint a phone has but
+   * the row swipe, Packets' alone (#1889). With Find your area above the
+   * chooser `/` shows none (#1491): they then come on the list, and on the
+   * map for coldStartProfile. */
   const QUIET_HOME = '.home-area-slot:has(.home-area) + .home-chooser';
   async function tapToNode(page, pk, o) {
     o = o || {};
@@ -1024,12 +1025,24 @@ function searchAnswer(q, o) {
     await page.tap('[data-bottom-nav-more-route="nodes"]');
     const cell = page.locator(`tr[data-key="${pk}"] td:visible`).first();
     await cell.waitFor({ timeout: 30000 });
-    if (o.dismiss) await dismissHints(page, 'row-swipe');
+    if (o.dismiss) await noRowSwipeTip(page);
     await cell.tap();
     await page.waitForSelector('.node-full-card', { timeout: 30000 });
     await page.waitForSelector(ACTION, { timeout: 10000 });
     // The node page's hints, if any, show 800 ms after the route change.
     if (!o.dismiss) await page.waitForTimeout(1600);
+  }
+  /* The row swipe tip is for Packets alone (#1889): the Nodes list shows
+   * none. The tips come up 800 ms after the route change; waited for here
+   * for twice that, then none may be up that is the row swipe, and its
+   * "seen" key is not set. Whatever other tip the list shows is dismissed
+   * as before, so the first visit goes on as one that has seen them. */
+  async function noRowSwipeTip(page) {
+    await page.waitForTimeout(1600);
+    const up = await page.$$eval('.gesture-hint', els => els.map(e => e.getAttribute('data-gesture-hint')));
+    assert(up.indexOf('row-swipe') < 0, 'the row swipe tip shows on the Nodes list: ' + up.join(','));
+    assert(await page.evaluate(() => localStorage.getItem('meshcore-gesture-hints-row-swipe')) !== 'seen', 'the row swipe tip was marked as seen on the Nodes list');
+    if (up.length) await dismissHints(page);
   }
   /* dismissHints waits for the route's hints (or the one named) and taps
    * "Got it" on each, the newest first, as it lies on top: it is then
