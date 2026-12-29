@@ -101,6 +101,9 @@ function makeAnalyticsSandbox(apiStub) {
   try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
     for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
   }
+  // The page shows this tab, as after the reader opened it: a tab's answer
+  // draws only while its tab is the open one (#1881).
+  ctx.window._analyticsSetCurrentTab('areas');
   return ctx;
 }
 

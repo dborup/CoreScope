@@ -150,6 +150,17 @@
     _analyticsData = { deferred: true };
     _loadStatusHtml = LOADING_HTML;
   }
+  // #1881: every tab draws into the one #analyticsContent. A load of
+  // Foreign Traffic, Wardriving, Areas or Roles takes a draw ticket when it
+  // starts, and draws its answer or its error line only while that ticket
+  // is the newest and its tab is still the open one. So a tab change, a
+  // newer load (a window button, the 60 s refresh, theme-refresh) or
+  // leaving the page (destroy) makes an older answer draw nothing.
+  var _drawTicket = 0;
+  function _takeDrawTicket(tab) {
+    var t = ++_drawTicket;
+    return function () { return t === _drawTicket && _currentTab === tab; };
+  }
   var _wardrivingRefreshTimer = null;
   function _stopWardrivingRefresh() {
     if (_wardrivingRefreshTimer) { clearInterval(_wardrivingRefreshTimer); _wardrivingRefreshTimer = null; }
@@ -4284,7 +4295,7 @@
     }
   }
 
-function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _leaveDistanceTab(); _cancelLoadRetry(); _dagiPending = false; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _mountGen++; if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; } if (window.DagiFilter) DagiFilter.release(document.getElementById('analyticsDagiFilter')); _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
+function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _drawTicket++; _leaveDistanceTab(); _cancelLoadRetry(); _dagiPending = false; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _mountGen++; if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; } if (window.DagiFilter) DagiFilter.release(document.getElementById('analyticsDagiFilter')); _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
 
   // Expose for testing
   if (typeof window !== 'undefined') {
@@ -7964,6 +7975,7 @@ ${placeCard}`;
     // keepLists: the 60 s refresh or a redraw, which keep the open lists,
     // their focus and the reader's place (#1878).
     async function load(keepLists) {
+      var live = _takeDrawTicket('foreign-traffic');
       try {
         // Fired early but only awaited below, right before it's needed for
         // relaysHtml -- deliberately NOT awaited here. An extra await
@@ -8007,6 +8019,7 @@ ${placeCard}`;
         hopDepthByPubkey = hopDepthLookupByPubkey(hopData && hopData.unscopedByRepeater);
         const bridgeStats = await bridgeStatsPromise;
         bridgePubkeys = bridgeRepeaterPubkeySet(bridgeStats && bridgeStats.bridgeRepeaters);
+        if (!live()) return;
 
         var keep = keepLists ? topNListKeep(el, FT_LISTS, FT_TOGGLE) : null;
         if (keep) pauseScrollAnchoring();
@@ -8029,6 +8042,7 @@ ${placeCard}`;
         wireTopNToggle('foreignTrafficFlaggedNodes', FT_TOGGLE, function(exp) { return foreignNodesHtml(foreignNodes, exp); }, null, keep && keep.foreignTrafficFlaggedNodes);
         wireTopNToggle('foreignTrafficRelays', FT_TOGGLE, function(exp) { return relaysHtml(relays, exp); }, null, keep && keep.foreignTrafficRelays);
       } catch (e) {
+        if (!live()) return;
         el.innerHTML = '<p class="text-muted">Failed to load repeater relay stats.</p>';
       }
     }
@@ -8746,6 +8760,7 @@ ${placeCard}`;
     // an open drill-down, the focus and the reader's place (#1878); a
     // window button starts folded.
     async function load(w, keepLists) {
+      var live = _takeDrawTicket('wardriving');
       var body, keep = null, drilldowns = [];
       try {
         var d = await api('/analytics/wardriving?window=' + encodeURIComponent(w), { ttl: 30000 });
@@ -8787,6 +8802,7 @@ ${placeCard}`;
       } catch (err) {
         body = '<div class="text-center" style="color:var(--status-red);padding:20px">Failed to load wardriving stats: ' + esc(String(err)) + '</div>';
       }
+      if (!live()) return;
 
       if (keep) pauseScrollAnchoring();
       el.innerHTML =
@@ -8857,9 +8873,11 @@ ${placeCard}`;
   var AREAS_LISTS = ['areasDensity', 'areasBridgeNodes', 'areasPositionGaps'];
   var AREAS_TOGGLES = '[data-areas-density-toggle], [data-areas-bridge-toggle], [data-areas-gaps-toggle]';
   async function _renderAreasTabBody(el, keepLists) {
+    var live = _takeDrawTicket('areas');
     try {
       var d = await api('/analytics/areas', { ttl: 30000 });
       if (window.MeshConfigReady) await window.MeshConfigReady;
+      if (!live()) return;
       var keep = keepLists ? topNListKeep(el, AREAS_LISTS, AREAS_TOGGLES) : null;
       var estimatesEnabled = window.EstimatedPositions?.enabled(d) !== false;
       var density = (d && d.density) || [];
@@ -9128,6 +9146,7 @@ ${placeCard}`;
       bridgeSection.attach();
       if (estimatesEnabled) gapsSection.attach();
     } catch (e) {
+      if (!live()) return;
       el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:20px">Failed to load area analytics: ' + esc(String(e)) + '</div>';
     }
   }
@@ -9378,8 +9397,10 @@ ${placeCard}`;
   }
 
   async function _renderRolesTabBody(el) {
+    var live = _takeDrawTicket('roles');
     try {
       var data = await api('/analytics/roles', { ttl: CLIENT_TTL.analyticsRF });
+      if (!live()) return;
       var roles = (data && data.roles) || [];
       var total = (data && data.totalNodes) || 0;
       if (!roles.length) {
@@ -9431,6 +9452,7 @@ ${placeCard}`;
           '<tbody>' + rows + '</tbody>' +
         '</table></div>';
     } catch (err) {
+      if (!live()) return;
       el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load roles: ' + esc(String(err.message || err)) + '</div>';
     }
   }
