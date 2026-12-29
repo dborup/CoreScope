@@ -12,8 +12,10 @@ package main
 // names, listener-only observers, the hidden rule of the config) and
 // writes one tab-separated row per repeater the pass counted, holders and
 // non-holders, hidden ones marked. FIREWALL_DEBUG_NOW ends the window (by
-// default now). The columns are fwDebugHeader; expect is
-// offered × scoped / (scoped + scopedOffered).
+// default now). The columns are fwDebugHeader. expect sums, over the
+// neighbours that supplied the unscoped offers, offers × taken / (taken +
+// left) (fwExpect); the last column lists them (fwDebugSuppliers), so a
+// badge that rests on a weakly heard neighbour shows.
 
 import (
 	"fmt"
@@ -24,7 +26,7 @@ import (
 	"time"
 )
 
-const fwDebugHeader = "pubkey\tname\thidden\theld\tvariant\thop\toffered\tnear\tscoped\tscopedOffered\texpect\tambiguous\tofferedAmbiguous\tinactive\tfails"
+const fwDebugHeader = "pubkey\tname\thidden\theld\tvariant\thop\toffered\tnear\tscoped\tscopedOffered\texpect\tambiguous\tofferedAmbiguous\tinactive\tfails\tsuppliers"
 
 // fwDebugRow is one repeater's row: the verdict's numbers and every limit
 // it misses (the rule of firewallVerdict, spelled out).
@@ -48,8 +50,25 @@ func fwDebugRow(pk, name string, hidden bool, s *fwStats, r firewallRules) strin
 	if ok != (len(fails) == 0) {
 		fails = append(fails, "MISMATCH")
 	}
-	return fmt.Sprintf("%s\t%s\t%v\t%v\t%s\t%d\t%d\t%d\t%d\t%d\t%.2f\t%d\t%d\t%d\t%s", pk, strings.ReplaceAll(name, "\t", " "), hidden, ok,
-		h.Variant, h.Hop, h.Offered, h.Near, h.Scoped, h.ScopedOffered, h.Expect, amb, s.offUAmb.sumFrom(n), s.inactive, strings.Join(fails, ","))
+	return fmt.Sprintf("%s\t%s\t%v\t%v\t%s\t%d\t%d\t%d\t%d\t%d\t%.2f\t%d\t%d\t%d\t%s\t%s", pk, strings.ReplaceAll(name, "\t", " "), hidden, ok,
+		h.Variant, h.Hop, h.Offered, h.Near, h.Scoped, h.ScopedOffered, h.Expect, amb, s.offUAmb.sumFrom(n), s.inactive, strings.Join(fails, ","),
+		fwDebugSuppliers(s.suppliers, r.MinScopedFar))
+}
+
+// fwDebugSuppliers is one entry per supplying neighbour, most offers
+// first: its key's first 8 hex, its part of the unscoped offers, its far
+// scoped floods taken and left, and the share expect uses ("-": fewer
+// than minJudge, too few to judge).
+func fwDebugSuppliers(sup []fwSupplier, minJudge int) string {
+	parts := make([]string, len(sup))
+	for i, x := range sup {
+		share := "-"
+		if n := int(x.taken) + int(x.left); n > 0 && n >= minJudge {
+			share = fmt.Sprintf("%.3f", float64(x.taken)/float64(n))
+		}
+		parts[i] = fmt.Sprintf("%.8s offered=%.1f taken=%d left=%d share=%s", x.pk, x.offered, x.taken, x.left, share)
+	}
+	return strings.Join(parts, "; ")
 }
 
 // The row spells out the verdict: a holder misses nothing, the weak
@@ -57,7 +76,7 @@ func fwDebugRow(pk, name string, hidden bool, s *fwStats, r firewallRules) strin
 func TestFirewallDebugRow1897(t *testing.T) {
 	st := fwBase().run(t, fwRules())
 	row := fwDebugRow("f0f0", "F", false, st.of("f0f0"), fwRules())
-	if want := "f0f0\tF\tfalse\ttrue\tupToHop\t2\t30\t48\t6\t0\t30.00\t0\t0\t0\t"; row != want {
+	if want := "f0f0\tF\tfalse\ttrue\tupToHop\t2\t30\t48\t6\t0\t30.00\t0\t0\t0\t\ta2a20000 offered=30.0 taken=6 left=0 share=1.000"; row != want {
 		t.Errorf("row\n%q, want\n%q", row, want)
 	}
 	if got := len(strings.Split(row, "\t")); got != len(strings.Split(fwDebugHeader, "\t")) {
@@ -65,8 +84,18 @@ func TestFirewallDebugRow1897(t *testing.T) {
 	}
 	rules := fwRules()
 	rules.MinExpect = 31
-	if row := fwDebugRow("f0f0", "F", false, st.of("f0f0"), rules); !strings.HasSuffix(row, "\tminExpect") {
+	if row := fwDebugRow("f0f0", "F", false, st.of("f0f0"), rules); !strings.Contains(row, "\tminExpect\t") {
 		t.Errorf("row %q, want it to miss minExpect only", row)
+	}
+	// N1: next to a firewall, the row names the weak neighbour behind the
+	// offers, and an unjudged one shows "-".
+	p3 := defaultFirewallRules()
+	row = fwDebugRow("c0c0", "R", false, fwP3(0).run(t, p3).of("c0c0"), p3)
+	if want := "\t0.60\t0\t0\t0\tminExpect\tb3b30000 offered=60.0 taken=3 left=297 share=0.010"; !strings.HasSuffix(row, want) {
+		t.Errorf("P3 row %q, want suffix %q", row, want)
+	}
+	if got := fwDebugSuppliers([]fwSupplier{{pk: fwKey("b3b3"), offered: 2.5, taken: 4}}, 5); got != "b3b30000 offered=2.5 taken=4 left=0 share=-" {
+		t.Errorf("unjudged supplier = %q", got)
 	}
 }
 
