@@ -66,10 +66,12 @@ async function clickPacketRow(page, row) {
   try {
     const clicked = await row.click({ timeout: 3000 }).then(() => true, () => false);
     if (!clicked) return false;
+    // One limit for the answer and the pane together (PR #1870 review).
+    const deadline = Date.now() + 15000;
     const res = await Promise.race([answered, new Promise((resolve) => { timer = setTimeout(resolve, 15000, null); })]);
     // No request at all: an answer kept from before, so the pane follows.
     if (!res || res.ok()) {
-      await page.waitForSelector(`.copy-link-btn[data-packet-hash="${hash}"]`, { state: 'attached', timeout: 15000 });
+      await page.waitForSelector(`.copy-link-btn[data-packet-hash="${hash}"]`, { state: 'attached', timeout: Math.max(1, deadline - Date.now()) });
     }
     return true;
   } finally {
