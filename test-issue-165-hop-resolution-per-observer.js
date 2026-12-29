@@ -76,6 +76,9 @@ function loadPackets(nodes, observers, coords) {
     // wording depends on pathHashSizeFromByte; the hop rows under test do not.
     isTransportRoute: rt => rt === 0 || rt === 3,
     pathHashSizeFromByte: () => null,
+    // #1876: buildFieldTable reads the route from the frame's header; null
+    // falls back to the packet's route_type, as these tests always had it.
+    routeTypeFromRawHex: () => null,
     truncate: (s, n) => String(s).length > n ? String(s).slice(0, n) + '…' : String(s),
     registerPage() {}, onWS() {}, offWS() {}, debouncedOnWS: fn => fn,
     CLIENT_TTL: {},

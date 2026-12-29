@@ -1893,6 +1893,10 @@
     const maxCount = Math.max(d[1] || 0, d[2] || 0, d[3] || 0, 1);
     // #1788: a server without the field shows no 1-byte list.
     const oneByte = Array.isArray(data.oneByteNodes) ? oneByteNodesView(data.oneByteNodes, data.multiByteCapability || [], obFilter) : null;
+    // #1877: a redraw keeps an open "Still on 1-byte" list (and so the page
+    // height); anchoring off for it, as on Hash Issues (#1587).
+    const obKeep = oneByteListKeep(el);
+    if (obKeep) pauseScrollAnchoring();
 
     el.innerHTML = `
       <div class="analytics-row">
@@ -1961,7 +1965,7 @@
         </div>
       </div>
     `;
-    if (oneByte) oneByte.wire(el);
+    if (oneByte) oneByte.wire(el, obKeep);
   }
 
   // #1788 — "Still on 1-byte": the nodes whose own adverts show a 1-byte path
@@ -2049,26 +2053,38 @@
       body + '</div></div>';
 
     // The rest rows of the current filter are built on the first expand.
+    // Returns the wired "Show all" control ({ btn, setExpanded }), or null.
     function wireShowAll(section) {
       var btn = section.querySelector('.one-byte-show-all');
       var more = section.querySelector('#oneByteMore');
       var count = section.querySelector('#oneByteCount');
-      if (!btn || !more || !count) return;
+      if (!btn || !more || !count) return null;
       var list = shown();
-      btn.addEventListener('click', function () {
-        var expand = btn.getAttribute('aria-expanded') !== 'true';
+      function setExpanded(expand) {
         if (expand && !more.childElementCount) more.innerHTML = list.slice(ONE_BYTE_PREVIEW).map(rowHtml).join('');
         more.hidden = !expand;
         btn.setAttribute('aria-expanded', String(expand));
         btn.textContent = expand ? 'Show fewer' : 'Show all ' + list.length.toLocaleString();
         count.textContent = (expand ? list.length.toLocaleString() : ONE_BYTE_PREVIEW) + ' of ' + list.length.toLocaleString();
+      }
+      btn.addEventListener('click', function () {
+        var expand = btn.getAttribute('aria-expanded') !== 'true';
+        setExpanded(expand);
         if (!expand && btn.scrollIntoView) btn.scrollIntoView({ block: 'nearest' });
       });
+      return { btn: btn, setExpanded: setExpanded };
     }
-    function wire(root) {
+    // keep (oneByteListKeep): a redraw of the tab with the same filter
+    // opens the list again and puts the focus back on its button (#1877).
+    // A filter click (below) and another tab start folded, as before.
+    function wire(root, keep) {
       var section = root.querySelector('#oneByteSection');
       if (!section) return;
-      wireShowAll(section);
+      var showAll = wireShowAll(section);
+      if (showAll && keep && keep.filter === current) {
+        if (keep.expanded) showAll.setExpanded(true);
+        if (keep.focused) showAll.btn.focus({ preventScroll: true });
+      }
       var filters = section.querySelector('#oneByteFilters');
       if (!filters) return;
       filters.addEventListener('click', function (e) {
@@ -2406,6 +2422,22 @@
     if (root.style.overflowAnchor === 'none') return;
     root.style.overflowAnchor = 'none';
     requestAnimationFrame(() => requestAnimationFrame(() => { root.style.overflowAnchor = ''; }));
+  }
+
+  // #1877: as the Collision Risk list below (#1587), the Hash Stats tab is
+  // drawn again on theme-refresh (once on most cold loads, on every theme
+  // or distance-unit change). What the "Still on 1-byte" list's "Show all"
+  // had before the redraw: the filter it listed, whether it was open and
+  // whether it had the keyboard focus. Null on another tab.
+  function oneByteListKeep(root) {
+    const btn = root.querySelector('#oneByteSection .one-byte-show-all');
+    if (!btn) return null;
+    const on = root.querySelector('#oneByteFilters [aria-pressed="true"]');
+    return {
+      filter: on ? on.dataset.obFilter : null,
+      expanded: btn.getAttribute('aria-expanded') === 'true',
+      focused: document.activeElement === btn,
+    };
   }
 
   // #1587: the tab is drawn again on theme-refresh, which also carries a
@@ -4169,6 +4201,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderHashMatrixFromServer = renderHashMatrixFromServer;
     window._analyticsCollisionScopeText = collisionScopeText;
     window._analyticsCollisionListKeep = collisionListKeep;
+    window._analyticsOneByteListKeep = oneByteListKeep;
     window._analyticsRenderForeignTrafficTab = renderForeignTrafficTab;
     window._analyticsStopForeignTrafficRefresh = _stopForeignTrafficRefresh;
     window._analyticsRenderWardrivingTab = renderWardrivingTab;

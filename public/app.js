@@ -33,8 +33,9 @@ const MAX_PACKET_PAYLOAD = 184;
  * Length row (public/packets.js buildFieldTable) call this, so the rules live
  * in one place (AGENTS.md: one implementation) and cannot drift. Each caller
  * still reads its own path byte at its own offset -- senderPathHashSize derives
- * route+offset from the header byte, the Path Length row from pkt.route_type --
- * so there is one offset source per caller; only the width semantics are here.
+ * route+offset from the header byte, and so does the Path Length row (its
+ * frame's own header, routeTypeFromRawHex, #1876); only the width semantics
+ * are here.
  * The rules are the firmware's (firmware/src/Packet.h getPathHashSize()/
  * isRouteDirect(), firmware/docs/packet_format.md "path_length"):
  *   - null for TRACE (headerByte path-type 9): those path bytes are per-hop SNR,

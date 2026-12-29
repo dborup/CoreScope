@@ -479,5 +479,72 @@ test('600 neighbours: partition + rows render well under 50 ms, no request', () 
   assert.strictEqual(ctx.apiCalls, 0);
 });
 
+// #1877: a redraw of the node page (theme-refresh, a timestamp-mode or
+// customizer change) replaces the list; the "ambiguous: N possible" lists
+// that were open are open again, found by their hop prefix.
+console.log('\n=== #1877: a redraw keeps the open candidate lists ===');
+
+// A container whose <details> come from the HTML written into it, so the
+// real renderNeighborData, openCandidateLists and reopenCandidateLists run.
+function detailsEl() {
+  const el = fakeEl();
+  let html = '';
+  el.details = [];
+  Object.defineProperty(el, 'innerHTML', {
+    get() { return html; },
+    set(h) {
+      html = h;
+      el.details = Array.from(h.matchAll(/<details class="nb-candidates" data-prefix="([^"]*)"/g), (m) => ({
+        open: false, getAttribute: (k) => (k === 'data-prefix' ? m[1] : null),
+      }));
+    },
+  });
+  el.querySelectorAll = (sel) => sel === 'details.nb-candidates' ? el.details
+    : sel === 'details.nb-candidates[open]' ? el.details.filter((d) => d.open) : [];
+  return el;
+}
+const openState = (el) => el.details.map((d) => d.getAttribute('data-prefix') + (d.open ? ':open' : ':closed'));
+
+test('#1877 nameCellHtml names the row\'s hop prefix on its candidate list, escaped', () => {
+  assert(NL.nameCellHtml(ambiguous({ prefix: 'c0' }), escapeHtml).includes('<details class="nb-candidates" data-prefix="c0">'));
+  const evil = NL.nameCellHtml(ambiguous({ prefix: '"><img src=x>' }), escapeHtml);
+  assert(!evil.includes('<img') && evil.includes('data-prefix="&quot;&gt;&lt;img src=x&gt;"'), evil);
+});
+
+test('#1877 render: the lists open before the redraw are open again, the others closed', () => {
+  const { w, els } = loadNodes('#/nodes/' + PK_A + '?section=node-neighbors&neighbors=all');
+  els.c = detailsEl(); els['#h'] = fakeEl();
+  w._nodesRenderNeighborData(SAMPLE, 'c', 0, '#h', null, ['c1']);
+  assert.deepStrictEqual(openState(els.c), ['a3:closed', 'c1:open']);
+  assert.deepStrictEqual(Array.from(w._nodesOpenCandidateLists(els.c)), ['c1'], 'read back for the next redraw');
+});
+
+test('#1877 render: nothing open, or a first render, opens nothing', () => {
+  const { w, els } = loadNodes('#/nodes/' + PK_A + '?neighbors=all');
+  els.c = detailsEl(); els['#h'] = fakeEl();
+  w._nodesRenderNeighborData(SAMPLE, 'c', 0, '#h');
+  assert.deepStrictEqual(openState(els.c), ['a3:closed', 'c1:closed']);
+  assert.strictEqual(w._nodesOpenCandidateLists(els.c), null);
+  assert.strictEqual(w._nodesOpenCandidateLists(null), null, 'no list on the page');
+});
+
+test('#1877 render: a list that is no longer shown (weak rows hidden again) is not an error', () => {
+  const { w, els } = loadNodes('#/nodes/' + PK_A);
+  els.c = detailsEl(); els['#h'] = fakeEl();
+  w._nodesRenderNeighborData(SAMPLE, 'c', 0, '#h', null, ['c1']);
+  assert.deepStrictEqual(openState(els.c), ['a3:closed']);
+});
+
+test('#1877 a list still on its way keeps what it is to open, for a second redraw before it comes', () => {
+  const { w, els } = loadNodes('#/nodes/' + PK_A + '?neighbors=all');
+  els.c = detailsEl(); els['#h'] = fakeEl();
+  els.c._openCandidates = ['c1']; // the spinner a fetch left, with the first redraw's open lists
+  assert.deepStrictEqual(Array.from(w._nodesOpenCandidateLists(els.c)), ['c1']);
+  w._nodesRenderNeighborData(SAMPLE, 'c', 0, '#h', null, ['c1']);
+  assert.strictEqual(els.c._openCandidates, null, 'the drawn list is read from its <details> again');
+  els.c.details[0].open = true; els.c.details[1].open = false; // the reader opens a3, closes c1
+  assert.deepStrictEqual(Array.from(w._nodesOpenCandidateLists(els.c)), ['a3']);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

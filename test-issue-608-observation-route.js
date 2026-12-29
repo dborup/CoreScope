@@ -211,12 +211,19 @@ console.log('\n=== #608 B: renderDetail reads the SELECTED OBSERVATION\'s own ra
       'legend must include "Payload" (full range computed past the path bytes) — got: ' + legend.innerHTML);
   });
 
-  await testAsync('no spurious "Hop count inconsistency" warning when the observation\'s own route is used (1 hop both ways)', async () => {
+  // The "Hop count inconsistency" console warning this test used to check
+  // is gone (#1876): the byte table says it when path_json is not in the
+  // bytes, and this test reads the table instead.
+  await testAsync('the byte table reads the observation\'s own route (offset 5) and finds its 1 hop, AABB', async () => {
     const warnings = [];
-    await renderWithRouteType(1, warnings);
-    const hopWarnings = warnings.filter(w => w.includes('Hop count inconsistency'));
-    assert.strictEqual(hopWarnings.length, 0,
-      'must not warn: path_json has 1 hop and the observation\'s own raw_hex path-len byte (offset 5) also encodes 1 hop. Got: ' + JSON.stringify(hopWarnings));
+    const elements = await renderWithRouteType(1, warnings);
+    // #1876: the byte table finds the observation's path in its bytes, so it
+    // adds no note. Read at offset 1 (pkt.route_type), the path length byte
+    // would be 0xAA, a 42-hop path that is not path_json's.
+    const table = elements.find(el => typeof el.innerHTML === 'string' && el.innerHTML.includes('field-table'));
+    assert.ok(table, 'the byte table was drawn');
+    assert.ok(!table.innerHTML.includes('field-path-note'), 'the table says path_json is not in the bytes');
+    assert.ok(/Hop 0 — [\s\S]*?AABB/.test(table.innerHTML), 'hop 0 is AABB');
   });
 
   // Sanity: when pkt.route_type actually agrees with the observation's own

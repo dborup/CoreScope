@@ -7339,6 +7339,8 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
   // #322 (1): buildFieldTable's Path Length row now reads its width through the
   // shared pathHashSizeFromByte() helper, so the sandbox must expose it too.
   ftCtx.pathHashSizeFromByte = hashHelperCtx.pathHashSizeFromByte;
+  // #1876: buildFieldTable reads the route from the bytes' own header byte.
+  ftCtx.routeTypeFromRawHex = hashHelperCtx.routeTypeFromRawHex;
   loadInCtx(ftCtx, 'public/packets.js');
   const { buildFieldTable, fieldRow } = ftCtx.window._packetsTestAPI;
 
@@ -7442,6 +7444,8 @@ console.log('\n=== packets.js: buildFieldTable hop count from path_len (#844) ==
   ftCtx.senderPathHashSize = secondHashHelperCtx.senderPathHashSize;
   // #322 (1): buildFieldTable now reads its width via the shared helper.
   ftCtx.pathHashSizeFromByte = secondHashHelperCtx.pathHashSizeFromByte;
+  // #1876: buildFieldTable reads the route from the bytes' own header byte.
+  ftCtx.routeTypeFromRawHex = secondHashHelperCtx.routeTypeFromRawHex;
   // The byte table now reads this observation's canonical path. Load the
   // real helper dependency rather than duplicating or bypassing its parser.
   loadInCtx(ftCtx, 'public/packet-helpers.js');
@@ -7484,6 +7488,107 @@ console.log('\n=== packets.js: buildFieldTable hop count from path_len (#844) ==
     const html = buildFieldTable(pkt, {}, [], {});
     assert.ok(!html.includes('section-path'), 'Should not render Path section without relay hops');
     assert.ok(html.includes('hash_size=1 byte, hash_count=0'), 'Should retain flood width in path_length description');
+  });
+
+  // #1876: an observation with no frame of its own is shown with the
+  // transmission's raw_hex (the server fills it in), whose path can be
+  // another observer's. The table described the observation's path_json
+  // instead: "Path (1 hops) Hop 0 — AA" over a path length byte 0x00
+  // (E2E fixture #/packets/fae0c9e6d357a814). It describes the bytes shown,
+  // and says in one sentence that the observation reported another path.
+  const NOTE = 'class="field-path-note"';
+  const pathRows = (html) => (html.match(/Hop \d+ — /g) || []).length;
+
+  test('#1876 bytes with no path, observation path AA: no hop rows, one note, payload right after the path length', () => {
+    // GRP_TXT flood, path length 0x00, then the payload.
+    const html = buildFieldTable({ raw_hex: '15000102030405060708090a0b0c0d0e0f', route_type: 1, payload_type: 5 },
+      { type: 'GRP_TXT', channelHashHex: '01', mac: '0203' }, ['AA'], {});
+    assert.ok(!html.includes('Path (1 hops)'), 'names a path the bytes do not have: ' + html);
+    assert.strictEqual(pathRows(html), 0);
+    assert.ok(html.includes('hash_count=0'), html);
+    assert.strictEqual((html.match(new RegExp(NOTE, 'g')) || []).length, 1, 'one note: ' + html);
+    assert.ok(html.includes('This observation reported the path AA, not the one in these bytes.'), html);
+    assert.ok(/<td class="mono">2<\/td><td>Channel Hash<\/td>/.test(html), 'the payload starts at byte 2: ' + html);
+  });
+
+  test('#1876 bytes with path BB, observation path AA: the hop row is BB, with the note', () => {
+    const html = buildFieldTable({ raw_hex: '1501BB' + '0102030405060708', route_type: 1, payload_type: 5 },
+      { type: 'GRP_TXT' }, ['AA'], {});
+    assert.ok(html.includes('Path (1 hops)'), html);
+    assert.ok(/<td class="mono">2<\/td><td>Hop 0 — [^<]*BB[^<]*<\/td><td class="mono">BB<\/td>/.test(html), html);
+    assert.ok(!/>AA</.test(html.replace(/<tr class="field-path-note">[\s\S]*?<\/tr>/, '')), 'AA only in the note: ' + html);
+    assert.ok(html.includes(NOTE), html);
+    assert.ok(!html.includes('detail-hop-name'), 'the observation\'s inferred names are not put on other bytes');
+  });
+
+  test('#1876 bytes with 2-byte hops, observation reported none: the bytes\' hops, and the note says so', () => {
+    const html = buildFieldTable({ raw_hex: '1542' + '41B1' + '27D7' + '0102030405', route_type: 1, payload_type: 5 },
+      { type: 'GRP_TXT', channelHashHex: '01' }, [], {});
+    assert.ok(html.includes('Path (2 hops)') && html.includes('>41B1<') && html.includes('>27D7<'), html);
+    assert.ok(html.includes('This observation reported no path hops, unlike these bytes.'), html);
+    assert.ok(/<td class="mono">6<\/td><td>Channel Hash<\/td>/.test(html), 'the payload starts after both hops: ' + html);
+  });
+
+  test('#1876 the observation\'s own path (any case) is in the bytes: no note, hop names as before', () => {
+    const html = buildFieldTable({ raw_hex: '1542' + '41B1' + '27D7' + '0102030405', route_type: 1, payload_type: 5 },
+      {}, ['41b1', '27d7'], {});
+    assert.ok(!html.includes(NOTE), html);
+    assert.strictEqual((html.match(/class="detail-hop-name"/g) || []).length, 2, html);
+  });
+
+  test('#1876 the route comes from the bytes\' own header, not the packet\'s route_type (as the hex legend, #608)', () => {
+    // Header 0x0B: TRANSPORT_DIRECT (3), REQ; codes 1122 3344; path length
+    // 0x41 (2-byte hashes, 1 hop) AABB. route_type 1 is the transmission's.
+    const html = buildFieldTable({ raw_hex: '0B' + '11223344' + '41' + 'AABB' + '0102030405', route_type: 1, payload_type: 2 },
+      {}, ['AABB'], {});
+    assert.ok(html.includes('Route: TRANSPORT_DIRECT') && html.includes('Transport Codes'), html);
+    assert.ok(/<td class="mono">5<\/td><td>Path Length<\/td><td class="mono">0x41<\/td>/.test(html), html);
+    assert.ok(/<td class="mono">6<\/td><td>Hop 0 — /.test(html) && !html.includes('field-path-note'), html);
+  });
+
+  test('#1876 TRACE (path bytes are SNR) keeps its rows and gets no note', () => {
+    const html = buildFieldTable({ raw_hex: '2602' + 'F00C' + '0'.repeat(40), route_type: 2, payload_type: 9 },
+      { type: 'TRACE', snrValues: [-4, 3] }, ['AB', 'CD'], {});
+    assert.ok(!html.includes(NOTE), html);
+    assert.ok(html.includes('Path (2 hops)') && html.includes('SNR Path (2 hops completed)'), html);
+  });
+
+  // #1877 review nit 1: a frame cut short after its path length byte holds
+  // the start of the path that byte declares. When that byte declares the
+  // observation's hop count and the hops present are its first hops, these
+  // are the observation's own bytes: no note, and its hops are named as
+  // before; a hop past the end keeps its row (as before #1876) and says it
+  // is not in these bytes.
+  test('#1877 cut-short bytes 1502AA, observation path AA BB: its own path, no note, BB not in these bytes', () => {
+    const html = buildFieldTable({ raw_hex: '1502AA', route_type: 1, payload_type: 5 }, {}, ['AA', 'BB'], {});
+    assert.ok(!html.includes(NOTE), 'the bytes hold the start of the same path: ' + html);
+    assert.ok(html.includes('Path (2 hops)'), html);
+    assert.strictEqual((html.match(/class="detail-hop-name"/g) || []).length, 2, 'both hops named as before: ' + html);
+    assert.ok(/<td class="mono">2<\/td><td>Hop 0 — <span class="detail-hop-name" data-hop-idx="0">[\s\S]*?<\/span><\/td><td class="mono">AA<\/td><td class="text-muted"><\/td>/.test(html), html);
+    assert.ok(/<td class="mono">3<\/td><td>Hop 1 — <span class="detail-hop-name" data-hop-idx="1">[\s\S]*?<\/span><\/td><td class="mono">BB<\/td><td class="text-muted">not in these bytes \(cut short\)<\/td>/.test(html), html);
+  });
+
+  test('#1877 cut-short bytes 1502, observation path AA BB: the length byte agrees, no hop in the bytes', () => {
+    const html = buildFieldTable({ raw_hex: '1502', route_type: 1, payload_type: 5 }, {}, ['AA', 'BB'], {});
+    assert.ok(!html.includes(NOTE), html);
+    assert.strictEqual(pathRows(html), 2, html);
+    assert.strictEqual((html.match(/not in these bytes \(cut short\)/g) || []).length, 2, html);
+  });
+
+  test('#1877 cut-short bytes 1502CC, observation path AA BB: another path, the note stands', () => {
+    const html = buildFieldTable({ raw_hex: '1502CC', route_type: 1, payload_type: 5 }, {}, ['AA', 'BB'], {});
+    assert.ok(html.includes(NOTE), html);
+    assert.ok(html.includes('Path (1 hops)') && /<td class="mono">CC<\/td>/.test(html), html);
+    assert.ok(!html.includes('detail-hop-name'), html);
+  });
+
+  test('#1877 whole bytes with a shorter path 1501AA, observation path AA BB: another path, the note stands', () => {
+    // The #598 fixture's case: the transmission's bytes hold the first 17
+    // of the observation's 22 hops, and their length byte says 17.
+    const html = buildFieldTable({ raw_hex: '1501AA' + '0102030405', route_type: 1, payload_type: 5 }, {}, ['AA', 'BB'], {});
+    assert.ok(html.includes(NOTE), html);
+    assert.ok(html.includes('Path (1 hops)') && !html.includes('detail-hop-name'), html);
+    assert.ok(!html.includes('not in these bytes (cut short)'), html);
   });
 }
 
@@ -8007,6 +8112,44 @@ console.log('\n=== analytics.js: Collision Risk badge classes, Appearances class
     list.reset();
     render({ collisions: rows(3) }, 1);
     assert.strictEqual(keepOf(list.el), null, 'no button, nothing to keep');
+  });
+}
+
+// ===== analytics.js: Hash Stats "Still on 1-byte" keeps its open list (#1877) =====
+console.log('\n=== analytics.js: a Hash Stats redraw keeps the open "Still on 1-byte" list (#1877) ===');
+{
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const keepOf = ctx.window._analyticsOneByteListKeep;
+  // A tab root with the list's button (aria-expanded) and the pressed filter.
+  const root = (o) => {
+    const btn = o.button ? { getAttribute: (k) => (k === 'aria-expanded' ? o.expanded : null) } : null;
+    const filter = o.filter ? { dataset: { obFilter: o.filter } } : null;
+    return {
+      btn,
+      querySelector(sel) {
+        if (sel === '#oneByteSection .one-byte-show-all') return btn;
+        if (sel === '#oneByteFilters [aria-pressed="true"]') return filter;
+        return null;
+      },
+    };
+  };
+
+  test('#1877 oneByteListKeep: the filter, open and focused state of "Show all" before a redraw', () => {
+    assert.strictEqual(typeof keepOf, 'function', 'analytics.js exposes _analyticsOneByteListKeep');
+    const r = root({ button: true, expanded: 'true', filter: 'suspected' });
+    ctx.document.activeElement = r.btn;
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(keepOf(r))), { filter: 'suspected', expanded: true, focused: true });
+    ctx.document.activeElement = null;
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(keepOf(root({ button: true, expanded: 'false', filter: 'all' })))), { filter: 'all', expanded: false, focused: false });
+  });
+
+  test('#1877 oneByteListKeep: nothing to keep without the button (10 rows or fewer, another tab)', () => {
+    assert.strictEqual(keepOf(root({ button: false, filter: 'all' })), null);
   });
 }
 

@@ -7,6 +7,8 @@ const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { unlockSiteAdmin } = require('./tests/e2e-site-admin');
 const { getReady, hasDistanceData } = require('./tests/e2e-api-ready');
+// #1871: each observation's own bytes, built from its path_json (shared with #598's suite).
+const { ownObservationBytes } = require('./tests/e2e-own-observation-bytes');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const GO_BASE = process.env.GO_BASE_URL || '';  // e.g. https://analyzer.00id.net:82
@@ -123,34 +125,6 @@ async function pickObservation(page, n) {
   await row.click({ timeout: 5000 });
   await page.waitForSelector(`.detail-obs-row.observation-current[data-obs-id="${id}"]`, { timeout: 10000 });
   return id;
-}
-
-// rawWithPath returns raw (a flood/direct frame: path length at byte 1) with
-// its path replaced by hops, each one hash wide, payload unchanged.
-function rawWithPath(raw, hops) {
-  const pl = parseInt(raw.slice(2, 4), 16);
-  const size = (pl >> 6) + 1;
-  assert(hops.every((h) => h.length === size * 2), `hops ${hops} are not ${size} byte(s) wide`);
-  const payload = raw.slice((2 + size * (pl & 0x3f)) * 2);
-  const len = (((size - 1) << 6) | hops.length).toString(16).padStart(2, '0');
-  return raw.slice(0, 2) + len + hops.join('') + payload;
-}
-
-// #1871: answers /api/packets/<hash> in this page with each observation's
-// raw_hex carrying its own path_json, as for observations stored since #881.
-// (For one stored without, the server sends the transmission's raw_hex, whose
-// path can be another observation's.) The same bytes for an observation that
-// already matches. Returns the function that removes it.
-async function ownObservationBytes(page, hash) {
-  const match = (u) => u.pathname === '/api/packets/' + hash;
-  await page.route(match, async (route) => {
-    const res = await route.fetch();
-    const body = await res.json();
-    body.observations = (body.observations || []).map((o) =>
-      Object.assign({}, o, { raw_hex: rawWithPath(o.raw_hex || body.packet.raw_hex, JSON.parse(o.path_json || '[]')) }));
-    await route.fulfill({ response: res, json: body });
-  });
-  return () => page.unroute(match);
 }
 
 // Waits up to 10 s for fn(arg) to be true in the page, and returns either
