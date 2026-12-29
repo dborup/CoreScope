@@ -217,17 +217,66 @@ test('resolveScopedOnly: ?scoped=1/0 wins over storage, others ignored', () => {
   assert.deepStrictEqual(plain(S.resolveScopedOnly(null, false)), { on: false, fromHash: false });
 });
 
-test('perf: 30 000 classify+touch calls over 50 names < 50 ms, registry bounded', () => {
-  const r = S.createRegistry();
-  const names = Array.from({ length: 50 }, (_, i) => '#perf' + i);
-  const t0 = process.hrtime.bigint();
+// #1854: this was a clock check (one run of 30,000 calls against 50 ms,
+// then the median of 5 against 120 ms). A loaded machine failed the first
+// without a fault, and the second let a slot-scan registry through: CAP
+// bounds the entries, so a scan costs only about 6x. Now the registry's Map
+// is counted instead. The real module runs in a second vm context whose Map
+// counts lookups (get) and visited elements (forEach and every iterator),
+// and whose stored values count their property reads. Each touch may do at
+// most 2 x SLOTS lookups and entry reads, and visit at most one element (the
+// oldest key on eviction): the slot owner is found by lookup. A registry
+// that scans its entries for a slot owner visits up to CAP elements per
+// probed slot and fails on the first touch that probes.
+function countingMap(counts) {
+  const wrapped = new WeakSet();
+  const counted = (v) => {
+    if (!v || typeof v !== 'object' || wrapped.has(v)) return v;
+    const p = new Proxy(v, { get(o, k) { counts.reads++; return o[k]; } });
+    wrapped.add(p);
+    return p;
+  };
+  return class CountingMap extends Map {
+    get(k) { counts.gets++; return super.get(k); }
+    set(k, v) { return super.set(k, counted(v)); }
+    forEach(fn, self) { super.forEach((v, k, m) => { counts.visits++; fn.call(self, v, k, m); }); }
+    * entries() { for (const e of super.entries()) { counts.visits++; yield e; } }
+    * keys() { for (const k of super.keys()) { counts.visits++; yield k; } }
+    * values() { for (const v of super.values()) { counts.visits++; yield v; } }
+    [Symbol.iterator]() { return this.entries(); }
+  };
+}
+
+test('touch finds the slot owner by lookup: per call at most 2 x SLOTS Map lookups and entry reads, at most 1 element visited (30 000 calls over 100 names, registry bounded)', () => {
+  const counts = { gets: 0, reads: 0, visits: 0 };
+  const ctx = { window: {}, console, Date, Math, Number, String, JSON, Array, Object, Map: countingMap(counts), Set };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'live-scope-color.js'), 'utf8'), ctx, { filename: 'live-scope-color.js' });
+  const C = ctx.window.LiveScopeColor;
+  // 100 names > CAP: every touch of a new name probes the 12 slots, all
+  // held by active scopes, and evicts the oldest entry.
+  const names = Array.from({ length: 100 }, (_, i) => '#perf' + i);
+  const r = C.createRegistry();
+  const max = { gets: 0, reads: 0, visits: 0 };
+  let touches = 0;
   for (let i = 0; i < 30000; i++) {
-    const c = S.classify(i % 4 === 1 ? 1 : 0, names[i % 50]);
-    if (c.kind === 'named') r.touch(c.name, i);
+    const c = C.classify(i % 4 === 1 ? 1 : 0, names[i % 100]);
+    if (c.kind !== 'named') continue;
+    const before = Object.assign({}, counts);
+    r.touch(c.name, i);
+    touches++;
+    for (const k of Object.keys(max)) {
+      const d = counts[k] - before[k];
+      if (d > max[k]) max[k] = d;
+    }
   }
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok(ms < 50, ms.toFixed(1) + ' ms');
-  assert.ok(r.size() <= S.CAP);
+  const msg = 'per touch: max ' + max.gets + ' lookups, ' + max.reads + ' entry reads, ' + max.visits + ' visits (' + touches + ' touches)';
+  assert.ok(touches > 20000, msg);
+  assert.ok(max.gets > 0 && max.reads > 0, 'the counting Map is not used: ' + msg);
+  assert.ok(max.gets <= 2 * C.SLOTS, msg);
+  assert.ok(max.reads <= 2 * C.SLOTS, msg);
+  assert.ok(max.visits <= 1, msg);
+  assert.ok(r.size() <= C.CAP, 'registry size ' + r.size());
 });
 
 test('style.css defines all 15 --scope-* variables in light and both dark blocks (behind the colourblind hook of the mode), dark blocks in sync', () => {

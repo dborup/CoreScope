@@ -6723,54 +6723,41 @@ console.log('\n=== app.js: routeTypeName/payloadTypeName edge cases ===');
     assertJsonEqual(getParsedDecoded(p), {});
   });
 
-  // --- Performance: caching avoids repeated JSON.parse ---
-  test('getParsedPath: caching is faster than repeated parsing', () => {
-    const iterations = 1000;
-    const p_nocache = { path_json: '["hop1","hop2","hop3","hop4","hop5"]' };
+  // --- Performance: caching avoids repeated JSON.parse (#1854) ---
+  // The cache is what saves the time, so count the parses instead of timing
+  // them: a clock comparison of two sub-millisecond loops failed on a loaded
+  // machine. The module runs in its own context with a JSON whose parse is
+  // counted; without the cache, 1,000 calls parse 1,000 times.
+  function countingHelpers() {
+    const counter = { parses: 0 };
+    const countingJSON = {
+      parse(text) { counter.parses++; return JSON.parse(text); },
+      stringify: JSON.stringify,
+    };
+    const ctx = { window: {}, JSON: countingJSON, Array, Object, console, process };
+    vm.createContext(ctx);
+    vm.runInContext(helperSource, ctx);
+    return { counter, win: ctx.window };
+  }
 
-    // Measure uncached: parse fresh each time
-    const startUncached = process.hrtime.bigint();
-    for (let i = 0; i < iterations; i++) {
-      JSON.parse(p_nocache.path_json);
-    }
-    const uncachedNs = Number(process.hrtime.bigint() - startUncached);
-
-    // Measure cached: first call parses, rest hit cache
-    const p_cached = { path_json: '["hop1","hop2","hop3","hop4","hop5"]' };
-    const startCached = process.hrtime.bigint();
-    for (let i = 0; i < iterations; i++) {
-      getParsedPath(p_cached);
-    }
-    const cachedNs = Number(process.hrtime.bigint() - startCached);
-
-    console.log(`    perf: ${iterations} uncached parses = ${(uncachedNs / 1e6).toFixed(2)}ms, ` +
-                `${iterations} cached calls = ${(cachedNs / 1e6).toFixed(2)}ms ` +
-                `(${(uncachedNs / cachedNs).toFixed(1)}x speedup)`);
-    assert.ok(cachedNs < uncachedNs, 'cached path should be faster than uncached parsing');
+  test('getParsedPath: 1,000 calls on one packet parse once and return the same array', () => {
+    const { counter, win } = countingHelpers();
+    const p = { path_json: '["hop1","hop2","hop3","hop4","hop5"]' };
+    const first = win.getParsedPath(p);
+    for (let i = 0; i < 999; i++) assert.strictEqual(win.getParsedPath(p), first, 'call ' + (i + 2) + ' returned another array');
+    assert.strictEqual(counter.parses, 1, 'JSON.parse ran ' + counter.parses + ' times for 1,000 calls');
+    assertJsonEqual(first, ['hop1', 'hop2', 'hop3', 'hop4', 'hop5']);
   });
 
-  test('getParsedDecoded: caching is faster than repeated parsing', () => {
-    const iterations = 1000;
-    const json = '{"type":"GRP_TXT","text":"hello world","sender":"node1","channel":5}';
-
-    const startUncached = process.hrtime.bigint();
-    for (let i = 0; i < iterations; i++) {
-      JSON.parse(json);
-    }
-    const uncachedNs = Number(process.hrtime.bigint() - startUncached);
-
-    const p_cached = { decoded_json: json };
-    const startCached = process.hrtime.bigint();
-    for (let i = 0; i < iterations; i++) {
-      getParsedDecoded(p_cached);
-    }
-    const cachedNs = Number(process.hrtime.bigint() - startCached);
-
-    console.log(`    perf: ${iterations} uncached parses = ${(uncachedNs / 1e6).toFixed(2)}ms, ` +
-                `${iterations} cached calls = ${(cachedNs / 1e6).toFixed(2)}ms ` +
-                `(${(uncachedNs / cachedNs).toFixed(1)}x speedup)`);
-    assert.ok(cachedNs < uncachedNs, 'cached decoded should be faster than uncached parsing');
+  test('getParsedDecoded: 1,000 calls on one packet parse once and return the same object', () => {
+    const { counter, win } = countingHelpers();
+    const p = { decoded_json: '{"type":"GRP_TXT","text":"hello world","sender":"node1","channel":5}' };
+    const first = win.getParsedDecoded(p);
+    for (let i = 0; i < 999; i++) assert.strictEqual(win.getParsedDecoded(p), first, 'call ' + (i + 2) + ' returned another object');
+    assert.strictEqual(counter.parses, 1, 'JSON.parse ran ' + counter.parses + ' times for 1,000 calls');
+    assert.strictEqual(first.text, 'hello world');
   });
+
 }
 
 // ===== observation packet cache invalidation (issue #504) =====
