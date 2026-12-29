@@ -36,8 +36,12 @@
  */
 'use strict';
 const { chromium } = require('playwright');
-// #1857: positive steps wait for the drawn map, not for a fixed time.
-const { trackMapTraffic, waitForTileMapReady } = require('./tests/e2e-skaermkort-settle');
+// #1857: steps wait for the drawn map, not for a fixed time. Every page
+// keeps its fixed waits as a floor too (keepFixedWaits, floorMs): step 7
+// checks every request of the run for a token or a Dataforsyningen host,
+// so a request a timer makes late in any step must still be made while the
+// page is open (PR #1870 review).
+const { trackMapTraffic, waitForTileMapReady, keepFixedWaits } = require('./tests/e2e-skaermkort-settle');
 const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
@@ -181,6 +185,7 @@ const allRequests = [];
     }, { theme, storage });
     const page = await ctx.newPage();
     trackMapTraffic(page);
+    keepFixedWaits(page);
     page.on('request', r => allRequests.push(r.url()));
     page.on('console', m => { if (m.type() === 'error') rec.errors.push(m.text()); });
     page.on('pageerror', e => rec.errors.push(String(e)));
@@ -191,7 +196,7 @@ const allRequests = [];
     await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 10000 });
     await page.evaluate(() => window.MeshConfigReady).catch(() => {});
-    await waitForTileMapReady(page);
+    await waitForTileMapReady(page, { floorMs: 1200 });
   }
   async function gotoMap(page, hash, view = VIEWS.copenhagen, extra = '') {
     await page.goto(`${BASE}/${hash}?lat=${view.lat}&lon=${view.lon}&zoom=${view.zoom}${extra}`, { waitUntil: 'domcontentloaded' });
@@ -211,7 +216,7 @@ const allRequests = [];
       if (!input) throw new Error('no base layer ' + tid);
       input.click();
     }, id);
-    await waitForTileMapReady(page);
+    await waitForTileMapReady(page, { floorMs: 1200 });
   }
   async function state(page) {
     return page.evaluate(() => {
@@ -244,9 +249,9 @@ const allRequests = [];
     await page.mouse.down();
     await page.mouse.move(b.x + dx, b.y + dy, { steps: 8 });
     await page.mouse.up();
-    await waitForTileMapReady(page);
+    await waitForTileMapReady(page, { floorMs: 800 });
   }
-  async function zoomIn(page) { await page.click('.leaflet-control-zoom-in'); await waitForTileMapReady(page); }
+  async function zoomIn(page) { await page.click('.leaflet-control-zoom-in'); await waitForTileMapReady(page, { floorMs: 1000 }); }
   async function shot(page, name) {
     if (!SHOT_DIR) return;
     await page.screenshot({ path: path.join(SHOT_DIR, name), type: 'jpeg', quality: 55 });
