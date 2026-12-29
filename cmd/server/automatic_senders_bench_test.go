@@ -70,20 +70,17 @@ func asRaceBudget(d time.Duration) time.Duration {
 }
 
 // The plan's bound: a hook record queued in under 1 µs, about 0.07 µs when
-// measured. Under -race, as on CI, the time is mostly the race detector's and
-// depends on the machine: 12 to 24 µs for the same code on 29 December 2026,
-// with all five runs alike on one machine. The bound there is twice the
-// slowest seen, so it only catches a hook that got much slower; the check
-// that holds on every machine is the allocation count.
+// measured. Under -race the clock mostly times the race detector: 12 to 24 µs
+// for the same code on 29 December 2026, with all five runs alike on one
+// machine. So the time is held to the plan's bound in a build without -race
+// (CI: the "Hook under one microsecond" step of go-shards-check), and the
+// -race shards check the allocations, which are the same on every machine.
 // The best of five counts: a busy machine makes a single run slower.
 func TestAutomaticSendersHookUnderOneMicrosecond1645(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing")
 	}
-	budget := time.Microsecond
-	if raceBuild {
-		budget = 50 * time.Microsecond
-	}
+	const budget = time.Microsecond
 	best := math.Inf(1)
 	for run := 1; run <= 5 && best >= float64(budget.Nanoseconds()); run++ {
 		r := testing.Benchmark(func(b *testing.B) { benchHook(b, asBenchOn(1<<20), PayloadGRP_TXT) })
@@ -91,6 +88,9 @@ func TestAutomaticSendersHookUnderOneMicrosecond1645(t *testing.T) {
 		t.Logf("run %d: hook on, GRP_TXT: %.0f ns/observation, %d allocs/op (N=%d, race %v, budget %s)", run, ns, r.AllocsPerOp(), r.N, raceBuild, budget)
 		if got := r.AllocsPerOp(); got > 1 {
 			t.Fatalf("hook made %d allocations per observation, want at most 1", got)
+		}
+		if raceBuild {
+			return // the allocations are checked, the time is not the hook's
 		}
 		best = math.Min(best, ns)
 	}
