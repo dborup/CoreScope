@@ -304,6 +304,29 @@ func TestRelayPassObservers1829(t *testing.T) {
 	}
 }
 
+// A repeater's own advert is not something it relayed: a path that names
+// its sender (a neighbour with the same short prefix does that) adds
+// neither airtime nor an observer, also where nobody else saw it relay.
+func TestRelayPassOwnAdvertAddsNoObserver1829(t *testing.T) {
+	w := newWorld1829(t, specs1829())
+	before := w.store.computeRepeaterRelaySnapshot(24)
+	w.addRelayTx1829(time.Hour, 120, RouteFlood, []obs1829{{o1829Kbh, []string{"A1", "C3"}}})
+	advert := w.store.byTxID[w.nextID-1]
+	pt := PayloadADVERT
+	advert.PayloadType, advert.DecodedJSON = &pt, `{"pubKey":"`+r1829A+`"}`
+	after := w.store.computeRepeaterRelaySnapshot(24)
+	if got, want := after.relayObservers[r1829A], before.relayObservers[r1829A]; !reflect.DeepEqual(got, want) {
+		t.Errorf("the sender's observers %v, want %v", got, want)
+	}
+	if got, want := after.info[r1829A].EstAirtimePct24h, before.info[r1829A].EstAirtimePct24h; got != want {
+		t.Errorf("the sender's airtime %.4f, want %.4f", got, want)
+	}
+	// The same advert counts for C, which did relay it.
+	if got := after.relayObservers[r1829C]; len(got) != len(before.relayObservers[r1829C])+1 {
+		t.Errorf("the relay's observers %v, want one more than %v", got, before.relayObservers[r1829C])
+	}
+}
+
 // Fewer than three observers is what the card marks: A has two, Amb A one,
 // B three (the blacklisted observer is not counted).
 func TestDagiRelayAirtime1829ObserverCounts(t *testing.T) {
