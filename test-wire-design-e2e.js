@@ -5,8 +5,10 @@
 // site's colours (light, dark and a customized theme), the lines sit in one
 // card with a kind pill, and a dot beside the status line is green only
 // while the page is live. Wall display keeps the terminal look exactly.
-// /api/wire and /api/stats are stubbed in the server's shapes; the client
-// config is the real one with wireEnabled and dagi set by the test.
+// /api/wire, /api/stats and /api/config/dagi are stubbed in the server's
+// shapes, and the socket is a quiet one that stays open, so nothing on the
+// way to the first lines waits on the server's timing (#1910 F6). The
+// client config is the real one with wireEnabled and dagi set by the test.
 //
 // WIRE_WALL_PRINT=1 prints the wall's computed styles instead of checking
 // them (how WALL below was taken from the page before #1908).
@@ -25,6 +27,13 @@ const events = Array.from({ length: 14 }, (_, i) => ({
   at: new Date(Date.UTC(2026, 11, 29, 1, i * 7, 52)).toISOString(),
   publicKey: key(i), name: 'Node ' + i, awayDays: i % 5 === 3 ? 15 : undefined,
 }));
+
+// GET /api/config/dagi, cut to one layer: the credit and a few kommuner.
+const DAGI = {
+  enabled: true,
+  credit: 'Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet',
+  layers: [{ layer: 'kommune', param: 'kommune', areas: [{ code: '0101', name: 'København' }, { code: '0147', name: 'Frederiksberg' }, { code: '0751', name: 'Aarhus' }] }],
+};
 
 // The terminal palette (wire.css before #1908): only the wall shows it.
 const TERMINAL = ['rgb(10, 17, 14)', 'rgb(18, 35, 27)', 'rgb(228, 238, 231)', 'rgb(166, 187, 170)',
@@ -55,6 +64,8 @@ async function open(browser, viewport, scheme) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
+  // A quiet socket that stays open.
+  await context.routeWebSocket(/.*/, () => {});
   await page.addInitScript(() => {
     // The swipe tips cover the controls on a phone.
     ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
@@ -66,6 +77,7 @@ async function open(browser, viewport, scheme) {
     body.dagi = true;
     return route.fulfill({ response, json: body });
   });
+  await page.route('**/api/config/dagi', route => route.fulfill({ json: DAGI }));
   await page.route('**/api/stats', route => route.fulfill({ json: { totalPackets: 42000, totalNodes: 2000, totalObservers: 37, packetsLastHour: 1412 } }));
   await page.route('**/api/wire?*', route => route.fulfill({ json: { enabled: true, dagi: true, window: '24h', asOf: '2026-12-29T10:00:00Z', truncated: false, events } }));
   return { context, page, errors };
@@ -73,9 +85,21 @@ async function open(browser, viewport, scheme) {
 
 async function arrive(page, hash) {
   await page.goto(BASE + '/#/wire' + (hash || ''), { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(n => document.querySelectorAll('.wire-line').length >= n, events.length);
-  await page.waitForFunction(() => (document.querySelector('.wire-credit')?.textContent || '').length > 20);
+  await until(page, 'the lines', n => document.querySelectorAll('.wire-line').length >= n, events.length);
+  await until(page, 'the DAGI credit', () => (document.querySelector('.wire-credit')?.textContent || '').length > 20);
   await transitionsDone(page);
+}
+
+// A wait that, if it runs out, says what the page showed.
+async function until(page, what, fn, arg) {
+  try { await page.waitForFunction(fn, arg); } catch (err) {
+    const shown = await page.evaluate(() => ({
+      hash: location.hash, lines: document.querySelectorAll('.wire-line').length,
+      status: document.querySelector('.wire-status')?.textContent || '', dot: document.querySelector('.wire-pulse')?.dataset.state || '',
+      credit: (document.querySelector('.wire-credit')?.textContent || '').slice(0, 30),
+    })).catch(() => ({}));
+    throw new Error('waiting for ' + what + ': ' + err.message.split('\n')[0] + ' ' + JSON.stringify(shown));
+  }
 }
 
 // The site's colours transition (the customizer applies the theme at
