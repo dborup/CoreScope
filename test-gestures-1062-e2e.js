@@ -69,6 +69,18 @@ async function synthSwipe(page, fromX, fromY, toX, toY, opts) {
   await page.waitForTimeout(80);
 }
 
+// #1905: the first-visit gesture hints (gesture-hints.js) appear 800 ms
+// after the route and sit over the first packets row, so a swipe that
+// starts after them lands on the hint's "Got it" button, not the row. On a
+// fast API the swipes here ran before the hint and won that race; on a slow
+// one the rows come later and lose it. Mark the hints seen, as the other
+// touch suites do, so the steps always swipe the row itself.
+async function skipGestureHints(ctx) {
+  await ctx.addInitScript(() => {
+    for (const h of ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']) localStorage.setItem('meshcore-gesture-hints-' + h, 'seen');
+  });
+}
+
 async function main() {
   const requireChromium = process.env.CHROMIUM_REQUIRE === '1';
   let browser;
@@ -93,6 +105,7 @@ async function main() {
 
   const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true });
   await pinPacketsTimeWindow(ctx);
+  await skipGestureHints(ctx);
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
@@ -310,6 +323,7 @@ async function main() {
     reducedMotion: 'reduce',
   });
   await pinPacketsTimeWindow(ctx2);
+  await skipGestureHints(ctx2);
   const page2 = await ctx2.newPage();
   page2.setDefaultTimeout(15000);
   await page2.goto(`${BASE}/#/packets`, { waitUntil: 'domcontentloaded' });
