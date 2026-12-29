@@ -78,6 +78,79 @@ async function clickPacketRow(page, row) {
   }
 }
 
+// #1871: the steps that compare a packet's observations need a packet that
+// opens and has at least two. On the prepared fixture the first rows are the
+// #122 seed, whose hashes (122cmp…) are not hex, so /api/packets/<hash>
+// answers 404 and no detail opens; and the first click redraws the table, so
+// the row handles a step took before it are detached. The fixture's one such
+// packet (the #1486 seed) sorts last. So the step asks the API for one and
+// opens it through the hash filter, as the #1486 suite does. Without one the
+// step fails: a skip would hide that nothing was tested.
+let multiObsHash = null;
+async function findMultiObsPacket() {
+  if (multiObsHash) return multiObsHash;
+  const res = await fetch(`${BASE}/api/packets?groupByHash=true&limit=10000`);
+  assert(res.ok, `/api/packets answered ${res.status}`);
+  const { packets = [] } = await res.json();
+  for (const p of packets.filter((x) => x.observation_count >= 2)) {
+    const d = await fetch(`${BASE}/api/packets/${encodeURIComponent(p.hash)}`);
+    if (!d.ok) continue;
+    const body = await d.json();
+    if (body.packet && (body.observations || []).length >= 2) return (multiObsHash = p.hash);
+  }
+  throw new Error('no packet in /api/packets opens with ≥2 observations: the fixture needs one (#1871)');
+}
+
+// Opens the packets page filtered to that packet (a fresh load, as
+// gotoPackets) and returns its hash once its row is drawn.
+async function gotoMultiObsPacket(page) {
+  const hash = await findMultiObsPacket();
+  await page.evaluate(() => localStorage.removeItem('meshcore-groupbyhash'));
+  await page.goto(`${BASE}/#/packets?hash=${hash}`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector(`table tbody tr[data-hash="${hash}"][data-action]`, { timeout: 15000 });
+  return hash;
+}
+
+// Clicks the detail pane's observation row n and waits until the pane shows
+// that observation. The pane is redrawn on each pick, so the row is looked
+// up again each time. Returns the observation id.
+async function pickObservation(page, n) {
+  const row = page.locator('.detail-obs-row').nth(n);
+  const id = await row.getAttribute('data-obs-id', { timeout: 5000 });
+  await row.click({ timeout: 5000 });
+  await page.waitForSelector(`.detail-obs-row.observation-current[data-obs-id="${id}"]`, { timeout: 10000 });
+  return id;
+}
+
+// rawWithPath returns raw (a flood/direct frame: path length at byte 1) with
+// its path replaced by hops, each one hash wide, payload unchanged.
+function rawWithPath(raw, hops) {
+  const pl = parseInt(raw.slice(2, 4), 16);
+  const size = (pl >> 6) + 1;
+  assert(hops.every((h) => h.length === size * 2), `hops ${hops} are not ${size} byte(s) wide`);
+  const payload = raw.slice((2 + size * (pl & 0x3f)) * 2);
+  const len = (((size - 1) << 6) | hops.length).toString(16).padStart(2, '0');
+  return raw.slice(0, 2) + len + hops.join('') + payload;
+}
+
+// #1871: answers /api/packets/<hash> in this page with each observation's
+// raw_hex carrying its own path_json, as for observations stored since #881.
+// (For one stored without, the server sends the transmission's raw_hex, whose
+// path can be another observation's.) The same bytes for an observation that
+// already matches. Returns the function that removes it.
+async function ownObservationBytes(page, hash) {
+  const match = (u) => u.pathname === '/api/packets/' + hash;
+  await page.route(match, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.observations = (body.observations || []).map((o) =>
+      Object.assign({}, o, { raw_hex: rawWithPath(o.raw_hex || body.packet.raw_hex, JSON.parse(o.path_json || '[]')) }));
+    await route.fulfill({ response: res, json: body });
+  });
+  return () => page.unroute(match);
+}
+
 // Waits up to 10 s for fn(arg) to be true in the page, and returns either
 // way: the assertion after it decides (#1857: instead of a fixed wait).
 async function until(page, fn, arg) {
@@ -2969,14 +3042,11 @@ async function run() {
 
   // Test: Expanded group children have unique observation ids (#866)
   await test('Expanded group children update detail pane per-observation', async () => {
-    await gotoPackets(page);
-
-    // Find a group row with observation_count > 1 (has expand button)
-    const expandBtn = await page.$('table tbody tr .expand-btn, table tbody tr [data-expand]');
-    if (!expandBtn) {
-      console.log('    ℹ️  No expandable groups found — skipping child assertion');
-      return;
-    }
+    // #1871: a packet with ≥2 observations draws a group row that expands
+    // on click (data-action="toggle-select"); the step fails without one.
+    const hash = await gotoMultiObsPacket(page);
+    const expandBtn = await page.$(`table tbody tr[data-hash="${hash}"][data-action="toggle-select"]`);
+    assert(expandBtn, `packet ${hash} has ≥2 observations but no expandable group row`);
 
     // Click expand and wait for the /packets/<hash> detail API call
     const [detailResp] = await Promise.all([
@@ -2991,25 +3061,28 @@ async function run() {
 
     // Wait for child rows to appear
     await page.waitForSelector('table tbody tr.child-row, table tbody tr[class*="child"]', { timeout: 5000 });
-    const childRows = await page.$$('table tbody tr.child-row, table tbody tr[class*="child"]');
-    if (childRows.length < 2) {
-      console.log('    ℹ️  Group has < 2 children — skipping per-observation assertion');
-      return;
-    }
+    // #1871: a pick redraws the table, so each child row is looked up again
+    // (a handle taken before is detached), and the URL is read once it names
+    // the child clicked; the assertions below decide.
+    const childRows = page.locator('table tbody tr.child-row, table tbody tr[class*="child"]');
+    const childCount = await childRows.count();
+    assert(childCount >= 2, `group ${hash} drew ${childCount} child rows, expected ≥2`);
+    const clickChild = async (n) => {
+      const id = await childRows.nth(n).getAttribute('data-value');
+      await childRows.nth(n).click();
+      await until(page, (v) => new URLSearchParams(location.hash.split('?')[1] || '').get('obs') === v, id);
+    };
 
     // Click first child row
-    await childRows[0].click();
+    await clickChild(0);
     await page.waitForFunction(() => {
       const panel = document.getElementById('pktRight');
       return panel && !panel.classList.contains('empty') && panel.textContent.trim().length > 0;
     }, { timeout: 10000 });
-    const content1 = await page.$eval('#pktRight', el => el.textContent.trim());
     const url1 = page.url();
 
     // Click second child row
-    await childRows[1].click();
-    await page.waitForTimeout(500);
-    const content2 = await page.$eval('#pktRight', el => el.textContent.trim());
+    await clickChild(1);
     const url2 = page.url();
 
     // URL should contain ?obs= with a real observation id
@@ -3042,40 +3115,28 @@ async function run() {
 
   // Test: per-observation raw_hex — hex pane updates when switching observations (#881)
   await test('Packet detail hex pane updates per observation', async () => {
-    await gotoPackets(page);
-    await page.waitForTimeout(500);
-
-    // Try clicking packet rows to find one with multiple observations
-    const rows = await page.$$('table tbody tr[data-action]');
-    let obsRows = [];
-    for (let i = 0; i < Math.min(rows.length, 10); i++) {
-      await clickPacketRow(page, rows[i]);
-      obsRows = await page.$$('.detail-obs-row');
-      if (obsRows.length >= 2) break;
-    }
-
-    if (obsRows.length < 2) {
-      console.log('    ⏭ Skipped: no packet with ≥2 observations found in first 10 rows');
-      return;
-    }
+    // #1871: open a packet with ≥2 observations; the step fails without one.
+    const hash = await gotoMultiObsPacket(page);
+    const row = await page.$(`table tbody tr[data-hash="${hash}"][data-action]`);
+    assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
+    const obsCount = await page.$$eval('.detail-obs-row', (trs) => trs.length);
+    assert(obsCount >= 2, `packet ${hash} has ≥2 observations but its detail lists ${obsCount}`);
 
     // Click first observation, capture hex dump
-    await obsRows[0].click({ timeout: 5000 });
-    await page.waitForTimeout(500);
+    await pickObservation(page, 0);
     const hex1 = await page.$eval('.hex-dump', el => el.textContent).catch(() => '');
 
     // Click second observation, capture hex dump
-    await obsRows[1].click({ timeout: 5000 });
-    await page.waitForTimeout(500);
+    await pickObservation(page, 1);
     const hex2 = await page.$eval('.hex-dump', el => el.textContent).catch(() => '');
 
-    // If both have content and differ, the feature works
-    if (hex1 && hex2 && hex1 !== hex2) {
+    // #1871: a pane without its hex dump is a failure, not a skip.
+    assert(hex1 && hex2, `no hex dump for both observations of ${hash} (first ${hex1.length} chars, second ${hex2.length})`);
+    // If both differ, the feature works
+    if (hex1 !== hex2) {
       console.log('    ✓ Hex pane content differs between observations');
-    } else if (hex1 && hex2 && hex1 === hex2) {
-      console.log('    ⏭ Hex same for both observations (likely historical NULL raw_hex — OK)');
     } else {
-      console.log('    ⏭ Could not capture hex content from both observations');
+      console.log('    ℹ️  Hex same for both observations (no per-observation raw_hex in this packet)');
     }
   });
 
@@ -3208,23 +3269,21 @@ async function run() {
   // Regression: observations of the same packet hash have different raw_hex (#882),
   // so picking a different obs must recompute the byte ranges, not reuse the old ones.
   await test('Packet detail switches consistently across observations', async () => {
-    await gotoPackets(page);
-    await page.waitForTimeout(500);
-
-    let opened = false;
-    const groupRows = await page.$$('table tbody tr[data-action]');
-    for (let i = 0; i < Math.min(groupRows.length, 10); i++) {
-      await clickPacketRow(page, groupRows[i]);
-      const obsCount = await page.evaluate(() => {
-        return document.querySelectorAll('table.observations-table tbody tr, .obs-row').length;
-      });
-      if (obsCount >= 2) { opened = true; break; }
-    }
-    if (!opened) {
-      const skipErr = new Error('SKIP: no multi-observation packet found in first 10 group rows');
-      skipErr.skip = true;
-      throw skipErr;
-    }
+    // #1871: open a packet with ≥2 observations; the step fails without one.
+    // The detail pane lists them as .detail-obs-row (the old
+    // table.observations-table / .obs-row selectors match nothing).
+    // The fixture's packet stores no raw_hex per observation, and its one
+    // raw_hex has no path while each observation reports one hop: the pane
+    // then labels hops on bytes that are not there (reported in #1871's PR,
+    // its own issue). This step is about each observation's own bytes
+    // (#882), so it gets them, built from each observation's path.
+    const hash = await findMultiObsPacket();
+    const unroute = await ownObservationBytes(page, hash);
+    await gotoMultiObsPacket(page);
+    const row = await page.$(`table tbody tr[data-hash="${hash}"][data-action]`);
+    assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
+    const obsCount = await page.$$eval('.detail-obs-row', (trs) => trs.length);
+    assert(obsCount >= 2, `packet ${hash} has ≥2 observations but its detail lists ${obsCount}`);
 
     async function snapshot() {
       return page.evaluate(() => {
@@ -3248,20 +3307,17 @@ async function run() {
     assert(snapA.hopCount === 0 || snapA.pathBytes >= snapA.hopCount,
       `obs A inconsistent: hex-path ${snapA.pathBytes} bytes vs ${snapA.hopCount} hop rows`);
 
-    const switched = await page.evaluate(() => {
-      const obsRows = [...document.querySelectorAll('table.observations-table tbody tr, .obs-row')];
-      if (obsRows.length < 2) return false;
-      obsRows[1].click();
-      return true;
-    });
-    assert(switched, 'should click second observation row');
-    await page.waitForTimeout(500);
+    // The second observation row: the pane is redrawn with it as current.
+    await pickObservation(page, 1);
 
     const snapB = await snapshot();
     assert(snapB, 'second snapshot must have hex dump + field table');
     assert(snapB.hopCount === 0 || snapB.pathBytes >= snapB.hopCount,
       `obs B inconsistent: hex-path ${snapB.pathBytes} bytes vs ${snapB.hopCount} hop rows`);
     console.log(`    ✓ obs A: ${snapA.pathBytes} path bytes / ${snapA.hopCount} hops; obs B: ${snapB.pathBytes} / ${snapB.hopCount}`);
+    // Each observation has its own bytes here, so the strip must follow the pick.
+    assert(snapA.rawHexJoined !== snapB.rawHexJoined, `hex strip kept obs A's bytes after picking obs B: ${snapB.rawHexJoined}`);
+    await unroute();
   });
 
   // Test: clicking the 🔍 Details button in the nodes side panel navigates to
