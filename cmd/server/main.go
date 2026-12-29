@@ -501,6 +501,14 @@ func main() {
 	}
 	defer close(stopAreaTraffic)
 
+	// #1817: the Firewall badge's pass, once an hour (no loop with DAGI,
+	// the badges or nodeBadges.firewall off).
+	stopFirewall := make(chan struct{})
+	if srv.startFirewallRecomputer(firewallInterval, stopFirewall) {
+		log.Printf("[firewall] background pass enabled (interval=%s)", firewallInterval)
+	}
+	defer close(stopFirewall)
+
 	// Known-channels catalogue cache (issue #1323). OPT-IN: an empty
 	// cfg.KnownChannelsURL leaves srv.knownChannels nil and starts no
 	// background fetch. The /api/known-channels endpoint then serves an
