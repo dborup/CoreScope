@@ -137,17 +137,19 @@
 }
 
 .wire-row + .wire-row { border-top: 1px solid var(--wire-border); }
-/* The kind is a small pill beside the time; its word is the sign. */
+/* The kind is a small pill beside the time; its word is the sign. Pill,
+   time and status line keep the site's floor for small text (#1668 M3:
+   at least 12 px at weight 500 or more). */
 .wire-kind {
   justify-self: start;
   padding: 0 0.5rem;
   border: 1px solid currentColor;
   border-radius: 999px;
   color: var(--wire-green);
-  font: 600 0.6875rem/1.5 var(--font);
+  font: var(--fw-semibold) max(12px, 0.75rem)/1.2 var(--font);
 }
 .wire-big .wire-kind { color: var(--wire-big); }
-.wire-line time { color: var(--wire-muted); font-size: 0.75rem; }
+.wire-line time { color: var(--wire-muted); font-size: max(12px, 0.75rem); font-weight: var(--fw-medium); }
 .wire-message { overflow-wrap: anywhere; }
 .wire-line:hover, .wire-line:focus-visible { background: var(--wire-hover); }
 .wire-line:hover .wire-message, .wire-line:focus-visible .wire-message { text-decoration: underline; }
@@ -162,7 +164,8 @@
 .wire-pulse {
   margin: 0;
   color: var(--wire-muted);
-  font-size: 0.8125rem;
+  font-size: max(12px, 0.8125rem);
+  font-weight: var(--fw-medium);
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
@@ -211,12 +214,12 @@
 .wire-page.wire-wall:fullscreen { width: 100%; height: 100%; }
 .wire-wall .wire-controls { display: none; }
 .wire-wall h2 { color: var(--wire-green); font: 700 clamp(1.25rem, 4vw, 2rem)/1.2 var(--mono); }
-.wire-wall .wire-pulse { color: var(--wire-green); font-family: var(--mono); font-size: 0.875em; }
+.wire-wall .wire-pulse { color: var(--wire-green); font-family: var(--mono); font-size: 0.875em; font-weight: inherit; }
 .wire-wall .wire-pulse::before { content: none; }
 .wire-wall .wire-scroll { border-inline: 0; border-radius: 0; }
 .wire-wall .wire-scroll .wire-credit { padding: 0.5rem 0.25rem; }
 .wire-wall .wire-line { grid-template-columns: max-content 8em minmax(0, 1fr); min-height: 2.5em; padding: 0.375rem 0.25rem; font-size: inherit; }
-.wire-wall .wire-line time { font-size: inherit; }
+.wire-wall .wire-line time { font-size: inherit; font-weight: inherit; }
 .wire-wall .wire-kind { justify-self: auto; padding: 0; border: 0; border-radius: 0; font: inherit; font-weight: 700; }
 .wire-wall .wire-button { border-radius: 0.375rem; font-size: inherit; }
 .wire-wall .wire-exit { font-size: 1rem; }
@@ -243,7 +246,7 @@
   .wire-wall .wire-line { grid-template-columns: max-content minmax(0, 1fr); }
   .wire-wall .wire-head { padding-right: 0; margin-top: 3rem; }
   .wire-head { column-gap: 0.5rem; }
-  .wire-pulse { font-size: 0.75rem; }
+  .wire-pulse { font-size: max(12px, 0.75rem); }
   .wire-pulse-long { display: none; }
   .wire-pulse-short,
   .wire-pulse-spoken { display: inline; }

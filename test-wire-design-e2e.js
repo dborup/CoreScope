@@ -270,6 +270,16 @@ async function normalPage(browser, viewport, scheme) {
       assert(live.contrast >= 3, live.contrast.toFixed(2) + ':1');
     });
 
+    // The site's floor for small text (#1668 M3): 14 px, or 12 px at
+    // weight 500 or more.
+    await check(label + ': pill, time and status line at least 12 px at weight 500', async () => {
+      const small = await page.evaluate(() => ['.wire-kind', '.wire-line time', '.wire-pulse'].map(sel => {
+        const cs = getComputedStyle(document.querySelector(sel));
+        return [sel, parseFloat(cs.fontSize), Number(cs.fontWeight)];
+      }).filter(([, size, weight]) => size < 14 && (size < 12 || weight < 500)));
+      assert.deepEqual(small, []);
+    });
+
     // Touch targets stay at 44 px.
     await check(label + ': 44 px targets', async () => {
       const small = await page.evaluate(() => [...document.querySelectorAll('.wire-controls .wire-button, .wire-controls .wire-option, .wire-controls select, .wire-line')]
