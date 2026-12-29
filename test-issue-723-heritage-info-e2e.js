@@ -240,6 +240,9 @@ function profileFor(q) {
     const { ctx, page, rec } = await newCtx({ bounds: [[-85, -180], [85, 180]] });
     try {
       await gotoMap(page, '#/map?heritage=1', { lat: 37.888, lon: -122.268, zoom: 15 });
+      // #1905: the markers come with the node list; map.js marks the
+      // container data-loaded once that load has drawn them (renderMarkers).
+      await page.waitForSelector('#leaflet-map[data-loaded="true"]', { state: 'attached', timeout: 20000 });
       const marker = await page.evaluateHandle(() => {
         const c = document.querySelector('.leaflet-container').getBoundingClientRect();
         return Array.from(document.querySelectorAll('.leaflet-marker-pane .leaflet-marker-icon')).find(el => {

@@ -63,6 +63,13 @@ async function newPage(vp, opts) {
       localStorage.setItem('meshcore-time-window', '180');
     } catch (_) {}
   });
+  // #1905: the startup theme-refresh (app.js, 300 ms after the theme is
+  // applied) redraws the table (renderTableRows), which can change how many
+  // virtual rows are in the DOM. A step that compares the rows before and
+  // after waits for it first (themeRefreshed).
+  await ctx.addInitScript(() => {
+    window.addEventListener('theme-refresh', () => { window.__e2e1711ThemeRefreshed = true; }, { once: true });
+  });
   const page = await ctx.newPage();
   const ctl = { fail: null, failTimes: Infinity, partial: false, listRequests: [],
     send: (m) => { assert(sockets.length, 'no app WebSocket'); sockets[sockets.length - 1].send(JSON.stringify(m)); } };
@@ -96,6 +103,10 @@ async function tapOrClick(page, vp, sel) {
   if (vp === PHONE) await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
   else await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
   return b;
+}
+
+function themeRefreshed(page) {
+  return page.waitForFunction(() => window.__e2e1711ThemeRefreshed === true, null, { timeout: 10000 });
 }
 
 function waitLoaded(page) {
@@ -249,6 +260,7 @@ async function normalCount(vp, route) {
       await page.goto(BASE + '/#/packets', { waitUntil: 'load' });
       await waitLoaded(page);
       await waitFor(page, () => document.querySelectorAll('#pktBody tr[data-hash]').length > 0, null, 'first rows');
+      await themeRefreshed(page);
       const before = await page.evaluate(stateNow);
       ctl.fail = 500;
       if (vp === PHONE) await tapOrClick(page, vp, '.filter-toggle-btn-mirror');
