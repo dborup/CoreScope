@@ -544,12 +544,15 @@
   }
 
   // #1824: Areas publishes both counts from one 24-hour traffic walk.
-  // Every passed-on packet is included in the relayed total.
+  // Every passed-on packet is included in the relayed total. #1852: the
+  // numbers are measurements and stay with the badges off; only the
+  // sentence about the "Key relay" badge goes then.
   function renderAreaRelay(n) {
     const a = n.area_relay_24h;
     if (n.role !== 'repeater' || !a || !Number.isSafeInteger(a.relayed) || !Number.isSafeInteger(a.passedOn)) return '';
     const packets = a.relayed === 1 ? 'packet' : 'packets';
-    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}. The “Key relay” badge counts only these packets and excludes one-byte paths. We only see routes that reach an observer, so the real number can be higher.</p>`;
+    const badge = window.MC_NODE_BADGES === false ? '' : ' The “Key relay” badge counts only these packets and excludes one-byte paths.';
+    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}.${badge} We only see routes that reach an observer, so the real number can be higher.</p>`;
   }
 
   function renderRelayActivity(n) {
@@ -855,13 +858,17 @@
         '<td data-value="' + lastSeenVal + '">' + renderNodeTimestampHtml(nb.last_seen) + '</td>' +
         '<td data-value="' + distanceVal + '">' + distanceCell + '</td>' +
         '<td><span title="' + conf.label + '">' + conf.icon + '</span></td>' +
-        '<td style="text-align:right">' + showOnMap + '</td>' +
+        '<td class="col-action" style="text-align:right">' + showOnMap + '</td>' +
         '</tr>';
     }).join('');
   }
 
   function renderNeighborTable(neighbors, limit) {
-    return '<table class="data-table neighbor-sort-table" style="font-size:12px">' +
+    // #1832: the table is wider than a phone's card or the side pane; the
+    // wrap scrolls sideways so the page does not. On the full page from
+    // 641 px the table fits and the wrap stays open (style.css), so the
+    // sticky header keeps working.
+    return '<div class="table-fluid-wrap"><table class="data-table neighbor-sort-table" style="font-size:12px">' +
       '<thead><tr>' +
       '<th scope="col" data-sort-key="name">Neighbor</th>' +
       '<th scope="col" data-sort-key="role">Role</th>' +
@@ -869,25 +876,54 @@
       '<th scope="col" data-sort-key="count" data-type="numeric" data-sort-default="desc">Obs</th>' +
       '<th scope="col" data-sort-key="last_seen" data-type="numeric" data-sort-default="desc">Last Seen</th>' +
       '<th scope="col" data-sort-key="distance" data-type="numeric">Distance</th>' +
-      '<th scope="col">Conf</th><th scope="col"></th>' +
+      '<th scope="col">Conf</th><th scope="col" class="col-action"><span class="sr-only">Map</span></th>' +
       '</tr></thead>' +
-      '<tbody>' + renderNeighborRows(neighbors, limit) + '</tbody></table>';
+      '<tbody>' + renderNeighborRows(neighbors, limit) + '</tbody></table></div>';
   }
 
+  // #1877: a redraw of the node page (theme-refresh, a timestamp-mode or
+  // customizer change) replaces the neighbour list. The hop prefixes of the
+  // "ambiguous: N possible" lists open in `root` before it, opened again in
+  // the new list by renderNeighborData, so the reader keeps what they
+  // opened. With the list in the 5-minute cache it is drawn with the page,
+  // so the focus hand-off after it (holdFocus) finds a focused candidate's
+  // replacement; a list that has to be fetched again comes later, opened
+  // again but without the focus. A list still on its way (a spinner) keeps
+  // what it is to open (_openCandidates), for a second redraw before it.
+  function openCandidateLists(root) {
+    if (!root) return null;
+    if (root._openCandidates) return root._openCandidates;
+    var open = [];
+    root.querySelectorAll('details.nb-candidates[open]').forEach(function (d) { open.push(d.getAttribute('data-prefix')); });
+    return open.length ? open : null;
+  }
+
+  function reopenCandidateLists(root, open) {
+    if (!open) return;
+    root.querySelectorAll('details.nb-candidates').forEach(function (d) {
+      if (open.indexOf(d.getAttribute('data-prefix')) >= 0) d.open = true;
+    });
+  }
+
+  // opts.openCandidates: openCandidateLists() of the list this one replaces.
   function fetchAndRenderNeighbors(pubkey, containerId, opts) {
     opts = opts || {};
     var limit = opts.limit || 0;
     var headerSelector = opts.headerSelector;
     var viewAllPubkey = opts.viewAllPubkey;
+    var openCandidates = opts.openCandidates || null;
 
     // Always set spinner as initial DOM state (synchronous) so tests can observe it
     var spinnerEl = document.getElementById(containerId);
-    if (spinnerEl) spinnerEl.innerHTML = '<div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div>';
+    if (spinnerEl) {
+      spinnerEl.innerHTML = '<div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div>';
+      spinnerEl._openCandidates = openCandidates;
+    }
 
     // Check cache
     var cached = _neighborCache[pubkey];
     if (cached && (Date.now() - cached.ts < 300000)) { // 5 min cache
-      renderNeighborData(cached.data, containerId, limit, headerSelector, viewAllPubkey);
+      renderNeighborData(cached.data, containerId, limit, headerSelector, viewAllPubkey, openCandidates);
       return;
     }
 
@@ -895,7 +931,7 @@
       _neighborCache[pubkey] = { data: data, ts: Date.now() };
       // #1589: the view may show another node by now.
       if (!lateSlot(containerId, pubkey)) return;
-      renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey);
+      renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey, openCandidates);
     }).catch(function() {
       var el = lateSlot(containerId, pubkey);
       if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
@@ -905,7 +941,7 @@
   // #1340 M2: weak rows (NeighborList.isWeakNeighbor) are hidden unless the
   // hash carries ?neighbors=all, so a re-render (theme-refresh, the pane
   // opened again) and a shared link show the same rows.
-  function renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey) {
+  function renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey, openCandidates) {
     var el = document.getElementById(containerId);
     if (!el) return;
     var h = headerSelector ? document.querySelector(headerSelector) : null;
@@ -929,6 +965,8 @@
         ' <button type="button" class="btn-link neighbor-weak-toggle" aria-pressed="' + part.showAll + '">' + escapeHtml(NeighborList.toggleLabel(part)) + '</button></div>';
     }
     el.innerHTML = html;
+    el._openCandidates = null;
+    reopenCandidateLists(el, openCandidates);
 
     // Wire "Show all neighbors" expand button (#855)
     var expandBtn = el.querySelector('.show-all-neighbors-btn');
@@ -1570,6 +1608,7 @@
       // the same control or its replacement once the page is in.
       const handOff = holdFocus(body, body);
       const previousRequests = keep && body.querySelector('#node-requests');
+      const openCandidates = keep ? openCandidateLists(body.querySelector('#fullNeighborsContent')) : null;
       // The ?section= hold (#1106) checks the page before it is replaced,
       // since the re-render moves the box too (#1184 review F1, F3).
       if (keep && deepLinkScroll) deepLinkScroll.rerender();
@@ -1655,7 +1694,7 @@
 
         <div class="node-full-card" id="node-neighbors">
           <h4 id="fullNeighborsHeader">Neighbors</h4>
-          <div id="fullNeighborsContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div></div>
+          <div id="fullNeighborsContent" class="neighbors-full-page"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div></div>
         </div>
 
         ${renderAffinityDebugCard()}
@@ -1849,7 +1888,8 @@
 
       // Fetch neighbors for this node (full-screen view)
       fetchAndRenderNeighbors(n.public_key, 'fullNeighborsContent', {
-        headerSelector: '#fullNeighborsHeader'
+        headerSelector: '#fullNeighborsHeader',
+        openCandidates: openCandidates
       });
 
       // #690 — Clock Skew detail section (full-screen view)
@@ -2009,6 +2049,9 @@
 
       if (keep) body.scrollTop = keep.scrollTop;
       handOff();
+      // #1877: the hold measures the page as the redraw left it, so a
+      // script's scroll from here on is not undone by its next run.
+      if (keep && deepLinkScroll) deepLinkScroll.rendered();
     } catch (e) {
       // A failure for a view that has since been replaced or closed must not
       // touch the current page.
@@ -2964,6 +3007,7 @@
     // Read after the click, just before replacing the pane. A second redraw
     // may arrive while the first is still waiting for fresh badges.
     const badgesOpen = !!(keep && panel.querySelector('.node-badges-fold[open], [data-reopen-badges][hidden]'));
+    const openCandidates = keep ? openCandidateLists(panel.querySelector('#panelNeighborsContent')) : null;
     removeDetailMap();
     panel.setAttribute('data-node', n.public_key);
     panel.innerHTML = `
@@ -3103,7 +3147,8 @@
     fetchAndRenderNeighbors(n.public_key, 'panelNeighborsContent', {
       limit: 5,
       headerSelector: '#panelNeighborsHeader',
-      viewAllPubkey: n.public_key
+      viewAllPubkey: n.public_key,
+      openCandidates: openCandidates
     });
 
     // #813 — Clock Skew section in side panel (mirrors full-screen view)
@@ -3229,8 +3274,11 @@
   window._nodesPaneHash = paneHash;
   window._nodesRedrawSlideOverBody = redrawSlideOverBody;
   window._nodesHoldFocus = holdFocus;
+  window._nodesOpenCandidateLists = openCandidateLists;
+  window._nodesReopenCandidateLists = reopenCandidateLists;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
   window._nodesRenderNodePlace = renderNodePlace;
+  window._nodesRenderAreaRelay = renderAreaRelay;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };

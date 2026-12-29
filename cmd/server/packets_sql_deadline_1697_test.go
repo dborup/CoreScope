@@ -67,6 +67,49 @@ func decode1697(t *testing.T, body []byte) partial1697Answer {
 	return a
 }
 
+// borrowConn1838 takes a connection from db's pool and gives it back after
+// hold, as short background work does (#1838). A pool that stays full for a
+// second lends nothing: the caller's own check then reports the full pool.
+func borrowConn1838(db *sql.DB, hold time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if c, err := db.Conn(ctx); err == nil {
+		time.AfterFunc(hold, func() { c.Close() })
+	}
+}
+
+// settleInUse1838 waits up to within for db's pool to keep exactly want
+// connections in use for settleHold1838, and returns the last count it read.
+// One read is not enough: short background work, such as OpenDB's schema
+// healer on a database that lacks optional columns, borrows a connection for
+// a moment (#1838). Nor is one matching read: a pool on its way to another
+// count passes through want.
+func settleInUse1838(db *sql.DB, want int, within time.Duration) (int, bool) {
+	deadline := time.Now().Add(within)
+	var since time.Time // start of the current run of reads equal to want
+	for {
+		now := time.Now()
+		n := db.Stats().InUse
+		switch {
+		case n != want:
+			since = time.Time{}
+		case since.IsZero():
+			since = now
+		case now.Sub(since) >= settleHold1838:
+			return n, true
+		}
+		if !now.Before(deadline) {
+			return n, false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// settleHold1838 is how long the count must stay put: long enough that a
+// pool passing through want on its way to another count is not taken for
+// it, far shorter than any settle deadline.
+const settleHold1838 = 50 * time.Millisecond
+
 // get1697 serves path and fails the test if the answer takes longer than
 // limit (a query that is never interrupted would block for minutes).
 func get1697(t *testing.T, router http.Handler, path string, limit time.Duration) (int, []byte, http.Header, time.Duration) {
@@ -123,7 +166,7 @@ func TestPacketsSQLFallbackDeadlineInterrupts1697(t *testing.T) {
 			if d > 3*time.Second {
 				t.Fatalf("answered after %v with a 300 ms deadline", d)
 			}
-			if inUse := store.db.conn.Stats().InUse; inUse != 0 {
+			if inUse, ok := settleInUse1838(store.db.conn, 0, 3*time.Second); !ok {
 				t.Fatalf("%d connections still in use after the answer", inUse)
 			}
 			// The test database has one connection: one that was not given
@@ -184,7 +227,7 @@ func TestPacketsQueryContextInterruptsSQLite1697(t *testing.T) {
 			if d := time.Since(t0); d > 3*time.Second {
 				t.Fatalf("interrupted after %v with a 200 ms deadline", d)
 			}
-			if inUse := db.conn.Stats().InUse; inUse != 0 {
+			if inUse, ok := settleInUse1838(db.conn, 0, 3*time.Second); !ok {
 				t.Fatalf("%d connections in use after the interrupt", inUse)
 			}
 			ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
@@ -326,8 +369,16 @@ func TestPacketsSQLFallbackLimitKeepsPoolFree1697(t *testing.T) {
 	if got := store.sqlFallbackLimiter().inflight.Load(); got != 2 {
 		t.Fatalf("%d fallbacks running, want 2", got)
 	}
-	if inUse := store.db.conn.Stats().InUse; inUse > 2 {
-		t.Fatalf("%d of 4 connections in use, want at most 2", inUse)
+	// Short background work borrows a pool connection for a moment: on this
+	// fixture OpenDB's schema healer runs detectSchema every 2 s, because
+	// the fixture lacks optional columns (#1838). Borrow one here, so the
+	// check below always meets such a borrower.
+	borrowConn1838(store.db.conn, 200*time.Millisecond)
+	// Exactly the two fallbacks' connections: a third that stays is a limit
+	// raised or removed (8 at once take all 4), fewer is a fallback that
+	// holds none.
+	if inUse, ok := settleInUse1838(store.db.conn, 2, 3*time.Second); !ok {
+		t.Fatalf("%d of 4 connections in use, want the 2 fallbacks' alone", inUse)
 	}
 
 	var loadS, loadN time.Duration
@@ -359,11 +410,7 @@ func TestPacketsSQLFallbackLimitKeepsPoolFree1697(t *testing.T) {
 	if d := time.Since(left); d > 8*time.Second {
 		t.Fatalf("the fallbacks ran on for %v after their clients left", d)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for store.db.conn.Stats().InUse != 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if inUse := store.db.conn.Stats().InUse; inUse != 0 {
+	if inUse, ok := settleInUse1838(store.db.conn, 0, 5*time.Second); !ok {
 		t.Fatalf("%d connections still in use after the clients left", inUse)
 	}
 	if got := store.sqlFallbackLimiter().inflight.Load(); got != 0 {

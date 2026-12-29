@@ -811,10 +811,15 @@ Rules:
   per region) and the server (unknown scopes in Tools → Observer Neighbors,
   `unusedRegions` in `/api/scope-stats`) read the file through the same
   loader, so they cannot disagree about which scopes are configured.
-- **Relative paths resolve against the directory holding `config.json`**,
-  never the process working directory — the two processes are started from
-  different places, and anchoring at the config file is what makes them
-  agree. Absolute paths are used as-is.
+- **A relative path is joined to the directory where each process found
+  `config.json`**: for the ingestor the directory of its `-config` file, for
+  the server the `-config-dir` directory, or its `data/` subdirectory when
+  the config is there (both by default the directory the process was
+  started in). A symlinked `config.json` is not followed. In the Docker
+  image both processes read `/app/config.json`, a link to
+  `/app/data/config.json`, so a relative path is read under `/app`, not in
+  your data volume; there, write an absolute path such as
+  `/app/data/hash-regions.json`. Absolute paths are used as-is.
 - **Env override.** `HASH_REGIONS_PATH` wins over the config key.
 - **Failures are loud but survivable.** If the path is set and the file is
   missing or is not a JSON array of strings, the error is logged and

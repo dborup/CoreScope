@@ -154,7 +154,9 @@ run test-1469-scope-transport-background.js
 run test-analytics-nodes-without-scope.js
 run test-issue-560-role-breakdown.js
 run test-analytics-table-ids-unique.js
+run test-issue-1872-analytics-scroll-box.js
 run test-analytics-relay-airtime-dumbbell.js
+run test-analytics-1849.js
 run test-live-vcr-mode-contrast.js
 run test-observers-headings.js
 run test-issue-1789-observer-firmware-cols.js
@@ -323,6 +325,7 @@ run test-issue-728-ortho-followups.js
 run test-packets-window-pinned.js
 run test-tap-when-settled.js
 run test-nav-open-helper.js
+run test-nav-click-race-1861.js
 run test-touch-swipe-helper.js
 run test-map-phone-settle.js
 run test-live-settle.js
@@ -403,6 +406,7 @@ run test-new-nodes-tool.js
 run test-node-changes-tool.js
 run test-network-digest-tool.js
 run test-wire.js
+run test-wire-sound.js
 run test-position-gaps-tool.js
 run test-gps-sanity-tool.js
 run test-estimated-positions-config.js
@@ -551,6 +555,7 @@ run test-issue-1166-first-seen-column.js
 run test-issue-199-missing-node.js
 run test-1340-node-replacement.js
 run test-issue-740-node-place.js
+run test-issue-1852-relay-totals.js
 run test-issue-1189-composed-cell.js
 run test-issue-1189-live-iata-badge.js
 run test-issue-217-full-names.js

@@ -168,7 +168,10 @@
   function snrColor(snr) { return snr > 6 ? statusGreen() : snr > 0 ? statusYellow() : statusRed(); }
 
   // --- SVG helpers ---
-  function sparkSvg(data, color, w = 120, h = 32) {
+  // fluid (#1849): as wide as its box at every width and h px high; the
+  // line stretches with the box and keeps its 1.5 px stroke. Without it the
+  // chart is w x h px.
+  function sparkSvg(data, color, w = 120, h = 32, fluid = false) {
     if (!data.length) return '';
     const max = Math.max(...data, 1);
     const pts = data.map((v, i) => {
@@ -176,7 +179,11 @@
       const y = h - 2 - (v / max) * (h - 4);
       return `${x},${y}`;
     }).join(' ');
-    return `<svg viewBox="0 0 ${w} ${h}" style="width:${w}px;height:${h}px" role="img" aria-label="Sparkline showing trend of ${data.length} data points"><title>Sparkline showing trend of ${data.length} data points</title><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5"/></svg>`;
+    const size = fluid
+      ? `style="display:block;width:100%;height:${h}px" preserveAspectRatio="none"`
+      : `style="width:${w}px;height:${h}px"`;
+    const stroke = fluid ? ' vector-effect="non-scaling-stroke"' : '';
+    return `<svg viewBox="0 0 ${w} ${h}" ${size} role="img" aria-label="Sparkline showing trend of ${data.length} data points"><title>Sparkline showing trend of ${data.length} data points</title><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5"${stroke}/></svg>`;
   }
 
   function barChart(data, labels, colors, w = 800, h = 220, pad = 40) {
@@ -632,9 +639,10 @@
     // #1548 — the Requests tab's table and its order
     // (public/analytics-requests.js URL_PARAMS).
     'requests': ['rtable', 'rsort'],
-    // #1645 M2 — the Automatic senders tab's selected run and filter
+    // #1645 M2 — the Automatic senders tab's selected run and filter;
+    // #1804 M2 — its list (view) and the sender row it opens (bot)
     // (public/analytics-automatic-senders.js URL_PARAMS).
-    'automatic-senders': ['as', 'asstate'],
+    'automatic-senders': ['as', 'asstate', 'view', 'bot'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
@@ -858,7 +866,10 @@
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
       assignAnalyticsTableIds(el, tab);
-      // #206 — Wrap analytics tables in scroll containers on mobile
+      // #206 — Wrap analytics tables in scroll containers on mobile.
+      // #1872: this runs only after a tab render; a table that a click or a
+      // timer draws again later carries the box in its own markup
+      // (test-issue-1872-analytics-scroll-box.js).
       el.querySelectorAll('.analytics-table').forEach(tbl => {
         if (!tbl.parentElement.classList.contains('analytics-table-scroll')) {
           const wrapper = document.createElement('div');
@@ -879,6 +890,20 @@
   }
 
   // ===================== OVERVIEW =====================
+  // What the Relay Airtime Share score counts (#1768, #1849), in the words
+  // the Airtime tab of PR #1839 (#1805) uses for the same score: the
+  // repeaters the resolved paths name (cmd/server/relay_airtime_share.go
+  // distinctRelayCount reads the resolved-pubkey index), so a direct
+  // packet's hops still ahead count, and a hop prefix that fits several
+  // repeaters counts only when the neighbour graph leaves one candidate next
+  // to its anchor (cmd/ingestor/path_resolver.go resolveHopWithContext; the
+  // prefix index holds only repeaters and room servers,
+  // cmd/ingestor/neighbor_builder.go isRelayRole, so a prefix a repeater
+  // shares with companions or sensors counts without that evidence).
+  const RELAY_AIRTIME_CAPTION = 'Score = LoRa Time-on-Air × the number of different repeaters we could identify in the paths the observers heard. ' +
+    'For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not; a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is. ' +
+    'The sender\'s own transmission is not counted. Not comparable across meshes — see preset caption below.';
+
   function renderOverview(el, d) {
     const rf = d.rfData, topo = d.topoData, ch = d.chanData, hs = d.hashData;
     el.innerHTML = `
@@ -966,7 +991,7 @@
       <div class="analytics-row">
         <div class="analytics-card flex-1">
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Relay Airtime Share</h3>
-          <p class="text-muted" style="margin-top:-4px;font-size:12px">Score = LoRa Time-on-Air × distinct repeaters that forwarded the packet (issue #1768). Counts relay re-transmissions; originator TX excluded. Not comparable across meshes — see preset caption below.</p>
+          <p class="text-muted" style="margin-top:-4px;font-size:12px">${esc(RELAY_AIRTIME_CAPTION)}</p>
           ${renderRelayAirtimeDumbbell(d.airtimeData)}
         </div>
       </div>
@@ -1868,6 +1893,10 @@
     const maxCount = Math.max(d[1] || 0, d[2] || 0, d[3] || 0, 1);
     // #1788: a server without the field shows no 1-byte list.
     const oneByte = Array.isArray(data.oneByteNodes) ? oneByteNodesView(data.oneByteNodes, data.multiByteCapability || [], obFilter) : null;
+    // #1877: a redraw keeps an open "Still on 1-byte" list (and so the page
+    // height); anchoring off for it, as on Hash Issues (#1587).
+    const obKeep = oneByteListKeep(el);
+    if (obKeep) pauseScrollAnchoring();
 
     el.innerHTML = `
       <div class="analytics-row">
@@ -1936,7 +1965,7 @@
         </div>
       </div>
     `;
-    if (oneByte) oneByte.wire(el);
+    if (oneByte) oneByte.wire(el, obKeep);
   }
 
   // #1788 — "Still on 1-byte": the nodes whose own adverts show a 1-byte path
@@ -2024,26 +2053,38 @@
       body + '</div></div>';
 
     // The rest rows of the current filter are built on the first expand.
+    // Returns the wired "Show all" control ({ btn, setExpanded }), or null.
     function wireShowAll(section) {
       var btn = section.querySelector('.one-byte-show-all');
       var more = section.querySelector('#oneByteMore');
       var count = section.querySelector('#oneByteCount');
-      if (!btn || !more || !count) return;
+      if (!btn || !more || !count) return null;
       var list = shown();
-      btn.addEventListener('click', function () {
-        var expand = btn.getAttribute('aria-expanded') !== 'true';
+      function setExpanded(expand) {
         if (expand && !more.childElementCount) more.innerHTML = list.slice(ONE_BYTE_PREVIEW).map(rowHtml).join('');
         more.hidden = !expand;
         btn.setAttribute('aria-expanded', String(expand));
         btn.textContent = expand ? 'Show fewer' : 'Show all ' + list.length.toLocaleString();
         count.textContent = (expand ? list.length.toLocaleString() : ONE_BYTE_PREVIEW) + ' of ' + list.length.toLocaleString();
+      }
+      btn.addEventListener('click', function () {
+        var expand = btn.getAttribute('aria-expanded') !== 'true';
+        setExpanded(expand);
         if (!expand && btn.scrollIntoView) btn.scrollIntoView({ block: 'nearest' });
       });
+      return { btn: btn, setExpanded: setExpanded };
     }
-    function wire(root) {
+    // keep (oneByteListKeep): a redraw of the tab with the same filter
+    // opens the list again and puts the focus back on its button (#1877).
+    // A filter click (below) and another tab start folded, as before.
+    function wire(root, keep) {
       var section = root.querySelector('#oneByteSection');
       if (!section) return;
-      wireShowAll(section);
+      var showAll = wireShowAll(section);
+      if (showAll && keep && keep.filter === current) {
+        if (keep.expanded) showAll.setExpanded(true);
+        if (keep.focused) showAll.btn.focus({ preventScroll: true });
+      }
       var filters = section.querySelector('#oneByteFilters');
       if (!filters) return;
       filters.addEventListener('click', function (e) {
@@ -2139,7 +2180,9 @@
 
     function buildTableContent(rows, filter, sort) {
       var filtered = sortMbAdopterRows(filter === 'all' ? rows : rows.filter(function(r) { return r.status === filter; }), sort);
-      return (filtered.length ? '<table class="analytics-table" id="mbAdoptersTable" style="margin-top:12px">' +
+      // #1872: the scroll wrapper is part of the markup, so a filter or sort
+      // click's redraw keeps the table inside it (as #oneByteTable).
+      return (filtered.length ? '<div class="analytics-table-scroll"><table class="analytics-table" id="mbAdoptersTable" style="margin-top:12px">' +
           theadHtml(sort) +
           '<tbody>' +
             filtered.map(function(r) {
@@ -2155,7 +2198,7 @@
               '</tr>';
             }).join('') +
           '</tbody>' +
-        '</table>' : '<div class="text-muted" style="padding:16px">No adopters match this filter.</div>');
+        '</table></div>' : '<div class="text-muted" style="padding:16px">No adopters match this filter.</div>');
     }
 
     if (!rows.length) return '<div class="analytics-row"><div class="analytics-card flex-1">' +
@@ -2379,6 +2422,22 @@
     if (root.style.overflowAnchor === 'none') return;
     root.style.overflowAnchor = 'none';
     requestAnimationFrame(() => requestAnimationFrame(() => { root.style.overflowAnchor = ''; }));
+  }
+
+  // #1877: as the Collision Risk list below (#1587), the Hash Stats tab is
+  // drawn again on theme-refresh (once on most cold loads, on every theme
+  // or distance-unit change). What the "Still on 1-byte" list's "Show all"
+  // had before the redraw: the filter it listed, whether it was open and
+  // whether it had the keyboard focus. Null on another tab.
+  function oneByteListKeep(root) {
+    const btn = root.querySelector('#oneByteSection .one-byte-show-all');
+    if (!btn) return null;
+    const on = root.querySelector('#oneByteFilters [aria-pressed="true"]');
+    return {
+      filter: on ? on.dataset.obFilter : null,
+      expanded: btn.getAttribute('aria-expanded') === 'true',
+      focused: document.activeElement === btn,
+    };
   }
 
   // #1587: the tab is drawn again on theme-refresh, which also carries a
@@ -2880,7 +2939,9 @@
     // #1587: explicit roles, because on a phone the rows are laid out as a
     // grid (Colliding Nodes on a line of its own) and a table whose display
     // changes can lose its table semantics in some browsers.
-    el.innerHTML = `<table class="analytics-table collision-risk-table" role="table">
+    // #1872: the scroll wrapper is in the markup; a byte-size switch redraws
+    // this list without renderTab, which adds it only after a tab render.
+    el.innerHTML = `<div class="analytics-table-scroll"><table class="analytics-table collision-risk-table" role="table">
       <thead role="rowgroup"><tr role="row">
         <th scope="col" role="columnheader">Prefix</th>
         ${showAppearances ? '<th scope="col" role="columnheader" class="collision-appearances">Appearances</th>' : ''}
@@ -2889,7 +2950,7 @@
         <th scope="col" role="columnheader" class="collision-nodes">Colliding Nodes</th>
       </tr></thead>
       <tbody role="rowgroup">${preview.map(rowHtml).join('')}</tbody>${rest.length ? '<tbody role="rowgroup" id="collisionListMore" hidden></tbody>' : ''}
-    </table>
+    </table></div>
     ${moreBar}
     <div class="text-muted" style="padding:8px;font-size:0.8em">
       The assessment follows the closest pair with known positions:
@@ -3507,7 +3568,7 @@
         if (!myEdges.length) {
           affinityHtml = `<p class="text-muted" style="padding:8px 0">No affinity links detected between your repeaters yet — they may be too far apart, or not enough shared traffic has been observed.</p>`;
         } else {
-          affinityHtml = `<table class="analytics-table">
+          affinityHtml = `<div class="analytics-table-scroll"><table class="analytics-table">
             <thead><tr><th scope="col">Link</th><th scope="col" style="text-align:right">Affinity</th><th scope="col" style="text-align:right">Packets</th><th scope="col" style="text-align:right">Avg SNR</th></tr></thead>
             <tbody>${myEdges.map(e => {
               // The affinity graph is undirected — the server marks every edge
@@ -3521,9 +3582,11 @@
                 <td style="text-align:right">${snr}</td>
               </tr>`;
             }).join('')}</tbody>
-          </table>`;
+          </table></div>`;
         }
 
+        // #1872: both tables carry their scroll wrapper, because a star
+        // toggle repaints this tab without renderTab.
         el.innerHTML = `
           <div class="analytics-section">
             <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg> My Repeaters</h3>
@@ -3538,7 +3601,7 @@
               ${_mrSummaryCard(totalRelay24.toLocaleString(), 'Relays (24h)')}
             </div>
 
-            <table class="analytics-table" id="my-repeaters-table">
+            <div class="analytics-table-scroll"><table class="analytics-table" id="my-repeaters-table">
               <thead><tr>
                 <th scope="col" aria-label="Favorite"></th>
                 <th scope="col">Repeater</th>
@@ -3554,7 +3617,7 @@
                 <th scope="col" style="text-align:right">Battery</th>
               </tr></thead>
               <tbody>${rowsHtml || '<tr><td colspan="12" class="text-muted">None of your favorites are repeaters/rooms in this view.</td></tr>'}</tbody>
-            </table>
+            </table></div>
 
             <h3 style="margin-top:28px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-graph"/></svg> Links Between My Repeaters</h3>
             <p class="text-muted">Affinity sub-graph filtered to your favorites — how much traffic flows directly between them.</p>
@@ -4052,7 +4115,7 @@
 
       // Distance over time
       if (data.distOverTime && data.distOverTime.length > 1) {
-        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120)}</div>`;
+        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120, true)}</div>`;
       }
 
       // Top hops leaderboard
@@ -4067,7 +4130,7 @@
       // View Path is now the only action. On a phone the ten columns are
       // still wider than the screen, so the table scrolls inside its own
       // .analytics-table-scroll wrapper, not the whole page.
-      html += `<div class="analytics-section"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Top 20 Longest Hops</h3><div class="analytics-table-scroll"><table class="data-table"><thead><tr><th scope="col">#</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Distance (${distUnitLabel})</th><th scope="col">Type</th><th scope="col">Obs</th><th scope="col">Best SNR</th><th scope="col">Median SNR</th><th scope="col">Packet</th><th scope="col"></th></tr></thead><tbody>`;
+      html += `<div class="analytics-section"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Top 20 Longest Hops</h3><div class="analytics-table-scroll"><table class="data-table"><thead><tr><th scope="col">#</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Distance (${distUnitLabel})</th><th scope="col">Type</th><th scope="col">Obs</th><th scope="col">Best SNR</th><th scope="col">Median SNR</th><th scope="col">Packet</th><th scope="col" class="col-action"><span class="sr-only">View path</span></th></tr></thead><tbody>`;
       const top20 = data.topHops.slice(0, 20);
       top20.forEach((h, i) => {
         const fromLink = h.fromPk ? `<a href="#/nodes/${encodeURIComponent(h.fromPk)}" class="analytics-link">${esc(h.fromName)}</a>` : esc(h.fromName || '?');
@@ -4078,18 +4141,18 @@
         const pktLink = h.hash ? `<a href="#/packet/${encodeURIComponent(h.hash)}" class="analytics-link mono" style="font-size:0.85em">${esc(h.hash.slice(0, 12))}…</a>` : '—';
         const viewPathBtn = h.hash ? `<button class="btn-icon dist-view-path" data-view-path="${esc(h.hash)}" title="View path" aria-label="View path"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-path"/></svg></button>` : '';
         const tsTitle = h.timestamp ? `Best observation: ${h.timestamp}` : '';
-        html += `<tr title="${esc(tsTitle)}"><td>${i+1}</td><td>${fromLink}</td><td>${toLink}</td><td><strong>${formatDistance(h.dist)}</strong></td><td>${esc(h.type)}</td><td>${obs}</td><td>${bestSnr}</td><td>${medianSnr}</td><td>${pktLink}</td><td>${viewPathBtn}</td></tr>`;
+        html += `<tr title="${esc(tsTitle)}"><td>${i+1}</td><td>${fromLink}</td><td>${toLink}</td><td><strong>${formatDistance(h.dist)}</strong></td><td>${esc(h.type)}</td><td>${obs}</td><td>${bestSnr}</td><td>${medianSnr}</td><td>${pktLink}</td><td class="col-action">${viewPathBtn}</td></tr>`;
       });
       html += `</tbody></table></div></div>`;
 
       // Top paths
       if (data.topPaths.length) {
-        html += `<div class="analytics-section"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-path"/></svg> Top 10 Longest Multi-Hop Paths</h3><div class="analytics-table-scroll"><table class="data-table"><thead><tr><th scope="col">#</th><th scope="col">Total Distance (${distUnitLabel})</th><th scope="col">Hops</th><th scope="col">Route</th><th scope="col">Packet</th><th scope="col"></th></tr></thead><tbody>`;
+        html += `<div class="analytics-section"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-path"/></svg> Top 10 Longest Multi-Hop Paths</h3><div class="analytics-table-scroll"><table class="data-table"><thead><tr><th scope="col">#</th><th scope="col">Total Distance (${distUnitLabel})</th><th scope="col">Hops</th><th scope="col">Route</th><th scope="col">Packet</th><th scope="col" class="col-action"><span class="sr-only">View path</span></th></tr></thead><tbody>`;
         data.topPaths.slice(0, 10).forEach((p, i) => {
           const route = p.hops.map(h => esc(h.fromName)).concat(esc(p.hops[p.hops.length-1].toName)).join(' → ');
           const pktLink = p.hash ? `<a href="#/packet/${encodeURIComponent(p.hash)}" class="analytics-link mono" style="font-size:0.85em">${esc(p.hash.slice(0, 12))}…</a>` : '—';
           const viewPathBtn = p.hash ? `<button class="btn-icon dist-view-path" data-view-path="${esc(p.hash)}" title="View path" aria-label="View path"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-path"/></svg></button>` : '';
-          html += `<tr><td>${i+1}</td><td><strong>${formatDistance(p.totalDist)}</strong></td><td>${p.hopCount}</td><td style="font-size:0.9em">${route}</td><td>${pktLink}</td><td>${viewPathBtn}</td></tr>`;
+          html += `<tr><td>${i+1}</td><td><strong>${formatDistance(p.totalDist)}</strong></td><td>${p.hopCount}</td><td style="font-size:0.9em">${route}</td><td>${pktLink}</td><td class="col-action">${viewPathBtn}</td></tr>`;
         });
         html += `</tbody></table></div></div>`;
       }
@@ -4112,6 +4175,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
   // Expose for testing
   if (typeof window !== 'undefined') {
     window._analyticsDistHistogram = distHistogramSection;
+    window._analyticsSparkSvg = sparkSvg;
+    window._analyticsRelayAirtimeCaption = RELAY_AIRTIME_CAPTION;
     window._analyticsAssignTableIds = assignAnalyticsTableIds;
     window._analyticsRenderScopesTab = renderScopesTab;
     window._analyticsWithQuery = withQuery;
@@ -4136,6 +4201,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderHashMatrixFromServer = renderHashMatrixFromServer;
     window._analyticsCollisionScopeText = collisionScopeText;
     window._analyticsCollisionListKeep = collisionListKeep;
+    window._analyticsOneByteListKeep = oneByteListKeep;
     window._analyticsRenderForeignTrafficTab = renderForeignTrafficTab;
     window._analyticsStopForeignTrafficRefresh = _stopForeignTrafficRefresh;
     window._analyticsRenderWardrivingTab = renderWardrivingTab;
@@ -4695,7 +4761,15 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       // #1789: the place card's fields, while the visitor is in them.
       place: keptField(el.querySelector('#ptPlaceInput')),
       reach: keptField(el.querySelector('#ptReachInput')),
+      // #1863: the length chosen under Generate, and the generated result
+      // shown: the length it was generated for and its prefix, if any.
+      genSize: el.querySelector('input[name="ptGenSize"]:checked')?.value || null,
+      generated: keptGenerated(el.querySelector('#ptGenResult')),
     } : null;
+    function keptGenerated(res) {
+      if (!res || !res.childElementCount) return null;
+      return { size: parseInt(res.dataset.size) || null, prefix: res.dataset.prefix || null };
+    }
     function keptField(inp) {
       if (!inp || document.activeElement !== inp) return null;
       let selection = null;
@@ -4857,6 +4931,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     const hashParams = new URLSearchParams((location.hash.split('?')[1] || ''));
     const initPrefix = typed ? typed.value : (hashParams.get('prefix') || '');
     const initGenerate = hashParams.get('generate') || '';
+    const initGenSize = (typed && typed.genSize) || initGenerate;
 
     // #1789: the place (a picked node, or a point from the address) and the
     // reach. The logic is prefix-place.js; a point never leaves the page.
@@ -5012,14 +5087,14 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         </p>
         <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-            <input type="radio" name="ptGenSize" value="1" ${initGenerate === '1' ? 'checked' : ''}> 1-byte
+            <input type="radio" name="ptGenSize" value="1" ${initGenSize === '1' ? 'checked' : ''}> 1-byte
           </label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-            <input type="radio" name="ptGenSize" value="2" ${initGenerate !== '1' && initGenerate !== '3' ? 'checked' : ''}> 2-byte
+            <input type="radio" name="ptGenSize" value="2" ${initGenSize !== '1' && initGenSize !== '3' ? 'checked' : ''}> 2-byte
             <span class="text-muted" style="font-size:0.8em">(recommended)</span>
           </label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-            <input type="radio" name="ptGenSize" value="3" ${initGenerate === '3' ? 'checked' : ''}> 3-byte
+            <input type="radio" name="ptGenSize" value="3" ${initGenSize === '3' ? 'checked' : ''}> 3-byte
           </label>
           <button id="ptGenBtn" class="btn-active-accent" style="padding:6px 16px;border:none;border-radius:4px;cursor:pointer;font-size:0.95em">Generate</button>
         </div>
@@ -5052,7 +5127,8 @@ ${placeCard}`;
     const fmtKm = km => (window.GeoDistance ? GeoDistance.formatKm(km) : Math.round(km) + ' km');
     const scopeWords = regionLabel ? `the ${totalNodes.toLocaleString()} repeaters in region ${esc(regionLabel)}`
       : rq ? `the ${totalNodes.toLocaleString()} repeaters the filters leave in` : `all ${totalNodes.toLocaleString()} repeaters`;
-    let genKeep = null;      // a shown place prefix to keep while still free
+    let genKeep = null;      // a shown prefix to keep while still free
+    let genPending = null;   // #1863: a result a redraw puts back once the place can be judged
 
     // The active place, classified, or null (no place: the tool as before).
     function activePlace() {
@@ -5202,10 +5278,23 @@ ${placeCard}`;
       const res = document.getElementById('ptCheckerResults');
       if (res && res.childElementCount) doCheck(res.dataset.checked || '');
       const gen = document.getElementById('ptGenResult');
-      if (gen && gen.childElementCount) {
-        const shown = gen.querySelector('[data-pt-place-gen]');
-        genKeep = shown ? shown.dataset.ptPlaceGen : null;
-        doGenerate();
+      if (gen && (genPending || gen.childElementCount)) {
+        // #1863: a result a redraw held back comes now, the same prefix
+        // for its own length. A graph that comes in later (writeHash
+        // false) keeps the length the result shows; a place or reach
+        // change follows the length chosen. A place prefix is kept only
+        // while there is still a place.
+        let size = null;
+        if (genPending) {
+          genKeep = genPending.prefix;
+          size = genPending.size;
+          genPending = null;
+        } else {
+          const shown = gen.querySelector('[data-pt-place-gen]');
+          genKeep = shown && activePlace() ? shown.dataset.ptPlaceGen : null;
+          if (!writeHash) size = parseInt(gen.dataset.size) || null;
+        }
+        if (size) generate(size); else doGenerate();
         genKeep = null;
       }
     }
@@ -5314,10 +5403,17 @@ ${placeCard}`;
 
     // --- Generator ---
     function doGenerate() {
+      const sizeInput = el.querySelector('input[name="ptGenSize"]:checked');
+      generate(sizeInput ? parseInt(sizeInput.value) : 2);
+    }
+
+    // b bytes. The result keeps the length it is for and its prefix, so a
+    // redraw can put back the same result (#1863).
+    function generate(b) {
       const genResultEl = document.getElementById('ptGenResult');
       if (!genResultEl) return;
-      const sizeInput = el.querySelector('input[name="ptGenSize"]:checked');
-      const b = sizeInput ? parseInt(sizeInput.value) : 2;
+      genResultEl.dataset.size = String(b);
+      genResultEl.dataset.prefix = '';
       const hexLen = b * 2;
       const totalSpace = spaceSizes[b];
       const ctx = activePlace();
@@ -5352,7 +5448,10 @@ ${placeCard}`;
           : false;
 
       let prefix;
-      if (b === 1) {
+      // A shown prefix that is still free stays (a redraw, #1863).
+      if (genKeep && genKeep.length === hexLen && !idx[b].has(genKeep) && !isReserved(genKeep)) {
+        prefix = genKeep;
+      } else if (b === 1) {
         // Enumerate all 256 options, skipping used + reserved.
         const free = [];
         for (let i = 0; i < totalSpace; i++) {
@@ -5375,6 +5474,7 @@ ${placeCard}`;
         }
       }
 
+      genResultEl.dataset.prefix = prefix;
       genResultEl.innerHTML = `
         <div style="padding:12px 16px;border:1px solid var(--status-green);border-radius:6px;background:var(--bg-secondary,var(--bg))">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -5412,6 +5512,7 @@ ${placeCard}`;
         genResultEl.innerHTML = `<p style="color:var(--status-red);margin:0">No ${b}-byte prefix is free of the repeaters within reach${unknownToo}. Try ${next}${smaller}.</p>`;
         return;
       }
+      genResultEl.dataset.prefix = g.prefix;
       const h = PP.holders(ctx.classified, g.prefix, b);
       const far = h.far.length
         ? `<div style="margin-top:8px">${placeGroup(h.far, 'Also used outside reach, nearest first', 'far', ctx)}</div>`
@@ -5535,6 +5636,18 @@ ${placeCard}`;
     // Otherwise auto-run from the URL params.
     if (typed) {
       if (typed.checked != null) doCheck(typed.checked);
+      if (typed.generated) {
+        // A picked node with no position is judged by its heard neighbours:
+        // the result waits for the graph (placeChanged), rather than one
+        // for the whole network shown meanwhile.
+        if (place && place.near && graphState === 'loading' && !activePlace()) {
+          genPending = typed.generated;
+        } else {
+          genKeep = typed.generated.prefix;
+          generate(typed.generated.size || 2);
+          genKeep = null;
+        }
+      }
       if (typed.focused) {
         prefixInput.focus({ preventScroll: true });
         prefixInput.setSelectionRange(typed.selection[0], typed.selection[1]);
@@ -6282,16 +6395,18 @@ ${placeCard}`;
             '</tr>';
         }).join('');
 
+        // #1872: a filter or sort click calls render() again, without
+        // renderTab, so the scroll wrapper is part of the markup.
         el.innerHTML = '<h3 style="margin:0 0 10px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clock"/></svg> Clock Health</h3>' +
           filterHtml +
-          '<table class="data-table analytics-table" id="clock-health-table">' +
+          '<div class="analytics-table-scroll"><table class="data-table analytics-table" id="clock-health-table">' +
           '<thead><tr>' +
           '<th data-sort-col="name" style="cursor:pointer">Name</th>' +
           '<th data-sort-col="skew" style="cursor:pointer">Skew</th>' +
           '<th data-sort-col="severity" style="cursor:pointer">Severity</th>' +
           '<th data-sort-col="drift" style="cursor:pointer">Drift Rate</th>' +
           '<th>Last Advert</th>' +
-          '</tr></thead><tbody>' + rowsHtml + '</tbody></table>';
+          '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
 
         // Bind filter clicks
         el.querySelectorAll('.clock-filter-btn').forEach(function(btn) {
@@ -6510,6 +6625,9 @@ ${placeCard}`;
     // visitor had open mid-read. Captures open state by data-key (falling
     // back to summary text for nested details that don't set one, e.g. the
     // per-region groups) before replacing, then reapplies it after.
+    // #1872: the section tables put their own scroll wrapper in this html:
+    // the sections arrive after renderTab's frame and are redrawn by
+    // filters, the window buttons and the 60 s refresh.
     function setSectionHtml(container, html) {
       if (!container) return;
       var openKeys = [];
@@ -6566,10 +6684,10 @@ ${placeCard}`;
             '<td>' + esc(n.role || '—') + '</td>' +
             '<td>' + timeAgo(n.last_seen) + '</td></tr>';
         }).join('');
-        resultsBody = '<table class="data-table analytics-table">' +
+        resultsBody = '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
           '<thead><tr><th>Node</th><th>Role</th><th>Last Seen</th></tr></thead>' +
           '<tbody>' + noScopeRows + '</tbody>' +
-          '</table>';
+          '</table></div>';
       } else if (noScopeFilter.role || noScopeFilter.q || noScopeFilter.geo) {
         resultsBody = '<p class="text-muted" style="font-size:0.85em">No nodes without a default scope match this filter.</p>';
       } else {
@@ -6659,10 +6777,10 @@ ${placeCard}`;
             '<td>' + regionsHtml + '</td>' +
             '</tr>';
         }).join('');
-        adoptBody = '<table class="data-table analytics-table">' +
+        adoptBody = '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
           '<thead><tr><th>Channel</th><th>Messages</th><th>Scoped</th><th>Unscoped</th><th>Unknown</th><th>Regions Used</th></tr></thead>' +
           '<tbody>' + adoptRows + '</tbody>' +
-          '</table>';
+          '</table></div>';
       } else if (adoption.length > 0) {
         adoptBody = '<p class="text-muted" style="font-size:0.85em">No channels match this filter.</p>';
       } else {
@@ -7153,10 +7271,10 @@ ${placeCard}`;
               '<td>' + regionList + '</td>' +
               '</tr>';
           }).join('');
-          bridgeBody = '<table class="data-table analytics-table">' +
+          bridgeBody = '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
             '<thead><tr><th>Repeater</th><th># Regions</th><th>Regions</th></tr></thead>' +
             '<tbody>' + bridgeRows + '</tbody>' +
-            '</table>';
+            '</table></div>';
         } else {
           // Needs a repeater confirmed in 2+ regions — a stricter bar than
           // "Repeaters by Region" above, so it's normal for this to stay
@@ -7226,10 +7344,10 @@ ${placeCard}`;
               '<td>' + (n.relay_count_24h || 0).toLocaleString() + '</td>' +
               '<td>' + timeAgo(n.last_seen) + '</td></tr>';
           }).join('');
-          neverRelayBody = '<table class="data-table analytics-table">' +
+          neverRelayBody = '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
             '<thead><tr><th>Repeater</th><th>Role</th><th>Relays (24h)</th><th>Last Seen</th></tr></thead>' +
             '<tbody>' + neverRelayRows + '</tbody>' +
-            '</table>';
+            '</table></div>';
         } else if (neverRelayFilter.geo) {
           neverRelayBody = '<p class="text-muted" style="font-size:0.85em">No repeaters match this filter.</p>';
         } else {
@@ -7681,12 +7799,12 @@ ${placeCard}`;
           '<td>' + (hd ? hd.maxHops : '—') + '</td>' +
           '</tr>';
       }).join('');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Repeater</th><th>Role</th><th>Unscoped Relays (24h)</th><th>Total Relays (24h)</th><th>% Unscoped</th>' +
           '<th title="0-based hop index within the packet\'s resolved relay path at this repeater — how far the packet had already traveled before this hop.">Min Hops</th>' +
           '<th>Median Hops</th><th>Max Hops</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(relays.length, expanded, 'repeaters');
+        '</table></div>' + topNToggleHtml(relays.length, expanded, 'repeaters');
     }
 
     function foreignNodesHtml(foreignNodes, expanded) {
@@ -7705,10 +7823,10 @@ ${placeCard}`;
           '<td>' + timeAgo(n.last_seen) + '</td>' +
           '</tr>';
       }).join('');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Node</th><th>Role</th><th>Lat, Lon</th><th>First Seen</th><th>Last Seen</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(foreignNodes.length, expanded, 'nodes');
+        '</table></div>' + topNToggleHtml(foreignNodes.length, expanded, 'nodes');
     }
 
     async function load() {
@@ -7941,10 +8059,10 @@ ${placeCard}`;
           '<td>' + areaBadge + '</td>' +
           '<td>' + formatAirtimeMs(s.airtimeMs) + '</td></tr>';
       }).join('');
-      return '<table class="data-table analytics-table" data-wd-cols="8">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table" data-wd-cols="8">' +
         '<thead><tr><th>Sender</th><th>Started</th><th>Duration</th><th>Messages</th><th>Entry Points</th><th>Observers</th><th>Area</th><th>Airtime</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(sessions.length, expanded, 'sessions');
+        '</table></div>' + topNToggleHtml(sessions.length, expanded, 'sessions');
     }
 
     var TOP_N_LIMIT = 10;
@@ -7966,10 +8084,10 @@ ${placeCard}`;
       var rows = shown.map(function(s) {
         return '<tr><td>' + senderTriggerHtml(s.sender) + '</td><td>' + s.count.toLocaleString() + '</td><td>' + pct(s.count, totalMessages) + '</td></tr>';
       }).join('');
-      return '<table class="data-table analytics-table" data-wd-cols="3">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table" data-wd-cols="3">' +
         '<thead><tr><th>Sender</th><th>Messages</th><th>% of Total</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(senders.length, expanded, 'senders');
+        '</table></div>' + topNToggleHtml(senders.length, expanded, 'senders');
     }
 
     // Entry Points — resolve raw path[0] hash prefixes to repeater names,
@@ -8029,10 +8147,10 @@ ${placeCard}`;
         ? '<tr><td class="text-muted">Ambiguous (hash prefix collides across multiple candidate repeaters)</td>' +
           '<td>' + ambiguousObs.toLocaleString() + '</td><td>' + pct(ambiguousObs, totalObs) + '</td><td>' + ambiguousMsgs.toLocaleString() + '</td></tr>'
         : '');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Entry-Point Repeater</th><th>Observations</th><th>% of Observations</th><th>Distinct Messages</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(named.length, expanded, 'entry-point repeaters');
+        '</table></div>' + topNToggleHtml(named.length, expanded, 'entry-point repeaters');
     }
 
     function observersHtml(observers, expanded) {
@@ -8066,10 +8184,10 @@ ${placeCard}`;
           '<td>' + pct(o.observationCount, totalObsCount) + '</td>' +
           '<td>' + o.messageCount.toLocaleString() + '</td></tr>';
       }).join('');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Observer</th><th>Region</th><th>Location</th><th>Observations</th><th>% of Observations</th><th>Distinct Messages</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>' + topNToggleHtml(observers.length, expanded, 'observers');
+        '</table></div>' + topNToggleHtml(observers.length, expanded, 'observers');
     }
 
     // ── Passive wardriving (#1643) ──────────────────────────────────────
@@ -8212,10 +8330,10 @@ ${placeCard}`;
           '<td>' + s.messageCount.toLocaleString() + '</td>' +
           '<td>' + (typeof timeAgo === 'function' ? timeAgo(s.lastSeen) : s.lastSeen) + '</td></tr>';
       }).join('');
-      return '<table class="data-table analytics-table">' +
+      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Sender</th><th>Position (most recent)</th><th>Area</th><th>Times Shared</th><th>Last Seen</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table>';
+        '</table></div>';
     }
 
     function attachWindowButtons() {
@@ -8642,7 +8760,7 @@ ${placeCard}`;
             ? '<div style="margin-top:6px;text-align:right"><button type="button" ' + opts.toggleAttr + ' class="btn-link" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">' +
               (state.expanded ? 'Show fewer' : 'Show all ' + items.length.toLocaleString() + ' ' + opts.noun) + '</button></div>'
             : '';
-          return '<table class="analytics-table"><thead><tr>' + areasTheadHtml(opts.cols, state.col, state.dir) + '</tr></thead><tbody>' + rows + '</tbody></table>' + toggle;
+          return '<div class="analytics-table-scroll"><table class="analytics-table"><thead><tr>' + areasTheadHtml(opts.cols, state.col, state.dir) + '</tr></thead><tbody>' + rows + '</tbody></table></div>' + toggle;
         }
         function attach() {
           var container = document.getElementById(opts.containerId);
@@ -9110,7 +9228,7 @@ ${placeCard}`;
         '<div class="roles-summary" style="margin-bottom:12px;color:var(--text-muted)">' +
           '<strong>' + total + '</strong> nodes across <strong>' + roles.length + '</strong> roles' +
         '</div>' +
-        '<table id="rolesTable" class="data-table analytics-table" style="width:100%">' +
+        '<div class="analytics-table-scroll"><table id="rolesTable" class="data-table analytics-table" style="width:100%">' +
           '<thead><tr>' +
             '<th>Role</th>' +
             '<th style="text-align:right">Count</th>' +
@@ -9122,7 +9240,7 @@ ${placeCard}`;
             '<th title="OK / Warning / Critical / Absurd / No-clock">Severity</th>' +
           '</tr></thead>' +
           '<tbody>' + rows + '</tbody>' +
-        '</table>';
+        '</table></div>';
     } catch (err) {
       el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load roles: ' + esc(String(err.message || err)) + '</div>';
     }

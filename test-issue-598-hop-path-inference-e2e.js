@@ -16,6 +16,7 @@
 'use strict';
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
+const { ownObservationBytes } = require('./tests/e2e-own-observation-bytes');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const PACKET = '57224a4a01c9c682';
@@ -52,6 +53,19 @@ function readPathRow(page) {
 }
 const HOP_SELECTOR = '.detail-path-hops .hop, .detail-meta dd .hop';
 
+// The byte table's hop rows: the hex each holds, the node its label links to,
+// and the Path row index it is the redraw target of (null for none).
+function readByteHops(page) {
+  return page.evaluate(() => [...document.querySelectorAll('table.field-table tr')]
+    .filter(tr => tr.cells.length >= 3 && /^Hop\s+\d+/.test(tr.cells[1].textContent.trim()))
+    .map(tr => {
+      const name = tr.cells[1].querySelector('.detail-hop-name');
+      const a = tr.cells[1].querySelector('.hop');
+      return { idx: name ? name.dataset.hopIdx : null, href: a ? a.getAttribute('href') : null,
+        hex: tr.cells[2].textContent.trim() };
+    }));
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -72,6 +86,41 @@ const HOP_SELECTOR = '.detail-path-hops .hop, .detail-meta dd .hop';
     // rows when it does; read the settled state.
     await page.waitForTimeout(2500);
     return { ctx, page, errors };
+  }
+
+  // Opens the desktop detail pane with /api/analytics/neighbor-graph held
+  // back, so its first render is read before the graph lands. landGraph()
+  // lets the graph through and returns once the pane has redrawn its hops in
+  // place (#598): it marks the hop elements first and waits for them to be
+  // replaced. ownBytes gives the observation its own bytes.
+  async function openHeldDetail(ownBytes) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(30000);
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e.message)));
+    let release;
+    const held = new Promise(r => { release = r; });
+    await page.route(u => u.pathname === '/api/analytics/neighbor-graph', async route => {
+      await held;
+      await route.continue();
+    });
+    if (ownBytes) await ownObservationBytes(page, PACKET);
+    await page.goto(`${BASE}/#/packets/${PACKET}?obs=${OBS}&timeWindow=0`, { waitUntil: 'load' });
+    await page.waitForSelector(HOP_SELECTOR, { timeout: 30000 });
+    await page.waitForSelector('table.field-table', { timeout: 30000 });
+    async function landGraph() {
+      const marked = await page.evaluate(() => {
+        const els = document.querySelectorAll('.detail-path-hops .hop, .detail-hop-name > *');
+        els.forEach(el => { el.dataset.e2eStale = '1'; });
+        return els.length;
+      });
+      assert(marked > 0, 'hop elements to watch for the redraw');
+      release();
+      await page.waitForFunction(() => !document.querySelector('[data-e2e-stale]'), null, { timeout: 15000 })
+        .catch(() => { throw new Error('the pane did not redraw its hops when the neighbour graph landed'); });
+    }
+    return { ctx, page, errors, landGraph };
   }
 
   console.log(`\n#598 E2E against ${BASE} — packet ${PACKET}, observation ${OBS}\n`);
@@ -149,19 +198,61 @@ const HOP_SELECTOR = '.detail-path-hops .hop, .detail-meta dd .hop';
     await page.waitForSelector('.hop-conflict-popover', { state: 'detached', timeout: 10000 });
   });
 
-  await step('the byte breakdown names the same node as the Path row at every hop', async () => {
-    const bytes = await page.evaluate(() => [...document.querySelectorAll('.detail-hop-name')].map(el => {
-      const a = el.querySelector('.hop');
-      return { idx: el.dataset.hopIdx, href: a ? a.getAttribute('href') : null };
-    }));
-    assert(bytes.length === HOPS.length, 'the byte table lists all 22 hops, got ' + bytes.length);
-    bytes.forEach((b, i) => assert(b.idx === String(i), 'byte row ' + i + ' carries index ' + b.idx));
-    const mismatch = bytes.map((b, i) => [i, b.href, hops[i].href]).filter(r => r[1] !== r[2]);
-    assert(mismatch.length === 0, 'byte table vs Path row: ' + JSON.stringify(mismatch));
-  });
-
   await step('no uncaught page error on the detail pane', async () => {
     assert(desktop.errors.length === 0, desktop.errors.join(' | '));
+  });
+
+  // ── The byte breakdown, before and after the neighbour graph lands ──
+  // With bytes that hold the observation's own path, the byte table's hop
+  // rows are the Path row's hops: every row names the same node, also after
+  // the late redraw. The fixture's observation stores no bytes of its own,
+  // so the pane shows the transmission's, whose path is 17 hops (#1876);
+  // the first step gives it its own, the second checks the pane without.
+  await step('with its own bytes, the byte breakdown names the same node as the Path row at every hop, before and after the redraw', async () => {
+    const d = await openHeldDetail(true);
+    try {
+      for (const when of ['before the neighbour graph lands', 'after its redraw']) {
+        if (when !== 'before the neighbour graph lands') await d.landGraph();
+        const path = await readPathRow(d.page);
+        const bytes = await readByteHops(d.page);
+        assert(path && path.length === HOPS.length, `${when}: the Path row has ${HOPS.length} hops, got ${path ? path.length : 'none'}`);
+        assert(bytes.length === HOPS.length, `${when}: the byte table lists all ${HOPS.length} hops, got ${bytes.length}`);
+        bytes.forEach((b, i) => {
+          assert(b.idx === String(i), `${when}: byte row ${i} carries index ${b.idx}`);
+          assert(b.hex === HOPS[i], `${when}: byte row ${i} holds ${b.hex}, the path says ${HOPS[i]}`);
+        });
+        const mismatch = bytes.map((b, i) => [i, b.href, path[i].href]).filter(r => r[1] !== r[2]);
+        assert(mismatch.length === 0, `${when}: byte table vs Path row: ` + JSON.stringify(mismatch));
+        assert(!(await d.page.$('.field-path-note')), `${when}: no note, the bytes are the observation's own`);
+      }
+      assert(d.errors.length === 0, 'no uncaught page error: ' + d.errors.join(' | '));
+    } finally {
+      await d.ctx.close();
+    }
+  });
+
+  await step('without bytes of its own, the note stands, the Path row keeps its 22 hops and no byte row claims one', async () => {
+    const d = await openHeldDetail(false);
+    try {
+      for (const when of ['before the neighbour graph lands', 'after its redraw']) {
+        if (when !== 'before the neighbour graph lands') await d.landGraph();
+        const path = await readPathRow(d.page);
+        assert(path && path.length === HOPS.length, `${when}: the Path row has ${HOPS.length} hops, got ${path ? path.length : 'none'}`);
+        const note = await d.page.$eval('.field-path-note', el => el.textContent.trim()).catch(() => null);
+        assert(note && note.includes(HOPS.join(' → ')),
+          `${when}: the note names the observation's path, got ${JSON.stringify(note)}`);
+        const bytes = await readByteHops(d.page);
+        // The transmission's bytes: path length 0x11, the first 17 hops.
+        assert(bytes.length === 17, `${when}: the byte table lists the 17 hops in its bytes, got ${bytes.length}`);
+        assert(bytes.every((b, i) => b.hex === HOPS[i]), `${when}: and those bytes' hops: ` + JSON.stringify(bytes.map(b => b.hex)));
+        const claimed = bytes.filter(b => b.idx !== null);
+        assert(claimed.length === 0, `${when}: no byte row is a Path row hop's redraw target, got ` + JSON.stringify(claimed));
+        assert(!(await d.page.$('.detail-hop-name')), `${when}: nothing in the pane is named as one of the Path row's hops but the Path row`);
+      }
+      assert(d.errors.length === 0, 'no uncaught page error: ' + d.errors.join(' | '));
+    } finally {
+      await d.ctx.close();
+    }
   });
 
   // ── The map route view, for the same observation ──

@@ -48,6 +48,15 @@ import (
 //
 // Days are UTC days; the window is the windowDays days that end with the
 // day of the arrival clock (today included). Hours of day are UTC.
+//
+// Airtime with repeats (#1804 M3). Each message also adds relayAirtime of
+// its frame and its distinct repeaters (fx.relays, distinctRelayCount: the
+// formula of Relay Airtime Share), per day for its sender and for all
+// readable messages. The sender's own transmission is not in it. The count
+// is the one after the newest copy the worker saw before the message was
+// counted: copies pending in the Normalizer raise it, and so does a late
+// copy while the message waits in the hold (held). A copy heard after that
+// is counted at the next rebuild, which reads the final count.
 
 const (
 	rbHistBucket           = 5 * time.Second
@@ -266,6 +275,7 @@ type rbSender struct {
 	stamp      []int32 // per-day slot: the day it holds
 	msgs, ans  []uint32
 	air        []int64  // µs
+	rep        []int64  // ns of relayAirtime (#1804 M3)
 	hours      []uint16 // slot*24 + UTC hour
 	hist       []uint16 // slot*buckets + bucket
 	askers     []rbAsker
@@ -293,7 +303,10 @@ type rbTracker struct {
 	toaUs    [256]int64
 
 	hold []rbMsg // min-heap by (t, hash)
-	day  int32   // newest day applied
+	// held: the facts of the messages in hold, by hash, so a late copy can
+	// raise a repeater count (#1804 M3); never more entries than hold
+	held map[string]*asTxFacts
+	day  int32 // newest day applied
 
 	senders    map[string]*rbSender
 	head, tail *rbSender // least recently heard at tail
@@ -302,6 +315,7 @@ type rbTracker struct {
 	totStamp             []int32
 	readable, unreadable []uint32
 	readAir              []int64
+	readRelay            []int64 // ns of relayAirtime per day (#1804 M3)
 
 	cuts uint64 // evidence cut by a limit (coverageReduced)
 }
@@ -311,8 +325,9 @@ func newRBTracker(c AutomaticSendersConfig) *rbTracker {
 	w := c.WindowDays
 	t := &rbTracker{cfg: r, w: int32(w), nb: int((r.MaxDelay + rbHistBucket - 1) / rbHistBucket), maxDelay: int64(r.MaxDelay),
 		reorder: int64(c.Limits.ReorderDelay), maxHold: c.Limits.MaxReorderBuffer, words: make(map[string]struct{}, len(r.CommandWords)),
-		senders: make(map[string]*rbSender), chans: make(map[rbChanKey]*rbChan),
-		totStamp: make([]int32, w), readable: make([]uint32, w), unreadable: make([]uint32, w), readAir: make([]int64, w)}
+		senders: make(map[string]*rbSender), chans: make(map[rbChanKey]*rbChan), held: make(map[string]*asTxFacts),
+		totStamp: make([]int32, w), readable: make([]uint32, w), unreadable: make([]uint32, w), readAir: make([]int64, w),
+		readRelay: make([]int64, w)}
 	if t.nb < 1 {
 		t.nb = 1
 	}
@@ -359,6 +374,7 @@ func (t *rbTracker) holdLess(i, j int) bool {
 // earliest message early (counted as a cut).
 func (t *rbTracker) push(fx *asTxFacts) bool {
 	t.hold = append(t.hold, rbMsg{t: fx.first, fx: fx})
+	t.held[fx.hash] = fx
 	for i := len(t.hold) - 1; i > 0; {
 		p := (i - 1) / 2
 		if !t.holdLess(i, p) {
@@ -417,7 +433,7 @@ func (t *rbTracker) release(clock int64) bool {
 func (t *rbTracker) totSlot(d int32) int {
 	i := int(d % t.w)
 	if t.totStamp[i] != d {
-		t.totStamp[i], t.readable[i], t.unreadable[i], t.readAir[i] = d, 0, 0, 0
+		t.totStamp[i], t.readable[i], t.unreadable[i], t.readAir[i], t.readRelay[i] = d, 0, 0, 0, 0
 	}
 	return i
 }
@@ -425,6 +441,9 @@ func (t *rbTracker) totSlot(d int32) int {
 // apply counts one message at the time it was held with.
 func (t *rbTracker) apply(m rbMsg) {
 	fx, ts := m.fx, m.t
+	if t.held[fx.hash] == fx {
+		delete(t.held, fx.hash)
+	}
 	d := rbDay(ts)
 	if d <= t.day-t.w {
 		return // older than the window
@@ -438,8 +457,10 @@ func (t *rbTracker) apply(m rbMsg) {
 		return
 	}
 	air := t.toa(fx.frameLen)
+	relay := int64(relayAirtime(int(fx.frameLen), int(fx.relays), t.cfg.preset))
 	t.readable[i]++
 	t.readAir[i] += air
+	t.readRelay[i] += relay
 	if fx.sender == "" {
 		return
 	}
@@ -451,6 +472,7 @@ func (t *rbTracker) apply(m rbMsg) {
 	s.lastT = max(s.lastT, ts)
 	s.msgs[si] = sat32(s.msgs[si])
 	s.air[si] += air
+	s.rep[si] += relay
 	h := si*24 + int(ts/int64(time.Hour)%24)
 	s.hours[h] = sat16(s.hours[h])
 	s.countChan(t, key, si)
@@ -584,9 +606,10 @@ func (t *rbTracker) sender(name string) *rbSender {
 		t.remove(t.tail)
 	}
 	w := int(t.w)
-	s := &rbSender{name: name, norm: rbNorm(name), stamp: make([]int32, w), msgs: make([]uint32, 2*w), air: make([]int64, w),
+	s := &rbSender{name: name, norm: rbNorm(name), stamp: make([]int32, w), msgs: make([]uint32, 2*w), air: make([]int64, 2*w),
 		hours: make([]uint16, w*24+w*t.nb), askers: make([]rbAsker, 0, t.cfg.Limits.MaxAskers)}
 	s.msgs, s.ans = s.msgs[:w:w], s.msgs[w:]
+	s.air, s.rep = s.air[:w:w], s.air[w:]
 	s.hours, s.hist = s.hours[:w*24:w*24], s.hours[w*24:]
 	t.senders[name] = s
 	t.toFront(s)
@@ -634,7 +657,7 @@ func (s *rbSender) slot(t *rbTracker, d int32) int {
 	if s.stamp[i] == d {
 		return i
 	}
-	s.stamp[i], s.msgs[i], s.ans[i], s.air[i] = d, 0, 0, 0
+	s.stamp[i], s.msgs[i], s.ans[i], s.air[i], s.rep[i] = d, 0, 0, 0, 0
 	clear(s.hours[i*24 : (i+1)*24])
 	clear(s.hist[i*t.nb : (i+1)*t.nb])
 	for k := range s.chans {
@@ -787,10 +810,11 @@ func (st *rbStart) token() string {
 
 // rbSnapshot is the tracker's part of an immutable asSnapshot.
 type rbSnapshot struct {
-	days       []int32 // the window's days, oldest first
-	readable   []int   // per day of days
-	unreadable []int
-	readAirUs  int64
+	days        []int32 // the window's days, oldest first
+	readable    []int   // per day of days
+	unreadable  []int
+	readAirUs   int64
+	readRelayNs []int64 // per day of days: relayAirtime of readable messages (#1804 M3)
 	// rows: senders the rule lists, and senders with a steady entry
 	// (steady names), most messages first. SamplePackets are every kept
 	// hash, newest first: the endpoint keeps those still stored.
@@ -805,13 +829,14 @@ type rbSnapshot struct {
 func (t *rbTracker) snapshot(clock int64, steady map[string]bool) *rbSnapshot {
 	D := max(t.day, rbDay(clock))
 	w := int(t.w)
-	out := &rbSnapshot{days: make([]int32, w), readable: make([]int, w), unreadable: make([]int, w)}
+	out := &rbSnapshot{days: make([]int32, w), readable: make([]int, w), unreadable: make([]int, w), readRelayNs: make([]int64, w)}
 	for k := 0; k < w; k++ {
 		d := D - int32(w-1-k)
 		out.days[k] = d
 		if i := int(d % t.w); t.totStamp[i] == d {
 			out.readable[k], out.unreadable[k] = int(t.readable[i]), int(t.unreadable[i])
 			out.readAirUs += t.readAir[i]
+			out.readRelayNs[k] = t.readRelay[i]
 		}
 	}
 	type row struct {
@@ -858,7 +883,7 @@ func (t *rbTracker) snapshot(clock int64, steady map[string]bool) *rbSnapshot {
 
 func emptyRow(name string, out *rbSnapshot) AutomaticSenderRow {
 	r := AutomaticSenderRow{Name: name, Channels: []AutomaticSenderChannel{}, PerDay: make([]AutomaticSenderDay, len(out.days)),
-		SamplePackets: []string{}}
+		SamplePackets: []string{}, dayRelayNs: make([]int64, len(out.days))}
 	for k, d := range out.days {
 		r.PerDay[k] = AutomaticSenderDay{Date: rbDate(d), All: out.readable[k]}
 	}
@@ -885,7 +910,7 @@ func (s *rbSender) askerCount(t *rbTracker, D int32) (int, bool) {
 func (s *rbSender) rowView(t *rbTracker, D int32, out *rbSnapshot) AutomaticSenderRow {
 	r := emptyRow(s.name, out)
 	r.LastSeen = asTime(s.lastT)
-	var air int64
+	var air, relay int64
 	for k, d := range out.days {
 		i := int(d % t.w)
 		if s.stamp[i] != d {
@@ -894,11 +919,14 @@ func (s *rbSender) rowView(t *rbTracker, D int32, out *rbSnapshot) AutomaticSend
 		r.Messages += int(s.msgs[i])
 		r.PerDay[k].Listed = int(s.msgs[i])
 		air += s.air[i]
+		relay += s.rep[i]
+		r.dayRelayNs[k] = s.rep[i]
 		for h := 0; h < 24; h++ {
 			r.PerHour[h] += int(s.hours[i*24+h])
 		}
 	}
 	r.AirtimeMs = air / 1000
+	r.RelayAirtimeMs = relay / int64(time.Millisecond)
 	for _, c := range s.chans {
 		n := s.daysSum(t, c.days, D)
 		if n == 0 {

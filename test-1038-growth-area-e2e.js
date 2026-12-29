@@ -37,6 +37,7 @@ const path = require('path');
 const fs = require('fs');
 const { chromium } = require('playwright');
 const { tapWhenSettled } = require('./tests/e2e-tap');
+const { openFromNav } = require('./tests/e2e-nav');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const SHOT_DIR = process.env.SHOT_DIR || '';
@@ -51,6 +52,10 @@ function lastMonths(n) {
 }
 const M13 = lastMonths(13);
 const PREV = M13[11]; // the last whole month
+// The page's "1 year" is the last 365 days, today included. On the 31st that
+// starts on the 1st of the next month, so it touches 12 months, else 13.
+const YEAR_FROM = new Date(Date.now() - 364 * 864e5).toISOString().slice(0, 7);
+const YEAR_MONTHS = M13.filter((m) => m >= YEAR_FROM).length;
 const fmtMonth = (k) => MONTHS[+k.slice(5, 7) - 1] + ' ' + k.slice(0, 4);
 
 const codes = (layer) => JSON.parse(fs.readFileSync(path.join(__dirname, 'internal/dagi/dagi/dagi-' + layer + '.json'), 'utf8'))
@@ -58,12 +63,14 @@ const codes = (layer) => JSON.parse(fs.readFileSync(path.join(__dirname, 'intern
 const REGIONS = codes('region');
 const KOMMUNER = codes('kommune');
 // Counts: Nordjylland 14 in the last whole month and the most in all; every
-// kommune a few, Aalborg (0851) 5 in the last whole month.
+// kommune a few, Aalborg (0851) 5 in the last whole month and none else. So
+// Aalborg's total is 5 on every date, and it sits more than a phone screen
+// down the table whether the 90-day range touches three months or four.
 const AREAS = {
   role: 'repeater', available: true,
   regions: REGIONS.map((c, k) => ({ code: c, months: M13.map((m, i) => ({ month: m, domestic: c === '1081' ? (m === PREV ? 14 : 3) : (k + i) % 3, foreign: 0 })) })),
   areas: KOMMUNER.map((c, k) => ({ code: c, months: M13.filter((m, i) => (k + i) % 4 !== 0 || c === '0851')
-    .map((m, i) => ({ month: m, domestic: c === '0851' && m === PREV ? 5 : (k * 3 + i) % 5, foreign: 0 })) })),
+    .map((m, i) => ({ month: m, domestic: c === '0851' ? (m === PREV ? 5 : 0) : (k * 3 + i) % 5, foreign: 0 })) })),
   unplaced: [{ month: PREV, domestic: 7, foreign: 2 }],
 };
 const GROWTH = {
@@ -111,18 +118,6 @@ async function step(name, fn) {
     });
     return { ctx, page, errors, charts, areas };
   }
-  async function openAnalyticsFromNav(page) {
-    await page.waitForSelector('#navMoreBtn', { timeout: 15000 });
-    for (let i = 0; i < 10; i++) {
-      try {
-        if (await page.isVisible('.nav-links a[data-route="analytics"]')) await page.click('.nav-links a[data-route="analytics"]', { timeout: 1500 });
-        else { await page.click('#navMoreBtn', { timeout: 1500 }); await page.click('#navMoreMenu a[href="#/analytics"]', { timeout: 1500 }); }
-        await page.waitForFunction(() => location.hash.startsWith('#/analytics'), null, { timeout: 1500 });
-        return;
-      } catch (_) { await page.keyboard.press('Escape').catch(() => {}); }
-    }
-    throw new Error('could not open Analytics from the nav');
-  }
   // The table is in, with names (DagiFilter's config loaded).
   const named = (page) => page.waitForFunction(() => {
     const th = document.querySelector('.growth-an-area-row th');
@@ -160,7 +155,7 @@ async function step(name, fn) {
     await step('1280x800 ' + theme + ': cold start, clicks, regions by growth with names, a pick makes no request', async () => {
       const { ctx, page, errors, charts, areas } = await newCtx({ viewport: { width: 1280, height: 800 }, theme });
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
-      await openAnalyticsFromNav(page);
+      await openFromNav(page, 'analytics');
       await page.waitForSelector('.tab-btn[data-tab="growth"]', { timeout: 15000 });
       await page.evaluate(() => {
         const orig = window.api;
@@ -270,7 +265,7 @@ async function step(name, fn) {
     });
     console.log('    every kommune x ' + r.months + ' months: table built in ' + r.build.toFixed(1) + ' ms, a pick in ' + r.move.toFixed(1) +
       ' ms; a bare 99 x 15 table laid out in ' + r.bare.toFixed(1) + ' ms on this machine (medians of 15, layout included)');
-    assert.deepStrictEqual([r.rows, r.months], [KOMMUNER.length, 13]);
+    assert.deepStrictEqual([r.rows, r.months], [KOMMUNER.length, YEAR_MONTHS]);
     assert.ok(r.build < 3 * r.bare, 'the table costs over three bare tables: ' + r.build + ' vs ' + r.bare);
     assert.ok(r.move < r.build / 3, 'a pick costs as much as a rebuild: ' + r.move + ' vs ' + r.build);
     await ctx.close();
@@ -357,7 +352,7 @@ async function step(name, fn) {
       assert.strictEqual(await page.$eval('.growth-an-area-select', (s) => s.value), 'area:0851');
       assert.deepStrictEqual(await selected(page), ['0851']);
       assert.ok((await page.textContent('.growth-an-area-sentence')).startsWith('Aalborg got 5 new repeaters in ' + fmtMonth(PREV)));
-      assert.strictEqual(await page.$$eval('.growth-an-area-month', (e) => e.length), 13);
+      assert.strictEqual(await page.$$eval('.growth-an-area-month', (e) => e.length), YEAR_MONTHS);
     };
     await check();
     await page.reload({ waitUntil: 'domcontentloaded' });

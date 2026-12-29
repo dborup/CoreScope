@@ -109,7 +109,9 @@ role changes for repeaters, room servers and sensors. The operator can
 [turn Wire on](configuration.md#meshview-wire) with `wire.enabled`.
 Choose 24 hours or 7 days, the kinds of news and, where available, a
 municipality. **Big news only** shows returns after at least 30 days away.
-Copy the page address to share your filters.
+Copy the page address to share your filters. On a phone the filters sit
+behind **Filters**; the button shows how many differ from the defaults
+(**Filters · 2**), so a shortened list is never a surprise. Esc closes it.
 
 Read down the list from oldest to newest. Each line shows your local date
 and time. Tap a node to open it. Six or more events of one kind in one area
@@ -122,6 +124,33 @@ no longer public stay gone. **Announce new lines** lets a screen reader read
 live arrivals aloud. It stays silent on first load and automatic reconnect.
 When you tap **Resume** or the new-line count, it announces the lines you
 chose to reveal, including any that arrived while you were offline.
+
+**Tone for new lines** plays a short tone when new lines arrive, a lower
+tone when one of them is big news, and at most one tone every 30 seconds.
+It is off at every visit, and nothing is saved. It counts the same lines as
+the new-line count, so lines that arrive while you scroll up still play. It
+stays silent on first load, after a reconnect or a failed update, while
+paused and while the page is hidden, and a line it missed then does not
+play later. On a phone it sits between **Filters** and **Pause**.
+
+The status line beside the title shows the receptions in the last hour, the
+number of observers and how long ago the last packet arrived. A reception is
+one observer hearing one packet, so a packet heard by 25 observers counts 25
+times. On a phone the line is shorter: receptions per hour (**rx/h**) and the
+last packet. **Lifted
+conditions** lines appear when two full hours in a row on the Propagation
+tab are lifted: one line per opening and at most one a day, always big, and
+only without a municipality filter. Tap it to open the opening on
+Propagation. A Lifted line follows the Propagation tab, so it can later
+leave the list when its long links turn out to be heard every day, and
+another opening can take its place.
+
+**Wall display** fills the screen with larger text for a screen on a wall,
+and keeps the screen awake where the browser allows it. **Exit wall
+display** (or Esc) leaves it. On a phone the button is hidden; add
+`wall=1` to the address to open it there. The **Wire** button on Live and
+**News from** a municipality on its Areas (DAGI) page open the Wire when the
+operator has turned it on.
 
 ## Running your own instance
 

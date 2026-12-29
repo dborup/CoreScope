@@ -589,6 +589,15 @@
     },
     {
       "maker": "seeed",
+      "name": "Seeed Studio MeshPager X2",
+      "type": "esp32",
+      "roles": [
+        "gui",
+        "guiSD"
+      ]
+    },
+    {
+      "maker": "seeed",
       "name": "Seeed Studio Wio Tracker L1 EINK",
       "type": "nrf52",
       "roles": [

@@ -136,7 +136,7 @@ async function step(name, fn) {
         if (o.config === 'error') return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' });
         const r = await route.fetch();
         const body = await r.json();
-        if (o.config.delayMs) await new Promise((res) => setTimeout(res, o.config.delayMs));
+        if (o.config.until) await o.config.until; // held by the test, not by a clock
         if (o.config.nodeBadges != null) body.nodeBadges = o.config.nodeBadges;
         route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
       });
@@ -444,6 +444,7 @@ async function step(name, fn) {
       await page.goto(BASE + '/#/tools', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('a.tools-card[href="#/ping-scores"]', { state: 'visible', timeout: 15000 });
       const early = await page.locator('[data-testid="tools-badges-card"]').evaluate((c) => c.hidden);
+      if (o.release) o.release(); // the config answers only now
       await page.evaluate(() => Promise.resolve(window.MeshConfigReady));
       await page.waitForTimeout(200);
       const shown = await page.locator('[data-testid="tools-badges-card"]').isVisible();
@@ -451,7 +452,9 @@ async function step(name, fn) {
     } catch (e) { await ctx.close(); throw e; }
   }
   await step('375x560: the Tools card shows when the config says badges are on, and is hidden in the HTML until it answers', async () => {
-    const r = await toolsCard({ config: { delayMs: 1500 } });
+    let release;
+    const until = new Promise((res) => { release = res; });
+    const r = await toolsCard({ config: { until }, release });
     try {
       assert.strictEqual(r.early, true, 'hidden until the config answers');
       assert.strictEqual(r.shown, true);

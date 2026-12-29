@@ -452,7 +452,7 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/subpaths-bulk":   {Summary: "Bulk subpath analysis", Tag: "analytics"},
 		"GET /api/analytics/subpath-detail":  {Summary: "Subpath detail", Tag: "analytics"},
 		"GET /api/analytics/neighbor-graph":  {Summary: "Neighbor graph", Description: "Full neighbor affinity graph for visualization.", Tag: "analytics"},
-		"GET /api/analytics/relay-airtime-share": {Summary: "Relay airtime share per payload type", Description: "Overview tab's Relay Airtime Share. Each distinct packet (deduplicated by content hash) scores LoRa Time-on-Air of its raw bytes × distinct repeaters that relayed it, under the assumed preset returned in preset (config analytics.loraPreset); originator TX is excluded. rows[] = {payload_type, type, route_class, count, count_pct, score, airtime_pct}, sorted by airtime_pct desc. type is the numeric payload type; payload_type is a display label and may change. ADVERT is split into up to four rows that all have type 4, classified from transmissions.route_mask (every raw route type observed for the content hash, independent of ingest order): route_class \"flood\" (only route 0/1 seen, label \"ADVERT (flood)\"), \"zero_hop\" (only route 2/3, label \"ADVERT (zero-hop)\"), \"mixed\" (the same payload was seen on both flood and zero-hop routes, e.g. a contact re-shared as a zero-hop advert; label \"ADVERT (mixed)\"; counted once, with all of its relays) and \"legacy\" (no usable route, label \"ADVERT\"; node detail's route_class calls the same bucket \"unknown\", one classifier). Rows whose route_mask is not backfilled yet fall back to the legacy first-inserted route_type; route_mask_backfill {status: pending|backfilling|complete, remaining} reports whether that fallback is still in use: complete only when no transmission lacks a mask and this server has read every backfilled mask (the server picks them up while running); remaining counts rows without a mask, or, once none are left, an upper bound on the transmissions this server has not re-read yet (null while it cannot be counted). route_class is null on every other row, so key rows by (type, route_class), never by type alone. Time-on-Air uses the frame of the first inserted observation, so its length (path bytes, transport codes) can still depend on ingest order. count_pct and airtime_pct are shares of total_count and total_score (nanoseconds). Payload Type Mix (/api/analytics/rf payloadTypes) is not split. Cached in the RF analytics cache (60s default).", Tag: "analytics",
+		"GET /api/analytics/relay-airtime-share": {Summary: "Relay airtime share per payload type", Description: "Overview tab's Relay Airtime Share. Each distinct packet (deduplicated by content hash) scores LoRa Time-on-Air of its raw bytes × the number of distinct repeaters (and room servers) named in its resolved paths, under the assumed preset returned in preset (config analytics.loraPreset). That count is the resolved-path index of the transmission: the repeaters identified in the paths the observers heard and, for a packet sent along a known route, the repeaters still ahead in its path, heard or not; a hop prefix that fits several repeaters counts only when the neighbour graph leaves one candidate next to a neighbouring node in the path or to the observer; a hop no repeater can be named for is not counted. The originator's own TX is excluded. rows[] = {payload_type, type, route_class, count, count_pct, score, airtime_pct}, sorted by airtime_pct desc. type is the numeric payload type; payload_type is a display label and may change. ADVERT is split into up to four rows that all have type 4, classified from transmissions.route_mask (every raw route type observed for the content hash, independent of ingest order): route_class \"flood\" (only route 0/1 seen, label \"ADVERT (flood)\"), \"zero_hop\" (only route 2/3, label \"ADVERT (zero-hop)\"), \"mixed\" (the same payload was seen on both flood and zero-hop routes, e.g. a contact re-shared as a zero-hop advert; label \"ADVERT (mixed)\"; counted once, with all of its relays) and \"legacy\" (no usable route, label \"ADVERT\"; node detail's route_class calls the same bucket \"unknown\", one classifier). Rows whose route_mask is not backfilled yet fall back to the legacy first-inserted route_type; route_mask_backfill {status: pending|backfilling|complete, remaining} reports whether that fallback is still in use: complete only when no transmission lacks a mask and this server has read every backfilled mask (the server picks them up while running); remaining counts rows without a mask, or, once none are left, an upper bound on the transmissions this server has not re-read yet (null while it cannot be counted). route_class is null on every other row, so key rows by (type, route_class), never by type alone. Time-on-Air uses the frame of the first inserted observation, so its length (path bytes, transport codes) can still depend on ingest order. count_pct and airtime_pct are shares of total_count and total_score (nanoseconds). Payload Type Mix (/api/analytics/rf payloadTypes) is not split. Cached in the RF analytics cache (60s default).", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "window", Description: "Relative window: 1h, 24h/1d, 3d, 7d/1w or 30d (default: all loaded packets)", Type: "string"},
 				{Name: "from", Description: "RFC3339 start; if from or to is given, window is ignored (an unparseable value leaves that bound open)", Type: "string"},
@@ -685,11 +685,11 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/node-changes": {Summary: "Recent node role/name/position changes and pruned-node returns", Description: "Tools > Node Changes, a durable audit log written by cmd/ingestor's UpsertNode as ADVERTs arrive (not a periodic snapshot diff, so nothing is missed between polls). changeType is \"role\", \"name\", \"position\" (>=1km move; GPS jitter under that is not logged), or \"resurrected\" (pubkey previously pruned to inactive_nodes for inactivity, now advertising again -- oldValue is its last_seen there before it returned). A field is only compared when both the old and new ADVERT values are present, since adverts routinely omit name/location. Each entry also carries the node's CURRENT role and foreign_advert (resolved live, not a historical snapshot) for the Tools page's role and All/Domestic/Foreign filters. Newest first. Hidden identities are excluded with the node list's rule (#1015): node-blacklisted and observer-blacklisted keys, and nodes whose current name starts with a hidden-name prefix; a name change whose old or new value is a hidden name is also left out. Empty list (not an error) when nothing has been logged yet.", Tag: "nodes",
 			QueryParams: []paramMeta{{Name: "limit", Description: "Max entries to return (default 50)", Type: "integer"}},
 			Response:    schemaRef("NodeChangesResponse")},
-		"GET /api/wire": {Summary: "MeshView Wire news", Description: "Recent first-heard infrastructure nodes, returns and confirmed role changes. The server checks current node visibility at every read, groups more than five visible events of one kind in a kommune and clock quarter, and returns at most 500 lines, oldest first among those returned. Disabled returns enabled=false and an empty events array.", Tag: "nodes",
+		"GET /api/wire": {Summary: "MeshView Wire news", Description: "Recent first-heard infrastructure nodes, returns, confirmed role changes and lifted conditions (LIFTED: an opening of the Propagation tab with two full UTC hours in a row lifted, once per opening and at most once in 24 hours, left out of a kommune view; it follows the tab's present judgement, so an opening can later leave when its links turn out to be persistent). The server checks current node visibility at every read, groups more than five visible events of one kind in a kommune and clock quarter, and returns at most 500 lines, oldest first among those returned. Disabled returns enabled=false and an empty events array.", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "window", Description: "24h (default) or 7d.", Type: "string"},
 				{Name: "kommune", Description: "Optional four-digit DAGI kommune code.", Type: "string"},
-				{Name: "kinds", Description: "Comma-separated selection of new, back, role. Defaults to all three.", Type: "string"},
+				{Name: "kinds", Description: "Comma-separated selection of new, back, role, lifted. Defaults to all four.", Type: "string"},
 				{Name: "big", Description: "1 for big news only, 0 to include all news.", Type: "string"},
 			}, Response: schemaRef("WireResponse"), Errors: []routeError{
 				{Status: "400", Description: "Invalid filter or unavailable kommune filtering."},
@@ -981,14 +981,15 @@ func wireSchemas() map[string]*openAPISchema {
 	return map[string]*openAPISchema{
 		"WireResponse": {Type: "object", Properties: map[string]*openAPISchema{
 			"enabled": {Type: "boolean"}, "dagi": {Type: "boolean"},
-			"window":    {Type: "string", Enum: []string{"24h", "7d"}},
-			"asOf":      {Type: "string", Format: "date-time"},
-			"truncated": {Type: "boolean", Description: "More than 500 visible, matching lines after grouping."},
-			"events":    {Type: "array", Items: openAPIRef("WireEvent")},
+			"window":        {Type: "string", Enum: []string{"24h", "7d"}},
+			"asOf":          {Type: "string", Format: "date-time"},
+			"truncated":     {Type: "boolean", Description: "More than 500 visible, matching lines after grouping."},
+			"liftedPending": {Type: "boolean", Description: "Present (true) while the Propagation history is still loading, so LIFTED cannot be judged yet; only when kinds includes lifted and no kommune is set. Clients keep the LIFTED lines they show."},
+			"events":        {Type: "array", Items: openAPIRef("WireEvent")},
 		}},
 		"WireEvent": {Type: "object", Properties: map[string]*openAPISchema{
 			"id":   {Type: "string", Description: "Stable event or group identity."},
-			"kind": {Type: "string", Enum: []string{"new", "back", "role"}},
+			"kind": {Type: "string", Enum: []string{"new", "back", "role", "lifted"}},
 			"at":   {Type: "string", Format: "date-time"}, "big": {Type: "boolean"},
 			"kommune":   {Type: "string", Description: "Omitted when unpositioned or DAGI is off."},
 			"count":     {Type: "integer", Description: "Present only on groups. Counts currently visible events."},
@@ -996,6 +997,8 @@ func wireSchemas() map[string]*openAPISchema {
 			"name":      {Type: "string", Description: "Current name when known, on individual events."},
 			"role":      {Type: "string", Enum: []string{"repeater", "room", "sensor"}},
 			"awayDays":  {Type: "integer", Description: "Complete days away, when known, on individual BACK events."},
+			"links":     {Type: "integer", Description: "LIFTED only: distinct unusually long links of the opening, hidden nodes left out."},
+			"since":     {Type: "string", Format: "date-time", Description: "LIFTED only: the opening's first hour (its popen on the Propagation tab)."},
 		}},
 	}
 }
@@ -1321,15 +1324,17 @@ func automaticSendersSchemas() map[string]*openAPISchema {
 		},
 		"AutomaticSendersTotals": {
 			Type:        "object",
-			Description: "#1804: channel messages in the window, each transmission once. Excluded channels (rule.excludedHashes) are not counted. listedMessages, listedAirtimeMs, perDay.listed and perHour count the rows shown only.",
+			Description: "#1804: channel messages in the window, each transmission once. Excluded channels (rule.excludedHashes) are not counted. listedMessages, listedAirtimeMs, listedRelayAirtimeMs, perDay.listed, perDay.listedRelayAirtimeMs and perHour count the rows shown only, summed per request, so a hidden sender is in none of them; its messages count among all readable messages like everyone else's.",
 			Properties: map[string]*openAPISchema{
-				"readableMessages":   integer("Messages decrypted with this site's keys."),
-				"unreadableMessages": integer("Messages this site cannot read: no sender, no text, nothing can be found there."),
-				"listedMessages":     integer("Messages of the rows shown."),
-				"readableAirtimeMs":  integer("Airtime of the readable messages, one transmission each (frame length and analytics.loraPreset), ms."),
-				"listedAirtimeMs":    integer("Airtime of the rows shown, one transmission each, ms."),
-				"perDay":             {Type: "array", Items: openAPIRef("AutomaticSenderDay"), Description: "One per UTC day of the window, oldest first: listed is the rows shown, all every readable message."},
-				"perHour":            {Type: "array", Items: &openAPISchema{Type: "integer"}, Description: "24 counts: messages of the rows shown by UTC hour of day."},
+				"readableMessages":       integer("Messages decrypted with this site's keys."),
+				"unreadableMessages":     integer("Messages this site cannot read: no sender, no text, nothing can be found there."),
+				"listedMessages":         integer("Messages of the rows shown."),
+				"readableAirtimeMs":      integer("Airtime of the readable messages, one transmission each (frame length and analytics.loraPreset), ms."),
+				"listedAirtimeMs":        integer("Airtime of the rows shown, one transmission each, ms."),
+				"readableRelayAirtimeMs": integer("#1804 M3: airtime of the readable messages with all repeats, ms, counted as AutomaticSenderRow.relayAirtimeMs (the sender's own transmission is not counted)."),
+				"listedRelayAirtimeMs":   integer("#1804 M3: the same for the rows shown: the sum of their relayAirtimeMs."),
+				"perDay":                 {Type: "array", Items: openAPIRef("AutomaticSendersDayTotal"), Description: "One per UTC day of the window, oldest first: the share of the rows shown over time. listed is the rows shown, all every readable message."},
+				"perHour":                {Type: "array", Items: &openAPISchema{Type: "integer"}, Description: "24 counts: messages of the rows shown by UTC hour of day."},
 			},
 		},
 		"AutomaticSenderRow": {
@@ -1340,6 +1345,7 @@ func automaticSendersSchemas() map[string]*openAPISchema {
 				"steadyEntryIds": {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "IDs of entries keyed by this sender name (steady rhythm); omitted when none."},
 				"messages":       integer("Readable messages in the window."),
 				"airtimeMs":      integer("Their airtime, one transmission each, ms."),
+				"relayAirtimeMs": integer("#1804 M3: their airtime with all repeats, ms: for each message, the LoRa time on air of its frame (analytics.loraPreset) multiplied by the number of different repeaters named in the resolved paths of the copies the observers heard, the score Relay Airtime Share and the Airtime tab use. The sender's own transmission is not counted (airtimeMs is that one). Like the Airtime tab's shares it can be too high or too low: a copy no observer heard is missing, a hop prefix that fits several repeaters counts only when the neighbour graph leaves one candidate next to a neighbouring node in the path or to the observer, a hop no repeater can be named for is not counted, and for a packet sent along a known route the repeaters still ahead in its path count, seen or not. A copy heard after the message was counted (limits.reorderDelay, default 60 s, after its first copy) adds its repeaters only at the next restart, which reads the final count."),
 				"channels":       {Type: "array", Items: openAPIRef("AutomaticSenderChannel"), Description: "Its channels, most messages first, at most 8."},
 				"perDay":         {Type: "array", Items: openAPIRef("AutomaticSenderDay"), Description: "One per UTC day of the window, oldest first: listed is this sender's messages, all every readable message."},
 				"perHour":        {Type: "array", Items: &openAPISchema{Type: "integer"}, Description: "24 counts: its messages by UTC hour of day."},
@@ -1367,6 +1373,17 @@ func automaticSendersSchemas() map[string]*openAPISchema {
 				"name":           str("Channel name as decrypted."),
 				"messages":       integer("The sender's messages on it in the window."),
 				"shareOfChannel": {Type: "number", Description: "Their share of the channel's readable messages in the window, 0-1."},
+			},
+		},
+		"AutomaticSendersDayTotal": {
+			Type:        "object",
+			Description: "#1804 M3: one UTC day of the totals.",
+			Properties: map[string]*openAPISchema{
+				"date":                 str("UTC day, YYYY-MM-DD."),
+				"listed":               integer("Messages of the rows shown."),
+				"all":                  integer("Every readable message that day."),
+				"listedRelayAirtimeMs": integer("Airtime with all repeats of the rows shown that day, ms (as AutomaticSenderRow.relayAirtimeMs)."),
+				"allRelayAirtimeMs":    integer("Airtime with all repeats of every readable message that day, ms."),
 			},
 		},
 		"AutomaticSenderDay": {
@@ -1804,7 +1821,7 @@ func componentSchemas() map[string]interface{} {
 				"relay_active":                prop("boolean", "Repeater/room only: relayed traffic within the active window."),
 				"relay_count_1h":              prop("integer", "Repeater/room only: relay-hop appearances in the last hour."),
 				"relay_count_24h":             prop("integer", "Repeater/room only: distinct non-advert relays in the last 24 hours."),
-				"area_relay_24h": &openAPISchema{Type: "object", Description: "Repeater detail only, when the area pass and badges are available. Both values use the same 24-hour traffic walk as the Areas repeater list.", Properties: map[string]*openAPISchema{
+				"area_relay_24h": &openAPISchema{Type: "object", Description: "Repeater detail only, when the area pass is available (also with node badges off). Both values use the same 24-hour traffic walk as the Areas repeater list.", Properties: map[string]*openAPISchema{
 					"relayed":  {Type: "integer", Description: "Distinct transmissions attributed by the resolved index or a named flood hop, including adverts."},
 					"passedOn": {Type: "integer", Description: "Subset of relayed with another hop after this repeater on a flood copy. Excludes one-byte paths. Used for Key relay."},
 				}},

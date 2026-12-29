@@ -41,6 +41,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { openFromNav } = require('./tests/e2e-nav');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 
@@ -113,10 +114,7 @@ async function openHashIssues(page, vp) {
     await tap(vp, page.locator('[data-bottom-nav-tab="more"]'));
     await tap(vp, page.locator('[data-bottom-nav-more-route="analytics"]'));
   } else {
-    await page.waitForSelector('#navMoreBtn');
-    const link = page.locator('.nav-links a[data-route="analytics"]');
-    if (await link.isVisible()) await tap(vp, link);
-    else { await tap(vp, page.locator('#navMoreBtn')); await tap(vp, page.locator('#navMoreMenu a[href="#/analytics"]')); }
+    await openFromNav(page, 'analytics');
   }
   const tab = page.locator('.tab-btn[data-tab="collisions"]');
   await tab.scrollIntoViewIfNeeded();

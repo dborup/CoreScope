@@ -60,9 +60,17 @@ const NOW = Date.UTC(2026, 11, 6, 12, 0, 0);
 // The guide links use #1182's repository URL (nav-drawer.js, window.SOURCE_REPO_URL).
 const NAV_SRC = fs.readFileSync(path.join(__dirname, 'public/nav-drawer.js'), 'utf8');
 const REPO = (NAV_SRC.match(/window\.SOURCE_REPO_URL = '([^']+)'/) || [])[1];
+// #1854: the sandbox's Intl counts its NumberFormat constructions (with or
+// without `new`), so the perf test below can tell a cell that builds a
+// formatter per number from one that does not, on any machine.
+const intlCount = { numberFormat: 0 };
+function CountedNumberFormat(...args) { intlCount.numberFormat++; return new Intl.NumberFormat(...args); }
+CountedNumberFormat.prototype = Intl.NumberFormat.prototype;
+CountedNumberFormat.supportedLocalesOf = Intl.NumberFormat.supportedLocalesOf;
 const ctx = {
   window: { SOURCE_REPO_URL: REPO }, document: fakeDoc(), Number, Math, String, Date, Map, Array, Object, JSON, isFinite,
   encodeURIComponent, decodeURIComponent, URLSearchParams,
+  Intl: Object.create(Intl, { NumberFormat: { value: CountedNumberFormat } }),
 };
 vm.createContext(ctx);
 for (const f of ['public/observer-approx.js', 'public/observer-score.js', 'public/observer-score-ui.js']) {
@@ -347,16 +355,32 @@ t('CSS: the bands are variables defaulting to the status colours, mapped in the 
   }
 });
 
-t('perf: 2,000 score cells as strings in under 10 ms', () => {
+// #1854: one cold run of 2,000 cells against 10 ms failed on a loaded
+// machine (14 and 18 ms) without a fault in the code. The fault it guards,
+// a cell that builds an Intl.NumberFormat for its number, is now counted:
+// all 8,000 cells (2,000 drawn 4 times) may construct at most 2 formatters
+// together, a fixed number whatever the cell count. A loose clock check
+// stays as a second guard: each sample draws the 2,000 cells 4 times (about
+// 4 ms on a quiet machine), and the median of 5 samples after a warm-up
+// must stay under 40 ms.
+t('perf: 2,000 score cells as strings, drawn 4 times: at most 2 Intl.NumberFormat constructions for all cells, under 40 ms (median of 5)', () => {
   const list = [];
   for (let i = 0; i < 2000; i++) list.push(Object.assign({}, twoDed, { id: 'P' + i, hasPosition: i % 3 === 0 }));
   const map = S.computeAll(list, deps());
-  const t0 = process.hrtime.bigint();
-  let n = 0;
-  for (const o of list) n += U.cellHtml(map.get(o.id)).length;
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok(n > 0);
-  assert.ok(ms < 10, ms.toFixed(2) + ' ms');
+  const cells = () => { let n = 0; for (let k = 0; k < 4; k++) for (const o of list) n += U.cellHtml(map.get(o.id)).length; return n; };
+  const built = intlCount.numberFormat;
+  cells(); // warm-up, and the counted pass
+  const perCells = intlCount.numberFormat - built;
+  assert.ok(perCells <= 2, perCells + ' Intl.NumberFormat constructions for 8,000 cells');
+  const times = [];
+  for (let k = 0; k < 5; k++) {
+    const t0 = process.hrtime.bigint();
+    const n = cells();
+    times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+    assert.ok(n > 0);
+  }
+  times.sort((x, y) => x - y);
+  assert.ok(times[2] < 40, 'median ' + times[2].toFixed(2) + ' ms (runs ' + times.map((x) => x.toFixed(2)).join(', ') + ')');
 });
 
 // A browser fires a <dialog>'s `close` event as a queued task, not inside

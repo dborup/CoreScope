@@ -18,7 +18,8 @@ package main
 //     It keeps it until it falls below nodeBadgeHubKeepScore or
 //     nodeBadgeHubKeepLead times the next (stepHubHold). A hidden holder
 //     means no badge in that kommune. Only scores from a bridge pass that
-//     began after the startup load count (bridgeScoreFull).
+//     began after the startup load, over a graph built from all of it (not
+//     partial, #1855), count (bridgeScoreFull).
 //   - busiest: the Key relay in its kommune (the Areas tab's
 //     busiestRepeaters, last 24 h) when its busyCount is at least
 //     nodeBadgeKommuneMinPassedOn. Steady: the kommune is handed on only
@@ -47,8 +48,8 @@ package main
 // answer is keyed by them and by the rule's generations, so a change is
 // never answered from an older result. The holders live in memory, at
 // most one per kommune each; after a restart Key relay and Main hub are
-// missing until the first full pass (and bridge pass) after the startup
-// load.
+// missing until the first full pass after the startup load (Main hub: the
+// first bridge pass after it over a graph from the whole load).
 //
 // Cost: one build per input change: O(pairs) over region and landsdel,
 // O(V) cutOffCount calls over the main network (the cut structure is
@@ -490,6 +491,10 @@ func stepKommuneHolders(prev map[string]kommuneHold, st *dagiAreaStats) map[stri
 // and has the traffic walk's counts (#1782: without them every list is
 // empty, and a forced pass right after would not step it); that pass seeds them from scratch; after it a scheduled pass steps and a
 // forced one keeps them (a holder it no longer lists just shows no badge).
+// A forced pass (RecomputeNow) also restarts the recomputer's ticker, so
+// forced passes delay the scheduled ones: if they came more often than the
+// interval (blacklist or hidden-prefix changes), the holders would never
+// step (#1855).
 func (s *PacketStore) nextKommuneHolders(st *dagiAreaStats, loaded, forced bool) map[string]kommuneHold {
 	switch {
 	case !loaded || st.passedOn == nil:

@@ -132,3 +132,62 @@ func TestRelayEvidenceUnion1824(t *testing.T) {
 		t.Errorf("totals = %+v, want aa01 1 of 2 and bb02 0 of 4", got)
 	}
 }
+
+// #1852: the node page's relay numbers are measurements, not badges, so
+// nodeBadges.enabled false keeps them; only the badges themselves go.
+func TestNodeRelayTotalsStayWithBadgesOff1852(t *testing.T) {
+	cfg := cfg1002()
+	off := false
+	cfg.NodeBadges = &NodeBadgesConfig{Enabled: &off}
+	w := poWorld(t, cfg)
+	stop := w.store.StartAnalyticsRecomputers(time.Hour)
+	defer stop()
+	w.store.passedOn.Store(&passedOnCounts{byPK: map[string]nodeAreaRelay{
+		pk1002(n1002AarN): {Relayed: 2, PassedOn: 1},
+	}})
+	w.overview("kommune=0751")
+	r := w.get("/api/nodes/" + pk1002(n1002AarN))
+	if r.Code != 200 {
+		t.Fatalf("node: %s", r.Body)
+	}
+	if want := `"area_relay_24h":{"relayed":2,"passedOn":1}`; !strings.Contains(r.Body.String(), want) {
+		t.Errorf("badges off: node lacks %s", want)
+	}
+	if r := w.get("/api/analytics/node-badges"); r.Code != 404 {
+		t.Errorf("badges off: node-badges answered %d, want 404", r.Code)
+	}
+}
+
+// #1863: a repeater the site hides by its key while its node page is
+// served shows no relay totals. Aarhus C's node name is visible, so the
+// area pass (identityHidden over the node name) keeps its totals and the
+// node page serves it; its observer name is hidden, which hides its key
+// (the hidden-identity snapshot, #1023 M1). nodeAreaRelay's hidesIdentity
+// is what keeps its totals off the page.
+func TestNodeRelayTotalsHiddenIdentity1863(t *testing.T) {
+	cfg := cfg1002()
+	w := newWorld1002(t, cfg, seedM2, func(t *testing.T, db *DB, now time.Time) {
+		mustExec(t, db, `UPDATE observers SET name = 'zzHidden obs' WHERE id = ?`, pk1002(n1002AarC))
+	})
+	stop := w.store.StartAnalyticsRecomputers(time.Hour)
+	defer stop()
+	w.store.passedOn.Store(&passedOnCounts{byPK: map[string]nodeAreaRelay{
+		pk1002(n1002AarN): {Relayed: 2, PassedOn: 1},
+		pk1002(n1002AarC): {Relayed: 3, PassedOn: 2},
+	}})
+	w.overview("kommune=0751")
+	read := func(n int) string {
+		t.Helper()
+		r := w.get("/api/nodes/" + pk1002(n))
+		if r.Code != 200 {
+			t.Fatalf("node %d: %d %s", n, r.Code, r.Body)
+		}
+		return r.Body.String()
+	}
+	if want := `"area_relay_24h":{"relayed":2,"passedOn":1}`; !strings.Contains(read(n1002AarN), want) {
+		t.Fatalf("the pass is not published: Aarhus N lacks %s", want)
+	}
+	if body := read(n1002AarC); strings.Contains(body, "area_relay_24h") {
+		t.Errorf("a repeater with a hidden key shows relay totals: %s", body)
+	}
+}

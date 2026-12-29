@@ -54,26 +54,46 @@ type AutomaticSendersReplyRule struct {
 }
 
 type AutomaticSendersTotals struct {
-	ReadableMessages   int                  `json:"readableMessages"`
-	UnreadableMessages int                  `json:"unreadableMessages"`
-	ListedMessages     int                  `json:"listedMessages"` // rows shown only
-	ReadableAirtimeMs  int64                `json:"readableAirtimeMs"`
-	ListedAirtimeMs    int64                `json:"listedAirtimeMs"` // rows shown only
-	PerDay             []AutomaticSenderDay `json:"perDay"`          // rows shown vs all readable, per UTC day
-	PerHour            [24]int              `json:"perHour"`         // messages of the rows shown, per UTC hour
+	ReadableMessages   int   `json:"readableMessages"`
+	UnreadableMessages int   `json:"unreadableMessages"`
+	ListedMessages     int   `json:"listedMessages"` // rows shown only
+	ReadableAirtimeMs  int64 `json:"readableAirtimeMs"`
+	ListedAirtimeMs    int64 `json:"listedAirtimeMs"` // rows shown only
+	// #1804 M3: airtime with repeats, as AutomaticSenderRow.RelayAirtimeMs
+	ReadableRelayAirtimeMs int64                      `json:"readableRelayAirtimeMs"`
+	ListedRelayAirtimeMs   int64                      `json:"listedRelayAirtimeMs"` // rows shown only: the sum of their relayAirtimeMs
+	PerDay                 []AutomaticSendersDayTotal `json:"perDay"`               // rows shown vs all readable, per UTC day
+	PerHour                [24]int                    `json:"perHour"`              // messages of the rows shown, per UTC hour
+}
+
+// AutomaticSendersDayTotal is one UTC day of the totals: the share of the
+// rows shown over time (#1804 M3).
+type AutomaticSendersDayTotal struct {
+	Date                 string `json:"date"`
+	Listed               int    `json:"listed"` // messages of the rows shown
+	All                  int    `json:"all"`    // every readable message
+	ListedRelayAirtimeMs int64  `json:"listedRelayAirtimeMs"`
+	AllRelayAirtimeMs    int64  `json:"allRelayAirtimeMs"`
 }
 
 type AutomaticSenderRow struct {
-	Name          string                   `json:"name"`
-	Answers       *AutomaticSenderAnswers  `json:"answers,omitempty"`        // set when the reply rule lists it
-	SteadyIDs     []string                 `json:"steadyEntryIds,omitempty"` // entries keyed by this sender name
-	Messages      int                      `json:"messages"`
-	AirtimeMs     int64                    `json:"airtimeMs"` // one transmission each
-	Channels      []AutomaticSenderChannel `json:"channels"`  // max 8
-	PerDay        []AutomaticSenderDay     `json:"perDay"`    // listed: this sender's messages
-	PerHour       [24]int                  `json:"perHour"`
-	LastSeen      string                   `json:"lastSeen"`
-	SamplePackets []string                 `json:"samplePackets"` // max 20, still stored
+	Name      string                  `json:"name"`
+	Answers   *AutomaticSenderAnswers `json:"answers,omitempty"`        // set when the reply rule lists it
+	SteadyIDs []string                `json:"steadyEntryIds,omitempty"` // entries keyed by this sender name
+	Messages  int                     `json:"messages"`
+	AirtimeMs int64                   `json:"airtimeMs"` // one transmission each
+	// RelayAirtimeMs (#1804 M3): relayAirtime summed over its messages,
+	// the LoRa time on air of each message × its distinct repeaters, as
+	// Relay Airtime Share counts them; its own transmission is not counted
+	RelayAirtimeMs int64                    `json:"relayAirtimeMs"`
+	Channels       []AutomaticSenderChannel `json:"channels"` // max 8
+	PerDay         []AutomaticSenderDay     `json:"perDay"`   // listed: this sender's messages
+	PerHour        [24]int                  `json:"perHour"`
+	LastSeen       string                   `json:"lastSeen"`
+	SamplePackets  []string                 `json:"samplePackets"` // max 20, still stored
+	// dayRelayNs is RelayAirtimeMs per day of PerDay, in ns: summed into
+	// the totals' days for the rows shown, never served on its own
+	dayRelayNs []int64
 }
 
 type AutomaticSenderAnswers struct {
@@ -293,18 +313,21 @@ func (s *Server) buildAutomaticSendersBase(snap *asSnapshot) *asBase {
 // reply rule nor has such an entry, or when its last message is older than
 // the store.
 func (b *asBase) buildRows(rs *rbSnapshot, steady map[string][]string, from int64, stored func(string) bool) {
-	b.resp.Totals = AutomaticSendersTotals{PerDay: []AutomaticSenderDay{}}
+	b.resp.Totals = AutomaticSendersTotals{PerDay: []AutomaticSendersDayTotal{}}
 	if rs == nil {
 		return
 	}
 	t := &b.resp.Totals
 	t.ReadableAirtimeMs = rs.readAirUs / 1000
-	t.PerDay = make([]AutomaticSenderDay, len(rs.days))
+	t.PerDay = make([]AutomaticSendersDayTotal, len(rs.days))
+	var relay int64
 	for k, d := range rs.days {
-		t.PerDay[k] = AutomaticSenderDay{Date: rbDate(d), All: rs.readable[k]}
+		t.PerDay[k] = AutomaticSendersDayTotal{Date: rbDate(d), All: rs.readable[k], AllRelayAirtimeMs: rs.readRelayNs[k] / int64(time.Millisecond)}
 		t.ReadableMessages += rs.readable[k]
 		t.UnreadableMessages += rs.unreadable[k]
+		relay += rs.readRelayNs[k]
 	}
+	t.ReadableRelayAirtimeMs = relay / int64(time.Millisecond)
 	b.rows = make([]AutomaticSenderRow, 0, len(rs.rows))
 	for i, r := range rs.rows {
 		ids := steady[r.Name]
@@ -398,11 +421,15 @@ func (v asVisibilitySet) nameHidden(name string) bool {
 }
 
 // visible copies the base and applies v. The base is shared and never
-// written.
+// written. Every listed part of the totals is summed here from the rows
+// shown, so a hidden row is in none of them: the answer is the one in
+// which that sender was never listed, whose messages count among all
+// readable messages like everyone else's (#1804 M3).
 func (b *asBase) visible(v asVisibilitySet) AutomaticSendersResponse {
 	out := b.resp
 	out.Senders = make([]AutomaticSenderRow, 0, len(b.rows))
 	out.Totals.PerDay = slices.Clone(b.resp.Totals.PerDay)
+	dayRelay := make([]int64, len(out.Totals.PerDay))
 	for _, r := range b.rows {
 		if v.nameHidden(r.Name) {
 			continue
@@ -410,14 +437,21 @@ func (b *asBase) visible(v asVisibilitySet) AutomaticSendersResponse {
 		out.Senders = append(out.Senders, r)
 		out.Totals.ListedMessages += r.Messages
 		out.Totals.ListedAirtimeMs += r.AirtimeMs
+		out.Totals.ListedRelayAirtimeMs += r.RelayAirtimeMs
 		for k := range out.Totals.PerDay {
 			if k < len(r.PerDay) {
 				out.Totals.PerDay[k].Listed += r.PerDay[k].Listed
+			}
+			if k < len(r.dayRelayNs) {
+				dayRelay[k] += r.dayRelayNs[k]
 			}
 		}
 		for h, n := range r.PerHour {
 			out.Totals.PerHour[h] += n
 		}
+	}
+	for k, ns := range dayRelay {
+		out.Totals.PerDay[k].ListedRelayAirtimeMs = ns / int64(time.Millisecond)
 	}
 	out.Entries = make([]AutomaticSenderEntry, len(b.resp.Entries))
 	copy(out.Entries, b.resp.Entries)

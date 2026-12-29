@@ -19,6 +19,18 @@ import (
 // senders that answer 43 % of the commands, 2 or 3 of them at once on
 // some. The facts are in time order with their first observation time set.
 func rbSynthWeek(seed int64) []*asTxFacts {
+	txs, firsts := rbSynthWeekTx(seed)
+	out := make([]*asTxFacts, len(txs))
+	for i, tx := range txs {
+		out[i], _ = asFactsOf(tx)
+		out[i].first = firsts[i]
+	}
+	return out
+}
+
+// rbSynthWeekTx is rbSynthWeek as transmissions (no ID, no observations)
+// with the time of each one's first observation (unix nanos).
+func rbSynthWeekTx(seed int64) ([]*StoreTx, []int64) {
 	rng := rand.New(rand.NewSource(seed))
 	week := int64(7 * 24 * time.Hour)
 	cmds := []string{"/ping", "test", "!wx", "ping", "/path"}
@@ -54,18 +66,17 @@ func rbSynthWeek(seed int64) []*asTxFacts {
 		}
 	}
 	slices.SortStableFunc(ms, func(a, b m) int { return int(a.at - b.at) })
-	out := make([]*asTxFacts, 0, len(ms))
+	txs := make([]*StoreTx, 0, len(ms))
+	firsts := make([]int64, 0, len(ms))
 	for _, x := range ms {
 		dec := ""
 		if x.sender != "" {
 			dec = rbDecoded(fmt.Sprintf("#c%02d", x.ch), x.sender, x.body)
 		}
-		tx := asTx(x.hash, byte(x.ch), 40+rng.Intn(80), dec)
-		fx, _ := asFactsOf(tx)
-		fx.first = asT0.UnixNano() + x.at
-		out = append(out, fx)
+		txs = append(txs, asTx(x.hash, byte(x.ch), 40+rng.Intn(80), dec))
+		firsts = append(firsts, asT0.UnixNano()+x.at)
 	}
-	return out
+	return txs, firsts
 }
 
 func rbReadable(fxs []*asTxFacts) int {
@@ -120,9 +131,14 @@ func BenchmarkReplyBotsObserve1804(b *testing.B) {
 
 // The plan's bound: 0 allocations per message in steady state.
 // AllocsPerRun counts the whole process, so goroutines that earlier tests
-// left running add a few per replayed week (0.0003 per message seen in CI).
-// The bound leaves room for those; an allocation per message, or per
-// hundredth message, still fails.
+// left running add a few per replayed week (0.0003 per message, about 5 per
+// week, seen in CI). The absolute bound of 31 per replayed week (#1852,
+// #1863) leaves room for those and does not grow with the size of the
+// synthetic week: an allocation per message, per hundredth message or per
+// 500th message (32 or 33 a week, by phase, of 16,400 messages) fails
+// (TestReplyBotsAllocBoundCatchesSparseAllocs1863).
+const rbMaxAllocsPerWeek = 31
+
 func TestReplyBotsObserveNoAllocs1804(t *testing.T) {
 	fxs := rbSynthWeek(1)
 	tr := rbTrackerOn()
@@ -133,11 +149,32 @@ func TestReplyBotsObserveNoAllocs1804(t *testing.T) {
 	allocs := testing.AllocsPerRun(3, func() { rbFeedWeek(tr, fxs, week) })
 	per := allocs / float64(len(fxs))
 	t.Logf("%.0f allocations per replayed week of %d messages (%.4f per message), %d senders tracked", allocs, len(fxs), per, len(tr.senders))
-	if per >= 0.01 {
-		t.Fatalf("%.4f allocations per message in steady state, want 0 (below 0.01)", per)
+	if allocs > rbMaxAllocsPerWeek {
+		t.Fatalf("%.0f allocations per replayed week of %d messages (%.4f per message) in steady state, want 0 (at most %d)", allocs, len(fxs), per, rbMaxAllocsPerWeek)
 	}
 	if got := len(rbListedOf(tr)); got < 6 {
 		t.Fatalf("the synthetic answering senders must be listed, got %d", got)
+	}
+}
+
+var rbAllocSink []byte
+
+// #1863: the claim of rbMaxAllocsPerWeek, measured. An allocation per
+// message, per hundredth or per 500th message of the synthetic week is
+// more than the bound, at the phase that allocates least.
+func TestReplyBotsAllocBoundCatchesSparseAllocs1863(t *testing.T) {
+	n := len(rbSynthWeek(1))
+	for _, every := range []int{1, 100, 500} {
+		allocs := testing.AllocsPerRun(3, func() {
+			for i := 0; i < n; i++ {
+				if i%every == every-1 {
+					rbAllocSink = make([]byte, 8)
+				}
+			}
+		})
+		if allocs <= rbMaxAllocsPerWeek {
+			t.Errorf("an allocation per %d. message of %d gives %.0f per week, which the bound of %d lets through", every, n, allocs, rbMaxAllocsPerWeek)
+		}
 	}
 }
 

@@ -315,9 +315,9 @@ All filters are optional and each may appear once.
 | Parameter | Values | Default |
 |---|---|---|
 | `window` | `24h` or `7d` | `24h` |
-| `kinds` | Comma-separated selection of `new`, `back`, `role` | All three |
+| `kinds` | Comma-separated selection of `new`, `back`, `role`, `lifted` | All four |
 | `kommune` | Four-digit municipality code known to DAGI. Requires DAGI when Wire is on. | All areas |
-| `big` | `1` for returns after at least 30 full days away, `0` for all | `0` |
+| `big` | `1` for returns after at least 30 full days away and LIFTED, `0` for all | `0` |
 
 ### Response `200`
 
@@ -333,6 +333,22 @@ digits), `role` (`repeater`, `room` or `sensor`) and optional `name`.
 A return may include `awayDays` (whole days) when the previous last-seen time
 is known. Role changes must remain current for 30 minutes. Consecutive
 returns less than 24 hours apart form one episode.
+
+A `lifted` event is an opening of the Propagation tab (`openings` of
+`/api/analytics/propagation`, with its hidden and persistent rules) in which
+two full UTC hours in a row are lifted. `at` is the end of the second such
+hour, `since` the opening's first hour, `links` its distinct long links, and
+`big` is always true.
+It has no node or `kommune` fields and is left out when `kommune` is set.
+One opening gives one line (a stable `id` from its first hour), and at most
+one line is given in 24 hours. While the server's Propagation history is
+still loading, no `lifted` event is sent and the answer carries
+`liftedPending: true` (only when `kinds` includes `lifted` and no `kommune`
+is set); a client keeps the LIFTED lines it already shows until the flag is
+gone.
+LIFTED follows the Propagation tab's present judgement, so an opening can
+later leave the list when its links turn out to be heard every day
+(persistent).
 
 After filtering, six or more events of one kind in the same area and UTC
 quarter-hour form one line with `count` and no node fields. Unknown areas
@@ -833,7 +849,7 @@ with full keys was about 290 KB gzipped on the same set.
 
 Node detail page data.
 
-A visible repeater can include `node.area_relay_24h` when DAGI and node badges are enabled and both passes are available. `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
+A visible repeater can include `node.area_relay_24h` when DAGI is enabled and both passes are available, also with node badges off (#1852). `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
 
 ### Path Parameters
 
@@ -4206,8 +4222,30 @@ still finds it.
   there. Excluded channels (`rule.excludedHashes`) are not counted at all.
 - **Visibility.** Hidden and blacklisted names (as for `senders` above) are
   dropped on every request; `listedMessages`, `listedAirtimeMs`,
-  `perDay[].listed` and `perHour` count the rows shown only. Asker names are
-  never sent, only their number.
+  `listedRelayAirtimeMs`, `perDay[].listed`, `perDay[].listedRelayAirtimeMs`
+  and `perHour` count the rows shown only, summed per request. The answer
+  with a hidden sender is the answer in which that sender was never listed:
+  its messages count among all readable messages like everyone else's.
+  Asker names are never sent, only their number.
+- **Airtime with repeats (#1804 M3).** `relayAirtimeMs` is, for each of the
+  sender's messages, the LoRa time on air of its frame (`analytics.loraPreset`)
+  multiplied by the number of different repeaters named in the resolved
+  paths of the copies the observers heard: the score of Relay Airtime Share
+  and the Airtime tab, by the same function. The sender's own transmission
+  is not counted (`airtimeMs` is that one). Like the Airtime tab's shares it
+  can be too high or too low: a copy no observer heard is missing, a hop
+  prefix that fits several repeaters counts only when the neighbour graph
+  leaves one candidate next to a neighbouring node in the path or to the
+  observer, a hop no repeater can be named for is not counted, and for a
+  packet sent along a known route the repeaters still ahead in its path
+  count, seen or not. The count is read when the message is counted
+  (`limits.reorderDelay` after its first copy); a copy heard later adds its
+  repeaters at the next restart, which reads the final count.
+- **Share over time.** `totals.perDay` gives, per UTC day, the messages
+  (`listed`, `all`) and the airtime with repeats (`listedRelayAirtimeMs`,
+  `allRelayAirtimeMs`) of the rows shown and of every readable message. It
+  is kept in the worker per day (`windowDays` values), never scanned per
+  request.
 - **Wording.** A row says what was measured ("answers commands from 6
   senders, median 10 s"), never what a sender is.
 - **Cost.** One tracker in the automatic-senders worker, rebuilt with it after
@@ -4228,7 +4266,9 @@ still finds it.
     "readableMessages": 8000, "unreadableMessages": 7500,
     "listedMessages": 1400,      // rows shown only
     "readableAirtimeMs": 4100000, "listedAirtimeMs": 900000, // one transmission each
-    "perDay": [ { "date": "2030-06-01", "listed": 210, "all": 1203 } ], // windowDays UTC days, oldest first
+    "readableRelayAirtimeMs": 20000000, "listedRelayAirtimeMs": 5000000, // with repeats (#1804 M3)
+    "perDay": [ { "date": "2030-06-01", "listed": 210, "all": 1203,
+                  "listedRelayAirtimeMs": 610000, "allRelayAirtimeMs": 2400000 } ], // windowDays UTC days, oldest first
     "perHour": [24 integers]     // messages of the rows shown, by UTC hour
   },
   "senders": [                   // most messages first
@@ -4242,6 +4282,7 @@ still finds it.
       },
       "steadyEntryIds": [string], // entries keyed by this sender name; omitted when none
       "messages": 504, "airtimeMs": 289000,
+      "relayAirtimeMs": 1734000,  // with repeats, its own transmission not counted (#1804 M3)
       "channels": [ { "hash": "7F", "name": "#ping", "messages": 504, "shareOfChannel": 0.24 } ], // at most 8
       "perDay": [ { "date": "2030-06-01", "listed": 70, "all": 1203 } ], // listed: its own messages
       "perHour": [24 integers],
