@@ -21,12 +21,21 @@
  * 30 s, the feed and the cards churn), so the leak criteria compare two
  * quiet samples: the load paused for QUIET_MS (past the 30 s path TTL),
  * once after the 60 s warm-up (the baseline) and once at the end, both on
- * the same tour step and SETTLE_MS after it (each area shows a different
- * number of map tiles, and every tile <img> carries four listeners).
+ * the same tour step and SETTLE_MS after it.
+ *
+ * Map tiles are counted on their own. Leaflet holds a grid that follows the
+ * map's centre and what it panned over, so the same step holds 70, 77 or 84
+ * tiles from one visit to the next, with one node and four listeners a tile:
+ * CI's Nodes +6 / JSEventListeners +24 on unchanged code. DOM Nodes and
+ * JSEventListeners below are the page's without the tiles on the map; the
+ * tiles must be the ones Leaflet's grid holds, and no more than the grid can
+ * need (tilesMax). Only tiles on the map are taken out: one that left the map
+ * but is kept in memory still counts, as the leak it is.
  *
  * Pass criteria, quiet end against quiet baseline:
  *   heap ≤ base × 1.15 + 2 MB; DOM Nodes ≤ base × 1.10; JSEventListeners
- *   ≤ base + 10; layers ≤ base + 80; and over the run: the heap slope of
+ *   ≤ base + 10 (both without the map's tiles); map tiles within the grid;
+ *   layers ≤ base + 80; and over the run: the heap slope of
  *   the second half below SOAK_SLOPE_MB_PER_10MIN (least squares over the
  *   lowest sample of each remount cycle, so the 2 min sawtooth of a mount
  *   filling its bounded buffers is not read as a trend; runs with fewer than
@@ -70,6 +79,7 @@ const CLOSE_EVERY_MS = 120000;
 const REMOUNT_MS = 120000;
 const QUIET_MS = 35000;
 const SETTLE_MS = 6000;
+const TILE_LISTENERS = 4;   // on each tile <img>: load, error, selectstart, mousemove (measured on real tiles below)
 // Least-squares heap slope over the second half. The plan's first proposal
 // was 1 MB / 10 min; calibrated on the measured runs (see the PR).
 const SLOPE_LIMIT = Number(process.env.SOAK_SLOPE_MB_PER_10MIN) > 0 ? Number(process.env.SOAK_SLOPE_MB_PER_10MIN)
@@ -237,17 +247,39 @@ const fmtMB = (b) => (b / MB).toFixed(2);
     const g = (n) => { const x = m.metrics.find((y) => y.name === n); return x ? x.value : null; };
     const p = await page.evaluate(() => {
       const map = window._liveGetMap && window._liveGetMap();
-      let layers = null;
-      if (map) { layers = 0; map.eachLayer(() => { layers++; }); }
+      let layers = null, gridTiles = 0, tilesMax = 0;
+      if (map) {
+        layers = 0;
+        map.eachLayer((l) => {
+          layers++;
+          if (!(l instanceof window.L.GridLayer)) return;
+          gridTiles += Object.keys(l._tiles).length;
+          // The view, one tile over at each end, and keepBuffer tiles around it.
+          const size = map.getSize(), t = l.getTileSize(), buf = 2 * l.options.keepBuffer;
+          tilesMax += (Math.ceil(size.x / t.x) + 1 + buf) * (Math.ceil(size.y / t.y) + 1 + buf);
+        });
+      }
       const k = window._liveKiosk && window._liveKiosk();
       const ks = k ? k.stats() : null;
-      return { layers, kiosks: window.LiveKiosk.liveCount(), moments: window.LiveMoments.liveCount(),
+      return { layers, tiles: document.querySelectorAll('img.leaflet-tile').length, gridTiles, tilesMax, kiosks: window.LiveKiosk.liveCount(), moments: window.LiveMoments.liveCount(),
         kioskTimers: ks ? ks.timers : null, step: ks ? ks.step : null, remounts: window.LiveKiosk.remounts(),
         wsListeners: (typeof wsListeners !== 'undefined') ? wsListeners.length : null,
         fullscreen: !!document.fullscreenElement, kiosk: document.body.classList.contains('kiosk'),
         quietLine: !!document.querySelector('.live-kiosk-quiet:not([hidden])') };
     });
-    return Object.assign({ t: Math.round(tMs / 1000), heap: g('JSHeapUsedSize'), nodes: g('Nodes'), listeners: g('JSEventListeners') }, p);
+    return Object.assign({ t: Math.round(tMs / 1000), heap: g('JSHeapUsedSize'),
+      nodes: g('Nodes') - p.tiles, listeners: g('JSEventListeners') - TILE_LISTENERS * p.tiles }, p);
+  }
+
+  // What the browser itself counts on some of the map's tiles.
+  const tileListeners = [];
+  async function measureTileListeners() {
+    for (let i = 0; i < 5; i++) {
+      const { result } = await cdp.send('Runtime.evaluate', { expression: "document.querySelectorAll('img.leaflet-tile')[" + i + ']' });
+      if (!result.objectId) continue;
+      tileListeners.push((await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId })).listeners.length);
+      await cdp.send('Runtime.releaseObject', { objectId: result.objectId });
+    }
   }
 
   const start = Date.now();
@@ -290,7 +322,7 @@ const fmtMB = (b) => (b / MB).toFixed(2);
   try {
     for (;;) {
       const now = Date.now();
-      if (!quietBase && now - start >= BASELINE_MS) { quietBase = await quietSample(null); next = Date.now() + SAMPLE_MS; continue; }
+      if (!quietBase && now - start >= BASELINE_MS) { quietBase = await quietSample(null); await measureTileListeners(); next = Date.now() + SAMPLE_MS; continue; }
       if (now >= end) { quietEnd = await quietSample(quietBase.step); break; }
       if (now >= next) {
         const s = await sample(now - start);
@@ -325,6 +357,9 @@ const fmtMB = (b) => (b / MB).toFixed(2);
     slopeMeasured ? slope.toFixed(3) + ' MB / 10 min over ' + half.length + ' cycles' : 'not measured (' + half.length + ' cycles in the second half; a long run measures it)');
   check('quiet DOM Nodes ≤ base × 1.10', last.nodes <= baseS.nodes * 1.10, baseS.nodes + ' → ' + last.nodes + ' (max under load ' + Math.max(...samples.map((s) => s.nodes)) + ')');
   check('quiet JSEventListeners ≤ base + 10', last.listeners <= baseS.listeners + 10, baseS.listeners + ' → ' + last.listeners + ' (max under load ' + Math.max(...samples.map((s) => s.listeners)) + ')');
+  check('map tiles are the grid Leaflet holds, no more than it can need', all.every((s) => s.tiles === s.gridTiles) && [baseS, last].every((s) => s.tiles <= s.tilesMax),
+    baseS.tiles + ' → ' + last.tiles + ' (most ' + Math.max(...all.map((s) => s.tiles)) + ' of ' + baseS.tilesMax + ')');
+  check(TILE_LISTENERS + ' listeners on each map tile', tileListeners.length > 0 && tileListeners.every((n) => n === TILE_LISTENERS), 'measured ' + [...new Set(tileListeners)].join(','));
   check('quiet Leaflet layers ≤ base + 80', last.layers <= baseS.layers + 80, baseS.layers + ' → ' + last.layers + ' (max under load ' + Math.max(...samples.map((s) => s.layers || 0)) + ')');
   check('kiosk timers ≤ 4 at every sample', all.every((s) => s.kioskTimers != null && s.kioskTimers <= 4), 'max ' + Math.max(...all.map((s) => s.kioskTimers || 0)));
   check('socket listeners constant', all.every((s) => s.wsListeners === wsBase), 'wsListeners ' + [...new Set(all.map((s) => s.wsListeners))].join(','));
@@ -353,7 +388,7 @@ const fmtMB = (b) => (b / MB).toFixed(2);
 
   console.log('\n    | Metric | Quiet baseline (' + baseS.t + ' s) | Quiet end (' + last.t + ' s) | Max under load |');
   console.log('    |---|---|---|---|');
-  [['JS heap (MB)', 'heap', fmtMB], ['DOM Nodes', 'nodes', String], ['JSEventListeners', 'listeners', String], ['Leaflet layers', 'layers', String],
+  [['JS heap (MB)', 'heap', fmtMB], ['DOM Nodes', 'nodes', String], ['JSEventListeners', 'listeners', String], ['Map tiles', 'tiles', String], ['Leaflet layers', 'layers', String],
     ['kiosk timers', 'kioskTimers', String], ['wsListeners', 'wsListeners', String]].forEach(([label, k, f]) => {
     console.log('    | ' + label + ' | ' + f(baseS[k]) + ' | ' + f(last[k]) + ' | ' + f(Math.max(...all.map((s) => s[k] || 0))) + ' |');
   });
