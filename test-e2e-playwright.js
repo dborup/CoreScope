@@ -109,14 +109,17 @@ async function findMultiObsPacket() {
 
 // A node the API has neighbors for and one it has none for. The server builds
 // the neighbor graph in the background after it starts, so this asks again
-// until one has some.
+// until one has some. "Some" is what the page lists: a node with weak rows
+// only gets a note instead of a table (#1340), so the page's own rule decides.
+const { isWeakNeighbor } = require('./public/neighbor-list.js').NeighborList;
 async function nodesByNeighbors() {
   const keys = ((await (await fetch(`${BASE}/api/nodes?limit=200`)).json()).nodes || []).map((n) => n.public_key);
   for (const end = Date.now() + 30000; Date.now() < end; await new Promise((k) => setTimeout(k, 500))) {
     let some, none;
     for (const k of keys) {
-      const n = ((await (await fetch(`${BASE}/api/nodes/${k}/neighbors`)).json()).neighbors || []).length;
-      if (n) some = some || k; else none = none || k;
+      const list = (await (await fetch(`${BASE}/api/nodes/${k}/neighbors`)).json()).neighbors || [];
+      if (!list.length) none = none || k;
+      else if (list.some((n) => !isWeakNeighbor(n))) some = some || k;
       if (some && none) return { some, none };
     }
   }
@@ -2248,7 +2251,7 @@ async function run() {
     await page.click('#cv2ResetAll');
     await until(page, () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() !== '#ff0000');
     const stored = await page.evaluate(() => localStorage.getItem('cs-theme-overrides'));
-    assert(!stored || stored === '{}', 'overrides left after the full reset: ' + stored);
+    assert(stored === null, 'overrides left after the full reset: ' + stored);
     assert(await accent() === own, `accent after the reset is ${await accent()}, not the site's ${own}`);
   });
 
@@ -2407,7 +2410,8 @@ async function run() {
     const oceanBtn = await page.$('.cust-preset-btn[data-preset="ocean"]');
     assert(oceanBtn, 'Ocean preset button not found');
     await oceanBtn.click();
-    await page.waitForTimeout(300);
+    await until(page, () => !!JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').theme &&
+      ['#0077b6', '#48cae4'].includes(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()));
     const result = await page.evaluate(() => {
       const stored = JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}');
       const cssAccent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
@@ -2915,7 +2919,7 @@ async function run() {
     await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
     const pubkey = await page.$eval('#nodesBody tr[data-key]', el => el.dataset.key);
     await page.click('#nodesBody tr[data-key]');
-    await page.waitForTimeout(300);
+    await until(page, (k) => location.hash.includes(k) && !!document.querySelector('#nodesRight:not(.empty)'), encodeURIComponent(pubkey));
     const url = page.url();
     assert(url.includes(encodeURIComponent(pubkey)), `URL should contain pubkey after click, got: ${url}`);
     assert(await page.isVisible('#nodesRight:not(.empty)'), 'Split panel should be visible on desktop');
@@ -3090,16 +3094,21 @@ async function run() {
     assert(obsCount >= 2, `packet ${hash} has ≥2 observations but its detail lists ${obsCount}`);
 
     // Click first observation, capture hex dump
-    await pickObservation(page, 0);
+    const id1 = await pickObservation(page, 0);
     const hex1 = await page.$eval('.hex-dump', el => el.textContent).catch(() => '');
 
     // Click second observation, capture hex dump
-    await pickObservation(page, 1);
+    const id2 = await pickObservation(page, 1);
     const hex2 = await page.$eval('.hex-dump', el => el.textContent).catch(() => '');
 
     // #1871: a pane without its hex dump is a failure, not a skip.
     assert(hex1 && hex2, `no hex dump for both observations of ${hash} (first ${hex1.length} chars, second ${hex2.length})`);
     assert(hex1 !== hex2, 'the hex dump did not change with the observation');
+    // Each dump is that observation's own bytes, as the page was sent them.
+    const raw = await page.evaluate(async (h) => Object.fromEntries((await (await fetch('/api/packets/' + h)).json()).observations.map((o) => [o.id, o.raw_hex.toLowerCase()])), hash);
+    const bytes = (dump) => dump.replace(/\s/g, '').toLowerCase();
+    assert(bytes(hex1) === raw[id1], `observation ${id1} shows ${bytes(hex1)}, its bytes are ${raw[id1]}`);
+    assert(bytes(hex2) === raw[id2], `observation ${id2} shows ${bytes(hex2)}, its bytes are ${raw[id2]}`);
     await unroute();
   });
 

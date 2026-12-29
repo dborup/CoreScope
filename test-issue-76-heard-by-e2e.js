@@ -107,18 +107,22 @@ const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
   await step('node detail page: a direct observer\'s SNR is on its own row only', async () => {
     const url = (u) => u.pathname === '/api/nodes/' + target.public_key + '/health';
     await page.route(url, (r) => r.fulfill({ json: Object.assign({}, health, {
+      stats: Object.assign({}, health.stats, { avgSnr: -7.5 }),
       directObservers: health.directObservers.map((o, i) => Object.assign({}, o, { avgSnr: i ? null : -7.5 })) }) }));
-    await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
-    await page.goto(BASE + '/#/nodes/' + target.public_key, { waitUntil: 'domcontentloaded' });
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    const rows = page.locator('#node-observers table[data-heard="direct"] tbody tr');
-    await rows.first().waitFor({ state: 'visible' });
-    const texts = (await rows.allInnerTexts()).map(norm);
-    const top = health.directObservers[0];
-    const shown = texts.filter((t) => /dB\b/.test(t));
-    assert(shown.length === 1 && shown[0].includes('-7.5 dB') && shown[0].includes(norm(top.observer_name || top.observer_id)), 'SNR rows: ' + JSON.stringify(texts));
-    assert(!/dB/.test(await page.locator('#node-observers table[data-heard="relay"]').innerText()), 'relay table shows signal');
-    await page.unroute(url);
+    try {
+      await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
+      await page.goto(BASE + '/#/nodes/' + target.public_key, { waitUntil: 'domcontentloaded' });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      const rows = page.locator('#node-observers table[data-heard="direct"] tbody tr');
+      await rows.first().waitFor({ state: 'visible' });
+      const texts = (await rows.allInnerTexts()).map(norm);
+      const top = health.directObservers[0];
+      const shown = texts.filter((t) => /dB\b/.test(t));
+      assert(shown.length === 1 && shown[0].includes('-7.5 dB') && shown[0].includes(norm(top.observer_name || top.observer_id)), 'SNR rows: ' + JSON.stringify(texts));
+      assert(!/dB/.test(await page.locator('#node-observers table[data-heard="relay"]').innerText()), 'relay table shows signal');
+    } finally {
+      await page.unroute(url); // also after a failure: the steps below use the real answer
+    }
   });
 
   await step('side panel: compact rows per kind, signal only on direct rows', async () => {
