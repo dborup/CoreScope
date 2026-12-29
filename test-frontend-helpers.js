@@ -8074,6 +8074,44 @@ console.log('\n=== analytics.js: Collision Risk badge classes, Appearances class
   });
 }
 
+// ===== analytics.js: Hash Stats "Still on 1-byte" keeps its open list (#1877) =====
+console.log('\n=== analytics.js: a Hash Stats redraw keeps the open "Still on 1-byte" list (#1877) ===');
+{
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const keepOf = ctx.window._analyticsOneByteListKeep;
+  // A tab root with the list's button (aria-expanded) and the pressed filter.
+  const root = (o) => {
+    const btn = o.button ? { getAttribute: (k) => (k === 'aria-expanded' ? o.expanded : null) } : null;
+    const filter = o.filter ? { dataset: { obFilter: o.filter } } : null;
+    return {
+      btn,
+      querySelector(sel) {
+        if (sel === '#oneByteSection .one-byte-show-all') return btn;
+        if (sel === '#oneByteFilters [aria-pressed="true"]') return filter;
+        return null;
+      },
+    };
+  };
+
+  test('#1877 oneByteListKeep: the filter, open and focused state of "Show all" before a redraw', () => {
+    assert.strictEqual(typeof keepOf, 'function', 'analytics.js exposes _analyticsOneByteListKeep');
+    const r = root({ button: true, expanded: 'true', filter: 'suspected' });
+    ctx.document.activeElement = r.btn;
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(keepOf(r))), { filter: 'suspected', expanded: true, focused: true });
+    ctx.document.activeElement = null;
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(keepOf(root({ button: true, expanded: 'false', filter: 'all' })))), { filter: 'all', expanded: false, focused: false });
+  });
+
+  test('#1877 oneByteListKeep: nothing to keep without the button (10 rows or fewer, another tab)', () => {
+    assert.strictEqual(keepOf(root({ button: false, filter: 'all' })), null);
+  });
+}
+
 // ===== analytics.js: Collision Risk pairs (#1786) =====
 console.log('\n=== analytics.js: Collision Risk names the closest pair and the neighbours a pair shares (#1786) ===');
 {

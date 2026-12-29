@@ -25,7 +25,12 @@
  *      transmission's bytes, path length 0x00): the byte table names no hop
  *      the bytes do not have, says in one sentence that the observation
  *      reported AA, and the summary's Path row still shows AA;
- *   6. no page error.
+ *   6. #1877 Analytics > Hash Stats, "Still on 1-byte": "Show all N" opened
+ *      with a tap or a click stays open across a redraw of the tab
+ *      (theme-refresh), with every row, the count and the focus on its
+ *      button; a filter change afterwards, and leaving the tab and coming
+ *      back, start folded as before;
+ *   7. no page error.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1877-redraw-keeps-reader-e2e.js
  * (a server on the fixture prepared by scripts/prepare-e2e-fixture.sh).
@@ -240,6 +245,83 @@ async function holdChecks(browser, label, ctxOpts) {
   }
 }
 
+// Analytics > Hash Stats, "Still on 1-byte" (#1788): the real
+// /api/analytics/hash-sizes answer of the fixture (more than 10 rows).
+const OB = '#oneByteSection';
+const OB_BTN = OB + ' .one-byte-show-all';
+const readOneByte = (page) => page.evaluate((sel) => {
+  const btn = document.querySelector(sel + ' .one-byte-show-all');
+  return {
+    expanded: btn ? btn.getAttribute('aria-expanded') : null,
+    text: btn ? btn.textContent.trim() : null,
+    rows: document.querySelectorAll(sel + ' #oneByteTable tbody:not([hidden]) tr').length,
+    count: (document.querySelector(sel + ' #oneByteCount') || {}).textContent || null,
+    focused: !!btn && document.activeElement === btn,
+  };
+}, OB);
+
+async function redrawAnalytics(page) {
+  await page.evaluate((sel) => {
+    document.querySelector(sel).setAttribute('data-before-redraw', '');
+    window.dispatchEvent(new CustomEvent('theme-refresh'));
+  }, OB);
+  await page.waitForFunction((sel) => {
+    const el = document.querySelector(sel);
+    return el && !el.hasAttribute('data-before-redraw') && el.querySelector('.one-byte-show-all');
+  }, OB);
+}
+
+async function hashStatsChecks(browser, label, ctxOpts) {
+  const phone = ctxOpts === PHONE;
+  const { ctx, page, errors } = await newPage(browser, ctxOpts);
+  const press = async (sel) => { const l = page.locator(sel).first(); if (phone) await l.tap(); else await l.click(); };
+  try {
+    await step(label + ': #1877 Hash Stats "Show all" stays open across a redraw of the tab, with the focus on its button', async () => {
+      await page.goto(BASE + '/#/analytics?tab=hashsizes', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(OB_BTN);
+      // The load-time theme-refresh redraws the tab once: wait it out, so the
+      // press below is not the one it undoes (#1788's flake).
+      await page.waitForTimeout(1200);
+      await press(OB_BTN);
+      await page.waitForFunction((b) => document.querySelector(b).getAttribute('aria-expanded') === 'true', OB_BTN);
+      await page.focus(OB_BTN);
+      const before = await readOneByte(page);
+      assert(before.rows > 10, 'set-up: more than 10 rows: ' + JSON.stringify(before));
+      assert.deepEqual([before.expanded, before.text, before.focused], ['true', 'Show fewer', true]);
+      const top = await page.evaluate(() => document.scrollingElement.scrollTop);
+      await redrawAnalytics(page);
+      const after = await readOneByte(page);
+      assert.deepEqual(after, before, 'the redraw closed the list or dropped the focus');
+      const topAfter = await page.evaluate(() => document.scrollingElement.scrollTop);
+      assert(Math.abs(topAfter - top) <= 1, 'the page scrolled: ' + top + ' -> ' + topAfter);
+    });
+
+    await step(label + ': #1877 Hash Stats: a filter change, or leaving the tab and coming back, starts folded as before', async () => {
+      // Open (a redraw keeps it), then another filter: folded.
+      if ((await readOneByte(page)).expanded !== 'true') await press(OB_BTN);
+      const other = await page.evaluate((sel) => {
+        const b = Array.from(document.querySelectorAll(sel + ' [data-ob-filter]')).find((x) => x.dataset.obFilter !== 'all');
+        return b ? b.dataset.obFilter : null;
+      }, OB);
+      assert(other, 'set-up: a filter other than All');
+      await press(OB + ' [data-ob-filter="' + other + '"]');
+      await page.waitForFunction((o) => location.hash.includes('obf=' + o), other);
+      await press(OB + ' [data-ob-filter="all"]');
+      await page.waitForFunction((b) => { const x = document.querySelector(b); return x && x.getAttribute('aria-expanded') === 'false'; }, OB_BTN);
+      await press(OB_BTN);
+      await page.waitForFunction((b) => document.querySelector(b).getAttribute('aria-expanded') === 'true', OB_BTN);
+      await press('.tab-btn[data-tab="collisions"]');
+      await page.waitForFunction(() => !document.querySelector('#oneByteSection'));
+      await press('.tab-btn[data-tab="hashsizes"]');
+      await page.waitForSelector(OB_BTN);
+      assert.equal((await readOneByte(page)).expanded, 'false', 'the list was open on coming back to the tab');
+      assert.deepEqual(errors, []);
+    });
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function paneChecks(browser) {
   const { ctx, page, errors } = await newPage(browser, DESKTOP);
   const C = 'panelNeighborsContent';
@@ -313,6 +395,7 @@ async function packetChecks(browser, label, ctxOpts) {
       await fullPageList(browser, label, opts);
       await holdChecks(browser, label, opts);
       await packetChecks(browser, label, opts);
+      await hashStatsChecks(browser, label, opts);
     }
     await paneChecks(browser);
   } finally {
