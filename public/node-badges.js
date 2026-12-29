@@ -201,7 +201,7 @@
         // PR #1897 N4: about 60 words; the expectation is an estimate.
         return 'Seen passing on unscoped floods only up to at most hop ' + num(f.maxHop) + ', or none, in ' + num(f.days) + ' day' + (f.days === 1 ? '' : 's') +
           ', while neighbours passed on at least ' + num(f.minOffered) + ' from further out near it. From the share of each such neighbour’s scoped floods it took, at least ' +
-          num(f.minExpect) + ' would be expected. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
+          num(f.minExpect) + ' unscoped ones would be expected. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
       }
     }
     return '';

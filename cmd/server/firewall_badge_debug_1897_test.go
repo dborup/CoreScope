@@ -127,7 +127,10 @@ func TestFirewallDebugDump1897(t *testing.T) {
 	}
 	defer db.Close()
 	srv := NewServer(db, cfg, NewHub())
-	store := NewPacketStore(db, nil)
+	if cfg.PacketStore != nil {
+		cfg.PacketStore.HotStartupHours = 0
+	}
+	store := NewPacketStore(db, cfg.PacketStore)
 	store.config = cfg
 	store.graph.Store(loadNeighborEdgesFromDB(db.conn))
 	if err := store.Load(); err != nil {

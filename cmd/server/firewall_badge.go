@@ -69,10 +69,13 @@ package main
 // that supplied unscoped offers (an offer several neighbours passed on is
 // split evenly between them): B's part times the share of B's own scoped
 // floods from as far (B's position + 1 >= N) that it was seen taking from
-// B (named right after B), out of those plus the ones it was not seen
-// with at all (under the offers' rules). A scoped flood it was seen with
-// from another neighbour only counts for neither. A neighbour with fewer
-// than MinScopedFar such scoped floods adds nothing: too few to judge. So
+// B (named right after B), out of all of them (under the offers' rules).
+// One it was seen with from another neighbour only counts as not taken
+// (second delta review F1): a repeater drops the second copy, so its path
+// cannot tell whether it heard B too. Left out, B's share would read near
+// 100 % for a repeater behind a firewall that carries B's scoped floods.
+// So the share is a lower bound. A neighbour with fewer than MinScopedFar
+// such scoped floods adds nothing: too few to judge. So
 // a weakly heard neighbour, few downstream observers or a general
 // flood.max all keep expect low, and a strong neighbour that is itself a
 // firewall (it passes on no far unscoped flood) cannot lend its share to
@@ -707,10 +710,10 @@ type fwOut struct{ r, e int32 }
 // (PR #1897 N1), over the verdict's positions (far): its part of those
 // offers (an offer several neighbours passed on is split evenly between
 // them), and of its own scoped floods from that far the ones the repeater
-// was seen taking from it (named right after it) and the ones it was not
-// seen with at all (under the offers' rules: no ambiguous hop that could
-// be it, seen active in that hour). A scoped flood the repeater was seen
-// with from another neighbour only is neither.
+// was seen taking from it (named right after it) and the ones it was not:
+// seen with from another neighbour only, or not seen with at all (under
+// the offers' rules: no ambiguous hop that could be it, seen active in
+// that hour).
 type fwSupplier struct {
 	pk          string
 	offered     float64
@@ -842,6 +845,8 @@ func fwSupplierWalk(in *firewallInput, rd *fwObsReader, st *firewallStats, stats
 						case fwdStamp[c][r] == stamp:
 							if adj[x.e] == gs {
 								taken[x.e]++
+							} else {
+								left[x.e]++
 							}
 						case ambStamp[r] != gs && w.seen(r, hour):
 							left[x.e]++

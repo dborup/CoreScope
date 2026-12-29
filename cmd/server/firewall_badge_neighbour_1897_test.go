@@ -82,8 +82,8 @@ func TestFirewallQuietRealFilter1897(t *testing.T) {
 }
 
 // An offer two neighbours passed on is split between them, and a scoped
-// flood counts as taken from B only when R was named right after B: R
-// seen with it from E only is neither taken from B nor left by it.
+// flood counts as taken from B only when R was named right after B: one R
+// was seen with from E only is not taken from B.
 func TestFirewallSupplierSplit1897(t *testing.T) {
 	m := &fwMesh{nodes: []nodeInfo{fwNode("a0a0", "repeater"), fwNode("a1a1", "repeater"), fwNode("b3b3", "repeater"),
 		fwNode("c0c0", "repeater"), fwNode("d0d0", "repeater"), fwNode("e4e4", "repeater")}}
@@ -95,12 +95,12 @@ func TestFirewallSupplierSplit1897(t *testing.T) {
 	m.spread([]string{"a0a0", "a1a1", "b3b3", "c0c0"}, 3, fwOpt{cls: 'S', ptype: 5}) // B's, taken
 	rules := defaultFirewallRules()
 	s := m.run(t, rules).of("c0c0")
-	want := []fwSupplier{{pk: fwKey("b3b3"), offered: 20, taken: 3, left: 30}, {pk: fwKey("e4e4"), offered: 20, taken: 30, left: 0}}
+	want := []fwSupplier{{pk: fwKey("b3b3"), offered: 20, taken: 3, left: 60}, {pk: fwKey("e4e4"), offered: 20, taken: 30, left: 0}}
 	if len(s.suppliers) != 2 || s.suppliers[0] != want[0] || s.suppliers[1] != want[1] {
 		t.Fatalf("suppliers = %+v, want %+v", s.suppliers, want)
 	}
 	h, ok := firewallVerdict(s, rules)
-	if e := 20*3/33.0 + 20; !ok || math.Abs(h.Expect-e) > 1e-9 {
+	if e := 20*3/63.0 + 20; !ok || math.Abs(h.Expect-e) > 1e-9 {
 		t.Errorf("R = %+v %v, want expect %v and the badge", h, ok, e)
 	}
 }
@@ -126,6 +126,45 @@ func TestFirewallSupplierSum1897(t *testing.T) {
 	}
 	if with == 0 {
 		t.Fatal("no repeater with suppliers: the case is empty")
+	}
+}
+
+// Second delta review F1 (P7): R has no filter. It sits right behind a
+// real firewall C (e4e4) that carries B's scoped floods, and hears B
+// itself only now and then: 6 of 300. B's 60 far unscoped floods stop at
+// C, and R would hear about 1 of them. No badge.
+func TestFirewallDownstreamOfFirewall1897(t *testing.T) {
+	m := &fwMesh{nodes: []nodeInfo{fwNode("a0a0", "repeater"), fwNode("a1a1", "repeater"), fwNode("b3b3", "repeater"),
+		fwNode("c0c0", "repeater"), fwNode("d0d0", "repeater"), fwNode("e4e4", "repeater")}}
+	m.spread([]string{"e4e4", "c0c0", "d0d0"}, 48, fwOpt{cls: 'U', ptype: 5})                  // near, from C
+	m.spread([]string{"a0a0", "a1a1", "b3b3"}, 60, fwOpt{cls: 'U', ptype: 5})                  // far, stopped at C
+	m.spread([]string{"a0a0", "a1a1", "b3b3", "e4e4", "c0c0"}, 294, fwOpt{cls: 'S', ptype: 5}) // B's, by way of C
+	m.spread([]string{"a0a0", "a1a1", "b3b3", "c0c0"}, 6, fwOpt{cls: 'S', ptype: 5})           // straight from B
+	rules := defaultFirewallRules()
+	s := m.run(t, rules).of("c0c0")
+	if want := (fwSupplier{pk: fwKey("b3b3"), offered: 60, taken: 6, left: 294}); len(s.suppliers) != 1 || s.suppliers[0] != want {
+		t.Fatalf("suppliers = %+v, want %+v", s.suppliers, want)
+	}
+	if h, ok := firewallVerdict(s, rules); ok || math.Abs(h.Expect-1.2) > 1e-9 {
+		t.Errorf("no filter, behind a firewall = %+v %v, want expect 1.2 and no badge", h, ok)
+	}
+}
+
+// Second delta review F2: a scoped flood that would reach R at exactly hop
+// N is far enough to judge B by, and one in an hour R was not seen active
+// in says nothing.
+func TestFirewallSupplierEdges1897(t *testing.T) {
+	m := &fwMesh{nodes: []nodeInfo{fwNode("a0a0", "repeater"), fwNode("b3b3", "repeater"), fwNode("c0c0", "repeater"), fwNode("d0d0", "repeater")}}
+	m.spread([]string{"d0d0", "c0c0"}, 48, fwOpt{cls: 'U', ptype: 5})         // R near: N is 2
+	m.spread([]string{"a0a0", "b3b3"}, 20, fwOpt{cls: 'U', ptype: 5})         // would reach R at hop 2
+	m.spread([]string{"a0a0", "b3b3", "c0c0"}, 12, fwOpt{cls: 'S', ptype: 5}) // taken at hop 2
+	m.spread([]string{"a0a0", "b3b3"}, 4, fwOpt{cls: 'S', ptype: 5})          // left
+	for i := 0; i < 10; i++ {
+		m.add([]string{"a0a0", "b3b3"}, fwOpt{cls: 'S', ptype: 5, day: 5, hour: 3}) // R was not seen that day
+	}
+	s := m.run(t, defaultFirewallRules()).of("c0c0")
+	if want := (fwSupplier{pk: fwKey("b3b3"), offered: 20, taken: 12, left: 4}); s.far() != 2 || len(s.suppliers) != 1 || s.suppliers[0] != want {
+		t.Fatalf("far %d, suppliers = %+v, want 2 and %+v", s.far(), s.suppliers, want)
 	}
 }
 

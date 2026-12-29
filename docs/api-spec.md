@@ -4204,7 +4204,8 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   neighbours that supplied the unscoped offers (an offer several passed on
   is split evenly), each one's part times the share of its own scoped
   floods from that far that the repeater was seen taking from it, out of
-  those plus the ones it was not seen with. A neighbour with fewer than
+  all of them: one it was seen with from another neighbour only counts as
+  not taken. A neighbour with fewer than
   `minScopedFar` such floods adds nothing (expect is not in the answer). Placed repeaters only (its kommune is
   the area). Observed behaviour, not settings.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link
