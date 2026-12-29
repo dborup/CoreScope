@@ -4087,7 +4087,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 
 			s.trackedBytes += tx.addObservation(obs, knownObserver)
 			s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
-			s.autoSenders.observe(tx, obs)                 // #1645
+			s.autoSenders.observe(tx, obs, s.asRelays(tx)) // #1645, #1804
 			tx.mergeObservedPathHashSize(r.pathJSON)
 			propAdded = append(propAdded, propObsRef{tx, obs}) // #1111 M1
 			s.observeNodeAnalyticsLiveLocked(obs.Timestamp)
@@ -4508,7 +4508,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 
 		s.trackedBytes += tx.addObservation(obs, knownObserver)
 		s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
-		s.autoSenders.observe(tx, obs)                 // #1645
+		s.autoSenders.observe(tx, obs, s.asRelays(tx)) // #1645, #1804
 		tx.mergeObservedPathHashSize(r.pathJSON)
 		s.observeNodeAnalyticsLiveLocked(obs.Timestamp)
 		newObs = append(newObs, obs)

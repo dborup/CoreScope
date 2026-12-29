@@ -10154,6 +10154,8 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .as-table > thead > tr > th, .as-table > tbody > tr > td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .as-table > thead > tr > th { color: var(--text-muted); font-weight: 600; overflow-wrap: normal; }
 .as-table .as-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The Airtime column's note (PR 1856 N2) wraps under the number. */
+.as-table .as-air .as-sub { white-space: normal; min-width: 10ch; }
 .as-table a { color: var(--link-color); }
 .as-code { font-family: var(--mono, monospace); }
 .as-sub { display: block; color: var(--text-muted); font-size: 12px; }

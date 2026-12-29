@@ -146,9 +146,16 @@
     return out;
   }
 
+  // A number the server sent, or null when an older server sends none
+  // (#1804 M3: the airtime with repeats).
+  function numOrNull(v) { return typeof v === 'number' && isFinite(v) && v >= 0 ? v : null; }
+
   function dayList(v) {
     return list(v).filter(function (d) { return d && typeof d.date === 'string'; })
-      .map(function (d) { return { date: d.date, listed: num(d.listed), all: num(d.all) }; });
+      .map(function (d) {
+        return { date: d.date, listed: num(d.listed), all: num(d.all),
+          listedRelayAirtimeMs: numOrNull(d.listedRelayAirtimeMs), allRelayAirtimeMs: numOrNull(d.allRelayAirtimeMs) };
+      });
   }
 
   function cleanAnswers(a) {
@@ -166,7 +173,7 @@
     return {
       name: s.name, answers: cleanAnswers(s.answers),
       steadyEntryIds: list(s.steadyEntryIds).filter(function (id) { return typeof id === 'string'; }),
-      messages: num(s.messages), airtimeMs: num(s.airtimeMs),
+      messages: num(s.messages), airtimeMs: num(s.airtimeMs), relayAirtimeMs: numOrNull(s.relayAirtimeMs),
       channels: list(s.channels).filter(function (c) { return c && typeof c === 'object'; }).slice(0, MAX_CHANNELS)
         .map(function (c) { return { hash: str(c.hash).toUpperCase(), name: str(c.name), messages: num(c.messages), shareOfChannel: Math.min(1, num(c.shareOfChannel)) }; }),
       perDay: dayList(s.perDay), perHour: hourList(s.perHour), lastSeen: str(s.lastSeen),
@@ -333,13 +340,60 @@
   }
 
   // Airtime of one transmission each, from milliseconds: seconds below
-  // 10 min, as the plan reads ("289 s airtime").
+  // 10 min, as the plan reads ("289 s airtime"). Some airtime below half a
+  // second is "<1 s", never a 0 (PR 1856 N2).
   function airtimeText(msv) {
     var s = num(msv) / 1000;
+    if (s > 0 && s < 0.5) return '<1 s';
     if (s < 600) return Math.round(s) + ' s';
     var m = s / 60;
     if (m < 120) return Math.round(m) + ' min';
     return Math.round(m / 6) / 10 + ' h';
+  }
+
+  // A share in percent for a bar (0 when there is no whole).
+  function share(part, whole) { return whole > 0 ? Math.min(100, num(part) / whole * 100) : 0; }
+
+  // Pure (#1804 M3): per UTC day, the share of the senders listed in the
+  // readable messages and, when the server counts it, in their airtime
+  // with repeats; with the words of each value for the chart's numbers.
+  function shareDays(perDay) {
+    return dayList(perDay).map(function (x) {
+      var hasAir = x.listedRelayAirtimeMs !== null && x.allRelayAirtimeMs !== null;
+      return {
+        date: x.date, msg: share(x.listed, x.all), msgText: pctText(x.listed, x.all) + ' (' + fmtNum(x.listed) + ' of ' + fmtNum(x.all) + ')',
+        air: hasAir ? share(x.listedRelayAirtimeMs, x.allRelayAirtimeMs) : null,
+        airText: hasAir ? pctText(x.listedRelayAirtimeMs, x.allRelayAirtimeMs) + ' (' + airtimeText(x.listedRelayAirtimeMs) + ' of ' + airtimeText(x.allRelayAirtimeMs) + ')' : '',
+      };
+    });
+  }
+
+  // Pure (PR 1856 N2): the airtime shown for a sender, in the Airtime
+  // column (text, and a note under it) and in its detail (facts). With
+  // repeats when the server counts them and a repeater was identified;
+  // otherwise the airtime of its own transmissions, said so when the
+  // column counts repeats (repeats: hasRelayAirtime of the answer); '—'
+  // when no airtime is known. Never a 0 that means "not known".
+  function senderAirtime(s, repeats) {
+    var rel = s.relayAirtimeMs, own = s.airtimeMs > 0;
+    if (rel !== null && rel > 0) {
+      return { text: airtimeText(rel), note: '',
+        facts: airtimeText(rel) + ' of airtime with repeats' + (own ? ' (' + airtimeText(s.airtimeMs) + ' for its own transmissions)' : '') };
+    }
+    if (!own) return { text: '—', note: '(no airtime known)', facts: 'airtime not known' };
+    var t = airtimeText(s.airtimeMs);
+    if (rel === 0) return { text: t, note: '(own transmissions: no repeater identified)', facts: t + ' of airtime for its own transmissions (no repeater identified in the paths heard)' };
+    if (repeats) return { text: t, note: '(own transmissions only)', facts: t + ' of airtime for its own transmissions' };
+    return { text: t, note: '', facts: t + ' of airtime' };
+  }
+
+  // The Airtime column's name: what it counts (PR 1856 N2).
+  function airtimeLabel(repeats) { return repeats ? 'Airtime with repeats' : 'Airtime'; }
+
+  // Whether the answer counts the airtime with repeats (#1804 M3).
+  function hasRelayAirtime(d) {
+    var t = d && d.totals;
+    return !!t && numOrNull(t.readableRelayAirtimeMs) !== null && numOrNull(t.listedRelayAirtimeMs) !== null;
   }
 
   function askersText(a) {
@@ -464,7 +518,9 @@
   function quoted(a) { return list(a).map(function (w) { return '"' + str(w) + '"'; }).join(', '); }
 
   // The answers rule in words, with the values in force (replyRule).
-  function replyRuleText(rule) {
+  // repeats: the server counts the airtime with repeats (#1804 M3); the
+  // words are those of the Airtime tab for the same score.
+  function replyRuleText(rule, repeats) {
     rule = rule || {};
     var days = num(rule.windowDays) || 7;
     var prefixes = list(rule.commandPrefixes);
@@ -482,7 +538,9 @@
       'A row is one exact sender name: messages carry no sender key, so a sender that changes its name starts a new row, and two senders with one name count as one row.',
       'Each answer is timed from the newest command before it, not from the previous message, so two senders that answer one command do not disturb each other. How fast a sender answers is shown, but it never decides.',
       'Channels this site cannot read are only counted: without the channel key there is no sender and no text, so nothing can be found there.',
-      'Messages and airtime count each message once (one transmission, not its repeats).',
+      repeats
+        ? 'Messages count each message once. Airtime counts its repeats: the message\'s LoRa time on air multiplied by the number of different repeaters we could identify in the paths the observers heard. The sender\'s own transmission is not counted. A sender with no repeater identified in its messages\' paths shows the airtime of its own transmissions instead, marked so, and "—" means no airtime is known. These numbers can be too high or too low: a packet no observer heard is missing, a repeater whose short prefix fits several repeaters counts only when its neighbours in the path show which one it is, and for a packet sent along a known route the repeaters still ahead in its path count, seen or not.'
+        : 'Messages and airtime count each message once (one transmission, not its repeats).',
     ];
     return parts.join(' ');
   }
@@ -519,7 +577,12 @@
     return [
       { key: 'answers', value: fmtNum(c.answers), label: c.answers === 1 ? 'sender answers commands' : 'senders answer commands' },
       { key: 'share', value: pctText(listed, readable), label: 'of readable messages come from the senders listed (' + fmtNum(listed) + ' of ' + fmtNum(readable) + ')' },
-      { key: 'airtime', value: pctText(t.listedAirtimeMs, t.readableAirtimeMs), label: 'of the airtime of readable messages (' + airtimeText(t.listedAirtimeMs) + ' of ' + airtimeText(t.readableAirtimeMs) + ')' },
+      // Listed messages, but no repeater in any path: not known, never "0 s".
+      hasRelayAirtime(d) && listed > 0 && t.listedRelayAirtimeMs === 0
+        ? { key: 'airtime', value: '—', label: 'of the airtime of readable messages, with their repeats: no repeater identified for the senders listed' }
+        : hasRelayAirtime(d)
+        ? { key: 'airtime', value: pctText(t.listedRelayAirtimeMs, t.readableRelayAirtimeMs), label: 'of the airtime of readable messages, with their repeats (' + airtimeText(t.listedRelayAirtimeMs) + ' of ' + airtimeText(t.readableRelayAirtimeMs) + ')' }
+        : { key: 'airtime', value: pctText(t.listedAirtimeMs, t.readableAirtimeMs), label: 'of the airtime of readable messages (' + airtimeText(t.listedAirtimeMs) + ' of ' + airtimeText(t.readableAirtimeMs) + ')' },
       { key: 'unread', value: fmtNum(t.unreadableMessages), label: 'messages on channels this site cannot read: only counted' },
     ];
   }
@@ -567,7 +630,7 @@
       }
     }
     return { rows: rows, all: all, state: state, counts: c, coverage: coverage, notes: notes, empty: empty, days: days, answersPeriod: answersPeriod,
-      kpis: state === 'on' ? kpis(d, c) : [], rule: ruleText(d.rule), replyRule: state === 'on' ? replyRuleText(d.replyRule) : '' };
+      kpis: state === 'on' ? kpis(d, c) : [], rule: ruleText(d.rule), replyRule: state === 'on' ? replyRuleText(d.replyRule, hasRelayAirtime(d)) : '' };
   }
 
   // When the answers window begins: UTC midnight, days - 1 days before the
@@ -634,7 +697,9 @@
   // makeChart() keeps its elements: update(opts) redraws the bars and the
   // numbers in place, so an open Numbers table stays open and its summary
   // keeps the focus across a refresh (N1).
-  // opts: { cls, title, labels, series: [{ name, cls, values }], axisEvery, axisName }
+  // opts: { cls, title, labels, series: [{ name, cls, values, texts }], axisEvery,
+  // axisName, scaleText }. A series' texts, when given, are its values in
+  // words (a share with its parts); scaleText(max) words the highest value.
   function makeChart() {
     var fig = h('figure', 'as-chart');
     var cap = h('figcaption', 'as-chart-title');
@@ -669,13 +734,13 @@
         series.forEach(function (s) { sum += num(s.values[i]); });
         if (sum > max) max = sum;
       });
-      scale.textContent = 'Highest: ' + fmtNum(max);
+      scale.textContent = 'Highest: ' + (opts.scaleText ? opts.scaleText(max) : fmtNum(max));
       bars.textContent = '';
       axis.textContent = '';
       var every = opts.axisEvery || 1;
       opts.labels.forEach(function (label, i) {
         var col = h('div', 'as-col');
-        col.title = label + ': ' + series.map(function (s) { return s.name + ' ' + fmtNum(num(s.values[i])); }).join(', ');
+        col.title = label + ': ' + series.map(function (s) { return s.name + ' ' + valueText(s, i); }).join(', ');
         // The first series sits at the bottom of the stack.
         for (var k = series.length - 1; k >= 0; k--) {
           var v = num(series[k].values[i]);
@@ -699,7 +764,7 @@
         var rh = h('th', null, label);
         rh.scope = 'row';
         tr.appendChild(rh);
-        series.forEach(function (s) { tr.appendChild(h('td', null, fmtNum(num(s.values[i])))); });
+        series.forEach(function (s) { tr.appendChild(h('td', null, valueText(s, i))); });
         t.appendChild(tr);
       });
     }
@@ -712,6 +777,10 @@
     c.update(opts);
     return c.el;
   }
+
+  function valueText(s, i) { return s.texts ? str(s.texts[i]) : fmtNum(num(s.values[i])); }
+
+  function pctScale(max) { return Math.round(max) + ' %'; }
 
   function dayLabel(date) { return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.slice(5) : date; }
 
@@ -789,7 +858,7 @@
     return verb + ' details and runs of ' + isolate(channelText(e)) + (from ? ' from ' + isolate(from) : '') + (routeText(e) ? ', ' + routeText(e) : '');
   }
 
-  function rowTr(row, isOpen, fmt, onToggle) {
+  function rowTr(row, isOpen, fmt, onToggle, ctx) {
     var tr = h('tr', 'as-row' + (row.running ? ' as-running' : '') + (row.answers ? ' as-answers' : ''));
     tr.dataset.key = row.key;
     if (row.head) tr.dataset.id = row.head.id;
@@ -800,7 +869,12 @@
     m.textContent = fmtNum(row.messages);
     if (!row.sender && row.groups[0].runs.length > 1) m.appendChild(h('span', 'as-sub', 'in ' + plural(row.groups[0].runs.length, 'run', 'runs')));
     channelCell(cell(tr, 'Main channel', 'as-channel'), row);
-    cell(tr, 'Airtime', 'as-num as-air' + (row.sender ? '' : ' as-na')).textContent = row.sender ? airtimeText(row.sender.airtimeMs) : '—';
+    var ac = cell(tr, airtimeLabel(ctx.repeats), 'as-num as-air' + (row.sender ? '' : ' as-na'));
+    if (row.sender) {
+      var air = senderAirtime(row.sender, ctx.repeats);
+      ac.textContent = air.text;
+      if (air.note) ac.appendChild(h('span', 'as-sub', air.note));
+    } else ac.textContent = '—';
     var btn = h('button', 'as-toggle', isOpen ? 'Less' : 'More');
     btn.type = 'button';
     btn.dataset.key = row.key;
@@ -905,7 +979,7 @@
     }
     section('Messages');
     out.push(h('p', 'as-facts', plural(row.messages, 'message', 'messages') + ' ' + ctx.period +
-      ' · ' + airtimeText(s.airtimeMs) + ' of airtime' + (s.lastSeen ? ' · last heard ' + fmt(s.lastSeen) : '')));
+      ' · ' + senderAirtime(s, ctx.repeats).facts + (s.lastSeen ? ' · last heard ' + fmt(s.lastSeen) : '')));
     if (s.perDay.length) {
       out.push(chartIn(charts, 'day', { cls: 'as-chart-day', title: 'Messages per day (UTC)', axisName: 'Day', labels: s.perDay.map(function (x) { return dayLabel(x.date); }),
         series: [{ name: 'Messages', cls: 'as-fill-main', values: s.perDay.map(function (x) { return x.listed; }) }] }));
@@ -954,14 +1028,14 @@
 
   // A row's signature: what its <tr> shows. A row whose signature did not
   // change keeps its element on a redraw.
-  function rowSig(row, isOpen) {
-    return JSON.stringify([row.sender && [row.sender.name, row.sender.messages, row.sender.airtimeMs, row.sender.channels[0] || null],
+  function rowSig(row, isOpen, ctx) {
+    return JSON.stringify([row.sender && [row.sender.name, row.sender.messages, row.sender.airtimeMs, row.sender.relayAirtimeMs, row.sender.channels[0] || null],
       row.answers && [row.answers.askers, row.answers.askersCapped, row.answers.medianSec],
-      row.groups.map(function (g) { return [g.messages, g.since, g.runs.length, g.head]; }), row.running, isOpen]);
+      row.groups.map(function (g) { return [g.messages, g.since, g.runs.length, g.head]; }), row.running, isOpen, ctx.repeats]);
   }
 
   function detailSig(row, view, ctx) {
-    return JSON.stringify([row.sender, row.groups.map(function (g) { return g.runs; }), view.id, ctx.period, ctx.offsetMin]);
+    return JSON.stringify([row.sender, row.groups.map(function (g) { return g.runs; }), view.id, ctx.period, ctx.offsetMin, ctx.repeats]);
   }
 
   // Which wanted positions keep their element where it is: the longest run
@@ -1007,8 +1081,10 @@
     t.appendChild(cap);
     var thead = h('thead');
     var hr = h('tr');
+    var airTh = null;
     ['Sender', 'What was measured', 'Median answer', 'Messages', 'Main channel', 'Airtime', ''].forEach(function (label) {
       var th = h('th', null, label);
+      if (label === 'Airtime') airTh = th;
       th.scope = 'col';
       // The More column: named for screen readers only.
       if (!label) th.appendChild(h('span', 'sr-only', 'Details'));
@@ -1024,13 +1100,14 @@
       body: tbody,
       update: function (rows, view, open, fmt, onToggle, onPick, ctx) {
         cap.textContent = 'Senders listed, ' + plural(rows.length, 'row', 'rows');
+        airTh.textContent = airtimeLabel(ctx.repeats);
         var want = [];
         var next = {};
         rows.forEach(function (row) {
           var isOpen = open === row;
           var k = kept[row.key];
-          var sig = rowSig(row, isOpen);
-          var rec = k && k.sig === sig ? k : { tr: rowTr(row, isOpen, fmt, onToggle), sig: sig, det: null, dsig: '' };
+          var sig = rowSig(row, isOpen, ctx);
+          var rec = k && k.sig === sig ? k : { tr: rowTr(row, isOpen, fmt, onToggle, ctx), sig: sig, det: null, dsig: '' };
           if (k && rec !== k) { rec.det = k.det; rec.dsig = k.dsig; }
           if (isOpen) {
             var ds = detailSig(row, view, ctx);
@@ -1149,6 +1226,16 @@
           want.push(chartIn(kept, 'day', { cls: 'as-chart-day', title: 'Messages per day (UTC)', axisName: 'Day', labels: days.map(function (x) { return dayLabel(x.date); }),
             series: [{ name: 'From the senders listed', cls: 'as-fill-main', values: days.map(function (x) { return x.listed; }) },
               { name: 'Other readable messages', cls: 'as-fill-rest', values: days.map(function (x) { return Math.max(0, x.all - x.listed); }) }] }));
+          // #1804 M3: the share over time, of messages and (when counted) of
+          // the airtime with repeats
+          var sd = shareDays(t.perDay);
+          var labels = sd.map(function (x) { return dayLabel(x.date); });
+          want.push(chartIn(kept, 'share', { cls: 'as-chart-share', title: 'Share of readable messages from the senders listed, per day (UTC)', axisName: 'Day', labels: labels,
+            scaleText: pctScale, series: [{ name: 'Senders listed', cls: 'as-fill-main', values: sd.map(function (x) { return x.msg; }), texts: sd.map(function (x) { return x.msgText; }) }] }));
+          if (hasRelayAirtime(d) && sd.every(function (x) { return x.air !== null; })) {
+            want.push(chartIn(kept, 'airshare', { cls: 'as-chart-airshare', title: 'Share of the airtime with repeats, per day (UTC)', axisName: 'Day', labels: labels,
+              scaleText: pctScale, series: [{ name: 'Senders listed', cls: 'as-fill-main', values: sd.map(function (x) { return x.air; }), texts: sd.map(function (x) { return x.airText; }) }] }));
+          }
         }
         var hp = hourProfile(t.perHour, ctx.offsetMin);
         want.push(chartIn(kept, 'hour', { cls: 'as-chart-hour', title: 'Messages of the senders listed, per hour of the day (' + hp.label + ')', axisName: 'Hour', labels: hourLabels(),
@@ -1337,6 +1424,7 @@
         var t0 = (root.performance && root.performance.now) ? root.performance.now() : Date.now();
         var model = buildModel(d, view, fmt);
         ctx.period = model.answersPeriod;
+        ctx.repeats = hasRelayAirtime(d);
         drawHead(model);
         setWdHref();
         // A draw without a named focus (a refresh) keeps the focus where it is.
@@ -1425,7 +1513,8 @@
     PATH: PATH, URL_PARAMS: URL_PARAMS, INTRO: INTRO, lastDrawMs: 0,
     groupEntries: groupEntries, buildRows: buildRows, answersState: answersState,
     parseView: parseView, viewParams: viewParams, resolveView: resolveView,
-    periodText: periodText, secText: secText, pctText: pctText, airtimeText: airtimeText, askersText: askersText,
+    periodText: periodText, secText: secText, pctText: pctText, airtimeText: airtimeText, askersText: askersText, shareDays: shareDays,
+    senderAirtime: senderAirtime, airtimeLabel: airtimeLabel,
     answersText: answersText, answerSummary: answerSummary, startText: startText, channelShareText: channelShareText,
     hourProfile: hourProfile, channelText: channelText, routeText: routeText, hopModel: hopModel, stateText: stateText,
     senderList: senderList, ruleText: ruleText, replyRuleText: replyRuleText, buildModel: buildModel, errorText: errorText,
