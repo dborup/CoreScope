@@ -1,0 +1,384 @@
+#!/usr/bin/env node
+'use strict';
+
+// #1908: MeshView Wire follows the site's design. The normal page wears the
+// site's colours (light, dark and a customized theme), the lines sit in one
+// card with a kind pill, and a dot beside the status line is green only
+// while the page is live. Wall display keeps the terminal look exactly.
+// /api/wire and /api/stats are stubbed in the server's shapes; the client
+// config is the real one with wireEnabled and dagi set by the test.
+//
+// WIRE_WALL_PRINT=1 prints the wall's computed styles instead of checking
+// them (how WALL below was taken from the page before #1908).
+
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+const { installOffsiteStub } = require('./tests/e2e-offsite-stub');
+installOffsiteStub();
+
+const BASE = process.env.BASE_URL || 'http://localhost:13581';
+const key = i => (i + 1).toString(16).padStart(2, '0').repeat(32);
+// Short names: a line never wraps, so the whole lines in view do not
+// depend on the machine's monospace font.
+const events = Array.from({ length: 14 }, (_, i) => ({
+  id: 'e' + i, kind: i % 5 === 3 ? 'back' : 'new', big: i === 13,
+  at: new Date(Date.UTC(2026, 11, 29, 1, i * 7, 52)).toISOString(),
+  publicKey: key(i), name: 'Node ' + i, awayDays: i % 5 === 3 ? 15 : undefined,
+}));
+
+// The terminal palette (wire.css before #1908): only the wall shows it.
+const TERMINAL = ['rgb(10, 17, 14)', 'rgb(18, 35, 27)', 'rgb(228, 238, 231)', 'rgb(166, 187, 170)',
+  'rgb(137, 224, 166)', 'rgb(255, 224, 145)', 'rgb(66, 98, 79)'];
+
+// 390x844 showed 12 whole lines of these before #1908; the new page keeps
+// at least as many.
+const LINES_390 = 12;
+
+// Every check runs and reports on its own, so a run on the old page shows
+// each one red; the suite fails if any failed.
+const failures = [];
+async function check(name, fn) {
+  try { await fn(); console.log('  ok   ' + name); } catch (err) {
+    failures.push(name);
+    console.log('  FAIL ' + name + ': ' + String(err.message).replace(/\s+/g, ' ').slice(0, 600));
+  }
+}
+
+const SIZES = [
+  { width: 375, height: 560 }, { width: 390, height: 844 },
+  { width: 768, height: 1024 }, { width: 1280, height: 800 },
+];
+
+async function open(browser, viewport, scheme) {
+  const phone = viewport.width < 700;
+  const context = await browser.newContext({ viewport, colorScheme: scheme, isMobile: phone, hasTouch: phone, reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.addInitScript(() => {
+    // The swipe tips cover the controls on a phone.
+    ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+  });
+  await page.route('**/api/config/client', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.wireEnabled = true;
+    body.dagi = true;
+    return route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/stats', route => route.fulfill({ json: { totalPackets: 42000, totalNodes: 2000, totalObservers: 37, packetsLastHour: 1412 } }));
+  await page.route('**/api/wire?*', route => route.fulfill({ json: { enabled: true, dagi: true, window: '24h', asOf: '2026-12-29T10:00:00Z', truncated: false, events } }));
+  return { context, page, errors };
+}
+
+async function arrive(page, hash) {
+  await page.goto(BASE + '/#/wire' + (hash || ''), { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(n => document.querySelectorAll('.wire-line').length >= n, events.length);
+  await page.waitForFunction(() => (document.querySelector('.wire-credit')?.textContent || '').length > 20);
+  await transitionsDone(page);
+}
+
+// The site's colours transition (the customizer applies the theme at
+// start): read colours once they are done.
+const transitionsDone = page => page.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished.catch(() => {}))));
+
+// Contrast helpers, run in the page: the colour as drawn over the first
+// opaque background up the tree.
+const PAGE_HELPERS = () => {
+  const parse = c => { const m = String(c).match(/rgba?\(([^)]+)\)/); if (!m) return null; const p = m[1].split(',').map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+  const over = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+  const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const backdrop = el => {
+    const layers = [];
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const c = parse(getComputedStyle(n).backgroundColor);
+      if (c && c.a > 0) { layers.push(c); if (c.a === 1) break; }
+    }
+    return layers.reverse().reduce((under, top) => over(top, under), { r: 255, g: 255, b: 255, a: 1 });
+  };
+  const green = c => {
+    const r = c.r / 255, g = c.g / 255, b = c.b / 255, max = Math.max(r, g, b), min = Math.min(r, g, b);
+    if (max - min < 0.15 || max !== g) return false;
+    const hue = 60 * ((b - r) / (max - min) + 2);
+    return hue > 80 && hue < 170;
+  };
+  window.__wireDesign = { parse, over, ratio, backdrop, green };
+};
+
+// Every colour the page draws (text, background, visible border, focus
+// outline, checkbox accent), with the element it came from.
+function drawnColours(page) {
+  return page.evaluate(() => {
+    const out = [];
+    const take = (el, pseudo) => {
+      const cs = getComputedStyle(el, pseudo);
+      if (pseudo && (cs.content === 'none' || cs.content === 'normal')) return;
+      const where = el.className ? el.tagName + '.' + String(el.className).split(' ')[0] : el.tagName;
+      out.push([where, 'color', cs.color], [where, 'background', cs.backgroundColor], [where, 'accent', cs.accentColor]);
+      for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+        if (parseFloat(cs['border' + side + 'Width']) > 0 && cs['border' + side + 'Style'] !== 'none') out.push([where, 'border', cs['border' + side + 'Color']]);
+      }
+      if (cs.outlineStyle !== 'none') out.push([where, 'outline', cs.outlineColor]);
+    };
+    const root = document.querySelector('.wire-page');
+    [root, ...root.querySelectorAll('*')].forEach(el => { if (el.getClientRects().length) { take(el); take(el, '::before'); } });
+    return out;
+  });
+}
+
+async function wholeLines(page) {
+  return page.evaluate(() => {
+    const s = document.querySelector('.wire-scroll').getBoundingClientRect();
+    return [...document.querySelectorAll('.wire-line')].filter(l => { const r = l.getBoundingClientRect(); return r.top >= s.top - 1 && r.bottom <= s.bottom + 1; }).length;
+  });
+}
+
+const dot = page => page.evaluate(async () => {
+  // The site's colour transitions: read the dot once they are done.
+  await Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})));
+  const p = document.querySelector('.wire-pulse');
+  const cs = getComputedStyle(p, '::before');
+  const h = window.__wireDesign;
+  const fill = h.parse(cs.backgroundColor), edge = h.parse(cs.borderTopColor), bg = h.backdrop(p);
+  const width = parseFloat(cs.width), ring = parseFloat(cs.borderTopWidth);
+  return {
+    shown: cs.content !== 'none' && cs.content !== 'normal' && cs.display !== 'none' && width >= 6,
+    filled: !!fill && fill.a > 0 && ring * 2 < width,
+    green: (!!fill && fill.a > 0 && h.green(h.over(fill, bg))) || (ring > 0 && !!edge && h.green(edge)),
+    contrast: Math.max(fill && fill.a > 0 ? h.ratio(h.over(fill, bg), bg) : 0, ring > 0 && edge ? h.ratio(edge, bg) : 0),
+    state: p.dataset.state || '',
+  };
+});
+
+// 1. The site's colours at every size and theme: no terminal colour, no
+// sideways scroll, 44 px targets, contrast, the card and the pills.
+async function normalPage(browser, viewport, scheme) {
+  const label = `${viewport.width}x${viewport.height} ${scheme}`;
+  const { context, page, errors } = await open(browser, viewport, scheme);
+  try {
+    await arrive(page);
+    await page.evaluate(PAGE_HELPERS);
+    // The status line has its dot once the first answer is in.
+    await page.waitForFunction(() => document.querySelector('.wire-pulse')?.dataset.state === 'live', null, { timeout: 5000 }).catch(() => {});
+
+    await check(label + ': no terminal colour outside the wall display', async () => {
+      const terminal = (await drawnColours(page)).filter(([, , c]) => TERMINAL.includes(c));
+      assert.deepEqual(terminal, [], JSON.stringify(terminal.slice(0, 4)));
+      if (scheme === 'light') assert.notEqual(await page.locator('.wire-page').evaluate(el => getComputedStyle(el).colorScheme), 'dark', 'controls forced dark');
+    });
+    await check(label + ': no sideways scroll', async () => {
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    });
+
+    // The site's own colours: the page on the site's background, the
+    // heading in its text colour and font, the lines in one card with
+    // rounded corners, still in the monospace font.
+    await check(label + ': site background, heading, card and monospace lines', async () => {
+      // The theme can still be applied after the first answer; wait until
+      // the page shows the colours the site's variables hold now.
+      await page.waitForFunction(() => {
+        const css = name => { const probe = document.createElement('span'); probe.style.color = `var(${name})`; document.body.appendChild(probe); const c = getComputedStyle(probe).color; probe.remove(); return c; };
+        return getComputedStyle(document.querySelector('.wire-scroll')).backgroundColor === css('--card-bg') && getComputedStyle(document.querySelector('.wire-head h2')).color === css('--text');
+      }, null, { timeout: 3000, polling: 100 }).catch(() => {});
+      await transitionsDone(page);
+      const site = await page.evaluate(() => {
+        const css = name => { const probe = document.createElement('span'); probe.style.color = `var(${name})`; document.body.appendChild(probe); const c = getComputedStyle(probe).color; probe.remove(); return c; };
+        const card = getComputedStyle(document.querySelector('.wire-scroll'));
+        const h2 = getComputedStyle(document.querySelector('.wire-head h2'));
+        return {
+          page: getComputedStyle(document.querySelector('.wire-page')).backgroundColor,
+          heading: h2.color, text: css('--text'), headingFont: h2.fontFamily, siteFont: getComputedStyle(document.body).fontFamily,
+          card: card.backgroundColor, cardBg: css('--card-bg'),
+          border: card.borderLeftColor, siteBorder: css('--border'), borders: [card.borderTopWidth, card.borderRightWidth, card.borderBottomWidth, card.borderLeftWidth],
+          radius: parseFloat(card.borderTopLeftRadius),
+          lineFont: getComputedStyle(document.querySelector('.wire-message')).fontFamily, mono: getComputedStyle(document.querySelector('.wire-list')).fontFamily,
+        };
+      });
+      assert.equal(site.page, 'rgba(0, 0, 0, 0)', 'the page paints its own background');
+      assert.equal(site.heading, site.text, 'heading colour');
+      assert.equal(site.headingFont, site.siteFont, 'heading font');
+      assert.equal(site.card, site.cardBg, 'card background');
+      assert.equal(site.border, site.siteBorder, 'card border');
+      assert.deepEqual(site.borders, ['1px', '1px', '1px', '1px'], 'the card has a border all round');
+      assert(site.radius >= 4, 'card corners ' + site.radius);
+      assert(/mono/i.test(site.lineFont) && site.lineFont === site.mono, 'the lines keep the monospace font: ' + site.lineFont);
+    });
+
+    // The kind is a pill beside the time: a rounded frame in the text's
+    // colour, the word inside it (the word is the sign, not the colour).
+    await check(label + ': the kind is a pill beside the time', async () => {
+      const pills = await page.evaluate(() => [...document.querySelectorAll('.wire-kind')].slice(-3).map(el => {
+        const cs = getComputedStyle(el), t = el.parentElement.querySelector('time').getBoundingClientRect(), r = el.getBoundingClientRect();
+        return { text: el.textContent, radius: parseFloat(cs.borderTopLeftRadius), border: parseFloat(cs.borderTopWidth), edge: cs.borderTopColor, color: cs.color, beside: Math.abs((r.top + r.bottom) / 2 - (t.top + t.bottom) / 2) <= 6 && r.left > t.right };
+      }));
+      for (const p of pills) {
+        assert(p.radius >= 8 && p.border >= 1 && p.edge === p.color, 'not a pill: ' + JSON.stringify(p));
+        assert(p.beside, 'not beside the time: ' + JSON.stringify(p));
+      }
+      assert.equal(pills.at(-1).text, 'Back · Big');
+    });
+
+    // Contrast: text at least 4.5 on what is behind it, the dot at least 3.
+    await check(label + ': text contrast at least 4.5:1', async () => {
+      const low = await page.evaluate(() => {
+        const h = window.__wireDesign;
+        const sel = ['.wire-head h2', '.wire-pulse', '.wire-line time', '.wire-row:not(.wire-big) .wire-kind', '.wire-big .wire-kind', '.wire-message', '.wire-credit', '.wire-controls .wire-button', '.wire-controls .wire-option'];
+        const bad = [];
+        for (const s of sel) for (const el of document.querySelectorAll(s)) {
+          if (!el.getClientRects().length) continue;
+          const bg = h.backdrop(el), fg = h.over(h.parse(getComputedStyle(el).color), bg), r = h.ratio(fg, bg);
+          if (r < 4.5) bad.push(s + ' ' + el.textContent.trim().slice(0, 20) + ' ' + r.toFixed(2));
+        }
+        return bad;
+      });
+      assert.deepEqual(low, []);
+    });
+    await check(label + ': a green dot at least 3:1 while live', async () => {
+      const live = await dot(page);
+      assert(live.state === 'live' && live.shown && live.filled && live.green, JSON.stringify(live));
+      assert(live.contrast >= 3, live.contrast.toFixed(2) + ':1');
+    });
+
+    // Touch targets stay at 44 px.
+    await check(label + ': 44 px targets', async () => {
+      const small = await page.evaluate(() => [...document.querySelectorAll('.wire-controls .wire-button, .wire-controls .wire-option, .wire-controls select, .wire-line')]
+        .filter(el => el.getClientRects().length).map(el => [el.textContent.trim().slice(0, 20), Math.round(el.getBoundingClientRect().height), Math.round(el.getBoundingClientRect().width)])
+        .filter(([, h, w]) => h < 44 || w < 44));
+      assert.deepEqual(small, []);
+    });
+
+    if (viewport.width === 390) {
+      await check(label + ': at least ' + LINES_390 + ' whole lines in view', async () => {
+        const n = await wholeLines(page);
+        assert(n >= LINES_390, n + ' whole lines');
+      });
+    }
+    await check(label + ': no page errors', async () => assert.deepEqual(errors, []));
+  } finally { await context.close(); }
+}
+
+// 2. The dot: green only while live; paused, offline or without the socket
+// it is a ring that is not green, and green again once the news comes in.
+async function dotStates(browser, viewport, scheme) {
+  const label = `${viewport.width}x${viewport.height} ${scheme}`;
+  const { context, page, errors } = await open(browser, viewport, scheme);
+  const phone = viewport.width < 700;
+  try {
+    await arrive(page);
+    await page.evaluate(PAGE_HELPERS);
+    const pause = page.locator('.wire-pause');
+    const press = async () => (phone ? pause.tap() : pause.click());
+    const state = s => page.waitForFunction(x => document.querySelector('.wire-pulse').dataset.state === x, s, { timeout: 5000 })
+      .catch(() => assert.fail('the dot does not say ' + s));
+    const notLive = (why, s) => check(label + ': the dot is a ring, not green, ' + why, async () => {
+      await state(s);
+      const d = await dot(page);
+      assert(d.shown && !d.green && !d.filled, JSON.stringify(d));
+      assert(d.contrast >= 3, d.contrast.toFixed(2) + ':1');
+    });
+    const isLive = why => check(label + ': the dot is green ' + why, async () => {
+      await state('live');
+      const d = await dot(page);
+      assert(d.green && d.filled, JSON.stringify(d));
+    });
+    await isLive('once the news is in');
+    await press();
+    assert.equal(await pause.getAttribute('aria-pressed'), 'true');
+    await notLive('while paused', 'paused');
+    await press();
+    await isLive('after Resume');
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await notLive('offline', 'lost');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await isLive('back online');
+    await page.evaluate(() => window.dispatchEvent(new Event('corescope:ws-close')));
+    await notLive('without the socket', 'lost');
+    await page.evaluate(() => window.dispatchEvent(new Event('corescope:ws-open')));
+    await isLive('when the socket is back');
+    await check(label + ': no page errors (dot)', async () => assert.deepEqual(errors, []));
+  } finally { await context.close(); }
+}
+
+// 3. A customized theme (the customizer's own saved overrides): the page
+// follows the site's variables.
+async function customTheme(browser) {
+  const { context, page } = await open(browser, { width: 1280, height: 800 }, 'light');
+  try {
+    await page.addInitScript(() => localStorage.setItem('cs-theme-overrides', JSON.stringify({
+      theme: { text: '#3b2f1e', cardBg: '#fdf6e3', border: '#c9b98f', surface2: '#f5ecd2' },
+    })));
+    await arrive(page);
+    await check('customized theme: the page follows the site variables', async () => {
+        const got = await page.evaluate(() => ({
+        heading: getComputedStyle(document.querySelector('.wire-head h2')).color,
+        message: getComputedStyle(document.querySelector('.wire-message')).color,
+        card: getComputedStyle(document.querySelector('.wire-scroll')).backgroundColor,
+        border: getComputedStyle(document.querySelector('.wire-scroll')).borderTopColor,
+        button: getComputedStyle(document.querySelector('.wire-pause')).backgroundColor,
+      }));
+      assert.deepEqual(got, { heading: 'rgb(59, 47, 30)', message: 'rgb(59, 47, 30)', card: 'rgb(253, 246, 227)', border: 'rgb(201, 185, 143)', button: 'rgb(245, 236, 210)' });
+    });
+  } finally { await context.close(); }
+}
+
+// 4. Wall display at 1920x1080 keeps the terminal look exactly: the
+// computed styles of the page before #1908, in both themes (the pixel
+// comparison of screenshots is in the PR). Machine-independent values only.
+const WALL_PROPS = ['color', 'backgroundColor', 'colorScheme', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+  'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderTopColor', 'borderBottomColor', 'borderTopLeftRadius', 'gap', 'maxWidth', 'justifySelf', 'content', 'display'];
+const WALL_PARTS = ['.wire-page', '.wire-head h2', '.wire-pulse', '.wire-pulse::before', '.wire-scroll', '.wire-list', '.wire-line', '.wire-line time', '.wire-row:not(.wire-big) .wire-kind', '.wire-big .wire-kind', '.wire-message', '.wire-credit', '.wire-exit'];
+const WALL = require('./test-fixtures/wire-wall-1908.json');
+
+async function wallStyles(browser, scheme) {
+  const { context, page } = await open(browser, { width: 1920, height: 1080 }, scheme);
+  try {
+    await arrive(page, '?wall=1');
+    await page.waitForFunction(() => document.querySelector('.wire-page.wire-wall'));
+    return await page.evaluate(([parts, props]) => {
+      const out = {};
+      for (const part of parts) {
+        const [sel, pseudo] = part.split('::');
+        const el = [...document.querySelectorAll(sel)].pop();
+        const cs = getComputedStyle(el, pseudo ? '::' + pseudo : null);
+        // A pseudo-element without content draws nothing.
+        if (pseudo && cs.content === 'none') { out[part] = { content: 'none' }; continue; }
+        out[part] = {};
+        for (const p of props) {
+          // content and display matter for the pseudo-element only.
+          if ((p === 'content') !== !!pseudo && (p === 'content' || p === 'display')) continue;
+          out[part][p] = cs[p];
+        }
+      }
+      return out;
+    }, [WALL_PARTS, WALL_PROPS]);
+  } finally { await context.close(); }
+}
+
+async function wall(browser) {
+  const light = await wallStyles(browser, 'light');
+  const dark = await wallStyles(browser, 'dark');
+  if (process.env.WIRE_WALL_PRINT) { console.log(JSON.stringify(light, null, 1)); return; }
+  for (const part of WALL_PARTS) {
+    await check('wall display 1920x1080 unchanged: ' + part, async () => {
+      assert.deepEqual(light[part], WALL[part], 'light');
+      assert.deepEqual(dark[part], WALL[part], 'dark');
+    });
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
+  try {
+    await wall(browser);
+    if (process.env.WIRE_WALL_PRINT) return;
+    for (const scheme of ['light', 'dark']) {
+      for (const viewport of SIZES) await normalPage(browser, viewport, scheme);
+      await dotStates(browser, { width: 375, height: 560 }, scheme);
+      await dotStates(browser, { width: 1280, height: 800 }, scheme);
+    }
+    await customTheme(browser);
+    if (failures.length) throw new Error(failures.length + ' checks failed:\n' + failures.join('\n'));
+    console.log('MeshView Wire design tests passed (375x560, 390x844, 768x1024, 1280x800, wall 1920x1080; light and dark)');
+  } finally { await browser.close(); }
+})().catch(err => { console.error(err); process.exitCode = 1; });
