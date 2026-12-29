@@ -72,14 +72,15 @@ t('the second text: no unscoped flood seen; neighbours passed on N', () => {
 
 t('the rule comes from the answer\'s rules; none with the pass off', () => {
   const r = B.rule('firewall', RULES, null);
-  assert.match(r, /only up to some hop \(at most hop 4\), though neighbours passed on at least 10 from further out near it/);
-  assert.match(r, /at least 30 near ones and at least 5 scoped floods from that far/);
-  assert.match(r, /no unscoped flood at all, though neighbours passed on at least 10 near it, that passed on at least 30 scoped floods/);
-  assert.match(r, /scoped floods it was seen passing on, at least 10 of those unscoped floods would have been seen/);
-  assert.match(B.rule('firewall', Object.assign({}, RULES, { firewall: Object.assign({}, RULES.firewall, { minScopedFar: 1, minExpect: 25 }) }), null),
-    /at least 1 scoped flood from that far.*at least 25 of those/);
-  assert.match(r, /last 7 days from 2- and 3-byte paths only/);
-  assert.match(r, /not a prize and not a fault/);
+  assert.strictEqual(r, 'Seen passing on unscoped floods only up to at most hop 4, or none, in 7 days, while neighbours passed on at least 10 from further out near it. ' +
+    'From the share of each such neighbour’s scoped floods it took, at least 10 would be expected. ' +
+    'Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.');
+  assert.match(B.rule('firewall', Object.assign({}, RULES, { firewall: Object.assign({}, RULES.firewall, { maxHop: 3, minOffered: 12, minExpect: 25, days: 1 }) }), null),
+    /at most hop 3, or none, in 1 day, while neighbours passed on at least 12 .* at least 25 would be expected/);
+  // PR #1897 N4: about 60 words, and the expectation is not stated as fact.
+  const words = r.split(/\s+/).length;
+  assert.ok(words <= 65, words + ' words');
+  assert.doesNotMatch(r, /would have been seen/);
   assert.strictEqual(B.rule('firewall', Object.assign({}, RULES, { firewall: undefined }), null), '');
 });
 
@@ -151,11 +152,13 @@ t('the user guide names the badge, its two texts and its filter', () => {
   const guide = fs.readFileSync(path.join(__dirname, 'docs/user-guide/nodes.md'), 'utf8');
   const line = guide.split('\n').find((l) => l.startsWith('- **Keeps far floods out**'));
   assert.ok(line, 'a bullet for the badge');
-  assert.match(line, /only up to hop/);
+  assert.match(line, /"Only up to hop 3"/);
   assert.match(line, /no unscoped flood seen/i);
   assert.doesNotMatch(line, /has a filter/);
   assert.doesNotMatch(line, /owner|choice|offered/i, 'PR #1897 F2');
-  assert.match(line, /at least 10 of those unscoped floods would have been seen/);
+  // PR #1897 N2: an estimate, and a weak neighbour is not ruled out.
+  assert.match(line, /at least 10 of the unscoped ones would be expected/);
+  assert.doesNotMatch(line, /would have been seen|does not get it/);
   assert.doesNotMatch(guide, /\*\*Firewall\*\* does not count either: it is the owner/);
   assert.match(guide, /\*\*Depend on it\*\* and \*\*Firewall\*\* show one kind/);
 });

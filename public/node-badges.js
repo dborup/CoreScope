@@ -198,12 +198,10 @@
       case 'firewall': {
         var f = r.firewall;
         if (!f) return '';
-        return 'A repeater seen passing on unscoped floods only up to some hop (at most hop ' + num(f.maxHop) + '), though neighbours passed on at least ' +
-          num(f.minOffered) + ' from further out near it; it passed on at least ' + num(f.minNear) + ' near ones and at least ' + num(f.minScopedFar) +
-          ' scoped flood' + (f.minScopedFar === 1 ? '' : 's') + ' from that far. Or one seen passing on no unscoped flood at all, though neighbours passed on at least ' +
-          num(f.minOffered) + ' near it, that passed on at least ' + num(f.minScoped) + ' scoped floods. At the share of its neighbours’ scoped floods it was seen passing on, at least ' +
-          num(f.minExpect) + ' of those unscoped floods would have been seen. Counted over the last ' + num(f.days) +
-          ' day' + (f.days === 1 ? '' : 's') + ' from 2- and 3-byte paths only. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
+        // PR #1897 N4: about 60 words; the expectation is an estimate.
+        return 'Seen passing on unscoped floods only up to at most hop ' + num(f.maxHop) + ', or none, in ' + num(f.days) + ' day' + (f.days === 1 ? '' : 's') +
+          ', while neighbours passed on at least ' + num(f.minOffered) + ' from further out near it. From the share of each such neighbour’s scoped floods it took, at least ' +
+          num(f.minExpect) + ' would be expected. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
       }
     }
     return '';
