@@ -37,6 +37,7 @@ const path = require('path');
 const fs = require('fs');
 const { chromium } = require('playwright');
 const { tapWhenSettled } = require('./tests/e2e-tap');
+const { openFromNav } = require('./tests/e2e-nav');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const SHOT_DIR = process.env.SHOT_DIR || '';
@@ -111,18 +112,6 @@ async function step(name, fn) {
     });
     return { ctx, page, errors, charts, areas };
   }
-  async function openAnalyticsFromNav(page) {
-    await page.waitForSelector('#navMoreBtn', { timeout: 15000 });
-    for (let i = 0; i < 10; i++) {
-      try {
-        if (await page.isVisible('.nav-links a[data-route="analytics"]')) await page.click('.nav-links a[data-route="analytics"]', { timeout: 1500 });
-        else { await page.click('#navMoreBtn', { timeout: 1500 }); await page.click('#navMoreMenu a[href="#/analytics"]', { timeout: 1500 }); }
-        await page.waitForFunction(() => location.hash.startsWith('#/analytics'), null, { timeout: 1500 });
-        return;
-      } catch (_) { await page.keyboard.press('Escape').catch(() => {}); }
-    }
-    throw new Error('could not open Analytics from the nav');
-  }
   // The table is in, with names (DagiFilter's config loaded).
   const named = (page) => page.waitForFunction(() => {
     const th = document.querySelector('.growth-an-area-row th');
@@ -160,7 +149,7 @@ async function step(name, fn) {
     await step('1280x800 ' + theme + ': cold start, clicks, regions by growth with names, a pick makes no request', async () => {
       const { ctx, page, errors, charts, areas } = await newCtx({ viewport: { width: 1280, height: 800 }, theme });
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
-      await openAnalyticsFromNav(page);
+      await openFromNav(page, 'analytics');
       await page.waitForSelector('.tab-btn[data-tab="growth"]', { timeout: 15000 });
       await page.evaluate(() => {
         const orig = window.api;

@@ -12,9 +12,11 @@
     var prefixParam = params.get('prefixes') || '';
 
     container.innerHTML =
-      '<div class="path-inspector-page">' +
-        '<h2>Path Inspector</h2>' +
-        '<p class="help-text">Enter comma or space-separated hex prefixes (1-3 bytes each, e.g. <code>2C,A1,F4</code> or <code>2C A1 F4</code>).</p>' +
+      '<div class="tools-landing path-inspector-page" style="max-width:900px">' +
+        '<div class="tools-header">' +
+          '<h2>Path Inspector</h2>' +
+          '<p class="help-text">Enter comma or space-separated hex prefixes (1-3 bytes each, e.g. <code>2C,A1,F4</code> or <code>2C A1 F4</code>).</p>' +
+        '</div>' +
         '<div class="path-inspector-input-row">' +
           '<input type="text" id="path-inspector-input" class="input" placeholder="2C,A1,F4 or 2C A1 F4" value="' + escapeAttr(prefixParam) + '">' +
           '<button id="path-inspector-submit" class="btn btn-primary">Inspect</button>' +

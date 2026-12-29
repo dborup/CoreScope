@@ -33,7 +33,8 @@
  * away, never only a title.
  *
  * #1834: the Badges page (badges-page.js) also reads KINDS, NAMES, short,
- * rule, whyEl, kindIcon, state, rules and retry.
+ * rule, whyEl, kindIcon, state, rules and retry; #1844 also icon (a
+ * sprite glyph, for its area line's remove button).
  *
  * The pure functions (index, label, sentence, href, compact, period) are
  * exported for test-node-badges.js, which runs this file in
@@ -111,7 +112,7 @@
           ' (' + num(b.packets) + ' packets crossed ' + period(b.hours) + ').';
         var also = Array.isArray(b.also) ? b.also : [];
         if (also.length) {
-          s += ' Also the busiest between ' + also.map(function (p) {
+          s += ' Also carries the most traffic between ' + also.map(function (p) {
             return nameOf(p.area) + ' and ' + nameOf(p.other) + ' (' + pct(p.share) + ')';
           }).join(', ') + '.';
         }
@@ -415,7 +416,7 @@
   root.NodeBadges = {
     API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS, KINDS: KINDS, NAMES: NAMES,
     index: index, label: label, sentence: sentence, short: short, href: href, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
-    listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, load: load, retry: retry, state: state, rules: rules,
+    listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, icon: icon, load: load, retry: retry, state: state, rules: rules,
     peek: peek, fill: fill, reset: reset, setClock: setClock
   };
 })(typeof window !== 'undefined' ? window : this);

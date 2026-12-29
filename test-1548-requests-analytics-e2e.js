@@ -12,6 +12,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
+const { openFromNav } = require('./tests/e2e-nav');
 const path = require('node:path');
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 assert(['localhost', '127.0.0.1', '[::1]'].includes(new URL(BASE).hostname), 'local server required');
@@ -92,11 +93,9 @@ const flat = s => s.replace(/\s+/g, ' ');
     if (await page.locator('[data-bottom-nav-tab="more"]').isVisible()) {
       await tap(page, '[data-bottom-nav-tab="more"]');
       await tap(page, '[data-bottom-nav-more-route="analytics"]');
-    } else if (await page.locator('.nav-links a[data-route="analytics"]').first().isVisible()) {
-      await tap(page, '.nav-links a[data-route="analytics"]');
     } else {
-      await tap(page, '#navMoreBtn');
-      await tap(page, '#navMoreMenu a[href="#/analytics"]');
+      // The strip or More: the bar can move the link when the stats land (#1861).
+      await openFromNav(page, 'analytics');
     }
     await tap(page, '#analyticsTabs [data-tab="requests"]');
     await page.waitForSelector('.req-an-table');

@@ -316,9 +316,9 @@ func TestWireCacheSharesResultsAndFailures(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				_, err := cache.get(context.Background(), wireTestTime, func(context.Context, time.Time) ([]wireFact, error) {
+				_, err := cache.get(context.Background(), wireTestTime, func(context.Context, time.Time) (wireSnapshot, error) {
 					builds.Add(1)
-					return nil, buildErr
+					return wireSnapshot{}, buildErr
 				})
 				if err != buildErr {
 					t.Errorf("got %v, want %v", err, buildErr)

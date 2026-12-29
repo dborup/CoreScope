@@ -476,6 +476,74 @@ func TestMeshguideConfigPathResolves(t *testing.T) {
 	}
 }
 
+// #1849: what the comment in config.example.json and the guide say about a
+// relative meshguideChatsPath. It is joined to the directory where the
+// server found config.json: the -config-dir directory, or its data/
+// subdirectory when the config is there. A symlinked config.json is not
+// followed, so in the Docker image (/app/config.json is a link to
+// /app/data/config.json, the server runs with -config-dir /app) a relative
+// path is read under /app, not next to the config in the data volume.
+func TestMeshguideConfigPathRelativeToFoundConfig(t *testing.T) {
+	write := func(t *testing.T, p string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(`{"meshguideChatsPath":"chats.json"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func(t *testing.T, dir string) string {
+		t.Helper()
+		cfg, err := LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.MeshguideChatsFile()
+	}
+
+	t.Run("config in data/", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "data", "config.json"))
+		if got, want := load(t, dir), filepath.Join(dir, "data", "chats.json"); got != want {
+			t.Fatalf("got %q want %q", got, want)
+		}
+	})
+
+	t.Run("symlinked config: the link's directory, not the target's", func(t *testing.T) {
+		app := t.TempDir()
+		write(t, filepath.Join(app, "data", "config.json"))
+		if err := os.Symlink(filepath.Join(app, "data", "config.json"), filepath.Join(app, "config.json")); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+		if got, want := load(t, app), filepath.Join(app, "chats.json"); got != want {
+			t.Fatalf("got %q want %q (not %q)", got, want, filepath.Join(app, "data", "chats.json"))
+		}
+	})
+
+	t.Run("default -config-dir .: the working directory", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "config.json"))
+		t.Chdir(dir)
+		got := load(t, ".")
+		if got != "chats.json" {
+			t.Fatalf("got %q want the relative %q", got, "chats.json")
+		}
+		// The process opens it against the working directory, which is
+		// config.json's. t.TempDir can sit behind a symlink (macOS /var),
+		// so compare real paths.
+		abs, err := filepath.Abs(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotDir, _ := filepath.EvalSymlinks(filepath.Dir(abs))
+		wantDir, _ := filepath.EvalSymlinks(dir)
+		if gotDir != wantDir {
+			t.Fatalf("opened in %q, want next to config.json in %q", gotDir, wantDir)
+		}
+	})
+}
+
 // A modification time in the future (clock skew, a touch) is read, not
 // waited for forever.
 func TestMeshguideFutureMtimeLoads(t *testing.T) {

@@ -22,7 +22,7 @@
  *   5. With the server's real client config (share.areas on), the DAGI
  *      control's Share button on #/map?postnr=7620 copies /p?postnr=7620
  *      at 1440x900, and at 375x560 touch (no navigator.share) too, with
- *      the one "Share a link to this area" tooltip.
+ *      the one "Share a link to this area on the map" tooltip.
  *   6. An unknown postnummer is the plain document with 404 and no card.
  *   7. No console errors.
  *
@@ -47,7 +47,7 @@ const { requiredFile, stop, startServer, meta, crawl } = require('./tests/e2e-ar
 const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const SHOTS = process.env.SCREENSHOT_DIR || '';
-const LABEL = 'Share a link to this area';
+const LABEL = 'Share a link to this area on the map';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {

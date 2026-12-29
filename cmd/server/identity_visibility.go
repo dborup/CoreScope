@@ -71,6 +71,28 @@ func hiddenNamesSQL(n int, withInactive bool) string {
 	SELECT o.id, o.name, '' FROM observers o WHERE ` + match("o.name") + ` AND lower(o.id) IN (SELECT value FROM json_each(?1))`
 }
 
+// hiddenNamesPrefixFirstSQL is the same rule for a large set of candidates.
+// Reading names in a scan before testing membership avoids two indexed
+// lookups for each quiet candidate. Unary + keeps the membership condition
+// from driving an index lookup without changing the text key. The key set
+// bounds returned rows; the caller's context bounds the scans' lifetime.
+func hiddenNamesPrefixFirstSQL(n int, withInactive bool) string {
+	match := func(col string) string { return hiddenPrefixMatchSQL(col, n, 2) }
+	q := `WITH keys(key) AS (SELECT value FROM json_each(?1))
+	SELECT n.public_key, n.name, '' FROM nodes n
+	WHERE ` + match("n.name") + ` AND +n.public_key IN (SELECT key FROM keys)`
+	if withInactive {
+		q += `
+	UNION ALL
+	SELECT i.public_key, '', i.name FROM inactive_nodes i
+	WHERE ` + match("i.name") + ` AND +i.public_key IN (SELECT key FROM keys)
+	AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.public_key = i.public_key AND COALESCE(n.name, '') != '')`
+	}
+	return q + `
+	UNION ALL
+	SELECT o.id, o.name, '' FROM observers o WHERE ` + match("o.name") + ` AND lower(o.id) IN (SELECT key FROM keys)`
+}
+
 // hiddenPrefixMatchSQL is the byte-wise prefix test of col against the n
 // hidden-name prefixes bound as ?first..?first+n-1: exactly strings.HasPrefix
 // as IsNameHidden applies it; a NULL name never matches.
@@ -120,6 +142,10 @@ func (s *Server) hiddenIdentityNames(ctx context.Context, pubkeys []string) (map
 // exists (Route Patterns, #410) use it, so the work a request does does not
 // tell a hidden identity apart from one that matches nothing.
 func (s *Server) lookupHiddenIdentityNames(ctx context.Context, pubkeys []string) (map[string][]string, error) {
+	return s.lookupHiddenIdentityNamesWith(ctx, pubkeys, hiddenNamesSQL)
+}
+
+func (s *Server) lookupHiddenIdentityNamesWith(ctx context.Context, pubkeys []string, nameQuery func(int, bool) string) (map[string][]string, error) {
 	prefixes := s.cfg.EnforcedHiddenNamePrefixes()
 	if len(prefixes) == 0 {
 		return nil, nil
@@ -152,7 +178,7 @@ func (s *Server) lookupHiddenIdentityNames(ctx context.Context, pubkeys []string
 	if s.db.identityNamesQueryHook != nil {
 		s.db.identityNamesQueryHook(keys)
 	}
-	rows, err := s.db.conn.QueryContext(ctx, hiddenNamesSQL(len(prefixes), hasInactive), args...)
+	rows, err := s.db.conn.QueryContext(ctx, nameQuery(len(prefixes), hasInactive), args...)
 	if err != nil {
 		return nil, fmt.Errorf("identity names: %w", err)
 	}

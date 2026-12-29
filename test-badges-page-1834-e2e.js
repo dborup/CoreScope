@@ -30,7 +30,8 @@
  *      filtered by it;
  *   5. nothing to show, badges off (404) and a failed request with Try
  *      again (two requests in all, then the cards); no page error;
- *   6. the area page (Analytics › Areas (DAGI)) links to the area's badges.
+ *   6. the area page (Analytics › Areas (DAGI)) links to the area's badges
+ *      (#1844: area=kommune:0630, test-badges-area-1844-e2e.js has the rest).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-badges-page-1834-e2e.js
  * Screenshots go to $SHOT_DIR when set.
@@ -200,8 +201,8 @@ async function step(name, fn) {
           // The header: the heading's focus frame (2 px at 2 px) clears the
           // intro, and the block has room below it.
           const head = await page.evaluate(() => {
-            const h = document.querySelector('.badges-header h2').getBoundingClientRect();
-            const p = document.querySelector('.badges-header .help-text').getBoundingClientRect();
+            const h = document.querySelector('.tools-header h2').getBoundingClientRect();
+            const p = document.querySelector('.tools-header .help-text').getBoundingClientRect();
             const c = document.querySelector('.badges-controls').getBoundingClientRect();
             return { underHeading: p.top - h.bottom, underHeader: c.top - p.bottom };
           });
@@ -227,7 +228,7 @@ async function step(name, fn) {
           await tap('.badges-card[data-pubkey="' + A + '"] .badges-why > summary');
           await page.waitForFunction((k) => document.querySelector('.badges-card[data-pubkey="' + k + '"] .badges-why').open, A, { timeout: 3000 });
           const whyA = await cardA.locator('.node-badge-why').allTextContents();
-          assert.match(whyA[0], /^Carries 85% of the traffic heard between Region Syddanmark and Region Midtjylland \(912 packets crossed in the last 7 days\)\. Also the busiest between Landsdel Sydjylland and Landsdel Østjylland \(40%\)\.$/);
+          assert.match(whyA[0], /^Carries 85% of the traffic heard between Region Syddanmark and Region Midtjylland \(912 packets crossed in the last 7 days\)\. Also carries the most traffic between Landsdel Sydjylland and Landsdel Østjylland \(40%\)\.$/);
           assert.match(whyA[1], /^Other repeaters passed on 3,838 packets from this one in the last 24 hours\./);
           assert.strictEqual(await cardA.locator('a.node-badge-area').first().getAttribute('href'), '#/analytics?tab=dagi-areas&dkregion=1083');
           assert.deepStrictEqual(await smallTargets(page), [], '44 px targets in the open fold');
@@ -387,9 +388,11 @@ async function step(name, fn) {
       await page.waitForSelector('.analytics-dagi-badges-link', { timeout: 20000 });
       assert.strictEqual(await page.locator('.analytics-dagi-badges-link').textContent(), 'Badges in this area →');
       await tap('.analytics-dagi-badges-link');
-      await page.waitForFunction(() => location.hash === '#/tools/badges?q=Vejle', null, { timeout: 5000 });
+      // #1844: exactly the area, by its layer param and code (not a search).
+      await page.waitForFunction(() => location.hash === '#/tools/badges?area=kommune:0630', null, { timeout: 5000 });
       await page.waitForSelector('.badges-card:not([hidden])', { timeout: 15000 });
-      assert.strictEqual(await page.inputValue('#badges-search'), 'Vejle');
+      assert.strictEqual(await page.inputValue('#badges-search'), '');
+      assert.strictEqual(await page.locator('.badges-area-text').textContent(), 'Area: Vejle');
       assert.deepStrictEqual(await shownKeys(page), ORDER.filter((k) => [A, D].includes(k)));
       assert.deepStrictEqual(errors, []);
     } finally { await ctx.close(); }

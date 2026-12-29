@@ -62,11 +62,33 @@
 .wire-option, .wire-button { cursor: pointer; }
 .wire-option input { margin: 0; accent-color: var(--wire-green); }
 .wire-option:focus-within, .wire-page :focus-visible { outline: 2px solid var(--wire-green); outline-offset: -2px; }
+/* The router focuses the heading (and a failure focuses the status) for
+   screen readers: they are not controls, so no visible frame. */
+.wire-page [tabindex="-1"]:focus { outline: none; }
+
+/* The filter panel is part of the row on the desktop (as before part B's
+   phone panel); Pause and Wall display keep their place before Announce. */
+.wire-filter-panel { display: contents; }
+.wire-filters-toggle { display: none; }
+.wire-controls .wire-pause, .wire-controls .wire-wall-open { order: 1; }
+.wire-controls .wire-announce { order: 2; }
 .wire-select-option { flex-direction: row-reverse; border: 0; padding: 0; max-width: 100%; background: transparent; }
 .wire-select { min-width: 0; }
+/* Desktop: part B's Lifted box and Wall display still fit the one row of
+   part A at 1280 px with DAGI on (#1806 N1): a little less space between
+   and inside the controls, and a list no wider than 9rem (the longest
+   kommune names are cut in the closed list only). */
+@media (min-width: 641px) {
+  .wire-controls, .wire-kinds { column-gap: 0.5rem; }
+  .wire-controls :is(.wire-option, .wire-button, .wire-select) { padding-inline: 0.5rem; }
+  .wire-controls .wire-option { gap: 0.25rem; }
+  .wire-controls .wire-select-option { padding: 0; }
+  .wire-select { max-width: 9rem; }
+}
 .wire-button[aria-pressed="true"] { color: var(--wire-big); }
 .wire-status, .wire-truncated, .wire-credit { color: var(--wire-muted); margin: 0; }
 .wire-credit:empty, .wire-status:empty { display: none; }
+.wire-scroll .wire-credit { display: block; padding: 0.5rem 0.25rem; border-top: 1px solid var(--wire-border); }
 .wire-page [hidden], [data-wire-card][hidden] { display: none; }
 
 .wire-scroll {
@@ -100,6 +122,47 @@
 .wire-line:hover, .wire-line:focus-visible { background: var(--wire-control); }
 .wire-line:hover .wire-message, .wire-line:focus-visible .wire-message { text-decoration: underline; }
 
+/* #1806 part B: the status line that always moves, beside the title. */
+.wire-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+}
+.wire-pulse {
+  margin: 0;
+  color: var(--wire-green);
+  font: 0.875rem/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.wire-pulse-short { display: none; }
+
+/* Wall display: the whole viewport (also without the Fullscreen API),
+   larger text, and an exit that stays in view. */
+.wire-page.wire-wall {
+  position: fixed;
+  inset: 0;
+  /* Above the navigation, below modals, tooltips and toasts. */
+  z-index: var(--z-modal-backdrop);
+  max-width: none;
+  height: auto;
+  font-size: 1.375rem;
+}
+@media (min-width: 900px) { .wire-page.wire-wall { font-size: 1.75rem; } }
+@media (min-width: 1600px) { .wire-page.wire-wall { font-size: 2.25rem; } }
+.wire-page.wire-wall:fullscreen { width: 100%; height: 100%; }
+.wire-wall .wire-controls { display: none; }
+.wire-wall .wire-pulse { font-size: 0.875em; }
+.wire-wall .wire-line { grid-template-columns: max-content 8em minmax(0, 1fr); min-height: 2.5em; }
+.wire-exit {
+  position: fixed;
+  top: max(0.5rem, env(safe-area-inset-top));
+  right: max(0.5rem, env(safe-area-inset-right));
+  z-index: 1;
+  font-size: 1rem;
+}
+.wire-wall .wire-head { padding-right: 12rem; }
+
 @media (max-width: 600px) {
   .wire-page { gap: 0.375rem; padding-block: 0.375rem; }
   .wire-controls, .wire-kinds { gap: 0.25rem; }
@@ -109,6 +172,28 @@
   .wire-select-option span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .wire-line { grid-template-columns: max-content minmax(0, 1fr); }
   .wire-message { grid-column: 1 / -1; }
+  .wire-wall .wire-line { grid-template-columns: max-content minmax(0, 1fr); }
+  .wire-wall .wire-head { padding-right: 0; margin-top: 3rem; }
+  .wire-head { column-gap: 0.5rem; }
+  .wire-pulse { font-size: 0.75rem; }
+  .wire-pulse-long { display: none; }
+  .wire-pulse-short { display: inline; }
+}
+
+/* Phone: one Filters button and Pause on a row; the panel opens below. */
+@media (max-width: 640px) {
+  .wire-controls .wire-filters-toggle { display: inline-flex; }
+  .wire-filter-panel { display: none; }
+  .wire-filter-panel.wire-open {
+    order: 2;
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  /* A wall screen is not a phone; a wall=1 link still opens it. */
+  .wire-controls .wire-wall-open { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

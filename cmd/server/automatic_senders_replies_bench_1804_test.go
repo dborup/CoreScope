@@ -120,9 +120,13 @@ func BenchmarkReplyBotsObserve1804(b *testing.B) {
 
 // The plan's bound: 0 allocations per message in steady state.
 // AllocsPerRun counts the whole process, so goroutines that earlier tests
-// left running add a few per replayed week (0.0003 per message seen in CI).
-// The bound leaves room for those; an allocation per message, or per
-// hundredth message, still fails.
+// left running add a few per replayed week (0.0003 per message, about 5 per
+// week, seen in CI). The absolute bound of 32 per replayed week (#1852)
+// leaves room for those and does not grow with the size of the synthetic
+// week: an allocation per message, per hundredth message or per 500th
+// message (33 a week) fails.
+const rbMaxAllocsPerWeek = 32
+
 func TestReplyBotsObserveNoAllocs1804(t *testing.T) {
 	fxs := rbSynthWeek(1)
 	tr := rbTrackerOn()
@@ -133,8 +137,8 @@ func TestReplyBotsObserveNoAllocs1804(t *testing.T) {
 	allocs := testing.AllocsPerRun(3, func() { rbFeedWeek(tr, fxs, week) })
 	per := allocs / float64(len(fxs))
 	t.Logf("%.0f allocations per replayed week of %d messages (%.4f per message), %d senders tracked", allocs, len(fxs), per, len(tr.senders))
-	if per >= 0.01 {
-		t.Fatalf("%.4f allocations per message in steady state, want 0 (below 0.01)", per)
+	if allocs > rbMaxAllocsPerWeek {
+		t.Fatalf("%.0f allocations per replayed week of %d messages (%.4f per message) in steady state, want 0 (at most %d)", allocs, len(fxs), per, rbMaxAllocsPerWeek)
 	}
 	if got := len(rbListedOf(tr)); got < 6 {
 		t.Fatalf("the synthetic answering senders must be listed, got %d", got)

@@ -315,9 +315,9 @@ All filters are optional and each may appear once.
 | Parameter | Values | Default |
 |---|---|---|
 | `window` | `24h` or `7d` | `24h` |
-| `kinds` | Comma-separated selection of `new`, `back`, `role` | All three |
+| `kinds` | Comma-separated selection of `new`, `back`, `role`, `lifted` | All four |
 | `kommune` | Four-digit municipality code known to DAGI. Requires DAGI when Wire is on. | All areas |
-| `big` | `1` for returns after at least 30 full days away, `0` for all | `0` |
+| `big` | `1` for returns after at least 30 full days away and LIFTED, `0` for all | `0` |
 
 ### Response `200`
 
@@ -333,6 +333,22 @@ digits), `role` (`repeater`, `room` or `sensor`) and optional `name`.
 A return may include `awayDays` (whole days) when the previous last-seen time
 is known. Role changes must remain current for 30 minutes. Consecutive
 returns less than 24 hours apart form one episode.
+
+A `lifted` event is an opening of the Propagation tab (`openings` of
+`/api/analytics/propagation`, with its hidden and persistent rules) in which
+two full UTC hours in a row are lifted. `at` is the end of the second such
+hour, `since` the opening's first hour, `links` its distinct long links, and
+`big` is always true.
+It has no node or `kommune` fields and is left out when `kommune` is set.
+One opening gives one line (a stable `id` from its first hour), and at most
+one line is given in 24 hours. While the server's Propagation history is
+still loading, no `lifted` event is sent and the answer carries
+`liftedPending: true` (only when `kinds` includes `lifted` and no `kommune`
+is set); a client keeps the LIFTED lines it already shows until the flag is
+gone.
+LIFTED follows the Propagation tab's present judgement, so an opening can
+later leave the list when its links turn out to be heard every day
+(persistent).
 
 After filtering, six or more events of one kind in the same area and UTC
 quarter-hour form one line with `count` and no node fields. Unknown areas
@@ -833,7 +849,7 @@ with full keys was about 290 KB gzipped on the same set.
 
 Node detail page data.
 
-A visible repeater can include `node.area_relay_24h` when DAGI and node badges are enabled and both passes are available. `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
+A visible repeater can include `node.area_relay_24h` when DAGI is enabled and both passes are available, also with node badges off (#1852). `relayed` counts resolved relays including adverts. `passedOn` counts eligible flood transmissions with a following hop, excluding one-byte paths. These are the Areas counts before the top-five cutoff, including zero. Both numbers come from the same 24-hour traffic walk, so `passedOn` cannot exceed `relayed`. The existing `relay_count_24h` excludes adverts.
 
 ### Path Parameters
 
@@ -4042,10 +4058,63 @@ other repeaters passed on in the last 24 hours. Both use the same Areas
   as soon as the startup load (including the hot-startup background fill)
   has ended; until then the list is pending. The pass ranks only
   repeaters visible at its own time: a blacklist or hidden-prefix change is
-  answered by a new pass.
+  answered by a new pass. Network Digest also removes newly hidden or
+  blacklisted repeaters at read time; it does not fill the vacated places
+  until the next pass.
 - The network-wide **Busiest Repeaters** table in Analytics › Repeater
   Metrics uses `relay_count_24h` on `/api/nodes`. That count covers
   non-advert packets relayed, including those with no following hop.
+
+## Network Digest share links
+
+Off unless `share.digest.enabled` is `true` in `config.json` (default
+`false`), as the other share cards. With it off, `/p?digest=…` serves the
+site's own preview with HTTP 200 (a browser still moves on to the Digest)
+and the image route answers 404; `/api/config/client` then has no
+`share.digest`.
+
+`GET /p?digest=kommune:0751`, `GET /p?digest=landsdel:<code>` and
+`GET /p?digest=region:<code>` describe the selected DAGI area.
+`GET /p?digest=dk` is the unscoped **Whole network** digest, not a geographical
+Denmark-only filter: the page's ordinary rules for foreign and unpositioned
+nodes still apply. A browser opening any of them moves on to
+`#/tools/network-digest?areaMode=link[&<param>=<code>]`: the page shows the
+link's area (none for `dk`), on reload too, and neither applies nor
+overwrites the recipient's saved DAGI area, which applies again once they
+leave the Digest. An area the recipient picks on the page is saved as
+usual. The card and the destination use the latest rolling
+seven days and all origins; no other Digest filters travel with the link.
+The quiet section is omitted when the server does not have a node snapshot
+or when more than 4,096 quiet candidates would require visibility checks;
+omission does not mean that no repeaters went quiet.
+The leader line uses the page's words: "Most passed on: <name>" (or
+"Repeaters by packets passed on" while `map.dhm.profile.card.names` is
+false), ranked by packets passed on in the last 24 hours.
+The preview displays its creation date in UTC. Unknown or invalid scopes use
+the general site preview (HTTP 200).
+
+`GET /api/analytics/network-digest/card.png?digest=<scope>&v=<version>`
+returns a 1200×630 PNG. `v` changes when the card changes but cannot retrieve
+historical data. Both preview HTML and PNG are HTTP no-store; third-party
+chat previews may keep an older copy. The PNG sends `X-CoreScope-Card: hit`,
+`miss` or `refused`. Malformed or unknown scopes yield 404 on the image
+route. The card follows the other share cards' theme and
+`map.dhm.profile.card.names` setting.
+
+Cost and freshness. The server keeps one entry per scope (at most 128): the
+scope's digest and its newest image (images at most 96 KiB each, 6 MiB
+together, ten minutes). A digest under 60 seconds old is reused, after
+removing every counted or shown identity that has been hidden since it was
+built (blacklist, or a hidden name prefix on its current name in the node
+list or `inactive_nodes`); a node that became visible waits for the next
+build. Any preview or image request that has to build a digest, and any
+image request that has to draw a card, is charged once to the per-client
+budget `map.dhm.profile.rateLimitPerMin`; a spent budget is 429 with
+`Retry-After` (the preview then carries the site's own page). Building and
+drawing use at most half of the render slots the share cards share (at
+least one), so on a server with two or more slots the other cards always
+keep one; when the digest's slots are taken the answer is 503 with
+`Retry-After` and the charge is refunded.
 
 ---
 

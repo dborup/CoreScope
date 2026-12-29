@@ -38,8 +38,10 @@
 
     container.innerHTML =
       '<div class="tools-landing" style="max-width:1100px">' +
-        '<h2>Observer Neighbors</h2>' +
-        '<p class="help-text">Every observer\'s firmware-reported direct (zero-hop) neighbors, network-wide. Ground truth from each observer\'s own /neighbors report -- distinct from the packet-path-inferred neighbor graph. Click a column header to sort.</p>' +
+        '<div class="tools-header">' +
+          '<h2>Observer Neighbors</h2>' +
+          '<p class="help-text">Every observer\'s firmware-reported direct (zero-hop) neighbors, network-wide. Ground truth from each observer\'s own /neighbors report -- distinct from the packet-path-inferred neighbor graph. Click a column header to sort.</p>' +
+        '</div>' +
         '<div id="obs-nb-unknown-scopes-wrap"></div>' +
         '<details id="obs-nb-scope-admin" class="analytics-card" style="margin:12px 0"><summary>Admin: review region scopes</summary>' +
         '<p class="text-muted">Approval enables future scope matching; it does not rewrite historical packets. config.json and hashRegionsPath remain the baseline.</p>' +

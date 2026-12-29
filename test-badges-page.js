@@ -129,17 +129,17 @@ t('search: the name and every area name, case-insensitive, æ ø å', () => {
 });
 
 t('the address: parse and build, unknown kinds dropped, text encoded', () => {
-  assert.deepStrictEqual(Object.assign({}, P.parse('#/tools/badges')), { kind: 'all', q: '' });
-  assert.deepStrictEqual(Object.assign({}, P.parse('#/tools/badges?kind=busiest&q=Vejle')), { kind: 'busiest', q: 'Vejle' });
-  assert.deepStrictEqual(Object.assign({}, P.parse('#/tools/badges?kind=evil&q=%C3%86r%C3%B8')), { kind: 'all', q: 'Ærø' });
-  assert.deepStrictEqual(Object.assign({}, P.parse('#/tools/badges?q=a+b')), { kind: 'all', q: 'a b' });
-  assert.strictEqual(P.hashFor({ kind: 'all', q: '' }), '#/tools/badges');
+  assert.deepStrictEqual(Object.assign({}, P.parse('#/tools/badges')), { kind: 'all', q: '', area: null });
+  assert.deepStrictEqual(Object.assign({}, P.parse('#/tools/badges?kind=busiest&q=Vejle')), { kind: 'busiest', q: 'Vejle', area: null });
+  assert.deepStrictEqual(Object.assign({}, P.parse('#/tools/badges?kind=evil&q=%C3%86r%C3%B8')), { kind: 'all', q: 'Ærø', area: null });
+  assert.deepStrictEqual(Object.assign({}, P.parse('#/tools/badges?q=a+b')), { kind: 'all', q: 'a b', area: null });
+  assert.strictEqual(P.hashFor({ kind: 'all', q: '', area: null }), '#/tools/badges');
   assert.strictEqual(P.hashFor({ kind: 'hub', q: '' }), '#/tools/badges?kind=hub');
-  assert.strictEqual(P.hashFor({ kind: 'all', q: 'Ærø' }), '#/tools/badges?q=%C3%86r%C3%B8');
+  assert.strictEqual(P.hashFor({ kind: 'all', q: 'Ærø', area: null }), '#/tools/badges?q=%C3%86r%C3%B8');
   assert.strictEqual(P.hashFor({ kind: 'depends', q: 'a&kind=x' }), '#/tools/badges?kind=depends&q=a%26kind%3Dx');
   ['all', 'links', 'hub', 'busiest', 'depends'].forEach((kind) => {
     ['', 'Vejle', 'Ærø Relay', 'a&b=c'].forEach((q) => {
-      assert.deepStrictEqual(Object.assign({}, P.parse(P.hashFor({ kind, q }))), { kind, q }, kind + ' ' + q);
+      assert.deepStrictEqual(Object.assign({}, P.parse(P.hashFor({ kind, q }))), { kind, q, area: null }, kind + ' ' + q);
     });
   });
 });
@@ -181,7 +181,7 @@ t('a card: the name as text without direction marks (#1751), a link to the node 
   assert.strictEqual(why.children[0].tagName, 'SUMMARY');
   assert.strictEqual(why.children[0].textContent, 'Why?');
   assert.deepStrictEqual(why.find('node-badge-why').map((e) => e.textContent), card.badges.map((b) => W2.NodeBadges.sentence(b)), 'the existing sentences');
-  assert.match(why.find('node-badge-why')[0].textContent, /Also the busiest between Landsdel Sydjylland and Landsdel Østjylland \(40%\)/, 'the also pairs on the same card');
+  assert.match(why.find('node-badge-why')[0].textContent, /Also carries the most traffic between Landsdel Sydjylland and Landsdel Østjylland \(40%\)/, 'the also pairs on the same card');
 });
 
 t('a depends row: the kind name in bold, its number below (no line twice)', () => {
@@ -190,6 +190,120 @@ t('a depends row: the kind name in bold, its number below (no line twice)', () =
   const li = P.cardEl(makeDoc(), card);
   assert.strictEqual(li.find('badges-row-label')[0].textContent, 'Depend on it');
   assert.strictEqual(li.find('badges-row-num')[0].textContent, '4 repeaters depend on it');
+});
+
+
+/* ── #1844: the exact area, area=<param>:<code> ─────────────────────── */
+
+console.log('── badges-page.js: the exact area (#1844) ──');
+
+t('#1844: the address: area=<param>:<code>, parsed strictly, codes as strings', () => {
+  const st = (h) => Object.assign({}, P.parse(h), { area: P.parse(h).area && Object.assign({}, P.parse(h).area) });
+  assert.deepStrictEqual(st('#/tools/badges?area=kommune:0630'), { kind: 'all', q: '', area: { param: 'kommune', code: '0630' } }, 'leading zero kept');
+  assert.deepStrictEqual(st('#/tools/badges?area=kommune%3A0630'), { kind: 'all', q: '', area: { param: 'kommune', code: '0630' } }, 'an encoded colon');
+  assert.deepStrictEqual(st('#/tools/badges?area=dkregion:1083&kind=hub&q=Ve'), { kind: 'hub', q: 'Ve', area: { param: 'dkregion', code: '1083' } });
+  assert.deepStrictEqual(st('#/tools/badges?q=Vejle&area=landsdel:218549'), { kind: 'all', q: 'Vejle', area: { param: 'landsdel', code: '218549' } });
+  // No area filter: an unknown param (also the DAGI filter's postnr and the
+  // layer name region), or a malformed code.
+  ['area=postnr:7100', 'area=region:1083', 'area=sogn:1', 'area=Kommune:0630', 'area=kommune', 'area=kommune:', 'area=:0630',
+    'area=kommune:06%2030', 'area=kommune:0630:1', 'area=kommune:%3Cb%3E', 'area=kommune:0630%26kind%3Dhub', 'area=', 'area=kommune:06a0', 'area=kommune:-630', 'area=kommune:' + '1'.repeat(11)].forEach((a) => {
+    assert.strictEqual(P.parse('#/tools/badges?' + a).area, null, a);
+  });
+  assert.strictEqual(P.parse('#/tools/badges').area, null);
+  assert.strictEqual(P.parse('#/tools/badges?q=Vejle').q, 'Vejle', 'an old q= link keeps working');
+});
+
+t('#1844: the address is built with the area first; no area, no area=; a dropped area stays out', () => {
+  assert.strictEqual(P.hashFor({ kind: 'all', q: '', area: { param: 'kommune', code: '0630' } }), '#/tools/badges?area=kommune:0630');
+  assert.strictEqual(P.hashFor({ kind: 'hub', q: 'a b', area: { param: 'dkregion', code: '1083' } }), '#/tools/badges?area=dkregion:1083&kind=hub&q=a%20b');
+  assert.strictEqual(P.hashFor({ kind: 'all', q: '', area: null }), '#/tools/badges');
+  assert.strictEqual(P.hashFor(P.parse('#/tools/badges?area=postnr:7100&q=x')), '#/tools/badges?q=x', 'an unknown param leaves at the next write');
+  assert.strictEqual(P.hashFor(P.parse('#/tools/badges?area=kommune:0630%3Cb%3E&kind=hub')), '#/tools/badges?kind=hub', 'a malformed code too');
+  [null, { param: 'kommune', code: '0630' }, { param: 'landsdel', code: '218549' }, { param: 'dkregion', code: '1081' }].forEach((area) => {
+    ['all', 'busiest'].forEach((kind) => ['', 'Vejle'].forEach((q) => {
+      const back = P.parse(P.hashFor({ kind, q, area }));
+      assert.deepStrictEqual([back.kind, back.q, back.area && Object.assign({}, back.area)], [kind, q, area], JSON.stringify({ kind, q, area }));
+    }));
+  });
+});
+
+const VEJLE_K = { param: 'kommune', code: '0630' };
+const AAB_K = { param: 'kommune', code: '0580' };
+
+t('#1844: a badge is in the area by layer and code: area, other (its layer from area) and both sides of every pair in also', () => {
+  const inA = (b, param, code) => P.inArea(b, { param, code });
+  assert.strictEqual(inA(busiest(VEJLE, 1), 'kommune', '0630'), true);
+  assert.strictEqual(inA(busiest(VEJLE, 1), 'kommune', '630'), false, 'a code is a string: no leading zero dropped');
+  assert.strictEqual(inA(busiest(VEJLE, 1), 'kommune', '0580'), false);
+  assert.strictEqual(inA(links, 'dkregion', '1083'), true, 'the near side');
+  assert.strictEqual(inA(links, 'dkregion', '1082'), true, 'other: code and name only, the layer of area beside it');
+  assert.strictEqual(inA(links, 'landsdel', '218549'), true, 'a pair in also, near side');
+  assert.strictEqual(inA(links, 'landsdel', '218550'), true, 'a pair in also, far side');
+  assert.strictEqual(inA(links, 'kommune', '1082'), false, 'other is a region: not the kommune with that code');
+  assert.strictEqual(inA(links, 'dkregion', '218550'), false, 'an also pair\'s other is a landsdel: not the region with that code');
+  assert.strictEqual(inA({ kind: 'hub', area: { layer: 'kommune', param: 'kommune', code: '0630', name: 'Region Vejle' } }, 'dkregion', '0630'), false, 'never by name');
+  assert.strictEqual(inA({ kind: 'hub' }, 'kommune', '0630'), false, 'no area');
+  assert.strictEqual(P.inArea(busiest(VEJLE, 1), null), true, 'no area: every badge');
+});
+
+t('#1844: the same code in two layers is not mixed up', () => {
+  const R = area('region', 'dkregion', '0630', 'Region Nul');
+  const K0630 = area('kommune', 'kommune', '0630', 'Vejle');
+  const L = { kind: 'links', area: area('region', 'dkregion', '1081', 'Region Nordjylland'), other: { code: '0630', name: 'Region Nul' }, share: 0.5, packets: 200 };
+  const m = B.index({ nodes: [
+    { pubkey: K('1'), badges: [hub(R)] },
+    { pubkey: K('2'), badges: [hub(K0630)] },
+    { pubkey: K('3'), badges: [L] },
+  ] });
+  const cs = P.merge(m, [{ public_key: K('1'), name: 'One' }, { public_key: K('2'), name: 'Two' }, { public_key: K('3'), name: 'Three' }]);
+  const names = (a) => [...P.filter(P.order(cs), 'all', '', a).map((c) => c.name)];
+  assert.deepStrictEqual(names({ param: 'kommune', code: '0630' }), ['Two']);
+  assert.deepStrictEqual(names({ param: 'dkregion', code: '0630' }), ['One', 'Three']);
+  assert.strictEqual(P.areaName(cs, { param: 'kommune', code: '0630' }), 'Vejle');
+  assert.strictEqual(P.areaName(cs, { param: 'dkregion', code: '0630' }), 'Region Nul');
+});
+
+// A repeater that is a main hub in Aabenraa and a key relay in Vejle, one
+// that is the main hub in Vejle, and one with a links badge only.
+const ans2 = { nodes: [
+  { pubkey: K('1'), badges: [hub(AABENRAA), busiest(VEJLE, 400)] },
+  { pubkey: K('2'), badges: [hub(VEJLE), depends(VEJLE, 3)] },
+  { pubkey: K('3'), badges: [links] },
+  { pubkey: K('4'), badges: [depends(AABENRAA, 4)] },
+] };
+const cards2 = P.order(P.merge(B.index(ans2), [
+  { public_key: K('1'), name: 'Hub Elsewhere' }, { public_key: K('2'), name: 'Vejle Hub' }, { public_key: K('3'), name: 'Linker' }, { public_key: K('4'), name: 'Leaf' },
+]));
+
+t('#1844: with an area, only its badges decide with the kind: "Main hub" in Vejle is not a hub elsewhere', () => {
+  const names = (kind, a, q) => [...P.filter(cards2, kind, q || '', a).map((c) => c.name)];
+  assert.deepStrictEqual(names('hub', VEJLE_K), ['Vejle Hub'], 'not the hub of Aabenraa that is a key relay in Vejle');
+  assert.deepStrictEqual(names('busiest', VEJLE_K), ['Hub Elsewhere']);
+  assert.deepStrictEqual(names('all', VEJLE_K), ['Hub Elsewhere', 'Vejle Hub']);
+  assert.deepStrictEqual(names('depends', VEJLE_K), ['Vejle Hub']);
+  assert.deepStrictEqual(names('links', VEJLE_K), []);
+  assert.deepStrictEqual(names('hub', AAB_K), ['Hub Elsewhere']);
+  assert.deepStrictEqual(names('all', { param: 'dkregion', code: '1082' }), ['Linker'], 'a links badge by its far side');
+  assert.deepStrictEqual(names('all', VEJLE_K, 'hub'), ['Hub Elsewhere', 'Vejle Hub'], 'the search on top, on the whole card');
+  assert.deepStrictEqual(names('all', VEJLE_K, 'aabenraa'), ['Hub Elsewhere'], 'the search still finds any area name of the card');
+  assert.deepStrictEqual(names('all', null), ['Hub Elsewhere', 'Linker', 'Vejle Hub', 'Leaf'], 'no area: as before');
+  assert.deepStrictEqual(names('all', { param: 'kommune', code: '0101' }), [], 'an area without badges');
+});
+
+t('#1844: the counts follow the area (not the search)', () => {
+  const c = (a) => Object.assign({}, P.counts(cards2, a));
+  assert.deepStrictEqual(c(null), { all: 4, links: 1, hub: 2, busiest: 1, depends: 2 });
+  assert.deepStrictEqual(c(VEJLE_K), { all: 2, links: 0, hub: 1, busiest: 1, depends: 1 });
+  assert.deepStrictEqual(c(AAB_K), { all: 2, links: 0, hub: 1, busiest: 0, depends: 1 });
+  assert.deepStrictEqual(c({ param: 'kommune', code: '0101' }), { all: 0, links: 0, hub: 0, busiest: 0, depends: 0 });
+});
+
+t('#1844: the area\'s name comes from the badges (area, other, also); null when none holds one', () => {
+  assert.strictEqual(P.areaName(cards2, VEJLE_K), 'Vejle');
+  assert.strictEqual(P.areaName(cards2, { param: 'dkregion', code: '1082' }), 'Region Midtjylland', 'from other');
+  assert.strictEqual(P.areaName(cards2, { param: 'landsdel', code: '218550' }), 'Landsdel Østjylland', 'from an also pair');
+  assert.strictEqual(P.areaName(cards2, { param: 'kommune', code: '0101' }), null);
+  assert.strictEqual(P.areaName(cards2, null), null);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

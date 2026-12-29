@@ -952,10 +952,11 @@ type nodeAreaRelay struct {
 }
 
 // Only read a published pass. GetDagiAreaStats may force a rebuild, which
-// belongs on the area page, never on a node detail request.
+// belongs on the area page, never on a node detail request. The totals are
+// measurements, not badges: nodeBadges.enabled false keeps them (#1852).
 func (s *Server) nodeAreaRelay(pk, name string) (nodeAreaRelay, bool) {
 	rc := s.store.recomputer(&s.store.recompDagiAreas)
-	if rc == nil || !s.cfg.NodeBadgesEnabled() {
+	if rc == nil {
 		return nodeAreaRelay{}, false
 	}
 	st, _ := rc.Load().(*dagiAreaStats)

@@ -2395,6 +2395,17 @@ type propEdgeView struct {
 // takes no lock: the per-edge hour walk, the hidden check, the endpoint
 // lookups, sorting and formatting all read the snapshot and jd only.
 func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hidden *hiddenPredicate, w propWindow, links propLinkSelection) {
+	views, byHour := propBuildHours(resp, snap, jd, hidden, w)
+	resp.Openings = propOpenings(resp.Buckets, views, byHour)
+	propBuildLists(resp, snap, jd, w, links, views)
+}
+
+// propBuildHours fills the buckets of resp (packets, edges, hubEdges,
+// lifted) from a snapshot and returns the listed edges with their hours.
+// The hidden and persistent rules apply here, so every caller of it (the
+// tab, the Wire's LIFTED news, #1806) lifts the same hours. jd only marks
+// suspect edges; the hours do not depend on it.
+func propBuildHours(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hidden *hiddenPredicate, w propWindow) ([]propEdgeView, propHourList) {
 	resp.TrackedEdges = snap.tracked
 	resp.EvictedEdges = snap.evicted
 	resp.Judgement.TruncatedEdges = jd.stats.truncated
@@ -2462,8 +2473,12 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 	propFillHours(resp.Buckets, w.fromHour)
 	byHour := propHourEdges(resp.Buckets, views, w)
 	propHubCollapse(resp.Buckets, byHour, r)
-	resp.Openings = propOpenings(resp.Buckets, views, byHour)
+	return views, byHour
+}
 
+// propBuildLists fills the edge lists and the longest link of resp.
+func propBuildLists(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, w propWindow, links propLinkSelection, views []propEdgeView) {
+	r := snap.r
 	if len(links.nodes) > 0 {
 		views = slices.DeleteFunc(views, func(v propEdgeView) bool {
 			_, from := links.nodes[v.e.k.a]
