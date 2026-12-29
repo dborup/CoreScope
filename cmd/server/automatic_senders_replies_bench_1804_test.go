@@ -121,11 +121,12 @@ func BenchmarkReplyBotsObserve1804(b *testing.B) {
 // The plan's bound: 0 allocations per message in steady state.
 // AllocsPerRun counts the whole process, so goroutines that earlier tests
 // left running add a few per replayed week (0.0003 per message, about 5 per
-// week, seen in CI). The absolute bound of 32 per replayed week (#1852)
-// leaves room for those and does not grow with the size of the synthetic
-// week: an allocation per message, per hundredth message or per 500th
-// message (33 a week) fails.
-const rbMaxAllocsPerWeek = 32
+// week, seen in CI). The absolute bound of 31 per replayed week (#1852,
+// #1863) leaves room for those and does not grow with the size of the
+// synthetic week: an allocation per message, per hundredth message or per
+// 500th message (32 or 33 a week, by phase, of 16,400 messages) fails
+// (TestReplyBotsAllocBoundCatchesSparseAllocs1863).
+const rbMaxAllocsPerWeek = 31
 
 func TestReplyBotsObserveNoAllocs1804(t *testing.T) {
 	fxs := rbSynthWeek(1)
@@ -142,6 +143,27 @@ func TestReplyBotsObserveNoAllocs1804(t *testing.T) {
 	}
 	if got := len(rbListedOf(tr)); got < 6 {
 		t.Fatalf("the synthetic answering senders must be listed, got %d", got)
+	}
+}
+
+var rbAllocSink []byte
+
+// #1863: the claim of rbMaxAllocsPerWeek, measured. An allocation per
+// message, per hundredth or per 500th message of the synthetic week is
+// more than the bound, at the phase that allocates least.
+func TestReplyBotsAllocBoundCatchesSparseAllocs1863(t *testing.T) {
+	n := len(rbSynthWeek(1))
+	for _, every := range []int{1, 100, 500} {
+		allocs := testing.AllocsPerRun(3, func() {
+			for i := 0; i < n; i++ {
+				if i%every == every-1 {
+					rbAllocSink = make([]byte, 8)
+				}
+			}
+		})
+		if allocs <= rbMaxAllocsPerWeek {
+			t.Errorf("an allocation per %d. message of %d gives %.0f per week, which the bound of %d lets through", every, n, allocs, rbMaxAllocsPerWeek)
+		}
 	}
 }
 
