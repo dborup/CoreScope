@@ -41,6 +41,7 @@ async function setup(page, state) {
   });
   await page.route('**/api/wire?*', async route => {
     state.queries.push(new URL(route.request().url()).searchParams);
+    (state.sent = state.sent || new Set()).add(route.request());
     if (state.hold) await state.hold;
     if (state.badKommune && state.queries.at(-1).has('kommune')) return route.fulfill({ status: 400, json: {} });
     if (state.fail === 'network') return route.abort();
@@ -56,8 +57,11 @@ async function waitText(page, selector, text) {
 
 async function refresh(page, state) {
   const requests = state.queries.length;
+  // The answer to a request sent from here on: one still on its way (the
+  // load after a new window) must not end the wait (#1938).
+  const earlier = new Set(state.sent);
   await Promise.all([
-    page.waitForResponse(r => r.url().includes('/api/wire?')),
+    page.waitForResponse(r => r.url().includes('/api/wire?') && !earlier.has(r.request())),
     page.evaluate(() => dispatchEvent(new Event('corescope:ws-open'))),
   ]);
   assert.equal(state.queries.length, requests + 1);
@@ -159,7 +163,11 @@ async function desktop(browser) {
   await page.getByRole('button', { name: 'Try again' }).click();
   await waitText(page, '.wire-status', 'Nothing new in this window');
   assert.equal(await page.getByRole('link', { name: 'View 7 days' }).getAttribute('href'), '#/wire?window=7d');
-  await page.getByRole('link', { name: 'View 7 days' }).click();
+  // The window's own load is over before refresh() counts requests.
+  await Promise.all([
+    page.waitForResponse(r => r.url().includes('/api/wire?') && r.url().includes('window=7d')),
+    page.getByRole('link', { name: 'View 7 days' }).click(),
+  ]);
   await page.waitForFunction(() => document.querySelector('.wire-page select').value === '7d');
 
   state.truncated = true;
