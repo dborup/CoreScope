@@ -106,6 +106,13 @@
   var BUSIEST_NOTE = 'Only packets another repeater carried on count. Only routes that reached an observer are seen.';
   var BUSIEST_PENDING = 'Still counting: this list fills once the server has loaded its data.';
   var NO_BUSIEST = 'No repeater in this area had a packet passed on by another repeater in the last 24 h.';
+  // #1829 M2: a kommune's seen relay airtime (relayAirtime): a list in
+  // airtime order, no rank and no winner. The server sends every repeater
+  // from minPct up; the first AIRTIME_TOP show, "Show all N" the rest.
+  var AIRTIME_ID = 'dagiRelayAirtime';
+  var AIRTIME_TITLE = 'Seen relay airtime, at least';
+  var AIRTIME_NOTE = 'At least: only what reaches an observer is counted, so a repeater far from observers looks quiet.';
+  var AIRTIME_TOP = 10;
   var CMP_FAILED = 'Could not load the comparison. Try again in a moment.';
   var LIST_API = '/api/analytics/dagi-area/nodes';
   var LIST_FAILED = 'Could not load the list. Try again in a moment.';
@@ -492,6 +499,116 @@
     return box;
   }
 
+  /** #1829 M2: the mark of a repeater seen relaying by fewer than three
+   *  observers ('' from three on). */
+  function observerMark(n) {
+    n = Number(n);
+    return n === 1 ? 'mostly seen by one observer' : n === 2 ? 'seen by two observers' : '';
+  }
+
+  /** A share of 24 h as minutes per day (1 % is 14.4 minutes). */
+  function airtimeMinutesText(pct) { return fmtDec(Number(pct) * 14.4, 1) + ' min/day'; }
+
+  /** Seen airtime, a lower bound: the Busiest Repeaters format ("≥1.1%"). */
+  function seenPctText(pct) {
+    var B = window.BusiestRepeaters;
+    var a = B && B.airtime(Number(pct));
+    return a ? a.text : '≥' + fmtDec(pct, 1) + '%';
+  }
+
+  /** A repeater-observer's own figure: everything it transmits, over the
+   *  hours its counter covers (24 h, or since a restart). */
+  function reportedText(pct, hours) {
+    var oa = window.ObserverAirtime;
+    var shown = oa ? oa.format(Number(pct)) : fmtDec(pct, 1) + '%';
+    var h = Number(hours) >= 23.5 ? '24' : fmtDec(hours, 1);
+    return 'Reported by the node: ' + shown + ' of the last ' + h + ' h, all it sends, not only relaying';
+  }
+
+  /** #1829 M2: the "Seen relay airtime, at least" section from the
+   *  overview's relayAirtime; null without one (another layer, an older
+   *  server). state ({expanded}) is the area's: "Show all" sets it, and a
+   *  redraw of the same area draws it open again; state.toggle is the
+   *  button. Every row is drawn once; the toggle hides or shows those past
+   *  AIRTIME_TOP (no rebuild, no request). */
+  function buildRelayAirtime(doc, block, state) {
+    if (!block || !Array.isArray(block.repeaters)) return null;
+    state = state || { expanded: false };
+    var sec = make(doc, 'section', 'analytics-dagi-airtime');
+    sec.id = AIRTIME_ID;
+    sec.setAttribute('aria-labelledby', AIRTIME_ID + '-title');
+    var title = make(doc, 'h4', 'analytics-dagi-airtime-title', AIRTIME_TITLE);
+    title.id = AIRTIME_ID + '-title';
+    sec.appendChild(title);
+    var min = fmtDec(Number(block.minPct) > 0 ? block.minPct : 0.5, 1);
+    var hours = Number(block.windowHours) > 0 ? Number(block.windowHours) : 24;
+    sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-lead',
+      'The share of the last ' + hours + ' h each repeater spent relaying packets an observer heard, from ' + min + '% up.'));
+    sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-note', AIRTIME_NOTE));
+    var list = block.repeaters;
+    if (!list.length) {
+      sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-empty', 'No repeater here was seen using ' + min + '% or more of the last ' + hours + ' h relaying.'));
+      return sec;
+    }
+    var wrap = make(doc, 'div', 'analytics-dagi-airtime-wrap');
+    var table = make(doc, 'table', 'analytics-dagi-airtime-table');
+    var thead = make(doc, 'thead');
+    var hr = make(doc, 'tr');
+    ['Repeater', 'Seen airtime', 'Observers'].forEach(function (t) {
+      var th = make(doc, 'th', '', t);
+      th.setAttribute('scope', 'col');
+      hr.appendChild(th);
+    });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    var tbody = make(doc, 'tbody');
+    tbody.id = AIRTIME_ID + '-rows';
+    var rows = list.map(function (r) {
+      r = r || {};
+      var tr = make(doc, 'tr', 'analytics-dagi-airtime-row');
+      var name = make(doc, 'td');
+      var a = make(doc, 'a', 'analytics-dagi-airtime-name', r.name || String(r.publicKey || '').slice(0, 8));
+      a.href = '#/nodes/' + encodeURIComponent(String(r.publicKey || ''));
+      name.appendChild(a);
+      tr.appendChild(name);
+      var seen = make(doc, 'td', 'analytics-dagi-airtime-seen');
+      seen.appendChild(make(doc, 'span', 'analytics-dagi-airtime-pct', seenPctText(r.seenAirtimePct)));
+      seen.appendChild(make(doc, 'span', 'analytics-dagi-airtime-min', airtimeMinutesText(r.seenAirtimePct)));
+      if (r.reportedTxAirtimePct != null) seen.appendChild(make(doc, 'span', 'analytics-dagi-airtime-reported', reportedText(r.reportedTxAirtimePct, r.reportedHours)));
+      tr.appendChild(seen);
+      var obs = make(doc, 'td', 'analytics-dagi-airtime-observers');
+      obs.appendChild(make(doc, 'span', 'analytics-dagi-airtime-obs', fmtInt(r.observers)));
+      var mark = observerMark(r.observers);
+      if (mark) obs.appendChild(make(doc, 'span', 'analytics-dagi-airtime-mark', mark));
+      tr.appendChild(obs);
+      tbody.appendChild(tr);
+      return tr;
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    sec.appendChild(wrap);
+    var btn = null;
+    function apply() {
+      rows.forEach(function (tr, i) { tr.hidden = !state.expanded && i >= AIRTIME_TOP; });
+      if (!btn) return;
+      btn.textContent = state.expanded ? 'Show fewer' : 'Show all ' + fmtInt(list.length) + ' repeaters';
+      btn.setAttribute('aria-expanded', state.expanded ? 'true' : 'false');
+    }
+    if (list.length > AIRTIME_TOP) {
+      btn = make(doc, 'button', 'analytics-dagi-airtime-toggle');
+      btn.type = 'button';
+      btn.setAttribute('aria-controls', tbody.id);
+      btn.addEventListener('click', function () {
+        state.expanded = !state.expanded;
+        apply();
+      });
+      sec.appendChild(btn);
+    }
+    state.toggle = btn;
+    apply();
+    return sec;
+  }
+
   /** #1042 M3: the area's 7-day Network Digest (Tools), by the filter's
    *  param and code (a street-postcode group's key), so the digest opens
    *  on the same area; null without an entry. */
@@ -700,10 +817,16 @@
     sparks.appendChild(buildSpark(doc, 'Packets heard per hour', resp.heardPerHour || [], 'heard'));
     sparks.appendChild(buildSpark(doc, 'Packets relayed per hour', resp.relayedPerHour || [], 'relayed'));
     card.appendChild(sparks);
-    // #1230: the panel holds the busiest repeaters or a card's list.
+    // #1230: the panel holds the repeater lists or a card's list (#1829:
+    // the passed-on list and the seen relay airtime, one node, so a card
+    // list and its back button keep the airtime list as it was).
     var panel = make(doc, 'div', 'analytics-dagi-panel');
     panel.setAttribute('aria-live', 'polite');
-    panel.appendChild(buildBusiest(doc, resp.busiestRepeaters, resp.busiestPending === true));
+    var rankings = make(doc, 'div', 'analytics-dagi-rankings');
+    rankings.appendChild(buildBusiest(doc, resp.busiestRepeaters, resp.busiestPending === true));
+    var airtime = buildRelayAirtime(doc, resp.relayAirtime, parts && parts.airtime);
+    if (airtime) rankings.appendChild(airtime);
+    panel.appendChild(rankings);
     card.appendChild(panel);
     if (parts) parts.panel = panel;
     // #1037 M1: the power block (analytics-dagi-power.js), from the same
@@ -1556,6 +1679,8 @@
       container.appendChild(v.root);
     }
     var view = v;
+    // #1829: read now, before "Loading…" takes the old card (and the focus).
+    var airFocus = !!(view.airtime && view.airtime.toggle && doc.activeElement === view.airtime.toggle);
     var win = deps.win || (typeof window !== 'undefined' ? window : null);
     function current() { return my === _token && view === _view; }
     var setHash = deps.setHash || function (h) {
@@ -1693,10 +1818,18 @@
             if (!current()) return;
             if (_abort === ctrl) _abort = null;
             var frag = make(doc, 'div', 'analytics-dagi-result');
-            var parts = { buttons: {}, panel: null, grid: null };
+            // #1829: the airtime list's "Show all" (and the focus on it)
+            // survive a redraw of the same area; another area starts folded.
+            var areaKey = String(entry.layer) + ':' + String(entry.code);
+            var prevAir = view.airtime && view.airtime.key === areaKey ? view.airtime : null;
+            view.airtime = { key: areaKey, expanded: !!(prevAir && prevAir.expanded), toggle: null };
+            var parts = { buttons: {}, panel: null, grid: null, airtime: view.airtime };
             var card = buildOverview(doc, entry, resp, parts);
             frag.appendChild(card);
             show(frag);
+            if (airFocus && prevAir && view.airtime.toggle) {
+              try { view.airtime.toggle.focus({ preventScroll: true }); } catch (e) { /* old browser */ }
+            }
             // #1036 M1: the picked area's links to its neighbours (no card
             // for a postnummer).
             var Links = deps.links || window.AnalyticsDagiLinks;
@@ -1786,7 +1919,8 @@
     // (home-gap-card.js), so the card has no second gap definition, link
     // check, sort or view URL.
     gapHelpers: { inGap: inGap, sortOrder: sortOrder, gapLinkList: gapLinkList, gapViewHash: gapViewHash, plural: plural, LAYER_MANY: LAYER_MANY },
-    _test: { BUSIEST_NOTE: BUSIEST_NOTE, BUSIEST_PENDING: BUSIEST_PENDING, popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT, PROMPT_NO_CONTROL: PROMPT_NO_CONTROL, pickable: pickable,
+    _test: { AIRTIME_TITLE: AIRTIME_TITLE, AIRTIME_NOTE: AIRTIME_NOTE, AIRTIME_TOP: AIRTIME_TOP, observerMark: observerMark, airtimeMinutesText: airtimeMinutesText, reportedText: reportedText,
+      BUSIEST_NOTE: BUSIEST_NOTE, BUSIEST_PENDING: BUSIEST_PENDING, popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT, PROMPT_NO_CONTROL: PROMPT_NO_CONTROL, pickable: pickable,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams, viewSwitchParams: viewSwitchParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
       hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY,
