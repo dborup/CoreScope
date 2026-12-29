@@ -8,6 +8,9 @@
  *   - Multibyte only on and off (real click; real taps on a phone),
  *   - a light → dark switch by the header toggle (desktop); the reference
  *     is then a new row for the same hash on a page that starts dark.
+ *   - review N1: a GRP_TXT row on a channel with a picked colour gets
+ *     that colour's 3px bar on a new row and on a rebuilt one (Multibyte
+ *     on/off), with colour by hash and with both modes off.
  * The rebuilt row is a different element than the one tagged before the
  * trigger, so the check cannot read the old row.
  *
@@ -47,7 +50,7 @@ function nodesBody() {
 
 // A page on Live with the mode and theme saved before it loads, once the
 // boot theme refresh (which also rebuilds the feed) is behind it.
-async function openLive(browser, vp, mode, theme) {
+async function openLive(browser, vp, mode, theme, chanColors) {
   const touch = !!vp.touch;
   const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
@@ -62,11 +65,12 @@ async function openLive(browser, vp, mode, theme) {
       localStorage.setItem('meshcore-color-packets-by-hash', String(a.hash));
       localStorage.setItem('meshcore-color-packets-by-scope', String(a.scope));
       localStorage.setItem('live-multibyte-only', 'false');
+      if (a.chanColors) localStorage.setItem('live-channel-colors', JSON.stringify(a.chanColors));
     }
     window.__t1909 = { changedAt: -1, refreshedAt: -1, refreshes: 0 };
     addEventListener('theme-changed', () => { window.__t1909.changedAt = performance.now(); });
     addEventListener('theme-refresh', () => { window.__t1909.refreshedAt = performance.now(); window.__t1909.refreshes++; });
-  }, { theme, hash: mode.hash, scope: mode.scope });
+  }, { theme, hash: mode.hash, scope: mode.scope, chanColors: chanColors || null });
   await page.goto(BASE + '/?r=' + Date.now() + '#/live?' + VIEW, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction((k) => {
     const m = window._liveNodeMarkers && window._liveNodeMarkers();
@@ -79,14 +83,16 @@ async function openLive(browser, vp, mode, theme) {
 
 let seq = 0;
 function newHash() { return 'e2e1909' + (++seq) + 'x' + Date.now().toString(16); }
-// One stubbed WS packet (a named scope, so scope mode colours it).
-async function send(page, hash) {
+// One stubbed WS packet (a named scope, so scope mode colours it), on
+// channel chan when given.
+async function send(page, hash, chan) {
   await page.evaluate((a) => window._liveWSHandler()({ type: 'packet', data: {
     id: 1909000 + a.seq, hash: a.hash, raw_hex: '1500', route_type: 0, payload_type: 5,
     scope_name: '#dk', path_json: '["E2","E2"]', resolved_path: [a.a, a.b],
     observer_id: 'e2e-1909', observer_name: 'e2e-1909', timestamp: new Date().toISOString(), snr: 5, rssi: -90,
-    decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { text: 'x' }, path: { hops: [] } },
-  } }), { seq, hash, a: A, b: B });
+    decoded: { header: { payloadTypeName: 'GRP_TXT' },
+      payload: a.chan ? { type: 'GRP_TXT', channel: a.chan, text: 'x' } : { text: 'x' }, path: { hops: [] } },
+  } }), { seq, hash, a: A, b: B, chan: chan || null });
   await page.waitForFunction((h) => !!document.querySelector('.live-feed-item[data-hash="' + h + '"]'), hash, { timeout: 8000 });
 }
 // The row's inline stripe; tags the element so a rebuild is detectable.
@@ -129,6 +135,25 @@ async function multibyte(browser, vp, mode) {
     await press(p, '#liveMultibyteToggle');
     await press(p, '#liveMultibyteToggle');
     assert(!(await p.page.$eval('#liveMultibyteToggle', (e) => e.checked)), 'Multibyte should be off again');
+    const rebuilt = await rebuiltStripe(p.page, hash);
+    assert(rebuilt === fresh, `rebuilt "${rebuilt}" vs new "${fresh}"`);
+    assert(!p.errors.length, p.errors.join('; '));
+    await p.ctx.close();
+  });
+}
+
+const CHAN = '#e2e1909';
+const CHAN_RGB = 'rgb(0, 170, 0)';
+async function channelColour(browser, vp, mode) {
+  await step(`${vp.name} ${mode.name}: a rebuilt row keeps the picked channel colour (review N1)`, async () => {
+    const p = await openLive(browser, vp, mode, 'light', { [CHAN]: '#00aa00' });
+    const hash = newHash();
+    await send(p.page, hash, CHAN);
+    const fresh = await stripeOf(p.page, hash);
+    assert(fresh === '3px solid ' + CHAN_RGB, `new row: want the channel's 3px bar, got "${fresh}"`);
+    await openControls(p);
+    await press(p, '#liveMultibyteToggle');
+    await press(p, '#liveMultibyteToggle');
     const rebuilt = await rebuiltStripe(p.page, hash);
     assert(rebuilt === fresh, `rebuilt "${rebuilt}" vs new "${fresh}"`);
     assert(!p.errors.length, p.errors.join('; '));
@@ -183,6 +208,8 @@ async function themeSwitch(browser, vp, mode) {
     for (const mode of MODES) await multibyte(browser, desktop, mode);
     for (const mode of MODES) await themeSwitch(browser, desktop, mode);
     for (const mode of MODES) await multibyte(browser, phone, mode);
+    for (const mode of [MODES[0], MODES[2]]) await channelColour(browser, desktop, mode);
+    await channelColour(browser, phone, MODES[0]);
   } finally {
     await browser.close();
   }

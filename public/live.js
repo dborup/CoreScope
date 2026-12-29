@@ -5041,9 +5041,7 @@
       item.setAttribute('role', 'button');
       if (group.hash) item.setAttribute('data-hash', group.hash);
       item.style.cursor = 'pointer';
-      // Scope- or hash-color stripe, as on a new item (#1909).
-      var _stripe1 = feedStripeColor(pkt, group.hash);
-      if (_stripe1) item.style.borderLeft = '4px solid ' + _stripe1;
+      styleFeedRow(item, pkt, group.hash); // as a new item (#1909)
       item.innerHTML = `
         <span class="feed-icon" style="color:${color}">${icon}</span>
         <span class="feed-type" style="color:${color}">${typeName}</span>
@@ -7046,6 +7044,16 @@
     return window.ChannelColors.getRowStyle(typeName, ch);
   }
 
+  /** A feed row's left edge, the same in all three row builders (#1909):
+   *  the scope or hash stripe (mirrors the packets table's border-left),
+   *  then a picked channel colour on a GRP_TXT row (#271), which wins. */
+  function styleFeedRow(item, pkt, hash) {
+    var stripe = feedStripeColor(pkt, hash);
+    if (stripe) item.style.borderLeft = '4px solid ' + stripe;
+    var cs = _getChannelStyle(pkt);
+    if (cs) item.style.cssText += cs;
+  }
+
   /** Build a clickable 12×12 color dot for a channel feed item (#674). */
   function _feedColorDot(channel) {
     if (!channel || !window.ChannelColors) return '';
@@ -7073,12 +7081,7 @@
     item.setAttribute('tabindex', '0');
     item.setAttribute('role', 'button');
     item.style.cursor = 'pointer';
-    // Scope- or hash-color stripe for feed items (mirrors packets table border-left)
-    var _stripe = feedStripeColor(pkt, pkt.hash);
-    if (_stripe) item.style.borderLeft = '4px solid ' + _stripe;
-    // Channel color highlighting for GRP_TXT packets (#271)
-    var _cs = _getChannelStyle(pkt);
-    if (_cs) item.style.cssText += _cs;
+    styleFeedRow(item, pkt, pkt.hash);
     item.innerHTML = `
       <span class="feed-icon" style="color:${color}">${icon}</span>
       <span class="feed-type" style="color:${color}">${typeName}</span>
@@ -7253,12 +7256,7 @@
     item.setAttribute('role', 'button');
     if (hash) item.setAttribute('data-hash', hash);
     item.style.cursor = 'pointer';
-    // Scope- or hash-color stripe for feed items (mirrors packets table border-left)
-    var _stripe = feedStripeColor(pkt, hash);
-    if (_stripe) item.style.borderLeft = '4px solid ' + _stripe;
-    // Channel color highlighting for GRP_TXT packets (#271)
-    var _chanStyle = _getChannelStyle(pkt);
-    if (_chanStyle) item.style.cssText += _chanStyle;
+    styleFeedRow(item, pkt, hash);
     item.innerHTML = `
       <span class="feed-icon" style="color:${color}">${icon}</span>
       <span class="feed-type" style="color:${color}">${typeName}</span>
