@@ -107,6 +107,25 @@ async function findMultiObsPacket() {
   throw new Error('no packet in /api/packets opens with ≥2 observations: the fixture needs one (#1871)');
 }
 
+// A node the API has neighbors for and one it has none for. The server builds
+// the neighbor graph in the background after it starts, so this asks again
+// until one has some. "Some" is what the page lists: a node with weak rows
+// only gets a note instead of a table (#1340), so the page's own rule decides.
+const { isWeakNeighbor } = require('./public/neighbor-list.js').NeighborList;
+async function nodesByNeighbors() {
+  const keys = ((await (await fetch(`${BASE}/api/nodes?limit=200`)).json()).nodes || []).map((n) => n.public_key);
+  for (const end = Date.now() + 30000; Date.now() < end; await new Promise((k) => setTimeout(k, 500))) {
+    let some, none;
+    for (const k of keys) {
+      const list = (await (await fetch(`${BASE}/api/nodes/${k}/neighbors`)).json()).neighbors || [];
+      if (!list.length) none = none || k;
+      else if (list.some((n) => !isWeakNeighbor(n))) some = some || k;
+      if (some && none) return { some, none };
+    }
+  }
+  throw new Error('the fixture needs a node with neighbors and one without');
+}
+
 // Opens the packets page filtered to that packet (a fresh load, as
 // gotoPackets) and returns its hash once its row is drawn.
 async function gotoMultiObsPacket(page) {
@@ -718,10 +737,9 @@ async function run() {
     await page.click('table tbody tr:not([id^=vscroll])');
     // Wait for detail pane to appear
     await page.waitForSelector('.node-detail');
-    const html = await page.content();
-    // Check for status indicator
-    const hasStatus = html.includes('\ud83d\udfe2') || html.includes('\u26aa') || html.includes('status') || html.includes('Active') || html.includes('Stale');
-    assert(hasStatus, 'No status indicator found in node detail');
+    // #1906: the word "status" is on every page. The label is in the pane's own chips.
+    const chips = await page.$eval('.node-detail :is(.node-detail-role, .node-detail-chips)', (el) => el.textContent);
+    assert(/Active|Stale/.test(chips), 'No status label in the node pane: ' + chips);
   });
 
   // Test: Node side panel Details link navigates to full detail page (#778)
@@ -817,7 +835,7 @@ async function run() {
     // #1173: #liveDot was replaced by the brand-logo packet-pulse animation.
     // WS connectivity is now reflected by the .logo-disconnected class on the
     // SVG (added on close, removed on open). Verify the Logo state machine and
-    // the WS infra exist; actual connection is best-effort.
+    // the WS infra exist, then the connection.
     const logoExists = await page.$('.brand-logo');
     assert(logoExists, 'Brand logo (.brand-logo) not found — needed for WS state surface');
     // Verify WS infrastructure exists (onWS/offWS globals from app.js)
@@ -831,17 +849,16 @@ async function run() {
       return !!(window.__corescopeLogo && typeof window.__corescopeLogo.setConnected === 'function');
     });
     assert(hasLogoSeam, 'Logo state seam (window.__corescopeLogo.setConnected) should be available');
-    // Best-effort: if WS connects within 5s, verify the .logo-disconnected
-    // class is absent. Don't fail otherwise — CI may not have a live MQTT
-    // feed. Infra-existence assertions above are the contract.
-    try {
-      await page.waitForFunction(() => {
-        const lg = document.querySelector('.brand-logo');
-        return lg && !lg.classList.contains('logo-disconnected');
-      }, { timeout: 5000 });
-    } catch (_) {
-      // WS may not connect against remote — Logo seam existence is sufficient
-    }
+    // #1906: the connection itself. The server takes the socket without any
+    // MQTT feed, so there is no reason to let a page without one pass.
+    await until(page, () => !!ws && ws.readyState === WebSocket.OPEN);
+    const logo = () => page.evaluate(() => ({ state: ws && ws.readyState, off: document.querySelector('.brand-logo').classList.contains('logo-disconnected') }));
+    const up = await logo();
+    assert(up.state === 1 && !up.off, 'the socket should be open and the logo in its connected state: ' + JSON.stringify(up));
+    await page.evaluate(() => ws.close());
+    await page.waitForSelector('.brand-logo.logo-disconnected', { state: 'attached', timeout: 5000 });
+    // It comes back by itself.
+    await page.waitForFunction(() => !!ws && ws.readyState === WebSocket.OPEN && !document.querySelector('.brand-logo').classList.contains('logo-disconnected'), null, { timeout: 15000 });
   });
 
   // --- Group: Map page (tests 3, 9, 10, 13, 16) ---
@@ -1552,6 +1569,35 @@ async function run() {
     }
   });
 
+  // No two observers of the fixture heard the same packet in the last 24 h, so
+  // the step above only ever sees the "No packets" line. Here the second
+  // observer also gets three packets of the first one's real answer.
+  await test('Compare both tab lists exactly the packets both observers heard', async () => {
+    const res = await (await fetch(`${BASE}/api/packets?limit=500`)).json();
+    const byObs = new Map();
+    for (const p of res.packets || []) if (p.observer_id) byObs.set(p.observer_id, (byObs.get(p.observer_id) || []).concat(p));
+    const [a, b] = [...byObs].sort((x, y) => y[1].length - x[1].length).map(([id]) => id);
+    assert(b && byObs.get(a).length >= 5, 'the fixture needs two observers, one with 5 packets');
+    const packets = { [a]: byObs.get(a), [b]: byObs.get(b).concat(byObs.get(a).slice(0, 3)) };
+    const isPair = (u) => u.pathname === '/api/packets' && !!packets[u.searchParams.get('observer')];
+    await page.route(isPair, (r) => r.fulfill({ json: { packets: packets[new URL(r.request().url()).searchParams.get('observer')] } }));
+    try {
+      await page.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE}/#/compare`, { waitUntil: 'domcontentloaded' });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction((id) => !!document.querySelector(`#compareObsA option[value="${CSS.escape(id)}"]`), a, { timeout: 10000 });
+      await page.selectOption('#compareObsA', a);
+      await page.selectOption('#compareObsB', b);
+      await page.click('[data-cview="both"]', { timeout: 15000 });
+      await page.waitForSelector('#compareDetail .compare-table tbody tr', { timeout: 5000 });
+      const headers = await page.$$eval('#compareDetail .compare-table th', els => els.map(e => e.textContent.trim()));
+      assert(['Hash', 'Time', 'Type', 'Observer'].every((h, i) => headers[i] === h), 'columns: ' + headers.join(', '));
+      const rows = await page.$$eval('#compareDetail .compare-table tbody tr', els => els.map(e => e.dataset.value.replace('#/packets/', '')));
+      const want = [...new Set(packets[a].slice(0, 3).map((p) => p.hash))];
+      assert(JSON.stringify(rows.sort()) === JSON.stringify(want.sort()), `rows ${rows.join(', ')}, heard by both ${want.join(', ')}`);
+    } finally { await page.unroute(isPair); }
+  });
+
   // --- Group: Live page ---
 
   // Test (issue #1046): Activating the Live nav link MUST NOT cause the
@@ -1623,21 +1669,16 @@ async function run() {
 
   // Test: Live page WebSocket connects
   await test('Live page WebSocket connects', async () => {
-    // Check for live beacon indicator (shows page is in live mode)
-    const hasBeacon = await page.$('.live-beacon');
-    assert(hasBeacon, 'Live page should have beacon indicator');
-    // Check VCR mode indicator shows LIVE
-    const vcrMode = await page.$('#vcrMode, #vcrLcdMode');
-    assert(vcrMode, 'Live page should have VCR mode indicator');
-    // Verify WebSocket is connected by checking for the ws object
-    const wsConnected = await page.evaluate(() => {
-      // The live page creates a WebSocket - check if it exists
-      // Look for any WebSocket instances or connection indicators
-      const beacon = document.querySelector('.live-beacon');
-      const vcrDot = document.querySelector('.vcr-live-dot');
-      return !!(beacon || vcrDot);
-    });
-    assert(wsConnected, 'WebSocket connection indicators should be present');
+    // #1906: this looked for the beacon twice and never at a socket.
+    await page.goto(BASE + '/#/live');
+    const opened = page.waitForEvent('websocket', { timeout: 15000 });
+    await page.reload({ waitUntil: 'load' });
+    const ws = await opened;
+    await waitLiveReady(page);
+    assert(new URL(ws.url()).host === new URL(BASE).host, 'the socket goes to ' + ws.url());
+    assert(!ws.isClosed(), 'the socket was closed again');
+    assert(await page.$('.live-beacon'), 'Live page should have beacon indicator');
+    assert(await page.$('#vcrMode, #vcrLcdMode'), 'Live page should have VCR mode indicator');
   });
 
 
@@ -1669,7 +1710,7 @@ async function run() {
     });
     assert(state.found, '#liveFeed should be present on Live page');
     assert(state.hasContent, '#liveFeed must have a .panel-content body');
-    if (state.feedHidden) return; // user hid the feed → header chrome gone too
+    assert(!state.feedHidden, 'the feed is hidden, so its placeholder is not tested');
     // Pin to the actual placeholder copy — a non-empty div with no recognisable
     // text would still be orphan chrome.
     assert(
@@ -1912,11 +1953,20 @@ async function run() {
 
   // Test 14: Live heatmap opacity stored in localStorage
   await test('Live heatmap opacity persists in localStorage', async () => {
-    // Verify localStorage key works (no page load needed \u2014 reuse current page)
-    await page.evaluate(() => localStorage.setItem('meshcore-live-heatmap-opacity', '0.6'));
-    const opacity = await page.evaluate(() => localStorage.getItem('meshcore-live-heatmap-opacity'));
-    assert(opacity === '0.6', `Live opacity should persist as "0.6" but got "${opacity}"`);
-    await page.evaluate(() => localStorage.removeItem('meshcore-live-heatmap-opacity'));
+    // #1906: this read its own localStorage value back. The Live heat layer
+    // has to be drawn with the saved opacity after a reload.
+    const heat = await page.evaluate(() => localStorage.getItem('meshcore-live-heatmap'));
+    await page.evaluate(() => { localStorage.setItem('meshcore-live-heatmap-opacity', '0.6'); localStorage.setItem('meshcore-live-heatmap', 'true'); });
+    try {
+      await page.goto(BASE + '/#/live');
+      await page.reload({ waitUntil: 'load' });
+      await waitLiveReady(page);
+      const opacity = () => page.evaluate(() => { const l = window._meshcoreLiveHeatLayer; return l && l._canvas ? l._canvas.style.opacity : null; });
+      await until(page, () => { const l = window._meshcoreLiveHeatLayer; return !!(l && l._canvas && l._canvas.style.opacity); });
+      assert(await opacity() === '0.6', `the Live heat layer should have the saved opacity 0.6 but has "${await opacity()}"`);
+    } finally {
+      await page.evaluate((h) => { localStorage.removeItem('meshcore-live-heatmap-opacity'); if (h === null) localStorage.removeItem('meshcore-live-heatmap'); else localStorage.setItem('meshcore-live-heatmap', h); }, heat);
+    }
   });
 
   // Test 15: Customizer has separate Map and Live opacity sliders
@@ -2186,36 +2236,39 @@ async function run() {
   });
 
   await test('Customizer v2: full reset clears all overrides', async () => {
+    // #1906: the test removed the overrides itself. The page's own reset does it here.
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('nav, .navbar, .nav, [class*="nav"]');
-    const result = await page.evaluate(() => {
-      if (!window._customizerV2) return { error: 'customizerV2 not loaded' };
-      localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#ff0000' }, nodeColors: { repeater: '#00ff00' } }));
-      // Simulate full reset
-      localStorage.removeItem('cs-theme-overrides');
-      const stored = localStorage.getItem('cs-theme-overrides');
-      return { stored };
-    });
-    assert(!result.error, result.error || '');
-    assert(result.stored === null, 'cs-theme-overrides should be null after full reset');
+    await page.waitForFunction(() => !!window._customizerV2);
+    const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+    const own = await accent();
+    await page.evaluate(() => localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#ff0000' }, themeDark: { accent: '#ff0000' }, nodeColors: { repeater: '#00ff00' } })));
+    await page.reload({ waitUntil: 'load' });
+    await until(page, () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#ff0000');
+    assert(await accent() === '#ff0000', 'the override is not on the page before the reset');
+    await page.click('#customizeToggle, button[title*="ustom" i], [class*="customize"]');
+    await page.click('.cust-tab[data-tab="export"]', { timeout: 5000 });
+    page.once('dialog', (d) => d.accept());
+    await page.click('#cv2ResetAll');
+    await until(page, () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() !== '#ff0000');
+    const stored = await page.evaluate(() => localStorage.getItem('cs-theme-overrides'));
+    assert(stored === null, 'overrides left after the full reset: ' + stored);
+    assert(await accent() === own, `accent after the reset is ${await accent()}, not the site's ${own}`);
   });
 
   await test('Customizer v2: export produces valid JSON', async () => {
+    // #1906: this parsed what it had serialised itself. It downloads the file now.
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('nav, .navbar, .nav, [class*="nav"]');
-    const result = await page.evaluate(() => {
-      if (!window._customizerV2) return { error: 'customizerV2 not loaded' };
-      // Set some overrides
-      localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#123456' } }));
-      const delta = window._customizerV2.readOverrides();
-      const json = JSON.stringify(delta, null, 2);
-      try { JSON.parse(json); return { valid: true, hasAccent: delta.theme && delta.theme.accent === '#123456' }; }
-      catch { return { valid: false }; }
-    });
-    assert(!result.error, result.error || '');
-    assert(result.valid, 'Exported JSON must be valid');
-    assert(result.hasAccent, 'Exported JSON must contain the stored override');
-    await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
+    await page.evaluate(() => localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#123456' } })));
+    try {
+      await page.reload({ waitUntil: 'load' });
+      await page.click('#customizeToggle, button[title*="ustom" i], [class*="customize"]');
+      await page.click('.cust-tab[data-tab="export"]', { timeout: 5000 });
+      const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), page.click('#cv2Download')]);
+      const file = JSON.parse(require('fs').readFileSync(await download.path(), 'utf8'));
+      assert(file.theme && file.theme.accent === '#123456', 'the exported file must hold the stored override: ' + JSON.stringify(file));
+    } finally {
+      await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
+    }
   });
 
   await test('Customizer v2: import applies overrides', async () => {
@@ -2357,14 +2410,16 @@ async function run() {
     const oceanBtn = await page.$('.cust-preset-btn[data-preset="ocean"]');
     assert(oceanBtn, 'Ocean preset button not found');
     await oceanBtn.click();
-    await page.waitForTimeout(300);
+    await until(page, () => !!JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').theme &&
+      ['#0077b6', '#48cae4'].includes(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()));
     const result = await page.evaluate(() => {
       const stored = JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}');
       const cssAccent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
       return { hasTheme: !!stored.theme, cssAccent };
     });
     assert(result.hasTheme, 'Preset should write theme to localStorage');
-    assert(result.cssAccent.length > 0, 'CSS accent should be set after preset');
+    // #1906: --accent always has a value. It has to be Ocean's, light or dark.
+    assert(['#0077b6', '#48cae4'].includes(result.cssAccent), 'the accent should be the Ocean one after the preset, got ' + result.cssAccent);
     await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
   });
 
@@ -2568,38 +2623,42 @@ async function run() {
   await test('Node detail: neighbors section exists with correct columns', async () => {
     // Full-screen node view (with #node-neighbors) is mobile-only since #676 fix.
     await page.setViewportSize({ width: 390, height: 844 });
-    // Navigate to a node detail page (use the first node in the list)
-    await page.goto(BASE + '/#/nodes');
-    await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
-    // Get the first node's pubkey from the row's data-key attribute
-    const pubkey = await page.$eval('#nodesBody tr[data-key]', el => el.dataset.key);
-    // Use evaluate to change hash (reliable same-document navigation)
-    await page.evaluate((pk) => { location.hash = '#/nodes/' + pk; }, pubkey);
-    // Wait for the full-node view to render (async API fetch populates body)
-    await page.waitForSelector('.node-fullscreen', { timeout: 10000 });
-    await page.waitForSelector('#node-neighbors', { timeout: 25000 });
-    // Check the section exists
-    const header = await page.$eval('#fullNeighborsHeader', el => el.textContent);
-    assert(header.startsWith('Neighbors'), 'Header should start with "Neighbors", got: ' + header);
-    // Wait for content to load (either table or empty state)
-    await page.waitForFunction(() => {
-      const el = document.getElementById('fullNeighborsContent');
-      return el && !el.innerHTML.includes('spinner');
-    }, { timeout: 10000 });
-    const hasTable = await page.$('#fullNeighborsContent .data-table');
-    if (hasTable) {
-      // Check columns
-      const headers = await page.$$eval('#fullNeighborsContent thead th', ths => ths.map(t => t.textContent.trim().replace(/\s*[▲▼]\s*$/, '')));
-      assert(headers.includes('Neighbor'), 'Should have Neighbor column');
-      assert(headers.includes('Role'), 'Should have Role column');
-      assert(headers.includes('Score'), 'Should have Score column');
-      assert(headers.includes('Obs'), 'Should have Obs column');
-      assert(headers.includes('Last Seen'), 'Should have Last Seen column');
-      assert(headers.includes('Conf'), 'Should have Conf column');
-    } else {
-      // Empty state
-      const text = await page.$eval('#fullNeighborsContent', el => el.textContent);
-      assert(text.includes('No neighbor data') || text.includes('Could not load'), 'Should show empty or error state');
+    // One node with neighbors and one without: the first of the list has none,
+    // so the table's columns were never checked.
+    const nbrs = await nodesByNeighbors();
+    for (const [pubkey, wantTable] of [[nbrs.some, true], [nbrs.none, false]]) {
+      await page.goto(BASE + '/#/nodes');
+      await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
+      // Use evaluate to change hash (reliable same-document navigation)
+      await page.evaluate((pk) => { location.hash = '#/nodes/' + pk; }, pubkey);
+      // Wait for the full-node view to render (async API fetch populates body)
+      await page.waitForSelector('.node-fullscreen', { timeout: 10000 });
+      await page.waitForSelector('#node-neighbors', { timeout: 25000 });
+      // Check the section exists
+      const header = await page.$eval('#fullNeighborsHeader', el => el.textContent);
+      assert(header.startsWith('Neighbors'), 'Header should start with "Neighbors", got: ' + header);
+      // Wait for content to load (either table or empty state)
+      await page.waitForFunction(() => {
+        const el = document.getElementById('fullNeighborsContent');
+        return el && !el.innerHTML.includes('spinner');
+      }, { timeout: 10000 });
+      const hasTable = await page.$('#fullNeighborsContent .data-table');
+      assert(!!hasTable === wantTable, `node ${pubkey.slice(0, 8)}: ${wantTable ? 'the API has neighbors but there is no table' : 'a table without neighbors'}`);
+      if (wantTable) {
+        // Check columns
+        const headers = await page.$$eval('#fullNeighborsContent thead th', ths => ths.map(t => t.textContent.trim().replace(/\s*[▲▼]\s*$/, '')));
+        assert(headers.includes('Neighbor'), 'Should have Neighbor column');
+        assert(headers.includes('Role'), 'Should have Role column');
+        assert(headers.includes('Score'), 'Should have Score column');
+        assert(headers.includes('Obs'), 'Should have Obs column');
+        assert(headers.includes('Last Seen'), 'Should have Last Seen column');
+        assert(headers.includes('Conf'), 'Should have Conf column');
+        assert(await page.locator('#fullNeighborsContent .data-table tbody tr').count() >= 1, 'the table has no rows');
+      } else {
+        // Empty state
+        const text = await page.$eval('#fullNeighborsContent', el => el.textContent);
+        assert(text.includes('No neighbor data'), 'Should show the empty state, got: ' + text.trim().slice(0, 120));
+      }
     }
     await page.setViewportSize({ width: 1280, height: 800 });
   });
@@ -2860,10 +2919,10 @@ async function run() {
     await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
     const pubkey = await page.$eval('#nodesBody tr[data-key]', el => el.dataset.key);
     await page.click('#nodesBody tr[data-key]');
-    await page.waitForTimeout(300);
+    await until(page, (k) => location.hash.includes(k) && !!document.querySelector('#nodesRight:not(.empty)'), encodeURIComponent(pubkey));
     const url = page.url();
     assert(url.includes(encodeURIComponent(pubkey)), `URL should contain pubkey after click, got: ${url}`);
-    assert(!url.includes('node-fullscreen') || await page.$('#nodesRight:not(.empty)'), 'Split panel should be visible on desktop');
+    assert(await page.isVisible('#nodesRight:not(.empty)'), 'Split panel should be visible on desktop');
   });
 
   // Test: loading #/nodes/{pubkey} on desktop opens full-screen detail view (#823)
@@ -3008,59 +3067,49 @@ async function run() {
     await clickChild(1);
     const url2 = page.url();
 
-    // URL should contain ?obs= with a real observation id
-    assert(url1.includes('obs=') || url2.includes('obs='), `URL should contain obs= parameter, got: ${url1}`);
-
-    // The two children should show different detail pane content (different observers)
-    // At minimum, the URL obs= values should differ
-    if (url1.includes('obs=') && url2.includes('obs=')) {
-      const obs1 = new URL(url1).hash.match(/obs=(\d+)/)?.[1];
-      const obs2 = new URL(url2).hash.match(/obs=(\d+)/)?.[1];
-      if (obs1 && obs2) {
-        assert(obs1 !== obs2, `Two children should have different obs ids, both got obs=${obs1}`);
-      }
-    }
-
-    // Verify obs id is NOT the aggregate packet id (the bug from #866)
-    const obsMatch = url2.match(/obs=(\d+)/);
-    if (obsMatch) {
-      const detailJson = await detailResp.json().catch(() => null);
-      if (detailJson?.packet?.id) {
-        const aggId = String(detailJson.packet.id);
-        // At least one child obs id should differ from the aggregate packet id
-        const obs1 = url1.match(/obs=(\d+)/)?.[1];
-        const obs2 = url2.match(/obs=(\d+)/)?.[1];
-        const allSameAsAgg = obs1 === aggId && obs2 === aggId;
-        assert(!allSameAsAgg, `Child obs ids should not all equal aggregate packet.id (${aggId})`);
-      }
-    }
+    // #1906: each click must name the child clicked in the URL. These checks
+    // were skipped when obs= was missing from one of the two.
+    const obsOf = (url) => new URLSearchParams(new URL(url).hash.split('?')[1] || '').get('obs');
+    const ids = [await childRows.nth(0).getAttribute('data-value'), await childRows.nth(1).getAttribute('data-value')];
+    assert(/^\d+$/.test(ids[0]) && /^\d+$/.test(ids[1]) && ids[0] !== ids[1], `two child rows with ids of their own expected, got ${ids}`);
+    assert(obsOf(url1) === ids[0], `the URL should name child ${ids[0]}, got: ${url1}`);
+    assert(obsOf(url2) === ids[1], `the URL should name child ${ids[1]}, got: ${url2}`);
+    // The ids are the observations' own, not the group's packet id (the bug
+    // from #866; that id is 0 for a packet read from the database, which is
+    // why the old comparison never ran).
+    const own = (await detailResp.json()).observations.map((o) => String(o.id));
+    assert(ids.every((id) => own.includes(id)), `child ids ${ids} are not among the packet's observations ${own}`);
   });
 
   // Test: per-observation raw_hex — hex pane updates when switching observations (#881)
   await test('Packet detail hex pane updates per observation', async () => {
     // #1871: open a packet with ≥2 observations; the step fails without one.
-    const hash = await gotoMultiObsPacket(page);
+    const hash = await findMultiObsPacket();
+    // The fixture stores no bytes per observation; each gets its own (#1906).
+    const unroute = await ownObservationBytes(page, hash);
+    await gotoMultiObsPacket(page);
     const row = `table tbody tr[data-hash="${hash}"][data-action]`;
     assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
     const obsCount = await page.$$eval('.detail-obs-row', (trs) => trs.length);
     assert(obsCount >= 2, `packet ${hash} has ≥2 observations but its detail lists ${obsCount}`);
 
     // Click first observation, capture hex dump
-    await pickObservation(page, 0);
+    const id1 = await pickObservation(page, 0);
     const hex1 = await page.$eval('.hex-dump', el => el.textContent).catch(() => '');
 
     // Click second observation, capture hex dump
-    await pickObservation(page, 1);
+    const id2 = await pickObservation(page, 1);
     const hex2 = await page.$eval('.hex-dump', el => el.textContent).catch(() => '');
 
     // #1871: a pane without its hex dump is a failure, not a skip.
     assert(hex1 && hex2, `no hex dump for both observations of ${hash} (first ${hex1.length} chars, second ${hex2.length})`);
-    // If both differ, the feature works
-    if (hex1 !== hex2) {
-      console.log('    ✓ Hex pane content differs between observations');
-    } else {
-      console.log('    ℹ️  Hex same for both observations (no per-observation raw_hex in this packet)');
-    }
+    assert(hex1 !== hex2, 'the hex dump did not change with the observation');
+    // Each dump is that observation's own bytes, as the page was sent them.
+    const raw = await page.evaluate(async (h) => Object.fromEntries((await (await fetch('/api/packets/' + h)).json()).observations.map((o) => [o.id, o.raw_hex.toLowerCase()])), hash);
+    const bytes = (dump) => dump.replace(/\s/g, '').toLowerCase();
+    assert(bytes(hex1) === raw[id1], `observation ${id1} shows ${bytes(hex1)}, its bytes are ${raw[id1]}`);
+    assert(bytes(hex2) === raw[id2], `observation ${id2} shows ${bytes(hex2)}, its bytes are ${raw[id2]}`);
+    await unroute();
   });
 
   // #1882: the packets the next two steps open. They took the table's first
