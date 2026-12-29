@@ -29,12 +29,14 @@
  * CI's Nodes +6 / JSEventListeners +24 on unchanged code. DOM Nodes and
  * JSEventListeners below are the page's without the tiles on the map; the
  * tiles must be the ones Leaflet's grid holds, and no more than the grid can
- * need (tilesMax). Only tiles on the map are taken out: one that left the map
+ * need (tilesMax). Each layer brings its own grid, so the number of tile layers
+ * must be the same at every sample. Only tiles on the map are taken out: one that left the map
  * but is kept in memory still counts, as the leak it is.
  *
  * Pass criteria, quiet end against quiet baseline:
  *   heap ≤ base × 1.15 + 2 MB; DOM Nodes ≤ base × 1.10; JSEventListeners
- *   ≤ base + 10 (both without the map's tiles); map tiles within the grid;
+ *   ≤ base + 10 (both without the map's tiles); map tiles within the grid,
+ *   tile layers constant;
  *   layers ≤ base + 80; and over the run: the heap slope of
  *   the second half below SOAK_SLOPE_MB_PER_10MIN (least squares over the
  *   lowest sample of each remount cycle, so the 2 min sawtooth of a mount
@@ -247,12 +249,13 @@ const fmtMB = (b) => (b / MB).toFixed(2);
     const g = (n) => { const x = m.metrics.find((y) => y.name === n); return x ? x.value : null; };
     const p = await page.evaluate(() => {
       const map = window._liveGetMap && window._liveGetMap();
-      let layers = null, gridTiles = 0, tilesMax = 0;
+      let layers = null, gridTiles = 0, gridLayers = 0, tilesMax = 0;
       if (map) {
         layers = 0;
         map.eachLayer((l) => {
           layers++;
           if (!(l instanceof window.L.GridLayer)) return;
+          gridLayers++;
           gridTiles += Object.keys(l._tiles).length;
           // The view, one tile over at each end, and keepBuffer tiles around it.
           const size = map.getSize(), t = l.getTileSize(), buf = 2 * l.options.keepBuffer;
@@ -261,7 +264,7 @@ const fmtMB = (b) => (b / MB).toFixed(2);
       }
       const k = window._liveKiosk && window._liveKiosk();
       const ks = k ? k.stats() : null;
-      return { layers, tiles: document.querySelectorAll('img.leaflet-tile').length, gridTiles, tilesMax, kiosks: window.LiveKiosk.liveCount(), moments: window.LiveMoments.liveCount(),
+      return { layers, tiles: document.querySelectorAll('img.leaflet-tile').length, gridTiles, gridLayers, tilesMax, kiosks: window.LiveKiosk.liveCount(), moments: window.LiveMoments.liveCount(),
         kioskTimers: ks ? ks.timers : null, step: ks ? ks.step : null, remounts: window.LiveKiosk.remounts(),
         wsListeners: (typeof wsListeners !== 'undefined') ? wsListeners.length : null,
         fullscreen: !!document.fullscreenElement, kiosk: document.body.classList.contains('kiosk'),
@@ -359,6 +362,8 @@ const fmtMB = (b) => (b / MB).toFixed(2);
   check('quiet JSEventListeners ≤ base + 10', last.listeners <= baseS.listeners + 10, baseS.listeners + ' → ' + last.listeners + ' (max under load ' + Math.max(...samples.map((s) => s.listeners)) + ')');
   check('map tiles are the grid Leaflet holds, no more than it can need', all.every((s) => s.tiles === s.gridTiles) && [baseS, last].every((s) => s.tiles <= s.tilesMax),
     baseS.tiles + ' → ' + last.tiles + ' (most ' + Math.max(...all.map((s) => s.tiles)) + ' of ' + baseS.tilesMax + ')');
+  const grids = [...new Set(all.filter((s) => s.layers != null).map((s) => s.gridLayers))];
+  check('the same number of tile layers at every sample', grids.length === 1 && grids[0] > 0, 'tile layers ' + grids.join(','));
   check(TILE_LISTENERS + ' listeners on each map tile', tileListeners.length > 0 && tileListeners.every((n) => n === TILE_LISTENERS), 'measured ' + [...new Set(tileListeners)].join(','));
   check('quiet Leaflet layers ≤ base + 80', last.layers <= baseS.layers + 80, baseS.layers + ' → ' + last.layers + ' (max under load ' + Math.max(...samples.map((s) => s.layers || 0)) + ')');
   check('kiosk timers ≤ 4 at every sample', all.every((s) => s.kioskTimers != null && s.kioskTimers <= 4), 'max ' + Math.max(...all.map((s) => s.kioskTimers || 0)));
