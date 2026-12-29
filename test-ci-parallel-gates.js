@@ -38,6 +38,9 @@ assert.match(go, /^    if: \*full-ci-guard$/m);
 assert.match(go, /node scripts\/report-go-server-shards\.js/);
 assert.match(job('go-shards-check'), /node scripts\/run-go-server-shard\.js --validate/);
 assert.match(job('go-shards-check'), /--runtime-list/);
+// The only place the bot hook's time is held on CI (#1857): the shards run with -race.
+assert.match(job('go-shards-check'), /set -o pipefail\n          cd cmd\/server\n          go test -count=1 -v -run '\^TestAutomaticSendersHookUnderOneMicrosecond1645\$' \. \| tee/);
+assert.match(job('go-shards-check'), /grep -q '\^--- PASS: TestAutomaticSendersHookUnderOneMicrosecond1645'/);
 // Only the XSS --diff step in js-test needs history; the split jobs use the
 // default shallow checkout.
 for (const name of [...goJobs, 'go-test']) {

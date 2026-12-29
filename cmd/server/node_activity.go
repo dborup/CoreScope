@@ -213,7 +213,7 @@ func forEachObservedRelayHop(tx *StoreTx, visit func(token string) bool) {
 		if obs == nil {
 			continue
 		}
-		if rt, ok := observationRouteType(obs, tx); !ok || (rt != RouteFlood && rt != RouteTransportFlood) {
+		if !isFloodObservation(obs, tx) {
 			continue
 		}
 		if obs.PathJSON == tx.PathJSON {
