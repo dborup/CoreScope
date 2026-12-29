@@ -145,8 +145,9 @@
           return 'Seen passing on no unscoped flood ' + when + ', though neighbours passed on ' + num(b.offered) +
             ' near it. It passed on ' + num(b.scoped) + ' scoped floods.' + after;
         }
+        // #1925: with at least minScoped scoped floods a few near ones do.
         return 'Seen passing on unscoped floods only up to hop ' + num(b.hop) + ' ' + when + ': ' + num(b.near) +
-          ' near ones, and none of ' + num(b.offered) + ' from further out that neighbours passed on near it. It still passed on ' +
+          (Number(b.near) === 1 ? ' near one' : ' near ones') + ', and none of ' + num(b.offered) + ' from further out that neighbours passed on near it. It still passed on ' +
           num(b.scoped) + ' scoped floods from that far.' + after;
       }
     }
@@ -199,9 +200,12 @@
         var f = r.firewall;
         if (!f) return '';
         // PR #1897 N4: about 60 words; the expectation is an estimate.
+        // #1925: judged on scoped floods from as far out or further, and a
+        // holder keeps it down to minExpectKeep (absent: no keep limit said).
+        var keep = f.minExpectKeep != null && f.minExpectKeep < f.minExpect ? ' (' + num(f.minExpectKeep) + ' keep it)' : '';
         return 'Seen passing on unscoped floods only up to at most hop ' + num(f.maxHop) + ', or none, in ' + num(f.days) + ' day' + (f.days === 1 ? '' : 's') +
-          ', while neighbours passed on at least ' + num(f.minOffered) + ' from further out near it. From the share of each such neighbour’s scoped floods it took, at least ' +
-          num(f.minExpect) + ' unscoped ones would be expected. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
+          ', while neighbours passed on at least ' + num(f.minOffered) + ' from further out. From each neighbour’s scoped floods it took from as far or further, at least ' +
+          num(f.minExpect) + ' would be expected' + keep + '. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
       }
     }
     return '';

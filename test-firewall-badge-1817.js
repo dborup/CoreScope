@@ -38,7 +38,7 @@ const up = { kind: 'firewall', area: ODENSE, hours: 168, variant: 'upToHop', hop
 const none = { kind: 'firewall', area: ODENSE, hours: 168, variant: 'noUnscoped', offered: 4906, scoped: 667 };
 const RULES = { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinPassedOn: 50, leadPercent: 10, leadPasses: 2,
   hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3,
-  firewall: { maxHop: 4, minOffered: 10, minExpect: 10, minNear: 30, minScopedFar: 5, minScoped: 30, days: 7 } };
+  firewall: { maxHop: 4, minOffered: 10, minExpect: 10, minExpectKeep: 8, minNear: 30, minScopedFar: 5, minScoped: 30, days: 7 } };
 
 console.log('── node-badges.js: Firewall (#1817) ──');
 
@@ -61,6 +61,9 @@ t('the first text: only up to hop N, with the numbers', () => {
   assert.strictEqual(B.short(up), 'Only up to hop 3');
   assert.strictEqual(B.sentence(up), 'Seen passing on unscoped floods only up to hop 3 in the last 7 days: 1,760 near ones, and none of 4,906 from further out that neighbours passed on near it. It still passed on 667 scoped floods from that far. This is observed behaviour, not its settings.');
   assert.match(B.sentence(Object.assign({}, up, { hours: 36 })), /only up to hop 3 in the last 36 hours:/);
+  // #1925: the gap lets a repeater with one near unscoped flood hold it.
+  assert.match(B.sentence(Object.assign({}, up, { near: 1 })), /: 1 near one, and none of 4,906 /);
+  assert.match(B.sentence(Object.assign({}, up, { near: 2 })), /: 2 near ones, and none/);
 });
 
 t('the second text: no unscoped flood seen; neighbours passed on N', () => {
@@ -72,11 +75,16 @@ t('the second text: no unscoped flood seen; neighbours passed on N', () => {
 
 t('the rule comes from the answer\'s rules; none with the pass off', () => {
   const r = B.rule('firewall', RULES, null);
-  assert.strictEqual(r, 'Seen passing on unscoped floods only up to at most hop 4, or none, in 7 days, while neighbours passed on at least 10 from further out near it. ' +
-    'From the share of each such neighbour’s scoped floods it took, at least 10 unscoped ones would be expected. ' +
+  assert.strictEqual(r, 'Seen passing on unscoped floods only up to at most hop 4, or none, in 7 days, while neighbours passed on at least 10 from further out. ' +
+    'From each neighbour’s scoped floods it took from as far or further, at least 10 would be expected (8 keep it). ' +
     'Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.');
   assert.match(B.rule('firewall', Object.assign({}, RULES, { firewall: Object.assign({}, RULES.firewall, { maxHop: 3, minOffered: 12, minExpect: 25, days: 1 }) }), null),
-    /at most hop 3, or none, in 1 day, while neighbours passed on at least 12 .* at least 25 unscoped ones would be expected/);
+    /at most hop 3, or none, in 1 day, while neighbours passed on at least 12 .* at least 25 would be expected/);
+  // #1925: the keep limit only when the answer has one below minExpect.
+  assert.match(B.rule('firewall', Object.assign({}, RULES, { firewall: Object.assign({}, RULES.firewall, { minExpectKeep: undefined }) }), null),
+    /at least 10 would be expected\. Whatever/);
+  assert.match(B.rule('firewall', Object.assign({}, RULES, { firewall: Object.assign({}, RULES.firewall, { minExpectKeep: 10 }) }), null),
+    /at least 10 would be expected\. Whatever/);
   // PR #1897 N4: about 60 words, and the expectation is not stated as fact.
   const words = r.split(/\s+/).length;
   assert.ok(words <= 65, words + ' words');
