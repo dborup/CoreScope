@@ -4,8 +4,9 @@
  * Asserts (in a real Chromium against a running server):
  *   (a) /map — Path Inspector pane toggle renders a Phosphor sprite (no
  *       Misc-Symbols caret), and overall map page is icon-free.
- *   (b) /map?packet=<hash>&obs=<id> (multi-path CHAN fixture) — route
- *       overlay sidebar collapse button renders Phosphor caret.
+ *   (b) /map?packet=<hash>&obs=<id> — route overlay sidebar collapse
+ *       button renders Phosphor caret. The packet is one of the fixture's
+ *       with a path (a fixed hash that was never in it left (b) untested).
  *   (c) /packets — replay button renders Phosphor play sprite (no ▶ char).
  *   (d) /analytics — the Distance tab's "View path" buttons render ph-path
  *       and the Network Overview chevron renders a sprite.
@@ -32,6 +33,19 @@ async function gotoSpa(page, route) {
   await page.goto(`${BASE}/#${route}`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => !!document.querySelector('#app'), null, { timeout: 8000 }).catch(() => {});
   await page.waitForTimeout(700);
+}
+
+// The first packet of the fixture whose observation has a path of 2 hops or more.
+async function packetWithPath() {
+  const list = await (await fetch(`${BASE}/api/packets?groupByHash=true&limit=10000`)).json();
+  for (const p of list.packets) {
+    if (JSON.parse(p.path_json || '[]').length < 2) continue;
+    const res = await fetch(`${BASE}/api/packets/${p.hash}`);
+    if (!res.ok) continue;
+    const obs = ((await res.json()).observations || []).find((o) => JSON.parse(o.path_json || '[]').length >= 2);
+    if (obs) return { hash: p.hash, obs: obs.id };
+  }
+  throw new Error('no packet with a path in the fixture');
 }
 
 async function main() {
@@ -76,45 +90,30 @@ async function main() {
   if (mapState.allSprites < 3) fail(`(a) /map: only ${mapState.allSprites} sprite refs total (expected ≥3)`);
   else pass(`(a) /map: ${mapState.allSprites} sprite refs on page`);
 
-  // (b) /map?packet=<hash>&obs=<id> — multi-path CHAN fixture renders
-  // route overlay sidebar with a collapse button. We don't require the
-  // fixture to exist in staging — only assert the sprite scheme if the
-  // sidebar shows up.
-  await gotoSpa(page, '/map?packet=305b678c9394b964&obs=10591318');
-  await page.waitForTimeout(1200);
+  // (b) /map?packet=<hash>&obs=<id> — route overlay sidebar.
+  const routed = await packetWithPath();
+  await gotoSpa(page, `/map?packet=${routed.hash}&obs=${routed.obs}`);
+  await page.waitForSelector('.mc-rt-collapse-btn', { timeout: 20000 }).catch(() => {});
   const route = await page.evaluate(() => {
-    const sidebar = document.querySelector('.mc-rt-sidebar, [class*="mc-rt-"]');
-    const collapseBtn = document.querySelector('.mc-rt-collapse-btn');
-    return {
-      sidebarPresent: !!sidebar,
-      collapseSprites: collapseBtn ? collapseBtn.querySelectorAll('svg.ph-icon use').length : 0,
-      collapseText: collapseBtn ? collapseBtn.textContent : '',
-      mapSprites: document.querySelectorAll('svg.ph-icon use').length,
-    };
+    const btn = document.querySelector('.mc-rt-sidebar .mc-rt-collapse-btn');
+    return btn && { sprites: btn.querySelectorAll('svg.ph-icon use').length, text: btn.textContent };
   });
-  if (route.sidebarPresent && route.collapseSprites === 0) {
-    fail('(b) /map?packet=…: route collapse button has no sprite');
-  } else if (route.sidebarPresent) {
-    pass(`(b) /map?packet=…: route collapse button has ${route.collapseSprites} sprite(s)`);
-  } else {
-    console.warn('  ⚠ (b) /map?packet=…: route sidebar not present (fixture may be missing in this env)');
-  }
-  if (route.collapseText && /[▶◀]/.test(route.collapseText)) {
-    fail('(b) /map?packet=…: collapse btn still has ▶/◀ char');
-  }
+  if (!route) fail(`(b) /map?packet=${routed.hash}: no route sidebar with a collapse button`);
+  else if (route.sprites === 0) fail('(b) /map?packet=…: route collapse button has no sprite');
+  else if (/[▶◀]/.test(route.text)) fail('(b) /map?packet=…: collapse btn still has ▶/◀ char');
+  else pass(`(b) /map?packet=…: route collapse button has ${route.sprites} sprite(s)`);
 
-  // (c) /packets — replay button renders Phosphor play sprite
-  await gotoSpa(page, '/packets');
-  await page.waitForTimeout(1500);
-  // Click first packet row to render detail with replay button (if any).
-  await page.evaluate(() => {
-    const row = document.querySelector('table tbody tr, .pkt-row, .packet-row');
-    if (row) row.click();
-  });
-  await page.waitForTimeout(800);
+  // (c) /packets — replay button renders Phosphor play sprite. The packet is
+  // asked for by hash: the list's first rows are seeded ones without a detail.
+  await page.evaluate(() => localStorage.setItem('meshcore-time-window', '525600'));
+  await gotoSpa(page, `/packets?hash=${routed.hash}`);
+  await page.reload({ waitUntil: 'load' });
+  const row = page.locator(`#pktBody tr[data-hash="${routed.hash}"]`).first();
+  await row.locator('td.col-time').click({ timeout: 15000 });
+  await page.waitForSelector('#pktRight .replay-live-btn', { timeout: 15000 }).catch(() => {});
   const packets = await page.evaluate(() => {
     const replay = document.querySelector('.replay-live-btn');
-    const viewRoute = document.querySelector('#viewRouteBtn, .detail-map-link');
+    const viewRoute = document.querySelector('#viewRouteBtn');
     return {
       replaySprite: replay ? replay.querySelectorAll('svg.ph-icon use').length : null,
       replayText: replay ? replay.textContent : null,
@@ -122,17 +121,14 @@ async function main() {
       pageSprites: document.querySelectorAll('svg.ph-icon use').length,
     };
   });
-  if (packets.replaySprite === 0) {
-    fail('(c) /packets: replay button has no sprite');
-  } else if (packets.replaySprite > 0) {
-    pass(`(c) /packets: replay button has ${packets.replaySprite} sprite(s)`);
-  } else {
-    console.warn('  ⚠ (c) /packets: replay button not present (no packet detail open)');
-  }
+  if (packets.replaySprite === null) fail('(c) /packets: no replay button in the packet detail');
+  else if (packets.replaySprite === 0) fail('(c) /packets: replay button has no sprite');
+  else pass(`(c) /packets: replay button has ${packets.replaySprite} sprite(s)`);
   if (packets.replayText && /[▶◀⏸]/.test(packets.replayText)) {
     fail(`(c) /packets: replay button still has play/pause char (${JSON.stringify(packets.replayText)})`);
   }
-  if (packets.viewRouteSprites === 0) fail('(c) /packets: View-route button missing sprite');
+  if (packets.viewRouteSprites === null) fail('(c) /packets: no View-route button in the packet detail');
+  else if (packets.viewRouteSprites === 0) fail('(c) /packets: View-route button missing sprite');
   else if (packets.viewRouteSprites > 0) pass('(c) /packets: View-route button has sprite');
   if (packets.pageSprites < 5) fail(`(c) /packets: only ${packets.pageSprites} sprite refs (expected ≥5)`);
   else pass(`(c) /packets: ${packets.pageSprites} sprite refs on page`);

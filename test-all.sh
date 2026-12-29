@@ -50,6 +50,7 @@ run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
 run test-node-badges.js
 run test-badges-page.js
+run test-firewall-badge-1817.js
 run test-tools-header-1845.js
 run test-node-top-card-1792.js
 run test-issue-1740-bidi-marks.js
@@ -452,6 +453,7 @@ run test-issue-1499-hints-customizer.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
+run test-issue-1829-relay-airtime.js
 run test-analytics-dagi-links.js
 run test-analytics-dagi-traffic.js
 run test-issue-1037-dagi-power.js

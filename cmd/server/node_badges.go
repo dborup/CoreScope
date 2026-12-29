@@ -33,6 +33,10 @@ package main
 //     nodeBadgeMinCutOff repeaters off it, in all (cutPieces.cutOffCount:
 //     the total AreaCut.CutOff carries on every layer, counted once per
 //     repeater before any area, so it does not depend on the layer).
+//   - firewall (#1817): a repeater seen keeping far unscoped floods out,
+//     from the hourly pass of firewall_badge.go (its holders, with the
+//     numbers of its text); area: its kommune, none abroad or without a
+//     position, as hub and busiest.
 //
 // hub and busiest need at least nodeBadgeKommuneMinActive active
 // repeaters in the kommune (the Areas tab's activeRepeaters).
@@ -58,7 +62,8 @@ package main
 // At most a few hundred entries.
 //
 // Config for later (AGENTS.md rule 8): the limits below as server config
-// nodeBadges.*; nodeBadges.enabled switches the endpoint.
+// nodeBadges.*; nodeBadges.enabled switches the endpoint. The firewall's
+// limits are nodeBadges.firewall.* already (#1817).
 
 import (
 	"math"
@@ -84,6 +89,8 @@ const (
 // NodeBadgesConfig is config.json's "nodeBadges" block.
 type NodeBadgesConfig struct {
 	Enabled *bool `json:"enabled,omitempty"`
+	// Firewall is the #1817 badge's switch and limits.
+	Firewall *FirewallBadgeConfig `json:"firewall,omitempty"`
 }
 
 // NodeBadgesEnabled reports whether nodeBadges.enabled is on (missing: on).
@@ -100,8 +107,11 @@ type NodeBadgesResponse struct {
 	TrafficBuiltAt string `json:"trafficBuiltAt,omitempty"`
 	// AreasAt is when the DAGI pass behind busiest and hub ran; absent
 	// before it.
-	AreasAt string         `json:"areasAt,omitempty"`
-	Rules   NodeBadgeRules `json:"rules"`
+	AreasAt string `json:"areasAt,omitempty"`
+	// FirewallAt is when the pass behind firewall ran (#1817); absent
+	// before it and with it off.
+	FirewallAt string         `json:"firewallAt,omitempty"`
+	Rules      NodeBadgeRules `json:"rules"`
 	// Nodes are the repeaters with at least one badge, by pubkey.
 	Nodes []NodeBadgeEntry `json:"nodes"`
 }
@@ -118,10 +128,24 @@ type NodeBadgeRules struct {
 	HubLead            float64 `json:"hubLead"`
 	HubKeepScore       float64 `json:"hubKeepScore"`
 	HubKeepLead        float64 `json:"hubKeepLead"`
+	// Firewall: the #1817 pass's limits; absent with it off
+	// (nodeBadges.firewall.enabled false).
+	Firewall *NodeBadgeFirewallRules `json:"firewall,omitempty"`
+}
+
+// NodeBadgeFirewallRules are firewallRules as the answer says them.
+type NodeBadgeFirewallRules struct {
+	MaxHop       int `json:"maxHop"`
+	MinOffered   int `json:"minOffered"`
+	MinExpect    int `json:"minExpect"`
+	MinNear      int `json:"minNear"`
+	MinScopedFar int `json:"minScopedFar"`
+	MinScoped    int `json:"minScoped"`
+	Days         int `json:"days"`
 }
 
 // NodeBadgeEntry is one repeater's badges, each kind at most once, in the
-// order links, hub, busiest, depends.
+// order links, hub, busiest, depends, firewall.
 type NodeBadgeEntry struct {
 	Pubkey string      `json:"pubkey"` // lower case
 	Badges []NodeBadge `json:"badges"`
@@ -129,18 +153,19 @@ type NodeBadgeEntry struct {
 
 // Badge kinds, in display order.
 const (
-	nodeBadgeLinks   = "links"
-	nodeBadgeHub     = "hub"
-	nodeBadgeBusiest = "busiest"
-	nodeBadgeDepends = "depends"
+	nodeBadgeLinks    = "links"
+	nodeBadgeHub      = "hub"
+	nodeBadgeBusiest  = "busiest"
+	nodeBadgeDepends  = "depends"
+	nodeBadgeFirewall = "firewall"
 )
 
-var nodeBadgeOrder = map[string]int{nodeBadgeLinks: 0, nodeBadgeHub: 1, nodeBadgeBusiest: 2, nodeBadgeDepends: 3}
+var nodeBadgeOrder = map[string]int{nodeBadgeLinks: 0, nodeBadgeHub: 1, nodeBadgeBusiest: 2, nodeBadgeDepends: 3, nodeBadgeFirewall: 4}
 
 // NodeBadge is one badge. Area is the area its link opens on the Areas
-// (DAGI) tab: links, the repeater's own side of the pair; hub and busiest,
-// the kommune; depends, the finest area whose list names it (else its
-// kommune).
+// (DAGI) tab: links, the repeater's own side of the pair; hub, busiest and
+// firewall, the kommune; depends, the finest area whose list names it
+// (else its kommune).
 type NodeBadge struct {
 	Kind string        `json:"kind"`
 	Area NodeBadgeArea `json:"area"`
@@ -151,8 +176,9 @@ type NodeBadge struct {
 	Share   float64         `json:"share,omitempty"`
 	Packets int             `json:"packets,omitempty"`
 	Also    []NodeBadgePair `json:"also,omitempty"`
-	// Hours is the traffic walk's window (the store window): links only;
-	// absent when it is unlimited.
+	// Hours is the traffic walk's window (the store window): links; absent
+	// when it is unlimited. firewall: the hours of observations its pass
+	// counted (at most nodeBadges.firewall.days).
 	Hours int `json:"hours,omitempty"`
 	// hub: the repeater's bridge score (3 decimals).
 	Score float64 `json:"score,omitempty"`
@@ -161,6 +187,17 @@ type NodeBadge struct {
 	PassedOn int `json:"passedOn,omitempty"`
 	// depends: the repeaters it cuts off the main network, in all.
 	CutOff int `json:"cutOff,omitempty"`
+	// firewall (#1817): Variant upToHop ("only up to hop Hop") or
+	// noUnscoped ("no unscoped flood seen"); Offered, the unscoped floods
+	// visible neighbours passed on in packets it was not seen with
+	// (upToHop: from hop Hop on), Near the unscoped
+	// floods it was seen passing on (upToHop only), Scoped the scoped
+	// floods it passed on (upToHop: from hop Hop on).
+	Variant string `json:"variant,omitempty"`
+	Hop     int    `json:"hop,omitempty"`
+	Offered int    `json:"offered,omitempty"`
+	Near    int    `json:"near,omitempty"`
+	Scoped  int    `json:"scoped,omitempty"`
 }
 
 // NodeBadgeArea is a DAGI area and how to ask for it: layer is the asset
@@ -202,6 +239,11 @@ type nodeBadgeInput struct {
 	// hidden is the current rule (blacklist, hidden keys, hidden prefixes);
 	// nil: nothing hidden. name may be "" where the build has none.
 	hidden func(pubkey, name string) bool
+	// #1817: the last firewall pass (nil: none yet, or off), the rules it
+	// is on by (nil: off) and the DAGI places for its areas.
+	firewall      *firewallSnapshot
+	firewallRules *firewallRules
+	dagi          *dagiMembershipSnapshot
 }
 
 // currentName is pk's name now, else fallback (the name a build saw).
@@ -242,6 +284,14 @@ func buildNodeBadges(in nodeBadgeInput) NodeBadgesResponse {
 		resp.AreasAt = in.areas.generatedAt.UTC().Format(time.RFC3339)
 		all = append(all, hubBadges(in)...)
 		all = append(all, busiestBadges(in)...)
+	}
+	if r := in.firewallRules; r != nil {
+		resp.Rules.Firewall = &NodeBadgeFirewallRules{MaxHop: r.MaxHop, MinOffered: r.MinOffered, MinExpect: r.MinExpect, MinNear: r.MinNear,
+			MinScopedFar: r.MinScopedFar, MinScoped: r.MinScoped, Days: r.Days}
+		if in.firewall != nil {
+			resp.FirewallAt = in.firewall.builtAt.UTC().Format(time.RFC3339)
+			all = append(all, firewallBadges(in)...)
+		}
 	}
 	byKey := map[string]*NodeBadgeEntry{}
 	for _, kb := range all {
@@ -430,6 +480,30 @@ func busiestBadges(in nodeBadgeInput) []keyedBadge {
 	return out
 }
 
+// firewallBadges is a firewall badge for every holder of the last pass
+// that is a visible repeater placed in a kommune now.
+func firewallBadges(in nodeBadgeInput) []keyedBadge {
+	if in.dagi == nil || in.nodes == nil {
+		return nil
+	}
+	feats := in.dagi.idx.layers[DagiKommune].features
+	var out []keyedBadge
+	for pk, h := range in.firewall.holders {
+		n := in.nodes[pk]
+		if n == nil || in.hides(pk, n.Name) {
+			continue
+		}
+		p, ok := in.dagi.nodes[n.PublicKey]
+		if !ok || p.at[DagiKommune] < 0 {
+			continue // abroad or without a position: no area, no badge
+		}
+		b := NodeBadge{Kind: nodeBadgeFirewall, Area: nodeBadgeAreaOf(DagiKommune, feats[p.at[DagiKommune]].area), Hours: in.firewall.hours,
+			Variant: h.Variant, Hop: h.Hop, Offered: h.Offered, Near: h.Near, Scoped: h.Scoped}
+		out = append(out, keyedBadge{pk: pk, badge: b})
+	}
+	return out
+}
+
 // busyCount is the number Key relay ranks by and holds its limit against
 // (#1782): the packets another repeater passed on.
 func busyCount(r DagiAreaRepeater) int { return r.PassedOn }
@@ -606,6 +680,8 @@ type nodeBadgesCache struct {
 	areas  *dagiAreaStats
 	dagi   *dagiMembershipSnapshot
 	scores *map[string]float64
+	fw     *firewallSnapshot // #1817
+	fwOn   bool
 	gen    visibilityGen
 	epoch  uint64
 	json   []byte
@@ -613,7 +689,7 @@ type nodeBadgesCache struct {
 }
 
 func (c *nodeBadgesCache) same(o *nodeBadgesCache) bool {
-	return c != nil && c.links == o.links && c.areas == o.areas && c.dagi == o.dagi && c.scores == o.scores && c.gen == o.gen && c.epoch == o.epoch
+	return c != nil && c.links == o.links && c.areas == o.areas && c.dagi == o.dagi && c.scores == o.scores && c.fw == o.fw && c.fwOn == o.fwOn && c.gen == o.gen && c.epoch == o.epoch
 }
 
 // nodeBadgesJSON is the current answer; nil with DAGI off. The links come
@@ -630,6 +706,7 @@ func (s *Server) nodeBadgesJSON() []byte {
 	key.areas = s.store.GetDagiAreaStats()
 	key.dagi = s.store.dagiSnapshot()
 	key.scores = s.store.bridgeScoreFull.Load() // #1780: never scores from part of the startup load
+	s.firewallKey(key)
 	idx := s.dagiIndex()
 	if key.links != nil && key.links.dagi.idx != idx {
 		key.links = nil
@@ -638,6 +715,24 @@ func (s *Server) nodeBadgesJSON() []byte {
 		key.areas = nil
 	}
 	return s.badgeAnswer(key, hidden).json
+}
+
+// firewallKey sets key's firewall inputs (#1817): whether the pass is on
+// and, if so, its last snapshot. The page and the share card both key by
+// them, so neither replaces the other's answer.
+func (s *Server) firewallKey(key *nodeBadgesCache) {
+	_, key.fwOn = s.cfg.FirewallRules()
+	if key.fwOn {
+		key.fw = s.firewallSnap.Load()
+	}
+}
+
+// badgeHides is the badges' hidden rule: the blacklist, hidden names and
+// hidden keys (the firewall pass uses it for neighbours too, #1817).
+func badgeHides(cfg *Config, hidden *hiddenPredicate) func(pubkey, name string) bool {
+	return func(pk, name string) bool {
+		return nodeListHidden(cfg, pk, name) || hidden.hidesIdentity(pk, name)
+	}
 }
 
 // Both consumers publish the same answer, including the hub hold step.
@@ -652,11 +747,15 @@ func (s *Server) badgeAnswer(key *nodeBadgesCache, hidden *hiddenPredicate) *nod
 		return c
 	}
 	cfg := s.cfg
-	in := nodeBadgeInput{links: key.links, areas: key.areas, hidden: func(pk, name string) bool {
-		return nodeListHidden(cfg, pk, name) || hidden.hidesIdentity(pk, name)
-	}}
+	in := nodeBadgeInput{links: key.links, areas: key.areas, hidden: badgeHides(cfg, hidden)}
 	nodes, _ := s.store.getCachedNodesAndPM()
 	in.nodes = dagiNodesByKey(nodes)
+	if rules, on := cfg.FirewallRules(); on && key.fwOn {
+		in.firewallRules = &rules
+		if key.dagi != nil && key.dagi.idx == idx {
+			in.firewall, in.dagi = key.fw, key.dagi
+		}
+	}
 	// The hub is stepped here, lazily: on the first request after an
 	// input changed, not on every change. Repeating a step on the same
 	// inputs changes nothing, but states no request saw in between are

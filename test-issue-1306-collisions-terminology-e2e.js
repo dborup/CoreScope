@@ -20,12 +20,21 @@
  *  5. Prefix collisions navigates to the selected risk section by click,
  *     keyboard or touch under CSP; zero collisions remains a statistic.
  *
- * Usage: BASE_URL=http://localhost:13581 node test-issue-1306-collisions-terminology-e2e.js
+ * The shared server's config has no areas, so the area filter's refresh runs
+ * against a server of its own with two (E2E_PORT_BASE, default 18060).
+ *
+ * Usage: BASE_URL=http://localhost:13581 CORESCOPE_SERVER_BIN=./corescope-server \
+ *   CORESCOPE_MIGRATE_BIN=./corescope-migrate node test-issue-1306-collisions-terminology-e2e.js
  */
 'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { chromium } = require('playwright');
+process.env.E2E_PORT_BASE = process.env.E2E_PORT_BASE || '18060';
+const { requiredFile, startServer, stop } = require('./tests/e2e-1055-live');
 
-const BASE = process.env.BASE_URL || 'http://localhost:13581';
+let BASE = process.env.BASE_URL || 'http://localhost:13581';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -325,30 +334,56 @@ async function assertCollisionControl(browser, mobile) {
     });
   }
 
-  for (const filter of ['region', 'area']) {
-    await openCollisions(page, '&bytes=3');
+  // The page must show what the server answers for the chosen filter. 2-byte,
+  // not 3: the fixture has no 3-byte repeater, so with or without a filter the
+  // page said 0, and a filter that was never sent passed.
+  async function filterRefresh(filter, all) {
+    await openCollisions(page, '&bytes=2');
     const container = page.locator(filter === 'region' ? '#analyticsRegionFilter' : '#analyticsAreaFilter');
-    const option = container.locator(`[data-${filter}]:not([data-${filter}="__all__"])`).first();
-    const config = await (await page.request.get(BASE + '/api/config/' + filter + 's')).json();
-    if (filter === 'region' ? Object.keys(config).length < 2 : config.length === 0) {
-      console.log(`  #1914 ${filter} refresh: SKIP (local fixture has no selectable ${filter} filter)`);
-      continue;
-    }
-    await step(`#1914: ${filter} filter refresh retains byte size and selects its server data`, async () => {
-      await option.waitFor({ state: 'attached' });
-      const selected = await option.getAttribute('data-' + filter);
-      const dropdown = container.locator('.region-dropdown-trigger');
-      if (await dropdown.count()) await dropdown.click();
-      await refreshCollisions(page, () => option.click());
+    const options = container.locator(`[data-${filter}]:not([data-${filter}="__all__"])`);
+    await options.first().waitFor({ state: 'attached' });
+    const using = (d) => d.by_size['2'].stats.using_this_size;
+    // Two options whose numbers differ from no filter and from each other: a
+    // page that sends the same option whatever is chosen shows a wrong number.
+    const picks = new Map();
+    for (const selected of await options.evaluateAll((els, f) => els.map((el) => el.getAttribute('data-' + f)), filter)) {
       const response = await page.request.get(BASE + '/api/analytics/hash-collisions?' + filter + '=' + encodeURIComponent(selected));
       assert(response.ok(), 'Filtered collision API must respond successfully');
-      await assertHashView(page, 3, await response.json());
-      assert(hashParams(page).get('bytes') === '3', 'Filter refresh must preserve the byte-size URL');
+      const filtered = await response.json();
+      if (using(filtered) !== using(all) && !picks.has(using(filtered))) picks.set(using(filtered), { selected, filtered });
+      if (picks.size === 2) break;
+    }
+    assert(picks.size === 2, `two ${filter}s with numbers of their own are needed (no filter: ${using(all)}), found ${[...picks.values()].map((p) => p.selected)}`);
+    const dropdown = container.locator('.region-dropdown-trigger');
+    for (const { selected, filtered } of picks.values()) {
+      if (await dropdown.count()) await dropdown.click();
+      await refreshCollisions(page, () => container.locator(`[data-${filter}="${selected}"]`).click());
+      await assertHashView(page, 2, filtered);
+      assert(hashParams(page).get('bytes') === '2', 'Filter refresh must preserve the byte-size URL');
       if (await dropdown.count()) await dropdown.click();
       await refreshCollisions(page, () => container.locator(`[data-${filter}="__all__"]`).click());
-      await assertHashView(page, 3, collisionData);
-    });
+      await assertHashView(page, 2, all);
+    }
   }
+  await step('#1914: region filter refresh retains byte size and selects its server data', () => filterRefresh('region', collisionData));
+  await step('#1914: area filter refresh retains byte size and selects its server data', async () => {
+    const shared = BASE, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs1306-'));
+    let own;
+    try {
+      own = await startServer(requiredFile('CORESCOPE_SERVER_BIN'), dir, {
+        SJC: { label: 'San Jose', latMin: 37.20, latMax: 37.45, lonMin: -122.10, lonMax: -121.70 },
+        EBAY: { label: 'East Bay', latMin: 37.60, latMax: 38.00, lonMin: -122.35, lonMax: -121.90 },
+      }, []);
+      BASE = own.base;
+      const all = await page.request.get(BASE + '/api/analytics/hash-collisions');
+      assert(all.ok(), 'Collision API must respond successfully');
+      await filterRefresh('area', await all.json());
+    } finally {
+      BASE = shared;
+      if (own) await stop(own.child);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   await step('#1914: nonempty risk rows follow deep-linked and clicked byte sizes', async () => {
     const prefixesBySize = { 1: ['A1'], 2: ['B2C3', 'B2D4'], 3: ['D4E5F6'] };

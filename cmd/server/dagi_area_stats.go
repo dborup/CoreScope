@@ -176,6 +176,10 @@ type dagiAreaCounts struct {
 	// distances (nil: no such gap, or no candidate).
 	repeaterLastSeen                     time.Time
 	nearestRepeaterKm, nearestObserverKm *float64
+
+	// #1829 M2: a kommune's seen relay airtime list, in order (kommune
+	// slots only; dagi_area_relay_airtime.go).
+	relayAirtime []DagiAreaRelayAirtimeRepeater
 }
 
 // dagiAreaStats is one published pass; never changed after.
@@ -211,6 +215,9 @@ type dagiAreaStats struct {
 	// holders is each kommune's busiest holder after this pass (#1780,
 	// stepKommuneHolders), by kommune code; at most one per kommune.
 	holders map[string]kommuneHold
+	// relayAirtimeAt is when the relay pass the airtime lists read ran
+	// (#1829 M2); zero: none.
+	relayAirtimeAt time.Time
 }
 
 // DagiAreaTotals is national, from the same pass: visible nodes only.
@@ -339,8 +346,11 @@ type DagiAreaOverviewResponse struct {
 	BusiestRepeaters []DagiAreaRepeater   `json:"busiestRepeaters"`
 	// BusiestPending: the traffic walk has not run yet since the start,
 	// so there is no passed-on count and BusiestRepeaters is empty (#1782).
-	BusiestPending bool           `json:"busiestPending,omitempty"`
-	Totals         DagiAreaTotals `json:"totals"`
+	BusiestPending bool `json:"busiestPending,omitempty"`
+	// RelayAirtime is a kommune's "Seen relay airtime, at least" list
+	// (#1829 M2); absent for the other layers.
+	RelayAirtime *DagiAreaRelayAirtime `json:"relayAirtime,omitempty"`
+	Totals       DagiAreaTotals        `json:"totals"`
 	// Population is as in the comparison (#1034).
 	Population *DagiPopulationSource `json:"population,omitempty"`
 	// Power is the area's power block (#1037 M1, dagi_power.go); absent
@@ -380,6 +390,7 @@ type dagiAreaBuilder struct {
 
 	listed map[*dagiAreaNode]bool  // #1030 M2: visible listed observers
 	snap   *dagiMembershipSnapshot // #1034: candidate positions
+	names  map[string]string       // #1829: every node's name, hidden ones too, by lower-case key
 }
 
 // dagiAreaInput is what a pass reads besides the transmissions.
@@ -409,9 +420,11 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 		from: in.now.Add(-dagiAreaWindow), snap: in.snap, passed: in.passed,
 	}
 	byPK := make(map[string]*nodeInfo, len(in.nodes))
+	b.names = make(map[string]string, len(in.nodes))
 	var hidden map[string]bool
 	for i := range in.nodes {
 		n := &in.nodes[i]
+		b.names[strings.ToLower(n.PublicKey)] = n.Name
 		if nodeListHidden(in.cfg, n.PublicKey, n.Name) {
 			if hidden == nil {
 				hidden = map[string]bool{}
@@ -762,8 +775,10 @@ func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagi
 	st.passedOn = s.passedOn.Load() // #1782
 	var obs ObserverReports
 	var roster map[string]string
+	var listed []Observer
 	if s.db != nil {
-		if listed, err := s.db.GetListedObservers(cfg.IsObserverBlacklisted); err == nil {
+		var err error
+		if listed, err = s.db.GetListedObservers(cfg.IsObserverBlacklisted); err == nil {
 			obs, roster = observerReportsOf(listed), observerRoster(listed)
 		}
 	}
@@ -772,6 +787,13 @@ func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagi
 			r, _ := s.db.inactiveNodeKeys(keys)
 			return r
 		}})
+	// #1829 M2: the published relay pass and the listed repeater-observers'
+	// own airtime, read before s.mu (one query, never per node).
+	relay := s.publishedRelaySnapshot()
+	reported, _ := s.db.reportedTxAirtime(listedObserverIDs(listed, b.relayAirtimeReporters(relay)), now)
+	if relay != nil {
+		st.relayAirtimeAt = relay.generatedAt
+	}
 	// One second early, so a FirstSeen with a fraction in the bound's
 	// second (it sorts before the bound) is not skipped; addTx checks the
 	// parsed time.
@@ -794,6 +816,7 @@ func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagi
 	s.mu.RUnlock()
 	st.lockHeld = time.Since(t0)
 	st.rows, st.members, st.bySlot = b.finish()
+	b.fillRelayAirtime(relay, reported)
 	st.totals, st.busiest = b.totals, b.busiest
 	st.relayTotals = b.relayTotals
 	if s.dagiPassReadHook != nil {
@@ -889,6 +912,7 @@ func (st *dagiAreaStats) overview(l DagiLayer, key string) (DagiAreaOverviewResp
 		PartialWindow: st.partial, CoveredHours: st.windowTo.Sub(st.windowFrom).Hours(), Credit: st.idx.credit,
 		Row: st.row(si), HeardPerHour: c.heardPerHour, RelayedPerHour: c.relayedPerHour,
 		BusiestRepeaters: append([]DagiAreaRepeater{}, c.busiest...), BusiestPending: st.passedOn == nil, Totals: st.totals, Population: st.populationSource(l),
+		RelayAirtime: st.relayAirtime(l, si),
 	}
 	if sl := &st.table.slots[si]; l == DagiKommune && sl.region != "" {
 		if ri, ok := st.idx.layers[DagiRegion].byCode[sl.region]; ok {

@@ -20,11 +20,6 @@ async function test(name, fn) {
     results.push({ name, pass: true });
     console.log(`  \u2705 ${name}`);
   } catch (err) {
-    if (err.skip) {
-      results.push({ name, pass: true, skipped: true });
-      console.log(`  ⏭ ${name}: ${err.message}`);
-      return;
-    }
     results.push({ name, pass: false, error: err.message });
     console.log(`  \u274c ${name}: ${err.message}`);
     console.log(`\nFail-fast: stopping after first failure.`);
@@ -56,17 +51,24 @@ async function gotoPackets(page) {
 // and its Copy Link button carries the hash). Without one (a 404, as for the
 // fixture's seeded rows) the pane stays as it was. A click that fails
 // changes nothing, so there is nothing to wait for. Returns whether the
-// click landed.
-async function clickPacketRow(page, row) {
-  const hash = await row.getAttribute('data-hash').catch(() => null);
-  if (!hash) return row.click({ timeout: 3000 }).then(() => true, () => false);
+// click landed. `selector` is the row's selector, not a handle: the table is
+// drawn again shortly after it loads, and a handle taken before that points at
+// a row that is gone. A locator finds the row again until the click lands.
+async function clickPacketRow(page, selector) {
+  const row = page.locator(selector).first();
+  const hash = await row.getAttribute('data-hash', { timeout: 3000 }).catch(() => null);
+  // In the time column: the row's middle is its path, whose hop links lead to
+  // the node's page instead of the packet (#1882).
+  const cell = row.locator('td.col-time');
+  const target = (await cell.count()) ? cell : row;
+  if (!hash) return target.click({ timeout: 3000 }).then(() => true, () => false);
   let onResponse, timer;
   const answered = new Promise((resolve) => {
     onResponse = (r) => { if (new URL(r.url()).pathname === '/api/packets/' + hash) resolve(r); };
     page.on('response', onResponse);
   });
   try {
-    const clicked = await row.click({ timeout: 3000 }).then(() => true, () => false);
+    const clicked = await target.click({ timeout: 3000 }).then(() => true, () => false);
     if (!clicked) return false;
     // One limit for the answer and the pane together (PR #1870 review).
     const deadline = Date.now() + 15000;
@@ -103,6 +105,25 @@ async function findMultiObsPacket() {
     if (body.packet && (body.observations || []).length >= 2) return (multiObsHash = p.hash);
   }
   throw new Error('no packet in /api/packets opens with ≥2 observations: the fixture needs one (#1871)');
+}
+
+// A node the API has neighbors for and one it has none for. The server builds
+// the neighbor graph in the background after it starts, so this asks again
+// until one has some. "Some" is what the page lists: a node with weak rows
+// only gets a note instead of a table (#1340), so the page's own rule decides.
+const { isWeakNeighbor } = require('./public/neighbor-list.js').NeighborList;
+async function nodesByNeighbors() {
+  const keys = ((await (await fetch(`${BASE}/api/nodes?limit=200`)).json()).nodes || []).map((n) => n.public_key);
+  for (const end = Date.now() + 30000; Date.now() < end; await new Promise((k) => setTimeout(k, 500))) {
+    let some, none;
+    for (const k of keys) {
+      const list = (await (await fetch(`${BASE}/api/nodes/${k}/neighbors`)).json()).neighbors || [];
+      if (!list.length) none = none || k;
+      else if (list.some((n) => !isWeakNeighbor(n))) some = some || k;
+      if (some && none) return { some, none };
+    }
+  }
+  throw new Error('the fixture needs a node with neighbors and one without');
 }
 
 // Opens the packets page filtered to that packet (a fresh load, as
@@ -524,13 +545,13 @@ async function run() {
     } else {
       await btn.click();
     }
-    await page.waitForFunction(() => {
-      const html = document.body.innerHTML;
-      return html.includes('preset') || html.includes('Preset') || html.includes('theme') || html.includes('Theme');
+    // The panel itself (#1882): the word "theme" is on every page.
+    await until(page, () => !!document.querySelector('.cust-overlay:not(.hidden) .cust-tab'));
+    const panel = await page.evaluate(() => {
+      const el = document.querySelector('.cust-overlay:not(.hidden)');
+      return el && { height: el.getBoundingClientRect().height, tabs: [...el.querySelectorAll('.cust-tab')].filter((t) => t.offsetHeight > 0).length };
     });
-    const html = await page.content();
-    const hasCustomizer = html.includes('preset') || html.includes('Preset') || html.includes('theme') || html.includes('Theme');
-    assert(hasCustomizer, 'Customizer panel not found after clicking');
+    assert(panel && panel.height > 100 && panel.tabs > 0, 'Customizer panel not open after clicking: ' + JSON.stringify(panel));
   });
 
   await test('Customizer open does not overwrite server home config without edits', async () => {
@@ -550,10 +571,7 @@ async function run() {
     });
     const before = await page.evaluate(() => JSON.stringify(window.SITE_CONFIG && window.SITE_CONFIG.home));
     const btn = await page.$('#customizeToggle, button[title*="ustom" i], [class*="customize"]');
-    if (!btn) {
-      console.log('    ⏭️  Customizer toggle not found — TODO: requires running server');
-      return;
-    }
+    assert(btn, 'Customizer toggle not found');
     await btn.click();
     await page.waitForTimeout(200);
     const after = await page.evaluate(() => JSON.stringify(window.SITE_CONFIG && window.SITE_CONFIG.home));
@@ -566,10 +584,7 @@ async function run() {
     await page.waitForSelector('nav, .navbar, .nav, [class*="nav"]');
     const toggleSelector = '#customizeToggle, button[title*="ustom" i], button[aria-label*="theme" i], [class*="customize"]';
     const btn = await page.$(toggleSelector);
-    if (!btn) {
-      console.log('    ⏭️  Customizer toggle not found — TODO: requires running server');
-      return;
-    }
+    assert(btn, 'Customizer toggle not found');
     const editedHero = 'Persisted Hero From Playwright';
     await unlockSiteAdmin(page); // #1033 E: the Home tab is an admin tab
     await page.click(toggleSelector);
@@ -577,11 +592,7 @@ async function run() {
     await homeTab.waitFor({ state: 'visible', timeout: 10000 });
     await homeTab.click();
     const heroInput = page.locator('[data-cv2-field="home.heroTitle"]');
-    if (await heroInput.count() === 0) {
-      console.log('    ⏭️  home.heroTitle input not found — TODO: requires running server');
-      return;
-    }
-    await heroInput.waitFor({ state: 'visible', timeout: 10000 });
+        await heroInput.waitFor({ state: 'visible', timeout: 10000 });
     await heroInput.fill(editedHero);
     await page.waitForTimeout(700); // debounce is 300ms, allow margin
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -637,18 +648,17 @@ async function run() {
     // (a) the checkbox is present and behaves as role="switch", and
     // (b) the chosen theme persists across a full reload (localStorage path).
     const checkbox = await page.$('#darkModeCheckbox');
-    if (checkbox) {
-      const role = await checkbox.evaluate(el => el.getAttribute('role'));
-      assert(role === 'switch', `Expected role="switch" on #darkModeCheckbox, got "${role}"`);
-      const checkedNow = await checkbox.evaluate(el => el.checked);
-      assert(checkedNow === (themeAfter === 'dark'),
-        `Checkbox state out of sync: checked=${checkedNow}, theme=${themeAfter}`);
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('#darkModeToggle');
-      const themePersisted = await page.$eval('html', el => el.getAttribute('data-theme'));
-      assert(themePersisted === themeAfter,
-        `Theme did not persist across reload: was=${themeAfter}, after-reload=${themePersisted}`);
-    }
+    assert(checkbox, 'no #darkModeCheckbox');
+    const role = await checkbox.evaluate(el => el.getAttribute('role'));
+    assert(role === 'switch', `Expected role="switch" on #darkModeCheckbox, got "${role}"`);
+    const checkedNow = await checkbox.evaluate(el => el.checked);
+    assert(checkedNow === (themeAfter === 'dark'),
+      `Checkbox state out of sync: checked=${checkedNow}, theme=${themeAfter}`);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#darkModeToggle');
+    const themePersisted = await page.$eval('html', el => el.getAttribute('data-theme'));
+    assert(themePersisted === themeAfter,
+      `Theme did not persist across reload: was=${themeAfter}, after-reload=${themePersisted}`);
   });
 
   // Test: Version info is on Perf page (not navbar)
@@ -727,10 +737,9 @@ async function run() {
     await page.click('table tbody tr:not([id^=vscroll])');
     // Wait for detail pane to appear
     await page.waitForSelector('.node-detail');
-    const html = await page.content();
-    // Check for status indicator
-    const hasStatus = html.includes('\ud83d\udfe2') || html.includes('\u26aa') || html.includes('status') || html.includes('Active') || html.includes('Stale');
-    assert(hasStatus, 'No status indicator found in node detail');
+    // #1906: the word "status" is on every page. The label is in the pane's own chips.
+    const chips = await page.$eval('.node-detail :is(.node-detail-role, .node-detail-chips)', (el) => el.textContent);
+    assert(/Active|Stale/.test(chips), 'No status label in the node pane: ' + chips);
   });
 
   // Test: Node side panel Details link navigates to full detail page (#778)
@@ -826,7 +835,7 @@ async function run() {
     // #1173: #liveDot was replaced by the brand-logo packet-pulse animation.
     // WS connectivity is now reflected by the .logo-disconnected class on the
     // SVG (added on close, removed on open). Verify the Logo state machine and
-    // the WS infra exist; actual connection is best-effort.
+    // the WS infra exist, then the connection.
     const logoExists = await page.$('.brand-logo');
     assert(logoExists, 'Brand logo (.brand-logo) not found — needed for WS state surface');
     // Verify WS infrastructure exists (onWS/offWS globals from app.js)
@@ -840,17 +849,16 @@ async function run() {
       return !!(window.__corescopeLogo && typeof window.__corescopeLogo.setConnected === 'function');
     });
     assert(hasLogoSeam, 'Logo state seam (window.__corescopeLogo.setConnected) should be available');
-    // Best-effort: if WS connects within 5s, verify the .logo-disconnected
-    // class is absent. Don't fail otherwise — CI may not have a live MQTT
-    // feed. Infra-existence assertions above are the contract.
-    try {
-      await page.waitForFunction(() => {
-        const lg = document.querySelector('.brand-logo');
-        return lg && !lg.classList.contains('logo-disconnected');
-      }, { timeout: 5000 });
-    } catch (_) {
-      // WS may not connect against remote — Logo seam existence is sufficient
-    }
+    // #1906: the connection itself. The server takes the socket without any
+    // MQTT feed, so there is no reason to let a page without one pass.
+    await until(page, () => !!ws && ws.readyState === WebSocket.OPEN);
+    const logo = () => page.evaluate(() => ({ state: ws && ws.readyState, off: document.querySelector('.brand-logo').classList.contains('logo-disconnected') }));
+    const up = await logo();
+    assert(up.state === 1 && !up.off, 'the socket should be open and the logo in its connected state: ' + JSON.stringify(up));
+    await page.evaluate(() => ws.close());
+    await page.waitForSelector('.brand-logo.logo-disconnected', { state: 'attached', timeout: 5000 });
+    // It comes back by itself.
+    await page.waitForFunction(() => !!ws && ws.readyState === WebSocket.OPEN && !document.querySelector('.brand-logo').classList.contains('logo-disconnected'), null, { timeout: 15000 });
   });
 
   // --- Group: Map page (tests 3, 9, 10, 13, 16) ---
@@ -917,16 +925,16 @@ async function run() {
     await page.waitForSelector('#mcHeatmap');
     const opacity = await page.evaluate(() => localStorage.getItem('meshcore-heatmap-opacity'));
     assert(opacity === '0.5', `Opacity should persist as "0.5" but got "${opacity}"`);
-    // Verify the canvas element has the opacity applied (if heat layer exists)
+    // The layer is built when the map has its nodes, after the checkbox is there.
+    await until(page, () => !!(window._meshcoreHeatLayer && window._meshcoreHeatLayer._canvas));
     const canvasOpacity = await page.evaluate(() => {
       if (window._meshcoreHeatLayer && window._meshcoreHeatLayer._canvas) {
         return window._meshcoreHeatLayer._canvas.style.opacity;
       }
-      return null; // no heat layer (no node data) \u2014 skip
+      return null;
     });
-    if (canvasOpacity !== null) {
-      assert(canvasOpacity === '0.5', `Canvas opacity should be "0.5" but got "${canvasOpacity}"`);
-    }
+    assert(canvasOpacity !== null, 'no heat layer on the map, so its opacity is not tested (the map needs nodes heard in the last 30 days: prepare the fixture)');
+    assert(canvasOpacity === '0.5', `Canvas opacity should be "0.5" but got "${canvasOpacity}"`);
     // Clean up
     await page.evaluate(() => {
       localStorage.removeItem('meshcore-heatmap-opacity');
@@ -1166,66 +1174,30 @@ async function run() {
     assert(afterSecond === initialActive, 'Group button should return to initial state after second click');
   });
 
-  // Test: Clicking a packet row opens detail pane
-  // SKIPPED: flaky test — see https://github.com/Kpa-clawbot/CoreScope/issues/257
-  console.log('  ⏭️  Packets clicking row shows detail pane (SKIPPED — flaky)');
-  /*await test('Packets clicking row shows detail pane', async () => {
-    // Fresh navigation to avoid stale row references from previous test
-    await page.goto(`${BASE}/#/packets`, { waitUntil: 'domcontentloaded' });
-    // Wait for table rows AND initial API data to settle
-    await page.waitForSelector('table tbody tr[data-action]', { timeout: 15000 });
-    await page.waitForLoadState('networkidle');
-    const firstRow = await page.$('table tbody tr[data-action]');
-    assert(firstRow, 'No clickable packet rows found');
-    // Click the row and wait for the /packets/{hash} API response
-    const [response] = await Promise.all([
-      page.waitForResponse(resp => resp.url().includes('/packets/') && resp.status() === 200, { timeout: 15000 }),
-      firstRow.click(),
-    ]);
-    assert(response, 'API response for packet detail not received');
-    await page.waitForFunction(() => {
-      const panel = document.getElementById('pktRight');
-      return panel && !panel.classList.contains('empty');
-    }, { timeout: 15000 });
-    const panelVisible = await page.$eval('#pktRight', el => !el.classList.contains('empty'));
-    assert(panelVisible, 'Detail pane should open after clicking a row');
-    const content = await page.$eval('#pktRight', el => el.textContent.trim());
-    assert(content.length > 0, 'Detail pane should have content');
+  // Test: clicking a packet row opens its detail pane, and ✕ closes it (#125).
+  // Both steps were switched off as flaky (#1882). They clicked the table's
+  // first row, which on the fixture is a seeded packet without a detail
+  // (404), and read the pane while the table was still being drawn. Now they
+  // open a packet the API can show, and wait for that packet in the pane.
+  await test('Packets clicking row shows detail pane', async () => {
+    const hash = await gotoMultiObsPacket(page);
+    assert(await page.$eval('#pktRight', (el) => el.classList.contains('empty')), 'the pane is open before the click: the click proves nothing');
+    const row = `table tbody tr[data-hash="${hash}"][data-action]`;
+    assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
+    const pane = await page.$eval('#pktRight', (el) => ({ empty: el.classList.contains('empty'), text: el.textContent }));
+    assert(!pane.empty, 'the detail pane should open after a click on a row');
+    assert(pane.text.toLowerCase().includes(hash.toLowerCase()), `the pane does not show packet ${hash}: ${pane.text.trim().slice(0, 200)}`);
   });
 
-  // Test: Packet detail pane dismiss button (Issue #125)
   await test('Packet detail pane closes on ✕ click', async () => {
-    // Ensure we're on packets page with detail pane open
-    const pktRight = await page.$('#pktRight');
-    if (!pktRight) {
-      await page.goto(`${BASE}/#/packets`, { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('table tbody tr[data-action]', { timeout: 15000 });
-      await page.waitForLoadState('networkidle');
-    }
-    const panelOpen = await page.$eval('#pktRight', el => !el.classList.contains('empty'));
-    if (!panelOpen) {
-      const firstRow = await page.$('table tbody tr[data-action]');
-      if (!firstRow) { console.log('    ⏭️  Skipped (no clickable rows)'); return; }
-      await Promise.all([
-        page.waitForResponse(resp => resp.url().includes('/packets/') && resp.status() === 200, { timeout: 15000 }),
-        firstRow.click(),
-      ]);
-      await page.waitForFunction(() => {
-        const panel = document.getElementById('pktRight');
-        return panel && !panel.classList.contains('empty');
-      }, { timeout: 15000 });
-    }
-    const closeBtn = await page.$('#pktRight .panel-close-btn');
-    assert(closeBtn, 'Close button (✕) not found in detail pane');
-    await closeBtn.click();
-    await page.waitForFunction(() => {
-      const panel = document.getElementById('pktRight');
-      return panel && panel.classList.contains('empty');
-    }, { timeout: 3000 });
-    const panelHidden = await page.$eval('#pktRight', el => el.classList.contains('empty'));
-    assert(panelHidden, 'Detail pane should be hidden after clicking ✕');
-  });*/
-  console.log('  ⏭️  Packet detail pane closes on ✕ click (SKIPPED — depends on flaky test above)');
+    const hash = await gotoMultiObsPacket(page);
+    const row = `table tbody tr[data-hash="${hash}"][data-action]`;
+    assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
+    assert(!(await page.$eval('#pktRight', (el) => el.classList.contains('empty'))), 'the pane is not open: nothing to close');
+    await page.click('#pktRight .panel-close-btn');
+    await until(page, () => document.getElementById('pktRight').classList.contains('empty'));
+    assert(await page.$eval('#pktRight', (el) => el.classList.contains('empty')), 'the detail pane should close on ✕');
+  });
 
   // Test: GRP_TXT packet detail shows Channel Hash (#123)
   await test('GRP_TXT packet detail shows Channel Hash', async () => {
@@ -1243,7 +1215,7 @@ async function run() {
       } catch {}
       return null;
     });
-    if (!hash) { console.log('    ⏭️  Skipped (no undecrypted GRP_TXT packets found)'); return; }
+    assert(hash, 'no undecrypted GRP_TXT packet in the fixture');
     await page.goto(`${BASE}/#/packets/${hash}`, { waitUntil: 'domcontentloaded' });
     // Wait for detail to render with actual content (not "Loading…")
     await page.waitForFunction(() => {
@@ -1259,7 +1231,7 @@ async function run() {
 
   await test('#1530 copy-link-btn color differs from accent', async () => {
     const hash = await page.evaluate(async () => (await (await fetch('/api/packets?limit=1')).json()).packets?.[0]?.hash);
-    if (!hash) return console.log('    ⏭️  Skipped (no packets)');
+    assert(hash, 'no packet in the fixture');
     await page.goto(`${BASE}/#/packets/${hash}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.copy-link-btn', { timeout: 8000 });
     const diff = await page.evaluate(() => window.getComputedStyle(document.querySelector('.copy-link-btn')).color !== window.getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
@@ -1348,13 +1320,12 @@ async function run() {
     assert(api.route_mask_backfill && ['pending', 'backfilling', 'complete'].includes(api.route_mask_backfill.status),
       `route_mask_backfill must report a status, got ${JSON.stringify(api.route_mask_backfill)}`);
     const real = await readRows();
-    if (api.total_score > 0) {
-      assert(real.length === api.rows.length, `DOM rows ${real.length} != API rows ${api.rows.length}`);
-      api.rows.forEach((r, i) => {
-        assert(real[i].type === String(r.type) && real[i].routeClass === r.route_class && real[i].label === (r.payload_type || 'UNK'),
-          `row ${i}: DOM ${JSON.stringify(real[i])} != API ${JSON.stringify(r)}`);
-      });
-    }
+    assert(api.total_score > 0, 'the fixture gives no relay airtime share: the rows are not tested');
+    assert(real.length === api.rows.length, `DOM rows ${real.length} != API rows ${api.rows.length}`);
+    api.rows.forEach((r, i) => {
+      assert(real[i].type === String(r.type) && real[i].routeClass === r.route_class && real[i].label === (r.payload_type || 'UNK'),
+        `row ${i}: DOM ${JSON.stringify(real[i])} != API ${JSON.stringify(r)}`);
+    });
 
     await page.route(relayUrl, route => route.fulfill({
       status: 200,
@@ -1594,8 +1565,37 @@ async function run() {
     } else {
       // No shared packets — should show "No packets" message
       const text = await page.$eval('#compareDetail', el => el.textContent.trim());
-      assert(text.includes('No packets') || text.length > 0, 'Should show message or table');
+      assert(text.includes('No packets'), 'Should show the table or say that there are no packets, got: ' + text.slice(0, 120));
     }
+  });
+
+  // No two observers of the fixture heard the same packet in the last 24 h, so
+  // the step above only ever sees the "No packets" line. Here the second
+  // observer also gets three packets of the first one's real answer.
+  await test('Compare both tab lists exactly the packets both observers heard', async () => {
+    const res = await (await fetch(`${BASE}/api/packets?limit=500`)).json();
+    const byObs = new Map();
+    for (const p of res.packets || []) if (p.observer_id) byObs.set(p.observer_id, (byObs.get(p.observer_id) || []).concat(p));
+    const [a, b] = [...byObs].sort((x, y) => y[1].length - x[1].length).map(([id]) => id);
+    assert(b && byObs.get(a).length >= 5, 'the fixture needs two observers, one with 5 packets');
+    const packets = { [a]: byObs.get(a), [b]: byObs.get(b).concat(byObs.get(a).slice(0, 3)) };
+    const isPair = (u) => u.pathname === '/api/packets' && !!packets[u.searchParams.get('observer')];
+    await page.route(isPair, (r) => r.fulfill({ json: { packets: packets[new URL(r.request().url()).searchParams.get('observer')] } }));
+    try {
+      await page.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE}/#/compare`, { waitUntil: 'domcontentloaded' });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction((id) => !!document.querySelector(`#compareObsA option[value="${CSS.escape(id)}"]`), a, { timeout: 10000 });
+      await page.selectOption('#compareObsA', a);
+      await page.selectOption('#compareObsB', b);
+      await page.click('[data-cview="both"]', { timeout: 15000 });
+      await page.waitForSelector('#compareDetail .compare-table tbody tr', { timeout: 5000 });
+      const headers = await page.$$eval('#compareDetail .compare-table th', els => els.map(e => e.textContent.trim()));
+      assert(['Hash', 'Time', 'Type', 'Observer'].every((h, i) => headers[i] === h), 'columns: ' + headers.join(', '));
+      const rows = await page.$$eval('#compareDetail .compare-table tbody tr', els => els.map(e => e.dataset.value.replace('#/packets/', '')));
+      const want = [...new Set(packets[a].slice(0, 3).map((p) => p.hash))];
+      assert(JSON.stringify(rows.sort()) === JSON.stringify(want.sort()), `rows ${rows.join(', ')}, heard by both ${want.join(', ')}`);
+    } finally { await page.unroute(isPair); }
   });
 
   // --- Group: Live page ---
@@ -1669,21 +1669,16 @@ async function run() {
 
   // Test: Live page WebSocket connects
   await test('Live page WebSocket connects', async () => {
-    // Check for live beacon indicator (shows page is in live mode)
-    const hasBeacon = await page.$('.live-beacon');
-    assert(hasBeacon, 'Live page should have beacon indicator');
-    // Check VCR mode indicator shows LIVE
-    const vcrMode = await page.$('#vcrMode, #vcrLcdMode');
-    assert(vcrMode, 'Live page should have VCR mode indicator');
-    // Verify WebSocket is connected by checking for the ws object
-    const wsConnected = await page.evaluate(() => {
-      // The live page creates a WebSocket - check if it exists
-      // Look for any WebSocket instances or connection indicators
-      const beacon = document.querySelector('.live-beacon');
-      const vcrDot = document.querySelector('.vcr-live-dot');
-      return !!(beacon || vcrDot);
-    });
-    assert(wsConnected, 'WebSocket connection indicators should be present');
+    // #1906: this looked for the beacon twice and never at a socket.
+    await page.goto(BASE + '/#/live');
+    const opened = page.waitForEvent('websocket', { timeout: 15000 });
+    await page.reload({ waitUntil: 'load' });
+    const ws = await opened;
+    await waitLiveReady(page);
+    assert(new URL(ws.url()).host === new URL(BASE).host, 'the socket goes to ' + ws.url());
+    assert(!ws.isClosed(), 'the socket was closed again');
+    assert(await page.$('.live-beacon'), 'Live page should have beacon indicator');
+    assert(await page.$('#vcrMode, #vcrLcdMode'), 'Live page should have VCR mode indicator');
   });
 
 
@@ -1715,7 +1710,7 @@ async function run() {
     });
     assert(state.found, '#liveFeed should be present on Live page');
     assert(state.hasContent, '#liveFeed must have a .panel-content body');
-    if (state.feedHidden) return; // user hid the feed → header chrome gone too
+    assert(!state.feedHidden, 'the feed is hidden, so its placeholder is not tested');
     // Pin to the actual placeholder copy — a non-empty div with no recognisable
     // text would still be orphan chrome.
     assert(
@@ -1904,29 +1899,28 @@ async function run() {
     await page.waitForSelector('#liveHeatToggle');
     // Enable matrix mode if not already
     const matrixEl = await page.$('#liveMatrixToggle');
-    if (matrixEl) {
-      await page.evaluate(() => {
-        const mt = document.getElementById('liveMatrixToggle');
-        if (mt && !mt.checked) mt.click();
-      });
-      await page.waitForFunction(() => {
-        const heat = document.getElementById('liveHeatToggle');
-        return heat && heat.disabled;
-      });
-      const heatDisabled = await page.$eval('#liveHeatToggle', el => el.disabled);
-      assert(heatDisabled, 'Heat should be disabled when ghosts/matrix is on');
-      // Turn off matrix
-      await page.evaluate(() => {
-        const mt = document.getElementById('liveMatrixToggle');
-        if (mt && mt.checked) mt.click();
-      });
-      await page.waitForFunction(() => {
-        const heat = document.getElementById('liveHeatToggle');
-        return heat && !heat.disabled;
-      });
-      const heatEnabled = await page.$eval('#liveHeatToggle', el => !el.disabled);
-      assert(heatEnabled, 'Heat should be re-enabled when ghosts/matrix is off');
-    }
+    assert(matrixEl, 'no #liveMatrixToggle');
+    await page.evaluate(() => {
+      const mt = document.getElementById('liveMatrixToggle');
+      if (mt && !mt.checked) mt.click();
+    });
+    await page.waitForFunction(() => {
+      const heat = document.getElementById('liveHeatToggle');
+      return heat && heat.disabled;
+    });
+    const heatDisabled = await page.$eval('#liveHeatToggle', el => el.disabled);
+    assert(heatDisabled, 'Heat should be disabled when ghosts/matrix is on');
+    // Turn off matrix
+    await page.evaluate(() => {
+      const mt = document.getElementById('liveMatrixToggle');
+      if (mt && mt.checked) mt.click();
+    });
+    await page.waitForFunction(() => {
+      const heat = document.getElementById('liveHeatToggle');
+      return heat && !heat.disabled;
+    });
+    const heatEnabled = await page.$eval('#liveHeatToggle', el => !el.disabled);
+    assert(heatEnabled, 'Heat should be re-enabled when ghosts/matrix is off');
   });
 
   // Test 12: Live page heat checkbox persists across reload (reuses live page)
@@ -1959,11 +1953,20 @@ async function run() {
 
   // Test 14: Live heatmap opacity stored in localStorage
   await test('Live heatmap opacity persists in localStorage', async () => {
-    // Verify localStorage key works (no page load needed \u2014 reuse current page)
-    await page.evaluate(() => localStorage.setItem('meshcore-live-heatmap-opacity', '0.6'));
-    const opacity = await page.evaluate(() => localStorage.getItem('meshcore-live-heatmap-opacity'));
-    assert(opacity === '0.6', `Live opacity should persist as "0.6" but got "${opacity}"`);
-    await page.evaluate(() => localStorage.removeItem('meshcore-live-heatmap-opacity'));
+    // #1906: this read its own localStorage value back. The Live heat layer
+    // has to be drawn with the saved opacity after a reload.
+    const heat = await page.evaluate(() => localStorage.getItem('meshcore-live-heatmap'));
+    await page.evaluate(() => { localStorage.setItem('meshcore-live-heatmap-opacity', '0.6'); localStorage.setItem('meshcore-live-heatmap', 'true'); });
+    try {
+      await page.goto(BASE + '/#/live');
+      await page.reload({ waitUntil: 'load' });
+      await waitLiveReady(page);
+      const opacity = () => page.evaluate(() => { const l = window._meshcoreLiveHeatLayer; return l && l._canvas ? l._canvas.style.opacity : null; });
+      await until(page, () => { const l = window._meshcoreLiveHeatLayer; return !!(l && l._canvas && l._canvas.style.opacity); });
+      assert(await opacity() === '0.6', `the Live heat layer should have the saved opacity 0.6 but has "${await opacity()}"`);
+    } finally {
+      await page.evaluate((h) => { localStorage.removeItem('meshcore-live-heatmap-opacity'); if (h === null) localStorage.removeItem('meshcore-live-heatmap'); else localStorage.setItem('meshcore-live-heatmap', h); }, heat);
+    }
   });
 
   // Test 15: Customizer has separate Map and Live opacity sliders
@@ -2039,7 +2042,7 @@ async function run() {
       if (Array.isArray(data) && data.length > 0) return data[0].hash;
       return null;
     });
-    if (!hash) { console.log('    ⏭️  Skipped (no packets available)'); return; }
+    assert(hash, 'no packet in the fixture');
     await page.fill('#traceHashInput', hash);
     await page.click('#traceBtn');
     await page.waitForFunction(() => {
@@ -2233,36 +2236,39 @@ async function run() {
   });
 
   await test('Customizer v2: full reset clears all overrides', async () => {
+    // #1906: the test removed the overrides itself. The page's own reset does it here.
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('nav, .navbar, .nav, [class*="nav"]');
-    const result = await page.evaluate(() => {
-      if (!window._customizerV2) return { error: 'customizerV2 not loaded' };
-      localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#ff0000' }, nodeColors: { repeater: '#00ff00' } }));
-      // Simulate full reset
-      localStorage.removeItem('cs-theme-overrides');
-      const stored = localStorage.getItem('cs-theme-overrides');
-      return { stored };
-    });
-    assert(!result.error, result.error || '');
-    assert(result.stored === null, 'cs-theme-overrides should be null after full reset');
+    await page.waitForFunction(() => !!window._customizerV2);
+    const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+    const own = await accent();
+    await page.evaluate(() => localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#ff0000' }, themeDark: { accent: '#ff0000' }, nodeColors: { repeater: '#00ff00' } })));
+    await page.reload({ waitUntil: 'load' });
+    await until(page, () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#ff0000');
+    assert(await accent() === '#ff0000', 'the override is not on the page before the reset');
+    await page.click('#customizeToggle, button[title*="ustom" i], [class*="customize"]');
+    await page.click('.cust-tab[data-tab="export"]', { timeout: 5000 });
+    page.once('dialog', (d) => d.accept());
+    await page.click('#cv2ResetAll');
+    await until(page, () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() !== '#ff0000');
+    const stored = await page.evaluate(() => localStorage.getItem('cs-theme-overrides'));
+    assert(stored === null, 'overrides left after the full reset: ' + stored);
+    assert(await accent() === own, `accent after the reset is ${await accent()}, not the site's ${own}`);
   });
 
   await test('Customizer v2: export produces valid JSON', async () => {
+    // #1906: this parsed what it had serialised itself. It downloads the file now.
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('nav, .navbar, .nav, [class*="nav"]');
-    const result = await page.evaluate(() => {
-      if (!window._customizerV2) return { error: 'customizerV2 not loaded' };
-      // Set some overrides
-      localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#123456' } }));
-      const delta = window._customizerV2.readOverrides();
-      const json = JSON.stringify(delta, null, 2);
-      try { JSON.parse(json); return { valid: true, hasAccent: delta.theme && delta.theme.accent === '#123456' }; }
-      catch { return { valid: false }; }
-    });
-    assert(!result.error, result.error || '');
-    assert(result.valid, 'Exported JSON must be valid');
-    assert(result.hasAccent, 'Exported JSON must contain the stored override');
-    await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
+    await page.evaluate(() => localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#123456' } })));
+    try {
+      await page.reload({ waitUntil: 'load' });
+      await page.click('#customizeToggle, button[title*="ustom" i], [class*="customize"]');
+      await page.click('.cust-tab[data-tab="export"]', { timeout: 5000 });
+      const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), page.click('#cv2Download')]);
+      const file = JSON.parse(require('fs').readFileSync(await download.path(), 'utf8'));
+      assert(file.theme && file.theme.accent === '#123456', 'the exported file must hold the stored override: ' + JSON.stringify(file));
+    } finally {
+      await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
+    }
   });
 
   await test('Customizer v2: import applies overrides', async () => {
@@ -2326,7 +2332,7 @@ async function run() {
     // Open customizer
     const toggleSel = '#customizeToggle, button[title*="ustom" i], [class*="customize"]';
     const btn = await page.$(toggleSel);
-    if (!btn) { console.log('    ⏭️  Customizer toggle not found'); return; }
+    assert(btn, 'Customizer toggle not found');
     await btn.click();
     await page.waitForSelector('.cv2-local-banner', { timeout: 5000 });
     const bannerText = await page.$eval('.cv2-local-banner', el => el.textContent);
@@ -2336,7 +2342,7 @@ async function run() {
   await test('Customizer v2: auto-save status indicator', async () => {
     // Panel should already be open from previous test
     const statusEl = await page.$('#cv2-save-status');
-    if (!statusEl) { console.log('    ⏭️  Save status element not found'); return; }
+    assert(statusEl, 'Save status element not found');
     const statusText = await page.$eval('#cv2-save-status', el => el.textContent);
     assert(statusText.includes('saved') || statusText.includes('Saving'),
       `Status should show save state but got "${statusText}"`);
@@ -2363,7 +2369,7 @@ async function run() {
     // Open customizer and check for override dot
     const toggleSel = '#customizeToggle, button[title*="ustom" i], [class*="customize"]';
     const btn = await page.$(toggleSel);
-    if (!btn) { console.log('    ⏭️  Customizer toggle not found'); return; }
+    assert(btn, 'Customizer toggle not found');
     await btn.click();
     await page.waitForSelector('.cust-overlay', { timeout: 5000 });
     // Click theme tab
@@ -2393,7 +2399,7 @@ async function run() {
     await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
     const toggleSel = '#customizeToggle, button[title*="ustom" i], [class*="customize"]';
     const btn = await page.$(toggleSel);
-    if (!btn) { console.log('    ⏭️  Customizer toggle not found'); return; }
+    assert(btn, 'Customizer toggle not found');
     await btn.click();
     await page.waitForSelector('.cust-overlay', { timeout: 5000 });
     // Click theme tab
@@ -2402,16 +2408,18 @@ async function run() {
     await page.waitForTimeout(200);
     // Click ocean preset
     const oceanBtn = await page.$('.cust-preset-btn[data-preset="ocean"]');
-    if (!oceanBtn) { console.log('    ⏭️  Ocean preset button not found'); return; }
+    assert(oceanBtn, 'Ocean preset button not found');
     await oceanBtn.click();
-    await page.waitForTimeout(300);
+    await until(page, () => !!JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').theme &&
+      ['#0077b6', '#48cae4'].includes(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()));
     const result = await page.evaluate(() => {
       const stored = JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}');
       const cssAccent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
       return { hasTheme: !!stored.theme, cssAccent };
     });
     assert(result.hasTheme, 'Preset should write theme to localStorage');
-    assert(result.cssAccent.length > 0, 'CSS accent should be set after preset');
+    // #1906: --accent always has a value. It has to be Ocean's, light or dark.
+    assert(['#0077b6', '#48cae4'].includes(result.cssAccent), 'the accent should be the Ocean one after the preset, got ' + result.cssAccent);
     await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
   });
 
@@ -2438,7 +2446,7 @@ async function run() {
     await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone, { timeout: 5000 });
     const toggleSel = '#customizeToggle, button[title*="ustom" i], [class*="customize"]';
     const btn = await page.$(toggleSel);
-    if (!btn) { console.log('    ⏭️  Customizer toggle not found'); return; }
+    assert(btn, 'Customizer toggle not found');
     // #1033 E: the guard is for the Branding text fields (the first text
     // input it finds), an admin tab now.
     await unlockSiteAdmin(page);
@@ -2461,7 +2469,7 @@ async function run() {
         }, 500);
       });
     });
-    if (result.skipped) { console.log('    ⏭️  No text input with data-cv2-field found in panel'); return; }
+    assert(!result.skipped, 'no text field in the customizer panel');
     assert(result.inputConnected, 'Input element should remain connected to DOM after debounce fires');
     assert(result.focusInPanel, 'Focus should remain inside panel after debounce — re-render must not run while typing');
     await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
@@ -2615,38 +2623,42 @@ async function run() {
   await test('Node detail: neighbors section exists with correct columns', async () => {
     // Full-screen node view (with #node-neighbors) is mobile-only since #676 fix.
     await page.setViewportSize({ width: 390, height: 844 });
-    // Navigate to a node detail page (use the first node in the list)
-    await page.goto(BASE + '/#/nodes');
-    await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
-    // Get the first node's pubkey from the row's data-key attribute
-    const pubkey = await page.$eval('#nodesBody tr[data-key]', el => el.dataset.key);
-    // Use evaluate to change hash (reliable same-document navigation)
-    await page.evaluate((pk) => { location.hash = '#/nodes/' + pk; }, pubkey);
-    // Wait for the full-node view to render (async API fetch populates body)
-    await page.waitForSelector('.node-fullscreen', { timeout: 10000 });
-    await page.waitForSelector('#node-neighbors', { timeout: 25000 });
-    // Check the section exists
-    const header = await page.$eval('#fullNeighborsHeader', el => el.textContent);
-    assert(header.startsWith('Neighbors'), 'Header should start with "Neighbors", got: ' + header);
-    // Wait for content to load (either table or empty state)
-    await page.waitForFunction(() => {
-      const el = document.getElementById('fullNeighborsContent');
-      return el && !el.innerHTML.includes('spinner');
-    }, { timeout: 10000 });
-    const hasTable = await page.$('#fullNeighborsContent .data-table');
-    if (hasTable) {
-      // Check columns
-      const headers = await page.$$eval('#fullNeighborsContent thead th', ths => ths.map(t => t.textContent.trim().replace(/\s*[▲▼]\s*$/, '')));
-      assert(headers.includes('Neighbor'), 'Should have Neighbor column');
-      assert(headers.includes('Role'), 'Should have Role column');
-      assert(headers.includes('Score'), 'Should have Score column');
-      assert(headers.includes('Obs'), 'Should have Obs column');
-      assert(headers.includes('Last Seen'), 'Should have Last Seen column');
-      assert(headers.includes('Conf'), 'Should have Conf column');
-    } else {
-      // Empty state
-      const text = await page.$eval('#fullNeighborsContent', el => el.textContent);
-      assert(text.includes('No neighbor data') || text.includes('Could not load'), 'Should show empty or error state');
+    // One node with neighbors and one without: the first of the list has none,
+    // so the table's columns were never checked.
+    const nbrs = await nodesByNeighbors();
+    for (const [pubkey, wantTable] of [[nbrs.some, true], [nbrs.none, false]]) {
+      await page.goto(BASE + '/#/nodes');
+      await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
+      // Use evaluate to change hash (reliable same-document navigation)
+      await page.evaluate((pk) => { location.hash = '#/nodes/' + pk; }, pubkey);
+      // Wait for the full-node view to render (async API fetch populates body)
+      await page.waitForSelector('.node-fullscreen', { timeout: 10000 });
+      await page.waitForSelector('#node-neighbors', { timeout: 25000 });
+      // Check the section exists
+      const header = await page.$eval('#fullNeighborsHeader', el => el.textContent);
+      assert(header.startsWith('Neighbors'), 'Header should start with "Neighbors", got: ' + header);
+      // Wait for content to load (either table or empty state)
+      await page.waitForFunction(() => {
+        const el = document.getElementById('fullNeighborsContent');
+        return el && !el.innerHTML.includes('spinner');
+      }, { timeout: 10000 });
+      const hasTable = await page.$('#fullNeighborsContent .data-table');
+      assert(!!hasTable === wantTable, `node ${pubkey.slice(0, 8)}: ${wantTable ? 'the API has neighbors but there is no table' : 'a table without neighbors'}`);
+      if (wantTable) {
+        // Check columns
+        const headers = await page.$$eval('#fullNeighborsContent thead th', ths => ths.map(t => t.textContent.trim().replace(/\s*[▲▼]\s*$/, '')));
+        assert(headers.includes('Neighbor'), 'Should have Neighbor column');
+        assert(headers.includes('Role'), 'Should have Role column');
+        assert(headers.includes('Score'), 'Should have Score column');
+        assert(headers.includes('Obs'), 'Should have Obs column');
+        assert(headers.includes('Last Seen'), 'Should have Last Seen column');
+        assert(headers.includes('Conf'), 'Should have Conf column');
+        assert(await page.locator('#fullNeighborsContent .data-table tbody tr').count() >= 1, 'the table has no rows');
+      } else {
+        // Empty state
+        const text = await page.$eval('#fullNeighborsContent', el => el.textContent);
+        assert(text.includes('No neighbor data'), 'Should show the empty state, got: ' + text.trim().slice(0, 120));
+      }
     }
     await page.setViewportSize({ width: 1280, height: 800 });
   });
@@ -2663,61 +2675,63 @@ async function run() {
     assert(checkbox !== null, 'Affinity debug checkbox should exist in DOM');
   });
 
-  await test('Map: affinity debug checkbox toggles without crash', async () => {
-    await page.goto(BASE + '/#/map');
-    await page.waitForSelector('#mapControls', { timeout: 5000 });
-    // Make the checkbox visible by setting localStorage
-    await page.evaluate(() => localStorage.setItem('meshcore-affinity-debug', 'true'));
-    await page.reload();
-    await page.waitForSelector('#mapControls', { timeout: 5000 });
-    const label = await page.$('#mcAffinityDebugLabel');
-    if (label) {
-      const display = await label.evaluate(el => getComputedStyle(el).display);
-      // When debugAffinity or localStorage is set, label should be visible
-      // Just verify toggling doesn't crash
-      const cb = await page.$('#mcAffinityDebug');
-      if (cb) {
-        await cb.click();
-        // Wait a bit for fetch to complete (or fail gracefully)
-        await page.waitForTimeout(500);
-        await cb.click();
-        await page.waitForTimeout(200);
-      }
+  await test('Map: affinity debug checkbox: a refused request turns it off again, no page error', async () => {
+    // #1882: this step ended with assert(true). The test server has no API
+    // key, so /api/debug/affinity refuses; the drawn overlay is not covered.
+    const crashes = [];
+    const onError = (e) => crashes.push(String(e.message));
+    page.on('pageerror', onError);
+    try {
+      await page.goto(BASE + '/#/map');
+      await page.waitForSelector('#mapControls', { timeout: 5000 });
+      // The checkbox is shown when debugAffinity or this key is set.
+      await page.evaluate(() => localStorage.setItem('meshcore-affinity-debug', 'true'));
+      await page.reload();
+      await page.waitForSelector('#mapControls', { timeout: 5000 });
+      await until(page, () => { const l = document.getElementById('mcAffinityDebugLabel'); return !!l && getComputedStyle(l).display !== 'none'; });
+      const shown = await page.evaluate(() => { const l = document.getElementById('mcAffinityDebugLabel'); return !!l && getComputedStyle(l).display !== 'none'; });
+      assert(shown, 'the affinity debug checkbox is not shown with the key set');
+      const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/debug/affinity', { timeout: 10000 });
+      // The box can lie in a folded control section: the click is the page's own.
+      await page.$eval('#mcAffinityDebug', (el) => el.click());
+      const status = (await answer).status();
+      assert(status === 403, `/api/debug/affinity without a key answered ${status}, not 403`);
+      await until(page, () => !document.getElementById('mcAffinityDebug').checked);
+      assert(!(await page.$eval('#mcAffinityDebug', (el) => el.checked)), 'the checkbox stays on though the server refused');
+      await page.waitForTimeout(200);   // errors after the last redraw
+      assert(crashes.length === 0, 'page errors while toggling: ' + crashes.join('; '));
+    } finally {
+      page.off('pageerror', onError);
+      await page.evaluate(() => localStorage.removeItem('meshcore-affinity-debug'));
     }
-    // Clean up
-    await page.evaluate(() => localStorage.removeItem('meshcore-affinity-debug'));
-    assert(true, 'Toggle did not crash');
   });
 
   await test('Node detail: affinity debug section expandable', async () => {
+    // #1882: this step looked for the section behind a link that led to
+    // another page and asserted nothing. The section is on the full node page.
     await page.goto(BASE + '/#/nodes');
     await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
-    // Enable debug mode
     await page.evaluate(() => localStorage.setItem('meshcore-affinity-debug', 'true'));
-    // Click first node to go to detail
-    const nodeLink = await page.$('a[href*="/nodes/"]');
-    if (nodeLink) {
-      await nodeLink.click();
-      await page.waitForTimeout(1000);
-      const debugPanel = await page.$('#node-affinity-debug');
-      if (debugPanel) {
-        const display = await debugPanel.evaluate(el => el.style.display);
-        // Panel should be visible when debug is enabled
-        const header = await debugPanel.$('h4');
-        if (header) {
-          // Click to expand
-          await header.click();
-          await page.waitForTimeout(300);
-          const body = await debugPanel.$('.affinity-debug-body');
-          if (body) {
-            const bodyDisplay = await body.evaluate(el => el.style.display);
-            assert(bodyDisplay !== 'none', 'Debug body should be expanded after click');
-          }
-        }
-      }
+    try {
+      const key = await page.$eval('#nodesBody tr[data-key]', (el) => el.dataset.key);
+      await page.goto(`${BASE}/#/nodes/${encodeURIComponent(key)}`);
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForSelector('#node-affinity-debug .affinity-debug-toggle', { state: 'visible', timeout: 15000 });
+      // The sections above it load one by one and push it down: click when they are in.
+      await until(page, () => !document.querySelector('#node-affinity-debug').closest('.node-fullscreen, #app').querySelector('.spinner'));
+      const state = () => page.evaluate(() => {
+        const body = document.getElementById('affinityDebugBody');
+        return { open: getComputedStyle(body).display !== 'none', aria: document.querySelector('.affinity-debug-toggle').getAttribute('aria-expanded') };
+      });
+      const folded = await state();
+      assert(!folded.open && folded.aria === 'false', 'the debug section should start folded: ' + JSON.stringify(folded));
+      await page.click('.affinity-debug-toggle');
+      await until(page, () => document.querySelector('.affinity-debug-toggle').getAttribute('aria-expanded') === 'true');
+      const open = await state();
+      assert(open.open && open.aria === 'true', 'the debug section should be open after a click: ' + JSON.stringify(open));
+    } finally {
+      await page.evaluate(() => localStorage.removeItem('meshcore-affinity-debug'));
     }
-    await page.evaluate(() => localStorage.removeItem('meshcore-affinity-debug'));
-    assert(true, 'Debug panel expansion works');
   });
 
   // ─── End affinity debug tests ─────────────────────────────────────────────
@@ -2755,16 +2769,14 @@ async function run() {
 
     // Filter inputs should now be visible
     const filterInput = await page.$('.filter-bar input');
-    if (filterInput) {
-      const display = await filterInput.evaluate(el => getComputedStyle(el).display);
-      assert(display !== 'none', `Filter input should be visible when expanded, got display: ${display}`);
-    }
+    assert(filterInput, 'no input in the filter bar');
+    const display = await filterInput.evaluate(el => getComputedStyle(el).display);
+    assert(display !== 'none', `Filter input should be visible when expanded, got display: ${display}`);
 
     const filterSelect = await page.$('.filter-bar select');
-    if (filterSelect) {
-      const display = await filterSelect.evaluate(el => getComputedStyle(el).display);
-      assert(display !== 'none', `Filter select should be visible when expanded, got display: ${display}`);
-    }
+    assert(filterSelect, 'no select in the filter bar');
+    const selectDisplay = await filterSelect.evaluate(el => getComputedStyle(el).display);
+    assert(selectDisplay !== 'none', `Filter select should be visible when expanded, got display: ${selectDisplay}`);
 
     // Reset viewport
     await page.setViewportSize({ width: 1280, height: 720 });
@@ -2907,10 +2919,10 @@ async function run() {
     await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
     const pubkey = await page.$eval('#nodesBody tr[data-key]', el => el.dataset.key);
     await page.click('#nodesBody tr[data-key]');
-    await page.waitForTimeout(300);
+    await until(page, (k) => location.hash.includes(k) && !!document.querySelector('#nodesRight:not(.empty)'), encodeURIComponent(pubkey));
     const url = page.url();
     assert(url.includes(encodeURIComponent(pubkey)), `URL should contain pubkey after click, got: ${url}`);
-    assert(!url.includes('node-fullscreen') || await page.$('#nodesRight:not(.empty)'), 'Split panel should be visible on desktop');
+    assert(await page.isVisible('#nodesRight:not(.empty)'), 'Split panel should be visible on desktop');
   });
 
   // Test: loading #/nodes/{pubkey} on desktop opens full-screen detail view (#823)
@@ -2930,27 +2942,22 @@ async function run() {
   // Test: short URL prefix resolves AND copy short URL button is rendered (#772)
   await test('Short URL: 8-char prefix resolves and Copy short URL button is present', async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(BASE + '#/nodes', { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
-    const pubkey = await page.$eval('#nodesBody tr[data-key]', el => el.dataset.key);
-    const prefix = pubkey.slice(0, 8);
+    // A listed node whose 8-char prefix no other node shares (#1882: the first
+    // row's can be shared by seeded nodes, and the step then skipped).
+    const res = await fetch(`${BASE}/api/nodes?limit=10000`);
+    assert(res.ok, `/api/nodes answered ${res.status}`);
+    const keys = (await res.json()).nodes.map((n) => n.public_key.toLowerCase());
+    const count = new Map();
+    keys.forEach((k) => count.set(k.slice(0, 8), (count.get(k.slice(0, 8)) || 0) + 1));
+    const pubkey = keys.find((k) => count.get(k.slice(0, 8)) === 1);
+    assert(pubkey, 'every node in the fixture shares its 8-char prefix');
     // Navigate via the SHORT URL only.
-    await page.goto(BASE + '#/nodes/' + prefix, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('.node-fullscreen', { timeout: 10000 });
-    // Either the prefix resolved unambiguously (button exists) or the prod
-    // fixture has multiple matching prefixes; in the latter case the page
-    // shows an error rather than a detail card. Accept either, but require
-    // detail surface (button) when it does resolve.
-    const btn = await page.$('#copyShortUrlBtn');
-    if (btn) {
-      const txt = await btn.evaluate(el => el.textContent);
-      assert(txt.includes('Copy short URL'), `expected button text to include 'Copy short URL', got: ${txt}`);
-    } else {
-      // Skip silently if fixture has prefix collisions — main assertion below covers backend.
-      const e = new Error('Prefix collision in fixture; backend behavior covered by Go tests');
-      e.skip = true;
-      throw e;
-    }
+    await page.goto(BASE + '#/nodes/' + pubkey.slice(0, 8), { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.node-fullscreen #copyShortUrlBtn', { timeout: 10000 });
+    const txt = await page.$eval('#copyShortUrlBtn', (el) => el.textContent);
+    assert(txt.includes('Copy short URL'), `expected button text to include 'Copy short URL', got: ${txt}`);
+    const shown = await page.$eval('.node-fullscreen', (el) => el.textContent.toLowerCase());
+    assert(shown.includes(pubkey), `the short URL opened another node than ${pubkey}`);
   });
 
   // Test: packets timeWindow deep link
@@ -3008,12 +3015,11 @@ async function run() {
     await page.goto(BASE + '#/channels', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.ch-item', { timeout: 8000 }).catch(() => null);
     const firstChannel = await page.$('.ch-item');
-    if (firstChannel) {
-      await firstChannel.click();
-      await page.waitForTimeout(500);
-      const url = page.url();
-      assert(url.includes('#/channels/') || url.includes('#/channels'), `URL should reflect channel selection, got: ${url}`);
-    }
+    assert(firstChannel, 'no channel in the list');
+    await firstChannel.click();
+    await page.waitForTimeout(500);
+    const url = page.url();
+    assert(/#\/channels\/[^/?]+/.test(url), `URL should reflect channel selection, got: ${url}`);
   });
 
   // Test: Expanded group children have unique observation ids (#866)
@@ -3061,136 +3067,138 @@ async function run() {
     await clickChild(1);
     const url2 = page.url();
 
-    // URL should contain ?obs= with a real observation id
-    assert(url1.includes('obs=') || url2.includes('obs='), `URL should contain obs= parameter, got: ${url1}`);
-
-    // The two children should show different detail pane content (different observers)
-    // At minimum, the URL obs= values should differ
-    if (url1.includes('obs=') && url2.includes('obs=')) {
-      const obs1 = new URL(url1).hash.match(/obs=(\d+)/)?.[1];
-      const obs2 = new URL(url2).hash.match(/obs=(\d+)/)?.[1];
-      if (obs1 && obs2) {
-        assert(obs1 !== obs2, `Two children should have different obs ids, both got obs=${obs1}`);
-      }
-    }
-
-    // Verify obs id is NOT the aggregate packet id (the bug from #866)
-    const obsMatch = url2.match(/obs=(\d+)/);
-    if (obsMatch) {
-      const detailJson = await detailResp.json().catch(() => null);
-      if (detailJson?.packet?.id) {
-        const aggId = String(detailJson.packet.id);
-        // At least one child obs id should differ from the aggregate packet id
-        const obs1 = url1.match(/obs=(\d+)/)?.[1];
-        const obs2 = url2.match(/obs=(\d+)/)?.[1];
-        const allSameAsAgg = obs1 === aggId && obs2 === aggId;
-        assert(!allSameAsAgg, `Child obs ids should not all equal aggregate packet.id (${aggId})`);
-      }
-    }
+    // #1906: each click must name the child clicked in the URL. These checks
+    // were skipped when obs= was missing from one of the two.
+    const obsOf = (url) => new URLSearchParams(new URL(url).hash.split('?')[1] || '').get('obs');
+    const ids = [await childRows.nth(0).getAttribute('data-value'), await childRows.nth(1).getAttribute('data-value')];
+    assert(/^\d+$/.test(ids[0]) && /^\d+$/.test(ids[1]) && ids[0] !== ids[1], `two child rows with ids of their own expected, got ${ids}`);
+    assert(obsOf(url1) === ids[0], `the URL should name child ${ids[0]}, got: ${url1}`);
+    assert(obsOf(url2) === ids[1], `the URL should name child ${ids[1]}, got: ${url2}`);
+    // The ids are the observations' own, not the group's packet id (the bug
+    // from #866; that id is 0 for a packet read from the database, which is
+    // why the old comparison never ran).
+    const own = (await detailResp.json()).observations.map((o) => String(o.id));
+    assert(ids.every((id) => own.includes(id)), `child ids ${ids} are not among the packet's observations ${own}`);
   });
 
   // Test: per-observation raw_hex — hex pane updates when switching observations (#881)
   await test('Packet detail hex pane updates per observation', async () => {
     // #1871: open a packet with ≥2 observations; the step fails without one.
-    const hash = await gotoMultiObsPacket(page);
-    const row = await page.$(`table tbody tr[data-hash="${hash}"][data-action]`);
+    const hash = await findMultiObsPacket();
+    // The fixture stores no bytes per observation; each gets its own (#1906).
+    const unroute = await ownObservationBytes(page, hash);
+    await gotoMultiObsPacket(page);
+    const row = `table tbody tr[data-hash="${hash}"][data-action]`;
     assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
     const obsCount = await page.$$eval('.detail-obs-row', (trs) => trs.length);
     assert(obsCount >= 2, `packet ${hash} has ≥2 observations but its detail lists ${obsCount}`);
 
     // Click first observation, capture hex dump
-    await pickObservation(page, 0);
+    const id1 = await pickObservation(page, 0);
     const hex1 = await page.$eval('.hex-dump', el => el.textContent).catch(() => '');
 
     // Click second observation, capture hex dump
-    await pickObservation(page, 1);
+    const id2 = await pickObservation(page, 1);
     const hex2 = await page.$eval('.hex-dump', el => el.textContent).catch(() => '');
 
     // #1871: a pane without its hex dump is a failure, not a skip.
     assert(hex1 && hex2, `no hex dump for both observations of ${hash} (first ${hex1.length} chars, second ${hex2.length})`);
-    // If both differ, the feature works
-    if (hex1 !== hex2) {
-      console.log('    ✓ Hex pane content differs between observations');
-    } else {
-      console.log('    ℹ️  Hex same for both observations (no per-observation raw_hex in this packet)');
-    }
+    assert(hex1 !== hex2, 'the hex dump did not change with the observation');
+    // Each dump is that observation's own bytes, as the page was sent them.
+    const raw = await page.evaluate(async (h) => Object.fromEntries((await (await fetch('/api/packets/' + h)).json()).observations.map((o) => [o.id, o.raw_hex.toLowerCase()])), hash);
+    const bytes = (dump) => dump.replace(/\s/g, '').toLowerCase();
+    assert(bytes(hex1) === raw[id1], `observation ${id1} shows ${bytes(hex1)}, its bytes are ${raw[id1]}`);
+    assert(bytes(hex2) === raw[id2], `observation ${id2} shows ${bytes(hex2)}, its bytes are ${raw[id2]}`);
+    await unroute();
   });
+
+  // #1882: the packets the next two steps open. They took the table's first
+  // rows, but on the prepared fixture 12 of those are the #122 seed (404, no
+  // detail), the next has no path, and its pane redraws the table: every row
+  // handle after it was detached. So both steps skipped on every CI run. Now
+  // they ask the API and open each packet through the hash filter. Without a
+  // packet of each kind they fail: a skip would hide that nothing was tested.
+  //   own:     the frame shown holds the path the observation reported
+  //   foreign: it holds another path (#1876: the pane then says so in a note)
+  function frameHops(raw) {
+    const routeType = parseInt(raw.slice(0, 2), 16) & 3;
+    const at = routeType === 0 || routeType === 3 ? 10 : 2;   // transport codes first
+    const pl = parseInt(raw.slice(at, at + 2), 16);
+    const size = (pl >> 6) + 1, n = pl & 0x3f;
+    const path = raw.slice(at + 2, at + 2 + n * size * 2).toUpperCase();
+    return size > 3 || path.length !== n * size * 2 ? null : { size, hops: path.match(new RegExp(`.{${size * 2}}`, 'g')) || [] };
+  }
+  let pathPackets = null;
+  async function findPathPackets() {
+    if (pathPackets) return pathPackets;
+    const res = await fetch(`${BASE}/api/packets?groupByHash=true&limit=10000`);
+    assert(res.ok, `/api/packets answered ${res.status}`);
+    const { packets = [] } = await res.json();
+    const TRACE = 9;   // its path bytes are SNR values, not hops
+    const found = { own1: null, own2: null, foreign: null };
+    for (const p of packets.filter((x) => /^[0-9a-f]{16}$/i.test(x.hash) && x.payload_type !== TRACE)) {
+      if (Object.values(found).every(Boolean)) break;
+      const d = await fetch(`${BASE}/api/packets/${p.hash}`);
+      if (!d.ok) continue;
+      const { packet, observations = [] } = await d.json();
+      if (!packet || observations.length !== 1) continue;   // one observation: the pane shows that one
+      const hops = JSON.parse(observations[0].path_json || '[]').map((h) => h.toUpperCase());
+      const frame = frameHops(observations[0].raw_hex || packet.raw_hex || '');
+      if (!frame || !hops.length) continue;
+      const same = frame.hops.join() === hops.join();
+      const kind = !same ? 'foreign' : hops.length < 2 ? null : frame.size === 1 ? 'own1' : 'own2';
+      if (kind && !found[kind]) found[kind] = { kind, hash: p.hash, hops, frame };
+    }
+    for (const [kind, p] of Object.entries(found)) assert(p, `the fixture has no "${kind}" path packet that opens (#1882)`);
+    return (pathPackets = Object.values(found));
+  }
+  // Opens the packet's detail pane as a reader does and reads its path three ways.
+  async function readPathPane(page, hash) {
+    await page.evaluate(() => {
+      localStorage.removeItem('meshcore-groupbyhash');
+      localStorage.setItem('meshcore-time-window', '525600');
+    });
+    await page.goto(`${BASE}/#/packets?hash=${hash}`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'load' });
+    const row = `table tbody tr[data-hash="${hash}"][data-action]`;
+    await page.waitForSelector(row, { timeout: 15000 });
+    assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
+    return page.evaluate(() => {
+      const pane = document.getElementById('pktRight');
+      const dt = [...pane.querySelectorAll('dl.detail-meta dt')].find((x) => x.textContent.trim() === 'Path');
+      const dd = dt && dt.nextElementSibling;
+      const badge = dd && dd.querySelector('.badge');
+      const table = pane.querySelector('table.field-table');
+      const trs = table ? [...table.querySelectorAll('tr')] : [];
+      const section = trs.map((tr) => tr.textContent.trim().match(/^Path\s*\((\d+)\s*hops?\)/)).find(Boolean);
+      const span = pane.querySelector('.hex-dump span.hex-byte.hex-path');
+      const note = pane.querySelector('.field-path-note');
+      return {
+        pill: badge ? Number((badge.textContent.match(/(\d+)\s*hop/) || [])[1]) : null,
+        pillNames: dd ? dd.querySelectorAll('.hop').length : 0,
+        section: section ? Number(section[1]) : null,
+        rows: trs.map((tr) => [...tr.cells].map((c) => c.textContent.trim())).filter((c) => c.length >= 3 && /^Hop\s+\d+/.test(c[1])).map((c) => c[2]),
+        strip: span ? span.textContent.trim().split(/\s+/).filter(Boolean).join('').toUpperCase() : '',
+        note: note ? note.textContent.trim() : null,
+      };
+    });
+  }
 
   // Test: path pill (top) and byte breakdown (bottom) agree on hop count
   // Regression for visual mismatch where badge said "1 hop" but path text listed N names
   await test('Packet detail path pill and byte breakdown agree on hop count', async () => {
-    await gotoPackets(page);
-    await page.waitForTimeout(500);
-
-    // Click rows until we find one whose detail pane renders a multi-hop path
-    const rows = await page.$$('table tbody tr[data-action]');
-    let found = false;
-    for (let i = 0; i < Math.min(rows.length, 15); i++) {
-      await clickPacketRow(page, rows[i]);
-
-      const result = await page.evaluate(() => {
-        // Path pill: <dt>Path</dt><dd><span class="badge ...">N hops</span> ...names...</dd>
-        const dts = document.querySelectorAll('dl.detail-meta dt');
-        let pillBadgeCount = null;
-        let pillNameCount = null;
-        for (const dt of dts) {
-          if (dt.textContent.trim() === 'Path') {
-            const dd = dt.nextElementSibling;
-            if (!dd) break;
-            const badge = dd.querySelector('.badge');
-            if (badge) {
-              const m = badge.textContent.match(/(\d+)\s*hop/);
-              if (m) pillBadgeCount = parseInt(m[1], 10);
-            }
-            // Count rendered hop links/spans (HopDisplay.renderHop output)
-            const hops = dd.querySelectorAll('.hop-link, [data-hop-link], .hop-named, .hop-anonymous');
-            pillNameCount = hops.length;
-            break;
-          }
-        }
-        // Byte breakdown: section row "Path (N hops)" + N "Hop X — ..." rows
-        let breakdownSectionCount = null;
-        let breakdownRowCount = 0;
-        const fieldTable = document.querySelector('table.field-table');
-        if (fieldTable) {
-          for (const tr of fieldTable.querySelectorAll('tr')) {
-            const txt = tr.textContent.trim();
-            const sec = txt.match(/^Path\s*\((\d+)\s*hops?\)/);
-            if (sec) breakdownSectionCount = parseInt(sec[1], 10);
-            if (/^\s*\d+\s*Hop\s+\d+\s*—/.test(txt) || /^Hop\s+\d+\s*—/.test(txt.replace(/^\d+/, '').trim())) {
-              breakdownRowCount++;
-            }
-          }
-        }
-        return { pillBadgeCount, pillNameCount, breakdownSectionCount, breakdownRowCount };
-      });
-
-      if (result.pillBadgeCount && result.pillBadgeCount > 0 && result.breakdownSectionCount != null) {
-        found = true;
-        // Top badge count must equal bottom section count
-        assert(result.pillBadgeCount === result.breakdownSectionCount,
-          `Path pill badge says ${result.pillBadgeCount} hops but byte breakdown says ${result.breakdownSectionCount} hops`);
-        // Number of rendered hop names in pill should also match (within 1, since renderPath may add separators)
-        if (result.pillNameCount != null && result.pillNameCount > 0) {
-          assert(Math.abs(result.pillNameCount - result.pillBadgeCount) <= 1,
-            `Path pill badge ${result.pillBadgeCount} but rendered ${result.pillNameCount} hop names`);
-        }
-        // And breakdown rendered rows should match its own section count
-        assert(result.breakdownRowCount > 0,
-          'breakdown rows selector matched nothing — selector or DOM changed');
-        assert(result.breakdownRowCount === result.breakdownSectionCount,
-          `Byte breakdown section says ${result.breakdownSectionCount} hops but rendered ${result.breakdownRowCount} hop rows`);
-        console.log(`    ✓ Path pill (${result.pillBadgeCount}) and byte breakdown (${result.breakdownSectionCount}) agree`);
-        break;
-      }
-    }
-    if (!found) {
-      if (process.env.E2E_REQUIRE_PATH_TEST === '1') {
-        throw new Error('BLOCKED — no multi-hop packet found in first 15 rows (E2E_REQUIRE_PATH_TEST=1 requires it)');
-      }
-      const skipErr = new Error('SKIP: No multi-hop packet with byte breakdown found in first 15 rows — needs fixture');
-      skipErr.skip = true;
-      throw skipErr;
+    for (const p of await findPathPackets()) {
+      const r = await readPathPane(page, p.hash);
+      const at = `${p.kind} ${p.hash} ${JSON.stringify(r)}`;
+      assert(r.pill === p.hops.length, `the pill does not say the observation's ${p.hops.length} hops: ${at}`);
+      assert(r.pillNames === p.hops.length, `the pill does not name ${p.hops.length} hops: ${at}`);
+      // The byte table holds the hops in the bytes. They are the pill's hops,
+      // or a note names the path the pill shows (#1876).
+      assert((r.section || 0) === p.frame.hops.length, `the byte table's heading does not say the bytes' ${p.frame.hops.length} hops: ${at}`);
+      assert(r.rows.length === p.frame.hops.length, `the byte table does not list the bytes' ${p.frame.hops.length} hops: ${at}`);
+      if (p.kind === 'foreign') assert(r.note && r.note.includes(p.hops.join(' → ')), `no note with the observation's path ${p.hops.join(' → ')}: ${at}`);
+      else assert(r.note === null, `a note on a packet whose bytes hold its path: ${at}`);
+      console.log(`    ✓ ${p.kind} ${p.hash}: pill ${r.pill}, byte table ${r.rows.length}${r.note ? ', note' : ''}`);
     }
   });
 
@@ -3198,46 +3206,13 @@ async function run() {
   // Regression #891: server-supplied breakdown was computed once from top-level
   // raw_hex, so per-observation rendering had off-by-N highlights vs the labels.
   await test('Packet detail hex strip Path range matches hop row count', async () => {
-    await gotoPackets(page);
-    await page.waitForTimeout(500);
-
-    const rows = await page.$$('table tbody tr[data-action]');
-    let checked = 0;
-    for (let i = 0; i < Math.min(rows.length, 25) && checked < 3; i++) {
-      await clickPacketRow(page, rows[i]);
-
-      const result = await page.evaluate(() => {
-        const dump = document.querySelector('.hex-dump');
-        const fieldTable = document.querySelector('table.field-table');
-        if (!dump || !fieldTable) return null;
-        const pathSpan = dump.querySelector('span.hex-byte.hex-path');
-        const pathBytes = pathSpan ? pathSpan.textContent.trim().split(/\s+/).filter(Boolean).length : 0;
-        const hopRows = [];
-        for (const tr of fieldTable.querySelectorAll('tr')) {
-          const cells = [...tr.cells].map(c => c.textContent.trim());
-          if (cells.length >= 2 && /^Hop\s+\d+/.test(cells[1])) hopRows.push(cells[2]);
-        }
-        return { pathBytes, hopRows };
-      });
-
-      if (!result || (result.pathBytes === 0 && result.hopRows.length === 0)) continue;
-      checked++;
-      // Either both zero, or the count of bytes inside hex-path == hop rows.
-      // (For multi-byte hash sizes this is bytes-per-hop * hops; for hash_size=1 it's just hops.)
-      // The simpler invariant: if there are hop rows, hex-path span must exist and have at least
-      // as many bytes as there are hops (== exactly hops * hash_size).
-      assert(result.hopRows.length > 0,
-        `row ${i}: hex-path span has ${result.pathBytes} bytes but no hop rows in the labeled table`);
-      assert(result.pathBytes >= result.hopRows.length,
-        `row ${i}: hex-path has ${result.pathBytes} bytes but ${result.hopRows.length} hop rows — strip and labels disagree`);
-      assert(result.pathBytes % result.hopRows.length === 0,
-        `row ${i}: hex-path has ${result.pathBytes} bytes but ${result.hopRows.length} hop rows — bytes/hops not divisible (hash_size violated)`);
-      console.log(`    ✓ row ${i}: hex-path ${result.pathBytes} bytes / ${result.hopRows.length} hop rows (hash_size=${result.pathBytes / result.hopRows.length})`);
-    }
-    if (checked === 0) {
-      const skipErr = new Error('SKIP: no packet with rendered hex strip + hop rows found in first 25 rows');
-      skipErr.skip = true;
-      throw skipErr;
+    for (const p of await findPathPackets()) {
+      const r = await readPathPane(page, p.hash);
+      const at = `${p.kind} ${p.hash} ${JSON.stringify(r)}`;
+      assert(r.strip === p.frame.hops.join(''), `the strip's path bytes are not the frame's ${p.frame.hops.join(' ') || '(none)'}: ${at}`);
+      assert(r.rows.length === p.frame.hops.length && r.rows.every((v, i) => v.toUpperCase().startsWith(p.frame.hops[i])),
+        `the labelled hop rows are not the strip's bytes: ${at}`);
+      console.log(`    ✓ ${p.kind} ${p.hash}: ${r.strip.length / 2} path bytes, ${r.rows.length} hop rows (hash_size=${p.frame.size})`);
     }
   });
 
@@ -3256,7 +3231,7 @@ async function run() {
     const hash = await findMultiObsPacket();
     const unroute = await ownObservationBytes(page, hash);
     await gotoMultiObsPacket(page);
-    const row = await page.$(`table tbody tr[data-hash="${hash}"][data-action]`);
+    const row = `table tbody tr[data-hash="${hash}"][data-action]`;
     assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
     const obsCount = await page.$$eval('.detail-obs-row', (trs) => trs.length);
     assert(obsCount >= 2, `packet ${hash} has ≥2 observations but its detail lists ${obsCount}`);
@@ -3398,23 +3373,35 @@ async function run() {
 
   // --- Live feed hash-color stripe ---
   await test('Live feed items have border-left stripe when toggle ON', async () => {
+    // #1882: the fixture sends no live packets, so this step skipped on every
+    // run. It hands Live one packet itself, with the colouring on, then off.
+    const feedStripe = async (on) => {
+      await page.evaluate((v) => localStorage.setItem('meshcore-color-packets-by-hash', v), String(on));
+      await page.goto(BASE + '/#/live');
+      await page.reload({ waitUntil: 'load' });
+      await waitLiveReady(page);
+      const hash = on ? '1882aaaaaaaaaaaa' : '1882bbbbbbbbbbbb';
+      // Read when the row is added: a rebuilt feed (the theme arriving late, a
+      // filter toggle) draws its rows without the hash stripe (#1909).
+      return page.evaluate((h) => new Promise((resolve, reject) => {
+        const feed = document.getElementById('liveFeed');
+        const seen = new MutationObserver(() => {
+          const row = feed.querySelector(`.live-feed-item[data-hash="${h}"]`);
+          if (row) { seen.disconnect(); resolve(row.style.borderLeftWidth); }
+        });
+        seen.observe(feed, { childList: true, subtree: true });
+        setTimeout(() => reject(new Error('the packet never reached the live feed')), 15000);
+        window._liveBufferPacket({
+          id: 1882001, hash: h, observer_id: 'e2e-1882', observer_name: 'E2E 1882', snr: 5, rssi: -90, _ts: Date.now(),
+          raw_hex: '15000102030405060708090a0b0c0d0e0f', timestamp: new Date().toISOString(),
+          decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { channel: '#e2e1882', text: 'stripe' }, path: { hops: [] } },
+        });
+      }), hash);
+    };
+    const on = await feedStripe(true), off = await feedStripe(false);
     await page.evaluate(() => localStorage.setItem('meshcore-color-packets-by-hash', 'true'));
-    await page.goto(BASE + '/#/live');
-    await page.waitForTimeout(3000); // allow feed to populate
-    const hasStripe = await page.evaluate(() => {
-      const items = document.querySelectorAll('.live-feed-item');
-      for (const item of items) {
-        if ((item.getAttribute('style') || item.style.cssText || '').includes('border-left')) return true;
-      }
-      return false;
-    });
-    // May not have live packets in fixture — skip if no feed items
-    const itemCount = await page.evaluate(() => document.querySelectorAll('.live-feed-item').length);
-    if (itemCount === 0) {
-      console.log('    (skipped — no live feed items in fixture)');
-      return;
-    }
-    assert(hasStripe, 'At least one .live-feed-item should have hash-color border-left stripe when toggle ON');
+    assert(on === '4px', `a live feed item should have the 4px hash stripe when the toggle is ON, got "${on}"`);
+    assert(off === '' || off === '0px', `a live feed item should have no hash stripe when the toggle is OFF, got "${off}"`);
   });
 
   // --- Roles folded into Analytics (issue #1085) ---
@@ -3931,27 +3918,32 @@ async function run() {
   });
 
   await test('Live page: Area dropdown items have transparent background to prevent unreadable text', async () => {
+    // #1882: the fixture's config has no areas, so Live had no area filter
+    // and this step checked nothing. It gets two.
+    const areasUrl = (u) => u.pathname === '/api/config/areas';
+    await page.route(areasUrl, (route) => route.fulfill({ json: [{ key: 'E2EA', label: 'E2E area A' }, { key: 'E2EB', label: 'E2E area B' }] }));
     await page.goto(`${BASE}/#/live`);
-    await page.waitForTimeout(1000);
+    await page.reload({ waitUntil: 'load' });
+    await waitLiveReady(page);
+    await page.waitForSelector('#liveAreaFilter .region-dropdown-trigger', { state: 'attached', timeout: 10000 });
     // Expand the cog menu first
     const cog = await page.$('#liveControlsToggle');
-    if (cog) {
-      const expanded = await page.$eval('#liveControlsToggle', el => el.getAttribute('aria-expanded') === 'true');
-      if (!expanded) await cog.click();
-      await page.waitForTimeout(500);
-    }
+    assert(cog, 'no #liveControlsToggle');
+    const expanded = await page.$eval('#liveControlsToggle', el => el.getAttribute('aria-expanded') === 'true');
+    if (!expanded) await cog.click();
+    await page.waitForTimeout(500);
     // Click the area filter dropdown trigger on the live page
     const trigger = await page.$('#liveAreaFilter .region-dropdown-trigger');
-    if (trigger) {
-      await trigger.click();
-      await page.waitForSelector('.region-dropdown-item', { state: 'attached', timeout: 2000 });
-      const bg = await page.evaluate(() => {
-        const item = document.querySelector('.region-dropdown-item');
-        return item ? window.getComputedStyle(item).backgroundColor : null;
-      });
-      assert(bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent',
-        `Expected dropdown item background to be transparent, got ${bg}`);
-    }
+    assert(trigger, 'no area filter on Live: its items are not tested');
+    await trigger.click();
+    await page.waitForSelector('#liveAreaFilter .region-dropdown-item', { state: 'attached', timeout: 2000 });
+    const bg = await page.evaluate(() => {
+      const item = document.querySelector('#liveAreaFilter .region-dropdown-item');
+      return item ? window.getComputedStyle(item).backgroundColor : null;
+    });
+    assert(bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent',
+      `Expected dropdown item background to be transparent, got ${bg}`);
+    await page.unroute(areasUrl);
   });
 
   // === Live page Fullscreen tests (#1532) ===
@@ -4018,31 +4010,30 @@ async function run() {
 
     // Expand the cog menu
     const cog = await page.$('#liveControlsToggle');
-    if (cog) {
-      let isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
-      if (!isExpanded) {
-        await cog.click();
-        await until(page, () => document.getElementById('liveControls').classList.contains('is-expanded'));
-      }
-      
-      // Verify it's expanded
-      isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
-      assert(isExpanded, 'Controls should have is-expanded class after clicking cog');
-      
-      // Reload page and verify persistence
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await waitLiveReady(page);
-
-      // Should STILL be expanded
-      isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
-      assert(isExpanded, 'Controls should persist is-expanded class across reload');
-
-      // Click it again, it should immediately close
-      await page.click('#liveControlsToggle');
-      await until(page, () => !document.getElementById('liveControls').classList.contains('is-expanded'));
-      isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
-      assert(!isExpanded, 'Controls should collapse on the first click after a reload');
+    assert(cog, 'no #liveControlsToggle');
+    let isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
+    if (!isExpanded) {
+      await cog.click();
+      await until(page, () => document.getElementById('liveControls').classList.contains('is-expanded'));
     }
+
+    // Verify it's expanded
+    isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
+    assert(isExpanded, 'Controls should have is-expanded class after clicking cog');
+
+    // Reload page and verify persistence
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitLiveReady(page);
+
+    // Should STILL be expanded
+    isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
+    assert(isExpanded, 'Controls should persist is-expanded class across reload');
+
+    // Click it again, it should immediately close
+    await page.click('#liveControlsToggle');
+    await until(page, () => !document.getElementById('liveControls').classList.contains('is-expanded'));
+    isExpanded = await page.$eval('#liveControls', el => el.classList.contains('is-expanded'));
+    assert(!isExpanded, 'Controls should collapse on the first click after a reload');
   });
 
   await test('#1528 .vcr-scope-btn.active background tracks --accent-strong (token swap, not blue literal)', async () => {
@@ -4075,10 +4066,9 @@ async function run() {
   await browser.close();
 
   // Summary
-  const skipped = results.filter(r => r.skipped).length;
-  const passed = results.filter(r => r.pass && !r.skipped).length;
+  const passed = results.filter(r => r.pass).length;
   const failed = results.filter(r => !r.pass).length;
-  console.log(`\n${passed}/${results.length} tests passed${skipped ? `, ${skipped} skipped` : ''}${failed ? `, ${failed} failed` : ''}`);
+  console.log(`\n${passed}/${results.length} tests passed${failed ? `, ${failed} failed` : ''}`);
   process.exit(failed > 0 ? 1 : 0);
 }
 

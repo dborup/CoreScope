@@ -653,6 +653,7 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 - Click a card to list those nodes.
 - Charts of the packets heard and relayed per hour.
 - **Repeaters by packets passed on (24 h)** ranks repeaters by how many of their packets other repeaters carried onward (see [Area filter](area-filter.md)). The **Busiest Repeaters** table under Repeater Metrics ranks by non-advert packets relayed.
+- **Seen relay airtime, at least** (a kommune only) lists its repeaters with at least 0.5% seen relay airtime in 24 hours, with minutes per day and how many observers saw each relay, and, for a repeater that is itself an observer, the airtime it reports. A lower bound: a repeater far from observers looks quiet (see [Area filter](area-filter.md)).
 - **Digest for this area →** opens the network digest for it.
 - **Badges in this area →** opens **Tools › Badges** searched for the area's name (see [Nodes](nodes.md#all-badges-tools--badges)).
 

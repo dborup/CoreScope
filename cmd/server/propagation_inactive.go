@@ -205,6 +205,16 @@ func (s *PacketStore) readPropInactive() (*propInactiveSnapshot, error) {
 // came back keeps its archived row, and p can be older than active. A zero
 // cutoff: none.
 func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{}, now, cutoff time.Time) (_ []nodeInfo, yield map[string]struct{}, nextChange time.Time) {
+	var yields func(n *nodeInfo) bool
+	if !cutoff.IsZero() {
+		yields = func(n *nodeInfo) bool { return propYields(n, cutoff) }
+	}
+	return p.mergeBy(active, extra, now, yields)
+}
+
+// mergeBy is merge where yields says which archived node gives way (nil:
+// none); #1817's pass gives way by the last-seen time alone.
+func (p *propInactiveSnapshot) mergeBy(active []nodeInfo, extra map[string]struct{}, now time.Time, yields func(n *nodeInfo) bool) (_ []nodeInfo, yield map[string]struct{}, nextChange time.Time) {
 	if p == nil {
 		return active, nil, nextChange
 	}
@@ -215,7 +225,7 @@ func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{
 		return active, nil, nextChange
 	}
 	var listed map[string]struct{} // active's keys
-	if !cutoff.IsZero() {
+	if yields != nil {
 		yield = make(map[string]struct{}, len(p.nodes))
 		listed = make(map[string]struct{}, len(active))
 		for i := range active {
@@ -232,7 +242,7 @@ func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{
 		if _, current := p.activeKeys[lk]; current {
 			continue
 		}
-		if yield != nil && propYields(n, cutoff) {
+		if yield != nil && yields(n) {
 			_, withheld := extra[lk]
 			_, back := listed[lk]
 			if !withheld && !back {

@@ -27,6 +27,12 @@ type repeaterRelaySnapshot struct {
 	generatedAt   time.Time
 	coverageStart time.Time
 	loading       bool
+
+	// relayObservers is, per relay key with seen relay airtime, the sorted
+	// lower-case IDs of the observers whose own flood path named it in the
+	// 24 h that EstAirtimePct24h covers (#1829 M2), hidden ones included:
+	// the Areas (DAGI) pass filters them. Bounded by keys × observers.
+	relayObservers map[string][]string
 }
 
 type repeaterRelayScopeView struct {
