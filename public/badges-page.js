@@ -24,13 +24,18 @@
  * asked per repeater.
  *
  * Drawing: the cards are built once per answer, in their order (most
- * badges first, "depends" not counted, then the name); a filter or a
+ * badges first, "depends" and "firewall" not counted, then the name); a filter or a
  * search only sets `hidden` on them, so the search field is never rebuilt
  * and keeps its focus and caret. Every text goes in through textContent.
  * Cost: O(cards x areas) per keystroke, a few hundred cards at most.
  *
+ * #1817 Firewall: its filter and its rule are shown only when the answer
+ * has the firewall pass's rules (nodeBadges.firewall on); it is observed
+ * behaviour, neither a prize nor a fault, so it is not counted in the
+ * order either.
+ *
  * The pure parts (merge, counts, matches, filter, order, parse, hashFor,
- * linksHours, inArea, areaName) are exported for test-badges-page.js (vm.createContext).
+ * linksHours, inArea, areaName, firewallOn) are exported for test-badges-page.js (vm.createContext).
  */
 'use strict';
 
@@ -150,15 +155,17 @@
     return cards.filter(function (c) { return shows(c, kind, q, area); });
   }
 
-  // "depends" says a second path is missing: a responsibility, not a prize.
+  // "depends" says a second path is missing: a responsibility, not a
+  // prize; "firewall" (#1817) is observed behaviour, neither.
+  var NOT_PRIZES = { depends: true, firewall: true };
   function prizes(card) {
-    return card.badges.filter(function (b) { return b.kind !== 'depends'; }).length;
+    return card.badges.filter(function (b) { return !NOT_PRIZES[b.kind]; }).length;
   }
   function byName(a, b) {
     var c = typeof a.name.localeCompare === 'function' ? a.name.localeCompare(b.name, 'da', { sensitivity: 'base' }) : 0;
     return c || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) || (a.pubkey < b.pubkey ? -1 : a.pubkey > b.pubkey ? 1 : 0);
   }
-  /** Most badges first ("depends" not counted), then the name; a copy. */
+  /** Most badges first ("depends" and "firewall" not counted), then the name; a copy. */
   function order(cards) {
     return cards.slice().sort(function (a, b) { return (prizes(b) - prizes(a)) || byName(a, b); });
   }
@@ -192,6 +199,10 @@
     if (st && st.q) parts.push('q=' + encodeURIComponent(st.q));
     return ROUTE + (parts.length ? '?' + parts.join('&') : '');
   }
+
+  /** #1817: whether the answer's rules (null: none) say the firewall
+   *  pass runs. */
+  function firewallOn(r) { return !!(r && r.firewall); }
 
   /** The traffic walk's window from a links badge (0: unlimited); null
    *  when no repeater holds one. */
@@ -268,8 +279,10 @@
     var dl = el(doc, 'dl', 'badges-how-list');
     var hours = linksHours(badges);
     KINDS.forEach(function (k) {
+      var text = NB.rule(k, r, hours);
+      if (!text) return; // #1817: firewall off
       dl.appendChild(el(doc, 'dt', '', NAMES[k]));
-      dl.appendChild(el(doc, 'dd', '', NB.rule(k, r, hours)));
+      dl.appendChild(el(doc, 'dd', '', text));
     });
     d.appendChild(dl);
     return d;
@@ -365,6 +378,13 @@
   function draw(badges, nodes) {
     var v = view;
     var doc = v.doc;
+    // #1817: no Firewall filter while the server does not run its pass
+    // (out of the page, not only hidden: it is the group's last button).
+    var fwOn = firewallOn(NB.rules());
+    var fw = v.buttons.firewall;
+    if (fwOn && !fw.parentNode) v.group.appendChild(fw);
+    if (!fwOn && fw.parentNode) fw.parentNode.removeChild(fw);
+    if (!fwOn && v.st.kind === 'firewall') { v.st.kind = 'all'; writeHash(); }
     var cards = order(merge(badges, nodes));
     if (!cards.length) { message('No repeater holds a badge right now.'); return; }
     v.cards = cards;
@@ -492,7 +512,7 @@
     page.appendChild(body);
     app.replaceChildren(page);
 
-    view = { doc: doc, st: st, controls: controls, buttons: buttons, counts: countEls, input: input, live: live, body: body,
+    view = { doc: doc, st: st, controls: controls, group: group, buttons: buttons, counts: countEls, input: input, live: live, body: body,
       area: areaLine, areaName: areaNameEl, areaClear: areaClear, areaNone: null, areaNoneText: null,
       cards: null, items: [], none: null, token: 0, retryFocus: false };
     FILTERS.forEach(function (k) { buttons[k].setAttribute('aria-pressed', String(k === st.kind)); });
@@ -503,7 +523,7 @@
 
   root.BadgesPage = {
     merge: merge, counts: counts, matches: matches, filter: filter, order: order,
-    parse: parse, hashFor: hashFor, linksHours: linksHours, inArea: inArea, areaName: areaName, cardEl: cardEl, init: init, destroy: destroy
+    parse: parse, hashFor: hashFor, linksHours: linksHours, inArea: inArea, areaName: areaName, firewallOn: firewallOn, cardEl: cardEl, init: init, destroy: destroy
   };
   if (typeof registerPage === 'function') registerPage('badges-tool', { init: init, destroy: destroy });
 })(typeof window !== 'undefined' ? window : this);

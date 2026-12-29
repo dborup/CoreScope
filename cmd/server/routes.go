@@ -126,6 +126,8 @@ type Server struct {
 	nodeBadgesSnap atomic.Pointer[nodeBadgesCache]
 	nodeBadgesMu   sync.Mutex           // one build at a time: it steps hubHolders
 	hubHolders     map[string]hubHolder // the hub per kommune code, at most one each
+	// #1817: the last Firewall badge pass (firewall_badge.go); nil before it.
+	firewallSnap atomic.Pointer[firewallSnapshot]
 
 	// #2073 node-detail advert route breakdown, per pubkey
 	// (node_advert_routes_cache.go).
