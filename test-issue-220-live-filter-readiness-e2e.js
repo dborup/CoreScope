@@ -115,6 +115,9 @@ async function hold(page, pattern, json) {
       await page.locator('#liveNodeFilterInput').waitFor({ state: 'attached' });
       held.release(false);
       await page.waitForFunction(() => document.getElementById('liveNodeFilterInput')?.disabled === false);
+      // #1903 review N2: the input is ready before the nodes now, so prove
+      // the second mount's own node load drew its markers.
+      await page.waitForFunction(() => Number(document.getElementById('liveNodeCount')?.textContent) > 0);
       // Flush the intercepted old request and its continuation before asserting.
       await page.waitForTimeout(500);
       assert.strictEqual(await page.locator('#liveNodeFilterInput').inputValue(), 'second-mount');

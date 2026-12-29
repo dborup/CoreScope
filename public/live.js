@@ -2649,6 +2649,8 @@
   // #1903: the newest loadNodes() call; an older one that answers later
   // (a filter changed while it loaded) draws nothing.
   let loadNodesSeq = 0;
+  // #1903 review F1: that newest call's promise, for newestNodesLoaded().
+  let newestNodesLoad = null;
   // #881 M2 — the moments controller (live-moments.js), null while the
   // server has moments off or the viewer is on another page.
   let moments = null;
@@ -3396,7 +3398,7 @@
     // saved state applied, so they work from the first paint. It starts
     // here as before (after the DAGI check is armed); the socket, the
     // replay and the effects that need the nodes still wait for it below.
-    const nodesLoaded = loadNodes();
+    loadNodes();
     initResizeHandler();
     initLegendScrollRail();
 
@@ -3998,8 +4000,6 @@
         dragMgr.register(document.getElementById(dragPanels[di]));
       }
       dragMgr.restorePositions();
-      // #958: a Moments window that came up first joins it now.
-      joinMomentsPanel();
 
       // Responsive gate: disable drag below medium breakpoint or on touch
       var dragMql = window.matchMedia(DRAG_MQ);
@@ -4360,7 +4360,7 @@
 
     // #1903: below here, as before, only after the nodes: the socket, the
     // replay, the observer roster, the saved map view and the timeline fetch.
-    await nodesLoaded;
+    await newestNodesLoaded(generation);
     if (generation !== liveGeneration) return;
     // loadNodes waited for the DAGI check and synced the member sets, so
     // they are keyed on the checked code before the first packet arrives.
@@ -4666,7 +4666,26 @@
     }
   }
 
-  async function loadNodes(beforeTs) {
+  // Every node (re)load goes through here, so newestNodesLoad is the newest.
+  function loadNodes(beforeTs) {
+    newestNodesLoad = loadNodesOnce(beforeTs);
+    return newestNodesLoad;
+  }
+
+  // #1903 review F1: ends when the newest node load has drawn its nodes or
+  // failed. A region, area or VCR change during the first load supersedes
+  // it, and the superseded one returns without drawing; init() must not go
+  // on (heat map, socket, replay, kiosk, follow) with no nodes, so it waits
+  // for the load that replaced it. Leaving the page ends the wait too.
+  async function newestNodesLoaded(generation) {
+    let p;
+    do {
+      p = newestNodesLoad;
+      await p;
+    } while (p !== newestNodesLoad && generation === liveGeneration);
+  }
+
+  async function loadNodesOnce(beforeTs) {
     const generation = liveGeneration;
     const seq = ++loadNodesSeq;
     const stale = () => generation !== liveGeneration || seq !== loadNodesSeq;
@@ -5826,9 +5845,9 @@
   }
 
   // #958: makes the Moments window a panel of this mount's DragManager.
-  // startMoments() (after MeshConfigReady) and init()'s DragManager block
-  // both call it, so the order does not matter: once both exist, the one
-  // that runs second registers the window, once.
+  // startMoments() calls it. init() makes the DragManager before it awaits
+  // the nodes and starts Moments only after them (#1903), so the manager
+  // (if any) is there by then; the window is registered once.
   function joinMomentsPanel() {
     if (!moments || momentsPanelRelease) return;
     momentsPanelRelease = attachMomentsPanel(document.getElementById(MOMENTS_PANEL), liveDragMgr, kioskOn);

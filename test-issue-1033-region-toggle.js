@@ -358,6 +358,53 @@ test('Channels: a region load that ends after leaving Channels leaves the URL al
   assert.deepStrictEqual(c.syncs, [], 'synced on another page: ' + JSON.stringify(c.syncs));
 });
 
+// #1903 review F2: a host can leave (release()) while init() still waits
+// for the regions, e.g. Live on a slow server. The late init must not
+// render into that container: render() wires window/document listeners
+// (menu placement, outside click) that nothing would release.
+function slowRegions(t) {
+  let open;
+  const gate = new Promise((r) => { open = r; });
+  const fetchNow = t.ctx.fetch;
+  t.ctx.fetch = async (url) => { await gate; return fetchNow(url); };
+  let bound = 0;
+  t.ctx.addEventListener = () => { bound++; };
+  t.ctx.document.addEventListener = () => { bound++; };
+  return { open, bound: () => bound };
+}
+
+test('an init that ends after release() renders and binds nothing (#1903 F2)', async () => {
+  const t = load();
+  const slow = slowRegions(t);
+  const pending = t.RF.init(t.container, { dropdown: true });
+  t.RF.release(t.container);
+  slow.open();
+  await pending;
+  assert.strictEqual(t.container.renders, 0, 'rendered into a released container');
+  assert.strictEqual(slow.bound(), 0, 'bound listeners for a released container');
+});
+
+test('an init that another page\'s init overtook renders only the new container (#1903 F2)', async () => {
+  const t = load();
+  const slow = slowRegions(t);
+  const second = makeContainer();
+  const first = t.RF.init(t.container, { dropdown: true });
+  const next = t.RF.init(second);
+  slow.open();
+  await Promise.all([first, next]);
+  assert.strictEqual(t.container.renders, 0, 'the old page\'s container was rendered');
+  assert.ok(second._menu, 'the new page\'s container must render');
+});
+
+test('an init that is not overtaken still renders after a slow region load', async () => {
+  const t = load();
+  const slow = slowRegions(t);
+  const pending = t.RF.init(t.container);
+  slow.open();
+  await pending;
+  assert.ok(t.container._menu, 'the dropdown must render');
+});
+
 (async () => {
   for (const t of queue) {
     try { await t.fn(); passed++; console.log('  ✓ ' + t.name); }

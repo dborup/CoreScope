@@ -15,7 +15,13 @@
  *   C. A node reload started while the first one is still loading wins:
  *      the first one's late answer adds no markers.
  *   D. Leaving Live while it loads leaves no window/document listener
- *      behind, also once the held request is answered.
+ *      behind, also once the held request is answered; also with every
+ *      other API answer 600 ms late, so the region list arrives after
+ *      the page was left (review F2).
+ *   E. A region change during the first load: init() waits for the newer
+ *      load, so the heat map (on by default) is drawn once its nodes are
+ *      in, also when the first, superseded load answers first (review F1).
+ *      1280x800 (click "Only SJC") and 375x560 touch (untick MRY).
  *
  * Runs at 1280x800 and at 375x560 with touch.
  * Run: BASE_URL=http://localhost:13581 node test-live-controls-before-nodes-1903-e2e.js
@@ -223,11 +229,12 @@ async function supersede(browser) {
 }
 
 // D: leave Live while the nodes are held; nothing of the mount stays bound.
-async function leaveWhileLoading(browser) {
+async function leaveWhileLoading(browser, delayMs) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   await page.addInitScript(() => { try { localStorage.clear(); } catch (_) {} });
+  if (delayMs) await delayApi(page, delayMs);
   const gate = await holdNodes(page);
   const cdp = await ctx.newCDPSession(page);
   async function listenerCount() {
@@ -239,7 +246,8 @@ async function leaveWhileLoading(browser) {
     }
     return total;
   }
-  console.log('\n── 1280x800 leave while loading');
+  const label = delayMs ? ` (API +${delayMs} ms)` : '';
+  console.log('\n── 1280x800 leave while loading' + label);
 
   await page.goto(`${BASE}/#/tools`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelector('#app') && document.querySelector('#app').children.length > 0);
@@ -250,16 +258,84 @@ async function leaveWhileLoading(browser) {
   await page.evaluate(() => { location.hash = '#/tools'; });
   await page.waitForFunction(() => !document.querySelector('.live-page'));
 
-  await step('D: leaving while the nodes load leaves no listener behind', async () => {
+  await step('D: leaving while the nodes load leaves no listener behind' + label, async () => {
     const loaded = page.waitForResponse((r) => isNodeList(r.url()));
     await gate.release();
     await loaded;
+    // Every delayed request the mount started has answered too.
+    if (delayMs) await page.waitForTimeout(delayMs * 3);
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     const s = await page.evaluate(() => ({ mql: window.__liveMQLBindCount, page: !!document.querySelector('.live-page') }));
     const after = await listenerCount();
     assert(!s.page, 'a .live-page came back');
     assert(!s.mql, `__liveMQLBindCount ${s.mql}, want 0`);
     assert(after <= baseline, `window+document listeners ${baseline} before Live, ${after} after leaving it`);
+  });
+  await ctx.close();
+}
+
+// Every /api/* answer comes delayMs late, as on a slow server. Routes
+// added later (holdNodes) are asked first.
+async function delayApi(page, delayMs) {
+  await page.route((u) => new URL(u).pathname.startsWith('/api/'), (route) => {
+    setTimeout(() => route.fallback().catch(() => {}), delayMs);
+  });
+}
+
+// E: the heat map after a region change during the first node load. The
+// first load (all regions) is held; the change starts a second one, also
+// held. The first answers first, then the second.
+async function regionChangeWhileLoading(browser, vp) {
+  const touch = !!vp.hasTouch;
+  const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: touch, isMobile: touch });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('t1903e-seeded')) return;
+    sessionStorage.setItem('t1903e-seeded', '1');
+    localStorage.clear();
+    localStorage.setItem('live-controls-expanded', 'true');
+  });
+  const held = [];
+  let waiters = [];
+  await page.route(isNodeList, (route) => { held.push(route); waiters.splice(0).forEach((w) => w()); });
+  const waitHeld = (n) => waitFor(() => held.length >= n, (r) => waiters.push(r), `${n} held node request(s)`);
+  console.log(`\n── ${vp.name} region change while loading`);
+
+  await page.goto(`${BASE}/#/live`, { waitUntil: 'domcontentloaded' });
+  await waitHeld(1);
+  await step(`${vp.name} E: heat map drawn after a region change during the first load`, async () => {
+    await page.waitForSelector('#liveRegionFilter .region-dropdown-trigger');
+    await press(page, touch, '#liveRegionFilter .region-dropdown-trigger');
+    if (touch) await press(page, touch, '#liveRegionFilter input[data-region="MRY"]');
+    else await press(page, touch, '#liveRegionFilter [data-region-only="SJC"]');
+    await waitHeld(2);
+    assert(!/region=/.test(held[0].request().url()) && /region=/.test(held[1].request().url()),
+      'want a load without region, then one with: ' + held.map((r) => r.request().url()).join(' , '));
+    // The superseded load answers first: init() must not go on yet.
+    const first = page.waitForResponse((r) => r.request() === held[0].request());
+    await held[0].continue();
+    await first;
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const early = await page.evaluate(() => ({
+      nodes: document.getElementById('liveNodeCount').textContent,
+      heat: document.querySelectorAll('canvas.leaflet-heatmap-layer').length,
+    }));
+    assert(early.heat === 0, 'heat layer before the newer load answered: ' + JSON.stringify(early));
+    await held[1].continue();
+    await page.waitForFunction(() => Number(document.getElementById('liveNodeCount').textContent) > 0);
+    await page.waitForFunction(() => document.querySelectorAll('canvas.leaflet-heatmap-layer').length === 1, null, { timeout: 5000 })
+      .catch(() => {});
+    const s = await page.evaluate(() => ({
+      nodes: Number(document.getElementById('liveNodeCount').textContent),
+      heatOn: document.getElementById('liveHeatToggle') ? document.getElementById('liveHeatToggle').checked : null,
+      heat: document.querySelectorAll('canvas.leaflet-heatmap-layer').length,
+    }));
+    assert(s.heatOn === true, 'Heat should be on by default: ' + JSON.stringify(s));
+    assert(s.heat === 1, 'want 1 heat canvas once the newer load drew its nodes: ' + JSON.stringify(s));
+    assert(!errors.length, 'page errors: ' + errors.join(' | '));
   });
   await ctx.close();
 }
@@ -286,6 +362,9 @@ async function leaveWhileLoading(browser) {
     await scenario(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
     await supersede(browser);
     await leaveWhileLoading(browser);
+    await leaveWhileLoading(browser, 600);
+    await regionChangeWhileLoading(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
+    await regionChangeWhileLoading(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
   } catch (e) {
     failures++;
     console.error('  FAIL: ' + e.message.split('\n')[0]);
