@@ -51,12 +51,16 @@ async function gotoPackets(page) {
 // and its Copy Link button carries the hash). Without one (a 404, as for the
 // fixture's seeded rows) the pane stays as it was. A click that fails
 // changes nothing, so there is nothing to wait for. Returns whether the
-// click landed.
-async function clickPacketRow(page, row) {
-  const hash = await row.getAttribute('data-hash').catch(() => null);
+// click landed. `selector` is the row's selector, not a handle: the table is
+// drawn again shortly after it loads, and a handle taken before that points at
+// a row that is gone. A locator finds the row again until the click lands.
+async function clickPacketRow(page, selector) {
+  const row = page.locator(selector).first();
+  const hash = await row.getAttribute('data-hash', { timeout: 3000 }).catch(() => null);
   // In the time column: the row's middle is its path, whose hop links lead to
   // the node's page instead of the packet (#1882).
-  const target = (await row.$('td.col-time').catch(() => null)) || row;
+  const cell = row.locator('td.col-time');
+  const target = (await cell.count()) ? cell : row;
   if (!hash) return target.click({ timeout: 3000 }).then(() => true, () => false);
   let onResponse, timer;
   const answered = new Promise((resolve) => {
@@ -526,7 +530,7 @@ async function run() {
     await until(page, () => !!document.querySelector('.cust-overlay:not(.hidden) .cust-tab'));
     const panel = await page.evaluate(() => {
       const el = document.querySelector('.cust-overlay:not(.hidden)');
-      return el && { height: el.getBoundingClientRect().height, tabs: el.querySelectorAll('.cust-tab').length };
+      return el && { height: el.getBoundingClientRect().height, tabs: [...el.querySelectorAll('.cust-tab')].filter((t) => t.offsetHeight > 0).length };
     });
     assert(panel && panel.height > 100 && panel.tabs > 0, 'Customizer panel not open after clicking: ' + JSON.stringify(panel));
   });
@@ -904,14 +908,15 @@ async function run() {
     await page.waitForSelector('#mcHeatmap');
     const opacity = await page.evaluate(() => localStorage.getItem('meshcore-heatmap-opacity'));
     assert(opacity === '0.5', `Opacity should persist as "0.5" but got "${opacity}"`);
-    // Verify the canvas element has the opacity applied (if heat layer exists)
+    // The layer is built when the map has its nodes, after the checkbox is there.
+    await until(page, () => !!(window._meshcoreHeatLayer && window._meshcoreHeatLayer._canvas));
     const canvasOpacity = await page.evaluate(() => {
       if (window._meshcoreHeatLayer && window._meshcoreHeatLayer._canvas) {
         return window._meshcoreHeatLayer._canvas.style.opacity;
       }
-      return null; // no heat layer (no node data) \u2014 skip
+      return null;
     });
-    assert(canvasOpacity !== null, 'no heat layer on the map: its opacity is not tested');
+    assert(canvasOpacity !== null, 'no heat layer on the map, so its opacity is not tested (the map needs nodes heard in the last 30 days: prepare the fixture)');
     assert(canvasOpacity === '0.5', `Canvas opacity should be "0.5" but got "${canvasOpacity}"`);
     // Clean up
     await page.evaluate(() => {
@@ -1160,7 +1165,7 @@ async function run() {
   await test('Packets clicking row shows detail pane', async () => {
     const hash = await gotoMultiObsPacket(page);
     assert(await page.$eval('#pktRight', (el) => el.classList.contains('empty')), 'the pane is open before the click: the click proves nothing');
-    const row = await page.$(`table tbody tr[data-hash="${hash}"][data-action]`);
+    const row = `table tbody tr[data-hash="${hash}"][data-action]`;
     assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
     const pane = await page.$eval('#pktRight', (el) => ({ empty: el.classList.contains('empty'), text: el.textContent }));
     assert(!pane.empty, 'the detail pane should open after a click on a row');
@@ -1169,7 +1174,7 @@ async function run() {
 
   await test('Packet detail pane closes on ✕ click', async () => {
     const hash = await gotoMultiObsPacket(page);
-    const row = await page.$(`table tbody tr[data-hash="${hash}"][data-action]`);
+    const row = `table tbody tr[data-hash="${hash}"][data-action]`;
     assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
     assert(!(await page.$eval('#pktRight', (el) => el.classList.contains('empty'))), 'the pane is not open: nothing to close');
     await page.click('#pktRight .panel-close-btn');
@@ -2653,6 +2658,8 @@ async function run() {
       await page.goto(`${BASE}/#/nodes/${encodeURIComponent(key)}`);
       await page.reload({ waitUntil: 'load' });
       await page.waitForSelector('#node-affinity-debug .affinity-debug-toggle', { state: 'visible', timeout: 15000 });
+      // The sections above it load one by one and push it down: click when they are in.
+      await until(page, () => !document.querySelector('#node-affinity-debug').closest('.node-fullscreen, #app').querySelector('.spinner'));
       const state = () => page.evaluate(() => {
         const body = document.getElementById('affinityDebugBody');
         return { open: getComputedStyle(body).display !== 'none', aria: document.querySelector('.affinity-debug-toggle').getAttribute('aria-expanded') };
@@ -3033,7 +3040,7 @@ async function run() {
   await test('Packet detail hex pane updates per observation', async () => {
     // #1871: open a packet with ≥2 observations; the step fails without one.
     const hash = await gotoMultiObsPacket(page);
-    const row = await page.$(`table tbody tr[data-hash="${hash}"][data-action]`);
+    const row = `table tbody tr[data-hash="${hash}"][data-action]`;
     assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
     const obsCount = await page.$$eval('.detail-obs-row', (trs) => trs.length);
     assert(obsCount >= 2, `packet ${hash} has ≥2 observations but its detail lists ${obsCount}`);
@@ -3106,7 +3113,7 @@ async function run() {
     await page.reload({ waitUntil: 'load' });
     const row = `table tbody tr[data-hash="${hash}"][data-action]`;
     await page.waitForSelector(row, { timeout: 15000 });
-    assert(await clickPacketRow(page, await page.$(row)), `could not click the row of packet ${hash}`);
+    assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
     return page.evaluate(() => {
       const pane = document.getElementById('pktRight');
       const dt = [...pane.querySelectorAll('dl.detail-meta dt')].find((x) => x.textContent.trim() === 'Path');
@@ -3175,7 +3182,7 @@ async function run() {
     const hash = await findMultiObsPacket();
     const unroute = await ownObservationBytes(page, hash);
     await gotoMultiObsPacket(page);
-    const row = await page.$(`table tbody tr[data-hash="${hash}"][data-action]`);
+    const row = `table tbody tr[data-hash="${hash}"][data-action]`;
     assert(await clickPacketRow(page, row), `could not click the row of packet ${hash}`);
     const obsCount = await page.$$eval('.detail-obs-row', (trs) => trs.length);
     assert(obsCount >= 2, `packet ${hash} has ≥2 observations but its detail lists ${obsCount}`);
@@ -3336,7 +3343,7 @@ async function run() {
     const on = await feedStripe(true), off = await feedStripe(false);
     await page.evaluate(() => localStorage.setItem('meshcore-color-packets-by-hash', 'true'));
     assert(on === '4px', `a live feed item should have the 4px hash stripe when the toggle is ON, got "${on}"`);
-    assert(off !== '4px', 'a live feed item should have no hash stripe when the toggle is OFF');
+    assert(off === '' || off === '0px', `a live feed item should have no hash stripe when the toggle is OFF, got "${off}"`);
   });
 
   // --- Roles folded into Analytics (issue #1085) ---
