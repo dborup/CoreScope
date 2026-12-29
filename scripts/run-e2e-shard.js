@@ -124,7 +124,9 @@ async function runShard(options) {
         assert.equal(setup.signal, null, '#315 setup terminated by a signal');
         assert.equal(setup.code, 0, '#315 asset preparation failed');
       }
-      const result = await runProcess(process.execPath, [suite.file], { root, env: suiteEnv(suite, baseEnv, leafletDir), log, label, rssLimitBytes: rssLimit });
+      const covDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e2e-cov-'));
+      const result = await runProcess(process.execPath, [suite.file], { root, env: { ...suiteEnv(suite, baseEnv, leafletDir), NODE_V8_COVERAGE: covDir }, log, label, rssLimitBytes: rssLimit });
+      collectUnrun(covDir, root, suite.file, path.join(outputDir, 'unrun.jsonl'));
       const measured = { ...expected, code: result.code, signal: result.signal, durationMs: Math.round((performance.now() - begin) * 1000) / 1000 };
       receipt.runs.push(measured);
       if (result.memoryError) throw new Error(result.memoryError);
@@ -161,4 +163,23 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+// Diagnostic only: the parts of a suite's own file that never ran (V8 block coverage).
+function collectUnrun(dir, root, file, out) {
+  try {
+    const src = fs.readFileSync(path.join(root, file), 'utf8');
+    const lineOf = (o) => src.slice(0, o).split('\n').length;
+    let best = null;
+    for (const f of fs.readdirSync(dir)) {
+      const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      for (const r of j.result) if (r.url.endsWith('/' + file) && (!best || r.functions.length > best.functions.length)) best = r;
+    }
+    const unrun = [];
+    if (best) for (const fn of best.functions) for (const g of fn.ranges) {
+      if (g.count === 0) unrun.push([lineOf(g.startOffset), lineOf(g.endOffset), src.slice(g.startOffset, g.endOffset).slice(0, 1500)]);
+    }
+    fs.appendFileSync(out, JSON.stringify({ file, found: !!best, unrun }) + '\n');
+  } catch (e) { fs.appendFileSync(out, JSON.stringify({ file, error: String(e) }) + '\n'); }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 module.exports = { spawnLogged, suiteEnv, runShard, rssLimitBytes };
