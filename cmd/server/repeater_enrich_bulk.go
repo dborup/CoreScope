@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 
@@ -139,15 +140,22 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 
 	// Per transmission: its relay entry values and the identity-safe relay
 	// keys confirmed by its raw observed flood paths, computed once.
+	// #1829: a transmission in the seen-airtime window also keeps which
+	// observers named which of its keys (pairs[pairStart:pairEnd]).
 	type bulkRelayTx struct {
-		entry relayEntry
-		keys  []string
-		gen   int
+		entry              relayEntry
+		keys               []string
+		gen                int
+		pairStart, pairEnd int32
 	}
 	resolve := newRelayTokenResolver(pm)
 	index := make(map[int]int, 1<<14)
 	txs := make([]bulkRelayTx, 0, 1<<14)
 	confirmed := make(map[string]struct{})
+	observers := newRelayObserverIndex()
+	defer observers.release()
+	collect := &relayKeyCollector{resolve: resolve, confirmed: confirmed}
+	visitKey := collect.visit
 	add := func(list []*StoreTx) {
 		for _, tx := range list {
 			if tx == nil {
@@ -156,25 +164,20 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 			if _, ok := index[tx.ID]; ok {
 				continue
 			}
-			b := bulkRelayTx{entry: newRelayEntry(tx, false, toa)}
+			// Filled in place: a pointer to a local would move every
+			// transmission's record to the heap.
+			index[tx.ID] = len(txs)
+			txs = append(txs, bulkRelayTx{entry: newRelayEntry(tx, false, toa)})
+			b := &txs[len(txs)-1]
 			b.entry.parsed = true
 			b.entry.t, b.entry.valid = parseRelayTS(tx.FirstSeen)
-			forEachObservedRelayHop(tx, func(token string) bool {
-				key := resolve.key(token)
-				if key == "" {
-					return true
-				}
-				for _, have := range b.keys {
-					if have == key {
-						return true
-					}
-				}
-				b.keys = append(b.keys, key)
-				confirmed[key] = struct{}{}
-				return true
-			})
-			index[tx.ID] = len(txs)
-			txs = append(txs, b)
+			collect.keys = &b.keys
+			if b.entry.valid && inRelayAirtimeWindow(now, b.entry.t) && len(tx.Observations) > 0 {
+				b.pairStart, b.pairEnd = observers.addTx(tx, collect)
+			} else {
+				forEachObservedRelayHop(tx, visitKey)
+			}
+			collect.keys = nil
 		}
 	}
 	for _, list := range s.byPathHop {
@@ -248,18 +251,37 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 	}
 
 	out := make(map[string]RepeaterRelayInfo, len(perKey))
+	seenBy := make(map[string][]string)
+	count := newRelayObserverCounter(observers)
 	var entries []relayEntry
 	for _, k := range perKey {
 		entries = entries[:0]
+		count.reset()
 		for _, ref := range refs[k.start:k.end] {
-			e := txs[ref.tx].entry
+			b := &txs[ref.tx]
+			e := b.entry
 			e.fromPrefix = ref.fromPrefix
 			e.self = isSelfAdvert(e.origin, k.key)
 			entries = append(entries, e)
+			// The airtime's own transmissions: in the window (only those
+			// have pairs) and not the key's own advert.
+			if b.pairEnd > b.pairStart && !e.self {
+				for ki, have := range b.keys {
+					if have == k.key {
+						count.add(b.pairStart, b.pairEnd, int32(ki))
+						break
+					}
+				}
+			}
 		}
 		out[k.key] = computeRelayInfoFromEntriesWindowed(entries, windowHours, now, recent)
+		if len(count.list) > 0 {
+			sort.Strings(count.list)
+			seenBy[k.key] = count.list
+		}
 	}
 	snapshot.info = out
+	snapshot.relayObservers = seenBy
 	return snapshot
 }
 
