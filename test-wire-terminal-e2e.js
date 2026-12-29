@@ -85,6 +85,10 @@ async function statusAndLifted(browser, mobile) {
     await page.waitForFunction(([sel, text]) => document.querySelector(sel)?.textContent.startsWith(text), [shown, first]);
     assert.equal(await pulse.isVisible(), true);
     assert.equal(await page.locator(mobile ? '.wire-pulse-long' : '.wire-pulse-short').isVisible(), false);
+    // "rx/h" is for the eye; a screen reader gets the words, on the phone only.
+    assert.equal(await page.locator('.wire-pulse-short').getAttribute('aria-hidden'), 'true');
+    assert.equal(await page.locator('.wire-pulse-spoken').evaluate((n) => getComputedStyle(n).display !== 'none'), mobile);
+    assert.match(await page.locator('.wire-pulse-spoken').textContent(), /^1,412 receptions last hour, no packet yet$/);
     assert.match(await pulse.textContent(), mobile ? /no packet yet$/ : /waiting for a packet$/);
     const head = await page.locator('.wire-head').boundingBox();
     const title = await page.locator('.wire-head h2').boundingBox();
@@ -394,7 +398,11 @@ async function liftedThroughTheWalk(browser, mobile) {
         await page.waitForFunction(t => Array.from(document.querySelectorAll('.wire-row')).some(r => r.textContent.includes(t)), label(served));
       }
     };
-    const arrivals = () => page.locator('.wire-actions .wire-button', { hasText: /new line/ }).evaluate(el => el.hidden ? '' : el.textContent).catch(() => '');
+    // Read at once: a locator waits 30 s for a button that has no text yet.
+    const arrivals = () => page.evaluate(() => {
+      const b = Array.from(document.querySelectorAll('.wire-actions .wire-button')).find(el => /new line/.test(el.textContent));
+      return b && !b.hidden ? b.textContent : '';
+    });
     // Scrolled up: a new line waits behind the button instead of moving the feed.
     await page.locator('.wire-scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
 

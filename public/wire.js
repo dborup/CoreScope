@@ -373,10 +373,17 @@
     applyWall(v);
   }
 
+  // The phone's form in words, for a screen reader: "rx/h" is not spoken well.
+  function pulseSpoken(stats, lastPacket, now) {
+    return count((stats || {}).packetsLastHour, 'reception', 'receptions') + ' last hour, ' +
+      (Number.isFinite(lastPacket) ? 'last packet ' + ago(now - lastPacket) : 'no packet yet');
+  }
+
   function renderPulse(v) {
     var now = Date.now();
     setText(v.pulseLong, pulseText(v.stats, v.lastPacket, now));
     setText(v.pulseShort, pulseText(v.stats, v.lastPacket, now, true));
+    setText(v.pulseSpoken, pulseSpoken(v.stats, v.lastPacket, now));
   }
 
   function stopPulse(v) { clearInterval(v.pulseTimer); v.pulseTimer = null; }
@@ -686,7 +693,9 @@
     v.pulse = element('p', 'wire-pulse');
     v.pulseLong = element('span', 'wire-pulse-long', pulseText(null, null, 0));
     v.pulseShort = element('span', 'wire-pulse-short', pulseText(null, null, 0, true));
-    v.pulse.append(v.pulseLong, v.pulseShort);
+    v.pulseShort.setAttribute('aria-hidden', 'true');
+    v.pulseSpoken = element('span', 'wire-pulse-spoken sr-only', pulseSpoken(null, null, 0));
+    v.pulse.append(v.pulseLong, v.pulseShort, v.pulseSpoken);
     v.pulse.hidden = true;
     var head = element('div', 'wire-head');
     head.append(title, v.pulse);
@@ -841,5 +850,5 @@
     destroy: destroy,
     update: function () { if (!mount) return false; useState(mount, parseState(root.location.hash), true); return true; },
   });
-  if (typeof module !== 'undefined') module.exports = { parseState: parseState, isNew: isNew, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, arrivals: arrivals, keepLifted: keepLifted, pulseText: pulseText, filterCount: filterCount };
+  if (typeof module !== 'undefined') module.exports = { pulseSpoken: pulseSpoken, parseState: parseState, isNew: isNew, stateHash: stateHash, query: query, describe: describe, splitSnapshot: splitSnapshot, arrivals: arrivals, keepLifted: keepLifted, pulseText: pulseText, filterCount: filterCount };
 })(typeof window !== 'undefined' ? window : null);

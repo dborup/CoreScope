@@ -76,6 +76,10 @@ assert.equal(wire.pulseText({ packetsLastHour: '12', totalObservers: -1 }, 9000,
 assert.equal(wire.pulseText({ packetsLastHour: 43776, totalObservers: 132 }, 1000, 13000, true), '43,776 rx/h · 12 s ago');
 assert.equal(wire.pulseText({ packetsLastHour: 1, totalObservers: 1 }, 0, 125000, true), '1 rx/h · 2 min ago');
 assert.equal(wire.pulseText(null, null, 5, true), '— rx/h · no packet yet');
+// What a screen reader gets in place of "rx/h" (#1863).
+assert.equal(wire.pulseSpoken({ packetsLastHour: 43776 }, 1000, 13000), '43,776 receptions last hour, last packet 12 s ago');
+assert.equal(wire.pulseSpoken({ packetsLastHour: 1 }, 0, 125000), '1 reception last hour, last packet 2 min ago');
+assert.equal(wire.pulseSpoken(null, null, 5), '— receptions last hour, no packet yet');
 for (const short of [false, true]) {
   const text = wire.pulseText({ packetsLastHour: 43776, totalObservers: 132 }, 0, 3540000, short);
   assert.doesNotMatch(text, /\bpackets? last hour|\bobs\b/, 'the status line calls receptions packets: ' + text);
