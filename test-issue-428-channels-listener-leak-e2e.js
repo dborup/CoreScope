@@ -97,7 +97,16 @@ const net = (page) => page.evaluate(() => window.__net);
 async function gotoChannels(page) {
   await page.goto(`${BASE}/#/channels`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#chList', { timeout: 10000 });
-  await page.waitForTimeout(150); // let loadChannels()/render settle
+  // #1905: wait until init()'s loadChannels() has rendered the list (the
+  // "Loading channels…" placeholder is gone), not for a fixed time. While
+  // that first /api/channels request is still in flight, api() hands a
+  // second loadChannels() for the same URL the pending answer instead of a
+  // new request (in-flight dedup), so a step that needs a fresh request
+  // must start after it.
+  await page.waitForFunction(() => {
+    const list = document.getElementById('chList');
+    return !!list && !list.querySelector('.ch-loading');
+  }, null, { timeout: 10000 });
 }
 async function gotoNodes(page) {
   await page.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
