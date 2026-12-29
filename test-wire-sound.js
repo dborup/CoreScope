@@ -343,4 +343,24 @@ for (const kind of ['role', 'new', 'back']) {
   assert.equal(w.MeshAudio.getVolume(), 0.25, 'the first context ignored the volume set before it');
 }
 
+// #1863: the user guide names the tone control by its own label and says
+// what it does: off at every visit, a lower tone for big news, at most one
+// tone per gap, silent on first load and while paused or hidden.
+{
+  const w = load([], []);
+  w.document = { createElement: tag => ({ tag, children: [], append(...n) { this.children.push(...n); }, addEventListener() {} }) };
+  let control = null;
+  w.WireSound.mount({ appendChild(node) { control = node; } }, isNew);
+  const label = control && control.children.map(n => n.textContent).filter(Boolean).join(' ');
+  assert.equal(label, 'Tone for new lines');
+  const guide = fs.readFileSync(path.join(__dirname, 'docs/user-guide/getting-started.md'), 'utf8');
+  const wire = guide.slice(guide.indexOf('## MeshView Wire'), guide.indexOf('\n## ', guide.indexOf('## MeshView Wire') + 1)).replace(/\s+/g, ' ');
+  assert.ok(wire.includes('**' + label + '**'), 'the guide does not name the tone control');
+  for (const [re, what] of [[/off at every visit/i, 'off at every visit'], [/lower tone/i, 'the lower tone for big news'],
+    [new RegExp('one tone every ' + S.GAP_MS / 1000 + ' seconds'), 'the gap between tones'], [/first load/i, 'silent on first load'],
+    [/paused/i, 'silent while paused'], [/hidden/i, 'silent while hidden']]) {
+    assert.match(wire.slice(wire.indexOf('**' + label + '**')), re, 'the guide does not say ' + what);
+  }
+}
+
 console.log('MeshView Wire sound unit tests passed');

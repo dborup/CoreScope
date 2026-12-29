@@ -125,6 +125,14 @@ live arrivals aloud. It stays silent on first load and automatic reconnect.
 When you tap **Resume** or the new-line count, it announces the lines you
 chose to reveal, including any that arrived while you were offline.
 
+**Tone for new lines** plays a short tone when new lines arrive, a lower
+tone when one of them is big news, and at most one tone every 30 seconds.
+It is off at every visit, and nothing is saved. It counts the same lines as
+the new-line count, so lines that arrive while you scroll up still play. It
+stays silent on first load, after a reconnect or a failed update, while
+paused and while the page is hidden, and a line it missed then does not
+play later. On a phone it sits between **Filters** and **Pause**.
+
 The status line beside the title shows packets heard in the last hour, the
 number of observers and how long ago the last packet arrived. **Lifted
 conditions** lines appear when two full hours in a row on the Propagation
