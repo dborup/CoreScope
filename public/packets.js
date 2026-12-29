@@ -2050,6 +2050,8 @@
     btn.title = label;
     btn.setAttribute('aria-label', label);
     btn.classList.toggle('active', packetsPaused);
+    // #1920: the phone's top-bar mirror (mobile-page-actions.js) follows.
+    if (window.MobilePageActions) window.MobilePageActions.follow();
   }
 
   // A batch of live WS frames for the list: into the pause buffer while
@@ -2926,6 +2928,7 @@
       const bar = document.getElementById('pktFilters');
       bar.classList.toggle('filters-expanded');
       this.textContent = bar.classList.contains('filters-expanded') ? 'Filters ▴' : 'Filters ▾';
+      if (window.MobilePageActions) window.MobilePageActions.follow(); // #1920: the top-bar mirror follows
     });
 
     // --- Clear filters button ---

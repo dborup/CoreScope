@@ -34,7 +34,7 @@
  *   - a second observer's frame in that timer is compared with the answer
  *     as drawn, not with the row a held frame moved on since;
  *   - the region filter on frames held during init (#1919 F4).
- * At 1280x800 only (a phone has no pause button):
+ * At 1280x800 only (the real pause button; a phone's is a mirror, below):
  *   - paused with no load since: Resume merges an older frame from a second
  *     observer; with a load in the middle, a frame from before it is
  *     compared, one from after is merged;
@@ -44,6 +44,14 @@
  *   - pause, leave, come back: the button shows the paused state (play
  *     icon, "Resume live updates" as title and label, active), and
  *     updates stay paused; Resume shows the pause icon again.
+ * At 375x560 and 360x640 (touch, real taps, cold from Home):
+ *   - the pause button in the top bar (a mirror, mobile-page-actions.js)
+ *     shows the real one's state: play icon, "Resume live updates" as title
+ *     and label and the count while paused; after leaving and coming back
+ *     the paused state; Resume shows the pause icon again. 48 px targets,
+ *     no sideways scroll; the Filters mirror says ▴ while the sheet is open.
+ * Also, a failed later load keeps a held late frame of a listed row from a
+ * second observer, and in flat mode the answer's `observations` decide.
  */
 'use strict';
 const { chromium } = require('playwright');
@@ -60,13 +68,16 @@ function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed
 
 const DESKTOP = { name: '1280x800', opts: { viewport: { width: 1280, height: 800 } } };
 const PHONE = { name: '375x560', opts: { viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } };
+const PHONE2 = { name: '360x640', opts: { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } };
 const MARK = 'ee1920ee1920ee19'; // a row only the older (stale) answer has
 
 let browser;
 
 // ctl.gateList(opts) queues a gate: the next list request waits for it.
 // opts.fail: answer 500; opts.mark: add the MARK row to the real answer;
-// opts.add: a live frame whose packet the answer has too (as a grouped row).
+// opts.add: a live frame whose packet the answer has too (as a grouped row);
+// opts.addFlat: the same as a flat row, with its `observations` (needs the
+// frame's observation_id).
 // region: the region filter's stored selection (a list of IATA codes).
 async function newPage(vp, region) {
   const ctx = await browser.newContext(vp.opts);
@@ -120,6 +131,11 @@ async function newPage(vp, region) {
       const a = g.add.data.packet;
       body.packets.unshift(Object.assign({}, a, { count: 1, observation_count: 1, observer_count: 1, latest: a.timestamp }));
     }
+    if (g.addFlat) {
+      const a = g.addFlat.data.packet;
+      body.packets.unshift(Object.assign({}, a, { count: 1, observation_count: 1, observer_count: 1, latest: a.timestamp,
+        observations: [{ id: a.observation_id, observer_id: a.observer_id, observer_name: a.observer_name, timestamp: a.timestamp, snr: a.snr, rssi: a.rssi, path_json: '[]' }] }));
+    }
     if (g.mark) {
       const now = new Date().toISOString();
       body.packets.unshift({ id: 1920001, hash: MARK, count: 1, observation_count: 1, observer_count: 1, first_seen: now, latest: now,
@@ -135,7 +151,7 @@ async function tapOrClick(page, vp, sel) {
   await el.scrollIntoViewIfNeeded({ timeout: 2000 });
   const b = await el.boundingBox();
   assert(b && b.width > 0, 'no box for ' + sel);
-  if (vp === PHONE) await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  if (vp.opts.hasTouch) await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
   else await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
 }
 
@@ -289,6 +305,31 @@ async function setWindow(page, vp, minutes) {
       const kept = await page.evaluate((hs) => { const now = new Set(window._packetsTestAPI._packetHashes()); return hs.filter((h) => now.has(h)).length; }, before);
       assert(kept === before.length, 'old rows lost: ' + kept + ' of ' + before.length);
       assert(s.held === null, 'still holding after the failure: ' + s.held);
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    // The answer counts nothing on a failed load, so a frame held during it
+    // is not "counted by the answer": a late frame of a listed row from a
+    // second observer (older than the row's newest reception) is merged.
+    await test(vp.name + ' a later load that fails: a held late frame of a listed row from a second observer is merged, not dropped', async () => {
+      const { page, ctl } = await opened(vp);
+      const h = await listedHash(page);
+      assert(h, 'no listed row');
+      const before = await obsCount(page, h);
+      const { frame } = await siblingOf(page, h, 1000);
+      const g = ctl.gateList({ fail: true });
+      await setWindow(page, vp, 60);
+      await g.asked;
+      ctl.send(frame);
+      await waitHeld(page, 1);
+      g.open();
+      await waitLoaded(page, 'after the failure');
+      await settle(page, ctl);
+      const s = await page.evaluate(stateNow);
+      assert(s.kind === 'failed', 'the load did not fail: ' + JSON.stringify(s));
+      const after = await obsCount(page, h);
+      assert(after === before + 1, 'the held frame was ' + (after === before ? 'dropped' : 'counted wrong') + ': observations ' + before + ' -> ' + after);
       assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
       await page.context().close();
     });
@@ -495,6 +536,36 @@ async function setWindow(page, vp, minutes) {
       await page.context().close();
     });
 
+    // Flat mode (Group by Hash off): init is always grouped, so this is the
+    // only way the flat branch of the comparison is reached on a page. The
+    // answer keeps its rows' `observations`: the answer's own frame is found
+    // there by observation id, a late frame from a second observer (older
+    // than the row's newest reception, not in the answer) is not.
+    await test(vp.name + ' flat mode, a later load: the answer\'s own frame shows once, a late frame from a second observer is kept', async () => {
+      const { page, ctl } = await opened(vp);
+      if (vp === PHONE && !(await page.isVisible('#fGroup'))) await tapOrClick(page, vp, '.filter-toggle-btn-mirror');
+      await tapOrClick(page, vp, '#fGroup');
+      await waitFor(page, () => !document.getElementById('fGroup').classList.contains('active'), null, 'flat mode');
+      await waitLoaded(page, 'flat first list');
+      const t0 = Date.now() - 10000;
+      const own = livePacket({ timestamp: new Date(t0).toISOString(), first_seen: new Date(t0).toISOString(), observation_id: 777001 });
+      const late = { type: 'packet', data: { packet: Object.assign({}, own.data.packet, {
+        id: own.data.packet.id + 1, observation_id: 777002, observer_id: 'obs1920y', observer_name: 'E2E-1920y', timestamp: new Date(t0 - 1000).toISOString() }) } };
+      const g = ctl.gateList({ addFlat: own });
+      await setWindow(page, vp, 60);
+      await g.asked;
+      ctl.send(own);
+      ctl.send(late);
+      await waitHeld(page, 2);
+      g.open();
+      await waitLoaded(page, 'after the flat answer');
+      await settle(page, ctl);
+      const n = await rowCount(page, hashOf(own));
+      assert(n === 2, 'flat rows of the packet: ' + n + ' (want 2: the answer\'s observation and the late frame)');
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
     // #1919 finding 4: the region filter on held frames (the reason the
     // first hold lasts until the observers are in).
     await test(vp.name + ' region filter: of the frames held during init, the region\'s shows, another region\'s does not', async () => {
@@ -647,6 +718,71 @@ async function setWindow(page, vp, minutes) {
     assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
     await page.context().close();
   });
+
+  // A phone shows the pause (and Filters) buttons as mirrors in the top bar
+  // (mobile-page-actions.js, #1461). They show what the real buttons show.
+  // A cold walk with real taps: Home, Packets, pause, leave, come back.
+  for (const vp of [PHONE, PHONE2]) {
+    await test(vp.name + ' phone top-bar buttons: pause, leave, come back shows the paused state; Resume; Filters follows', async () => {
+      const p = await newPage(vp);
+      const { page, ctl } = p;
+      await page.goto(BASE + '/#/home', { waitUntil: 'load' });
+      await tapOrClick(page, vp, '[data-bottom-nav-tab="packets"]');
+      await waitLoaded(page, 'Packets from Home');
+      const mirror = () => page.evaluate(() => {
+        const m = document.querySelector('.mpa-pause-mirror');
+        const u = m && m.querySelector('use');
+        return m ? { icon: u ? u.getAttribute('href') : null, title: m.title, aria: m.getAttribute('aria-label'), text: m.textContent.trim() } : null;
+      });
+      const noSideways = async (label) => {
+        const w = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, body: document.body.scrollWidth, win: window.innerWidth }));
+        assert(w.doc <= w.win && w.body <= w.win, label + ': sideways scroll ' + JSON.stringify(w));
+      };
+      await waitFor(page, () => { const m = document.querySelector('.mpa-pause-mirror'); return !!m && !!m.querySelector('use'); }, null, 'the pause mirror with its icon');
+      let m = await mirror();
+      assert(/#ph-pause$/.test(m.icon) && m.title === 'Pause live updates' && m.aria === 'Pause live updates' && m.text === '', 'at the start ' + JSON.stringify(m));
+      const box = await (await page.$('.mpa-pause-mirror')).boundingBox();
+      assert(box.width >= 47.9 && box.height >= 47.9, 'the pause mirror is ' + box.width + 'x' + box.height + ', under 48');
+      const fbox = await (await page.$('.filter-toggle-btn-mirror')).boundingBox();
+      assert(fbox.height >= 47.9, 'the Filters mirror is ' + fbox.height + ' high, under 48');
+      await noSideways('at the start');
+
+      await tapOrClick(page, vp, '.mpa-pause-mirror');
+      await waitFor(page, () => document.getElementById('pktPauseBtn').classList.contains('active'), null, 'paused');
+      m = await mirror();
+      assert(/#ph-play$/.test(m.icon) && m.title === 'Resume live updates' && m.aria === 'Resume live updates', 'paused: the mirror shows ' + JSON.stringify(m));
+      ctl.send(livePacket());
+      await waitFor(page, () => /\b1\b/.test(document.querySelector('.mpa-pause-mirror').textContent), null, 'the count in the mirror');
+      await noSideways('paused with a count');
+
+      await tapOrClick(page, vp, '[data-bottom-nav-tab="home"]');
+      await waitFor(page, () => !document.getElementById('pktLeft'), null, 'left Packets');
+      await tapOrClick(page, vp, '[data-bottom-nav-tab="packets"]');
+      await waitLoaded(page, 'back on Packets');
+      await waitFor(page, () => { const m = document.querySelector('.mpa-pause-mirror'); return !!m && !!m.querySelector('use'); }, null, 'the mirror after coming back');
+      m = await mirror();
+      assert(/#ph-play$/.test(m.icon) && m.title === 'Resume live updates' && m.aria === 'Resume live updates' && m.text === '', 'back on Packets: the mirror shows ' + JSON.stringify(m));
+      const q = livePacket();
+      ctl.send(q);
+      await waitFor(page, () => /\b1\b/.test(document.querySelector('.mpa-pause-mirror').textContent), null, 'still paused: the count');
+      assert(await rowCount(page, hashOf(q)) === 0, 'updates run after coming back');
+      await noSideways('back, paused');
+
+      await tapOrClick(page, vp, '.mpa-pause-mirror');
+      await waitRow(page, hashOf(q), 'the packet on Resume');
+      m = await mirror();
+      assert(/#ph-pause$/.test(m.icon) && m.title === 'Pause live updates' && m.aria === 'Pause live updates' && m.text === '', 'resumed: the mirror shows ' + JSON.stringify(m));
+
+      // The Filters mirror says ▴ while the sheet is open.
+      await tapOrClick(page, vp, '.filter-toggle-btn-mirror');
+      await waitFor(page, () => /▴/.test(document.querySelector('.filter-toggle-btn-mirror').textContent), null, 'Filters open');
+      await noSideways('Filters open');
+      await tapOrClick(page, vp, '.filter-toggle-btn-mirror');
+      await waitFor(page, () => /▾/.test(document.querySelector('.filter-toggle-btn-mirror').textContent), null, 'Filters closed');
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+  }
 
   await browser.close();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');

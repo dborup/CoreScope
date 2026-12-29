@@ -67,6 +67,17 @@ function makeElement(tag) {
     child.parentNode = null;
     return child;
   };
+  // #1920: a mirror copies the real button's children, so the shim needs
+  // childNodes, firstChild and cloneNode.
+  Object.defineProperty(el, 'childNodes', { get() { return el.children; } });
+  Object.defineProperty(el, 'firstChild', { get() { return el.children[0] || null; } });
+  el.cloneNode = function (deep) {
+    const c = makeElement(this.tagName);
+    c.className = this.className; c.textContent = this.textContent;
+    Object.keys(this._attrs).forEach(k => c.setAttribute(k, this._attrs[k]));
+    if (deep) this.children.forEach(k => c.appendChild(k.cloneNode(true)));
+    return c;
+  };
   el.addEventListener = function (type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); };
   el.dispatchEvent = function (ev) { (this._listeners[ev.type] || []).forEach(fn => fn(ev)); };
   el.click = function () {
@@ -275,6 +286,59 @@ function buildMobileDOM(ctx, opts) {
 }
 
 console.log('── #1461 mobile-page-actions behavioral tests ──');
+
+// #1920: the pause mirror shows the real button's state (icon, count, title,
+// aria-label) after packets.js calls MobilePageActions.follow().
+test('#1920 pause mirror follows the real button on MobilePageActions.follow()', () => {
+  const ctx = makeSandbox({ innerWidth: 390, hash: '#/packets' });
+  const { realPause, realFilter } = buildMobileDOM(ctx);
+  loadMPA(ctx);
+  (ctx._windowListeners.hashchange || []).forEach(fn => fn({ type: 'hashchange' }));
+  const slot = ctx.document.getElementById('navPageActions');
+  const pause = slot.children.find(c => c.classList.contains('mpa-pause-mirror'));
+  const filt = slot.children.find(c => c.classList.contains('mpa-filters-mirror'));
+
+  const icon = makeElement('svg'); icon.setAttribute('class', 'ph-icon'); icon.setAttribute('data-glyph', 'ph-play');
+  realPause.appendChild(icon);
+  realPause.setAttribute('title', 'Resume live updates');
+  const spare = makeElement('span'); spare.setAttribute('data-glyph', 'ph-pause'); // not the real button's child
+  ctx.window.MobilePageActions.follow();
+  assert.strictEqual(pause.children.length, 1, 'the mirror has the real button\'s one child');
+  assert.strictEqual(pause.children[0].getAttribute('data-glyph'), 'ph-play', 'the icon is a copy of the real one');
+  assert.notStrictEqual(pause.children[0], icon, 'a copy, not the real node');
+  assert.strictEqual(pause.title, 'Resume live updates');
+  assert.strictEqual(pause.getAttribute('aria-label'), 'Resume live updates');
+
+  // The real button is drawn again (count appended, icon replaced): one copy, no pile-up.
+  realPause.removeChild(icon);
+  const icon2 = makeElement('svg'); icon2.setAttribute('data-glyph', 'ph-pause');
+  realPause.appendChild(icon2);
+  realPause.setAttribute('title', 'Pause live updates');
+  ctx.window.MobilePageActions.follow();
+  assert.strictEqual(pause.children.length, 1, 'redrawn: still one child');
+  assert.strictEqual(pause.children[0].getAttribute('data-glyph'), 'ph-pause');
+  assert.strictEqual(pause.getAttribute('aria-label'), 'Pause live updates');
+
+  // The Filters mirror follows too (the real toggle flips ▾ / ▴).
+  const t = makeElement('span'); t.textContent = 'Filters ▴';
+  realFilter.appendChild(t); realFilter.setAttribute('title', 'Hide filters');
+  ctx.window.MobilePageActions.follow();
+  assert.strictEqual(filt.children[0].textContent, 'Filters ▴');
+  assert.strictEqual(filt.getAttribute('aria-label'), 'Hide filters');
+});
+
+test('#1920 a mirror made after the real button was drawn starts with its state', () => {
+  const ctx = makeSandbox({ innerWidth: 390, hash: '#/packets' });
+  const { realPause } = buildMobileDOM(ctx);
+  const icon = makeElement('svg'); icon.setAttribute('data-glyph', 'ph-play');
+  realPause.appendChild(icon);
+  realPause.setAttribute('title', 'Resume live updates');
+  loadMPA(ctx);
+  (ctx._windowListeners.hashchange || []).forEach(fn => fn({ type: 'hashchange' }));
+  const pause = ctx.document.getElementById('navPageActions').children.find(c => c.classList.contains('mpa-pause-mirror'));
+  assert.strictEqual(pause.children[0].getAttribute('data-glyph'), 'ph-play');
+  assert.strictEqual(pause.title, 'Resume live updates');
+});
 
 test('mobile + /#/packets: hashchange injects ⏸ + Filters ▾ buttons under .nav-left', () => {
   const ctx = makeSandbox({ innerWidth: 390, hash: '#/packets' });
