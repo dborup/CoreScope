@@ -69,15 +69,21 @@ func asRaceBudget(d time.Duration) time.Duration {
 	return d
 }
 
-// The plan's bound: a hook record queued in under 1 µs (20 µs under -race).
-// The best of five counts: a busy CI runner makes one run up to twice as slow
-// (12 to 21 µs for the same code on 29 December 2026), but a hook that got
-// slower is slow in all five.
+// The plan's bound: a hook record queued in under 1 µs, about 0.07 µs when
+// measured. Under -race, as on CI, the time is mostly the race detector's and
+// depends on the machine: 12 to 24 µs for the same code on 29 December 2026,
+// with all five runs alike on one machine. The bound there is twice the
+// slowest seen, so it only catches a hook that got much slower; the check
+// that holds on every machine is the allocation count.
+// The best of five counts: a busy machine makes a single run slower.
 func TestAutomaticSendersHookUnderOneMicrosecond1645(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing")
 	}
-	budget := asRaceBudget(time.Microsecond)
+	budget := time.Microsecond
+	if raceBuild {
+		budget = 50 * time.Microsecond
+	}
 	best := math.Inf(1)
 	for run := 1; run <= 5 && best >= float64(budget.Nanoseconds()); run++ {
 		r := testing.Benchmark(func(b *testing.B) { benchHook(b, asBenchOn(1<<20), PayloadGRP_TXT) })
