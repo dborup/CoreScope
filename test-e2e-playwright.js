@@ -3332,13 +3332,22 @@ async function run() {
       await page.reload({ waitUntil: 'load' });
       await waitLiveReady(page);
       const hash = on ? '1882aaaaaaaaaaaa' : '1882bbbbbbbbbbbb';
-      await page.evaluate((h) => window._liveBufferPacket({
-        id: 1882001, hash: h, observer_id: 'e2e-1882', observer_name: 'E2E 1882', snr: 5, rssi: -90, _ts: Date.now(),
-        raw_hex: '15000102030405060708090a0b0c0d0e0f', timestamp: new Date().toISOString(),
-        decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { channel: '#e2e1882', text: 'stripe' }, path: { hops: [] } },
+      // Read when the row is added: a rebuilt feed (the theme arriving late, a
+      // filter toggle) draws its rows without the hash stripe (#1909).
+      return page.evaluate((h) => new Promise((resolve, reject) => {
+        const feed = document.getElementById('liveFeed');
+        const seen = new MutationObserver(() => {
+          const row = feed.querySelector(`.live-feed-item[data-hash="${h}"]`);
+          if (row) { seen.disconnect(); resolve(row.style.borderLeftWidth); }
+        });
+        seen.observe(feed, { childList: true, subtree: true });
+        setTimeout(() => reject(new Error('the packet never reached the live feed')), 15000);
+        window._liveBufferPacket({
+          id: 1882001, hash: h, observer_id: 'e2e-1882', observer_name: 'E2E 1882', snr: 5, rssi: -90, _ts: Date.now(),
+          raw_hex: '15000102030405060708090a0b0c0d0e0f', timestamp: new Date().toISOString(),
+          decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { channel: '#e2e1882', text: 'stripe' }, path: { hops: [] } },
+        });
       }), hash);
-      await page.waitForSelector(`#liveFeed .live-feed-item[data-hash="${hash}"]`, { state: 'attached', timeout: 15000 });
-      return page.$eval(`#liveFeed .live-feed-item[data-hash="${hash}"]`, (el) => el.style.borderLeftWidth);
     };
     const on = await feedStripe(true), off = await feedStripe(false);
     await page.evaluate(() => localStorage.setItem('meshcore-color-packets-by-hash', 'true'));
