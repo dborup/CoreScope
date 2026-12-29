@@ -22,8 +22,23 @@
  *     error, also when the answer comes after;
  *   - a live packet still waiting for its hop names (the hop catalogue's
  *     /api/iata-coords held behind a gate) when a later load starts waits
- *     for that load's answer and then shows once.
+ *     for that load's answer and then shows once;
+ *   - the observers (/api/observers, gated) come after a later load
+ *     started: init does not end that load's hold;
+ *   - an older load that fails while a newer one is out: still holding, no
+ *     failure line;
+ *   - a packet whose hop names come only after the load is in: compared
+ *     with that answer, counted once;
+ *   - the answer's own frame still in debouncedOnWS's 250 ms timer at the
+ *     hand-over (first load and a later one): counted once (#1919 F1);
+ *   - a second observer's frame in that timer is compared with the answer
+ *     as drawn, not with the row a held frame moved on since;
+ *   - the region filter on frames held during init (#1919 F4).
  * At 1280x800 only (a phone has no pause button):
+ *   - paused with no load since: Resume merges an older frame from a second
+ *     observer; with a load in the middle, a frame from before it is
+ *     compared, one from after is merged;
+ *   - a second Pause/Resume replays nothing;
  *   - paused during a later load: the held packet goes to the pause count;
  *     Resume shows it once;
  *   - pause, leave, come back: the button shows the paused state (play
@@ -52,23 +67,27 @@ let browser;
 // ctl.gateList(opts) queues a gate: the next list request waits for it.
 // opts.fail: answer 500; opts.mark: add the MARK row to the real answer;
 // opts.add: a live frame whose packet the answer has too (as a grouped row).
-async function newPage(vp) {
+// region: the region filter's stored selection (a list of IATA codes).
+async function newPage(vp, region) {
   const ctx = await browser.newContext(vp.opts);
   const sockets = [];
   await ctx.routeWebSocket(/.*/, (ws) => { sockets.push(ws); });
-  await ctx.addInitScript(() => {
+  await ctx.addInitScript((reg) => {
     try {
       if (sessionStorage.getItem('e2e-1920-init')) return;
       sessionStorage.setItem('e2e-1920-init', '1');
       localStorage.setItem('meshcore-time-window', '180');
+      if (reg) localStorage.setItem('meshcore-region-filter', JSON.stringify(reg));
     } catch (_) {}
-  });
+  }, region || null);
   const page = await ctx.newPage();
   const queued = [];
   const ctl = {
     listRequests: 0,
     // gateIata(): /api/iata-coords (asked only by the hop catalogue) waits.
     gateIata() { let open; ctl.iata = new Promise((k) => { open = k; }); return open; },
+    // gateObservers(): /api/observers waits (init's hold lasts until it is in).
+    gateObservers() { let open; ctl.observers = new Promise((k) => { open = k; }); return open; },
     gateList(opts) {
       const g = Object.assign({}, opts || {});
       g.held = new Promise((k) => { g.open = k; });
@@ -80,6 +99,10 @@ async function newPage(vp) {
   };
   page.__errors = [];
   page.on('pageerror', (e) => page.__errors.push(String(e)));
+  await page.route((url) => url.pathname === '/api/observers', async (route) => {
+    if (ctl.observers) await ctl.observers;
+    return route.continue();
+  });
   await page.route((url) => url.pathname === '/api/iata-coords', async (route) => {
     if (ctl.iata) await ctl.iata;
     return route.continue();
@@ -152,14 +175,40 @@ function livePacket(extra) {
 const hashOf = (f) => f.data.packet.hash;
 
 // Opens the page (the first load is not gated) and returns once it is drawn.
-async function opened(vp, before) {
-  const p = await newPage(vp);
+// With opts.observers the observers stay gated: it returns once the rows
+// are drawn and init still holds.
+async function opened(vp, before, opts) {
+  const o = opts || {};
+  const p = await newPage(vp, o.region);
   if (before) before(p.ctl);
   await p.page.goto(BASE + '/#/packets', { waitUntil: 'load' });
-  await waitLoaded(p.page, 'first load');
+  if (!o.observers) await waitLoaded(p.page, 'first load');
+  else await waitHeld(p.page, 0, 'init holds while the observers are out');
   await waitFor(p.page, () => document.querySelectorAll('#pktBody tr[data-hash]').length > 0, null, 'first rows');
   return p;
 }
+// Counts the WS frames the page has received (a listener of its own), so a
+// test can act while a frame still waits in debouncedOnWS's 250 ms timer.
+const countFrames = (page) => page.evaluate(() => { window.__e2eFrames = 0; onWS(() => { window.__e2eFrames++; }); });
+const waitFrames = (page, n) => waitFor(page, (k) => window.__e2eFrames >= k, n, 'frames received ' + n);
+const obsCount = async (page, h) => { const r = await page.evaluate((x) => window._packetsTestAPI._packetRow(x), h); return r ? r.observation_count : null; };
+// A live packet drawn after the others: everything sent before it is through.
+async function settle(page, ctl, extra) { const z = livePacket(extra); ctl.send(z); await waitRow(page, hashOf(z), 'the settle packet'); }
+// A frame of a row the list shows, heard by another observer `ageMs` before
+// the row's newest reception (late frames from a second observer are normal).
+async function siblingOf(page, h, ageMs, observer) {
+  const row = await page.evaluate((x) => window._packetsTestAPI._packetRow(x), h);
+  assert(row && row.latest, 'no row ' + h);
+  liveSeq++;
+  const t = new Date(Date.parse(row.latest) - ageMs).toISOString();
+  return { row, frame: { type: 'packet', data: { packet: {
+    id: 19210000 + liveSeq, hash: h, payload_type: row.payload_type, route_type: row.route_type,
+    timestamp: t, first_seen: row.first_seen, observer_id: observer || 'obs1920b', observer_name: 'E2E-1920b', snr: 4, rssi: -95,
+    raw_hex: row.raw_hex, path_json: '[]', decoded_json: row.decoded_json,
+  } } } };
+}
+// A row of the list that is no live test packet, in the top 20.
+const listedHash = (page) => page.evaluate(() => window._packetsTestAPI._packetHashes().slice(0, 20).find((h) => h && !/^1920/.test(h)));
 // A time-window change from the filter bar (on a phone, from the Filters sheet).
 async function setWindow(page, vp, minutes) {
   if (vp === PHONE && !(await page.isVisible('#fTimeWindow'))) await tapOrClick(page, vp, '.filter-toggle-btn-mirror');
@@ -305,6 +354,239 @@ async function setWindow(page, vp, minutes) {
       await page.context().close();
     });
   }
+
+
+  for (const vp of [DESKTOP, PHONE]) {
+    // F2: init's release must not end the hold of a later load.
+    await test(vp.name + ' the observers come after a later load started: the hold lasts until that load is in', async () => {
+      let openObs;
+      const { page, ctl } = await opened(vp, (c) => { openObs = c.gateObservers(); }, { observers: true });
+      const g = ctl.gateList();
+      await setWindow(page, vp, 60);
+      await g.asked;
+      const obsIn = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/observers');
+      openObs();
+      await obsIn;
+      const p = livePacket();
+      ctl.send(p);
+      await waitHeld(page, 1, 'held while the later load is out');
+      g.open();
+      await waitRow(page, hashOf(p), 'the held packet after the later answer');
+      await waitLoaded(page, 'after the later answer');
+      assert(await rowCount(page, hashOf(p)) === 1, 'shown twice');
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    // F3a: a stale load that fails neither ends the hold nor draws a line.
+    await test(vp.name + ' an older load that fails while a newer one is out: still holding, no failure line', async () => {
+      const { page, ctl } = await opened(vp);
+      const older = ctl.gateList({ fail: true });
+      const newer = ctl.gateList();
+      await setWindow(page, vp, 60);
+      await older.asked;
+      const a = livePacket();
+      ctl.send(a);
+      await waitHeld(page, 1, 'held during the older load');
+      await setWindow(page, vp, 30);
+      await newer.asked;
+      const b = livePacket();
+      ctl.send(b);
+      await waitHeld(page, 2, 'held during both');
+      const failed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/packets');
+      older.open();
+      await failed;
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))));
+      const s = await page.evaluate(stateNow);
+      assert(s.held === 2 && s.kind !== 'failed', 'the stale failure ended the hold or drew its line: ' + JSON.stringify(s));
+      assert(await rowCount(page, hashOf(a)) === 0, 'a held packet shows before the newer answer');
+      newer.open();
+      await waitRow(page, hashOf(b), 'held packets after the newer answer');
+      await waitLoaded(page, 'after the newer answer');
+      const after = await page.evaluate(stateNow);
+      assert(after.kind !== 'failed', 'a failure line after the newer answer: ' + JSON.stringify(after));
+      assert(await rowCount(page, hashOf(a)) === 1 && await rowCount(page, hashOf(b)) === 1, 'a held packet lost or twice');
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    // F4: a batch still resolving its hop names when the load's release has
+    // already run is compared with that answer.
+    await test(vp.name + ' a packet whose hop names come after the later load is in: compared with that answer, counted once', async () => {
+      let openIata;
+      const { page, ctl } = await opened(vp, (c) => { openIata = c.gateIata(); });
+      const p = livePacket({ path_json: '["AB12","CD34"]' });
+      ctl.send(p);
+      await waitFor(page, () => window._packetsTestAPI._liveResolving() === 1, null, 'the packet waits for its hop names');
+      const g = ctl.gateList({ add: p });
+      await setWindow(page, vp, 60);
+      await g.asked;
+      g.open();
+      await waitLoaded(page, 'the answer is in, the names are not');
+      assert(await page.evaluate(() => window._packetsTestAPI._liveResolving()) === 1, 'the names came too early for this case');
+      openIata();
+      await waitFor(page, () => window._packetsTestAPI._liveResolving() === 0, null, 'the names are in');
+      await settle(page, ctl);
+      assert(await rowCount(page, hashOf(p)) === 1, 'shown twice');
+      assert(await obsCount(page, hashOf(p)) === 1, 'counted twice: ' + await obsCount(page, hashOf(p)));
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    // #1919 finding 1, first load: a frame still in debouncedOnWS's timer
+    // when init lets go is compared with the answer.
+    await test(vp.name + ' first load: the answer\'s own frame, still in the 250 ms timer at the hand-over, counts once', async () => {
+      const f = livePacket();
+      let openObs;
+      const { page, ctl } = await opened(vp, (c) => { c.gateList({ add: f }).open(); openObs = c.gateObservers(); }, { observers: true });
+      assert(await obsCount(page, hashOf(f)) === 1, 'the answer has the packet');
+      await countFrames(page);
+      ctl.send(f);
+      await waitFrames(page, 1);
+      openObs();
+      await waitLoaded(page, 'init let go');
+      await settle(page, ctl);
+      assert(await rowCount(page, hashOf(f)) === 1, 'shown twice');
+      assert(await obsCount(page, hashOf(f)) === 1, 'counted twice: ' + await obsCount(page, hashOf(f)));
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    // #1919 finding 1, a later load.
+    await test(vp.name + ' later load: the answer\'s own frame, still in the 250 ms timer at the hand-over, counts once', async () => {
+      const { page, ctl } = await opened(vp);
+      const f = livePacket();
+      const g = ctl.gateList({ add: f });
+      await setWindow(page, vp, 60);
+      await g.asked;
+      await countFrames(page);
+      ctl.send(f);
+      await waitFrames(page, 1);
+      g.open();
+      await waitLoaded(page, 'after the answer');
+      await settle(page, ctl);
+      assert(await rowCount(page, hashOf(f)) === 1, 'shown twice');
+      assert(await obsCount(page, hashOf(f)) === 1, 'counted twice: ' + await obsCount(page, hashOf(f)));
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    // Compared with the answer as drawn, not with the row a held frame of
+    // the same packet moved on since.
+    await test(vp.name + ' later load: a second observer\'s frame in the timer is not taken as counted after a held one moved the row on', async () => {
+      const { page, ctl } = await opened(vp);
+      const t0 = Date.now() - 10000;
+      const f0 = livePacket({ timestamp: new Date(t0).toISOString(), first_seen: new Date(t0).toISOString() });
+      const at = (ms, obs) => ({ type: 'packet', data: { packet: Object.assign({}, f0.data.packet, {
+        id: f0.data.packet.id + ms, observer_id: obs, timestamp: new Date(t0 + ms).toISOString() }) } });
+      const g = ctl.gateList({ add: f0 });
+      await setWindow(page, vp, 60);
+      await g.asked;
+      ctl.send(at(2000, 'obs1920x'));
+      await waitHeld(page, 1);
+      await countFrames(page);
+      ctl.send(at(1000, 'obs1920y'));
+      await waitFrames(page, 1);
+      g.open();
+      await waitLoaded(page, 'after the answer');
+      await settle(page, ctl);
+      assert(await obsCount(page, hashOf(f0)) === 3, 'observations ' + await obsCount(page, hashOf(f0)) + ', want 3 (the answer\'s + 2 live)');
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    // #1919 finding 4: the region filter on held frames (the reason the
+    // first hold lasts until the observers are in).
+    await test(vp.name + ' region filter: of the frames held during init, the region\'s shows, another region\'s does not', async () => {
+      const list = await (await fetch(BASE + '/api/observers')).json();
+      const obs = list.observers || list;
+      const inR = obs.find((o) => o.iata === 'SJC');
+      const outR = obs.find((o) => o.iata && o.iata !== 'SJC');
+      assert(inR && outR, 'the fixture needs an SJC observer and another region\'s');
+      // The region's packet is in the answer too: still counted once, after
+      // the live path adds its observer's region to it.
+      const pin = livePacket({ observer_id: inR.id, observer_name: inR.name });
+      const pout = livePacket({ observer_id: outR.id, observer_name: outR.name });
+      let openObs;
+      const { page, ctl } = await opened(vp, (c) => { c.gateList({ add: pin }).open(); openObs = c.gateObservers(); }, { observers: true, region: ['SJC'] });
+      ctl.send(pout); ctl.send(pin);
+      await waitHeld(page, 2);
+      openObs();
+      await waitLoaded(page, 'init let go');
+      await settle(page, ctl, { observer_id: inR.id, observer_name: inR.name });
+      assert(await rowCount(page, hashOf(pin)) === 1, 'the region\'s held packet is not shown once');
+      assert(await obsCount(page, hashOf(pin)) === 1, 'the region\'s held packet counted twice: ' + await obsCount(page, hashOf(pin)));
+      assert(await rowCount(page, hashOf(pout)) === 0, 'another region\'s held packet shows');
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+  }
+
+  // F1: Resume compares a waiting frame with the list only when a list load
+  // was drawn after it arrived.
+  await test('1280x800 paused, no load since: Resume merges an older frame from a second observer', async () => {
+    const vp = DESKTOP;
+    const { page, ctl } = await opened(vp);
+    const h = await listedHash(page);
+    const { row, frame } = await siblingOf(page, h, 1000);
+    await tapOrClick(page, vp, '#pktPauseBtn');
+    await waitFor(page, () => document.getElementById('pktPauseBtn').classList.contains('active'), null, 'paused');
+    ctl.send(frame);
+    await waitFor(page, () => /\b1\b/.test(document.getElementById('pktPauseBtn').textContent), null, 'pause count 1');
+    await tapOrClick(page, vp, '#pktPauseBtn');
+    await settle(page, ctl);
+    assert(await obsCount(page, h) === row.observation_count + 1, 'the waiting frame was dropped: ' + await obsCount(page, h) + ' after ' + row.observation_count);
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  await test('1280x800 paused, a load lands in the middle: a frame from before it is compared, one from after is merged', async () => {
+    const vp = DESKTOP;
+    const { page, ctl } = await opened(vp);
+    await tapOrClick(page, vp, '#pktPauseBtn');
+    await waitFor(page, () => document.getElementById('pktPauseBtn').classList.contains('active'), null, 'paused');
+    const waited = livePacket();
+    ctl.send(waited);
+    await waitFor(page, () => /\b1\b/.test(document.getElementById('pktPauseBtn').textContent), null, 'pause count 1');
+    const g = ctl.gateList({ add: waited });
+    await setWindow(page, vp, 60);
+    await g.asked;
+    g.open();
+    await waitLoaded(page, 'after the answer');
+    const h = await listedHash(page);
+    const { row, frame } = await siblingOf(page, h, 1000);
+    ctl.send(frame);
+    await waitFor(page, () => /\b2\b/.test(document.getElementById('pktPauseBtn').textContent), null, 'pause count 2');
+    await tapOrClick(page, vp, '#pktPauseBtn');
+    await settle(page, ctl);
+    assert(await obsCount(page, hashOf(waited)) === 1, 'Resume counted a packet the answer has again: ' + await obsCount(page, hashOf(waited)));
+    assert(await obsCount(page, h) === row.observation_count + 1, 'a frame heard after the load was dropped: ' + await obsCount(page, h) + ' after ' + row.observation_count);
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  // F3b: Resume empties what waited, so a second Pause/Resume replays nothing.
+  await test('1280x800 a second Pause and Resume: nothing waits from the first, nothing is counted again', async () => {
+    const vp = DESKTOP;
+    const { page, ctl } = await opened(vp);
+    const btnText = () => page.evaluate(() => document.getElementById('pktPauseBtn').textContent.trim());
+    await tapOrClick(page, vp, '#pktPauseBtn');
+    await waitFor(page, () => document.getElementById('pktPauseBtn').classList.contains('active'), null, 'paused');
+    const p = livePacket();
+    ctl.send(p);
+    await waitFor(page, () => /\b1\b/.test(document.getElementById('pktPauseBtn').textContent), null, 'pause count 1');
+    await tapOrClick(page, vp, '#pktPauseBtn');
+    await waitRow(page, hashOf(p), 'the packet on Resume');
+    await tapOrClick(page, vp, '#pktPauseBtn');
+    await waitFor(page, () => document.getElementById('pktPauseBtn').classList.contains('active'), null, 'paused again');
+    assert(await btnText() === '', 'the second pause counts what the first waited for: ' + JSON.stringify(await btnText()));
+    await tapOrClick(page, vp, '#pktPauseBtn');
+    await waitFor(page, () => !document.getElementById('pktPauseBtn').classList.contains('active'), null, 'resumed again');
+    await settle(page, ctl);
+    assert(await obsCount(page, hashOf(p)) === 1, 'the second Resume replayed the packet: ' + await obsCount(page, hashOf(p)));
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
 
   // A phone has no pause button (#pktLeft .page-header is display:none).
   await test('1280x800 paused during a later load: the held packet goes to the pause count; Resume shows each packet once', async () => {

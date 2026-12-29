@@ -5,9 +5,11 @@
  *
  *   holdLiveFrames(held, msgs, max) -> held
  *     keeps the packet frames of a WS batch, at most `max`, the newest;
- *   dropLiveInAnswer(msgs, index) -> msgs
- *     drops the held frames the first list answer already counts, so no
- *     packet shows twice (index: hash -> the answer's row).
+ *   dropLiveInAnswer(pkts, index, arrivalOf, answers) -> pkts
+ *     drops the live packets a list answer already counts, so no packet
+ *     shows twice (index: hash -> the answer's row as drawn). #1920: with
+ *     arrivalOf, only a packet that arrived before the answer now drawn
+ *     (arrivalOf(p) < answers) is compared; a later one is always kept.
  *
  * The page side (the handler registered before the loads, filters, pause,
  * leaving while loading) is covered by test-issue-1913-packets-held-live-e2e.js.
@@ -68,6 +70,9 @@ function frame(hash, extra) {
   return { type: 'packet', data: { packet: Object.assign({ id: 1, hash, observer_id: 'obsA', timestamp: '2026-12-29T10:00:05.000Z', first_seen: '2026-12-29T10:00:05.000Z' }, extra || {}) } };
 }
 const hashes = (msgs) => msgs.map((m) => m.data.packet.hash);
+const pk = (f) => f.data.packet;
+// dropLiveInAnswer on the frames' packets, every one compared (as at #1913).
+const drop = (msgs, index) => api.dropLiveInAnswer(msgs.map(pk), index);
 
 test('both helpers and the cap are exposed', () => {
   assert.strictEqual(typeof api.holdLiveFrames, 'function');
@@ -96,26 +101,26 @@ test('past the cap the oldest held frames go, the newest stay', () => {
 
 test('grouped answer: a frame no newer than the row\'s latest is already counted', () => {
   const index = new Map([['aa', { hash: 'aa', latest: '2026-12-29T10:00:05.000Z', observation_count: 3 }]]);
-  const kept = api.dropLiveInAnswer([
+  const kept = drop([
     frame('aa'),                                                        // same time: counted
     frame('aa', { timestamp: '2026-12-29T10:00:01Z' }),                 // older: counted
     frame('aa', { timestamp: '2026-12-29T10:00:06.000Z' }),             // newer: not counted
     frame('bb'),                                                        // not in the answer
   ], index);
-  assert.deepStrictEqual(kept.map((m) => m.data.packet.timestamp + ' ' + m.data.packet.hash),
+  assert.deepStrictEqual(kept.map((p) => p.timestamp + ' ' + p.hash),
     ['2026-12-29T10:00:06.000Z aa', '2026-12-29T10:00:05.000Z bb']);
 });
 
 test('grouped answer: the reception time wins over the frame time, and "…05Z" equals "…05.000Z"', () => {
   const index = new Map([['aa', { hash: 'aa', latest: '2026-12-29T10:00:05Z' }]]);
-  const kept = api.dropLiveInAnswer([
+  const kept = drop([
     frame('aa', { timestamp: '2026-12-29T09:00:00Z', observation_timestamp: '2026-12-29T10:00:05.000Z' }),
     frame('aa', { timestamp: '2026-12-29T09:00:00Z', observation_timestamp: '2026-12-29T10:00:07.000Z' }),
   ], index);
-  assert.deepStrictEqual(kept.map((m) => m.data.packet.observation_timestamp), ['2026-12-29T10:00:07.000Z']);
+  assert.deepStrictEqual(kept.map((p) => p.observation_timestamp), ['2026-12-29T10:00:07.000Z']);
   // And the other way round: compared as strings, "…05Z" sorts after "…05.000Z".
   const index2 = new Map([['aa', { hash: 'aa', latest: '2026-12-29T10:00:05.000Z' }]]);
-  assert.strictEqual(api.dropLiveInAnswer([frame('aa', { timestamp: '2026-12-29T10:00:05Z' })], index2).length, 0);
+  assert.strictEqual(drop([frame('aa', { timestamp: '2026-12-29T10:00:05Z' })], index2).length, 0);
 });
 
 test('flat answer (observations): matched by observation id, else by observer and time', () => {
@@ -123,25 +128,40 @@ test('flat answer (observations): matched by observation id, else by observer an
     { id: 70, observer_id: 'obsA', timestamp: '2026-12-29T10:00:05.000Z' },
     { id: 71, observer_id: 'obsB', timestamp: '2026-12-29T10:00:09.000Z' },
   ] }]]);
-  const kept = api.dropLiveInAnswer([
+  const kept = drop([
     frame('aa', { observation_id: 71, observer_id: 'obsB', timestamp: '2026-12-29T10:00:09Z' }), // id 71: counted
     frame('aa', { observation_id: 72, observer_id: 'obsB', timestamp: '2026-12-29T10:00:09Z' }), // id 72: new
     frame('aa', { observer_id: 'obsA', timestamp: '2026-12-29T10:00:05Z' }),                     // no id, same obs+time
     frame('aa', { observer_id: 'obsC', timestamp: '2026-12-29T10:00:05Z' }),                     // other observer
   ], index);
-  assert.deepStrictEqual(kept.map((m) => m.data.packet.observation_id || m.data.packet.observer_id), [72, 'obsC']);
+  assert.deepStrictEqual(kept.map((p) => p.observation_id || p.observer_id), [72, 'obsC']);
 });
 
-test('nothing in the answer (a failed load) keeps every frame; a frame without a packet is passed on', () => {
-  const msgs = [frame('aa'), frame('bb'), { type: 'packet', data: {} }];
-  assert.strictEqual(api.dropLiveInAnswer(msgs, new Map()).length, 3);
+test('nothing in the answer (a failed load) keeps every packet; an empty one is passed on', () => {
+  assert.strictEqual(drop([frame('aa'), frame('bb')], new Map()).length, 2);
+  assert.strictEqual(api.dropLiveInAnswer([null, {}], new Map([['aa', { latest: '2026-12-29T10:00:05Z' }]])).length, 2);
 });
 
 test('an unreadable time is never taken as counted', () => {
   const index = new Map([['aa', { hash: 'aa', latest: 'not a time' }]]);
-  assert.strictEqual(api.dropLiveInAnswer([frame('aa')], index).length, 1);
+  assert.strictEqual(drop([frame('aa')], index).length, 1);
   const index2 = new Map([['aa', { hash: 'aa', latest: '2026-12-29T10:00:05Z' }]]);
-  assert.strictEqual(api.dropLiveInAnswer([frame('aa', { timestamp: null, first_seen: null })], index2).length, 1);
+  assert.strictEqual(drop([frame('aa', { timestamp: null, first_seen: null })], index2).length, 1);
+});
+
+// #1920: whether a live packet is compared depends on when it arrived.
+test('#1920: only a packet that arrived before the answer now drawn is compared', () => {
+  const index = new Map([['aa', { latest: '2026-12-29T10:00:05.000Z' }]]);
+  const before = pk(frame('aa', { id: 1 }));   // arrived when 1 answer was drawn; 2 now
+  const after = pk(frame('aa', { id: 2 }));    // arrived after the 2nd answer
+  const unknown = pk(frame('aa', { id: 3 }));  // never stamped
+  const at = new Map([[before, 1], [after, 2]]);
+  const kept = api.dropLiveInAnswer([before, after, unknown], index, (p) => at.get(p), 2);
+  assert.deepStrictEqual(kept.map((p) => p.id), [2, 3]);
+  // No answer since it arrived (a paused packet, no load in between): kept.
+  assert.strictEqual(api.dropLiveInAnswer([before], index, () => 1, 1).length, 1);
+  // A failed load draws no answer, so the count does not move: kept.
+  assert.strictEqual(api.dropLiveInAnswer([before], index, () => 0, 0).length, 1);
 });
 
 let passed = 0, failed = 0;
