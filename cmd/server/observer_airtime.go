@@ -41,6 +41,14 @@ type airtimePoint struct {
 // shorter than airtimeMinSpan, or the newest sample is older than
 // airtimeMaxAge at now.
 func rollingAirtimePct(pts []airtimePoint, now time.Time) *float64 {
+	pct, _ := airtimeShare(pts, now)
+	return pct
+}
+
+// airtimeShare is rollingAirtimePct with the stretch the share covers (the
+// samples after the last reset); Areas (DAGI) passes it 24 h of samples
+// for a repeater-observer's own figure (#1829 M2).
+func airtimeShare(pts []airtimePoint, now time.Time) (*float64, time.Duration) {
 	var start, last *airtimePoint
 	for i := range pts {
 		p := &pts[i]
@@ -53,16 +61,16 @@ func rollingAirtimePct(pts []airtimePoint, now time.Time) *float64 {
 		last = p
 	}
 	if start == nil || now.Sub(last.At) > airtimeMaxAge {
-		return nil
+		return nil, 0
 	}
 	span := last.At.Sub(start.At)
 	if span < airtimeMinSpan {
-		return nil
+		return nil, 0
 	}
 	pct := float64(*last.Secs-*start.Secs) / span.Seconds() * 100
 	pct = math.Min(math.Max(pct, 0), 100)
 	pct = math.Round(pct*100) / 100
-	return &pct
+	return &pct, span
 }
 
 // DutyCycleWarnPctOrDefault returns the configured duty-cycle warning

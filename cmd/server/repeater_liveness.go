@@ -387,11 +387,18 @@ func computeRelayInfoFromEntriesWindowed(entries []relayEntry, windowHours float
 type relayAirtimeHours [24]time.Duration
 
 func (h *relayAirtimeHours) add(now, t time.Time, airtime time.Duration) {
-	age := now.Sub(t)
-	if age < 0 || age >= 24*time.Hour {
+	if !inRelayAirtimeWindow(now, t) {
 		return
 	}
-	h[int(age/time.Hour)] += airtime
+	h[int(now.Sub(t)/time.Hour)] += airtime
+}
+
+// inRelayAirtimeWindow reports whether a packet first seen at t is in the
+// 24 h the seen relay airtime covers at now: the relay pass's observers
+// (#1829) use the same window.
+func inRelayAirtimeWindow(now, t time.Time) bool {
+	age := now.Sub(t)
+	return age >= 0 && age < 24*time.Hour
 }
 
 // percents returns the airtime as a share of 24 h and of the busiest hour,
