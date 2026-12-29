@@ -1109,13 +1109,17 @@ function publicView(st) {
       const route = '[data-testid="node-telemetry-route"]';
       const before = (await page.$$(route)).length ? await page.$$eval(route + ' option', (os) => os.map((x) => x.value)) : [];
       await noteBeforeTap(page);
+      const oldBlock = await page.$(block);
       await press(page, '[data-testid="node-telemetry-toggle"]', true);
-      await page.waitForFunction(() => {
-        const s = document.querySelector('[data-testid="node-telemetry-status"]');
-        return s && /Pick one of your own/.test(s.textContent);
-      }, null, { timeout: 10000 });
-      await page.waitForFunction(() => document.querySelectorAll('[data-testid="node-telemetry-toggle"]').length === 1, null, { timeout: 10000 });
-      const [text, kind] = await page.$eval('[data-testid="node-telemetry-status"]', (e) => [e.textContent, e.getAttribute('data-kind')]);
+      // The refusal is said in the old block and handed to the new one, which is
+      // empty until its state is read (that moment failed master on 25 December):
+      // wait for the new block's status and read it in the same go.
+      const said = await page.waitForFunction(([old, sel]) => {
+        const now = document.querySelector(sel);
+        const e = now && now !== old && now.querySelector('[data-testid="node-telemetry-status"]');
+        return e && now.querySelector('[data-testid="node-telemetry-toggle"]') && document.querySelectorAll('[data-testid="node-telemetry-toggle"]').length === 1 && [e.textContent, e.getAttribute('data-kind')];
+      }, [oldBlock, block], { timeout: 10000 });
+      const [text, kind] = await said.jsonValue();
       assert(text === 'Background telemetry goes only through an observer on a node your account owns. Pick one of your own observers.' && kind === 'error', text + ' / ' + kind);
       assert(rec.obsReads === 2 && rec.posts.length === 1, rec.obsReads + ' observers reads, ' + rec.posts.length + ' posts');
       const remote = await page.$$eval('[data-testid="node-remote-observer"] option', (os) => os.map((x) => x.value.toUpperCase()));

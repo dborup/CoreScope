@@ -386,6 +386,13 @@
     setText(v.pulseSpoken, pulseSpoken(v.stats, v.lastPacket, now));
   }
 
+  // #1908: the dot beside the status line (wire.css) is green only while
+  // the news comes in: the last answer arrived, the socket is open and the
+  // reader has not paused.
+  function setLive(v) {
+    v.pulse.dataset.state = v.paused ? 'paused' : v.live && !v.socketDown ? 'live' : 'lost';
+  }
+
   function stopPulse(v) { clearInterval(v.pulseTimer); v.pulseTimer = null; }
 
   function startPulse(v) {
@@ -500,6 +507,8 @@
     if (v.sound) v.sound.setAvailable(true);
     v.scroller.hidden = false;
     v.pulse.hidden = false;
+    v.live = true;
+    setLive(v);
     v.scroller.classList.remove('wire-revalidating');
     v.lastContact = Date.now();
     v.hasDagi = page.dagi === true;
@@ -535,6 +544,8 @@
     clearLines(v);
     v.lifted = lifted;
     v.recovery = recovery;
+    v.live = false;
+    setLive(v);
     v.scroller.classList.remove('wire-revalidating');
     setStatus(v, unreachable && v.lastContact ? 'No contact since ' + timeLabel(v.lastContact, true) + '.' :
       'Could not load MeshView Wire.', true);
@@ -666,6 +677,7 @@
       v.paused = !v.paused;
       pause.setAttribute('aria-pressed', String(v.paused));
       setText(pause, v.paused ? 'Resume' : 'Pause');
+      setLive(v);
       if (!v.paused && !v.recovery) draw(v, true);
       else v.arrivals.hidden = true;
     });
@@ -750,8 +762,13 @@
       // Reconnects can replay a backlog. Skip automatic announcements
       // here. Manually revealing deferred lines still announces them.
       v.hasHistory = false;
+      if (event.type !== 'online') v.socketDown = false;
       load(v, event.type === 'online' ? 'online' : 'reconnect');
     };
+    v.socketClosed = function () { v.socketDown = true; setLive(v); };
+    // The socket can already be down when the page opens (a proxy without
+    // upgrades, an outage that began on another page): no green dot then.
+    v.socketDown = typeof root.isWSOpen === 'function' && !root.isWSOpen();
     v.offline = function () {
       stopTimer(v);
       if (v.request) v.request.abort();
@@ -807,6 +824,7 @@
     document.addEventListener('keydown', v.keydown);
     if (typeof root.onWS === 'function') root.onWS(v.onSocket);
     root.addEventListener('corescope:ws-open', v.reconnect);
+    root.addEventListener('corescope:ws-close', v.socketClosed);
     root.addEventListener('online', v.reconnect);
     root.addEventListener('offline', v.offline);
     root.addEventListener('pageshow', v.pageshow);
@@ -840,6 +858,7 @@
     document.removeEventListener('keydown', v.keydown);
     document.removeEventListener('visibilitychange', v.visibility);
     root.removeEventListener('corescope:ws-open', v.reconnect);
+    root.removeEventListener('corescope:ws-close', v.socketClosed);
     root.removeEventListener('online', v.reconnect);
     root.removeEventListener('offline', v.offline);
     root.removeEventListener('pageshow', v.pageshow);
