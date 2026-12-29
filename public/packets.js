@@ -967,6 +967,11 @@
   // the list would evict, and the next load returns them).
   const LIVE_HOLD_MAX = 2000;
   let liveHeld = null;
+  // #1920: init's first loads are in flight: a list answer alone does not
+  // end the hold, the observers are needed too (releaseLive).
+  let liveInitLoading = false;
+  // #1920 E2E: live batches waiting for their hop names (resolveIncomingHops).
+  let liveResolving = 0;
   let observers = [];
   let observerMap = new Map(); // id → observer for O(1) lookups (#383)
   // #1693 — hook set by renderLeft() so loadObservers() can refresh the
@@ -1884,6 +1889,7 @@
     // batch its debounce timer still delivers is dropped by the gen check.
     if (wsHandler) offWS(wsHandler);
     liveHeld = [];
+    liveInitLoading = true;
     wsHandler = debouncedOnWS(function (msgs) {
       if (gen !== initGeneration) return;
       if (liveHeld) { holdLiveFrames(liveHeld, msgs, LIVE_HOLD_MAX); return; }
@@ -1904,9 +1910,8 @@
     // #1913: the list is drawn (or its failure line) and the observers are
     // known, which the region filter and badge read. The held packets go
     // through the live path now, under the filters, window and pause of now.
-    const held = liveHeld;
-    liveHeld = null;
-    if (held.length) applyLiveBatch(dropLiveInAnswer(held, hashIndex));
+    liveInitLoading = false;
+    releaseLive();
 
     // Auto-select packet detail when arriving via hash URL
     if (directPacketHash) {
@@ -1946,19 +1951,13 @@
       else if (btn.dataset.action === 'pkt-byop') showBYOP();
       else if (btn.dataset.action === 'pkt-pause') {
         packetsPaused = !packetsPaused;
-        const pauseBtn = document.getElementById('pktPauseBtn');
-        if (pauseBtn) {
-          // #1648 M4: Phosphor sprite glyph for play/pause (was ▶/⏸). // EMOJI-OK: comment
-          pauseBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' +
-            (packetsPaused ? 'ph-play' : 'ph-pause') + '"/></svg>';
-          pauseBtn.title = packetsPaused ? 'Resume live updates' : 'Pause live updates';
-          pauseBtn.classList.toggle('active', packetsPaused);
-        }
-        if (!packetsPaused && pauseBuffer.length) {
-          const handler = wsHandler;
-          pauseBuffer.forEach(msg => { if (handler) handler(msg); });
-          pauseBuffer = [];
-        }
+        // #1920: a list loaded while paused may hold some of the waiting
+        // packets already; those are not merged a second time.
+        const waiting = packetsPaused ? [] : dropLiveInAnswer(pauseBuffer, hashIndex);
+        if (!packetsPaused) pauseBuffer = [];
+        syncPauseButton();
+        const handler = wsHandler;
+        waiting.forEach(msg => { if (handler) handler(msg); });
       }
     });
 
@@ -1993,6 +1992,37 @@
     }
   }
 
+  // #1920: live frames wait while any list load is on its way (init's first
+  // loads and every loadPackets() after), so an answer cannot replace a
+  // packet drawn meanwhile. One hold for all of them, the #1913 one:
+  // loadPackets() starts it, and the newest load ends it once its answer
+  // (or failure) is drawn; a stale load returns before. During init the
+  // observers are awaited too (liveInitLoading). The held frames the answer
+  // already counts are dropped (dropLiveInAnswer); the rest go through
+  // applyLiveBatch under the filters, window and pause of then.
+  function holdLive() { if (!liveHeld) liveHeld = []; }
+  function releaseLive() {
+    if (!liveHeld || liveInitLoading) return;
+    const held = liveHeld;
+    liveHeld = null;
+    if (held.length) applyLiveBatch(dropLiveInAnswer(held, hashIndex));
+  }
+
+  // #1920: the pause button as the state is: play, "Resume live updates"
+  // and the count of waiting packets while paused; pause otherwise. Drawn
+  // with the page too, so a page opened while paused says so.
+  function syncPauseButton() {
+    const btn = document.getElementById('pktPauseBtn');
+    if (!btn) return;
+    const label = packetsPaused ? 'Resume live updates' : 'Pause live updates';
+    // #1648 M4: Phosphor sprite glyph for play/pause.
+    btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + (packetsPaused ? 'ph-play' : 'ph-pause') + '"/></svg>';
+    if (packetsPaused && pauseBuffer.length) btn.appendChild(document.createTextNode(' ' + pauseBuffer.length));
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    btn.classList.toggle('active', packetsPaused);
+  }
+
   // A batch of live WS frames for the list: into the pause buffer while
   // paused, otherwise the packets that pass the filters and the time window
   // are merged by hash and drawn on the next frame (#396). Also gets the
@@ -2003,8 +2033,7 @@
       // badge: a #881 moment (or any other frame type) is not a packet.
       pauseBuffer.push(...msgs.filter(m => m && m.type === 'packet'));
       if (pauseBuffer.length > 2000) pauseBuffer = pauseBuffer.slice(-2000);
-      const btn = document.getElementById('pktPauseBtn');
-      if (btn) btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-play"/></svg> ' + pauseBuffer.length;
+      syncPauseButton();
       return;
     }
     const newPkts = livePackets(msgs);
@@ -2034,7 +2063,12 @@
     if (!filtered.length) return;
 
     // Resolve any new hops, then update and re-render
+    liveResolving++;
     resolveIncomingHops(filtered).then(() => {
+      liveResolving--;
+      // #1920: a list load started while the hops resolved; its answer will
+      // replace the list, so these wait with what that load holds.
+      if (liveHeld) { holdLiveFrames(liveHeld, filtered.map(p => ({ type: 'packet', data: { packet: p } })), LIVE_HOLD_MAX); return; }
       // The channel or area may change while hop initialization is in
       // flight. Do not let stale updates occupy the new bounded matching page.
       const accepted = filters.hash ? filtered
@@ -2158,6 +2192,10 @@
     loadFailure = null;
     focusAfterRetry = false;
     liveHeld = null; // #1913
+    liveInitLoading = false;
+    // #1920: the pause stays on (syncPauseButton draws it next time), but
+    // what waited is dropped: the next visit's first load has it.
+    pauseBuffer = [];
     _displayPackets = [];
     _rowCounts = [];
     _rowCountsDirty = false;
@@ -2269,6 +2307,7 @@
   const AUTO_RETRY = {};
   async function loadPackets(how) {
     const generation = ++packetLoadGeneration;
+    holdLive(); // #1920
     const autoRetried = how === AUTO_RETRY;
     clearTimeout(busyRetryTimer); busyRetryTimer = null;
     const requestGrouped = groupByHash;
@@ -2387,6 +2426,7 @@
       renderLeft();
       renderDagiNotice();
       renderLoadStatus(packetsLoadOutcome({ error: null, partial }));
+      releaseLive(); // #1920
     } catch (e) {
       if (generation !== packetLoadGeneration) return;
       console.error('Failed to load packets:', e);
@@ -2399,6 +2439,7 @@
       loadStatusKind = outcome.kind;
       if (!filtersBuilt) { packets = []; hashIndex = new Map(); totalCount = 0; renderLeft(); }
       renderLoadStatus(outcome);
+      releaseLive(); // #1920: the old rows stay, the held packets join them
       if (outcome.kind === 'busy') {
         busyRetryTimer = setTimeout(function () {
           busyRetryTimer = null;
@@ -2570,6 +2611,7 @@
         <tbody id="pktBody"></tbody>
       </table></div>
     `;
+    syncPauseButton(); // #1920: a page opened while paused shows it
 
     // Init shared RegionFilter component
     RegionFilter.init(document.getElementById('packetsRegionFilter'), { dropdown: true });
@@ -6363,6 +6405,7 @@
       LIVE_HOLD_MAX,
       // #1913 E2E: frames held while init loads, or null when not holding.
       _heldLiveCount: function() { return liveHeld ? liveHeld.length : null; },
+      _liveResolving: function() { return liveResolving; },
       getPathHopCount,
       adoptBestObservation,
       mergeLiveObservation,
