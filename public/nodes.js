@@ -544,12 +544,15 @@
   }
 
   // #1824: Areas publishes both counts from one 24-hour traffic walk.
-  // Every passed-on packet is included in the relayed total.
+  // Every passed-on packet is included in the relayed total. #1852: the
+  // numbers are measurements and stay with the badges off; only the
+  // sentence about the "Key relay" badge goes then.
   function renderAreaRelay(n) {
     const a = n.area_relay_24h;
     if (n.role !== 'repeater' || !a || !Number.isSafeInteger(a.relayed) || !Number.isSafeInteger(a.passedOn)) return '';
     const packets = a.relayed === 1 ? 'packet' : 'packets';
-    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}. The “Key relay” badge counts only these packets and excludes one-byte paths. We only see routes that reach an observer, so the real number can be higher.</p>`;
+    const badge = window.MC_NODE_BADGES === false ? '' : ' The “Key relay” badge counts only these packets and excludes one-byte paths.';
+    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}.${badge} We only see routes that reach an observer, so the real number can be higher.</p>`;
   }
 
   function renderRelayActivity(n) {
@@ -855,13 +858,17 @@
         '<td data-value="' + lastSeenVal + '">' + renderNodeTimestampHtml(nb.last_seen) + '</td>' +
         '<td data-value="' + distanceVal + '">' + distanceCell + '</td>' +
         '<td><span title="' + conf.label + '">' + conf.icon + '</span></td>' +
-        '<td style="text-align:right">' + showOnMap + '</td>' +
+        '<td class="col-action" style="text-align:right">' + showOnMap + '</td>' +
         '</tr>';
     }).join('');
   }
 
   function renderNeighborTable(neighbors, limit) {
-    return '<table class="data-table neighbor-sort-table" style="font-size:12px">' +
+    // #1832: the table is wider than a phone's card or the side pane; the
+    // wrap scrolls sideways so the page does not. On the full page from
+    // 641 px the table fits and the wrap stays open (style.css), so the
+    // sticky header keeps working.
+    return '<div class="table-fluid-wrap"><table class="data-table neighbor-sort-table" style="font-size:12px">' +
       '<thead><tr>' +
       '<th scope="col" data-sort-key="name">Neighbor</th>' +
       '<th scope="col" data-sort-key="role">Role</th>' +
@@ -869,9 +876,9 @@
       '<th scope="col" data-sort-key="count" data-type="numeric" data-sort-default="desc">Obs</th>' +
       '<th scope="col" data-sort-key="last_seen" data-type="numeric" data-sort-default="desc">Last Seen</th>' +
       '<th scope="col" data-sort-key="distance" data-type="numeric">Distance</th>' +
-      '<th scope="col">Conf</th><th scope="col"></th>' +
+      '<th scope="col">Conf</th><th scope="col" class="col-action"><span class="sr-only">Map</span></th>' +
       '</tr></thead>' +
-      '<tbody>' + renderNeighborRows(neighbors, limit) + '</tbody></table>';
+      '<tbody>' + renderNeighborRows(neighbors, limit) + '</tbody></table></div>';
   }
 
   function fetchAndRenderNeighbors(pubkey, containerId, opts) {
@@ -1655,7 +1662,7 @@
 
         <div class="node-full-card" id="node-neighbors">
           <h4 id="fullNeighborsHeader">Neighbors</h4>
-          <div id="fullNeighborsContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div></div>
+          <div id="fullNeighborsContent" class="neighbors-full-page"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div></div>
         </div>
 
         ${renderAffinityDebugCard()}
@@ -3231,6 +3238,7 @@
   window._nodesHoldFocus = holdFocus;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
   window._nodesRenderNodePlace = renderNodePlace;
+  window._nodesRenderAreaRelay = renderAreaRelay;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };

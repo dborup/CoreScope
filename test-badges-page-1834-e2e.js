@@ -228,7 +228,7 @@ async function step(name, fn) {
           await tap('.badges-card[data-pubkey="' + A + '"] .badges-why > summary');
           await page.waitForFunction((k) => document.querySelector('.badges-card[data-pubkey="' + k + '"] .badges-why').open, A, { timeout: 3000 });
           const whyA = await cardA.locator('.node-badge-why').allTextContents();
-          assert.match(whyA[0], /^Carries 85% of the traffic heard between Region Syddanmark and Region Midtjylland \(912 packets crossed in the last 7 days\)\. Also the busiest between Landsdel Sydjylland and Landsdel Østjylland \(40%\)\.$/);
+          assert.match(whyA[0], /^Carries 85% of the traffic heard between Region Syddanmark and Region Midtjylland \(912 packets crossed in the last 7 days\)\. Also carries the most traffic between Landsdel Sydjylland and Landsdel Østjylland \(40%\)\.$/);
           assert.match(whyA[1], /^Other repeaters passed on 3,838 packets from this one in the last 24 hours\./);
           assert.strictEqual(await cardA.locator('a.node-badge-area').first().getAttribute('href'), '#/analytics?tab=dagi-areas&dkregion=1083');
           assert.deepStrictEqual(await smallTargets(page), [], '44 px targets in the open fold');

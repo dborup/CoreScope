@@ -61,6 +61,20 @@ test('label: other is "Other", with the reviewed free-text model after it', () =
   assert.strictEqual(HW.label(byKey('heltec-v3'), 'X'), 'Heltec v3 · ESP32-S3 · SX1262');
 });
 
+// #1851: the MeshPager X2 (GUI builds only, no firmware variant) shows like
+// the Wio Tracker L2 Pro: name and the ESP32 family, findable by name and
+// maker, and not offered by the claim picker.
+test('#1851 MeshPager X2: label, search and picker like the other GUI-only devices', () => {
+  const x2 = byKey('seeed-meshpager-x2');
+  assert.ok(x2, 'seeed-meshpager-x2 missing from catalogue.json');
+  assert.strictEqual(HW.label(x2), 'Seeed Studio MeshPager X2 · ESP32');
+  assert.strictEqual(HW.label(x2), HW.label(byKey('seeed-wio-tracker-l2-pro')).replace('Wio Tracker L2 Pro', 'MeshPager X2'));
+  assert.strictEqual(HW.find(ENTRIES, 'seeed-meshpager-x2').maker, 'Seeed Studio');
+  eq(keys(HW.filter(ENTRIES, 'meshpager')), ['seeed-meshpager-x2', 'other']); // other always stays
+  assert.ok(keys(HW.filter(ENTRIES, 'seeed x2')).indexOf('seeed-meshpager-x2') >= 0, 'not found by maker + name');
+  assert.ok(keys(HW.pickable(ENTRIES)).indexOf('seeed-meshpager-x2') < 0, 'a GUI-only device offered');
+});
+
 test('label: nothing for no entry; a retired entry still has its label', () => {
   assert.strictEqual(HW.label(null), '');
   assert.strictEqual(HW.label(undefined), '');

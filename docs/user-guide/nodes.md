@@ -71,7 +71,7 @@ The role and status badges:
 
 A repeater can also have **badges** that say what it means for the mesh around it. Each one says in a plain sentence what it is based on, and a tap on it opens the area on the **Areas (DAGI)** tab:
 
-- **Links Nordjylland and Midtjylland**: of the packets that crossed between two regions (or two landsdele), this repeater carried the most. The sentence gives its share and the period counted. Only pairs with at least 100 packets count.
+- **Links Nordjylland and Midtjylland**: of the packets that crossed between two regions (or two landsdele), this repeater carried the most. The sentence gives its share and the period counted. When it also carries the most traffic between other pairs, the sentence names them with its share of each. Only pairs with at least 100 packets count.
 - **Main hub in Aalborg**: more of the mesh's shortest routes go through it than through any other repeater in its kommune, clearly ahead of the next one.
 - **Key relay in Aalborg** goes to the repeater in the kommune with the most packets passed on by other repeaters in the last 24 hours. It needs at least 50 such packets and at least 3 active repeaters in the kommune. While the holder stays in the top five, the leader must be at least 10% ahead on two consecutive checks to take the badge.
 - **41 repeaters depend on it**: those repeaters have their only known link to the rest of the mesh through this one. That is not a prize: a second path would help there.

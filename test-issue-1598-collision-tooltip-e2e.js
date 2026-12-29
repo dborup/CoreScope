@@ -19,6 +19,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { openFromNav } = require('./tests/e2e-nav');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 
@@ -83,11 +84,9 @@ async function openHashIssues(page, vp) {
     await tap(vp, page.locator('[data-bottom-nav-tab="more"]'));
     await tap(vp, page.locator('[data-bottom-nav-more-route="analytics"]'));
   } else {
-    // At 1280 px Analytics may sit in the More menu of the top bar.
-    await page.waitForSelector('#navMoreBtn');
-    const link = page.locator('.nav-links a[data-route="analytics"]');
-    if (await link.isVisible()) await tap(vp, link);
-    else { await tap(vp, page.locator('#navMoreBtn')); await tap(vp, page.locator('#navMoreMenu a[href="#/analytics"]')); }
+    // At 1280 px Analytics may sit in the More menu of the top bar, and the
+    // bar moves it there when the stats land after the first layout (#1861).
+    await openFromNav(page, 'analytics');
   }
   const tab = page.locator('.tab-btn[data-tab="collisions"]');
   await tab.scrollIntoViewIfNeeded();
