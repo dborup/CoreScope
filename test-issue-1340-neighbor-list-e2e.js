@@ -48,6 +48,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
+const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const PK = '5b9839e58ae312ecc8624a8f374cf57a1b5b631fb00ec0124c9ab9de2be9f229'; // PL@G 1W RAK Repeater
 const PK_WEAK = 'ec3433bb3adf1acaee0ce117600b0ca473705486ec666137379a1e8cbb7e75f4'; // N6IJ Repeater
@@ -188,6 +189,17 @@ async function brokenWords(page, sel) {
   }, sel);
 }
 
+// A finger tap on the phone (tests/e2e-tap.js), a click on the desktop. Both
+// look the control up again until it holds still, so a redraw of the node
+// page between the lookup and the tap is survived (#1871). The page redraws
+// once ~300 ms after a cold load when the node's answer came before the theme
+// (nodes.js, theme-refresh). locator.scrollIntoViewIfNeeded() held one handle
+// and failed with "Element is not attached to the DOM" when that redraw came
+// between it and the tap.
+function press(page, phone, sel, minHeight) {
+  return phone ? tapWhenSettled(page, sel, { minHeight: minHeight || 44 }) : page.click(sel);
+}
+
 async function noOverflow(page) {
   const o = await page.evaluate(() => ({ sw: document.scrollingElement.scrollWidth, w: window.innerWidth }));
   assert(o.sw <= o.w + 1, 'horizontal overflow: ' + JSON.stringify(o));
@@ -217,9 +229,7 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
       assert(s.names.some(n => n === 'c0 ambiguous: 2 possible'), s.names.join(' | '));
       assert(s.names.some(n => n === 'be12 unknown node'), s.names.join(' | '));
       assert(s.confs.every(c => /^(HIGH|MEDIUM|LOW|AMBIGUOUS)$/.test(c)), s.confs.join(','));
-      const summary = page.locator('#fullNeighborsContent .nb-candidates summary');
-      await summary.scrollIntoViewIfNeeded();
-      if (phone) await summary.tap(); else await summary.click();
+      await press(page, phone, '#fullNeighborsContent .nb-candidates summary');
       const links = page.locator('#fullNeighborsContent .nb-candidate-list a');
       await links.first().waitFor({ state: 'visible' });
       const hrefs = await links.evaluateAll(as => as.map(a => [a.getAttribute('href'), a.textContent]));
@@ -235,9 +245,7 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
     });
 
     await step(label + ': "Include 3 weak" shows 7 rows and writes ?neighbors=all', async () => {
-      const t = page.locator('#fullNeighborsContent .neighbor-weak-toggle');
-      await t.scrollIntoViewIfNeeded();
-      if (phone) await t.tap(); else await t.click();
+      await press(page, phone, '#fullNeighborsContent .neighbor-weak-toggle');
       await waitRows(page, 'fullNeighborsContent', 7);
       const s = await readSection(page, 'fullNeighborsContent', 'fullNeighborsHeader');
       assert.equal(s.heading, 'Neighbors (7)');
@@ -260,9 +268,7 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
     });
 
     await step(label + ': sorting by Score still orders the rows', async () => {
-      const th = page.locator('#fullNeighborsContent th[data-sort-key="score"]');
-      await th.scrollIntoViewIfNeeded();
-      if (phone) await th.tap(); else await th.click();
+      await press(page, phone, '#fullNeighborsContent th[data-sort-key="score"]', 24);
       const s = await readSection(page, 'fullNeighborsContent', 'fullNeighborsHeader');
       const desc = s.scores.slice().sort((a, b) => b - a), asc = desc.slice().reverse();
       assert(JSON.stringify(s.scores) === JSON.stringify(desc) || JSON.stringify(s.scores) === JSON.stringify(asc), s.scores.join(','));
@@ -272,9 +278,7 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
       await page.goto('about:blank');
       await page.goto(link + '&neighbors=all');
       await waitRows(page, 'fullNeighborsContent', 7);
-      const t = page.locator('#fullNeighborsContent .neighbor-weak-toggle');
-      await t.scrollIntoViewIfNeeded();
-      if (phone) await t.tap(); else await t.click();
+      await press(page, phone, '#fullNeighborsContent .neighbor-weak-toggle');
       await waitRows(page, 'fullNeighborsContent', 4);
       const p = await hashParams(page);
       assert.equal(p.neighbors, undefined);
@@ -297,13 +301,11 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
       await page.waitForSelector('#fullNeighborsContent .neighbor-weak-note', { timeout: 15000 });
       let s = await readSection(page, 'fullNeighborsContent', 'fullNeighborsHeader');
       assert(/^The only neighbor is weak, so it is hidden: 1 ambiguous/.test(s.note), s.note);
-      const t = page.locator('#fullNeighborsContent .neighbor-weak-toggle');
-      if (phone) await t.tap(); else await t.click();
+      await press(page, phone, '#fullNeighborsContent .neighbor-weak-toggle');
       await waitRows(page, 'fullNeighborsContent', 1);
       s = await readSection(page, 'fullNeighborsContent', 'fullNeighborsHeader');
       assert.deepEqual(s.names, ['b4 ambiguous: 2 possible']);
-      const summary = page.locator('#fullNeighborsContent .nb-candidates summary');
-      if (phone) await summary.tap(); else await summary.click();
+      await press(page, phone, '#fullNeighborsContent .nb-candidates summary');
       await page.locator('#fullNeighborsContent .nb-candidate-list a').first().waitFor({ state: 'visible' });
       if (phone) {
         await noOverflow(page);

@@ -159,6 +159,27 @@ function stickyHeader(page, content) {
   }), content);
 }
 
+// The deep link (?section=node-neighbors) holds Neighbors at the top of
+// #nodeFullBody for 10 s (DeepLinkScroll). A redraw of the node page in that
+// time (the load-time theme-refresh, when the theme came after the first
+// drawing) makes the hold forget where the page was, and its next run then
+// scrolls Neighbors back over a scroll that came with no input, as
+// stickyHeader's does: {"scTop":103,"tableTop":146,"thTop":146} (#1871;
+// reported as its own product fault). A reader's wheel, touch, click or key
+// ends the hold, so here the reader takes over first, with one wheel tick
+// over the table, and the page has stopped moving before the scroll.
+async function readerTakesOver(page, content) {
+  const at = await page.evaluate((sel) => {
+    const r = document.querySelector(sel + ' table').getBoundingClientRect();
+    const sr = document.getElementById('nodeFullBody').getBoundingClientRect();
+    const top = Math.max(r.top, sr.top), bottom = Math.min(r.bottom, sr.bottom);
+    return { x: r.left + r.width / 2, y: (top + bottom) / 2 };
+  }, content);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.wheel(0, 1);
+  await waitForArrivalScroll(page, { minMs: 50 });
+}
+
 async function viewChecks(browser, base, list, size, theme, view) {
   const ctx = await browser.newContext(size.opts);
   await ctx.addInitScript((t) => { try { localStorage.setItem('meshcore-theme', t); } catch (_) {} }, theme);
@@ -225,6 +246,7 @@ async function viewChecks(browser, base, list, size, theme, view) {
       else if (m.scroller.sw > m.scroller.cw + 1) problems.push(view.scroller + ' scrolls sideways: ' + m.scroller.sw + ' > ' + m.scroller.cw);
       assert.deepEqual(problems, []);
       if (view.scroller === '#nodeFullBody' && size.opts.viewport.width >= 768) {
+        await readerTakesOver(page, view.content);
         const s = await stickyHeader(page, view.content);
         assert(s.tableTop < s.scTop - 100, 'the table did not scroll past the top: ' + JSON.stringify(s));
         assert(s.thTop >= s.scTop - 1 && s.thTop <= s.scTop + 40, 'the header row does not stick to the top of #nodeFullBody: ' + JSON.stringify(s));

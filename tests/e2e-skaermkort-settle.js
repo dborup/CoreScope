@@ -69,13 +69,29 @@ function readyFrame({ id, quietMs }) {
   return now - state.since >= quietMs;
 }
 
+// A step that checks that something was NOT requested needs the time its
+// fixed wait gave a late request (a timer) to show up; the drawn map does not
+// say that nothing more will come. Such a step calls keepFixedWaits(page),
+// and each wait on that page then lasts at least its floorMs, the fixed wait
+// it replaced, counted from the call (PR #1870 review).
+const fixedWaits = new WeakSet();
+function keepFixedWaits(page) { fixedWaits.add(page); }
+
 // Poll both the current browser view and the Page's request ledger under one
 // deadline. A new wait (including a reload or SPA remount) needs fresh evidence.
 // The suite retains its original fixed waits for no-request and count/churn
-// checks; this helper is for positive rendering steps only.
-async function waitForTileMapReady(page, { timeoutMs = 20000 } = {}) {
+// checks (keepFixedWaits and floorMs); otherwise this helper is for positive
+// rendering steps.
+async function waitForTileMapReady(page, { timeoutMs = 20000, floorMs = 0 } = {}) {
   const state = traffic.get(page);
   if (!state) throw new Error('trackMapTraffic must run before navigation');
+  const until = state.now() + (fixedWaits.has(page) ? floorMs : 0);
+  await waitReady(page, state, timeoutMs);
+  const rest = until - state.now();
+  if (rest > 0) await page.waitForTimeout(rest);
+}
+
+async function waitReady(page, state, timeoutMs) {
   const start = state.now();
   const id = ++waitId;
   const timedOut = cause => new Error(`map readiness timed out after ${timeoutMs} ms (${state.pending.size} pending image/API requests)`, { cause });
@@ -97,4 +113,4 @@ async function waitForTileMapReady(page, { timeoutMs = 20000 } = {}) {
   }
 }
 
-module.exports = { trackMapTraffic, waitForTileMapReady };
+module.exports = { trackMapTraffic, waitForTileMapReady, keepFixedWaits };
