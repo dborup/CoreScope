@@ -121,8 +121,10 @@ async function openCustomizer(page, touch) {
 }
 
 // Row heights of every visible table on the page, in order.
+// Not the two spacers of the Packets list: they hold the height of the rows
+// that are not drawn, so they follow how many are, not how tall a row is.
 async function rowHeights(page) {
-  return page.evaluate(() => Array.from(document.querySelectorAll('tbody tr')).filter((r) => r.getClientRects().length).slice(0, 400)
+  return page.evaluate(() => Array.from(document.querySelectorAll('tbody tr:not(#vscroll-top):not(#vscroll-bottom)')).filter((r) => r.getClientRects().length).slice(0, 400)
     .map((r) => Math.round(r.getBoundingClientRect().height * 10) / 10));
 }
 
