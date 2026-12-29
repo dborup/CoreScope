@@ -163,6 +163,21 @@ async function pickPlace(page, { phone, keyboard }) {
     && !/Loading heard neighbours/.test(document.getElementById('ptPlaceStatus').textContent));
 }
 
+// #1863: a redraw (theme-refresh) of the tool, waited out until the new
+// status has its neighbour graph and a generated result is drawn.
+async function redraw(page) {
+  await page.evaluate(() => {
+    window.__ptStatus1863 = document.getElementById('ptPlaceStatus');
+    window.dispatchEvent(new Event('theme-refresh'));
+  });
+  await page.waitForFunction(() => {
+    const st = document.getElementById('ptPlaceStatus');
+    return st && st !== window.__ptStatus1863 && st.querySelector('p') && !/loading/i.test(st.textContent)
+      && document.getElementById('ptGenResult')?.childElementCount > 0;
+  });
+}
+const placeGen = page => page.evaluate(() => document.querySelector('[data-pt-place-gen]')?.dataset.ptPlaceGen || null);
+
 async function run(browser, mode) {
   const { phone, dark, keyboard } = mode;
   const tag = (phone ? '375x560 touch' : '1280x800' + (keyboard ? ' keyboard' : '')) + (dark ? ' dark' : ' light');
@@ -448,6 +463,39 @@ async function run(browser, mode) {
       assert(!(await page.locator('[data-pt-place-tier]').count()), 'check answers as without a place');
     } finally { log.graphFail = false; }
   });
+
+  if (!dark) {
+    // #1863: a node with no position is judged only once its neighbour
+    // graph is in; a redraw puts back the same place prefix, not one drawn
+    // for the whole network meanwhile and then rolled again.
+    await step(tag + ': a redraw keeps the generated prefix of a picked node with no position (#1863)', async () => {
+      await open(page, '&near=' + NOPOS_PLACE);
+      await page.waitForSelector('[data-pt-free-here]');
+      await page.check('input[name="ptGenSize"][value="2"]');
+      if (phone) await page.tap('#ptGenBtn'); else await page.click('#ptGenBtn');
+      await page.waitForFunction(() => (document.querySelector('[data-pt-place-gen]')?.dataset.ptPlaceGen || '').length === 4);
+      const before = await placeGen(page);
+      await redraw(page);
+      const after = await placeGen(page);
+      assert(after === before, 'the redraw changed the place prefix from ' + before + ' to ' + after);
+    });
+
+    // #1863: the result shown keeps the length it was generated for when
+    // the graph arrives after a redraw, also when the radio shows another.
+    await step(tag + ': after a redraw the graph keeps a result whose length differs from the radio (#1863)', async () => {
+      await open(page, '&near=' + PLACE);
+      await page.waitForSelector('[data-pt-free-here]');
+      await page.check('input[name="ptGenSize"][value="1"]');
+      if (phone) await page.tap('#ptGenBtn'); else await page.click('#ptGenBtn');
+      await page.waitForFunction(() => document.querySelector('[data-pt-place-gen]')?.dataset.ptPlaceGen === 'BB');
+      await page.check('input[name="ptGenSize"][value="2"]'); // chosen, not generated
+      await redraw(page);
+      const s = await page.evaluate(() => document.querySelector('input[name="ptGenSize"]:checked')?.value);
+      assert(s === '2', 'the chosen length went back to ' + s);
+      const after = await placeGen(page);
+      assert(after === 'BB', 'the 1-byte result BB became ' + after);
+    });
+  }
 
   await step(tag + ': the region filter alone and with a place', async () => {
     await open(page, '&region=SFO');
