@@ -10,7 +10,8 @@
 async function settledFeedHeight(page) {
   const read = () => page.locator('.wire-scroll').evaluate(el => el.clientHeight);
   let last = await read();
-  for (let same = 0, i = 0; same < 2 && i < 100; i++) {
+  for (let same = 0, i = 0; same < 2; i++) {
+    if (i === 100) throw new Error('the height of the Wire feed never settles, last read ' + last + ' px');
     await page.waitForTimeout(50);
     const now = await read();
     same = now === last ? same + 1 : 0;
