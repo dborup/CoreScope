@@ -199,13 +199,14 @@
       case 'firewall': {
         var f = r.firewall;
         if (!f) return '';
-        // PR #1897 N4: about 60 words; the expectation is an estimate.
+        // PR #1897 N4: at most 65 words (test-firewall-badge-1817.js), whole
+        // sentences (PR #1932 finding 2); the expectation is an estimate.
         // #1925: judged on scoped floods from as far out or further, and a
         // holder keeps it down to minExpectKeep (absent: no keep limit said).
-        var keep = f.minExpectKeep != null && f.minExpectKeep < f.minExpect ? ' (' + num(f.minExpectKeep) + ' keep it)' : '';
-        return 'Seen passing on unscoped floods only up to at most hop ' + num(f.maxHop) + ', or none, in ' + num(f.days) + ' day' + (f.days === 1 ? '' : 's') +
-          ', while neighbours passed on at least ' + num(f.minOffered) + ' from further out. From each neighbour’s scoped floods it took from as far or further, at least ' +
-          num(f.minExpect) + ' would be expected' + keep + '. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
+        var keep = f.minExpectKeep != null && f.minExpectKeep < f.minExpect ? ' (' + num(f.minExpectKeep) + ' to keep it)' : '';
+        return 'Seen passing on unscoped floods no further than hop ' + num(f.maxHop) + ', or none, in ' + num(f.days) + ' day' + (f.days === 1 ? '' : 's') +
+          ', while neighbours passed on at least ' + num(f.minOffered) + ' from further out. Given its share of their scoped floods from as far out, at least ' +
+          num(f.minExpect) + ' of those would be expected' + keep + '. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
       }
     }
     return '';

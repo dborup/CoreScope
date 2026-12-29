@@ -321,7 +321,8 @@ func TestFirewallSplitBoundary1925(t *testing.T) {
 }
 
 // F4: the badge says the hours of the window the store holds, never more
-// than the window; under 24 such hours no repeater gets it.
+// than the window; under 23 whole such hours (firewallMinHours) no
+// repeater gets it.
 func TestFirewallCoverageHours1925(t *testing.T) {
 	for _, c := range []struct {
 		seconds float64
@@ -337,11 +338,42 @@ func TestFirewallCoverageHours1925(t *testing.T) {
 	m := base(30, 5)
 	send(m, 10, 'U', 10, "a111 b222")
 	st := m.run(t, defaultFirewallRules())
-	if snap := firewallSnapshotOf(st, defaultFirewallRules(), fwNow, 23); len(snap.holders) != 0 || snap.hours != 23 {
-		t.Errorf("23 hours: %+v, want no holder", snap)
+	if snap := firewallSnapshotOf(st, defaultFirewallRules(), fwNow, 22); len(snap.holders) != 0 || snap.hours != 22 {
+		t.Errorf("22 hours: %+v, want no holder", snap)
 	}
-	if snap := firewallSnapshotOf(st, defaultFirewallRules(), fwNow, 24); len(snap.holders) != 1 || snap.hours != 24 {
-		t.Errorf("24 hours: %+v, want R", snap)
+	if snap := firewallSnapshotOf(st, defaultFirewallRules(), fwNow, 23); len(snap.holders) != 1 || snap.hours != 23 {
+		t.Errorf("23 hours: %+v, want R", snap)
+	}
+}
+
+// PR #1932 review, finding 1: a store with retentionHours 24 holds 23
+// whole hours right after its load (its first packet a little after the
+// load's cutoff), so the first pass can still give the badge; with 22 it
+// cannot.
+func TestFirewallRetentionRightAfterLoad1932(t *testing.T) {
+	m := base(30, 5)
+	send(m, 10, 'U', 10, "a111 b222")
+	st := m.run(t, defaultFirewallRules())
+	for _, c := range []struct {
+		retention float64
+		hours     int
+		holders   int
+	}{
+		{24, 23, 1}, {22, 21, 0},
+	} {
+		// The load took its cutoff at its own time - retention; its oldest
+		// packet came 5 minutes after that cutoff, and the pass runs 2
+		// minutes after the load: 23.95 hours held, 23 whole ones.
+		now := fwNow
+		load := now.Add(-2 * time.Minute)
+		ps := &PacketStore{loaded: true, retentionHours: c.retention}
+		ps.analyticsHistory = nodeAnalyticsHistory{known: true, reason: "available_history",
+			from: load.Add(-time.Duration(c.retention*float64(time.Hour)) + 5*time.Minute)}
+		hours, reason := ps.firewallHours(7, now)
+		snap := firewallSnapshotOf(st, defaultFirewallRules(), now, hours)
+		if hours != c.hours || len(snap.holders) != c.holders || reason != "available_history" {
+			t.Errorf("retention %v h: %d hours (%s), %d holders; want %d hours, %d holders", c.retention, hours, reason, len(snap.holders), c.hours, c.holders)
+		}
 	}
 }
 

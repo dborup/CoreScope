@@ -77,8 +77,9 @@ package main
 // or a new far flood ends it at once, and the first pass after a restart
 // asks MinExpect. A limit on expect counts as reached within 1e-9
 // (atLeast), the rounding of offers split between neighbours (#1925 F7).
-// With fewer than 24 hours of the window held (the store's coverage) no
-// repeater holds it; the badge says those hours (#1925 F4). The snapshot
+// With fewer than 23 whole hours of the window held (the store's coverage,
+// firewallMinHours) no repeater holds it; the badge says those hours
+// (#1925 F4). The snapshot
 // is replaced once an hour, so a neighbour hidden since the last pass can
 // still count for up to an hour (#1925 F5).
 //
@@ -1249,9 +1250,12 @@ type firewallSnapshot struct {
 	holders map[string]firewallHolder // lower-case key
 }
 
-// firewallMinHours: with fewer hours of the window held, a pass keeps no
-// holder at all (#1925 F4).
-const firewallMinHours = 24
+// firewallMinHours: with fewer whole hours of the window held, a pass keeps
+// no holder at all (#1925 F4). 23, not 24: a store with retentionHours 24
+// holds 23 whole hours right after a load (PR #1932 review, finding 1). A
+// store whose history load failed or is unknown counts from its load or its
+// first live packet, so it shows no Firewall badge until then plus 23 hours.
+const firewallMinHours = 23
 
 // firewallCoveredHours is how many whole hours of the window the store
 // holds (its coverage, nodeAnalyticsCoverageLocked: retention, eviction,
@@ -1260,11 +1264,13 @@ func firewallCoveredHours(c NodeAnalyticsCoverage, days int) int {
 	return max(0, min(int(c.Seconds/3600), days*24))
 }
 
-// firewallHours is firewallCoveredHours of the store's coverage at now.
-func (s *PacketStore) firewallHours(days int, now time.Time) int {
+// firewallHours is firewallCoveredHours of the store's coverage at now, and
+// the coverage's reason (NodeAnalyticsCoverage.Reason).
+func (s *PacketStore) firewallHours(days int, now time.Time) (int, string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return firewallCoveredHours(s.nodeAnalyticsCoverageLocked(days, now), days)
+	c := s.nodeAnalyticsCoverageLocked(days, now)
+	return firewallCoveredHours(c, days), c.Reason
 }
 
 // firewallSnapshotOf keeps the holders of a pass with no pass before it.
@@ -1335,7 +1341,10 @@ func (s *Server) recomputeFirewall() (try areaTrafficTry) {
 	}
 	locked := time.Since(start)
 	st := buildFirewallStats(in)
-	hours := s.store.firewallHours(rules.Days, start)
+	hours, reason := s.store.firewallHours(rules.Days, start)
+	if hours < firewallMinHours {
+		log.Printf("[firewall] %d whole hours of the window held (coverage: %s), under %d: no Firewall badge this pass", hours, reason, firewallMinHours)
+	}
 	snap := firewallNextSnapshot(s.firewallSnap.Load(), st, rules, start, hours)
 	s.firewallSnap.Store(snap)
 	log.Printf("[firewall] pass ok in %v (headers %v): %d transmissions, %d repeaters counted, %d hours held, %d holders (%d kept, %d edges saturated)",

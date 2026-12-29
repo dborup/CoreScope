@@ -16,7 +16,7 @@ package main
 // marked. FIREWALL_DEBUG_NOW ends the window (by default now). The columns
 // are fwDebugHeader: heldBefore says it held the badge in the first pass,
 // kept that only the keep limit holds it now, hours the hours of the
-// window the store holds (under 24 nobody holds it). expect sums, over the
+// window the store holds (under firewallMinHours, 23, nobody holds it). expect sums, over the
 // neighbours that supplied the unscoped offers, their offers at each depth
 // × taken / (taken + left) of their scoped floods at that depth or deeper
 // (fwExpect); the last column lists them (fwDebugSuppliers), so a badge
@@ -96,14 +96,14 @@ func TestFirewallDebugRow1897(t *testing.T) {
 		t.Errorf("row %q, want it to miss minExpect only", row)
 	}
 	// #1925: a holder of the pass before keeps it down to minExpectKeep;
-	// under 24 hours held nobody holds it.
+	// under firewallMinHours (23) hours held nobody holds it.
 	rules.MinExpectKeep = 30
 	prev := &firewallHolder{Variant: firewallUpToHop, Hop: 2}
 	if row := fwDebugRow("f0f0", "F", false, st.of("f0f0"), rules, prev, 168); !strings.HasPrefix(row, "f0f0\tF\tfalse\ttrue\ttrue\ttrue\t") || !strings.Contains(row, "\t168\t\t") {
 		t.Errorf("kept row %q", row)
 	}
-	if row := fwDebugRow("f0f0", "F", false, st.of("f0f0"), fwRules(), nil, 23); !strings.HasPrefix(row, "f0f0\tF\tfalse\tfalse\t") || !strings.Contains(row, "\t23\thours\t") {
-		t.Errorf("23 hours row %q", row)
+	if row := fwDebugRow("f0f0", "F", false, st.of("f0f0"), fwRules(), nil, 22); !strings.HasPrefix(row, "f0f0\tF\tfalse\tfalse\t") || !strings.Contains(row, "\t22\thours\t") {
+		t.Errorf("22 hours row %q", row)
 	}
 	// N1: next to a firewall, the row names the weak neighbour behind the
 	// offers, and an unjudged one shows "-".
@@ -170,14 +170,15 @@ func TestFirewallDebugDump1897(t *testing.T) {
 	// The pass an hour before: its holders keep the badge down to
 	// minExpectKeep in the pass at now (#1925).
 	before := now.Add(-firewallInterval)
-	prev := firewallSnapshotOf(buildFirewallStats(inputAt(before)), rules, before, store.firewallHours(rules.Days, before))
+	beforeHours, _ := store.firewallHours(rules.Days, before)
+	prev := firewallSnapshotOf(buildFirewallStats(inputAt(before)), rules, before, beforeHours)
 	in := inputAt(now)
 	start := time.Now()
 	st := buildFirewallStats(in)
-	hours := store.firewallHours(rules.Days, now)
+	hours, reason := store.firewallHours(rules.Days, now)
 	snap := firewallNextSnapshot(prev, st, rules, now, hours)
-	t.Logf("rules %+v; window %s .. %s (%d hours held); %d transmissions, %d repeaters counted, pass %v; holders %d an hour before, %d now (%d kept by minExpectKeep)",
-		rules, in.from.Format(time.RFC3339), in.now.Format(time.RFC3339), hours, len(in.txs), len(st.byPK), time.Since(start).Round(time.Millisecond),
+	t.Logf("rules %+v; window %s .. %s (%d hours held, coverage %s); %d transmissions, %d repeaters counted, pass %v; holders %d an hour before, %d now (%d kept by minExpectKeep)",
+		rules, in.from.Format(time.RFC3339), in.now.Format(time.RFC3339), hours, reason, len(in.txs), len(st.byPK), time.Since(start).Round(time.Millisecond),
 		len(prev.holders), len(snap.holders), snap.kept())
 	names := map[string]string{}
 	for i := range in.r.nodes {

@@ -4190,8 +4190,12 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   last `rules.firewall.days` days of the store, counted once an hour from
   flood paths with 2- or 3-byte hashes. `hours` is how many hours of that
   window the store really holds (its coverage: retention, eviction, the
-  history loaded), never more than the window; with fewer than 24 no
-  repeater gets the badge. A hop names a repeater only when no other key
+  history loaded), counted in whole hours and never more than the window;
+  with fewer than 23 no repeater gets the badge (23, so a store with
+  24 hours of retention still gives badges right after a restart). A
+  server whose history load failed or is unknown counts from the load or
+  its first live packet, so it shows no Firewall badges until it has
+  heard for 23 hours. A hop names a repeater only when no other key
   holds its prefix (any node, an observer, a hidden key, or an archived
   node seen in the last 30 days). `offered` counts offers: unscoped floods
   a neighbour passed on (hidden and blacklisted neighbours left out) in
@@ -4205,7 +4209,7 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   `upToHop`: seen passing on unscoped floods only up to hop `hop` (at most
   `maxHop`), none of the `offered` (at least `minOffered`) from hop `hop`
   on, `near` unscoped floods passed on (at least `minNear`, or fewer when
-  it passed on at least `minScoped` scoped floods) and `scoped` (at least
+  it passed on at least `minScoped` scoped floods at any position) and `scoped` (at least
   `minScopedFar`) scoped floods passed on from that far.
   `noUnscoped`: no unscoped flood seen passing on, though `offered` (at
   least `minOffered`), and `scoped` (at least `minScoped`) scoped floods

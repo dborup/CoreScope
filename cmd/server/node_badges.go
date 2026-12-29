@@ -179,8 +179,10 @@ type NodeBadge struct {
 	Packets int             `json:"packets,omitempty"`
 	Also    []NodeBadgePair `json:"also,omitempty"`
 	// Hours is the traffic walk's window (the store window): links; absent
-	// when it is unlimited. firewall: the hours of observations its pass
-	// counted (at most nodeBadges.firewall.days).
+	// when it is unlimited. firewall: the whole hours of the pass's window
+	// the store held (its coverage, firewallCoveredHours), at most
+	// nodeBadges.firewall.days × 24 and at least firewallMinHours (23):
+	// with fewer the pass gives no badge (#1925).
 	Hours int `json:"hours,omitempty"`
 	// hub: the repeater's bridge score (3 decimals).
 	Score float64 `json:"score,omitempty"`

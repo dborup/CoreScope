@@ -75,17 +75,18 @@ t('the second text: no unscoped flood seen; neighbours passed on N', () => {
 
 t('the rule comes from the answer\'s rules; none with the pass off', () => {
   const r = B.rule('firewall', RULES, null);
-  assert.strictEqual(r, 'Seen passing on unscoped floods only up to at most hop 4, or none, in 7 days, while neighbours passed on at least 10 from further out. ' +
-    'From each neighbour’s scoped floods it took from as far or further, at least 10 would be expected (8 keep it). ' +
+  assert.strictEqual(r, 'Seen passing on unscoped floods no further than hop 4, or none, in 7 days, while neighbours passed on at least 10 from further out. ' +
+    'Given its share of their scoped floods from as far out, at least 10 of those would be expected (8 to keep it). ' +
     'Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.');
   assert.match(B.rule('firewall', Object.assign({}, RULES, { firewall: Object.assign({}, RULES.firewall, { maxHop: 3, minOffered: 12, minExpect: 25, days: 1 }) }), null),
-    /at most hop 3, or none, in 1 day, while neighbours passed on at least 12 .* at least 25 would be expected/);
+    /no further than hop 3, or none, in 1 day, while neighbours passed on at least 12 .* at least 25 of those would be expected \(8 to keep it\)\. /);
   // #1925: the keep limit only when the answer has one below minExpect.
   assert.match(B.rule('firewall', Object.assign({}, RULES, { firewall: Object.assign({}, RULES.firewall, { minExpectKeep: undefined }) }), null),
-    /at least 10 would be expected\. Whatever/);
+    /at least 10 of those would be expected\. Whatever/);
   assert.match(B.rule('firewall', Object.assign({}, RULES, { firewall: Object.assign({}, RULES.firewall, { minExpectKeep: 10 }) }), null),
-    /at least 10 would be expected\. Whatever/);
-  // PR #1897 N4: about 60 words, and the expectation is not stated as fact.
+    /at least 10 of those would be expected\. Whatever/);
+  // PR #1897 N4: at most 65 words, whole sentences (PR #1932 finding 2),
+  // and the expectation is not stated as fact.
   const words = r.split(/\s+/).length;
   assert.ok(words <= 65, words + ' words');
   assert.doesNotMatch(r, /would have been seen/);

@@ -197,7 +197,7 @@ async function step(name, fn) {
           'Only up to hop 3');
         const rule = await page.$$eval('.badges-how dt', (d) => d.map((x) => [x.textContent, x.nextElementSibling.textContent]));
         const fw = rule.find((r) => r[0] === 'Firewall');
-        assert.ok(fw && /at most hop 4/.test(fw[1]) && /from as far or further/.test(fw[1]) && /\(8 keep it\)/.test(fw[1]) && /not a prize and not a fault/.test(fw[1]), JSON.stringify(rule));
+        assert.ok(fw && /no further than hop 4/.test(fw[1]) && /from as far out, at least 10 of those would be expected \(8 to keep it\)\./.test(fw[1]) && /not a prize and not a fault/.test(fw[1]), JSON.stringify(rule));
         assert.ok(await noSideways(page), 'no sideways scroll');
         await shot(page, 'firewall-badges-page-' + size.name);
         // The area filter, by the address the Areas tab links with.
