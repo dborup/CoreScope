@@ -66,8 +66,13 @@ func fwSynth(nRep, nTx, obsPerTx int, seed int64) ([]nodeInfo, []firewallTx) {
 	return nodes, txs
 }
 
+// fwSynthInput is the pass's input over the synthetic mesh. Its hidden
+// rule looks every node up, as badgeHides does, and hides none, so the
+// work is the same as without it (PR #1897 F4: the lookup's cost counts).
 func fwSynthInput(nodes []nodeInfo, txs []firewallTx) firewallInput {
-	return firewallInput{txs: txs, r: newPropResolver(nodes, nil, nil), active: len(nodes), from: fwNow.Add(-7 * 24 * time.Hour), now: fwNow, minEdge: 3}
+	hidden := map[string]struct{}{}
+	return firewallInput{txs: txs, r: newPropResolver(nodes, nil, nil), active: len(nodes), from: fwNow.Add(-7 * 24 * time.Hour), now: fwNow, minEdge: 3,
+		hides: func(pk, _ string) bool { _, ok := hidden[pk]; return ok }}
 }
 
 // Two walks, each reading every flood observation of the window once, and

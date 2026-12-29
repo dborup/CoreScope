@@ -30,8 +30,9 @@
  * Cost: O(cards x areas) per keystroke, a few hundred cards at most.
  *
  * #1817 Firewall: its filter and its rule are shown only when the answer
- * has the firewall pass's rules (nodeBadges.firewall on); it is the owner's
- * choice, so it is not counted in the order either.
+ * has the firewall pass's rules (nodeBadges.firewall on); it is observed
+ * behaviour, neither a prize nor a fault, so it is not counted in the
+ * order either.
  *
  * The pure parts (merge, counts, matches, filter, order, parse, hashFor,
  * linksHours, inArea, areaName, firewallOn) are exported for test-badges-page.js (vm.createContext).
@@ -155,7 +156,7 @@
   }
 
   // "depends" says a second path is missing: a responsibility, not a
-  // prize; "firewall" (#1817) is the owner's choice, neither.
+  // prize; "firewall" (#1817) is observed behaviour, neither.
   var NOT_PRIZES = { depends: true, firewall: true };
   function prizes(card) {
     return card.badges.filter(function (b) { return !NOT_PRIZES[b.kind]; }).length;

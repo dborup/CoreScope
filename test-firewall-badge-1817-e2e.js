@@ -14,7 +14,7 @@
  *      its sentence with the numbers (one tap away on a phone), its link to
  *      Odense on the Areas (DAGI) tab; no sideways scroll;
  *   2. My Mesh with C: the line's pill, a tap opens the sentence "no
- *      unscoped flood seen, though neighbours offered it 4,906";
+ *      unscoped flood seen, though neighbours passed on 4,906 near it";
  *   3. Tools › Badges: the Firewall filter (counts all 3 · firewall 2), a
  *      tap shows A and C; the area filter kommune:0461 leaves A; B (one
  *      award) comes before A and C (no award counted); the rule under How a
@@ -39,9 +39,9 @@ const ODENSE = { layer: 'kommune', param: 'kommune', code: '0461', name: 'Odense
 const AARHUS = { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus' };
 const RULES = { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinPassedOn: 50, leadPercent: 10, leadPasses: 2,
   hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3 };
-const FW_RULES = { maxHop: 4, minOffered: 10, minNear: 30, minScopedFar: 1, minScoped: 30, days: 7 };
-const UP_SENTENCE = 'Seen passing on unscoped floods only up to hop 3 in the last 7 days: 1,760 near ones, none of the 4,906 that neighbours offered it from further out. It still passed on 667 scoped floods from that far. This is observed behaviour, not its settings.';
-const NONE_SENTENCE = 'Seen passing on no unscoped flood in the last 7 days, though neighbours offered it 4,906. It passed on 667 scoped floods. This is observed behaviour, not its settings.';
+const FW_RULES = { maxHop: 4, minOffered: 10, minExpect: 10, minNear: 30, minScopedFar: 5, minScoped: 30, days: 7 };
+const UP_SENTENCE = 'Seen passing on unscoped floods only up to hop 3 in the last 7 days: 1,760 near ones, and none of 4,906 from further out that neighbours passed on near it. It still passed on 667 scoped floods from that far. This is observed behaviour, not its settings.';
+const NONE_SENTENCE = 'Seen passing on no unscoped flood in the last 7 days, though neighbours passed on 4,906 near it. It passed on 667 scoped floods. This is observed behaviour, not its settings.';
 
 function fixture(keys, fwOn) {
   const [a, b, c] = keys;
@@ -192,7 +192,7 @@ async function step(name, fn) {
         await page.waitForFunction(() => /kind=firewall/.test(location.hash), null, { timeout: 5000 });
         assert.deepStrictEqual((await shownKeys(page)).sort(), [A, C].sort());
         assert.strictEqual(await page.$eval('.badges-card[data-pubkey="' + C + '"] .badges-row[data-kind="firewall"] .badges-row-num', (n) => n.textContent),
-          'No unscoped flood seen, though neighbours offered 4,906');
+          'No unscoped flood seen; neighbours passed on 4,906');
         assert.strictEqual(await page.$eval('.badges-card[data-pubkey="' + A + '"] .badges-row[data-kind="firewall"] .badges-row-num', (n) => n.textContent),
           'Only up to hop 3');
         const rule = await page.$$eval('.badges-how dt', (d) => d.map((x) => [x.textContent, x.nextElementSibling.textContent]));

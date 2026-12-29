@@ -4143,8 +4143,8 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   "rules": { "linkMinPackets": 100, "minCutOff": 3, "kommuneMinActive": 3, "kommuneMinPassedOn": 50,
              "leadPercent": 10, "leadPasses": 2, "hubMinScore": 0.05, "hubLead": 1.5,
              "hubKeepScore": 0.04, "hubKeepLead": 1.3,
-             "firewall": { "maxHop": 4, "minOffered": 10, "minNear": 30, "minScopedFar": 1,
-                           "minScoped": 30, "days": 7 } },  // absent with nodeBadges.firewall.enabled false
+             "firewall": { "maxHop": 4, "minOffered": 10, "minExpect": 10, "minNear": 30,
+                           "minScopedFar": 5, "minScoped": 30, "days": 7 } },  // absent with nodeBadges.firewall.enabled false
   "nodes": [                                // repeaters with a badge, by pubkey
     { "pubkey": string,                     // lower case
       "badges": [                           // links, hub, busiest, depends, firewall; each at most once
@@ -4191,16 +4191,20 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   counted once an hour from flood paths with 2- or 3-byte hashes. A hop
   names a repeater only when no other key holds its prefix (any node, an
   observer, a hidden key, or an archived node seen in the last 30 days).
+  `offered` counts offers: unscoped floods a neighbour passed on (hidden
+  and blacklisted neighbours left out) in packets the repeater was not
+  seen with at all, in hours it was seen passing anything on.
   `upToHop`: seen passing on unscoped floods only up to hop `hop` (at most
-  `maxHop`), none of the `offered` (at least `minOffered`) that neighbours
-  offered it from hop `hop` on, `near` (at least `minNear`) unscoped floods
-  passed on and `scoped` (at least `minScopedFar`) scoped floods passed on
-  from that far. `noUnscoped`: no unscoped flood seen passing on, though
-  offered `offered` (at least `minOffered`), and `scoped` (at least
-  `minScoped`) scoped floods passed on. An offer counts only in a packet
-  the repeater was not seen with at all and in an hour it was seen passing
-  anything on. Placed repeaters only (its kommune is the area). Observed
-  behaviour, not settings.
+  `maxHop`), none of the `offered` (at least `minOffered`) from hop `hop`
+  on, `near` (at least `minNear`) unscoped floods passed on and `scoped`
+  (at least `minScopedFar`) scoped floods passed on from that far.
+  `noUnscoped`: no unscoped flood seen passing on, though `offered` (at
+  least `minOffered`), and `scoped` (at least `minScoped`) scoped floods
+  passed on. Both: expect = offered × scoped / (scoped + scoped offers) is
+  at least `minExpect`, where scoped offers are the scoped floods
+  neighbours passed on that it was not seen with, at the same hops
+  (expect is not in the answer). Placed repeaters only (its kommune is
+  the area). Observed behaviour, not settings.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link
   `#/analytics?tab=dagi-areas&<param>=<code>`.
 

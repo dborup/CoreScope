@@ -38,7 +38,7 @@ func TestFirewallBadgeBuild1817(t *testing.T) {
 	if resp.FirewallAt != "2026-12-29T08:00:00Z" {
 		t.Errorf("firewallAt = %q", resp.FirewallAt)
 	}
-	if f := resp.Rules.Firewall; f == nil || *f != (NodeBadgeFirewallRules{MaxHop: 4, MinOffered: 10, MinNear: 30, MinScopedFar: 1, MinScoped: 30, Days: 7}) {
+	if f := resp.Rules.Firewall; f == nil || *f != (NodeBadgeFirewallRules{MaxHop: 4, MinOffered: 10, MinExpect: 10, MinNear: 30, MinScopedFar: 5, MinScoped: 30, Days: 7}) {
 		t.Errorf("rules.firewall = %+v", resp.Rules.Firewall)
 	}
 	if len(resp.Nodes) != 2 {

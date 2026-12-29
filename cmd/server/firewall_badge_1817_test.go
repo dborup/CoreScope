@@ -21,9 +21,10 @@ func fwNode(prefix, role string) nodeInfo {
 // The test window: seven days ending at fwNow.
 var fwNow = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
 
-// fwRules are the measurement script's selftest limits: M 5 near forwards.
+// fwRules are the measurement script's selftest limits (M 5 near
+// forwards, 1 scoped far), with the default expectation gate (#1897 F1).
 func fwRules() firewallRules {
-	return firewallRules{MaxHop: 4, MinOffered: 10, MinNear: 5, MinScopedFar: 1, MinScoped: 30, MinEdge: 3, Days: 7}
+	return firewallRules{MaxHop: 4, MinOffered: 10, MinExpect: 10, MinNear: 5, MinScopedFar: 1, MinScoped: 30, MinEdge: 3, Days: 7}
 }
 
 // fwMesh builds transmissions like the script's tx(): a frame per class.
@@ -402,7 +403,7 @@ func TestFirewallTxCopyAndWindow1817(t *testing.T) {
 func TestFirewallRulesConfig1817(t *testing.T) {
 	var c *Config
 	r, on := c.FirewallRules()
-	want := firewallRules{MaxHop: 4, MinOffered: 10, MinNear: 30, MinScopedFar: 1, MinScoped: 30, MinEdge: 3, Days: 7}
+	want := firewallRules{MaxHop: 4, MinOffered: 10, MinExpect: 10, MinNear: 30, MinScopedFar: 5, MinScoped: 30, MinEdge: 3, Days: 7}
 	if !on || r != want {
 		t.Fatalf("defaults = %+v %v, want %+v on", r, on, want)
 	}

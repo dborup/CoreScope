@@ -137,6 +137,7 @@ type NodeBadgeRules struct {
 type NodeBadgeFirewallRules struct {
 	MaxHop       int `json:"maxHop"`
 	MinOffered   int `json:"minOffered"`
+	MinExpect    int `json:"minExpect"`
 	MinNear      int `json:"minNear"`
 	MinScopedFar int `json:"minScopedFar"`
 	MinScoped    int `json:"minScoped"`
@@ -188,7 +189,8 @@ type NodeBadge struct {
 	CutOff int `json:"cutOff,omitempty"`
 	// firewall (#1817): Variant upToHop ("only up to hop Hop") or
 	// noUnscoped ("no unscoped flood seen"); Offered, the unscoped floods
-	// neighbours offered it (upToHop: from hop Hop on), Near the unscoped
+	// visible neighbours passed on in packets it was not seen with
+	// (upToHop: from hop Hop on), Near the unscoped
 	// floods it was seen passing on (upToHop only), Scoped the scoped
 	// floods it passed on (upToHop: from hop Hop on).
 	Variant string `json:"variant,omitempty"`
@@ -284,7 +286,7 @@ func buildNodeBadges(in nodeBadgeInput) NodeBadgesResponse {
 		all = append(all, busiestBadges(in)...)
 	}
 	if r := in.firewallRules; r != nil {
-		resp.Rules.Firewall = &NodeBadgeFirewallRules{MaxHop: r.MaxHop, MinOffered: r.MinOffered, MinNear: r.MinNear,
+		resp.Rules.Firewall = &NodeBadgeFirewallRules{MaxHop: r.MaxHop, MinOffered: r.MinOffered, MinExpect: r.MinExpect, MinNear: r.MinNear,
 			MinScopedFar: r.MinScopedFar, MinScoped: r.MinScoped, Days: r.Days}
 		if in.firewall != nil {
 			resp.FirewallAt = in.firewall.builtAt.UTC().Format(time.RFC3339)
@@ -725,6 +727,14 @@ func (s *Server) firewallKey(key *nodeBadgesCache) {
 	}
 }
 
+// badgeHides is the badges' hidden rule: the blacklist, hidden names and
+// hidden keys (the firewall pass uses it for neighbours too, #1817).
+func badgeHides(cfg *Config, hidden *hiddenPredicate) func(pubkey, name string) bool {
+	return func(pk, name string) bool {
+		return nodeListHidden(cfg, pk, name) || hidden.hidesIdentity(pk, name)
+	}
+}
+
 // Both consumers publish the same answer, including the hub hold step.
 func (s *Server) badgeAnswer(key *nodeBadgesCache, hidden *hiddenPredicate) *nodeBadgesCache {
 	idx := s.dagiIndex()
@@ -737,9 +747,7 @@ func (s *Server) badgeAnswer(key *nodeBadgesCache, hidden *hiddenPredicate) *nod
 		return c
 	}
 	cfg := s.cfg
-	in := nodeBadgeInput{links: key.links, areas: key.areas, hidden: func(pk, name string) bool {
-		return nodeListHidden(cfg, pk, name) || hidden.hidesIdentity(pk, name)
-	}}
+	in := nodeBadgeInput{links: key.links, areas: key.areas, hidden: badgeHides(cfg, hidden)}
 	nodes, _ := s.store.getCachedNodesAndPM()
 	in.nodes = dagiNodesByKey(nodes)
 	if rules, on := cfg.FirewallRules(); on && key.fwOn {

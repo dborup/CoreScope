@@ -2,9 +2,10 @@ package main
 
 // #1817 — the Firewall badge: a repeater seen keeping far-away unscoped
 // flood traffic out of its area. Label "Keeps far floods out"; the Badges
-// page's filter is "Firewall". It is the owner's choice, observed: never a
-// prize and never a fault, so the Badges page does not count it as an
-// award (like "Depend on it").
+// page's filter is "Firewall". It is observed behaviour, whatever the
+// reason (a setting, the terrain, reception): never a prize and never a
+// fault, so the Badges page does not count it as an award (like "Depend on
+// it").
 //
 // Firmware (MeshCore): a repeater does not forward a flood when
 // RoutingPolicy.h isFloodHopLimitExceeded says hops >= flood.max (any
@@ -29,7 +30,8 @@ package main
 //     uses 1-byte hashes: with them nobody passes (#1817 measurement).
 //   - neighbours: B -> R when R was named right after B in the paths of at
 //     least minEdge transmissions (R heard B); every flood observation
-//     counts here, adverts too.
+//     counts here, adverts too. A hidden or blacklisted B is nobody's
+//     neighbour (hides), so its floods never count as offers.
 //   - offered: in a transmission R was not seen with at all, the lowest
 //     position+1 of a neighbour B that passed it on. A copy R had already
 //     seen proves nothing (wasSeen comes first), and offers count only in
@@ -56,9 +58,22 @@ package main
 //     or later, at least MinOffered unscoped offers at N or later, at least
 //     MinNear unscoped floods passed on, at least MinScopedFar scoped floods
 //     passed on from N or later (an edge repeater or a general flood.max
-//     cuts those too);
+//     cuts those too), and expect >= MinExpect over positions N and later;
 //   - "no unscoped flood seen": none passed on and none possible, at least
-//     MinOffered unscoped offers, at least MinScoped scoped floods passed on.
+//     MinOffered unscoped offers, at least MinScoped scoped floods passed
+//     on, and expect >= MinExpect over every position.
+//
+// expect (fwExpect, PR #1897 review F1) is how many of the unscoped offers
+// observers would have seen it pass on if it treated them as it treats
+// scoped floods: expect = Offered × fwdS / (fwdS + offS), where fwdS is the
+// scoped floods it was seen passing on and offS the scoped offers (scoped
+// floods a neighbour passed on that it was not seen with), both over the
+// same positions as Offered. A repeater that hears a neighbour only
+// weakly, or whose forwards few observers hear, carries few of that
+// neighbour's scoped floods too: its expect is low and the silence on the
+// unscoped ones proves nothing. A general flood.max leaves scoped offers
+// untaken as well, so it lowers expect the same way. The share is per
+// repeater over all its neighbours, not per neighbour.
 //
 // Load: the pass runs in the background once per firewallInterval (one
 // hour), never on a request. copyFirewallTxs holds the store's read lock
@@ -114,6 +129,7 @@ type FirewallBadgeConfig struct {
 	Enabled      *bool `json:"enabled,omitempty"`
 	MaxHop       *int  `json:"maxHop,omitempty"`
 	MinOffered   *int  `json:"minOffered,omitempty"`
+	MinExpect    *int  `json:"minExpect,omitempty"`
 	MinNear      *int  `json:"minNear,omitempty"`
 	MinScopedFar *int  `json:"minScopedFar,omitempty"`
 	MinScoped    *int  `json:"minScoped,omitempty"`
@@ -125,6 +141,7 @@ type FirewallBadgeConfig struct {
 type firewallRules struct {
 	MaxHop       int // N at most
 	MinOffered   int // K: unscoped offers (both variants)
+	MinExpect    int // far unscoped forwards observers would have seen (fwExpect; both variants)
 	MinNear      int // M: unscoped floods passed on below N
 	MinScopedFar int // scoped floods passed on at N or later
 	MinScoped    int // "no unscoped flood": scoped floods passed on
@@ -133,7 +150,7 @@ type firewallRules struct {
 }
 
 func defaultFirewallRules() firewallRules {
-	return firewallRules{MaxHop: 4, MinOffered: 10, MinNear: 30, MinScopedFar: 1, MinScoped: 30, MinEdge: 3, Days: 7}
+	return firewallRules{MaxHop: 4, MinOffered: 10, MinExpect: 10, MinNear: 30, MinScopedFar: 5, MinScoped: 30, MinEdge: 3, Days: 7}
 }
 
 // FirewallRules is the pass's limits and whether it runs: on unless
@@ -154,6 +171,7 @@ func (c *Config) FirewallRules() (firewallRules, bool) {
 	}
 	set(&r.MaxHop, f.MaxHop, 1, fwMaxPos-1)
 	set(&r.MinOffered, f.MinOffered, 1, 1<<30)
+	set(&r.MinExpect, f.MinExpect, 1, 1<<30)
 	set(&r.MinNear, f.MinNear, 1, 1<<30)
 	set(&r.MinScopedFar, f.MinScopedFar, 1, 1<<30)
 	set(&r.MinScoped, f.MinScoped, 1, 1<<30)
@@ -314,6 +332,9 @@ type firewallInput struct {
 	from     time.Time
 	now      time.Time
 	minEdge  int
+	// hides is the badges' hidden rule (badgeHides); a node it hides is no
+	// neighbour, so its floods are nobody's offers. nil: nothing hidden.
+	hides func(pubkey, name string) bool
 }
 
 // fwHop is one hop of the observation being read.
@@ -407,12 +428,14 @@ func buildFirewallStats(in firewallInput) *firewallStats {
 	nn := len(in.r.nodes)
 	rd := &fwObsReader{in: &in, relay: make([]bool, nn)}
 	cand := make([]bool, nn)
+	quiet := make([]bool, nn) // hidden: offers nothing
 	candPrefix := map[uint64][]int32{}
 	for i := range in.r.nodes {
 		n := &in.r.nodes[i]
 		if !canAppearInPath(n.Role) || !in.r.rawOK[i] {
 			continue
 		}
+		quiet[i] = in.hides != nil && in.hides(in.r.pks[i], n.Name)
 		if _, listener := in.nonRelay[in.r.pks[i]]; listener {
 			continue
 		}
@@ -468,8 +491,7 @@ func buildFirewallStats(in firewallInput) *firewallStats {
 	}
 	out := make([][]int32, nn)
 	for k, e := range edgeOf {
-		if int(edges[e].count) >= in.minEdge {
-			a := int32(k >> 32)
+		if a := int32(k >> 32); int(edges[e].count) >= in.minEdge && !quiet[a] {
 			out[a] = append(out[a], int32(uint32(k)))
 		}
 	}
@@ -645,26 +667,43 @@ func buildFirewallStats(in firewallInput) *firewallStats {
 	return st
 }
 
-// firewallHolder is a repeater's badge: Variant, Hop (N, upToHop only) and
-// the numbers its text gives.
+// firewallHolder is a repeater's verdict: Variant, Hop (N, upToHop only),
+// the numbers its text gives and the expectation behind it. Every count is
+// over the same positions: N or later (noUnscoped: any).
 type firewallHolder struct {
-	Variant string
-	Hop     int
-	Offered int // unscoped offers at N or later (noUnscoped: at any position)
-	Near    int // unscoped floods passed on (upToHop only)
-	Scoped  int // scoped floods passed on at N or later (noUnscoped: any)
+	Variant       string
+	Hop           int
+	Offered       int     // unscoped offers
+	Near          int     // unscoped floods passed on (upToHop only; any position)
+	Scoped        int     // scoped floods passed on (fwdS)
+	ScopedOffered int     // scoped offers it was not seen with (offS)
+	Expect        float64 // fwExpect(Offered, Scoped, ScopedOffered)
+}
+
+// fwExpect is Offered × fwdS / (fwdS + offS): the unscoped offers times
+// the share of the scoped floods neighbours passed on that it was seen
+// passing on too (0 without any). See the file comment.
+func fwExpect(offered, fwdS, offS int) float64 {
+	if fwdS+offS <= 0 {
+		return 0
+	}
+	return float64(offered) * float64(fwdS) / float64(fwdS+offS)
 }
 
 // firewallVerdict is the rule (see the file comment).
 func firewallVerdict(s *fwStats, r firewallRules) (firewallHolder, bool) {
 	top := s.fwdUMax.maxPos()
 	if top < 0 {
-		h := firewallHolder{Variant: firewallNoUnscoped, Offered: s.offU.sumFrom(0), Scoped: s.fwdSMax.sumFrom(0)}
-		return h, s.ambUMax.sumFrom(0) == 0 && h.Offered >= r.MinOffered && h.Scoped >= r.MinScoped
+		h := firewallHolder{Variant: firewallNoUnscoped, Offered: s.offU.sumFrom(0), Scoped: s.fwdSMax.sumFrom(0), ScopedOffered: s.offS.sumFrom(0)}
+		h.Expect = fwExpect(h.Offered, h.Scoped, h.ScopedOffered)
+		return h, s.ambUMax.sumFrom(0) == 0 && h.Offered >= r.MinOffered && h.Scoped >= r.MinScoped && h.Expect >= float64(r.MinExpect)
 	}
 	n := top + 1
-	h := firewallHolder{Variant: firewallUpToHop, Hop: n, Offered: s.offU.sumFrom(n), Near: s.fwdUMin.sumFrom(0), Scoped: s.fwdSMax.sumFrom(n)}
-	return h, n <= r.MaxHop && s.ambUMax.sumFrom(n) == 0 && h.Offered >= r.MinOffered && h.Near >= r.MinNear && h.Scoped >= r.MinScopedFar
+	h := firewallHolder{Variant: firewallUpToHop, Hop: n, Offered: s.offU.sumFrom(n), Near: s.fwdUMin.sumFrom(0),
+		Scoped: s.fwdSMax.sumFrom(n), ScopedOffered: s.offS.sumFrom(n)}
+	h.Expect = fwExpect(h.Offered, h.Scoped, h.ScopedOffered)
+	return h, n <= r.MaxHop && s.ambUMax.sumFrom(n) == 0 && h.Offered >= r.MinOffered && h.Near >= r.MinNear &&
+		h.Scoped >= r.MinScopedFar && h.Expect >= float64(r.MinExpect)
 }
 
 // firewallSnapshot is one pass's holders; never changed after.
@@ -705,26 +744,12 @@ func (s *Server) recomputeFirewall() (try areaTrafficTry) {
 		return areaTrafficNotReady
 	}
 	start := time.Now()
-	from := start.Add(-time.Duration(rules.Days) * 24 * time.Hour)
-	r, active := s.store.firewallResolver(start, from)
-	if r == nil {
+	in, ok := s.firewallInputAt(rules, start)
+	if !ok {
 		return areaTrafficNotReady
 	}
-	var nonRelay map[string]struct{}
-	if s.db != nil {
-		keys, err := s.db.GetNonRelayObserverPubkeys()
-		if err != nil {
-			log.Printf("[firewall] listener-only observers: %v", err)
-			return areaTrafficNotReady
-		}
-		nonRelay = make(map[string]struct{}, len(keys))
-		for _, k := range keys {
-			nonRelay[strings.ToLower(k)] = struct{}{}
-		}
-	}
-	txs := s.store.copyFirewallTxs()
 	locked := time.Since(start)
-	st := buildFirewallStats(firewallInput{txs: txs, r: r, active: active, nonRelay: nonRelay, from: from, now: start, minEdge: rules.MinEdge})
+	st := buildFirewallStats(in)
 	hours := rules.Days * 24
 	if h := int(s.store.retentionHours); h > 0 && h < hours {
 		hours = h
@@ -732,8 +757,36 @@ func (s *Server) recomputeFirewall() (try areaTrafficTry) {
 	snap := firewallSnapshotOf(st, rules, start, hours)
 	s.firewallSnap.Store(snap)
 	log.Printf("[firewall] pass ok in %v (headers %v): %d transmissions, %d repeaters counted, %d holders",
-		time.Since(start).Round(time.Millisecond), locked.Round(time.Millisecond), len(txs), len(st.byPK), len(snap.holders))
+		time.Since(start).Round(time.Millisecond), locked.Round(time.Millisecond), len(in.txs), len(st.byPK), len(snap.holders))
 	return areaTrafficBuilt
+}
+
+// firewallInputAt is a pass's input at start: the hop names, the
+// listener-only observers, the badges' hidden rule and the copied
+// headers; ok false while the resolver or the observers cannot be read.
+func (s *Server) firewallInputAt(rules firewallRules, start time.Time) (firewallInput, bool) {
+	from := start.Add(-time.Duration(rules.Days) * 24 * time.Hour)
+	r, active := s.store.firewallResolver(start, from)
+	if r == nil {
+		return firewallInput{}, false
+	}
+	var nonRelay map[string]struct{}
+	if s.db != nil {
+		keys, err := s.db.GetNonRelayObserverPubkeys()
+		if err != nil {
+			log.Printf("[firewall] listener-only observers: %v", err)
+			return firewallInput{}, false
+		}
+		nonRelay = make(map[string]struct{}, len(keys))
+		for _, k := range keys {
+			nonRelay[strings.ToLower(k)] = struct{}{}
+		}
+	}
+	s.store.mu.RLock()
+	hidden := s.store.hiddenPredicateLocked()
+	s.store.mu.RUnlock()
+	return firewallInput{txs: s.store.copyFirewallTxs(), r: r, active: active, nonRelay: nonRelay, from: from, now: start,
+		minEdge: rules.MinEdge, hides: badgeHides(s.cfg, hidden)}, true
 }
 
 // startFirewallRecomputer runs the pass now, then every interval until stop

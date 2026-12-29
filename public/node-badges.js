@@ -12,8 +12,10 @@
  * seen keeping far unscoped floods out, "Keeps far floods out", filter
  * "Firewall"). Wording (#1780): "Key relay" for busiest (#1829) and "known
  * link" for depends. Draw depends like the others, neither green nor red.
- * Firewall says "seen passing on", never "has a filter": it is what the
- * repeater was seen doing, the owner's choice, not a prize and not a fault.
+ * Firewall says "seen passing on", never "has a filter", and "neighbours
+ * passed on N near it", never "offered it" (what is measured, PR #1897
+ * F2): observed behaviour, whatever the reason, not a prize and not a
+ * fault.
  *
  * The answer (review F3, F6, F7):
  *   - the pages start load() when their route is entered, beside their
@@ -140,11 +142,11 @@
         var when = period(b.hours);
         var after = ' This is observed behaviour, not its settings.';
         if (noUnscoped(b)) {
-          return 'Seen passing on no unscoped flood ' + when + ', though neighbours offered it ' + num(b.offered) +
-            '. It passed on ' + num(b.scoped) + ' scoped floods.' + after;
+          return 'Seen passing on no unscoped flood ' + when + ', though neighbours passed on ' + num(b.offered) +
+            ' near it. It passed on ' + num(b.scoped) + ' scoped floods.' + after;
         }
         return 'Seen passing on unscoped floods only up to hop ' + num(b.hop) + ' ' + when + ': ' + num(b.near) +
-          ' near ones, none of the ' + num(b.offered) + ' that neighbours offered it from further out. It still passed on ' +
+          ' near ones, and none of ' + num(b.offered) + ' from further out that neighbours passed on near it. It still passed on ' +
           num(b.scoped) + ' scoped floods from that far.' + after;
       }
     }
@@ -163,7 +165,7 @@
       case 'busiest': return num(b.passedOn) + ' packets passed on by others in 24 hours';
       case 'depends': return label(b);
       case 'firewall':
-        return noUnscoped(b) ? 'No unscoped flood seen, though neighbours offered ' + num(b.offered) : 'Only up to hop ' + num(b.hop);
+        return noUnscoped(b) ? 'No unscoped flood seen; neighbours passed on ' + num(b.offered) : 'Only up to hop ' + num(b.hop);
     }
     return '';
   }
@@ -196,11 +198,12 @@
       case 'firewall': {
         var f = r.firewall;
         if (!f) return '';
-        return 'A repeater seen passing on unscoped floods only up to some hop (at most hop ' + num(f.maxHop) + '), though neighbours offered it at least ' +
-          num(f.minOffered) + ' from further out; it passed on at least ' + num(f.minNear) + ' near ones and at least ' + num(f.minScopedFar) +
-          ' scoped flood' + (f.minScopedFar === 1 ? '' : 's') + ' from that far. Or one seen passing on no unscoped flood at all, though offered at least ' +
-          num(f.minOffered) + ', that passed on at least ' + num(f.minScoped) + ' scoped floods. Counted over the last ' + num(f.days) +
-          ' day' + (f.days === 1 ? '' : 's') + ' from 2- and 3-byte paths only. It is the owner’s choice: not a prize and not a fault.';
+        return 'A repeater seen passing on unscoped floods only up to some hop (at most hop ' + num(f.maxHop) + '), though neighbours passed on at least ' +
+          num(f.minOffered) + ' from further out near it; it passed on at least ' + num(f.minNear) + ' near ones and at least ' + num(f.minScopedFar) +
+          ' scoped flood' + (f.minScopedFar === 1 ? '' : 's') + ' from that far. Or one seen passing on no unscoped flood at all, though neighbours passed on at least ' +
+          num(f.minOffered) + ' near it, that passed on at least ' + num(f.minScoped) + ' scoped floods. At the share of its neighbours’ scoped floods it was seen passing on, at least ' +
+          num(f.minExpect) + ' of those unscoped floods would have been seen. Counted over the last ' + num(f.days) +
+          ' day' + (f.days === 1 ? '' : 's') + ' from 2- and 3-byte paths only. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
       }
     }
     return '';

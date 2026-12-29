@@ -1,7 +1,7 @@
 /* #1817 — the Firewall badge, client side: public/node-badges.js and
  * public/badges-page.js run in vm.createContext (the real files). Both
- * texts with their numbers ("only up to hop N", "no unscoped flood seen,
- * though neighbours offered N"), the label "Keeps far floods out", the
+ * texts with their numbers ("only up to hop N", "no unscoped flood seen;
+ * neighbours passed on N"), the label "Keeps far floods out", the
  * filter name "Firewall", the rule from the answer's rules (none with the
  * pass off), the wording ("seen passing on", never "has a filter"), the
  * Badges page's order (not an award), counts and area filter, the node
@@ -38,7 +38,7 @@ const up = { kind: 'firewall', area: ODENSE, hours: 168, variant: 'upToHop', hop
 const none = { kind: 'firewall', area: ODENSE, hours: 168, variant: 'noUnscoped', offered: 4906, scoped: 667 };
 const RULES = { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinPassedOn: 50, leadPercent: 10, leadPasses: 2,
   hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3,
-  firewall: { maxHop: 4, minOffered: 10, minNear: 30, minScopedFar: 1, minScoped: 30, days: 7 } };
+  firewall: { maxHop: 4, minOffered: 10, minExpect: 10, minNear: 30, minScopedFar: 5, minScoped: 30, days: 7 } };
 
 console.log('── node-badges.js: Firewall (#1817) ──');
 
@@ -59,22 +59,25 @@ t('one label for both texts', () => {
 
 t('the first text: only up to hop N, with the numbers', () => {
   assert.strictEqual(B.short(up), 'Only up to hop 3');
-  assert.strictEqual(B.sentence(up), 'Seen passing on unscoped floods only up to hop 3 in the last 7 days: 1,760 near ones, none of the 4,906 that neighbours offered it from further out. It still passed on 667 scoped floods from that far. This is observed behaviour, not its settings.');
+  assert.strictEqual(B.sentence(up), 'Seen passing on unscoped floods only up to hop 3 in the last 7 days: 1,760 near ones, and none of 4,906 from further out that neighbours passed on near it. It still passed on 667 scoped floods from that far. This is observed behaviour, not its settings.');
   assert.match(B.sentence(Object.assign({}, up, { hours: 36 })), /only up to hop 3 in the last 36 hours:/);
 });
 
-t('the second text: no unscoped flood seen, though neighbours offered N', () => {
-  assert.strictEqual(B.short(none), 'No unscoped flood seen, though neighbours offered 4,906');
-  assert.strictEqual(B.sentence(none), 'Seen passing on no unscoped flood in the last 7 days, though neighbours offered it 4,906. It passed on 667 scoped floods. This is observed behaviour, not its settings.');
+t('the second text: no unscoped flood seen; neighbours passed on N', () => {
+  assert.strictEqual(B.short(none), 'No unscoped flood seen; neighbours passed on 4,906');
+  assert.strictEqual(B.sentence(none), 'Seen passing on no unscoped flood in the last 7 days, though neighbours passed on 4,906 near it. It passed on 667 scoped floods. This is observed behaviour, not its settings.');
   assert.strictEqual(B.noUnscoped(none), true);
   assert.strictEqual(B.noUnscoped(up), false);
 });
 
 t('the rule comes from the answer\'s rules; none with the pass off', () => {
   const r = B.rule('firewall', RULES, null);
-  assert.match(r, /only up to some hop \(at most hop 4\), though neighbours offered it at least 10 from further out/);
-  assert.match(r, /at least 30 near ones and at least 1 scoped flood from that far/);
-  assert.match(r, /no unscoped flood at all, though offered at least 10, that passed on at least 30 scoped floods/);
+  assert.match(r, /only up to some hop \(at most hop 4\), though neighbours passed on at least 10 from further out near it/);
+  assert.match(r, /at least 30 near ones and at least 5 scoped floods from that far/);
+  assert.match(r, /no unscoped flood at all, though neighbours passed on at least 10 near it, that passed on at least 30 scoped floods/);
+  assert.match(r, /scoped floods it was seen passing on, at least 10 of those unscoped floods would have been seen/);
+  assert.match(B.rule('firewall', Object.assign({}, RULES, { firewall: Object.assign({}, RULES.firewall, { minScopedFar: 1, minExpect: 25 }) }), null),
+    /at least 1 scoped flood from that far.*at least 25 of those/);
   assert.match(r, /last 7 days from 2- and 3-byte paths only/);
   assert.match(r, /not a prize and not a fault/);
   assert.strictEqual(B.rule('firewall', Object.assign({}, RULES, { firewall: undefined }), null), '');
@@ -83,6 +86,10 @@ t('the rule comes from the answer\'s rules; none with the pass off', () => {
 t('wording: "seen passing on", never "has a filter", no praise', () => {
   const texts = [B.label(up), B.short(up), B.short(none), B.sentence(up), B.sentence(none), B.rule('firewall', RULES, null)].join('\n');
   assert.doesNotMatch(texts, /has a filter|filtering|firewall|secure|protect|best|great/i);
+  // PR #1897 F2: no claim of a deliberate setting, and "offered" (an
+  // inference) is not stated as fact.
+  assert.doesNotMatch(texts, /owner|choice|offered/i);
+  assert.match(B.rule('firewall', RULES, null), /Whatever the reason \(a setting, the terrain, reception\), it is not a prize and not a fault\.$/);
   assert.match(B.sentence(up), /^Seen passing on/);
   assert.match(B.sentence(none), /^Seen passing on/);
 });
@@ -131,7 +138,7 @@ t('its row: the label in bold, the text\'s number below', () => {
   const card = P.merge(B.index(answer), nodes).find((c) => c.name === 'Charlie');
   const li = P.cardEl(makeDoc(), card);
   assert.strictEqual(li.find('badges-row-label')[0].textContent, 'Keeps far floods out');
-  assert.strictEqual(li.find('badges-row-num')[0].textContent, 'No unscoped flood seen, though neighbours offered 4,906');
+  assert.strictEqual(li.find('badges-row-num')[0].textContent, 'No unscoped flood seen; neighbours passed on 4,906');
 });
 
 t('the filter shows only when the answer has the pass\'s rules', () => {
@@ -147,6 +154,9 @@ t('the user guide names the badge, its two texts and its filter', () => {
   assert.match(line, /only up to hop/);
   assert.match(line, /no unscoped flood seen/i);
   assert.doesNotMatch(line, /has a filter/);
+  assert.doesNotMatch(line, /owner|choice|offered/i, 'PR #1897 F2');
+  assert.match(line, /at least 10 of those unscoped floods would have been seen/);
+  assert.doesNotMatch(guide, /\*\*Firewall\*\* does not count either: it is the owner/);
   assert.match(guide, /\*\*Depend on it\*\* and \*\*Firewall\*\* show one kind/);
 });
 
