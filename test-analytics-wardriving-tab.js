@@ -405,7 +405,8 @@ function makeApiStub(wardrivingResp, resolveHopsResp) {
     resp.observers = resp.observers.concat([{ observerId: '3', observerName: 'PlacedObs', iata: 'CPH', positionSource: 'postnummer',
       approxPostnummer: { code: '8000', name: '<img src=x onerror=alert(1)>' }, approxNeighborCount: 2, observationCount: 1, messageCount: 1 }]);
     const ctx = makeAnalyticsSandbox(makeApiStub(resp));
-    const container = { querySelector: () => null };
+    // #1878: the list keeps its open state in dataset, as a real element has.
+    const container = { dataset: {}, querySelector: () => null };
     const filled = [];
     ctx.document.getElementById = (id) => id === 'wardrivingObservers' ? container : null;
     ctx.window.ObserverApprox = { fillSlots: (root, rows) => { filled.push([root, rows]); return 1; } };
