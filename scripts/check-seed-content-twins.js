@@ -22,9 +22,14 @@
 // --suites also scans the suites that insert transmissions themselves
 // (test-*e2e*.js with raw_hex), by reading: a static list, no run.
 // An intended twin is allowed in scripts/check-seed-content-twins.allow.json
-// with a reason. Exit 1 if anything else is found; exit 0 with a note if
-// the sqlite3 CLI or a migrate binary (CORESCOPE_MIGRATE_BIN, else built
-// from cmd/migrate with go) is missing.
+// with kind "twin" and a reason; a seed whose SQL fails when applied to the
+// migrated fixture is a failure too, unless the file has kind "unappliable"
+// and a reason for it (a suite that applies the seed to its own schema). An
+// entry that matches nothing is reported. Exit 1 if anything else is found.
+// If the sqlite3 CLI or a migrate binary (CORESCOPE_MIGRATE_BIN, else built
+// from cmd/migrate with go) is missing, the check is skipped with a note and
+// exit 0 -- but with CI set in the environment that is a failure (exit 1), so
+// CI never passes without having looked.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -34,6 +39,7 @@ const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
 const PAYLOAD_TRACE = 9;
+const KINDS = ['twin', 'unappliable'];
 
 // JS port of ComputeContentHash (cmd/server/decoder.go): SHA-256 of the
 // payload type byte (plus the path byte and 0 for TRACE) and the payload, the
@@ -127,18 +133,27 @@ function suiteScan(dir) {
 
 function loadAllow(file) {
   const j = JSON.parse(fs.readFileSync(file, 'utf8'));
-  for (const a of j.allow) if (!a.seed || !a.reason) throw new Error('allow entry needs seed and reason: ' + JSON.stringify(a));
+  for (const a of j.allow) {
+    if (!a.seed || !a.reason) throw new Error('allow entry needs seed and reason: ' + JSON.stringify(a));
+    if (!KINDS.includes(a.kind)) throw new Error('allow entry kind must be one of ' + KINDS.join(', ') + ': ' + JSON.stringify(a));
+  }
   return j.allow;
+}
+
+// The check could not run. Without CI that is a note; with CI it is a failure
+// (the reason is the message), so a runner without the tools is not a green run.
+function skip(reason) {
+  return { skipped: reason, skipFails: !!process.env.CI, problems: [], allowed: [], unappliable: [], staleAllow: [] };
 }
 
 function run(opts) {
   const o = Object.assign({ seedDir: path.join(ROOT, 'test-fixtures'), fixture: path.join(ROOT, 'test-fixtures/e2e-fixture.db'),
     allowFile: path.join(__dirname, 'check-seed-content-twins.allow.json') }, opts);
-  if (spawnSync('sqlite3', ['-cmd', '.timeout 5000', '-version']).status !== 0) return { skipped: 'no sqlite3 CLI', problems: [] };
+  if (spawnSync('sqlite3', ['-cmd', '.timeout 5000', '-version']).status !== 0) return skip('no sqlite3 CLI');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seed-twins-'));
   try {
     const bin = migrateBin(tmp);
-    if (!bin) return { skipped: 'no migrate binary (CORESCOPE_MIGRATE_BIN, or go to build cmd/migrate)', problems: [] };
+    if (!bin) return skip('no migrate binary (CORESCOPE_MIGRATE_BIN, or a go that builds cmd/migrate)');
     const allow = loadAllow(o.allowFile);
     const seeds = fs.readdirSync(o.seedDir).filter((n) => /^seed-.*\.sql$/.test(n)).sort();
     const all = [];
@@ -146,7 +161,7 @@ function run(opts) {
     let fixtureRows = [];
     for (const s of seeds) {
       const r = seedRows(path.join(o.seedDir, s), o.fixture, tmp, bin);
-      if (r.failed) unappliable.push({ seed: s, stderr: r.stderr.split('\n')[0] });
+      if (r.failed) unappliable.push({ row: { source: s }, kind: 'unappliable', stderr: r.stderr.split('\n')[0] });
       if (!fixtureRows.length) fixtureRows = r.rows.filter((p) => !p.added).map((p) => Object.assign({}, p, { source: 'fixture' }));
       for (const p of r.rows) if (p.added) all.push(p);
     }
@@ -163,9 +178,14 @@ function run(opts) {
       const a = allow.find((x) => x.seed === p.row.source && x.kind === p.kind);
       (a ? allowed : real).push(a ? Object.assign({ reason: a.reason }, p) : p);
     }
+    const failedSeeds = [];
+    for (const u of unappliable) {
+      const a = allow.find((x) => x.seed === u.row.source && x.kind === 'unappliable');
+      if (a) allowed.push(Object.assign({ reason: a.reason }, u)); else failedSeeds.push(u);
+    }
     const usedAllow = new Set(allowed.map((p) => p.row.source + '|' + p.kind));
     const staleAllow = allow.filter((a) => !usedAllow.has(a.seed + '|' + a.kind));
-    return { seeds: seeds.length, added: all.length, problems: real, allowed, staleAllow, unappliable, staleHash };
+    return { seeds: seeds.length, added: all.length, problems: real, allowed, staleAllow, unappliable: failedSeeds, staleHash };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -183,22 +203,37 @@ function table(problems) {
   return [...by.values()].map((e) => `| ${e.seed} | ${e.kind} | ${e.n} | ${e.kind === 'twin' ? e.groups.size : '-'} |${e.reason ? ' ' + e.reason : ''}`);
 }
 
-module.exports = { contentHash, findProblems, suiteScan, run, loadAllow };
+// One line per seed with twins, with the number of its packets that have one:
+// a red run names every such seed, not only the first few packets.
+function summarize(problems) {
+  const by = new Map();
+  for (const p of problems) {
+    if (p.kind !== 'twin') continue;
+    by.set(p.row.source, (by.get(p.row.source) || 0) + 1);
+  }
+  return [...by].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([seed, n]) => `${seed}: ${n} packet(s) with twins`);
+}
+
+module.exports = { contentHash, findProblems, suiteScan, run, loadAllow, summarize };
 
 if (require.main === module) {
   const res = run();
-  if (res.skipped) { console.log('check-seed-content-twins: skipped, ' + res.skipped); process.exit(0); }
+  if (res.skipped) {
+    if (res.skipFails) { console.error('check-seed-content-twins: FAILED, could not run (CI is set): ' + res.skipped); process.exit(1); }
+    console.log('check-seed-content-twins: skipped, ' + res.skipped); process.exit(0);
+  }
   console.log(`${res.seeds} seeds, ${res.added} packets added`);
   if (process.argv.includes('--table')) {
     console.log('| seed | problem | packets | content groups | reason |\n|---|---|---|---|---|');
     console.log(table(res.problems.concat(res.allowed, res.staleHash)).join('\n'));
   }
   if (process.argv.includes('--suites')) for (const s of suiteScan(ROOT)) console.log(`suite ${s.file}: ${s.literals} hex literals, repeated: ${s.repeated.join(',') || 'none'}`);
-  for (const u of res.unappliable) console.log(`seed not applied cleanly alone: ${u.seed}: ${u.stderr}`);
+  for (const u of res.unappliable) console.log(`seed not applied cleanly alone: ${u.row.source}: ${u.stderr} (fix it, or allow it as kind "unappliable" with a reason)`);
+  for (const l of summarize(res.problems)) console.log('seed with twins, ' + l);
   for (const a of res.staleAllow) console.log(`allow entry not used any more: ${a.seed} ${a.kind}`);
   for (const p of res.problems) {
     console.log(`${p.kind}: ${p.row.source} tx ${p.row.id} raw_hex ${p.row.rawHex.slice(0, 24)} stored ${p.row.hash} computed ${p.row.computed}` +
       (p.group ? ` shared with ${p.group.length - 1} other(s)` : ''));
   }
-  process.exit(res.problems.length || res.staleAllow.length ? 1 : 0);
+  process.exit(res.problems.length || res.unappliable.length || res.staleAllow.length ? 1 : 0);
 }

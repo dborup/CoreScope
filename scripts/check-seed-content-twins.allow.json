@@ -1,1 +1,3 @@
-{"allow":[]}
+{"allow":[
+  {"seed":"seed-315-estimated-positions.sql","kind":"unappliable","reason":"test-issue-315-estimated-positions-e2e.js applies it to an empty schema (the fixture's tables, none of its rows), not to the fixture: its observers rowids collide with the fixture's. It adds one packet, with its own raw_hex."}
+]}
