@@ -61,7 +61,8 @@ const SIZES = [
 // socket: 'open' (a quiet socket that stays open) or 'closed' (every
 // socket closes at once). reconnectMs sets the client config's
 // wsReconnectMs, so no new socket comes during a check.
-async function open(browser, viewport, scheme, { socket = 'open', reconnectMs } = {}) {
+// lines: the events /api/wire answers with; fail: it answers 500.
+async function open(browser, viewport, scheme, { socket = 'open', reconnectMs, lines = events, fail = false } = {}) {
   const phone = viewport.width < 700;
   const context = await browser.newContext({ viewport, colorScheme: scheme, isMobile: phone, hasTouch: phone, reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' });
   const page = await context.newPage();
@@ -84,7 +85,7 @@ async function open(browser, viewport, scheme, { socket = 'open', reconnectMs } 
   });
   await page.route('**/api/config/dagi', route => route.fulfill({ json: DAGI }));
   await page.route('**/api/stats', route => route.fulfill({ json: { totalPackets: 42000, totalNodes: 2000, totalObservers: 37, packetsLastHour: 1412 } }));
-  await page.route('**/api/wire?*', route => route.fulfill({ json: { enabled: true, dagi: true, window: '24h', asOf: '2026-12-29T10:00:00Z', truncated: false, events } }));
+  await page.route('**/api/wire?*', route => route.fulfill(fail ? { status: 500, body: 'Bad gateway' } : { json: { enabled: true, dagi: true, window: '24h', asOf: '2026-12-29T10:00:00Z', truncated: false, events: lines } }));
   return { context, page, errors };
 }
 
@@ -410,7 +411,31 @@ async function forcedColours(browser, scheme) {
   } finally { await context.close(); }
 }
 
-// 5. A customized theme (the customizer's own saved overrides): the page
+// 5. No lines (an empty window, a failed load): no empty card taller than
+// what is in it (the credit, on a phone).
+async function noLines(browser, viewport, scheme) {
+  for (const [why, options, text] of [['empty window', { lines: [] }, 'Nothing new in this window.'], ['failed load', { fail: true }, 'Could not load MeshView Wire.']]) {
+    const label = `${viewport.width}x${viewport.height} ${scheme} ${why}`;
+    const { context, page, errors } = await open(browser, viewport, scheme, options);
+    try {
+      await page.goto(BASE + '/#/wire', { waitUntil: 'domcontentloaded' });
+      await until(page, text, t => document.querySelector('.wire-status')?.textContent === t, text);
+      // The credit comes with a good answer only.
+      if (!options.fail) await until(page, 'the DAGI credit', () => (document.querySelector('.wire-credit')?.textContent || '').length > 20);
+      await check(label + ': no empty card', async () => {
+        const card = await page.evaluate(() => {
+          const s = document.querySelector('.wire-scroll');
+          const inside = [...s.children].reduce((h, el) => h + el.getBoundingClientRect().height, 0);
+          return { height: s.getBoundingClientRect().height, inside };
+        });
+        assert(card.height <= card.inside + 1, JSON.stringify(card));
+      });
+      await check(label + ': no page errors', async () => assert.deepEqual(errors, []));
+    } finally { await context.close(); }
+  }
+}
+
+// 6. A customized theme (the customizer's own saved overrides): the page
 // follows the site's variables.
 async function customTheme(browser) {
   const { context, page } = await open(browser, { width: 1280, height: 800 }, 'light');
@@ -432,7 +457,7 @@ async function customTheme(browser) {
   } finally { await context.close(); }
 }
 
-// 6. Wall display at 1920x1080 keeps the terminal look exactly: the
+// 7. Wall display at 1920x1080 keeps the terminal look exactly: the
 // computed styles of the page before #1908, in both themes (the pixel
 // comparison of screenshots is in the PR). Machine-independent values only.
 const WALL_PROPS = ['color', 'backgroundColor', 'colorScheme', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
@@ -510,6 +535,8 @@ async function wall(browser) {
     }
     for (const scheme of ['light', 'dark']) {
       await forcedColours(browser, scheme);
+      await noLines(browser, { width: 375, height: 560 }, scheme);
+      await noLines(browser, { width: 1280, height: 800 }, scheme);
     }
     await customTheme(browser);
     if (failures.length) throw new Error(failures.length + ' checks failed:\n' + failures.join('\n'));
