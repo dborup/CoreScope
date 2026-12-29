@@ -766,6 +766,9 @@
       load(v, event.type === 'online' ? 'online' : 'reconnect');
     };
     v.socketClosed = function () { v.socketDown = true; setLive(v); };
+    // The socket can already be down when the page opens (a proxy without
+    // upgrades, an outage that began on another page): no green dot then.
+    v.socketDown = typeof root.isWSOpen === 'function' && !root.isWSOpen();
     v.offline = function () {
       stopTimer(v);
       if (v.request) v.request.abort();

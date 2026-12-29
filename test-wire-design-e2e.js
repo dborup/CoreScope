@@ -58,14 +58,18 @@ const SIZES = [
   { width: 768, height: 1024 }, { width: 1280, height: 800 },
 ];
 
-async function open(browser, viewport, scheme) {
+// socket: 'open' (a quiet socket that stays open) or 'closed' (every
+// socket closes at once). reconnectMs sets the client config's
+// wsReconnectMs, so no new socket comes during a check.
+async function open(browser, viewport, scheme, { socket = 'open', reconnectMs } = {}) {
   const phone = viewport.width < 700;
   const context = await browser.newContext({ viewport, colorScheme: scheme, isMobile: phone, hasTouch: phone, reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  // A quiet socket that stays open.
-  await context.routeWebSocket(/.*/, () => {});
+  // The handler keeps each open socket, so a test can close it.
+  context.sockets = [];
+  await context.routeWebSocket(/.*/, ws => { if (socket === 'closed') ws.close(); else context.sockets.push(ws); });
   await page.addInitScript(() => {
     // The swipe tips cover the controls on a phone.
     ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
@@ -75,6 +79,7 @@ async function open(browser, viewport, scheme) {
     const body = await response.json();
     body.wireEnabled = true;
     body.dagi = true;
+    if (reconnectMs) body.wsReconnectMs = reconnectMs;
     return route.fulfill({ response, json: body });
   });
   await page.route('**/api/config/dagi', route => route.fulfill({ json: DAGI }));
@@ -83,8 +88,9 @@ async function open(browser, viewport, scheme) {
   return { context, page, errors };
 }
 
-async function arrive(page, hash) {
-  await page.goto(BASE + '/#/wire' + (hash || ''), { waitUntil: 'domcontentloaded' });
+async function arrive(page, hash, { goto = true } = {}) {
+  if (goto) await page.goto(BASE + '/#/wire' + (hash || ''), { waitUntil: 'domcontentloaded' });
+  else await page.evaluate(h => { location.hash = '#/wire' + h; }, hash || '');
   await until(page, 'the lines', n => document.querySelectorAll('.wire-line').length >= n, events.length);
   await until(page, 'the DAGI credit', () => (document.querySelector('.wire-credit')?.textContent || '').length > 20);
   await transitionsDone(page);
@@ -324,7 +330,41 @@ async function dotStates(browser, viewport, scheme) {
   } finally { await context.close(); }
 }
 
-// 3. A customized theme (the customizer's own saved overrides): the page
+// 3. The socket is already down when the page opens (#1910 F1): the dot
+// is a ring from the first answer on, not green until a reconnect fails.
+// The reader comes from Tools, so the close is over before the Wire is
+// there; wsReconnectMs keeps the next socket away during the check.
+async function socketDownAtStart(browser, viewport, scheme) {
+  const label = `${viewport.width}x${viewport.height} ${scheme}`;
+  const ring = page => page.evaluate(PAGE_HELPERS).then(() => dot(page)).then(async d => {
+    assert.equal(await page.evaluate(() => window.isWSOpen()), false, 'the socket is open');
+    assert(d.state === 'lost' && d.shown && !d.green && !d.filled, JSON.stringify(d));
+  });
+  const fromTools = async (page, close) => {
+    await page.addInitScript(() => window.addEventListener('corescope:ws-close', () => { window.__wsClosed = true; }));
+    await page.goto(BASE + '/#/tools', { waitUntil: 'domcontentloaded' });
+    await close();
+    await until(page, 'the socket to close', () => window.__wsClosed === true && !window.isWSOpen());
+    await arrive(page, '', { goto: false });
+    await ring(page);
+  };
+  const runs = [
+    ['opened with every socket closed', { socket: 'closed', reconnectMs: 60000 }, () => {}],
+    ['the socket closed on another page', { reconnectMs: 60000 }, async (page, context) => {
+      await until(page, 'the socket', () => window.isWSOpen && window.isWSOpen());
+      context.sockets.at(-1).close();
+    }],
+  ];
+  for (const [why, options, close] of runs) {
+    const { context, page, errors } = await open(browser, viewport, scheme, options);
+    try {
+      await check(label + ': ' + why + ', the dot is a ring', () => fromTools(page, () => close(page, context)));
+      await check(label + ': no page errors (' + why + ')', async () => assert.deepEqual(errors, []));
+    } finally { await context.close(); }
+  }
+}
+
+// 4. A customized theme (the customizer's own saved overrides): the page
 // follows the site's variables.
 async function customTheme(browser) {
   const { context, page } = await open(browser, { width: 1280, height: 800 }, 'light');
@@ -346,7 +386,7 @@ async function customTheme(browser) {
   } finally { await context.close(); }
 }
 
-// 4. Wall display at 1920x1080 keeps the terminal look exactly: the
+// 5. Wall display at 1920x1080 keeps the terminal look exactly: the
 // computed styles of the page before #1908, in both themes (the pixel
 // comparison of screenshots is in the PR). Machine-independent values only.
 const WALL_PROPS = ['color', 'backgroundColor', 'colorScheme', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
@@ -400,6 +440,10 @@ async function wall(browser) {
       for (const viewport of SIZES) await normalPage(browser, viewport, scheme);
       await dotStates(browser, { width: 375, height: 560 }, scheme);
       await dotStates(browser, { width: 1280, height: 800 }, scheme);
+    }
+    for (const scheme of ['light', 'dark']) {
+      await socketDownAtStart(browser, { width: 375, height: 560 }, scheme);
+      await socketDownAtStart(browser, { width: 1280, height: 800 }, scheme);
     }
     await customTheme(browser);
     if (failures.length) throw new Error(failures.length + ' checks failed:\n' + failures.join('\n'));
