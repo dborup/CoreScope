@@ -5554,8 +5554,9 @@
     // their start, it is the observation's own path, and a hop past the end
     // keeps its row and says it is not in these bytes.
     const hashSize = isNaN(pathByte0) ? 1 : ((pathByte0 >> 6) + 1);
-    const byteHops = pathBytesAreHops && !isNaN(pathByte0) ? pathHopsInBytes(buf, off, pathByte0 & 0x3F, hashSize) : null;
-    const ownPath = !byteHops || samePath(byteHops, pathByte0 & 0x3F, pathHops);
+    const hopCount = pathByte0 & 0x3F;
+    const byteHops = pathBytesAreHops && !isNaN(pathByte0) ? pathHopsInBytes(buf, off, hopCount, hashSize) : null;
+    const ownPath = !byteHops || samePath(buf.slice(off * 2, (off + hopCount * hashSize) * 2), hopCount, hashSize, pathHops);
     const hops = ownPath ? pathHops : byteHops;
     if (hops.length > 0) {
       rows += sectionRow('Path (' + hops.length + ' hops)', 'section-path');
@@ -5570,7 +5571,7 @@
         const label = ownPath
           ? `Hop ${i} — <span class="detail-hop-name" data-hop-idx="${i}">${HopDisplay.renderHop(hex, entries ? entries[i] : hopEntryFor(hops[i], hopRp, i))}</span>`
           : `Hop ${i} — ${HopDisplay.renderHop(hex, hopCacheGet(hex))}`;
-        rows += fieldRow(hopOff, label, hex, byteHops && i >= byteHops.length ? 'not in these bytes (cut short)' : '');
+        rows += fieldRow(hopOff, label, escapeHtml(hex), byteHops && i >= byteHops.length ? 'not in these bytes (cut short)' : '');
       }
       off += hashSize * hops.length;
     }
@@ -5714,12 +5715,19 @@
     return hops;
   }
 
-  // The bytes' path (`count` hops declared by its length byte, byteHops the
-  // ones present, in upper case: fewer when the frame is cut short) and an
-  // observation's path_json hops are one path.
-  function samePath(byteHops, count, pathHops) {
-    return count === pathHops.length &&
-      byteHops.every((h, i) => String(pathHops[i] || '').toUpperCase() === h);
+  // The bytes' path (`count` hops of `size` bytes declared by its length
+  // byte; pathHex the part of it present: shorter when the frame is cut
+  // short, also in the middle of a hop) and an observation's path_json hops
+  // are one path. A whole hop must be the same; a cut one, the start of it.
+  function samePath(pathHex, count, size, pathHops) {
+    if (count !== pathHops.length) return false;
+    const hex = pathHex.toUpperCase();
+    for (let i = 0; i * size * 2 < hex.length; i++) {
+      const part = hex.slice(i * size * 2, (i + 1) * size * 2);
+      const hop = String(pathHops[i] || '').toUpperCase();
+      if (part.length === size * 2 ? hop !== part : !hop.startsWith(part)) return false;
+    }
+    return true;
   }
 
   // #1876: the one sentence under the byte table's path when the observation
