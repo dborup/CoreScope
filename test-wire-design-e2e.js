@@ -391,7 +391,11 @@ async function customTheme(browser) {
 // comparison of screenshots is in the PR). Machine-independent values only.
 const WALL_PROPS = ['color', 'backgroundColor', 'colorScheme', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
   'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderTopColor', 'borderBottomColor', 'borderTopLeftRadius', 'gap', 'maxWidth', 'justifySelf', 'content', 'display'];
-const WALL_PARTS = ['.wire-page', '.wire-head h2', '.wire-pulse', '.wire-pulse::before', '.wire-scroll', '.wire-list', '.wire-line', '.wire-line time', '.wire-row:not(.wire-big) .wire-kind', '.wire-big .wire-kind', '.wire-message', '.wire-credit', '.wire-exit'];
+// '.wire-actions .wire-button' is the "N new lines" button, shown for the
+// check ("Try again" and "View 7 days" share its rule); '.wire-line:hover'
+// is the last line under the mouse.
+const WALL_PARTS = ['.wire-page', '.wire-head h2', '.wire-pulse', '.wire-pulse::before', '.wire-scroll', '.wire-list', '.wire-line', '.wire-line time', '.wire-row:not(.wire-big) .wire-kind', '.wire-big .wire-kind', '.wire-message', '.wire-credit', '.wire-exit',
+  '.wire-actions .wire-button', '.wire-line:hover'];
 const WALL = require('./test-fixtures/wire-wall-1908.json');
 
 async function wallStyles(browser, scheme) {
@@ -399,7 +403,7 @@ async function wallStyles(browser, scheme) {
   try {
     await arrive(page, '?wall=1');
     await page.waitForFunction(() => document.querySelector('.wire-page.wire-wall'));
-    return await page.evaluate(([parts, props]) => {
+    const read = ([parts, props]) => {
       const out = {};
       for (const part of parts) {
         const [sel, pseudo] = part.split('::');
@@ -415,7 +419,20 @@ async function wallStyles(browser, scheme) {
         }
       }
       return out;
-    }, [WALL_PARTS, WALL_PROPS]);
+    };
+    // The hover first: the button below changes the feed's height.
+    // The hover state follows the mouse a frame later.
+    const hovered = on => page.waitForFunction(x => [...document.querySelectorAll('.wire-line')].pop().matches(':hover') === x &&
+      new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), on);
+    await page.hover('.wire-line >> nth=-1');
+    await hovered(true);
+    const hover = (await page.evaluate(read, [['.wire-line'], WALL_PROPS]))['.wire-line'];
+    await page.mouse.move(0, 0);
+    await hovered(false);
+    await page.evaluate(() => { [...document.querySelectorAll('.wire-actions .wire-button')].pop().hidden = false; });
+    const out = await page.evaluate(read, [WALL_PARTS.filter(p => !p.endsWith(':hover')), WALL_PROPS]);
+    out['.wire-line:hover'] = hover;
+    return out;
   } finally { await context.close(); }
 }
 
