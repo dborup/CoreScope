@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"math"
 	"net/http"
 	"sort"
@@ -449,10 +450,28 @@ var buildGraphFn = buildStoreGraph
 func buildStoreGraph(s *PacketStore) *NeighborGraph {
 	loaded := s.startupLoaded() // before the store is read
 	g := BuildFromStore(s)
+	if s.storeGraphReadHook != nil {
+		s.storeGraphReadHook()
+	}
 	if !loaded {
 		g.markPartial()
 	}
 	return g
+}
+
+// installStoreGraph builds the neighbor graph from the store and installs
+// it, for a database without neighbor_edges (main.go, in the background
+// after the first chunk). It goes through buildStoreGraph, so a graph built
+// during the startup load is marked partial (#1855, #1863). A panic leaves
+// the empty graph main.go installed first.
+func installStoreGraph(s *PacketStore) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[neighbor] graph build panic recovered: %v", r)
+		}
+	}()
+	s.graph.Store(buildStoreGraph(s))
+	log.Printf("[neighbor] in-memory graph build complete")
 }
 
 // Singleflight state for ensureNeighborGraph lives on *PacketStore

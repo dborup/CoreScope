@@ -4761,7 +4761,15 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       // #1789: the place card's fields, while the visitor is in them.
       place: keptField(el.querySelector('#ptPlaceInput')),
       reach: keptField(el.querySelector('#ptReachInput')),
+      // #1863: the length chosen under Generate, and the generated result
+      // shown: the length it was generated for and its prefix, if any.
+      genSize: el.querySelector('input[name="ptGenSize"]:checked')?.value || null,
+      generated: keptGenerated(el.querySelector('#ptGenResult')),
     } : null;
+    function keptGenerated(res) {
+      if (!res || !res.childElementCount) return null;
+      return { size: parseInt(res.dataset.size) || null, prefix: res.dataset.prefix || null };
+    }
     function keptField(inp) {
       if (!inp || document.activeElement !== inp) return null;
       let selection = null;
@@ -4923,6 +4931,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     const hashParams = new URLSearchParams((location.hash.split('?')[1] || ''));
     const initPrefix = typed ? typed.value : (hashParams.get('prefix') || '');
     const initGenerate = hashParams.get('generate') || '';
+    const initGenSize = (typed && typed.genSize) || initGenerate;
 
     // #1789: the place (a picked node, or a point from the address) and the
     // reach. The logic is prefix-place.js; a point never leaves the page.
@@ -5078,14 +5087,14 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         </p>
         <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-            <input type="radio" name="ptGenSize" value="1" ${initGenerate === '1' ? 'checked' : ''}> 1-byte
+            <input type="radio" name="ptGenSize" value="1" ${initGenSize === '1' ? 'checked' : ''}> 1-byte
           </label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-            <input type="radio" name="ptGenSize" value="2" ${initGenerate !== '1' && initGenerate !== '3' ? 'checked' : ''}> 2-byte
+            <input type="radio" name="ptGenSize" value="2" ${initGenSize !== '1' && initGenSize !== '3' ? 'checked' : ''}> 2-byte
             <span class="text-muted" style="font-size:0.8em">(recommended)</span>
           </label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-            <input type="radio" name="ptGenSize" value="3" ${initGenerate === '3' ? 'checked' : ''}> 3-byte
+            <input type="radio" name="ptGenSize" value="3" ${initGenSize === '3' ? 'checked' : ''}> 3-byte
           </label>
           <button id="ptGenBtn" class="btn-active-accent" style="padding:6px 16px;border:none;border-radius:4px;cursor:pointer;font-size:0.95em">Generate</button>
         </div>
@@ -5118,7 +5127,8 @@ ${placeCard}`;
     const fmtKm = km => (window.GeoDistance ? GeoDistance.formatKm(km) : Math.round(km) + ' km');
     const scopeWords = regionLabel ? `the ${totalNodes.toLocaleString()} repeaters in region ${esc(regionLabel)}`
       : rq ? `the ${totalNodes.toLocaleString()} repeaters the filters leave in` : `all ${totalNodes.toLocaleString()} repeaters`;
-    let genKeep = null;      // a shown place prefix to keep while still free
+    let genKeep = null;      // a shown prefix to keep while still free
+    let genPending = null;   // #1863: a result a redraw puts back once the place can be judged
 
     // The active place, classified, or null (no place: the tool as before).
     function activePlace() {
@@ -5268,10 +5278,23 @@ ${placeCard}`;
       const res = document.getElementById('ptCheckerResults');
       if (res && res.childElementCount) doCheck(res.dataset.checked || '');
       const gen = document.getElementById('ptGenResult');
-      if (gen && gen.childElementCount) {
-        const shown = gen.querySelector('[data-pt-place-gen]');
-        genKeep = shown ? shown.dataset.ptPlaceGen : null;
-        doGenerate();
+      if (gen && (genPending || gen.childElementCount)) {
+        // #1863: a result a redraw held back comes now, the same prefix
+        // for its own length. A graph that comes in later (writeHash
+        // false) keeps the length the result shows; a place or reach
+        // change follows the length chosen. A place prefix is kept only
+        // while there is still a place.
+        let size = null;
+        if (genPending) {
+          genKeep = genPending.prefix;
+          size = genPending.size;
+          genPending = null;
+        } else {
+          const shown = gen.querySelector('[data-pt-place-gen]');
+          genKeep = shown && activePlace() ? shown.dataset.ptPlaceGen : null;
+          if (!writeHash) size = parseInt(gen.dataset.size) || null;
+        }
+        if (size) generate(size); else doGenerate();
         genKeep = null;
       }
     }
@@ -5380,10 +5403,17 @@ ${placeCard}`;
 
     // --- Generator ---
     function doGenerate() {
+      const sizeInput = el.querySelector('input[name="ptGenSize"]:checked');
+      generate(sizeInput ? parseInt(sizeInput.value) : 2);
+    }
+
+    // b bytes. The result keeps the length it is for and its prefix, so a
+    // redraw can put back the same result (#1863).
+    function generate(b) {
       const genResultEl = document.getElementById('ptGenResult');
       if (!genResultEl) return;
-      const sizeInput = el.querySelector('input[name="ptGenSize"]:checked');
-      const b = sizeInput ? parseInt(sizeInput.value) : 2;
+      genResultEl.dataset.size = String(b);
+      genResultEl.dataset.prefix = '';
       const hexLen = b * 2;
       const totalSpace = spaceSizes[b];
       const ctx = activePlace();
@@ -5418,7 +5448,10 @@ ${placeCard}`;
           : false;
 
       let prefix;
-      if (b === 1) {
+      // A shown prefix that is still free stays (a redraw, #1863).
+      if (genKeep && genKeep.length === hexLen && !idx[b].has(genKeep) && !isReserved(genKeep)) {
+        prefix = genKeep;
+      } else if (b === 1) {
         // Enumerate all 256 options, skipping used + reserved.
         const free = [];
         for (let i = 0; i < totalSpace; i++) {
@@ -5441,6 +5474,7 @@ ${placeCard}`;
         }
       }
 
+      genResultEl.dataset.prefix = prefix;
       genResultEl.innerHTML = `
         <div style="padding:12px 16px;border:1px solid var(--status-green);border-radius:6px;background:var(--bg-secondary,var(--bg))">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -5478,6 +5512,7 @@ ${placeCard}`;
         genResultEl.innerHTML = `<p style="color:var(--status-red);margin:0">No ${b}-byte prefix is free of the repeaters within reach${unknownToo}. Try ${next}${smaller}.</p>`;
         return;
       }
+      genResultEl.dataset.prefix = g.prefix;
       const h = PP.holders(ctx.classified, g.prefix, b);
       const far = h.far.length
         ? `<div style="margin-top:8px">${placeGroup(h.far, 'Also used outside reach, nearest first', 'far', ctx)}</div>`
@@ -5601,6 +5636,18 @@ ${placeCard}`;
     // Otherwise auto-run from the URL params.
     if (typed) {
       if (typed.checked != null) doCheck(typed.checked);
+      if (typed.generated) {
+        // A picked node with no position is judged by its heard neighbours:
+        // the result waits for the graph (placeChanged), rather than one
+        // for the whole network shown meanwhile.
+        if (place && place.near && graphState === 'loading' && !activePlace()) {
+          genPending = typed.generated;
+        } else {
+          genKeep = typed.generated.prefix;
+          generate(typed.generated.size || 2);
+          genKeep = null;
+        }
+      }
       if (typed.focused) {
         prefixInput.focus({ preventScroll: true });
         prefixInput.setSelectionRange(typed.selection[0], typed.selection[1]);

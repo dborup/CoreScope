@@ -39,6 +39,12 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+// #1857: steps wait for the drawn map, not for a fixed time. A step that
+// checks that a request was NOT made (or that every request has the right
+// shape) calls keepFixedWaits(page): each wait then also lasts the fixed
+// wait it replaced, its floorMs, so a request a timer makes later is still
+// seen (PR #1870 review).
+const { trackMapTraffic, waitForTileMapReady, keepFixedWaits } = require('./tests/e2e-skaermkort-settle');
 const zlib = require('zlib');
 const path = require('path');
 
@@ -163,6 +169,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       document.addEventListener('DOMContentLoaded', apply);
     }, { theme, storage });
     const page = await ctx.newPage();
+    trackMapTraffic(page);
     page.on('console', m => {
       if (m.type() === 'warning') rec.warnings.push(m.text());
       if (m.type() === 'error') rec.errors.push(m.text());
@@ -171,12 +178,25 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     return { ctx, page, rec };
   }
 
-  async function gotoMap(page, hash, view = DK_VIEW) {
+  // After a swap of the base layer in place: its credit is on the map (the
+  // assertion after it decides), then the drawn map.
+  async function swapped(page, credit) {
+    await page.waitForFunction((c) => {
+      const a = document.querySelector('.leaflet-control-attribution');
+      return !!a && a.textContent.includes(c);
+    }, credit, { timeout: 10000 }).catch(() => {});
+    await waitForTileMapReady(page, { floorMs: 900 });
+  }
+  // The control is built again from /api/config/client inside the
+  // MeshConfigReady chain, so after it the drawn map is what is left.
+  // floorMs: the fixed wait it replaced (900 ms, more where a step waited
+  // again after it).
+  async function gotoMap(page, hash, view = DK_VIEW, floorMs = 900) {
     await page.goto(`${BASE}/${hash}?lat=${view.lat}&lon=${view.lon}&zoom=${view.zoom}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 10000 });
     await page.evaluate(() => window.MeshConfigReady).catch(() => {});
-    await page.waitForTimeout(900);
+    await waitForTileMapReady(page, { floorMs });
   }
   async function offeredIds(page) {
     return page.$$eval('.leaflet-control-layers-base label[data-tile-id]', ls => ls.map(l => l.getAttribute('data-tile-id')));
@@ -187,7 +207,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       if (!input) throw new Error('no base layer ' + tid);
       input.click();
     }, id);
-    await page.waitForTimeout(900);
+    await waitForTileMapReady(page, { floorMs: 900 });
   }
   async function state(page) {
     return page.evaluate(() => {
@@ -245,7 +265,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.mouse.down();
     await page.mouse.move(b.x + dx, b.y + dy, { steps: 8 });
     await page.mouse.up();
-    await page.waitForTimeout(700);
+    await waitForTileMapReady(page, { floorMs: 700 });
   }
   async function toggleOverlay(page, id) {
     await page.evaluate((oid) => {
@@ -253,7 +273,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       if (!input) throw new Error('no overlay ' + oid);
       input.click();
     }, id);
-    await page.waitForTimeout(400);
+    await waitForTileMapReady(page, { floorMs: 400 });
   }
   // The Live credit contract: the base map's credit plus exactly the
   // overlays that are on, in one visible control.
@@ -267,7 +287,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(s.attribution.includes(HERITAGE_BLOCK.attribution) === overlays.includes('heritage-monuments'), label + ': heritage credit: ' + s.attribution);
     return s;
   }
-  async function zoomIn(page) { await page.click('.leaflet-control-zoom-in'); await page.waitForTimeout(900); }
+  async function zoomIn(page) { await page.click('.leaflet-control-zoom-in'); await waitForTileMapReady(page, { floorMs: 900 }); }
   async function shot(page, name) {
     if (!SHOT_DIR) return;
     await page.screenshot({ path: path.join(SHOT_DIR, name), type: 'jpeg', quality: 55 });
@@ -285,6 +305,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   for (const p of [{ name: 'Map', hash: '#/map' }, { name: 'Live', hash: '#/live' }]) {
     await step(`${p.name}: Esri off → no Esri entry and no arcgisonline request`, async () => {
       const { ctx, page, rec } = await newCtx({ tiles: { providers: { opentopomap: { enabled: true } } } });
+      keepFixedWaits(page);
       try {
         await gotoMap(page, p.hash);
         const ids = await offeredIds(page);
@@ -321,6 +342,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         tiles: { darkDefault: 'esri-darkgray-labels', lightDefault: 'esri-imagery', providers: { esri: { enabled: false } } },
         storage: { 'mc-light-tile-provider': 'esri-imagery', 'mc-dark-tile-provider': 'esri-imagery-dark' },
       });
+      keepFixedWaits(page);
       try {
         await gotoMap(page, '#/map');
         await pan(page, 200, 0);
@@ -339,6 +361,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   // 3 — Esri on: offered, lazy, loads on selection
   await step('Map: Esri on → imagery offered, no request until selected, loads with the exact credit', async () => {
     const { ctx, page, rec } = await newCtx({ tiles: { providers: { esri: { enabled: true } } } });
+    keepFixedWaits(page);
     try {
       await gotoMap(page, '#/map');
       const ids = await offeredIds(page);
@@ -376,6 +399,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   await step('Map: the imagery zooms to z19 and no further', async () => {
     const { ctx, page, rec } = await newCtx({ tiles: { providers: { esri: { enabled: true } } } });
+    keepFixedWaits(page);
     try {
       await gotoMap(page, '#/map', { lat: 55.676, lon: 12.568, zoom: 18 });
       await selectBase(page, 'esri-imagery');
@@ -415,6 +439,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   // 5 — per-viewer choice through the customizer survives a reload, Map and Live
   await step('Customizer choice persists per viewer: reload → Map and Live load the imagery', async () => {
     const { ctx, page, rec } = await newCtx({ tiles: { providers: { esri: { enabled: true } } } });
+    keepFixedWaits(page);
     try {
       await gotoMap(page, '#/map');
       assert(rec.imagery.length === 0, 'imagery before choosing it');
@@ -424,21 +449,21 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       await page.click('.cust-tab[data-tab="display"]');
       await page.waitForSelector('#cv2-light-tile-provider option[value="esri-imagery"]', { state: 'attached', timeout: 5000 });
       await page.selectOption('#cv2-light-tile-provider', 'esri-imagery');
-      await page.waitForTimeout(500);
+      await page.waitForFunction(() => localStorage.getItem('mc-light-tile-provider') === 'esri-imagery', null, { timeout: 10000 }).catch(() => {});
       const stored = await page.evaluate(() => localStorage.getItem('mc-light-tile-provider'));
       assert(stored === 'esri-imagery', 'not stored: ' + stored);
 
       rec.imagery.length = 0;
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
-      await page.waitForTimeout(1500);
+      await page.evaluate(() => window.MeshConfigReady).catch(() => {});
+      await waitForTileMapReady(page, { floorMs: 1500 });
       assert(rec.imagery.length > 0, 'Map did not load the imagery after a reload');
       const s = await state(page);
       assert(s.attribution.includes(CREDIT), 'credit missing after reload: ' + s.attribution);
 
       rec.imagery.length = 0;
-      await gotoMap(page, '#/live');
-      await page.waitForTimeout(800);
+      await gotoMap(page, '#/live', DK_VIEW, 900 + 800);
       assert(rec.imagery.length > 0, 'Live did not load the imagery');
       checkImageryUrls(rec.imagery);
     } finally { await ctx.close(); }
@@ -454,7 +479,6 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       });
       try {
         await gotoMap(page, p.hash);
-        await page.waitForTimeout(800);
         const s = await state(page);
         assert(rec.imagery.length > 0 && s.imageryTiles > 0, 'imagery did not load under the terrain');
         assert(rec.terrain.length > 0 && s.terrainTiles > 0, 'terrain did not load over the imagery');
@@ -476,7 +500,6 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const { ctx, page, rec } = await newCtx({ tiles: { providers: { esri: { enabled: true } } }, storage: { 'mc-light-tile-provider': 'esri-imagery' } });
     try {
       await gotoMap(page, '#/live');
-      await page.waitForTimeout(800);
       const s = await state(page);
       assert(rec.imagery.length > 0 && s.imageryTiles > 0, 'imagery did not load on Live');
       assert(s.attribution.includes(CREDIT), 'imagery shown on Live without its credit: ' + JSON.stringify(s.attribution));
@@ -525,23 +548,23 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
       // The customizer's provider choice swaps the Auto layer in place (setUrl).
       await page.evaluate(() => window.MC_setLightTileProvider('esri-imagery'));
-      await page.waitForTimeout(900);
+      await swapped(page, CREDIT);
       s = await assertLiveCredits(page, CREDIT, [], 'Auto swapped to the imagery');
       assert(!s.attribution.includes(OSM_CREDIT), 'OSM credit left after the swap: ' + s.attribution);
       assert(s.imageryTiles > 0, 'imagery did not load after the swap');
 
       // Theme flips swap it too: dark is OSM (inverted), light is the imagery again.
       await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-      await page.waitForTimeout(900);
+      await swapped(page, OSM_CREDIT);
       s = await assertLiveCredits(page, OSM_CREDIT, [], 'dark theme');
       assert(!s.attribution.includes('Vantor'), 'imagery credit left in the dark theme: ' + s.attribution);
       await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
-      await page.waitForTimeout(900);
+      await swapped(page, CREDIT);
       s = await assertLiveCredits(page, CREDIT, [], 'light theme again');
       assert(s.esriLinks.join() === 'Esri', 'Esri link after the theme swap: ' + JSON.stringify(s.esriLinks));
 
       await page.evaluate(() => window.MC_setLightTileProvider('osm-standard'));
-      await page.waitForTimeout(900);
+      await swapped(page, OSM_CREDIT);
       s = await assertLiveCredits(page, OSM_CREDIT, [], 'Auto swapped back to OSM');
       assert(!s.attribution.includes('Esri'), 'Esri credit left after swapping back: ' + s.attribution);
       assert(rec.errors.length === 0, 'console errors: ' + rec.errors.join(' | '));
@@ -557,7 +580,6 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       });
       try {
         await gotoMap(page, '#/live');
-        await page.waitForTimeout(800);
         await assertLiveCredits(page, CREDIT, [], 'no overlay');
         const layout = await page.evaluate(() => {
           const a = document.querySelector('.leaflet-control-attribution').getBoundingClientRect();
@@ -581,11 +603,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await shot(page, `live-credit-${vp.width}x${vp.height}.jpg`);
         // The credit grows a line with the terrain on; the overlays follow.
         await toggleOverlay(page, 'dhm-terrain');
-        await page.waitForTimeout(300);
         await assertLiveCredits(page, CREDIT, ['dhm-terrain'], 'terrain on');
         await shot(page, `live-credit-${vp.width}x${vp.height}-terrain.jpg`);
         await toggleOverlay(page, 'dhm-terrain');
-        await page.waitForTimeout(300);
         await assertLiveCredits(page, CREDIT, [], 'terrain off again');
         assert(rec.errors.length === 0, 'console errors: ' + rec.errors.join(' | '));
       } finally { await ctx.close(); }

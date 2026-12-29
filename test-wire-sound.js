@@ -54,7 +54,9 @@ assert.equal(S.GAP_MS, 30000);
 assert.ok(S.TONES.big < S.TONES.normal, 'big news has the lower tone');
 
 const line = (id, big = false) => ({ id, big });
-const live = (now, extra = {}) => ({ now, on: true, live: true, paused: false, hidden: false, isNew, ...extra });
+// asOf is the answer's server time (#1863): the running hour is 06:00.
+const ASOF = Date.UTC(2026, 0, 2, 6, 30);
+const live = (now, extra = {}) => ({ now, on: true, live: true, paused: false, hidden: false, asOf: ASOF, isNew, ...extra });
 
 // decide(): the first snapshot is old lines, even when "live".
 let r = S.decide(S.initialState(), [line('a'), line('b', true)], live(0));
@@ -262,6 +264,52 @@ for (const kind of ['role', 'new', 'back']) {
   assert.equal(s.tone, 'big', 'a new LIFTED opening after the walk played no tone');
 }
 
+// #1863: a LIFTED line of the running hour plays, although a line from
+// later in that hour is already shown; the same line once the next hour has
+// begun does not. The tone uses the page's rule with the answer's time.
+{
+  const at0510 = new Date(Date.UTC(2026, 0, 2, 5, 10)).toISOString();
+  const shown = [timed('a', 3), { id: 'b', kind: 'new', big: false, at: at0510 }];
+  const first = S.decide(S.initialState(), shown, live(0, { asOf: Date.UTC(2026, 0, 2, 5, 20) })).state;
+  const lines = [...shown, timed('lift', 5, 'lifted', true)];
+  assert.equal(S.decide(first, lines, live(60000, { asOf: Date.UTC(2026, 0, 2, 5, 21) })).tone, 'big', 'a LIFTED line of the running hour played no tone');
+  assert.equal(S.decide(first, lines, live(60000, { asOf: Date.UTC(2026, 0, 2, 6, 1) })).tone, null, 'a LIFTED line before the running hour played a tone');
+  // The page and the tone agree on the same answer.
+  assert.deepEqual(require('./public/wire.js').arrivals(shown, lines, false, Date.UTC(2026, 0, 2, 5, 21)).map(l => l.id), ['lift']);
+}
+
+// #1863: page and tone share one baseline: the lines shown and the lines
+// held while the reader is scrolled up (or paused), which together are the
+// last answer the tone heard. A LIFTED line older than a held line, before
+// the running hour, is old for both: no tone and no count. One newer than
+// every line is new for both.
+{
+  const W = require('./public/wire.js');
+  const shown = [timed('a', 3)];
+  const held = timed('h', 5);
+  const first = S.decide(S.initialState(), shown, live(0)).state;
+  const second = S.decide(first, [...shown, held], live(60000));
+  assert.equal(second.tone, 'normal', 'the held line played no tone');
+  const older = [...shown, timed('lift', 4, 'lifted', true), held];
+  assert.equal(S.decide(second.state, older, live(120000)).tone, null, 'a LIFTED line older than the held line played a tone');
+  assert.deepEqual(W.splitSnapshot(shown, older, true, false, ASOF, [held]),
+    { visible: [shown[0], older[1]], waiting: [held] }, 'a LIFTED line older than a held line was counted as new');
+  const newer = [...shown, held, { id: 'lift', kind: 'lifted', big: true, at: new Date(Date.UTC(2026, 0, 2, 5, 30)).toISOString() }];
+  assert.equal(S.decide(second.state, newer, live(120000)).tone, 'big', 'a LIFTED line newer than every line played no tone');
+  assert.deepEqual(W.splitSnapshot(shown, newer, true, false, ASOF, [held]).waiting.map(l => l.id), ['h', 'lift']);
+}
+
+// The player hands the page's walk flag and the answer's time to the rule.
+{
+  let clock = 0;
+  const p = S.createPlayer({ clock: () => clock, engine: { unlock() {}, playTone() {} }, isNew });
+  p.setOn(true);
+  const shown = [timed('a', 3), timed('b', 5)];
+  p.hear(shown, { live: false, asOf: ASOF });
+  clock = 60000;
+  assert.equal(p.hear([timed('old', 4, 'lifted', true), ...shown], { live: true, asOf: ASOF }), null, 'the player dropped asOf');
+}
+
 // The player hands the page's walk flag to the rule.
 {
   let clock = 0;
@@ -293,6 +341,26 @@ for (const kind of ['role', 'new', 'back']) {
   w.MeshAudio.unlock();
   assert.equal(made.length, 1);
   assert.equal(w.MeshAudio.getVolume(), 0.25, 'the first context ignored the volume set before it');
+}
+
+// #1863: the user guide names the tone control by its own label and says
+// what it does: off at every visit, a lower tone for big news, at most one
+// tone per gap, silent on first load and while paused or hidden.
+{
+  const w = load([], []);
+  w.document = { createElement: tag => ({ tag, children: [], append(...n) { this.children.push(...n); }, addEventListener() {} }) };
+  let control = null;
+  w.WireSound.mount({ appendChild(node) { control = node; } }, isNew);
+  const label = control && control.children.map(n => n.textContent).filter(Boolean).join(' ');
+  assert.equal(label, 'Tone for new lines');
+  const guide = fs.readFileSync(path.join(__dirname, 'docs/user-guide/getting-started.md'), 'utf8');
+  const wire = guide.slice(guide.indexOf('## MeshView Wire'), guide.indexOf('\n## ', guide.indexOf('## MeshView Wire') + 1)).replace(/\s+/g, ' ');
+  assert.ok(wire.includes('**' + label + '**'), 'the guide does not name the tone control');
+  for (const [re, what] of [[/off at every visit/i, 'off at every visit'], [/lower tone/i, 'the lower tone for big news'],
+    [new RegExp('one tone every ' + S.GAP_MS / 1000 + ' seconds'), 'the gap between tones'], [/first load/i, 'silent on first load'],
+    [/paused/i, 'silent while paused'], [/hidden/i, 'silent while hidden']]) {
+    assert.match(wire.slice(wire.indexOf('**' + label + '**')), re, 'the guide does not say ' + what);
+  }
 }
 
 console.log('MeshView Wire sound unit tests passed');

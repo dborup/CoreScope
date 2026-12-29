@@ -48,6 +48,9 @@ const STALE = {
   // only the old card contents are stale here.
   'docs/user-guide/getting-started.md': [
     [/SNR, hops/i, 'the My Mesh card shows All traffic · 24 h, Direct observers and Direct SNR; hops are only in Full health'],
+    // #1863: /api/stats packetsLastHour counts observations, one per
+    // observer that heard a packet; the Wire status line says receptions.
+    [/packets heard in the last hour/i, 'the MeshView Wire status line counts receptions, not packets (wire.js pulseText)'],
   ],
   // #1275: a site is drawn as a mast symbol (masts-layer.js GLYPH), with a
   // row in the Node Types legend (map.js renderMastsLegend). The guide

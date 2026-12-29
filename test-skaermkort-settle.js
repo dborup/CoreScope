@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { trackMapTraffic, waitForTileMapReady } = require('./tests/e2e-skaermkort-settle');
+const { trackMapTraffic, waitForTileMapReady, keepFixedWaits } = require('./tests/e2e-skaermkort-settle');
 
 // Model the Playwright page and its monotonic clock. The real helper and its
 // real browser predicate run unchanged; scheduled events simulate delayed
@@ -151,5 +151,28 @@ function fixture() {
     await f.wait(); assert.equal(f.now(), 550);
     console.log('PASS cancelled request is terminal activity, not an eternal wait');
   }
-  console.log('14 passed, 0 failed');
+  // PR #1870 review: a step that checks that something was NOT requested
+  // keeps the fixed wait it had as a floor, counted from the call.
+  {
+    const f = fixture(); keepFixedWaits(f.page);
+    await f.wait({ floorMs: 900 }); assert.equal(f.now(), 900);
+    console.log('PASS a kept fixed wait lasts its floor after the map is ready');
+  }
+  {
+    const f = fixture(); keepFixedWaits(f.page);
+    f.at(300, () => { f.tile.src = 'https://stub.test/late'; });
+    await f.wait({ floorMs: 200 }); assert.equal(f.now(), 650);
+    console.log('PASS a floor shorter than the readiness adds nothing');
+  }
+  {
+    const f = fixture();
+    await f.wait({ floorMs: 900 }); assert.equal(f.now(), 350);
+    console.log('PASS the floor applies only to a page that keeps its fixed waits');
+  }
+  {
+    const f = fixture(); keepFixedWaits(f.page);
+    await f.wait({ floorMs: 100 }); await f.wait({ floorMs: 900 }); assert.equal(f.now(), 1250);
+    console.log('PASS the floor counts from its own call');
+  }
+  console.log('18 passed, 0 failed');
 })().catch(err => { console.error(err); process.exitCode = 1; });

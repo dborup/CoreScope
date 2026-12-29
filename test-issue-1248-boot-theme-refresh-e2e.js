@@ -31,7 +31,9 @@
  *     node closes its health card, also for a node claimed from that card;
  *     open checklist answers follow their question, not their place.
  *   - Analytics Prefix Tool: a typed and checked prefix survives a refresh,
- *     and the result stays the one for the checked text.
+ *     and the result stays the one for the checked text. The prefix length
+ *     chosen under Generate and a generated prefix shown survive a redraw
+ *     too (#1863), at 375x560 (touch) and 1280x800.
  *   - Live: the open node pane re-renders without a "Loading…" flash and
  *     its scroll never moves, sampled at every swap; a slow response for a
  *     node opened earlier does not draw over the node opened after it.
@@ -557,6 +559,49 @@ async function tap(page, vp, selector) {
       assert(s.result === shown, 'the result changed to: ' + s.result);
     } finally { await ctx.close(); }
   });
+
+  // #1863: the prefix length chosen under Generate, and a generated prefix
+  // shown, survive a redraw. Before, the choice went back to 2 bytes and
+  // Generate answered for 2 bytes.
+  for (const vp of VIEWPORTS) {
+    await step(`Analytics Prefix Tool ${vp.name}: the chosen length and a shown prefix survive a redraw`, async () => {
+      const { ctx, page } = await newPage(browser, vp);
+      const state = () => page.evaluate(() => {
+        const res = document.getElementById('ptGenResult');
+        return {
+          size: document.querySelector('input[name="ptGenSize"]:checked')?.value,
+          prefix: res?.querySelector('code')?.textContent || '',
+          redrawn: !!res && res !== window.__ptGen1863,
+        };
+      });
+      const mark = () => page.evaluate(() => { window.__ptGen1863 = document.getElementById('ptGenResult'); });
+      try {
+        await page.goto(BASE + '/#/analytics?tab=prefix-tool', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('#ptGenBtn');
+        assert(!(await bootRefreshed(page)), 'the boot refresh came before the choice');
+        await tap(page, vp, 'input[name="ptGenSize"][value="1"]');
+        await mark();
+        await waitForBootRefresh(page);
+        await settled(page, () => document.getElementById('ptGenResult') !== window.__ptGen1863);
+        let s = await state();
+        assert(s.redrawn, 'the tool was not drawn again; the step proves nothing');
+        assert(s.size === '1', 'the chosen length went back to ' + s.size + ' bytes');
+        await tap(page, vp, '#ptGenBtn');
+        await page.waitForSelector('#ptGenResult code');
+        s = await state();
+        assert(/^[0-9A-F]{2}$/.test(s.prefix), 'Generate answered ' + JSON.stringify(s.prefix) + ' after the redraw, want 1 byte');
+        const shown = s.prefix;
+        // A later redraw (a customizer change) keeps the prefix shown.
+        await mark();
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+        await settled(page, () => document.getElementById('ptGenResult') !== window.__ptGen1863 && !!document.querySelector('#ptGenResult code'));
+        s = await state();
+        assert(s.redrawn, 'the second redraw did not happen');
+        assert(s.size === '1', 'the second redraw lost the length: ' + s.size);
+        assert(s.prefix === shown, 'the shown prefix changed from ' + shown + ' to ' + JSON.stringify(s.prefix));
+      } finally { await ctx.close(); }
+    });
+  }
 
   await step('Live: the open node pane re-renders without a Loading flash and keeps its scroll', async () => {
     const { ctx, page } = await newPage(browser, { viewport: { width: 1280, height: 500 } });

@@ -363,7 +363,9 @@
       return {
         date: x.date, msg: share(x.listed, x.all), msgText: pctText(x.listed, x.all) + ' (' + fmtNum(x.listed) + ' of ' + fmtNum(x.all) + ')',
         air: hasAir ? share(x.listedRelayAirtimeMs, x.allRelayAirtimeMs) : null,
-        airText: hasAir ? pctText(x.listedRelayAirtimeMs, x.allRelayAirtimeMs) + ' (' + airtimeText(x.listedRelayAirtimeMs) + ' of ' + airtimeText(x.allRelayAirtimeMs) + ')' : '',
+        // listed messages but no repeater in any path: not known, never "0 s"
+        airText: hasAir && x.listed > 0 && x.listedRelayAirtimeMs === 0 ? '— (no repeater identified for the senders listed)'
+          : hasAir ? pctText(x.listedRelayAirtimeMs, x.allRelayAirtimeMs) + ' (' + airtimeText(x.listedRelayAirtimeMs) + ' of ' + airtimeText(x.allRelayAirtimeMs) + ')' : '',
       };
     });
   }

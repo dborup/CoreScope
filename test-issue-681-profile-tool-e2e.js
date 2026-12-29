@@ -273,13 +273,28 @@ const OBS_ONLY = {
   // The committed fixture's nodes are in the Bay Area; the stubbed profile
 // answers for any pair, so the viewport only has to put markers on screen.
 const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
-  async function gotoMap(page, extra, view) {
+  // settle false: no fixed wait at the end, for a step that waits for the
+  // drawn profile itself (#1857).
+  async function gotoMap(page, extra, view, settle = true) {
     const v = view || VIEW;
     const qs = `lat=${v.lat}&lon=${v.lon}&zoom=${v.zoom}` + (extra ? '&' + extra : '');
     await page.goto(`${BASE}/#/map?${qs}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 15000 });
-    await page.waitForTimeout(900);
+    if (settle) await page.waitForTimeout(900);
+  }
+
+  // #1857: the profile is drawn, instead of a fixed wait. The panel is open
+  // and the verdict chip has left "pending": render() writes the whole panel
+  // in one go, and this suite configures no heritage lookup after it.
+  // Returns either way: the assertions after it decide.
+  async function profileDrawn(page) {
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('[data-testid="tp-panel"]');
+      const chip = document.querySelector('[data-testid="tp-verdict"]');
+      const st = chip && chip.getAttribute('data-state');
+      return !!(panel && panel.classList.contains('is-open') && st && st !== 'pending');
+    }, null, { timeout: 15000 }).catch(() => {});
   }
 
   const TOGGLE = '[data-testid="map-profile-toggle"]';
@@ -591,7 +606,7 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
     await step('the credit counter still counts a linked footer (#772 F5)', async () => {
       await page.click(TOGGLE);
       await clickMarkers(page, 2);
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       const st = await panelState(page);
       assert(st.open, 'panel did not open');
       assert(st.credit, 'no CC BY 4.0 credit in the panel');
@@ -715,7 +730,7 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
     await step('partial coverage draws a gap and refuses a verdict', async () => {
       await page.click(TOGGLE);
       await clickMarkers(page, 2);
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       const st = await panelState(page);
       assert(st.chip === 'No verdict', 'chip = ' + st.chip);
       assert(st.chipState === 'unknown', 'chip state = ' + st.chipState);
@@ -748,7 +763,7 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
     await step('a path outside Denmark renders the empty state, with no console errors', async () => {
       await page.click(TOGGLE);
       await clickMarkers(page, 2);
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       const st = await panelState(page);
       assert(st.open, 'panel did not open');
       assert(st.chip === 'No verdict', 'chip = ' + st.chip);
@@ -770,9 +785,9 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
   // ── 12. #729: the surface (buildings/trees) verdict chip ──────────────────
   {
     const { ctx, page, rec } = await newCtx({ scenario: 'dokk1' });
-    await gotoMap(page, PAIR_LINK);
+    await gotoMap(page, PAIR_LINK, null, false);
     await step('the Dokk1 case shows "Terrain: Clear" beside "Buildings/trees: Blocked"', async () => {
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       const st = await panelState(page);
       assert(st.open, 'panel did not open');
       assert(st.chip === 'Terrain: Clear', 'main chip = ' + st.chip);
@@ -853,10 +868,10 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
   // ── 12b. #745: the antenna below the surface at an endpoint ─────────────
   for (const [scenario, words] of [['below-a', 'A'], ['below-b', 'B'], ['below-both', 'A and B']]) {
     const { ctx, page, rec } = await newCtx({ scenario });
-    await gotoMap(page, PAIR_LINK);
+    await gotoMap(page, PAIR_LINK, null, false);
     const label = 'Buildings/trees: antenna below the surface at ' + words + ' — check the antenna height';
     await step('antenna below the surface at ' + words + ': the chip says so, in the warn tone', async () => {
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       const st = await panelState(page);
       assert(st.open, 'panel did not open');
       assert(st.chip === 'Terrain: Clear', 'main chip = ' + st.chip);
@@ -889,9 +904,9 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
   // A partial profile has no surface verdict either (#689 N1).
   {
     const { ctx, page, rec } = await newCtx({ scenario: 'partial' });
-    await gotoMap(page, PAIR_LINK);
+    await gotoMap(page, PAIR_LINK, null, false);
     await step('partial coverage shows no surface chip, and never a clear one', async () => {
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       const st = await panelState(page);
       assert(st.chip === 'No verdict', 'main chip = ' + st.chip);
       assert(st.surfaceChip, 'the surface chip was never built');
@@ -912,9 +927,9 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
   // extra chip and the extra line as well (#678, #729).
   {
     const { ctx, page, rec } = await newCtx({ scenario: 'dokk1', viewport: { width: 740, height: 360 }, touch: true });
-    await gotoMap(page, PAIR_LINK);
+    await gotoMap(page, PAIR_LINK, null, false);
     await step('740x360 landscape still fits with both chips and the note', async () => {
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       const st = await panelState(page);
       assert(st.open, 'panel did not open');
       assert(st.surfaceChip.shown, 'the surface chip is not shown at 740x360');
@@ -1046,9 +1061,9 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
     // The Dokk1 profile, so #729's second chip and its line are on screen
     // and get measured like every other label.
     const { ctx, page } = await newCtx({ theme: theme, scenario: 'dokk1' });
-    await gotoMap(page, PAIR_LINK);
+    await gotoMap(page, PAIR_LINK, null, false);
     await step('every panel label clears WCAG AA 4.5:1 in ' + theme, async () => {
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       assert((await panelState(page)).open, 'panel did not open');
       const rows = await page.evaluate((targets) => {
         const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
@@ -1103,9 +1118,9 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
   // ── 11c. the chart's text is legible on a phone (review F7) ───────────────
   {
     const { ctx, page, rec } = await newCtx({ viewport: { width: 360, height: 740 }, touch: true });
-    await gotoMap(page, PAIR_LINK);
+    await gotoMap(page, PAIR_LINK, null, false);
     await step('360px portrait: the chart labels and the CC BY 4.0 credit are legible', async () => {
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       assert((await panelState(page)).open, 'panel did not open');
       const report = await page.evaluate(() => {
         const panel = document.querySelector('[data-testid="tp-panel"]');
@@ -1176,9 +1191,9 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
   ];
   for (const vp of SMALL) {
     const { ctx, page, rec } = await newCtx({ viewport: vp.viewport, touch: true });
-    await gotoMap(page, PAIR_LINK);
+    await gotoMap(page, PAIR_LINK, null, false);
     await step(vp.name + ': every control is reachable and at least 48px', async () => {
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       assert((await panelState(page)).open, 'panel did not open');
       const report = await page.evaluate(() => {
         const panel = document.querySelector('[data-testid="tp-panel"]');
@@ -1233,10 +1248,10 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
     'aria-valid-attr-value', 'region', 'button-name', 'link-name', 'duplicate-id'];
   for (const theme of ['light', 'dark']) {
     const { ctx, page } = await newCtx({ theme: theme });
-    await gotoMap(page, PAIR_LINK);
+    await gotoMap(page, PAIR_LINK, null, false);
     await step('axe is clean on the panel in ' + theme, async () => {
       const { AxeBuilder } = require('@axe-core/playwright');
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       assert((await panelState(page)).open, 'panel did not open');
       const res = await new AxeBuilder({ page }).include(PANEL).withRules(AXE_RULES).analyze();
       const v = res.violations.map(x => x.id + ' x' + x.nodes.length);
@@ -1248,10 +1263,10 @@ const VIEW = { lat: 37.62, lon: -122.1, zoom: 10 };
   // #729: axe over the panel carrying both chips and the explanatory line.
   for (const theme of ['light', 'dark']) {
     const { ctx, page } = await newCtx({ theme: theme, scenario: 'dokk1' });
-    await gotoMap(page, PAIR_LINK);
+    await gotoMap(page, PAIR_LINK, null, false);
     await step('axe is clean on the surface chip in ' + theme, async () => {
       const { AxeBuilder } = require('@axe-core/playwright');
-      await page.waitForTimeout(900);
+      await profileDrawn(page);
       const st = await panelState(page);
       assert(st.open, 'panel did not open');
       assert(st.surfaceChip.shown, 'axe ran without the surface chip on screen');
