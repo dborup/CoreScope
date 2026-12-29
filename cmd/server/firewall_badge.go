@@ -32,11 +32,16 @@ package main
 //     least minEdge transmissions (R heard B); every flood observation
 //     counts here, adverts too. A hidden or blacklisted B is nobody's
 //     neighbour (hides), so its floods never count as offers.
-//   - offered: in a transmission R was not seen with at all, the lowest
-//     position+1 of a neighbour B that passed it on. A copy R had already
-//     seen proves nothing (wasSeen comes first), and offers count only in
-//     hours R was seen passing on anything (that hour or the one before or
-//     after), so a repeater that was off is not read as a filter.
+//   - offered: in a transmission R was not seen with at all (in no flood
+//     observation of it, whatever the class: #1925 F2), the lowest
+//     position+1 of a neighbour B that passed it on, when R could still
+//     have added itself after B (fwRoom: the firmware's 64-byte path,
+//     #1925 F3). A copy R had already seen proves nothing (wasSeen comes
+//     first), and offers count only in hours R was seen passing on
+//     anything: that clock hour, the one before or the one after, so
+//     "active" means heard within about an hour either side (#1925 F6: a
+//     repeater off for a shorter while, or a link that fell out, is not
+//     told apart from a filter).
 //   - possible: an ambiguous hop (a prefix two or more keys hold) that
 //     could be R counts against R, never for it.
 //
@@ -56,30 +61,52 @@ package main
 //
 //   - "only up to hop N" (N <= MaxHop): no possible unscoped forward at N
 //     or later, at least MinOffered unscoped offers at N or later, at least
-//     MinNear unscoped floods passed on, at least MinScopedFar scoped floods
-//     passed on from N or later (an edge repeater or a general flood.max
-//     cuts those too), and expect >= MinExpect over positions N and later;
+//     MinNear unscoped floods passed on or (the gap, #1925: one near flood
+//     no longer takes the badge away) at least MinScoped scoped floods
+//     passed on, at least MinScopedFar scoped floods passed on from N or
+//     later (an edge repeater cuts those too), and expect >= MinExpect over
+//     positions N and later;
 //   - "no unscoped flood seen": none passed on and none possible, at least
 //     MinOffered unscoped offers, at least MinScoped scoped floods passed
 //     on, and expect >= MinExpect over every position.
 //
+// Get and keep (#1925): a holder of the pass before, with the same variant
+// and hop, keeps the badge while expect >= MinExpectKeep (8; as the hub
+// badge keeps its own), so a repeater near the limit does not come and go
+// from hour to hour. Only expect has a keep limit: hiding, an ambiguous hop
+// or a new far flood ends it at once, and the first pass after a restart
+// asks MinExpect. A limit on expect counts as reached within 1e-9
+// (atLeast), the rounding of offers split between neighbours (#1925 F7).
+// With fewer than 24 hours of the window held (the store's coverage) no
+// repeater holds it; the badge says those hours (#1925 F4). The snapshot
+// is replaced once an hour, so a neighbour hidden since the last pass can
+// still count for up to an hour (#1925 F5).
+//
 // expect (fwExpect; PR #1897 reviews F1 and N1) is how many of the
 // unscoped offers would be expected among its forwards if it treated them
-// as it treats scoped floods, judged per neighbour. For each neighbour B
-// that supplied unscoped offers (an offer several neighbours passed on is
-// split evenly between them): B's part times the share of B's own scoped
-// floods from as far (B's position + 1 >= N) that it was seen taking from
-// B (named right after B), out of all of them (under the offers' rules).
-// One it was seen with from another neighbour only counts as not taken
-// (second delta review F1): a repeater drops the second copy, so its path
-// cannot tell whether it heard B too. Left out, B's share would read near
-// 100 % for a repeater behind a firewall that carries B's scoped floods.
-// So the share is a lower bound. A neighbour with fewer than MinScopedFar
-// such scoped floods adds nothing: too few to judge. So
-// a weakly heard neighbour, few downstream observers or a general
-// flood.max all keep expect low, and a strong neighbour that is itself a
-// firewall (it passes on no far unscoped flood) cannot lend its share to
-// the offers of a weak one.
+// as it treats scoped floods, judged per neighbour and per depth. For each
+// neighbour B that supplied unscoped offers (an offer several neighbours
+// passed on is split evenly between them), at each depth d (B's position
+// + 1, at N or later): B's part of the offers at d times the share of B's
+// own scoped floods at depth d or deeper that it was seen taking from B
+// (named right after B), out of all of them (under the offers' rules,
+// room after B included). Only as deep or deeper (#1925 F1): a hop limit
+// that let those through would have let the offer through too, so a
+// general flood.max that stops both classes alike never earns the badge.
+// One it was seen with after B from another neighbour only counts as not
+// taken (second delta review F1): a repeater drops the second copy, so its
+// path cannot tell whether it heard B too. Left out, B's share would read
+// near 100 % for a repeater behind a firewall that carries B's scoped
+// floods. One where it stands before B (or level with B) counts as
+// neither (#1925 N1): it passed it on to B, or got it first elsewhere, and
+// that says nothing about whether it hears B. A transmission that also has
+// unscoped observations is no proof of a scoped flood taken (#1925 F2).
+// So the share is a lower bound. Fewer than MinScopedFar such scoped
+// floods from that deep: the offer adds nothing, too few to judge. So a
+// weakly heard neighbour, few downstream observers or a general flood.max
+// all keep expect low, and a strong neighbour that is itself a firewall
+// (it passes on no far unscoped flood) cannot lend its share to the offers
+// of a weak one.
 //
 // Load: the pass runs in the background once per firewallInterval (one
 // hour), never on a request. copyFirewallTxs holds the store's read lock
@@ -87,12 +114,14 @@ package main
 // traffic walk does: an observation never changes once stored, and ingest
 // appends past the copied length); the walks over the observations run
 // outside every lock: O(observations × hops), three passes (the third,
-// with every N known, for expect), no allocation per observation
-// (TestFirewallPassBound1817). The previous snapshot is served until the
-// next one is published. Memory: per node a few words, per repeater it
-// ever counts nine short histograms, per neighbour edge four scalars and
-// per supplying neighbour one entry, all dropped after the pass; the
-// snapshot keeps only the holders.
+// with every N known, for expect; per event a walk of the edge's few depth
+// cells), no allocation per observation (TestFirewallPassBound1817). The
+// previous snapshot is served until the next one is published. Memory:
+// per node a few words, per repeater it ever counts nine short histograms,
+// per neighbour edge four scalars, per edge into a repeater with far
+// unscoped offers one cell per depth it saw (fwCells: at most 32 each, at
+// most fwMaxCells in all) and per supplying neighbour one entry, all
+// dropped after the pass; the snapshot keeps only the holders.
 //
 // Config: nodeBadges.firewall.* (FirewallBadgeConfig), on by default; later
 // in the customizer (AGENTS.md rule 8).
@@ -136,31 +165,36 @@ var firewallForwarded = [16]bool{0: true, 1: true, 2: true, 3: true, 5: true, 6:
 // FirewallBadgeConfig is config.json's nodeBadges.firewall block. Missing
 // values (or ones out of range) keep the defaults of defaultFirewallRules.
 type FirewallBadgeConfig struct {
-	Enabled      *bool `json:"enabled,omitempty"`
-	MaxHop       *int  `json:"maxHop,omitempty"`
-	MinOffered   *int  `json:"minOffered,omitempty"`
-	MinExpect    *int  `json:"minExpect,omitempty"`
-	MinNear      *int  `json:"minNear,omitempty"`
-	MinScopedFar *int  `json:"minScopedFar,omitempty"`
-	MinScoped    *int  `json:"minScoped,omitempty"`
-	MinEdge      *int  `json:"minEdge,omitempty"`
-	Days         *int  `json:"days,omitempty"`
+	Enabled    *bool `json:"enabled,omitempty"`
+	MaxHop     *int  `json:"maxHop,omitempty"`
+	MinOffered *int  `json:"minOffered,omitempty"`
+	MinExpect  *int  `json:"minExpect,omitempty"`
+	// MinExpectKeep is the holder's lower limit (#1925); at most MinExpect.
+	MinExpectKeep *int `json:"minExpectKeep,omitempty"`
+	MinNear       *int `json:"minNear,omitempty"`
+	MinScopedFar  *int `json:"minScopedFar,omitempty"`
+	MinScoped     *int `json:"minScoped,omitempty"`
+	MinEdge       *int `json:"minEdge,omitempty"`
+	Days          *int `json:"days,omitempty"`
 }
 
 // firewallRules are the limits a pass and its verdicts use.
 type firewallRules struct {
-	MaxHop       int // N at most
-	MinOffered   int // K: unscoped offers (both variants)
-	MinExpect    int // far unscoped forwards observers would have seen (fwExpect; both variants)
-	MinNear      int // M: unscoped floods passed on below N
-	MinScopedFar int // scoped floods passed on at N or later; also per supplying neighbour, to judge its share
-	MinScoped    int // "no unscoped flood": scoped floods passed on
-	MinEdge      int // transmissions that make B a neighbour of R
-	Days         int // the window
+	MaxHop     int // N at most
+	MinOffered int // K: unscoped offers (both variants)
+	MinExpect  int // far unscoped forwards observers would have seen (fwExpect; both variants)
+	// MinExpectKeep: expect a holder of the pass before keeps the badge
+	// down to (#1925, like the hub badge's keep limits); at most MinExpect.
+	MinExpectKeep int
+	MinNear       int // M: unscoped floods passed on below N
+	MinScopedFar  int // scoped floods passed on at N or later; also per supplying neighbour, to judge its share
+	MinScoped     int // "no unscoped flood": scoped floods passed on
+	MinEdge       int // transmissions that make B a neighbour of R
+	Days          int // the window
 }
 
 func defaultFirewallRules() firewallRules {
-	return firewallRules{MaxHop: 4, MinOffered: 10, MinExpect: 10, MinNear: 30, MinScopedFar: 5, MinScoped: 30, MinEdge: 3, Days: 7}
+	return firewallRules{MaxHop: 4, MinOffered: 10, MinExpect: 10, MinExpectKeep: 8, MinNear: 30, MinScopedFar: 5, MinScoped: 30, MinEdge: 3, Days: 7}
 }
 
 // FirewallRules is the pass's limits and whether it runs: on unless
@@ -182,6 +216,8 @@ func (c *Config) FirewallRules() (firewallRules, bool) {
 	set(&r.MaxHop, f.MaxHop, 1, fwMaxPos-1)
 	set(&r.MinOffered, f.MinOffered, 1, 1<<30)
 	set(&r.MinExpect, f.MinExpect, 1, 1<<30)
+	set(&r.MinExpectKeep, f.MinExpectKeep, 1, 1<<30)
+	r.MinExpectKeep = min(r.MinExpectKeep, r.MinExpect)
 	set(&r.MinNear, f.MinNear, 1, 1<<30)
 	set(&r.MinScopedFar, f.MinScopedFar, 1, 1<<30)
 	set(&r.MinScoped, f.MinScoped, 1, 1<<30)
@@ -322,6 +358,7 @@ func (h *fwHist) maxPos() int {
 type fwStats struct {
 	fwdUMin, fwdUMax, fwdSMax, offU, offS, offUAmb, ambUMax, ambSMax fwHist
 	inactive                                                         int
+	hidden                                                           bool // the badges' hidden rule: no holder
 	// suppliers: the neighbours behind its unscoped offers from far on
 	// (walk 3), most offers first.
 	suppliers []fwSupplier
@@ -338,8 +375,8 @@ func (s *fwStats) far() int {
 type firewallStats struct {
 	byPK map[string]*fwStats
 	// passes and paths count the walks and the paths they read, for the
-	// bound test.
-	passes, paths int
+	// bound test; saturated the edges that ran out of depth cells.
+	passes, paths, saturated int
 }
 
 // firewallInput is what a pass reads; nothing else.
@@ -368,6 +405,7 @@ type fwObsReader struct {
 	in    *firewallInput
 	relay []bool // can be named: relays, no listener-only observer
 	hops  []fwHop
+	hs    uint8 // the path's hash size in bytes (its widest hop)
 }
 
 // read names the hops of o; ok false when o is not a flood observation of
@@ -384,7 +422,7 @@ func (rd *fwObsReader) read(tx *firewallTx, o *StoreObs) (route int, at time.Tim
 	if !ok || at.Before(rd.in.from) || at.After(rd.in.now) {
 		return 0, at, false
 	}
-	rd.hops = rd.hops[:0]
+	rd.hops, rd.hs = rd.hops[:0], 0
 	it := newPropHopIter(o.PathJSON)
 	for {
 		h, more := it.next()
@@ -392,6 +430,7 @@ func (rd *fwObsReader) read(tx *firewallTx, o *StoreObs) (route int, at time.Tim
 			break
 		}
 		rd.hops = append(rd.hops, rd.name(h))
+		rd.hs = max(rd.hs, uint8(min(len(h)/2, 255)))
 	}
 	return route, at, !it.bad && len(rd.hops) > 0
 }
@@ -425,8 +464,35 @@ func (rd *fwObsReader) name(tok string) fwHop {
 type fwGroup struct {
 	stamp   int32 // the transmission's stamp while in use
 	hour    int64
+	hs      uint8   // hash size (fwObsReader.hs), the widest of its observations
 	touched []int32 // named nodes, in first-seen order
 	amb     []fwAmb
+}
+
+// fwMaxPath is the firmware's MAX_PATH_SIZE (MeshCore.h): a path holds at
+// most 64 bytes of hashes.
+const fwMaxPath = 64
+
+// fwRoom reports whether a repeater could still add itself to the path
+// after a neighbour at position pos (#1925 F3): that copy has pos+1 hashes
+// of hs bytes, and Mesh::routeRecvPacket forwards a flood only while
+// (n+1) × hash size <= MAX_PATH_SIZE. A copy with no room is no offer and
+// no scoped flood of that neighbour's to judge it by.
+func fwRoom(pos, hs uint8) bool {
+	return (int(pos)+2)*int(hs) <= fwMaxPath
+}
+
+// fwInTx marks, per transmission, every node named in any of its flood
+// observations, whatever the class (#1925 F2): a repeater seen with a
+// transmission in one class was never offered it in the other.
+type fwInTx []int32
+
+func (t fwInTx) mark(rd *fwObsReader, stamp int32) {
+	for _, hp := range rd.hops {
+		if hp.id >= 0 {
+			t[hp.id] = stamp
+		}
+	}
 }
 
 type fwAmb struct {
@@ -538,6 +604,8 @@ func buildFirewallStats(in firewallInput) *firewallStats {
 		fwdMin     [2][]uint8
 		fwdMax     [2][]uint8
 		groups     [2]fwGroup
+		inTx       = make(fwInTx, nn)
+		offDeep    = make([]uint8, len(edges)) // per edge: its deepest unscoped offer, 0 none
 		offStamp   = make([]int32, nn)
 		offPos     = make([]uint8, nn)
 		ambStamp   = make([]int32, nn)
@@ -567,14 +635,16 @@ func buildFirewallStats(in firewallInput) *firewallStats {
 				continue
 			}
 			st.paths++
+			inTx.mark(rd, stamp)
 			c := fwClass(route, tx.code)
 			if c < 0 {
 				continue // neither class
 			}
 			g := &groups[c]
 			if g.stamp != stamp {
-				g.stamp, g.hour, g.touched, g.amb = stamp, at.Unix()/3600, g.touched[:0], g.amb[:0]
+				g.stamp, g.hour, g.hs, g.touched, g.amb = stamp, at.Unix()/3600, 0, g.touched[:0], g.amb[:0]
 			}
+			g.hs = max(g.hs, rd.hs)
 			for i, hp := range rd.hops {
 				pos := uint8(min(i, fwMaxPos))
 				switch {
@@ -611,11 +681,17 @@ func buildFirewallStats(in firewallInput) *firewallStats {
 			gs := stamp*2 + int32(c) // distinct per group: offer and ambiguity stamps
 			offTouched, ambTouched = offTouched[:0], ambTouched[:0]
 			for _, b := range g.touched {
+				if !fwRoom(fwdMin[c][b], g.hs) {
+					continue
+				}
 				o := uint8(min(int(fwdMin[c][b])+1, fwMaxPos))
 				for _, x := range out[b] {
 					r := x.r
-					if fwdStamp[c][r] == stamp || !cand[r] {
+					if inTx[r] == stamp || !cand[r] {
 						continue
+					}
+					if c == 0 {
+						offDeep[x.e] = max(offDeep[x.e], o)
 					}
 					if offStamp[r] != gs {
 						offStamp[r], offPos[r] = gs, o
@@ -674,9 +750,10 @@ func buildFirewallStats(in firewallInput) *firewallStats {
 			}
 		}
 	}
-	fwSupplierWalk(&in, rd, st, stats, fwSupplierIn{out: out, edgeOf: edgeOf, nEdges: len(edges), candPrefix: candPrefix, seen: seen, fromH: fromH})
+	fwSupplierWalk(&in, rd, st, stats, fwSupplierIn{out: out, edgeOf: edgeOf, nEdges: len(edges), offDeep: offDeep, candPrefix: candPrefix, seen: seen, fromH: fromH})
 	for i, s := range stats {
 		if s != nil {
+			s.hidden = quiet[i]
 			st.byPK[in.r.pks[i]] = s
 		}
 	}
@@ -711,13 +788,74 @@ type fwOut struct{ r, e int32 }
 // offers (an offer several neighbours passed on is split evenly between
 // them), and of its own scoped floods from that far the ones the repeater
 // was seen taking from it (named right after it) and the ones it was not:
-// seen with from another neighbour only, or not seen with at all (under
-// the offers' rules: no ambiguous hop that could be it, seen active in
-// that hour).
+// seen after it in the path from another neighbour only, or not seen with
+// at all (under the offers' rules: no ambiguous hop that could be it, seen
+// active in that hour). depths splits the three by depth (#1925 F1),
+// deepest first; nil is one depth, the totals.
 type fwSupplier struct {
 	pk          string
 	offered     float64
 	taken, left int32
+	depths      []fwDepth
+}
+
+// fwDepth is a supplier's counts at one depth: the position the repeater
+// would have had right after the neighbour (the neighbour's position + 1).
+type fwDepth struct {
+	offered     float64
+	taken, left int32
+	depth       uint8
+}
+
+// fwDepthCell is one fwDepth of an edge in fwCells: next is the edge's next
+// cell, shallower (-1: none).
+type fwDepthCell struct {
+	fwDepth
+	next int32
+}
+
+// fwMaxCells bounds the depth cells of one pass. The firmware's 64-byte
+// path keeps a depth at 31 or less (fwRoom), so an edge holds at most 32;
+// an edge that would need a cell past the bound is saturated and supplies
+// nothing (never a partial count).
+const fwMaxCells = 1 << 20
+
+// fwSaturated is the head of an edge that ran out of cells.
+const fwSaturated = -2
+
+// fwCells are the sparse counters of walk 3: per edge a list of the depths
+// it saw, deepest first, in one slab. Only an edge that made unscoped offers
+// to a repeater from its far on gets cells, and only at the depths it saw.
+type fwCells struct {
+	head  []int32 // per edge: the deepest cell, -1 none, fwSaturated
+	cells []fwDepthCell
+}
+
+// at is edge e's cell at depth d, made when missing; nil when the edge is
+// saturated. The pointer is good until the next call.
+func (c *fwCells) at(e int32, d uint8) *fwDepthCell {
+	prev, i := int32(-1), c.head[e]
+	if i == fwSaturated {
+		return nil
+	}
+	for i >= 0 && c.cells[i].depth > d {
+		prev, i = i, c.cells[i].next
+	}
+	if i >= 0 && c.cells[i].depth == d {
+		return &c.cells[i]
+	}
+	if len(c.cells) >= fwMaxCells {
+		c.head[e] = fwSaturated
+		return nil
+	}
+	n := int32(len(c.cells))
+	c.cells = append(c.cells, fwDepthCell{fwDepth: fwDepth{depth: d}, next: i})
+	if prev < 0 {
+		c.head[e] = n
+	} else {
+		c.cells[prev].next = n
+	}
+	return &c.cells[n]
 }
 
 // fwSupplierIn is what walk 3 reuses from walks 1 and 2.
@@ -725,6 +863,7 @@ type fwSupplierIn struct {
 	out        [][]fwOut
 	edgeOf     map[uint64]int32
 	nEdges     int
+	offDeep    []uint8 // per edge: the deepest unscoped offer walk 2 saw it make, 0 none
 	candPrefix map[uint64][]int32
 	seen       func(r int32, hour int64) bool
 	fromH      int64
@@ -732,8 +871,9 @@ type fwSupplierIn struct {
 
 // fwSupplierWalk is walk 3: with each repeater's far position known, it
 // fills fwStats.suppliers of every repeater with unscoped offers from
-// there. Per edge it keeps three scalars, no histogram; nothing runs when
-// no repeater has such offers. O(observations × hops), no allocation per
+// there. Per edge into such a repeater it keeps a cell per depth seen
+// (fwCells), no histogram; nothing runs when no repeater has such offers.
+// O(observations × hops × depths of an edge), no allocation per
 // observation.
 func fwSupplierWalk(in *firewallInput, rd *fwObsReader, st *firewallStats, stats []*fwStats, w fwSupplierIn) {
 	nn := len(in.r.nodes)
@@ -751,13 +891,16 @@ func fwSupplierWalk(in *firewallInput, rd *fwObsReader, st *firewallStats, stats
 	if !anyNeed {
 		return
 	}
-	offered := make([]float64, w.nEdges)
-	taken, left := make([]int32, w.nEdges), make([]int32, w.nEdges)
-	adj := make([]int32, w.nEdges) // group stamp: B -> R named in a path of it
+	cells := fwCells{head: make([]int32, w.nEdges)}
+	for e := range cells.head {
+		cells.head[e] = -1
+	}
+	adj := make([]int32, w.nEdges) // group stamp: B -> R named in a scoped path of it
 	var (
 		fwdStamp   [2][]int32
 		fwdMin     [2][]uint8
 		groups     [2]fwGroup
+		inTx       = make(fwInTx, nn)
 		offStamp   = make([]int32, nn)
 		offPos     = make([]uint8, nn)
 		offCnt     = make([]int32, nn)
@@ -785,14 +928,16 @@ func fwSupplierWalk(in *firewallInput, rd *fwObsReader, st *firewallStats, stats
 				continue
 			}
 			st.paths++
+			inTx.mark(rd, stamp)
 			c := fwClass(route, tx.code)
 			if c < 0 {
 				continue
 			}
 			g := &groups[c]
 			if g.stamp != stamp {
-				g.stamp, g.hour, g.touched, g.amb = stamp, at.Unix()/3600, g.touched[:0], g.amb[:0]
+				g.stamp, g.hour, g.hs, g.touched, g.amb = stamp, at.Unix()/3600, 0, g.touched[:0], g.amb[:0]
 			}
+			g.hs = max(g.hs, rd.hs)
 			gs := stamp*2 + int32(c)
 			prev := int32(-1)
 			for i, hp := range rd.hops {
@@ -805,7 +950,9 @@ func fwSupplierWalk(in *firewallInput, rd *fwObsReader, st *firewallStats, stats
 					} else if pos < fwdMin[c][hp.id] {
 						fwdMin[c][hp.id] = pos
 					}
-					if prev >= 0 && prev != hp.id && need[hp.id] {
+					// Scoped copies only: an unscoped copy of the same
+					// transmission must not hide the scoped one (F2).
+					if c == 1 && prev >= 0 && prev != hp.id && need[hp.id] {
 						if e, ok := w.edgeOf[uint64(uint32(prev))<<32|uint64(uint32(hp.id))]; ok {
 							adj[e] = gs
 						}
@@ -837,32 +984,21 @@ func fwSupplierWalk(in *firewallInput, rd *fwObsReader, st *firewallStats, stats
 			}
 			hour := g.hour - w.fromH
 			if c == 1 {
-				for _, b := range g.touched {
-					o := uint8(min(int(fwdMin[c][b])+1, fwMaxPos))
-					for _, x := range w.out[b] {
-						switch r := x.r; {
-						case !need[r] || o < far[r]:
-						case fwdStamp[c][r] == stamp:
-							if adj[x.e] == gs {
-								taken[x.e]++
-							} else {
-								left[x.e]++
-							}
-						case ambStamp[r] != gs && w.seen(r, hour):
-							left[x.e]++
-						}
-					}
-				}
+				fwScopedControls(&cells, w, g, stamp, gs, groups[0].stamp == stamp, need, far, adj, fwdStamp[1], fwdMin[1], inTx, ambStamp, hour)
 				continue
 			}
 			// Unscoped: the offer counts as in walk 2 (its lowest position,
-			// no ambiguous hop, active) and is split between its suppliers.
+			// no ambiguous hop, active, a neighbour with room) and is split
+			// between its suppliers, each at its own depth.
 			offTouched = offTouched[:0]
 			for _, b := range g.touched {
+				if !fwRoom(fwdMin[c][b], g.hs) {
+					continue
+				}
 				o := uint8(min(int(fwdMin[c][b])+1, fwMaxPos))
 				for _, x := range w.out[b] {
 					r := x.r
-					if !need[r] || fwdStamp[c][r] == stamp {
+					if !need[r] || inTx[r] == stamp {
 						continue
 					}
 					if offStamp[r] != gs {
@@ -882,36 +1018,123 @@ func fwSupplierWalk(in *firewallInput, rd *fwObsReader, st *firewallStats, stats
 				}
 			}
 			for _, b := range g.touched {
+				if !fwRoom(fwdMin[c][b], g.hs) {
+					continue
+				}
+				o := uint8(min(int(fwdMin[c][b])+1, fwMaxPos))
 				for _, x := range w.out[b] {
-					if r := x.r; need[r] && offStamp[r] == gs && offCnt[r] > 0 && fwdStamp[c][r] != stamp {
-						offered[x.e] += 1 / float64(offCnt[r])
+					if r := x.r; need[r] && offStamp[r] == gs && offCnt[r] > 0 && inTx[r] != stamp {
+						if cell := cells.at(x.e, o); cell != nil {
+							cell.offered += 1 / float64(offCnt[r])
+						}
 					}
 				}
 			}
 		}
 	}
-	// One backing slice for every repeater's suppliers.
+	fwSuppliersOf(in, st, stats, w, need, &cells)
+}
+
+// fwScopedControls counts one scoped transmission for walk 3 (#1925): for
+// every neighbour B with room after it and every repeater R that needs it,
+// at B's depth when that is at least R's far: taken when R was named right
+// after B, unless the transmission also has unscoped observations (F2: no
+// proof); not taken when R was named after B's lowest position (N1: one R
+// passed on to B, or got first from another, says nothing about hearing
+// B), or R was not seen with it at all in either class (no ambiguous hop
+// that could be it, active in that hour).
+func fwScopedControls(cells *fwCells, w fwSupplierIn, g *fwGroup, stamp, gs int32, mixed bool, need []bool, far []uint8, adj []int32,
+	fwdStamp []int32, fwdMin []uint8, inTx fwInTx, ambStamp []int32, hour int64) {
+	for _, b := range g.touched {
+		if !fwRoom(fwdMin[b], g.hs) {
+			continue
+		}
+		o := uint8(min(int(fwdMin[b])+1, fwMaxPos))
+		for _, x := range w.out[b] {
+			r := x.r
+			// Only an edge that made an unscoped offer from far on needs
+			// its scoped floods (no cell for the others).
+			if !need[r] || o < far[r] || w.offDeep[x.e] < max(far[r], 1) {
+				continue
+			}
+			taken, left := false, false
+			switch {
+			case fwdStamp[r] == stamp:
+				if adj[x.e] == gs {
+					taken = !mixed
+				} else {
+					left = fwdMin[r] > fwdMin[b]
+				}
+			case inTx[r] == stamp: // seen with it in the other class only
+			default:
+				left = ambStamp[r] != gs && w.seen(r, hour)
+			}
+			if !taken && !left {
+				continue
+			}
+			if cell := cells.at(x.e, o); cell != nil {
+				if taken {
+					cell.taken++
+				} else {
+					cell.left++
+				}
+			}
+		}
+	}
+}
+
+// fwSuppliersOf turns walk 3's cells into each repeater's suppliers: one
+// backing slice for the suppliers and one for their depths, most offers
+// first. A saturated edge supplies nothing.
+func fwSuppliersOf(in *firewallInput, st *firewallStats, stats []*fwStats, w fwSupplierIn, need []bool, cells *fwCells) {
+	nn := len(in.r.nodes)
+	offered := func(e int32) float64 {
+		t := 0.0
+		for i := cells.head[e]; i >= 0; i = cells.cells[i].next {
+			t += cells.cells[i].offered
+		}
+		return t
+	}
 	cnt := make([]int32, nn)
-	total := 0
+	total, depths := 0, 0
 	for k, e := range w.edgeOf {
-		if r := int32(uint32(k)); need[r] && offered[e] > 0 {
+		if cells.head[e] == fwSaturated {
+			st.saturated++
+			continue
+		}
+		if r := int32(uint32(k)); need[r] && offered(e) > 0 {
 			cnt[r]++
 			total++
+			for i := cells.head[e]; i >= 0; i = cells.cells[i].next {
+				depths++
+			}
 		}
 	}
 	all := make([]fwSupplier, 0, total)
-	at := make([]int32, nn)
+	allDepths := make([]fwDepth, 0, depths)
 	for i := range stats {
 		if cnt[i] > 0 {
-			at[i] = int32(len(all))
-			all = all[:len(all)+int(cnt[i])]
-			stats[i].suppliers = all[at[i]:at[i]:len(all)]
+			at := len(all)
+			all = all[:at+int(cnt[i])]
+			stats[i].suppliers = all[at:at:len(all)]
 		}
 	}
 	for k, e := range w.edgeOf {
-		if r := int32(uint32(k)); need[r] && offered[e] > 0 {
-			stats[r].suppliers = append(stats[r].suppliers, fwSupplier{pk: in.r.pks[k>>32], offered: offered[e], taken: taken[e], left: left[e]})
+		r := int32(uint32(k))
+		if !need[r] || cells.head[e] < 0 || offered(e) == 0 {
+			continue
 		}
+		x := fwSupplier{pk: in.r.pks[k>>32]}
+		at := len(allDepths)
+		for i := cells.head[e]; i >= 0; i = cells.cells[i].next {
+			d := cells.cells[i].fwDepth
+			x.offered += d.offered
+			x.taken += d.taken
+			x.left += d.left
+			allDepths = append(allDepths, d)
+		}
+		x.depths = allDepths[at:len(allDepths):len(allDepths)]
+		stats[r].suppliers = append(stats[r].suppliers, x)
 	}
 	for _, s := range stats {
 		if s != nil && len(s.suppliers) > 1 {
@@ -934,56 +1157,157 @@ type firewallHolder struct {
 	Offered       int     // unscoped offers
 	Near          int     // unscoped floods passed on (upToHop only; any position)
 	Scoped        int     // scoped floods passed on (fwdS)
+	ScopedAll     int     // scoped floods passed on at any position (the gap, #1925; dump only)
 	ScopedOffered int     // scoped offers it was not seen with (offS; dump only)
 	Expect        float64 // fwExpect over its supplying neighbours
+	Kept          bool    // held only by the keep limit (MinExpectKeep, #1925; dump only)
 }
 
 // fwExpect is, summed over the supplying neighbours, the unscoped offers
-// each gave times the share of its own far scoped floods the repeater
-// took: taken / (taken + left). A neighbour with fewer than minJudge such
-// floods adds nothing: too few to judge. See the file comment.
+// each gave times the share of its own scoped floods the repeater took
+// from it, judged per depth (#1925 F1): an offer at depth d counts with
+// taken / (taken + left) over that neighbour's scoped floods at depth d or
+// deeper, the ones a hop limit that let them through would have let the
+// offer through too. Fewer than minJudge of them: the offer adds nothing,
+// too few to judge (so does a depth with none). See the file comment.
 func fwExpect(sup []fwSupplier, minJudge int) float64 {
 	e := 0.0
-	for _, x := range sup {
-		if n := int(x.taken) + int(x.left); n > 0 && n >= minJudge {
-			e += x.offered * float64(x.taken) / float64(n)
+	for i := range sup {
+		e += sup[i].expect(minJudge)
+	}
+	return e
+}
+
+// expect is one supplier's part of fwExpect.
+func (x *fwSupplier) expect(minJudge int) float64 {
+	if len(x.depths) == 0 {
+		return fwShare(x.offered, int(x.taken), int(x.left), minJudge)
+	}
+	e, taken, left := 0.0, 0, 0
+	for _, d := range x.depths { // deepest first: taken and left from d on
+		taken += int(d.taken)
+		left += int(d.left)
+		if d.offered > 0 {
+			e += fwShare(d.offered, taken, left, minJudge)
 		}
 	}
 	return e
 }
 
-// firewallVerdict is the rule (see the file comment).
-func firewallVerdict(s *fwStats, r firewallRules) (firewallHolder, bool) {
-	top := s.fwdUMax.maxPos()
-	if top < 0 {
-		h := firewallHolder{Variant: firewallNoUnscoped, Offered: s.offU.sumFrom(0), Scoped: s.fwdSMax.sumFrom(0), ScopedOffered: s.offS.sumFrom(0),
-			Expect: fwExpect(s.suppliers, r.MinScopedFar)}
-		return h, s.ambUMax.sumFrom(0) == 0 && h.Offered >= r.MinOffered && h.Scoped >= r.MinScoped && h.Expect >= float64(r.MinExpect)
+// fwShare is offered × taken / (taken + left), 0 below minJudge floods.
+func fwShare(offered float64, taken, left, minJudge int) float64 {
+	if n := taken + left; n > 0 && n >= minJudge {
+		return offered * float64(taken) / float64(n)
 	}
-	n := top + 1
-	h := firewallHolder{Variant: firewallUpToHop, Hop: n, Offered: s.offU.sumFrom(n), Near: s.fwdUMin.sumFrom(0),
-		Scoped: s.fwdSMax.sumFrom(n), ScopedOffered: s.offS.sumFrom(n), Expect: fwExpect(s.suppliers, r.MinScopedFar)}
-	return h, n <= r.MaxHop && s.ambUMax.sumFrom(n) == 0 && h.Offered >= r.MinOffered && h.Near >= r.MinNear &&
-		h.Scoped >= r.MinScopedFar && h.Expect >= float64(r.MinExpect)
+	return 0
+}
+
+// firewallVerdict is the rule (see the file comment) for a repeater that
+// held no badge in the pass before.
+func firewallVerdict(s *fwStats, r firewallRules) (firewallHolder, bool) {
+	return firewallVerdictAfter(s, r, nil)
+}
+
+// firewallVerdictAfter is the rule for a repeater whose verdict in the
+// pass before was prev (nil: no badge, or no pass since the start). expect
+// needs MinExpect to get the badge; a holder with the same variant and hop
+// keeps it down to MinExpectKeep (#1925, as the hub badge keeps its own).
+// Every other limit holds as it is: a new far flood (another hop or
+// variant) or an ambiguous hop ends it at once. expect reaches a limit
+// within atLeast's 1e-9, the rounding of offers split between neighbours
+// (#1925 F7: ten offers split between seven neighbours sum to 9.999…).
+func firewallVerdictAfter(s *fwStats, r firewallRules, prev *firewallHolder) (firewallHolder, bool) {
+	h := firewallHolder{ScopedAll: s.fwdSMax.sumFrom(0), Expect: fwExpect(s.suppliers, r.MinScopedFar)}
+	var met bool
+	if top := s.fwdUMax.maxPos(); top < 0 {
+		h.Variant, h.Offered, h.Scoped, h.ScopedOffered = firewallNoUnscoped, s.offU.sumFrom(0), h.ScopedAll, s.offS.sumFrom(0)
+		met = s.ambUMax.sumFrom(0) == 0 && h.Offered >= r.MinOffered && h.Scoped >= r.MinScoped
+	} else {
+		n := top + 1
+		h.Variant, h.Hop, h.Offered, h.Near = firewallUpToHop, n, s.offU.sumFrom(n), s.fwdUMin.sumFrom(0)
+		h.Scoped, h.ScopedOffered = s.fwdSMax.sumFrom(n), s.offS.sumFrom(n)
+		// The gap (#1925): Near is at least 1 here. Fewer than MinNear near
+		// floods do when it passed on MinScoped scoped ones, as without any.
+		met = n <= r.MaxHop && s.ambUMax.sumFrom(n) == 0 && h.Offered >= r.MinOffered &&
+			(h.Near >= r.MinNear || h.ScopedAll >= r.MinScoped) && h.Scoped >= r.MinScopedFar
+	}
+	switch {
+	case !met:
+		return h, false
+	case atLeast(h.Expect, float64(r.MinExpect)):
+		return h, true
+	}
+	h.Kept = prev != nil && prev.Variant == h.Variant && prev.Hop == h.Hop && atLeast(h.Expect, float64(r.MinExpectKeep))
+	return h, h.Kept
 }
 
 // firewallSnapshot is one pass's holders; never changed after.
 type firewallSnapshot struct {
 	builtAt time.Time
-	hours   int // the hours of observations the window held
+	hours   int // the hours of the window the store held (firewallCoveredHours)
 	rules   firewallRules
 	holders map[string]firewallHolder // lower-case key
 }
 
-// firewallSnapshotOf keeps the holders of a pass.
+// firewallMinHours: with fewer hours of the window held, a pass keeps no
+// holder at all (#1925 F4).
+const firewallMinHours = 24
+
+// firewallCoveredHours is how many whole hours of the window the store
+// holds (its coverage, nodeAnalyticsCoverageLocked: retention, eviction,
+// the history loaded), at most days × 24.
+func firewallCoveredHours(c NodeAnalyticsCoverage, days int) int {
+	return max(0, min(int(c.Seconds/3600), days*24))
+}
+
+// firewallHours is firewallCoveredHours of the store's coverage at now.
+func (s *PacketStore) firewallHours(days int, now time.Time) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return firewallCoveredHours(s.nodeAnalyticsCoverageLocked(days, now), days)
+}
+
+// firewallSnapshotOf keeps the holders of a pass with no pass before it.
 func firewallSnapshotOf(st *firewallStats, rules firewallRules, builtAt time.Time, hours int) *firewallSnapshot {
+	return firewallNextSnapshot(nil, st, rules, builtAt, hours)
+}
+
+// firewallNextSnapshot keeps the holders of a pass; prev (nil: none, as
+// after a restart) is the pass before, whose holders keep the badge down
+// to MinExpectKeep. A hidden or blacklisted repeater is no holder, so
+// hiding ends a badge at once and a repeater shown again needs MinExpect.
+// Under firewallMinHours hours held: no holder.
+func firewallNextSnapshot(prev *firewallSnapshot, st *firewallStats, rules firewallRules, builtAt time.Time, hours int) *firewallSnapshot {
 	snap := &firewallSnapshot{builtAt: builtAt, hours: hours, rules: rules, holders: map[string]firewallHolder{}}
+	if hours < firewallMinHours {
+		return snap
+	}
 	for pk, s := range st.byPK {
-		if h, ok := firewallVerdict(s, rules); ok {
+		if s.hidden {
+			continue
+		}
+		var was *firewallHolder
+		if prev != nil {
+			if h, ok := prev.holders[pk]; ok {
+				was = &h
+			}
+		}
+		if h, ok := firewallVerdictAfter(s, rules, was); ok {
 			snap.holders[pk] = h
 		}
 	}
 	return snap
+}
+
+// kept is how many holders only the keep limit holds.
+func (s *firewallSnapshot) kept() int {
+	n := 0
+	for _, h := range s.holders {
+		if h.Kept {
+			n++
+		}
+	}
+	return n
 }
 
 // recomputeFirewall is one scheduled pass; not ready before the startup
@@ -1011,14 +1335,11 @@ func (s *Server) recomputeFirewall() (try areaTrafficTry) {
 	}
 	locked := time.Since(start)
 	st := buildFirewallStats(in)
-	hours := rules.Days * 24
-	if h := int(s.store.retentionHours); h > 0 && h < hours {
-		hours = h
-	}
-	snap := firewallSnapshotOf(st, rules, start, hours)
+	hours := s.store.firewallHours(rules.Days, start)
+	snap := firewallNextSnapshot(s.firewallSnap.Load(), st, rules, start, hours)
 	s.firewallSnap.Store(snap)
-	log.Printf("[firewall] pass ok in %v (headers %v): %d transmissions, %d repeaters counted, %d holders",
-		time.Since(start).Round(time.Millisecond), locked.Round(time.Millisecond), len(in.txs), len(st.byPK), len(snap.holders))
+	log.Printf("[firewall] pass ok in %v (headers %v): %d transmissions, %d repeaters counted, %d hours held, %d holders (%d kept, %d edges saturated)",
+		time.Since(start).Round(time.Millisecond), locked.Round(time.Millisecond), len(in.txs), len(st.byPK), hours, len(snap.holders), snap.kept(), st.saturated)
 	return areaTrafficBuilt
 }
 

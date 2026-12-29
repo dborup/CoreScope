@@ -38,7 +38,7 @@ func TestFirewallBadgeBuild1817(t *testing.T) {
 	if resp.FirewallAt != "2026-12-29T08:00:00Z" {
 		t.Errorf("firewallAt = %q", resp.FirewallAt)
 	}
-	if f := resp.Rules.Firewall; f == nil || *f != (NodeBadgeFirewallRules{MaxHop: 4, MinOffered: 10, MinExpect: 10, MinNear: 30, MinScopedFar: 5, MinScoped: 30, Days: 7}) {
+	if f := resp.Rules.Firewall; f == nil || *f != (NodeBadgeFirewallRules{MaxHop: 4, MinOffered: 10, MinExpect: 10, MinExpectKeep: 8, MinNear: 30, MinScopedFar: 5, MinScoped: 30, Days: 7}) {
 		t.Errorf("rules.firewall = %+v", resp.Rules.Firewall)
 	}
 	if len(resp.Nodes) != 2 {
@@ -143,12 +143,16 @@ func TestFirewallScheduledPass1817(t *testing.T) {
 		t.Fatalf("before the startup load: %v", try)
 	}
 	w.store.signalStartupLoadDone()
+	// #1925 F4: the snapshot says the hours the store holds (its coverage).
+	w.store.mu.Lock()
+	w.store.analyticsHistory = nodeAnalyticsHistory{known: true, from: time.Now().Add(-30*time.Hour - time.Minute), reason: "available_history"}
+	w.store.mu.Unlock()
 	if try := w.srv.recomputeFirewall(); try != areaTrafficBuilt {
 		t.Fatalf("pass = %v", try)
 	}
 	snap := w.srv.firewallSnap.Load()
-	if snap == nil || snap.rules != defaultFirewallRules() || snap.hours <= 0 || snap.hours > 168 {
-		t.Fatalf("snapshot = %+v", snap)
+	if snap == nil || snap.rules != defaultFirewallRules() || snap.hours != 30 {
+		t.Fatalf("snapshot = %+v, want 30 hours", snap)
 	}
 	stop := make(chan struct{})
 	defer close(stop)

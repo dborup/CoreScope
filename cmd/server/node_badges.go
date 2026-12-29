@@ -135,13 +135,15 @@ type NodeBadgeRules struct {
 
 // NodeBadgeFirewallRules are firewallRules as the answer says them.
 type NodeBadgeFirewallRules struct {
-	MaxHop       int `json:"maxHop"`
-	MinOffered   int `json:"minOffered"`
-	MinExpect    int `json:"minExpect"`
-	MinNear      int `json:"minNear"`
-	MinScopedFar int `json:"minScopedFar"`
-	MinScoped    int `json:"minScoped"`
-	Days         int `json:"days"`
+	MaxHop     int `json:"maxHop"`
+	MinOffered int `json:"minOffered"`
+	MinExpect  int `json:"minExpect"`
+	// MinExpectKeep: a holder keeps the badge down to this expect (#1925).
+	MinExpectKeep int `json:"minExpectKeep"`
+	MinNear       int `json:"minNear"`
+	MinScopedFar  int `json:"minScopedFar"`
+	MinScoped     int `json:"minScoped"`
+	Days          int `json:"days"`
 }
 
 // NodeBadgeEntry is one repeater's badges, each kind at most once, in the
@@ -286,7 +288,7 @@ func buildNodeBadges(in nodeBadgeInput) NodeBadgesResponse {
 		all = append(all, busiestBadges(in)...)
 	}
 	if r := in.firewallRules; r != nil {
-		resp.Rules.Firewall = &NodeBadgeFirewallRules{MaxHop: r.MaxHop, MinOffered: r.MinOffered, MinExpect: r.MinExpect, MinNear: r.MinNear,
+		resp.Rules.Firewall = &NodeBadgeFirewallRules{MaxHop: r.MaxHop, MinOffered: r.MinOffered, MinExpect: r.MinExpect, MinExpectKeep: r.MinExpectKeep, MinNear: r.MinNear,
 			MinScopedFar: r.MinScopedFar, MinScoped: r.MinScoped, Days: r.Days}
 		if in.firewall != nil {
 			resp.FirewallAt = in.firewall.builtAt.UTC().Format(time.RFC3339)
