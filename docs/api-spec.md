@@ -4127,7 +4127,9 @@ numbers are theirs: the traffic of
 cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
 (`depends`, the layer-free `cutOff`), the `passedOn` ranking from
 `/api/analytics/dagi-area` (`busiest`, shown as **Key relay**) and the bridge score of
-`/api/nodes` (`hub`). Hidden and blacklisted repeaters never get a badge.
+`/api/nodes` (`hub`). `firewall` (#1817, shown as **Keeps far floods
+out**, filter **Firewall**) comes from an hourly pass over the store's
+last 7 days. Hidden and blacklisted repeaters never get a badge.
 404 with DAGI off or `nodeBadges.enabled` false.
 
 ### Response `200`
@@ -4137,12 +4139,15 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
   "linksBuiltAt": "2026-12-25T05:00:03Z",   // the graph behind depends; absent before it is built
   "trafficBuiltAt": "2026-12-25T05:00:00Z", // the traffic walk behind links; absent before it ran
   "areasAt": "2026-12-25T05:01:00Z",        // the DAGI pass behind busiest and hub
+  "firewallAt": "2026-12-25T05:00:10Z",     // the pass behind firewall; absent before it and with it off
   "rules": { "linkMinPackets": 100, "minCutOff": 3, "kommuneMinActive": 3, "kommuneMinPassedOn": 50,
              "leadPercent": 10, "leadPasses": 2, "hubMinScore": 0.05, "hubLead": 1.5,
-             "hubKeepScore": 0.04, "hubKeepLead": 1.3 },
+             "hubKeepScore": 0.04, "hubKeepLead": 1.3,
+             "firewall": { "maxHop": 4, "minOffered": 10, "minNear": 30, "minScopedFar": 1,
+                           "minScoped": 30, "days": 7 } },  // absent with nodeBadges.firewall.enabled false
   "nodes": [                                // repeaters with a badge, by pubkey
     { "pubkey": string,                     // lower case
-      "badges": [                           // links, hub, busiest, depends; each at most once
+      "badges": [                           // links, hub, busiest, depends, firewall; each at most once
         { "kind": "links",
           "area": { "layer": "region", "param": "dkregion", "code": "1081", "name": "Region Nordjylland" }, // its own side
           "other": { "code": "1082", "name": "Region Midtjylland" },
@@ -4152,7 +4157,10 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
           "also": [ { "area": {…}, "other": {…}, "share": 0.6, "packets": 300 } ] }, // other pairs, same order
         { "kind": "hub", "area": { "layer": "kommune", "param": "kommune", "code": "0851", "name": "Aalborg" }, "score": 0.123 },
         { "kind": "busiest", "area": {…}, "passedOn": 812 },  // last 24 h (#1782)
-        { "kind": "depends", "area": {…}, "cutOff": 41 }     // area: the finest one whose cut list names it
+        { "kind": "depends", "area": {…}, "cutOff": 41 },    // area: the finest one whose cut list names it
+        { "kind": "firewall", "area": {…},                   // area: its kommune
+          "variant": "upToHop", "hop": 3,                    // or "noUnscoped" (no hop, no near)
+          "offered": 4906, "near": 1760, "scoped": 667, "hours": 168 }
       ] }
   ]
 }
@@ -4178,6 +4186,21 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
   client asks nothing when the badges are off.
 - `depends`: cuts at least `minCutOff` repeaters off the main network. None
   while the cuts are `pending`.
+- `firewall`: a repeater seen keeping far unscoped floods out, over the
+  last `rules.firewall.days` days of the store (`hours`: the hours held),
+  counted once an hour from flood paths with 2- or 3-byte hashes. A hop
+  names a repeater only when no other key holds its prefix (any node, an
+  observer, a hidden key, or an archived node seen in the last 30 days).
+  `upToHop`: seen passing on unscoped floods only up to hop `hop` (at most
+  `maxHop`), none of the `offered` (at least `minOffered`) that neighbours
+  offered it from hop `hop` on, `near` (at least `minNear`) unscoped floods
+  passed on and `scoped` (at least `minScopedFar`) scoped floods passed on
+  from that far. `noUnscoped`: no unscoped flood seen passing on, though
+  offered `offered` (at least `minOffered`), and `scoped` (at least
+  `minScoped`) scoped floods passed on. An offer counts only in a packet
+  the repeater was not seen with at all and in an hour it was seen passing
+  anything on. Placed repeaters only (its kommune is the area). Observed
+  behaviour, not settings.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link
   `#/analytics?tab=dagi-areas&<param>=<code>`.
 
