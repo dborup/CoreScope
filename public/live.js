@@ -5041,8 +5041,8 @@
       item.setAttribute('role', 'button');
       if (group.hash) item.setAttribute('data-hash', group.hash);
       item.style.cursor = 'pointer';
-      // Rebuilt items had no hash stripe before #882; only the scope stripe is added here.
-      var _stripe1 = colorByScope ? feedStripeColor(pkt, group.hash) : null;
+      // Scope- or hash-color stripe, as on a new item (#1909).
+      var _stripe1 = feedStripeColor(pkt, group.hash);
       if (_stripe1) item.style.borderLeft = '4px solid ' + _stripe1;
       item.innerHTML = `
         <span class="feed-icon" style="color:${color}">${icon}</span>
