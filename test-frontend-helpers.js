@@ -7552,6 +7552,44 @@ console.log('\n=== packets.js: buildFieldTable hop count from path_len (#844) ==
     assert.ok(!html.includes(NOTE), html);
     assert.ok(html.includes('Path (2 hops)') && html.includes('SNR Path (2 hops completed)'), html);
   });
+
+  // #1877 review nit 1: a frame cut short after its path length byte holds
+  // the start of the path that byte declares. When that byte declares the
+  // observation's hop count and the hops present are its first hops, these
+  // are the observation's own bytes: no note, and its hops are named as
+  // before; a hop past the end keeps its row (as before #1876) and says it
+  // is not in these bytes.
+  test('#1877 cut-short bytes 1502AA, observation path AA BB: its own path, no note, BB not in these bytes', () => {
+    const html = buildFieldTable({ raw_hex: '1502AA', route_type: 1, payload_type: 5 }, {}, ['AA', 'BB'], {});
+    assert.ok(!html.includes(NOTE), 'the bytes hold the start of the same path: ' + html);
+    assert.ok(html.includes('Path (2 hops)'), html);
+    assert.strictEqual((html.match(/class="detail-hop-name"/g) || []).length, 2, 'both hops named as before: ' + html);
+    assert.ok(/<td class="mono">2<\/td><td>Hop 0 — <span class="detail-hop-name" data-hop-idx="0">[\s\S]*?<\/span><\/td><td class="mono">AA<\/td><td class="text-muted"><\/td>/.test(html), html);
+    assert.ok(/<td class="mono">3<\/td><td>Hop 1 — <span class="detail-hop-name" data-hop-idx="1">[\s\S]*?<\/span><\/td><td class="mono">BB<\/td><td class="text-muted">not in these bytes \(cut short\)<\/td>/.test(html), html);
+  });
+
+  test('#1877 cut-short bytes 1502, observation path AA BB: the length byte agrees, no hop in the bytes', () => {
+    const html = buildFieldTable({ raw_hex: '1502', route_type: 1, payload_type: 5 }, {}, ['AA', 'BB'], {});
+    assert.ok(!html.includes(NOTE), html);
+    assert.strictEqual(pathRows(html), 2, html);
+    assert.strictEqual((html.match(/not in these bytes \(cut short\)/g) || []).length, 2, html);
+  });
+
+  test('#1877 cut-short bytes 1502CC, observation path AA BB: another path, the note stands', () => {
+    const html = buildFieldTable({ raw_hex: '1502CC', route_type: 1, payload_type: 5 }, {}, ['AA', 'BB'], {});
+    assert.ok(html.includes(NOTE), html);
+    assert.ok(html.includes('Path (1 hops)') && /<td class="mono">CC<\/td>/.test(html), html);
+    assert.ok(!html.includes('detail-hop-name'), html);
+  });
+
+  test('#1877 whole bytes with a shorter path 1501AA, observation path AA BB: another path, the note stands', () => {
+    // The #598 fixture's case: the transmission's bytes hold the first 17
+    // of the observation's 22 hops, and their length byte says 17.
+    const html = buildFieldTable({ raw_hex: '1501AA' + '0102030405', route_type: 1, payload_type: 5 }, {}, ['AA', 'BB'], {});
+    assert.ok(html.includes(NOTE), html);
+    assert.ok(html.includes('Path (1 hops)') && !html.includes('detail-hop-name'), html);
+    assert.ok(!html.includes('not in these bytes (cut short)'), html);
+  });
 }
 
 // ===== live.js: anomaly icon in feed =====
