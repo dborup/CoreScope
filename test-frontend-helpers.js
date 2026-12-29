@@ -7590,6 +7590,31 @@ console.log('\n=== packets.js: buildFieldTable hop count from path_len (#844) ==
     assert.ok(html.includes('Path (1 hops)') && !html.includes('detail-hop-name'), html);
     assert.ok(!html.includes('not in these bytes (cut short)'), html);
   });
+
+  // PR #1879 review leftovers (#1876).
+  test('#1876 cut-short bytes 1503AA declare more hops than observation path AA: another path, the note stands', () => {
+    const html = buildFieldTable({ raw_hex: '1503AA', route_type: 1, payload_type: 5 }, {}, ['AA'], {});
+    assert.ok(html.includes(NOTE), 'the length byte declares 3 hops, the observation reported 1: ' + html);
+    assert.ok(html.includes('Path (1 hops)') && !html.includes('detail-hop-name'), html);
+  });
+
+  test('#1876 bytes cut in the middle of a hop 1542AAAABB, observation path AAAA CCCC: another path, the note stands', () => {
+    const html = buildFieldTable({ raw_hex: '1542AAAABB', route_type: 1, payload_type: 5 }, {}, ['AAAA', 'CCCC'], {});
+    assert.ok(html.includes(NOTE), 'BB is the start of another hop than CCCC: ' + html);
+  });
+
+  test('#1876 bytes cut in the middle of a hop 1542AAAACC, observation path AAAA CCCC: its own path, no note', () => {
+    const html = buildFieldTable({ raw_hex: '1542AAAACC', route_type: 1, payload_type: 5 }, {}, ['aaaa', 'cccc'], {});
+    assert.ok(!html.includes(NOTE), html);
+    assert.strictEqual((html.match(/class="detail-hop-name"/g) || []).length, 2, html);
+    assert.ok(/<td class="mono">CCCC<\/td><td class="text-muted">not in these bytes \(cut short\)<\/td>/.test(html), html);
+  });
+
+  test('#1876 a hop past the cut shows its path_json text escaped in the Value cell', () => {
+    const html = buildFieldTable({ raw_hex: '1502AA', route_type: 1, payload_type: 5 }, {}, ['AA', '<b>x</b>'], {});
+    assert.ok(/<td class="mono">&lt;B&gt;X&lt;\/B&gt;<\/td><td class="text-muted">not in these bytes \(cut short\)<\/td>/.test(html), html);
+    assert.ok(!/<td class="mono"><B>/.test(html), html);
+  });
 }
 
 // ===== live.js: anomaly icon in feed =====

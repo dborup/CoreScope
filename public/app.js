@@ -3000,6 +3000,19 @@ function squishColumnWidths(widths, containerW) {
 }
 
 // Measure the columns from `rows` and set them as percentages of the table.
+// #1878: fixed layout before the widths are set, and the nowrap measure,
+// make a wrapping table shorter for a moment, and the browser pulls a page
+// scrolled past it up for good (a redraw on a phone: 90 px at 375x560 on
+// Analytics > Areas, theme-refresh). Runs fn with the table's box held at
+// the height it had, then gives the box its own min-height back.
+function withBoxHeightHeld(table, fn) {
+  const box = table.parentElement;
+  if (!box || !box.style) return fn();
+  const min = box.style.minHeight;
+  box.style.minHeight = box.offsetHeight + 'px';
+  try { return fn(); } finally { box.style.minHeight = min; }
+}
+
 function applyMeasuredColumnWidths(table, ths, rows) {
   const containerW = table.parentElement.clientWidth;
   const mins = ths.map(th => Number(th.dataset && th.dataset.minWidth) || 0);
@@ -3028,11 +3041,11 @@ function makeColumnsResizable(tableSelector, storageKey) {
 
   if (table.dataset.resizable) return;
   table.dataset.resizable = '1';
-  table.style.tableLayout = 'fixed';
 
   const saved = readSavedColumnWidths(storageKey, ths.length);
   if (saved) {
     // Saved percentages — apply directly, no measurement
+    table.style.tableLayout = 'fixed';
     table.style.width = '100%';
     ths.forEach((th, i) => { th.style.width = saved[i] + '%'; });
     addResizeHandles();
@@ -3042,7 +3055,10 @@ function makeColumnsResizable(tableSelector, storageKey) {
   const tbody = table.querySelector('tbody');
   const authoredWidths = ths.map(th => th.style.width);
   const rows = columnMeasureRows(tbody, ths.length, COL_MEASURE_MAX_ROWS);
-  applyMeasuredColumnWidths(table, ths, rows);
+  withBoxHeightHeld(table, () => {
+    table.style.tableLayout = 'fixed';
+    applyMeasuredColumnWidths(table, ths, rows);
+  });
   addResizeHandles();
 
   // #258: an (almost) empty first render, e.g. a quiet packets time window,
@@ -3059,7 +3075,7 @@ function makeColumnsResizable(tableSelector, storageKey) {
       // Measure as the first time: the widths the page itself gave the header
       // cells, not the provisional ones.
       ths.forEach((th, i) => { th.style.width = authoredWidths[i]; });
-      applyMeasuredColumnWidths(table, ths, rowsNow);
+      withBoxHeightHeld(table, () => applyMeasuredColumnWidths(table, ths, rowsNow));
     });
     filled.observe(tbody, { childList: true });
   }
