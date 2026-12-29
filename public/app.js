@@ -1663,7 +1663,7 @@ registerPage('tools-landing', {
           '<h3 class="tools-section-title">Fun</h3>' +
           '<div class="tools-menu">' +
             '<a href="#/ping-scores" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Ping Scores</h3><p>Global highscore board and leaderboards from every "ping" ever sent in a channel.</p></a>' +
-            '<a href="#/tools/badges" class="tools-card" data-testid="tools-badges-card" hidden><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-seal-check"/></svg> Badges</h3><p>Which repeaters hold a badge: links between regions, main hubs, key relays and the ones others depend on.</p></a>' +
+            '<a href="#/tools/badges" class="tools-card" data-testid="tools-badges-card" hidden><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-seal-check"/></svg> Badges</h3><p>Which repeaters hold a badge: links between regions, main hubs, key relays, the ones others depend on and the ones that keep far floods out.</p></a>' +
           '</div>' +
         '</div>' +
       '</div>';
