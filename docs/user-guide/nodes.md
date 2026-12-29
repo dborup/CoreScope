@@ -75,6 +75,7 @@ A repeater can also have **badges** that say what it means for the mesh around i
 - **Main hub in Aalborg**: more of the mesh's shortest routes go through it than through any other repeater in its kommune, clearly ahead of the next one.
 - **Key relay in Aalborg** goes to the repeater in the kommune with the most packets passed on by other repeaters in the last 24 hours. It needs at least 50 such packets and at least 3 active repeaters in the kommune. While the holder stays in the top five, the leader must be at least 10% ahead on two consecutive checks to take the badge.
 - **41 repeaters depend on it**: those repeaters have their only known link to the rest of the mesh through this one. That is not a prize: a second path would help there.
+- **Keeps far floods out**: over the last 7 days, the repeater was seen passing on unscoped floods (packets without a region scope) only from nearby, while its neighbours offered it ones from further out. The sentence says it one of two ways. "Only up to hop 3": it was seen passing on unscoped floods only up to hop 3, none of those neighbours offered from further out, and it still passed on scoped floods from that far. "No unscoped flood seen, though neighbours offered 4,906": it passed on scoped floods only. This is what the repeater was seen doing, not its settings. It is the owner's choice, not a prize and not a fault. Only packets with 2- or 3-byte path hashes count. A hop whose short hash another node also holds counts for nobody. The server counts it once an hour.
 
 The line below the badges also appears on repeaters without a badge. **Relayed** counts resolved packets including adverts, as on Areas. **Last Relayed** in the overview counts non-advert relays. For **Key relay**, another hop must follow the repeater on a flood path with two- or three-byte hops. The two numbers below the badges cover the same 24 hours and only routes that reached an observer. The overview updates separately. The line waits for the first traffic calculation.
 
@@ -86,9 +87,9 @@ When node previews are enabled, the preview image for a shared repeater link sho
 
 **Tools › Fun › Badges** (`#/tools/badges`) lists every repeater that holds a badge, one short card each: its name (a tap opens the node page) and one row per badge with its label and the number behind it, such as **Main hub in Vejle** and "Bridge score 20.7%". **Why?** at the bottom of a card opens the full sentences and the links to the Areas (DAGI) tab. A repeater that links several pairs of areas says "+1 more pair" in its row, and **Why?** names them.
 
-- The buttons **All**, **Links**, **Main hub**, **Key relay** and **Depend on it** show one kind. Their numbers count all cards, whatever you search for.
+- The buttons **All**, **Links**, **Main hub**, **Key relay**, **Depend on it** and **Firewall** show one kind. **Firewall** is the **Keeps far floods out** badge; it is missing when the server does not count it. Their numbers count all cards, whatever you search for.
 - The search field finds a repeater by its name or by the name of an area in its badges, such as `Vejle`. Upper and lower case do not matter, æ, ø and å included.
-- The repeaters with the most badges come first, then by name. **Depend on it** does not count here and is drawn in the warning colour: it is not a prize, it says that a second path is missing.
+- The repeaters with the most badges come first, then by name. **Depend on it** does not count here and is drawn in the warning colour: it is not a prize, it says that a second path is missing. **Firewall** does not count either: it is the owner's choice.
 - The button you chose and the search text are in the address (`#/tools/badges?kind=busiest&q=Vejle`), so you can share or bookmark the view.
 - **How a repeater gets a badge**, at the bottom, gives the rules and the period each badge is measured over.
 - On the **Areas (DAGI)** tab, **Badges in this area →** opens the page searched for the area's name.

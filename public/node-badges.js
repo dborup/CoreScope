@@ -8,9 +8,12 @@
  * Kinds, in the server's order: links (carried the most traffic between
  * two regioner or landsdele), hub (highest bridge score in its kommune),
  * busiest (most packets passed on by another repeater, in its kommune),
- * depends (others have their only known link through it). Wording (#1780):
- * "Key relay" for busiest (#1829) and "known link" for depends. Draw
- * depends like the others, neither green nor red.
+ * depends (others have their only known link through it), firewall (#1817:
+ * seen keeping far unscoped floods out, "Keeps far floods out", filter
+ * "Firewall"). Wording (#1780): "Key relay" for busiest (#1829) and "known
+ * link" for depends. Draw depends like the others, neither green nor red.
+ * Firewall says "seen passing on", never "has a filter": it is what the
+ * repeater was seen doing, the owner's choice, not a prize and not a fault.
  *
  * The answer (review F3, F6, F7):
  *   - the pages start load() when their route is entered, beside their
@@ -46,11 +49,11 @@
   var API = '/api/analytics/node-badges';
   var SPRITE = '/icons/phosphor-sprite.svg#';
   var SVG_NS = 'http://www.w3.org/2000/svg';
-  var ICONS = { links: 'ph-link', hub: 'ph-share-network', busiest: 'ph-pulse', depends: 'ph-path' };
+  var ICONS = { links: 'ph-link', hub: 'ph-share-network', busiest: 'ph-pulse', depends: 'ph-path', firewall: 'ph-funnel' };
   // The kinds in the server's order and their shown names (#1834: the
   // Badges page's filters).
-  var KINDS = ['links', 'hub', 'busiest', 'depends'];
-  var NAMES = { links: 'Links', hub: 'Main hub', busiest: 'Key relay', depends: 'Depend on it' };
+  var KINDS = ['links', 'hub', 'busiest', 'depends', 'firewall'];
+  var NAMES = { links: 'Links', hub: 'Main hub', busiest: 'Key relay', depends: 'Depend on it', firewall: 'Firewall' };
   // My Mesh's line shows this many badges, then "+N"; one whole pill and
   // "+N" when the second would not fit uncut (fitLine).
   var LINE_MAX = 2;
@@ -90,9 +93,13 @@
         var n = Number(b.cutOff) || 0;
         return n + (n === 1 ? ' repeater depends' : ' repeaters depend') + ' on it';
       }
+      case 'firewall': return 'Keeps far floods out';
     }
     return '';
   }
+
+  /** #1817: whether a firewall badge is the "no unscoped flood" text. */
+  function noUnscoped(b) { return !!b && b.variant === 'noUnscoped'; }
 
   /** The traffic walk's window as words: "in the last 7 days", "in the
    *  last 36 hours"; without one (unlimited), the traffic the server holds. */
@@ -129,6 +136,17 @@
         var n = Number(b.cutOff) || 0;
         return n + ' repeater' + (n === 1 ? ' has its' : 's have their') + ' only known link to the rest of the mesh through this one. A second path would help.';
       }
+      case 'firewall': {
+        var when = period(b.hours);
+        var after = ' This is observed behaviour, not its settings.';
+        if (noUnscoped(b)) {
+          return 'Seen passing on no unscoped flood ' + when + ', though neighbours offered it ' + num(b.offered) +
+            '. It passed on ' + num(b.scoped) + ' scoped floods.' + after;
+        }
+        return 'Seen passing on unscoped floods only up to hop ' + num(b.hop) + ' ' + when + ': ' + num(b.near) +
+          ' near ones, none of the ' + num(b.offered) + ' that neighbours offered it from further out. It still passed on ' +
+          num(b.scoped) + ' scoped floods from that far.' + after;
+      }
     }
     return '';
   }
@@ -144,6 +162,8 @@
       case 'hub': return 'Bridge score ' + ((Number(b.score) || 0) * 100).toFixed(1) + '%';
       case 'busiest': return num(b.passedOn) + ' packets passed on by others in 24 hours';
       case 'depends': return label(b);
+      case 'firewall':
+        return noUnscoped(b) ? 'No unscoped flood seen, though neighbours offered ' + num(b.offered) : 'Only up to hop ' + num(b.hop);
     }
     return '';
   }
@@ -173,6 +193,15 @@
       case 'depends':
         return 'A repeater whose loss would cut at least ' + num(r.minCutOff) + ' repeaters off the main network, from ' + graph +
           '. It is not a prize: it says that a second path is missing.';
+      case 'firewall': {
+        var f = r.firewall;
+        if (!f) return '';
+        return 'A repeater seen passing on unscoped floods only up to some hop (at most hop ' + num(f.maxHop) + '), though neighbours offered it at least ' +
+          num(f.minOffered) + ' from further out; it passed on at least ' + num(f.minNear) + ' near ones and at least ' + num(f.minScopedFar) +
+          ' scoped flood' + (f.minScopedFar === 1 ? '' : 's') + ' from that far. Or one seen passing on no unscoped flood at all, though offered at least ' +
+          num(f.minOffered) + ', that passed on at least ' + num(f.minScoped) + ' scoped floods. Counted over the last ' + num(f.days) +
+          ' day' + (f.days === 1 ? '' : 's') + ' from 2- and 3-byte paths only. It is the owner’s choice: not a prize and not a fault.';
+      }
     }
     return '';
   }
@@ -415,7 +444,7 @@
 
   root.NodeBadges = {
     API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS, KINDS: KINDS, NAMES: NAMES,
-    index: index, label: label, sentence: sentence, short: short, href: href, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
+    index: index, label: label, sentence: sentence, short: short, href: href, noUnscoped: noUnscoped, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
     listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, icon: icon, load: load, retry: retry, state: state, rules: rules,
     peek: peek, fill: fill, reset: reset, setClock: setClock
   };
