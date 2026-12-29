@@ -16,6 +16,8 @@
  *   list says so; names and roles are escaped;
  * - the wording repeats the node page's "2- or 3-byte" recommendation and
  *   blames no one.
+ * - #1877: a redraw of the tab on the same filter keeps "Show all" open with
+ *   the focus on it; a redraw that draws another filter starts folded.
  *
  * ANALYTICS_JS=<path> runs it against another analytics.js (red-first check).
  */
@@ -59,8 +61,9 @@ function answer(over) {
 }
 
 // A tiny stand-in for the card's DOM: elements are rebuilt from the markup
-// the code wrote, so every check reads what the page would show.
-function cardDom(el) {
+// the code wrote, so every check reads what the page would show. doc gets
+// the focus (#1877).
+function cardDom(el, doc) {
   const html = () => el.innerHTML;
   const wrap = { innerHTML: '' };
   {
@@ -92,6 +95,7 @@ function cardDom(el) {
       setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
       addEventListener(t, fn) { (listeners[t] = listeners[t] || []).push(fn); },
       click() { (listeners.click || []).forEach((fn) => fn({ target: this })); },
+      focus() { doc.activeElement = this; },
       scrollIntoView() {}, listeners,
     };
   }
@@ -176,9 +180,23 @@ function env(hash) {
       let markup = '';
       Object.defineProperty(el, 'innerHTML', {
         get: () => markup,
-        set: (v) => { markup = v; dom.card = cardDom(el); },
+        set: (v) => { markup = v; dom.card = cardDom(el, ctx.document); },
       });
       render(el, data);
+      return dom;
+    },
+    // #1877: renderHashSizes again on the mounted card, as a theme-refresh
+    // does. Before it writes the new markup, oneByteListKeep reads the old
+    // card's "Show all" and pressed filter through these two selectors.
+    redraw(dom, data) {
+      const old = dom.card;
+      const own = dom.el.querySelector;
+      dom.el.querySelector = (sel) => {
+        if (sel === '#oneByteSection .one-byte-show-all') return old.showAll().btn;
+        if (sel === '#oneByteFilters [aria-pressed="true"]') return old.filterButtons().find((b) => b.getAttribute('aria-pressed') === 'true') || null;
+        return own(sel);
+      };
+      render(dom.el, data);
       return dom;
     },
     params: () => Object.fromEntries(new URLSearchParams(ctx.location.hash.split('?')[1] || '')),
@@ -328,6 +346,40 @@ test('?obf= opens the card on that filter; an unknown value is All and never rea
   assert.ok(!/<script>/i.test(html) && !/%3Cscript/i.test(html));
   assert.ok(/data-ob-filter="all" aria-pressed="true"/.test(html));
   assert.strictEqual(e.params().obf, undefined);
+});
+
+// #1877: the tab is drawn again on theme-refresh. A redraw on the same
+// filter opens the list again with the focus on its button; a redraw that
+// draws another filter (?obf= changed between the two draws) is a new list
+// and starts folded, as a filter click does.
+test('#1877 a redraw on the same filter keeps "Show all" open, with the focus on it', () => {
+  const e = env();
+  const dom = e.mount(answer());
+  dom.card.showAll().btn.click();
+  dom.card.showAll().btn.focus();
+  e.redraw(dom, answer());
+  const p = dom.card.showAll();
+  assert.strictEqual(p.btn.getAttribute('aria-expanded'), 'true', 'the redraw closed the list');
+  assert.strictEqual(p.more.hidden, false);
+  assert.strictEqual(p.count.textContent, '12 of 12');
+  assert.strictEqual(e.ctx.document.activeElement, p.btn, 'the focus is not on the new button');
+});
+
+test('#1877 a redraw that draws another filter starts folded, without the focus', () => {
+  // Every node Suspected, so both All and Suspected list 12 and have a "Show all".
+  const allSuspected = answer({ multiByteCapability: NODES.map((n) => ({ pubkey: n.pubkey, status: 'suspected' })) });
+  const e = env();
+  const dom = e.mount(allSuspected);
+  dom.card.showAll().btn.click();
+  dom.card.showAll().btn.focus();
+  e.ctx.location.hash = '#/analytics?tab=hashsizes&obf=suspected';
+  e.redraw(dom, allSuspected);
+  assert.strictEqual(dom.card.filterButtons().find((b) => b.getAttribute('aria-pressed') === 'true').dataset.obFilter, 'suspected');
+  const p = dom.card.showAll();
+  assert.ok(p.btn, 'set-up: the Suspected list has a "Show all"');
+  assert.strictEqual(p.btn.getAttribute('aria-expanded'), 'false', 'All\'s open list opened the Suspected list');
+  assert.strictEqual(p.more.hidden, true);
+  assert.notStrictEqual(e.ctx.document.activeElement, p.btn, 'the focus moved to another list\'s button');
 });
 
 test('an older server without oneByteNodes shows no card; an empty list says so', () => {

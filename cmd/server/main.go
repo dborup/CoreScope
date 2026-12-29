@@ -372,14 +372,7 @@ func main() {
 		initWg.Add(1)
 		go func() {
 			defer initWg.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					log.Printf("[neighbor] graph build panic recovered: %v", r)
-				}
-			}()
-			built := buildStoreGraph(store) // partial when the load is not done (#1855)
-			store.graph.Store(built)
-			log.Printf("[neighbor] in-memory graph build complete")
+			installStoreGraph(store) // partial when the load is not done (#1855)
 		}()
 	}
 

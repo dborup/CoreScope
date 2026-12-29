@@ -2,7 +2,7 @@
 'use strict';
 
 // #1806 part B: the terminal feeling of MeshView Wire. The status line
-// (packets last hour, observers, last packet) moves with no request per
+// (receptions last hour, observers, last packet) moves with no request per
 // packet; wall display (CSS layout plus the Fullscreen API, larger text,
 // an exit in view, a screen wake lock); LIFTED lines; the Wire button on
 // Live and "News from <kommune>" on the area page, only with the Wire on.
@@ -81,10 +81,14 @@ async function statusAndLifted(browser, mobile) {
     // The phone shows the short form beside the title; the desktop the long one.
     const shown = mobile ? '.wire-pulse-short' : '.wire-pulse-long';
     const pulse = page.locator(shown);
-    const first = mobile ? '1,412/h · 37 obs · ' : '1,412 packets last hour · 37 observers · ';
+    const first = mobile ? '1,412 rx/h · ' : '1,412 receptions last hour · 37 observers · ';
     await page.waitForFunction(([sel, text]) => document.querySelector(sel)?.textContent.startsWith(text), [shown, first]);
     assert.equal(await pulse.isVisible(), true);
     assert.equal(await page.locator(mobile ? '.wire-pulse-long' : '.wire-pulse-short').isVisible(), false);
+    // "rx/h" is for the eye; a screen reader gets the words, on the phone only.
+    assert.equal(await page.locator('.wire-pulse-short').getAttribute('aria-hidden'), 'true');
+    assert.equal(await page.locator('.wire-pulse-spoken').evaluate((n) => getComputedStyle(n).display !== 'none'), mobile);
+    assert.match(await page.locator('.wire-pulse-spoken').textContent(), /^1,412 receptions last hour, no packet yet$/);
     assert.match(await pulse.textContent(), mobile ? /no packet yet$/ : /waiting for a packet$/);
     const head = await page.locator('.wire-head').boundingBox();
     const title = await page.locator('.wire-head h2').boundingBox();
@@ -357,13 +361,20 @@ async function filters(browser, mobile, scheme, dagi) {
 // F1: while the server's history walk runs (liftedPending) the LIFTED
 // line stays; when the walk ends it is not counted or announced as new.
 // A line that is older than the newest line shown (an opening that takes
-// another's place) is not new either; a real new line still is.
+// another's place) is not new either; a real new line still is, and so is
+// a LIFTED line of the running hour (#1863).
 async function liftedThroughTheWalk(browser, mobile) {
   const min = m => new Date(Date.now() - m * 60000).toISOString();
   const lines = Array.from({ length: 40 }, (_, i) => ({ id: 'w' + i, kind: 'new', at: min(100 - i), big: false, publicKey: key, name: 'Node ' + i }));
   const lift = { id: 'lift-w', kind: 'lifted', at: min(130), big: true, links: 7, since: min(250) };
   let answer = { events: [lift, ...lines] };
-  const { context, page, errors, state } = await open(browser, mobile, { on: true, answer: () => answer });
+  // Every answer relabels Node 0 with its number (#1863). A changed label is
+  // not a new line, but it is drawn at once, also while new lines are held:
+  // the drawn label is the sign that the page has used the answer.
+  let served = 0;
+  const label = n => '[answer ' + n + ']';
+  const stamp = a => (a.events ? { ...a, events: a.events.map(e => (e.id === 'w0' ? { ...e, name: 'Node 0 ' + label(served) } : e)) } : a);
+  const { context, page, errors, state } = await open(browser, mobile, { on: true, answer: () => { served++; return stamp(answer); } });
   try {
     // The fake clock jumps a minute per poll, which would trip the socket
     // watchdog; a reconnect skips announcements by design. A socket that
@@ -379,9 +390,19 @@ async function liftedThroughTheWalk(browser, mobile) {
       await page.clock.runFor(61000);
       for (let i = 0; i < 50 && state.wire.length <= n; i++) await page.waitForTimeout(100);
       assert(state.wire.length > n, 'no poll');
-      await page.waitForTimeout(400); // the answer is drawn
+      // The answer is drawn: its label, or for a failed poll an empty list
+      // with the error line.
+      if (answer.status) {
+        await page.waitForFunction(() => !document.querySelector('.wire-row') && /Could not load MeshView Wire|No contact since/.test(document.querySelector('.wire-page').textContent));
+      } else {
+        await page.waitForFunction(t => Array.from(document.querySelectorAll('.wire-row')).some(r => r.textContent.includes(t)), label(served));
+      }
     };
-    const arrivals = () => page.locator('.wire-actions .wire-button', { hasText: /new line/ }).evaluate(el => el.hidden ? '' : el.textContent).catch(() => '');
+    // Read at once: a locator waits 30 s for a button that has no text yet.
+    const arrivals = () => page.evaluate(() => {
+      const b = Array.from(document.querySelectorAll('.wire-actions .wire-button')).find(el => /new line/.test(el.textContent));
+      return b && !b.hidden ? b.textContent : '';
+    });
     // Scrolled up: a new line waits behind the button instead of moving the feed.
     await page.locator('.wire-scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
 
@@ -438,6 +459,14 @@ async function liftedThroughTheWalk(browser, mobile) {
     answer = { events: [...answer.events, { id: 'role-late', kind: 'role', at: min(40), big: true, publicKey: key, name: 'Town', role: 'room' }] };
     await poll();
     assert.match(await announced(), /Town is now a room server/);
+    // #1863: an opening is news at the end of its second lifted hour, the
+    // running hour's start, while a line from later in that hour (Newest)
+    // is already shown. It is announced as new. asOf is the server's time
+    // of the answer and sets the running hour.
+    const hourStart = Math.floor(Date.now() / 3600000) * 3600000 - 3600000;
+    answer = { events: [...answer.events, { ...lift, id: 'lift-now', links: 5, at: new Date(hourStart).toISOString() }], asOf: new Date(hourStart + 20 * 60000).toISOString() };
+    await poll();
+    assert.match(await announced(), /Lifted conditions: 5 unusually long links/, 'a LIFTED line of the running hour was not new');
     assert.equal(errors.length, 0, errors.join('\n'));
   } finally { await context.close(); }
 }

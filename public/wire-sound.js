@@ -12,18 +12,22 @@
 
   function initialState() { return { previous: null, lastToneAt: -Infinity }; }
 
-  // ctx: { now, on, live, walked, paused, hidden, isNew }. live is false for
-  // the first answer of a visit, after a reconnect or a failed poll, a return
-  // to the tab or a filter change: those lines are old. Every snapshot
-  // becomes the remembered one, so a muted or refused line never plays
-  // later. Which line is new is the page's own rule, isNew(previous, walked)
-  // from wire.js, the one that counts and announces lines (#1806 F1, R1,
-  // R4): an old LIFTED line that turns up when the history walk ends is not
-  // new; a role or group line that comes late is.
+  // ctx: { now, on, live, walked, asOf, paused, hidden, isNew }. live is
+  // false for the first answer of a visit, after a reconnect or a failed
+  // poll, a return to the tab or a filter change: those lines are old. Every
+  // snapshot becomes the remembered one, so a muted or refused line never
+  // plays later. Which line is new is the page's own rule,
+  // isNew(previous, walked, asOf) from wire.js, the one that counts and
+  // announces lines (#1806 F1, R1, R4, #1863): an old LIFTED line that turns
+  // up when the history walk ends is not new; a role or group line that
+  // comes late is, and so is a LIFTED line of the running hour (asOf is the
+  // answer's server time, the same the page uses). The remembered snapshot
+  // is the page's baseline too: the lines it shows and those it holds while
+  // the reader is scrolled up or paused (#1863).
   function decide(state, lines, ctx) {
     var next = { previous: lines, lastToneAt: state.lastToneAt };
     if (!state.previous || !ctx.live || !ctx.on || ctx.paused || ctx.hidden) return { state: next, tone: null };
-    var fresh = lines.filter(ctx.isNew(state.previous, ctx.walked === true));
+    var fresh = lines.filter(ctx.isNew(state.previous, ctx.walked === true, ctx.asOf));
     if (!fresh.length || ctx.now - state.lastToneAt < GAP_MS) return { state: next, tone: null };
     next.lastToneAt = ctx.now;
     return { state: next, tone: fresh.some(function (line) { return line.big; }) ? 'big' : 'normal' };
@@ -50,7 +54,7 @@
         if (on && engine && engine.unlock) engine.unlock();
       },
       hear: function (lines, ctx) {
-        var r = decide(state, lines, { now: clock(), on: on, live: ctx.live, walked: ctx.walked, paused: ctx.paused, hidden: ctx.hidden, isNew: isNew });
+        var r = decide(state, lines, { now: clock(), on: on, live: ctx.live, walked: ctx.walked, asOf: ctx.asOf, paused: ctx.paused, hidden: ctx.hidden, isNew: isNew });
         state = r.state;
         if (r.tone && engine && engine.playTone) engine.playTone(TONES[r.tone], TONE_SECONDS);
         return r.tone;

@@ -5549,9 +5549,13 @@
     // per-prefix guess the packets list uses, and one note says the
     // observation reported another path (shown in the summary above). TRACE
     // path bytes are SNR values, not hops: its rows stay path_json's.
+    // A frame cut short holds the start of its path (#1877): when its path
+    // length byte declares the observation's hops and the hops present are
+    // their start, it is the observation's own path, and a hop past the end
+    // keeps its row and says it is not in these bytes.
     const hashSize = isNaN(pathByte0) ? 1 : ((pathByte0 >> 6) + 1);
     const byteHops = pathBytesAreHops && !isNaN(pathByte0) ? pathHopsInBytes(buf, off, pathByte0 & 0x3F, hashSize) : null;
-    const ownPath = !byteHops || samePath(byteHops, pathHops);
+    const ownPath = !byteHops || samePath(byteHops, pathByte0 & 0x3F, pathHops);
     const hops = ownPath ? pathHops : byteHops;
     if (hops.length > 0) {
       rows += sectionRow('Path (' + hops.length + ' hops)', 'section-path');
@@ -5566,7 +5570,7 @@
         const label = ownPath
           ? `Hop ${i} — <span class="detail-hop-name" data-hop-idx="${i}">${HopDisplay.renderHop(hex, entries ? entries[i] : hopEntryFor(hops[i], hopRp, i))}</span>`
           : `Hop ${i} — ${HopDisplay.renderHop(hex, hopCacheGet(hex))}`;
-        rows += fieldRow(hopOff, label, hex, '');
+        rows += fieldRow(hopOff, label, hex, byteHops && i >= byteHops.length ? 'not in these bytes (cut short)' : '');
       }
       off += hashSize * hops.length;
     }
@@ -5710,9 +5714,11 @@
     return hops;
   }
 
-  // byteHops (upper case) and an observation's path_json hops are one path.
-  function samePath(byteHops, pathHops) {
-    return byteHops.length === pathHops.length &&
+  // The bytes' path (`count` hops declared by its length byte, byteHops the
+  // ones present, in upper case: fewer when the frame is cut short) and an
+  // observation's path_json hops are one path.
+  function samePath(byteHops, count, pathHops) {
+    return count === pathHops.length &&
       byteHops.every((h, i) => String(pathHops[i] || '').toUpperCase() === h);
   }
 

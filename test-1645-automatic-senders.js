@@ -1102,6 +1102,9 @@ test('#1804 M3 shareDays: per UTC day the share of messages, and of airtime with
   const old = AS.shareDays(REPLY.totals.perDay);
   eq([old[0].air, old[0].airText], [null, ''], 'an older server: no airtime share');
   eq(AS.shareDays([{ date: DAYS[0], listed: 0, all: 0, listedRelayAirtimeMs: 0, allRelayAirtimeMs: 0 }])[0].msgText, '— (0 of 0)', 'a day without messages');
+  const day = (o) => AS.shareDays([Object.assign({ date: DAYS[0], listed: 20, all: 100, listedRelayAirtimeMs: 0, allRelayAirtimeMs: 120000 }, o)])[0];
+  eq([day({}).air, day({}).airText], [0, '— (no repeater identified for the senders listed)'], 'listed messages but no repeater identified: not known, never "0 s" (#1863)');
+  eq(day({ listed: 0 }).airText, '0 % (0 s of 120 s)', 'nobody listed that day: a true zero');
   eq(AS.shareDays(null), []);
 });
 test('#1804 M3 KPI: the airtime tile counts the repeats when the server does, one transmission each otherwise', () => {
