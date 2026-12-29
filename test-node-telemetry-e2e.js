@@ -1117,7 +1117,7 @@ function publicView(st) {
       const said = await page.waitForFunction(([old, sel]) => {
         const now = document.querySelector(sel);
         const e = now && now !== old && now.querySelector('[data-testid="node-telemetry-status"]');
-        return e && now.querySelectorAll('[data-testid="node-telemetry-toggle"]').length === 1 && [e.textContent, e.getAttribute('data-kind')];
+        return e && now.querySelector('[data-testid="node-telemetry-toggle"]') && document.querySelectorAll('[data-testid="node-telemetry-toggle"]').length === 1 && [e.textContent, e.getAttribute('data-kind')];
       }, [oldBlock, block], { timeout: 10000 });
       const [text, kind] = await said.jsonValue();
       assert(text === 'Background telemetry goes only through an observer on a node your account owns. Pick one of your own observers.' && kind === 'error', text + ' / ' + kind);
