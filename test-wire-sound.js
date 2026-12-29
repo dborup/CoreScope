@@ -278,6 +278,27 @@ for (const kind of ['role', 'new', 'back']) {
   assert.deepEqual(require('./public/wire.js').arrivals(shown, lines, false, Date.UTC(2026, 0, 2, 5, 21)).map(l => l.id), ['lift']);
 }
 
+// #1863: page and tone share one baseline: the lines shown and the lines
+// held while the reader is scrolled up (or paused), which together are the
+// last answer the tone heard. A LIFTED line older than a held line, before
+// the running hour, is old for both: no tone and no count. One newer than
+// every line is new for both.
+{
+  const W = require('./public/wire.js');
+  const shown = [timed('a', 3)];
+  const held = timed('h', 5);
+  const first = S.decide(S.initialState(), shown, live(0)).state;
+  const second = S.decide(first, [...shown, held], live(60000));
+  assert.equal(second.tone, 'normal', 'the held line played no tone');
+  const older = [...shown, timed('lift', 4, 'lifted', true), held];
+  assert.equal(S.decide(second.state, older, live(120000)).tone, null, 'a LIFTED line older than the held line played a tone');
+  assert.deepEqual(W.splitSnapshot(shown, older, true, false, ASOF, [held]),
+    { visible: [shown[0], older[1]], waiting: [held] }, 'a LIFTED line older than a held line was counted as new');
+  const newer = [...shown, held, { id: 'lift', kind: 'lifted', big: true, at: new Date(Date.UTC(2026, 0, 2, 5, 30)).toISOString() }];
+  assert.equal(S.decide(second.state, newer, live(120000)).tone, 'big', 'a LIFTED line newer than every line played no tone');
+  assert.deepEqual(W.splitSnapshot(shown, newer, true, false, ASOF, [held]).waiting.map(l => l.id), ['h', 'lift']);
+}
+
 // The player hands the page's walk flag and the answer's time to the rule.
 {
   let clock = 0;

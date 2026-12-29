@@ -367,6 +367,60 @@ async function liftedOfTheRunningHour(browser, viewport) {
   } finally { await context.close(); }
 }
 
+// #1863: page and tone share one baseline while the reader is scrolled up:
+// the lines shown and the lines held. A LIFTED line older than a held line
+// (and before the running hour) is old for both: it joins the list without
+// a tone and without raising the "new lines" count. One newer than every
+// line is new for both.
+async function heldBaseline(browser, viewport) {
+  const phone = viewport.width < 500;
+  const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const at = minutes => new Date(START + minutes * 60000).toISOString();
+  const lines = Array.from({ length: 40 }, (_, i) => story(i + 1, { at: at(i) }));
+  const held = story(60, { at: at(60), name: 'Held node' });
+  const lift = (id, minutes, links) => ({ id, kind: 'lifted', at: at(minutes), big: true, links, since: at(minutes - 120) });
+  const state = { requests: 0, events: lines, extra: { asOf: at(180) } };
+  await setup(page, state);
+  await page.clock.install({ time: START + 180 * 60000 });
+  const label = `${viewport.width}x${viewport.height}`;
+  const count = () => page.locator('.wire-actions .wire-button', { hasText: /new line/ }).textContent();
+  try {
+    await page.goto(LOCAL + '/#/wire', { waitUntil: 'domcontentloaded' });
+    await page.locator('.wire-line').nth(39).waitFor();
+    const sound = page.getByRole('checkbox', { name: 'Tone for new lines' });
+    await (phone ? sound.tap() : sound.click());
+    await page.locator('.wire-scroll').evaluate(el => { el.scrollTop = 0; });
+    await page.waitForFunction(() => document.querySelector('.wire-scroll').scrollTop === 0);
+
+    state.events = [...lines, held];
+    await poll(page, state);
+    await page.getByRole('button', { name: '1 new line' }).waitFor();
+    assert.equal((await tones(page)).length, 1, `${label}: the held line played no tone`);
+
+    // Older than the held line, newer than every line shown.
+    state.events = [...lines, lift('lift-old', 50, 7), held];
+    await poll(page, state);
+    await page.waitForFunction(() => /Lifted conditions: 7/.test(document.querySelector('.wire-list').textContent) ||
+      /2 new lines/.test(document.querySelector('.wire-actions').textContent));
+    assert.equal(await count(), '1 new line', `${label}: a LIFTED line older than a held line was counted as new`);
+    assert.equal((await tones(page)).length, 1, `${label}: a LIFTED line older than a held line played a tone`);
+
+    // Newer than every line: new for both.
+    state.events = [...lines, lift('lift-old', 50, 7), held, lift('lift-new', 70, 8)];
+    await poll(page, state);
+    await page.getByRole('button', { name: '2 new lines' }).waitFor();
+    const heard = await tones(page);
+    assert.equal(heard.length, 2, `${label}: a LIFTED line newer than every line played no tone`);
+    assert.equal(heard[1].hz, await page.evaluate(() => window.WireSound.TONES.big));
+    assert.equal(await page.locator('.wire-scroll').evaluate(el => el.scrollTop), 0, `${label}: the reader was moved`);
+    if (process.env.WIRE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.WIRE_SCREENSHOT_DIR, `wire-held-${label}.png`) });
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+}
+
 // Review 3 N3: the server says the Wire is off after the tone was turned on.
 // The tone turns off with it and its control is hidden, like on a visit
 // that finds the Wire off.
@@ -491,8 +545,9 @@ async function wireOff(browser) {
     await wireOff(browser);
     await partBRule(browser);
     for (const viewport of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) await liftedOfTheRunningHour(browser, viewport);
+    for (const viewport of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) await heldBaseline(browser, viewport);
     await turnedOffLater(browser);
     await tabOrder(browser);
-    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off; walk end, failed poll and late lines; Wire turned off later; Tab order and focus across 640 px)');
+    console.log('MeshView Wire sound browser tests passed (375x560 touch, 1280x800, light and dark; Live volume after a Wire tap; filter change; Wire off; walk end, failed poll and late lines; Wire turned off later; Tab order and focus across 640 px; one baseline for page and tone while scrolled up)');
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

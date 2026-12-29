@@ -21,7 +21,9 @@
   // announces lines (#1806 F1, R1, R4, #1863): an old LIFTED line that turns
   // up when the history walk ends is not new; a role or group line that
   // comes late is, and so is a LIFTED line of the running hour (asOf is the
-  // answer's server time, the same the page uses).
+  // answer's server time, the same the page uses). The remembered snapshot
+  // is the page's baseline too: the lines it shows and those it holds while
+  // the reader is scrolled up or paused (#1863).
   function decide(state, lines, ctx) {
     var next = { previous: lines, lastToneAt: state.lastToneAt };
     if (!state.previous || !ctx.live || !ctx.on || ctx.paused || ctx.hidden) return { state: next, tone: null };

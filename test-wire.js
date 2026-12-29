@@ -119,6 +119,22 @@ assert.deepEqual(wire.arrivals([a, { id: 'x', at: 'nope' }], [back, a], false, a
   assert.deepEqual(wire.arrivals([a, inHour], [a, inHour, fresh], true, at0520), [], 'the walk rule');
 }
 
+// #1863: lines held while scrolled up or paused are part of the baseline,
+// as they are of the tone's (the last answer). Their times count as the
+// newest line; a held line stays new until it is shown, also a LIFTED one
+// older than another held line.
+{
+  const heldLift = { id: 'hl', kind: 'lifted', at: t(4), text: 'held LIFTED' };
+  const heldNew = { id: 'hn', kind: 'new', at: t(5), text: 'held' };
+  const late = { id: 'late', kind: 'lifted', at: new Date(Date.UTC(2026, 0, 2, 4, 30)).toISOString(), text: 'LIFTED, older than a held line' };
+  assert.deepEqual(wire.splitSnapshot([a], [a, heldLift, late, heldNew], true, false, asOf, [heldLift, heldNew]),
+    { visible: [a, late], waiting: [heldLift, heldNew] }, 'held lines are part of the baseline');
+  // Revealed: the held lines are announced, the old LIFTED line is not.
+  assert.deepEqual(wire.arrivals([a], [a, heldLift, late, heldNew], false, asOf, [heldLift, heldNew]), [heldLift, heldNew]);
+  // Without held lines nothing changes.
+  assert.deepEqual(wire.splitSnapshot([a], [a, late], true, false, asOf, []), { visible: [a], waiting: [late] });
+}
+
 // R1: only LIFTED lines can be old news. A role line comes half an hour
 // after its time and a group line has its quarter's start as its time: both
 // are new although a newer line is shown.

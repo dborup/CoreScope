@@ -151,28 +151,33 @@
   // is also before the running hour. asOf is the server's time of the
   // answer (ms), so the page and the tone (wire-sound.js) judge alike;
   // without one no LIFTED line is ruled old by its time.
-  function isNew(previous, walked, asOf) {
-    var known = new Set(), newest = -Infinity;
+  // held: the lines held back while the reader is scrolled up or paused.
+  // With the lines shown they are the last answer, the tone's baseline, so
+  // their times count as the newest line too (#1863). A held line was new
+  // when it came and stays new until it is shown.
+  function isNew(previous, walked, asOf, held) {
+    var known = new Set(), waiting = new Set(), newest = -Infinity;
     var runningHour = Math.floor(asOf / HOUR_MS) * HOUR_MS;
-    previous.forEach(function (line) {
-      known.add(line.id);
+    function seen(line) {
       var at = Date.parse(line.at);
       if (at > newest) newest = at;
-    });
+    }
+    previous.forEach(function (line) { known.add(line.id); seen(line); });
+    (held || []).forEach(function (line) { waiting.add(line.id); seen(line); });
     return function (line) {
       if (known.has(line.id)) return false;
-      if (line.kind !== 'lifted') return true;
+      if (waiting.has(line.id) || line.kind !== 'lifted') return true;
       var at = Date.parse(line.at);
       return !(walked || (at < newest && at < runningHour));
     };
   }
 
-  function arrivals(previous, lines, walked, asOf) { return lines.filter(isNew(previous, walked, asOf)); }
+  function arrivals(previous, lines, walked, asOf, held) { return lines.filter(isNew(previous, walked, asOf, held)); }
 
   // Freezing arrivals must not freeze removals or changes to visible labels.
-  function splitSnapshot(previous, snapshot, hold, walked, asOf) {
+  function splitSnapshot(previous, snapshot, hold, walked, asOf, held) {
     if (!hold) return { visible: snapshot, waiting: [] };
-    var fresh = isNew(previous, walked, asOf);
+    var fresh = isNew(previous, walked, asOf, held);
     var visible = [], waiting = [];
     snapshot.forEach(function (line) { (fresh(line) ? waiting : visible).push(line); });
     return { visible: visible, waiting: waiting };
@@ -312,8 +317,10 @@
     var scrolledAway = recovery ? recovery.away : (v.visible.length ? !isAtEnd(v) : v.holding);
     var hold = !v.seedSnapshot && (v.paused || (!force && scrolledAway));
     v.seedSnapshot = false;
-    var next = splitSnapshot(previous, v.snapshot, hold, v.walked, v.asOf);
-    var arriving = arrivals(previous, next.visible, v.walked, v.asOf);
+    var held = recovery ? [] : v.waiting;
+    var next = splitSnapshot(previous, v.snapshot, hold, v.walked, v.asOf, held);
+    var arriving = arrivals(previous, next.visible, v.walked, v.asOf, held);
+    v.waiting = next.waiting;
     v.holding = hold && next.waiting.length > 0;
     if (!next.waiting.length && document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = !next.waiting.length || v.paused;
@@ -332,6 +339,7 @@
     v.recovery = null;
     v.snapshot = [];
     v.lifted = [];
+    v.waiting = [];
     patchList(v, [], false);
     if (document.activeElement === v.arrivals) v.scroller.focus({ preventScroll: true });
     v.arrivals.hidden = true;
@@ -666,7 +674,7 @@
   }
 
   function init(app) {
-    var v = mount = { state: parseState(root.location.hash), rows: new Map(), snapshot: [], lifted: [], visible: [], paused: false, seedSnapshot: true };
+    var v = mount = { state: parseState(root.location.hash), rows: new Map(), snapshot: [], lifted: [], visible: [], waiting: [], paused: false, seedSnapshot: true };
     var page = v.page = element('section', 'wire-page');
     var title = element('h2', '', 'MeshView Wire');
     v.exitWall = button('Exit wall display', function () { setWall(v, false); });
