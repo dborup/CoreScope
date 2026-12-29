@@ -92,6 +92,40 @@ async function screen(browser, vp, theme, opts) {
   return { ctx, page, errors };
 }
 
+// Routes still answering while the context closes can throw in the handlers:
+// drop them first and let the ones in flight end.
+async function closeScreen(ctx) {
+  await ctx.unrouteAll({ behavior: 'ignoreErrors' });
+  await ctx.close();
+}
+
+// A touch swipe across the middle of the page (CDP touch events, so the page
+// gets pointerType "touch"), well away from the left edge and the tip. Returns
+// once the page has stopped moving: a lift at speed can start a fling in
+// Chrome, and a tap while one runs only stops it, with no click.
+async function midSwipe(page, vp) {
+  const cdp = await page.context().newCDPSession(page);
+  const y = Math.round(vp.height * 0.4), x0 = Math.round(vp.width * 0.7);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y }] });
+  for (let i = 1; i <= 12; i++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 - i * 20, y }] });
+    await page.waitForTimeout(16);
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+  // Stable position over 10 frames in a row (no fixed wait).
+  await page.evaluate(() => new Promise((resolve) => {
+    const pos = () => document.scrollingElement.scrollTop + ',' + document.scrollingElement.scrollLeft;
+    let last = pos(), still = 0;
+    (function frame() {
+      const now = pos();
+      still = now === last ? still + 1 : 0;
+      last = now;
+      if (still >= 10) resolve(); else requestAnimationFrame(frame);
+    })();
+  }));
+}
+
 // What lies under the tip: every heading or control a tap or a glance at a
 // point of the pill would reach with the pill out of the way.
 async function underTip(page) {
@@ -225,7 +259,7 @@ async function touchSwipe(page, vp) {
           shown.forEach(h => assert(h.b <= nav.y + 0.5, h.id + ' covers the bottom bar: pill bottom ' + h.b + ', bar top ' + nav.y));
         }
         assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
-        await ctx.close();
+        await closeScreen(ctx);
       });
     }
   }
@@ -285,7 +319,25 @@ async function touchSwipe(page, vp) {
       assert(await page.locator(TIP).count() === 0, 'the tip came back after Got it and a reload');
       assert(await page.evaluate(() => !document.documentElement.style.getPropertyValue('--gesture-tip-h')), 'room kept in the page for the tip');
       assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
-      await ctx.close();
+      await closeScreen(ctx);
+    });
+  }
+
+  // A swipe is not a dismissal. In a context of its own: after a swipe Chrome
+  // swallows a tap for about 0.3 s whatever the page does (the lift can start a
+  // fling), so Got it is not tapped on this page afterwards.
+  for (const vp of TABLETS) {
+    await step(vp.width + 'x' + vp.height + ': a swipe across the page with the edge tip up leaves it there, unseen', async () => {
+      const { ctx, page, errors } = await screen(browser, vp, 'light');
+      await page.goto(BASE + '/' + DIGEST.hash, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(DIGEST.ready, { timeout: 15000 });
+      await waitTip(page);
+      assert(await page.locator(TIP).count() === 1, 'no tip to swipe over');
+      await midSwipe(page, vp);
+      assert(await page.locator(TIP).count() === 1, 'the tip went with a swipe, before Got it was tapped');
+      assert(await page.evaluate(() => localStorage.getItem('meshcore-gesture-hints-edge-drawer')) === null, 'a swipe stored the tip as seen');
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+      await closeScreen(ctx);
     });
   }
 
@@ -302,7 +354,7 @@ async function touchSwipe(page, vp) {
       await page.waitForTimeout(600);
       assert(!(await page.evaluate(() => window.__navDrawer.isOpen())), 'the drawer opened: then the tip should show on ' + pg.name);
       assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
-      await ctx.close();
+      await closeScreen(ctx);
     });
   }
 
@@ -322,7 +374,7 @@ async function touchSwipe(page, vp) {
     await page.waitForTimeout(2000);
     assert(await page.locator(TIP).count() === 0, 'the tip showed again on the next page');
     assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
-    await ctx.close();
+    await closeScreen(ctx);
   });
 
   // 4. A tablet turned narrow while the tip is up.
@@ -339,7 +391,7 @@ async function touchSwipe(page, vp) {
     await page.evaluate(() => { location.hash = '#/analytics'; });
     await page.waitForSelector(TIP, { state: 'attached', timeout: 5000 });
     assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
-    await ctx.close();
+    await closeScreen(ctx);
   });
 
   // 5. A mouse, and a wall display.
@@ -351,7 +403,7 @@ async function touchSwipe(page, vp) {
     assert(await page.locator('[data-gesture-hint]').count() === 0, 'a tip shows with a mouse');
     const r = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bottom-nav-reserve').trim());
     assert(r === '0px', '--bottom-nav-reserve is ' + r);
-    await ctx.close();
+    await closeScreen(ctx);
   });
 
   await step('1180x820 embed #/map?embed=1 (the drawer is hidden there): no edge tip', async () => {
@@ -361,7 +413,7 @@ async function touchSwipe(page, vp) {
     await page.waitForTimeout(2500);
     assert(await page.evaluate(() => document.body.classList.contains('embed')), 'not in embed mode');
     assert(await page.locator(TIP).count() === 0, 'the edge tip shows in an embed, where the drawer is hidden');
-    await ctx.close();
+    await closeScreen(ctx);
   });
 
   for (const hash of ['#/map?kiosk=1', '#/live?kiosk=1']) {
@@ -371,7 +423,7 @@ async function touchSwipe(page, vp) {
       await page.waitForSelector('#app', { timeout: 15000 });
       await page.waitForTimeout(2500);
       assert(await page.locator('[data-gesture-hint]').count() === 0, 'a tip shows on a wall display');
-      await ctx.close();
+      await closeScreen(ctx);
     });
   }
 
