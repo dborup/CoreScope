@@ -391,7 +391,9 @@
       out.push(plural(t.outsideDenmark, 'node is', 'nodes are') + ' outside Denmark (abroad or at sea) and in no area.');
     }
     if (resp && resp.partialWindow) {
-      out.push('The server holds ' + fmtDec(resp.coveredHours, 1) + ' h of traffic, not 24 h: the packet numbers and per-hour rates cover those hours.');
+      // #1916: and the airtime list, a share of a full 24 h, is too low.
+      out.push('The server holds ' + fmtDec(resp.coveredHours, 1) + ' h of traffic, not 24 h: the packet numbers and per-hour rates cover those hours' +
+        (resp.relayAirtime ? ', and the seen relay airtime list is too low until 24 h are loaded.' : '.'));
     }
     return out;
   }
@@ -530,8 +532,9 @@
    *  server). state ({expanded}) is the area's: "Show all" sets it, and a
    *  redraw of the same area draws it open again; state.toggle is the
    *  button. Every row is drawn once; the toggle hides or shows those past
-   *  AIRTIME_TOP (no rebuild, no request). */
-  function buildRelayAirtime(doc, block, state) {
+   *  AIRTIME_TOP (no rebuild, no request). partial: the server holds less
+   *  than 24 h, so the figures are too low (#1916, said, not scaled). */
+  function buildRelayAirtime(doc, block, state, partial) {
     if (!block || !Array.isArray(block.repeaters)) return null;
     state = state || { expanded: false };
     var sec = make(doc, 'section', 'analytics-dagi-airtime');
@@ -545,6 +548,8 @@
     sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-lead',
       'The share of the last ' + hours + ' h each repeater spent relaying packets an observer heard, from ' + min + '% up.'));
     sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-note', AIRTIME_NOTE));
+    var B = window.BusiestRepeaters;
+    if (partial && B) sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-partial', B.PARTIAL_AIRTIME_TEXT));
     var list = block.repeaters;
     if (!list.length) {
       sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-empty', 'No repeater here was seen using ' + min + '% or more of the last ' + hours + ' h relaying.'));
@@ -824,7 +829,7 @@
     panel.setAttribute('aria-live', 'polite');
     var rankings = make(doc, 'div', 'analytics-dagi-rankings');
     rankings.appendChild(buildBusiest(doc, resp.busiestRepeaters, resp.busiestPending === true));
-    var airtime = buildRelayAirtime(doc, resp.relayAirtime, parts && parts.airtime);
+    var airtime = buildRelayAirtime(doc, resp.relayAirtime, parts && parts.airtime, resp.partialWindow === true);
     if (airtime) rankings.appendChild(airtime);
     panel.appendChild(rankings);
     card.appendChild(panel);
