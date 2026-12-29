@@ -80,6 +80,20 @@ function summaryAnswer() {
     openObjections: { count: 0, rows: [] }, pendingPhotos: { count: 0, nodes: 0, rows: [] }, recentChanges, generatedAt: new Date(now).toISOString() };
 }
 
+// GET /api/admin/gateway/update in the server's shape. The real server refuses
+// the made-up key, and the page then draws the key form again in place of the
+// Scout updates view.
+function updatesAnswer() {
+  const now = Math.floor(Date.now() / 1000);
+  const scout = (id, name, more) => Object.assign({ id: id.repeat(32), name, source: 'devauth', state: 'on', update: true, model: 'Heltec V3',
+    firmwareVersion: 'scout-1.4.0 (b120)', at: now - 20, heardAt: now - 5, askable: true }, more);
+  return { ready: true, enabled: true, now, perScoutHours: 6, confirmMinutes: 12, noNewVersionMinutes: 30,
+    scouts: [scout('A1', 'Hill'), scout('B2', 'Valley', { state: 'off', update: false, askable: false, blocked: 'observer_no_update' })],
+    log: [{ id: 'e5'.repeat(16), createdAt: now - 9000, askedBy: 'operator', observer: 'B2'.repeat(32), name: 'Valley', source: 'devauth', status: 'started',
+      publishedAt: now - 9000, resultAt: now - 8990, startedAt: now - 8990, outcome: 'updated', outcomeAt: now - 8000,
+      firmwareBefore: 'scout-1.3.0 (b110)', firmwareAfter: 'scout-1.4.0 (b120)', heardAt: now - 60 }] };
+}
+
 // Reads the header of the page whose root matches rootSel: the distances
 // under the heading and under the block, whether the page scrolls sideways
 // and, at full scroll, the page's last element against the bottom nav.
@@ -169,7 +183,7 @@ function measure(rootSel) {
     { name: 'Node Owners (key form)', hash: '#/tools/node-owners', root: '[data-testid="owners-admin"]', ready: '[data-testid="owners-admin-key"]' },
     { name: 'Node Owners (Links)', hash: '#/tools/node-owners?filter=active', root: '[data-testid="owners-admin"]', ready: '.ac-toolbar', unlock: true },
     { name: 'Node Owners (Summary)', click: '[data-testid="owners-admin-summary-tab"]', root: '[data-testid="owners-admin"]', ready: '[data-testid="owners-admin-summary"] > *' },
-    { name: 'Node Owners (Scout updates)', click: '[data-testid="owners-admin-updates-tab"]', root: '[data-testid="owners-admin"]', ready: '[data-testid="owners-admin-updates-tab"][aria-pressed="true"]' },
+    { name: 'Node Owners (Scout updates)', click: '[data-testid="owners-admin-updates-tab"]', root: '[data-testid="owners-admin"]', ready: '[data-testid="owners-admin-updates-tab"][aria-pressed="true"]', then: '[data-testid="gw-update-scout"]' },
     { name: 'Path Inspector', hash: '#/tools/path-inspector?prefixes=aa,bb', root: '.path-inspector-page', ready: '.path-inspector-stats' },
     { name: 'Trace Viewer', hash: '#/tools/trace/' + tracePkt.hash, root: '.traces-page', ready: '#traceResults .trace-summary, #traceResults .trace-empty' },
     { name: 'Badges', hash: '#/tools/badges', root: '.badges-page', ready: '.badges-card' },
@@ -196,6 +210,7 @@ function measure(rootSel) {
     await ctx.route((u) => pathOf(u) === '/api/account/config', (r) => json(r, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 }));
     await ctx.route((u) => pathOf(u) === '/api/admin/account-links', (r) => json(r, { links: [] }));
     await ctx.route((u) => pathOf(u) === '/api/admin/owner-analytics', (r) => json(r, summaryAnswer()));
+    await ctx.route((u) => pathOf(u) === '/api/admin/gateway/update', (r) => json(r, updatesAnswer()));
     await ctx.route((u) => pathOf(u) === '/api/paths/inspect', (r) => json(r, inspectAnswer()));
     await ctx.route((u) => pathOf(u) === '/api/analytics/node-badges', (r) => json(r, badgesAnswer(repKeys)));
     const page = await ctx.newPage();
@@ -215,6 +230,7 @@ function measure(rootSel) {
         }
         await page.waitForSelector(p.root + ' h2', { timeout: 15000 });
         await page.waitForSelector(p.ready, { timeout: 20000 });
+        if (p.then) await page.waitForSelector(p.then, { timeout: 20000 });
         await page.evaluate(() => document.fonts && document.fonts.ready);
         await page.waitForTimeout(150);
         const m = await page.evaluate(measure, p.root);
