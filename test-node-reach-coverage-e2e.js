@@ -53,12 +53,17 @@ async function openReach(browser, base, key, query) {
 }
 
 // The fill colours of the hexes on the map: the only polygons with a fill of
-// a coverage variable.
+// a coverage variable. One drawn outside the visible map does not count.
 const hexesInPage = () => {
   const css = getComputedStyle(document.documentElement);
   const name = {};
   ['strong', 'mid', 'weak', 'grey'].forEach((k) => { name[css.getPropertyValue('--nq-cov-' + k).trim()] = k; });
-  return [...document.querySelectorAll('#nqMap path.leaflet-interactive')].map((p) => name[p.getAttribute('fill')]).filter(Boolean).sort();
+  const map = document.getElementById('nqMap').getBoundingClientRect();
+  const visible = (p) => {
+    const r = p.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+    return r.width > 0 && x > map.left && x < map.right && y > map.top && y < map.bottom;
+  };
+  return [...document.querySelectorAll('#nqMap path.leaflet-interactive')].filter(visible).map((p) => name[p.getAttribute('fill')]).filter(Boolean).sort();
 };
 const hexes = (page) => page.evaluate(hexesInPage);
 // Waits for the first hexes: the node's own marker is on the map before them.

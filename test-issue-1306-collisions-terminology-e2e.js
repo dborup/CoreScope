@@ -340,22 +340,30 @@ async function assertCollisionControl(browser, mobile) {
   async function filterRefresh(filter, all) {
     await openCollisions(page, '&bytes=2');
     const container = page.locator(filter === 'region' ? '#analyticsRegionFilter' : '#analyticsAreaFilter');
-    const option = container.locator(`[data-${filter}]:not([data-${filter}="__all__"])`).first();
-    await option.waitFor({ state: 'attached' });
-    const selected = await option.getAttribute('data-' + filter);
-    const response = await page.request.get(BASE + '/api/analytics/hash-collisions?' + filter + '=' + encodeURIComponent(selected));
-    assert(response.ok(), 'Filtered collision API must respond successfully');
-    const filtered = await response.json();
+    const options = container.locator(`[data-${filter}]:not([data-${filter}="__all__"])`);
+    await options.first().waitFor({ state: 'attached' });
     const using = (d) => d.by_size['2'].stats.using_this_size;
-    assert(using(filtered) !== using(all), `${filter} ${selected} shows the same number as no filter: ${using(all)}`);
+    // Two options whose numbers differ from no filter and from each other: a
+    // page that sends the same option whatever is chosen shows a wrong number.
+    const picks = new Map();
+    for (const selected of await options.evaluateAll((els, f) => els.map((el) => el.getAttribute('data-' + f)), filter)) {
+      const response = await page.request.get(BASE + '/api/analytics/hash-collisions?' + filter + '=' + encodeURIComponent(selected));
+      assert(response.ok(), 'Filtered collision API must respond successfully');
+      const filtered = await response.json();
+      if (using(filtered) !== using(all) && !picks.has(using(filtered))) picks.set(using(filtered), { selected, filtered });
+      if (picks.size === 2) break;
+    }
+    assert(picks.size === 2, `two ${filter}s with numbers of their own are needed (no filter: ${using(all)}), found ${[...picks.values()].map((p) => p.selected)}`);
     const dropdown = container.locator('.region-dropdown-trigger');
-    if (await dropdown.count()) await dropdown.click();
-    await refreshCollisions(page, () => option.click());
-    await assertHashView(page, 2, filtered);
-    assert(hashParams(page).get('bytes') === '2', 'Filter refresh must preserve the byte-size URL');
-    if (await dropdown.count()) await dropdown.click();
-    await refreshCollisions(page, () => container.locator(`[data-${filter}="__all__"]`).click());
-    await assertHashView(page, 2, all);
+    for (const { selected, filtered } of picks.values()) {
+      if (await dropdown.count()) await dropdown.click();
+      await refreshCollisions(page, () => container.locator(`[data-${filter}="${selected}"]`).click());
+      await assertHashView(page, 2, filtered);
+      assert(hashParams(page).get('bytes') === '2', 'Filter refresh must preserve the byte-size URL');
+      if (await dropdown.count()) await dropdown.click();
+      await refreshCollisions(page, () => container.locator(`[data-${filter}="__all__"]`).click());
+      await assertHashView(page, 2, all);
+    }
   }
   await step('#1914: region filter refresh retains byte size and selects its server data', () => filterRefresh('region', collisionData));
   await step('#1914: area filter refresh retains byte size and selects its server data', async () => {
