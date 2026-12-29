@@ -327,9 +327,9 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.strictEqual(calls, 2, 'a fresh answer is not asked for again');
   });
 
-  await t('#1834 the kinds and their shown names ("Key relay" is busiest)', () => {
-    assert.deepStrictEqual(Array.from(B.KINDS), ['links', 'hub', 'busiest', 'depends']);
-    assert.deepStrictEqual(Object.assign({}, B.NAMES), { links: 'Links', hub: 'Main hub', busiest: 'Key relay', depends: 'Depend on it' });
+  await t('#1834 the kinds and their shown names ("Key relay" is busiest; #1817 "Firewall")', () => {
+    assert.deepStrictEqual(Array.from(B.KINDS), ['links', 'hub', 'busiest', 'depends', 'firewall']);
+    assert.deepStrictEqual(Object.assign({}, B.NAMES), { links: 'Links', hub: 'Main hub', busiest: 'Key relay', depends: 'Depend on it', firewall: 'Firewall' });
   });
 
   await t('#1834 short: one line with only the number behind the badge', () => {

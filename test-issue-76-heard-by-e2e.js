@@ -149,13 +149,15 @@ const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
     const table = heading.locator('xpath=following-sibling::*[1]').locator('table').first();
     // The heading can be visible a frame before its table is (re)rendered.
     await table.locator('tbody tr').first().waitFor({ state: 'visible' });
-    const headers = (await table.locator('th').allTextContents()).map(norm);
+    // The page draws its tables again when an answer arrives, so the header and
+    // the rows are read in one go: two reads can see two different tables.
+    const cells = await table.evaluate(t => [...t.querySelectorAll('tr')].map(tr => [...tr.cells].map(c => c.textContent)));
+    const headers = cells[0].map(norm);
     assert(headers.includes('Direct observers') && headers.includes('Via relay') && headers.includes('Direct SNR'), 'headers: ' + headers);
-    const col = headers.indexOf('Direct observers') + 1;
-    const direct = (await table.locator(`tbody tr td:nth-child(${col})`).allInnerTexts()).map(Number);
+    const column = name => cells.slice(1).map(row => Number(row[headers.indexOf(name)]));
+    const direct = column('Direct observers');
     assert(direct.length > 0, 'ranking has rows');
-    const relayCol = headers.indexOf('Via relay') + 1;
-    const relay = (await table.locator(`tbody tr td:nth-child(${relayCol})`).allInnerTexts()).map(Number);
+    const relay = column('Via relay');
     for (let i = 1; i < direct.length; i++) {
       assert(direct[i] <= direct[i - 1], 'not ranked by direct observers: ' + direct);
       // Ties on direct observers are broken by relay observers, most first.
