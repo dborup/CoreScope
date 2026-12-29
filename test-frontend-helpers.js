@@ -7336,6 +7336,8 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
   // #322 (1): buildFieldTable's Path Length row now reads its width through the
   // shared pathHashSizeFromByte() helper, so the sandbox must expose it too.
   ftCtx.pathHashSizeFromByte = hashHelperCtx.pathHashSizeFromByte;
+  // #1876: buildFieldTable reads the route from the bytes' own header byte.
+  ftCtx.routeTypeFromRawHex = hashHelperCtx.routeTypeFromRawHex;
   loadInCtx(ftCtx, 'public/packets.js');
   const { buildFieldTable, fieldRow } = ftCtx.window._packetsTestAPI;
 
@@ -7439,6 +7441,8 @@ console.log('\n=== packets.js: buildFieldTable hop count from path_len (#844) ==
   ftCtx.senderPathHashSize = secondHashHelperCtx.senderPathHashSize;
   // #322 (1): buildFieldTable now reads its width via the shared helper.
   ftCtx.pathHashSizeFromByte = secondHashHelperCtx.pathHashSizeFromByte;
+  // #1876: buildFieldTable reads the route from the bytes' own header byte.
+  ftCtx.routeTypeFromRawHex = secondHashHelperCtx.routeTypeFromRawHex;
   // The byte table now reads this observation's canonical path. Load the
   // real helper dependency rather than duplicating or bypassing its parser.
   loadInCtx(ftCtx, 'public/packet-helpers.js');
@@ -7481,6 +7485,69 @@ console.log('\n=== packets.js: buildFieldTable hop count from path_len (#844) ==
     const html = buildFieldTable(pkt, {}, [], {});
     assert.ok(!html.includes('section-path'), 'Should not render Path section without relay hops');
     assert.ok(html.includes('hash_size=1 byte, hash_count=0'), 'Should retain flood width in path_length description');
+  });
+
+  // #1876: an observation with no frame of its own is shown with the
+  // transmission's raw_hex (the server fills it in), whose path can be
+  // another observer's. The table described the observation's path_json
+  // instead: "Path (1 hops) Hop 0 — AA" over a path length byte 0x00
+  // (E2E fixture #/packets/fae0c9e6d357a814). It describes the bytes shown,
+  // and says in one sentence that the observation reported another path.
+  const NOTE = 'class="field-path-note"';
+  const pathRows = (html) => (html.match(/Hop \d+ — /g) || []).length;
+
+  test('#1876 bytes with no path, observation path AA: no hop rows, one note, payload right after the path length', () => {
+    // GRP_TXT flood, path length 0x00, then the payload.
+    const html = buildFieldTable({ raw_hex: '15000102030405060708090a0b0c0d0e0f', route_type: 1, payload_type: 5 },
+      { type: 'GRP_TXT', channelHashHex: '01', mac: '0203' }, ['AA'], {});
+    assert.ok(!html.includes('Path (1 hops)'), 'names a path the bytes do not have: ' + html);
+    assert.strictEqual(pathRows(html), 0);
+    assert.ok(html.includes('hash_count=0'), html);
+    assert.strictEqual((html.match(new RegExp(NOTE, 'g')) || []).length, 1, 'one note: ' + html);
+    assert.ok(html.includes('This observation reported the path AA, not the one in these bytes.'), html);
+    assert.ok(/<td class="mono">2<\/td><td>Channel Hash<\/td>/.test(html), 'the payload starts at byte 2: ' + html);
+  });
+
+  test('#1876 bytes with path BB, observation path AA: the hop row is BB, with the note', () => {
+    const html = buildFieldTable({ raw_hex: '1501BB' + '0102030405060708', route_type: 1, payload_type: 5 },
+      { type: 'GRP_TXT' }, ['AA'], {});
+    assert.ok(html.includes('Path (1 hops)'), html);
+    assert.ok(/<td class="mono">2<\/td><td>Hop 0 — [^<]*BB[^<]*<\/td><td class="mono">BB<\/td>/.test(html), html);
+    assert.ok(!/>AA</.test(html.replace(/<tr class="field-path-note">[\s\S]*?<\/tr>/, '')), 'AA only in the note: ' + html);
+    assert.ok(html.includes(NOTE), html);
+    assert.ok(!html.includes('detail-hop-name'), 'the observation\'s inferred names are not put on other bytes');
+  });
+
+  test('#1876 bytes with 2-byte hops, observation reported none: the bytes\' hops, and the note says so', () => {
+    const html = buildFieldTable({ raw_hex: '1542' + '41B1' + '27D7' + '0102030405', route_type: 1, payload_type: 5 },
+      { type: 'GRP_TXT', channelHashHex: '01' }, [], {});
+    assert.ok(html.includes('Path (2 hops)') && html.includes('>41B1<') && html.includes('>27D7<'), html);
+    assert.ok(html.includes('This observation reported no path hops, unlike these bytes.'), html);
+    assert.ok(/<td class="mono">6<\/td><td>Channel Hash<\/td>/.test(html), 'the payload starts after both hops: ' + html);
+  });
+
+  test('#1876 the observation\'s own path (any case) is in the bytes: no note, hop names as before', () => {
+    const html = buildFieldTable({ raw_hex: '1542' + '41B1' + '27D7' + '0102030405', route_type: 1, payload_type: 5 },
+      {}, ['41b1', '27d7'], {});
+    assert.ok(!html.includes(NOTE), html);
+    assert.strictEqual((html.match(/class="detail-hop-name"/g) || []).length, 2, html);
+  });
+
+  test('#1876 the route comes from the bytes\' own header, not the packet\'s route_type (as the hex legend, #608)', () => {
+    // Header 0x0B: TRANSPORT_DIRECT (3), REQ; codes 1122 3344; path length
+    // 0x41 (2-byte hashes, 1 hop) AABB. route_type 1 is the transmission's.
+    const html = buildFieldTable({ raw_hex: '0B' + '11223344' + '41' + 'AABB' + '0102030405', route_type: 1, payload_type: 2 },
+      {}, ['AABB'], {});
+    assert.ok(html.includes('Route: TRANSPORT_DIRECT') && html.includes('Transport Codes'), html);
+    assert.ok(/<td class="mono">5<\/td><td>Path Length<\/td><td class="mono">0x41<\/td>/.test(html), html);
+    assert.ok(/<td class="mono">6<\/td><td>Hop 0 — /.test(html) && !html.includes('field-path-note'), html);
+  });
+
+  test('#1876 TRACE (path bytes are SNR) keeps its rows and gets no note', () => {
+    const html = buildFieldTable({ raw_hex: '2602' + 'F00C' + '0'.repeat(40), route_type: 2, payload_type: 9 },
+      { type: 'TRACE', snrValues: [-4, 3] }, ['AB', 'CD'], {});
+    assert.ok(!html.includes(NOTE), html);
+    assert.ok(html.includes('Path (2 hops)') && html.includes('SNR Path (2 hops completed)'), html);
   });
 }
 

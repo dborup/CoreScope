@@ -5035,18 +5035,10 @@
       ? computeBreakdownRanges(obsRawHexForRanges, routeTypeFromRawHex(obsRawHexForRanges), pkt.payload_type)
       : [];
 
-    // Cross-check: hop count from raw_hex path_len byte vs path_json length
-    const obsRawHex = effectivePkt.raw_hex || pkt.raw_hex || '';
-    let rawHopCount = null;
-    if (obsRawHex.length >= 4) {
-      // #608: same reasoning as above — read the path-length byte at the
-      // offset obsRawHex's own header implies, not pkt.route_type's.
-      const plByte = rawPathLenByte(obsRawHex);
-      if (plByte != null) rawHopCount = plByte & 0x3F;
-    }
-    if (rawHopCount != null && pathHops.length !== rawHopCount) {
-      console.warn(`[CoreScope] Hop count inconsistency for packet ${pkt.hash}: path_json has ${pathHops.length} hops but raw_hex path_len has ${rawHopCount}. UI shows path_json.`);
-    }
+    // An observation's path_json that is not the path in the bytes shown
+    // is said in the byte table (buildFieldTable, #1876), no longer as a
+    // console warning: every observation without a frame of its own is
+    // shown with the transmission's bytes.
 
     // Resolve sender GPS — from the packet directly, or from a known node in
     // the DB. #598 r2 F5 — one implementation, shared with the map route view,
@@ -5500,14 +5492,18 @@
     const hopOwner = hopPkt || pkt;
     const size = Math.floor(buf.length / 2);
     let rows = '';
+    // #1876: the route of these bytes, from their own header byte, as the hex
+    // legend above reads it (#608): an observation's packet carries the
+    // transmission's route_type, which need not be these bytes' route.
+    const routeType = routeTypeFromRawHex(buf) ?? pkt.route_type;
 
     // Header section
     rows += sectionRow('Header', 'section-header');
-    rows += fieldRow(0, 'Header Byte', '0x' + (buf.slice(0, 2) || '??'), `Route: ${routeTypeName(pkt.route_type)}, Payload: ${payloadTypeName(pkt.payload_type)}`);
+    rows += fieldRow(0, 'Header Byte', '0x' + (buf.slice(0, 2) || '??'), `Route: ${routeTypeName(routeType)}, Payload: ${payloadTypeName(pkt.payload_type)}`);
 
     // Transport codes come BEFORE path length for transport routes (bytes 1-4)
     let off = 1;
-    if (isTransportRoute(pkt.route_type)) {
+    if (isTransportRoute(routeType)) {
       rows += sectionRow('Transport Codes', 'section-transport');
       rows += fieldRow(off, 'Next Hop', buf.slice(off * 2, (off + 2) * 2), '');
       rows += fieldRow(off + 2, 'Last Hop', buf.slice((off + 2) * 2, (off + 4) * 2), '');
@@ -5521,19 +5517,17 @@
     const headerByte = parseInt(buf.slice(0, 2), 16);
     const pathBytesAreHops = !isNaN(headerByte) && ((headerByte >> 2) & 0x0F) !== 9;
     // #282 (7): derive the encoded hash size from the SAME path-length byte this
-    // row shows -- pathByte0 at offset `off`, taken from pkt.route_type. #322
+    // row shows -- pathByte0 at offset `off`, taken from routeType. #322
     // (1): the width rules themselves live in one place, pathHashSizeFromByte()
     // in app.js, shared with senderPathHashSize(); this caller just hands it the
-    // byte it already read plus pkt.route_type. For a well-formed frame the two
-    // callers' offsets agree, but one rule means the printed byte and its
-    // hash_size label can never describe different bytes -- including a transport
-    // route (path length at byte 5) whose stored route_type and on-wire header
-    // route bits might disagree. The helper returns null for a non-hop path
+    // byte it already read plus routeType, which comes from the same header
+    // byte (#1876), so the printed byte and its hash_size label always
+    // describe the same bytes. The helper returns null for a non-hop path
     // (TRACE carries SNR), a 0b11 width field (no 4-byte width -- the backend
     // evidence model only knows 1/2/3, see observed_path_hash_sizes.go), and
     // sendZeroHop's 0x00 direct marker; the branches below only pick the wording
     // for each null case.
-    const encodedHashSize = pathHashSizeFromByte(pathByte0, pkt.route_type, headerByte);
+    const encodedHashSize = pathHashSizeFromByte(pathByte0, routeType, headerByte);
     let pathDescription;
     if (encodedHashSize != null) {
       pathDescription = `hash_size=${encodedHashSize} byte${encodedHashSize !== 1 ? 's' : ''}, hash_count=${hashCountVal}`;
@@ -5547,23 +5541,36 @@
     rows += fieldRow(off, 'Path Length', '0x' + (buf.slice(off * 2, off * 2 + 2) || '??'), pathDescription);
     off += 1;
 
-    // Path — render hops from path_json (what this observation reported).
-    // Byte offsets advance by hashSize * pathHops.length to match.
+    // Path — the hops these bytes hold (#1876). When they are the path this
+    // observation reported (path_json), its names and inferred entries
+    // label them, as before. An observation with no frame of its own is
+    // shown with the transmission's raw_hex, whose path can be another
+    // observer's: then the rows are the bytes' hops, named only by the
+    // per-prefix guess the packets list uses, and one note says the
+    // observation reported another path (shown in the summary above). TRACE
+    // path bytes are SNR values, not hops: its rows stay path_json's.
     const hashSize = isNaN(pathByte0) ? 1 : ((pathByte0 >> 6) + 1);
-    if (pathHops.length > 0) {
-      rows += sectionRow('Path (' + pathHops.length + ' hops)', 'section-path');
-      const hopRp = canonicalPath(hopOwner, pathHops);
-      const entries = hopEntries && hopEntries.length === pathHops.length ? hopEntries : null;
-      for (let i = 0; i < pathHops.length; i++) {
+    const byteHops = pathBytesAreHops && !isNaN(pathByte0) ? pathHopsInBytes(buf, off, pathByte0 & 0x3F, hashSize) : null;
+    const ownPath = !byteHops || samePath(byteHops, pathHops);
+    const hops = ownPath ? pathHops : byteHops;
+    if (hops.length > 0) {
+      rows += sectionRow('Path (' + hops.length + ' hops)', 'section-path');
+      const hopRp = ownPath ? canonicalPath(hopOwner, hops) : null;
+      const entries = ownPath && hopEntries && hopEntries.length === hops.length ? hopEntries : null;
+      for (let i = 0; i < hops.length; i++) {
         const hopOff = off + i * hashSize;
-        const hex = String(pathHops[i] || '').toUpperCase();
-        const hopHtml = HopDisplay.renderHop(hex, entries ? entries[i] : hopEntryFor(pathHops[i], hopRp, i));
-        // #598 — the span is the redraw target when the neighbour graph lands.
-        const label = `Hop ${i} — <span class="detail-hop-name" data-hop-idx="${i}">${hopHtml}</span>`;
+        const hex = String(hops[i] || '').toUpperCase();
+        // #598 — the span is the redraw target when the neighbour graph
+        // lands; that redraw names the observation's hops, so other bytes
+        // get none.
+        const label = ownPath
+          ? `Hop ${i} — <span class="detail-hop-name" data-hop-idx="${i}">${HopDisplay.renderHop(hex, entries ? entries[i] : hopEntryFor(hops[i], hopRp, i))}</span>`
+          : `Hop ${i} — ${HopDisplay.renderHop(hex, hopCacheGet(hex))}`;
         rows += fieldRow(hopOff, label, hex, '');
       }
-      off += hashSize * pathHops.length;
+      off += hashSize * hops.length;
     }
+    if (!ownPath) rows += pathNoteRow(pathHops);
 
     // TRACE SNR values (from header path bytes, decoded by backend)
     if (decoded.type === 'TRACE' && decoded.snrValues && decoded.snrValues.length > 0) {
@@ -5689,6 +5696,33 @@
       <thead><tr><th scope="col">Offset</th><th scope="col">Field</th><th scope="col">Value</th><th scope="col">Description</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
+  }
+
+  // #1876: the `count` hops of `size` bytes at byte `off` of `buf`, in
+  // upper-case hex; fewer when the frame is cut short.
+  function pathHopsInBytes(buf, off, count, size) {
+    const hops = [];
+    for (let i = 0; i < count; i++) {
+      const hex = buf.slice((off + i * size) * 2, (off + (i + 1) * size) * 2);
+      if (hex.length < size * 2) break;
+      hops.push(hex.toUpperCase());
+    }
+    return hops;
+  }
+
+  // byteHops (upper case) and an observation's path_json hops are one path.
+  function samePath(byteHops, pathHops) {
+    return byteHops.length === pathHops.length &&
+      byteHops.every((h, i) => String(pathHops[i] || '').toUpperCase() === h);
+  }
+
+  // #1876: the one sentence under the byte table's path when the observation
+  // reported another path than the bytes shown.
+  function pathNoteRow(pathHops) {
+    const text = pathHops.length
+      ? 'This observation reported the path ' + pathHops.map(h => String(h || '').toUpperCase()).join(' → ') + ', not the one in these bytes.'
+      : 'This observation reported no path hops, unlike these bytes.';
+    return `<tr class="field-path-note"><td colspan="4" class="text-muted">${escapeHtml(text)}</td></tr>`;
   }
 
   function sectionRow(label, cls) {
