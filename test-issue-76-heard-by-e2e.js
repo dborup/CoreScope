@@ -68,7 +68,7 @@ const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
     assert(JSON.stringify(ids(health.directObservers)) === JSON.stringify(ids(target.directObservers)), 'direct lists differ');
     assert(JSON.stringify(ids(health.relayObservers)) === JSON.stringify(ids(target.relayObservers)), 'relay lists differ');
     const snrs = health.directObservers.map(o => o.avgSnr).filter(v => v != null);
-    if (snrs.length) assert(health.stats.avgSnr != null, 'stats.avgSnr must come from the direct receptions');
+    assert((health.stats.avgSnr != null) === (snrs.length > 0), 'stats.avgSnr must come from the direct receptions');
   });
 
   const total = () => health.directObservers.length + health.relayObservers.length;
@@ -86,8 +86,9 @@ const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
     assert(await card.locator('table[data-heard="relay"] th').count() === 2, 'relay table must have Observer and Packets only');
     assert(!/dB/.test(await card.locator('table[data-heard="relay"]').innerText()), 'relay table shows signal');
     const top = health.directObservers[0];
-    const row = norm(await directRows.filter({ hasText: top.observer_name || top.observer_id }).first().innerText());
-    if (top.avgSnr != null) assert(row.includes(Number(top.avgSnr).toFixed(1) + ' dB'), 'direct SNR missing: ' + row);
+    const rowOf = (o) => directRows.filter({ hasText: o.observer_name || o.observer_id }).first().innerText().then(norm);
+    if (top.avgSnr == null) assert(!/dB\b/.test(await rowOf(top)), 'a direct row shows signal it does not have: ' + await rowOf(top));
+    else assert((await rowOf(top)).includes(Number(top.avgSnr).toFixed(1) + ' dB'), 'direct SNR missing: ' + await rowOf(top));
     // The help tooltip is reachable by keyboard.
     // The page may re-render once after load, which drops focus: retry.
     const tip = page.locator('#node-observers .heard-by-help .sort-help-tip').first();
@@ -99,6 +100,29 @@ const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
     }
     assert(shown, 'direct help tooltip must show on focus');
     assert(/not a radio range/.test(await tip.textContent()), 'tooltip wording');
+  });
+
+  // The fixture's direct receptions carry no SNR, so the real answer gets one
+  // here: only the first direct observer's row may show it.
+  await step('node detail page: a direct observer\'s SNR is on its own row only', async () => {
+    const url = (u) => u.pathname === '/api/nodes/' + target.public_key + '/health';
+    await page.route(url, (r) => r.fulfill({ json: Object.assign({}, health, {
+      stats: Object.assign({}, health.stats, { avgSnr: -7.5 }),
+      directObservers: health.directObservers.map((o, i) => Object.assign({}, o, { avgSnr: i ? null : -7.5 })) }) }));
+    try {
+      await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
+      await page.goto(BASE + '/#/nodes/' + target.public_key, { waitUntil: 'domcontentloaded' });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      const rows = page.locator('#node-observers table[data-heard="direct"] tbody tr');
+      await rows.first().waitFor({ state: 'visible' });
+      const texts = (await rows.allInnerTexts()).map(norm);
+      const top = health.directObservers[0];
+      const shown = texts.filter((t) => /dB\b/.test(t));
+      assert(shown.length === 1 && shown[0].includes('-7.5 dB') && shown[0].includes(norm(top.observer_name || top.observer_id)), 'SNR rows: ' + JSON.stringify(texts));
+      assert(!/dB/.test(await page.locator('#node-observers table[data-heard="relay"]').innerText()), 'relay table shows signal');
+    } finally {
+      await page.unroute(url); // also after a failure: the steps below use the real answer
+    }
   });
 
   await step('side panel: compact rows per kind, signal only on direct rows', async () => {
