@@ -689,6 +689,8 @@ run test-ci-go-shards.js
 run test-ci-shard-rebalance.js
 # E2E fixture age: the shift, the audit's suite finder, CI's prep script (#1614)
 run test-fixture-age-audit.js
+# No E2E seed gives two packets the same content: the server merges them at start (#1935)
+run test-seed-content-twins.js
 
 echo ""
 echo "═══════════════════════════════════════"
