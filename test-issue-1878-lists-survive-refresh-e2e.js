@@ -32,9 +32,10 @@
  *      over (folded, default sort);
  *   4. Prefix Tool: the open Network Overview and an open "colliding
  *      slices" panel survive theme-refresh, with the focus on its button
- *      and the scroll; a prefix typed while the redraw waits for its
- *      (held) answer is what it draws; leaving the tool and coming back
- *      starts folded;
+ *      and the scroll; a prefix typed, a length chosen under Generate and
+ *      a prefix generated (#1863) while the redraw waits for its (held)
+ *      answer are what it draws; leaving the tool and coming back starts
+ *      folded;
  *   5. no page error.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1878-lists-survive-refresh-e2e.js
@@ -379,6 +380,38 @@ async function prefixToolChecks(browser, label, ctxOpts) {
       await page.waitForFunction(() => { const o = document.getElementById('ptOverview'); return o && !o.hasAttribute('data-before-redraw'); });
       const after = await page.evaluate(() => ({ value: document.getElementById('ptPrefixInput').value, focused: document.activeElement && document.activeElement.id }));
       assert.deepEqual(after, { value: 'A1B2', focused: 'ptPrefixInput' }, 'the redraw put back what was there before the fetch');
+    });
+
+    await step(label + ': #1878 Prefix Tool: a length and a generated prefix chosen while a redraw waits for its answer are what it draws (#1863)', async () => {
+      // As above: the answer is held, and meanwhile the reader generates a
+      // 1-byte prefix, then chooses 3-byte without generating.
+      const { state } = page.__1878;
+      const readGen = () => page.evaluate(() => {
+        const res = document.getElementById('ptGenResult');
+        return {
+          chosen: document.querySelector('input[name="ptGenSize"]:checked')?.value,
+          size: res.dataset.size || null,
+          prefix: res.dataset.prefix || null,
+          shown: res.querySelector('code')?.textContent || null,
+        };
+      });
+      let release;
+      state.hold = new Promise((r) => { release = r; });
+      await page.clock.fastForward(100000);
+      await page.evaluate(() => document.getElementById('ptOverview').setAttribute('data-before-redraw', ''));
+      await themeRefresh(page);
+      await press(page, phone, page.locator('input[name="ptGenSize"][value="1"]'));
+      await press(page, phone, page.locator('#ptGenBtn'));
+      await page.waitForSelector('#ptGenResult code');
+      await press(page, phone, page.locator('input[name="ptGenSize"][value="3"]'));
+      const before = await readGen();
+      assert.equal(before.chosen, '3');
+      assert.equal(before.size, '1');
+      assert.match(before.prefix || '', /^[0-9A-F]{2}$/);
+      state.hold = null;
+      release();
+      await page.waitForFunction(() => { const o = document.getElementById('ptOverview'); return o && !o.hasAttribute('data-before-redraw'); });
+      assert.deepEqual(await readGen(), before, 'the redraw put back the length and the prefix shown before the fetch');
     });
 
     await step(label + ': #1878 Prefix Tool: leaving the tool and coming back starts folded', async () => {
