@@ -380,8 +380,11 @@
     return cards;
   }
 
-  /** The national notes under the card. */
-  function notices(resp) {
+  /** The national notes under the card. airtime: the drawn overview has the
+   *  seen relay airtime list (#1916). The overview and the comparison table
+   *  both write these notes, and only the overview's answer has the list, so
+   *  the caller passes what is known; left out, resp's own relayAirtime. */
+  function notices(resp, airtime) {
     var out = [];
     var t = (resp && resp.totals) || {};
     if (t.unpositioned > 0) {
@@ -393,7 +396,7 @@
     if (resp && resp.partialWindow) {
       // #1916: and the airtime list, a share of a full 24 h, is too low.
       out.push('The server holds ' + fmtDec(resp.coveredHours, 1) + ' h of traffic, not 24 h: the packet numbers and per-hour rates cover those hours' +
-        (resp.relayAirtime ? ', and the seen relay airtime list is too low until 24 h are loaded.' : '.'));
+        ((airtime === undefined ? !!resp.relayAirtime : airtime === true) ? ', and the seen relay airtime list is too low until 24 h are loaded.' : '.'));
     }
     return out;
   }
@@ -1711,9 +1714,13 @@
       view.body.appendChild(node);
       hold(before);
     }
-    function setNotices(resp) {
+    /** One state for both writers (#1916): the overview sets view.hasAirtime
+     *  (reset when a load starts, so an old answer is not carried to a new
+     *  area or window); the table's answer uses it, never its own. */
+    function setNotices(resp, fromOverview) {
+      if (fromOverview) view.hasAirtime = !!resp.relayAirtime;
       view.notices.textContent = '';
-      notices(resp).forEach(function (t) { view.notices.appendChild(make(doc, 'p', 'text-muted', t)); });
+      notices(resp, view.hasAirtime === true).forEach(function (t) { view.notices.appendChild(make(doc, 'p', 'text-muted', t)); });
     }
     function credit() {
       if (view.credit) return;
@@ -1794,6 +1801,7 @@
       show(make(doc, 'p', 'text-muted', OFF));
     }
     if (!dagi) { off(); return Promise.resolve(); }
+    view.hasAirtime = false;
     show(make(doc, 'span', '', 'Loading…'));
     return dagi.enabled().then(function (on) {
       if (!current()) return null;
@@ -1864,7 +1872,7 @@
             view.hold = false; // the overview is in: the table stays where it is now
             view.card = card;
             view.drawn = true;
-            setNotices(resp);
+            setNotices(resp, true);
             if (view.reveal) {
               view.reveal = false;
               (deps.reveal || revealNode)(card);

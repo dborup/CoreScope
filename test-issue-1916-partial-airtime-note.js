@@ -57,7 +57,7 @@ function world(opts) {
   opts = opts || {};
   const doc = makeDoc();
   const w = { doc, calls: [], entry: { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' },
-    answer: overview(opts.overview), hash: '#/analytics?tab=dagi-areas&kommune=0751', box: doc.createElement('div') };
+    release: {}, answer: overview(opts.overview), hash: '#/analytics?tab=dagi-areas&kommune=0751', box: doc.createElement('div') };
   const dagi = {
     enabled: () => Promise.resolve(true),
     ready: () => Promise.resolve(),
@@ -68,7 +68,14 @@ function world(opts) {
   };
   const fetch = (url) => {
     const ok = (body) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
-    if (/\/dagi-areas\?/.test(url)) return ok({ layer: 'kommune', param: 'kommune', rows: [], totals: {} });
+    // opts.gated: the comparison table's answer and the overview's wait for
+    // w.release.areas / w.release.area, so a test picks which lands last.
+    // The table's answer has no relayAirtime, as the server sends it.
+    if (/\/dagi-areas\?/.test(url)) {
+      const body = Object.assign({ layer: 'kommune', param: 'kommune', rows: [], totals: {} }, opts.areas);
+      if (!opts.gated) return ok(body);
+      return new Promise((res, rej) => { w.release.areas = (fail) => (fail ? rej(new Error('down')) : res(ok(body))); });
+    }
     w.calls.push(url);
     if (/\/dagi-area\/nodes/.test(url)) return ok({ layer: 'kommune', code: '0751', kind: 'quiet', generatedAt: w.answer.generatedAt, total: 0, rows: [] });
     // As in a browser: an element taken out of the page (the "Loading…"
@@ -76,10 +83,14 @@ function world(opts) {
     let el = doc.activeElement;
     while (el && el !== w.box) el = el.parentNode;
     if (!el) doc.activeElement = null;
+    if (opts.gated && !/\/dagi-area\/nodes/.test(url)) {
+      const answer = w.answer;
+      return new Promise((res, rej) => { w.release.area = (fail) => (fail ? rej(new Error('down')) : res(ok(answer))); });
+    }
     return ok(w.answer);
   };
   w.mod = loadTab(doc);
-  w.render = async () => { await w.mod.render(w.box, { doc, dagi, fetch, urlState: URLState, getHash: () => w.hash, setHash: (h) => { w.hash = h; }, reveal() {} }); await settle(); };
+  w.render = async () => { const p = w.mod.render(w.box, { doc, dagi, fetch, urlState: URLState, getHash: () => w.hash, setHash: (h) => { w.hash = h; }, reveal() {} }); if (opts.gated) { w.pending = p; await settle(); return; } await p; await settle(); };
   w.find = (cls) => w.box.find(cls);
   w.section = () => w.find('analytics-dagi-airtime')[0];
   w.rows = () => w.find('analytics-dagi-airtime-row');
@@ -141,6 +152,66 @@ test('partial without an airtime list (postnummer, an older server): the hours n
   const n = notes(w).find((t) => /not 24 h/.test(t)) || '';
   assert.strictEqual(n, 'The server holds 6.0 h of traffic, not 24 h: the packet numbers and per-hour rates cover those hours.');
   assert.strictEqual(partialLine(w).length, 0);
+});
+
+// #1916 review F1: the notices area has two writers (the overview, the
+// comparison table). The note is the same in both orders of arrival.
+const HOURS = 'The server holds 6.0 h of traffic, not 24 h: the packet numbers and per-hour rates cover those hours';
+const WITH = HOURS + ', and the seen relay airtime list is too low until 24 h are loaded.';
+const WITHOUT = HOURS + '.';
+const hoursNote = (w) => notes(w).filter((t) => /not 24 h/.test(t));
+const AREAS_PARTIAL = { areas: { partialWindow: true, coveredHours: 6.04 } };
+
+for (const order of [['area', 'areas'], ['areas', 'area']]) {
+  test('both answers partial, ' + order.join(' then ') + ' last: the note names the airtime list', async () => {
+    const w = world(Object.assign({ gated: true, overview: PARTIAL }, AREAS_PARTIAL));
+    await w.render();
+    for (const k of order) { w.release[k](); await settle(); }
+    await w.pending; await settle();
+    assert.deepStrictEqual(hoursNote(w), [WITH]);
+  });
+}
+
+test('the table answers first and fails/the overview answers: the clause stays; the overview fails: no clause, no stale state', async () => {
+  const w = world(Object.assign({ gated: true, overview: PARTIAL }, AREAS_PARTIAL));
+  await w.render();
+  w.release.areas(); await settle();
+  w.release.area(); await settle();
+  await w.pending; await settle();
+  assert.deepStrictEqual(hoursNote(w), [WITH]);
+  const t = world(Object.assign({ gated: true, overview: PARTIAL }, AREAS_PARTIAL));
+  await t.render();
+  t.release.area(); await settle();
+  t.release.areas(true); await settle();   // the table fails: the overview's note stays
+  assert.deepStrictEqual(hoursNote(t), [WITH]);
+  const o = world(Object.assign({ gated: true, overview: PARTIAL }, AREAS_PARTIAL));
+  await o.render();
+  o.release.area(true); await settle();   // the overview fails
+  o.release.areas(); await settle();
+  assert.deepStrictEqual(hoursNote(o), [WITHOUT], 'the table alone must not name a list nobody drew');
+});
+
+test('another kommune: the old overview does not put the clause on the new area', async () => {
+  const w = world({ overview: PARTIAL });
+  await w.render();
+  assert.deepStrictEqual(hoursNote(w), [WITH]);
+  // The next area has no list (as a postnummer): nothing from before stays.
+  w.entry = { layer: 'postnummer', param: 'postnummer', code: '8000', name: '8000', label: '8000', title: 'Postnummer' };
+  w.answer = overview(Object.assign({ layer: 'postnummer', param: 'postnummer' }, PARTIAL));
+  delete w.answer.relayAirtime;
+  await w.render();
+  assert.deepStrictEqual(hoursNote(w), [WITHOUT]);
+});
+
+test('areas without relayAirtime: the table\'s answer adds no clause in either order', async () => {
+  for (const order of [['area', 'areas'], ['areas', 'area']]) {
+    const w = world(Object.assign({ gated: true, overview: PARTIAL }, AREAS_PARTIAL));
+    delete w.answer.relayAirtime;
+    await w.render();
+    for (const k of order) { w.release[k](); await settle(); }
+    await w.pending; await settle();
+    assert.deepStrictEqual(hoursNote(w), [WITHOUT], order.join());
+  }
 });
 
 (async () => {
