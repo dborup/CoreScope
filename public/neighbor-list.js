@@ -176,7 +176,8 @@
       var role = cand.role ? ' <span class="text-muted">' + esc(cand.role) + '</span>' : '';
       items += '<li>' + nodeLink(cand.pubkey, cand.name || shortKey(cand.pubkey), esc) + role + '</li>';
     }
-    return '<details class="nb-candidates"><summary title="This hash prefix matches more than one node">' + prefix + ' ' + esc(neighborLabel(nb)) + '</summary>' +
+    // data-prefix: which row's list was open, for a redraw (#1877).
+    return '<details class="nb-candidates" data-prefix="' + esc(nb && nb.prefix) + '"><summary title="This hash prefix matches more than one node">' + prefix + ' ' + esc(neighborLabel(nb)) + '</summary>' +
       '<ul class="nb-candidate-list">' + items + '</ul></details>';
   }
 
