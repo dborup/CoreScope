@@ -493,7 +493,7 @@
       if (_currentTab === 'automatic-senders') return;
       // #1038 M2: Growth colours are CSS classes on the --role-* tokens.
       if (_currentTab === 'growth') return;
-      renderTab(_currentTab);
+      renderTab(_currentTab, true);
     };
     window.addEventListener('theme-refresh', _themeRefreshHandler);
 
@@ -815,7 +815,11 @@
     };
   }
 
-  async function renderTab(tab) {
+  // redraw: the open tab is drawn again for a theme or distance-unit change
+  // (theme-refresh), not opened or filtered anew: Foreign Traffic,
+  // Wardriving, Areas and the Prefix Tool keep what the reader opened and
+  // the old tab until the new answer is in (#1878).
+  async function renderTab(tab, redraw) {
     const el = document.getElementById('analyticsContent');
     const d = _analyticsData;
     if (_dagiPending) { el.innerHTML = LOADING_HTML; return; }
@@ -841,11 +845,11 @@
       case 'clock-health': await renderClockHealthTab(el); break;
       case 'roles': await renderRolesTab(el); break;
       case 'advert-intervals': await renderAdvertIntervalsTab(el); break;
-      case 'prefix-tool': await renderPrefixTool(el); break;
+      case 'prefix-tool': await renderPrefixTool(el, redraw); break;
       case 'scopes': await renderScopesTab(el); break;
-      case 'foreign-traffic': await renderForeignTrafficTab(el); break;
-      case 'wardriving': await renderWardrivingTab(el); break;
-      case 'areas': await renderAreasTab(el); break;
+      case 'foreign-traffic': await renderForeignTrafficTab(el, redraw); break;
+      case 'wardriving': await renderWardrivingTab(el, redraw); break;
+      case 'areas': await renderAreasTab(el, redraw); break;
       case 'dagi-areas': if (window.AnalyticsDagiAreas) await AnalyticsDagiAreas.render(el); break;
       // #1017 M7 — public/analytics-stations.js, one cached /analytics/stations.
       case 'hardware': case 'power': if (window.AnalyticsStations) await AnalyticsStations.render(el, tab, api, function () { return _currentTab === tab; }); break;
@@ -2437,6 +2441,116 @@
       filter: on ? on.dataset.obFilter : null,
       expanded: btn.getAttribute('aria-expanded') === 'true',
       focused: document.activeElement === btn,
+    };
+  }
+
+  // #1878: Foreign Traffic, Wardriving and Areas fold each list to its top
+  // rows behind a "Show all N" button, and draw the whole tab again at their
+  // 60 s refresh and on theme-refresh, which folded a list while it was
+  // read. What such a redraw gives back, read from the page just before it
+  // is replaced: per list container (by id) whether its list was open
+  // (data-list-open, which wireTopNToggle and the Areas sections keep, also
+  // through an answer too short for the button), its sort (the header with
+  // aria-sort, Areas) and the control in it that had the keyboard focus.
+  // Null when none of the lists is on the page. Leaving the tab, another
+  // window or another filter draw the tab without it: folded, as before.
+  // A Wardriving Session is found again by its sender and start: an ongoing
+  // session's end (data-wd-until) moves on with each refresh, its start
+  // does not, and two sessions of one sender start at different times.
+  var KEPT_FOCUS_ATTRS = ['data-sort-col', 'data-wd-sender', 'data-wd-since'];
+  function topNListKeep(root, ids, toggleSel) {
+    var active = document.activeElement;
+    var keep = null;
+    ids.forEach(function (id) {
+      var c = root.querySelector('#' + id);
+      if (!c) return;
+      var th = c.querySelector('th[data-sort-col][aria-sort="ascending"], th[data-sort-col][aria-sort="descending"]');
+      (keep = keep || {})[id] = {
+        expanded: c.dataset.listOpen === 'true',
+        sort: th ? { col: th.dataset.sortCol, dir: th.getAttribute('aria-sort') === 'ascending' ? 'asc' : 'desc' } : null,
+        focus: active && c.contains(active) ? listFocusKey(active, toggleSel) : null,
+      };
+    });
+    return keep;
+  }
+  // The focused control as a redraw can find it again: the list's toggle,
+  // or by the attributes that name it (a sort header, a sender).
+  function listFocusKey(node, toggleSel) {
+    if (node.matches && node.matches(toggleSel)) return { toggle: true };
+    var attrs = keptAttrs(node);
+    return attrs ? { attrs: attrs } : null;
+  }
+  // The KEPT_FOCUS_ATTRS node has, or null.
+  function keptAttrs(node) {
+    var attrs = null;
+    KEPT_FOCUS_ATTRS.forEach(function (a) {
+      if (node.hasAttribute && node.hasAttribute(a)) (attrs = attrs || {})[a] = node.getAttribute(a);
+    });
+    return attrs;
+  }
+  // The first control in container with exactly these KEPT_FOCUS_ATTRS.
+  function findByKeptAttrs(container, attrs) {
+    var first = Object.keys(attrs)[0];
+    var all = container.querySelectorAll('[' + first + ']');
+    for (var i = 0; i < all.length; i++) {
+      var node = all[i];
+      if (KEPT_FOCUS_ATTRS.every(function (a) { return node.getAttribute(a) === (attrs[a] == null ? null : attrs[a]); })) return node;
+    }
+    return null;
+  }
+  // Puts kept focus back in a redrawn list: on the same control or, when
+  // the new answer no longer has it (too few rows for "Show all", a sender
+  // gone), on the list itself rather than on <body>, as #1598 does.
+  function restoreListFocus(container, focus, toggleSel) {
+    if (!focus) return;
+    var target = focus.toggle ? container.querySelector(toggleSel) : findByKeptAttrs(container, focus.attrs);
+    if (target) { target.focus({ preventScroll: true }); return; }
+    container.setAttribute('tabindex', '-1');
+    container.focus();
+  }
+  // #1878: one "Show all N / Show fewer" list of Foreign Traffic or
+  // Wardriving. A click draws the container again with renderFn(expanded),
+  // wires the new button and gives it the focus (the old button is gone).
+  // afterRender(container) runs after each draw, the first one included,
+  // for DOM the HTML string cannot carry. kept (topNListKeep()[id]): the
+  // container was drawn with renderFn(kept.expanded); the focus goes back.
+  function wireTopNToggle(containerId, toggleSel, renderFn, afterRender, kept) {
+    var expanded = !!(kept && kept.expanded);
+    function attach(focusToggle) {
+      var container = document.getElementById(containerId);
+      if (!container) return null;
+      container.dataset.listOpen = String(expanded);
+      if (afterRender) afterRender(container);
+      var btn = container.querySelector(toggleSel);
+      if (btn) {
+        btn.addEventListener('click', function () {
+          expanded = !expanded;
+          container.innerHTML = renderFn(expanded);
+          attach(true);
+        });
+        if (focusToggle) btn.focus({ preventScroll: true });
+      }
+      return container;
+    }
+    var container = attach(false);
+    if (container && kept) restoreListFocus(container, kept.focus, toggleSel);
+  }
+  // Whether keep (topNListKeep) has list id open.
+  function keptOpen(keep, id) { return !!(keep && keep[id] && keep[id].expanded); }
+
+  // #1878: the Prefix Tool draws itself again on theme-refresh. What its
+  // Network Overview had before: whether it was open, which "colliding
+  // slices" panels were open and which of their buttons had the focus.
+  // Null before the tool is drawn.
+  function prefixPanelsKeep(root) {
+    const body = root.querySelector('#ptOverviewBody');
+    if (!body) return null;
+    const active = document.activeElement;
+    return {
+      overview: body.style.display !== 'none',
+      panels: Array.from(root.querySelectorAll('[data-pt-collide-panel]'))
+        .filter(p => p.style.display === 'block').map(p => p.dataset.ptCollidePanel),
+      focus: active && active.dataset && active.dataset.ptCollideToggle ? active.dataset.ptCollideToggle : null,
     };
   }
 
@@ -4202,6 +4316,10 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsCollisionScopeText = collisionScopeText;
     window._analyticsCollisionListKeep = collisionListKeep;
     window._analyticsOneByteListKeep = oneByteListKeep;
+    window._analyticsTopNListKeep = topNListKeep;
+    window._analyticsPrefixPanelsKeep = prefixPanelsKeep;
+    // #1878: the 60 s refresh timers stop unless their tab is shown.
+    window._analyticsSetCurrentTab = function (tab) { _currentTab = tab; };
     window._analyticsRenderForeignTrafficTab = renderForeignTrafficTab;
     window._analyticsStopForeignTrafficRefresh = _stopForeignTrafficRefresh;
     window._analyticsRenderWardrivingTab = renderWardrivingTab;
@@ -4744,39 +4862,47 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
 
   // --- Prefix Tool ---
   let _prefixToolGen = 0; // as _repeaterMetricsGen
-  async function renderPrefixTool(el) {
+  // redraw (renderTab): theme-refresh draws the open tool again; it keeps
+  // the tool until the new answer is in, and the open Network Overview and
+  // "colliding slices" panels (#1878).
+  async function renderPrefixTool(el, redraw) {
     const myGen = ++_prefixToolGen;
     // #1248: a re-render of the open tool (theme-refresh, once on every cold
     // load and on each customizer change) keeps the prefix the visitor typed,
     // its focus and caret, and the check result it showed.
-    const oldInput = el.querySelector('#ptPrefixInput');
-    const typed = oldInput ? {
-      value: oldInput.value,
-      focused: document.activeElement === oldInput,
-      selection: [oldInput.selectionStart, oldInput.selectionEnd],
-      // The text the shown result was checked for, not the input's current
-      // text: the visitor may have edited it after checking.
-      checked: el.querySelector('#ptCheckerResults')?.childElementCount
-        ? el.querySelector('#ptCheckerResults').dataset.checked : null,
-      // #1789: the place card's fields, while the visitor is in them.
-      place: keptField(el.querySelector('#ptPlaceInput')),
-      reach: keptField(el.querySelector('#ptReachInput')),
-      // #1863: the length chosen under Generate, and the generated result
-      // shown: the length it was generated for and its prefix, if any.
-      genSize: el.querySelector('input[name="ptGenSize"]:checked')?.value || null,
-      generated: keptGenerated(el.querySelector('#ptGenResult')),
-    } : null;
+    // #1878: a redraw keeps the tool on screen (and editable) until the new
+    // answer is in, so it reads these again just before it draws (below).
+    function readTyped() {
+      const oldInput = el.querySelector('#ptPrefixInput');
+      return oldInput ? {
+        value: oldInput.value,
+        focused: document.activeElement === oldInput,
+        selection: [oldInput.selectionStart, oldInput.selectionEnd],
+        // The text the shown result was checked for, not the input's current
+        // text: the visitor may have edited it after checking.
+        checked: el.querySelector('#ptCheckerResults')?.childElementCount
+          ? el.querySelector('#ptCheckerResults').dataset.checked : null,
+        // #1789: the place card's fields, while the visitor is in them.
+        place: keptField(el.querySelector('#ptPlaceInput')),
+        reach: keptField(el.querySelector('#ptReachInput')),
+        // #1863: the length chosen under Generate, and the generated result
+        // shown: the length it was generated for and its prefix, if any.
+        genSize: el.querySelector('input[name="ptGenSize"]:checked')?.value || null,
+        generated: keptGenerated(el.querySelector('#ptGenResult')),
+      } : null;
+    }
     function keptGenerated(res) {
       if (!res || !res.childElementCount) return null;
       return { size: parseInt(res.dataset.size) || null, prefix: res.dataset.prefix || null };
     }
+    let typed = readTyped();
     function keptField(inp) {
       if (!inp || document.activeElement !== inp) return null;
       let selection = null;
       try { selection = [inp.selectionStart, inp.selectionEnd]; } catch (_) { /* type=number */ }
       return { value: inp.value, selection };
     }
-    el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading prefix data…</div>';
+    if (!redraw) el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading prefix data…</div>';
     // #1789: a point in the address is rounded (~100 m) before anything
     // loads, so no failure below leaves the precise point there.
     const PP0 = window.PrefixPlace;
@@ -4929,6 +5055,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
 
     // URL params for pre-fill / auto-run
     const hashParams = new URLSearchParams((location.hash.split('?')[1] || ''));
+    if (redraw) typed = readTyped();
     const initPrefix = typed ? typed.value : (hashParams.get('prefix') || '');
     const initGenerate = hashParams.get('generate') || '';
     const initGenSize = (typed && typed.genSize) || initGenerate;
@@ -4973,6 +5100,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       ? `<p class="text-muted" style="font-size:0.85em;margin:4px 0 0">Showing data for region: <strong>${esc(regionLabel)}</strong>. <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Check all repeaters →</a></p>`
       : '';
 
+    const panels = redraw ? prefixPanelsKeep(el) : null;
+    if (panels) pauseScrollAnchoring();
     el.innerHTML = `
       <div class="analytics-card" id="ptOverview">
         <div style="display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none" id="ptOverviewToggle">
@@ -5609,28 +5738,46 @@ ${placeCard}`;
     }
 
     // Network Overview toggle
+    function setOverviewOpen(open) {
+      document.getElementById('ptOverviewBody').style.display = open ? '' : 'none';
+      document.getElementById('ptOverviewChevron').style.transform = open ? 'rotate(90deg)' : '';
+    }
     document.getElementById('ptOverviewToggle').addEventListener('click', () => {
-      const body = document.getElementById('ptOverviewBody');
-      const chevron = document.getElementById('ptOverviewChevron');
-      const open = body.style.display === 'none';
-      body.style.display = open ? '' : 'none';
-      chevron.style.transform = open ? 'rotate(90deg)' : '';
+      setOverviewOpen(document.getElementById('ptOverviewBody').style.display === 'none');
     });
 
     // #1306: WHICH-collides toggles
-    document.querySelectorAll('[data-pt-collide-toggle]').forEach(btn => {
+    function setCollideOpen(btn, open) {
+      const panel = document.getElementById(btn.dataset.target);
+      if (!panel) return;
+      panel.style.display = open ? 'block' : 'none';
+      btn.setAttribute('aria-expanded', String(open));
+      // Swap arrow direction in label
+      btn.textContent = btn.textContent.replace(open ? '→' : '↓', open ? '↓' : '→');
+    }
+    const collideBtns = el.querySelectorAll('[data-pt-collide-toggle]');
+    collideBtns.forEach(btn => {
       btn.addEventListener('click', () => {
         const panel = document.getElementById(btn.dataset.target);
-        if (!panel) return;
-        const open = panel.style.display === 'none' || panel.style.display === '';
-        // Toggle: if currently hidden ('none'), open; else close.
-        const currentlyHidden = panel.style.display === 'none';
-        panel.style.display = currentlyHidden ? 'block' : 'none';
-        btn.setAttribute('aria-expanded', String(currentlyHidden));
-        // Swap arrow direction in label
-        btn.textContent = btn.textContent.replace(currentlyHidden ? '→' : '↓', currentlyHidden ? '↓' : '→');
+        if (panel) setCollideOpen(btn, panel.style.display === 'none');
       });
     });
+    // #1878: a redraw opens again what the reader had open; a panel the new
+    // answer no longer has (no conflicts left at that size) stays away.
+    if (panels) {
+      if (panels.overview) setOverviewOpen(true);
+      collideBtns.forEach(btn => {
+        const id = btn.dataset.ptCollideToggle;
+        if (panels.panels.includes(id)) setCollideOpen(btn, true);
+        if (panels.focus === id) btn.focus({ preventScroll: true });
+      });
+      // Its button gone, the focus stays in the overview, not on <body>.
+      if (panels.focus && document.activeElement === document.body) {
+        const ov = document.getElementById('ptOverviewBody');
+        ov.setAttribute('tabindex', '-1');
+        ov.focus();
+      }
+    }
 
     // A re-render puts back what the visitor had; it does not scroll.
     // Otherwise auto-run from the URL params.
@@ -7718,7 +7865,8 @@ ${placeCard}`;
   // geo_filter-derived `foreign` flag on nodes) needs foreign_advert data to
   // accumulate first, since it's only set going forward from when geo_filter
   // was configured — not backfilled for existing history.
-  async function renderForeignTrafficTab(el) {
+  // redraw (renderTab): theme-refresh draws the open tab again (#1878).
+  async function renderForeignTrafficTab(el, redraw) {
     function pct(n, total) {
       if (!total) return '—';
       return (n / total * 100).toFixed(1) + '%';
@@ -7731,27 +7879,11 @@ ${placeCard}`;
     function topNToggleHtml(total, expanded, noun) {
       if (total <= TOP_N_LIMIT) return '';
       var label = expanded ? 'Show fewer' : 'Show all ' + total.toLocaleString() + ' ' + noun;
-      return '<div style="margin-top:6px;text-align:right"><button type="button" data-ft-toggle class="btn-link" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">' + label + '</button></div>';
+      return '<div style="margin-top:6px;text-align:right"><button type="button" data-ft-toggle aria-expanded="' + !!expanded + '" class="btn-link" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">' + label + '</button></div>';
     }
-    // Re-renders just one section's content on click and rewires the
-    // (freshly-created) toggle button, since innerHTML replacement drops
-    // the old node's listener.
-    function wireExpandToggle(containerId, renderFn) {
-      var expanded = false;
-      function attach() {
-        var container = document.getElementById(containerId);
-        if (!container) return;
-        var btn = container.querySelector('[data-ft-toggle]');
-        if (btn) {
-          btn.addEventListener('click', function() {
-            expanded = !expanded;
-            container.innerHTML = renderFn(expanded);
-            attach();
-          });
-        }
-      }
-      attach();
-    }
+    // The two lists; a click draws one again (wireTopNToggle, #1878).
+    var FT_LISTS = ['foreignTrafficFlaggedNodes', 'foreignTrafficRelays'];
+    var FT_TOGGLE = '[data-ft-toggle]';
     // Classifies live from the node's own lat/lon against the currently
     // configured geo_filter box/polygon (window.MC_GEO_FILTER, set from
     // /api/config/client — see public/roles.js), NOT the node's `foreign`
@@ -7829,7 +7961,9 @@ ${placeCard}`;
         '</table></div>' + topNToggleHtml(foreignNodes.length, expanded, 'nodes');
     }
 
-    async function load() {
+    // keepLists: the 60 s refresh or a redraw, which keep the open lists,
+    // their focus and the reader's place (#1878).
+    async function load(keepLists) {
       try {
         // Fired early but only awaited below, right before it's needed for
         // relaysHtml -- deliberately NOT awaited here. An extra await
@@ -7874,6 +8008,8 @@ ${placeCard}`;
         const bridgeStats = await bridgeStatsPromise;
         bridgePubkeys = bridgeRepeaterPubkeySet(bridgeStats && bridgeStats.bridgeRepeaters);
 
+        var keep = keepLists ? topNListKeep(el, FT_LISTS, FT_TOGGLE) : null;
+        if (keep) pauseScrollAnchoring();
         el.innerHTML =
           '<h3 style="margin:0 0 4px">Foreign Traffic</h3>' +
           '<p class="text-muted" style="margin:0 0 16px;font-size:0.85em">' +
@@ -7886,19 +8022,20 @@ ${placeCard}`;
             'Nodes whose most recent advertised GPS position fell outside the configured geo_filter — self-reported GPS from the node\'s own ADVERT. ' +
             'A FLOOD packet can legitimately travel many hops through a dense mesh, so a node whose traffic you can trace through a real local relay chain (check its Trace) is genuinely reachable via that chain — that\'s foreign traffic actually entering the mesh, not a data artifact.' +
           '</p>' +
-          '<div id="foreignTrafficFlaggedNodes">' + foreignNodesHtml(foreignNodes, false) + '</div>' +
+          '<div id="foreignTrafficFlaggedNodes">' + foreignNodesHtml(foreignNodes, keptOpen(keep, 'foreignTrafficFlaggedNodes')) + '</div>' +
           '<h4 style="margin:24px 0 4px">Repeaters Relaying Unscoped Traffic</h4>' +
-          '<div id="foreignTrafficRelays">' + relaysHtml(relays, false) + '</div>';
+          '<div id="foreignTrafficRelays">' + relaysHtml(relays, keptOpen(keep, 'foreignTrafficRelays')) + '</div>';
 
-        wireExpandToggle('foreignTrafficFlaggedNodes', function(exp) { return foreignNodesHtml(foreignNodes, exp); });
-        wireExpandToggle('foreignTrafficRelays', function(exp) { return relaysHtml(relays, exp); });
+        wireTopNToggle('foreignTrafficFlaggedNodes', FT_TOGGLE, function(exp) { return foreignNodesHtml(foreignNodes, exp); }, null, keep && keep.foreignTrafficFlaggedNodes);
+        wireTopNToggle('foreignTrafficRelays', FT_TOGGLE, function(exp) { return relaysHtml(relays, exp); }, null, keep && keep.foreignTrafficRelays);
       } catch (e) {
         el.innerHTML = '<p class="text-muted">Failed to load repeater relay stats.</p>';
       }
     }
 
-    el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading repeater relay stats…</div>';
-    await load();
+    // A redraw keeps the tab until the new answer is in (#1878).
+    if (!redraw) el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading repeater relay stats…</div>';
+    await load(!!redraw);
 
     // Auto-refresh every 60s while this tab is active (matches Roles/Scopes).
     _stopForeignTrafficRefresh();
@@ -7906,7 +8043,7 @@ ${placeCard}`;
       if (_currentTab !== 'foreign-traffic') { _stopForeignTrafficRefresh(); return; }
       var cur = document.getElementById('analyticsContent');
       if (!cur) { _stopForeignTrafficRefresh(); return; }
-      load();
+      load(true);
     }, 60000);
   }
 
@@ -7920,7 +8057,8 @@ ${placeCard}`;
   // same path[0]/unique_prefix discipline as the Foreign Traffic tab),
   // and which observer stations — fixed, known locations — actually
   // heard the traffic (Coverage).
-  async function renderWardrivingTab(el) {
+  // redraw (renderTab): theme-refresh draws the open tab again (#1878).
+  async function renderWardrivingTab(el, redraw) {
     var selectedWindow = restoreViewParams([WARDRIVING_WINDOW])[0];   // ?wdwin= (#205)
 
     function pct(n, total) {
@@ -8073,7 +8211,7 @@ ${placeCard}`;
     function topNToggleHtml(total, expanded, noun) {
       if (total <= TOP_N_LIMIT) return '';
       var label = expanded ? 'Show fewer' : 'Show all ' + total.toLocaleString() + ' ' + noun;
-      return '<div style="margin-top:6px;text-align:right"><button type="button" data-wd-toggle class="btn-link" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">' + label + '</button></div>';
+      return '<div style="margin-top:6px;text-align:right"><button type="button" data-wd-toggle aria-expanded="' + !!expanded + '" class="btn-link" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">' + label + '</button></div>';
     }
 
     function sendersHtml(senders, totalMessages, expanded) {
@@ -8280,7 +8418,8 @@ ${placeCard}`;
         '<tbody>' + rows + '</tbody></table></div>';
     }
 
-    function discoverySectionHtml(disc) {
+    // isOpen(id): whether a list is drawn open (keptOpen, #1878).
+    function discoverySectionHtml(disc, isOpen) {
       var hours = disc.fixedStationMinHours || 3;
       return '<div id="wardrivingDiscovery">' +
         '<h4 style="margin:24px 0 4px">Passive wardriving (discovery)</h4>' +
@@ -8292,10 +8431,10 @@ ${placeCard}`;
         '<div class="stats-grid" style="margin-bottom:16px">' + discoveryCardsHtml(disc) + '</div>' +
         '<div style="margin-bottom:16px">' + discoveryChartHtml(disc.timeSeries) + '</div>' +
         '<h5 style="margin:16px 0 4px">Observers that heard requests</h5>' +
-        '<div id="wardrivingDiscoveryObservers">' + discoveryObserversHtml(disc, false) + '</div>' +
+        '<div id="wardrivingDiscoveryObservers">' + discoveryObserversHtml(disc, isOpen('wardrivingDiscoveryObservers')) + '</div>' +
         '<h5 style="margin:16px 0 4px">Repeaters that answered</h5>' +
         '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">A repeater is named only when its key matches exactly one node that is not hidden.</p>' +
-        '<div id="wardrivingDiscoveryRepeaters">' + discoveryRepeatersHtml(disc, false) + '</div>' +
+        '<div id="wardrivingDiscoveryRepeaters">' + discoveryRepeatersHtml(disc, isOpen('wardrivingDiscoveryRepeaters')) + '</div>' +
         '<h5 style="margin:16px 0 4px">Probable fixed stations</h5>' +
         '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">Requests that the same observer heard with the same type filter at a steady interval for at least ' + hours + ' hours ' +
           '(the interval is the gap most other gaps agree with; a request counts when it lies within 3% of a whole number of intervals after the last one, ' +
@@ -8341,7 +8480,7 @@ ${placeCard}`;
         btn.addEventListener('click', function() {
           selectedWindow = btn.dataset.wdwin;
           setViewParam(WARDRIVING_WINDOW, selectedWindow);
-          load(selectedWindow);
+          load(selectedWindow, false);
         });
       });
     }
@@ -8506,90 +8645,116 @@ ${placeCard}`;
     // below it with that sender's individual messages. Only one expansion
     // stays open per table at a time, to keep the tab from growing
     // unbounded if a user clicks through several senders.
+    // #1878: one listener per list, so the rows a "Show all" draws again
+    // open their drill-down too (they were bound once, to the first rows).
+    var WD_SENDER_LISTS = ['wardrivingSenders', 'wardrivingSessions'];
     function attachSenderDrilldown() {
-      el.querySelectorAll('[data-wd-sender]').forEach(function(btn) {
-        btn.addEventListener('click', async function() {
-          var tr = btn.closest('tr');
-          if (!tr) return;
-          var next = tr.nextElementSibling;
-          if (next && next.hasAttribute('data-wd-expansion')) {
-            next.remove();
-            btn.setAttribute('aria-expanded', 'false');
-            return;
-          }
-          var table = tr.closest('table');
-          if (table) {
-            table.querySelectorAll('[data-wd-expansion]').forEach(function(r) { r.remove(); });
-            table.querySelectorAll('[data-wd-sender]').forEach(function(b) { b.setAttribute('aria-expanded', 'false'); });
-          }
-          var cols = (table && table.dataset.wdCols) || '1';
-          var expansionRow = document.createElement('tr');
-          expansionRow.setAttribute('data-wd-expansion', '1');
-          expansionRow.innerHTML = '<td colspan="' + cols + '"><div class="text-muted" style="padding:8px">Loading messages…</div></td>';
-          tr.parentNode.insertBefore(expansionRow, tr.nextSibling);
-          btn.setAttribute('aria-expanded', 'true');
-          var senderName = btn.dataset.wdSender;
-          var result = await buildSenderDrilldownHtml(senderName, btn.dataset.wdSince, btn.dataset.wdUntil);
-          var cell = expansionRow.querySelector('td');
-          if (!cell) return;
-          cell.innerHTML = result.html;
-          var pathBtn = cell.querySelector('[data-wd-view-path]');
-          if (pathBtn) {
-            pathBtn.addEventListener('click', function() {
-              sessionStorage.setItem('map-gps-trail', JSON.stringify({ points: result.gpsPoints, sender: senderName, kind: 'gps' }));
-              window.location.hash = '#/map';
-            });
-          }
-          var entryBtn = cell.querySelector('[data-wd-view-entry-path]');
-          if (entryBtn) {
-            entryBtn.addEventListener('click', function() {
-              sessionStorage.setItem('map-gps-trail', JSON.stringify({ points: result.entryTrailPoints, sender: senderName, kind: 'entry-point' }));
-              window.location.hash = '#/map';
-            });
-          }
-          var compareBtn = cell.querySelector('[data-wd-view-compare]');
-          if (compareBtn) {
-            compareBtn.addEventListener('click', function() {
-              sessionStorage.setItem('map-gps-trail', JSON.stringify({
-                points: result.comparisonGpsPoints, comparisonPoints: result.comparisonEntryPoints,
-                sender: senderName, kind: 'compare'
-              }));
-              window.location.hash = '#/map';
-            });
-          }
+      WD_SENDER_LISTS.forEach(function(id) {
+        var list = document.getElementById(id);
+        if (!list) return;
+        list.addEventListener('click', function(e) {
+          var btn = e.target.closest('[data-wd-sender]');
+          if (btn && list.contains(btn)) toggleSenderDrilldown(btn);
         });
       });
     }
-
-    // Generic "Show all / Show fewer" wiring for a collapsible section —
-    // re-renders just that section's content on click and rewires the
-    // (freshly-created) toggle button, since innerHTML replacement drops
-    // the old node's listener.
-    // afterRender(container), if given, runs after each render (the
-    // initial one included) for DOM the HTML string cannot carry.
-    function wireExpandToggle(containerId, renderFn, afterRender) {
-      var expanded = false;
-      function attach() {
-        var container = document.getElementById(containerId);
-        if (!container) return;
-        if (afterRender) afterRender(container);
-        var btn = container.querySelector('[data-wd-toggle]');
-        if (btn) {
-          btn.addEventListener('click', function() {
-            expanded = !expanded;
-            container.innerHTML = renderFn(expanded);
-            attach();
-          });
-        }
+    async function toggleSenderDrilldown(btn) {
+      var tr = btn.closest('tr');
+      if (!tr) return;
+      var next = tr.nextElementSibling;
+      if (next && next.hasAttribute('data-wd-expansion')) {
+        next.remove();
+        btn.setAttribute('aria-expanded', 'false');
+        return;
       }
-      attach();
+      var table = tr.closest('table');
+      if (table) {
+        table.querySelectorAll('[data-wd-expansion]').forEach(function(r) { r.remove(); });
+        table.querySelectorAll('[data-wd-sender]').forEach(function(b) { b.setAttribute('aria-expanded', 'false'); });
+      }
+      var cols = (table && table.dataset.wdCols) || '1';
+      var expansionRow = document.createElement('tr');
+      expansionRow.setAttribute('data-wd-expansion', '1');
+      expansionRow.innerHTML = '<td colspan="' + cols + '"><div class="text-muted" style="padding:8px">Loading messages…</div></td>';
+      tr.parentNode.insertBefore(expansionRow, tr.nextSibling);
+      btn.setAttribute('aria-expanded', 'true');
+      var senderName = btn.dataset.wdSender;
+      var result = await buildSenderDrilldownHtml(senderName, btn.dataset.wdSince, btn.dataset.wdUntil);
+      var cell = expansionRow.querySelector('td');
+      if (!cell) return;
+      cell.innerHTML = result.html;
+      var pathBtn = cell.querySelector('[data-wd-view-path]');
+      if (pathBtn) {
+        pathBtn.addEventListener('click', function() {
+          sessionStorage.setItem('map-gps-trail', JSON.stringify({ points: result.gpsPoints, sender: senderName, kind: 'gps' }));
+          window.location.hash = '#/map';
+        });
+      }
+      var entryBtn = cell.querySelector('[data-wd-view-entry-path]');
+      if (entryBtn) {
+        entryBtn.addEventListener('click', function() {
+          sessionStorage.setItem('map-gps-trail', JSON.stringify({ points: result.entryTrailPoints, sender: senderName, kind: 'entry-point' }));
+          window.location.hash = '#/map';
+        });
+      }
+      var compareBtn = cell.querySelector('[data-wd-view-compare]');
+      if (compareBtn) {
+        compareBtn.addEventListener('click', function() {
+          sessionStorage.setItem('map-gps-trail', JSON.stringify({
+            points: result.comparisonGpsPoints, comparisonPoints: result.comparisonEntryPoints,
+            sender: senderName, kind: 'compare'
+          }));
+          window.location.hash = '#/map';
+        });
+      }
     }
 
-    async function load(w) {
-      var body;
+    // #1878: an open drill-down (one still loading too) is moved as it is
+    // under the same sender's row of the redrawn list (in Sessions, the
+    // session with the same start, KEPT_FOCUS_ATTRS), so a redraw sends no
+    // request for it; it goes when the new list has no such row.
+    function openDrilldowns() {
+      var open = [];
+      WD_SENDER_LISTS.forEach(function(id) {
+        var list = el.querySelector('#' + id);
+        if (!list) return;
+        list.querySelectorAll('[data-wd-expansion]').forEach(function(row) {
+          var prev = row.previousElementSibling;
+          var btn = prev && prev.querySelector('[data-wd-sender]');
+          if (btn) open.push({ list: id, attrs: keptAttrs(btn), row: row });
+        });
+      });
+      return open;
+    }
+    function restoreDrilldowns(open) {
+      open.forEach(function(o) {
+        var list = document.getElementById(o.list);
+        var btn = list && findByKeptAttrs(list, o.attrs);
+        var tr = btn && btn.closest('tr');
+        if (!tr) return;
+        tr.parentNode.insertBefore(o.row, tr.nextSibling);
+        btn.setAttribute('aria-expanded', 'true');
+      });
+    }
+
+    // The six "Show all" lists; a click draws one again (wireTopNToggle).
+    var WD_LISTS = ['wardrivingSenders', 'wardrivingSessions', 'wardrivingEntryPoints', 'wardrivingObservers',
+      'wardrivingDiscoveryObservers', 'wardrivingDiscoveryRepeaters'];
+    var WD_TOGGLE = '[data-wd-toggle]';
+
+    // keepLists: the 60 s refresh or a redraw, which keep the open lists,
+    // an open drill-down, the focus and the reader's place (#1878); a
+    // window button starts folded.
+    async function load(w, keepLists) {
+      var body, keep = null, drilldowns = [];
       try {
         var d = await api('/analytics/wardriving?window=' + encodeURIComponent(w), { ttl: 30000 });
         var entryData = await resolveEntryPoints(d.entryPoints || []);
+        if (keepLists) {
+          keep = topNListKeep(el, WD_LISTS, WD_TOGGLE);
+          drilldowns = openDrilldowns();
+        }
+        var isOpen = function(id) { return keptOpen(keep, id); };
         body =
           '<p id="wardrivingActiveOnly" class="text-muted" style="margin:0 0 12px;font-size:0.85em">' +
             'Every list on this tab other than Passive wardriving (discovery) shows active wardriving only, messages on the #wardriving channel: the cards, the chart, Signal Quality Trends, Top Senders, Sessions, Entry Points, Coverage by Observer and GPS Sharing. ' +
@@ -8605,24 +8770,25 @@ ${placeCard}`;
           '</div>' +
           '<h4 style="margin:24px 0 4px">Top Senders</h4>' +
           '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">Who\'s actively wardriving in this window, by message count.</p>' +
-          '<div id="wardrivingSenders">' + sendersHtml(d.topSenders, d.totalMessages, false) + '</div>' +
+          '<div id="wardrivingSenders">' + sendersHtml(d.topSenders, d.totalMessages, isOpen('wardrivingSenders')) + '</div>' +
           '<h4 style="margin:24px 0 4px">Sessions</h4>' +
           '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">Each sender\'s messages grouped into distinct runs — a gap of more than 15 minutes starts a new session.</p>' +
-          '<div id="wardrivingSessions">' + sessionsHtml(d.sessions, false) + '</div>' +
+          '<div id="wardrivingSessions">' + sessionsHtml(d.sessions, isOpen('wardrivingSessions')) + '</div>' +
           '<h4 style="margin:24px 0 4px">Entry Points</h4>' +
           '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">Which local repeater first relayed each wardriving message — the hop closest to the origin (path[0]) across every observed copy.</p>' +
-          '<div id="wardrivingEntryPoints">' + entryPointsHtml(entryData, false) + '</div>' +
+          '<div id="wardrivingEntryPoints">' + entryPointsHtml(entryData, isOpen('wardrivingEntryPoints')) + '</div>' +
           '<h4 style="margin:24px 0 4px">Coverage by Observer</h4>' +
           '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">Which observer stations actually heard wardriving traffic — observers sit at fixed, known locations, so this is the reliable half of "how far did it reach."</p>' +
-          '<div id="wardrivingObservers">' + observersHtml(d.observers, false) + '</div>' +
+          '<div id="wardrivingObservers">' + observersHtml(d.observers, isOpen('wardrivingObservers')) + '</div>' +
           '<h4 style="margin:24px 0 4px">GPS Sharing</h4>' +
           '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">Senders whose client appended their own position after the standard token — a deliberate choice by that sender to share their location, not something inferred from the anonymous token itself.</p>' +
           '<div id="wardrivingGPSShares">' + gpsSharesHtml(d.gpsShares) + '</div>' +
-          (d.discovery ? discoverySectionHtml(d.discovery) : '');
+          (d.discovery ? discoverySectionHtml(d.discovery, isOpen) : '');
       } catch (err) {
         body = '<div class="text-center" style="color:var(--status-red);padding:20px">Failed to load wardriving stats: ' + esc(String(err)) + '</div>';
       }
 
+      if (keep) pauseScrollAnchoring();
       el.innerHTML =
         '<h3 style="margin:0 0 4px">Wardriving (#wardriving)</h3>' +
         '<p class="text-muted" style="margin:0 0 16px;font-size:0.85em">' +
@@ -8637,20 +8803,22 @@ ${placeCard}`;
       attachWindowButtons();
       attachSenderDrilldown();
       if (d) {
-        wireExpandToggle('wardrivingSenders', function(exp) { return sendersHtml(d.topSenders, d.totalMessages, exp); });
-        wireExpandToggle('wardrivingObservers', function(exp) { return observersHtml(d.observers, exp); }, function(container) {
+        var kept = function(id) { return keep && keep[id]; };
+        restoreDrilldowns(drilldowns);
+        wireTopNToggle('wardrivingSenders', WD_TOGGLE, function(exp) { return sendersHtml(d.topSenders, d.totalMessages, exp); }, null, kept('wardrivingSenders'));
+        wireTopNToggle('wardrivingObservers', WD_TOGGLE, function(exp) { return observersHtml(d.observers, exp); }, function(container) {
           if (window.ObserverApprox) window.ObserverApprox.fillSlots(container, d.observers);
-        });
-        wireExpandToggle('wardrivingSessions', function(exp) { return sessionsHtml(d.sessions, exp); });
-        wireExpandToggle('wardrivingEntryPoints', function(exp) { return entryPointsHtml(entryData, exp); });
+        }, kept('wardrivingObservers'));
+        wireTopNToggle('wardrivingSessions', WD_TOGGLE, function(exp) { return sessionsHtml(d.sessions, exp); }, null, kept('wardrivingSessions'));
+        wireTopNToggle('wardrivingEntryPoints', WD_TOGGLE, function(exp) { return entryPointsHtml(entryData, exp); }, null, kept('wardrivingEntryPoints'));
         if (d.discovery) {
-          wireExpandToggle('wardrivingDiscoveryObservers', function(exp) { return discoveryObserversHtml(d.discovery, exp); });
-          wireExpandToggle('wardrivingDiscoveryRepeaters', function(exp) { return discoveryRepeatersHtml(d.discovery, exp); });
+          wireTopNToggle('wardrivingDiscoveryObservers', WD_TOGGLE, function(exp) { return discoveryObserversHtml(d.discovery, exp); }, null, kept('wardrivingDiscoveryObservers'));
+          wireTopNToggle('wardrivingDiscoveryRepeaters', WD_TOGGLE, function(exp) { return discoveryRepeatersHtml(d.discovery, exp); }, null, kept('wardrivingDiscoveryRepeaters'));
         }
       }
     }
 
-    await load(selectedWindow);
+    await load(selectedWindow, !!redraw);
 
     // Auto-refresh every 60s while this tab is active (matches Roles/Scopes/Foreign Traffic).
     _stopWardrivingRefresh();
@@ -8658,7 +8826,7 @@ ${placeCard}`;
       if (_currentTab !== 'wardriving') { _stopWardrivingRefresh(); return; }
       var cur = document.getElementById('analyticsContent');
       if (!cur) { _stopWardrivingRefresh(); return; }
-      load(selectedWindow);
+      load(selectedWindow, true);
     }, 60000);
   }
 
@@ -8670,22 +8838,29 @@ ${placeCard}`;
   // has a real GPS fix vs. only an estimated one (same neighbor-centroid
   // technique View Path's "approx" markers use, reused here purely as a
   // coverage signal — not a map pin).
-  async function renderAreasTab(el) {
-    el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading area analytics…</div>';
-    await _renderAreasTabBody(el);
+  // redraw (renderTab): theme-refresh draws the open tab again; it keeps
+  // the tab until the new answer is in, and what the reader opened (#1878).
+  async function renderAreasTab(el, redraw) {
+    if (!redraw) el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading area analytics…</div>';
+    await _renderAreasTabBody(el, !!redraw);
     _stopAreasRefresh();
     _areasRefreshTimer = setInterval(function () {
       if (_currentTab !== 'areas') { _stopAreasRefresh(); return; }
       var cur = document.getElementById('analyticsContent');
       if (!cur) { _stopAreasRefresh(); return; }
-      _renderAreasTabBody(cur);
+      _renderAreasTabBody(cur, true);
     }, 60000);
   }
 
-  async function _renderAreasTabBody(el) {
+  // keepLists: the 60 s refresh or a redraw, which keep each section's
+  // open list, its sort, the focus and the reader's place (#1878).
+  var AREAS_LISTS = ['areasDensity', 'areasBridgeNodes', 'areasPositionGaps'];
+  var AREAS_TOGGLES = '[data-areas-density-toggle], [data-areas-bridge-toggle], [data-areas-gaps-toggle]';
+  async function _renderAreasTabBody(el, keepLists) {
     try {
       var d = await api('/analytics/areas', { ttl: 30000 });
       if (window.MeshConfigReady) await window.MeshConfigReady;
+      var keep = keepLists ? topNListKeep(el, AREAS_LISTS, AREAS_TOGGLES) : null;
       var estimatesEnabled = window.EstimatedPositions?.enabled(d) !== false;
       var density = (d && d.density) || [];
       var bridgeNodes = (d && d.bridgeNodes) || [];
@@ -8746,8 +8921,12 @@ ${placeCard}`;
       // Position Gaps default to a real column that's already the most
       // useful lens (otherAreaCount / pctEstimated), so that header does
       // start highlighted.
+      // A redraw (keep) draws each section as the reader left it (#1878).
       function makeAreasSection(opts) {
-        var state = { expanded: false, col: opts.initialSort.col, dir: opts.initialSort.dir };
+        var kept = keep && keep[opts.containerId];
+        var sort = (kept && kept.sort) || opts.initialSort;
+        var state = { expanded: !!(kept && kept.expanded), col: sort.col, dir: sort.dir };
+        var toggleSel = '[' + opts.toggleAttr + ']';
         function sortedItems() {
           return sortAnalyticsRows(opts.items, function(a) { return opts.getValue(a, state.col); }, opts.ascByDefault && opts.ascByDefault.indexOf(state.col) !== -1 ? 'text' : 'number', state.dir);
         }
@@ -8757,25 +8936,28 @@ ${placeCard}`;
           var shown = state.expanded ? items : items.slice(0, AREAS_TOP_N);
           var rows = shown.map(opts.rowFn).join('');
           var toggle = items.length > AREAS_TOP_N
-            ? '<div style="margin-top:6px;text-align:right"><button type="button" ' + opts.toggleAttr + ' class="btn-link" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">' +
+            ? '<div style="margin-top:6px;text-align:right"><button type="button" ' + opts.toggleAttr + ' aria-expanded="' + state.expanded + '" class="btn-link" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">' +
               (state.expanded ? 'Show fewer' : 'Show all ' + items.length.toLocaleString() + ' ' + opts.noun) + '</button></div>'
             : '';
           return '<div class="analytics-table-scroll"><table class="analytics-table"><thead><tr>' + areasTheadHtml(opts.cols, state.col, state.dir) + '</tr></thead><tbody>' + rows + '</tbody></table></div>' + toggle;
         }
-        function attach() {
+        function attach(focusToggle) {
           var container = document.getElementById(opts.containerId);
           if (!container) return;
+          container.dataset.listOpen = String(state.expanded);
           if (!container._analyticsSortKeyboard) {
             attachSortKeyboard(container, 'th[data-sort-col]');
             container._analyticsSortKeyboard = true;
           }
-          var toggleBtn = container.querySelector('[' + opts.toggleAttr + ']');
+          var toggleBtn = container.querySelector(toggleSel);
           if (toggleBtn) {
             toggleBtn.addEventListener('click', function () {
               state.expanded = !state.expanded;
               container.innerHTML = tableHtml();
-              attach();
+              attach(true);
             });
+            // The click drew a new button: it takes the old one's focus.
+            if (focusToggle) toggleBtn.focus({ preventScroll: true });
           }
           container.querySelectorAll('th[data-sort-col]').forEach(function (th) {
             th.addEventListener('click', function () {
@@ -8790,7 +8972,13 @@ ${placeCard}`;
             });
           });
         }
-        return { tableHtml: tableHtml, attach: attach };
+        // First wiring after a draw: the focus goes back where it was.
+        function wire() {
+          attach(false);
+          var container = document.getElementById(opts.containerId);
+          if (container && kept) restoreListFocus(container, kept.focus, toggleSel);
+        }
+        return { tableHtml: tableHtml, attach: wire };
       }
 
       function densityRowHtml(a) {
@@ -8914,6 +9102,7 @@ ${placeCard}`;
         (estimatesEnabled && d.unpositionedNoNeighborFix ? ', of which ' + d.unpositionedNoNeighborFix.toLocaleString() + ' also have no positioned neighbor to estimate from — those can\'t be placed anywhere, not even approximately, so they\'re absent from the table above entirely.' : '.') +
         '</p>';
 
+      if (keep) pauseScrollAnchoring();
       el.innerHTML =
         '<div class="analytics-card">' +
           '<h3>Node Density &amp; Health by Area</h3>' +

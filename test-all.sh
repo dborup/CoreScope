@@ -538,6 +538,8 @@ run test-458-scope-name-case.js
 run test-a11y-1715-dark-role-swatches.js
 run test-analytics-distance-view-path.js
 run test-analytics-wardriving-tab.js
+run test-issue-1878-column-measure-holds-height.js
+run test-issue-1878-lists-survive-refresh.js
 run test-anl1-tooltip-render.js
 run test-channel-color-picker.js
 run test-channel-decrypt-ecb.js
