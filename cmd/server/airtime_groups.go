@@ -675,19 +675,24 @@ func (p *airtimeGroupsPass) put(g airtimeGroupKey, day int32, score int64) {
 	}
 }
 
-// touch reads the first byte add will read of tx: its frame for fetching
-// and adverts, its stored JSON for GRP_TXT. The walk calls it before its
-// own map lookups, so the memory read, which costs more than the work,
-// runs under them instead of after them (#1975 F12). sink keeps the read.
+// touch reads the first byte add will read of tx: its frame for fetching,
+// adverts and TXT_MSG (whether a private message went by flood, #1977),
+// its stored JSON and its frame for GRP_TXT (a readable message's scope,
+// #1977). The walk calls it ahead of add (touchAhead), so the memory
+// reads, which cost more than the work, run under other work instead of
+// stalling add (#1975 F12; #1992 review F1). sink keeps the reads.
 func (p *airtimeGroupsPass) touch(tx *StoreTx) {
 	switch *tx.PayloadType {
-	case PayloadREQ, PayloadRESPONSE, PayloadANON_REQ, PayloadADVERT:
+	case PayloadREQ, PayloadRESPONSE, PayloadANON_REQ, PayloadADVERT, PayloadTXT_MSG:
 		if tx.RawHex != "" {
 			p.sink ^= tx.RawHex[0]
 		}
 	case PayloadGRP_TXT:
 		if tx.DecodedJSON != "" {
 			p.sink ^= tx.DecodedJSON[0]
+		}
+		if tx.RawHex != "" {
+			p.sink ^= tx.RawHex[0]
 		}
 	}
 }
