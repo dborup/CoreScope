@@ -198,6 +198,7 @@ run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
 run test-live-overlay.js
+run test-1969-leaflet-teardown.js
 run test-live-seasonal.js
 run test-1305-seasonal-followups.js
 run test-880-m3-follow-customizer.js
