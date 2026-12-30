@@ -67,6 +67,38 @@ test('renderTopRoutes builds a dedicated layer group', () => {
 test('a generation counter guards loadTopRoutes against stale responses', () => {
   assert.ok(/topRoutesGeneration\+\+/.test(src));
 });
+// #1886: the hidden Affinity Debug overlay is removed (its ideas live in
+// Important Links); the server's /api/debug/affinity and the node page's
+// debug card stay.
+test('#1886: the hidden affinity overlay is gone from map.js', () => {
+  const left = ['mcAffinityDebug', 'initAffinityDebug', 'clearAffinityOverlay', 'loadAffinityDebugOverlay',
+    'renderAffinityOverlay', 'affinityLayer', 'affinityData', '/api/debug/affinity', 'meshcore-affinity-debug',
+    'debugAffinity', 'affinity-unresolved'].filter(t => src.includes(t));
+  assert.deepStrictEqual(left, [], 'still in public/map.js: ' + left.join(', '));
+});
+
+test('#1886: the map redraws Important Links on moveend (debounced), and holds it for an open link popup', () => {
+  assert.ok(/map\.on\('moveend', onTopRoutesMapMove\)/.test(src), 'moveend → onTopRoutesMapMove');
+  assert.ok(/map\.on\('popupopen popupclose', onTopRoutesPopup\)/.test(src), 'popupopen/close → onTopRoutesPopup');
+  assert.ok(!/map\.on\('move'/.test(src) && !/map\.on\('[^']*\bmove\b/.test(src.replace(/movestart|moveend/g, '')), 'nothing runs on every move event');
+});
+
+test('#1886: "Colour by" offers Importance (pressed by default) and How often, under the slider', () => {
+  const opts = src.slice(src.indexOf('id="mcTopRoutesOpts"'), src.indexOf('</fieldset>', src.indexOf('id="mcTopRoutesOpts"')));
+  assert.ok(opts.indexOf('id="mcTopRoutesN"') < opts.indexOf('id="mcTopRoutesColour"'), 'the choice is under the slider');
+  assert.ok(/data-colour="importance"[^>]*>Importance</.test(opts), 'an Importance button');
+  assert.ok(/data-colour="often"[^>]*>How often</.test(opts), 'a How often button');
+  assert.ok(/id="mcTopRoutesLegend"[^>]*hidden/.test(opts), 'the legend starts hidden');
+});
+test('#1886: the words say how often, never how certain', () => {
+  const ui = src.slice(src.indexOf('// ─── Important Links'), src.indexOf('// ─── End Important Links'));
+  assert.ok(!/certain|confiden/i.test(ui.replace(/\/\/.*$/gm, '')), 'a word of certainty in the Important Links UI');
+});
+test('#1886: the choice is in the URL hash (links=) through URLState, and saved like the other choices', () => {
+  assert.ok(/updateHashParams\(\{ links: /.test(src), 'links= written with URLState.updateHashParams');
+  assert.ok(/urlParams\.get\('links'\)/.test(src), 'a link with links= is read on load');
+  assert.ok(/localStorage\.setItem\('meshcore-top-routes-colour'/.test(src), 'the choice is saved');
+});
 
 // --- sandbox: load the REAL map.js (and roles.js, its usual companion) in a vm ---
 function makeLeafletShim() {
@@ -84,10 +116,10 @@ function makeLeafletShim() {
       clearLayers() { layers.length = 0; return this; },
       eachLayer(fn) { layers.forEach(fn); },
       addTo() { return this; },
-      hasLayer() { return false; },
+      hasLayer(l) { return layers.includes(l); },
     };
   };
-  L.polyline = (points, opts) => ({ _isPolyline: true, points, options: opts || {}, bindPopup() { return this; }, addTo() { return this; } });
+  L.polyline = (points, opts) => ({ _isPolyline: true, points, options: opts || {}, bindPopup(html) { this._popup = html; return this; }, addTo() { return this; } });
   L.marker = (latlng, opts) => ({ _isMarker: true, _latlng: latlng, options: opts || {}, getLatLng() { return this._latlng; }, bindPopup() { return this; }, bindTooltip() { return this; } });
   function MarkerClusterGroup(opts) { this.options = opts || {}; }
   MarkerClusterGroup.prototype.addLayer = function () { return this; };
@@ -159,7 +191,13 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-const FAKE_MAP = { removeLayer() {}, hasLayer() { return false; }, remove() {} };
+// The whole world in view (#1886: renderTopRoutes picks among the links in
+// map.getBounds()).
+function fakeBounds(v) {
+  return { getSouth: () => v.south, getWest: () => v.west, getNorth: () => v.north, getEast: () => v.east };
+}
+const WORLD = { south: -90, west: -180, north: 90, east: 180 };
+const FAKE_MAP = { removeLayer() {}, hasLayer() { return false; }, remove() {}, getBounds: () => fakeBounds(WORLD) };
 
 console.log('\n=== ranking core (behavioral, executes the real computeTopRouteEdges) ===');
 {
@@ -228,6 +266,89 @@ console.log('\n=== ranking core (behavioral, executes the real computeTopRouteEd
   });
 }
 
+console.log('\n=== #1886: links are picked among those in the map view ===');
+// The view is a box; an endpoint on its border is in it.
+const VIEW = { south: 54.5, west: 9.5, north: 55.5, east: 10.5 };
+const VIEW_NODES = [
+  { public_key: 'IN1', lat: 55.0, lon: 10.0, name: 'In one' },
+  { public_key: 'IN2', lat: 55.2, lon: 10.2, name: 'In two' },
+  { public_key: 'OUT1', lat: 57.0, lon: 12.0, name: 'Out one' },
+  { public_key: 'OUT2', lat: 57.2, lon: 12.2, name: 'Out two' },
+  { public_key: 'BORDER', lat: 55.5, lon: 10.5, name: 'On the corner' },
+  { public_key: 'WEST', lat: 55.0, lon: 9.4999, name: 'Just west' },
+  { public_key: 'NOGPS', lat: null, lon: null, name: 'No position' },
+];
+const VIEW_EDGES = [
+  { source: 'OUT1', target: 'OUT2', score: 0.99 },     // the mesh's best: no end in view
+  { source: 'IN1', target: 'OUT1', score: 0.7 },       // one end in view
+  { source: 'IN1', target: 'IN2', score: 0.5 },        // both ends in view
+  { source: 'BORDER', target: 'OUT2', score: 0.4 },    // one end on the view's corner
+  { source: 'WEST', target: 'OUT1', score: 0.35 },     // just outside, both ends
+  { source: 'IN2', target: 'NOGPS', score: 0.9 },      // one end has no position
+  { source: 'IN1', target: 'prefix:ab', score: 0.95, ambiguous: true }, // a neighbour with no name
+];
+{
+  const ctx = makeSandbox(() => Promise.resolve({ edges: [] }), makeFakeElements());
+  const pick = ctx.window.__meshcoreMapInternals.computeTopRouteEdges;
+  // Array.from: an array made in this realm, so deepStrictEqual compares values.
+  const keys = r => Array.from(r, t => t.a + '-' + t.b);
+  const inView = keys(pick(VIEW_EDGES, VIEW_NODES, 'affinity', 50, VIEW));
+  test('in view: a link with both ends in the view is picked', () => {
+    assert.ok(inView.includes('in1-in2'), JSON.stringify(inView));
+  });
+  test('one end in view: the link counts as in view', () => {
+    assert.ok(inView.includes('in1-out1'), JSON.stringify(inView));
+  });
+  test('an end on the border of the view is in it', () => {
+    assert.ok(inView.includes('border-out2'), JSON.stringify(inView));
+  });
+  test('none in view: a link with no end in the view is left out, also the mesh\'s best', () => {
+    assert.ok(!inView.includes('out1-out2') && !inView.includes('west-out1'), JSON.stringify(inView));
+  });
+  test('missing coordinates: a link to a node without a position, or to a neighbour with no name, is not drawn', () => {
+    assert.ok(!inView.includes('in2-nogps') && !inView.some(k => k.includes('prefix:')), JSON.stringify(inView));
+  });
+  test('exactly those three, best first', () => {
+    assert.deepStrictEqual(inView, ['in1-out1', 'in1-in2', 'border-out2']);
+  });
+  test('N limit: the top N is of the links in view, not of the whole mesh', () => {
+    assert.deepStrictEqual(keys(pick(VIEW_EDGES, VIEW_NODES, 'affinity', 2, VIEW)), ['in1-out1', 'in1-in2']);
+  });
+  test('N limit: 0 picks nothing', () => {
+    assert.deepStrictEqual(keys(pick(VIEW_EDGES, VIEW_NODES, 'affinity', 0, VIEW)), []);
+  });
+  test('a view with no node in it picks nothing', () => {
+    assert.deepStrictEqual(keys(pick(VIEW_EDGES, VIEW_NODES, 'affinity', 50, { south: 0, west: 0, north: 1, east: 1 })), []);
+  });
+  test('without a view the whole mesh is ranked (as before)', () => {
+    assert.deepStrictEqual(keys(pick(VIEW_EDGES, VIEW_NODES, 'affinity', 1)), ['out1-out2']);
+  });
+}
+
+console.log('\n=== #1886: "How often" bands (score = count × age, cmd/server/neighbor_graph.go) ===');
+{
+  const ctx = makeSandbox(() => Promise.resolve({ edges: [] }), makeFakeElements());
+  const m = ctx.window.__meshcoreMapInternals;
+  test('the borders live in one named place: 0.6 and 0.3', () => {
+    assert.deepStrictEqual(Array.from(m.LINK_OFTEN_BANDS, b => [b.id, b.min, b.label]),
+      [['often', 0.6, 'Often heard'], ['sometimes', 0.3, 'Sometimes'], ['rarely', -Infinity, 'Rarely']]);
+  });
+  [[1, 'often'], [0.6, 'often'], [0.5999, 'sometimes'], [0.3, 'sometimes'], [0.2999, 'rarely'], [0, 'rarely'],
+    [null, 'rarely'], [undefined, 'rarely'], ['0.65', 'often'], [NaN, 'rarely']].forEach(([score, want]) => {
+    test('score ' + String(score) + ' is ' + want, () => assert.strictEqual(m.linkOftenBand(score).id, want));
+  });
+  test('the legend: the three lines in band order, each with its line class, and no "?"', () => {
+    const html = m.topRoutesLegendHtml();
+    const rows = html.match(/<li\b[\s\S]*?<\/li>/g) || [];
+    assert.strictEqual(rows.length, 3, html);
+    ['often', 'sometimes', 'rarely'].forEach((id, i) => {
+      assert.ok(rows[i].includes('class="mc-imp-link-edge"') && rows[i].includes('class="mc-imp-link-' + id + '"'), rows[i]);
+    });
+    assert.deepStrictEqual(rows.map(r => r.replace(/<[^>]*>/g, '').trim()), ['Often heard', 'Sometimes', 'Rarely']);
+    assert.ok(!html.includes('?'), 'no unknown-neighbour row');
+  });
+}
+
 (async () => {
   console.log('\n=== renderTopRoutes: end-to-end draw against the real module (Leaflet-shimmed) ===');
 
@@ -272,6 +393,193 @@ console.log('\n=== ranking core (behavioral, executes the real computeTopRouteEd
     assert.ok(layer, 'renderTopRoutes still builds an (empty) layer group');
     assert.strictEqual(layer._layers.length, 0);
     assert.strictEqual(elements.mcTopRoutesHint.style.display, '', 'the empty-state hint must be shown when nothing is drawable');
+  });
+
+  console.log('\n=== #1886: redraw after pan and zoom ===');
+
+  await testAsync('renderTopRoutes draws only the links in map.getBounds(); the widest line is the best in view', async () => {
+    const elements = makeFakeElements();
+    elements.mcTopRoutesRankBy.value = 'affinity';
+    const ctx = makeSandbox(() => Promise.resolve({ edges: VIEW_EDGES }), elements);
+    const internals = ctx.window.__meshcoreMapInternals;
+    internals.setMapForTesting(Object.assign({}, FAKE_MAP, { getBounds: () => fakeBounds(VIEW) }));
+    internals.setNodesForTesting(VIEW_NODES);
+    elements.mcTopRoutes.checked = true;
+    await internals.loadTopRoutes();
+    const lines = internals.getTopRoutesLayerForTesting()._layers;
+    assert.strictEqual(lines.length, 3, 'three links have an end in view');
+    assert.deepStrictEqual(Array.from(lines, l => l.points[0].concat(l.points[1]).join(',')),
+      ['55,10,57,12', '55,10,55.2,10.2', '55.5,10.5,57.2,12.2']);
+    // Importance widths are relative to the best link in view (0.7), not
+    // to the mesh's best (0.99): the first line is the widest, 7 px.
+    assert.strictEqual(lines[0].options.weight, 7);
+  });
+
+  // A sandbox with the overlay on and drawn for view A, counting the
+  // neighbour-graph requests and the layer groups built.
+  async function movedSandbox() {
+    const elements = makeFakeElements();
+    elements.mcTopRoutesRankBy.value = 'affinity';
+    let requests = 0;
+    const ctx = makeSandbox(() => { requests++; return Promise.resolve({ edges: VIEW_EDGES }); }, elements);
+    const internals = ctx.window.__meshcoreMapInternals;
+    let groups = 0;
+    const layerGroup = ctx.L.layerGroup;
+    ctx.L.layerGroup = () => { groups++; return layerGroup(); };
+    const at = { view: VIEW };
+    internals.setMapForTesting(Object.assign({}, FAKE_MAP, { getBounds: () => fakeBounds(at.view) }));
+    internals.setNodesForTesting(VIEW_NODES);
+    elements.mcTopRoutes.checked = true;
+    await internals.loadTopRoutes();
+    return { elements, internals, at, requests: () => requests, groups: () => groups };
+  }
+  const settle = (internals) => new Promise(r => setTimeout(r, internals.TOP_ROUTES_MOVE_DEBOUNCE_MS + 60));
+  // Out one and Out two only.
+  const VIEW_B = { south: 56.9, west: 11.9, north: 57.3, east: 12.3 };
+
+  await testAsync('a burst of map moves redraws once, after the debounce, with no new request', async () => {
+    const t = await movedSandbox();
+    assert.ok(t.internals.TOP_ROUTES_MOVE_DEBOUNCE_MS > 0, 'a named debounce for map moves');
+    const before = t.groups();
+    t.at.view = VIEW_B;
+    for (let i = 0; i < 5; i++) t.internals.onTopRoutesMapMove();
+    assert.strictEqual(t.groups(), before, 'nothing is drawn on the move event itself');
+    await settle(t.internals);
+    assert.strictEqual(t.groups(), before + 1, 'five moves give one redraw');
+    assert.strictEqual(t.requests(), 1, 'a pan does not fetch the neighbour graph again');
+    const lines = t.internals.getTopRoutesLayerForTesting()._layers;
+    assert.deepStrictEqual(Array.from(lines, l => l.points[0].concat(l.points[1]).join(',')),
+      ['57,12,57.2,12.2', '55,10,57,12', '55.5,10.5,57.2,12.2', '55,9.4999,57,12'], 'the pick follows the new view');
+  });
+
+  await testAsync('a map move with the overlay off draws nothing', async () => {
+    const t = await movedSandbox();
+    t.elements.mcTopRoutes.checked = false;
+    t.internals.invalidateTopRoutesRequests();
+    t.internals.clearTopRoutes();
+    const before = t.groups();
+    t.internals.onTopRoutesMapMove();
+    await settle(t.internals);
+    assert.strictEqual(t.groups(), before);
+    assert.strictEqual(t.internals.getTopRoutesLayerForTesting(), null);
+  });
+
+  await testAsync('an open link popup holds the redraw (its own auto-pan would close it); closing it redraws', async () => {
+    const t = await movedSandbox();
+    const layer = t.internals.getTopRoutesLayerForTesting();
+    const line = layer._layers[0];
+    t.internals.onTopRoutesPopup({ type: 'popupopen', popup: { _source: line } });
+    t.at.view = VIEW_B;
+    t.internals.onTopRoutesMapMove();
+    await settle(t.internals);
+    assert.strictEqual(t.internals.getTopRoutesLayerForTesting(), layer, 'the layer with the open popup stays');
+    t.internals.onTopRoutesPopup({ type: 'popupclose', popup: { _source: line } });
+    await settle(t.internals);
+    assert.notStrictEqual(t.internals.getTopRoutesLayerForTesting(), layer, 'the held redraw runs once the popup closes');
+    assert.strictEqual(t.requests(), 1);
+  });
+
+  await testAsync('a popup of something else does not hold the redraw', async () => {
+    const t = await movedSandbox();
+    const layer = t.internals.getTopRoutesLayerForTesting();
+    t.internals.onTopRoutesPopup({ type: 'popupopen', popup: { _source: { _nodeKey: 'in1' } } });
+    t.at.view = VIEW_B;
+    t.internals.onTopRoutesMapMove();
+    await settle(t.internals);
+    assert.notStrictEqual(t.internals.getTopRoutesLayerForTesting(), layer);
+  });
+
+  console.log('\n=== #1886: "Colour by" How often draws ===');
+
+  // The mesh of the view tests, with scores on the bands' borders.
+  const BAND_EDGES = [
+    { source: 'IN1', target: 'IN2', score: 0.6, weight: 40, avg_snr: 5.25 },
+    { source: 'IN1', target: 'OUT1', score: 0.5999, weight: 30 },
+    { source: 'BORDER', target: 'OUT2', score: 0.3, weight: 12 },
+    { source: 'IN2', target: 'OUT2', score: 0.2999, weight: 6 },
+    { source: 'IN1', target: 'prefix:ab', score: 0.9, weight: 20, ambiguous: true },
+    { source: 'IN2', target: 'HIDDENPK', score: 0.85, weight: 30 },
+  ];
+  async function colourSandbox(colour) {
+    const elements = makeFakeElements();
+    elements.mcTopRoutesRankBy.value = 'affinity';
+    const ctx = makeSandbox(() => Promise.resolve({ edges: BAND_EDGES }), elements);
+    const internals = ctx.window.__meshcoreMapInternals;
+    let markers = 0;
+    const marker = ctx.L.marker;
+    ctx.L.marker = function () { markers++; return marker.apply(this, arguments); };
+    internals.setMapForTesting(Object.assign({}, FAKE_MAP, { getBounds: () => fakeBounds(VIEW) }));
+    internals.setNodesForTesting(VIEW_NODES);
+    if (colour) internals.setTopRoutesColour(colour);
+    elements.mcTopRoutes.checked = true;
+    await internals.loadTopRoutes();
+    return { ctx, internals, markers: () => markers, layers: () => internals.getTopRoutesLayerForTesting()._layers };
+  }
+  const ends = l => l.points[0].concat(l.points[1]).join(',');
+
+  await testAsync('Importance stays the default and looks as before: one accent line per link, width by importance', async () => {
+    const t = await colourSandbox(null);
+    const ls = t.layers();
+    assert.strictEqual(ls.length, 4);
+    ls.forEach(l => assert.ok(!l.options.className && !l.options.dashArray, JSON.stringify(l.options)));
+    assert.strictEqual(ls[0].options.weight, 7);
+    assert.ok(ls[0].options.color, 'the accent colour');
+    assert.ok(/Important link/.test(ls[0]._popup), ls[0]._popup);
+  });
+
+  await testAsync('How often: each link is a white edge under a band line; rarely drawn first, often on top', async () => {
+    const t = await colourSandbox('often');
+    const ls = t.layers();
+    assert.strictEqual(ls.length, 8, 'two paths for each of the four links in view');
+    const pairs = [];
+    for (let i = 0; i < ls.length; i += 2) {
+      assert.strictEqual(ls[i].options.className, 'mc-imp-link-edge');
+      assert.strictEqual(ends(ls[i]), ends(ls[i + 1]), 'the edge and its line share their ends');
+      assert.ok(ls[i].options.weight > ls[i + 1].options.weight, 'the white edge is wider');
+      pairs.push([ends(ls[i + 1]), ls[i + 1].options.className]);
+    }
+    assert.deepStrictEqual(pairs, [
+      ['55.2,10.2,57.2,12.2', 'mc-imp-link-rarely'],
+      ['55,10,57,12', 'mc-imp-link-sometimes'],
+      ['55.5,10.5,57.2,12.2', 'mc-imp-link-sometimes'],
+      ['55,10,55.2,10.2', 'mc-imp-link-often'],
+    ]);
+    ls.forEach(l => assert.ok(!l.options.color && !l.options.dashArray, 'colour and pattern come from CSS: ' + JSON.stringify(l.options)));
+  });
+
+  await testAsync('How often popup: the band, both names and one plain sentence of what it is built from', async () => {
+    const t = await colourSandbox('often');
+    const often = t.layers()[7];
+    assert.strictEqual(often._popup, t.layers()[6]._popup, 'the white edge opens the same popup');
+    const text = often._popup.replace(/<br>/g, '\n').replace(/<[^>]*>/g, '');
+    assert.strictEqual(text, 'Often heard\nIn one ↔ In two\nBuilt from how many times these two were heard as neighbours (40) and how recently: score 0.600.\nAvg SNR: 5.3 dB');
+  });
+
+  await testAsync('How often: no "?" and no text for a neighbour with no name or one not in the node list', async () => {
+    const t = await colourSandbox('often');
+    assert.strictEqual(t.markers(), 0, 'a marker was drawn');
+    assert.ok(!t.layers().some(l => /prefix:|hiddenpk/i.test(String(l._popup))), 'a popup names an unknown neighbour');
+  });
+
+  await testAsync('a theme change redraws Importance (it reads --accent) but not How often (CSS colours it), so an open popup stays', async () => {
+    const t = await colourSandbox('often');
+    const layer = t.internals.getTopRoutesLayerForTesting();
+    t.internals.onTopRoutesThemeRefresh();
+    assert.strictEqual(t.internals.getTopRoutesLayerForTesting(), layer, 'How often was redrawn on a theme change');
+    t.internals.setTopRoutesColour('importance');
+    const imp = t.internals.getTopRoutesLayerForTesting();
+    t.internals.onTopRoutesThemeRefresh();
+    assert.notStrictEqual(t.internals.getTopRoutesLayerForTesting(), imp, 'Importance must pick up the new accent');
+  });
+
+  await testAsync('setTopRoutesColour saves the choice and redraws the drawn overlay; an unknown value is Importance', async () => {
+    const t = await colourSandbox(null);
+    t.internals.setTopRoutesColour('often');
+    assert.strictEqual(t.ctx.localStorage.getItem('meshcore-top-routes-colour'), 'often');
+    assert.strictEqual(t.layers().length, 8, 'redrawn as How often');
+    t.internals.setTopRoutesColour('certainty');
+    assert.strictEqual(t.ctx.localStorage.getItem('meshcore-top-routes-colour'), 'importance');
+    assert.strictEqual(t.layers().length, 4, 'back to Importance');
   });
 
   console.log('\n=== async race-condition regression (#1771 review fix) ===');

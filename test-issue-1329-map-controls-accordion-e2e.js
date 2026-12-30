@@ -148,8 +148,8 @@ async function run() {
       const rect = panel.getBoundingClientRect();
       // Check that section content (e.g., labels) is visible on desktop.
       // Exclude controls inside a collapsed progressive-disclosure container
-      // (inline style="display:none" — the geo-filter and affinity-debug
-      // toggles, and #1771's "Important Links" rank-by select/slider, which
+      // (inline style="display:none" — the geo-filter toggle, and
+      // #1771's "Important Links" rank-by select/slider, which
       // a checkbox reveals on demand). Those are hidden by an explicit
       // toggle, NOT by the mobile accordion this desktop check guards
       // against: the accordion collapses via the
