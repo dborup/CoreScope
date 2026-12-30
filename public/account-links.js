@@ -445,6 +445,23 @@
     } else {
       listHost.appendChild(el('p', 'acct-muted', 'No linked nodes yet.'));
     }
+    // #1340: records whose new node has no row here (left, hidden).
+    if (root.AccountSuccessions) {
+      var rowKeys = {};
+      links.forEach(function (l) { rowKeys[String(l.pubkey).toLowerCase()] = true; });
+      root.AccountSuccessions.mountOthers(listHost, deps, rowKeys, writeTools(deps, line, null));
+    }
+  }
+
+  // writeTools hands a row's write helpers to account-successions.js:
+  // queueWrite and the status line of this section, and keepFocus for the
+  // row of pubkey (none for the list under the rows).
+  function writeTools(deps, line, pubkey) {
+    return {
+      queueWrite: function (texts, send, restore, onFail) { queueWrite(deps, line, texts, send, restore, onFail); },
+      status: function (text, kind) { status(line, text, kind); },
+      keepFocus: pubkey ? function (testid) { keepFocus(pubkey, testid); } : null
+    };
   }
 
   // redrawRows draws only the owned rows and their count again, from a
@@ -587,6 +604,14 @@
       flag.setAttribute('data-testid', 'account-owner-legacy-flag');
       li.appendChild(flag);
     }
+    // #1340: the closed row says which earlier key this node replaces.
+    var S = root.AccountSuccessions;
+    var replaces = S && S.forNew(deps.account, l.pubkey);
+    if (replaces) {
+      var rep = el('p', 'acct-owner-hint', 'Replaces ' + S.label(replaces.old, 'an earlier node'));
+      rep.setAttribute('data-testid', 'account-succession-closed');
+      li.appendChild(rep);
+    }
 
     var panel = el('div', 'acct-owner-panel');
     panel.id = panelId;
@@ -668,6 +693,8 @@
     leave.addEventListener('blur', cancelLeave);
     action(leave).className = 'acct-owner-action-item acct-owner-leave-item';
     panel.appendChild(actions);
+    // #1340: "my new node replaces my old one" (account-successions.js).
+    if (S) S.mount(panel, l, deps, writeTools(deps, line, l.pubkey));
 
     panel.appendChild(el('p', 'acct-muted acct-owner-meta', linkedHow(l)));
     panel.appendChild(el('p', 'acct-muted acct-owner-meta', rosterSummary(l.coOwners)));

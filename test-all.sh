@@ -235,6 +235,8 @@ run test-1018-companion-link.js
 run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
 run test-1617-account-rows.js
+# #1340: an owner records that a new node replaces an old one
+run test-1340-account-successions.js
 run test-1762-account-page.js
 run test-1129-companions.js
 run test-1170-passkeys.js
