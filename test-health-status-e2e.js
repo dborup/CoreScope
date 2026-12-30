@@ -163,6 +163,8 @@ const server = http.createServer((req, res) => {
         await page.locator('#favDropdown .fav-dd-item[data-key="' + fixtures[0].key + '"]').waitFor();
         for (const f of fixtures) {
           const dot = page.locator('#favDropdown .fav-dd-item[data-key="' + f.key + '"] .fav-dd-status');
+          // #1971: each row shows its own answer when it comes; until then it says "checking".
+          await page.waitForFunction(k => document.querySelector('#favDropdown .fav-dd-item[data-key="' + k + '"] .fav-dd-status')?.getAttribute('title') !== 'checking', f.key);
           assert.equal(await dot.getAttribute('title'), f.unknown || f.invalid ? 'unknown' : plainLabel(f), f.name + ': favorite (#902 shared label)'); checks++;
         }
       } else {
