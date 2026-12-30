@@ -288,12 +288,26 @@
     return tr;
   }
 
+  // A folded How it is counted that starts with notes (the tab's
+  // warnings, or none); the sections append their own lines to it.
+  function howBox(notes) {
+    var det = h('details', 'air-an-how');
+    det.appendChild(h('summary', null, 'How it is counted'));
+    (notes || []).forEach(function (n) { det.appendChild(h('p', null, n)); });
+    return det;
+  }
+
   // notes: the tab's warnings, when no Where the airtime goes holds them.
+  // They hold for Who and Where too, so they stay when this part draws no
+  // table (no packets, none seen passing a repeater).
   function drawWhat(body, d, windowLabel, notes) {
     var m = whatModel(d);
     body.appendChild(h('p', 'air-an-span', whatSpan(windowLabel) + ' The Region, Area and Danish area filters do not apply to this part.'));
-    if (m.state === 'empty') { body.appendChild(h('p', 'air-an-empty', 'No packets in this time window.')); return; }
-    if (m.state === 'norelay') { body.appendChild(h('p', 'air-an-empty', 'No packet in this time window was seen passing a repeater, so there is no relay airtime to share out.')); return; }
+    if (m.state === 'empty' || m.state === 'norelay') {
+      body.appendChild(h('p', 'air-an-empty', m.state === 'empty' ? 'No packets in this time window.' : 'No packet in this time window was seen passing a repeater, so there is no relay airtime to share out.'));
+      if (notes) body.appendChild(howBox(notes));
+      return;
+    }
     var t = h('table', 'air-an-table air-an-what');
     t.appendChild(caption('Share of relay airtime and of packets per kind of packet, with the airtime of one packet'));
     headRow(t, [th('Kind of packet'), th('Share of airtime', 'air-an-bar-col'), th('Share of packets', 'air-an-num'), th('Airtime per packet', 'air-an-num')]);
@@ -343,9 +357,7 @@
     });
     body.appendChild(legend);
     if (m.sentence) body.appendChild(h('p', 'air-an-sentence', m.sentence));
-    var det = h('details', 'air-an-how');
-    det.appendChild(h('summary', null, 'How it is counted'));
-    (notes || []).forEach(function (n) { det.appendChild(h('p', null, n)); });
+    var det = howBox(notes);
     det.appendChild(h('p', null, 'Each distinct packet counts once. Its airtime is the LoRa time on air of its bytes, times the number of different repeaters we could identify in the paths the observers heard. For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not. The sender\'s own transmission is not counted, so a message that reaches its receiver without a repeater counts zero.' +
       (m.preset ? ' Assumed radio preset: ' + m.preset + '.' : '')));
     det.appendChild(h('p', null, 'Airtime per packet is the airtime of the group divided by its packets: what one packet costs on average, over every repeater counted for it.'));
@@ -495,7 +507,8 @@
 
   // One part: its own heading, loading line, answer or error with Retry.
   // live() false drops an answer: the tab was left or redrawn.
-  function part(section, load, draw, errorOf, live) {
+  // afterError(body), optional: draws more under a failed part's Retry.
+  function part(section, load, draw, errorOf, live, afterError) {
     var body = h('div', 'air-an-body');
     section.appendChild(body);
     function run() {
@@ -518,6 +531,7 @@
           b.addEventListener('click', function () { run(); });
           body.appendChild(b);
         }
+        if (afterError) afterError(body);
       });
     }
     return run();
@@ -620,14 +634,18 @@
       part(sections.what, deps.loadWhat, function (b, d) {
         var withGroups = drawGroups(d);
         drawWhat(b, d, deps.windowLabel || '', withGroups ? null : howNotes(false, !!walkOf(d)));
-      }, plainError('Could not load the airtime share.'), live),
+      }, plainError('Could not load the airtime share.'), live, function (b) {
+        // Who and Where still show figures, so their warnings stay (#1977);
+        // no Where the airtime goes is drawn, and Who is the Requests tab's.
+        b.appendChild(howBox(howNotes(false, false)));
+      }),
       part(sections.who, loadWhoParts, function (b, x) { drawWho(b, x, deps.windowLabel || '', off()); }, whoError, live),
       part(sections.where, deps.loadWhere, drawWhere, plainError('Could not load the repeaters.'), live),
     ]).then(function () {});
   }
 
   // The DOM helpers the sections share (#1966 AnalyticsAirtimeGroups.draw).
-  var ui = { h: h, caption: caption, th: th, headRow: headRow };
+  var ui = { h: h, caption: caption, th: th, headRow: headRow, how: howBox };
 
   root.AnalyticsAirtime = {
     GROUPS: GROUPS,
