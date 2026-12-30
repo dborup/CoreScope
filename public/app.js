@@ -2484,6 +2484,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const favToggle = document.getElementById('favToggle');
   const favDropdown = document.getElementById('favDropdown');
   let favOpen = false;
+  let favRenderGen = 0; // #1971, see renderFavDropdown
   // #1033: .top-nav has overflow:hidden (Priority+ relies on it) and hides
   // .nav-right on phones, so a dropdown inside it is clipped or never drawn.
   // It lives on <body> instead, position:fixed, placed on each open.
@@ -2495,17 +2496,30 @@ window.addEventListener('DOMContentLoaded', () => {
     favDropdown.style.right = pos.right + 'px';
   }
 
+  // #1971: every way the menu closes also drops the answers still on their
+  // way (favRenderGen), so an old answer never writes into a later menu.
+  function closeFavDropdown() {
+    favOpen = false;
+    favRenderGen++;
+    favDropdown.classList.remove('open');
+  }
+  function toggleFavDropdown() {
+    if (favOpen) { closeFavDropdown(); return; }
+    favOpen = true;
+    renderFavDropdown();
+    positionFavDropdown();
+    favDropdown.classList.add('open');
+  }
   favToggle.addEventListener('click', (e) => {
     e.stopPropagation();
-    favOpen = !favOpen;
-    if (favOpen) {
-      renderFavDropdown();
-      positionFavDropdown();
-      favDropdown.classList.add('open');
-    } else {
-      favDropdown.classList.remove('open');
-    }
+    toggleFavDropdown();
   });
+  // #1971: a click on the star before this point was kept by the inline
+  // script in index.html (same idea as Customize, #1815): open once now.
+  if (window.__favEarly) {
+    window.__favEarly.stop();
+    if (window.__favEarly.clicked) toggleFavDropdown();
+  }
   window.addEventListener('resize', () => { if (favOpen) positionFavDropdown(); });
 
   document.addEventListener('click', (e) => {
@@ -2513,60 +2527,106 @@ window.addEventListener('DOMContentLoaded', () => {
     // forwards to favToggle; its own click must not close what it opened.
     if (favOpen && !favDropdown.contains(e.target) &&
         !e.target.closest('.nav-fav-wrap, [data-mpa-mirror="favToggle"]')) {
-      favOpen = false;
-      favDropdown.classList.remove('open');
+      closeFavDropdown();
     }
   });
 
-  async function renderFavDropdown() {
+  // #1971: the menu draws every favourite at once, from what the page
+  // already knows, and fills each row in place when its own answer arrives.
+  // favRenderGen is bumped by every render and every close: an answer from an
+  // older one is dropped.
+  // Rewrites the three cells of a row; the link and its star stay, so focus
+  // and the order of the rows are untouched.
+  function setFavRow(row, name, meta, statusCls, label, iconId) {
+    const st = row.querySelector('.fav-dd-status');
+    st.className = 'fav-dd-status ' + statusCls;
+    st.title = label;
+    st.setAttribute('aria-label', label);
+    st.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + iconId + '"/></svg>';
+    row.querySelector('.fav-dd-name').textContent = name;
+    row.querySelector('.fav-dd-meta').textContent = meta;
+    row.dataset.state = label;
+  }
+  function favRowEl(pk, name) {
+    const a = document.createElement('a');
+    a.href = '#/nodes/' + pk;
+    a.className = 'fav-dd-item';
+    a.dataset.key = pk;
+    for (const c of ['fav-dd-status', 'fav-dd-name', 'fav-dd-meta']) {
+      const el = document.createElement('span');
+      el.className = c;
+      a.appendChild(el);
+    }
+    a.insertAdjacentHTML('beforeend', favStar(pk, 'fav-dd-star'));
+    setFavRow(a, name, 'checking…', 'status-muted', 'checking', 'ph-circle-fill');
+    return a;
+  }
+  function favKnownName(pk) {
+    // Last health answer in the client cache, even an expired one.
+    const c = _apiCache.get('/nodes/' + pk + '/health');
+    return (c && c.data && c.data.node && c.data.node.name) || '';
+  }
+  // The row of a favourite in the menu that is on screen now.
+  function favRowOf(pk) {
+    for (const el of favDropdown.children) if (el.dataset && el.dataset.key === pk) return el;
+    return null;
+  }
+  function renderFavDropdown() {
+    const gen = ++favRenderGen;
     const favs = getFavorites();
     if (!favs.length) {
       favDropdown.innerHTML = '<div class="fav-dd-empty">No favorites yet.<br><small>Click the star on any node to add it.</small></div>';
       return;
     }
-    favDropdown.innerHTML = '<div class="fav-dd-loading">Loading...</div>';
-    // #902: one cached bulk roster for the whole list, so a favorite that is
-    // also a reporting observer is credited. A failure only drops the credit.
-    // Fetched in parallel with the health reads, not before them.
-    const observerIdxP = api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null).then(MyMeshObservers.index);
-    const items = await Promise.all(favs.map(async (pk) => {
-      try {
-        const [h, observerIdx] = await Promise.all([api('/nodes/' + pk + '/health', { ttl: CLIENT_TTL.nodeHealth }), observerIdxP]);
-        const heardAt = getHealthLastHeard(h.node, h.stats);
-        const status = getNodeHealth(h.node.role, heardAt, MyMeshObservers.reportedAt(observerIdx, pk)).status;
-        const statusCls = getHealthStatusClass(h.node.role, status);
-        const statusLabel = getHealthLabel(h.node.role, status) || 'unknown';
-        return '<a href="#/nodes/' + pk + '" class="fav-dd-item" data-key="' + pk + '">'
-          + '<span class="fav-dd-status ' + statusCls + '" title="' + statusLabel + '" aria-label="' + statusLabel + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>'
-          + '<span class="fav-dd-name">' + escapeHtml(h.node.name || truncate(pk, 12)) + '</span>'
-          + '<span class="fav-dd-meta">' + (heardAt ? timeAgo(heardAt) : 'never') + '</span>'
-          + favStar(pk, 'fav-dd-star')
-          + '</a>';
-      } catch {
-        return '<a href="#/nodes/' + pk + '" class="fav-dd-item" data-key="' + pk + '">'
-          + '<span class="fav-dd-status status-muted" title="not found" aria-label="not found"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg></span>'
-          + '<span class="fav-dd-name">' + truncate(pk, 16) + '</span>'
-          + '<span class="fav-dd-meta">not found</span>'
-          + favStar(pk, 'fav-dd-star')
-          + '</a>';
-      }
-    }));
+    favDropdown.textContent = '';
+    for (const pk of favs) favDropdown.appendChild(favRowEl(pk, favKnownName(pk) || truncate(pk, 16)));
     // Footer action, separated from the favorites list by a top border. It is
     // deliberately not a favorite row (no star), so it carries no data-key the
     // star handler would act on.
-    favDropdown.innerHTML = items.join('')
-      + '<a href="#/analytics?tab=my-repeaters" class="fav-dd-item" style="border-top:1px solid var(--border)">'
+    favDropdown.insertAdjacentHTML('beforeend',
+      '<a href="#/analytics?tab=my-repeaters" class="fav-dd-item" style="border-top:1px solid var(--border)">'
       + '<span class="fav-dd-status"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-line"/></svg></span>'
       + '<span class="fav-dd-name">Monitor my repeaters</span>'
       + '<span class="fav-dd-meta"></span>'
-      + '</a>';
+      + '</a>');
     bindFavStars(favDropdown, () => renderFavDropdown());
-    // Close dropdown on link click
     favDropdown.querySelectorAll('.fav-dd-item').forEach(a => {
       a.addEventListener('click', (e) => {
         if (e.target.closest('.fav-star')) { e.preventDefault(); return; }
-        favOpen = false;
-        favDropdown.classList.remove('open');
+        closeFavDropdown();
+      });
+    });
+    const live = () => gen === favRenderGen && favOpen;
+    // #902: one cached bulk roster, so a favorite that is also a reporting
+    // observer is credited. It never holds a row: rows fill from the health
+    // answer alone and are filled again if the roster arrives later.
+    let observerIdx = null;
+    const healths = new Map();
+    const fill = (pk) => {
+      const row = favRowOf(pk), h = healths.get(pk);
+      if (!row || !h) return;
+      const heardAt = getHealthLastHeard(h.node, h.stats);
+      const status = getNodeHealth(h.node.role, heardAt, MyMeshObservers.reportedAt(observerIdx, pk)).status;
+      const statusCls = getHealthStatusClass(h.node.role, status);
+      const statusLabel = getHealthLabel(h.node.role, status) || 'unknown';
+      setFavRow(row, h.node.name || truncate(pk, 12), heardAt ? timeAgo(heardAt) : 'never', statusCls, statusLabel, 'ph-circle-fill');
+    };
+    api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null).then(MyMeshObservers.index).then(idx => {
+      if (!live() || !idx) return;
+      observerIdx = idx;
+      healths.forEach((_, pk) => fill(pk));
+    }).catch(() => {});
+    favs.forEach(pk => {
+      api('/nodes/' + pk + '/health', { ttl: CLIENT_TTL.nodeHealth }).then(h => {
+        if (!live()) return;
+        healths.set(pk, h);
+        fill(pk);
+      }).catch(err => {
+        if (!live()) return;
+        const row = favRowOf(pk);
+        if (!row) return;
+        if (err && err.status === 404) setFavRow(row, truncate(pk, 16), 'not found', 'status-muted', 'not found', 'ph-question');
+        else setFavRow(row, favKnownName(pk) || truncate(pk, 16), 'unavailable', 'status-muted', 'unavailable', 'ph-question');
       });
     });
   }

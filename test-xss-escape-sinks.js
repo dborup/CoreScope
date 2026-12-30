@@ -717,14 +717,9 @@ console.log('\n=== I. Issue #333 sinks ===');
 // 1. Favorites dropdown (app.js) — node name in the fav-dd-name span.
 test('#333 favorites dropdown: fav-dd-name span escapes node name', () => {
   const src = fs.readFileSync('public/app.js', 'utf8');
-  const m = src.match(/<span class="fav-dd-name">'\s*\+\s*([\s\S]*?)\s*\+\s*'<\/span>'/);
-  assert.ok(m, '#333 favorites: fav-dd-name concat segment not found');
-  const fn = new Function('h', 'pk', 'escapeHtml', 'truncate',
-    'return `<span>` + (' + m[1] + ') + `</span>`;');
-  const html = fn(
-    { node: { name: TAG_PAYLOAD + ATTR_PAYLOAD } }, 'abcdef0123456789',
-    escapeHtml, (s, n) => (s == null ? '' : String(s).slice(0, n)));
-  assertNoXss(html, '#333 favorites dropdown name');
+  // #1971: rows are filled in place; the name is set as text, never as HTML.
+  assert.ok(/querySelector\('\.fav-dd-name'\)\.textContent = name;/.test(src), '#333 favorites: the name is set with textContent');
+  assert.ok(!/<span class="fav-dd-name">'\s*\+\s*(?!Monitor)/.test(src.replace(/<span class="fav-dd-name">Monitor/g, '')), '#333 favorites: no HTML concat of the name');
 });
 
 // 2. Geo-filter prune preview (customize-v2.js) — node name in list item.

@@ -245,6 +245,18 @@
       <button class="nav-btn hamburger" id="hamburger" title="Menu" aria-label="Toggle navigation menu"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-list"></use></svg></button>
     </div>
   </nav>
+  <!-- #1971: the star is parsed here, but app.js wires it only at
+       DOMContentLoaded. Keep a click made before that and let app.js open the
+       menu once (the same idea as Customize, #1815). -->
+  <script>
+    (function () {
+      var b = document.getElementById('favToggle');
+      if (!b) return;
+      var early = window.__favEarly = { clicked: false, stop: function () { b.removeEventListener('click', on); } };
+      function on() { early.clicked = true; }
+      b.addEventListener('click', on);
+    })();
+  </script>
 
   <!-- Search overlay -->
   <div id="searchOverlay" class="search-overlay hidden" role="search" aria-label="Search packets, nodes, channels">
