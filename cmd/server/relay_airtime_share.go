@@ -373,8 +373,11 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]int
 	// Read before the walk, so a load that ends during it errs toward
 	// "counting".
 	loaded := s.startupLoaded()
+	// The groups' pass, its 256 KiB pair array and its hidden keys are
+	// built before the lock.
+	groups := s.startAirtimeGroupsPass(agCfg)
 	s.mu.RLock()
-	walk := s.relayAirtimeWalk(window, agCfg)
+	walk := s.relayAirtimeWalk(window, groups)
 	s.mu.RUnlock()
 
 	preset, buckets, totalCount, totalScore := walk.preset, walk.buckets, walk.totalCount, walk.totalScore
@@ -459,25 +462,29 @@ type relayAirtimeWalkResult struct {
 
 // relayAirtimeWalk is the part of computeRelayAirtimeShare that reads the
 // store: one pass over the packets in window, each distinct hash once.
+// groups is the pass startAirtimeGroupsPass built (nil when off).
 // Caller MUST hold s.mu at least RLock.
-func (s *PacketStore) relayAirtimeWalk(window TimeWindow, agCfg airtimeGroupsSettings) relayAirtimeWalkResult {
+func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsPass) relayAirtimeWalkResult {
 	w := relayAirtimeWalkResult{
 		preset:  s.resolveLoRaPreset(),
 		buckets: make(map[relayAirtimeBucketKey]*relayAirtimeBucket),
+		groups:  groups,
 	}
-	if agCfg.enabled {
-		w.groups = newAirtimeGroupsPass(agCfg, s.hiddenPredicateLocked())
+	if groups != nil {
+		groups.hidden = s.hiddenPredicateLocked()
 	}
 	if len(s.packets) > 0 && s.packets[0] != nil {
 		w.oldest = s.packets[0].FirstSeen
 	}
 	seenHash := make(map[string]bool, len(s.packets))
+	// All data holds every packet: no first_seen to parse (#1975 F12).
+	allData := window.IsZero()
 
 	for _, tx := range s.packets {
 		if tx == nil || tx.PayloadType == nil {
 			continue
 		}
-		if !window.Includes(tx.FirstSeen) {
+		if !allData && !window.Includes(tx.FirstSeen) {
 			continue
 		}
 		// Dedup per-hash: each distinct packet counted once. ACKs in the

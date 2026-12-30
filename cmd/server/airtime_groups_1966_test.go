@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -74,8 +75,15 @@ func (b *agBuilder) add(at time.Time, pt, route int, payload []byte, relays int)
 	return tx
 }
 
+// store holds the packets in first_seen order, as a restart's Load does.
 func (b *agBuilder) store(cfg *Config) *PacketStore {
 	sort.SliceStable(b.txs, func(i, j int) bool { return b.txs[i].FirstSeen < b.txs[j].FirstSeen })
+	return b.storeAsIngested(cfg)
+}
+
+// storeAsIngested holds the packets in the order they were added, as live
+// ingest appends them (ID order; first_seen is the observer's time).
+func (b *agBuilder) storeAsIngested(cfg *Config) *PacketStore {
 	s := newRelayAirtimeShareTestStore(b.txs)
 	s.config = cfg
 	for _, tx := range b.txs {
@@ -116,10 +124,18 @@ func agTotal(t *testing.T, g AirtimeGroups, key string) int64 {
 	return 0
 }
 
-// twoDays is a window of exactly two UTC days; a zero-airtime ACK at its
-// start tells the walk the store holds the whole window.
+// coverHours adds a zero-airtime ACK at the start of each of n hours from
+// at: the store holds packets in those hours, with no airtime.
+func coverHours(b *agBuilder, at time.Time, n int) {
+	for h := 0; h < n; h++ {
+		b.add(at.Add(time.Duration(h)*time.Hour), PayloadACK, RouteFlood, make([]byte, 4), 0)
+	}
+}
+
+// twoDays is a window of exactly two UTC days that holds packets in every
+// hour (48 covered hours: averages run over two days).
 func twoDays(b *agBuilder) TimeWindow {
-	b.add(agDay0, PayloadACK, RouteFlood, make([]byte, 4), 0)
+	coverHours(b, agDay0, 48)
 	return TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)}
 }
 
@@ -146,8 +162,8 @@ func TestAirtimeGroups1966_KeysAndSumEqualTotal(t *testing.T) {
 	if sum != g.TotalScore || sum == 0 {
 		t.Fatalf("sum of groups %d != totalScore %d", sum, g.TotalScore)
 	}
-	if g.State != "ok" || g.SpanDays != 2 {
-		t.Fatalf("state %q span %v, want ok 2", g.State, g.SpanDays)
+	if g.State != "ok" || g.CoveredHours != 48 || g.ShortWindow || g.DaysLeftOut != 0 {
+		t.Fatalf("state %q coveredHours %d shortWindow %v daysLeftOut %d, want ok 48 false 0", g.State, g.CoveredHours, g.ShortWindow, g.DaysLeftOut)
 	}
 	// The days add up to the totals, group by group.
 	if len(g.Days) != 2 {
@@ -378,11 +394,12 @@ func TestAirtimeGroups1966_HiddenIdentities(t *testing.T) {
 	}
 }
 
-// Under 24 hours of packets the per-day parts cannot be told: state short,
-// the often and beyond parts fold into their groups, no days.
+// Under 24 covered hours the per-day parts cannot be told: state short,
+// the often and beyond parts fold into their groups, no days. A window
+// under a day says so (shortWindow).
 func TestAirtimeGroups1966_ShortSpan(t *testing.T) {
 	b := newAgBuilder()
-	b.add(agDay0, PayloadACK, RouteFlood, make([]byte, 4), 0)
+	coverHours(b, agDay0, 23)
 	n := agKey(0x41, 1)
 	for i := 0; i < 4; i++ {
 		b.add(agDay0.Add(time.Duration(i+1)*time.Hour), PayloadADVERT, RouteFlood, agAdvert(n), 2)
@@ -393,8 +410,8 @@ func TestAirtimeGroups1966_ShortSpan(t *testing.T) {
 	s := b.store(nil)
 	w := TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(23 * time.Hour).Format(time.RFC3339)}
 	g := agGroups(t, s, w)
-	if g.State != "short" || g.SpanDays >= 1 {
-		t.Fatalf("state %q span %v, want short", g.State, g.SpanDays)
+	if g.State != "short" || g.CoveredHours != 23 || !g.ShortWindow {
+		t.Fatalf("state %q coveredHours %d shortWindow %v, want short 23 true", g.State, g.CoveredHours, g.ShortWindow)
 	}
 	if agTotal(t, g, "fetch_often") != 0 || agTotal(t, g, "adverts_beyond") != 0 || len(g.Days) != 0 {
 		t.Errorf("short span: %+v", g)
@@ -407,35 +424,43 @@ func TestAirtimeGroups1966_ShortSpan(t *testing.T) {
 	}
 }
 
-// short follows the span as the answer gives it (three decimals), so a
-// client reading spanDays decides as the server did: 20 seconds short of a
-// day is sent as 1 and is not short.
-func TestAirtimeGroups1966_ShortFollowsSentSpan(t *testing.T) {
-	b := newAgBuilder()
-	b.add(agDay0, PayloadACK, RouteFlood, make([]byte, 4), 0)
-	n := agKey(0x41, 1)
-	for i := 0; i < 4; i++ {
-		b.add(agDay0.Add(time.Duration(i+1)*time.Hour), PayloadADVERT, RouteFlood, agAdvert(n), 2)
-	}
-	s := b.store(nil)
-	w := TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(24*time.Hour - 20*time.Second).Format(time.RFC3339)}
-	g := agGroups(t, s, w)
-	if g.SpanDays != 1 || g.State != "ok" || len(g.Days) == 0 || g.Adverts.NodesBeyond != 1 {
-		t.Fatalf("span %v state %q days %d nodesBeyond %d: want 1, ok, days, 1", g.SpanDays, g.State, len(g.Days), g.Adverts.NodesBeyond)
+// Short is decided on the covered hours: 24 is a day and not short, 23 is
+// short; the window itself is a week, so shortWindow is false and the page
+// says the server holds less than a day (#1975 F5).
+func TestAirtimeGroups1966_ShortAtCoveredHours(t *testing.T) {
+	week := TimeWindow{Since: agDay0.Add(-6 * 24 * time.Hour).Format(time.RFC3339), Until: agDay0.Add(24 * time.Hour).Format(time.RFC3339)}
+	for _, c := range []struct {
+		hours int
+		state string
+	}{{24, "ok"}, {23, "short"}} {
+		b := newAgBuilder()
+		coverHours(b, agDay0, c.hours)
+		n := agKey(0x41, 1)
+		for i := 0; i < 4; i++ {
+			b.add(agDay0.Add(time.Duration(i+1)*time.Hour), PayloadADVERT, RouteFlood, agAdvert(n), 2)
+		}
+		g := agGroups(t, b.store(nil), week)
+		if g.CoveredHours != c.hours || g.State != c.state || g.ShortWindow {
+			t.Errorf("%d hours: coveredHours %d state %q shortWindow %v, want %s, false", c.hours, g.CoveredHours, g.State, g.ShortWindow, c.state)
+		}
+		if wantBeyond := map[string]int{"ok": 1, "short": 0}[c.state]; g.Adverts.NodesBeyond != wantBeyond || (len(g.Days) > 0) != (c.state == "ok") {
+			t.Errorf("%d hours: nodesBeyond %d days %d", c.hours, g.Adverts.NodesBeyond, len(g.Days))
+		}
 	}
 }
 
-// The span starts at the first packet when the store does not hold the
-// window's start, and the last day of a window that ends mid-day is partial.
+// The days are those that hold packets; partial when the window or the
+// packets the server holds start or end within the day.
 func TestAirtimeGroups1966_SpanAndPartialDays(t *testing.T) {
 	b := newAgBuilder()
+	coverHours(b, agDay0.Add(12*time.Hour), 29) // 23 Dec 12:00 to 24 Dec 16:00
 	b.add(agDay0.Add(12*time.Hour), PayloadREQ, RouteFlood, agReq(1, 2), 1)
 	b.add(agDay0.Add(40*time.Hour), PayloadREQ, RouteFlood, agReq(1, 2), 1)
 	s := b.store(nil)
 	w := TimeWindow{Since: agDay0.Add(-72 * time.Hour).Format(time.RFC3339), Until: agDay0.Add(60 * time.Hour).Format(time.RFC3339)}
 	g := agGroups(t, s, w)
-	if g.SpanDays != 2 {
-		t.Fatalf("span %v, want 2 (first packet to the window's end)", g.SpanDays)
+	if g.CoveredHours != 29 || g.State != "ok" {
+		t.Fatalf("coveredHours %d state %q, want 29 ok", g.CoveredHours, g.State)
 	}
 	var dates []string
 	var partial []bool
@@ -443,7 +468,8 @@ func TestAirtimeGroups1966_SpanAndPartialDays(t *testing.T) {
 		dates = append(dates, d.Date)
 		partial = append(partial, d.Partial)
 	}
-	if strings.Join(dates, ",") != "2026-12-23,2026-12-24,2026-12-25" || fmt.Sprint(partial) != "[true false true]" {
+	// 25 Dec is in the window but holds no packet: not listed.
+	if strings.Join(dates, ",") != "2026-12-23,2026-12-24" || fmt.Sprint(partial) != "[true false]" {
 		t.Errorf("days %v partial %v", dates, partial)
 	}
 	var total int64
@@ -456,16 +482,19 @@ func TestAirtimeGroups1966_SpanAndPartialDays(t *testing.T) {
 }
 
 // Without an end to the window the span ends now, or at the last packet
-// when a clock ahead stamped it later.
+// when a clock ahead stamped it later: its day is listed, and it is partial.
 func TestAirtimeGroups1966_SpanEndsAtLastPacketAheadOfNow(t *testing.T) {
 	now := time.Now().UTC()
 	b := newAgBuilder()
-	b.add(now.Add(-12*time.Hour), PayloadREQ, RouteFlood, agReq(1, 2), 1)
-	b.add(now.Add(20*time.Hour), PayloadREQ, RouteFlood, agReq(1, 2), 1)
+	coverHours(b, now.Add(-12*time.Hour), 33)
+	ahead := b.add(now.Add(20*time.Hour), PayloadREQ, RouteFlood, agReq(1, 2), 1)
 	s := b.store(nil)
 	g := agGroups(t, s, TimeWindow{})
-	if g.SpanDays < 1.3 || g.State != "ok" {
-		t.Fatalf("span %v state %q, want about 32 hours, ok", g.SpanDays, g.State)
+	if g.CoveredHours < 32 || g.State != "ok" || len(g.Days) == 0 {
+		t.Fatalf("coveredHours %d state %q days %d, want about 33, ok", g.CoveredHours, g.State, len(g.Days))
+	}
+	if last := g.Days[len(g.Days)-1]; last.Date != ahead.FirstSeen[:10] || !last.Partial {
+		t.Errorf("last day %+v, want %s, partial", last, ahead.FirstSeen[:10])
 	}
 }
 
@@ -566,7 +595,7 @@ func TestAirtimeGroups1966_JSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{`"state":"ok"`, `"totalScore":`, `"spanDays":2`, `"keys":[`, `"totals":[`, `"days":[{"date":"2026-12-23","partial":false,"total":`, `"scores":[`, `"fetch":{"pairs":0,"oftenPairs":0,"perDay":48}`, `"adverts":{"nodes":0,"nodesBeyond":0,"perDay":2}`} {
+	for _, f := range []string{`"state":"ok"`, `"totalScore":`, `"coveredHours":48`, `"shortWindow":false`, `"keys":[`, `"totals":[`, `"days":[{"date":"2026-12-23","partial":false,"total":`, `"daysLeftOut":0`, `"scores":[`, `"fetch":{"pairs":0,"oftenPairs":0,"perDay":48}`, `"adverts":{"nodes":0,"nodesBeyond":0,"perDay":2}`} {
 		if !strings.Contains(string(raw), f) {
 			t.Errorf("JSON lacks %s: %s", f, raw)
 		}
@@ -658,4 +687,281 @@ func fixturePathForTest(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dst
+}
+
+// agHiddenStore is a two-day store with a real hidden snapshot, built as
+// production builds it (rebuildHiddenIdentities). Besides the case's own
+// packets it holds one visible pair that asks often (0x51 → 0x52, 60 a
+// day), so each case also shows the visible counts still work.
+func agHiddenStore(t *testing.T, cfg *Config, db *DB, build func(b *agBuilder)) *PacketStore {
+	t.Helper()
+	b := newAgBuilder()
+	twoDays(b)
+	for i := 0; i < 120; i++ {
+		b.add(agDay0.Add(time.Duration(i)*24*time.Minute+3*time.Second), PayloadREQ, RouteFlood, agReq(0x52, 0x51), 1)
+	}
+	build(b)
+	s := b.store(cfg)
+	s.db = db
+	for _, tx := range s.packets {
+		if tx.ID > s.maxTxID {
+			s.maxTxID = tx.ID
+		}
+	}
+	s.rebuildHiddenIdentities()
+	if s.hiddenSnap.Load() == nil {
+		t.Fatal("setup: no hidden snapshot")
+	}
+	return s
+}
+
+// agHiddenPredicateNil fails the test unless the store's transmission
+// predicate is nil: the production state of a hidden identity that has no
+// ADVERT or ANON_REQ in the store (#1975 review F1).
+func agHiddenPredicateNil(t *testing.T, s *PacketStore, want bool) {
+	t.Helper()
+	s.mu.RLock()
+	p := s.hiddenPredicateLocked()
+	s.mu.RUnlock()
+	if (p == nil) != want {
+		t.Fatalf("setup: transmission predicate nil = %v, want %v", p == nil, want)
+	}
+}
+
+// Hidden identities leave the pair and node counts whether or not they
+// have a transmission in the store (#1975 review F1, F2): the hidden bytes
+// come from the identities' keys (the snapshot's and the config's), not
+// from the transmission predicate, which is nil when no hidden identity
+// has an ADVERT or ANON_REQ stored. Their airtime stays in fetch.
+func TestAirtimeGroups1966_HiddenIdentitiesFromKeys(t *testing.T) {
+	visibleOnly := func(t *testing.T, g AirtimeGroups, hiddenFetch int64, s *PacketStore) {
+		t.Helper()
+		if g.Fetch.Pairs != 1 || g.Fetch.OftenPairs != 1 {
+			t.Errorf("fetch %+v, want only the visible pair (1 pair, 1 often)", g.Fetch)
+		}
+		var visible int64
+		for _, tx := range s.packets {
+			if *tx.PayloadType == PayloadREQ && strings.HasSuffix(tx.RawHex[:12], "5251") {
+				visible += agScore(s, tx)
+			}
+		}
+		if got := agTotal(t, g, "fetch_often"); got != visible {
+			t.Errorf("fetch_often %d, want the visible pair's %d only", got, visible)
+		}
+		if got := agTotal(t, g, "fetch"); got != hiddenFetch {
+			t.Errorf("fetch %d, want the hidden pair's airtime %d", got, hiddenFetch)
+		}
+	}
+	// reqs adds 60 REQs a day for two days from asker to asked.
+	reqs := func(b *agBuilder, asked, asker byte) (txs []*StoreTx) {
+		for i := 0; i < 120; i++ {
+			txs = append(txs, b.add(agDay0.Add(time.Duration(i)*24*time.Minute+time.Second), PayloadREQ, RouteFlood, agReq(asked, asker), 2))
+		}
+		return txs
+	}
+	sumScores := func(s *PacketStore, txs []*StoreTx) (n int64) {
+		for _, tx := range txs {
+			n += agScore(s, tx)
+		}
+		return n
+	}
+
+	t.Run("hidden asker with adverts in the store", func(t *testing.T) {
+		key := agKey(0x32, 3)
+		keyHex := hex.EncodeToString(key)
+		var hiddenTx []*StoreTx
+		s := agHiddenStore(t, &Config{NodeBlacklist: []string{keyHex}}, nil, func(b *agBuilder) {
+			hiddenTx = reqs(b, 0x31, 0x32)
+			for i := 0; i < 5; i++ {
+				b.add(agDay0.Add(time.Duration(i+1)*time.Hour+7*time.Second), PayloadADVERT, RouteFlood, agAdvert(key), 2).DecodedJSON =
+					`{"type":"ADVERT","pubKey":"` + keyHex + `","name":"Asker"}`
+			}
+		})
+		agHiddenPredicateNil(t, s, false)
+		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
+		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+		if g.Adverts.Nodes != 0 || g.Adverts.NodesBeyond != 0 || agTotal(t, g, "adverts_beyond") != 0 {
+			t.Errorf("adverts %+v beyond %d: the hidden node is in a node count", g.Adverts, agTotal(t, g, "adverts_beyond"))
+		}
+	})
+
+	t.Run("hidden asked node", func(t *testing.T) {
+		key := agKey(0x33, 4)
+		var hiddenTx []*StoreTx
+		s := agHiddenStore(t, &Config{NodeBlacklist: []string{hex.EncodeToString(key)}}, nil, func(b *agBuilder) {
+			hiddenTx = reqs(b, 0x33, 0x61)
+			// Its adverts carry no decoded key, so no transmission of it
+			// is hidden: only its key in the frame tells it apart.
+			for i := 0; i < 5; i++ {
+				b.add(agDay0.Add(time.Duration(i+1)*time.Hour+9*time.Second), PayloadADVERT, RouteFlood, agAdvert(key), 2)
+			}
+		})
+		agHiddenPredicateNil(t, s, true)
+		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
+		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+		if g.Adverts.Nodes != 0 || g.Adverts.NodesBeyond != 0 || agTotal(t, g, "adverts_beyond") != 0 {
+			t.Errorf("adverts %+v beyond %d: the hidden node is in a node count", g.Adverts, agTotal(t, g, "adverts_beyond"))
+		}
+	})
+
+	t.Run("hidden key with no advert and no login in the store", func(t *testing.T) {
+		key := agKey(0x34, 5)
+		var hiddenTx []*StoreTx
+		s := agHiddenStore(t, &Config{NodeBlacklist: []string{strings.ToUpper(hex.EncodeToString(key))}}, nil, func(b *agBuilder) {
+			hiddenTx = reqs(b, 0x62, 0x34)
+			// Its answers count with the pair and stay out of the counts too.
+			hiddenTx = append(hiddenTx, b.add(agDay0.Add(5*time.Hour), PayloadRESPONSE, RouteDirect, agReq(0x34, 0x62), 3))
+		})
+		agHiddenPredicateNil(t, s, true)
+		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
+		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+	})
+
+	t.Run("blacklisted after the snapshot was built", func(t *testing.T) {
+		key := agKey(0x36, 7)
+		cfg := &Config{}
+		var hiddenTx []*StoreTx
+		s := agHiddenStore(t, cfg, nil, func(b *agBuilder) {
+			hiddenTx = reqs(b, 0x64, 0x36)
+		})
+		// The config hides the key before the next rebuild: only the
+		// config's own keys can say so.
+		cfg.SetNodeBlacklist([]string{hex.EncodeToString(key)})
+		if _, ok := s.hiddenSnap.Load().pk[hex.EncodeToString(key)]; ok {
+			t.Fatal("setup: the snapshot already holds the key")
+		}
+		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
+		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+	})
+
+	t.Run("name-hidden node", func(t *testing.T) {
+		key := agKey(0x35, 6)
+		keyHex := hex.EncodeToString(key)
+		db := setupTestDB(t)
+		t.Cleanup(func() { db.Close() })
+		if _, err := db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, '🚫Quiet', 'companion')`, keyHex); err != nil {
+			t.Fatal(err)
+		}
+		cfg := &Config{}
+		cfg.SetHiddenNamePrefixes([]string{"🚫"})
+		var hiddenTx []*StoreTx
+		s := agHiddenStore(t, cfg, db, func(b *agBuilder) {
+			hiddenTx = reqs(b, 0x63, 0x35)
+		})
+		agHiddenPredicateNil(t, s, true)
+		if _, ok := s.hiddenSnap.Load().pk[keyHex]; !ok {
+			t.Fatal("setup: the name-hidden key is not in the snapshot")
+		}
+		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
+		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+	})
+}
+
+// "Beyond two a day" does not depend on the order of the store (#1975
+// review F3): live ingest appends in ID order while first_seen is the
+// observer's time, so a late packet from the day before can sit between a
+// node's adverts. The answer is the same in ingest order and after a
+// restart (Load orders by first_seen).
+func TestAirtimeGroups1966_AdvertsOrderIndependent(t *testing.T) {
+	build := func() (*agBuilder, []*StoreTx) {
+		b := newAgBuilder()
+		coverHours(b, agDay0.Add(time.Hour), 47)
+		n := agKey(0x41, 1)
+		day1 := agDay0.Add(24 * time.Hour)
+		var beyond []*StoreTx
+		b.add(day1.Add(1*time.Hour), PayloadADVERT, RouteFlood, agAdvert(n), 3)
+		b.add(day1.Add(2*time.Hour), PayloadADVERT, RouteFlood, agAdvert(n), 3)
+		// Late: heard at the start of day 0, ingested now. It is the
+		// earliest packet, so day 0 is whole, not partial.
+		b.add(agDay0, PayloadREQ, RouteFlood, agReq(1, 2), 2)
+		beyond = append(beyond, b.add(day1.Add(3*time.Hour), PayloadADVERT, RouteFlood, agAdvert(n), 4))
+		beyond = append(beyond, b.add(day1.Add(4*time.Hour), PayloadADVERT, RouteFlood, agAdvert(n), 5))
+		return b, beyond
+	}
+	w := TimeWindow{Since: agDay0.Add(-24 * time.Hour).Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)}
+	b, beyondTx := build()
+	live := b.storeAsIngested(nil)
+	if late, before := live.packets[len(live.packets)-3], live.packets[len(live.packets)-4]; late.FirstSeen >= before.FirstSeen || late.FirstSeen[:10] == before.FirstSeen[:10] {
+		t.Fatal("setup: the late packet is not out of order")
+	}
+	var want int64
+	for _, tx := range beyondTx {
+		want += agScore(live, tx)
+	}
+	gLive := agGroups(t, live, w)
+	if len(gLive.Days) != 2 || gLive.Days[0].Partial || gLive.CoveredHours != 48 {
+		t.Errorf("ingest order: days %+v coveredHours %d, want two days, the first whole, 48 hours", gLive.Days, gLive.CoveredHours)
+	}
+	if gLive.Adverts.NodesBeyond != 1 || agTotal(t, gLive, "adverts_beyond") != want {
+		t.Errorf("ingest order: nodesBeyond %d adverts_beyond %d, want 1 and %d", gLive.Adverts.NodesBeyond, agTotal(t, gLive, "adverts_beyond"), want)
+	}
+	b2, _ := build()
+	gRestart := agGroups(t, b2.store(nil), w)
+	if !reflect.DeepEqual(gLive, gRestart) {
+		t.Errorf("answer depends on the store's order:\ningest  %+v\nrestart %+v", gLive, gRestart)
+	}
+}
+
+// Averages run over the hours that hold data (#1975 review F4, decided):
+// a week's window with packets in 30 hours averages over 1.25 days, so 60
+// REQs are exactly 48 a day (often) and 59 are not. Only the days that
+// hold packets are listed.
+func TestAirtimeGroups1966_CoveredHoursWithHoles(t *testing.T) {
+	week := TimeWindow{Since: agDay0.Add(-5 * 24 * time.Hour).Format(time.RFC3339), Until: agDay0.Add(2 * 24 * time.Hour).Format(time.RFC3339)}
+	b := newAgBuilder()
+	coverHours(b, agDay0.Add(6*time.Hour), 18)  // 23 Dec 06:00-23:00
+	coverHours(b, agDay0.Add(36*time.Hour), 12) // 24 Dec 12:00-23:00
+	for i := 0; i < 60; i++ {
+		b.add(agDay0.Add(6*time.Hour+time.Duration(i)*17*time.Minute+time.Second), PayloadREQ, RouteFlood, agReq(0xb2, 0xa1), 2)
+	}
+	for i := 0; i < 59; i++ {
+		b.add(agDay0.Add(6*time.Hour+time.Duration(i)*17*time.Minute+2*time.Second), PayloadREQ, RouteFlood, agReq(0xb2, 0xc3), 2)
+	}
+	g := agGroups(t, b.store(nil), week)
+	if g.CoveredHours != 30 || g.State != "ok" || g.ShortWindow {
+		t.Fatalf("coveredHours %d state %q shortWindow %v, want 30 ok false", g.CoveredHours, g.State, g.ShortWindow)
+	}
+	if g.Fetch.Pairs != 2 || g.Fetch.OftenPairs != 1 {
+		t.Errorf("fetch %+v, want 2 pairs, 1 often (60 in 30 hours is 48 a day; 59 is not)", g.Fetch)
+	}
+	if len(g.Days) != 2 || g.Days[0].Date != "2026-12-23" || g.Days[1].Date != "2026-12-24" || g.DaysLeftOut != 0 {
+		t.Errorf("days %+v left out %d, want 23 and 24 Dec only", g.Days, g.DaysLeftOut)
+	}
+
+	// The same store with packets in 20 hours only: short, though the
+	// window is a week.
+	b = newAgBuilder()
+	coverHours(b, agDay0.Add(6*time.Hour), 20)
+	g = agGroups(t, b.store(nil), week)
+	if g.State != "short" || g.CoveredHours != 20 || g.ShortWindow || len(g.Days) != 0 {
+		t.Errorf("20 hours of a week: state %q coveredHours %d shortWindow %v days %d, want short 20 false 0", g.State, g.CoveredHours, g.ShortWindow, len(g.Days))
+	}
+}
+
+// The day list holds at most the newest 31 days with packets, oldest
+// first, and says how many older days are left out; empty days between
+// them are not listed.
+func TestAirtimeGroups1966_DayListNewest31(t *testing.T) {
+	b := newAgBuilder()
+	for d := 0; d < 40; d++ {
+		at := agDay0.Add(time.Duration(-3*d) * 24 * time.Hour) // every third day
+		b.add(at.Add(10*time.Hour), PayloadPATH, RouteFlood, agReq(1, 2), 1)
+	}
+	g := agGroups(t, b.store(nil), TimeWindow{})
+	if g.CoveredHours != 40 || g.State != "ok" {
+		t.Fatalf("coveredHours %d state %q", g.CoveredHours, g.State)
+	}
+	if len(g.Days) != 31 || g.DaysLeftOut != 9 {
+		t.Fatalf("days %d left out %d, want 31 and 9", len(g.Days), g.DaysLeftOut)
+	}
+	if g.Days[30].Date != "2026-12-23" || g.Days[0].Date != agDay0.Add(-90*24*time.Hour).Format("2006-01-02") {
+		t.Errorf("days from %s to %s", g.Days[0].Date, g.Days[30].Date)
+	}
+	var listed int64
+	for _, d := range g.Days {
+		listed += d.Total
+	}
+	if listed >= g.TotalScore {
+		t.Errorf("the left-out days' airtime is still in the totals: listed %d, total %d", listed, g.TotalScore)
+	}
 }

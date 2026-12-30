@@ -164,8 +164,11 @@ func BenchmarkRelayAirtimeShareGroups7d1966(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				groups := store.startAirtimeGroupsPass(set) // before the lock, as in computeRelayAirtimeShare
+				b.StartTimer()
 				store.mu.RLock()
-				_ = store.relayAirtimeWalk(TimeWindow{}, set)
+				_ = store.relayAirtimeWalk(TimeWindow{}, groups)
 				store.mu.RUnlock()
 			}
 		})
@@ -189,6 +192,12 @@ const (
 // pass allocates, and fails when a minimum or the bytes break the gate. The
 // minimum is the figure least moved by other load; a busy machine can still
 // push it over, so a failure is rerun alone before it is believed.
+//
+// All data no longer parses first_seen (#1975 F12), which makes the walk
+// faster with the groups off and on alike. The gate stays groups on against
+// groups off in the same build; the log also prints, for information, the
+// walk with the groups off over a window that holds every packet but parses
+// each first_seen, as master's walk did for All data.
 func TestAirtimeGroups1966MeasureGate(t *testing.T) {
 	if os.Getenv("AIRTIME_GROUPS_MEASURE") != "1" {
 		t.Skip("set AIRTIME_GROUPS_MEASURE=1")
@@ -199,16 +208,25 @@ func TestAirtimeGroups1966MeasureGate(t *testing.T) {
 	const rounds = 40
 	pass := [2][]time.Duration{}
 	lock := [2][]time.Duration{}
+	var parsedLock []time.Duration // groups off, every first_seen parsed (master's All data walk)
+	parsing := TimeWindow{Since: "2000-01-01T00:00:00Z"}
 	for r := 0; r < rounds; r++ {
+		store.config = cfgs[0]
+		store.mu.RLock()
+		t0 := time.Now()
+		_ = store.relayAirtimeWalk(parsing, nil)
+		parsedLock = append(parsedLock, time.Since(t0))
+		store.mu.RUnlock()
 		for i, c := range cfgs {
 			store.config = c
 			set := store.airtimeGroupsSettings()
 			t0 := time.Now()
 			_ = store.computeRelayAirtimeShare(TimeWindow{})
 			pass[i] = append(pass[i], time.Since(t0))
+			groups := store.startAirtimeGroupsPass(set) // before the lock, as in computeRelayAirtimeShare
 			store.mu.RLock()
 			t0 = time.Now()
-			_ = store.relayAirtimeWalk(TimeWindow{}, set)
+			_ = store.relayAirtimeWalk(TimeWindow{}, groups)
 			lock[i] = append(lock[i], time.Since(t0))
 			store.mu.RUnlock()
 		}
@@ -218,6 +236,10 @@ func TestAirtimeGroups1966MeasureGate(t *testing.T) {
 		slices.Sort(s)
 		return s[0], s[len(s)/2]
 	}
+	minParsed, medParsed := stat(parsedLock)
+	minLockOn, _ := stat(lock[1])
+	t.Logf("information: lock, groups off, first_seen parsed (master's All data walk): min %v median %v; groups on ÷ that %.3f, added %v",
+		minParsed, medParsed, float64(minLockOn)/float64(minParsed), minLockOn-minParsed)
 	for _, m := range []struct {
 		name string
 		d    [2][]time.Duration
