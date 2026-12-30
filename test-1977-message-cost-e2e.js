@@ -24,10 +24,13 @@
  *   - wide screens (1280) put the cards two by two, the phone (375) one
  *     under another; the plain words say #wardriving is left out;
  *   - stray days (the seed's four ACKs with old times, apart from the
- *     rest, one before the fixture's own day): the answer lists them, the
- *     Airtime tab's days chart leaves them out with a note, and the period
- *     under the figures starts after them; the fixture's day in May, apart
- *     too but with real airtime, stays in both;
+ *     rest): the answer lists them, the Airtime tab's days chart leaves
+ *     them out with a note, and the period under the figures starts after
+ *     them; the seed's held day (13 days ago, apart from the rest but with
+ *     real airtime) stays in both. The dates come from the database and
+ *     the days apart from the count's day rows, so the suite holds on the
+ *     fixture as CI prepares it (scripts/prepare-e2e-fixture.sh moves the
+ *     fixture's own packets to today) and on the raw one, on any date;
  *   - the Airtime tab's sentence links to the page;
  *   - B: the page says the figures are switched off.
  *
@@ -41,6 +44,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub();
 process.env.E2E_PORT_BASE = process.env.E2E_PORT_BASE || '19785';
@@ -51,10 +55,26 @@ const SEEDS = ['test-fixtures/seed-1966-airtime-groups.sql', 'test-fixtures/seed
 const SCOPES = ['#land', '#land-east', '#land-town', '#land-north'];
 const SHARE = '/api/analytics/relay-airtime-share';
 const PAGE = '/#/tools/message-cost';
-// Stray days: the seed's four ACKs with old times (seed-1977-message-cost.sql).
-const ago = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
-const STRAYS = ['2026-03-01', ago(27), ago(21), ago(20)];
-const shown = answer => answer.groups.days.map(d => d.date).filter(d => !STRAYS.includes(d));
+const sql = (db, q) => execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, q]).toString().trim();
+const dayAfter = (date, n) => new Date(Date.parse(date + 'T00:00:00Z') + n * 86400e3).toISOString().slice(0, 10);
+// The days apart, counted here on their own from the count's day rows by
+// the words of the rule (#1977): the stretches of consecutive days before
+// the newest one whose days together hold under 1 % of the busiest day's
+// airtime. days: oldest first.
+function apartOf(days) {
+  const top = days.reduce((m, d) => Math.max(m, d.total), 0);
+  if (!(top > 0)) return [];
+  const runs = [];
+  for (const d of days) {
+    const n = Math.round(Date.parse(d.date + 'T00:00:00Z') / 86400e3), r = runs[runs.length - 1];
+    if (r && n === r.last + 1) { r.days.push(d); r.last = n; } else runs.push({ last: n, days: [d] });
+  }
+  return runs.slice(0, -1).filter(r => r.days.reduce((a, d) => a + d.total, 0) * 100 < top).flatMap(r => r.days.map(d => d.date));
+}
+// Filled in by the first check, from server A's database: the seed's stray
+// days (four ACKs with old times) and held day (seed-1977-message-cost.sql),
+// the days apart and the days the page shows.
+let STRAYS, HELD, APART, SHOWN;
 
 (async () => {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
@@ -102,15 +122,25 @@ const shown = answer => answer.groups.days.map(d => d.date).filter(d => !STRAYS.
 
     await check('the answer\'s costs agree with an independent count of the rows', async () => {
       const answer = await (await fetch(A.base + SHARE)).json();
-      const mine = countGroups(path.join(scratch, 'a', 'fixture.db'), { scopes: SCOPES });
+      const db = path.join(scratch, 'a', 'fixture.db');
+      const mine = countGroups(db, { scopes: SCOPES });
       assert.deepEqual(compare(mine, answer), []);
+      STRAYS = sql(db, 'SELECT substr(first_seen, 1, 10) FROM transmissions WHERE id BETWEEN 1979100 AND 1979103 ORDER BY first_seen').split('\n');
+      HELD = sql(db, 'SELECT DISTINCT substr(first_seen, 1, 10) FROM transmissions WHERE id BETWEEN 1979200 AND 1979239');
+      APART = apartOf(mine.days);
+      SHOWN = mine.days.map(d => d.date).filter(d => !APART.includes(d));
       const c = answer.groups.costs;
       const key = s => s.kind === 'named' ? s.name : s.kind;
       assert.deepEqual(c.scopes.map(key), ['#land', 'none', '#land-east', 'other', '#land-town'], 'by airtime; #land-north under 50');
       assert.equal(c.scopesUnder, 1);
-      // The stray days are in the answer, around the fixture's own day.
+      // The stray days are in the answer and apart; the held day is in it,
+      // apart from the rest (no packets the day before or after), and not.
       const days = answer.groups.days.map(d => d.date);
-      assert.deepEqual(days.slice(0, 5), [STRAYS[0], '2026-05-17'].concat(STRAYS.slice(1)), days.join());
+      assert.equal(STRAYS.length, 4);
+      assert.deepEqual(days.filter(d => STRAYS.includes(d)), STRAYS, days.join());
+      assert(STRAYS.every(d => APART.includes(d)), 'the stray days are apart: ' + APART.join());
+      assert(/^\d{4}-\d\d-\d\d$/.test(HELD) && days.includes(HELD) && !days.includes(dayAfter(HELD, -1)) && !days.includes(dayAfter(HELD, 1)), 'the held day stands alone: ' + days.join());
+      assert(!APART.includes(HELD) && SHOWN.includes(HELD), 'a day apart with real airtime stays: ' + APART.join());
       assert.deepEqual(c.scopes.map(s => s.repeaters.median), [42, 19, 14, 6, 4]);
       assert(c.private && c.private.messages >= 60 && c.advert && c.fetchFlood && c.fetchDirect.packets > 0);
     });
@@ -176,12 +206,13 @@ const shown = answer => answer.groups.days.map(d => d.date).filter(d => !STRAYS.
         assert.deepEqual(s.others, ['Advert that spreads', 'Private message, route not known', 'Fetch data, sent to the whole mesh', 'Fetch data, known route', 'A picture (IM3 or IM4) as channel data, to #land-town']);
         for (const t of ['One dot is one repeater we saw pass it on; there may be more.', 'Scopes far from our observers look smaller than they are.', 'not silent for that long',
           'Channel messages in #wardriving are left out of the message counts, so a scope used mostly by wardriving can be missing from the list.']) assert(s.foot.includes(t), t);
-        // The period starts after the stray day in March, at the fixture's
-        // day in May (apart, with real airtime).
-        const first = new Date(shown(answer)[0] + 'T00:00:00Z'), last = new Date(answer.groups.days[answer.groups.days.length - 1].date + 'T00:00:00Z');
+        // The period runs over the days shown: it starts after the stray
+        // days, at the first day kept (the held day or an older one with
+        // real airtime, such as the raw fixture's own day).
+        const first = new Date(SHOWN[0] + 'T00:00:00Z'), last = new Date(answer.groups.days[answer.groups.days.length - 1].date + 'T00:00:00Z');
         const fmt = (t, o) => t.toLocaleDateString('en-GB', Object.assign({ timeZone: 'UTC' }, o));
         const period = 'Measured ' + (first.getUTCMonth() === last.getUTCMonth() ? fmt(first, { day: 'numeric' }) : fmt(first, { day: 'numeric', month: 'long' })) + '–' + fmt(last, { day: 'numeric', month: 'long' }) + '.';
-        assert.equal(period, 'Measured 17 May–' + fmt(last, { day: 'numeric', month: 'long' }) + '.');
+        assert(!STRAYS.includes(SHOWN[0]) && SHOWN[0] <= HELD, 'the period starts at a day kept, the held day at the latest: ' + SHOWN[0]);
         assert(s.foot.includes(period), period + ' in ' + s.foot);
         // Two by two on a wide screen, one under another on a phone.
         const [c0, c1, c2, c3] = s.boxes;
@@ -239,9 +270,9 @@ const shown = answer => answer.groups.days.map(d => d.date).filter(d => !STRAYS.
       // The days chart leaves the stray days out, with a note.
       const answer = await (await fetch(base + SHARE)).json();
       const rows = await page.locator('.air-g-day').evaluateAll(rs => rs.map(r => r.dataset.date));
-      assert.deepEqual(rows, shown(answer));
-      assert.equal(rows[0], '2026-05-17', 'a day apart with real airtime stays');
-      assert.equal(await page.locator('.air-g-apart').textContent(), '4 days apart from the others, with under 1% of the busiest day\'s airtime, are not shown; their airtime is in the figures above.');
+      assert.deepEqual(rows, SHOWN);
+      assert(rows.includes(HELD) && STRAYS.every(d => !rows.includes(d)), 'the held day stays, the stray days go: ' + rows.join());
+      assert.equal(await page.locator('.air-g-apart').textContent(), APART.length + ' days apart from the others, with under 1% of the busiest day\'s airtime, are not shown; their airtime is in the figures above.');
       assert.match(await page.locator('.air-g-cost').textContent(), /^A channel message with a small scope costs far less airtime than one to the whole mesh: see What does a message cost\?$/);
       await page.locator('.air-g-cost-link').click();
       await drawn(page);

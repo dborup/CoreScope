@@ -24,6 +24,11 @@
 --       fixture's own day (17 May 2026). The days chart and the period
 --       leave these stray days out (#1977 review,
 --       AnalyticsAirtimeGroups.daysShown); the answer lists them.
+--   H   40 ACKs on the day 13 days ago, from 12:00 UTC, 30 repeaters each:
+--       a day apart from the rest (no packets 8 to 12 and 14 to 19 days
+--       ago) that holds real airtime, so the days chart and the period keep
+--       it, whatever days the fixture's own packets fall on (#1992 review
+--       F2: CI's preparation moves them to today).
 --
 -- One observation each, at fixture observer rowid 1, whose resolved path
 -- holds that many made-up repeater keys (e2e19770…, 64 hex digits each).
@@ -85,6 +90,17 @@ FROM (SELECT 0 AS i, 20 AS d UNION ALL SELECT 1, 21 UNION ALL SELECT 2, 27 UNION
 INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp, resolved_path)
 SELECT id, 1, 'rx', 4.5, -105, NULL, '["a1"]', last_seen, '[' || substr((SELECT s FROM e2e1977_keys), 1, 66) || ']'
 FROM transmissions WHERE id BETWEEN 1979100 AND 1979103;
+
+WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 39)
+INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen)
+SELECT 1979200 + i, '0d01a1' || printf('%08x', 1979200 + i), 'e2e1977h' || printf('%08x', i),
+       strftime('%Y-%m-%dT%H:%M:%SZ', 'now', 'start of day', '-13 days', '+' || (720 + i * 5) || ' minutes'), 1, 3, 0, '{"type":"ACK"}',
+       CAST(strftime('%s', 'now', 'start of day', '-13 days', '+' || (720 + i * 5) || ' minutes') AS INTEGER)
+FROM n;
+
+INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp, resolved_path)
+SELECT id, 1, 'rx', 4.5, -105, NULL, '["a1"]', last_seen, '[' || substr((SELECT s FROM e2e1977_keys), 1, 30 * 67 - 1) || ']'
+FROM transmissions WHERE id BETWEEN 1979200 AND 1979239;
 
 DROP TABLE e2e1977_groups;
 DROP TABLE e2e1977_keys;
