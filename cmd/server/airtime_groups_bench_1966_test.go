@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
 	"testing"
@@ -137,13 +138,18 @@ func BenchmarkRelayAirtimeShare7d1966(b *testing.B) {
 	}
 }
 
-// BenchmarkRelayAirtimeShareGroups7d1966 is the same pass with the groups
-// switched off (the baseline in this binary) and on, the whole pass and the
-// part under the read lock (relayAirtimeWalk). The plan's gate: on is at
-// most 25 % slower than off, in time and lock hold, and allocates at most
-// 8 MB more per pass.
+// BenchmarkRelayAirtimeShareGroups7d1966 is master's pass (its lock is held
+// throughout), and the same pass with the groups switched off and on, the
+// whole pass and the part under the read lock (relayAirtimeWalk). The gate
+// is TestAirtimeGroups1966MeasureGate's.
 func BenchmarkRelayAirtimeShareGroups7d1966(b *testing.B) {
 	store := agBenchStore(1)
+	b.Run("master", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = store.agMasterRelayAirtimeShare1966(TimeWindow{})
+		}
+	})
 	off := false
 	cfgOff := &Config{Analytics: &AnalyticsConfig{AirtimeGroups: &AirtimeGroupsConfig{Enabled: &off}}}
 	for _, c := range []struct {
@@ -175,29 +181,54 @@ func BenchmarkRelayAirtimeShareGroups7d1966(b *testing.B) {
 	}
 }
 
-// The accepted gate (#1966, the tech lead's choice after the plan's 25 %
-// was not met): on the synthetic week, the groups add at most 50 % and at
-// most 40 ms to a pass and to the read-lock hold, and at most 1 MB of
-// allocation to a pass.
+// The gate's baseline gives the same answer as this build on a small store
+// (rows, totals): it does the same walk, only as master does it.
+func TestAirtimeGroups1966_MasterBaselineSameAnswer(t *testing.T) {
+	b := newAgBuilder()
+	w := twoDays(b)
+	for i := 0; i < 40; i++ {
+		b.add(agDay0.Add(time.Duration(i)*time.Hour+time.Minute), PayloadREQ, RouteFlood, agReq(byte(i), 2), i%4)
+		b.add(agDay0.Add(time.Duration(i)*time.Hour+2*time.Minute), PayloadADVERT, RouteFlood+i%3, agAdvert(agKey(byte(i%5), i)), i%3)
+	}
+	s := b.store(nil)
+	for _, window := range []TimeWindow{{}, w} {
+		got := s.computeRelayAirtimeShare(window)
+		want := s.agMasterRelayAirtimeShare1966(window)
+		delete(got, "groups")
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("window %+v: this build %v, master's %v", window, got, want)
+		}
+	}
+}
+
+// The gate (#1966; decided by the owner on PR#1975, 2026-12-30): on the
+// synthetic week, groups on holds the read lock at most 25 % longer than
+// master's walk today (agMasterRelayAirtimeShare1966), and the groups add
+// at most 40 ms to a pass and to the read-lock hold and at most 1 MB of
+// allocation to a pass, against groups off in this build. The ratio is
+// taken against master because this PR also makes the groups-off walk
+// faster (All data no longer parses first_seen, #1975 F12), which would
+// otherwise count against the groups.
 const (
-	agGateRatio = 1.50
-	agGateAdded = 40 * time.Millisecond
-	agGateBytes = 1 << 20
+	agGateMasterRatio = 1.25
+	agGateAdded       = 40 * time.Millisecond
+	agGateBytes       = 1 << 20
 )
 
 // TestAirtimeGroups1966MeasureGate runs only with AIRTIME_GROUPS_MEASURE=1:
-// the gate measured with the groups off and on interleaved, pass by pass, so
-// load on a shared machine hits both alike. It prints the minimum and median
-// of the whole pass and of the part under the read lock, and the bytes a
-// pass allocates, and fails when a minimum or the bytes break the gate. The
-// minimum is the figure least moved by other load; a busy machine can still
-// push it over, so a failure is rerun alone before it is believed.
+// master's walk and the walk with the groups off and on, interleaved round
+// by round, so load on a shared machine hits all alike. It prints the
+// minimum and median of each, and the bytes a pass allocates, and fails
+// when a minimum or the bytes break the gate. The minimum is the figure
+// least moved by other load; a busy machine can still push it over, so a
+// failure is rerun alone before it is believed.
 //
-// All data no longer parses first_seen (#1975 F12), which makes the walk
-// faster with the groups off and on alike. The gate stays groups on against
-// groups off in the same build; the log also prints, for information, the
-// walk with the groups off over a window that holds every packet but parses
-// each first_seen, as master's walk did for All data.
+// It fails on: lock, groups on ÷ master's walk (min) over 1.25; groups on
+// − groups off (min) over 40 ms, for the pass and the lock; the bytes. For
+// information only: on ÷ off, the pass ÷ master's walk, and on ÷ the old
+// stand-in for master (groups off over a window with a Since bound, which
+// parses the bound for every packet as well and so runs slower than
+// master's walk).
 func TestAirtimeGroups1966MeasureGate(t *testing.T) {
 	if os.Getenv("AIRTIME_GROUPS_MEASURE") != "1" {
 		t.Skip("set AIRTIME_GROUPS_MEASURE=1")
@@ -208,21 +239,27 @@ func TestAirtimeGroups1966MeasureGate(t *testing.T) {
 	const rounds = 40
 	pass := [2][]time.Duration{}
 	lock := [2][]time.Duration{}
-	var parsedLock []time.Duration // groups off, every first_seen parsed (master's All data walk)
+	var master, standIn []time.Duration
 	parsing := TimeWindow{Since: "2000-01-01T00:00:00Z"}
 	for r := 0; r < rounds; r++ {
+		t0 := time.Now()
+		res := store.agMasterRelayAirtimeShare1966(TimeWindow{}) // holds the lock throughout
+		master = append(master, time.Since(t0))
 		store.config = cfgs[0]
 		store.mu.RLock()
-		t0 := time.Now()
+		t0 = time.Now()
 		_ = store.relayAirtimeWalk(parsing, nil)
-		parsedLock = append(parsedLock, time.Since(t0))
+		standIn = append(standIn, time.Since(t0))
 		store.mu.RUnlock()
 		for i, c := range cfgs {
 			store.config = c
 			set := store.airtimeGroupsSettings()
 			t0 := time.Now()
-			_ = store.computeRelayAirtimeShare(TimeWindow{})
+			got := store.computeRelayAirtimeShare(TimeWindow{})
 			pass[i] = append(pass[i], time.Since(t0))
+			if r == 0 && (got["total_score"] != res["total_score"] || got["total_count"] != res["total_count"]) {
+				t.Fatalf("setup: master's walk scored %v/%v, this build %v/%v", res["total_score"], res["total_count"], got["total_score"], got["total_count"])
+			}
 			groups := store.startAirtimeGroupsPass(set) // before the lock, as in computeRelayAirtimeShare
 			store.mu.RLock()
 			t0 = time.Now()
@@ -236,21 +273,25 @@ func TestAirtimeGroups1966MeasureGate(t *testing.T) {
 		slices.Sort(s)
 		return s[0], s[len(s)/2]
 	}
-	minParsed, medParsed := stat(parsedLock)
-	minLockOn, _ := stat(lock[1])
-	t.Logf("information: lock, groups off, first_seen parsed (master's All data walk): min %v median %v; groups on ÷ that %.3f, added %v",
-		minParsed, medParsed, float64(minLockOn)/float64(minParsed), minLockOn-minParsed)
+	minMaster, medMaster := stat(master)
+	minStand, medStand := stat(standIn)
+	t.Logf("master's walk (62fa9dbd, lock held throughout): min %v median %v", minMaster, medMaster)
+	t.Logf("information: old stand-in (groups off, Since bound): min %v median %v; stand-in ÷ master %.3f", minStand, medStand, float64(minStand)/float64(minMaster))
 	for _, m := range []struct {
 		name string
 		d    [2][]time.Duration
 	}{{"pass", pass}, {"lock", lock}} {
 		minOff, medOff := stat(m.d[0])
 		minOn, medOn := stat(m.d[1])
-		ratio := float64(minOn) / float64(minOff)
-		t.Logf("%s: off min %v median %v; on min %v median %v; on/off min %.3f median %.3f; added min %v",
-			m.name, minOff, medOff, minOn, medOn, ratio, float64(medOn)/float64(medOff), minOn-minOff)
-		if ratio > agGateRatio || minOn-minOff > agGateAdded {
-			t.Errorf("%s: on/off %.3f (gate %.2f), added %v (gate %v)", m.name, ratio, agGateRatio, minOn-minOff, agGateAdded)
+		vsMaster := float64(minOn) / float64(minMaster)
+		t.Logf("%s: off min %v median %v; on min %v median %v; on ÷ master min %.3f median %.3f; added min %v; information: on/off min %.3f median %.3f, on ÷ stand-in min %.3f",
+			m.name, minOff, medOff, minOn, medOn, vsMaster, float64(medOn)/float64(medMaster), minOn-minOff,
+			float64(minOn)/float64(minOff), float64(medOn)/float64(medOff), float64(minOn)/float64(minStand))
+		if m.name == "lock" && vsMaster > agGateMasterRatio {
+			t.Errorf("lock: groups on ÷ master's walk %.3f (gate %.2f)", vsMaster, agGateMasterRatio)
+		}
+		if minOn-minOff > agGateAdded {
+			t.Errorf("%s: added %v (gate %v)", m.name, minOn-minOff, agGateAdded)
 		}
 	}
 	// Bytes allocated by one pass, off and on, over a few passes each.

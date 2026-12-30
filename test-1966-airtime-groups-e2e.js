@@ -212,7 +212,7 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
         assert.equal(s.pairsHeading, m.pairs.heading);
         assert(s.pairs.startsWith(m.pairs.text), 'pairs text: ' + s.pairs);
         assert.match(s.pairs, new RegExp(': 1 of ' + answer.groups.fetch.pairs.toLocaleString('en-US') + ' pairs, '));
-        assert.equal(s.requestsHref, '#/analytics?tab=requests');
+        assert.equal(s.requestsHref, '#/analytics?tab=requests&window=7d', 'the link keeps the window');
         assert.equal(s.advertsHeading, 'Adverts beyond two a day');
         assert.equal(s.adverts, m.adverts.text);
         assert.match(s.adverts, new RegExp('from 1 of ' + answer.groups.adverts.nodes.toLocaleString('en-US') + ' nodes that sent adverts that spread'));
@@ -220,7 +220,7 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
         assert.equal(s.wardrivingHeading, 'Wardriving');
         assert.equal(s.wardriving, m.wardriving.text + ' See the Wardriving tab.');
         assert.match(s.wardriving, /^\d+\.\d% of airtime is messages in #wardriving, from people who measure coverage\. Other packets a wardriving app sends in other ways cannot be told apart/);
-        assert.equal(s.wardrivingHref, '#/analytics?tab=wardriving');
+        assert.equal(s.wardrivingHref, '#/analytics?tab=wardriving&window=7d', 'the link keeps the window');
         assert(answer.groups.totals[answer.groups.keys.indexOf('wardriving')] > 0, 'the seed\'s #wardriving messages are in their own group');
         // One bar and one table row per UTC day: the first and the last
         // are parts of a day.

@@ -220,13 +220,17 @@ function countGroups(db, opts) {
   for (const over of nodes.values()) if (over) nodesBeyond++;
   if (short) { totals.adverts += totals.adverts_beyond; totals.adverts_beyond = 0; nodesBeyond = 0; }
 
+  // The time counted: from the window's start, or the first packet when
+  // the server holds nothing that old, to the window's end (now).
+  let dayList = [], daysLeftOut = 0, shortSpan = false;
+  let start = first;
+  if (first !== null && since !== null && oldest !== null && oldest <= since) start = since;
+  const end = first === null ? null : Math.max(now, last);
+  // Short: waiting adds hours when the time counted is under a day.
+  if (short && first !== null) shortSpan = end - start < 86400e3;
   // The day list: the newest 31 days that hold packets; partial when the
   // day is not wholly inside the time counted.
-  let dayList = [], daysLeftOut = 0;
   if (!short && first !== null) {
-    let start = first;
-    if (since !== null && oldest !== null && oldest <= since) start = since;
-    const end = Math.max(now, last);
     const dates = [...days.keys()].sort();
     daysLeftOut = Math.max(0, dates.length - MAX_DAYS);
     dayList = dates.slice(daysLeftOut).map(date => {
@@ -250,7 +254,7 @@ function countGroups(db, opts) {
       .filter(a => a.requests > 0 || a.score > 0)
       .sort((x, y) => y.score - x.score || y.requests - x.requests || (x.prefix < y.prefix ? -1 : 1)).slice(0, 10);
   };
-  return { totals, totalScore, totalCount, coveredHours, shortWindow, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,
+  return { totals, totalScore, totalCount, coveredHours, shortWindow, shortSpan, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,
     flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1) };
 }
 
@@ -285,7 +289,7 @@ function compare(mine, answer) {
 // The answer's single figures beside the count's names.
 function fields(g) {
   return [['pairs', g.fetch.pairs], ['oftenPairs', g.fetch.oftenPairs], ['nodes', g.adverts.nodes], ['nodesBeyond', g.adverts.nodesBeyond],
-    ['coveredHours', g.coveredHours], ['shortWindow', g.shortWindow], ['daysLeftOut', g.daysLeftOut]];
+    ['coveredHours', g.coveredHours], ['shortWindow', g.shortWindow], ['shortSpan', g.shortSpan], ['daysLeftOut', g.daysLeftOut]];
 }
 
 function table(mine, answer) {

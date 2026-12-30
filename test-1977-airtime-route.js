@@ -15,7 +15,7 @@
  *   4. What uses the airtime: Requests and answers shows two figures per
  *      packet when the answer has the route split, one without;
  *   5. Who: rows from the walk (the first part's rule), by airtime, the
- *      number of requests still shown, a day over the days with data;
+ *      number of requests still shown, per 24 hours with data;
  *      names and nodes only from the Requests answer by its own rule;
  *      without walk rows (older server, groups off) the Requests rows,
  *      by airtime; a short window shows a note; request statistics off
@@ -263,7 +263,7 @@ test('render: the two figures in the table cell, the undercount in the label', a
 });
 
 // ---- 5. Who ----
-test('whoModel: the walk\'s rows by airtime, a day over the days with data, the number still shown', () => {
+test('whoModel: the walk\'s rows by airtime, per 24 hours with data, the number still shown', () => {
   const m = AA.whoModel(requests(), answer());
   eq(m.mode, 'walk');
   eq(m.senders.rows.map(r => r.prefix), ['2a', '19', 'd2']);
@@ -310,6 +310,14 @@ test('whoModel: a short window has no rows and says why', () => {
   eq(m.mode, 'walk');
   eq(m.senders.rows, []);
   eq(m.short, 'This time window is shorter than a day. Pick 24 hours or more to see who asks the most.');
+  // A longer window: "so far" only when waiting adds hours (shortSpan, #1975 P2).
+  const waits = AA.whoModel(requests(), answer({ coveredHours: 5, shortWindow: false, shortSpan: true, state: 'short', days: [] }));
+  eq(waits.short, 'The server holds less than a day of packets in this time window so far, so who asks the most is not shown yet.');
+  const sparse = AA.whoModel(requests(), answer({ coveredHours: 5, shortWindow: false, shortSpan: false, state: 'short', days: [] }));
+  eq(sparse.short, 'The packets in this time window fall in fewer than 24 different hours, so who asks the most is not shown.');
+  // An older server without shortSpan gets the second sentence, as in the first part.
+  const old = AA.whoModel(requests(), answer({ coveredHours: 5, shortWindow: false, state: 'short', days: [] }));
+  eq(old.short, sparse.short);
 });
 
 test('render: Who draws the walk\'s rows with the Requests tab\'s cells', async () => {
@@ -325,7 +333,7 @@ test('render: Who draws the walk\'s rows with the Requests tab\'s cells', async 
   eq(r77.all().find(n => n.dataset.col === 'nodes').textContent, '—');
   const notes = who.textContent;
   assert.ok(notes.includes('Time span: the time window above, last 7 days, as for the first part.'), notes);
-  assert.ok(notes.includes('Airtime is counted as in the first part: a prefix\'s requests, the answers to them and its logins, over every repeater identified, a day over the seven days with data.'), notes);
+  assert.ok(notes.includes('Airtime is counted as in the first part: a prefix\'s requests, the answers to them and its logins, over every repeater identified, per 24 of the 168 hours with data.'), notes);
   assert.ok(notes.includes('The Requests tab counts one path per request and the sender\'s own transmission, so its airtime is lower.'), notes);
   eq(h.calls.what, 1, 'one share request for the tab');
   eq(h.calls.requests, 1);
