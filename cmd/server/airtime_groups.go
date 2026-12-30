@@ -76,7 +76,7 @@ import (
 // 31 x 0.5 MB = 17 MB for the pairs (every byte pair fetching on every day,
 // which no mesh does) and 2,000 x 90 x 4 B = 0.72 MB for the nodes; the
 // week of BenchmarkRelayAirtimeShareGroups7d1966 (311 pairs, 1,600 nodes)
-// adds about 0.5 MB to a pass, the 256 KiB array included. A day's slice is
+// adds about 0.6 MB to a pass, the 256 KiB array included. A day's slice is
 // made on its first use and grows by doubling to the highest running number
 // seen that day. The pass and
 // its hidden keys are built before the read lock; the thresholds and the
