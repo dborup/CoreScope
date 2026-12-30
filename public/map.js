@@ -36,7 +36,11 @@
   let selectedAreaLayer = null;
   let topRoutesLayer = null;
   let topRoutesEdges = null; // cached neighbor-graph edges for the Important Links overlay
-  let topRoutesRenderTimer = null; // debounce for the Top-N slider
+  let topRoutesRenderTimer = null; // debounce for the Top-N slider and map moves
+  // #1886: a map move redraws the overlay, unless a link's popup is open
+  // (the popup's own auto-pan would close it); it is redrawn on close.
+  let topRoutesPopupLine = null;
+  let topRoutesRedrawHeld = false;
   let topRoutesAccentCache = ''; // cached --accent, invalidated on theme-refresh
   // Bumped on every loadTopRoutes() call, toggle-off, and destroy() — the
   // guard token an in-flight request's await-continuation compares itself
@@ -333,7 +337,7 @@
               </select>
               <label for="mcTopRoutesN" style="font-size:11px;color:var(--text-muted)">Top <span id="mcTopRoutesNVal">50</span> links</label>
               <input type="range" id="mcTopRoutesN" min="10" max="200" step="10" value="50" style="width:100%">
-              <div id="mcTopRoutesHint" style="display:none;font-size:11px;color:var(--text-muted);margin-top:4px">No links to show — endpoints may lack GPS, or the chosen axis has no scores yet.</div>
+              <div id="mcTopRoutesHint" style="display:none;font-size:11px;color:var(--text-muted);margin-top:4px">No links to show in this map view — endpoints may lack GPS, or the chosen axis has no scores yet.</div>
             </div>
           </fieldset>
           <fieldset class="mc-section">
@@ -559,6 +563,10 @@
       userHasMoved = true;
     });
 
+    // #1886: Important Links are picked among the links in view.
+    map.on('moveend', onTopRoutesMapMove);
+    map.on('popupopen popupclose', onTopRoutesPopup);
+
     map.on('zoomend', () => {
       clearTimeout(_zoomResizeTimer);
       _zoomResizeTimer = setTimeout(() => {
@@ -718,10 +726,7 @@
         localStorage.setItem('meshcore-top-routes-n', e.target.value);
         // Debounce: dragging the slider fires 'input' rapidly; redraw at most
         // ~every 80ms so a large top-N doesn't lag the map.
-        if (cb.checked) {
-          clearTimeout(topRoutesRenderTimer);
-          topRoutesRenderTimer = setTimeout(renderTopRoutes, 80);
-        }
+        if (cb.checked) scheduleTopRoutesRender(80);
       });
     })();
 
@@ -4442,6 +4447,8 @@
     // between now and that check for a request that resumes mid-teardown.
     invalidateTopRoutesRequests();
     topRoutesLayer = null;
+    topRoutesPopupLine = null;
+    topRoutesRedrawHeld = false;
     // #1197 M3: drop an answer still on its way; the layer goes with the map.
     approxGroup = null; // nothing to restore: the map goes
     approxRowBox = null;
@@ -4527,14 +4534,20 @@
     traffic: 'traffic_share_score',
   };
 
+  // A redraw after a pan or zoom waits this long after the last moveend
+  // (#1886), so a run of wheel zooms draws once.
+  const TOP_ROUTES_MOVE_DEBOUNCE_MS = 150;
+
   // computeTopRouteEdges is the pure ranking core (no DOM/Leaflet): join edges
   // with node coords + the chosen axis score, compute per-edge importance, and
   // return the top-N drawable edges (both endpoints geo-located). Importance =
   // edge affinity × the mean of the two endpoints' axis score; for axis
   // 'affinity' it is the raw edge affinity. Edges with a missing endpoint coord,
   // or zero importance (e.g. a non-repeater endpoint with no axis score), are
-  // dropped.
-  function computeTopRouteEdges(edges, nodeList, axis, topN) {
+  // dropped. With a view ({ south, west, north, east }) only edges with at
+  // least one end in it (its border included) take part, so the top N is of
+  // the area on screen (#1886); without one, of the whole mesh.
+  function computeTopRouteEdges(edges, nodeList, axis, topN, view) {
     const pos = {}, score = {};
     const scoreField = TOP_ROUTES_AXES[axis]; // undefined for 'affinity'
     (nodeList || []).forEach(n => {
@@ -4549,6 +4562,7 @@
       const b = (e.target || '').toLowerCase();
       const pa = pos[a], pb = pos[b];
       if (!pa || !pb) return; // need both endpoints on the map
+      if (view && !topRoutesInView(pa, view) && !topRoutesInView(pb, view)) return;
       const edgeStrength = e.score != null ? e.score : 0;
       const importance = scoreField
         ? edgeStrength * (((score[a] || 0) + (score[b] || 0)) / 2)
@@ -4560,8 +4574,50 @@
     return scored.slice(0, Math.max(0, Math.floor(Number(topN) || 0)));
   }
 
+  function topRoutesInView(p, view) {
+    return p[0] >= view.south && p[0] <= view.north && p[1] >= view.west && p[1] <= view.east;
+  }
+
   function clearTopRoutes() {
     if (topRoutesLayer) { map.removeLayer(topRoutesLayer); topRoutesLayer = null; }
+    topRoutesPopupLine = null;
+    topRoutesRedrawHeld = false;
+  }
+
+  // One timer for the slider and map moves: the last request wins.
+  function scheduleTopRoutesRender(ms) {
+    clearTimeout(topRoutesRenderTimer);
+    topRoutesRenderTimer = setTimeout(renderTopRoutesAfterWait, ms);
+  }
+
+  function renderTopRoutesAfterWait() {
+    topRoutesRenderTimer = null;
+    if (topRoutesPopupLine) { topRoutesRedrawHeld = true; return; }
+    renderTopRoutes();
+  }
+
+  // moveend (#1886): redraw for the new view from the cached edges; no
+  // request. Off, or before the first answer, it does nothing.
+  function onTopRoutesMapMove() {
+    if (!topRoutesEdges || !document.getElementById('mcTopRoutes')?.checked) return;
+    scheduleTopRoutesRender(TOP_ROUTES_MOVE_DEBOUNCE_MS);
+  }
+
+  // A popup of one of the drawn links holds the move redraw until it
+  // closes: opening it auto-pans the map, and redrawing would remove the
+  // line the popup belongs to.
+  function onTopRoutesPopup(e) {
+    const src = e && e.popup && e.popup._source;
+    if (e.type === 'popupopen') {
+      topRoutesPopupLine = src && topRoutesLayer && topRoutesLayer.hasLayer(src) ? src : null;
+      return;
+    }
+    if (!src || src !== topRoutesPopupLine) return;
+    topRoutesPopupLine = null;
+    if (topRoutesRedrawHeld) {
+      topRoutesRedrawHeld = false;
+      onTopRoutesMapMove();
+    }
   }
 
   // invalidateTopRoutesRequests bumps the generation guard (so any in-flight
@@ -4624,7 +4680,9 @@
     // by renderMarkers — is enough to make Important Links respect the
     // repeater byte-size filter without touching the ranking core itself.
     const byteFilteredNodes = filters.byteSize === 'all' ? nodes : nodes.filter(n => nodePassesByteSizeFilter(n, filters.byteSize));
-    const top = computeTopRouteEdges(topRoutesEdges, byteFilteredNodes, axis, topN);
+    const b = map.getBounds();
+    const view = { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() };
+    const top = computeTopRouteEdges(topRoutesEdges, byteFilteredNodes, axis, topN, view);
     // Empty-state hint: the toggle is on but nothing rendered (no geo-located
     // endpoints, or the chosen axis has no scores yet).
     const hint = document.getElementById('mcTopRoutesHint');
@@ -4839,6 +4897,10 @@
       clearTopRoutes: clearTopRoutes,
       renderTopRoutes: renderTopRoutes,
       invalidateTopRoutesRequests: invalidateTopRoutesRequests,
+      // #1886: the move redraw and the popup that holds it.
+      onTopRoutesMapMove: onTopRoutesMapMove,
+      onTopRoutesPopup: onTopRoutesPopup,
+      TOP_ROUTES_MOVE_DEBOUNCE_MS: TOP_ROUTES_MOVE_DEBOUNCE_MS,
       getTopRoutesLayerForTesting: function () { return topRoutesLayer; },
       getTopRoutesEdgesForTesting: function () { return topRoutesEdges; },
       getTopRoutesGenerationForTesting: function () { return topRoutesGeneration; },

@@ -1,0 +1,235 @@
+#!/usr/bin/env node
+/**
+ * E2E (#1886): Map → Important Links, against the running server
+ * (BASE_URL) with routed answers: /api/nodes is a small synthetic mesh,
+ * /api/analytics/neighbor-graph its links and /api/observers empty. Map
+ * tiles are aborted, so nothing leaves the machine.
+ *
+ * The mesh: three repeaters west (W1..W3, lon 9.70-9.85) and three east
+ * (E1..E3, lon 10.30-10.40), all near lat 56.0. W3–E1 crosses between
+ * them. The start view holds the west group; a drag moves it to the east
+ * group. Each viewport starts at its own zoom (11 at 1280x800, 10 at
+ * 375x560) so the same picture holds on both.
+ *
+ * Asserts, at 1280x800 (mouse) and 375x560 (touch, real taps):
+ *   1. With Important Links on, the drawn links are exactly those with an
+ *      end in the view: W1–W2, W1–W3, W2–W3 and W3–E1.
+ *   2. A real drag of the map to the east group redraws the pick: E1–E2,
+ *      E1–E3, E2–E3 and W3–E1, with no new neighbour-graph request.
+ *
+ * Usage: BASE_URL=http://localhost:13581 node test-issue-1886-important-links-e2e.js
+ */
+'use strict';
+
+const assert = require('assert/strict');
+const { chromium } = require('playwright');
+const { tapWhenSettled } = require('./tests/e2e-tap');
+
+const BASE = (process.env.BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+const SHOTS = process.env.SCREENSHOT_DIR || '';
+
+// ── The routed mesh ───────────────────────────────────────────────────────
+const pk = (tag) => (tag.toLowerCase() + '1886').padEnd(64, '0');
+const NOW = new Date().toISOString();
+const NODES = [
+  ['W1', 56.00, 9.70], ['W2', 56.03, 9.75], ['W3', 55.98, 9.85],
+  ['E1', 56.00, 10.30], ['E2', 56.03, 10.35], ['E3', 55.97, 10.40],
+].map(([tag, lat, lon]) => ({
+  public_key: pk(tag), name: 'E2E 1886 ' + tag, role: 'repeater', lat, lon,
+  last_seen: NOW, last_heard: NOW, first_seen: NOW, advert_count: 10, hash_size: 1,
+  usefulness_score: 0.8, bridge_score: 0.5, redundancy_score: 0.5, traffic_share_score: 0.5,
+}));
+const NAME_BY_PK = Object.fromEntries(NODES.map((n) => [n.public_key, n.name.replace('E2E 1886 ', '')]));
+// [a, b, score, weight]: the bands' borders are 0.6 and 0.3.
+const LINKS = [
+  ['W1', 'W2', 0.6, 40], ['W2', 'W3', 0.59, 30], ['W1', 'W3', 0.3, 12],
+  ['E1', 'E2', 0.29, 6], ['E2', 'E3', 0.9, 80], ['E1', 'E3', 0.1, 2],
+  ['W3', 'E1', 0.75, 50],
+];
+const EDGES = LINKS.map(([a, b, score, weight]) => ({
+  source: pk(a), target: pk(b), weight, score, bidirectional: true, avg_snr: 5.5, ambiguous: false,
+})).concat([
+  // A neighbour of W2 with no name (an ambiguous prefix).
+  { source: pk('W2'), target: 'prefix:ab', weight: 20, score: 0.8, bidirectional: true, avg_snr: null, ambiguous: true },
+  // A neighbour of E2 that is not in the node list (a hidden node's link,
+  // were the server to send it): never drawn, never hinted at.
+  { source: pk('E2'), target: pk('HIDDEN'), weight: 30, score: 0.85, bidirectional: true, avg_snr: null, ambiguous: false },
+]);
+const WEST_PICK = ['W1-W2', 'W1-W3', 'W2-W3', 'W3-E1'];
+const EAST_PICK = ['E1-E2', 'E1-E3', 'E2-E3', 'W3-E1'];
+
+const VIEWPORTS = [
+  { tag: '1280x800', viewport: { width: 1280, height: 800 }, touch: false, zoom: 11, drag: 800 },
+  { tag: '375x560', viewport: { width: 375, height: 560 }, touch: true, zoom: 10, drag: 330 },
+];
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✅ ' + name); }
+  catch (e) { failed++; console.error('  ❌ ' + name + ': ' + (e && e.stack || e)); }
+}
+
+async function newPage(browser, vp, theme) {
+  const context = await browser.newContext({ viewport: vp.viewport, hasTouch: vp.touch, isMobile: vp.touch, serviceWorkers: 'block' });
+  await context.addInitScript((t) => {
+    if (!sessionStorage.getItem('e2e-1886-seeded')) {
+      sessionStorage.setItem('e2e-1886-seeded', '1');
+      localStorage.setItem('meshcore-theme', t);
+      localStorage.setItem('meshcore-map-clustering', 'false');
+      ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
+        .forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+    }
+  }, theme);
+  await context.route((u) => !String(u).startsWith(BASE), (r) => r.abort());
+  await context.route((u) => new URL(String(u)).pathname === '/api/nodes', (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    const offset = Number(q.get('offset') || 0), limit = Number(q.get('limit') || 500);
+    r.fulfill({ json: { nodes: NODES.slice(offset, offset + limit), total: NODES.length, limit, counts: { repeater: NODES.length } } });
+  });
+  await context.route((u) => new URL(String(u)).pathname === '/api/observers', (r) => r.fulfill({ json: { observers: [] } }));
+  const page = await context.newPage();
+  page.setDefaultTimeout(20000);
+  page._errors = [];
+  page._graph = 0;
+  page.on('pageerror', (e) => page._errors.push(String(e)));
+  page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/analytics/neighbor-graph') page._graph++; });
+  await page.route((u) => new URL(String(u)).pathname === '/api/analytics/neighbor-graph',
+    (r) => r.fulfill({ json: { nodes: [], edges: EDGES, stats: {} } }));
+  return page;
+}
+
+function startHash(vp, extra) {
+  return `#/map?lat=56.0&lon=9.75&zoom=${vp.zoom}` + (extra || '');
+}
+
+async function loaded(page) {
+  await page.waitForFunction(() => { const m = document.getElementById('leaflet-map'); return m && m.getAttribute('data-loaded') === 'true'; });
+}
+
+// The drawn links as "A-B" (fixture tags), from the overlay's layer: one
+// key per link, whatever the number of paths a link is drawn with.
+async function drawnLinks(page) {
+  const pts = await page.evaluate(() => {
+    const layer = window.__meshcoreMapInternals.getTopRoutesLayerForTesting();
+    if (!layer) return null;
+    const out = [];
+    layer.eachLayer((l) => { if (l.getLatLngs) out.push(l.getLatLngs().map((p) => [p.lat, p.lng])); });
+    return out;
+  });
+  if (!pts) return null;
+  const byPos = Object.fromEntries(NODES.map((n) => [n.lat + ',' + n.lon, NAME_BY_PK[n.public_key]]));
+  const keys = new Set(pts.map((ll) => ll.map((p) => byPos[p[0] + ',' + p[1]]).join('-')));
+  return [...keys].sort();
+}
+
+async function tap(page, sel) { await tapWhenSettled(page, sel); }
+
+// Opens the controls (a phone starts with them folded) and the section
+// that holds `id`.
+async function openControlsTo(page, vp, id) {
+  if (vp.touch) {
+    if (await page.evaluate(() => document.getElementById('mapControls').classList.contains('collapsed'))) {
+      await tapWhenSettled(page, '#mapControlsToggle', { minHeight: 36 }); // the 36 px gear
+      await page.waitForFunction(() => !document.getElementById('mapControls').classList.contains('collapsed'));
+    }
+    const sel = await page.evaluate((i) => {
+      const fs = Array.from(document.querySelectorAll('#mapControls fieldset.mc-section'));
+      const n = fs.findIndex((f) => f.contains(document.getElementById(i)));
+      return `#mapControls fieldset.mc-section:nth-of-type(${n + 1}) > legend.mc-label`;
+    }, id);
+    if (await page.evaluate((s) => { const l = document.querySelector(s); return l && l.getAttribute('aria-expanded') === 'false'; }, sel)) {
+      await tapWhenSettled(page, sel, { minHeight: 26 }); // the section heading, 26 px on master
+      await page.waitForFunction((s) => document.querySelector(s).getAttribute('aria-expanded') === 'true', sel);
+    }
+  }
+}
+
+async function closeControls(page, vp) {
+  if (vp.touch && !(await page.evaluate(() => document.getElementById('mapControls').classList.contains('collapsed')))) {
+    await tapWhenSettled(page, '#mapControlsToggle', { minHeight: 36 });
+    await page.waitForFunction(() => document.getElementById('mapControls').classList.contains('collapsed'));
+  }
+}
+
+// A real input: a tap or click on the control (a label for a checkbox).
+async function press(page, vp, sel) {
+  if (vp.touch) await tap(page, sel);
+  else await page.click(sel);
+}
+
+async function turnOnLinks(page, vp) {
+  await openControlsTo(page, vp, 'mcTopRoutes');
+  await press(page, vp, 'label[for="mcTopRoutes"]');
+  await page.waitForFunction(() => document.getElementById('mcTopRoutes').checked);
+  await page.waitForFunction(() => {
+    const l = window.__meshcoreMapInternals.getTopRoutesLayerForTesting();
+    return !!l && l.getLayers().length > 0;
+  });
+}
+
+// A real drag of the map, `dx` px to the left: the mouse, or one finger
+// through the DevTools protocol (Playwright's touchscreen only taps).
+async function dragLeft(page, vp, dx) {
+  const box = await page.locator('#leaflet-map').boundingBox();
+  const y = Math.round(box.y + box.height * 0.6);
+  // From the left part of the map: the desktop's controls panel is on the right.
+  const x0 = Math.round(box.x + 20 + dx);
+  const steps = 12;
+  if (!vp.touch) {
+    await page.mouse.move(x0, y);
+    await page.mouse.down();
+    for (let i = 1; i <= steps; i++) await page.mouse.move(x0 - (dx * i) / steps, y);
+    await page.mouse.up();
+    return;
+  }
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y }] });
+  for (let i = 1; i <= steps; i++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: Math.round(x0 - (dx * i) / steps), y }] });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+}
+
+async function waitForPick(page, want) {
+  const deadline = Date.now() + 10000;
+  let got;
+  while (Date.now() < deadline) {
+    got = await drawnLinks(page);
+    if (got && JSON.stringify(got) === JSON.stringify(want)) return got;
+    await page.waitForTimeout(100);
+  }
+  assert.deepEqual(got, want);
+  return got;
+}
+
+(async () => {
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+  });
+  console.log(`\n=== #1886 Important Links: in view, How often, against ${BASE} ===\n`);
+
+  for (const vp of VIEWPORTS) {
+    await step(`${vp.tag}: the links drawn are those with an end in the view; a drag redraws the pick, no new request`, async () => {
+      const page = await newPage(browser, vp, 'light');
+      await page.goto(BASE + '/' + startHash(vp));
+      await loaded(page);
+      await turnOnLinks(page, vp);
+      await closeControls(page, vp);
+      await waitForPick(page, WEST_PICK);
+      const requests = page._graph;
+      await dragLeft(page, vp, vp.drag);
+      await waitForPick(page, EAST_PICK);
+      assert.equal(page._graph, requests, 'the pan fetched the neighbour graph again');
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/1886-pan-${vp.tag}.png` });
+      assert.deepEqual(page._errors, []);
+      await page.context().close();
+    });
+  }
+
+  await browser.close();
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

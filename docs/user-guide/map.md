@@ -97,7 +97,9 @@ Three lists that filter nodes by **scope** (MeshCore region scope). Each list of
 - **Rank by:** Usefulness (composite), Bridge, Redundancy, Traffic share or Affinity only.
 - **Top N links:** a slider from 10 to 200 (50 by default).
 
-If no lines appear, the nodes at either end may have no position, or no scores exist yet for that ranking.
+The links are picked among those in the map view: a link counts when at least one of its ends is on screen. After you pan or zoom, the lines are picked again for the new view.
+
+If no lines appear, there may be no link in this view, the nodes at either end may have no position, or no scores exist yet for that ranking.
 
 ### Last Heard
 
