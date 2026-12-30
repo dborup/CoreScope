@@ -83,7 +83,9 @@ const SOURCES = {
     } finally { await ctx.close(); }
   }
   const tap = (page, selector) => page.locator(selector).first().tap();
-  const drawn = page => page.waitForFunction(() => document.querySelectorAll('.air-an-part').length === 3 &&
+  // Three parts, and #1966's Where the airtime goes above them when the
+  // share answer has groups (the local server's default).
+  const drawn = page => page.waitForFunction(() => document.querySelectorAll('.air-an-part').length >= 3 &&
     !document.querySelector('.air-an-loading'));
 
   async function coldOpen(page) {
@@ -152,7 +154,7 @@ const SOURCES = {
         assert.equal(await where.count(), 10);
         assert.match(await where.first().innerText(), /≥\d/);
         assert.equal(await root.locator('a[href="#/analytics?tab=repeater-metrics&bsort=peak"]').count(), 1);
-        assert.equal(await root.locator('a[href="#/analytics?tab=requests"]').count(), 1);
+        assert.equal(await root.locator('[data-part="who"] a[href="#/analytics?tab=requests"]').count(), 1);
         assert.equal(await root.locator('a[href="#/analytics?tab=requests&rtable=receivers"]').count(), 1);
         // The bar colour is the theme's --accent.
         const colours = await page.evaluate(() => ({
@@ -165,11 +167,12 @@ const SOURCES = {
           const small = await root.evaluate(e => [...e.querySelectorAll('button, summary, a.air-an-more')]
             .filter(b => b.getBoundingClientRect().height && b.getBoundingClientRect().height < 43.5).map(b => b.textContent));
           assert.deepEqual(small, [], 'touch targets under 44px');
-          await tap(page, '.air-an-how summary');
+          await tap(page, '[data-part="what"] .air-an-how summary');
         } else {
-          await page.locator('.air-an-how summary').click();
+          await page.locator('[data-part="what"] .air-an-how summary').click();
         }
-        const how = flat(await root.locator('.air-an-how').innerText());
+        // #1966's Where the airtime goes has its own How it is counted.
+        const how = flat(await root.locator('[data-part="what"] .air-an-how').innerText());
         for (const t of ['different repeaters we could identify in the paths the observers heard', 'still ahead in its path count too, seen or not', 'GRP_TXT and GRP_DATA', 'REQ, ANON_REQ and RESPONSE', 'TXT_MSG', 'PATH', 'Assumed radio preset']) assert(how.includes(t), 'How it is counted: ' + t);
         if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1805-${width}x${height}-${theme}.png`), fullPage: true });
         assert.equal(calls.what.length, 1, 'what: ' + calls.what.join(', '));
@@ -200,7 +203,7 @@ const SOURCES = {
       await page.locator('#darkModeToggle').click();
       await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark');
       await page.waitForTimeout(700);
-      assert.equal(await page.locator('.air-an-part').count(), 3, 'still drawn');
+      assert.ok(await page.locator('.air-an-part').count() >= 3, 'still drawn');
       const dark = await colours();
       assert.equal(dark.packets, dark.muted, 'the packet bar follows the theme');
       assert.equal(dark.part, dark.card, 'the part follows the theme');

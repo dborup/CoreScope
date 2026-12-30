@@ -823,6 +823,8 @@
       loadWhere: _loadBusiestSources,
       windowLabel: tw && tw.value && tw.selectedIndex >= 0 ? tw.options[tw.selectedIndex].text : '',
       requestStatsOff: () => window.MC_REQUEST_STATS === false,
+      // #1966: Where the airtime goes, drawn from the loadWhat answer.
+      groups: window.AnalyticsAirtimeGroups,
     };
   }
 

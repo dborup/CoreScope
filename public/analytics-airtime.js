@@ -377,8 +377,10 @@
   }
 
   // One part: its own heading, loading line, answer or error with Retry.
-  // live() false drops an answer: the tab was left or redrawn.
-  function part(section, load, draw, errorOf, live) {
+  // live() false drops an answer: the tab was left or redrawn. Returns its
+  // run(); retry, when given, is what Retry runs instead (#1966: the two
+  // parts drawn from one answer load again together).
+  function part(section, load, draw, errorOf, live, retry) {
     var body = h('div', 'air-an-body');
     section.appendChild(body);
     function run() {
@@ -398,22 +400,32 @@
         if (e.retry) {
           var b = h('button', 'air-an-retry', 'Retry');
           b.type = 'button';
-          b.addEventListener('click', function () { run(); });
+          b.addEventListener('click', function () { (retry || run)(); });
           body.appendChild(b);
         }
       });
     }
-    return run();
+    return run;
   }
 
   var gen = 0;
+
+  // The tab's second intro paragraph; withGroups: Where the airtime goes
+  // (#1966) is drawn above What uses the airtime, from the same count.
+  function introText(withGroups) {
+    return 'The airtime under Who and Where is a lower bound: only what the observers hear is counted. ' +
+      (withGroups ? 'The first two parts show shares and averages, which can be too high or too low, from one count. ' : 'The first part shows shares and averages, which can be too high or too low. ') +
+      'It leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.';
+  }
 
   // render draws the tab into el. fetchJSON is the app's cached api();
   // current() says whether the tab is still shown. deps: loadWhat() and
   // loadWhere() (analytics.js passes the same cached calls Overview and
   // Repeater Metrics make), windowLabel (the time window's text, '' for
-  // All data) and requestStatsOff() (the client config says the request
-  // statistics are off: no request then).
+  // All data), requestStatsOff() (the client config says the request
+  // statistics are off: no request then) and groups (#1966, the
+  // AnalyticsAirtimeGroups module: Where the airtime goes, drawn from the
+  // loadWhat answer; no module, no section).
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var my = ++gen;
@@ -423,10 +435,14 @@
     wrap.appendChild(h('h3', 'air-an-title', 'Airtime'));
     var intro = h('div', 'air-an-intro');
     intro.appendChild(h('p', null, 'What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others.'));
-    intro.appendChild(h('p', null, 'The airtime under Who and Where is a lower bound: only what the observers hear is counted. The first part shows shares and averages, which can be too high or too low. It leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.'));
+    var G = deps.groups;
+    var lead = h('p', null, introText(!!G));
+    intro.appendChild(lead);
     wrap.appendChild(intro);
     var sections = {};
-    [['what', 'What uses the airtime'], ['who', 'Who: requests over the mesh'], ['where', 'Where: the busiest repeaters']].forEach(function (s) {
+    var list = [['what', 'What uses the airtime'], ['who', 'Who: requests over the mesh'], ['where', 'Where: the busiest repeaters']];
+    if (G) list.unshift(['groups', 'Where the airtime goes']);
+    list.forEach(function (s) {
       var sec = h('section', 'air-an-part');
       sec.dataset.part = s[0];
       var title = h('h4', 'air-an-h4', s[1]);
@@ -443,17 +459,37 @@
       if (deps.requestStatsOff && deps.requestStatsOff()) return Promise.reject({ status: 404 });
       return fetchJSON(root.AnalyticsRequests.PATH, { ttl: REQUESTS_TTL, retry503: false });
     };
-    return Promise.all([
-      part(sections.what, deps.loadWhat, function (b, d) { drawWhat(b, d, deps.windowLabel || ''); }, plainError('Could not load the airtime share.'), live),
-      part(sections.who, loadWho, drawWho, whoError, live),
-      part(sections.where, deps.loadWhere, drawWhere, plainError('Could not load the repeaters.'), live),
-    ]).then(function () {});
+    var runs = {};
+    var shareError = plainError('Could not load the airtime share.');
+    // Where the airtime goes and What uses the airtime are one answer: one
+    // request (the app's api() shares it), and one Retry loads both.
+    var both = function () { return Promise.all([runs.groups ? runs.groups() : null, runs.what()]); };
+    if (G) {
+      runs.groups = part(sections.groups, deps.loadWhat, function (b, d) {
+        var drawn = G.draw(b, d, {
+          ui: ui,
+          span: whatSpan(deps.windowLabel || ''),
+          requestsLink: !(deps.requestStatsOff && deps.requestStatsOff()),
+        });
+        if (drawn) return;
+        // Switched off on the server: no section, and the intro says so.
+        if (sections.groups.parentNode) sections.groups.parentNode.removeChild(sections.groups);
+        lead.textContent = introText(false);
+      }, shareError, live, both);
+    }
+    runs.what = part(sections.what, deps.loadWhat, function (b, d) { drawWhat(b, d, deps.windowLabel || ''); }, shareError, live, G ? both : null);
+    runs.who = part(sections.who, loadWho, drawWho, whoError, live);
+    runs.where = part(sections.where, deps.loadWhere, drawWhere, plainError('Could not load the repeaters.'), live);
+    return Promise.all(Object.keys(runs).map(function (k) { return runs[k](); })).then(function () {});
   }
+
+  // The DOM helpers the sections share (#1966 AnalyticsAirtimeGroups.draw).
+  var ui = { h: h, caption: caption, th: th, headRow: headRow };
 
   root.AnalyticsAirtime = {
     GROUPS: GROUPS,
     groupKey: groupKey, perPacketSeconds: perPacketSeconds, secondsText: secondsText,
     whatModel: whatModel, whatSpan: whatSpan, whoModel: whoModel, whoError: whoError, whereModel: whereModel,
-    render: render,
+    render: render, ui: ui,
   };
 })(typeof window !== 'undefined' ? window : this);
