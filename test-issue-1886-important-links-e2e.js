@@ -22,7 +22,8 @@
  *      redraws the pick, which is computed from the map's own bounds after
  *      the drag (the east group's links among them), with no new
  *      neighbour-graph request. A pan under an open link popup is held;
- *      closing the popup draws it..
+ *      closing the popup draws it. A bad links= leaves the links off and
+ *      goes from the address.
  * and, in light and in dark:
  *   3. "Colour by" starts on Importance (pressed, no legend, plain lines).
  *      A tap on How often: pressed, the legend shows the three lines, the
@@ -426,6 +427,17 @@ async function shot(page, file) {
       const after = await waitForViewPick(page);
       assert.deepEqual(after, want);
       assert.deepEqual(page._errors, []);
+      await page.context().close();
+    });
+  }
+
+  for (const vp of VIEWPORTS) {
+    await step(`${vp.tag}: a bad links= leaves the links off and goes from the address`, async () => {
+      const page = await newPage(browser, vp, 'light');
+      await page.goto(BASE + '/' + startHash(vp, '&links=foo'));
+      await loaded(page);
+      assert.equal(await page.evaluate(() => document.getElementById('mcTopRoutes').checked), false, 'a bad links= turned the links on');
+      assert.equal(await page.evaluate(() => new URLSearchParams(location.hash.split('?')[1] || '').has('links')), false, 'links=foo stayed in the address: ' + page.url());
       await page.context().close();
     });
   }
