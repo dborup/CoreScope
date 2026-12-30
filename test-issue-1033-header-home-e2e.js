@@ -5,6 +5,8 @@
  *     not be clipped by it: the point in its middle hits the dropdown, its
  *     box lies inside the viewport and below the nav bar. On a phone it is
  *     opened from the bottom-nav More sheet (the ★ button is not shown there).
+ *     The desktop click waits for load, not only networkidle (#1961); one
+ *     more desktop light run makes every script run slow to keep that so.
  *  2. Removing the last My Mesh node with ✕ brings back the empty Home in
  *     place: the configured hero title (not a hardcoded "CoreScope"), the
  *     empty-state subtitle and "Claim your first node", without a reload.
@@ -52,10 +54,32 @@ async function firstNodes(n) {
 
 const tap = (page, vp, sel) => vp.name === 'phone' ? page.locator(sel).first().tap() : page.locator(sel).first().click();
 
-async function favoritesCase(browser, vp, theme, nodes) {
+// #1961: Playwright's networkidle is only "no request for 500 ms"; it does
+// not wait for DOMContentLoaded. A loaded runner is still running the
+// page's scripts after the network has gone quiet, so networkidle came
+// before app.js had wired the ★ button and the click was lost. Every
+// script run made slow, after it has downloaded, gives that quiet gap on
+// any machine.
+async function slowScriptRuns(page) {
+  await page.route(/\.js\?v=/, async route => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: 'var t1961 = Date.now(); while (Date.now() - t1961 < 20) {}\n' + await res.text() });
+  });
+}
+
+async function favoritesCase(browser, vp, theme, nodes, opts = {}) {
   const favs = JSON.stringify(nodes.map(n => n.public_key));
   const { ctx, page, errors } = await newPage(browser, vp, theme, { 'meshcore-favorites': favs });
+  if (opts.slowScripts) await slowScriptRuns(page);
+  const tag = '[favorites ' + vp.name + ' ' + theme + (opts.slowScripts ? ' slow scripts' : '') + '] ';
   await page.goto(BASE + '/#/packets', { waitUntil: 'networkidle' });
+  if (opts.slowScripts) {
+    assert.strictEqual(await page.evaluate(() => document.readyState), 'loading',
+      tag + 'precondition: the slow script runs bring networkidle before DOMContentLoaded (raise their delay if not)');
+  }
+  // The ★ button is in the static HTML; app.js wires it on DOMContentLoaded.
+  // load comes after that, networkidle can come before it (#1961).
+  await page.waitForLoadState('load');
   if (vp.name === 'phone') {
     await tap(page, vp, '[data-bottom-nav-tab="more"]');
     await page.waitForSelector('[data-mpa-mirror="favToggle"]', { state: 'visible' });
@@ -82,7 +106,6 @@ async function favoritesCase(browser, vp, theme, nodes) {
       vw: innerWidth, vh: innerHeight,
     };
   });
-  const tag = '[favorites ' + vp.name + ' ' + theme + '] ';
   assert.ok(geo.r.height > 40 && geo.r.width > 200, tag + 'dropdown has a real box: ' + JSON.stringify(geo.r));
   assert.deepStrictEqual(geo.covered, [], tag + 'every row is the topmost element at its own centre (not clipped/covered)');
   assert.strictEqual(geo.sheetShown, false, tag + 'the More sheet is closed once Favorites is opened from it');
@@ -200,6 +223,7 @@ async function main() {
     for (const vp of VIEWPORTS) for (const theme of THEMES) {
       const cases = [['favorites', favoritesCase], ['home', homeCase], ['colors', colorsCase]];
       if (vp.name === 'desktop') cases.push(['early-customize', earlyCustomizeCase]);
+      if (vp.name === 'desktop' && theme === 'light') cases.push(['favorites-slow-scripts', (b, v, t, n) => favoritesCase(b, v, t, n, { slowScripts: true })]);
       for (const [name, fn] of cases) {
         if (only && only !== name) continue;
         try { await fn(browser, vp, theme, nodes); passes++; console.log('  ✅ ' + name + ' ' + vp.name + ' ' + theme); }
