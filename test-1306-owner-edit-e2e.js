@@ -298,6 +298,16 @@ async function main() {
       if (p.o.phone) await waitForArrivalScroll(p.page);
     }
 
+    // #1905: Edit opens before the owner's change log (/history) and
+    // station answers are in; once they are, the owner hint above the
+    // fields takes its final text and the photo block (#1145) draws at the
+    // bottom (antenna-claims.js view.photoState). Both make the sheet
+    // taller, so a step that measures the sheet's scroll waits for that
+    // drawn photo block before it scrolls.
+    async function editDrawn(p) {
+      await p.page.waitForSelector(SECTION + ' [data-testid="ac-owner-photo"]:not([hidden])', { state: 'attached' });
+    }
+
     const state = (p) => p.page.evaluate((s) => {
       const sec = document.querySelector(s.SECTION);
       const vis = (e) => !!e && !e.closest('[hidden]') && e.getClientRects().length > 0;
@@ -439,6 +449,7 @@ async function main() {
           await p.tap(EDIT_BTN);
           await p.page.waitForSelector(PANEL);
           await p.page.fill(SECTION + ' [data-testid="ac-gain"]', '7.5');
+          if (combo.phone) await editDrawn(p);
           // The owner scrolled the sheet down (to Save, or the photo block):
           // the re-render must leave it there, not jump to its top. A jump
           // put "Upload photo" off screen under a tap (#1145 on CI).
@@ -486,6 +497,7 @@ async function main() {
           await p.tap(EDIT_BTN);
           await p.page.waitForSelector(PANEL);
           await p.page.fill(SECTION + ' [data-testid="ac-gain"]', '7.5');
+          await editDrawn(p);
 
           // Start at a known top, with the old scroll event delivered.
           // Waiting two frames is a bounded event-ordering barrier, not a

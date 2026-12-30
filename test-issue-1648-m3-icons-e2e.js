@@ -43,12 +43,17 @@ async function spriteRefsResolve(page, label, min) {
   else pass(`${label}: ${r.count} sprite refs (≥${min})`);
 }
 
-async function noEmojiInRender(page, route, label) {
+// ready: a selector the page draws once it has rendered. #1905: /home
+// draws its chooser only after /api/config/client (or after the chooser's
+// own 500 ms bound, #1491), so a fixed tick reads it too early on a slow
+// API. A missing element is left to the caller's assertion to report.
+async function noEmojiInRender(page, route, label, ready) {
   await page.goto(`${BASE}/#${route}`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => !!document.querySelector('#app'),
     null, { timeout: 8000 }).catch(() => {});
   // Give the SPA a tick to render
   await page.waitForTimeout(400);
+  if (ready) await page.waitForSelector(ready, { state: 'attached', timeout: 8000 }).catch(() => {});
   const txt = await page.evaluate(() => (document.getElementById('app') || document.body).textContent || '');
   if (EMOJI_RE.test(txt)) {
     const sample = txt.match(EMOJI_RE);
@@ -80,15 +85,16 @@ async function main() {
   const page = await ctx.newPage();
 
   // (a) /home welcome cards
-  await noEmojiInRender(page, '/home', '(a) /home');
+  const HOME_SURFACES = '.chooser-icon, .onboard-icon, .home-footer-link';
+  await noEmojiInRender(page, '/home', '(a) /home', HOME_SURFACES);
   // /home should render at least the chooser/onboard sprites
-  const home = await page.evaluate(() => {
+  const home = await page.evaluate((sel) => {
     return {
       uses: Array.from(document.querySelectorAll('svg.ph-icon use'))
         .map(u => (u.getAttribute('href') || '').replace(/^.*#/, '')),
-      hasChooser: !!document.querySelector('.chooser-icon, .onboard-icon, .home-footer-link'),
+      hasChooser: !!document.querySelector(sel),
     };
-  });
+  }, HOME_SURFACES);
   if (!home.hasChooser) fail('(a) /home: chooser/onboard elements missing');
   else pass('(a) /home: chooser/onboard surfaces present');
   if (home.uses.length === 0) fail('(a) /home: no sprite refs rendered');
