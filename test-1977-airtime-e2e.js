@@ -20,6 +20,10 @@
  *     number of requests in each row); the warnings in How it is counted;
  *     no sideways scroll; one share request; no page error; screenshots
  *     when E2E_SCREENSHOT_DIR is set;
+ *   - part 3, the hours of the day: in each case's time zone (UTC+1, a
+ *     half-hour zone, UTC−5 and UTC), the heading names the offset, the
+ *     words say how the hours are shifted, 24 columns, and the table for
+ *     screen readers equals the page's own model of the answer;
  *   - B: the tab without groups, Who from the Requests answer by airtime.
  *
  *   CORESCOPE_SERVER_BIN=./corescope-server CORESCOPE_MIGRATE_BIN=./corescope-migrate \
@@ -57,8 +61,8 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
       args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
 
     async function check(name, run, opts = {}) {
-      const { width = 1280, height = 800, theme = 'light', base = A.base } = opts;
-      const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: width <= 640, isMobile: width <= 640 });
+      const { width = 1280, height = 800, theme = 'light', base = A.base, timezoneId } = opts;
+      const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: width <= 640, isMobile: width <= 640, timezoneId });
       await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/i, route => route.abort());
       await ctx.addInitScript(t => {
         localStorage.setItem('meshcore-theme', t);
@@ -101,7 +105,10 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
       assert(f.receivers.some(r => r.prefix === 'd2'), 'a byte shared with a hidden node is listed like any other');
     });
 
+    // Time zones in December: UTC+1, UTC+5:30 (not whole hours), UTC−5, UTC.
+    const ZONES = { '1280light': ['Europe/Berlin', 'UTC+1'], '1280dark': ['Asia/Kolkata', 'UTC'], '375light': ['America/New_York', 'UTC−5'], '375dark': ['UTC', 'UTC'] };
     for (const [width, height, theme] of [[1280, 800, 'light'], [1280, 800, 'dark'], [375, 560, 'light'], [375, 560, 'dark']]) {
+      const [timezoneId, zoneLabel] = ZONES[width + theme];
       await check(`${width}x${height} ${theme}: figures first, the route, Who by airtime`, async (page, { base, shares }) => {
         await page.goto(base + '/#/analytics?tab=airtime&window=7d');
         await page.waitForSelector('[data-part="groups"] .air-g-tiles');
@@ -153,13 +160,34 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
         const perDay = Math.round(700 * 24 / answer.groups.coveredHours);
         assert.equal(s.senders.find(r => r.prefix === '2b').requests, perDay + '700 requests', 'the number still shown');
         assert.match(s.who, /Airtime is counted as in the first part/);
+        // Part 3: the hours of the day, in this case's time zone.
+        const hours = await page.evaluate(() => {
+          const box = document.querySelector('.air-g-hours');
+          return {
+            heading: box.querySelector('h5').textContent,
+            zone: box.querySelector('.air-g-hour-zone').textContent,
+            columns: box.querySelectorAll('.air-g-hour').length,
+            rows: [...box.querySelectorAll('.air-g-sr tbody tr')].map(r => [...r.children].map(c => c.textContent)),
+            offset: -new Date().getTimezoneOffset(),
+            width: box.getBoundingClientRect().right <= innerWidth,
+          };
+        });
+        assert.equal(hours.heading, 'Airtime per hour of the day (' + zoneLabel + ')');
+        const hm = await page.evaluate(([a, off]) => window.AnalyticsAirtimeGroups.hoursModel(a.groups, off), [answer, hours.offset]);
+        assert.equal(hm.label, zoneLabel);
+        assert.equal(hours.zone, hm.zone);
+        assert.match(hours.zone, zoneLabel === 'UTC+1' || zoneLabel === 'UTC−5' ? /summer time/ : timezoneId === 'Asia/Kolkata' ? /not a whole number of hours/ : /^The hours are in UTC\.$/);
+        assert.equal(hours.columns, 24);
+        assert.deepEqual(hours.rows, hm.columns.map(c => [c.hour + ':00', c.text].concat(c.texts)), 'the table is the model');
+        assert(hours.width, 'the chart fits');
         assert.equal(s.sideways, 0, 'no sideways scroll');
         if (shots) {
           await page.screenshot({ path: path.join(shots, `1977-airtime-${width}-${theme}-first.png`) });
           await page.locator('[data-part="groups"]').screenshot({ path: path.join(shots, `1977-airtime-${width}-${theme}-groups.png`) });
           await page.locator('[data-part="who"]').screenshot({ path: path.join(shots, `1977-airtime-${width}-${theme}-who.png`) });
+          await page.locator('.air-g-hours').screenshot({ path: path.join(shots, `1977-airtime-${width}-${theme}-hours.png`) });
         }
-      }, { width, height, theme });
+      }, { width, height, theme, timezoneId });
     }
 
     await check('switched off: Who from the Requests answer, by airtime; the warnings in What\'s How it is counted', async (page, { base }) => {

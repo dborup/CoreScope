@@ -1193,6 +1193,7 @@
   }
 
   // Minutes east of UTC for the hour profile: 0 when the site shows UTC.
+  // Shared as offsetMinutes with Analytics › Airtime's hours (#1977).
   function defaultOffset() {
     var tz = typeof root.getTimestampTimezone === 'function' ? root.getTimestampTimezone() : 'local';
     return tz === 'utc' ? 0 : -new Date().getTimezoneOffset();
@@ -1518,7 +1519,7 @@
     periodText: periodText, secText: secText, pctText: pctText, airtimeText: airtimeText, askersText: askersText, shareDays: shareDays,
     senderAirtime: senderAirtime, airtimeLabel: airtimeLabel,
     answersText: answersText, answerSummary: answerSummary, startText: startText, channelShareText: channelShareText,
-    hourProfile: hourProfile, channelText: channelText, routeText: routeText, hopModel: hopModel, stateText: stateText,
+    hourProfile: hourProfile, offsetMinutes: defaultOffset, channelText: channelText, routeText: routeText, hopModel: hopModel, stateText: stateText,
     senderList: senderList, ruleText: ruleText, replyRuleText: replyRuleText, buildModel: buildModel, errorText: errorText,
     wardrivingHref: wardrivingHref,
     render: render,

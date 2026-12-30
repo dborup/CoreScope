@@ -46,7 +46,7 @@ const SEED = 'test-fixtures/seed-1966-airtime-groups.sql';
 const HIDDEN_KEY = 'd21966e2e0000000000000000000000000000000000000000000000000000002';
 const SHARE = '/api/analytics/relay-airtime-share';
 // #1977: the figures first, then fetching by route, then the time span.
-const ORDER = ['air-g-tiles', 'air-g-route', 'air-an-span', 'air-g-pairs', 'air-g-adverts-text', 'air-g-wardriving', 'air-g-unknown-text', 'air-g-days', 'air-g-advice', 'air-an-how'];
+const ORDER = ['air-g-tiles', 'air-g-route', 'air-an-span', 'air-g-pairs', 'air-g-adverts-text', 'air-g-wardriving', 'air-g-unknown-text', 'air-g-days', 'air-g-hours', 'air-g-advice', 'air-an-how'];
 const flat = s => s.replace(/\s+/g, ' ').trim();
 
 (async () => {
@@ -134,17 +134,17 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
         wardrivingHref: body.querySelector('.air-g-wardriving a') && body.querySelector('.air-g-wardriving a').getAttribute('href'),
         requestsHref: body.querySelector('.air-g-pairs a') && body.querySelector('.air-g-pairs a').getAttribute('href'),
         chartHidden: body.querySelector('.air-g-chart').getAttribute('aria-hidden'),
-        legendHidden: body.querySelector('.air-g-legend').getAttribute('aria-hidden'),
-        legend: [...body.querySelectorAll('.air-g-legend .air-g-legend-item')].map(e => e.textContent),
+        legendHidden: body.querySelector('.air-g-days .air-g-legend').getAttribute('aria-hidden'),
+        legend: [...body.querySelectorAll('.air-g-days .air-g-legend .air-g-legend-item')].map(e => e.textContent),
         days: [...body.querySelectorAll('.air-g-day')].map(r => ({
           label: r.querySelector('.air-g-day-label').textContent,
           hours: r.querySelector('.air-g-day-hours').textContent,
           keys: [...r.querySelectorAll('.air-g-seg')].map(s => s.dataset.key),
         })),
-        caption: body.querySelector('.sr-only table caption').textContent,
-        head: [...body.querySelectorAll('.sr-only table thead th')].map(e => e.textContent),
-        rows: [...body.querySelectorAll('.sr-only table tbody tr')].map(r => [...r.children].map(c => c.textContent)),
-        rowScope: [...body.querySelectorAll('.sr-only table tbody th')].every(t => t.getAttribute('scope') === 'row'),
+        caption: body.querySelector('.air-g-days .sr-only table caption').textContent,
+        head: [...body.querySelectorAll('.air-g-days .sr-only table thead th')].map(e => e.textContent),
+        rows: [...body.querySelectorAll('.air-g-days .sr-only table tbody tr')].map(r => [...r.children].map(c => c.textContent)),
+        rowScope: [...body.querySelectorAll('.air-g-days .sr-only table tbody th')].every(t => t.getAttribute('scope') === 'row'),
         howOpen: body.querySelector('.air-an-how').open,
       };
     });
@@ -298,7 +298,7 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
         .map(c => c.className.split(' ').find(k => /^air-(g|an)-/.test(k))));
       assert.deepEqual(order, ['air-g-tiles', 'air-g-route', 'air-an-span', 'air-an-note', 'air-g-wardriving', 'air-g-unknown-text', 'air-g-advice', 'air-an-how']);
       assert.equal(await page.locator('[data-part="groups"] .air-g-short').innerText(),
-        'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
+        'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, the days and the hours of the day.');
       await noSidewaysScroll(page);
     }, { width: 375, height: 560 });
 

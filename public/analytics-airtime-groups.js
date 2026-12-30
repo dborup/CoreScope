@@ -231,9 +231,75 @@
     });
   }
 
+  // #1977: the hours of the day's five parts, the tiles' groups, in the
+  // days chart's colours.
+  var HOUR_PARTS = [
+    { key: 'fetch', label: 'Fetching data', cls: 'air-g-fetch-often' },
+    { key: 'adverts', label: 'Adverts that spread', cls: 'air-g-adverts-beyond' },
+    { key: 'readable', label: 'Readable channels', cls: 'air-g-readable' },
+    { key: 'unknown', label: 'Cannot be told', cls: 'air-g-unknown' },
+    { key: 'rest', label: 'Paths, wardriving and the rest', cls: 'air-g-rest' },
+  ];
+
+  function minutesText(ns) {
+    var m = num(ns) / 60e9;
+    if (m === 0) return '0 min';
+    if (m < 0.05) return '<0.1 min';
+    if (m < 9.95) return m.toFixed(1) + ' min';
+    return Math.round(m).toLocaleString('en-US') + ' min';
+  }
+
+  // #1977: the airtime per hour of the day, from the answer's 24 UTC hours,
+  // each group's sum over the days that hold a packet in that hour, shifted
+  // by the Bots tab's hourProfile (one rule): to the offset of today when
+  // the site shows local times and it is whole hours, else UTC. offsetMin
+  // is minutes east of UTC (negative west). null without hours.
+  function hoursModel(g, offsetMin) {
+    var hs = g && g.hours;
+    if (!hs || !Array.isArray(hs.scores) || hs.scores.length !== 24 || !Array.isArray(hs.days)) return null;
+    var keys = Array.isArray(hs.keys) ? hs.keys : [];
+    var off = typeof offsetMin === 'number' && isFinite(offsetMin) ? offsetMin : 0;
+    var AS = root.AnalyticsAutomaticSenders;
+    if (!AS || typeof AS.hourProfile !== 'function') return null;
+    var profile = AS.hourProfile;
+    var shifted = HOUR_PARTS.map(function (p) {
+      var i = keys.indexOf(p.key);
+      var perDay = [];
+      for (var h = 0; h < 24; h++) {
+        var row = Array.isArray(hs.scores[h]) ? hs.scores[h] : [];
+        var days = num(hs.days[h]);
+        perDay.push(i >= 0 && days > 0 ? num(row[i]) / days : 0);
+      }
+      return profile(perDay, off);
+    });
+    var label = shifted[0].label;
+    var columns = [];
+    for (var c = 0; c < 24; c++) {
+      var values = shifted.map(function (s) { return s.hours[c]; });
+      var total = sum(values);
+      columns.push({ hour: (c < 10 ? '0' : '') + c, values: values, total: total, text: minutesText(total), texts: values.map(minutesText) });
+    }
+    var max = columns.reduce(function (m, col) { return Math.max(m, col.total); }, 0);
+    var busiest = columns.filter(function (col) { return col.total === max; })[0];
+    var zone = label === 'UTC'
+      ? (off && off % 60 !== 0
+        ? 'The hours are in UTC: this device is not a whole number of hours from UTC, and the server counts whole UTC hours.'
+        : 'The hours are in UTC.')
+      : 'The hours are shifted to ' + label + ', the offset of this device today. Days before a change to or from summer time had another offset, so their hours are one off.';
+    return {
+      label: label,
+      parts: HOUR_PARTS,
+      columns: columns,
+      max: max,
+      text: max > 0 ? 'The busiest hour is ' + busiest.hour + ':00, with about ' + busiest.text + ' of airtime on a day with data, added up over the repeaters.' : 'No airtime in this time window.',
+      zone: zone,
+    };
+  }
+
   // Pure: the section from a relay-airtime-share answer. now (ms, default
-  // Date.now()) tells which day is today.
-  function model(d, now) {
+  // Date.now()) tells which day is today. offsetMin: the hours' offset
+  // (hoursModel).
+  function model(d, now, offsetMin) {
     d = d || {};
     var g = d.groups;
     var t = totalsOf(g);
@@ -250,7 +316,7 @@
     var today = new Date(now == null ? Date.now() : now).toISOString().slice(0, 10);
     var notes = {};
     if (g.state === 'counting') notes.counting = 'Still counting after a restart: the oldest days are not all read yet, so their shares can change.';
-    var shortWhat = 'how often pairs ask, adverts beyond ' + words(advertsPerDay) + ' a day, and the days';
+    var shortWhat = 'how often pairs ask, adverts beyond ' + words(advertsPerDay) + ' a day, the days and the hours of the day';
     if (short) {
       notes.short = g.shortWindow
         ? 'This time window is shorter than a day. Pick 24 hours or more to see ' + shortWhat + '.'
@@ -281,6 +347,7 @@
       parts: parts,
       columns: columnsOf(parts),
       days: short ? [] : daysModel(g, parts, columnsOf(parts), today),
+      hours: short ? null : hoursModel(g, offsetMin),
       coveredHours: coveredHours,
       askPerDay: num(f.perDay) || 48,
       advertsPerDay: advertsPerDay,
@@ -343,6 +410,65 @@
     body.appendChild(box);
   }
 
+  // #1977: 24 columns, one per hour, stacked by group, with a table for
+  // screen readers.
+  function drawHours(body, x, ui) {
+    var h = ui.h;
+    var box = h('div', 'air-g-hours');
+    box.appendChild(h('h5', 'air-an-h5', 'Airtime per hour of the day (' + x.label + ')'));
+    box.appendChild(h('p', 'air-g-text', x.text));
+    var chart = h('div', 'air-g-hour-chart');
+    chart.setAttribute('aria-hidden', 'true');
+    x.columns.forEach(function (col) {
+      var c = h('div', 'air-g-hour');
+      c.dataset.hour = col.hour;
+      var stack = h('div', 'air-g-hour-stack');
+      stack.style.height = (x.max > 0 ? Math.round(col.total / x.max * 1000) / 10 : 0) + '%';
+      x.parts.forEach(function (p, i) {
+        if (!(col.values[i] > 0)) return;
+        var seg = h('span', 'air-g-hour-seg ' + p.cls);
+        seg.dataset.key = p.key;
+        seg.style.flexGrow = String(col.values[i]);
+        stack.appendChild(seg);
+      });
+      c.appendChild(stack);
+      chart.appendChild(c);
+    });
+    box.appendChild(chart);
+    var axis = h('div', 'air-g-hour-axis');
+    axis.setAttribute('aria-hidden', 'true');
+    ['00', '06', '12', '18', '24'].forEach(function (t) { axis.appendChild(h('span', null, t)); });
+    box.appendChild(axis);
+    var legend = h('p', 'air-g-legend');
+    legend.setAttribute('aria-hidden', 'true');
+    x.parts.forEach(function (p) {
+      var item = h('span', 'air-g-legend-item');
+      item.appendChild(h('span', 'air-g-key ' + p.cls));
+      item.appendChild(document.createTextNode(p.label));
+      legend.appendChild(item);
+    });
+    box.appendChild(legend);
+    box.appendChild(h('p', 'air-an-note air-g-hour-zone', x.zone));
+    var srBox = h('div', 'sr-only air-g-sr');
+    var t = h('table');
+    t.appendChild(ui.caption('Airtime per hour of the day (' + x.label + ') and group, on a day with data'));
+    ui.headRow(t, [ui.th('Hour'), ui.th('Airtime in all')].concat(x.parts.map(function (p) { return ui.th(p.label); })));
+    var tbody = h('tbody');
+    x.columns.forEach(function (col) {
+      var tr = h('tr');
+      var hour = h('th', null, col.hour + ':00');
+      hour.setAttribute('scope', 'row');
+      tr.appendChild(hour);
+      tr.appendChild(h('td', null, col.text));
+      col.texts.forEach(function (v) { tr.appendChild(h('td', null, v)); });
+      tbody.appendChild(tr);
+    });
+    t.appendChild(tbody);
+    srBox.appendChild(t);
+    box.appendChild(srBox);
+    body.appendChild(box);
+  }
+
   function block(ui, cls, heading, text) {
     var b = ui.h('div', cls);
     b.appendChild(ui.h('h5', 'air-an-h5', heading));
@@ -386,7 +512,9 @@
   // server): nothing is drawn.
   function draw(body, d, opts) {
     var ui = opts.ui, h = ui.h;
-    var m = model(d, opts.now);
+    var AS = root.AnalyticsAutomaticSenders;
+    var off = typeof opts.offsetMin === 'number' ? opts.offsetMin : AS && AS.offsetMinutes ? AS.offsetMinutes() : 0;
+    var m = model(d, opts.now, off);
     if (m.state === 'off') return false;
     var span = h('p', 'air-an-span', (opts.span || '') + ' Days are UTC days.');
     if (m.state === 'empty' || m.state === 'norelay') {
@@ -438,6 +566,7 @@
     body.appendChild(wd);
     body.appendChild(block(ui, 'air-g-unknown-text', 'Cannot be told', m.unknown.text));
     if (m.days.length) drawDays(body, m, ui);
+    if (m.hours) drawHours(body, m.hours, ui);
     var advice = h('div', 'air-g-advice');
     advice.appendChild(h('h5', 'air-an-h5', 'What you can do'));
     var ap = h('p', 'air-g-text', 'If a program of yours fetches data from nodes, let it use the known route, and ask less often. If you run a repeater, keep its flood advert interval long (');
@@ -459,6 +588,6 @@
   root.AnalyticsAirtimeGroups = {
     KEYS: KEYS,
     largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, daysWithData: daysWithData,
-    model: model, draw: draw, words: words,
+    model: model, hoursModel: hoursModel, draw: draw, words: words,
   };
 })(typeof window !== 'undefined' ? window : this);

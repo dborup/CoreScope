@@ -178,7 +178,26 @@ type AirtimeGroups struct {
 	// Costs: what one message costs, by kind and scope (#1977,
 	// airtime_costs.go).
 	Costs *AirtimeCosts `json:"costs"`
+	// Hours: the airtime per UTC hour of the day and main group (#1977).
+	Hours *AirtimeHours `json:"hours"`
 }
+
+// AirtimeHours is the airtime per UTC hour of the day (#1977). Scores[h]
+// are nanoseconds in Keys order, the main groups of the tiles: fetch
+// (fetch_often and fetch), adverts (adverts_beyond and adverts), readable,
+// unknown and rest (wardriving, paths and other). Days[h] counts the UTC
+// days that hold a scored packet in hour h, so Scores[h][k] / Days[h] is
+// the group's airtime in that hour on a day with data. A packet whose
+// first_seen has no readable date and hour is in no hour.
+type AirtimeHours struct {
+	Keys   []string  `json:"keys"`
+	Scores [][]int64 `json:"scores"`
+	Days   []int     `json:"days"`
+}
+
+// agHourKeys are AirtimeHours' keys; agHourGroup maps a group to one.
+var agHourKeys = []string{"fetch", "adverts", "readable", "unknown", "rest"}
+var agHourGroup = [agKeyCount]uint8{agFetchOften: 0, agFetch: 0, agAdvertsBeyond: 1, agAdverts: 1, agReadable: 2, agWardriving: 4, agUnknown: 3, agPaths: 4, agOther: 4}
 
 // AirtimeGroupDay is one UTC day. Partial: the window, or the packets the
 // server holds, start or end within the day.
@@ -491,6 +510,8 @@ type airtimeGroupsPass struct {
 	preset lora.Preset
 	// costs: what one message costs (#1977, airtime_costs.go).
 	costs costsPass
+	// hours: airtime per UTC hour of the day and main group (#1977).
+	hours [24][5]int64
 
 	first, last string // the smallest and largest first_seen scored
 	sink        byte   // touch's reads
@@ -694,12 +715,13 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64, relays int) {
 		p.last = fs
 	}
 	day := p.day(fs)
+	g := airtimeGroupOf(tx)
 	if day >= 0 {
 		if h, ok := agHour(fs); ok {
 			p.dayHours[day] |= 1 << h
+			p.hours[h][agHourGroup[g]] += score
 		}
 	}
-	g := airtimeGroupOf(tx)
 	switch g {
 	case agFetch:
 		r := &p.route[1]
@@ -910,6 +932,7 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 	out.Fetch.Flood, out.Fetch.Direct = p.routePart(0), p.routePart(1)
 	out.Fetch.Senders, out.Fetch.Receivers = p.askers()
 	out.Costs = p.costs.result(out.Fetch.Direct, p.preset)
+	out.Hours = p.hoursResult()
 	out.Totals = append([]int64(nil), p.totals[:]...)
 	if !short {
 		start, end, _ := p.span(window, oldest, now)
@@ -1000,4 +1023,21 @@ func (p *airtimeGroupsPass) dayList(start, end time.Time) (out []AirtimeGroupDay
 		out = append(out, day)
 	}
 	return out, left
+}
+
+// hoursResult is the hours field: the sums, and the days per hour from the
+// days' hour bits.
+func (p *airtimeGroupsPass) hoursResult() *AirtimeHours {
+	out := &AirtimeHours{Keys: agHourKeys, Scores: make([][]int64, 24), Days: make([]int, 24)}
+	for h := range p.hours {
+		out.Scores[h] = append([]int64(nil), p.hours[h][:]...)
+	}
+	for _, bits := range p.dayHours {
+		for h := 0; h < 24; h++ {
+			if bits&(1<<h) != 0 {
+				out.Days[h]++
+			}
+		}
+	}
+	return out
 }

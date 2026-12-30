@@ -275,10 +275,10 @@ test('model: short and counting', () => {
   eq(s.pairs, null);
   eq(s.adverts, null);
   eq(s.days, []);
-  eq(s.notes.short, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
+  eq(s.notes.short, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, the days and the hours of the day.');
   // #1975 F5: a long window on a server that holds less than a day
   const held = AG.model(answer({ state: 'short', coveredHours: 10, shortWindow: false, days: [] }));
-  eq(held.notes.short, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, and the days are not shown yet.');
+  eq(held.notes.short, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, the days and the hours of the day are not shown yet.');
   const c = AG.model(answer({ state: 'counting' }));
   eq(c.notes.counting, 'Still counting after a restart: the oldest days are not all read yet, so their shares can change.');
   eq(c.short, false);
@@ -378,9 +378,9 @@ test('draw: the Requests link only while the Requests tab exists', () => {
 test('draw: short, counting, empty, no relay and off', () => {
   const s = drawn(answer({ coveredHours: 10, shortWindow: true, state: 'short' })).body;
   eq(blocks(s), ['air-g-tiles', 'air-an-span', 'air-an-note', 'Wardriving', 'Cannot be told', 'What you can do', 'How it is counted']);
-  eq(s.find('air-g-short')[0].textContent, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
+  eq(s.find('air-g-short')[0].textContent, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, the days and the hours of the day.');
   const held = drawn(answer({ coveredHours: 10, shortWindow: false, state: 'short' })).body;
-  eq(held.find('air-g-short')[0].textContent, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, and the days are not shown yet.');
+  eq(held.find('air-g-short')[0].textContent, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, the days and the hours of the day are not shown yet.');
   const c = drawn(answer({ state: 'counting' })).body;
   const note = c.find('air-g-counting')[0];
   eq(note.getAttribute('role'), 'status');
@@ -528,7 +528,7 @@ test('the source: no HTML sinks, no hardcoded colour, no airtime formula, neutra
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(SRC), 'no HTML sinks');
   assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i.test(code(SRC)), 'no hardcoded colour');
   assert.ok(!/TimeOnAir|preamble|symbol/i.test(code(SRC)), 'no time-on-air formula');
-  assert.ok(!/\bbots?\b(?! answers)|automat|abuse|spam|offender|culprit|blame/i.test(code(SRC).replace(/bot answers are still in this figure|Bot answers are still in it/g, '')), 'neutral words; nothing called automation');
+  assert.ok(!/\bbots?\b(?! answers)|automat|abuse|spam|offender|culprit|blame/i.test(code(SRC).replace(/bot answers are still in this figure|Bot answers are still in it/g, '').replace(/AnalyticsAutomaticSenders/g, '')), 'neutral words; nothing called automation');
   assert.ok(/Asking often does not mean a program asks/.test(SRC));
 });
 

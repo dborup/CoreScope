@@ -25,7 +25,9 @@
 // TXT_MSG and fetching sent by flood) with their repeaters and airtime,
 // quartiles by a sort, from 50 packets; scopes from --scopes, the server's
 // list (none: route 1 or transport code 0; a listed name; every other
-// scoped message together). Then it asks the server for
+// scoped message together). #1977 part 3: the airtime per UTC hour of the
+// day (from Date) and main group, and the days that hold a packet in each
+// hour. Then it asks the server for
 // /api/analytics/relay-airtime-share?window=… and compares the groups, the
 // pair and node counts, the covered hours, the day rows and the total.
 // Exit 0 when they agree, 1 otherwise.
@@ -149,10 +151,14 @@ function countGroups(db, opts) {
   // #1977: what one message costs, [repeaters, airtime] per packet.
   const kinds = { advert: [], private: [], fetchFlood: [] }, scopes = new Map();
   const cost = (list, n, score) => list.push([n, score]);
+  const HOUR_OF = { fetch_often: 0, fetch: 0, adverts_beyond: 1, adverts: 1, readable: 2, unknown: 3, wardriving: 4, paths: 4, other: 4 };
+  const hourScores = Array.from({ length: 24 }, () => [0, 0, 0, 0, 0]);
   let first = null, last = null, totalScore = 0, totalCount = 0;
+  let hourNow = null; // the packet's UTC hour, or null
   const put = (g, day, score) => {
     totals[g] += score;
     if (day) days.get(day)[g] += score;
+    if (hourNow !== null) hourScores[hourNow][HOUR_OF[g]] += score;
   };
   for (const tx of txs) {
     const t = Date.parse(tx.first_seen);
@@ -168,6 +174,7 @@ function countGroups(db, opts) {
     totalScore += score;
     const iso = Number.isFinite(t) ? new Date(t).toISOString() : '';
     const day = iso.slice(0, 10);
+    hourNow = day ? new Date(t).getUTCHours() : null;
     if (day) {
       hoursSeen.add(iso.slice(0, 13));
       if (!days.has(day)) days.set(day, zero());
@@ -184,6 +191,7 @@ function countGroups(db, opts) {
       const off = payloadStart(hex);
       const b0 = off === null ? null : byteAt(hex, off), b1 = off === null ? null : byteAt(hex, off + 1);
       if (b0 === null || b1 === null) { put('fetch', day, score); continue; }
+      if (hourNow !== null) hourScores[hourNow][0] += score;
       const pair = pt === 1 ? b0 * 256 + b1 : b1 * 256 + b0; // asker, asked
       pairReqs.set(pair, (pairReqs.get(pair) || 0) + (pt === 0 ? 1 : 0));
       pairScore.set(pair, (pairScore.get(pair) || 0) + score);
@@ -288,8 +296,11 @@ function countGroups(db, opts) {
     costs.scopes.push(Object.assign(k.startsWith('named:') ? { kind: 'named', name: k.slice(6) } : { kind: k }, quart(list)));
   }
   costs.scopes.sort((x, y) => (x.kind + (x.name || '')) < (y.kind + (y.name || '')) ? -1 : 1);
+  const hourDays = Array(24).fill(0);
+  for (const k of hoursSeen) hourDays[Number(k.slice(11, 13))]++;
+  const hoursOut = { keys: ['fetch', 'adverts', 'readable', 'unknown', 'rest'], scores: hourScores, days: hourDays };
   return { totals, totalScore, totalCount, coveredHours, shortWindow, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,
-    flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1), costs };
+    flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1), costs, hours: hoursOut };
 }
 
 // #1977: the server's costs beside the count's. Repeaters are exact; the
@@ -334,6 +345,7 @@ function compare(mine, answer) {
     if (JSON.stringify(g.fetch[k]) !== JSON.stringify(mine[k])) out.push(`fetch.${k}: server ${JSON.stringify(g.fetch[k])}, count ${JSON.stringify(mine[k])}`);
   }
   out.push(...compareCosts(mine.costs, g.costs));
+  if (JSON.stringify(g.hours) !== JSON.stringify(mine.hours)) out.push(`hours: server ${JSON.stringify(g.hours)}, count ${JSON.stringify(mine.hours)}`);
   const days = g.days || [];
   if (days.length !== mine.days.length) out.push(`days: server ${days.length}, count ${mine.days.length}`);
   days.forEach((d, i) => {
@@ -370,6 +382,9 @@ function table(mine, answer) {
   const same = days.length === mine.days.length && days.every((d, i) => mine.days[i] && d.date === mine.days[i].date && d.partial === mine.days[i].partial &&
     d.total === mine.days[i].total && g.keys.every((k, j) => d.scores[j] === mine.days[i].scores[k]));
   lines.push(`| day rows | ${days.length} | ${mine.days.length} | ${same ? 'yes' : 'NO'} |`);
+  const hoursSame = JSON.stringify(g.hours) === JSON.stringify(mine.hours);
+  const hourSum = hs => hs ? hs.scores.map(r => r.reduce((a, v) => a + v, 0)).reduce((a, v) => a + v, 0) : 0;
+  lines.push(`| hours (24 x 5, days) | ${hourSum(g.hours)} | ${hourSum(mine.hours)} | ${hoursSame ? 'yes' : 'NO'} |`);
   const c = g.costs || { scopes: [] };
   const med = x => x ? `${x.messages} msgs, ${x.repeaters.median} rep, ${(x.airtimeNs.median / 1e9).toFixed(2)} s` : '—';
   const mineScope = k => mine.costs.scopes.find(x => x.kind + (x.name || '') === k);
