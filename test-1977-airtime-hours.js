@@ -242,6 +242,9 @@ test('pattern: the hours follow the reader\'s offset; around midnight; two parts
   const x = AG.hoursModel(answer({ hours: h }).groups, 0);
   eq(x.pattern, 'Fetching data and readable channel messages follow the time of day: in each, the busiest six hours in a row use at least 8.0 times the airtime of the quietest six, on average over these days. ' +
     'Adverts that spread run day and night: their busiest six hours in a row use only 1.2 times the airtime of their quietest six, on average over these days.');
+  // Both over ten times: "over 10 times", not "at least over 10 times".
+  for (let u = 0; u < 24; u++) h.scores[u][2] = (u >= 21 || u < 3 ? 40 : 0.5) * 7 * MIN;
+  eq(/in each, the busiest six hours in a row use over 10 times the airtime/.test(AG.hoursModel(answer({ hours: h }).groups, 0).pattern), true, 'both over ten times');
   const one = steadyHours();
   for (let u = 0; u < 24; u++) one.scores[u][2] = (u >= 21 || u < 3 ? 4 : 0) * 7 * MIN;
   assert.ok(/\(21:00 to 03:00\) use over 10 times/.test(AG.hoursModel(answer({ hours: one }).groups, 0).pattern), AG.hoursModel(answer({ hours: one }).groups, 0).pattern);
@@ -269,10 +272,10 @@ test('pattern: one part named agrees in number; the figures are averages over th
 
 // PR#1992 re-review F7: the hours count every day, the days chart lists the
 // newest ones.
-test('hours: say that they count every day while the days chart lists the newest (F7)', () => {
+test('hours: say that they count older days than the days chart lists, but no day apart (F7)', () => {
   const x = AG.hoursModel(answer({ daysLeftOut: 3 }).groups, 0);
-  eq(x.daysNote, 'The hours count every day with data, including the 3 older days the days chart leaves out; the chart lists only the newest days.');
-  eq(AG.hoursModel(answer({ daysLeftOut: 1 }).groups, 0).daysNote, 'The hours count every day with data, including the 1 older day the days chart leaves out; the chart lists only the newest days.');
+  // daysLeftOut also counts days apart, which the hours leave out: no number.
+  eq(x.daysNote, 'The hours are not limited to the days in the days chart: they count older days with data too, except days that stand apart from the others.');
   eq(AG.hoursModel(answer().groups, 0).daysNote, '', 'no day left out: nothing to say');
   const box = drawn(answer({ daysLeftOut: 3 })).find('air-g-hours')[0];
   eq(box.find('air-g-hour-days')[0].textContent, x.daysNote);

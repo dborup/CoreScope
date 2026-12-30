@@ -291,6 +291,7 @@
     return names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
   }
   function timesText(r) { return r >= 10 ? 'over 10 times' : (Math.round(r * 10) / 10).toFixed(1) + ' times'; }
+  function atLeastText(r) { return (r >= 10 ? '' : 'at least ') + timesText(r); }
   function capital(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
 
   // columns: hoursModel's 24 columns (hour, values in HOUR_PARTS order);
@@ -325,8 +326,8 @@
       out.push(names(day) + (one(day[0]) ? ' follows' : ' follow') + ' the time of day: ' + (one(day[0]) ? 'its' : 'their') + ' busiest six hours in a row (' + day[0].from + ':00 to ' + day[0].to + ':00) use ' +
         timesText(day[0].ratio) + ' the airtime of ' + (one(day[0]) ? 'its' : 'their') + ' quietest six' + PATTERN_AVERAGE);
     } else if (day.length > 1) {
-      out.push(names(day) + ' follow the time of day: in each, the busiest six hours in a row use at least ' +
-        timesText(Math.min.apply(null, day.map(function (p) { return p.ratio; }))) + ' the airtime of the quietest six' + PATTERN_AVERAGE);
+      out.push(names(day) + ' follow the time of day: in each, the busiest six hours in a row use ' +
+        atLeastText(Math.min.apply(null, day.map(function (p) { return p.ratio; }))) + ' the airtime of the quietest six' + PATTERN_AVERAGE);
     }
     if (flat.length === 1) {
       out.push(names(flat) + (one(flat[0]) ? ' runs' : ' run') + ' day and night: ' + (one(flat[0]) ? 'its' : 'their') + ' busiest six hours in a row use only ' + timesText(flat[0].ratio) + ' the airtime of ' + (one(flat[0]) ? 'its' : 'their') + ' quietest six' + PATTERN_AVERAGE);
@@ -386,8 +387,9 @@
       max: max,
       text: max > 0 ? 'The busiest hour is ' + busiest.hour + ':00, with about ' + busiest.text + ' of airtime on a day with data, added up over the repeaters.' : 'No airtime in this time window.',
       zone: zone,
-      // F7: the hours count every day, the days chart lists the newest.
-      daysNote: leftOut > 0 ? 'The hours count every day with data, including the ' + count(leftOut) + (leftOut === 1 ? ' older day' : ' older days') + ' the days chart leaves out; the chart lists only the newest days.' : '',
+      // F7: the days chart lists the newest days, the hours older ones too, but
+      // never a day apart. daysLeftOut counts those as well, so no number here.
+      daysNote: leftOut > 0 ? 'The hours are not limited to the days in the days chart: they count older days with data too, except days that stand apart from the others.' : '',
       pattern: pattern.text,
       patternParts: pattern.parts,
       scale: max > 0 ? 'Column height: the airtime in that hour on a day with data; the tallest column is ' + busiest.text + '.' : '',
