@@ -116,10 +116,10 @@ async function checkReal(browser) {
   await ctx.close();
 }
 
-// order: 'answer-first' holds analytics.js's wrap pass (the frame callback
-// that wraps .analytics-table in .analytics-table-scroll) until the Hygiene
-// table has been on the page, unchanged, for 800 ms, so the pass sees the
-// final table; the page renders it more than once on a deep link.
+// order: 'answer-first' holds analytics.js's frame pass (since #1989 the
+// callback that gives late tables their ids and resizing; the box is put on in
+// the draw) until the Hygiene table has been on the page, unchanged, for
+// 800 ms, so the pass sees the final table; the page renders it more than once on a deep link.
 // 'frame-first' holds the answer back until that pass is long done. Without
 // an order the race runs as it falls.
 async function fixedContext(browser, ctxOpts, theme, answer, order) {
@@ -139,7 +139,7 @@ async function fixedContext(browser, ctxOpts, theme, answer, order) {
         quiet = setTimeout(release, 800);
       }).observe(document, { childList: true, subtree: true });
       window.requestAnimationFrame = (cb) => {
-        if (/analytics-table-scroll/.test(String(cb))) { held.push(cb); return 0; }
+        if (/assignAnalyticsTableIds/.test(String(cb))) { held.push(cb); return 0; }
         return raf(cb);
       };
     });
@@ -297,7 +297,7 @@ async function checkOld(browser) {
 }
 
 // #1522 review F1/F2: the fit holds whichever of the answer and analytics.js's
-// wrap pass comes first.
+// frame pass comes first.
 async function checkOrder(browser, label, viewport, order) {
   const opts = viewport.width < 480 ? { viewport, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport };
   const { ctx, page, errors } = await fixedContext(browser, opts, 'light', FIXED, order);
@@ -309,7 +309,7 @@ async function checkOrder(browser, label, viewport, order) {
   await step(label + ' ' + order + ': the table fits its own scroll box', async () => {
     if (order === 'answer-first') {
       const released = await page.evaluate(() => window.__mhsReleasedAfterTable);
-      assert.ok(released > 0, 'the wrap pass ran after the final table existed (' + released + ' passes released)');
+      assert.ok(released > 0, 'the frame pass ran after the final table existed (' + released + ' passes released)');
     }
     const fit = await scrollBox(page);
     const sw = await page.evaluate(() => document.documentElement.scrollWidth);
