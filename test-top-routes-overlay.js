@@ -67,6 +67,15 @@ test('renderTopRoutes builds a dedicated layer group', () => {
 test('a generation counter guards loadTopRoutes against stale responses', () => {
   assert.ok(/topRoutesGeneration\+\+/.test(src));
 });
+// #1886: the hidden Affinity Debug overlay is removed (its ideas live in
+// Important Links); the server's /api/debug/affinity and the node page's
+// debug card stay.
+test('#1886: the hidden affinity overlay is gone from map.js', () => {
+  const left = ['mcAffinityDebug', 'initAffinityDebug', 'clearAffinityOverlay', 'loadAffinityDebugOverlay',
+    'renderAffinityOverlay', 'affinityLayer', 'affinityData', '/api/debug/affinity', 'meshcore-affinity-debug',
+    'debugAffinity', 'affinity-unresolved'].filter(t => src.includes(t));
+  assert.deepStrictEqual(left, [], 'still in public/map.js: ' + left.join(', '));
+});
 
 // --- sandbox: load the REAL map.js (and roles.js, its usual companion) in a vm ---
 function makeLeafletShim() {
