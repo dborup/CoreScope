@@ -2398,6 +2398,63 @@ console.log('\n=== live.js: channel data names (#1986) ===');
   });
 }
 
+// #1986 review finding 1: the sender name read out of a picture envelope is
+// untrusted; each place that writes it must escape it. These render the real
+// Live feed row (add + dedup-free path) and the real detail card.
+console.log('\n=== live.js: picture sender is escaped in the feed row and card (#1986) ===');
+{
+  const EVIL = '<img src=x onerror=alert(1)>';
+  const IM4 = '144c098f7721a2e7695b4477c2aa16ff70e1075ec6651ccaa01400';
+  const blob = Buffer.byteLength(EVIL).toString(16).padStart(2, '0') + Buffer.from(EVIL).toString('hex') + IM4;
+  const payload = { type: 'GRP_DATA', channel: 'Public', decryptionStatus: 'decrypted', dataType: 0x0120, dataLen: blob.length / 2, decryptedBlob: blob };
+
+  function render() {
+    const ctx = makeLiveSandbox({ withAppJs: true });
+    const made = [];
+    const baseCreate = ctx.document.createElement;
+    ctx.document.createElement = (tag) => {
+      const el = baseCreate(tag);
+      el._listeners = {};
+      el.addEventListener = (ev, fn) => { el._listeners[ev] = fn; };
+      el.querySelector = () => ({ addEventListener() {}, style: {}, classList: { add() {}, remove() {} } });
+      el.querySelectorAll = () => [];
+      el.getBoundingClientRect = () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 });
+      el.remove = () => {};
+      el.appendChild = (c) => c;
+      made.push(el);
+      return el;
+    };
+    const items = [];
+    const feed = {
+      prepend: (el) => items.push(el), appendChild: (el) => items.push(el), removeChild() {},
+      querySelectorAll: () => items, querySelector: () => null,
+    };
+    const panel = { querySelector: () => feed, parentElement: { appendChild: (c) => c } };
+    ctx.document.getElementById = (id) => (id === 'liveFeed' ? panel : null);
+    const pkt = { hash: 'abcd1234', id: 1, observation_count: 1, _ts: Date.now(), route_type: 1,
+      decoded: { header: { payloadTypeName: 'GRP_DATA' }, payload, path: { hops: [] } } };
+    ctx.window._liveAddFeedItem('', 'GRP_DATA', payload, [], '#fff', pkt);
+    const row = items.find((e) => /feed-text/.test(e.innerHTML));
+    const before = made.length;
+    row._listeners.click({ stopPropagation() {} });
+    const card = made.slice(before).find((e) => /fdc-sender|panel-header/.test(e.innerHTML));
+    return { row, card };
+  }
+
+  const { row, card } = render();
+
+  test('the Live feed row writes the picture sender escaped', () => {
+    assert.ok(/feed-text">[^<]*&lt;img/.test(row.innerHTML), row.innerHTML);
+    assert.ok(!row.innerHTML.includes('<img'), row.innerHTML);
+  });
+
+  test('the Live card writes the picture sender escaped', () => {
+    assert.ok(card, 'showFeedCard built no card');
+    assert.ok(/fdc-sender">&lt;img/.test(card.innerHTML), card.innerHTML);
+    assert.ok(!card.innerHTML.includes('<img'), card.innerHTML);
+  });
+}
+
 // ===== SUMMARY =====
 Promise.allSettled(pendingTests).then(() => {
   console.log(`\n${'═'.repeat(40)}`);

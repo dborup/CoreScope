@@ -52,6 +52,17 @@
     return null;
   }
 
+  // The packet's parsed decoded_json, kept on the packet as getParsedDecoded()
+  // (packet-helpers.js) does, so a filter pass and the page parse it once and
+  // channel-data.js's memo (keyed on the object) hits on every later pass.
+  function parsedDecoded(packet) {
+    if (packet._parsedDecoded !== undefined) return packet._parsedDecoded || {};
+    var raw = packet.decoded_json;
+    if (raw && typeof raw === 'object') packet._parsedDecoded = raw;
+    else { try { packet._parsedDecoded = JSON.parse(raw) || {}; } catch (e) { packet._parsedDecoded = {}; } }
+    return packet._parsedDecoded;
+  }
+
   // ── Lexer ──────────────────────────────────────────────────────────────────
   var TK = {
     FIELD: 'FIELD', OP: 'OP', STRING: 'STRING', NUMBER: 'NUMBER', BOOL: 'BOOL',
@@ -291,8 +302,11 @@
     if (field === 'type') return FW_PAYLOAD_TYPES[packet.payload_type] || '';
     if (field === 'route') return getRT()[packet.route_type] || '';
     if (field === 'data') {
+      // Like payload.*: a packet that is not channel data has no value, so
+      // `data != Picture` does not match it either.
       var cd = channelData();
-      return (cd && cd.typeLabel(packet.payload_type, packet.decoded_json)) || '';
+      if (!cd || Number(packet.payload_type) !== 6) return null;
+      return cd.typeLabel(packet.payload_type, parsedDecoded(packet));
     }
     if (field === 'transport') return isTransportRouteType(packet.route_type);
     if (field === 'hash') return packet.hash || '';
@@ -503,7 +517,7 @@
   var FIELDS = [
     { name: 'type',          desc: 'Packet payload type (ADVERT, GRP_TXT, TXT_MSG, ACK, …)' },
     { name: 'route',         desc: 'Route type (FLOOD, DIRECT, TRANSPORT_FLOOD, TRANSPORT_DIRECT)' },
-    { name: 'data',          desc: 'What a channel data packet holds: Picture, an app name, or "Channel Data" (#1986)' },
+    { name: 'data',          desc: 'What a channel data packet holds: Picture, an app name, or "Channel Data" (#1986). Other packets have no value, so none matches, not even !=' },
     { name: 'transport',     desc: 'true if route is TRANSPORT_FLOOD or TRANSPORT_DIRECT' },
     { name: 'hash',          desc: 'Packet hash (hex)' },
     { name: 'raw',           desc: 'Full raw hex of the packet' },
