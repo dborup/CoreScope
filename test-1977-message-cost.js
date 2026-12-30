@@ -373,35 +373,30 @@ test('region: none unless it lies clearly between (1.5 times the local one, two 
 
 // ---- 10. the period and the days chart without stray days ----
 const H = 3600 * S;
-const day = (date, hours, partial) => ({ date, partial: !!partial, total: hours * H, scores: [0, 0, 0, 0, hours * H, 0, 0, 0, 0] });
+const day = (date, hours, partial, apart) => ({ date, partial: !!partial, total: hours * H, scores: [0, 0, 0, 0, hours * H, 0, 0, 0, 0], apart: !!apart });
 // Seven days the server holds, and a few packets with old times on three
-// days before them.
+// days before them, which the server marks apart (agApartDays; the rule's
+// own cases are TestAirtimeHours1977_ApartRule in cmd/server).
 const strayDays = () => [
-  day('2026-11-30', 0.01), day('2026-12-01', 0.02), day('2026-12-12', 0.005),
+  day('2026-11-30', 0.01, false, true), day('2026-12-01', 0.02, false, true), day('2026-12-12', 0.005, false, true),
   day('2026-12-24', 0.6, true), day('2026-12-25', 20), day('2026-12-26', 21), day('2026-12-27', 0), day('2026-12-28', 19), day('2026-12-29', 22), day('2026-12-30', 9, true),
 ];
 
-test('days: a stretch apart from the newest with under 1% of the busiest day is left out', () => {
-  let r = AG.daysShown(strayDays());
-  eq(r.days.map((d) => d.date), ['2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30'], 'a part day and a day without airtime in the stretch stay');
+test('days: the days the server marks apart are left out; the page has no rule of its own', () => {
+  const r = AG.daysShown(strayDays());
+  eq(r.days.map((d) => d.date), ['2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30'], 'a part day and a day without airtime the server keeps stay');
   eq(r.apart, 3);
-  // A stretch after a day without packets that holds real airtime stays.
-  const gap = strayDays().slice(3);
-  gap.unshift(day('2026-12-20', 15), day('2026-12-21', 0.3));
-  r = AG.daysShown(gap);
-  eq([r.days.length, r.apart], [9, 0]);
-  // At 1%: 0.22 h of the busiest 22 h stays, under it goes.
-  eq(AG.daysShown([day('2026-12-01', 0.22)].concat(strayDays().slice(3))).apart, 0);
-  eq(AG.daysShown([day('2026-12-01', 0.2199)].concat(strayDays().slice(3))).apart, 1);
-  // The newest stretch always stays, however small; no airtime at all or no
-  // days: nothing is left out.
-  eq(AG.daysShown([day('2026-12-01', 20), day('2026-12-30', 0.001, true)]).days.length, 2);
-  eq(AG.daysShown([day('2026-12-01', 0), day('2026-12-30', 0)]).apart, 0);
+  // An answer without the marks (before #1977 part 3) shows every day.
+  const old = strayDays().map((d) => { const o = Object.assign({}, d); delete o.apart; return o; });
+  eq([AG.daysShown(old).days.length, AG.daysShown(old).apart], [10, 0]);
   eq(AG.daysShown(null), { days: [], apart: 0 });
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-airtime-groups.js'), 'utf8');
+  const fn = src.slice(src.indexOf('function daysShown('), src.indexOf('\n  }\n', src.indexOf('function daysShown(')));
+  assert.ok(!/Date\.parse|total|APART_PCT/.test(fn), 'daysShown reads the marks, it does not decide: ' + fn);
 });
 
 test('days: the period and the days chart use the same rule', () => {
-  const d = { total_count: 10, total_score: 10, groups: Object.assign({}, answer().groups, { state: 'ok', totalScore: 1, coveredHours: 160, keys: ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'], totals: [0, 0, 0, 0, 1, 0, 0, 0, 0], days: strayDays(), daysLeftOut: 0 }) };
+  const d = { total_count: 10, total_score: 10, groups: Object.assign({}, answer().groups, { state: 'ok', totalScore: 1, coveredHours: 160, keys: ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'], totals: [0, 0, 0, 0, 1, 0, 0, 0, 0], days: strayDays(), daysLeftOut: 0, apartPct: 1 }) };
   eq(MC.periodText(d), 'Measured 24–30 December.');
   const m = AG.model(d, Date.UTC(2026, 11, 30, 12));
   eq(m.days.map((x) => x.date), AG.daysShown(d.groups.days).days.map((x) => x.date));
@@ -415,7 +410,7 @@ test('days: the period and the days chart use the same rule', () => {
 });
 
 test('days: the note on days apart sits under the legend, after the left-out note (#1975 P5)', () => {
-  const d = { total_count: 10, total_score: 10, groups: Object.assign({}, answer().groups, { state: 'ok', totalScore: 1, coveredHours: 160, keys: ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'], totals: [0, 0, 0, 0, 1, 0, 0, 0, 0], days: strayDays(), daysLeftOut: 2 }) };
+  const d = { total_count: 10, total_score: 10, groups: Object.assign({}, answer().groups, { state: 'ok', totalScore: 1, coveredHours: 160, keys: ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'], totals: [0, 0, 0, 0, 1, 0, 0, 0, 0], days: strayDays(), daysLeftOut: 2, apartPct: 1 }) };
   const body = doc.createElement('div');
   doc.body.appendChild(body);
   assert.ok(AG.draw(body, d, { span: 'Time span: all data.', requestsLink: true, ui: ctx.AnalyticsAirtime.ui, now: Date.UTC(2026, 11, 30, 12) }));

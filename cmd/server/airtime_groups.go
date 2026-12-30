@@ -87,9 +87,11 @@ import (
 // seen that day. A pass with a transmission predicate (only while the
 // hidden snapshot does not cover every packet) also keeps 8 bytes per node
 // and day for the airtime counted beyond (dayBeyond), up to the highest
-// node beyond that day: at most 2,000 x 90 x 8 B = 1.4 MB. The pass and
-// its hidden keys are built before the read lock; the thresholds and the
-// day list are applied after it is released.
+// node beyond that day: at most 2,000 x 90 x 8 B = 1.4 MB. The hours of
+// the day (#1977) keep 24 x 5 x 8 B = 960 B per day with packets, so days
+// apart can be left out after the walk: 90 days are 86 KB. The pass and
+// its hidden keys are built before the read lock; the thresholds, the days
+// apart and the day list are applied after it is released.
 
 const (
 	airtimeGroupsAskOftenDefault = 48
@@ -101,6 +103,11 @@ const (
 	// airtimeGroupsMaxDays is how many days (the newest that hold packets)
 	// the answer lists.
 	airtimeGroupsMaxDays = 31
+	// airtimeGroupsApartPct: a stretch of days apart from the newest one
+	// whose days together hold under this share (%) of the busiest day's
+	// airtime is apart (agApartDays): days a few packets with old times
+	// make, not data the server holds (#1977).
+	airtimeGroupsApartPct = 1
 	// airtimeGroupsWardriving is the wardriving channel, as /api/wardriving
 	// names it (routes.go handleWardrivingStats).
 	airtimeGroupsWardriving = "#wardriving"
@@ -183,6 +190,9 @@ type AirtimeGroups struct {
 	// of them, oldest first; DaysLeftOut counts the older ones left out.
 	Days        []AirtimeGroupDay  `json:"days"`
 	DaysLeftOut int                `json:"daysLeftOut"`
+	// ApartPct is airtimeGroupsApartPct, for the page's words on days
+	// apart (AirtimeGroupDay.Apart).
+	ApartPct int `json:"apartPct"`
 	Fetch       AirtimeFetchPairs  `json:"fetch"`
 	Adverts     AirtimeAdvertNodes `json:"adverts"`
 	// Costs: what one message costs, by kind and scope (#1977,
@@ -197,8 +207,10 @@ type AirtimeGroups struct {
 // (fetch_often and fetch), adverts (adverts_beyond and adverts), readable,
 // unknown and rest (wardriving, paths and other). Days[h] counts the UTC
 // days that hold a scored packet in hour h, so Scores[h][k] / Days[h] is
-// the group's airtime in that hour on a day with data. A packet whose
-// first_seen has no readable date and hour is in no hour.
+// the group's airtime in that hour on a day with data. Days apart
+// (agApartDays) are in neither: a stray packet would add a day to its hour
+// and make it read too low. A packet whose first_seen has no readable date
+// and hour is in no hour.
 type AirtimeHours struct {
 	Keys   []string  `json:"keys"`
 	Scores [][]int64 `json:"scores"`
@@ -216,6 +228,10 @@ type AirtimeGroupDay struct {
 	Partial bool    `json:"partial"`
 	Total   int64   `json:"total"`
 	Scores  []int64 `json:"scores"`
+	// Apart: a stray day by agApartDays (#1977). The days chart, the
+	// period of What does a message cost? and the hours leave it out; its
+	// airtime stays in the totals.
+	Apart bool `json:"apart"`
 }
 
 // AirtimeFetchPairs counts the pairs seen fetching; PerDay is the
@@ -527,8 +543,9 @@ type airtimeGroupsPass struct {
 	preset lora.Preset
 	// costs: what one message costs (#1977, airtime_costs.go).
 	costs costsPass
-	// hours: airtime per UTC hour of the day and main group (#1977).
-	hours [24][5]int64
+	// dayHourSums: day → airtime per UTC hour and main group (#1977), so
+	// days apart can be left out of the hours after the walk.
+	dayHourSums [][24][5]int64
 
 	first, last string // the smallest and largest first_seen scored
 	sink        byte   // touch's reads
@@ -641,6 +658,7 @@ func (p *airtimeGroupsPass) newDay(d string) int32 {
 	p.dates = append(p.dates, d)
 	p.days = append(p.days, [agKeyCount]int64{})
 	p.dayHours = append(p.dayHours, 0)
+	p.dayHourSums = append(p.dayHourSums, [24][5]int64{})
 	p.dayNodes = append(p.dayNodes, nil)
 	p.dayBeyond = append(p.dayBeyond, nil)
 	p.dayPairs = append(p.dayPairs, nil)
@@ -727,7 +745,7 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64, relays int) {
 	if day >= 0 {
 		if h, ok := agHour(fs); ok {
 			p.dayHours[day] |= 1 << h
-			p.hours[h][agHourGroup[g]] += score
+			p.dayHourSums[day][h][agHourGroup[g]] += score
 		}
 	}
 	if p.hidden != nil {
@@ -996,13 +1014,15 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 	out.Fetch.Flood, out.Fetch.Direct = p.routePart(0), p.routePart(1)
 	out.Fetch.Senders, out.Fetch.Receivers = p.askers()
 	out.Costs = p.costs.result(out.Fetch.Direct, p.preset)
-	out.Hours = p.hoursResult()
+	apart := p.apartDays()
+	out.Hours = p.hoursResult(apart)
+	out.ApartPct = airtimeGroupsApartPct
 	out.Totals = append([]int64(nil), p.totals[:]...)
 	start, end, spanOK := p.span(window, oldest, now)
 	if short {
 		out.ShortSpan = spanOK && end.Sub(start) < 24*time.Hour
 	} else {
-		out.Days, out.DaysLeftOut = p.dayList(start, end)
+		out.Days, out.DaysLeftOut = p.dayList(start, end, apart)
 	}
 	switch {
 	case !loaded:
@@ -1069,8 +1089,9 @@ func hexPrefixByte(b byte) string {
 
 // dayList is the days that hold packets, oldest first, at most the newest
 // airtimeGroupsMaxDays; left is how many older ones are left out. A day is
-// partial when the span [start, end) does not cover all of it.
-func (p *airtimeGroupsPass) dayList(start, end time.Time) (out []AirtimeGroupDay, left int) {
+// partial when the span [start, end) does not cover all of it; apart[idx]
+// marks the days apart.
+func (p *airtimeGroupsPass) dayList(start, end time.Time, apart []bool) (out []AirtimeGroupDay, left int) {
 	dates := append([]string(nil), p.dates...)
 	sort.Strings(dates)
 	if n := len(dates) - airtimeGroupsMaxDays; n > 0 {
@@ -1079,7 +1100,7 @@ func (p *airtimeGroupsPass) dayList(start, end time.Time) (out []AirtimeGroupDay
 	out = make([]AirtimeGroupDay, 0, len(dates))
 	for _, date := range dates {
 		idx := p.dateIdx[date]
-		day := AirtimeGroupDay{Date: date, Scores: append([]int64(nil), p.days[idx][:]...)}
+		day := AirtimeGroupDay{Date: date, Scores: append([]int64(nil), p.days[idx][:]...), Apart: apart[idx]}
 		if d, err := time.Parse("2006-01-02", date); err == nil {
 			day.Partial = d.Before(start) || d.Add(24*time.Hour).After(end)
 		}
@@ -1092,18 +1113,82 @@ func (p *airtimeGroupsPass) dayList(start, end time.Time) (out []AirtimeGroupDay
 }
 
 // hoursResult is the hours field: the sums, and the days per hour from the
-// days' hour bits.
-func (p *airtimeGroupsPass) hoursResult() *AirtimeHours {
+// days' hour bits, over the days not apart. O(days x 24).
+func (p *airtimeGroupsPass) hoursResult(apart []bool) *AirtimeHours {
+	var sums [24][5]int64
 	out := &AirtimeHours{Keys: agHourKeys, Scores: make([][]int64, 24), Days: make([]int, 24)}
-	for h := range p.hours {
-		out.Scores[h] = append([]int64(nil), p.hours[h][:]...)
-	}
-	for _, bits := range p.dayHours {
+	for day, bits := range p.dayHours {
+		if apart[day] {
+			continue
+		}
 		for h := 0; h < 24; h++ {
 			if bits&(1<<h) != 0 {
 				out.Days[h]++
 			}
+			for k, v := range p.dayHourSums[day][h] {
+				sums[h][k] += v
+			}
 		}
 	}
+	for h := range sums {
+		out.Scores[h] = append([]int64(nil), sums[h][:]...)
+	}
 	return out
+}
+
+// apartDays marks the days apart (agApartDays), by index, from each day's
+// airtime: its hour sums, so a day's total is what its hours would add.
+func (p *airtimeGroupsPass) apartDays() []bool {
+	totals := make([]int64, len(p.dates))
+	for day := range p.dayHourSums {
+		for h := range p.dayHourSums[day] {
+			for _, v := range p.dayHourSums[day][h] {
+				totals[day] += v
+			}
+		}
+	}
+	return agApartDays(p.dates, totals, airtimeGroupsApartPct)
+}
+
+// agApartDays is the one rule for stray days (#1977), for the days chart,
+// the period of What does a message cost? and the hours of the day. dates
+// (YYYY-MM-DD, any order) and totals (their airtime) run in parallel. The
+// days fall into stretches of consecutive UTC days. A stretch apart from
+// the newest one (a day without packets between them) is apart when its
+// days together hold under pct % of the busiest day's airtime: a few
+// packets with old times make such days. The newest stretch always stays;
+// with no airtime at all nothing is apart. O(days log days).
+func agApartDays(dates []string, totals []int64, pct int64) []bool {
+	apart := make([]bool, len(dates))
+	order := make([]int, len(dates))
+	var top int64
+	for i := range order {
+		order[i] = i
+		top = max(top, totals[i])
+	}
+	if top <= 0 {
+		return apart
+	}
+	sort.Slice(order, func(a, b int) bool { return dates[order[a]] < dates[order[b]] })
+	var stretch []int
+	var sum int64
+	var prev time.Time
+	flush := func() {
+		if sum*100 < top*pct {
+			for _, i := range stretch {
+				apart[i] = true
+			}
+		}
+		stretch, sum = stretch[:0], 0
+	}
+	for _, i := range order {
+		t, err := time.Parse("2006-01-02", dates[i])
+		if len(stretch) > 0 && (err != nil || t.Sub(prev) != 24*time.Hour) {
+			flush()
+		}
+		stretch = append(stretch, i)
+		sum += totals[i]
+		prev = t
+	}
+	return apart // the newest stretch stays: never flushed
 }

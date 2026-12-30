@@ -100,3 +100,106 @@ func TestAirtimeHours1977_JSON(t *testing.T) {
 		t.Errorf("JSON %s", raw)
 	}
 }
+
+// The days a few packets with old times make (stray days) are left out of
+// the hours by the days chart's rule (agApartDays): a stretch of
+// consecutive UTC days apart from the newest one, whose days together hold
+// under airtimeGroupsApartPct % of the busiest day's airtime. Without it a
+// stray packet adds a day to its hour, and that hour reads too low.
+func TestAirtimeHours1977_StrayDaysLeftOut(t *testing.T) {
+	b := newAgBuilder()
+	ack := func(at time.Time, relays int) *StoreTx {
+		return b.add(at, PayloadACK, RouteFlood, make([]byte, 4), relays)
+	}
+	// Seven days the server holds: an ACK in every hour, ten repeaters.
+	for h := 0; h < 7*24; h++ {
+		ack(agDay0.Add(time.Duration(h)*time.Hour), 10)
+	}
+	// Strays: two days in a row 20 and 19 days before, at 05 UTC (2 of the
+	// busiest day's 240 units, 0.8 %), and one day 10 days before at 07.
+	strays := []*StoreTx{
+		ack(agDay0.Add(-20*24*time.Hour+5*time.Hour), 1),
+		ack(agDay0.Add(-19*24*time.Hour+5*time.Hour+time.Minute), 1),
+		ack(agDay0.Add(-10*24*time.Hour+7*time.Hour), 1),
+	}
+	s := b.store(nil)
+	g := agGroups(t, s, TimeWindow{})
+	if g.ApartPct != airtimeGroupsApartPct || airtimeGroupsApartPct != 1 {
+		t.Errorf("apartPct %d (const %d), want 1", g.ApartPct, airtimeGroupsApartPct)
+	}
+	var apart []string
+	for _, d := range g.Days {
+		if d.Apart {
+			apart = append(apart, d.Date)
+		}
+	}
+	if strings.Join(apart, ",") != "2026-12-03,2026-12-04,2026-12-13" || len(g.Days) != 10 {
+		t.Errorf("apart days %v of %d days", apart, len(g.Days))
+	}
+	one := agScore(s, strays[0]) // one repeater's airtime of an ACK
+	var sum int64
+	for h := 0; h < 24; h++ {
+		if g.Hours.Days[h] != 7 {
+			t.Errorf("hour %d: %d days, want 7 (stray days left out)", h, g.Hours.Days[h])
+		}
+		if got := g.Hours.Scores[h][4]; got != 7*10*one {
+			t.Errorf("hour %d: rest %d, want %d (strays' airtime left out)", h, got, 7*10*one)
+		}
+		for _, v := range g.Hours.Scores[h] {
+			sum += v
+		}
+	}
+	var stray int64
+	for _, tx := range strays {
+		stray += agScore(s, tx)
+	}
+	if sum != g.TotalScore-stray || stray != 3*one {
+		t.Errorf("hours add up to %d, want total %d less the strays' %d", sum, g.TotalScore, stray)
+	}
+	// Their airtime stays in the totals and the days.
+	agGroupsAddUp(t, g)
+}
+
+// agApartDays, the rule itself, on the cases the page's daysShown used.
+func TestAirtimeHours1977_ApartRule(t *testing.T) {
+	// totals in 1/10,000 hours
+	type day struct {
+		date string
+		tth  int64
+	}
+	rule := func(days ...day) string {
+		dates := make([]string, len(days))
+		totals := make([]int64, len(days))
+		for i, d := range days {
+			dates[i], totals[i] = d.date, d.tth*360_000_000
+		}
+		var out []string
+		for i, a := range agApartDays(dates, totals, airtimeGroupsApartPct) {
+			if a {
+				out = append(out, dates[i])
+			}
+		}
+		return strings.Join(out, ",")
+	}
+	held := []day{{"2026-12-24", 6000}, {"2026-12-25", 200000}, {"2026-12-26", 210000}, {"2026-12-27", 0}, {"2026-12-28", 190000}, {"2026-12-29", 220000}, {"2026-12-30", 90000}}
+	strays := []day{{"2026-11-30", 100}, {"2026-12-01", 200}, {"2026-12-12", 50}}
+	cases := []struct {
+		name string
+		days []day
+		want string
+	}{
+		{"strays apart; a part day and a day without airtime in the stretch stay", append(append([]day{}, strays...), held...), "2026-11-30,2026-12-01,2026-12-12"},
+		{"in first-sight order, not sorted", append(append([]day{}, held[3:]...), append(append([]day{}, strays...), held[:3]...)...), "2026-11-30,2026-12-01,2026-12-12"},
+		{"a stretch after a day without packets that holds real airtime stays", append([]day{{"2026-12-20", 150000}, {"2026-12-21", 3000}}, held...), ""},
+		{"at 1 %: 0.22 h of the busiest 22 h stays", append([]day{{"2026-12-01", 2200}}, held...), ""},
+		{"under it goes", append([]day{{"2026-12-01", 2199}}, held...), "2026-12-01"},
+		{"the newest stretch always stays, however small", []day{{"2026-12-01", 200000}, {"2026-12-30", 10}}, ""},
+		{"no airtime at all", []day{{"2026-12-01", 0}, {"2026-12-30", 0}}, ""},
+		{"no days", nil, ""},
+	}
+	for _, c := range cases {
+		if got := rule(c.days...); got != c.want {
+			t.Errorf("%s: apart %q, want %q", c.name, got, c.want)
+		}
+	}
+}

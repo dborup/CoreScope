@@ -111,6 +111,12 @@ const shown = answer => answer.groups.days.map(d => d.date).filter(d => !STRAYS.
       // The stray days are in the answer, around the fixture's own day.
       const days = answer.groups.days.map(d => d.date);
       assert.deepEqual(days.slice(0, 5), [STRAYS[0], '2026-05-17'].concat(STRAYS.slice(1)), days.join());
+      // #1977 part 3: the server marks them apart (one rule, agApartDays),
+      // and they are in no hour of the day: a stray adds no day to its hour.
+      assert.deepEqual(answer.groups.days.filter(d => d.apart).map(d => d.date), STRAYS, 'the stray days, and only they, are apart');
+      assert.equal(answer.groups.apartPct, 1);
+      const held = answer.groups.days.filter(d => !d.apart).length;
+      assert(answer.groups.hours.days.every(n => n <= held), `days per hour ${answer.groups.hours.days.join()} over ${held} days not apart`);
       assert.deepEqual(c.scopes.map(s => s.repeaters.median), [42, 19, 14, 6, 4]);
       assert(c.private && c.private.messages >= 60 && c.advert && c.fetchFlood && c.fetchDirect.packets > 0);
     });

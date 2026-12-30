@@ -27,7 +27,9 @@
 // list (none: route 1 or transport code 0; a listed name; every other
 // scoped message together). #1977 part 3: the airtime per UTC hour of the
 // day (from Date) and main group, and the days that hold a packet in each
-// hour. Then it asks the server for
+// hour, without the days apart (runs of consecutive day numbers before the
+// newest run, under 1 % of the busiest day's airtime), which the day rows
+// mark. Then it asks the server for
 // /api/analytics/relay-airtime-share?window=… and compares the groups, the
 // pair and node counts, the covered hours, the day rows and the total.
 // Exit 0 when they agree, 1 otherwise.
@@ -49,6 +51,7 @@ const crypto = require('node:crypto');
 
 const KEYS = ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'];
 const MAX_DAYS = 31;
+const APART_PCT = 1; // #1977: days apart, as airtimeGroupsApartPct
 const WINDOWS = { '1h': 1, '24h': 24, '3d': 72, '7d': 168, '30d': 720 };
 
 // LoRa time on air in nanoseconds, Semtech AN1200.13 with CRC on, explicit
@@ -152,13 +155,18 @@ function countGroups(db, opts) {
   const kinds = { advert: [], private: [], fetchFlood: [] }, scopes = new Map();
   const cost = (list, n, score) => list.push([n, score]);
   const HOUR_OF = { fetch_often: 0, fetch: 0, adverts_beyond: 1, adverts: 1, readable: 2, unknown: 3, wardriving: 4, paths: 4, other: 4 };
-  const hourScores = Array.from({ length: 24 }, () => [0, 0, 0, 0, 0]);
+  // #1977: airtime per UTC day and hour, so days apart leave the hours.
+  const dayHourScores = new Map(); // UTC date → 24 x 5
+  const hourRow = (day) => {
+    if (!dayHourScores.has(day)) dayHourScores.set(day, Array.from({ length: 24 }, () => [0, 0, 0, 0, 0]));
+    return dayHourScores.get(day)[hourNow];
+  };
   let first = null, last = null, totalScore = 0, totalCount = 0;
   let hourNow = null; // the packet's UTC hour, or null
   const put = (g, day, score) => {
     totals[g] += score;
     if (day) days.get(day)[g] += score;
-    if (hourNow !== null) hourScores[hourNow][HOUR_OF[g]] += score;
+    if (hourNow !== null) hourRow(day)[HOUR_OF[g]] += score;
   };
   for (const tx of txs) {
     const t = Date.parse(tx.first_seen);
@@ -191,7 +199,7 @@ function countGroups(db, opts) {
       const off = payloadStart(hex);
       const b0 = off === null ? null : byteAt(hex, off), b1 = off === null ? null : byteAt(hex, off + 1);
       if (b0 === null || b1 === null) { put('fetch', day, score); continue; }
-      if (hourNow !== null) hourScores[hourNow][0] += score;
+      if (hourNow !== null) hourRow(day)[0] += score;
       const pair = pt === 1 ? b0 * 256 + b1 : b1 * 256 + b0; // asker, asked
       pairReqs.set(pair, (pairReqs.get(pair) || 0) + (pt === 0 ? 1 : 0));
       pairScore.set(pair, (pairScore.get(pair) || 0) + score);
@@ -249,6 +257,23 @@ function countGroups(db, opts) {
     const [pair, day] = k.split('|');
     days.get(day)[oftenPair.has(Number(pair)) ? 'fetch_often' : 'fetch'] += score;
   }
+  // #1977: days apart, counted here on their own: day numbers since the
+  // epoch, runs of consecutive numbers, a run before the newest under
+  // APART_PCT % of the busiest day's airtime (every group, every day).
+  const dayTotal = (date) => KEYS.reduce((a, k) => a + days.get(date)[k], 0);
+  const apart = new Set();
+  const byNumber = [...days.keys()].map(date => [Math.round(Date.parse(date + 'T00:00:00Z') / 86400e3), date]).sort((x, y) => x[0] - y[0]);
+  const busiest = byNumber.reduce((m, [, date]) => Math.max(m, dayTotal(date)), 0);
+  if (busiest > 0) {
+    const runs = [];
+    for (const [n, date] of byNumber) {
+      const run = runs[runs.length - 1];
+      if (run && n === run.last + 1) { run.dates.push(date); run.last = n; } else runs.push({ last: n, dates: [date] });
+    }
+    runs.slice(0, -1).forEach(run => {
+      if (run.dates.reduce((a, date) => a + dayTotal(date), 0) * 100 < busiest * APART_PCT) run.dates.forEach(date => apart.add(date));
+    });
+  }
   let nodesBeyond = 0;
   for (const over of nodes.values()) if (over) nodesBeyond++;
   if (short) { totals.adverts += totals.adverts_beyond; totals.adverts_beyond = 0; nodesBeyond = 0; }
@@ -269,7 +294,7 @@ function countGroups(db, opts) {
     dayList = dates.slice(daysLeftOut).map(date => {
       const d0 = Date.parse(date + 'T00:00:00Z');
       const scores = days.get(date);
-      return { date, partial: d0 < start || d0 + 86400e3 > end, scores, total: KEYS.reduce((a, k) => a + scores[k], 0) };
+      return { date, partial: d0 < start || d0 + 86400e3 > end, scores, total: KEYS.reduce((a, k) => a + scores[k], 0), apart: apart.has(date) };
     });
   }
   const part = (r) => ({ packets: r.packets, score: r.score, toaNs: r.packets ? timeOnAirNs(Math.floor((r.bytes + Math.floor(r.packets / 2)) / r.packets), PRESET) : 0 });
@@ -300,10 +325,15 @@ function countGroups(db, opts) {
     costs.scopes.push(Object.assign(k.startsWith('named:') ? { kind: 'named', name: k.slice(6) } : { kind: k }, quart(list)));
   }
   costs.scopes.sort((x, y) => (x.kind + (x.name || '')) < (y.kind + (y.name || '')) ? -1 : 1);
+  const hourScores = Array.from({ length: 24 }, () => [0, 0, 0, 0, 0]);
+  for (const [date, rows] of dayHourScores.entries()) {
+    if (apart.has(date)) continue;
+    rows.forEach((row, h) => row.forEach((v, k) => { hourScores[h][k] += v; }));
+  }
   const hourDays = Array(24).fill(0);
-  for (const k of hoursSeen) hourDays[Number(k.slice(11, 13))]++;
+  for (const k of hoursSeen) if (!apart.has(k.slice(0, 10))) hourDays[Number(k.slice(11, 13))]++;
   const hoursOut = { keys: ['fetch', 'adverts', 'readable', 'unknown', 'rest'], scores: hourScores, days: hourDays };
-  return { totals, totalScore, totalCount, coveredHours, shortWindow, shortSpan, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,
+  return { totals, totalScore, totalCount, coveredHours, shortWindow, shortSpan, apartPct: APART_PCT, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,
     flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1), costs, hours: hoursOut };
 }
 
@@ -357,6 +387,7 @@ function compare(mine, answer) {
     if (!m) return;
     if (d.date !== m.date) { out.push(`day ${i}: server ${d.date}, count ${m.date}`); return; }
     if (d.partial !== m.partial) out.push(`${d.date} partial: server ${d.partial}, count ${m.partial}`);
+    if (d.apart !== m.apart) out.push(`${d.date} apart: server ${d.apart}, count ${m.apart}`);
     if (d.total !== m.total) out.push(`${d.date} total: server ${d.total}, count ${m.total}`);
     g.keys.forEach((k, j) => { if (d.scores[j] !== m.scores[k]) out.push(`${d.date} ${k}: server ${d.scores[j]}, count ${m.scores[k]}`); });
   });
@@ -366,7 +397,7 @@ function compare(mine, answer) {
 // The answer's single figures beside the count's names.
 function fields(g) {
   return [['pairs', g.fetch.pairs], ['oftenPairs', g.fetch.oftenPairs], ['nodes', g.adverts.nodes], ['nodesBeyond', g.adverts.nodesBeyond],
-    ['coveredHours', g.coveredHours], ['shortWindow', g.shortWindow], ['shortSpan', g.shortSpan], ['daysLeftOut', g.daysLeftOut]];
+    ['coveredHours', g.coveredHours], ['shortWindow', g.shortWindow], ['shortSpan', g.shortSpan], ['daysLeftOut', g.daysLeftOut], ['apartPct', g.apartPct]];
 }
 
 function table(mine, answer) {
@@ -383,7 +414,7 @@ function table(mine, answer) {
     lines.push(`| fetch.${k} | ${k === 'senders' || k === 'receivers' ? (g.fetch[k] || []).map(a => a.prefix).join(' ') : JSON.stringify(g.fetch[k])} | ${k === 'senders' || k === 'receivers' ? mine[k].map(a => a.prefix).join(' ') : JSON.stringify(mine[k])} | ${same ? 'yes' : 'NO'} |`);
   }
   const days = g.days || [];
-  const same = days.length === mine.days.length && days.every((d, i) => mine.days[i] && d.date === mine.days[i].date && d.partial === mine.days[i].partial &&
+  const same = days.length === mine.days.length && days.every((d, i) => mine.days[i] && d.date === mine.days[i].date && d.partial === mine.days[i].partial && d.apart === mine.days[i].apart &&
     d.total === mine.days[i].total && g.keys.every((k, j) => d.scores[j] === mine.days[i].scores[k]));
   lines.push(`| day rows | ${days.length} | ${mine.days.length} | ${same ? 'yes' : 'NO'} |`);
   const hoursSame = JSON.stringify(g.hours) === JSON.stringify(mine.hours);

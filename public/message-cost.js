@@ -242,7 +242,7 @@
 
   // "Measured 23–29 December", from the days the answer holds, as the
   // Airtime tab's days chart shows them: without stray days apart from the
-  // rest (AnalyticsAirtimeGroups.daysShown, one rule).
+  // rest (AnalyticsAirtimeGroups.daysShown: the days the server marks apart).
   function periodText(d) {
     var days = root.AnalyticsAirtimeGroups.daysShown(d && d.groups && d.groups.days).days;
     if (!days.length) return 'Measured over the packets the server holds now.';
