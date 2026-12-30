@@ -32,7 +32,8 @@ async function firstKeys(n) {
   return keys.slice(0, n);
 }
 
-// opts.hold: keys whose health answer the test holds; opts.status: key -> status
+// opts.hold: keys whose health answer the test holds; opts.status: key -> status;
+// opts.holdObservers: the /observers roster answer is held until h.releaseObservers()
 async function newPage(browser, vp, theme, favs, opts) {
   opts = opts || {};
   const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, hasTouch: vp.name === 'phone', isMobile: vp.name === 'phone' });
@@ -52,6 +53,10 @@ async function newPage(browser, vp, theme, favs, opts) {
   const ev = new EventEmitter();
   const count = {}; const gates = {};
   for (const k of opts.hold || []) { gates[k] = {}; gates[k].p = new Promise(r => { gates[k].release = r; }); }
+  const obsGate = {}; obsGate.p = new Promise(r => { obsGate.release = r; });
+  if (opts.holdObservers) {
+    await page.route(/\/api\/observers(\?|$)/, async route => { ev.emit('req'); await obsGate.p; return route.continue(); });
+  }
   await page.route(HEALTH, async route => {
     const pk = HEALTH.exec(route.request().url())[1];
     count[pk] = (count[pk] || 0) + 1;
@@ -61,8 +66,9 @@ async function newPage(browser, vp, theme, favs, opts) {
     return route.continue();
   });
   const h = {
-    ctx, page, errors, count,
+    ctx, page, errors, count, holdsObservers: !!opts.holdObservers,
     release: k => gates[k].release(),
+    releaseObservers: () => obsGate.release(),
     // Resolves once cond() holds, re-checked on every request that reaches the route.
     until: cond => new Promise(resolve => {
       const check = () => { if (cond()) { ev.off('req', check); resolve(); } };
@@ -98,7 +104,8 @@ const waitFilled = (h, pk) => h.page.waitForFunction(k => {
   const a = [...document.querySelectorAll('#favDropdown .fav-dd-item[data-key]')].find(x => x.dataset.key === k);
   return a && a.dataset.state && a.dataset.state !== 'checking';
 }, pk);
-const goto = h => h.page.goto(BASE + '/#/packets', { waitUntil: 'networkidle' });
+// A page that holds the roster answer never goes network-idle: wait for load.
+const goto = h => h.page.goto(BASE + '/#/packets', { waitUntil: h.holdsObservers ? 'load' : 'networkidle' });
 
 // WCAG-style contrast of the pending text against what is behind it.
 async function pendingContrast(h, pk) {
@@ -208,11 +215,14 @@ async function reopenCase(browser, vp, theme, keys) {
     assert.strictEqual(h.count[keys[0]], 1, tag + 'still one request');
     assert.deepStrictEqual(await keysInMenu(h), keys, tag + 'new menu complete');
     // Now an answer that arrives while the menu is closed writes nothing.
-    const g = await newPage(browser, vp, theme, keys, { hold: [keys[0]] });
+    // The roster answer is held too: it must not write into a closed menu
+    // either (the live() guard on the roster answer).
+    const g = await newPage(browser, vp, theme, keys, { hold: [keys[0]], holdObservers: true });
     try {
       await goto(g);
       await openMenu(g);
       await g.until(() => g.count[keys[0]] >= 1);
+      await waitFilled(g, keys[1]); await waitFilled(g, keys[2]);
       await closeMenu(g);
       await g.page.evaluate(() => {
         window.__muts = 0;
@@ -222,6 +232,10 @@ async function reopenCase(browser, vp, theme, keys) {
       await g.page.waitForFunction(k => _apiCache.has('/nodes/' + k + '/health'), keys[0]);
       await g.page.evaluate(() => new Promise(r => setTimeout(r, 0)));
       assert.strictEqual(await g.page.evaluate(() => window.__muts), 0, tag + 'an old answer writes nothing into a closed menu');
+      g.releaseObservers();
+      await g.page.waitForFunction(() => _apiCache.has('/observers'));
+      await g.page.evaluate(() => new Promise(r => setTimeout(r, 0)));
+      assert.strictEqual(await g.page.evaluate(() => window.__muts), 0, tag + 'a late roster answer writes nothing into a closed menu');
       await openMenu(g);
       await waitFilled(g, keys[0]);
       assert.strictEqual(g.count[keys[0]], 1, tag + 'reopening uses the answer already in: no second request');

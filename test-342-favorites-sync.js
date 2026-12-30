@@ -966,6 +966,18 @@ async function coldStart(o) {
     assert.match(T.local(1, true), /1 star in this browser only/);
   });
 
+  // #1971: the favourites menu finds a row by its key (the first one), so a
+  // key must never reach it twice. The stored list and getFavorites() both
+  // keep each key once, in the order stored.
+  await check('a key stored twice reaches the favourites menu once', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H, X, H]);
+    assert.deepEqual([...env.ctx.getFavorites()], [H, X]);
+    const env2 = makeCtx();
+    env2.store[FAV] = JSON.stringify([X, H, X, H, X]);
+    assert.deepEqual([...env2.ctx.getFavorites()], [X, H]);
+  });
+
   await check('without favorites.js (a page missing the file) app.js shows no stars and throws nothing', async () => {
     const env = makeCtx({ withoutFavoritesJs: true });
     env.store[FAV] = JSON.stringify([H]);

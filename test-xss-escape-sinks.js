@@ -716,10 +716,65 @@ console.log('\n=== I. Issue #333 sinks ===');
 
 // 1. Favorites dropdown (app.js) — node name in the fav-dd-name span.
 test('#333 favorites dropdown: fav-dd-name span escapes node name', () => {
+  // #1971: runs the real row code (setFavRow, favRowEl, favStar from
+  // public/app.js) on a small DOM stand-in and reads what the page would
+  // get: text set as text stays text, anything set as HTML is raw.
   const src = fs.readFileSync('public/app.js', 'utf8');
-  // #1971: rows are filled in place; the name is set as text, never as HTML.
-  assert.ok(/querySelector\('\.fav-dd-name'\)\.textContent = name;/.test(src), '#333 favorites: the name is set with textContent');
-  assert.ok(!/<span class="fav-dd-name">'\s*\+\s*(?!Monitor)/.test(src.replace(/<span class="fav-dd-name">Monitor/g, '')), '#333 favorites: no HTML concat of the name');
+  const a = src.indexOf('  function setFavRow(');
+  const b = src.indexOf('  function favKnownName(');
+  assert.ok(a > 0 && b > a, '#333 favorites: setFavRow/favRowEl not found');
+  const sa = src.indexOf('function favStarIconHtml(');
+  const sb = src.indexOf('function setFavStarButton(');
+  assert.ok(sa > 0 && sb > sa, '#333 favorites: favStar not found');
+  const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&#39;').replace(/"/g, '&quot;');
+  function mk(tag) {
+    const el = {
+      tag, className: '', dataset: {}, attrs: {}, children: [], _text: null, _html: '', href: '', title: '',
+      set textContent(v) { this._text = String(v); this._html = ''; this.children = []; },
+      get textContent() { return this._text; },
+      set innerHTML(v) { this._html = String(v); this._text = null; },
+      get innerHTML() { return this._html; },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      appendChild(c) { this.children.push(c); return c; },
+      insertAdjacentHTML(_w, h) { this.children.push({ raw: String(h) }); },
+      querySelector(sel) {
+        const cls = sel.replace(/^\./, '');
+        return this.children.find(c => c.className && c.className.split(' ').indexOf(cls) >= 0) || null;
+      }
+    };
+    return el;
+  }
+  // What a browser would hold after parsing: text escaped, HTML as is,
+  // attribute values escaped.
+  function out(el) {
+    if (el.raw != null) return el.raw;
+    let h = '<' + el.tag + ' class="' + esc(el.className) + '" href="' + esc(el.href) + '" title="' + esc(el.title) + '"';
+    Object.keys(el.dataset).forEach(k => { h += ' data-' + k + '="' + esc(el.dataset[k]) + '"'; });
+    Object.keys(el.attrs).forEach(k => { h += ' ' + k + '="' + esc(el.attrs[k]) + '"'; });
+    h += '>';
+    h += el._text != null ? esc(el._text) : el._html;
+    el.children.forEach(c => { h += out(c); });
+    return h + '</' + el.tag + '>';
+  }
+  const ctx = vm.createContext({
+    document: { createElement: mk },
+    isFavorite: () => false,
+    escapeHtml: loadEscapeHtml()
+  });
+  vm.runInContext(src.slice(sa, sb) + '\n' + src.slice(a, b) +
+    '\nthis.favRowEl = favRowEl; this.setFavRow = setFavRow;', ctx);
+
+  // The name, as the answer fills it in.
+  const row = ctx.favRowEl('abcdef0123456789', 'plain');
+  ctx.setFavRow(row, TAG_PAYLOAD + ATTR_PAYLOAD, TAG_PAYLOAD + ATTR_PAYLOAD, 'status-muted', 'checking', 'ph-circle-fill');
+  assertNoXss(out(row), '#333 favorites dropdown name');
+  // The name the row starts with (a known name from the cache).
+  assertNoXss(out(ctx.favRowEl('abcdef0123456789', TAG_PAYLOAD + ATTR_PAYLOAD)), '#333 favorites dropdown first name');
+  // The key can reach the page too (it is a stored string): it must stay inside its attributes.
+  const KEY = '"><img src=x onerror=alert(1)>\' onfocus=alert(1) \'';
+  const krow = out(ctx.favRowEl(KEY, 'plain'));
+  if (/<img\b/i.test(krow)) throw new Error('#333 favorites dropdown key: raw <img survived: ' + krow);
+  if (/'\s*onfocus\s*=/i.test(krow)) throw new Error('#333 favorites dropdown key: raw onfocus survived: ' + krow);
 });
 
 // 2. Geo-filter prune preview (customize-v2.js) — node name in list item.
