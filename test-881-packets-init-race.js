@@ -13,6 +13,12 @@
  * The fix: destroy() bumps initGeneration, and init() returns after each await
  * when its generation is stale.
  *
+ * #1946: the data-action click delegation (pause, Refresh, BYOP) is now
+ * attached before the loads, as the buttons are drawn with the list and the
+ * observers can come much later. With only /observers held, a click works
+ * during the wait, and leaving and re-entering three times leaves one
+ * delegation, so one click is one toggle.
+ *
  * This drives the real packets.js in the same vm sandbox as
  * test-issue-282-pktesc-listener.js, with api() held behind a gate so the
  * destroy() lands mid-init deterministically.
@@ -41,14 +47,18 @@ async function settle() {
 const noop = () => {};
 
 // A sandbox that records every document-level listener and the panel closes.
-function loadPackets() {
+// opts.gated(path) says which api() paths wait for the gate (default: all);
+// the others answer at once (#1946: the list draws while /observers waits).
+function loadPackets(opts) {
+  const gated = (opts && opts.gated) || (() => true);
   const docListeners = [];   // { type, fn }
   const wsListeners = [];    // handlers debouncedOnWS() registered and offWS() did not remove
   let openGate;
   const gate = new Promise((r) => { openGate = r; });
   // api() answers only when the test opens the gate, so a destroy() can land
   // while init() is still awaiting its first fetch -- the race under test.
-  const gatedApi = () => gate.then(() => ({ packets: [], observations: [], messages: [], observers: [], total: 0 }));
+  const shaped = () => ({ packets: [], observations: [], messages: [], observers: [], total: 0 });
+  const gatedApi = (path) => (gated(String(path)) ? gate.then(shaped) : Promise.resolve(shaped()));
   const offWS = (fn) => { const i = wsListeners.indexOf(fn); if (i >= 0) wsListeners.splice(i, 1); };
   const debouncedOnWS = () => { const h = function () {}; wsListeners.push(h); return h; };
   const errors = [];
@@ -72,7 +82,7 @@ function loadPackets() {
       removeChild: noop, remove: noop, replaceChildren: noop,
       setAttribute: (k, v) => { el.dataset[k] = v; }, getAttribute: () => null,
       removeAttribute: noop, hasAttribute: () => false,
-      closest: () => null, focus: noop, blur: noop, scrollIntoView: noop,
+      closest: () => null, contains: () => false, focus: noop, blur: noop, scrollIntoView: noop,
       getBoundingClientRect: () => ({ width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }),
       offsetWidth: 0, offsetHeight: 0, scrollWidth: 0, clientWidth: 0,
     };
@@ -184,6 +194,16 @@ function loadPackets() {
     openGate: () => openGate(),
     errors,
     regionChange: () => regionChange && regionChange(),
+    // #1946: one click on a [data-action] button, through every document
+    // click listener as the DOM would deliver it.
+    clickAction: (action) => {
+      const btn = { dataset: { action } };
+      const target = { closest: (sel) => (sel === '[data-action]' ? btn : null) };
+      for (const l of docListeners.filter((x) => x.type === 'click').slice()) {
+        l.fn({ target, preventDefault: noop, stopPropagation: noop });
+      }
+    },
+    paused: () => el('pktPauseBtn').classList.contains('active'),
     pressEscape: () => {
       for (const l of docListeners.filter((x) => x.type === 'keydown').slice()) {
         l.fn({ key: 'Escape', preventDefault: noop, stopPropagation: noop });
@@ -249,6 +269,64 @@ test('an overtaken init does not block the visit that replaced it', async () => 
   await settle();
   assert.deepStrictEqual(s.errors, [], 'no errors');
   assert.strictEqual(s.wsListeners(), 1, 'exactly the current visit\'s handler, got ' + s.wsListeners());
+});
+
+// #1946: the list (and the pause button) is drawn before /api/observers
+// answers; the button's click delegation must be on by then, not after.
+const observersOnly = { gated: (path) => path.startsWith('/observers') };
+
+test('#1946 the pause button works while init waits for the observers', async () => {
+  const s = loadPackets(observersOnly);
+  s.page.init(s.app, null);
+  await settle();               // the list is in, the observers are not
+  assert.deepStrictEqual(s.errors, [], 'no errors');
+  s.clickAction('pkt-pause');
+  assert.strictEqual(s.paused(), true, 'one click before the observers did not pause');
+  s.clickAction('pkt-pause');
+  assert.strictEqual(s.paused(), false, 'a second click did not resume');
+  s.openGate();
+  await settle();
+  s.clickAction('pkt-pause');
+  assert.strictEqual(s.paused(), true, 'a click after the observers did not pause');
+  s.clickAction('pkt-pause');
+  s.page.destroy();
+});
+
+test('#1946 three leave/re-enter cycles during the observers wait: one click listener, one click = one toggle', async () => {
+  const s = loadPackets(observersOnly);
+  const base = s.clickListeners().length;
+  // One clean visit tells how many document click listeners a page has.
+  const clean = loadPackets({ gated: () => false });
+  const cleanBase = clean.clickListeners().length;
+  clean.page.init(clean.app, null);
+  await settle();
+  const perVisit = clean.clickListeners().length - cleanBase;
+  clean.page.destroy();
+  assert.ok(perVisit >= 1, 'a visit adds no click listener');
+  s.page.init(s.app, null);
+  await settle();
+  for (let i = 0; i < 3; i++) {
+    s.page.destroy();           // left while the observers load
+    assert.strictEqual(s.clickListeners().length, base, 'cycle ' + i + ': a click listener outlived destroy()');
+    s.page.init(s.app, null);   // and back, still waiting
+    await settle();
+    assert.strictEqual(s.clickListeners().length, base + perVisit, 'cycle ' + i + ': click listeners ' + (s.clickListeners().length - base) + ', want ' + perVisit);
+  }
+  s.clickAction('pkt-pause');
+  assert.strictEqual(s.paused(), true, 'one click during the wait is not one toggle');
+  s.clickAction('pkt-pause');
+  assert.strictEqual(s.paused(), false, 'the second click is not one toggle');
+  s.openGate();                 // the four inits run on; three are stale
+  await settle();
+  assert.strictEqual(s.clickListeners().length, base + perVisit, 'after the observers: ' + (s.clickListeners().length - base) + ' click listeners, want ' + perVisit);
+  assert.strictEqual(s.wsListeners(), 1, 'WS handlers ' + s.wsListeners());
+  s.clickAction('pkt-pause');
+  assert.strictEqual(s.paused(), true, 'one click after the observers is not one toggle');
+  s.clickAction('pkt-pause');
+  s.page.destroy();
+  assert.strictEqual(s.clickListeners().length, base, 'destroy() left a click listener');
+  assert.strictEqual(s.wsListeners(), 0, 'destroy() left a WS handler');
+  assert.deepStrictEqual(s.errors, [], 'no errors');
 });
 
 runQueue().then(() => {
