@@ -1241,6 +1241,16 @@
     return tz === 'utc' ? 0 : -new Date().getTimezoneOffset();
   }
 
+  // Whether this device's time zone changes to or from summer time: its
+  // offset on 1 January and 1 July of this year differ. false when the
+  // site shows UTC. Shared as summerTime with the hours (#1977).
+  function defaultSummerTime() {
+    var tz = typeof root.getTimestampTimezone === 'function' ? root.getTimestampTimezone() : 'local';
+    if (tz === 'utc') return false;
+    var y = new Date().getFullYear();
+    return new Date(y, 0, 1).getTimezoneOffset() !== new Date(y, 6, 1).getTimezoneOffset();
+  }
+
   // Whether the server has the feature on, from /api/config/client (roles.js).
   function defaultEnabled() {
     return Promise.resolve(root.MeshConfigReady).catch(function () {}).then(function () { return root.MC_AUTOMATIC_SENDERS === true; });
@@ -1561,7 +1571,7 @@
     periodText: periodText, secText: secText, pctText: pctText, airtimeText: airtimeText, askersText: askersText, shareDays: shareDays,
     senderAirtime: senderAirtime, airtimeLabel: airtimeLabel,
     answersText: answersText, answerSummary: answerSummary, startText: startText, channelShareText: channelShareText, channelPicks: channelPicks,
-    hourProfile: hourProfile, offsetMinutes: defaultOffset, channelText: channelText, routeText: routeText, hopModel: hopModel, stateText: stateText,
+    hourProfile: hourProfile, offsetMinutes: defaultOffset, summerTime: defaultSummerTime, channelText: channelText, routeText: routeText, hopModel: hopModel, stateText: stateText,
     senderList: senderList, ruleText: ruleText, replyRuleText: replyRuleText, buildModel: buildModel, errorText: errorText,
     wardrivingHref: wardrivingHref,
     render: render,

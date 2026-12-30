@@ -13,8 +13,16 @@
  *   3. the chart: 24 columns stacked by group in the days chart's colours,
  *      after the days, a table for screen readers; none for a short window
  *      or an answer without hours;
- *   4. one implementation: the module uses the Bots tab's hourProfile and
- *      offset, and reads no clock offset of its own.
+ *   4. one implementation: the module uses the Bots tab's hourProfile,
+ *      offset and summer time, and reads no clock offset of its own;
+ *   5. (#1992 review F3) which part follows the time of day and which runs
+ *      day and night, from each part's busiest and quietest six hours in a
+ *      row; nothing when an hour has fewer than three days of data; parts
+ *      under 5 % of the airtime not named; the same words for screen
+ *      readers;
+ *   6. (F6) the summer-time sentence only where the zone has summer time;
+ *      (F8) the chart says what its height is, and the axis ends at no
+ *      "24".
  *
  * Usage: node test-1977-airtime-hours.js
  */
@@ -119,7 +127,7 @@ test('hoursModel: an hour with no day of data is empty; keys in any order', () =
 
 // ---- 2. the reader's offset ----
 test('offset: shifted by whole hours, the label names the offset, summer time said', () => {
-  const plus = AG.hoursModel(answer().groups, 60);
+  const plus = AG.hoursModel(answer().groups, 60, true);
   eq(plus.label, 'UTC+1');
   eq(plus.columns[4].values.map(v => v / MIN), [12, 30, 0, 0, 2], 'UTC 03:00 is 04:00 at UTC+1');
   eq(plus.columns[0].values, AG.hoursModel(answer().groups, 0).columns[23].values);
@@ -141,7 +149,7 @@ test('offset: not whole hours (UTC+5:30, UTC−3:30, UTC+5:45) stays in UTC and 
 
 // ---- 3. the chart ----
 test('draw: 24 stacked columns after the days, a legend, the zone, and a table for screen readers', () => {
-  const body = drawn(answer(), { offsetMin: 60 });
+  const body = drawn(answer(), { offsetMin: 60, summerTime: true });
   const b = blocks(body);
   eq(b.slice(b.indexOf('Share of airtime per day'), b.indexOf('Share of airtime per day') + 3), ['Share of airtime per day', 'Airtime per hour of the day (UTC+1)', 'What you can do']);
   const box = body.find('air-g-hours')[0];
@@ -154,7 +162,7 @@ test('draw: 24 stacked columns after the days, a legend, the zone, and a table f
   eq(stack.children.map(s => s.className.split(' ')[1]), ['air-g-fetch-often', 'air-g-adverts-beyond', 'air-g-rest']);
   eq(cols[0].find('air-g-hour-stack')[0].style.height, '15.9%');
   eq(box.find('air-g-hour-chart')[0].getAttribute('aria-hidden'), 'true');
-  eq(box.find('air-g-hour-zone')[0].textContent, AG.hoursModel(answer().groups, 60).zone);
+  eq(box.find('air-g-hour-zone')[0].textContent, AG.hoursModel(answer().groups, 60, true).zone);
   const table = box.find('air-g-sr')[0].all().find(n => n.tagName === 'TABLE');
   const rows = table.all().filter(n => n.tagName === 'TR');
   eq(rows.length, 25);
@@ -185,6 +193,128 @@ test('one rule: the Bots tab\'s hourProfile and offset; no clock offset read her
   AG.draw(body, answer(), { ui: AA.ui, span: '', requestsLink: true, now: NOW });
   assert.ok(body.find('air-g-hours')[0].textContent.includes('Airtime per hour of the day (UTC)'));
   delete ctx.getTimestampTimezone;
+});
+
+// ---- 5. which part follows the time of day (#1992 review F3) ----
+// Seven days in every hour. Fetching 6 min an hour all day; adverts 3 min,
+// a little more at night; readable channels 4 min from UTC 12:00 to 17:59
+// and 0.5 min otherwise; cannot be told 0.1 min (under 5 %); the rest 2 min
+// an hour, 3.3 min from 08:00 to 13:59 (1.65 times: neither).
+function steadyHours(over) {
+  const scores = [], days = [];
+  for (let h = 0; h < 24; h++) {
+    const readable = h >= 12 && h < 18 ? 4 : 0.5;
+    const adverts = h < 6 ? 3.6 : 3;
+    const rest = h >= 8 && h < 14 ? 3.3 : 2;
+    scores.push([6, adverts, readable, 0.1, rest].map(m => m * 7 * MIN));
+    days.push(7);
+  }
+  return Object.assign({ keys: ['fetch', 'adverts', 'readable', 'unknown', 'rest'], scores, days }, over || {});
+}
+
+test('pattern: the part that follows the time of day and the parts that run day and night', () => {
+  const x = AG.hoursModel(answer({ hours: steadyHours() }).groups, 0);
+  eq(x.pattern, 'Readable channel messages follow the time of day: their busiest six hours in a row (12:00 to 18:00) use 8.0 times the airtime of their quietest six. ' +
+    'Fetching data and adverts that spread run day and night: in each, the busiest six hours in a row use at most 1.2 times the airtime of the quietest six.');
+  const by = Object.fromEntries(x.patternParts.map(p => [p.key, p]));
+  eq([by.readable.kind, by.fetch.kind, by.adverts.kind, by.unknown.kind, by.rest.kind], ['day', 'flat', 'flat', null, null]);
+  assert.ok(by.unknown.share < 0.05, 'under 5 %: not named');
+  eq(Math.round(by.rest.ratio * 100) / 100, 1.65, 'the rest: 19.8 / 12 min');
+  // The limits are inclusive: the rest at exactly 1.5 times runs day and
+  // night, readable channels at exactly 2 times follow the day.
+  const h = steadyHours();
+  for (let u = 8; u < 14; u++) h.scores[u][4] = 3 * 7 * MIN;
+  for (let u = 0; u < 24; u++) h.scores[u][2] = (u >= 12 && u < 18 ? 2 : 1) * 7 * MIN;
+  const kinds = Object.fromEntries(AG.hoursModel(answer({ hours: h }).groups, 0).patternParts.map(p => [p.key, p.kind]));
+  eq([kinds.rest, kinds.readable], ['flat', 'day']);
+});
+
+test('pattern: the hours follow the reader\'s offset; around midnight; two parts; nothing quiet', () => {
+  eq(/\(13:00 to 19:00\)/.test(AG.hoursModel(answer({ hours: steadyHours() }).groups, 60).pattern), true, 'UTC+1');
+  eq(/\(07:00 to 13:00\)/.test(AG.hoursModel(answer({ hours: steadyHours() }).groups, -300).pattern), true, 'UTC−5');
+  // Busy from 21:00 to 02:59, around midnight; fetching then follows the
+  // day too, with nothing in its quietest six hours.
+  const h = steadyHours();
+  for (let u = 0; u < 24; u++) {
+    h.scores[u][2] = (u >= 21 || u < 3 ? 4 : 0.5) * 7 * MIN;
+    h.scores[u][0] = (u >= 9 && u < 21 ? 6 : 0) * 7 * MIN;
+  }
+  const x = AG.hoursModel(answer({ hours: h }).groups, 0);
+  eq(x.pattern, 'Fetching data and readable channel messages follow the time of day: in each, the busiest six hours in a row use at least 8.0 times the airtime of the quietest six. ' +
+    'Adverts that spread run day and night: their busiest six hours in a row use only 1.2 times the airtime of their quietest six.');
+  const one = steadyHours();
+  for (let u = 0; u < 24; u++) one.scores[u][2] = (u >= 21 || u < 3 ? 4 : 0) * 7 * MIN;
+  assert.ok(/\(21:00 to 03:00\) use over 10 times/.test(AG.hoursModel(answer({ hours: one }).groups, 0).pattern), AG.hoursModel(answer({ hours: one }).groups, 0).pattern);
+});
+
+test('pattern: nothing said when the data is thin (an hour with under three days) or nothing is named', () => {
+  const h = steadyHours();
+  h.days[4] = 2;
+  eq(AG.hoursModel(answer({ hours: h }).groups, 0).pattern, '', 'two days in one hour');
+  eq(AG.hoursModel(answer().groups, 0).pattern, '', 'the first answer: one and two days');
+  // Every part between 1.5 and 2: nothing to say.
+  const mid = steadyHours();
+  for (let u = 0; u < 24; u++) mid.scores[u] = [1, 1, 1, 1, 1].map(v => v * (u < 6 ? 1.8 : 1) * 7 * MIN);
+  eq(AG.hoursModel(answer({ hours: mid }).groups, 0).pattern, '');
+  const none = steadyHours({ scores: Array.from({ length: 24 }, () => [0, 0, 0, 0, 0]) });
+  eq(AG.hoursModel(answer({ hours: none }).groups, 0).pattern, '');
+});
+
+test('draw: the pattern sentence is on the page for everyone, and absent when thin', () => {
+  const body = drawn(answer({ hours: steadyHours() }));
+  const box = body.find('air-g-hours')[0];
+  const p = box.find('air-g-hour-pattern');
+  eq(p.length, 1);
+  eq(p[0].textContent, AG.hoursModel(answer({ hours: steadyHours() }).groups, 0).pattern);
+  eq(p[0].getAttribute('aria-hidden'), null, 'screen readers read it');
+  let n = p[0];
+  while (n && n !== box) { assert.ok(n.getAttribute('aria-hidden') !== 'true', 'not inside a hidden box'); n = n.parentNode; }
+  eq(drawn(answer()).find('air-g-hours')[0].find('air-g-hour-pattern').length, 0);
+});
+
+// ---- 6. summer time, the scale and the axis ----
+test('summer time: said only where the zone has it (F6)', () => {
+  const g = answer().groups;
+  eq(AG.hoursModel(g, 540, false).zone, 'The hours are shifted to UTC+9, the offset of this device today.');
+  eq(AG.hoursModel(g, 540).zone, 'The hours are shifted to UTC+9, the offset of this device today.', 'unknown: not said');
+  assert.ok(/summer time/.test(AG.hoursModel(g, 60, true).zone));
+  eq(AG.hoursModel(g, 0, true).zone, 'The hours are in UTC.');
+  eq(drawn(answer(), { offsetMin: 540, summerTime: false }).find('air-g-hour-zone')[0].textContent, 'The hours are shifted to UTC+9, the offset of this device today.');
+  // The Bots tab's summerTime: 1 January against 1 July, from the clock.
+  const RealDate = ctx.Date;
+  const fake = (jan, jul) => class extends RealDate { getTimezoneOffset() { return this.getMonth() === 0 ? jan : this.getMonth() === 6 ? jul : RealDate.prototype.getTimezoneOffset.call(this); } };
+  try {
+    ctx.Date = fake(-60, -120);
+    vm.runInContext('Date = window.Date', ctx);
+    eq(AS.summerTime(), true, 'Europe: UTC+1 and UTC+2');
+    ctx.Date = fake(-540, -540);
+    vm.runInContext('Date = window.Date', ctx);
+    eq(AS.summerTime(), false, 'UTC+9 all year');
+    ctx.Date = fake(-60, -120);
+    vm.runInContext('Date = window.Date', ctx);
+    ctx.getTimestampTimezone = () => 'utc';
+    eq(AS.summerTime(), false, 'the site shows UTC');
+    delete ctx.getTimestampTimezone;
+    const body = doc.createElement('div');
+    doc.body.appendChild(body);
+    AG.draw(body, answer(), { ui: AA.ui, span: '', requestsLink: true, now: NOW, offsetMin: 60 });
+    assert.ok(/summer time/.test(body.find('air-g-hour-zone')[0].textContent), 'draw asks the Bots tab');
+  } finally {
+    ctx.Date = RealDate;
+    vm.runInContext('Date = window.Date', ctx);
+  }
+});
+
+test('the chart says what its height is, and the axis has no "24" (F8)', () => {
+  const box = drawn(answer()).find('air-g-hours')[0];
+  const scale = box.find('air-g-hour-scale')[0];
+  eq(scale.textContent, 'Column height: the airtime in that hour on a day with data; the tallest column is 44 min.');
+  eq(scale.getAttribute('aria-hidden'), 'true');
+  const axis = box.find('air-g-hour-axis')[0].children.map(c => c.textContent);
+  eq(axis.length, 24, 'one cell per column');
+  eq(axis.filter(Boolean), ['00', '06', '12', '18']);
+  eq([axis[0], axis[6], axis[12], axis[18]], ['00', '06', '12', '18'], 'under their columns');
+  eq(AG.hoursModel(answer({ hours: steadyHours({ scores: Array.from({ length: 24 }, () => [0, 0, 0, 0, 0]) }) }).groups, 0).scale, '');
 });
 
 (async () => {

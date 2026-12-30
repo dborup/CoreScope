@@ -271,12 +271,77 @@
     return Math.round(m).toLocaleString('en-US') + ' min';
   }
 
+  // #1977 review F3: which part follows the time of day and which runs day
+  // and night, from each part's busiest and quietest six hours in a row
+  // (around midnight too). Limits: every hour needs PATTERN_MIN_DAYS days
+  // with data, else nothing is said; a part with under PATTERN_MIN_SHARE of
+  // the hours' airtime is not named; a part follows the time of day when
+  // its busiest six hours use at least PATTERN_DAY times the airtime of its
+  // quietest six, and runs day and night at PATTERN_FLAT times or less.
+  var PATTERN_MIN_DAYS = 3;
+  var PATTERN_MIN_SHARE = 0.05;
+  var PATTERN_DAY = 2;
+  var PATTERN_FLAT = 1.5;
+  var PATTERN_NAMES = { fetch: 'fetching data', adverts: 'adverts that spread', readable: 'readable channel messages',
+    unknown: 'packets whose kind cannot be told', rest: 'paths, wardriving and the rest' };
+
+  function listText(names) {
+    if (names.length < 2) return names.join('');
+    return names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+  }
+  function timesText(r) { return r >= 10 ? 'over 10 times' : (Math.round(r * 10) / 10).toFixed(1) + ' times'; }
+  function capital(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
+
+  // columns: hoursModel's 24 columns (hour, values in HOUR_PARTS order);
+  // days: the answer's days per UTC hour. Returns the sentences ('' when the
+  // data is too thin or no part is named) and, per part, what was found.
+  function hourPattern(columns, days) {
+    var thin = days.length !== 24 || days.some(function (d) { return !(num(d) >= PATTERN_MIN_DAYS); });
+    var all = sum(columns.map(function (c) { return c.total; }));
+    var parts = HOUR_PARTS.map(function (p, i) {
+      var v = columns.map(function (c) { return c.values[i]; });
+      var windows = [];
+      for (var s = 0; s < 24; s++) {
+        var w = 0;
+        for (var k = 0; k < 6; k++) w += v[(s + k) % 24];
+        windows.push(w);
+      }
+      var busy = Math.max.apply(null, windows), quiet = Math.min.apply(null, windows);
+      var from = windows.indexOf(busy);
+      var ratio = busy > 0 ? (quiet > 0 ? busy / quiet : Infinity) : 0;
+      var share = all > 0 ? sum(v) / all : 0;
+      var kind = share < PATTERN_MIN_SHARE ? null : ratio >= PATTERN_DAY ? 'day' : ratio <= PATTERN_FLAT ? 'flat' : null;
+      return { key: p.key, ratio: ratio, share: share, kind: kind, from: columns[from].hour, to: columns[(from + 6) % 24].hour };
+    });
+    if (thin || !(all > 0)) return { text: '', parts: parts, thin: thin };
+    var day = parts.filter(function (p) { return p.kind === 'day'; });
+    var flat = parts.filter(function (p) { return p.kind === 'flat'; });
+    var out = [];
+    var names = function (ps) { return capital(listText(ps.map(function (p) { return PATTERN_NAMES[p.key]; }))); };
+    if (day.length === 1) {
+      out.push(names(day) + ' follow the time of day: their busiest six hours in a row (' + day[0].from + ':00 to ' + day[0].to + ':00) use ' +
+        timesText(day[0].ratio) + ' the airtime of their quietest six.');
+    } else if (day.length > 1) {
+      out.push(names(day) + ' follow the time of day: in each, the busiest six hours in a row use at least ' +
+        timesText(Math.min.apply(null, day.map(function (p) { return p.ratio; }))) + ' the airtime of the quietest six.');
+    }
+    if (flat.length === 1) {
+      out.push(names(flat) + ' run day and night: their busiest six hours in a row use only ' + timesText(flat[0].ratio) + ' the airtime of their quietest six.');
+    } else if (flat.length > 1) {
+      out.push(names(flat) + ' run day and night: in each, the busiest six hours in a row use at most ' +
+        timesText(Math.max.apply(null, flat.map(function (p) { return p.ratio; }))) + ' the airtime of the quietest six.');
+    }
+    return { text: out.join(' '), parts: parts, thin: false };
+  }
+
   // #1977: the airtime per hour of the day, from the answer's 24 UTC hours,
   // each group's sum over the days that hold a packet in that hour, shifted
   // by the Bots tab's hourProfile (one rule): to the offset of today when
   // the site shows local times and it is whole hours, else UTC. offsetMin
-  // is minutes east of UTC (negative west). null without hours.
-  function hoursModel(g, offsetMin) {
+  // is minutes east of UTC (negative west); summerTime: this device's zone
+  // changes to or from summer time (the Bots tab's summerTime). null
+  // without hours.
+  function hoursModel(g, offsetMin, summerTime) {
     var hs = g && g.hours;
     if (!hs || !Array.isArray(hs.scores) || hs.scores.length !== 24 || !Array.isArray(hs.days)) return null;
     var keys = Array.isArray(hs.keys) ? hs.keys : [];
@@ -307,7 +372,9 @@
       ? (off && off % 60 !== 0
         ? 'The hours are in UTC: this device is not a whole number of hours from UTC, and the server counts whole UTC hours.'
         : 'The hours are in UTC.')
-      : 'The hours are shifted to ' + label + ', the offset of this device today. Days before a change to or from summer time had another offset, so their hours are one off.';
+      : 'The hours are shifted to ' + label + ', the offset of this device today.' +
+        (summerTime === true ? ' Days before a change to or from summer time had another offset, so their hours are one off.' : '');
+    var pattern = hourPattern(columns, hs.days);
     return {
       label: label,
       parts: HOUR_PARTS,
@@ -315,13 +382,16 @@
       max: max,
       text: max > 0 ? 'The busiest hour is ' + busiest.hour + ':00, with about ' + busiest.text + ' of airtime on a day with data, added up over the repeaters.' : 'No airtime in this time window.',
       zone: zone,
+      pattern: pattern.text,
+      patternParts: pattern.parts,
+      scale: max > 0 ? 'Column height: the airtime in that hour on a day with data; the tallest column is ' + busiest.text + '.' : '',
     };
   }
 
   // Pure: the section from a relay-airtime-share answer. now (ms, default
-  // Date.now()) tells which day is today. offsetMin: the hours' offset
-  // (hoursModel).
-  function model(d, now, offsetMin) {
+  // Date.now()) tells which day is today. offsetMin and summerTime: the
+  // hours' offset and whether the zone has summer time (hoursModel).
+  function model(d, now, offsetMin, summerTime) {
     d = d || {};
     var g = d.groups;
     var t = totalsOf(g);
@@ -380,7 +450,7 @@
       parts: parts,
       columns: columnsOf(parts),
       days: short ? [] : daysModel(g, parts, columnsOf(parts), today),
-      hours: short ? null : hoursModel(g, offsetMin),
+      hours: short ? null : hoursModel(g, offsetMin, summerTime),
       coveredHours: coveredHours,
       askPerDay: num(f.perDay) || 48,
       advertsPerDay: advertsPerDay,
@@ -452,6 +522,13 @@
     var box = h('div', 'air-g-hours');
     box.appendChild(h('h5', 'air-an-h5', 'Airtime per hour of the day (' + x.label + ')'));
     box.appendChild(h('p', 'air-g-text', x.text));
+    // Read by screen readers too: the chart itself is hidden from them.
+    if (x.pattern) box.appendChild(h('p', 'air-g-text air-g-hour-pattern', x.pattern));
+    if (x.scale) {
+      var scale = h('p', 'air-an-note air-g-hour-scale', x.scale);
+      scale.setAttribute('aria-hidden', 'true'); // the table below gives every figure
+      box.appendChild(scale);
+    }
     var chart = h('div', 'air-g-hour-chart');
     chart.setAttribute('aria-hidden', 'true');
     x.columns.forEach(function (col) {
@@ -472,7 +549,9 @@
     box.appendChild(chart);
     var axis = h('div', 'air-g-hour-axis');
     axis.setAttribute('aria-hidden', 'true');
-    ['00', '06', '12', '18', '24'].forEach(function (t) { axis.appendChild(h('span', null, t)); });
+    // One cell per column, a label under the hours 00, 06, 12 and 18: the
+    // last column is 23:00, so no "24".
+    x.columns.forEach(function (col, i) { axis.appendChild(h('span', null, i % 6 === 0 ? col.hour : '')); });
     box.appendChild(axis);
     var legend = h('p', 'air-g-legend');
     legend.setAttribute('aria-hidden', 'true');
@@ -548,7 +627,8 @@
     var ui = opts.ui, h = ui.h;
     var AS = root.AnalyticsAutomaticSenders;
     var off = typeof opts.offsetMin === 'number' ? opts.offsetMin : AS && AS.offsetMinutes ? AS.offsetMinutes() : 0;
-    var m = model(d, opts.now, off);
+    var summer = typeof opts.summerTime === 'boolean' ? opts.summerTime : !!(AS && AS.summerTime && AS.summerTime());
+    var m = model(d, opts.now, off, summer);
     if (m.state === 'off') return false;
     var span = h('p', 'air-an-span', (opts.span || '') + ' Days are UTC days.');
     if (m.state === 'empty' || m.state === 'norelay') {
@@ -624,6 +704,6 @@
   root.AnalyticsAirtimeGroups = {
     KEYS: KEYS,
     largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, hoursWithData: hoursWithData,
-    tabHref: tabHref, model: model, hoursModel: hoursModel, draw: draw, words: words, daysShown: daysShown,
+    tabHref: tabHref, model: model, hoursModel: hoursModel, hourPattern: hourPattern, draw: draw, words: words, daysShown: daysShown,
   };
 })(typeof window !== 'undefined' ? window : this);
