@@ -850,6 +850,8 @@ test('#1964 render: one channel reads as today; four name two and "+2 more", whi
   eq(more.tagName.toLowerCase(), 'button');
   eq(more.textContent, '+2 more');
   eq(more.getAttribute('aria-expanded'), 'false');
+  const three = await renderReply(multi(FOUR.slice(0, 3)));
+  assert.match(rowByKey(three.el, 'n|HarbourBot').byClass('as-more-channels')[0].getAttribute('aria-label'), /^\+1 more channel: Show details of /);
   eq(st.el.byClass('as-detail').length, 0, 'closed');
   more.click();
   const det = st.el.byClass('as-detail')[0];
