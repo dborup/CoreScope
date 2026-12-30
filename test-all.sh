@@ -386,6 +386,7 @@ run test-naive-banner-tone.js
 run test-issue-1473-reserved-prefixes.js
 run test-issue-1473-prefix-generator.js
 run test-issue-1789-prefix-place.js
+run test-issue-1959-first-byte.js
 run test-issue-1770-mobile-row-clamp.js
 run test-issue-1849-trace-hashbytes.js
 run test-issue-608-observation-route.js
