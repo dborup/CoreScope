@@ -1267,3 +1267,28 @@ func TestAirtimeGroups1966_HiddenNameAfterSnapshot(t *testing.T) {
 		agGroupsAddUp(t, g)
 	})
 }
+
+// A node's count of spreading adverts in a day does not wrap (#1975 review
+// T1): 70,000 in one day, past 65,535, are the first two within and every
+// later one beyond.
+func TestAirtimeGroups1966_AdvertCountPast65535(t *testing.T) {
+	const n = 70000
+	b := newAgBuilder()
+	key := agKey(0x45, 11)
+	for i := 0; i < n; i++ { // spread over all 24 hours of day 0
+		b.add(agDay0.Add(time.Duration(i)*24*time.Hour/n), PayloadADVERT, RouteFlood, agAdvert(key), 1)
+	}
+	s := b.store(nil)
+	g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(24 * time.Hour).Format(time.RFC3339)})
+	one := agScore(s, s.packets[0])
+	if g.State != "ok" || g.Adverts.Nodes != 1 || g.Adverts.NodesBeyond != 1 {
+		t.Fatalf("state %s adverts %+v, want ok and one node beyond", g.State, g.Adverts)
+	}
+	if got, want := agTotal(t, g, "adverts"), 2*one; got != want {
+		t.Errorf("adverts %d, want the first two's %d", got, want)
+	}
+	if got, want := agTotal(t, g, "adverts_beyond"), int64(n-2)*one; got != want {
+		t.Errorf("adverts_beyond %d, want %d (%d adverts)", got, want, n-2)
+	}
+	agGroupsAddUp(t, g)
+}

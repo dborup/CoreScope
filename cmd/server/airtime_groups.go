@@ -71,10 +71,10 @@ import (
 // Memory, bounded: a 256 KiB array (pair to number), per pair 14 bytes
 // (pair, REQs, airtime) plus 8 bytes for each of the newest
 // airtimeGroupsMaxDays days that hold packets (older days need only the
-// totals); per node about 17 bytes plus 2 bytes per day with packets. With
+// totals); per node about 17 bytes plus 4 bytes per day with packets. With
 // 65,536 pairs, 2,000 nodes and 90 days that is at most 0.3 MB + 0.9 MB +
 // 31 x 0.5 MB = 17 MB for the pairs (every byte pair fetching on every day,
-// which no mesh does) and 2,000 x 90 x 2 B = 0.36 MB for the nodes; the
+// which no mesh does) and 2,000 x 90 x 4 B = 0.72 MB for the nodes; the
 // week of BenchmarkRelayAirtimeShareGroups7d1966 (311 pairs, 1,600 nodes)
 // adds about 0.5 MB to a pass, the 256 KiB array included. A day's slice is
 // made on its first use and grows by doubling to the highest running number
@@ -446,10 +446,10 @@ type airtimeGroupsPass struct {
 
 	// Nodes that sent spreading adverts: a running number per node.
 	nodeNum   map[uint64]int32
-	nodeOf    []uint64   // number → node
-	nodeOver  []bool     // number → beyond advertsPerDay on some day
-	dayNodes  [][]uint16 // day → number → spreading adverts that day
-	noDayNode []uint16   // the same for packets whose first_seen has no date
+	nodeOf    []uint64  // number → node
+	nodeOver  []bool    // number → beyond advertsPerDay on some day
+	dayNodes  [][]int32 // day → number → spreading adverts that day
+	noDayNode []int32   // the same for packets whose first_seen has no date
 	// With a predicate only: day → number → airtime counted beyond, so a
 	// node hidden later in the pass can be moved back (unBeyond).
 	dayBeyond   [][]int64
@@ -579,22 +579,12 @@ func agHour(firstSeen string) (uint, bool) {
 	return uint(hi*10 + lo), true
 }
 
-// growInt64 returns s long enough to index n, grown by doubling.
-func growInt64(s []int64, n int) []int64 {
+// grow returns s long enough to index n, grown by doubling.
+func grow[T int32 | int64](s []T, n int) []T {
 	if n < len(s) {
 		return s
 	}
-	t := make([]int64, max(2*len(s), n+1, 16))
-	copy(t, s)
-	return t
-}
-
-// growUint16 is growInt64 for counts.
-func growUint16(s []uint16, n int) []uint16 {
-	if n < len(s) {
-		return s
-	}
-	t := make([]uint16, max(2*len(s), n+1, 16))
+	t := make([]T, max(2*len(s), n+1, 16))
 	copy(t, s)
 	return t
 }
@@ -687,12 +677,12 @@ func (p *airtimeGroupsPass) hideSender(tx *StoreTx) {
 // counted, so only that pass records them.
 func (p *airtimeGroupsPass) noteBeyond(num int32, day int32, score int64) {
 	if day >= 0 {
-		sums := growInt64(p.dayBeyond[day], int(num))
+		sums := grow(p.dayBeyond[day], int(num))
 		sums[num] += score
 		p.dayBeyond[day] = sums
 		return
 	}
-	p.noDayBeyond = growInt64(p.noDayBeyond, int(num))
+	p.noDayBeyond = grow(p.noDayBeyond, int(num))
 	p.noDayBeyond[num] += score
 }
 
@@ -732,7 +722,7 @@ func (p *airtimeGroupsPass) addPair(pair uint16, req bool, day int32, score int6
 	}
 	p.pairSum[num] += score
 	if day >= 0 && p.kept[day] {
-		sums := growInt64(p.dayPairs[day], int(num))
+		sums := grow(p.dayPairs[day], int(num))
 		sums[num] += score
 		p.dayPairs[day] = sums
 	}
@@ -759,19 +749,16 @@ func (p *airtimeGroupsPass) beyond(tx *StoreTx, day int32) (num int32, over bool
 		p.nodeOf = append(p.nodeOf, node)
 		p.nodeOver = append(p.nodeOver, false)
 	}
-	var counts []uint16
+	var counts []int32
 	if day >= 0 {
-		counts = growUint16(p.dayNodes[day], int(num))
+		counts = grow(p.dayNodes[day], int(num))
 		p.dayNodes[day] = counts
 	} else {
-		counts = growUint16(p.noDayNode, int(num))
+		counts = grow(p.noDayNode, int(num))
 		p.noDayNode = counts
 	}
-	n := int(counts[num]) + 1
-	if counts[num] < 1<<16-1 { // advertsPerDay is at most 1440
-		counts[num]++
-	}
-	over = n > p.cfg.advertsPerDay
+	counts[num]++ // a count of stored packets: int32 does not wrap (#1975 T1)
+	over = int(counts[num]) > p.cfg.advertsPerDay
 	if over {
 		p.nodeOver[num] = true
 	}
