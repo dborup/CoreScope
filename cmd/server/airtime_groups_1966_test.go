@@ -148,7 +148,7 @@ func TestAirtimeGroups1966_KeysAndSumEqualTotal(t *testing.T) {
 	}
 	s := b.store(nil)
 	g := agGroups(t, s, w)
-	want := []string{"fetch_often", "fetch", "adverts_beyond", "adverts", "readable", "unknown", "paths", "other"}
+	want := []string{"fetch_often", "fetch", "adverts_beyond", "adverts", "readable", "wardriving", "unknown", "paths", "other"}
 	if strings.Join(g.Keys, ",") != strings.Join(want, ",") {
 		t.Fatalf("keys %v, want %v", g.Keys, want)
 	}
@@ -207,7 +207,7 @@ func TestAirtimeGroups1966_EveryPayloadTypeOneGroup(t *testing.T) {
 		{"ADVERT zero-hop", PayloadADVERT, RouteDirect, 0, "", "other"},
 		{"ADVERT legacy", PayloadADVERT, 7, 0, "", "other"},
 		{"GRP_TXT readable", PayloadGRP_TXT, RouteFlood, 0, readable, "readable"},
-		{"GRP_TXT wardriving", PayloadGRP_TXT, RouteFlood, 0, wardriving, "other"},
+		{"GRP_TXT wardriving", PayloadGRP_TXT, RouteFlood, 0, wardriving, "wardriving"},
 		{"GRP_TXT not decrypted", PayloadGRP_TXT, RouteFlood, 0, failed, "unknown"},
 		{"GRP_TXT decrypted without a channel", PayloadGRP_TXT, RouteFlood, 0, noChannel, "unknown"},
 		{"GRP_TXT no decode", PayloadGRP_TXT, RouteFlood, 0, "", "unknown"},
@@ -963,5 +963,71 @@ func TestAirtimeGroups1966_DayListNewest31(t *testing.T) {
 	}
 	if listed >= g.TotalScore {
 		t.Errorf("the left-out days' airtime is still in the totals: listed %d, total %d", listed, g.TotalScore)
+	}
+}
+
+// #wardriving messages have a group of their own (the owner's addition to
+// the #1975 fix round): in the totals and the day rows, out of readable and
+// other, and the groups still add up to total_score. Rows the fast path
+// decides and legacy rows the full decode decides land alike.
+func TestAirtimeGroups1966_WardrivingOwnGroup(t *testing.T) {
+	b := newAgBuilder()
+	w := twoDays(b)
+	fast := `{"type":"CHAN","channelHash":129,"channelHashHex":"81","decryptionStatus":"decrypted","channel":"#wardriving","text":"MM:abc"}`
+	legacy := fmt.Sprintf(`{"type":"CHAN","channelHash":%d,"channel":"#wardriving","text":"MM:def"}`, hashtagChannelHash("#wardriving"))
+	readable := `{"type":"CHAN","channelHash":17,"channelHashHex":"11","decryptionStatus":"decrypted","channel":"#test","text":"hi"}`
+	var wd, rd []*StoreTx
+	for i, doc := range []string{fast, legacy, fast} {
+		tx := b.add(agDay0.Add(time.Duration(i*20+1)*time.Hour), PayloadGRP_TXT, RouteFlood, agReq(0x81, 1), 2+i)
+		tx.DecodedJSON = doc
+		wd = append(wd, tx)
+	}
+	tx := b.add(agDay0.Add(2*time.Hour), PayloadGRP_TXT, RouteFlood, agReq(0x11, 1), 3)
+	tx.DecodedJSON = readable
+	rd = append(rd, tx)
+	s := b.store(nil)
+	if grpTxtGroupDecoded(legacy) != agWardriving {
+		t.Fatalf("setup: the legacy row is not #wardriving to the full decode")
+	}
+	if _, ok := grpTxtGroupFast(legacy); ok {
+		t.Fatalf("setup: the fast path decides the legacy row")
+	}
+	g := agGroups(t, s, w)
+	var want, wantRead, wantDay0, wantDay1 int64
+	for _, tx := range wd {
+		want += agScore(s, tx)
+		if tx.FirstSeen[:10] == "2026-12-23" {
+			wantDay0 += agScore(s, tx)
+		} else {
+			wantDay1 += agScore(s, tx)
+		}
+	}
+	for _, tx := range rd {
+		wantRead += agScore(s, tx)
+	}
+	if got := agTotal(t, g, "wardriving"); got != want || want == 0 {
+		t.Errorf("wardriving %d, want %d", got, want)
+	}
+	if got := agTotal(t, g, "readable"); got != wantRead {
+		t.Errorf("readable %d, want %d (no #wardriving in it)", got, wantRead)
+	}
+	if got := agTotal(t, g, "other"); got != 0 {
+		t.Errorf("other %d, want 0 (no #wardriving in it)", got)
+	}
+	var sum int64
+	for _, v := range g.Totals {
+		sum += v
+	}
+	if sum != g.TotalScore {
+		t.Errorf("groups add up to %d, total_score %d", sum, g.TotalScore)
+	}
+	k := -1
+	for i, key := range g.Keys {
+		if key == "wardriving" {
+			k = i
+		}
+	}
+	if len(g.Days) != 2 || g.Days[0].Scores[k] != wantDay0 || g.Days[1].Scores[k] != wantDay1 {
+		t.Errorf("wardriving by day %+v, want %d and %d", g.Days, wantDay0, wantDay1)
 	}
 }

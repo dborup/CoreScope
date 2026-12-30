@@ -26,10 +26,12 @@ import (
 //	               beyond advertsPerDay in a UTC day) and adverts
 //	readable       GRP_TXT the server read (grpTxtDecoded.readable, the
 //	               channel analytics' rule), except #wardriving
+//	wardriving     GRP_TXT the server read in #wardriving, the channel
+//	               the Wardriving tab counts
 //	unknown        TXT_MSG, GRP_DATA, GRP_TXT it could not read
 //	paths          PATH
-//	other          everything else: wardriving, zero-hop and legacy
-//	               adverts, ACK, TRACE, CONTROL, the rest
+//	other          everything else: zero-hop and legacy adverts, ACK,
+//	               TRACE, CONTROL, the rest
 //
 // A pair is (asker byte, asked byte) from the frame: REQ (src, dest),
 // RESPONSE reversed (dest, src), ANON_REQ (pubkey[0], dest)
@@ -185,13 +187,14 @@ const (
 	agAdvertsBeyond
 	agAdverts
 	agReadable
+	agWardriving
 	agUnknown
 	agPaths
 	agOther
 	agKeyCount
 )
 
-var airtimeGroupKeys = [agKeyCount]string{"fetch_often", "fetch", "adverts_beyond", "adverts", "readable", "unknown", "paths", "other"}
+var airtimeGroupKeys = [agKeyCount]string{"fetch_often", "fetch", "adverts_beyond", "adverts", "readable", "wardriving", "unknown", "paths", "other"}
 
 // airtimeGroupOf is the group of a packet by kind alone: fetch, adverts,
 // readable, unknown, paths or other. tx.PayloadType must be non-nil.
@@ -215,7 +218,7 @@ func airtimeGroupOf(tx *StoreTx) airtimeGroupKey {
 	return agOther
 }
 
-// grpTxtAirtimeGroup: readable, other for #wardriving, unknown when the
+// grpTxtAirtimeGroup: readable, wardriving for #wardriving, unknown when the
 // server could not read it, by grpTxtDecoded.readable. grpTxtGroupFast
 // decides most stored rows without decoding them; anything it cannot
 // decide is decoded in full.
@@ -235,7 +238,7 @@ func grpTxtGroupDecoded(decodedJSON string) airtimeGroupKey {
 		return agUnknown
 	}
 	if d.Channel == airtimeGroupsWardriving {
-		return agOther
+		return agWardriving
 	}
 	return agReadable
 }
@@ -278,7 +281,7 @@ func grpTxtGroupFast(doc string) (airtimeGroupKey, bool) {
 	case channel == "":
 		return agUnknown, true
 	case channel == airtimeGroupsWardriving:
-		return agOther, true
+		return agWardriving, true
 	}
 	return agReadable, true
 }
