@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { installOffsiteStub } = require('./tests/e2e-offsite-stub');
+const { settledFeedHeight } = require('./tests/e2e-wire-feed');
 installOffsiteStub();
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -219,7 +220,7 @@ async function recovery(browser, mobile, colorScheme, reading = 'follow') {
   assert(Math.abs(afterCredit) <= 1, 'directory left a gap of ' + afterCredit + ' px');
   assert.match(await time.nth(58).innerText(), /1 Jan.*23:59/);
   assert.match(await time.nth(59).innerText(), /2 Jan.*00:01/);
-  if (mobile) assert(await scroller.evaluate(el => el.clientHeight >= 225), 'leave space for news');
+  if (mobile) assert(await settledFeedHeight(page) >= 225, 'leave space for news');
   if (process.env.WIRE_SCREENSHOT_DIR) await page.screenshot({
     path: path.join(process.env.WIRE_SCREENSHOT_DIR, 'wire-' + viewport.width + '-' + colorScheme + '.png'),
   });

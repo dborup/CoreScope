@@ -16,6 +16,7 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { installOffsiteStub } = require('./tests/e2e-offsite-stub');
+const { settledFeedHeight } = require('./tests/e2e-wire-feed');
 installOffsiteStub();
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -159,6 +160,7 @@ function drawnColours(page) {
 }
 
 async function wholeLines(page) {
+  await settledFeedHeight(page);
   return page.evaluate(() => {
     const s = document.querySelector('.wire-scroll').getBoundingClientRect();
     return [...document.querySelectorAll('.wire-line')].filter(l => { const r = l.getBoundingClientRect(); return r.top >= s.top - 1 && r.bottom <= s.bottom + 1; }).length;

@@ -12,6 +12,7 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { installOffsiteStub } = require('./tests/e2e-offsite-stub');
+const { settledFeedHeight } = require('./tests/e2e-wire-feed');
 installOffsiteStub();
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -316,7 +317,7 @@ async function filters(browser, mobile, scheme, dagi) {
     const tb = await toggle.boundingBox();
     const pb = await page.getByRole('button', { name: 'Pause' }).boundingBox();
     assert(tb.height >= 44 && pb.height >= 44 && Math.abs(tb.y - pb.y) <= 2, 'Filters and Pause on one row: ' + JSON.stringify({ tb, pb }));
-    const feed = await page.locator('.wire-scroll').evaluate(el => el.clientHeight);
+    const feed = await settledFeedHeight(page);
     assert(feed >= 300, 'the feed has only ' + feed + ' px at 375x560' + (dagi ? ' with DAGI on' : ''));
     if (dagi) {
       // The credit is at the end of the feed: scrolled to the end, it is in view.

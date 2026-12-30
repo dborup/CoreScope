@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub();
+const { settledFeedHeight } = require('./tests/e2e-wire-feed');
 
 const LOCAL = 'http://127.0.0.1:18806';
 const ROOT = path.join(__dirname, 'public');
@@ -134,8 +135,8 @@ async function scenario(browser, viewport, colorScheme) {
     assert.equal(await sound.isChecked(), false, `${label}: off at every visit`);
     assert(await sound.isVisible(), `${label}: in view, not behind Filters`);
     if (phone) {
-      const feed = await page.locator('.wire-scroll').boundingBox();
-      assert(feed.height >= 300, `${label}: at least 300 px of feed beside the tone control (${feed.height})`);
+      const feed = await settledFeedHeight(page);
+      assert(feed >= 300, `${label}: at least 300 px of feed beside the tone control (${feed})`);
     }
     const box = await page.locator('.wire-sound').boundingBox();
     assert(box.height >= 44 && box.width >= 44, `${label}: 44 px target ${JSON.stringify(box)}`);
