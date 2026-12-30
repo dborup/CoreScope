@@ -1134,14 +1134,14 @@
         name + '\n' +
         (isMixed ? 'Same payload observed on both flood and zero-hop routes; counted once.\n' : '') +
         'Packets: ' + cnt.toLocaleString() + ' (' + W.packets(cpct.toFixed(2) + '%') + ')\n' +
-        'Airtime: ' + W.airtime(apct.toFixed(2) + '%') + ' (score ' + scoreStr + ' · airtime × repeaters)\n' +
+        W.headAirtime + ': ' + apct.toFixed(2) + '% (score ' + scoreStr + ' · airtime × repeaters)\n' +
         'Score = LoRa Time-on-Air × distinct repeaters. Within-mesh only.';
       html += '<div class="dumbbell-row" title="' + esc(tip) + '"' + identityAttrs + ' style="align-items:center;font-size:12px">' +
         '<div class="dumbbell-label" style="font-weight:600;color:var(--text)">' + esc(name) + '</div>' +
         '<div class="dumbbell-track" style="position:relative;height:18px;background:var(--bg-elev,rgba(127,127,127,0.12));border-radius:9px">' +
           '<div class="dumbbell-connector" style="position:absolute;top:50%;left:' + loPct.toFixed(3) + '%;width:' + (hiPct - loPct).toFixed(3) + '%;height:2px;background:var(--text-muted,#888);transform:translateY(-50%);opacity:0.5"></div>' +
-          '<div class="dumbbell-dot dumbbell-dot-count" style="position:absolute;top:50%;left:' + cpct.toFixed(3) + '%;width:10px;height:10px;border-radius:50%;background:var(--text-muted,#888);transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.OF_PACKETS)+'"></div>' +
-          '<div class="dumbbell-dot dumbbell-dot-airtime" style="position:absolute;top:50%;left:' + apct.toFixed(3) + '%;width:12px;height:12px;border-radius:50%;background:' + color + ';transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.OF_AIRTIME)+'"></div>' +
+          '<div class="dumbbell-dot dumbbell-dot-count" style="position:absolute;top:50%;left:' + cpct.toFixed(3) + '%;width:10px;height:10px;border-radius:50%;background:var(--text-muted,#888);transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.headPackets)+'"></div>' +
+          '<div class="dumbbell-dot dumbbell-dot-airtime" style="position:absolute;top:50%;left:' + apct.toFixed(3) + '%;width:12px;height:12px;border-radius:50%;background:' + color + ';transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.headAirtime)+'"></div>' +
         '</div>' +
         '<div class="dumbbell-values" style="color:var(--text-muted);font-variant-numeric:tabular-nums">' +
           '<span style="color:var(--text-muted)">' + esc(W.packets(cpct.toFixed(1) + '%')) + '</span>' +

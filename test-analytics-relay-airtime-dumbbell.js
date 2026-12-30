@@ -117,7 +117,7 @@ if (typeof render === 'function') {
       const tip = titleOf(rows[i]);
       assert.ok(tip.startsWith(r.payload_type + '\n'), `row ${i} tooltip starts with ${JSON.stringify(tip.slice(0, 30))}`);
       assert.ok(tip.includes('Packets: ' + r.count.toLocaleString() + ' (' + r.count_pct.toFixed(2) + '% of packets)'), `row ${i} tooltip count`);
-      assert.ok(tip.includes('Airtime: ' + r.airtime_pct.toFixed(2) + '% of airtime'), `row ${i} tooltip airtime`);
+      assert.ok(tip.includes('Share of airtime: ' + r.airtime_pct.toFixed(2) + '%'), `row ${i} tooltip airtime`);
       assert.strictEqual(airtimeLeftOf(rows[i]), r.airtime_pct.toFixed(3), `row ${i} airtime dot position`);
     });
   });

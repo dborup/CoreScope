@@ -46,13 +46,14 @@ test('dumbbell values say what each figure is a share of, numbers unchanged', ()
 });
 test('dumbbell legend and dot labels use the same words', () => {
   const html = ctx.window._analyticsRenderRelayAirtimeDumbbell(rows);
-  assert.ok(html.includes('</span> of packets</span>') && html.includes('</span> of airtime</span>'));
-  assert.ok(html.includes('aria-label="of packets"') && html.includes('aria-label="of airtime"'));
+  // Each word stands at its own dot: grey = packets, coloured = airtime.
+  assert.ok(/background:var\(--text-muted,#888\)[^>]*><\/span> of packets<\/span>/.test(html) && /background:var\(--accent,#3b82f6\)[^>]*><\/span> of airtime<\/span>/.test(html), html);
+  assert.ok(/dumbbell-dot-count"[^>]*aria-label="Share of packets"/.test(html) && /dumbbell-dot-airtime"[^>]*aria-label="Share of airtime"/.test(html), html);
   assert.ok(!/count %|airtime %|count share|airtime share/.test(html.replace(/title="[^"]*"/g, '')));
 });
 test('dumbbell tooltip uses the same words', () => {
   const html = ctx.window._analyticsRenderRelayAirtimeDumbbell(rows);
-  assert.ok(/title="[^"]*3\.40% of packets/.test(html) && /title="[^"]*15\.90% of airtime/.test(html));
+  assert.ok(/title="[^"]*3\.40% of packets/.test(html) && /title="[^"]*Share of airtime: 15\.90%/.test(html));
 });
 test('payload type bars: say they count packets, with the airtime line and a link', () => {
   const html = ctx.window._analyticsRenderPayloadPie([{ name: 'ADVERT', count: 20519 }, { name: 'ACK', count: 100 }]);
