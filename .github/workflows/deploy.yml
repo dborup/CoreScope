@@ -22,12 +22,13 @@ permissions:
 
 # One group per PR (ci-<number>) and per ref otherwise: master runs share
 # ci-refs/heads/master, and a v-tag dispatched by release-fast-path.yml runs in
-# its own ci-refs/tags/<tag> group. PR runs and master pushes cancel the older
-# run in their group (only the newest master commit runs to the end); tag and
-# workflow_dispatch runs are never cancelled.
+# its own ci-refs/tags/<tag> group. A new push to a PR cancels the PR's older
+# run. On master a started run is never cancelled: it runs to the end, and GitHub
+# keeps only the newest commit waiting behind it. When master pushes cancelled
+# each other, a row of merges left master without a finished run for hours.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true

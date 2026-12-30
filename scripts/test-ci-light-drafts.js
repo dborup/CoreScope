@@ -159,7 +159,9 @@ if (conc) {
   const cancel = g => evaluate(conc[2], g) === true;
   check('PR runs cancel in progress', cancel(pr(true)) && cancel(pr(false)));
   check('PR group is per PR number', group(pr(false)) === 'ci-7', group(pr(false)));
-  check('master push cancels in progress', cancel(push('refs/heads/master')));
+  check('master push lets the started master run finish', !cancel(push('refs/heads/master')));
+  check('master pushes share one group, so only one runs and the newest waits',
+    group(push('refs/heads/master')) === 'ci-refs/heads/master', group(push('refs/heads/master')));
   check('tag runs are never cancelled', !cancel(dispatch('refs/tags/v3.9.0')) && !cancel(push('refs/tags/v3.9.0')));
   check('workflow_dispatch on master is not cancel-in-progress', !cancel(dispatch('refs/heads/master')));
   check('tag group differs from the master group',
