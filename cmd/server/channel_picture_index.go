@@ -12,7 +12,11 @@ package main
 //     new rows is read, and never the whole table;
 //   - every channelPictureRebuildEvery it is read again from the start, so
 //     rows retention removed, or a decoded_json written again, drop out;
-//   - it holds at most channelPictureIndexMax pictures, the newest.
+//   - it holds at most channelPictureIndexMax pictures, the newest, and at
+//     most channelPictureChannelMax of one channel, so a channel flooded
+//     with pictures cannot push out the pictures of all the others. A
+//     rebuild's scan compacts each channel as it reads, so it never holds
+//     more than twice that per channel either.
 //
 // A channel's message queries then add the picture ids to the text
 // messages' (json_each), so count, order, offset and the region filter treat
@@ -30,6 +34,7 @@ import (
 
 const (
 	channelPictureIndexMax     = 20000
+	channelPictureChannelMax   = 2000 // per channel, within channelPictureIndexMax
 	channelPictureRebuildEvery = 10 * time.Minute
 )
 
@@ -51,6 +56,7 @@ type channelPictureIndex struct {
 	n         int
 
 	max          int
+	perChannel   int
 	rebuildEvery time.Duration
 	now          func() time.Time
 }
@@ -60,6 +66,7 @@ func newChannelPictureIndex() *channelPictureIndex {
 		cursor:       math.MinInt64,
 		byChannel:    map[string][]channelPictureRef{},
 		max:          channelPictureIndexMax,
+		perChannel:   channelPictureChannelMax,
 		rebuildEvery: channelPictureRebuildEvery,
 		now:          time.Now,
 	}
@@ -89,8 +96,7 @@ func (idx *channelPictureIndex) refresh(conn *sql.DB) error {
 	}
 	defer rows.Close()
 	maxID := cursor
-	var added []channelPictureRef
-	var addedCh []string
+	added := map[string][]channelPictureRef{}
 	for rows.Next() {
 		var id int64
 		var firstSeen, dj sql.NullString
@@ -104,8 +110,11 @@ func (idx *channelPictureIndex) refresh(conn *sql.DB) error {
 		if !ok {
 			continue
 		}
-		added = append(added, channelPictureRef{id: id, firstSeen: firstSeen.String, sender: p.Sender, text: p.Text})
-		addedCh = append(addedCh, p.Channel)
+		refs := append(added[p.Channel], channelPictureRef{id: id, firstSeen: firstSeen.String, sender: p.Sender, text: p.Text})
+		if len(refs) >= 2*idx.perChannel {
+			refs = newestRefs(refs, idx.perChannel)
+		}
+		added[p.Channel] = refs
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -118,15 +127,26 @@ func (idx *channelPictureIndex) refresh(conn *sql.DB) error {
 		idx.n = 0
 		idx.builtAt = startedAt
 	}
-	for i, r := range added {
-		idx.byChannel[addedCh[i]] = append(idx.byChannel[addedCh[i]], r)
+	for ch, refs := range added {
+		old := len(idx.byChannel[ch])
+		all := append(idx.byChannel[ch], refs...)
+		if len(all) > idx.perChannel {
+			all = newestRefs(all, idx.perChannel)
+		}
+		idx.byChannel[ch] = all
+		idx.n += len(all) - old
 	}
-	idx.n += len(added)
 	idx.cursor = maxID
 	if idx.n > idx.max {
 		idx.trimLocked()
 	}
 	return nil
+}
+
+// newestRefs is the last n of refs (ascending id) in a slice of their own,
+// so the dropped ones are not kept alive by its backing array.
+func newestRefs(refs []channelPictureRef, n int) []channelPictureRef {
+	return append([]channelPictureRef(nil), refs[len(refs)-n:]...)
 }
 
 // trimLocked keeps the newest max pictures.

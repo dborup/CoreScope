@@ -3804,7 +3804,7 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 	defer rows.Close()
 	it := db.channelsRows("channels", rows)
 
-	channels := make([]map[string]interface{}, 0)
+	var listRows []channelListRow
 	for it.Next() {
 		var chHash, lastActivity, oldest, sampleJSON sql.NullString
 		var msgCount int
@@ -3834,7 +3834,10 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 			}
 		}
 
-		channels = append(channels, channelListRow(channelName, lastMessage, lastSender, msgCount, nullStr(lastActivity), nullStr(oldest)))
+		listRows = append(listRows, channelListRow{
+			name: channelName, lastMessage: lastMessage, lastSender: lastSender,
+			count: msgCount, lastActivity: nullStr(lastActivity), oldest: nullStr(oldest),
+		})
 	}
 	// A step that fails part-way ends the loop like the last row does; the
 	// truncated list must not be returned (and cached) as a success.
@@ -3842,20 +3845,32 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 		return nil, err
 	}
 	if db.channelPictures != nil {
-		channels = db.addChannelPictures(channels, regionPlaceholder, args)
+		listRows = db.addChannelPictures(listRows, regionPlaceholder, args)
 	}
 
+	// Grown by append as on master: the cache tests rely on the same
+	// spare capacity (channels_cache_append_test.go).
+	channels := make([]map[string]interface{}, 0)
+	for _, r := range listRows {
+		channels = append(channels, map[string]interface{}{
+			"hash": r.name, "name": r.name,
+			"lastMessage": r.lastMessage, "lastSender": r.lastSender,
+			"messageCount": r.count, "lastActivity": r.lastActivity,
+			"oldestMessage": r.oldest,
+		})
+	}
 	return &channelListEntry{channels: channels}, nil
 }
 
-// channelListRow is one /api/channels entry of a readable channel.
-func channelListRow(name, lastMessage, lastSender interface{}, count int, lastActivity, oldest interface{}) map[string]interface{} {
-	return map[string]interface{}{
-		"hash": name, "name": name,
-		"lastMessage": lastMessage, "lastSender": lastSender,
-		"messageCount": count, "lastActivity": lastActivity,
-		"oldestMessage": oldest,
-	}
+// channelListRow is one /api/channels entry of a readable channel while
+// the list is built. lastMessage, lastSender, lastActivity and oldest hold
+// a string or nil (JSON null), and name the value of nullStr: exactly the
+// values the list's map carries, so its JSON is unchanged (#1383).
+type channelListRow struct {
+	name                    interface{}
+	lastMessage, lastSender interface{}
+	count                   int
+	lastActivity, oldest    interface{}
 }
 
 // refreshChannelPictures brings the picture index up to date; false (the
@@ -3875,7 +3890,7 @@ func (db *DB) refreshChannelPictures() bool {
 // picture is the newest message, lastMessage ("im4:…") and lastSender. A
 // channel that has only pictures is added. With a region, only pictures
 // heard there count, as for text.
-func (db *DB) addChannelPictures(channels []map[string]interface{}, regionPlaceholder string, regionArgs []interface{}) []map[string]interface{} {
+func (db *DB) addChannelPictures(channels []channelListRow, regionPlaceholder string, regionArgs []interface{}) []channelListRow {
 	idx := db.channelPictures
 	if !db.refreshChannelPictures() {
 		return channels
@@ -3915,7 +3930,7 @@ func (db *DB) addChannelPictures(channels []map[string]interface{}, regionPlaceh
 	for i, c := range channels {
 		// A row stored before the ingestor's casing migration says "public";
 		// its pictures are indexed as "Public".
-		pos[normalizeChannelName(str(c["name"]))] = i
+		pos[normalizeChannelName(str(c.name))] = i
 	}
 	names := make([]string, 0, len(sums))
 	for ch := range sums {
@@ -3926,21 +3941,23 @@ func (db *DB) addChannelPictures(channels []map[string]interface{}, regionPlaceh
 		p := sums[ch]
 		i, ok := pos[ch]
 		if !ok {
-			channels = append(channels, channelListRow(ch, p.lastText, p.lastSender, p.count, p.lastActivity, p.oldest))
+			channels = append(channels, channelListRow{
+				name: ch, lastMessage: p.lastText, lastSender: p.lastSender,
+				count: p.count, lastActivity: p.lastActivity, oldest: p.oldest,
+			})
 			continue
 		}
-		c := channels[i]
-		n, _ := c["messageCount"].(int)
-		c["messageCount"] = n + p.count
-		if p.lastActivity > str(c["lastActivity"]) {
-			c["lastActivity"], c["lastMessage"], c["lastSender"] = p.lastActivity, p.lastText, p.lastSender
+		c := &channels[i]
+		c.count += p.count
+		if p.lastActivity > str(c.lastActivity) {
+			c.lastActivity, c.lastMessage, c.lastSender = p.lastActivity, p.lastText, p.lastSender
 		}
-		if old := str(c["oldestMessage"]); old == "" || p.oldest < old {
-			c["oldestMessage"] = p.oldest
+		if old := str(c.oldest); old == "" || p.oldest < old {
+			c.oldest = p.oldest
 		}
 	}
 	sort.SliceStable(channels, func(a, b int) bool {
-		return str(channels[a]["lastActivity"]) > str(channels[b]["lastActivity"])
+		return str(channels[a].lastActivity) > str(channels[b].lastActivity)
 	})
 	return channels
 }
