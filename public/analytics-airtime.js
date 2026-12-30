@@ -592,6 +592,12 @@
     // Where the airtime goes, from What's answer: drawn above it when the
     // answer carries groups, else left out.
     var groupsSec = null;
+    // Whether Who drew the walk's rows, once it has drawn (null before).
+    // The warnings give Who's reason from it: Retry redraws only the first
+    // parts, so a Who drawn from the Requests answer while the share
+    // failed keeps that reason (PR#1992 review).
+    var whoWalk = null;
+    var walkFor = function (d) { return whoWalk === null ? !!walkOf(d) : whoWalk; };
     var drawGroups = function (d) {
       if (!G) return;
       if (groupsSec && groupsSec.parentNode) groupsSec.parentNode.removeChild(groupsSec);
@@ -603,7 +609,7 @@
         ui: ui,
         span: whatSpan(deps.windowLabel || ''),
         requestsLink: !(deps.requestStatsOff && deps.requestStatsOff()),
-        howNotes: howNotes(true, !!walkOf(d)),
+        howNotes: howNotes(true, walkFor(d)),
         windowValue: deps.windowValue || '',
       });
       if (drawn) {
@@ -633,13 +639,13 @@
     return Promise.all([
       part(sections.what, deps.loadWhat, function (b, d) {
         var withGroups = drawGroups(d);
-        drawWhat(b, d, deps.windowLabel || '', withGroups ? null : howNotes(false, !!walkOf(d)));
+        drawWhat(b, d, deps.windowLabel || '', withGroups ? null : howNotes(false, walkFor(d)));
       }, plainError('Could not load the airtime share.'), live, function (b) {
         // Who and Where still show figures, so their warnings stay (#1977);
         // no Where the airtime goes is drawn, and Who is the Requests tab's.
         b.appendChild(howBox(howNotes(false, false)));
       }),
-      part(sections.who, loadWhoParts, function (b, x) { drawWho(b, x, deps.windowLabel || '', off()); }, whoError, live),
+      part(sections.who, loadWhoParts, function (b, x) { whoWalk = !!walkOf(x.share); drawWho(b, x, deps.windowLabel || '', off()); }, whoError, live),
       part(sections.where, deps.loadWhere, drawWhere, plainError('Could not load the repeaters.'), live),
     ]).then(function () {});
   }

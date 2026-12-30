@@ -198,7 +198,7 @@ function harness(opts) {
   const deps = {
     loadWhat: () => inflight || (inflight = Promise.resolve().then(() => {
       calls.what++;
-      if (opts.shareFail) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      if (opts.shareFail || (opts.shareFailOnce && calls.what === 1)) throw Object.assign(new Error('HTTP 503'), { status: 503 });
       return opts.share || answer();
     }).finally(() => { setTimeout(() => { inflight = null; }, 0); })),
     loadWhere: () => Promise.resolve([{ nodes: [] }, []]),
@@ -281,6 +281,27 @@ test('render: the warnings stay when What draws no table: empty, no relay, faile
   const f = await rendered({ shareFail: true });
   const body = part(f.el, 'what').find('air-an-body')[0];
   eq(body.children.map(c => c.className), ['air-an-error', 'air-an-retry', 'air-an-how']);
+});
+
+// Retry redraws only the first parts. Who drew the Requests tab's rows
+// while the answer failed and keeps them, so the warnings keep giving the
+// Requests tab's reason for Who, not the walk's (PR#1992 review).
+test('render: after a failed answer and Retry, the reason for Who follows what Who shows', async () => {
+  const h = await rendered({ shareFailOnce: true });
+  const whoRows = () => part(h.el, 'who').all().filter(n => n.tagName === 'TR' && n.dataset.prefix).map(n => n.dataset.prefix);
+  const before = whoRows();
+  eq(before.slice(0, 3), ['55', '19', 'd2'], 'Who shows the Requests tab\'s rows');
+  part(h.el, 'what').find('air-an-retry')[0].click();
+  for (let i = 0; i < 4; i++) await tick();
+  eq(h.calls.what, 2);
+  eq(part(h.el, 'groups').find('air-g-tiles').length, 1, 'the first parts are drawn');
+  eq(whoRows(), before, 'Who is not redrawn');
+  const hows = h.el.find('air-an-how');
+  const notes = hows.filter(d => d.textContent.includes('The airtime under Who and Where is a lower bound'));
+  eq(notes.length, 1);
+  assert.ok(hows[0] === notes[0]);
+  assert.ok(notes[0].textContent.includes('The airtime a day under Who comes from the Requests tab'), notes[0].textContent);
+  assert.ok(!notes[0].textContent.includes('Who is counted by the same rule'), 'not the walk\'s reason');
 });
 
 // ---- 4. What uses the airtime ----
