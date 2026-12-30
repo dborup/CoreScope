@@ -5,6 +5,12 @@
 # listed at the end, and the script exits 1 if any file failed.
 # Only files that run with plain `node` and no server belong here. E2E files
 # run in the Playwright step of .github/workflows/deploy.yml.
+#
+# Every file runs with scripts/unit-test-guard.js preloaded. A file whose
+# async test loop waits on a promise that never settles would otherwise exit
+# 0 by itself, with the test that hung and every test after it not run: the
+# guard makes it fail (#2001). A file's own exit code is kept.
+GUARD=./scripts/unit-test-guard.js
 
 passed=0
 failed=0
@@ -13,7 +19,7 @@ failed_files=
 run() {
   echo ""
   echo "── $1"
-  if node "$1"; then
+  if node --require "$GUARD" "$1"; then
     passed=$((passed + 1))
   else
     failed=$((failed + 1))
@@ -692,6 +698,8 @@ run test-node-scout-update.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js
+# the guard test-all.sh starts every file with (#2001)
+run test-unit-test-guard.js
 run test-ci-parallel-gates.js
 run test-ci-shards.js
 run test-api-ready-helper.js
