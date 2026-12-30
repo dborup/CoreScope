@@ -14,6 +14,10 @@
  *     section; neither page asks a /requests endpoint and neither logs an
  *     error; the tab strip has no sideways scroll at 375 px.
  *   - on: the Requests tab is shown, and a tap opens it.
+ *   - #1977 (PR#1990 review F4): off, the relay-airtime-share answer lists
+ *     no first byte that asks or is asked, and the Airtime tab's Who part
+ *     says why and draws no table, without a /requests request; on, the
+ *     answer lists them.
  *
  *   CORESCOPE_SERVER_BIN=./corescope-server CORESCOPE_MIGRATE_BIN=./corescope-migrate \
  *     node test-1726-request-stats-off-e2e.js
@@ -115,6 +119,27 @@ async function main() {
       assert.equal((await (await fetch(on.base + '/api/config/client')).json()).requestStats, true);
     });
     const pk = await repeaterKey(off.base);
+
+    await step('#1977 off: the share answer and the Airtime tab list no prefix', async () => {
+      const share = path => fetch(path + '/api/analytics/relay-airtime-share').then(r => r.json());
+      const [a, b] = await Promise.all([share(off.base), share(on.base)]);
+      assert.deepEqual([a.groups.fetch.senders, a.groups.fetch.receivers], [[], []], 'off: no byte in the answer');
+      assert(b.groups.fetch.senders.length > 0 && b.groups.fetch.senders.every(r => r.requests > 0), 'on: the bytes with requests: ' + JSON.stringify(b.groups.fetch.senders));
+      const { ctx, page, asked, errors } = await open(browser, off.base, PHONE);
+      try {
+        await page.goto(off.base + '/#/analytics?tab=airtime', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('[data-part="who"] .air-an-who-off', { timeout: 15000 });
+        const who = await page.evaluate(() => {
+          const sec = document.querySelector('[data-part="who"]');
+          return { text: sec.querySelector('.air-an-who-off').textContent, rows: sec.querySelectorAll('tr').length, links: sec.querySelectorAll('a').length };
+        });
+        assert.equal(who.text, 'Request statistics are switched off on this server, so this part lists no prefixes, as there is no Requests tab: a prefix is the first byte of a node\'s key.');
+        assert.equal(who.rows, 0, 'no table');
+        assert.equal(who.links, 0, 'no link to a Requests tab');
+        assert.deepEqual(asked, [], 'no /requests request');
+        assert.deepEqual(errors, [], 'no console error');
+      } finally { await ctx.close(); }
+    });
 
     for (const size of [DESKTOP, PHONE]) {
       await step(size.name + ' off: no Requests tab, no Requests section, no /requests request, no console error', async () => {
