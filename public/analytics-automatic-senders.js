@@ -875,7 +875,9 @@
         var more = h('button', 'as-more-channels', '+' + picks.more + ' more');
         more.type = 'button';
         more.setAttribute('aria-expanded', String(isOpen));
-        more.setAttribute('aria-label', toggleLabel(row, isOpen));
+        // Its visible text first, so it is not a second button with the row's
+        // own name and voice control finds it.
+        more.setAttribute('aria-label', '+' + picks.more + ' more ' + (picks.more === 1 ? 'channel' : 'channels') + ': ' + toggleLabel(row, isOpen));
         more.addEventListener('click', function () { onToggle(row, isOpen); });
         td.appendChild(more);
       }

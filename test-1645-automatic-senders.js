@@ -845,6 +845,8 @@ test('#1964 render: one channel reads as today; four name two and "+2 more", whi
   eq(cell.byTag('bdi').map(b => b.textContent), ['#test', '#vestjylland']);
   eq(cell.textContent.replace(/\s+/g, ' '), '#test 12 %, #vestjylland 39 %, +2 more');
   const more = cell.byClass('as-more-channels')[0];
+  // Its own name, its visible text first (not a second "Show details of ...").
+  assert.match(more.getAttribute('aria-label'), /^\+2 more channels: Show details of \u2068HarbourBot\u2069$/);
   eq(more.tagName.toLowerCase(), 'button');
   eq(more.textContent, '+2 more');
   eq(more.getAttribute('aria-expanded'), 'false');
@@ -856,6 +858,7 @@ test('#1964 render: one channel reads as today; four name two and "+2 more", whi
   eq(li.length, 4, 'every channel is listed there');
   assert.ok(/#vestjylland: 30 messages, 39 % of the channel's readable messages/.test(li[2]), li[2]);
   eq(rowByKey(st.el, 'n|HarbourBot').byClass('as-more-channels')[0].getAttribute('aria-expanded'), 'true');
+  assert.match(rowByKey(st.el, 'n|HarbourBot').byClass('as-more-channels')[0].getAttribute('aria-label'), /^\+2 more channels: Hide details of /);
 });
 test('#1964 render: two channels have no "+N more"; a channel with no name shows its hash; the column is named Channels', async () => {
   const st = await renderReply(multi([ch('7F', '', 60, 0.12), ch('3A', '#a', 30, 0.1)]));
