@@ -233,6 +233,16 @@
   --power-daylight-only: #c2410c;
   --power-goes-down: #b91c1c;
   --power-unknown: var(--border);
+  /* #1966 — Analytics Airtime, Where the airtime goes: the groups of the
+     graph per day (public/analytics-airtime-groups.js, .air-g-*). The two
+     parts of fetching and of adverts share a hue: solid and hatched;
+     Cannot be told is dotted, so it differs from the solid parts without
+     colour. Dark values live in BOTH dark blocks. */
+  --air-fetch: #1d4ed8;
+  --air-adverts: #b45309;
+  --air-readable: #15803d;
+  --air-unknown: #6d28d9;
+  --air-rest: #64748b;
   /* #1111 M2b — the Analytics Propagation tab: lifted hours and opening
      bands, and the map's long links (normal, suspect, persistent, selected).
      Read through CSS classes in public/analytics-propagation.js. Dark
@@ -448,6 +458,15 @@
   /* #1221 review r2: the area a Position link only shows (dashed), told
      apart from a selected area's --geo-filter-color outline. */
   --geo-show-color: #c026d3;
+  /* #1886: Map Important Links, Colour by How often: often heard, sometimes,
+     rarely, and the white edge under each line so it stands out on every
+     base map. Read through the mc-imp-link-* classes. */
+  --imp-link-often: #1d4ed8;
+  /* Same orange in both modes: 3.56:1 against the white edge (WCAG 1.4.11
+     asks 3:1); the lighter #f97316 was 2.80:1. */
+  --imp-link-sometimes: #ea580c;
+  --imp-link-rarely: #dc2626;
+  --imp-link-edge: #ffffff;
   --status-green: #22c55e;
   /* #1719 — `--status-green` (#22c55e) is the BACKGROUND swatch hue
      (used as `background:` on badges + dots over white card surfaces).
@@ -681,6 +700,11 @@
     --dagi-choro-5: #f1f5a3;
     --dagi-gap: #fb7185;
     --geo-show-color: #e879f9;
+    /* #1886: Important Links How often on dark tiles. */
+    --imp-link-often: #3b82f6;
+    --imp-link-sometimes: #ea580c;
+    --imp-link-rarely: #ef4444;
+    --imp-link-edge: #ffffff;
     /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
     --hw-esp: #f59e0b;
     --hw-nrf: #60a5fa;
@@ -690,6 +714,12 @@
     --power-battery-only: #facc15;
     --power-daylight-only: #fb923c;
     --power-goes-down: #f87171;
+    /* #1966 — the airtime groups on dark surfaces. */
+    --air-fetch: #60a5fa;
+    --air-adverts: #f59e0b;
+    --air-readable: #4ade80;
+    --air-unknown: #a78bfa;
+    --air-rest: #94a3b8;
     /* #1111 M2b — the Propagation tab on dark surfaces. */
     --prop-lifted: #fb923c;
     --prop-edge: #60a5fa;
@@ -820,6 +850,11 @@
   --dagi-choro-5: #f1f5a3;
   --dagi-gap: #fb7185;
   --geo-show-color: #e879f9;
+  /* #1886: Important Links How often on dark tiles (mirror of the @media block). */
+  --imp-link-often: #3b82f6;
+  --imp-link-sometimes: #ea580c;
+  --imp-link-rarely: #ef4444;
+  --imp-link-edge: #ffffff;
   /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
   --hw-esp: #f59e0b;
   --hw-nrf: #60a5fa;
@@ -829,6 +864,12 @@
   --power-battery-only: #facc15;
   --power-daylight-only: #fb923c;
   --power-goes-down: #f87171;
+  /* #1966 — the airtime groups on dark surfaces (mirror of the @media block). */
+  --air-fetch: #60a5fa;
+  --air-adverts: #f59e0b;
+  --air-readable: #4ade80;
+  --air-unknown: #a78bfa;
+  --air-rest: #94a3b8;
   /* #1111 M2b — the Propagation tab on dark surfaces (mirror of the @media block). */
   --prop-lifted: #fb923c;
   --prop-edge: #60a5fa;
@@ -9908,6 +9949,17 @@ path.map-link-leader { stroke: var(--accent); }
  * own colour, so it reads apart from a selected area's solid outline
  * (--geo-filter-color) when both are on the map. */
 path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-color); stroke-dasharray: 8 6; }
+/* #1886: Important Links, Colour by How often. The pattern carries the
+ * meaning with the colour: often heard solid, sometimes dashed, rarely
+ * dotted, each on a solid white edge. Used by the map's paths and by the
+ * legend's <line>s alike. */
+.mc-imp-link-edge { stroke: var(--imp-link-edge); }
+.mc-imp-link-often { stroke: var(--imp-link-often); }
+.mc-imp-link-sometimes { stroke: var(--imp-link-sometimes); stroke-dasharray: 10 7; }
+.mc-imp-link-rarely { stroke: var(--imp-link-rarely); stroke-dasharray: 0.1 8; stroke-linecap: round; }
+.mc-imp-legend { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; color: var(--text); }
+.mc-imp-legend li { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.mc-imp-legend svg { flex: none; overflow: visible; }
 
 /* #1038 M2 growth */
 /* The Analytics Growth tab (public/analytics-growth.js). Lines, bars and
@@ -10169,6 +10221,41 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .air-an-table thead .air-an-num { width: 72px; }
   .air-an-table thead .air-an-bar-col { width: 30%; }
 }
+/* #1966 — Where the airtime goes (public/analytics-airtime-groups.js): three
+   figures, a 100 % bar per UTC day with a gap between parts and the day's
+   hours at its end, a legend. Colours only from the --air-* variables; the
+   second part of fetching and of adverts is hatched, so tone is not the
+   only cue, and the sr-only table carries every figure. */
+.air-g-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; max-width: 960px; }
+.air-g-tile { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.air-g-tile-label { display: block; font-size: 13px; font-weight: 600; }
+.air-g-tile-value { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.air-g-tile-of { font-size: 13px; color: var(--text-muted); }
+.air-g-tile-desc { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+.air-g-text { margin: 0 0 6px; font-size: 13px; max-width: 72ch; }
+.air-g-text a { color: var(--link-color); }
+.air-g-text code { font-size: 12px; overflow-wrap: anywhere; }
+.air-g-days { max-width: 760px; min-width: 0; }
+.air-g-chart { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+.air-g-day { display: grid; grid-template-columns: 13em minmax(0, 1fr) 4.5em; grid-template-areas: "label bar hours"; align-items: center; gap: 8px; font-size: 13px; }
+.air-g-day-label { grid-area: label; }
+.air-g-day-hours { grid-area: hours; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.air-g-bar { grid-area: bar; display: flex; gap: 2px; height: 14px; min-width: 0; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--border); overflow: hidden; }
+.air-g-seg { flex: 0 1 0; min-width: 2px; height: 100%; }
+.air-g-key { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }
+.air-g-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--text-muted); font-size: 13px; margin: 0 0 6px; max-width: 72ch; }
+.air-g-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.air-g-fetch-often { background: var(--air-fetch); }
+.air-g-fetch { background: repeating-linear-gradient(135deg, var(--air-fetch) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--air-fetch); }
+.air-g-adverts-beyond { background: var(--air-adverts); }
+.air-g-adverts { background: repeating-linear-gradient(135deg, var(--air-adverts) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--air-adverts); }
+.air-g-readable { background: var(--air-readable); }
+.air-g-unknown { background: radial-gradient(circle, var(--air-unknown) 1.3px, transparent 1.7px) 0 0 / 4px 4px; box-shadow: inset 0 0 0 1px var(--air-unknown); }
+.air-g-rest { background: var(--air-rest); }
+@media (max-width: 640px) {
+  .air-g-day { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label hours" "bar bar"; gap: 2px 8px; }
+  .air-g-tile-value { font-size: 20px; }
+}
 
 /* #1645 M2 — Analytics › Automatic senders (public/analytics-automatic-senders.js).
    A table at desktop; at 640 px and below each row becomes a card, so
@@ -10194,6 +10281,9 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .as-table .as-air .as-sub { white-space: normal; min-width: 10ch; }
 .as-table a { color: var(--link-color); }
 .as-code { font-family: var(--mono, monospace); }
+/* #1964: "+N more" in a sender's Channels cell reads as text, opens the row's More. */
+.as-more-channels { display: inline; padding: 0; margin: 0; border: 0; background: none; font: inherit; color: var(--link-color); text-decoration: underline; cursor: pointer; }
+.as-more-channels:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .as-sub { display: block; color: var(--text-muted); font-size: 12px; }
 .as-muted { color: var(--text-muted); }
 .as-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--text-muted); vertical-align: middle; }
