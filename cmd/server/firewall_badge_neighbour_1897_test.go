@@ -81,6 +81,15 @@ func TestFirewallQuietRealFilter1897(t *testing.T) {
 	}
 }
 
+// fwSum is a supplier's totals, its depths (#1925) left out: comparable.
+type fwSum struct {
+	pk          string
+	offered     float64
+	taken, left int32
+}
+
+func fwTotals(x fwSupplier) fwSum { return fwSum{x.pk, x.offered, x.taken, x.left} }
+
 // An offer two neighbours passed on is split between them, and a scoped
 // flood counts as taken from B only when R was named right after B: one R
 // was seen with from E only is not taken from B.
@@ -96,7 +105,7 @@ func TestFirewallSupplierSplit1897(t *testing.T) {
 	rules := defaultFirewallRules()
 	s := m.run(t, rules).of("c0c0")
 	want := []fwSupplier{{pk: fwKey("b3b3"), offered: 20, taken: 3, left: 60}, {pk: fwKey("e4e4"), offered: 20, taken: 30, left: 0}}
-	if len(s.suppliers) != 2 || s.suppliers[0] != want[0] || s.suppliers[1] != want[1] {
+	if len(s.suppliers) != 2 || fwTotals(s.suppliers[0]) != fwTotals(want[0]) || fwTotals(s.suppliers[1]) != fwTotals(want[1]) {
 		t.Fatalf("suppliers = %+v, want %+v", s.suppliers, want)
 	}
 	h, ok := firewallVerdict(s, rules)
@@ -142,7 +151,7 @@ func TestFirewallDownstreamOfFirewall1897(t *testing.T) {
 	m.spread([]string{"a0a0", "a1a1", "b3b3", "c0c0"}, 6, fwOpt{cls: 'S', ptype: 5})           // straight from B
 	rules := defaultFirewallRules()
 	s := m.run(t, rules).of("c0c0")
-	if want := (fwSupplier{pk: fwKey("b3b3"), offered: 60, taken: 6, left: 294}); len(s.suppliers) != 1 || s.suppliers[0] != want {
+	if want := (fwSupplier{pk: fwKey("b3b3"), offered: 60, taken: 6, left: 294}); len(s.suppliers) != 1 || fwTotals(s.suppliers[0]) != fwTotals(want) {
 		t.Fatalf("suppliers = %+v, want %+v", s.suppliers, want)
 	}
 	if h, ok := firewallVerdict(s, rules); ok || math.Abs(h.Expect-1.2) > 1e-9 {
@@ -163,7 +172,7 @@ func TestFirewallSupplierEdges1897(t *testing.T) {
 		m.add([]string{"a0a0", "b3b3"}, fwOpt{cls: 'S', ptype: 5, day: 5, hour: 3}) // R was not seen that day
 	}
 	s := m.run(t, defaultFirewallRules()).of("c0c0")
-	if want := (fwSupplier{pk: fwKey("b3b3"), offered: 20, taken: 12, left: 4}); s.far() != 2 || len(s.suppliers) != 1 || s.suppliers[0] != want {
+	if want := (fwSupplier{pk: fwKey("b3b3"), offered: 20, taken: 12, left: 4}); s.far() != 2 || len(s.suppliers) != 1 || fwTotals(s.suppliers[0]) != fwTotals(want) {
 		t.Fatalf("far %d, suppliers = %+v, want 2 and %+v", s.far(), s.suppliers, want)
 	}
 }
