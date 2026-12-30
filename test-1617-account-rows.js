@@ -401,7 +401,7 @@ console.log('\n=== #1617 compact rows for Nodes you own (account-links.js) ===\n
       assert.ok(panel().contains(p.host.querySelector('[data-testid="account-link-flow"]')));
       assert.ok(btn().querySelector('svg use').getAttribute('href').endsWith('#ph-link'));
     });
-    test('a tap opens it; the picker gets one code from inside it, and it stays open across a redraw', async () => {
+    test('a tap opens it; the picker gets one code from inside it, and it stays open across a redraw', () => {
       btn().click();
       assert.strictEqual(btn().getAttribute('aria-expanded'), 'true');
       assert.ok(!panel().hidden);
