@@ -465,6 +465,7 @@
     const idle = btn.innerHTML;
     btn.addEventListener('click', () => {
       window.copyToClipboard(window.NodeShare.copyURL(n), () => {
+        window.holdChipWidth(btn, 2000);
         btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
         setTimeout(() => { btn.innerHTML = idle; }, 2000);
       });
@@ -750,15 +751,17 @@
   }
 
   // #1792: the side pane's head: the name, the repeater badges right under
-  // it, then the role chips with the buttons, the status line and the
-  // replaced-hardware note.
+  // it, then the role chips and the status line (as on the full page), the
+  // row of buttons on a line of its own (#1981: a 32 px chip under the
+  // badges' line made the one row 54 px), and the replaced-hardware note.
   function renderPaneTop(n, roleColor, dupBadge) {
     return `<div class="node-detail-name">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
         <div class="node-badges-slot" data-node-badges hidden></div>
-        <div class="node-detail-role">${renderNodeBadges(n, roleColor)}
-          <button class="btn-primary node-action-chip node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}" style="margin-left:8px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
+        <div class="node-detail-chips">${renderNodeBadges(n, roleColor)}</div>
+        <div class="node-detail-role">
+          <button class="btn-primary node-action-chip node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
+          <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
+          <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
         </div>
         <div class="node-detail-actions"></div>
         ${renderStatusExplanation(n)}
@@ -1774,6 +1777,7 @@
       document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
         const btn = document.getElementById('copyShortUrlBtn');
         window.copyToClipboard(window.NodeShare.shortCopyURL(n.public_key, n.role), () => {
+          window.holdChipWidth(btn, 2000);
           btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
           setTimeout(() => btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL', 2000);
         });
@@ -2926,11 +2930,11 @@
           const full = body.querySelector('a.btn-primary[href^="#/nodes/"]');
           closeSheetOnLink(full);
           if (!(data && data.telemetry === true)) return;
-          // Next to "Open full detail →" and styled like it (a button, not
-          // a chip). It closes the panel itself, like the link.
+          // Next to "Open full detail →", the one filled button here; the
+          // Telemetry button is a chip, as on the page (#1981). It closes
+          // the panel itself, like the link.
           const tb = full && showTelemetryButton(full.parentNode, n.public_key);
           if (tb) {
-            tb.classList.remove('node-action-chip');
             tb.style.marginLeft = '8px';
             tb.addEventListener('click', () => window.SlideOver.close());
           }
@@ -3031,7 +3035,7 @@
 
         <div class="node-detail-section">
           <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:4px">${n.public_key}</div>
-          <button class="btn-primary" id="panelCopyUrlBtn" style="font-size:11px;padding:2px 8px;cursor:pointer"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
+          <button class="btn-primary node-action-chip" id="panelCopyUrlBtn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
         </div>
 
         <div class="node-detail-section">

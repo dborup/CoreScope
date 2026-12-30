@@ -65,7 +65,7 @@
 .sc-footer { grid-area: foot; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
 .sc-footer .owner-badge-static:hover { text-decoration: none; }
 /* Not a link here, so no 44 px tap box on a touch screen (style.css). */
-.sc-footer .owner-badge.owner-badge-static { min-height: 24px; }
+.sc-footer .owner-badge.owner-badge-static { min-height: 24px; --badge-inset: 0px; }
 .sc-caveat { grid-area: cav; margin: 0; font-size: 12px; color: var(--text-muted); }
 .sc-viewer-line { margin: 0 0 8px; font-size: 12px; color: var(--text-muted); }
 .sc-viewer-link { display: inline-flex; align-items: center; min-height: 44px; }

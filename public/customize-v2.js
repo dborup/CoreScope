@@ -660,7 +660,7 @@
     terrainBuilding: 'Path profile: the surface inside a building footprint, where buildings are told from trees',
     terrainVegetation: 'Path profile: the raised surface with no building footprint — trees or other',
     ownerBadge: 'Path profile and node page: the badge on an antenna height the node\u2019s owner set',
-    ownerVerified: 'Node page, Nodes list and map: the filled badge of an owner the node\u2019s own advert proved',
+    ownerVerified: 'Node page, Nodes list and map: the outline and icon of the badge of an owner the node\u2019s own advert proved',
     ownerSelf: 'Node page, Nodes list and map: the outlined badge of an owner who signed in to the node as admin',
     mastSite: 'Map: every Mastedatabasen antenna site (mast, tower or rooftop)',
     mastInterference: 'Map: the ring around sites with a 700/800/900 MHz transmitter',
