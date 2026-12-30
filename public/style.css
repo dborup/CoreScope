@@ -448,6 +448,13 @@
   /* #1221 review r2: the area a Position link only shows (dashed), told
      apart from a selected area's --geo-filter-color outline. */
   --geo-show-color: #c026d3;
+  /* #1886: Map Important Links, Colour by How often: often heard, sometimes,
+     rarely, and the white edge under each line so it stands out on every
+     base map. Read through the mc-imp-link-* classes. */
+  --imp-link-often: #1d4ed8;
+  --imp-link-sometimes: #ea580c;
+  --imp-link-rarely: #dc2626;
+  --imp-link-edge: #ffffff;
   --status-green: #22c55e;
   /* #1719 — `--status-green` (#22c55e) is the BACKGROUND swatch hue
      (used as `background:` on badges + dots over white card surfaces).
@@ -681,6 +688,11 @@
     --dagi-choro-5: #f1f5a3;
     --dagi-gap: #fb7185;
     --geo-show-color: #e879f9;
+    /* #1886: Important Links How often on dark tiles. */
+    --imp-link-often: #3b82f6;
+    --imp-link-sometimes: #f97316;
+    --imp-link-rarely: #ef4444;
+    --imp-link-edge: #ffffff;
     /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
     --hw-esp: #f59e0b;
     --hw-nrf: #60a5fa;
@@ -820,6 +832,11 @@
   --dagi-choro-5: #f1f5a3;
   --dagi-gap: #fb7185;
   --geo-show-color: #e879f9;
+  /* #1886: Important Links How often on dark tiles (mirror of the @media block). */
+  --imp-link-often: #3b82f6;
+  --imp-link-sometimes: #f97316;
+  --imp-link-rarely: #ef4444;
+  --imp-link-edge: #ffffff;
   /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
   --hw-esp: #f59e0b;
   --hw-nrf: #60a5fa;
@@ -9908,6 +9925,17 @@ path.map-link-leader { stroke: var(--accent); }
  * own colour, so it reads apart from a selected area's solid outline
  * (--geo-filter-color) when both are on the map. */
 path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-color); stroke-dasharray: 8 6; }
+/* #1886: Important Links, Colour by How often. The pattern carries the
+ * meaning with the colour: often heard solid, sometimes dashed, rarely
+ * dotted, each on a solid white edge. Used by the map's paths and by the
+ * legend's <line>s alike. */
+.mc-imp-link-edge { stroke: var(--imp-link-edge); }
+.mc-imp-link-often { stroke: var(--imp-link-often); }
+.mc-imp-link-sometimes { stroke: var(--imp-link-sometimes); stroke-dasharray: 10 7; }
+.mc-imp-link-rarely { stroke: var(--imp-link-rarely); stroke-dasharray: 0.1 8; stroke-linecap: round; }
+.mc-imp-legend { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; color: var(--text); }
+.mc-imp-legend li { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.mc-imp-legend svg { flex: none; overflow: visible; }
 
 /* #1038 M2 growth */
 /* The Analytics Growth tab (public/analytics-growth.js). Lines, bars and

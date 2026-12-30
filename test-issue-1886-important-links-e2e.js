@@ -11,11 +11,32 @@
  * group. Each viewport starts at its own zoom (11 at 1280x800, 10 at
  * 375x560) so the same picture holds on both.
  *
+ * The routed answer also holds a link of W2 to a neighbour with no name
+ * (an ambiguous prefix) and a link of E2 to a key that is not in the node
+ * list (a hidden node's, were the server to send it).
+ *
  * Asserts, at 1280x800 (mouse) and 375x560 (touch, real taps):
  *   1. With Important Links on, the drawn links are exactly those with an
  *      end in the view: W1–W2, W1–W3, W2–W3 and W3–E1.
  *   2. A real drag of the map to the east group redraws the pick: E1–E2,
  *      E1–E3, E2–E3 and W3–E1, with no new neighbour-graph request.
+ * and, in light and in dark:
+ *   3. "Colour by" starts on Importance (pressed, no legend, plain lines).
+ *      A tap on How often: pressed, the legend shows the three lines, the
+ *      hash says links=often. Scores on the borders draw as they should:
+ *      0.6 and 0.75 often heard (solid), 0.59 and 0.3 sometimes (dashed),
+ *      after a drag 0.29 and 0.1 rarely (dotted, round caps); each line's
+ *      stroke is its CSS variable in that theme, on a white edge, and the
+ *      legend's lines match. No "?" and no line or text for the unnamed or
+ *      unlisted neighbour.
+ *   4. A tap on a line opens its popup: the band, both names and the
+ *      sentence of what the score is built from. It stays open through its
+ *      own auto-pan and a theme change.
+ *   5. A reload keeps How often; the page's address opened in a new
+ *      browser (no saved settings) shows the same links in the same way;
+ *      without links= the saved choice is used when the links are turned on.
+ *   6. Importance again: the legend goes, links=importance; the links
+ *      off: no links= in the hash.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1886-important-links-e2e.js
  */
@@ -203,6 +224,114 @@ async function waitForPick(page, want) {
   return got;
 }
 
+// The How often state of the page: the buttons, the legend, the hash and
+// every drawn path's class with its computed stroke and pattern.
+function oftenState(page) {
+  return page.evaluate(() => {
+    const cs = (el) => getComputedStyle(el);
+    const varColour = (name) => {
+      const p = document.createElement('i');
+      p.style.color = 'var(' + name + ')';
+      document.body.appendChild(p);
+      const c = getComputedStyle(p).color;
+      p.remove();
+      return c;
+    };
+    const layer = window.__meshcoreMapInternals.getTopRoutesLayerForTesting();
+    const paths = [];
+    if (layer) layer.eachLayer((l) => {
+      const el = l.getElement && l.getElement();
+      if (!el) return;
+      const s = cs(el);
+      paths.push({ cls: (el.getAttribute('class') || '').split(/\s+/).filter((c) => c.startsWith('mc-imp-link-')).join(' '),
+        stroke: s.stroke, dash: s.strokeDasharray, cap: s.strokeLinecap, width: s.strokeWidth });
+    });
+    const legend = document.getElementById('mcTopRoutesLegend');
+    const legendLines = legend ? Array.from(legend.querySelectorAll('line')).map((l) => ({ cls: l.getAttribute('class'), stroke: cs(l).stroke, dash: cs(l).strokeDasharray })) : [];
+    const pressed = Array.from(document.querySelectorAll('#mcTopRoutesColour .btn'))
+      .filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.colour);
+    const markerText = Array.from(document.querySelectorAll('.leaflet-marker-pane .leaflet-marker-icon'))
+      .filter((m) => /\?/.test(m.textContent) || m.querySelector('use[href*="question"]')).length;
+    return {
+      pressed,
+      legendShown: !!legend && !legend.hidden && legend.getClientRects().length > 0,
+      legendRows: legend ? Array.from(legend.querySelectorAll('li')).map((li) => li.textContent.trim()) : [],
+      legendLines,
+      hashLinks: new URLSearchParams(location.hash.split('?')[1] || '').get('links'),
+      saved: localStorage.getItem('meshcore-top-routes-colour'),
+      paths,
+      vars: { often: varColour('--imp-link-often'), sometimes: varColour('--imp-link-sometimes'), rarely: varColour('--imp-link-rarely'), edge: varColour('--imp-link-edge') },
+      markerText,
+      controlsText: document.getElementById('mapControls').textContent,
+    };
+  });
+}
+
+// Each How often line: its white edge first, then the band's line with
+// the band's colour and pattern. `want` counts the band lines.
+function assertOftenPaths(st, want) {
+  const bands = st.paths.filter((p) => p.cls && p.cls !== 'mc-imp-link-edge');
+  const edges = st.paths.filter((p) => p.cls === 'mc-imp-link-edge');
+  assert.equal(edges.length, bands.length, 'one white edge per line: ' + JSON.stringify(st.paths));
+  assert.equal(st.paths.length, edges.length + bands.length, 'a path without a How often class: ' + JSON.stringify(st.paths));
+  const count = {};
+  bands.forEach((p) => { const b = p.cls.replace('mc-imp-link-', ''); count[b] = (count[b] || 0) + 1; });
+  assert.deepEqual(count, want);
+  edges.forEach((p) => assert.equal(p.stroke, 'rgb(255, 255, 255)', 'the edge is white'));
+  edges.forEach((p) => assert.equal(p.dash, 'none', 'the edge is solid'));
+  bands.forEach((p) => {
+    const b = p.cls.replace('mc-imp-link-', '');
+    assert.equal(p.stroke, st.vars[b], b + ' line colour');
+    if (b === 'often') assert.equal(p.dash, 'none', 'often heard is solid');
+    if (b === 'sometimes') assert.match(p.dash, /^10(px)?,\s*7(px)?$/, 'sometimes is dashed');
+    if (b === 'rarely') { assert.match(p.dash, /^0\.1(px)?,\s*8(px)?$/, 'rarely is dotted'); assert.equal(p.cap, 'round'); }
+    assert.ok(parseFloat(edges[0].width) > parseFloat(p.width), 'the edge is wider than the line');
+  });
+  const ll = st.legendLines;
+  assert.equal(ll.length, 6, 'three legend lines, each on an edge');
+  ['often', 'sometimes', 'rarely'].forEach((b, i) => {
+    assert.equal(ll[2 * i].stroke, 'rgb(255, 255, 255)');
+    assert.equal(ll[2 * i + 1].cls, 'mc-imp-link-' + b);
+    assert.equal(ll[2 * i + 1].stroke, st.vars[b], 'legend ' + b);
+  });
+  assert.equal(ll[3].dash !== 'none' && ll[5].dash !== 'none' && ll[1].dash === 'none', true, 'the legend shows the patterns');
+}
+
+function assertNoUnknown(st) {
+  assert.equal(st.markerText, 0, 'a "?" marker on the map');
+  assert.ok(!/unknown|unnamed|prefix:|\?/i.test(st.controlsText.replace(/Show important links/, '')), 'an unknown-neighbour hint in Map Controls');
+}
+
+// Opens the popup of a band line by a real tap or click on its middle.
+async function openLinePopup(page, vp, band) {
+  const pt = await page.evaluate((cls) => {
+    const el = document.querySelector('path.' + cls);
+    const len = el.getTotalLength();
+    const p = el.getPointAtLength(len / 2);
+    const m = el.getScreenCTM();
+    return { x: Math.round(p.x * m.a + m.e), y: Math.round(p.y * m.d + m.f) };
+  }, 'mc-imp-link-' + band);
+  if (vp.touch) await page.touchscreen.tap(pt.x, pt.y);
+  else await page.mouse.click(pt.x, pt.y);
+  await page.waitForSelector('.leaflet-popup-content', { state: 'visible' });
+  const text = await page.$eval('.leaflet-popup-content', (el) => el.innerText);
+  // The popup stays: its own auto-pan's redraw is held, and a theme change
+  // (the customizer's theme-changed, refreshed 300 ms later) does not
+  // redraw the CSS-coloured lines under it.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-changed')));
+  await page.waitForTimeout(900);
+  assert.ok(await page.$('.leaflet-popup-content'), 'the link popup closed by itself');
+  return text;
+}
+
+// Screenshots for the report only: let the buttons' 0.15 s transition and
+// the paint of the panel settle first.
+async function shot(page, file) {
+  if (!SHOTS) return;
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `${SHOTS}/${file}` });
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -223,10 +352,107 @@ async function waitForPick(page, want) {
       await dragLeft(page, vp, vp.drag);
       await waitForPick(page, EAST_PICK);
       assert.equal(page._graph, requests, 'the pan fetched the neighbour graph again');
-      if (SHOTS) await page.screenshot({ path: `${SHOTS}/1886-pan-${vp.tag}.png` });
+      await shot(page, `1886-pan-${vp.tag}.png`);
       assert.deepEqual(page._errors, []);
       await page.context().close();
     });
+  }
+
+  for (const vp of VIEWPORTS) {
+    for (const theme of ['light', 'dark']) {
+      const tag = `${vp.tag} ${theme}`;
+      let href = null, westPick = null;
+      await step(`${tag}: How often colours by score, with the legend, white edges and no "?"`, async () => {
+        const page = await newPage(browser, vp, theme);
+        await page.goto(BASE + '/' + startHash(vp));
+        await loaded(page);
+        await turnOnLinks(page, vp);
+        let st = await oftenState(page);
+        assert.deepEqual(st.pressed, ['importance'], 'Importance is the default');
+        assert.equal(st.legendShown, false, 'no legend for Importance');
+        assert.equal(st.hashLinks, 'importance');
+        assert.ok(st.paths.length === 4 && st.paths.every((p) => p.cls === ''), 'Importance draws plain lines: ' + JSON.stringify(st.paths));
+        await press(page, vp, '#mcTopRoutesColour .btn[data-colour="often"]');
+        await page.waitForFunction(() => document.querySelector('path.mc-imp-link-often'));
+        st = await oftenState(page);
+        assert.deepEqual(st.pressed, ['often']);
+        assert.equal(st.legendShown, true, 'the legend shows for How often');
+        assert.deepEqual(st.legendRows, ['Often heard', 'Sometimes', 'Rarely']);
+        assert.equal(st.hashLinks, 'often');
+        assert.equal(st.saved, 'often');
+        await shot(page, `1886-often-panel-${vp.tag}-${theme}.png`);
+        assertOftenPaths(st, { often: 2, sometimes: 2 });
+        assertNoUnknown(st);
+        westPick = await drawnLinks(page);
+        assert.deepEqual(westPick, WEST_PICK);
+        href = page.url();
+        await closeControls(page, vp);
+        await shot(page, `1886-often-west-${vp.tag}-${theme}.png`);
+        await dragLeft(page, vp, vp.drag);
+        await waitForPick(page, EAST_PICK);
+        st = await oftenState(page);
+        assertOftenPaths(st, { often: 2, rarely: 2 });
+        assertNoUnknown(st);
+        await shot(page, `1886-often-east-${vp.tag}-${theme}.png`);
+        const text = await openLinePopup(page, vp, 'often');
+        assert.match(text, /^Often heard\n/);
+        assert.match(text, /E2E 1886 (E2|W3) ↔ E2E 1886 (E3|E1)/);
+        assert.match(text, /Built from how many times these two were heard as neighbours \(\d+\) and how recently: score 0\.\d{3}\./);
+        assert.ok(!/certain/i.test(text), 'the popup speaks of certainty');
+        await shot(page, `1886-often-popup-${vp.tag}-${theme}.png`);
+        assert.deepEqual(page._errors, []);
+        await page.context().close();
+      });
+
+      await step(`${tag}: a reload keeps How often; the address opens the same view in a new browser`, async () => {
+        assert.ok(href && /[?&]links=often\b/.test(href), 'no shareable address: ' + href);
+        const page = await newPage(browser, vp, theme);
+        await page.goto(href);
+        await loaded(page);
+        await waitForPick(page, westPick);
+        let st = await oftenState(page);
+        assert.deepEqual(st.pressed, ['often'], 'the link opens How often');
+        assert.equal(st.saved, null, 'the link does not change the saved choice');
+        assertOftenPaths(st, { often: 2, sometimes: 2 });
+        // Pick Importance and How often again by hand: saved now.
+        await openControlsTo(page, vp, 'mcTopRoutesColour');
+        await press(page, vp, '#mcTopRoutesColour .btn[data-colour="importance"]');
+        await press(page, vp, '#mcTopRoutesColour .btn[data-colour="often"]');
+        await page.waitForFunction(() => document.querySelector('path.mc-imp-link-often'));
+        await page.reload();
+        await loaded(page);
+        await waitForPick(page, westPick);
+        st = await oftenState(page);
+        assert.deepEqual(st.pressed, ['often'], 'the reload keeps How often');
+        assert.equal(st.hashLinks, 'often');
+        assertOftenPaths(st, { often: 2, sometimes: 2 });
+        // Without links= in the address the saved choice is used.
+        await page.goto(BASE + '/' + startHash(vp));
+        await page.reload();
+        await loaded(page);
+        assert.equal(await page.evaluate(() => document.getElementById('mcTopRoutes').checked), false, 'no links= keeps the links off');
+        await turnOnLinks(page, vp);
+        await waitForPick(page, westPick);
+        st = await oftenState(page);
+        assert.deepEqual(st.pressed, ['often'], 'the saved How often is used');
+        assertOftenPaths(st, { often: 2, sometimes: 2 });
+        // Importance again, then the links off.
+        await openControlsTo(page, vp, 'mcTopRoutesColour');
+        await press(page, vp, '#mcTopRoutesColour .btn[data-colour="importance"]');
+        await page.waitForFunction(() => !document.querySelector('path.mc-imp-link-often'));
+        st = await oftenState(page);
+        assert.deepEqual(st.pressed, ['importance']);
+        assert.equal(st.legendShown, false);
+        assert.equal(st.hashLinks, 'importance');
+        assert.equal(st.saved, 'importance');
+        assert.ok(st.paths.length === 4 && st.paths.every((p) => p.cls === ''), 'Importance draws plain lines again');
+        await press(page, vp, 'label[for="mcTopRoutes"]');
+        await page.waitForFunction(() => !document.getElementById('mcTopRoutes').checked);
+        assert.equal((await oftenState(page)).hashLinks, null, 'links= left in the hash with the links off');
+        assert.deepEqual(page._errors, []);
+        await page.context().close();
+      });
+    }
   }
 
   await browser.close();

@@ -83,6 +83,23 @@ test('#1886: the map redraws Important Links on moveend (debounced), and holds i
   assert.ok(!/map\.on\('move'/.test(src) && !/map\.on\('[^']*\bmove\b/.test(src.replace(/movestart|moveend/g, '')), 'nothing runs on every move event');
 });
 
+test('#1886: "Colour by" offers Importance (pressed by default) and How often, under the slider', () => {
+  const opts = src.slice(src.indexOf('id="mcTopRoutesOpts"'), src.indexOf('</fieldset>', src.indexOf('id="mcTopRoutesOpts"')));
+  assert.ok(opts.indexOf('id="mcTopRoutesN"') < opts.indexOf('id="mcTopRoutesColour"'), 'the choice is under the slider');
+  assert.ok(/data-colour="importance"[^>]*>Importance</.test(opts), 'an Importance button');
+  assert.ok(/data-colour="often"[^>]*>How often</.test(opts), 'a How often button');
+  assert.ok(/id="mcTopRoutesLegend"[^>]*hidden/.test(opts), 'the legend starts hidden');
+});
+test('#1886: the words say how often, never how certain', () => {
+  const ui = src.slice(src.indexOf('// ─── Important Links'), src.indexOf('// ─── End Important Links'));
+  assert.ok(!/certain|confiden/i.test(ui.replace(/\/\/.*$/gm, '')), 'a word of certainty in the Important Links UI');
+});
+test('#1886: the choice is in the URL hash (links=) through URLState, and saved like the other choices', () => {
+  assert.ok(/updateHashParams\(\{ links: /.test(src), 'links= written with URLState.updateHashParams');
+  assert.ok(/urlParams\.get\('links'\)/.test(src), 'a link with links= is read on load');
+  assert.ok(/localStorage\.setItem\('meshcore-top-routes-colour'/.test(src), 'the choice is saved');
+});
+
 // --- sandbox: load the REAL map.js (and roles.js, its usual companion) in a vm ---
 function makeLeafletShim() {
   const L = {};
@@ -102,7 +119,7 @@ function makeLeafletShim() {
       hasLayer(l) { return layers.includes(l); },
     };
   };
-  L.polyline = (points, opts) => ({ _isPolyline: true, points, options: opts || {}, bindPopup() { return this; }, addTo() { return this; } });
+  L.polyline = (points, opts) => ({ _isPolyline: true, points, options: opts || {}, bindPopup(html) { this._popup = html; return this; }, addTo() { return this; } });
   L.marker = (latlng, opts) => ({ _isMarker: true, _latlng: latlng, options: opts || {}, getLatLng() { return this._latlng; }, bindPopup() { return this; }, bindTooltip() { return this; } });
   function MarkerClusterGroup(opts) { this.options = opts || {}; }
   MarkerClusterGroup.prototype.addLayer = function () { return this; };
@@ -308,6 +325,30 @@ const VIEW_EDGES = [
   });
 }
 
+console.log('\n=== #1886: "How often" bands (score = count × age, cmd/server/neighbor_graph.go) ===');
+{
+  const ctx = makeSandbox(() => Promise.resolve({ edges: [] }), makeFakeElements());
+  const m = ctx.window.__meshcoreMapInternals;
+  test('the borders live in one named place: 0.6 and 0.3', () => {
+    assert.deepStrictEqual(Array.from(m.LINK_OFTEN_BANDS, b => [b.id, b.min, b.label]),
+      [['often', 0.6, 'Often heard'], ['sometimes', 0.3, 'Sometimes'], ['rarely', -Infinity, 'Rarely']]);
+  });
+  [[1, 'often'], [0.6, 'often'], [0.5999, 'sometimes'], [0.3, 'sometimes'], [0.2999, 'rarely'], [0, 'rarely'],
+    [null, 'rarely'], [undefined, 'rarely'], ['0.65', 'often'], [NaN, 'rarely']].forEach(([score, want]) => {
+    test('score ' + String(score) + ' is ' + want, () => assert.strictEqual(m.linkOftenBand(score).id, want));
+  });
+  test('the legend: the three lines in band order, each with its line class, and no "?"', () => {
+    const html = m.topRoutesLegendHtml();
+    const rows = html.match(/<li\b[\s\S]*?<\/li>/g) || [];
+    assert.strictEqual(rows.length, 3, html);
+    ['often', 'sometimes', 'rarely'].forEach((id, i) => {
+      assert.ok(rows[i].includes('class="mc-imp-link-edge"') && rows[i].includes('class="mc-imp-link-' + id + '"'), rows[i]);
+    });
+    assert.deepStrictEqual(rows.map(r => r.replace(/<[^>]*>/g, '').trim()), ['Often heard', 'Sometimes', 'Rarely']);
+    assert.ok(!html.includes('?'), 'no unknown-neighbour row');
+  });
+}
+
 (async () => {
   console.log('\n=== renderTopRoutes: end-to-end draw against the real module (Leaflet-shimmed) ===');
 
@@ -446,6 +487,99 @@ const VIEW_EDGES = [
     t.internals.onTopRoutesMapMove();
     await settle(t.internals);
     assert.notStrictEqual(t.internals.getTopRoutesLayerForTesting(), layer);
+  });
+
+  console.log('\n=== #1886: "Colour by" How often draws ===');
+
+  // The mesh of the view tests, with scores on the bands' borders.
+  const BAND_EDGES = [
+    { source: 'IN1', target: 'IN2', score: 0.6, weight: 40, avg_snr: 5.25 },
+    { source: 'IN1', target: 'OUT1', score: 0.5999, weight: 30 },
+    { source: 'BORDER', target: 'OUT2', score: 0.3, weight: 12 },
+    { source: 'IN2', target: 'OUT2', score: 0.2999, weight: 6 },
+    { source: 'IN1', target: 'prefix:ab', score: 0.9, weight: 20, ambiguous: true },
+    { source: 'IN2', target: 'HIDDENPK', score: 0.85, weight: 30 },
+  ];
+  async function colourSandbox(colour) {
+    const elements = makeFakeElements();
+    elements.mcTopRoutesRankBy.value = 'affinity';
+    const ctx = makeSandbox(() => Promise.resolve({ edges: BAND_EDGES }), elements);
+    const internals = ctx.window.__meshcoreMapInternals;
+    let markers = 0;
+    const marker = ctx.L.marker;
+    ctx.L.marker = function () { markers++; return marker.apply(this, arguments); };
+    internals.setMapForTesting(Object.assign({}, FAKE_MAP, { getBounds: () => fakeBounds(VIEW) }));
+    internals.setNodesForTesting(VIEW_NODES);
+    if (colour) internals.setTopRoutesColour(colour);
+    elements.mcTopRoutes.checked = true;
+    await internals.loadTopRoutes();
+    return { ctx, internals, markers: () => markers, layers: () => internals.getTopRoutesLayerForTesting()._layers };
+  }
+  const ends = l => l.points[0].concat(l.points[1]).join(',');
+
+  await testAsync('Importance stays the default and looks as before: one accent line per link, width by importance', async () => {
+    const t = await colourSandbox(null);
+    const ls = t.layers();
+    assert.strictEqual(ls.length, 4);
+    ls.forEach(l => assert.ok(!l.options.className && !l.options.dashArray, JSON.stringify(l.options)));
+    assert.strictEqual(ls[0].options.weight, 7);
+    assert.ok(ls[0].options.color, 'the accent colour');
+    assert.ok(/Important link/.test(ls[0]._popup), ls[0]._popup);
+  });
+
+  await testAsync('How often: each link is a white edge under a band line; rarely drawn first, often on top', async () => {
+    const t = await colourSandbox('often');
+    const ls = t.layers();
+    assert.strictEqual(ls.length, 8, 'two paths for each of the four links in view');
+    const pairs = [];
+    for (let i = 0; i < ls.length; i += 2) {
+      assert.strictEqual(ls[i].options.className, 'mc-imp-link-edge');
+      assert.strictEqual(ends(ls[i]), ends(ls[i + 1]), 'the edge and its line share their ends');
+      assert.ok(ls[i].options.weight > ls[i + 1].options.weight, 'the white edge is wider');
+      pairs.push([ends(ls[i + 1]), ls[i + 1].options.className]);
+    }
+    assert.deepStrictEqual(pairs, [
+      ['55.2,10.2,57.2,12.2', 'mc-imp-link-rarely'],
+      ['55,10,57,12', 'mc-imp-link-sometimes'],
+      ['55.5,10.5,57.2,12.2', 'mc-imp-link-sometimes'],
+      ['55,10,55.2,10.2', 'mc-imp-link-often'],
+    ]);
+    ls.forEach(l => assert.ok(!l.options.color && !l.options.dashArray, 'colour and pattern come from CSS: ' + JSON.stringify(l.options)));
+  });
+
+  await testAsync('How often popup: the band, both names and one plain sentence of what it is built from', async () => {
+    const t = await colourSandbox('often');
+    const often = t.layers()[7];
+    assert.strictEqual(often._popup, t.layers()[6]._popup, 'the white edge opens the same popup');
+    const text = often._popup.replace(/<br>/g, '\n').replace(/<[^>]*>/g, '');
+    assert.strictEqual(text, 'Often heard\nIn one ↔ In two\nBuilt from how many times these two were heard as neighbours (40) and how recently: score 0.600.\nAvg SNR: 5.3 dB');
+  });
+
+  await testAsync('How often: no "?" and no text for a neighbour with no name or one not in the node list', async () => {
+    const t = await colourSandbox('often');
+    assert.strictEqual(t.markers(), 0, 'a marker was drawn');
+    assert.ok(!t.layers().some(l => /prefix:|hiddenpk/i.test(String(l._popup))), 'a popup names an unknown neighbour');
+  });
+
+  await testAsync('a theme change redraws Importance (it reads --accent) but not How often (CSS colours it), so an open popup stays', async () => {
+    const t = await colourSandbox('often');
+    const layer = t.internals.getTopRoutesLayerForTesting();
+    t.internals.onTopRoutesThemeRefresh();
+    assert.strictEqual(t.internals.getTopRoutesLayerForTesting(), layer, 'How often was redrawn on a theme change');
+    t.internals.setTopRoutesColour('importance');
+    const imp = t.internals.getTopRoutesLayerForTesting();
+    t.internals.onTopRoutesThemeRefresh();
+    assert.notStrictEqual(t.internals.getTopRoutesLayerForTesting(), imp, 'Importance must pick up the new accent');
+  });
+
+  await testAsync('setTopRoutesColour saves the choice and redraws the drawn overlay; an unknown value is Importance', async () => {
+    const t = await colourSandbox(null);
+    t.internals.setTopRoutesColour('often');
+    assert.strictEqual(t.ctx.localStorage.getItem('meshcore-top-routes-colour'), 'often');
+    assert.strictEqual(t.layers().length, 8, 'redrawn as How often');
+    t.internals.setTopRoutesColour('certainty');
+    assert.strictEqual(t.ctx.localStorage.getItem('meshcore-top-routes-colour'), 'importance');
+    assert.strictEqual(t.layers().length, 4, 'back to Importance');
   });
 
   console.log('\n=== async race-condition regression (#1771 review fix) ===');

@@ -96,6 +96,9 @@ Three lists that filter nodes by **scope** (MeshCore region scope). Each list of
 
 - **Rank by:** Usefulness (composite), Bridge, Redundancy, Traffic share or Affinity only.
 - **Top N links:** a slider from 10 to 200 (50 by default).
+- **Colour by:** *Importance* (the default) draws every link in the accent colour, wider and stronger the more important it is. *How often* colours a link by how often and how recently its two ends were heard as neighbours: **Often heard** is blue and solid, **Sometimes** orange and dashed, **Rarely** red and dotted, each on a white edge. A legend under the buttons shows the three lines. A link's popup says what its score is built from.
+
+With the links on, the address of the page holds the colouring (`links=importance` or `links=often`), so a copied link opens the Map with the same links shown.
 
 The links are picked among those in the map view: a link counts when at least one of its ends is on screen. After you pan or zoom, the lines are picked again for the new view.
 

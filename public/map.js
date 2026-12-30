@@ -42,6 +42,7 @@
   let topRoutesPopupLine = null;
   let topRoutesRedrawHeld = false;
   let topRoutesAccentCache = ''; // cached --accent, invalidated on theme-refresh
+  let topRoutesColour = 'importance'; // #1886 "Colour by": 'importance' | 'often'
   // Bumped on every loadTopRoutes() call, toggle-off, and destroy() — the
   // guard token an in-flight request's await-continuation compares itself
   // against (see loadTopRoutes) so a stale/superseded/post-destroy response
@@ -337,6 +338,12 @@
               </select>
               <label for="mcTopRoutesN" style="font-size:11px;color:var(--text-muted)">Top <span id="mcTopRoutesNVal">50</span> links</label>
               <input type="range" id="mcTopRoutesN" min="10" max="200" step="10" value="50" style="width:100%">
+              <div id="mcTopRoutesColourLabel" style="font-size:11px;color:var(--text-muted);margin-top:6px">Colour by</div>
+              <div class="filter-group" id="mcTopRoutesColour" role="group" aria-labelledby="mcTopRoutesColourLabel">
+                <button type="button" class="btn active" data-colour="importance" aria-pressed="true">Importance</button>
+                <button type="button" class="btn" data-colour="often" aria-pressed="false">How often</button>
+              </div>
+              <ul id="mcTopRoutesLegend" class="mc-imp-legend" aria-label="How often the two ends were heard together" hidden>${topRoutesLegendHtml()}</ul>
               <div id="mcTopRoutesHint" style="display:none;font-size:11px;color:var(--text-muted);margin-top:4px">No links to show in this map view — endpoints may lack GPS, or the chosen axis has no scores yet.</div>
             </div>
           </fieldset>
@@ -705,8 +712,23 @@
       if (savedAxis && rankBy) rankBy.value = savedAxis;
       const savedN = localStorage.getItem('meshcore-top-routes-n');
       if (savedN && nSlider) { nSlider.value = savedN; if (nVal) nVal.textContent = savedN; }
+      // #1886: "Colour by", saved like the other choices; a link with
+      // links=importance|often opens with the overlay on in that colouring.
+      topRoutesColour = topRoutesColourOf(localStorage.getItem('meshcore-top-routes-colour'));
+      const linkColour = urlParams.get('links');
+      if (TOP_ROUTES_COLOURS.indexOf(linkColour) !== -1) {
+        topRoutesColour = linkColour;
+        cb.checked = true;
+        if (opts) opts.style.display = '';
+        loadTopRoutes();
+      }
+      syncTopRoutesColourControls();
+      document.querySelectorAll('#mcTopRoutesColour .btn').forEach(btn => {
+        btn.addEventListener('click', () => setTopRoutesColour(btn.dataset.colour));
+      });
       cb.addEventListener('change', e => {
         if (opts) opts.style.display = e.target.checked ? '' : 'none';
+        syncTopRoutesHash();
         if (e.target.checked) {
           loadTopRoutes();
         } else {
@@ -4534,6 +4556,76 @@
     traffic: 'traffic_share_score',
   };
 
+  // #1886 "Colour by: How often" bands of an edge's score. The score is how
+  // many times the two were heard as neighbours times how recently
+  // (NeighborEdge.Score in cmd/server/neighbor_graph.go), not a certainty,
+  // so the words are about how often. The borders live here only; the
+  // colours and dash patterns are the CSS classes mc-imp-link-<id>.
+  const LINK_OFTEN_BANDS = [
+    { id: 'often', min: 0.6, label: 'Often heard' },
+    { id: 'sometimes', min: 0.3, label: 'Sometimes' },
+    { id: 'rarely', min: -Infinity, label: 'Rarely' },
+  ];
+  const TOP_ROUTES_COLOURS = ['importance', 'often'];
+
+  function linkOftenBand(score) {
+    const s = Number(score);
+    const v = isFinite(s) ? s : 0;
+    for (let i = 0; i < LINK_OFTEN_BANDS.length; i++) if (v >= LINK_OFTEN_BANDS[i].min) return LINK_OFTEN_BANDS[i];
+    return LINK_OFTEN_BANDS[LINK_OFTEN_BANDS.length - 1];
+  }
+
+  function topRoutesColourOf(v) {
+    return TOP_ROUTES_COLOURS.indexOf(v) !== -1 ? v : 'importance';
+  }
+
+  // The legend's rows: each band's line drawn with the map's own classes.
+  function topRoutesLegendHtml() {
+    return LINK_OFTEN_BANDS.map(b => '<li><svg width="30" height="10" aria-hidden="true">' +
+      '<line class="mc-imp-link-edge" x1="3" y1="5" x2="27" y2="5" stroke-width="6"/>' +
+      '<line class="mc-imp-link-' + b.id + '" x1="3" y1="5" x2="27" y2="5" stroke-width="3"/></svg>' +
+      '<span>' + b.label + '</span></li>').join('');
+  }
+
+  function syncTopRoutesColourControls() {
+    document.querySelectorAll('#mcTopRoutesColour .btn').forEach(b => {
+      const on = b.dataset.colour === topRoutesColour;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const legend = document.getElementById('mcTopRoutesLegend');
+    if (legend) legend.hidden = topRoutesColour !== 'often';
+  }
+
+  // links=<colour> while the overlay is on, so the view can be shared
+  // (AGENTS.md: Deep Linking); none while it is off.
+  function syncTopRoutesHash() {
+    if (!window.URLState) return;
+    const on = !!document.getElementById('mcTopRoutes')?.checked;
+    const next = URLState.updateHashParams({ links: on ? topRoutesColour : null }, location.hash);
+    if (next === location.hash) return;
+    try { history.replaceState(history.state, '', location.pathname + location.search + next); } catch (e) { /* Safari throttles replaceState */ }
+  }
+
+  function setTopRoutesColour(v) {
+    topRoutesColour = topRoutesColourOf(v);
+    localStorage.setItem('meshcore-top-routes-colour', topRoutesColour);
+    syncTopRoutesColourControls();
+    syncTopRoutesHash();
+    if (topRoutesEdges && document.getElementById('mcTopRoutes')?.checked) renderTopRoutes();
+  }
+
+  // One sentence of what the score is built from.
+  function topRoutesOftenPopupHtml(band, nameA, nameB, e) {
+    const count = Number(e.weight);
+    const score = Number(e.score);
+    return '<b>' + band.label + '</b><br>' +
+      escapeHtml(nameA) + ' ↔ ' + escapeHtml(nameB) + '<br>' +
+      'Built from how many times these two were heard as neighbours' + (isFinite(count) && e.weight != null ? ' (' + count + ')' : '') +
+      ' and how recently: score ' + (isFinite(score) ? score.toFixed(3) : '—') + '.' +
+      (e.avg_snr != null && isFinite(Number(e.avg_snr)) ? '<br>Avg SNR: ' + Number(e.avg_snr).toFixed(1) + ' dB' : '');
+  }
+
   // A redraw after a pan or zoom waits this long after the last moveend
   // (#1886), so a run of wheel zooms draws once.
   const TOP_ROUTES_MOVE_DEBOUNCE_MS = 150;
@@ -4582,6 +4674,14 @@
     if (topRoutesLayer) { map.removeLayer(topRoutesLayer); topRoutesLayer = null; }
     topRoutesPopupLine = null;
     topRoutesRedrawHeld = false;
+  }
+
+  // Re-read --accent on a theme change and redraw Importance, which is
+  // drawn in it. How often is coloured by CSS (#1886) and needs no redraw,
+  // which would also close an open link popup.
+  function onTopRoutesThemeRefresh() {
+    topRoutesAccentCache = '';
+    if (topRoutesColour === 'importance' && topRoutesEdges && document.getElementById('mcTopRoutes')?.checked) renderTopRoutes();
   }
 
   // One timer for the slider and map moves: the last request wins.
@@ -4683,33 +4783,53 @@
     const b = map.getBounds();
     const view = { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() };
     const top = computeTopRouteEdges(topRoutesEdges, byteFilteredNodes, axis, topN, view);
-    // Empty-state hint: the toggle is on but nothing rendered (no geo-located
-    // endpoints, or the chosen axis has no scores yet).
+    // Empty-state hint: the toggle is on but nothing rendered (no link in
+    // view, no geo-located endpoints, or the chosen axis has no scores yet).
     const hint = document.getElementById('mcTopRoutesHint');
     if (hint) hint.style.display = top.length ? 'none' : '';
     topRoutesLayer = L.layerGroup();
     if (top.length) {
-      const maxImp = top[0].importance || 1;
       const nameByPk = {};
       nodes.forEach(n => { if (n && n.public_key) nameByPk[n.public_key.toLowerCase()] = n.name || n.public_key.slice(0, 8); });
-      const accent = topRoutesAccent();
-      top.forEach(t => {
-        const rel = maxImp > 0 ? t.importance / maxImp : 0;
-        const line = L.polyline([t.pa, t.pb], {
-          color: accent,
-          weight: 1 + rel * 6,      // 1–7px ∝ importance
-          opacity: 0.25 + rel * 0.55 // 0.25–0.8 ∝ importance
-        });
-        const e = t.edge;
-        line.bindPopup('<b>Important link</b><br>' +
-          escapeHtml(nameByPk[t.a] || t.a.slice(0, 8)) + ' ↔ ' + escapeHtml(nameByPk[t.b] || t.b.slice(0, 8)) + '<br>' +
-          'Importance (' + escapeHtml(axis) + '): ' + t.importance.toFixed(3) + '<br>' +
-          'Affinity: ' + (e.score != null ? e.score.toFixed(3) : '—') +
-          (e.avg_snr != null ? '<br>Avg SNR: ' + e.avg_snr.toFixed(1) + ' dB' : ''));
-        topRoutesLayer.addLayer(line);
-      });
+      if (topRoutesColour === 'often') drawTopRoutesOften(top, nameByPk);
+      else drawTopRoutesImportance(top, nameByPk, axis);
     }
     topRoutesLayer.addTo(map);
+  }
+
+  // "Importance": one accent line per link, wider and stronger the more
+  // important it is, relative to the best link drawn.
+  function drawTopRoutesImportance(top, nameByPk, axis) {
+    const maxImp = top[0].importance || 1;
+    const accent = topRoutesAccent();
+    top.forEach(t => {
+      const rel = maxImp > 0 ? t.importance / maxImp : 0;
+      const line = L.polyline([t.pa, t.pb], {
+        color: accent,
+        weight: 1 + rel * 6,      // 1–7px ∝ importance
+        opacity: 0.25 + rel * 0.55 // 0.25–0.8 ∝ importance
+      });
+      const e = t.edge;
+      line.bindPopup('<b>Important link</b><br>' +
+        escapeHtml(nameByPk[t.a] || t.a.slice(0, 8)) + ' ↔ ' + escapeHtml(nameByPk[t.b] || t.b.slice(0, 8)) + '<br>' +
+        'Importance (' + escapeHtml(axis) + '): ' + t.importance.toFixed(3) + '<br>' +
+        'Affinity: ' + (e.score != null ? e.score.toFixed(3) : '—') +
+        (e.avg_snr != null ? '<br>Avg SNR: ' + e.avg_snr.toFixed(1) + ' dB' : ''));
+      topRoutesLayer.addLayer(line);
+    });
+  }
+
+  // "How often": every link is a white edge with its band's line on top,
+  // the same width for all; rarely heard first, so often heard lies on top.
+  // Colour and dash pattern come from the CSS classes.
+  function drawTopRoutesOften(top, nameByPk) {
+    const rank = t => LINK_OFTEN_BANDS.indexOf(linkOftenBand(t.edge.score));
+    top.slice().sort((x, y) => rank(y) - rank(x)).forEach(t => {
+      const band = linkOftenBand(t.edge.score);
+      const html = topRoutesOftenPopupHtml(band, nameByPk[t.a] || t.a.slice(0, 8), nameByPk[t.b] || t.b.slice(0, 8), t.edge);
+      topRoutesLayer.addLayer(L.polyline([t.pa, t.pb], { className: 'mc-imp-link-edge', weight: 7, opacity: 1 }).bindPopup(html));
+      topRoutesLayer.addLayer(L.polyline([t.pa, t.pb], { className: 'mc-imp-link-' + band.id, weight: 4, opacity: 1 }).bindPopup(html));
+    });
   }
   // ─── End Important Links ─────────────────────────────────────────────────────
 
@@ -4717,9 +4837,7 @@
     init: function(app, routeParam) {
       _themeRefreshHandler = () => {
         if (markerLayer) renderMarkers();
-        // Re-read --accent on theme change; redraw the overlay if it's on.
-        topRoutesAccentCache = '';
-        if (topRoutesEdges && document.getElementById('mcTopRoutes')?.checked) renderTopRoutes();
+        onTopRoutesThemeRefresh();
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);
       // #914: a theme, customizer or colour-blind preset change that moves
@@ -4901,6 +5019,10 @@
       onTopRoutesMapMove: onTopRoutesMapMove,
       onTopRoutesPopup: onTopRoutesPopup,
       TOP_ROUTES_MOVE_DEBOUNCE_MS: TOP_ROUTES_MOVE_DEBOUNCE_MS,
+      // #1886 "Colour by: How often".
+      LINK_OFTEN_BANDS: LINK_OFTEN_BANDS, linkOftenBand: linkOftenBand,
+      topRoutesLegendHtml: topRoutesLegendHtml, setTopRoutesColour: setTopRoutesColour,
+      onTopRoutesThemeRefresh: onTopRoutesThemeRefresh,
       getTopRoutesLayerForTesting: function () { return topRoutesLayer; },
       getTopRoutesEdgesForTesting: function () { return topRoutesEdges; },
       getTopRoutesGenerationForTesting: function () { return topRoutesGeneration; },
