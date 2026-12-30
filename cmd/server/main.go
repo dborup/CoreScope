@@ -210,6 +210,9 @@ func main() {
 		log.Fatalf("[db] failed to open %s: %v", resolvedDB, err)
 	}
 	database.regionPlacement = cfg.RegionPlacementSettings()
+	if cfg.ChannelPicturesEnabled() {
+		database.channelPictures = newChannelPictureIndex() // #1986
+	}
 	if database.regionPlacement.Mode != regionModeHeard {
 		log.Printf("[config] regionPlacement: mode=%s maxHops=%d lifetime=%v persistSpan=%v",
 			database.regionPlacement.Mode, database.regionPlacement.Params.MaxHops,
