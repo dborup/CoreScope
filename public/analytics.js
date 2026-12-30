@@ -822,6 +822,8 @@
       loadWhat: () => api(_relayAirtimePath(), { ttl: CLIENT_TTL.analyticsRF }),
       loadWhere: _loadBusiestSources,
       windowLabel: tw && tw.value && tw.selectedIndex >= 0 ? tw.options[tw.selectedIndex].text : '',
+      // #1966: the value itself, for links that keep the window.
+      windowValue: tw ? tw.value : '',
       requestStatsOff: () => window.MC_REQUEST_STATS === false,
       // #1966: Where the airtime goes, drawn from the loadWhat answer.
       groups: window.AnalyticsAirtimeGroups,

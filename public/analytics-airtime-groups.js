@@ -12,8 +12,9 @@
  * (the days that hold packets), what you can do, and How it is counted,
  * which holds the warnings (#1977: a phone's first screen shows figures).
  * Figures shown together are rounded with largest remainders, so they add
- * up. Averages run over the days with data: the hours of the window that
- * hold packets (coveredHours) / 24.
+ * up. Averages run over the hours with data, the hours of the window that
+ * hold packets (coveredHours), and say so in hours: a count of days could
+ * disagree with the number of day bars (#1975 P1).
  *
  * Nothing is called automation: asking often is a frequency, and the page
  * says it does not mean a program asks. No names, no message text.
@@ -78,12 +79,10 @@
     return Math.round(h) + ' h';
   }
 
-  // The days with data: covered hours / 24, as words for whole days up to
-  // ten, else with one decimal ("seven days", "1.5 days", "one day").
-  function daysWithData(coveredHours) {
-    var d = Math.round(num(coveredHours) / 24 * 10) / 10;
-    if (d === 1) return 'the one day with data';
-    return 'the ' + (d === Math.floor(d) ? words(d) : d.toFixed(1)) + ' days with data';
+  // The hours the averages run over: "the 168 hours with data". The answer
+  // is short under 24 of them, so the sentence never needs one hour.
+  function hoursWithData(coveredHours) {
+    return 'the ' + count(coveredHours) + ' hours with data';
   }
 
   // today: the current UTC date (YYYY-MM-DD); a partial day that is today
@@ -122,6 +121,12 @@
       else apart += st.length;
     });
     return { days: out, apart: apart };
+  }
+
+  // A link to another Analytics tab that keeps the time window (window=),
+  // so the select does not fall back to All data (#1975 P3).
+  function tabHref(tab, windowValue) {
+    return '#/analytics?tab=' + tab + (windowValue ? '&window=' + encodeURIComponent(windowValue) : '');
   }
 
   // A rounded share: "<1" when a part that is there rounds to nothing.
@@ -171,7 +176,7 @@
   function pairsModel(f, t, fetchPct, coveredHours) {
     var perDay = num(f.perDay) || 48;
     var pairs = num(f.pairs), often = num(f.oftenPairs);
-    var rule = 'at least every ' + everyText(perDay) + ' on average over ' + daysWithData(coveredHours) + ' (' + count(perDay) + ' times a day or more)';
+    var rule = 'at least every ' + everyText(perDay) + ' on average over ' + hoursWithData(coveredHours) + ' (' + count(perDay) + ' times a day or more)';
     if (!pairs) return { heading: 'Pairs that ask often', text: 'No pair of nodes fetched data in this time window.' };
     if (!often) return { heading: 'Pairs that ask often', text: 'No pair asked ' + rule + ', of ' + count(pairs) + ' pairs. ' + EXPLAIN_PAIR };
     var pts = largestRemainder([t.fetch_often, t.fetch], fetchPct)[0];
@@ -281,10 +286,14 @@
     var notes = {};
     if (g.state === 'counting') notes.counting = 'Still counting after a restart: the oldest days are not all read yet, so their shares can change.';
     var shortWhat = 'how often pairs ask, adverts beyond ' + words(advertsPerDay) + ' a day, and the days';
+    // "so far" only when waiting adds hours (shortSpan, #1975 P2); else
+    // the packets fall in fewer than 24 hours of a longer time.
     if (short) {
       notes.short = g.shortWindow
         ? 'This time window is shorter than a day. Pick 24 hours or more to see ' + shortWhat + '.'
-        : 'The server holds less than a day of packets in this time window so far, so ' + shortWhat + ' are not shown yet.';
+        : g.shortSpan
+          ? 'The server holds less than a day of packets in this time window so far, so ' + shortWhat + ' are not shown yet.'
+          : 'The packets in this time window fall in fewer than 24 different hours, so ' + shortWhat + ' are not shown.';
     }
     var leftOut = num(g.daysLeftOut);
     if (!short && leftOut > 0) notes.leftOut = count(leftOut) + (leftOut === 1 ? ' older day' : ' older days') + ' with packets ' + (leftOut === 1 ? 'is' : 'are') + ' left out; only the newest days are shown.';
@@ -343,8 +352,6 @@
       chart.appendChild(row);
     });
     box.appendChild(chart);
-    if (m.notes.leftOut) box.appendChild(h('p', 'air-an-note air-g-left-out', m.notes.leftOut));
-    if (m.notes.apart) box.appendChild(h('p', 'air-an-note air-g-apart', m.notes.apart));
     var legend = h('p', 'air-g-legend');
     legend.setAttribute('aria-hidden', 'true');
     m.parts.forEach(function (p) {
@@ -354,6 +361,9 @@
       legend.appendChild(item);
     });
     box.appendChild(legend);
+    // Under the legend, which belongs right under the chart (#1975 P5).
+    if (m.notes.leftOut) box.appendChild(h('p', 'air-an-note air-g-left-out', m.notes.leftOut));
+    if (m.notes.apart) box.appendChild(h('p', 'air-an-note air-g-apart', m.notes.apart));
     // The table sits in an sr-only box: a table takes its content's width
     // whatever its own, and would widen the page on a phone.
     var srBox = h('div', 'sr-only air-g-sr');
@@ -392,7 +402,7 @@
     det.appendChild(h('p', null, 'Each packet counts once, in one group, with the same airtime as in What uses the airtime below: its time on air times the repeaters identified in its paths. The groups add up to 100% of that total. For most packets the sender cannot be seen, so some figures are estimates and some cannot be told. The Region, Area and Danish area filters do not apply to this part.'));
     var ul = h('ul', 'air-an-members');
     [
-      ['Fetching data and logging in', 'REQ, RESPONSE and ANON_REQ. What is asked is encrypted. A pair\'s answers and logins count with it. A pair asks often at ' + count(m.askPerDay) + ' requests a day or more on average over the days with data: the hours of the time window that hold at least one packet, divided by 24. It is an estimate, as a pair is two first bytes of keys.'],
+      ['Fetching data and logging in', 'REQ, RESPONSE and ANON_REQ. What is asked is encrypted. A pair\'s answers and logins count with it. A pair asks often at ' + count(m.askPerDay) + ' requests or more per 24 hours with data, the hours of the time window that hold at least one packet. It is an estimate, as a pair is two first bytes of keys.'],
       ['Sent to the whole mesh or along a known route', 'by the routes the observers heard for each request, answer and login; one seen both ways counts as sent to the whole mesh. A packet along a known route passes only the repeaters on its path, and observers hear few of them, so its airtime here is too low. The estimate assumes four repeaters.'],
       ['Adverts that spread', 'ADVERT sent by flood or seen both ways. Up to ' + advertsText(m.advertsPerDay) + ' a node sends in a UTC day ' + (m.advertsPerDay === 1 ? 'is' : 'are') + ' within ' + words(m.advertsPerDay) + ' a day; the rest are beyond.'],
       ['Written in readable channels', 'GRP_TXT the server decrypted, except #wardriving, which is counted on its own. Bot answers are still in it.'],
@@ -412,9 +422,10 @@
   }
 
   // draw fills body from a relay-airtime-share answer. opts: span (the
-  // time span sentence), requestsLink (the Requests tab exists), ui (the
-  // tab's DOM helpers: h, caption, th, headRow), howNotes (the tab's
-  // warnings, #1977) and now (ms, for tests).
+  // time span sentence), requestsLink (the Requests tab exists), windowValue
+  // (the time window select's value, '' for All data, which the links
+  // keep), ui (the tab's DOM helpers: h, caption, th, headRow), howNotes
+  // (the tab's warnings, #1977) and now (ms, for tests).
   // Returns false when the answer has no groups (switched off on the
   // server): nothing is drawn.
   function draw(body, d, opts) {
@@ -454,7 +465,7 @@
         var p = pairs.lastChild;
         p.appendChild(document.createTextNode(' See who asks the most under '));
         var link = h('a', null, 'Requests');
-        link.href = '#/analytics?tab=requests';
+        link.href = tabHref('requests', opts.windowValue);
         p.appendChild(link);
         p.appendChild(document.createTextNode('.'));
       }
@@ -465,7 +476,7 @@
     var wp = wd.lastChild;
     wp.appendChild(document.createTextNode(' See the '));
     var wl = h('a', null, 'Wardriving tab');
-    wl.href = '#/analytics?tab=wardriving';
+    wl.href = tabHref('wardriving', opts.windowValue);
     wp.appendChild(wl);
     wp.appendChild(document.createTextNode('.'));
     body.appendChild(wd);
@@ -491,7 +502,7 @@
 
   root.AnalyticsAirtimeGroups = {
     KEYS: KEYS,
-    largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, daysWithData: daysWithData,
-    model: model, draw: draw, words: words, daysShown: daysShown,
+    largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, hoursWithData: hoursWithData,
+    tabHref: tabHref, model: model, draw: draw, words: words, daysShown: daysShown,
   };
 })(typeof window !== 'undefined' ? window : this);

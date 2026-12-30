@@ -414,6 +414,16 @@ test('days: the period and the days chart use the same rule', () => {
   assert.ok(/AnalyticsAirtimeGroups\.daysShown\(/.test(src), 'the period reads the shared rule');
 });
 
+test('days: the note on days apart sits under the legend, after the left-out note (#1975 P5)', () => {
+  const d = { total_count: 10, total_score: 10, groups: Object.assign({}, answer().groups, { state: 'ok', totalScore: 1, coveredHours: 160, keys: ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'], totals: [0, 0, 0, 0, 1, 0, 0, 0, 0], days: strayDays(), daysLeftOut: 2 }) };
+  const body = doc.createElement('div');
+  doc.body.appendChild(body);
+  assert.ok(AG.draw(body, d, { span: 'Time span: all data.', requestsLink: true, ui: ctx.AnalyticsAirtime.ui, now: Date.UTC(2026, 11, 30, 12) }));
+  const box = body.find('air-g-days')[0];
+  const order = box.children.map(c => c.className.split(' ').find(k => /^air-g-|^air-an-h5$/.test(k)));
+  eq(order, ['air-an-h5', 'air-g-chart', 'air-g-legend', 'air-g-left-out', 'air-g-apart', 'air-g-sr']);
+});
+
 (async () => {
   for (const [name, fn] of queue) {
     try { await fn(); await flush(); passed++; console.log('  ✓ ' + name); } catch (e) { failed++; console.log('  ✗ ' + name + '\n    ' + (e && e.stack || e)); }
