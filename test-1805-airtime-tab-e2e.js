@@ -40,6 +40,12 @@ const requests = {
   ] },
 };
 const flat = s => s.replace(/\s+/g, ' ');
+// #1977: the tab's warnings, in the first How it is counted (folded).
+const WARNINGS = ['under Who and Where is a lower bound', 'can be too high or too low', 'one path per request and the sender\'s own transmission', 'not a fault', 'serves others'];
+async function warned(page, list = WARNINGS) {
+  const text = flat(await page.locator('.air-an .air-an-how').first().textContent());
+  for (const t of list) assert(text.includes(t), 'How it is counted: ' + t);
+}
 const SOURCES = {
   what: u => u.pathname === '/api/analytics/relay-airtime-share',
   who: u => u.pathname === '/api/analytics/requests',
@@ -136,10 +142,7 @@ const SOURCES = {
         const root = page.locator('.air-an');
         const text = flat(await root.innerText());
         // #1977: the warnings are in How it is counted, folded.
-        const warnings = flat(await root.locator('.air-an-how').first().textContent());
-        for (const t of ['under Who and Where is a lower bound', 'can be too high or too low', 'one path per request and the sender\'s own transmission', 'not a fault', 'serves others']) {
-          assert(warnings.includes(t), 'How it is counted: ' + t);
-        }
+        await warned(page);
         for (const t of ['Channel messages', 'Requests and answers', 'Adverts that spread', 'Private messages', 'Paths',
           'Time span: every packet the server holds in memory', 'filters do not apply to this part',
           'Time span: the last 7 days', 'network-wide',
@@ -240,9 +243,13 @@ const SOURCES = {
       assert.match(await what.locator('.air-an-error').innerText(), /Could not load the airtime share/);
       assert.equal(await page.locator('[data-part="who"] table').count(), 2, 'Who stands');
       assert.equal(await page.locator('[data-part="where"] table').count(), 1, 'Where stands');
+      // Who and Where show figures, so their warnings stay under the error.
+      await warned(page);
       whatFails = false;
       await tap(page, '[data-part="what"] .air-an-retry');
       await page.waitForSelector('[data-part="what"] table');
+      await warned(page, ['under Who and Where is a lower bound', 'can be too high or too low', 'not a fault']);
+      assert.equal(await page.locator('.air-an .air-an-how p', { hasText: 'under Who and Where is a lower bound' }).count(), 1, 'said once after Retry');
       assert.equal(calls.what.length, failed + 1, 'Retry asks once more');
       assert.equal(calls.who.length, 1, 'Retry asks only its own source');
     }, { width: 375, height: 560, routes: { what: route => whatFails ? route.fulfill({ status: 500, json: { error: 'x' } }) : route.continue() } });
@@ -267,6 +274,7 @@ const SOURCES = {
       assert.equal(await page.locator('[data-part="what"] .air-an-empty').innerText(), 'No packets in this time window.');
       assert.match(await page.locator('[data-part="who"]').innerText(), /No requests counted in the last 7 days\./);
       assert.equal(await page.locator('[data-part="where"] .air-an-empty').innerText(), 'No repeater in this view has a seen airtime for the last 24 hours.');
+      await warned(page);
       await noSidewaysScroll(page);
     }, {
       who: { windowDays: 7, coverageHours: 168, senders: { total: 0, rows: [] }, receivers: { total: 0, rows: [] } },

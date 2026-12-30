@@ -198,6 +198,7 @@ function harness(opts) {
   const deps = {
     loadWhat: () => inflight || (inflight = Promise.resolve().then(() => {
       calls.what++;
+      if (opts.shareFail) throw Object.assign(new Error('HTTP 503'), { status: 503 });
       return opts.share || answer();
     }).finally(() => { setTimeout(() => { inflight = null; }, 0); })),
     loadWhere: () => Promise.resolve([{ nodes: [] }, []]),
@@ -243,6 +244,43 @@ test('render: without groups the warnings are in What\'s How it is counted, with
   eq(h.el.find('air-an-intro')[0].textContent, INTRO);
   const how = part(h.el, 'what').find('air-an-how')[0].textContent;
   assert.ok(how.includes('The airtime a day under Who comes from the Requests tab: one path per request and the sender\'s own transmission, not every repeater that passed it on. Do not compare it with the shares here.'), how);
+});
+
+// The warnings hold for Who and Where, which show figures whatever What
+// shows, so they stay when What draws no table: no packets, none seen
+// passing a repeater, or a failed answer (before #1977 they were in the
+// intro). Said once, in the first How it is counted.
+test('render: the warnings stay when What draws no table: empty, no relay, failed; with and without groups', async () => {
+  const LOWER = 'The airtime under Who and Where is a lower bound: only what the observers hear is counted.';
+  const empty = () => Object.assign(answer(), { rows: [], total_count: 0, total_score: 0 });
+  const norelay = () => Object.assign(answer(), { total_score: 0 });
+  const old = (d) => { delete d.groups; return d; };
+  const cases = [
+    // [name, options, Who from the walk (the answer has its rows)]
+    ['empty, groups', { share: empty() }, true],
+    ['no relay, groups', { share: norelay() }, true],
+    ['empty, an older server', { share: old(empty()) }, false],
+    ['no relay, an older server', { share: old(norelay()) }, false],
+    ['empty, no groups module', { share: empty(), noGroups: true }, true],
+    ['failed', { shareFail: true }, false],
+    ['failed, no groups module', { shareFail: true, noGroups: true }, false],
+  ];
+  for (const [name, opts, walk] of cases) {
+    const h = await rendered(opts);
+    const hows = h.el.find('air-an-how');
+    assert.ok(hows.length >= 1, name + ': a How it is counted');
+    const holding = hows.filter(d => d.textContent.includes(LOWER));
+    eq(holding.length, 1, name + ': said once');
+    assert.ok(hows[0] === holding[0], name + ': in the first How it is counted');
+    eq(hows[0].children[0].tagName, 'SUMMARY', name);
+    assert.ok(holding[0].textContent.includes('A high number is not a fault: a busy repeater serves others'), name);
+    assert.ok(holding[0].textContent.includes(walk ? 'Who is counted by the same rule as the first two parts' : 'one path per request and the sender\'s own transmission'), name + ': the right reason for Who');
+    eq(part(h.el, 'where').find('air-an-how').length, 0, name + ': Where keeps its own notes');
+  }
+  // A failed answer still shows its Retry, above the warnings.
+  const f = await rendered({ shareFail: true });
+  const body = part(f.el, 'what').find('air-an-body')[0];
+  eq(body.children.map(c => c.className), ['air-an-error', 'air-an-retry', 'air-an-how']);
 });
 
 // ---- 4. What uses the airtime ----
