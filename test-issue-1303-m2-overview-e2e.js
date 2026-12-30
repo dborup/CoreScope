@@ -419,7 +419,8 @@ async function main() {
           let red = null;
           try { await keyedRerender(mode, patch); } catch (e) { red = e; }
           assert(red, 'the step passed with a cardOf() that ' + name);
-          assert(!/patch changed my-mesh-overview/.test(red.message), 'the patch did not apply: ' + red.message);
+          // Red for the reason tested, not for a timeout or a patch that did not apply.
+          assert(/^mutations /.test(red.message), 'red for another reason: ' + red.message);
         });
       }
     }
