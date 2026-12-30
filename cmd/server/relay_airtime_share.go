@@ -514,11 +514,12 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 		// payload bytes from RawHex (2 hex chars per byte). Score is
 		// LoRa Time-on-Air (nanoseconds) × distinct relays — see
 		// resolveLoRaPreset for the assumed PHY block (issue #1768).
-		score := int64(relayAirtime(len(tx.RawHex)/2, s.distinctRelayCount(tx), w.preset))
+		relays := s.distinctRelayCount(tx)
+		score := int64(relayAirtime(len(tx.RawHex)/2, relays, w.preset))
 		b.score += score
 		w.totalScore += score
 		if w.groups != nil {
-			w.groups.add(tx, score)
+			w.groups.add(tx, score, relays)
 		}
 	}
 	return w

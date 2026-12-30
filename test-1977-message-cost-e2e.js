@@ -1,0 +1,231 @@
+'use strict';
+/* #1977 part 2: Tools › What does a message cost?
+ *
+ * Two Go servers of its own on migrated copies of the fixture with
+ * test-fixtures/seed-1966-airtime-groups.sql,
+ * test-fixtures/seed-1977-airtime-route.sql and
+ * test-fixtures/seed-1977-message-cost.sql (readable channel messages by
+ * scope, private messages by flood):
+ *   A  hashRegions #land, #land-east, #land-town, #land-north (groups on);
+ *   B  analytics.airtimeGroups.enabled false.
+ * Checks:
+ *   - the answer's costs equal an independent count of A's rows over all
+ *     data (scripts/airtime-groups-check-1966.js), the whole groups too;
+ *   - 1280x800 and 375x560, light (real input from Tools, then the card)
+ *     and dark (deep link): the Tools header, the four cards (the widest,
+ *     no scope, a region, the local one) as the page's own model gives
+ *     them from the answer, one dot picture per card with its label and
+ *     the dots' colours from the theme, the summary and the advice, the
+ *     first card's airtime on the first screen above the bottom bar, the
+ *     plain words under it, 44 px targets on a phone, no sideways scroll,
+ *     one share request; Advert and Fetch data by tap or click with
+ *     ?send= in the address; another scope picked with ?scope=, kept on a
+ *     reload; screenshots when E2E_SCREENSHOT_DIR is set;
+ *   - the Airtime tab's sentence links to the page;
+ *   - B: the page says the figures are switched off.
+ *
+ *   CORESCOPE_SERVER_BIN=./corescope-server CORESCOPE_MIGRATE_BIN=./corescope-migrate \
+ *     node test-1977-message-cost-e2e.js
+ *
+ * E2E_PORT_BASE (default 19785) is the first port tried; E2E_FIXTURE_DB is
+ * the fixture to copy.
+ */
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub();
+process.env.E2E_PORT_BASE = process.env.E2E_PORT_BASE || '19785';
+const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
+const { countGroups, compare } = require('./scripts/airtime-groups-check-1966');
+
+const SEEDS = ['test-fixtures/seed-1966-airtime-groups.sql', 'test-fixtures/seed-1977-airtime-route.sql', 'test-fixtures/seed-1977-message-cost.sql'];
+const SCOPES = ['#land', '#land-east', '#land-town', '#land-north'];
+const SHARE = '/api/analytics/relay-airtime-share';
+const PAGE = '/#/tools/message-cost';
+
+(async () => {
+  const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1977-cost-'));
+  const shots = process.env.E2E_SCREENSHOT_DIR || '';
+  let A, B, browser, passed = 0;
+  const next = srv => { process.env.E2E_PORT_BASE = String(Number(new URL(srv.base).port) + 1); };
+  try {
+    A = await startServer(serverBin, path.join(scratch, 'a'), undefined, SEEDS, { hashRegions: SCOPES });
+    next(A);
+    B = await startServer(serverBin, path.join(scratch, 'b'), undefined, SEEDS, { analytics: { airtimeGroups: { enabled: false } } });
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined,
+      args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
+
+    async function check(name, run, opts = {}) {
+      const { width = 1280, height = 800, theme = 'light', base = A.base } = opts;
+      const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: width <= 640, isMobile: width <= 640 });
+      await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/i, route => route.abort());
+      await ctx.addInitScript(t => {
+        localStorage.setItem('meshcore-theme', t);
+        ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
+          .forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+      }, theme);
+      const page = await ctx.newPage();
+      const errors = [];
+      const shares = [];
+      page.on('pageerror', e => errors.push(e.message));
+      page.on('response', async r => {
+        const u = new URL(r.url());
+        if (u.pathname !== SHARE) return;
+        const entry = { window: u.searchParams.get('window') || '', status: r.status() };
+        shares.push(entry);
+        try { entry.json = await r.json(); } catch (_) { /* aborted */ }
+      });
+      page.setDefaultTimeout(20000);
+      try {
+        await run(page, { base, shares, width, height, theme });
+        assert.deepEqual(errors, [], 'page errors');
+        passed++;
+        console.log('  ✓ ' + name);
+      } finally { await ctx.close(); }
+    }
+    const press = (page, sel, width) => width <= 640 ? page.locator(sel).first().tap() : page.locator(sel).first().click();
+    const drawn = page => page.waitForFunction(() => document.querySelector('.mc-page .mc-body') && !/Loading/.test(document.querySelector('.mc-body').textContent));
+
+    await check('the answer\'s costs agree with an independent count of the rows', async () => {
+      const answer = await (await fetch(A.base + SHARE)).json();
+      const mine = countGroups(path.join(scratch, 'a', 'fixture.db'), { scopes: SCOPES });
+      assert.deepEqual(compare(mine, answer), []);
+      const c = answer.groups.costs;
+      const key = s => s.kind === 'named' ? s.name : s.kind;
+      assert.deepEqual(c.scopes.map(key), ['#land', 'none', '#land-east', 'other', '#land-town'], 'by airtime; #land-north under 50');
+      assert.equal(c.scopesUnder, 1);
+      assert.deepEqual(c.scopes.map(s => s.repeaters.median), [42, 19, 14, 6, 4]);
+      assert(c.private && c.private.messages >= 60 && c.advert && c.fetchFlood && c.fetchDirect.packets > 0);
+    });
+
+    for (const [width, height, theme] of [[1280, 800, 'light'], [1280, 800, 'dark'], [375, 560, 'light'], [375, 560, 'dark']]) {
+      await check(`${width}x${height} ${theme}: four scopes side by side, what you send, the address`, async (page, { base, shares }) => {
+        if (theme === 'light') {
+          // Real input: Tools, then the card.
+          await page.goto(base + '/#/tools');
+          await page.waitForSelector('[data-testid="tools-message-cost-card"]');
+          await press(page, '[data-testid="tools-message-cost-card"]', width);
+        } else {
+          await page.goto(base + PAGE);
+        }
+        await drawn(page);
+        assert.equal(await page.evaluate(() => location.hash), '#/tools/message-cost');
+        assert.equal(shares.length, 1, 'one share request: ' + JSON.stringify(shares.map(s => s.window)));
+        const answer = shares[0].json;
+        const m = await page.evaluate(a => window.MessageCost.model(a, window.MessageCost.parseView({})), answer);
+        const s = await page.evaluate(() => {
+          const v = name => { const d = document.createElement('div'); d.style.color = 'var(' + name + ')'; document.body.appendChild(d); const c = getComputedStyle(d).color; d.remove(); return c; };
+          const secs = document.querySelector('.mc-card-secs').getBoundingClientRect();
+          const tab = document.querySelector('[data-bottom-nav-tab="more"]');
+          const visible = tab && tab.getBoundingClientRect().height > 0;
+          return {
+            title: document.title,
+            header: [...document.querySelectorAll('.mc-page > .tools-header > *')].map(e => e.tagName + ':' + e.textContent),
+            cards: [...document.querySelectorAll('.mc-card')].map(c => ({
+              key: c.dataset.card,
+              title: c.querySelector('.mc-card-title').textContent,
+              secs: c.querySelector('.mc-card-secs').textContent,
+              line: c.querySelector('.mc-card-line').textContent,
+              dots: c.querySelector('svg.mc-dots') ? c.querySelector('svg.mc-dots').getAttribute('aria-label') : '',
+              role: c.querySelector('svg.mc-dots') ? c.querySelector('svg.mc-dots').getAttribute('role') : '',
+              colour: c.querySelector('svg.mc-dots') ? getComputedStyle(c.querySelector('svg.mc-dots circle')).fill : '',
+            })),
+            tip: document.querySelector('.mc-tip').textContent,
+            others: [...document.querySelectorAll('.mc-other-label')].map(e => e.textContent),
+            foot: document.querySelector('.mc-foot').textContent,
+            warning: v('--warning'), success: v('--success'), accent: v('--accent'),
+            secs: { top: secs.top, bottom: secs.bottom }, barTop: visible ? tab.getBoundingClientRect().top : innerHeight,
+            scrollY,
+            sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            small: [...document.querySelectorAll('.mc-page button, .mc-page select, .mc-page a')].filter(e => e.getBoundingClientRect().height && e.getBoundingClientRect().height < 43.5).map(e => e.textContent),
+          };
+        });
+        assert.equal(s.title.split(' ')[0] + ' ' + s.title.split(' ')[1], 'What does', 'the tab title: ' + s.title);
+        assert.deepEqual(s.header, ['H2:What does a message cost?', 'P:Every repeater that passes your message on uses airtime. Choose what you send, and see how far it goes.']);
+        assert.deepEqual(s.cards.map(c => c.key), ['#land', 'none', '#land-east', '#land-town']);
+        assert.deepEqual(s.cards.map(c => c.secs), m.cards.map(c => c.secondsText), 'the page\'s own model');
+        assert.deepEqual(s.cards.map(c => c.title), ['#land', 'No scope', '#land-east', '#land-town']);
+        assert.equal(s.cards[0].line, 'typically 42 repeaters (middle half 36–48), from 200 messages');
+        assert.deepEqual(s.cards.map(c => c.dots), ['42 dots, one for each repeater', '19 dots, one for each repeater', '14 dots, one for each repeater', '4 dots, one for each repeater']);
+        assert(s.cards.every(c => c.role === 'img'));
+        assert.equal(s.cards[0].colour, s.warning, 'the widest in --warning');
+        assert.equal(s.cards[1].colour, s.accent);
+        assert.equal(s.cards[3].colour, s.success, 'the local one in --success');
+        const ratio = m.summary.map(p => p.text != null ? p.text : p.name).join('');
+        assert.match(ratio, /^One message to #land costs as much airtime as about (ten|11|eleven) to #land-town\.$/);
+        assert(s.tip.includes(ratio) && s.tip.includes('Use the smallest scope that reaches the people you write to.'));
+        assert.deepEqual(s.others, ['Advert that spreads', 'Private message, route not known', 'Fetch data, sent to the whole mesh', 'Fetch data, known route', 'A picture (IM3 or IM4) as channel data, to #land-town']);
+        for (const t of ['One dot is one repeater we saw pass it on; there may be more.', 'Scopes far from our observers look smaller than they are.', 'not silent for that long', 'Measured ']) assert(s.foot.includes(t), t);
+        assert.equal(s.scrollY, 0);
+        assert(s.secs.top >= 0 && s.secs.bottom <= s.barTop, 'the first card\'s airtime on the first screen: ' + JSON.stringify(s.secs) + ' ' + s.barTop);
+        if (width <= 640) {
+          assert(s.barTop < height, 'the bottom bar is there on a phone');
+          assert.deepEqual(s.small, [], 'touch targets under 44px');
+        }
+        assert.equal(s.sideways, 0, 'no sideways scroll');
+        if (shots) {
+          // after the page's fade-in
+          await page.waitForFunction(() => getComputedStyle(document.getElementById('app')).opacity === '1');
+          await page.waitForTimeout(400);
+          await page.screenshot({ path: path.join(shots, `1977-cost-${width}-${theme}-first.png`) });
+        }
+        if (shots) await page.screenshot({ path: path.join(shots, `1977-cost-${width}-${theme}-full.png`), fullPage: true });
+
+        // Another scope, in the address and kept on a reload.
+        await page.selectOption('#mc-scope', 'other');
+        await page.waitForFunction(() => /scope=other/.test(location.hash));
+        assert.equal(await page.locator('.mc-card').last().getAttribute('data-card'), 'other');
+        assert.match(await page.locator('.mc-tip-main').textContent(), /to Other scopes\.$/);
+        await page.reload();
+        await drawn(page);
+        assert.equal(await page.locator('.mc-card').last().getAttribute('data-card'), 'other');
+        assert.equal(await page.locator('#mc-scope').inputValue(), 'other');
+
+        // What you send: Advert, then Fetch data.
+        await press(page, '.mc-seg-btn[data-send="advert"]', width);
+        await page.waitForFunction(() => /send=advert/.test(location.hash));
+        assert.deepEqual(await page.locator('.mc-card').evaluateAll(cs => cs.map(c => c.dataset.card)), ['advert', 'zero']);
+        assert.equal(await page.locator('.mc-seg-btn[data-send="advert"]').getAttribute('aria-pressed'), 'true');
+        await press(page, '.mc-seg-btn[data-send="fetch"]', width);
+        await page.waitForFunction(() => /send=fetch/.test(location.hash));
+        assert.deepEqual(await page.locator('.mc-card').evaluateAll(cs => cs.map(c => c.dataset.card)), ['flood', 'direct']);
+        assert.match(await page.locator('[data-card="direct"] .mc-card-secs').textContent(), /^about /);
+        assert.equal(await page.locator('[data-card="direct"] svg').getAttribute('class'), 'mc-dots mc-dots-estimate');
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+        if (shots) await page.screenshot({ path: path.join(shots, `1977-cost-${width}-${theme}-fetch.png`) });
+        assert.equal(shares.filter(x => x.window === '').length, 2, 'one request a load, none per click');
+      }, { width, height, theme });
+    }
+
+    await check('the Airtime tab links to the page', async (page, { base }) => {
+      await page.goto(base + '/#/analytics?tab=airtime');
+      await page.waitForSelector('[data-part="groups"] .air-g-cost-link');
+      assert.match(await page.locator('.air-g-cost').textContent(), /^A channel message with a small scope costs far less airtime than one to the whole mesh: see What does a message cost\?$/);
+      await page.locator('.air-g-cost-link').click();
+      await drawn(page);
+      assert.equal(await page.evaluate(() => location.hash), '#/tools/message-cost');
+      assert.equal(await page.locator('.mc-card').count(), 4);
+    });
+
+    await check('switched off: the page says why', async (page, { base }) => {
+      await page.goto(base + PAGE);
+      await drawn(page);
+      assert.match(await page.locator('.mc-message').textContent(), /analytics\.airtimeGroups is switched off/);
+      assert.equal(await page.locator('.mc-card').count(), 0);
+    }, { base: B.base, width: 375, height: 560 });
+
+    console.log(`\n${passed} passed, 0 failed`);
+  } catch (e) {
+    console.error(e);
+    if (A) console.error('server A log tail:\n' + A.log().slice(-3000));
+    process.exitCode = 1;
+  } finally {
+    if (browser) await browser.close();
+    if (A) await stop(A.child);
+    if (B) await stop(B.child);
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+})();

@@ -369,8 +369,10 @@ test('draw: the graph is hidden from screen readers; the table carries every fig
 
 test('draw: the Requests link only while the Requests tab exists', () => {
   const links = (b) => b.all().filter(n => n.tagName === 'A').map(n => [n.textContent, n.href]);
-  eq(links(drawn(answer()).body), [['Requests', '#/analytics?tab=requests'], ['Wardriving tab', '#/analytics?tab=wardriving']]);
-  eq(links(drawn(answer(), { requestsLink: false }).body), [['Wardriving tab', '#/analytics?tab=wardriving']]);
+  // #1977: the advice links to Tools › What does a message cost?
+  const cost = ['What does a message cost?', '#/tools/message-cost'];
+  eq(links(drawn(answer()).body), [['Requests', '#/analytics?tab=requests'], ['Wardriving tab', '#/analytics?tab=wardriving'], cost]);
+  eq(links(drawn(answer(), { requestsLink: false }).body), [['Wardriving tab', '#/analytics?tab=wardriving'], cost]);
 });
 
 test('draw: short, counting, empty, no relay and off', () => {

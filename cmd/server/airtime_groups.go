@@ -175,6 +175,9 @@ type AirtimeGroups struct {
 	DaysLeftOut int                `json:"daysLeftOut"`
 	Fetch       AirtimeFetchPairs  `json:"fetch"`
 	Adverts     AirtimeAdvertNodes `json:"adverts"`
+	// Costs: what one message costs, by kind and scope (#1977,
+	// airtime_costs.go).
+	Costs *AirtimeCosts `json:"costs"`
 }
 
 // AirtimeGroupDay is one UTC day. Partial: the window, or the packets the
@@ -486,6 +489,8 @@ type airtimeGroupsPass struct {
 	route [2]agRouteSum
 	// preset is the walk's, for the route parts' time on air.
 	preset lora.Preset
+	// costs: what one message costs (#1977, airtime_costs.go).
+	costs costsPass
 
 	first, last string // the smallest and largest first_seen scored
 	sink        byte   // touch's reads
@@ -539,6 +544,7 @@ func newAirtimeGroupsPass(cfg airtimeGroupsSettings, snap *hiddenIdentitySnapsho
 	for k := range keys {
 		p.hideKey(k)
 	}
+	p.costs.init(conf)
 	return p
 }
 
@@ -677,8 +683,9 @@ func (p *airtimeGroupsPass) touch(tx *StoreTx) {
 	}
 }
 
-// add puts one scored packet into its group.
-func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
+// add puts one scored packet into its group; relays are its repeaters
+// (distinctRelayCount), for what one message costs.
+func (p *airtimeGroupsPass) add(tx *StoreTx, score int64, relays int) {
 	fs := tx.FirstSeen
 	if p.first == "" || fs < p.first {
 		p.first = fs
@@ -698,6 +705,7 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
 		r := &p.route[1]
 		if fetchFlood(tx) {
 			r = &p.route[0]
+			p.costs.fetchFlood.add(relays, score)
 		}
 		r.packets++
 		r.score += score
@@ -707,8 +715,15 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
 			return
 		}
 	case agAdverts:
+		p.costs.advert.add(relays, score)
 		if p.beyond(tx, day) {
 			g = agAdvertsBeyond
+		}
+	case agReadable:
+		p.costs.channel(tx, relays, score)
+	case agUnknown:
+		if *tx.PayloadType == PayloadTXT_MSG && len(tx.RawHex) >= 2 && hexNibble[tx.RawHex[1]]&3 < RouteDirect {
+			p.costs.private.add(relays, score)
 		}
 	}
 	p.put(g, day, score)
@@ -894,6 +909,7 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 	}
 	out.Fetch.Flood, out.Fetch.Direct = p.routePart(0), p.routePart(1)
 	out.Fetch.Senders, out.Fetch.Receivers = p.askers()
+	out.Costs = p.costs.result(out.Fetch.Direct, p.preset)
 	out.Totals = append([]int64(nil), p.totals[:]...)
 	if !short {
 		start, end, _ := p.span(window, oldest, now)

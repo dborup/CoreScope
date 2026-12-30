@@ -5,7 +5,7 @@
 // answer.
 //
 //   node scripts/airtime-groups-check-1966.js --db <sqlite db> --base <http://127.0.0.1:PORT>
-//        [--window 7d] [--blacklist <pubkey,...>]
+//        [--window 7d] [--blacklist <pubkey,...>] [--scopes <#name,...>]
 //
 // It reads transmissions and observations with the sqlite3 CLI and counts in
 // JavaScript, sharing no code with the server: LoRa time on air (SF 8,
@@ -20,7 +20,12 @@
 // when it has route bits, else the frame's header: routes 0/1 flood, 2/3 a
 // known route), with the time on air of each part's average frame; and the
 // first bytes that ask and are asked with the most airtime, every byte
-// listed. Then it asks the server for
+// listed. #1977 part 2, what one message costs: each kind's packets
+// (readable channel messages sent by flood, by scope; adverts that spread;
+// TXT_MSG and fetching sent by flood) with their repeaters and airtime,
+// quartiles by a sort, from 50 packets; scopes from --scopes, the server's
+// list (none: route 1 or transport code 0; a listed name; every other
+// scoped message together). Then it asks the server for
 // /api/analytics/relay-airtime-share?window=… and compares the groups, the
 // pair and node counts, the covered hours, the day rows and the total.
 // Exit 0 when they agree, 1 otherwise.
@@ -114,7 +119,9 @@ function countGroups(db, opts) {
   const hidden = (opts.blacklist || []).map(k => k.toLowerCase());
   const hiddenBytes = new Set(hidden.map(k => parseInt(k.slice(0, 2), 16)));
   const hiddenNodes = new Set(hidden.filter(k => k.length >= 16).map(k => k.slice(0, 16)));
-  const txs = rows(db, 'SELECT id, raw_hex, hash, first_seen, route_type, payload_type, decoded_json, ' +
+  const scopeList = new Set((opts.scopes || []).map(n => (String(n).trim().startsWith('#') ? '' : '#') + String(n).trim()).filter(n => n !== '#'));
+  const hasScope = rows(db, "SELECT COUNT(*) AS n FROM pragma_table_info('transmissions') WHERE name = 'scope_name'")[0].n > 0;
+  const txs = rows(db, 'SELECT id, raw_hex, hash, first_seen, route_type, payload_type, decoded_json, ' + (hasScope ? 'scope_name, ' : '') +
     "(SELECT COUNT(*) FROM pragma_table_info('transmissions') WHERE name = 'route_mask') AS has_mask FROM transmissions " +
     'WHERE payload_type IS NOT NULL AND id > -1 ORDER BY first_seen, id');
   const masks = txs.length && txs[0].has_mask ? new Map(rows(db, 'SELECT id, route_mask FROM transmissions').map(r => [r.id, r.route_mask])) : new Map();
@@ -139,6 +146,9 @@ function countGroups(db, opts) {
   const nodeDay = new Map(); // node|date → adverts
   const route = { flood: { packets: 0, score: 0, bytes: 0 }, direct: { packets: 0, score: 0, bytes: 0 } };
   const seen = new Set();
+  // #1977: what one message costs, [repeaters, airtime] per packet.
+  const kinds = { advert: [], private: [], fetchFlood: [] }, scopes = new Map();
+  const cost = (list, n, score) => list.push([n, score]);
   let first = null, last = null, totalScore = 0, totalCount = 0;
   const put = (g, day, score) => {
     totals[g] += score;
@@ -152,7 +162,9 @@ function countGroups(db, opts) {
     if (last === null || t > last) last = t;
     totalCount++;
     const hex = tx.raw_hex || '';
-    const score = timeOnAirNs(Math.floor(hex.length / 2), PRESET) * ((relays.get(tx.id) || new Set()).size);
+    const nRelays = (relays.get(tx.id) || new Set()).size;
+    const score = timeOnAirNs(Math.floor(hex.length / 2), PRESET) * nRelays;
+    const headRoute = byteAt(hex, 0) === null ? null : byteAt(hex, 0) & 3;
     totalScore += score;
     const iso = Number.isFinite(t) ? new Date(t).toISOString() : '';
     const day = iso.slice(0, 10);
@@ -167,6 +179,7 @@ function countGroups(db, opts) {
       const head = byteAt(hex, 0);
       const flood = mask != null && (mask & 15) ? (mask & 3) !== 0 : head !== null ? (head & 3) < 2 : tx.route_type == null || tx.route_type < 2;
       const r = route[flood ? 'flood' : 'direct'];
+      if (flood) cost(kinds.fetchFlood, nRelays, score);
       r.packets++; r.score += score; r.bytes += Math.floor(hex.length / 2);
       const off = payloadStart(hex);
       const b0 = off === null ? null : byteAt(hex, off), b1 = off === null ? null : byteAt(hex, off + 1);
@@ -184,6 +197,7 @@ function countGroups(db, opts) {
       else route = tx.route_type === 0 || tx.route_type === 1 ? 'flood' : tx.route_type === 2 || tx.route_type === 3 ? 'zero' : 'legacy';
       if (route === 'flood' || route === 'mixed') {
         g = 'adverts';
+        cost(kinds.advert, nRelays, score);
         const off = payloadStart(hex);
         const node = off === null ? null : hex.substr(2 * off, 16).toLowerCase();
         if (node && /^[0-9a-f]{16}$/.test(node) && !hiddenNodes.has(node)) {
@@ -195,8 +209,19 @@ function countGroups(db, opts) {
           if (over) g = 'adverts_beyond';
         }
       }
-    } else if (pt === 5) g = grpGroup(tx.decoded_json);
-    else if (pt === 2 || pt === 6) g = 'unknown';
+    } else if (pt === 5) {
+      g = grpGroup(tx.decoded_json);
+      if (g === 'readable' && (headRoute === 0 || headRoute === 1)) {
+        let k = 'other';
+        if (headRoute === 1 || /^0000$/i.test(hex.substr(2, 4))) k = 'none';
+        else if (scopeList.has(tx.scope_name || '')) k = 'named:' + tx.scope_name;
+        if (!scopes.has(k)) scopes.set(k, []);
+        cost(scopes.get(k), nRelays, score);
+      }
+    } else if (pt === 2 || pt === 6) {
+      g = 'unknown';
+      if (pt === 2 && (headRoute === 0 || headRoute === 1)) cost(kinds.private, nRelays, score);
+    }
     else if (pt === 8) g = 'paths';
     put(g, day, score);
   }
@@ -250,8 +275,47 @@ function countGroups(db, opts) {
       .filter(a => a.requests > 0 || a.score > 0)
       .sort((x, y) => y.score - x.score || y.requests - x.requests || (x.prefix < y.prefix ? -1 : 1)).slice(0, 10);
   };
+  // Quartiles by a sort: the (n-1)*q/4-th packet, 0-based, exact.
+  const quart = (list) => {
+    const at = q => Math.floor((list.length - 1) * q / 4);
+    const r = list.map(x => x[0]).sort((a, b) => a - b), a = list.map(x => x[1]).sort((x, y) => x - y);
+    return { messages: list.length, repeaters: { low: r[at(1)], median: r[at(2)], high: r[at(3)] }, airtimeNs: { low: a[at(1)], median: a[at(2)], high: a[at(3)] } };
+  };
+  const costs = { advert: null, private: null, fetchFlood: null, scopes: [], scopesUnder: 0 };
+  for (const k of Object.keys(kinds)) if (kinds[k].length >= 50) costs[k] = quart(kinds[k]);
+  for (const [k, list] of scopes.entries()) {
+    if (list.length < 50) { costs.scopesUnder++; continue; }
+    costs.scopes.push(Object.assign(k.startsWith('named:') ? { kind: 'named', name: k.slice(6) } : { kind: k }, quart(list)));
+  }
+  costs.scopes.sort((x, y) => (x.kind + (x.name || '')) < (y.kind + (y.name || '')) ? -1 : 1);
   return { totals, totalScore, totalCount, coveredHours, shortWindow, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,
-    flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1) };
+    flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1), costs };
+}
+
+// #1977: the server's costs beside the count's. Repeaters are exact; the
+// server gives airtime as the middle of a bucket of 0.25 s up to 32 s and
+// 1 s above (up to 160 s), so it may differ from the exact value by half a
+// bucket. [] when they agree.
+function compareCosts(mine, server) {
+  const out = [];
+  if (!server) return mine ? ['costs: missing in the answer'] : [];
+  const half = v => (v < 32e9 ? 125e6 : 500e6);
+  const one = (name, m, s) => {
+    if (!m || !s) { if (m || s) out.push(`costs.${name}: server ${JSON.stringify(s)}, count ${JSON.stringify(m)}`); return; }
+    if (m.messages !== s.messages) out.push(`costs.${name}.messages: server ${s.messages}, count ${m.messages}`);
+    for (const q of ['low', 'median', 'high']) {
+      if (m.repeaters[q] !== s.repeaters[q] && !(m.repeaters[q] >= 255 && s.repeaters[q] === 255)) out.push(`costs.${name}.repeaters.${q}: server ${s.repeaters[q]}, count ${m.repeaters[q]}`);
+      const e = m.airtimeNs[q];
+      if (!(Math.abs(s.airtimeNs[q] - e) <= half(e) || (e >= 160e9 && s.airtimeNs[q] === 159.5e9))) out.push(`costs.${name}.airtimeNs.${q}: server ${s.airtimeNs[q]}, count ${e}`);
+    }
+  };
+  for (const k of ['advert', 'private', 'fetchFlood']) one(k, mine[k], server[k]);
+  const key = x => x.kind + (x.name || '');
+  const theirs = new Map((server.scopes || []).map(x => [key(x), x]));
+  for (const m of mine.scopes) one('scope ' + key(m), m, theirs.get(key(m)) || null);
+  for (const k of theirs.keys()) if (!mine.scopes.some(m => key(m) === k)) out.push(`costs: scope ${k} in the answer only`);
+  if (server.scopesUnder !== mine.scopesUnder) out.push(`costs.scopesUnder: server ${server.scopesUnder}, count ${mine.scopesUnder}`);
+  return out;
 }
 
 // The differences between a count and the server's answer; [] when they agree.
@@ -269,6 +333,7 @@ function compare(mine, answer) {
   for (const k of ['flood', 'direct', 'senders', 'receivers']) {
     if (JSON.stringify(g.fetch[k]) !== JSON.stringify(mine[k])) out.push(`fetch.${k}: server ${JSON.stringify(g.fetch[k])}, count ${JSON.stringify(mine[k])}`);
   }
+  out.push(...compareCosts(mine.costs, g.costs));
   const days = g.days || [];
   if (days.length !== mine.days.length) out.push(`days: server ${days.length}, count ${mine.days.length}`);
   days.forEach((d, i) => {
@@ -305,6 +370,14 @@ function table(mine, answer) {
   const same = days.length === mine.days.length && days.every((d, i) => mine.days[i] && d.date === mine.days[i].date && d.partial === mine.days[i].partial &&
     d.total === mine.days[i].total && g.keys.every((k, j) => d.scores[j] === mine.days[i].scores[k]));
   lines.push(`| day rows | ${days.length} | ${mine.days.length} | ${same ? 'yes' : 'NO'} |`);
+  const c = g.costs || { scopes: [] };
+  const med = x => x ? `${x.messages} msgs, ${x.repeaters.median} rep, ${(x.airtimeNs.median / 1e9).toFixed(2)} s` : '—';
+  const mineScope = k => mine.costs.scopes.find(x => x.kind + (x.name || '') === k);
+  for (const k of ['advert', 'private', 'fetchFlood']) lines.push(`| costs.${k} | ${med(c[k])} | ${med(mine.costs[k])} | ${compareCosts({ advert: null, private: null, fetchFlood: null, scopes: [], scopesUnder: 0, [k]: mine.costs[k] }, { scopes: [], scopesUnder: 0, [k]: c[k] }).length ? 'NO' : 'yes'} |`);
+  for (const x of c.scopes || []) {
+    const k = x.kind + (x.name || '');
+    lines.push(`| costs scope ${k} | ${med(x)} | ${med(mineScope(k))} | ${compareCosts({ scopes: mineScope(k) ? [mineScope(k)] : [], scopesUnder: 0 }, { scopes: [x], scopesUnder: 0 }).length ? 'NO' : 'yes'} |`);
+  }
   return lines.join('\n');
 }
 
@@ -315,7 +388,7 @@ async function main(argv) {
   const res = await fetch(base.replace(/\/$/, '') + '/api/analytics/relay-airtime-share' + (window ? '?window=' + encodeURIComponent(window) : ''));
   if (!res.ok) { console.error('HTTP ' + res.status); return 1; }
   const answer = await res.json();
-  const mine = countGroups(db, { window, blacklist: arg('blacklist') ? arg('blacklist').split(',') : [] });
+  const mine = countGroups(db, { window, blacklist: arg('blacklist') ? arg('blacklist').split(',') : [], scopes: arg('scopes') ? arg('scopes').split(',') : [] });
   console.log(table(mine, answer));
   const diff = compare(mine, answer);
   if (diff.length) { console.error('\nDifferent:\n  ' + diff.join('\n  ')); return 1; }
@@ -325,4 +398,4 @@ async function main(argv) {
 
 if (require.main === module) main(process.argv.slice(2)).then(code => process.exit(code), e => { console.error(e); process.exit(1); });
 
-module.exports = { countGroups, compare, table, timeOnAirNs, KEYS };
+module.exports = { countGroups, compare, compareCosts, table, timeOnAirNs, KEYS };

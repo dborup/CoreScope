@@ -444,6 +444,13 @@
     ap.appendChild(h('code', null, 'set flood.advert.interval'));
     ap.appendChild(document.createTextNode('; the default is 47 hours).'));
     advice.appendChild(ap);
+    // #1977: one sentence, and the page that compares scopes.
+    var cp = h('p', 'air-g-text air-g-cost');
+    cp.appendChild(document.createTextNode('A channel message with a small scope costs far less airtime than one to the whole mesh: see '));
+    var cl = h('a', 'air-g-cost-link', 'What does a message cost?');
+    cl.href = '#/tools/message-cost';
+    cp.appendChild(cl);
+    advice.appendChild(cp);
     body.appendChild(advice);
     drawHow(body, m, ui, opts.howNotes);
     return true;
@@ -452,6 +459,6 @@
   root.AnalyticsAirtimeGroups = {
     KEYS: KEYS,
     largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, daysWithData: daysWithData,
-    model: model, draw: draw,
+    model: model, draw: draw, words: words,
   };
 })(typeof window !== 'undefined' ? window : this);

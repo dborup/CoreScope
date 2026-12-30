@@ -1,0 +1,327 @@
+#!/usr/bin/env node
+/* #1977 part 2 — Tools › What does a message cost? Unit tests for
+ * public/message-cost.js in a vm context with the real files (no copies):
+ * analytics-airtime.js and analytics-airtime-groups.js for their shared
+ * words, then the page.
+ *
+ * Covers:
+ *   1. which scopes: no scope always, the widest, a region and the local
+ *      scope from the figures and the scope names (nothing about a
+ *      country), the scope picked in ?scope=, a value that does not apply;
+ *   2. the summary worked out from the figures and the advice;
+ *   3. a server with too few messages, without scopes, with the groups
+ *      off, or too old to send costs;
+ *   4. Advert and Fetch data: the measured card beside a zero-hop advert
+ *      and the known-route estimate, marked as one;
+ *   5. Other things you send, with the picture sent as channel data,
+ *      calculated for the chosen scope;
+ *   6. the dots: one picture per card, at most 200, a label for screen
+ *      readers; no server value in markup;
+ *   7. the address (?send=, ?scope=), one request, clicks redraw;
+ *   8. the Airtime tab's sentence with the link.
+ *
+ * Usage: node test-1977-message-cost.js
+ */
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { El, makeDoc, flush } = require('./tests/fake-dom');
+
+let passed = 0, failed = 0;
+const queue = [];
+function test(name, fn) { queue.push([name, fn]); }
+function eq(a, b, m) { const x = JSON.stringify(a), y = JSON.stringify(b); assert.ok(x === y, (m ? m + ': ' : '') + x + ' !== ' + y); }
+
+const doc = makeDoc();
+const replaced = [];
+const ctx = {
+  console, Math, JSON, Object, Array, String, Number, Set, Map, Promise, Date, isFinite, isNaN, Intl, URLSearchParams, encodeURIComponent,
+  location: { hash: '' }, document: doc,
+  history: { state: null, replaceState: (_s, _t, hs) => { replaced.push(hs); ctx.location.hash = hs; } },
+};
+ctx.window = ctx;
+vm.createContext(ctx);
+for (const f of ['analytics-airtime.js', 'analytics-airtime-groups.js', 'message-cost.js']) {
+  const p = path.join(__dirname, 'public', f);
+  vm.runInContext(fs.readFileSync(p, 'utf8'), ctx, { filename: p });
+}
+const MC = ctx.MessageCost;
+const AG = ctx.AnalyticsAirtimeGroups;
+const S = 1e9;
+
+// The figures measured in the issue's comment, as the server's costs field
+// gives them (cmd/server/airtime_costs.go).
+const q = (low, median, high) => ({ low, median, high });
+const cost = (messages, reps, secs) => ({ messages, repeaters: q(...reps), airtimeNs: q(secs * 0.6 * S, secs * S, secs * 1.3 * S) });
+function answer(over) {
+  const costs = Object.assign({
+    minMessages: 50,
+    scopes: [
+      Object.assign({ kind: 'named', name: '#dk' }, cost(2923, [23, 123, 184], 93)),
+      Object.assign({ kind: 'none' }, cost(1454, [14, 64, 95], 48)),
+      Object.assign({ kind: 'named', name: '#dk-mj' }, cost(537, [61, 66, 70], 41)),
+      Object.assign({ kind: 'named', name: '#dk-nj' }, cost(176, [14, 21, 28], 16)),
+      Object.assign({ kind: 'named', name: '#dk-horsens' }, cost(483, [7, 9, 11], 9)),
+      Object.assign({ kind: 'other' }, cost(90, [3, 5, 8], 3)),
+    ],
+    scopesUnder: 4,
+    advert: cost(20000, [40, 70, 90], 50),
+    private: cost(3000, [30, 55, 80], 37),
+    fetchFlood: cost(11331, [30, 50, 70], 35),
+    fetchDirect: { packets: 60137, score: 60137 * 0.1 * S, toaNs: 0.5 * S },
+    channelData: { minBytes: 144, maxBytes: 161, minNs: 0.939 * S, maxNs: 1.021 * S },
+  }, over || {});
+  return { groups: { costs, days: [{ date: '2026-12-23' }, { date: '2026-12-29' }] } };
+}
+const view = (send, scope) => MC.parseView({ send, scope });
+const cards = (m) => m.cards.map((c) => [c.key, c.role, c.secondsText, c.repeaters]);
+const summary = (m) => m.summary.map((p) => p.text != null ? p.text : p.name).join('');
+
+// ---- 1. which scopes ----
+test('channel: no scope always, the widest, a region and the local scope, from the figures', () => {
+  const m = MC.model(answer(), view());
+  eq(cards(m), [
+    ['#dk', 'the widest scope here', '93 s', 123],
+    ['none', 'as far as repeaters allow', '48 s', 64],
+    ['#dk-mj', 'a region', '41 s', 66],
+    ['#dk-horsens', 'a local area', '9.0 s', 9],
+  ]);
+  assert.strictEqual(m.cards[0].cls, 'mc-wide');
+  assert.strictEqual(m.cards[3].cls, 'mc-local');
+  assert.strictEqual(m.chosen, '#dk-horsens');
+  // Other scopes and the scopes under 50 are choices, not cards.
+  eq(m.choices.map((c) => c.value), ['#dk', '#dk-horsens', '#dk-mj', '#dk-nj', 'other']);
+  assert.ok(m.choices[4].label.startsWith('Scopes this server does not list (90 messages)'));
+});
+
+test('channel: the source names no country', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'message-cost.js'), 'utf8');
+  assert.ok(!/denmark|danish|#dk|dansk/i.test(src), 'a country in the code');
+  assert.ok(!/innerHTML|insertAdjacentHTML/.test(src), 'markup from strings');
+});
+
+test('channel: the region and the local scope come from the scopes named under the widest, else from all', () => {
+  const p = MC.pickScopes([
+    { name: '#land', messages: 900, repeaters: q(1, 80, 90) },
+    { name: '#land-a', messages: 100, repeaters: q(1, 20, 30) },
+    { name: '#land-b', messages: 300, repeaters: q(1, 30, 40) },
+    { name: '#elsewhere', messages: 999, repeaters: q(1, 2, 3) },
+  ]);
+  eq([p.wide.name, p.region.name, p.local.name], ['#land', '#land-b', '#land-a']);
+  const flat = MC.pickScopes([
+    { name: '#north', messages: 900, repeaters: q(1, 80, 90) },
+    { name: '#town', messages: 100, repeaters: q(1, 5, 9) },
+    { name: '#coast', messages: 300, repeaters: q(1, 30, 40) },
+  ]);
+  eq([flat.wide.name, flat.region.name, flat.local.name], ['#north', '#coast', '#town']);
+  const one = MC.pickScopes([{ name: '#only', messages: 60, repeaters: q(1, 5, 9) }]);
+  eq([one.wide.name, one.region, one.local], ['#only', undefined, undefined]);
+});
+
+test('channel: ?scope= picks the last card; the region is not shown twice', () => {
+  let m = MC.model(answer(), view('channel', '#dk-nj'));
+  eq(m.cards.map((c) => [c.key, c.role]), [['#dk', 'the widest scope here'], ['none', 'as far as repeaters allow'], ['#dk-mj', 'a region'], ['#dk-nj', 'the scope you picked']]);
+  eq(summary(m), 'One message to #dk costs as much airtime as about six to #dk-nj.');
+  m = MC.model(answer(), view('channel', '#dk-mj'));
+  eq(m.cards.map((c) => c.key), ['#dk', 'none', '#dk-mj']);
+  m = MC.model(answer(), view('channel', 'other'));
+  eq(m.cards.map((c) => [c.key, c.title, c.role]).pop(), ['other', 'Other scopes', 'scopes this server does not list']);
+  // A scope the answer does not hold: the local one, as by default.
+  m = MC.model(answer(), view('channel', '#nowhere'));
+  assert.strictEqual(m.chosen, '#dk-horsens');
+  // The widest itself: no second card for it, no summary.
+  m = MC.model(answer(), view('channel', '#dk'));
+  eq(m.cards.map((c) => c.key), ['#dk', 'none', '#dk-mj']);
+  eq(m.summary, []);
+});
+
+// ---- 2. the summary and the advice ----
+test('channel: the summary is worked out from the figures, with the advice', () => {
+  const m = MC.model(answer(), view());
+  eq(summary(m), 'One message to #dk costs as much airtime as about ten to #dk-horsens.');
+  assert.strictEqual(m.advice, 'Use the smallest scope that reaches the people you write to.');
+  eq(['about one', 'about two', 'about ten', 'about 15', 'about 95', 'about 120'].join(), [0.6, 2.4, 10.4, 13, 96, 123].map(MC.timesText).join());
+  const close = MC.model(answer({ scopes: [Object.assign({ kind: 'named', name: '#a' }, cost(60, [5, 9, 9], 10)), Object.assign({ kind: 'named', name: '#b' }, cost(60, [5, 8, 9], 8))] }), view());
+  eq(summary(close), 'One message to #a costs about as much airtime as one to #b.');
+});
+
+test('channel: the figures say how they are counted; no cause for a scope reaching more', () => {
+  const m = MC.model(answer(), view());
+  const c = m.cards[0];
+  eq([c.low, c.high, c.messages], [23, 184, 2923]);
+  assert.ok(!/flood\.max|because/.test(JSON.stringify(m)), 'a cause stated');
+});
+
+// ---- 3. what the server can show ----
+test('too few, no scope listed, groups off, an old server', () => {
+  let m = MC.model(answer({ scopes: [] }), view());
+  eq(m.cards, []);
+  assert.strictEqual(m.missing, 'Too few readable channel messages to tell: a scope is shown from 50 messages in the period.');
+  m = MC.model(answer({ scopes: [Object.assign({ kind: 'none' }, cost(70, [1, 4, 9], 2))] }), view());
+  eq(m.cards.map((c) => c.key), ['none']);
+  assert.strictEqual(m.missing, 'No scope listed by this server had 50 readable messages or more in the period, so there is nothing to compare with.');
+  eq(m.summary, []);
+  eq(MC.model({ rows: [] }, view()).state, 'off');
+  eq(MC.model({ groups: { keys: [] } }, view()).state, 'old');
+  m = MC.model(answer({ advert: null, fetchFlood: null, private: null, fetchDirect: { packets: 0, score: 0, toaNs: 0 } }), view('advert'));
+  assert.ok(/Too few adverts that spread/.test(m.missing));
+  m = MC.model(answer({ fetchFlood: null, fetchDirect: { packets: 0, score: 0, toaNs: 0 } }), view('fetch'));
+  eq(m.cards, []);
+  assert.ok(/Too few requests sent to the whole mesh/.test(m.missing));
+});
+
+// ---- 4. Advert and Fetch data ----
+test('advert: the measured advert beside one to neighbours only', () => {
+  const m = MC.model(answer(), view('advert'));
+  eq(cards(m), [['advert', 'sent by flood, across the mesh', '50 s', 70], ['zero', 'zero-hop: no repeater passes it on', '0 s', 0]]);
+  assert.ok(m.advice.includes('47 hours'));
+});
+
+test('fetch: to the whole mesh measured, along a known route an estimate', () => {
+  const m = MC.model(answer(), view('fetch'));
+  eq(cards(m), [['flood', 'every repeater that hears it passes it on', '35 s', 50], ['direct', 'only the repeaters on its path', 'about 2.0 s', 4]]);
+  assert.strictEqual(m.cards[1].estimate, true);
+  assert.strictEqual(m.advice, 'Let a program that fetches data use the known route, and ask less often.');
+});
+
+// ---- 5. Other things you send ----
+test('other things: measured, the estimate, and the picture calculated for the chosen scope', () => {
+  let m = MC.model(answer(), view());
+  eq(m.others.map((r) => [r.label, r.text]), [
+    ['Advert that spreads', '50 s'],
+    ['Private message, route not known', '37 s'],
+    ['Fetch data, sent to the whole mesh', '35 s'],
+    ['Fetch data, known route', 'about 2.0 s (estimate)'],
+    ['A picture (IM3 or IM4) as channel data, to #dk-horsens', 'about 8.5–9.2 s (calculated)'],
+  ]);
+  assert.strictEqual(m.others[4].note, '144–161 bytes, about 0.94–1.0 s for each repeater, times the 9 repeaters a message there typically passes. Calculated, not measured.');
+  assert.strictEqual(m.others[0].frac, 1);
+  m = MC.model(answer(), view('channel', '#dk'));
+  assert.ok(m.others[4].label.endsWith('to #dk'), m.others[4].label);
+  assert.strictEqual(m.others[4].text, 'about 115–126 s (calculated)');
+  // Advert and Fetch data show the picture for the scope a channel message
+  // would have.
+  m = MC.model(answer(), view('advert'));
+  assert.ok(m.others[4].label.endsWith('to #dk-horsens'));
+  eq(MC.rangeText(2, 2), '2.0 s');
+});
+
+// ---- 6. the dots ----
+function render(d, hash) {
+  const app = new El('div');
+  return MC.init(app, { fetchJSON: () => Promise.resolve(d), hash: hash || '' }).then(() => app);
+}
+
+test('dots: one picture per card with a label; at most 200 drawn', async () => {
+  const big = answer();
+  big.groups.costs.scopes[0].repeaters = q(150, 260, 300);
+  const app = await render(big);
+  const svgs = app.all().filter((e) => e.tagName === 'SVG');
+  eq(svgs.map((s) => s.getAttribute('aria-label')), [
+    '200 dots, one for each repeater, and 60 more not drawn',
+    '64 dots, one for each repeater',
+    '66 dots, one for each repeater',
+    '9 dots, one for each repeater',
+  ]);
+  svgs.forEach((s) => assert.strictEqual(s.getAttribute('role'), 'img'));
+  // 200 dots: 8 full rows of 25 in one rectangle; 9: one part row.
+  const rects = (s) => s.all().filter((e) => e.tagName === 'RECT').map((r) => [r.getAttribute('width'), r.getAttribute('height')]);
+  eq(rects(svgs[0]), [['300', '96']]);
+  eq(rects(svgs[3]), [['108', '12']]);
+  eq(rects(svgs[1]), [['300', '24'], ['168', '12']]);
+  assert.strictEqual(svgs[0].getAttribute('viewBox'), '0 0 300 96');
+});
+
+test('render: names as text, the order of the sketch, the plain words under it', async () => {
+  const d = answer();
+  d.groups.costs.scopes[4].name = '#dk-<img src=x onerror=alert(1)>';
+  const app = await render(d);
+  const titles = app.find('mc-card-title').map((e) => e.textContent);
+  eq(titles, ['#dk', 'No scope', '#dk-mj', '#dk-<img src=x onerror=alert(1)>']);
+  assert.strictEqual(app.all().filter((e) => e.tagName === 'IMG').length, 0);
+  const order = app.find('mc-body')[0].children.map((c) => c.className.split(' ')[0]);
+  eq(order, ['mc-cards', 'mc-pick', 'mc-tip', 'mc-h3', 'mc-others', 'mc-foot']);
+  const foot = app.find('mc-foot')[0].textContent;
+  for (const t of ['One dot is one repeater we saw pass it on; there may be more.', 'Scopes far from our observers look smaller than they are.',
+    'the mesh is not silent for that long in any one place', 'Measured 23–29 December.', 'Typically is the median']) assert.ok(foot.includes(t), t);
+  assert.strictEqual(app.find('mc-more')[0].href, '#/analytics?tab=airtime');
+  assert.strictEqual(app.find('mc-card-line')[0].textContent, 'typically 123 repeaters (middle half 23–184), from 2,923 messages');
+  assert.strictEqual(app.find('mc-tip-main')[0].children.filter((c) => c.tagName === 'BDI').length, 2);
+  const header = app.find('tools-header')[0];
+  eq(header.children.map((c) => [c.tagName, c.className]), [['H2', ''], ['P', 'help-text']]);
+  assert.ok(app.children[0].classList.contains('tools-landing'));
+});
+
+test('periodText: the days the answer holds', () => {
+  eq(MC.periodText({ groups: { days: [{ date: '2026-12-23' }, { date: '2026-12-29' }] } }), 'Measured 23–29 December.');
+  eq(MC.periodText({ groups: { days: [{ date: '2026-11-28' }, { date: '2026-12-02' }] } }), 'Measured 28 November–2 December.');
+  eq(MC.periodText({ groups: { days: [{ date: '2026-12-29' }] } }), 'Measured on 29 December.');
+  eq(MC.periodText({ groups: { days: [] } }), 'Measured over the packets the server holds now.');
+});
+
+// ---- 7. the address ----
+test('address: send and scope, defaults left out', () => {
+  eq(MC.parseView(MC.hashParams('#/tools/message-cost?send=advert&scope=%23dk-nj')), { send: 'advert', scope: '#dk-nj' });
+  eq(MC.parseView(MC.hashParams('#/tools/message-cost?send=bogus')), { send: 'channel', scope: '' });
+  eq(MC.viewHash({ send: 'channel', scope: '' }), '#/tools/message-cost');
+  eq(MC.viewHash({ send: 'channel', scope: '#dk-nj' }), '#/tools/message-cost?scope=%23dk-nj');
+  eq(MC.viewHash({ send: 'fetch', scope: '#dk-nj' }), '#/tools/message-cost?send=fetch');
+});
+
+test('init: one request; buttons and the scope picker redraw and keep the address', async () => {
+  const calls = [];
+  replaced.length = 0;
+  ctx.location.hash = '#/tools/message-cost?scope=%23nowhere';
+  const app = new El('div');
+  await MC.init(app, { fetchJSON: (p, o) => { calls.push([p, o.ttl]); return Promise.resolve(answer()); } });
+  eq(calls, [['/analytics/relay-airtime-share', 60000]]);
+  // A scope the answer does not hold leaves the address.
+  eq(replaced, ['#/tools/message-cost']);
+  const btn = (k) => app.all().filter((e) => e.tagName === 'BUTTON' && e.dataset.send === k)[0];
+  eq(['channel', 'advert', 'fetch'].map((k) => btn(k).getAttribute('aria-pressed')), ['true', 'false', 'false']);
+  btn('fetch').click();
+  eq(replaced.pop(), '#/tools/message-cost?send=fetch');
+  eq(btn('fetch').getAttribute('aria-pressed'), 'true');
+  eq(app.find('mc-card').map((c) => c.dataset.card), ['flood', 'direct']);
+  eq(app.all().filter((e) => e.tagName === 'SVG').map((e) => e.getAttribute('class')), ['mc-dots', 'mc-dots mc-dots-estimate'], 'the estimate is drawn as one');
+  btn('channel').click();
+  const sel = app.all().filter((e) => e.tagName === 'SELECT')[0];
+  sel.value = '#dk-nj';
+  sel.fire('change');
+  eq(replaced.pop(), '#/tools/message-cost?scope=%23dk-nj');
+  eq(app.find('mc-card').map((c) => c.dataset.card).pop(), '#dk-nj');
+  eq(calls.length, 1, 'no second request');
+  MC.destroy();
+});
+
+test('init: a failed request says so; the groups off say why', async () => {
+  const app = new El('div');
+  await MC.init(app, { fetchJSON: () => Promise.reject(new Error('x')), hash: '' });
+  eq(app.find('mc-error')[0].textContent, 'The figures could not be loaded.');
+  const off = await render({ rows: [] });
+  assert.ok(off.find('mc-message')[0].textContent.includes('analytics.airtimeGroups is switched off'));
+  const old = await render({ groups: { keys: [] } });
+  eq(old.find('mc-message')[0].textContent, 'This server does not count what a message costs yet.');
+});
+
+// ---- 8. the Airtime tab ----
+test('the Airtime tab keeps one sentence with a link to the page', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-airtime-groups.js'), 'utf8');
+  assert.ok(src.includes("cl.href = '#/tools/message-cost'"));
+  assert.strictEqual(typeof AG.words, 'function');
+  const title = fs.readFileSync(path.join(__dirname, 'public', 'page-title.js'), 'utf8');
+  assert.ok(title.includes("'message-cost-tool': 'What does a message cost?'"));
+  const app = fs.readFileSync(path.join(__dirname, 'public', 'app.js'), 'utf8');
+  assert.ok(/routeParam === 'message-cost'\) \{\s*basePage = 'message-cost-tool';/.test(app));
+  assert.ok(app.includes('href="#/tools/message-cost" class="tools-card"'));
+});
+
+(async () => {
+  for (const [name, fn] of queue) {
+    try { await fn(); await flush(); passed++; console.log('  ✓ ' + name); } catch (e) { failed++; console.log('  ✗ ' + name + '\n    ' + (e && e.stack || e)); }
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();
