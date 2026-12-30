@@ -814,6 +814,22 @@
     });
   }
 
+  // Puts every .analytics-table of el that is not yet the direct child of an
+  // .analytics-table-scroll box into one. Idempotent. Also wraps a table
+  // nested in a cell (the Wardriving sender drill-down, drawn on a click
+  // inside an already boxed table, so it never widens the page).
+  function wrapAnalyticsTables(el) {
+    el.querySelectorAll('.analytics-table').forEach(tbl => {
+      const parent = tbl.parentElement;
+      if (parent && !parent.classList.contains('analytics-table-scroll')) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'analytics-table-scroll';
+        parent.insertBefore(wrapper, tbl);
+        wrapper.appendChild(tbl);
+      }
+    });
+  }
+
   // What Analytics › Airtime (#1805) needs from this page: the same cached
   // calls as Overview and Busiest Repeaters, and the window's own words.
   function _airtimeDeps() {
@@ -882,22 +898,25 @@
       // #1645 M2 — public/analytics-automatic-senders.js, one cached /analytics/automatic-senders, none while off.
       case 'automatic-senders': if (window.AnalyticsAutomaticSenders) await AnalyticsAutomaticSenders.render(el, api, function () { return _currentTab === 'automatic-senders'; }); break;
     }
-    // Auto-apply column resizing to all analytics tables
-    requestAnimationFrame(() => {
-      assignAnalyticsTableIds(el, tab);
-      // #206 — Wrap analytics tables in scroll containers on mobile.
-      // #1872: this runs only after a tab render; a table that a click or a
-      // timer draws again later carries the box in its own markup
-      // (test-issue-1872-analytics-scroll-box.js).
-      el.querySelectorAll('.analytics-table').forEach(tbl => {
-        if (!tbl.parentElement.classList.contains('analytics-table-scroll')) {
-          const wrapper = document.createElement('div');
-          wrapper.className = 'analytics-table-scroll';
-          tbl.parentElement.insertBefore(wrapper, tbl);
-          wrapper.appendChild(tbl);
-        }
-      });
-    });
+    // Auto-apply column resizing to all analytics tables, then (#206) wrap
+    // them in scroll containers on mobile. In master's order: the columns are
+    // measured with the table not yet in its box, so first-visit widths are
+    // the ones this page always had. #1989: both in the task that drew the
+    // tables, not a frame later: for that frame a phone showed a 409 px
+    // table without its box and the page was wider than the screen (a fixed
+    // sheet opened then was too wide, and the page could jump sideways).
+    // Every await of a tab's render is inside the switch above, so a table
+    // drawn after an await is handled here too. A table that a click or a
+    // timer draws again later carries the box in its own markup (#1872,
+    // test-issue-1872-analytics-scroll-box.js).
+    assignAnalyticsTableIds(el, tab);
+    wrapAnalyticsTables(el);
+    // A tab may start a cached fetch that it does not await (Scopes draws its
+    // stats tables a few ms after the render, with their own box in the
+    // markup): they get their ids and resizing one frame later, as before
+    // #1989, and are measured as they were then.
+    // test-issue-1989-analytics-first-paint-e2e.js pins that.
+    requestAnimationFrame(() => assignAnalyticsTableIds(el, tab));
     // Deep-link scroll to section within tab
     const sectionId = new URLSearchParams((location.hash.split('?')[1] || '')).get('section');
     if (sectionId) {
