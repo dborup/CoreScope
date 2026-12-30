@@ -308,7 +308,9 @@ function countGroups(db, opts) {
   }
   const part = (r) => ({ packets: r.packets, score: r.score, toaNs: r.packets ? timeOnAirNs(Math.floor((r.bytes + Math.floor(r.packets / 2)) / r.packets), PRESET) : 0 });
   // The askers: every byte, hidden or not, as the request statistics list them.
-  const askers = (side) => {
+  // limit: the server's ten rows; Infinity for every byte (allSenders,
+  // allReceivers: what a test expects of a byte outside the ten).
+  const askers = (side, limit = 10) => {
     const by = new Map();
     for (const [pair, score] of pairScore.entries()) {
       const b = side === 0 ? pair >> 8 : pair & 255;
@@ -319,7 +321,7 @@ function countGroups(db, opts) {
     }
     return [...by.entries()].map(([b, a]) => ({ prefix: b.toString(16).padStart(2, '0'), requests: a.requests, score: a.score }))
       .filter(a => a.requests > 0 || a.score > 0)
-      .sort((x, y) => y.score - x.score || y.requests - x.requests || (x.prefix < y.prefix ? -1 : 1)).slice(0, 10);
+      .sort((x, y) => y.score - x.score || y.requests - x.requests || (x.prefix < y.prefix ? -1 : 1)).slice(0, limit);
   };
   // Quartiles by a sort: the (n-1)*q/4-th packet, 0-based, exact.
   const quart = (list) => {
@@ -352,7 +354,8 @@ function countGroups(db, opts) {
   }
   const hoursOut = { keys: ['fetch', 'adverts', 'readable', 'unknown', 'rest'], scores: hourScores, days: hourDays };
   return { totals, totalScore, totalCount, coveredHours, shortWindow, shortSpan, apartPct: APART_PCT, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,
-    flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1), costs, hours: hoursOut };
+    flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1),
+    allSenders: askers(0, Infinity), allReceivers: askers(1, Infinity), costs, hours: hoursOut };
 }
 
 // #1977: the server's costs beside the count's. Repeaters are exact; the

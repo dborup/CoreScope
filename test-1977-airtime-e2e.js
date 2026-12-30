@@ -36,12 +36,14 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub();
 process.env.E2E_PORT_BASE = process.env.E2E_PORT_BASE || '19770';
 const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
 const { countGroups, compare } = require('./scripts/airtime-groups-check-1966');
 
+const sql = (db, q) => execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, q]).toString().trim();
 const SEEDS = ['test-fixtures/seed-1966-airtime-groups.sql', 'test-fixtures/seed-1977-airtime-route.sql'];
 const HIDDEN_KEY = 'd21966e2e0000000000000000000000000000000000000000000000000000002';
 const SHARE = '/api/analytics/relay-airtime-share';
@@ -94,14 +96,31 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
 
     await check('the endpoint\'s route split, senders and receivers agree with an independent count', async () => {
       const answer = await (await fetch(A.base + SHARE + '?window=7d')).json();
-      const mine = countGroups(path.join(scratch, 'a', 'fixture.db'), { window: '7d', blacklist: [HIDDEN_KEY] });
+      const db = path.join(scratch, 'a', 'fixture.db');
+      const mine = countGroups(db, { window: '7d', blacklist: [HIDDEN_KEY] });
       assert.deepEqual(compare(mine, answer), []);
       const f = answer.groups.fetch;
-      assert(f.flood.packets > 0 && f.direct.packets === 770, 'the seed\'s 770 packets along a known route: ' + JSON.stringify(f.direct));
+      // The rest, counted: the same count on a copy without this suite's
+      // seed. The fixture's own fetching is in it when CI's preparation
+      // (scripts/prepare-e2e-fixture.sh) has moved it into the week, and
+      // not on the raw fixture; nothing about it is written down here.
+      const rest = path.join(scratch, 'a-without-1977.db');
+      fs.copyFileSync(db, rest);
+      sql(rest, 'DELETE FROM observations WHERE transmission_id BETWEEN 1977000 AND 1977999; DELETE FROM transmissions WHERE id BETWEEN 1977000 AND 1977999;');
+      const without = countGroups(rest, { window: '7d', blacklist: [HIDDEN_KEY] });
+      const seeded = Number(sql(db, 'SELECT COUNT(*) FROM transmissions WHERE id BETWEEN 1977000 AND 1977999 AND payload_type IN (0, 1)'));
+      const seededReqs = Number(sql(db, 'SELECT COUNT(*) FROM transmissions WHERE id BETWEEN 1977000 AND 1977999 AND payload_type = 0'));
+      assert(seeded === 770 && seededReqs === 700, `the seed's rows: ${seeded}, ${seededReqs} REQ`);
+      assert(f.flood.packets > 0 && f.direct.packets === without.direct.packets + seeded,
+        `every seeded packet along a known route, beside the rest's ${without.direct.packets}: ` + JSON.stringify(f.direct));
+      assert.equal(f.flood.packets, without.flood.packets, 'the seed adds nothing by flood');
       assert.equal(f.flood.packets + f.direct.packets, answer.rows.filter(r => [0, 1, 7].includes(r.type)).reduce((a, r) => a + r.count, 0), 'every fetching packet in one part');
-      assert.equal(f.senders[0].prefix, '19', 'the flood asker has the most airtime');
+      const asked = p => without.allSenders.find(a => a.prefix === p) || { requests: 0, score: 0 };
+      const flood = f.senders.find(s => s.prefix === '19');
       const k = f.senders.find(s => s.prefix === '2b');
-      assert(k && k.requests === 700 && k.requests > f.senders[0].requests, 'the known-route asker asks more, with less airtime');
+      assert(k && k.requests === asked('2b').requests + seededReqs, `0x2b: the seed's ${seededReqs} requests and the rest's ${asked('2b').requests}: ` + JSON.stringify(k));
+      assert(flood && flood.score > k.score && f.senders.indexOf(flood) < f.senders.indexOf(k), 'the flood asker has more airtime and comes first');
+      assert(k.requests > flood.requests, 'the known-route asker asks more, with less airtime');
       assert(f.receivers.some(r => r.prefix === 'd2'), 'a byte shared with a hidden node is listed like any other');
     });
 
@@ -154,11 +173,14 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
         assert.equal(s.per[3], 'along a known route, too low');
         assert.deepEqual(s.senders.map(r => r.prefix), answer.groups.fetch.senders.map(a => a.prefix), 'the walk\'s order, by airtime');
         assert.deepEqual(s.receivers, answer.groups.fetch.receivers.map(a => a.prefix));
-        assert.equal(s.senders[0].prefix, '19');
+        const at = p => s.senders.findIndex(r => r.prefix === p);
+        assert(at('19') >= 0 && at('19') < at('2b'), 'the flood asker before the busier known-route asker');
         // The Requests tab's cell: requests per 24 hours with data,
-        // then the total (700 seeded); the days follow the answer's hours.
-        const perDay = Math.round(700 * 24 / answer.groups.coveredHours);
-        assert.equal(s.senders.find(r => r.prefix === '2b').requests, perDay + '700 requests', 'the number still shown');
+        // then the total (the answer's: the seed's 700 and any of the
+        // fixture's own); the days follow the answer's hours.
+        const k = answer.groups.fetch.senders.find(a => a.prefix === '2b');
+        const perDay = Math.round(k.requests * 24 / answer.groups.coveredHours);
+        assert.equal(s.senders[at('2b')].requests, perDay.toLocaleString('en-US') + k.requests.toLocaleString('en-US') + ' requests', 'the number still shown');
         assert.match(s.who, /Airtime is counted as in the first part/);
         // Part 3: the hours of the day, in this case's time zone.
         const hours = await page.evaluate(() => {
