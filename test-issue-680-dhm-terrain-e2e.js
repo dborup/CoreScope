@@ -303,6 +303,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const { ctx, page } = await newCtx({ dhm: true, storage: { 'mc-terrain-dhm': '1' } });
     try {
       await gotoMap(page, '#/map', { lat: 37.6, lon: -122.2, zoom: 9 });
+      // #1905: the markers come with the node list; map.js marks the
+      // container data-loaded once that load has drawn them (renderMarkers).
+      await page.waitForSelector('#leaflet-map[data-loaded="true"]', { state: 'attached', timeout: 20000 });
       // Fixture nodes are in the Bay Area. The overlay is on (stored), so
       // its pane exists; markers must still win every hit-test.
       const r = await page.evaluate(() => {

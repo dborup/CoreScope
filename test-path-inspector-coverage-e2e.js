@@ -13,9 +13,9 @@
  *   - valid prefixes (1-byte) → submit → API round-trip completes,
  *     URL gets ?prefixes=… appended, results table OR no-results
  *     state renders
- *   - if a candidate exists, expand its evidence row by clicking the
- *     non-button cells and exercise "Show on Map" (asserts route
- *     hand-off via window._pendingPathInspectorRoute / nav to #/map)
+ *   - two hops of the fixture that give a candidate: a click on a
+ *     non-button cell opens its evidence row and a second closes it, and
+ *     "Show on Map" goes to #/map
  *   - deep-link auto-fill: /#/tools/path-inspector?prefixes=2c
  *     auto-runs and renders the input value
  *
@@ -41,6 +41,30 @@ async function goPI(page, qs) {
   const url = BASE + '/#/tools/path-inspector' + (qs ? '?' + qs : '');
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.path-inspector-page', { timeout: 8000 });
+}
+
+// "7a,ea": the first two neighbouring hops in the server's packets that its
+// inspector finds a candidate for; null when there is none.
+async function candidatePrefixes() {
+  const packets = (await (await fetch(BASE + '/api/packets?limit=1000')).json()).packets || [];
+  const pairs = new Set();
+  for (const p of packets) {
+    let hops = [];
+    try { hops = JSON.parse(p.path_json || '[]'); } catch (_) {}
+    for (let i = 0; i + 1 < hops.length; i++) if (hops[i].length === hops[i + 1].length) pairs.add((hops[i] + ',' + hops[i + 1]).toLowerCase());
+  }
+  for (const pair of [...pairs].slice(0, 200)) {
+    const r = await fetch(BASE + '/api/paths/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: pair.split(',') }) });
+    if (r.ok && ((await r.json()).candidates || []).length) return pair;
+  }
+  return null;
+}
+
+async function submitFound(page, prefixes) {
+  await goPI(page);
+  await page.fill('#path-inspector-input', prefixes);
+  await page.click('#path-inspector-submit');
+  await page.waitForSelector('.path-inspector-table', { timeout: 6000 });
 }
 
 (async () => {
@@ -138,42 +162,29 @@ async function goPI(page, qs) {
     if (err) assert(false, 'unexpected error from valid input: ' + err);
   });
 
-  // ── 5. Candidate interactions (only if table rendered) ──
-  await step('if candidates returned: clicking row toggles evidence row', async () => {
-    await goPI(page);
-    await page.fill('#path-inspector-input', '2c,a1');
-    await page.click('#path-inspector-submit');
-    await page.waitForSelector('.path-inspector-table, .no-results', { timeout: 6000 });
-    const hasTable = await page.$('.path-inspector-table');
-    if (!hasTable) return; // No candidates in fixture; that's still coverage of renderResults() empty branch.
-    // Click on the # cell of the first candidate row (NOT the Show on Map button).
-    const firstRow = await page.$('.path-inspector-table tbody tr:not(.evidence-row)');
-    if (firstRow) {
-      // Click the first <td> (the index cell) to avoid the Show on Map button.
-      await firstRow.evaluate((row) => {
-        const td = row.querySelector('td');
-        if (td) td.click();
-      });
-      await page.waitForTimeout(200);
-      // Evidence row should toggle .collapsed off (or stay off if already shown).
-      const evidenceRow = await page.$('.evidence-row');
-      assert(evidenceRow, 'evidence row should exist when candidates render');
-    }
+  // ── 5. Candidate interactions ──
+  // Two hops the server finds candidates for, from its own packets.
+  const found = await candidatePrefixes();
+  await step('a row click opens its evidence and a second closes it (' + (found || 'no prefixes') + ')', async () => {
+    assert(found, 'no two hops of the fixture give a candidate');
+    await submitFound(page, found);
+    const state = () => page.$$eval('.path-inspector-table tr.evidence-row', (rows) => rows.map((r) => r.getClientRects().length > 0));
+    const before = await state();
+    assert(before.length >= 1 && before.every((open) => !open), 'evidence rows closed at first: ' + JSON.stringify(before));
+    // The # cell, not the Show on Map button.
+    const cell = page.locator('.path-inspector-table tbody tr:not(.evidence-row) td:first-child').first();
+    await cell.click();
+    assert(JSON.stringify(await state()) === JSON.stringify(before.map((_, i) => i === 0)), 'only the first opens: ' + JSON.stringify(await state()));
+    assert((await page.locator('.path-inspector-table tr.evidence-row').first().innerText()).trim(), 'the evidence is empty');
+    await cell.click();
+    assert((await state()).every((open) => !open), 'a second click closes it');
   });
 
   await step('"Show on Map" hands off to map page (hash → #/map)', async () => {
-    await goPI(page);
-    await page.fill('#path-inspector-input', '2c,a1');
-    await page.click('#path-inspector-submit');
-    await page.waitForSelector('.path-inspector-table, .no-results', { timeout: 6000 });
-    const hasTable = await page.$('.path-inspector-table');
-    if (!hasTable) return;
-    const btn = await page.$('.path-inspector-table button[data-idx]');
-    if (!btn) return;
-    await btn.click();
+    assert(found, 'no two hops of the fixture give a candidate');
+    await submitFound(page, found);
+    await page.click('.path-inspector-table button[data-idx="0"]');
     await page.waitForFunction(() => location.hash.startsWith('#/map'), { timeout: 4000 });
-    const hash = await page.evaluate(() => location.hash);
-    assert(hash.startsWith('#/map'), 'expected nav to #/map, got: ' + hash);
   });
 
   // ── 6. Deep-link auto-fill ──
