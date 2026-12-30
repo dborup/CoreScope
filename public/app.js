@@ -2065,6 +2065,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const navTop  = document.querySelector('.top-nav');
   const navLeft = document.querySelector('.nav-left');
   const navRightEl = document.querySelector('.nav-right');
+  const navBrand = document.querySelector('.nav-brand');
   const linksContainer = document.querySelector('.nav-links');
   // Belt-and-braces null guards (#1105 MINOR 4): the outer block measures
   // and mutates all of these; if any are missing the layout math throws
@@ -2218,7 +2219,6 @@ window.addEventListener('DOMContentLoaded', () => {
       // handler is rAF-debounced and runs *after* the layout flip, so
       // navRightEl.scrollWidth measured here reflects the post-flip
       // intrinsic width — not stale pre-flip width.
-      const navBrand   = document.querySelector('.nav-brand');
       // Sub-pixel tolerance for both the budget test and the containment
       // test. Widths here are fractional (e.g. 82.79px links, 22.8px gaps)
       // while clientWidth/scrollWidth are integers, so an exact comparison
@@ -2392,7 +2392,68 @@ window.addEventListener('DOMContentLoaded', () => {
       requestAnimationFrame(function () {
         navPriorityPending = false;
         applyNavPriority();
+        watchNavParts();
       });
+    }
+
+    // #1982: every part whose width enters fits() is watched, not just
+    // .nav-right. The fit was right whenever it ran, but a part that changed
+    // width after the last run left the strip as it was until a resize.
+    // Measured at 1280px with an operator logo (branding.logoUrl): the last
+    // run came at 358ms with .nav-brand 0px wide (the <img> swapped in, its
+    // image not loaded), the image grew it to 144px at 2843ms, and Tools and
+    // Analytics stayed under "More ▾" and the counter. Other such widths: the
+    // links (a theme font), a late link, the bar itself (a scrollbar appearing
+    // fires no resize event), .nav-right (the counter, see below).
+    //
+    // No loop, although the fit changes widths itself (links leave the strip,
+    // More shows or hides): after each run watchNavParts() records every
+    // part's width as the run left it, and the observer schedules a run only
+    // for a width that differs from that record. The notifications the run
+    // caused therefore compare equal and schedule nothing; a run can follow
+    // only a width the run did not make. The scheduler keeps it to at most one
+    // run a frame however many parts change together.
+    //
+    // Cost: the observer only calls back when a box changes size, so the
+    // counter's text changing at the same width (the usual stats update) costs
+    // nothing here, and nothing at all runs per WebSocket packet. The record
+    // is one read per part (about 16) right after a run; it forces at most
+    // the one layout the browser makes before the next paint anyway (measured
+    // at 1280px: a run took 0.70-0.76ms before, 0.83-1.18ms with the record,
+    // inside the same frame). The parts are re-read each run, so a link roles.js adds
+    // later is watched and a removed one is unobserved; the set stays bounded
+    // by the links in the bar.
+    let navPartWidths = new Map();
+    let watchedNavParts = [];
+    // The width fits() reads for a part: the bar's box, else the intrinsic
+    // width (0 while display:none, as for a link in More or a hidden More).
+    function navPartWidth(el) {
+      if (el === navTop) return navTop.clientWidth;
+      return Math.max(el.getBoundingClientRect().width, el.scrollWidth);
+    }
+    const navPartsRO = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(function (entries) {
+        for (let k = 0; k < entries.length; k++) {
+          const el = entries[k].target;
+          if (navPartWidths.has(el) && navPartWidth(el) !== navPartWidths.get(el)) {
+            scheduleNavPriority();
+            return;
+          }
+        }
+      })
+      : null;
+    function watchNavParts() {
+      const parts = [navTop, navBrand, navMoreWrap, navRightEl].concat(currentLinks()).filter(Boolean);
+      if (navPartsRO) {
+        watchedNavParts.forEach(function (el) {
+          if (parts.indexOf(el) < 0 && navPartsRO.unobserve) navPartsRO.unobserve(el);
+        });
+        parts.forEach(function (el) {
+          if (watchedNavParts.indexOf(el) < 0) navPartsRO.observe(el);
+        });
+      }
+      watchedNavParts = parts;
+      navPartWidths = new Map(parts.map(function (el) { return [el, navPartWidth(el)]; }));
     }
 
     // Run once on load, again after fonts settle (label widths shift),
@@ -2401,6 +2462,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // callsites (updateNavStats) are coalesced automatically.
     navPriorityFn = scheduleNavPriority;
     applyNavPriority();
+    watchNavParts();
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(scheduleNavPriority);
     }
@@ -2418,22 +2480,9 @@ window.addEventListener('DOMContentLoaded', () => {
     // re-measured afterwards, so links stayed inline underneath "More ▾"
     // until the next resize. Observing .nav-right closes that window for any
     // late-filling right-hand content, not just the stats.
-    //
-    // Safe against feedback: .nav-right is flex-grow:0/flex-shrink:0, so
-    // collapsing links on the left cannot change its width (verified live —
-    // collapsing 3 links left scrollWidth at 467). The width guard below is
-    // a second belt: a run that does not change the observed width cannot
-    // schedule another run, so this cannot loop.
-    if (typeof ResizeObserver === 'function') {
-      var lastRightW = -1;
-      var ro = new ResizeObserver(function () {
-        var w = navRightEl.scrollWidth;
-        if (w === lastRightW) return;
-        lastRightW = w;
-        scheduleNavPriority();
-      });
-      ro.observe(navRightEl);
-    }
+    // .nav-right is one of the parts navPartsRO watches (#1982, above): its
+    // scrollWidth is what fits() reads, and a counter tick that keeps the
+    // width schedules nothing.
 
     // #1406: position the fixed dropdown relative to the More button on each open.
     // Required because .nav-more-menu is position:fixed (so it escapes
