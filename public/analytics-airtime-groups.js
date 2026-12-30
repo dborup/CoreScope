@@ -218,10 +218,14 @@
     var notes = {};
     if (g.state === 'counting') notes.counting = 'Still counting after a restart: the oldest days are not all read yet, so their shares can change.';
     var shortWhat = 'how often pairs ask, adverts beyond ' + words(advertsPerDay) + ' a day, and the days';
+    // "so far" only when waiting adds hours (shortSpan, #1975 P2); else
+    // the packets fall in fewer than 24 hours of a longer time.
     if (short) {
       notes.short = g.shortWindow
         ? 'This time window is shorter than a day. Pick 24 hours or more to see ' + shortWhat + '.'
-        : 'The server holds less than a day of packets in this time window so far, so ' + shortWhat + ' are not shown yet.';
+        : g.shortSpan
+          ? 'The server holds less than a day of packets in this time window so far, so ' + shortWhat + ' are not shown yet.'
+          : 'The packets in this time window fall in fewer than 24 different hours, so ' + shortWhat + ' are not shown.';
     }
     var leftOut = num(g.daysLeftOut);
     if (!short && leftOut > 0) notes.leftOut = count(leftOut) + (leftOut === 1 ? ' older day' : ' older days') + ' with packets ' + (leftOut === 1 ? 'is' : 'are') + ' left out; only the newest days are shown.';

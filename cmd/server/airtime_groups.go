@@ -163,9 +163,13 @@ type AirtimeGroups struct {
 	CoveredHours int `json:"coveredHours"`
 	// ShortWindow: the time window itself is shorter than a day, so it can
 	// never cover 24 hours.
-	ShortWindow bool     `json:"shortWindow"`
-	Keys        []string `json:"keys"`
-	Totals      []int64  `json:"totals"`
+	ShortWindow bool `json:"shortWindow"`
+	// ShortSpan, only in a short answer: the time counted (span) is under a
+	// day, so waiting adds hours. False when that time is longer but its
+	// packets fall in fewer than 24 hours (#1975 review P2).
+	ShortSpan bool     `json:"shortSpan"`
+	Keys      []string `json:"keys"`
+	Totals    []int64  `json:"totals"`
 	// Days are the days that hold packets, the newest airtimeGroupsMaxDays
 	// of them, oldest first; DaysLeftOut counts the older ones left out.
 	Days        []AirtimeGroupDay  `json:"days"`
@@ -878,8 +882,10 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 		out.Adverts.NodesBeyond = 0
 	}
 	out.Totals = append([]int64(nil), p.totals[:]...)
-	if !short {
-		start, end, _ := p.span(window, oldest, now)
+	start, end, spanOK := p.span(window, oldest, now)
+	if short {
+		out.ShortSpan = spanOK && end.Sub(start) < 24*time.Hour
+	} else {
 		out.Days, out.DaysLeftOut = p.dayList(start, end)
 	}
 	switch {

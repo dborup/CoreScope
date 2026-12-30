@@ -74,7 +74,7 @@ const Z9 = [0, 0, 0, 0, 0, 0, 0, 0, 0];
 // The answer's real shape (cmd/server/airtime_groups.go AirtimeGroups).
 function answer(over) {
   const g = Object.assign({
-    state: 'ok', totalScore: 1000 * T, coveredHours: 168, shortWindow: false, keys: KEYS,
+    state: 'ok', totalScore: 1000 * T, coveredHours: 168, shortWindow: false, shortSpan: false, keys: KEYS,
     totals: [104, 154, 45, 114, 129, 8, 324, 111, 11].map(v => v * T),
     days: [
       { date: '2026-12-23', partial: true, total: 100 * T, scores: [10, 15, 5, 10, 13, 2, 32, 11, 2].map(v => v * T) },
@@ -277,8 +277,13 @@ test('model: short and counting', () => {
   eq(s.days, []);
   eq(s.notes.short, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
   // #1975 F5: a long window on a server that holds less than a day
-  const held = AG.model(answer({ state: 'short', coveredHours: 10, shortWindow: false, days: [] }));
+  const held = AG.model(answer({ state: 'short', coveredHours: 10, shortWindow: false, shortSpan: true, days: [] }));
   eq(held.notes.short, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, and the days are not shown yet.');
+  // #1975 P2: a longer time whose packets fall in under 24 hours: waiting
+  // does not help, so no "so far"; an older server without shortSpan too.
+  const sparse = 'The packets in this time window fall in fewer than 24 different hours, so how often pairs ask, adverts beyond two a day, and the days are not shown.';
+  eq(AG.model(answer({ state: 'short', coveredHours: 3, shortWindow: false, shortSpan: false, days: [] })).notes.short, sparse);
+  eq(AG.model(answer({ state: 'short', coveredHours: 3, shortWindow: false, days: [] })).notes.short, sparse);
   const c = AG.model(answer({ state: 'counting' }));
   eq(c.notes.counting, 'Still counting after a restart: the oldest days are not all read yet, so their shares can change.');
   eq(c.short, false);
@@ -375,8 +380,10 @@ test('draw: short, counting, empty, no relay and off', () => {
   const s = drawn(answer({ coveredHours: 10, shortWindow: true, state: 'short' })).body;
   eq(blocks(s), ['air-an-span', 'air-g-tiles', 'air-an-note', 'Wardriving', 'Cannot be told', 'What you can do', 'How it is counted']);
   eq(s.find('air-g-short')[0].textContent, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
-  const held = drawn(answer({ coveredHours: 10, shortWindow: false, state: 'short' })).body;
+  const held = drawn(answer({ coveredHours: 10, shortWindow: false, shortSpan: true, state: 'short' })).body;
   eq(held.find('air-g-short')[0].textContent, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, and the days are not shown yet.');
+  const sparse = drawn(answer({ coveredHours: 3, shortWindow: false, shortSpan: false, state: 'short' })).body;
+  eq(sparse.find('air-g-short')[0].textContent, 'The packets in this time window fall in fewer than 24 different hours, so how often pairs ask, adverts beyond two a day, and the days are not shown.');
   const c = drawn(answer({ state: 'counting' })).body;
   const note = c.find('air-g-counting')[0];
   eq(note.getAttribute('role'), 'status');

@@ -1310,3 +1310,40 @@ func TestAirtimeGroups1966_EmptyFirstSeenKeepsSpan(t *testing.T) {
 		t.Errorf("first %q last %q, want %q and %q", p.first, p.last, first, last)
 	}
 }
+
+// shortSpan says whether waiting adds hours (#1975 review P2): in a short
+// answer it is true when the time counted (from the window's start, or the
+// server's first packet when that is later, to the window's end) is under
+// a day, false when that time is longer but its packets fall in fewer
+// than 24 hours (sparse traffic). Never set in an answer that is not short.
+func TestAirtimeGroups1966_ShortSpanWaits(t *testing.T) {
+	week := func(end time.Time) TimeWindow {
+		return TimeWindow{Since: end.Add(-7 * 24 * time.Hour).Format(time.RFC3339), Until: end.Format(time.RFC3339)}
+	}
+	t.Run("the server holds ten hours", func(t *testing.T) {
+		b := newAgBuilder()
+		coverHours(b, agDay0, 10)
+		g := agGroups(t, b.store(nil), week(agDay0.Add(11*time.Hour)))
+		if g.State != "short" || g.ShortWindow || !g.ShortSpan {
+			t.Errorf("state %q shortWindow %v shortSpan %v, want short false true", g.State, g.ShortWindow, g.ShortSpan)
+		}
+	})
+	t.Run("three days in ten hours", func(t *testing.T) {
+		b := newAgBuilder()
+		coverHours(b, agDay0, 4)
+		coverHours(b, agDay0.Add(30*time.Hour), 3)
+		coverHours(b, agDay0.Add(60*time.Hour), 3)
+		g := agGroups(t, b.store(nil), week(agDay0.Add(70*time.Hour)))
+		if g.State != "short" || g.CoveredHours != 10 || g.ShortWindow || g.ShortSpan {
+			t.Errorf("state %q coveredHours %d shortWindow %v shortSpan %v, want short 10 false false", g.State, g.CoveredHours, g.ShortWindow, g.ShortSpan)
+		}
+	})
+	t.Run("not short", func(t *testing.T) {
+		b := newAgBuilder()
+		coverHours(b, agDay0, 24)
+		g := agGroups(t, b.store(nil), week(agDay0.Add(23*time.Hour+30*time.Minute)))
+		if g.State != "ok" || g.ShortSpan {
+			t.Errorf("state %q shortSpan %v, want ok false", g.State, g.ShortSpan)
+		}
+	})
+}
