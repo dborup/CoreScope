@@ -208,7 +208,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
 
   await t('a good answer is kept 10 minutes, then asked again at the next drawing (F6)', async () => {
     let calls = 0, now = 1000;
-    const N = load(() => { calls++; return ok({ nodes: [{ pubkey: 'aa', badges: [calls === 1 ? links : hub] }] }); });
+    const N = load(() => { calls++; return ok({ linksBuiltAt: '2026-12-30T05:00:00Z', trafficBuiltAt: '2026-12-30T05:00:00Z', areasAt: '2026-12-30T05:00:00Z', nodes: [{ pubkey: 'aa', badges: [calls === 1 ? links : hub] }] }); });
     N.setClock(() => now);
     await N.load();
     now += N.KEEP_MS - 1;
@@ -410,6 +410,108 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.ok(block.length > 100);
     assert.doesNotMatch(block.replace(/\/\*[\s\S]*?\*\//g, ''), /#[0-9a-f]{3,6}\b/i, 'no hex colour');
     assert.match(block, /summary\.is-one \.node-badge-2nd/);
+  });
+
+  // #1948: which kinds the server has not counted yet, from the answer's own
+  // timestamps and rules (no server field of its own).
+  const T = '2026-12-30T05:00:00Z';
+  const FWRULES = { linkMinPackets: 100, firewall: { maxHop: 4 } };
+  const same = (a, b) => assert.strictEqual(JSON.stringify(a), JSON.stringify(b));
+  const answer = (o) => Object.assign({ nodes: [], rules: FWRULES }, o);
+  const ALLAT = { linksBuiltAt: T, trafficBuiltAt: T, areasAt: T, firewallAt: T };
+  const without = (k) => { const a = Object.assign({}, ALLAT); delete a[k]; return a; };
+
+  await t('#1948 status: nothing counted, one kind missing, all counted, empty or not', () => {
+    // The page's real case: links and areas set, traffic and firewall missing, no node.
+    let s = B.status(answer({ linksBuiltAt: T, areasAt: T }));
+    assert.strictEqual(s.starting, true);
+    same(s.kinds, ['links', 'busiest', 'firewall']);
+    // Only firewall missing, no node: the first count is done, so not "starting".
+    s = B.status(answer(without('firewallAt')));
+    assert.strictEqual(s.starting, false);
+    same(s.kinds, ['firewall']);
+    // Everything counted, nobody holds a badge: nothing is pending.
+    s = B.status(answer(ALLAT));
+    assert.strictEqual(s.starting, false);
+    same(s.kinds, []);
+    // Each timestamp gates its own kinds.
+    same(B.status(answer(without('linksBuiltAt'))).kinds, ['depends']);
+    same(B.status(answer(without('areasAt'))).kinds, ['hub', 'busiest']);
+    same(B.status(answer(without('trafficBuiltAt'))).kinds, ['links', 'busiest']);
+    // Without a timestamp but with a badge in the answer, the first count is not "starting".
+    s = B.status(answer({ linksBuiltAt: T, areasAt: T, nodes: [{ pubkey: 'a'.repeat(64), badges: [{ kind: 'hub' }] }] }));
+    assert.strictEqual(s.starting, false);
+    same(s.kinds, ['links', 'busiest', 'firewall']);
+  });
+
+  await t('#1948 status: a kind that is off is never pending (no rules.firewall)', () => {
+    const noFw = { nodes: [], rules: { linkMinPackets: 100 } };
+    same(B.status(Object.assign({}, noFw, ALLAT)).kinds, []);
+    same(B.status(Object.assign({}, noFw, without('areasAt'))).kinds, ['hub', 'busiest']);
+    // The rules of an answer that has none: only the timestamps decide, firewall is off.
+    same(B.status({ nodes: [], linksBuiltAt: T, trafficBuiltAt: T, areasAt: T }).kinds, []);
+  });
+
+  await t('#1948 status: anything that is not an answer is not pending', () => {
+    [null, undefined, 'x', 5, []].forEach((x) => same(B.status(x), { kinds: [], starting: false }));
+  });
+
+  await t('#1948 pendingNote: the issue\'s words, one kind named, a long wait promises nothing', () => {
+    const st = (kinds, starting) => ({ kinds, starting });
+    assert.strictEqual(B.pendingNote(st([], false), 0), '');
+    assert.strictEqual(B.pendingNote(st(['links', 'busiest', 'firewall'], true), 0),
+      'The server has just started and is still counting. The badges come back in a few minutes.');
+    assert.strictEqual(B.pendingNote(st(['firewall'], false), 0), 'Firewall is still being counted. The badges that are ready are shown.');
+    assert.strictEqual(B.pendingNote(st(['hub', 'busiest'], false), 0), 'Main hub and Key relay are still being counted. The badges that are ready are shown.');
+    assert.strictEqual(B.pendingNote(st(['links', 'hub', 'firewall'], false), 0), 'Links, Main hub and Firewall are still being counted. The badges that are ready are shown.');
+    // After LONG_MS the promise of minutes is gone, in both states.
+    const long = B.LONG_MS;
+    assert.ok(long >= 5 * 60 * 1000, 'a long wait starts at five minutes or more');
+    const a = B.pendingNote(st(['links'], true), long);
+    const b = B.pendingNote(st(['firewall'], false), long);
+    assert.doesNotMatch(a + b, /few minutes/);
+    assert.match(a, /still counting/);
+    assert.match(b, /Firewall is still being counted/);
+    assert.strictEqual(B.pendingNote(st(['links'], true), long - 1).includes('a few minutes'), true);
+    assert.strictEqual(B.pendingNote(st(['firewall'], false), 0, 'empty'), 'Firewall is still being counted. No repeater holds a badge of the other kinds right now.');
+    assert.strictEqual(B.pendingNote(st(['firewall'], false), 0, 'kind'), 'Firewall is still being counted. Its badges appear here when it is done.');
+    assert.strictEqual(B.pendingNote(st(['hub', 'firewall'], false), long, 'kind'), 'Main hub and Firewall are still being counted. This is taking longer than usual. Their badges appear here when it is done.');
+  });
+
+  await t('#1948 the answer: pending is read from the last good answer, and asked again after a minute', async () => {
+    let n = 0;
+    const answers = [answer({ linksBuiltAt: T, areasAt: T }), answer(ALLAT)];
+    const win = { MC_NODE_BADGES: true };
+    const NBx = load(() => ok(answers[Math.min(n++, 1)]), win);
+    let now = 1000000;
+    NBx.setClock(() => now);
+    assert.strictEqual(NBx.pending(), null, 'nothing before an answer');
+    await NBx.load();
+    assert.strictEqual(NBx.pending().starting, true);
+    await NBx.load();
+    assert.strictEqual(n, 1, 'inside the minute: no new request');
+    now += NBx.PENDING_KEEP_MS + 1;
+    await NBx.load();
+    assert.strictEqual(n, 2, 'a pending answer is asked again after a minute, not after ten');
+    same(NBx.pending().kinds, []);
+    now += NBx.PENDING_KEEP_MS + 1;
+    await NBx.load();
+    assert.strictEqual(n, 2, 'a complete answer is kept the usual ten minutes');
+    now += NBx.KEEP_MS;
+    await NBx.load();
+    assert.strictEqual(n, 3);
+  });
+
+  await t('#1948 a failed ask keeps the last good answer\'s pending state', async () => {
+    let n = 0;
+    const NBx = load(() => (n++ ? Promise.resolve({ ok: false, status: 500 }) : ok(answer({ linksBuiltAt: T, areasAt: T }))), { MC_NODE_BADGES: true });
+    let now = 1000000;
+    NBx.setClock(() => now);
+    await NBx.load();
+    now += NBx.PENDING_KEEP_MS + 1;
+    await NBx.load();
+    assert.strictEqual(NBx.state(), 'failed');
+    assert.strictEqual(NBx.pending().starting, true, 'the page keeps what it shows and tries again');
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

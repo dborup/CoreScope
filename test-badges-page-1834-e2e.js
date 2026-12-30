@@ -342,8 +342,8 @@ async function step(name, fn) {
   });
 
   for (const c of [
-    { name: 'nothing to show', reply: () => ({ status: 200, body: { rules: FIX.rules, nodes: [] } }), text: 'No repeater holds a badge right now.' },
-    { name: 'only a hidden repeater', reply: () => ({ status: 200, body: { rules: FIX.rules, nodes: FIX.nodes.filter((n) => n.pubkey === HIDDEN) } }), text: 'No repeater holds a badge right now.' },
+    { name: 'nothing to show', reply: () => ({ status: 200, body: { linksBuiltAt: FIX.linksBuiltAt, trafficBuiltAt: FIX.trafficBuiltAt, areasAt: FIX.areasAt, rules: FIX.rules, nodes: [] } }), text: 'No repeater holds a badge right now.' },
+    { name: 'only a hidden repeater', reply: () => ({ status: 200, body: { linksBuiltAt: FIX.linksBuiltAt, trafficBuiltAt: FIX.trafficBuiltAt, areasAt: FIX.areasAt, rules: FIX.rules, nodes: FIX.nodes.filter((n) => n.pubkey === HIDDEN) } }), text: 'No repeater holds a badge right now.' },
     { name: 'badges off (404)', reply: () => ({ status: 404, body: { error: 'node badges are off' } }), text: 'Badges are switched off on this server.' },
   ]) {
     await step('375x560 dark: ' + c.name + ': a plain sentence, no error, no Try again', async () => {
