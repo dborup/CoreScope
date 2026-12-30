@@ -19,7 +19,9 @@
  * picture and one Hide button; a decoder that fails to load says so, is not
  * cached and loads on the next press; a re-render keeps the drawn canvas
  * (nothing decoded or painted again); a picture text shaped like markup
- * reaches the page as text only.
+ * reaches the page as text only; another channel (and back) and leaving
+ * Channels forget the opened pictures: Show picture again, nothing opens by
+ * itself (real taps at 375x560).
  *
  * Run: BASE_URL=http://localhost:13581 node test-1986-channel-pictures-e2e.js
  */
@@ -52,7 +54,7 @@ const block = (hash) => `[data-ch-pic="${hash}"]`;
 
 async function openChannel(browser, viewport, opts) {
   opts = opts || {};
-  const ctx = await browser.newContext({ viewport });
+  const ctx = await browser.newContext(opts.touch ? { viewport, hasTouch: true, isMobile: true } : { viewport });
   const decoderRequests = [];
   // A route still in flight when a step closes its context must not end
   // the whole run (a TargetClosedError from a route callback is uncaught).
@@ -228,6 +230,44 @@ async function openChannel(browser, viewport, opts) {
         }), hs);
         assert(JSON.stringify(n) === JSON.stringify(hs.map(() => [1, 1, null])), 'canvases, Hide buttons, aria-busy per picture: ' + JSON.stringify(n));
         assert(decoderRequests.length === 1, 'one decoder request: ' + decoderRequests.length);
+        assert(errors.length === 0, errors.join('; '));
+      } finally { await ctx.close(); }
+    });
+
+    if (vp.width === 375) await step(`${tag}: another channel, and back, forgets the opened pictures (real taps)`, async () => {
+      const { ctx, page, errors } = await openChannel(browser, vp, { touch: true });
+      try {
+        const tap = async (sel) => { const l = page.locator(sel).first(); await l.waitFor({ state: 'visible', timeout: 10000 }); await l.tap(); };
+        const pics = () => page.evaluate((h) => {
+          const el = document.querySelector(`[data-ch-pic="${h}"]`);
+          return { canvases: el ? el.querySelectorAll('canvas').length : -1, show: !!(el && el.querySelector('[data-ch-pic-show]') && !el.querySelector('[data-ch-pic-show]').hidden),
+            drawn: window.ChannelPicture._drawn.size, shown: window.ChannelPicture._shown.size };
+        }, HASH_IM4);
+        await tap(`${block(HASH_IM4)} [data-ch-pic-show]`);
+        await page.waitForSelector(`${block(HASH_IM4)} canvas`, { timeout: 10000 });
+        let st = await pics();
+        assert(st.canvases === 1 && st.drawn === 1, 'opened: ' + JSON.stringify(st));
+        await tap('.ch-back');
+        const other = await page.evaluate((c) => {
+          const rows = Array.from(document.querySelectorAll('.ch-item[data-hash], .ch-row[data-hash]'));
+          const r = rows.find((x) => x.getAttribute('data-hash') !== c && !x.hasAttribute('data-encrypted'));
+          return r ? r.getAttribute('data-hash') : null;
+        }, CH);
+        assert(other, 'a second channel in the list');
+        await tap(`[data-hash="${other}"]`);
+        await page.waitForFunction((c) => window._channelsGetStateForTest().selectedHash === c, other, { timeout: 10000 });
+        st = await pics();
+        assert(st.drawn === 0 && st.shown === 0, 'another channel: nothing kept: ' + JSON.stringify(st));
+        await tap('.ch-back');
+        await tap(`[data-hash="${CH}"]`);
+        await page.waitForSelector(block(HASH_IM4), { timeout: 10000 });
+        st = await pics();
+        assert(st.canvases === 0 && st.show && st.drawn === 0 && st.shown === 0, 'back in the channel: Show picture again, nothing opened: ' + JSON.stringify(st));
+        // Leaving Channels is the same.
+        await tap(`${block(HASH_IM4)} [data-ch-pic-show]`);
+        await page.waitForSelector(`${block(HASH_IM4)} canvas`, { timeout: 10000 });
+        await page.evaluate(() => { location.hash = '#/packets'; });
+        await page.waitForFunction(() => window.ChannelPicture._drawn.size === 0 && window.ChannelPicture._shown.size === 0, null, { timeout: 10000 });
         assert(errors.length === 0, errors.join('; '));
       } finally { await ctx.close(); }
     });

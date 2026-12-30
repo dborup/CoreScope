@@ -209,6 +209,7 @@
   var pending = new WeakMap(); // block element -> the press being decoded
   var opening = new Set();   // keys pressed and still decoding (a re-render picks them up)
   var cache = new Map();     // text -> Promise of a decoded picture (LRU)
+  var epoch = 0;             // bumped by reset(): a decode started before it draws nothing
   var queue = Promise.resolve();
   var loading = null;        // the decoder's script, once asked for
   var stats = { loads: 0, decodes: 0 };
@@ -223,7 +224,7 @@
   function beginRender() { registry.clear(); }
 
   /** Forget everything the reader opened (another channel). */
-  function reset() { registry.clear(); shown.clear(); drawn.clear(); opening.clear(); }
+  function reset() { epoch++; registry.clear(); shown.clear(); drawn.clear(); opening.clear(); }
 
   function forget(key) { shown.delete(key); drawn.delete(key); }
 
@@ -240,6 +241,9 @@
    * the message's own id (packet hash), escaped.
    */
   function blockHtml(info, key, sender) {
+    // Two messages with one key stay two blocks: each press opens only its own.
+    var base = key;
+    for (var n = 2; registry.has(key); n++) key = base + '~' + n;
     registry.set(key, { info: info, sender: sender || '' });
     var size = '<span class="ch-pic-size">' + escapeHtml(bytesLabel(info.bytes) + ' · ' + info.format) + '</span>';
     // The original text: offered at once for a format without a decoder,
@@ -458,19 +462,20 @@
     if (busy) return busy;
     el.setAttribute('aria-busy', 'true');
     opening.add(key);
+    var started = epoch;
     var p = decode(entry.info, el.ownerDocument).then(function (pic) {
-      if (!el.isConnected || el.querySelector('.ch-pic-shown')) return;
+      if (started !== epoch || !el.isConnected || el.querySelector('.ch-pic-shown')) return;
       var box = draw(el, entry, pic);
       remember(key, box);
       if (focus) box.querySelector('[data-ch-pic-hide]').focus();
     }, function (err) {
-      if (!el.isConnected) return;
+      if (started !== epoch || !el.isConnected) return;
       if (root.console && console.debug) console.debug('[channel-picture] not shown:', err && err.name, err && err.message);
       if (err && err.decoderUnavailable) setLoadNote(el, true);
       else showDamaged(el);
     }).then(function () {
       pending.delete(el);
-      opening.delete(key);
+      if (started === epoch) opening.delete(key);
       el.removeAttribute('aria-busy');
     });
     pending.set(el, p);

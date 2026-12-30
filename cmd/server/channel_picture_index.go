@@ -14,7 +14,9 @@ package main
 //     rows retention removed, or a decoded_json written again, drop out;
 //   - it holds at most channelPictureIndexMax pictures, the newest, and at
 //     most channelPictureChannelMax of one channel, so a channel flooded
-//     with pictures cannot push out the pictures of all the others. A
+//     with pictures cannot push out the pictures of the others while fewer
+//     than channelPictureIndexMax/channelPictureChannelMax channels are
+//     full; beyond that the globally oldest go first, quiet channels too. A
 //     rebuild's scan compacts each channel as it reads, so it never holds
 //     more than twice that per channel either.
 //

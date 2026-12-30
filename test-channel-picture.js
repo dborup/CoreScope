@@ -384,6 +384,115 @@ test('index.html loads channel-picture.js, never the decoder', () => {
   assert.ok(!html.includes('mcoimg-meshmonitor'));
 });
 
+// ---- show(): the presses, with a minimal DOM stand-in (review of PR 1995) ----
+function fakeNode(tag, doc) {
+  const n = {
+    tag, doc, children: [], attrs: {}, className: '', hidden: false, isConnected: true, style: {},
+    ownerDocument: doc,
+    classList: { add(c) { n.className += ' ' + c; }, remove(c) { n.className = n.className.split(' ').filter((x) => x !== c).join(' '); } },
+    setAttribute(k, v) { n.attrs[k] = String(v); }, getAttribute(k) { return k in n.attrs ? n.attrs[k] : null; },
+    removeAttribute(k) { delete n.attrs[k]; }, hasAttribute(k) { return k in n.attrs; },
+    appendChild(c) { n.children.push(c); c.parent = n; return c; },
+    insertBefore(c) { n.children.unshift(c); c.parent = n; return c; },
+    remove() { if (n.parent) n.parent.children = n.parent.children.filter((x) => x !== n); n.parent = null; },
+    focus() {}, getContext() { return { canvas: n }; },
+    querySelector(sel) {
+      const m = /^(?::scope > )?(?:\.([\w-]+)|\[([\w-]+)\])$/.exec(sel);
+      const hit = (c) => (m[1] ? (' ' + c.className + ' ').includes(' ' + m[1] + ' ') : c.hasAttribute(m[2]));
+      const walk = (x) => { for (const c of x.children) { if (hit(c)) return c; const r = walk(c); if (r) return r; } return null; };
+      return walk(n);
+    }
+  };
+  return n;
+}
+function fakePicDoc() {
+  const doc = { canvases: 0, createElement(tag) { if (tag === 'canvas') doc.canvases++; return fakeNode(tag, doc); } };
+  return doc;
+}
+function picBlock(doc, key) {
+  const el = fakeNode('div', doc); el.setAttribute('data-ch-pic', key);
+  const btn = fakeNode('button', doc); btn.setAttribute('data-ch-pic-show', ''); el.appendChild(btn);
+  return el;
+}
+function picContext() {
+  const sb = context();
+  sb.getComputedStyle = () => ({ fontFamily: 'x' });
+  sb.MCOImgMeshMonitor = {
+    decodeV4Text() { return { document: { width: 8, height: 8, figures: [] } }; },
+    collectV4Captions() { return []; },
+    paintMcoImageV4() {}
+  };
+  return sb;
+}
+
+test('show: a second press on a block that is still decoding is the same press (the pending guard)', async () => {
+  const sb = picContext(); const CP = sb.ChannelPicture; const doc = fakePicDoc();
+  CP.beginRender();
+  CP.blockHtml(CP.detect(IM4_TEXT), 'k1', 'Ann');
+  const el = picBlock(doc, 'k1');
+  const p1 = CP.show(el, false);
+  const p2 = CP.show(el, false);
+  assert.strictEqual(p1, p2, 'one promise for both presses');
+  await p1;
+  assert.strictEqual(doc.canvases, 1, 'one canvas');
+});
+
+test('show: a box that appears in the block while it decodes is not drawn over (the check on resolve)', async () => {
+  const sb = picContext(); const CP = sb.ChannelPicture; const doc = fakePicDoc();
+  CP.beginRender();
+  CP.blockHtml(CP.detect(IM4_TEXT), 'k2', 'Ann');
+  const el = picBlock(doc, 'k2');
+  const p = CP.show(el, false);
+  const box = fakeNode('div', doc); box.className = 'ch-pic-shown'; el.appendChild(box); // a restore placed one meanwhile
+  await p;
+  assert.strictEqual(doc.canvases, 0, 'no second picture drawn');
+});
+
+test('reset: forgets what was opened, also while a decode is still running', async () => {
+  const sb = picContext(); const CP = sb.ChannelPicture; const doc = fakePicDoc();
+  CP.beginRender();
+  CP.blockHtml(CP.detect(IM4_TEXT), 'k3', 'Ann');
+  CP.blockHtml(CP.detect('im4:' + CP.base91Encode([7, 1, 2, 3, 4, 5])), 'k4', 'Ann');
+  const a = picBlock(doc, 'k3'), b = picBlock(doc, 'k4');
+  await CP.show(a, false);
+  assert.strictEqual(CP._drawn.size, 1);
+  const running = CP.show(b, false);
+  CP.reset();
+  await running;
+  assert.strictEqual(CP._drawn.size, 0, 'drawn is empty');
+  assert.strictEqual(CP._shown.size, 0, 'shown is empty');
+  assert.ok(!b.querySelector('.ch-pic-shown'), 'the late decode drew nothing');
+});
+
+test('blockHtml: two messages with one key stay two blocks, each pressed alone', () => {
+  const sb = picContext(); const CP = sb.ChannelPicture;
+  CP.beginRender();
+  const h1 = CP.blockHtml(CP.detect(IM4_TEXT), 'dup', 'Ann');
+  const h2 = CP.blockHtml(CP.detect(IM4_TEXT), 'dup', 'Ben');
+  const k = (h) => /data-ch-pic="([^"]*)"/.exec(h)[1];
+  assert.notStrictEqual(k(h1), k(h2));
+  CP.beginRender();
+  assert.strictEqual(k(CP.blockHtml(CP.detect(IM4_TEXT), 'dup', 'Ann')), k(h1), 'the same after a redraw');
+});
+
+test('restore: after a redraw only the pressed one of two same-key messages is open', async () => {
+  const sb = picContext(); const CP = sb.ChannelPicture; const doc = fakePicDoc();
+  const render = () => {
+    CP.beginRender();
+    const ks = [CP.blockHtml(CP.detect(IM4_TEXT), 'dup', 'Ann'), CP.blockHtml(CP.detect(IM4_TEXT), 'dup', 'Ben')]
+      .map((h) => /data-ch-pic="([^"]*)"/.exec(h)[1]);
+    return ks.map((k) => picBlock(doc, k));
+  };
+  let [a, b] = render();
+  await CP.show(a, false);
+  [a, b] = render();
+  const container = { querySelectorAll: () => [a, b] };
+  CP.restore(container);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(a.querySelector('.ch-pic-shown'), 'the pressed one is open');
+  assert.ok(!b.querySelector('.ch-pic-shown'), 'the other stays closed');
+});
+
 test('fuzz (quick): 3,000 mutated and random texts through detect and the decoder, no throw escapes', () => {
   const { ChannelPicture: CP, MCOImgMeshMonitor: M } = context({ decoder: true });
   let rng = 1986;

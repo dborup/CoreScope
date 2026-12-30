@@ -116,5 +116,6 @@ e75656424576371c968ebe43975c3c100a6ff7abbee046ffc2903ce49d07204e  mcoimg-meshmon
 `test-channel-picture.js` checks the checksum. To update: check out a newer
 MeshMonitor commit, rerun the command, rename this folder to the new short
 hash, update the checksum here, in `test-channel-picture.js` and
-`VENDOR_FILE` and `VENDOR_INTEGRITY` (its sha384) in `public/channel-picture.js`, then run
-`node test-channel-picture.js`.
+`VENDOR_FILE` and `VENDOR_INTEGRITY` (its sha384) in `public/channel-picture.js`,
+and the folder path in `vendorLicenseLinks` in `cmd/server/main.go`, then run
+`node test-channel-picture.js` and `go test -run VendorLicenceLink ./...` in `cmd/server`.

@@ -1691,6 +1691,7 @@
         // Mobile slide-back: return to the channel list view.
         selectedHash = null;
         messages = [];
+        if (window.ChannelPicture) window.ChannelPicture.reset(); // #1986
         history.replaceState(null, '', channelsUrl('#/channels'));
         document.querySelector('.ch-layout')?.classList.remove('ch-detail-open');
         var headerT = document.querySelector('#chHeader .ch-header-text');
@@ -2228,6 +2229,7 @@
   var timeAgoTimer = null;
 
   function destroy() {
+    if (window.ChannelPicture) window.ChannelPicture.reset(); // #1986
     if (window.ChannelProposals) window.ChannelProposals.unmount();
     // #1326 M4: the fetched suggestions stay for the page session.
     _suggestGen++;
@@ -2911,6 +2913,8 @@
     // new channel's view via mergeWsAppendedIntoRest(). Messages don't
     // carry channel context, so the merge can't distinguish them itself.
     messages = [];
+    // #1986: another channel forgets the pictures the reader opened.
+    if (selectedHash !== hash && window.ChannelPicture) window.ChannelPicture.reset();
     selectedHash = hash;
     // Clear unread badge on the channel we're about to view (#1029).
     var __selCh = channels.find(function (c) { return c.hash === hash; });
