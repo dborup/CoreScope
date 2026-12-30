@@ -22,6 +22,7 @@ function fakeDoc() {
       tagName: String(tag).toUpperCase(), children: [], attrs: {}, className: '', hidden: false, _text: '', parentNode: null, ownerDocument: doc,
       setAttribute(k, v) { this.attrs[k] = String(v); },
       getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+      removeAttribute(k) { delete this.attrs[k]; },
       appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
       replaceChildren(...cs) { this.children = []; cs.forEach(c => this.appendChild(c)); },
       get textContent() { return this._text + this.children.map(c => c.textContent).join(''); },
@@ -254,6 +255,22 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.strictEqual(calls, 1, 'asks when the config did not say off');
   });
 
+  await t('fill: a slot waiting to reopen loses its mark when the answer has no badges for it (#1960)', async () => {
+    const N = load(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ nodes: [{ pubkey: 'bb', badges: [links] }] }) }));
+    const doc = fakeDoc();
+    const empty = doc.createElement('div'); empty.hidden = true; doc.body.appendChild(empty);
+    const full = doc.createElement('div'); full.hidden = true; doc.body.appendChild(full);
+    N.fill(empty, 'aa', 'fold', { reopen: true });
+    N.fill(full, 'bb', 'fold', { reopen: true });
+    assert.strictEqual(empty.getAttribute('data-reopen-badges'), '', 'waiting: marked');
+    await N.load();
+    await tick();
+    assert.strictEqual(empty.hidden, true, 'no badges: the slot stays hidden');
+    assert.strictEqual(empty.getAttribute('data-reopen-badges'), null, 'no badges: the mark goes, so a later fold does not open by itself');
+    assert.strictEqual(full.getAttribute('data-reopen-badges'), null, 'with badges the mark goes too');
+    assert.strictEqual(full.children[0].open, true);
+  });
+
   await t('fill: a slot in the page fills when the answer lands; a detached one does not', async () => {
     let resolve;
     const N = load(() => new Promise(r => { resolve = r; }));
@@ -384,7 +401,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.strictEqual((nodes.match(/data-node-badges hidden/g) || []).length, 3);
     assert.strictEqual((nodes.match(/fillRepeaterBadges\(body, n, false, badgesOpen\)/g) || []).length, 1, 'the full page, with the fold the reader had open (#1954)');
     // The slide-over and the side pane are narrow on a wide screen too: they always fold.
-    assert.strictEqual((nodes.match(/fillRepeaterBadges\(body, n, true\)/g) || []).length, 1, 'slide-over');
+    assert.strictEqual((nodes.match(/fillRepeaterBadges\(body, n, true, badgesOpen\)/g) || []).length, 1, 'slide-over, with the fold the reader had open (#1960)');
     assert.strictEqual((nodes.match(/fillRepeaterBadges\(panel, n, true, badgesOpen\)/g) || []).length, 1, 'side pane');
     assert.match(nodes, /matchMedia\('\(max-width: 767px\)'\)/);
     assert.match(nodes, /narrow \? 'fold' : 'list'/);

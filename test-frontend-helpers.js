@@ -5227,7 +5227,7 @@ console.log('\n=== nodes.js: full node page re-render (nodeViewKeep / fullPathsH
 
   // A clock-skew section inside a view (side pane or full page) that shows
   // node `node`.
-  const skewSection = (node, style) => ({ style, innerHTML: '<div>old skew</div>', closest: () => fakeBody(node, 0) });
+  const skewSection = (node, style) => ({ style, innerHTML: '<div>old skew</div>', closest: () => fakeBody(node, 0), querySelector: () => null });
 
   for (const [label, answer] of [['{}', {}], ['null', null], ['no severity', { driftPerDaySec: 2 }]]) {
     test('loadClockSkewInto: an answer without severity (' + label + ') hides a section a re-render kept shown', async () => {
@@ -5248,6 +5248,28 @@ console.log('\n=== nodes.js: full node page re-render (nodeViewKeep / fullPathsH
     assert.strictEqual(container.style.display, '');
     assert.ok(container.innerHTML.length > 0, 'section filled');
   });
+
+  // #1960: an Evidence the reader had open is open again in the refilled card.
+  for (const [label, wasOpen] of [['open', true], ['closed', false]]) {
+    test('loadClockSkewInto #1960: an Evidence that was ' + label + ' is ' + label + ' after the refill', async () => {
+      const ctx = makeNodesSandbox();
+      ctx.api = () => Promise.resolve({ severity: 'warning', recentMedianSkewSec: 120, samples: [],
+        recentHashEvidence: [{ hash: 'abcdef0123456789', medianCorrectedSkewSec: 1, observers: [] }] });
+      const container = skewSection('aa11', { display: '' });
+      const fresh = { open: false };
+      let before = null;
+      // The old card's Evidence is read before the card is rewritten; the
+      // rewritten card's details is the fresh one.
+      container.querySelector = (sel) => {
+        if (sel === 'details[open]') { before = container.innerHTML; return wasOpen ? {} : null; }
+        if (sel === 'details') return fresh;
+        return null;
+      };
+      await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+      assert.strictEqual(before, '<div>old skew</div>', 'read before the refill');
+      assert.strictEqual(fresh.open, wasOpen);
+    });
+  }
 
   // #1745: the page asks with optional=1 (no data is 200 {"noData":true},
   // not a 404 in the console), once, with the same cache time as before.
@@ -5315,6 +5337,24 @@ console.log('\n=== nodes.js: badgesWereOpen (#1954) ===');
     assert.ok(/const badgesOpen = !!keep && badgesWereOpen\(body\);/.test(src), 'full page reads keep && badgesWereOpen(body)');
     assert.ok(src.includes('fillRepeaterBadges(body, n, false, badgesOpen);'), 'full page passes it on');
     assert.ok(/const badgesOpen = !!keep && badgesWereOpen\(panel\);/.test(src), 'the side pane uses the same helper');
+  });
+}
+
+// ===== NODES.JS: open parts stay open over a redraw (#1960) =====
+console.log('\n=== nodes.js: slide-over fold and clock-skew Evidence (#1960) ===');
+{
+  const src = fs.readFileSync('public/nodes.js', 'utf8');
+  test('#1960 the slide-over reads the fold before the redraw, for the same node only, and hands it to the fill', () => {
+    const at = src.indexOf('so.dataset.node === n.public_key && badgesWereOpen(so)');
+    assert.ok(at !== -1, 'reads badgesWereOpen(so) for the node the sheet shows');
+    assert.ok(at < src.indexOf('redrawSlideOverBody(so, renderSlideOverBody(n)'), 'read before the body is replaced');
+    assert.ok(src.includes('fillRepeaterBadges(body, n, true, badgesOpen);'), 'passed as the 4th argument');
+  });
+  test('#1960 the clock-skew card reads its open Evidence before it is refilled and opens the new one', () => {
+    const read = src.indexOf("var evidenceWasOpen = !!container.querySelector('details[open]');");
+    const fill = src.indexOf("container.innerHTML =\n        '<h4 style=\"margin:0 0 6px\"><svg class=\"ph-icon\" aria-hidden=\"true\"><use href=\"/icons/phosphor-sprite.svg#ph-clock\"/>");
+    assert.ok(read !== -1 && fill !== -1 && read < fill, 'read before the refill');
+    assert.ok(src.includes('if (evidence) evidence.open = true;'), 'the refilled Evidence is opened');
   });
 }
 

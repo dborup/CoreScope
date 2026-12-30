@@ -431,6 +431,9 @@
     if (!slot) return;
     var reopen = !!(opts && opts.reopen);
     var draw = function (badges, late) {
+      // #1960: the answer is in, so the slot no longer waits: without badges
+      // the mark must not stay to open a fold that comes later.
+      if (late) slot.removeAttribute('data-reopen-badges');
       if ((late && !slot.isConnected) || !badges || !badges.length) return;
       var content = (DRAW[kind] || listEl)(slot.ownerDocument, badges);
       if (kind === 'fold' && reopen) content.open = true;
