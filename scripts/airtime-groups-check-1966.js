@@ -28,8 +28,11 @@
 // scoped message together). #1977 part 3: the airtime per UTC hour of the
 // day (from Date) and main group, and the days that hold a packet in each
 // hour, without the days apart (runs of consecutive day numbers before the
-// newest run, under 1 % of the busiest day's airtime), which the day rows
-// mark. Then it asks the server for
+// newest run, under 1 % of the busiest day's airtime; and, #1992 review F4,
+// every day that starts more than 15 minutes after now, which is left out
+// of the busiest day and the runs, and of the time counted), which the day
+// rows mark; and only the hours wholly inside the time counted (#1992
+// review F7). Then it asks the server for
 // /api/analytics/relay-airtime-share?window=… and compares the groups, the
 // pair and node counts, the covered hours, the day rows and the total.
 // Exit 0 when they agree, 1 otherwise.
@@ -42,7 +45,9 @@
 // Covers the server's default config plus nodeBlacklist (--blacklist): no
 // hiddenNamePrefixes, no observer blacklist, no loraPreset. Run it against
 // a database whose packets are not near the window's start: the window
-// starts when each side reads the clock.
+// starts when each side reads the clock. For the same reason a run that
+// spans the turn of an hour (the hour that holds now) or 15 minutes before
+// midnight (a day ahead) can differ.
 //
 // countGroups(dbPath, opts) is exported for test-1966-airtime-groups-e2e.js.
 
@@ -52,6 +57,7 @@ const crypto = require('node:crypto');
 const KEYS = ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'];
 const MAX_DAYS = 31;
 const APART_PCT = 1; // #1977: days apart, as airtimeGroupsApartPct
+const AHEAD_MS = 15 * 60e3; // #1992 review F4: a day starting later than this after now is ahead
 const WINDOWS = { '1h': 1, '24h': 24, '3d': 72, '7d': 168, '30d': 720 };
 
 // LoRa time on air in nanoseconds, Semtech AN1200.13 with CRC on, explicit
@@ -261,8 +267,10 @@ function countGroups(db, opts) {
   // epoch, runs of consecutive numbers, a run before the newest under
   // APART_PCT % of the busiest day's airtime (every group, every day).
   const dayTotal = (date) => KEYS.reduce((a, k) => a + days.get(date)[k], 0);
-  const apart = new Set();
-  const byNumber = [...days.keys()].map(date => [Math.round(Date.parse(date + 'T00:00:00Z') / 86400e3), date]).sort((x, y) => x[0] - y[0]);
+  const apart = new Set(), ahead = new Set();
+  for (const date of days.keys()) if (Date.parse(date + 'T00:00:00Z') > now + AHEAD_MS) { ahead.add(date); apart.add(date); }
+  const byNumber = [...days.keys()].filter(date => !ahead.has(date))
+    .map(date => [Math.round(Date.parse(date + 'T00:00:00Z') / 86400e3), date]).sort((x, y) => x[0] - y[0]);
   const busiest = byNumber.reduce((m, [, date]) => Math.max(m, dayTotal(date)), 0);
   if (busiest > 0) {
     const runs = [];
@@ -283,7 +291,8 @@ function countGroups(db, opts) {
   let dayList = [], daysLeftOut = 0, shortSpan = false;
   let start = first;
   if (first !== null && since !== null && oldest !== null && oldest <= since) start = since;
-  const end = first === null ? null : Math.max(now, last);
+  // A last packet further ahead than AHEAD_MS is on a day ahead: not counted.
+  const end = first === null ? null : Math.max(now, last <= now + AHEAD_MS ? last : now);
   // Short: waiting adds hours when the time counted is under a day.
   if (short && first !== null) shortSpan = end - start < 86400e3;
   // The day list: the newest 31 days that hold packets; partial when the
@@ -294,7 +303,7 @@ function countGroups(db, opts) {
     dayList = dates.slice(daysLeftOut).map(date => {
       const d0 = Date.parse(date + 'T00:00:00Z');
       const scores = days.get(date);
-      return { date, partial: d0 < start || d0 + 86400e3 > end, scores, total: KEYS.reduce((a, k) => a + scores[k], 0), apart: apart.has(date) };
+      return { date, partial: d0 < start || d0 + 86400e3 > end, scores, total: KEYS.reduce((a, k) => a + scores[k], 0), apart: apart.has(date), ahead: ahead.has(date) };
     });
   }
   const part = (r) => ({ packets: r.packets, score: r.score, toaNs: r.packets ? timeOnAirNs(Math.floor((r.bytes + Math.floor(r.packets / 2)) / r.packets), PRESET) : 0 });
@@ -325,13 +334,22 @@ function countGroups(db, opts) {
     costs.scopes.push(Object.assign(k.startsWith('named:') ? { kind: 'named', name: k.slice(6) } : { kind: k }, quart(list)));
   }
   costs.scopes.sort((x, y) => (x.kind + (x.name || '')) < (y.kind + (y.name || '')) ? -1 : 1);
+  // An hour counts when the time counted [start, end] holds all of it.
+  const wholeHour = (date, h) => {
+    if (first === null) return true;
+    const h0 = Date.parse(date + 'T00:00:00Z') + h * 3600e3;
+    return h0 >= start && h0 + 3600e3 <= end;
+  };
   const hourScores = Array.from({ length: 24 }, () => [0, 0, 0, 0, 0]);
   for (const [date, rows] of dayHourScores.entries()) {
     if (apart.has(date)) continue;
-    rows.forEach((row, h) => row.forEach((v, k) => { hourScores[h][k] += v; }));
+    rows.forEach((row, h) => { if (wholeHour(date, h)) row.forEach((v, k) => { hourScores[h][k] += v; }); });
   }
   const hourDays = Array(24).fill(0);
-  for (const k of hoursSeen) if (!apart.has(k.slice(0, 10))) hourDays[Number(k.slice(11, 13))]++;
+  for (const k of hoursSeen) {
+    const date = k.slice(0, 10), h = Number(k.slice(11, 13));
+    if (!apart.has(date) && wholeHour(date, h)) hourDays[h]++;
+  }
   const hoursOut = { keys: ['fetch', 'adverts', 'readable', 'unknown', 'rest'], scores: hourScores, days: hourDays };
   return { totals, totalScore, totalCount, coveredHours, shortWindow, shortSpan, apartPct: APART_PCT, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,
     flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1), costs, hours: hoursOut };
@@ -388,6 +406,7 @@ function compare(mine, answer) {
     if (d.date !== m.date) { out.push(`day ${i}: server ${d.date}, count ${m.date}`); return; }
     if (d.partial !== m.partial) out.push(`${d.date} partial: server ${d.partial}, count ${m.partial}`);
     if (d.apart !== m.apart) out.push(`${d.date} apart: server ${d.apart}, count ${m.apart}`);
+    if (d.ahead !== m.ahead) out.push(`${d.date} ahead: server ${d.ahead}, count ${m.ahead}`);
     if (d.total !== m.total) out.push(`${d.date} total: server ${d.total}, count ${m.total}`);
     g.keys.forEach((k, j) => { if (d.scores[j] !== m.scores[k]) out.push(`${d.date} ${k}: server ${d.scores[j]}, count ${m.scores[k]}`); });
   });
@@ -414,7 +433,7 @@ function table(mine, answer) {
     lines.push(`| fetch.${k} | ${k === 'senders' || k === 'receivers' ? (g.fetch[k] || []).map(a => a.prefix).join(' ') : JSON.stringify(g.fetch[k])} | ${k === 'senders' || k === 'receivers' ? mine[k].map(a => a.prefix).join(' ') : JSON.stringify(mine[k])} | ${same ? 'yes' : 'NO'} |`);
   }
   const days = g.days || [];
-  const same = days.length === mine.days.length && days.every((d, i) => mine.days[i] && d.date === mine.days[i].date && d.partial === mine.days[i].partial && d.apart === mine.days[i].apart &&
+  const same = days.length === mine.days.length && days.every((d, i) => mine.days[i] && d.date === mine.days[i].date && d.partial === mine.days[i].partial && d.apart === mine.days[i].apart && d.ahead === mine.days[i].ahead &&
     d.total === mine.days[i].total && g.keys.every((k, j) => d.scores[j] === mine.days[i].scores[k]));
   lines.push(`| day rows | ${days.length} | ${mine.days.length} | ${same ? 'yes' : 'NO'} |`);
   const hoursSame = JSON.stringify(g.hours) === JSON.stringify(mine.hours);

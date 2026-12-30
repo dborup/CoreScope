@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -174,7 +175,8 @@ func TestAirtimeHours1977_ApartRule(t *testing.T) {
 			dates[i], totals[i] = d.date, d.tth*360_000_000
 		}
 		var out []string
-		for i, a := range agApartDays(dates, totals, airtimeGroupsApartPct) {
+		apart, _ := agApartDays(dates, totals, airtimeGroupsApartPct, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))
+		for i, a := range apart {
 			if a {
 				out = append(out, dates[i])
 			}
@@ -201,5 +203,193 @@ func TestAirtimeHours1977_ApartRule(t *testing.T) {
 		if got := rule(c.days...); got != c.want {
 			t.Errorf("%s: apart %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// agGroupsAt is the groups of a pass whose result runs at now: the clock the
+// days ahead and the hour that holds now are read from.
+func agGroupsAt(t *testing.T, s *PacketStore, w TimeWindow, now time.Time) AirtimeGroups {
+	t.Helper()
+	pass := s.startAirtimeGroupsPass(s.airtimeGroupsSettings())
+	s.mu.RLock()
+	walk := s.relayAirtimeWalk(w, pass)
+	s.mu.RUnlock()
+	return walk.groups.result(w, walk.oldest, walk.totalScore, true, now)
+}
+
+func agDayFlags(g AirtimeGroups) (apart, ahead string) {
+	var a, h []string
+	for _, d := range g.Days {
+		if d.Apart {
+			a = append(a, d.Date)
+		}
+		if d.Ahead {
+			h = append(h, d.Date)
+		}
+	}
+	return strings.Join(a, ","), strings.Join(h, ",")
+}
+
+// #1992 review F4: a day after today by the server's clock is apart, so a
+// packet dated tomorrow (the ingestor keeps times up to 14 hours ahead)
+// adds no day to its hour; one 40 days ahead neither. Its airtime stays in
+// the totals.
+func TestAirtimeHours1992_DayAheadApart(t *testing.T) {
+	b := newAgBuilder()
+	ack := func(at time.Time, relays int) *StoreTx {
+		return b.add(at, PayloadACK, RouteFlood, make([]byte, 4), relays)
+	}
+	// Hourly from 23 Dec 00:00 to 29 Dec 11:00; the clock reads 29 Dec 12:00.
+	for h := 0; h < 6*24+12; h++ {
+		ack(agDay0.Add(time.Duration(h)*time.Hour), 10)
+	}
+	now := agDay0.Add(6*24*time.Hour + 12*time.Hour)
+	tomorrow := ack(agDay0.Add(7*24*time.Hour+time.Hour), 10) // 30 Dec 01:00, 13 h ahead
+	far := ack(agDay0.Add(47*24*time.Hour+5*time.Hour), 10)   // 40 days ahead
+	s := b.store(nil)
+	g := agGroupsAt(t, s, TimeWindow{}, now)
+	apart, ahead := agDayFlags(g)
+	if apart != "2026-12-30,2027-02-08" || ahead != apart {
+		t.Errorf("apart %q, ahead %q; want the two days ahead in both", apart, ahead)
+	}
+	for h := 0; h < 24; h++ {
+		want := 6
+		if h < 12 {
+			want = 7
+		}
+		if g.Hours.Days[h] != want {
+			t.Errorf("hour %d: %d days, want %d", h, g.Hours.Days[h], want)
+		}
+	}
+	one := agScore(s, tomorrow) / 10
+	if g.Hours.Scores[1][4] != 7*10*one || g.Hours.Scores[5][4] != 7*10*one {
+		t.Errorf("hours 01 and 05: rest %d and %d, want %d (the days ahead left out)", g.Hours.Scores[1][4], g.Hours.Scores[5][4], 7*10*one)
+	}
+	if got := agTotal(t, g, "other"); got != int64(6*24+12+2)*10*one || agScore(s, far) != 10*one {
+		t.Errorf("other %d: the days ahead stay in the totals", got)
+	}
+	// The span ends at now: today is a part day, not stretched to 8 Feb.
+	for _, d := range g.Days {
+		if d.Date == "2026-12-29" && !d.Partial {
+			t.Error("29 Dec is a part day: the span ends at now")
+		}
+	}
+	agGroupsAddUp(t, g)
+}
+
+// Around midnight a packet a few minutes ahead of the server's clock is a
+// real packet (airtimeGroupsAheadGrace): its day stays. The hour it falls in
+// is only partly covered, so it is in no hour (F7).
+func TestAirtimeHours1992_MidnightPacketStays(t *testing.T) {
+	b := newAgBuilder()
+	for h := 0; h < 7*24; h++ {
+		b.add(agDay0.Add(time.Duration(h)*time.Hour), PayloadACK, RouteFlood, make([]byte, 4), 10)
+	}
+	b.add(agDay0.Add(7*24*time.Hour+5*time.Minute), PayloadACK, RouteFlood, make([]byte, 4), 10) // 30 Dec 00:05
+	now := agDay0.Add(7*24*time.Hour - 5*time.Minute)                                            // 29 Dec 23:55
+	g := agGroupsAt(t, b.store(nil), TimeWindow{}, now)
+	if apart, _ := agDayFlags(g); apart != "" || len(g.Days) != 8 || g.Days[7].Date != "2026-12-30" || !g.Days[7].Partial {
+		t.Errorf("apart %q, days %+v: 30 Dec stays, as a part day", apart, g.Days)
+	}
+	for h := 0; h < 24; h++ {
+		if g.Hours.Days[h] != 7 {
+			t.Errorf("hour %d: %d days, want 7", h, g.Hours.Days[h])
+		}
+	}
+	// 15 minutes ahead is the limit; 16 minutes is a day ahead.
+	b2 := newAgBuilder()
+	for h := 0; h < 7*24; h++ {
+		b2.add(agDay0.Add(time.Duration(h)*time.Hour), PayloadACK, RouteFlood, make([]byte, 4), 10)
+	}
+	b2.add(agDay0.Add(7*24*time.Hour+time.Minute), PayloadACK, RouteFlood, make([]byte, 4), 10)
+	s2 := b2.store(nil)
+	for _, c := range []struct {
+		before time.Duration
+		ahead  string
+	}{{15 * time.Minute, ""}, {16 * time.Minute, "2026-12-30"}} {
+		_, ahead := agDayFlags(agGroupsAt(t, s2, TimeWindow{}, agDay0.Add(7*24*time.Hour-c.before)))
+		if ahead != c.ahead {
+			t.Errorf("clock %v before midnight: ahead %q, want %q", c.before, ahead, c.ahead)
+		}
+	}
+}
+
+// #1992 review F7: an hour the span covers only in part counts as no day:
+// in a window from 23 Dec 00:30 to 30 Dec 00:30, hour 00 holds six whole
+// days (24 to 29 Dec), every other hour seven.
+func TestAirtimeHours1992_EdgeHoursLeftOut(t *testing.T) {
+	b := newAgBuilder()
+	for h := 0; h <= 7*24; h++ {
+		at := agDay0.Add(time.Duration(h) * time.Hour)
+		b.add(at, PayloadACK, RouteFlood, make([]byte, 4), 10)
+		b.add(at.Add(45*time.Minute), PayloadACK, RouteFlood, make([]byte, 4), 10)
+	}
+	since, until := agDay0.Add(30*time.Minute), agDay0.Add(7*24*time.Hour+30*time.Minute)
+	w := TimeWindow{Since: since.Format(time.RFC3339), Until: until.Format(time.RFC3339)}
+	s := b.store(nil)
+	g := agGroupsAt(t, s, w, until.Add(time.Hour))
+	one := agScore(s, b.txs[0]) / 10
+	for h := 0; h < 24; h++ {
+		days := 7
+		if h == 0 {
+			days = 6
+		}
+		if g.Hours.Days[h] != days || g.Hours.Scores[h][4] != int64(days)*2*10*one {
+			t.Errorf("hour %d: %d days, rest %d; want %d days, %d", h, g.Hours.Days[h], g.Hours.Scores[h][4], days, int64(days)*2*10*one)
+		}
+	}
+}
+
+// #1992 review F5: a day's size for the days apart is its airtime, every
+// packet in it, not its hour sums: 200 packets on 13 Dec with a date but no
+// readable hour hold 8 times the busiest day's airtime, so that stretch is
+// not apart.
+func TestAirtimeHours1992_ApartByDayAirtime(t *testing.T) {
+	b := newAgBuilder()
+	for h := 0; h < 7*24; h++ {
+		b.add(agDay0.Add(time.Duration(h)*time.Hour), PayloadACK, RouteFlood, make([]byte, 4), 10)
+	}
+	b.add(agDay0.Add(-11*24*time.Hour+10*time.Hour), PayloadACK, RouteFlood, make([]byte, 4), 1) // 12 Dec 10:00
+	for i := 0; i < 200; i++ {
+		b.add(agDay0, PayloadACK, RouteFlood, make([]byte, 4), 10).FirstSeen = "2026-12-13Tnoon"
+	}
+	g := agGroupsAt(t, b.store(nil), TimeWindow{}, agDay0.Add(7*24*time.Hour))
+	if apart, _ := agDayFlags(g); apart != "" {
+		t.Errorf("apart %q: 12 and 13 Dec hold more airtime than the busiest day", apart)
+	}
+	if len(g.Days) != 9 {
+		t.Errorf("%d days, want 9", len(g.Days))
+	}
+	if g.Hours.Days[10] != 8 || g.Hours.Days[11] != 7 {
+		t.Errorf("days per hour %v: 12 Dec stays in hour 10, 13 Dec in no hour", g.Hours.Days)
+	}
+	// And with a little airtime on those days, they are apart.
+	b2 := newAgBuilder()
+	for h := 0; h < 7*24; h++ {
+		b2.add(agDay0.Add(time.Duration(h)*time.Hour), PayloadACK, RouteFlood, make([]byte, 4), 10)
+	}
+	b2.add(agDay0.Add(-11*24*time.Hour+10*time.Hour), PayloadACK, RouteFlood, make([]byte, 4), 1)
+	b2.add(agDay0, PayloadACK, RouteFlood, make([]byte, 4), 1).FirstSeen = "2026-12-13Tnoon"
+	if apart, _ := agDayFlags(agGroupsAt(t, b2.store(nil), TimeWindow{}, agDay0.Add(7*24*time.Hour))); apart != "2026-12-12,2026-12-13" {
+		t.Errorf("apart %q, want 12 and 13 Dec", apart)
+	}
+}
+
+// The rule's days ahead: after latest, apart whatever their airtime, and
+// left out of the busiest day and the stretches.
+func TestAirtimeHours1992_ApartRuleAhead(t *testing.T) {
+	latest := time.Date(2026, 12, 30, 12, 15, 0, 0, time.UTC)
+	dates := []string{"2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-02-08", "2026-12-01"}
+	totals := []int64{100, 100, 100, 1_000_000, 5, 2}
+	// 1 Dec holds 2 % of the busiest day not ahead (100), so it stays;
+	// measured against 31 Dec's 1,000,000 it would be apart.
+	apart, ahead := agApartDays(dates, totals, 1, latest)
+	if fmt.Sprint(apart) != "[false false false true true false]" || fmt.Sprint(ahead) != fmt.Sprint(apart) {
+		t.Errorf("apart %v ahead %v", apart, ahead)
+	}
+	// No airtime at all: only the days ahead.
+	apart, ahead = agApartDays(dates, make([]int64, len(dates)), 1, latest)
+	if fmt.Sprint(apart) != "[false false false true true false]" || fmt.Sprint(ahead) != fmt.Sprint(apart) {
+		t.Errorf("no airtime: apart %v ahead %v", apart, ahead)
 	}
 }

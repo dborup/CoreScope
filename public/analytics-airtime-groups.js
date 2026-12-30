@@ -98,13 +98,16 @@
   // (apart: a stretch of days apart from the newest one with under
   // apartPct % of the busiest day's airtime, agApartDays in
   // airtime_groups.go). One rule, the server's; the hours leave the same
-  // days out. An answer without the marks shows every day. days: the
-  // answer's days, oldest first. Returns the days shown and how many are
-  // apart.
+  // days out. A day after today by the server's clock is apart too, and
+  // marked ahead (#1992 review F4). An answer without the marks shows
+  // every day. days: the answer's days, oldest first. Returns the days
+  // shown, how many are apart for being stray (apart) and how many for
+  // being ahead (ahead).
   function daysShown(days) {
     var list = Array.isArray(days) ? days.filter(Boolean) : [];
     var out = list.filter(function (d) { return d.apart !== true; });
-    return { days: out, apart: list.length - out.length };
+    var ahead = list.filter(function (d) { return d.apart === true && d.ahead === true; }).length;
+    return { days: out, apart: list.length - out.length - ahead, ahead: ahead };
   }
 
   // A link to another Analytics tab that keeps the time window (window=),
@@ -347,8 +350,13 @@
     }
     var leftOut = num(g.daysLeftOut);
     if (!short && leftOut > 0) notes.leftOut = count(leftOut) + (leftOut === 1 ? ' older day' : ' older days') + ' with packets ' + (leftOut === 1 ? 'is' : 'are') + ' left out; only the newest days are shown.';
-    var apart = short ? 0 : daysShown(g.days).apart;
-    if (apart > 0) notes.apart = count(apart) + (apart === 1 ? ' day' : ' days') + ' apart from the others, with under ' + num(g.apartPct) + '% of the busiest day\'s airtime, ' + (apart === 1 ? 'is not shown; its' : 'are not shown; their') + ' airtime is in the figures above.';
+    var shown = short ? { apart: 0, ahead: 0 } : daysShown(g.days);
+    var apart = shown.apart, ahead = shown.ahead;
+    var apartNotes = [];
+    if (apart > 0) apartNotes.push(count(apart) + (apart === 1 ? ' day' : ' days') + ' apart from the others, with under ' + num(g.apartPct) + '% of the busiest day\'s airtime, ' + (apart === 1 ? 'is not shown; its' : 'are not shown; their') + ' airtime is in the figures above.');
+    // #1992 review F4: dated after today, from an observer whose clock is off.
+    if (ahead > 0) apartNotes.push(count(ahead) + (ahead === 1 ? ' day' : ' days') + ' after today by the server\'s clock, from observers whose clock is ahead, ' + (ahead === 1 ? 'is not shown; its' : 'are not shown; their') + ' airtime is in the figures above.');
+    if (apartNotes.length) notes.apart = apartNotes.join(' ');
     var tiles = [
       { key: 'fetch', label: 'Fetching data and logging in', desc: 'requests to nodes for status, telemetry and the like, their answers, and logins' },
       { key: 'adverts', label: 'Adverts that spread', desc: 'nodes announcing themselves across the mesh' },

@@ -389,7 +389,7 @@ test('days: the days the server marks apart are left out; the page has no rule o
   // An answer without the marks (before #1977 part 3) shows every day.
   const old = strayDays().map((d) => { const o = Object.assign({}, d); delete o.apart; return o; });
   eq([AG.daysShown(old).days.length, AG.daysShown(old).apart], [10, 0]);
-  eq(AG.daysShown(null), { days: [], apart: 0 });
+  eq(AG.daysShown(null), { days: [], apart: 0, ahead: 0 });
   const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-airtime-groups.js'), 'utf8');
   const fn = src.slice(src.indexOf('function daysShown('), src.indexOf('\n  }\n', src.indexOf('function daysShown(')));
   assert.ok(!/Date\.parse|total|APART_PCT/.test(fn), 'daysShown reads the marks, it does not decide: ' + fn);
@@ -407,6 +407,26 @@ test('days: the period and the days chart use the same rule', () => {
   assert.strictEqual(AG.model(d, Date.UTC(2026, 11, 30, 12)).notes.apart, undefined);
   const src = fs.readFileSync(path.join(__dirname, 'public', 'message-cost.js'), 'utf8');
   assert.ok(/AnalyticsAirtimeGroups\.daysShown\(/.test(src), 'the period reads the shared rule');
+});
+
+// #1992 review F4: a day after today by the server's clock is apart and
+// ahead: not in the chart or the period, and the note says why.
+test('days: a day ahead of the server\'s clock is left out of the chart and the period, with its own words', () => {
+  const ahead = (date) => Object.assign(day(date, 0.5), { apart: true, ahead: true });
+  const days = strayDays().concat([ahead('2026-12-31'), ahead('2027-02-08')]);
+  const r = AG.daysShown(days);
+  eq([r.days.length, r.apart, r.ahead], [7, 3, 2]);
+  const d = { total_count: 10, total_score: 10, groups: Object.assign({}, answer().groups, { state: 'ok', totalScore: 1, coveredHours: 160, keys: ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'], totals: [0, 0, 0, 0, 1, 0, 0, 0, 0], days, daysLeftOut: 0, apartPct: 1 }) };
+  eq(MC.periodText(d), 'Measured 24–30 December.', 'the period ends at today');
+  const m = AG.model(d, Date.UTC(2026, 11, 30, 12));
+  eq(m.days.map((x) => x.date).slice(-1), ['2026-12-30']);
+  eq(m.notes.apart, '3 days apart from the others, with under 1% of the busiest day\'s airtime, are not shown; their airtime is in the figures above. ' +
+    '2 days after today by the server\'s clock, from observers whose clock is ahead, are not shown; their airtime is in the figures above.');
+  d.groups.days = strayDays().slice(3).concat([ahead('2026-12-31')]);
+  eq(AG.model(d, Date.UTC(2026, 11, 30, 12)).notes.apart, '1 day after today by the server\'s clock, from observers whose clock is ahead, is not shown; its airtime is in the figures above.');
+  // ahead without apart is not a mark the server sends: the day shows.
+  d.groups.days = strayDays().slice(3).concat([Object.assign(day('2026-12-31', 1), { ahead: true })]);
+  eq(AG.daysShown(d.groups.days).days.length, 8);
 });
 
 test('days: the note on days apart sits under the legend, after the left-out note (#1975 P5)', () => {
