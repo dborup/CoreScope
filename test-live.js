@@ -165,6 +165,7 @@ function makeLiveSandbox({ withAppJs = false, withHopFilter = false, storage = {
   // index.html load order: hop-filter.js, then app.js, then live.js.
   if (withHopFilter) loadInCtx(ctx, 'public/hop-filter.js');
   loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/channel-data.js'); // #1986: index.html loads it after payload-labels.js
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/my-nodes.js'); // #1018: index.html loads it right after roles.js
   loadInCtx(ctx, 'public/favorites.js'); // #342 M2: and favorites.js after it
@@ -2362,6 +2363,38 @@ console.log('\n=== live.js: #984 neighbor-graph poller ===');
     pages.live.destroy();
     assert.strictEqual(clock.pending(), 0);
     assert.strictEqual(doc.count('visibilitychange'), 0);
+  });
+}
+
+// ===== Channel data names (#1986) =====
+console.log('\n=== live.js: channel data names (#1986) ===');
+{
+  const ctx = makeLiveSandbox({ withAppJs: true });
+  const label = ctx.window._liveFeedTypeLabel;
+  const feedText = ctx.window._liveFeedText;
+  const sender = ctx.window._livePictureSender;
+  // A 16x16 im4 payload made for these tests; the sender name is invented.
+  const IM4 = '144c098f7721a2e7695b4477c2aa16ff70e1075ec6651ccaa01400';
+  const blob = '06' + Buffer.from('Tester').toString('hex') + IM4;
+  const pic = { type: 'GRP_DATA', channel: 'Public', decryptionStatus: 'decrypted', dataType: 0x0120, dataLen: blob.length / 2, decryptedBlob: blob };
+
+  test('the feed names a picture "Picture" and shows its sender', () => {
+    assert.strictEqual(label('GRP_DATA', pic), 'Picture');
+    assert.strictEqual(feedText('GRP_DATA', pic), 'Tester');
+    assert.strictEqual(sender('GRP_DATA', pic), 'Tester');
+  });
+
+  test('app data gets the app name, unreadable data "Channel Data"', () => {
+    assert.strictEqual(label('GRP_DATA', { type: 'GRP_DATA', decryptionStatus: 'decrypted', dataType: 0x0150, dataLen: 1, decryptedBlob: '01' }), 'Road Events');
+    assert.strictEqual(label('GRP_DATA', { type: 'GRP_DATA', decryptionStatus: 'no_key' }), 'Channel Data');
+    assert.strictEqual(feedText('GRP_DATA', { type: 'GRP_DATA', decryptionStatus: 'no_key' }), '');
+  });
+
+  test('other types keep their enum name and text; no sender is made up', () => {
+    assert.strictEqual(label('GRP_TXT', { type: 'CHAN', text: 'a: b' }), 'GRP_TXT');
+    assert.strictEqual(feedText('GRP_TXT', { type: 'CHAN', text: 'a: b' }), 'a: b');
+    assert.strictEqual(sender('GRP_TXT', { type: 'CHAN', text: 'a: b' }), '');
+    assert.strictEqual(label('ADVERT', { name: 'N' }), 'ADVERT');
   });
 }
 

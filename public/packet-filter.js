@@ -44,6 +44,14 @@
     return null;
   }
 
+  // #1986: what a channel data packet holds, from public/channel-data.js.
+  // Looked up per call like linkMargin(). Missing module: an empty field.
+  function channelData() {
+    if (typeof window !== 'undefined' && window.ChannelData) return window.ChannelData;
+    if (typeof module !== 'undefined' && module.exports && typeof require === 'function') return require('./channel-data.js');
+    return null;
+  }
+
   // ── Lexer ──────────────────────────────────────────────────────────────────
   var TK = {
     FIELD: 'FIELD', OP: 'OP', STRING: 'STRING', NUMBER: 'NUMBER', BOOL: 'BOOL',
@@ -282,6 +290,10 @@
   function resolveField(packet, field) {
     if (field === 'type') return FW_PAYLOAD_TYPES[packet.payload_type] || '';
     if (field === 'route') return getRT()[packet.route_type] || '';
+    if (field === 'data') {
+      var cd = channelData();
+      return (cd && cd.typeLabel(packet.payload_type, packet.decoded_json)) || '';
+    }
     if (field === 'transport') return isTransportRouteType(packet.route_type);
     if (field === 'hash') return packet.hash || '';
     if (field === 'raw') return packet.raw_hex || '';
@@ -491,6 +503,7 @@
   var FIELDS = [
     { name: 'type',          desc: 'Packet payload type (ADVERT, GRP_TXT, TXT_MSG, ACK, …)' },
     { name: 'route',         desc: 'Route type (FLOOD, DIRECT, TRANSPORT_FLOOD, TRANSPORT_DIRECT)' },
+    { name: 'data',          desc: 'What a channel data packet holds: Picture, an app name, or "Channel Data" (#1986)' },
     { name: 'transport',     desc: 'true if route is TRANSPORT_FLOOD or TRANSPORT_DIRECT' },
     { name: 'hash',          desc: 'Packet hash (hex)' },
     { name: 'raw',           desc: 'Full raw hex of the packet' },
@@ -547,6 +560,14 @@
   // Canonical type names (firmware payload types)
   var TYPE_VALUES = ['REQ', 'RESPONSE', 'TXT_MSG', 'ACK', 'ADVERT', 'GRP_TXT', 'GRP_DATA', 'ANON_REQ', 'PATH', 'TRACE', 'MULTIPART', 'CONTROL', 'RAW_CUSTOM'];
   var ROUTE_VALUES = ['TRANSPORT_FLOOD', 'FLOOD', 'DIRECT', 'TRANSPORT_DIRECT'];
+  // #1986: values of the data field, quoted when they hold a space.
+  function dataValues() {
+    var cd = channelData();
+    if (!cd) return [];
+    return [cd.LABEL_PICTURE, cd.LABEL_DATA].concat(cd.APP_NAMES).map(function (v) {
+      return v.indexOf(' ') === -1 ? v : '"' + v + '"';
+    });
+  }
 
   // suggest(input, cursor, opts?) → { suggestions: [{value, kind, desc?}], replaceStart, replaceEnd }
   // Token-aware autocomplete:
@@ -602,6 +623,9 @@
       }
       if (fieldBefore === 'route' && (lastTok === '==' || lastTok === '!=')) {
         return { suggestions: makePrefixSuggestions(ROUTE_VALUES, 'value'), replaceStart: replaceStart, replaceEnd: replaceEnd };
+      }
+      if (fieldBefore === 'data' && (lastTok === '==' || lastTok === '!=')) {
+        return { suggestions: makePrefixSuggestions(dataValues(), 'value'), replaceStart: replaceStart, replaceEnd: replaceEnd };
       }
     }
 

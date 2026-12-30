@@ -3370,7 +3370,7 @@
     const groupRegion = headerObserverId ? (observerMap.get(headerObserverId)?.iata || '') : '';
     const groupPath = getParsedPath(headerPacket);
     const groupPathStr = renderPath(groupPath, headerObserverId, { summary: true, packet: headerPacket });
-    const groupTypeName = payloadTypeName(p.payload_type);
+    const groupTypeName = rowTypeName(p.payload_type, getParsedDecoded(p));
     const groupTypeClass = payloadTypeColor(p.payload_type);
     const groupSize = p.raw_hex ? Math.floor(p.raw_hex.length / 2) : 0;
     // #1849: TRACE (payload_type=9) header path bytes are per-hop SNR readings,
@@ -3406,7 +3406,7 @@
           <td class="mono col-hash" data-filter-field="hash" data-filter-value="${escapeHtml(p.hash || '')}">${truncate(p.hash || '—', 8)}</td>
           <td class="col-size" data-filter-field="size" data-filter-value="${groupSize || ''}">${groupSize ? groupSize + 'B' : '—'}</td>
           <td class="col-hashsize mono"${_grpHashSizeTitle}>${groupHashBytes}</td>
-          <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(groupTypeName || '')}">${p.payload_type != null ? `<span class="badge badge-${groupTypeClass}">${groupTypeName}</span>${transportBadge(p.route_type, p.scope_name)}` : '—'}</td>
+          <td class="col-type" ${typeCellFilterAttrs(p.payload_type, groupTypeName)}>${p.payload_type != null ? `<span class="badge badge-${groupTypeClass}">${escapeHtml(groupTypeName)}</span>${transportBadge(p.route_type, p.scope_name)}` : '—'}</td>
           <td class="col-scope">${scopeCellHtml(p.route_type, p.scope_name)}</td>
           <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(headerObserverId) || '', true)}">${isSingle ? obsCellName(headerObserverId, 16) + obsIataBadge(p) : obsCellName(headerObserverId, 10) + groupedObserverIataBadgesHtml(p)}</td>
           <td class="col-path"><span class="path-hops">${groupPathStr}</span></td>
@@ -3419,7 +3419,7 @@
         visibleChildren = visibleChildren.filter(c => _observerFilterSet.has(String(c.observer_id)));
       }
       for (const c of visibleChildren) {
-        const typeName = payloadTypeName(c.payload_type);
+        const typeName = rowTypeName(c.payload_type, getParsedDecoded(c));
         const typeClass = payloadTypeColor(c.payload_type);
         const size = c.raw_hex ? Math.floor(c.raw_hex.length / 2) : 0;
         const childPath = getParsedPath(c);
@@ -3445,7 +3445,7 @@
               <td class="mono col-hash" data-filter-field="hash" data-filter-value="${escapeHtml(c.hash || '')}">${truncate(c.hash || '', 8)}</td>
               <td class="col-size" data-filter-field="size" data-filter-value="${size || ''}">${size}B</td>
               <td class="col-hashsize mono"${_cHashSizeTitle}>${childHashBytes}</td>
-              <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(typeName || '')}"><span class="badge badge-${typeClass}">${typeName}</span>${transportBadge(c.route_type, c.scope_name)}</td>
+              <td class="col-type" ${typeCellFilterAttrs(c.payload_type, typeName)}><span class="badge badge-${typeClass}">${escapeHtml(typeName)}</span>${transportBadge(c.route_type, c.scope_name)}</td>
               <td class="col-scope">${scopeCellHtml(c.route_type, c.scope_name)}</td>
               <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(c.observer_id) || '', true)}">${obsCellName(c.observer_id, 16)}${obsIataBadge(c)}</td>
               <td class="col-path"><span class="path-hops">${childPathStr}</span></td>
@@ -3455,6 +3455,21 @@
       }
     }
     return html;
+  }
+
+  // #1986: a GRP_DATA row is named by what it holds (public/channel-data.js:
+  // Picture, an app name or Channel Data); every other payload type keeps
+  // its label. O(blob bytes) per row, on the decoded_json already parsed.
+  function rowTypeName(payloadType, decoded) {
+    const cd = window.ChannelData;
+    return (cd && cd.typeLabel(payloadType, decoded)) || payloadTypeName(payloadType);
+  }
+
+  // The Type cell's right-click filter: `data == "Picture"` for channel data,
+  // so it narrows to what the cell names; `type == "<label>"` for the rest.
+  function typeCellFilterAttrs(payloadType, name) {
+    const field = Number(payloadType) === 6 ? 'data' : 'type';
+    return `data-filter-field="${field}" data-filter-value="${escapeHtml(name || '')}"`;
   }
 
   // Build HTML for a single flat (ungrouped) packet row
@@ -3477,7 +3492,7 @@
     const decoded = getParsedDecoded(p) || {};
     const pathHops = getParsedPath(p) || [];
     const region = p.observer_id ? (observerMap.get(p.observer_id)?.iata || '') : '';
-    const typeName = payloadTypeName(p.payload_type);
+    const typeName = rowTypeName(p.payload_type, decoded);
     const typeClass = payloadTypeColor(p.payload_type);
     // Channel color highlighting (#271)
     const _chanStyle = window.ChannelColors ? window.ChannelColors.getRowStyle(decoded.type || typeName, decoded.channel) : '';
@@ -3497,7 +3512,7 @@
         <td class="mono col-hash" data-filter-field="hash" data-filter-value="${escapeHtml(p.hash || '')}">${truncate(p.hash || String(p.id), 8)}</td>
         <td class="col-size" data-filter-field="size" data-filter-value="${size || ''}">${size}B</td>
         <td class="col-hashsize mono"${_flatHashSizeTitle}>${hashBytes}</td>
-        <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(typeName || '')}"><span class="badge badge-${typeClass}">${typeName}</span>${transportBadge(p.route_type, p.scope_name)}</td>
+        <td class="col-type" ${typeCellFilterAttrs(p.payload_type, typeName)}><span class="badge badge-${typeClass}">${escapeHtml(typeName)}</span>${transportBadge(p.route_type, p.scope_name)}</td>
         <td class="col-scope">${scopeCellHtml(p.route_type, p.scope_name)}</td>
         <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(p.observer_id) || '', true)}">${obsCellName(p.observer_id, 16)}${obsIataBadge(p)}</td>
         <td class="col-path"><span class="path-hops">${pathStr}</span></td>
@@ -4914,12 +4929,25 @@
       // empty blob is normal — render the <code> block ONLY when blob is a non-empty
       // string. The 'data_len exceeds buffer' malformed branch sets decoded.error,
       // which falls through to the explicit malformed label below.
+      // #1986: name what it holds. A whole MCOimg envelope is a picture: its
+      // sender and size, never its bytes (the picture is drawn only in
+      // Channels). A readable type the firmware allocates gets its app name.
+      const cd = window.ChannelData;
+      const pic = cd ? cd.picture(decoded) : null;
+      if (pic) {
+        const chTag = decoded.channel ? `<span class="chan-tag">${escapeHtml(decoded.channel)}</span> ` : '';
+        const from = pic.sender ? ` from ${escapeHtml(pic.sender)}` : '';
+        const fmt = pic.supported ? pic.format : pic.format + ', unsupported format';
+        return `${chTag}<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-camera"/></svg> Picture${from} <span class="muted">${pic.payloadBytes} bytes · ${escapeHtml(fmt)}</span>`;
+      }
+      const app = cd && cd.readable(decoded) ? cd.appName(Number(decoded.dataType)) : null;
+      const appTag = app ? `${escapeHtml(app)} ` : '';
       if (decoded.decryptionStatus === 'decrypted' && decoded.dataType != null && !decoded.error) {
         const dt = Number(decoded.dataType).toString(16).padStart(4, '0').toUpperCase();
         const dl = decoded.dataLen != null ? Number(decoded.dataLen) : 0;
         const blob = decoded.decryptedBlob || '';
         const blobBlock = blob ? ` <code>${escapeHtml(blob.length > 32 ? blob.slice(0, 32) + '…' : blob)}</code>` : '';
-        return `${prefix} <span class="muted">type=0x${dt} len=${dl}</span>${blobBlock}`;
+        return `${prefix} ${appTag}<span class="muted">type=0x${dt} len=${dl}</span>${blobBlock}`;
       }
       // #1796 polish: decrypted-but-malformed branch. Backend leaves
       // status='decrypted' for two failure modes (decoder.go:619-654):
@@ -5291,6 +5319,9 @@
 
     const size = effectivePkt.raw_hex ? Math.floor(effectivePkt.raw_hex.length / 2) : (pkt.raw_hex ? Math.floor(pkt.raw_hex.length / 2) : 0);
     const typeName = payloadTypeName(pkt.payload_type);
+    // #1986: the title names what a channel data packet holds; the Payload
+    // Type row below keeps the protocol's own label.
+    const titleTypeName = rowTypeName(pkt.payload_type, decoded);
 
     const snr = effectivePkt.snr ?? decoded.SNR ?? decoded.snr ?? null;
     const rssi = effectivePkt.rssi ?? decoded.RSSI ?? decoded.rssi ?? null;
@@ -5399,7 +5430,10 @@
     // #1864/#1866 — ANON_REQ's sender is anonReqSenderNode's resolved name
     // (if known) or its srcPubKey/ephemeralPubKey (not srcHash/pubKey, which
     // it doesn't carry).
-    const srcLabel = decoded.sender || decoded.name || (decoded.srcHash ? decoded.srcHash.slice(0,8) : null) || (decoded.pubKey ? decoded.pubKey.slice(0,8) + '…' : null) || (anonReqSenderNode ? anonReqSenderNode.name || anonReqSenderNode.public_key.slice(0,8) + '…' : null) || (anonReqSenderKey ? anonReqSenderKey.slice(0,8) + '…' : null);
+    // #1986: a picture's sender is the name in its envelope (untrusted
+    // text, escaped below like a channel message's sender).
+    const detailPicture = window.ChannelData ? window.ChannelData.picture(decoded) : null;
+    const srcLabel = decoded.sender || (detailPicture && detailPicture.sender) || decoded.name || (decoded.srcHash ? decoded.srcHash.slice(0,8) : null) || (decoded.pubKey ? decoded.pubKey.slice(0,8) + '…' : null) || (anonReqSenderNode ? anonReqSenderNode.name || anonReqSenderNode.public_key.slice(0,8) + '…' : null) || (anonReqSenderKey ? anonReqSenderKey.slice(0,8) + '…' : null);
     const dstLabel = decoded.recipient || (decoded.destHash ? decoded.destHash.slice(0,8) : null);
     const srcDstHtml = (srcLabel || dstLabel)
       ? `<div class="detail-srcdst">${escapeHtml(srcLabel || '?')} <span class="arrow">→</span> ${escapeHtml(dstLabel || (decoded.channel ? (String(decoded.channel).startsWith('#') ? decoded.channel : '#' + decoded.channel) : '?'))}</div>`
@@ -5409,7 +5443,7 @@
     panel.innerHTML = `
       ${anomalyBanner}
       <div class="detail-title">
-        <span class="badge badge-${payloadTypeColor(pkt.payload_type)}">${typeName}</span>
+        <span class="badge badge-${payloadTypeColor(pkt.payload_type)}">${escapeHtml(titleTypeName)}</span>
         ${semanticSummary ? `<span class="detail-summary">${semanticSummary}</span>` : ''}
         ${displayHopCount > 0 ? `<span class="badge badge-info">${displayHopCount} hop${displayHopCount !== 1 ? 's' : ''}</span>` : ''}
       </div>

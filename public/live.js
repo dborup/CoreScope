@@ -5060,7 +5060,7 @@
       }
 
       // Create feed item directly with correct count
-      const text = payload.text || payload.name || '';
+      const text = feedText(typeName, payload);
       const preview = text ? ' ' + (text.length > 35 ? text.slice(0, 35) + '…' : text) : '';
       const hopStr = longestHops.length ? `<span class="feed-hops">${longestHops.length}⇢</span>` : '';
       const obsBadge = group.count > 1 ? `<span class="badge badge-obs" style="font-size:10px;margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${group.count}</span>` : '';
@@ -5079,7 +5079,7 @@
       styleFeedRow(item, pkt, group.hash); // as a new item (#1909)
       item.innerHTML = `
         <span class="feed-icon" style="color:${color}">${icon}</span>
-        <span class="feed-type" style="color:${color}">${typeName}</span>
+        <span class="feed-type" style="color:${color}">${escapeHtml(feedTypeLabel(typeName, payload))}</span>
         ${dotHtml1}${transportBadge(pkt.route_type)}${hopStr}${obsBadge}${iataBadge}
         <span class="feed-text">${escapeHtml(preview)}</span>
         <span class="feed-time" data-ts="${group.latestTs || Date.now()}">${formatLiveTimestampHtml(group.latestTs || Date.now())}</span>
@@ -5359,6 +5359,9 @@
   window._liveGetObserverIataMap = function() { return observerIataMap; };
   window._liveSetNodeFilter = setNodeFilter;
   window._liveFormatLiveTimestampHtml = formatLiveTimestampHtml;
+  window._liveFeedTypeLabel = feedTypeLabel; // #1986
+  window._liveFeedText = feedText;
+  window._livePictureSender = pictureSender;
   window._liveResolveHopPositions = resolveHopPositions;
   window._liveResolveHopEntries = resolveHopEntries;
   window._liveOneByteHopsMode = oneByteHopsMode;
@@ -7089,6 +7092,25 @@
     if (cs) item.style.cssText += cs;
   }
 
+  // #1986: a channel data packet is named by what it holds (channel-data.js:
+  // Picture, an app name or Channel Data); other types keep their enum name.
+  function feedTypeLabel(typeName, payload) {
+    if (typeName !== 'GRP_DATA' || !window.ChannelData) return typeName;
+    return window.ChannelData.label(payload) || typeName;
+  }
+
+  // Feed text: a message's text or a node's name; for a picture, the sender
+  // named in its envelope (untrusted, written with escapeHtml).
+  function feedText(typeName, payload) {
+    return payload.text || payload.name || pictureSender(typeName, payload);
+  }
+
+  function pictureSender(typeName, payload) {
+    if (typeName !== 'GRP_DATA' || !window.ChannelData) return '';
+    const pic = window.ChannelData.picture(payload);
+    return pic ? pic.sender : '';
+  }
+
   /** Build a clickable 12×12 color dot for a channel feed item (#674). */
   function _feedColorDot(channel) {
     if (!channel || !window.ChannelColors) return '';
@@ -7102,7 +7124,7 @@
   }
 
   function addFeedItemDOM(icon, typeName, payload, hops, color, pkt, feed) {
-    const text = payload.text || payload.name || '';
+    const text = feedText(typeName, payload);
     const preview = text ? ' ' + (text.length > 35 ? text.slice(0, 35) + '…' : text) : '';
     const hopStr = hops.length ? `<span class="feed-hops">${hops.length}⇢</span>` : '';
     const obsBadge = pkt.observation_count > 1 ? `<span class="badge badge-obs" style="font-size:10px;margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${pkt.observation_count}</span>` : '';
@@ -7119,7 +7141,7 @@
     styleFeedRow(item, pkt, pkt.hash);
     item.innerHTML = `
       <span class="feed-icon" style="color:${color}">${icon}</span>
-      <span class="feed-type" style="color:${color}">${typeName}</span>
+      <span class="feed-type" style="color:${color}">${escapeHtml(feedTypeLabel(typeName, payload))}</span>
       ${dotHtml}${transportBadge(pkt.route_type)}${hopStr}${obsBadge}${iataBadge}${anomalyIcon}
       <span class="feed-text">${escapeHtml(preview)}</span>
       <span class="feed-time" data-ts="${pkt._ts || Date.now()}">${formatLiveTimestampHtml(pkt._ts || Date.now())}</span>
@@ -7276,7 +7298,7 @@
     }
 
     // Create new feed item
-    const text = payload.text || payload.name || '';
+    const text = feedText(typeName, payload);
     const preview = text ? ' ' + (text.length > 35 ? text.slice(0, 35) + '…' : text) : '';
     const hopStr = hops.length ? `<span class="feed-hops">${hops.length}⇢</span>` : '';
     const obsBadge = incomingObs > 1 ? `<span class="badge badge-obs" style="font-size:10px;margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${incomingObs}</span>` : '';
@@ -7294,7 +7316,7 @@
     styleFeedRow(item, pkt, hash);
     item.innerHTML = `
       <span class="feed-icon" style="color:${color}">${icon}</span>
-      <span class="feed-type" style="color:${color}">${typeName}</span>
+      <span class="feed-type" style="color:${color}">${escapeHtml(feedTypeLabel(typeName, payload))}</span>
       ${dotHtml3}${transportBadge(pkt.route_type)}${hopStr}${obsBadge}${iataBadge}
       <span class="feed-text">${escapeHtml(preview)}</span>
       <span class="feed-time" data-ts="${pkt._ts || Date.now()}">${formatLiveTimestampHtml(pkt._ts || Date.now())}</span>
@@ -7331,7 +7353,7 @@
     const hops = decoded.path?.hops || [];
     const typeName = header.payloadTypeName || 'UNKNOWN';
     const text = payload.text || '';
-    const sender = payload.name || payload.sender || payload.senderName || '';
+    const sender = payload.name || payload.sender || payload.senderName || pictureSender(typeName, payload);
     const channel = payload.channelName || (payload.channelHash != null ? 'Ch ' + payload.channelHash : '');
     const snr = pkt.SNR ?? pkt.snr ?? null;
     const rssi = pkt.RSSI ?? pkt.rssi ?? null;
@@ -7343,7 +7365,7 @@
     card.className = 'feed-detail-card';
     card.innerHTML = `
       <div class="panel-header" style="border-left:3px solid ${color}">
-        <strong>${typeName}</strong>
+        <strong>${escapeHtml(feedTypeLabel(typeName, payload))}</strong>
         ${sender ? `<span class="fdc-sender">${escapeHtml(sender)}</span>` : ''}
         <button class="fdc-close" aria-label="Close"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
       </div>
