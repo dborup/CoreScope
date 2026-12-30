@@ -114,7 +114,7 @@ test('the reference uses only the DOM: one path per shape, building them and one
 
 test('the verdict passes inside both limits and names each limit it fails', () => {
   const opts = { ratioLimit: 2.8, ceilingMs: 300 };
-  assert.deepStrictEqual(perf.verdict('x', runs(1), opts), { work: 240, ref: 100, ratio: 2.4, fails: [] });
+  assert.deepStrictEqual(perf.verdict('x', runs(1), opts), { work: 240, ref: 100, ratio: 2.4, fails: [], notes: [] });
   // a slower page on the same host: over the ratio, under the ceiling
   const slow = perf.verdict('x', runs(1, 1.2), opts);
   assert.strictEqual(slow.fails.length, 1);
@@ -124,7 +124,7 @@ test('the verdict passes inside both limits and names each limit it fails', () =
   assert.deepStrictEqual(host.fails, ['x: 312.0 ms > 300 ms (fixed limit)']);
   // no ratio limit: the ratio is still computed, only the ceiling judges
   const logged = perf.verdict('x', runs(1, 2), { ratioLimit: null, ceilingMs: 500 });
-  assert.deepStrictEqual(logged, { work: 480, ref: 100, ratio: 4.8, fails: [] });
+  assert.deepStrictEqual(logged, { work: 480, ref: 100, ratio: 4.8, fails: [], notes: [] });
 });
 
 test(`the M3 ratio limits sit above every clean CI reading and below twice the lowest (${ci.readings.length} runs)`, () => {
@@ -185,6 +185,73 @@ test('a page twice as slow fails the M2 verdict on every CI runner seen, the fas
   // On the fastest runner the fixed limit alone would let a doubled first render pass.
   assert.ok(2 * fastest.render.work <= M2_CEILING.render, 'the fixed limit already caught a doubled first render on the fastest runner');
   assert.ok(slowest.render.ref > 1.6 * fastest.render.ref, `runners ${fastest.render.ref}..${slowest.render.ref} ms span too little to prove the point`);
+});
+
+// #1931: the fixed limit only counts on a runner no slower than any measured.
+const REFMAX = perf.CEILING_REF_MAX_MS;
+const one = (work, ref) => [{ work, ref }];
+const guarded = { ratioLimit: 4.5, ceilingMs: 275, ceilingRefMaxMs: REFMAX };
+
+test('the fixed limit counts only up to a reference of 70 ms: 22 CI passes of 30 December read up to about 66 ms', () => {
+  assert.strictEqual(REFMAX, 70);
+});
+
+test('at a reference of exactly 70.0 ms the fixed limit counts; at 70.1 ms it is left out, with a note naming both numbers', () => {
+  // ratio 4.0 (under 4.5) at both references, work over 275 ms
+  const at = perf.verdict('postnummer', one(280, 70.0), guarded);
+  assert.deepStrictEqual(at.fails, ['postnummer: 280.0 ms > 275 ms (fixed limit)']);
+  assert.deepStrictEqual(at.notes, []);
+  const over = perf.verdict('postnummer', one(280.4, 70.1), guarded);
+  assert.deepStrictEqual(over.fails, []);
+  assert.strictEqual(over.notes.length, 1);
+  assert.ok(/fixed limit 275 ms left out/.test(over.notes[0]) && /reference 70\.1 ms > 70 ms/.test(over.notes[0]), over.notes[0]);
+});
+
+test('the ratio limit still counts above 70 ms, unchanged', () => {
+  const v = perf.verdict('postnummer', one(4.6 * 95, 95), guarded);
+  assert.strictEqual(v.fails.length, 1);
+  assert.ok(/= 4\.600 > 4\.5 \(ratio limit\)/.test(v.fails[0]), v.fails[0]);
+  assert.strictEqual(v.notes.length, 1);
+  assert.deepStrictEqual(perf.verdict('postnummer', one(4.4 * 95, 95), guarded).fails, []);
+});
+
+test('the ratio limit counts at and under 70 ms too, over and under', () => {
+  assert.ok(perf.verdict('x', one(4.6 * 60, 60), guarded).fails.some((f) => /ratio limit/.test(f)));
+  assert.deepStrictEqual(perf.verdict('x', one(4.4 * 60, 60), guarded).fails, []);
+});
+
+test('a missing, zero or NaN reference fails and never skips a limit', () => {
+  for (const ref of [undefined, null, 0, NaN, -1, Infinity]) {
+    const v = perf.verdict('x', one(300, ref), guarded);
+    assert.ok(v.fails.some((f) => /no usable measure/.test(f)), 'ref ' + ref + ': ' + JSON.stringify(v.fails));
+    assert.ok(v.fails.some((f) => /fixed limit/.test(f)), 'ref ' + ref + ' skipped the fixed limit');
+    assert.deepStrictEqual(v.notes, [], 'ref ' + ref + ' left a limit out');
+  }
+});
+
+test('a suite that passes no ceilingRefMaxMs keeps its fixed limit at any reference (M2 stays as it was)', () => {
+  const v = perf.verdict('re-sort', one(105, 200), { ratioLimit: 1.45, ceilingMs: 100 });
+  assert.deepStrictEqual(v.fails, ['re-sort: 105.0 ms > 100 ms (fixed limit)']);
+  assert.ok(!/ceilingRefMaxMs/.test(m2src), 'the M2 suite must not guard its fixed limits');
+});
+
+test('the M2 step measures five times and the best counts; limits 1.45 / 3.4 and 100 / 250 ms are unchanged (#1931)', () => {
+  assert.strictEqual(constant(m2src, 'PERF_RUNS'), 5);
+  assert.ok(/for \(let run = 0; run < PERF_RUNS; run\+\+\)/.test(m2src), 'the loop does not use PERF_RUNS');
+  assert.deepStrictEqual(perf.M2_RATIO_LIMIT, { render: 3.4, sort: 1.45 });
+  assert.deepStrictEqual(M2_CEILING, { render: 250, sort: 100 });
+});
+
+test('the M3 suite guards its fixed limits by the one constant and logs what was left out', () => {
+  assert.ok(/ceilingRefMaxMs: perf\.CEILING_REF_MAX_MS/.test(m3src), 'the M3 verdict does not pass the guard');
+  assert.ok(/v\.notes/.test(m3src), 'the M3 suite does not log the left-out note');
+});
+
+test('every clean CI reading keeps its fixed limit under the guard and passes', () => {
+  for (const r of ci.readings) for (const layer of LAYERS) {
+    const v = perf.verdict(layer, one(r[layer].work, r[layer].ref), { ratioLimit: perf.RATIO_LIMIT[layer], ceilingMs: CEILING[layer], ceilingRefMaxMs: REFMAX });
+    assert.deepStrictEqual(v.fails, [], 'run ' + r.run);
+  }
 });
 
 test('a missing measure fails the verdict, it does not slip under the limits', () => {
