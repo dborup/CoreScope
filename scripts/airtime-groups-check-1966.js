@@ -302,21 +302,25 @@ function countGroups(db, opts) {
     allSenders: askers(0, Infinity), allReceivers: askers(1, Infinity), costs };
 }
 
-// #1977: the server's costs beside the count's. Repeaters are exact; the
-// server gives airtime as the middle of a bucket of 0.25 s up to 32 s and
-// 1 s above (up to 160 s), so it may differ from the exact value by half a
-// bucket. [] when they agree.
+// #1977: the server's costs beside the count's. Repeaters are exact up to
+// 254 (255 and more: 255). The server gives airtime exactly when it is zero,
+// else as the middle of a bucket of 31.25 ms up to 2 s, 0.25 s up to 32 s
+// and 1 s up to 358 s, so it may differ from the exact value by half a
+// bucket; from 358 s it gives 358 s, "or more" (PR#1991 review F1, F5). []
+// when they agree.
 function compareCosts(mine, server) {
   const out = [];
   if (!server) return mine ? ['costs: missing in the answer'] : [];
-  const half = v => (v < 32e9 ? 125e6 : 500e6);
+  const half = v => (v < 2e9 ? 15.625e6 : v < 32e9 ? 125e6 : 500e6);
+  const CAP = 358e9;
+  const airtimeOk = (got, e) => e === 0 ? got === 0 : e >= CAP ? got === CAP : Math.abs(got - e) <= half(e);
   const one = (name, m, s) => {
     if (!m || !s) { if (m || s) out.push(`costs.${name}: server ${JSON.stringify(s)}, count ${JSON.stringify(m)}`); return; }
     if (m.messages !== s.messages) out.push(`costs.${name}.messages: server ${s.messages}, count ${m.messages}`);
     for (const q of ['low', 'median', 'high']) {
       if (m.repeaters[q] !== s.repeaters[q] && !(m.repeaters[q] >= 255 && s.repeaters[q] === 255)) out.push(`costs.${name}.repeaters.${q}: server ${s.repeaters[q]}, count ${m.repeaters[q]}`);
       const e = m.airtimeNs[q];
-      if (!(Math.abs(s.airtimeNs[q] - e) <= half(e) || (e >= 160e9 && s.airtimeNs[q] === 159.5e9))) out.push(`costs.${name}.airtimeNs.${q}: server ${s.airtimeNs[q]}, count ${e}`);
+      if (!airtimeOk(s.airtimeNs[q], e)) out.push(`costs.${name}.airtimeNs.${q}: server ${s.airtimeNs[q]}, count ${e}`);
     }
   };
   for (const k of ['advert', 'private', 'fetchFlood']) one(k, mine[k], server[k]);
@@ -325,6 +329,7 @@ function compareCosts(mine, server) {
   for (const m of mine.scopes) one('scope ' + key(m), m, theirs.get(key(m)) || null);
   for (const k of theirs.keys()) if (!mine.scopes.some(m => key(m) === k)) out.push(`costs: scope ${k} in the answer only`);
   if (server.scopesUnder !== mine.scopesUnder) out.push(`costs.scopesUnder: server ${server.scopesUnder}, count ${mine.scopesUnder}`);
+  if ('airtimeCapNs' in server && (server.airtimeCapNs !== CAP || server.repeatersCap !== 255)) out.push(`costs caps: server ${server.repeatersCap}, ${server.airtimeCapNs}`);
   return out;
 }
 
