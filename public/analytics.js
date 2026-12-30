@@ -3135,6 +3135,7 @@
     return { btn, setExpanded };
   }
     async function renderSubpaths(el) {
+    var live = _takeDrawTicket('subpaths');
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Analyzing route patterns…</div>';
     try {
       const rq = RegionFilter.regionQueryString();
@@ -3144,6 +3145,7 @@
       const twVal = twEl ? twEl.value : '';
       const tws = twVal ? '&window=' + encodeURIComponent(twVal) : '';
       const bulk = await api('/analytics/subpaths-bulk?groups=2-2:50,3-3:30,4-4:20,5-8:15' + rq + tws, { ttl: CLIENT_TTL.analyticsRF });
+      if (!live()) return;
       const [d2, d3, d4, d5] = bulk.results;
 
       function renderTable(data, title) {
@@ -3211,14 +3213,9 @@
           </div>
         </div>`;
 
-      // Click handler for rows
-      el.addEventListener('click', e => {
-        const tr = e.target.closest('tr[data-hops]');
-        if (!tr) return;
-        el.querySelectorAll('tr.subpath-selected').forEach(r => r.classList.remove('subpath-selected'));
-        tr.classList.add('subpath-selected');
-        loadSubpathDetail(tr.dataset.hops);
-      });
+      // Click handler for rows: one function, so a load that adds it again
+      // to the shared #analyticsContent adds nothing (#1918).
+      el.addEventListener('click', _subpathRowClick);
 
       // Jump nav — scroll within list panel
       el.querySelectorAll('.subpath-jump-nav a').forEach(a => {
@@ -3239,8 +3236,21 @@
       toggle.addEventListener('change', applyCollisionFilter);
       applyCollisionFilter();
     } catch (e) {
+      if (!live()) return;
       el.innerHTML = `<div class="text-muted">Error loading subpath data: ${e.message}</div>`;
     }
+  }
+
+  // The click handler of the Route Patterns rows. #analyticsContent is shared
+  // by every tab and every load of this one, so it is one function (adding
+  // the same listener twice adds it once) that acts only on this tab.
+  function _subpathRowClick(e) {
+    if (_currentTab !== 'subpaths') return;
+    const tr = e.target.closest && e.target.closest('tr[data-hops]');
+    if (!tr) return;
+    e.currentTarget.querySelectorAll('tr.subpath-selected').forEach(r => r.classList.remove('subpath-selected'));
+    tr.classList.add('subpath-selected');
+    loadSubpathDetail(tr.dataset.hops);
   }
 
   async function loadSubpathDetail(hopsStr) {
@@ -3379,13 +3389,10 @@
     return counts;
   }
 
-  // Bumped on every call and checked after the await below so a late
-  // response from a superseded filter/tab change can never overwrite a
-  // newer render (mirrors the _channelRenderGen / _distanceGen pattern
-  // already used elsewhere in this file).
-  let _nodesTabGen = 0;
+  // A late response from a superseded filter or a tab change never
+  // overwrites the newer render: the draw ticket (#1881, #1918).
   async function renderNodesTab(el) {
-    const myGen = ++_nodesTabGen;
+    const live = _takeDrawTicket('nodes');
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading node analytics…</div>';
     try {
       const rq = RegionFilter.regionQueryString() + _nodeScopeQs();
@@ -3397,7 +3404,7 @@
         api('/nodes/bulk-health?limit=50' + rq, { ttl: CLIENT_TTL.analyticsRF }),
         api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null)
       ]);
-      if (myGen !== _nodesTabGen) return; // superseded by a newer filter/tab change
+      if (!live()) return; // superseded by a newer filter/tab change
       const observerIdx = MyMeshObservers.index(observersResp);
       const nodes = nodesResp.nodes || nodesResp;
       const myKeys = new Set(MyNodes.keys());
@@ -3556,7 +3563,7 @@
           </table>
         </div>`;
     } catch (e) {
-      if (myGen !== _nodesTabGen) return;
+      if (!live()) return;
       el.innerHTML = `<div style="padding:40px;text-align:center;color:#ff6b6b">Failed to load node analytics: ${esc(e.message)}</div>`;
     }
   }
@@ -3602,6 +3609,7 @@
   async function renderMyRepeatersTab(el) {
     const haveFavs = () => (typeof getFavorites === 'function' ? getFavorites() : []);
     if (!haveFavs().length) { el.innerHTML = _mrEmptyState(); return; }
+    const live = _takeDrawTicket('my-repeaters');
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading your repeaters…</div>';
     try {
       const rq = RegionFilter.regionQueryString() + _nodeScopeQs();
@@ -3622,6 +3630,7 @@
         // #902: one cached bulk roster, for observer credit in statusOf().
         api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null),
       ]);
+      if (!live()) return;
       const observerIdx = MyMeshObservers.index(observersResp);
       const allNodes = nodesResp.nodes || nodesResp;
       const clockByPk = {};
@@ -3777,6 +3786,7 @@
       }
       paint();
     } catch (e) {
+      if (!live()) return;
       el.innerHTML = `<div style="padding:40px;text-align:center;color:var(--status-red)">Failed to load your repeaters: ${esc(e.message)}</div>`;
     }
   }
@@ -4062,15 +4072,14 @@
     ]);
   }
 
-  // Bumped per render; a superseded render drops its answer (#740 M3c F1).
-  let _repeaterMetricsGen = 0;
+  // A superseded render drops its answer, and its error (#740 M3c F1, #1918).
   async function renderRepeaterMetricsTab(el) {
-    const myGen = ++_repeaterMetricsGen;
+    const live = _takeDrawTicket('repeater-metrics');
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading repeater metrics…</div>';
     try {
       const [resp, obsResp] = await _loadBusiestSources();
       // A newer render (filter change, tab switch) owns the panel now.
-      if (myGen !== _repeaterMetricsGen || _currentTab !== 'repeater-metrics') return;
+      if (!live()) return;
       const nodes = resp.nodes || resp;
       const favs = new Set(typeof getFavorites === 'function' ? getFavorites() : []);
       const points = _toScatterPoints(nodes, favs);
@@ -4207,6 +4216,7 @@
       wireAxis(ySel, 'meshcore-repeater-scatter-y');
       draw();
     } catch (e) {
+      if (!live()) return;
       el.innerHTML = `<div style="padding:40px;text-align:center;color:var(--status-red)">Failed to load repeater metrics: ${esc(e.message)}</div>`;
     }
   }
@@ -4380,6 +4390,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
   let _ngState = null; // neighbor graph state
 
   async function renderNeighborGraphTab(el) {
+    const live = _takeDrawTicket('neighbor-graph');
     el.innerHTML = `
       <div class="analytics-card" id="ngCard">
         <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-graph"/></svg> Neighbor Graph</h3>
@@ -4431,9 +4442,15 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     try {
       graphData = await api(withQuery('/analytics/neighbor-graph', rqs + '&min_count=1&min_score=0'), { ttl: CLIENT_TTL.analyticsRF });
     } catch (e) {
+      if (!live()) return;
+      // The card is gone: a graph state left from an earlier load would be
+      // restarted by theme-refresh against a canvas that is not there (#1918).
+      if (_ngState && _ngState.animId) cancelAnimationFrame(_ngState.animId);
+      _ngState = null;
       el.innerHTML = `<div class="analytics-card"><p class="text-muted">Failed to load neighbor graph: ${esc(e.message)}</p></div>`;
       return;
     }
+    if (!live()) return;
 
     _ngState = createGraphState(graphData);
     // Render through the filter path so the first paint already respects the
@@ -4895,7 +4912,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
   }
 
   // --- Prefix Tool ---
-  let _prefixToolGen = 0; // as _repeaterMetricsGen
+  let _prefixToolGen = 0; // a per-render counter, as the draw ticket
   // redraw (renderTab): theme-refresh draws the open tool again; it keeps
   // the tool until the new answer is in, and the open Network Overview and
   // "colliding slices" panels (#1878).
@@ -6510,10 +6527,12 @@ ${placeCard}`;
 
   // #690 — Clock Health fleet view (M3)
   async function renderClockHealthTab(el) {
+    const live = _takeDrawTicket('clock-health');
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading clock health data…</div>';
     try {
       const aqs = _nodeScopeQs();
       var data = await (await fetch('/api/nodes/clock-skew' + (aqs ? '?' + aqs.slice(1) : ''))).json();
+      if (!live()) return;
       if (!Array.isArray(data) || !data.length) {
         el.innerHTML = '<div class="text-center text-muted" style="padding:40px">No clock skew data available. Nodes need recent adverts for clock analysis.</div>';
         return;
@@ -6614,6 +6633,7 @@ ${placeCard}`;
 
       render();
     } catch (err) {
+      if (!live()) return;
       el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load clock health data: ' + esc(String(err)) + '</div>';
     }
   }
@@ -9180,9 +9200,8 @@ ${placeCard}`;
   // once per analytics cycle). Region and area filters apply; only the
   // newest request renders, so a slow answer for an old filter cannot
   // replace a newer one.
-  let _advertIntervalsGen = 0;
   async function renderAdvertIntervalsTab(el) {
-    const myGen = ++_advertIntervalsGen;
+    const live = _takeDrawTicket('advert-intervals');
     const bust = _aiBust;
     _aiBust = false;
     // A re-render (filter change, theme refresh, Refresh chart) keeps focus
@@ -9195,13 +9214,13 @@ ${placeCard}`;
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading advert intervals…</div>';
     try {
       const data = await api(withQuery('/analytics/advert-intervals', RegionFilter.regionQueryString() + _nodeScopeQs()), { ttl: CLIENT_TTL.analyticsRF, bust: bust });
-      if (myGen !== _advertIntervalsGen || _currentTab !== 'advert-intervals') return;
+      if (!live()) return;
       el.innerHTML = window.AdvertIntervalAnalytics.render(data);
       _aiChart = data;
       if (focusRow) _aiReturnFocus = focusRow;
       _aiRestore(focusPanel, bust ? null : prev);
     } catch (err) {
-      if (myGen !== _advertIntervalsGen) return;
+      if (!live()) return;
       el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load advert intervals: ' + esc(String(err.message || err)) + '</div>';
     }
   }
