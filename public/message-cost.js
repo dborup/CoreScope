@@ -10,8 +10,10 @@
  * listed scope whose messages typically pass the most repeaters; the region
  * and the local scope come from the scopes named under it (its name, a
  * hyphen, more), else from every other listed scope: the local one passes
- * the fewest repeaters, the region is the busiest of the rest. The server
- * leaves out scopes with fewer than costs.minMessages messages.
+ * the fewest repeaters, the region is the one nearest the geometric middle
+ * of the two that lies clearly between them (regionOf), else none. The
+ * server leaves out scopes with fewer than costs.minMessages messages and
+ * channel messages in #wardriving.
  *
  * Deep link: #/tools/message-cost?send=advert|fetch&scope=<name>. send
  * picks what you send (a channel message by default), scope the scope in
@@ -84,6 +86,26 @@
 
   function scopeTitle(s) { return s.kind === 'none' ? 'No scope' : s.kind === 'other' ? 'Other scopes' : s.name; }
 
+  // The region: of the scopes left (the widest and the local one taken
+  // out), the one whose typical number of repeaters lies nearest the
+  // geometric middle of the widest's and the local one's, in ratios (ties:
+  // more messages, then the name). It must lie clearly between them: at
+  // least REGION_APART times the local one's and at most the widest's
+  // divided by REGION_APART; else there is no region card. A local scope
+  // that typically passes no repeater counts as one.
+  var REGION_APART = 1.5;
+  function regionOf(cands, wide, local) {
+    var hi = median(wide.repeaters), lo = Math.max(1, median(local.repeaters));
+    var mid = Math.sqrt(hi * lo);
+    var off = function (s) { return Math.abs(Math.log(median(s.repeaters) / mid)); };
+    var fits = cands.filter(function (s) { var r = median(s.repeaters); return r >= lo * REGION_APART && r * REGION_APART <= hi; });
+    fits.sort(function (a, b) {
+      var d = off(a) - off(b);
+      return (Math.abs(d) > 1e-9 ? d : 0) || b.messages - a.messages || (a.name < b.name ? -1 : 1);
+    });
+    return fits[0] || null;
+  }
+
   // The widest, a region and the local scope among the listed ones.
   function pickScopes(named) {
     if (!named.length) return {};
@@ -93,8 +115,7 @@
     var pool = under.length ? under : rest;
     if (!pool.length) return { wide: wide };
     var local = pool.slice().sort(function (a, b) { return median(a.repeaters) - median(b.repeaters) || b.messages - a.messages || (a.name < b.name ? -1 : 1); })[0];
-    var others = pool.filter(function (s) { return s !== local; });
-    var region = others.length ? others.slice().sort(function (a, b) { return b.messages - a.messages || (a.name < b.name ? -1 : 1); })[0] : null;
+    var region = regionOf(pool.filter(function (s) { return s !== local; }), wide, local);
     return { wide: wide, region: region, local: local };
   }
 
@@ -219,9 +240,11 @@
     return rows;
   }
 
-  // "Measured 23–29 December", from the days the answer holds.
+  // "Measured 23–29 December", from the days the answer holds, as the
+  // Airtime tab's days chart shows them: without stray days apart from the
+  // rest (AnalyticsAirtimeGroups.daysShown, one rule).
   function periodText(d) {
-    var days = list(d && d.groups && d.groups.days);
+    var days = root.AnalyticsAirtimeGroups.daysShown(d && d.groups && d.groups.days).days;
     if (!days.length) return 'Measured over the packets the server holds now.';
     var fmt = function (date, opts) {
       var t = new Date(String(date) + 'T00:00:00Z');
@@ -369,7 +392,7 @@
     drawOthers(body, m.others || []);
     var foot = el('div', 'mc-foot');
     foot.appendChild(el('p', null, 'One dot is one repeater we saw pass it on; there may be more. Scopes far from our observers look smaller than they are. The seconds are added up over all the repeaters, so the mesh is not silent for that long in any one place. ' + periodText(st.data)));
-    foot.appendChild(el('p', null, 'Typically is the median: half of the messages cost more, half less; the middle half lies between the two numbers in brackets. A scope is shown from ' + count(((st.data.groups || {}).costs || {}).minMessages || 50) + ' readable messages in the period. Why one scope reaches more repeaters than another is not shown by these figures.'));
+    foot.appendChild(el('p', null, 'Typically is the median: half of the messages cost more, half less; the middle half lies between the two numbers in brackets. A scope is shown from ' + count(((st.data.groups || {}).costs || {}).minMessages || 50) + ' readable messages in the period. Channel messages in #wardriving are left out of the message counts, so a scope used mostly by wardriving can be missing from the list. Why one scope reaches more repeaters than another is not shown by these figures.'));
     var more = el('a', 'mc-more', 'The figures behind this: Analytics › Airtime');
     more.href = '#/analytics?tab=airtime';
     foot.appendChild(more);

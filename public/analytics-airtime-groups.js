@@ -31,6 +31,8 @@
   var WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
   var HOUR_NS = 3.6e12; // nanoseconds in an hour
   var SHORT_HOURS = 24; // under this many covered hours the answer is short
+  var DAY_MS = 86400000;
+  var APART_PCT = 1; // a stretch of days apart from the newest needs this share of the busiest day
 
   // #1968's words for a share of relay airtime: share-words.js when the page
   // has it (#1972), the same words otherwise.
@@ -92,6 +94,34 @@
       : t.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(/,/g, '');
     if (!partial) return s;
     return s + (String(date) === today ? ' (so far)' : ' (part of the day)');
+  }
+
+  // #1977: the days the days chart and the period (What does a message
+  // cost?) show, one rule for both. The days that hold packets fall into
+  // stretches of consecutive UTC days. A stretch apart from the newest one
+  // (a day without packets between them) is left out when its days
+  // together hold under APART_PCT % of the busiest day's airtime: a few
+  // packets with old times make such days, not data the server holds. The
+  // newest stretch always stays. days: the answer's days, oldest first.
+  // Returns the days shown and how many are left out (apart).
+  function daysShown(days) {
+    var list = Array.isArray(days) ? days.filter(Boolean) : [];
+    var top = list.reduce(function (m, d) { return Math.max(m, num(d.total)); }, 0);
+    if (!(top > 0)) return { days: list, apart: 0 };
+    var stretches = [], cur = null, prev = NaN;
+    list.forEach(function (d) {
+      var t = Date.parse(String(d.date) + 'T00:00:00Z');
+      if (!cur || t - prev !== DAY_MS) stretches.push(cur = []);
+      cur.push(d);
+      prev = t;
+    });
+    var out = [], apart = 0;
+    stretches.forEach(function (st, i) {
+      var keep = i === stretches.length - 1 || sum(st.map(function (d) { return num(d.total); })) * 100 >= top * APART_PCT;
+      if (keep) out = out.concat(st);
+      else apart += st.length;
+    });
+    return { days: out, apart: apart };
   }
 
   // A rounded share: "<1" when a part that is there rounds to nothing.
@@ -212,7 +242,7 @@
 
   // One row per listed day: fracs per graph part, pcts per table column.
   function daysModel(g, parts, columns, today) {
-    var list = Array.isArray(g.days) ? g.days.filter(Boolean) : [];
+    var list = daysShown(g.days).days;
     var valsOf = function (s, of) { return of.map(function (p) { return sum(p.of.map(function (k) { return s[k]; })); }); };
     return list.map(function (d) {
       var s = scoresOf(g.keys, d.scores);
@@ -324,6 +354,8 @@
     }
     var leftOut = num(g.daysLeftOut);
     if (!short && leftOut > 0) notes.leftOut = count(leftOut) + (leftOut === 1 ? ' older day' : ' older days') + ' with packets ' + (leftOut === 1 ? 'is' : 'are') + ' left out; only the newest days are shown.';
+    var apart = short ? 0 : daysShown(g.days).apart;
+    if (apart > 0) notes.apart = count(apart) + (apart === 1 ? ' day' : ' days') + ' apart from the others, with under ' + APART_PCT + '% of the busiest day\'s airtime, ' + (apart === 1 ? 'is not shown; its' : 'are not shown; their') + ' airtime is in the figures above.';
     var tiles = [
       { key: 'fetch', label: 'Fetching data and logging in', desc: 'requests to nodes for status, telemetry and the like, their answers, and logins' },
       { key: 'adverts', label: 'Adverts that spread', desc: 'nodes announcing themselves across the mesh' },
@@ -379,6 +411,7 @@
     });
     box.appendChild(chart);
     if (m.notes.leftOut) box.appendChild(h('p', 'air-an-note air-g-left-out', m.notes.leftOut));
+    if (m.notes.apart) box.appendChild(h('p', 'air-an-note air-g-apart', m.notes.apart));
     var legend = h('p', 'air-g-legend');
     legend.setAttribute('aria-hidden', 'true');
     m.parts.forEach(function (p) {
@@ -588,6 +621,6 @@
   root.AnalyticsAirtimeGroups = {
     KEYS: KEYS,
     largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, daysWithData: daysWithData,
-    model: model, hoursModel: hoursModel, draw: draw, words: words,
+    model: model, hoursModel: hoursModel, draw: draw, words: words, daysShown: daysShown,
   };
 })(typeof window !== 'undefined' ? window : this);

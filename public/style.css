@@ -10248,6 +10248,14 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mc-foot { margin-top: 20px; color: var(--text-muted); font-size: 13px; }
 .mc-foot p { margin: 0 0 8px; }
 .mc-more { display: inline-flex; align-items: center; min-height: 44px; }
+/* Wide screens: the cards two by two in a wider page; the words under
+   them keep a readable line length. The phone layout above is unchanged. */
+@media (min-width: 900px) {
+  .tools-landing.mc-page { max-width: 1000px; }
+  .mc-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .mc-seg { max-width: 552px; }
+  .mc-tip, .mc-foot p { max-width: 680px; }
+}
 @media (max-width: 640px) {
   .mc-seg { margin-bottom: 12px; }
   .mc-cards { gap: 8px; }

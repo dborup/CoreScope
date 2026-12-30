@@ -21,6 +21,13 @@
  *     one share request; Advert and Fetch data by tap or click with
  *     ?send= in the address; another scope picked with ?scope=, kept on a
  *     reload; screenshots when E2E_SCREENSHOT_DIR is set;
+ *   - wide screens (1280) put the cards two by two, the phone (375) one
+ *     under another; the plain words say #wardriving is left out;
+ *   - stray days (the seed's four ACKs with old times, apart from the
+ *     rest, one before the fixture's own day): the answer lists them, the
+ *     Airtime tab's days chart leaves them out with a note, and the period
+ *     under the figures starts after them; the fixture's day in May, apart
+ *     too but with real airtime, stays in both;
  *   - the Airtime tab's sentence links to the page;
  *   - B: the page says the figures are switched off.
  *
@@ -44,6 +51,10 @@ const SEEDS = ['test-fixtures/seed-1966-airtime-groups.sql', 'test-fixtures/seed
 const SCOPES = ['#land', '#land-east', '#land-town', '#land-north'];
 const SHARE = '/api/analytics/relay-airtime-share';
 const PAGE = '/#/tools/message-cost';
+// Stray days: the seed's four ACKs with old times (seed-1977-message-cost.sql).
+const ago = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+const STRAYS = ['2026-03-01', ago(27), ago(21), ago(20)];
+const shown = answer => answer.groups.days.map(d => d.date).filter(d => !STRAYS.includes(d));
 
 (async () => {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
@@ -97,6 +108,9 @@ const PAGE = '/#/tools/message-cost';
       const key = s => s.kind === 'named' ? s.name : s.kind;
       assert.deepEqual(c.scopes.map(key), ['#land', 'none', '#land-east', 'other', '#land-town'], 'by airtime; #land-north under 50');
       assert.equal(c.scopesUnder, 1);
+      // The stray days are in the answer, around the fixture's own day.
+      const days = answer.groups.days.map(d => d.date);
+      assert.deepEqual(days.slice(0, 5), [STRAYS[0], '2026-05-17'].concat(STRAYS.slice(1)), days.join());
       assert.deepEqual(c.scopes.map(s => s.repeaters.median), [42, 19, 14, 6, 4]);
       assert(c.private && c.private.messages >= 60 && c.advert && c.fetchFlood && c.fetchDirect.packets > 0);
     });
@@ -140,6 +154,8 @@ const PAGE = '/#/tools/message-cost';
             secs: { top: secs.top, bottom: secs.bottom }, barTop: visible ? tab.getBoundingClientRect().top : innerHeight,
             scrollY,
             sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            boxes: [...document.querySelectorAll('.mc-card')].map(c => { const r = c.getBoundingClientRect(); return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width) }; }),
+            pageWidth: document.querySelector('.mc-page').getBoundingClientRect().width,
             small: [...document.querySelectorAll('.mc-page button, .mc-page select, .mc-page a')].filter(e => e.getBoundingClientRect().height && e.getBoundingClientRect().height < 43.5).map(e => e.textContent),
           };
         });
@@ -158,7 +174,24 @@ const PAGE = '/#/tools/message-cost';
         assert.match(ratio, /^One message to #land costs as much airtime as about (ten|11|eleven) to #land-town\.$/);
         assert(s.tip.includes(ratio) && s.tip.includes('Use the smallest scope that reaches the people you write to.'));
         assert.deepEqual(s.others, ['Advert that spreads', 'Private message, route not known', 'Fetch data, sent to the whole mesh', 'Fetch data, known route', 'A picture (IM3 or IM4) as channel data, to #land-town']);
-        for (const t of ['One dot is one repeater we saw pass it on; there may be more.', 'Scopes far from our observers look smaller than they are.', 'not silent for that long', 'Measured ']) assert(s.foot.includes(t), t);
+        for (const t of ['One dot is one repeater we saw pass it on; there may be more.', 'Scopes far from our observers look smaller than they are.', 'not silent for that long',
+          'Channel messages in #wardriving are left out of the message counts, so a scope used mostly by wardriving can be missing from the list.']) assert(s.foot.includes(t), t);
+        // The period starts after the stray day in March, at the fixture's
+        // day in May (apart, with real airtime).
+        const first = new Date(shown(answer)[0] + 'T00:00:00Z'), last = new Date(answer.groups.days[answer.groups.days.length - 1].date + 'T00:00:00Z');
+        const fmt = (t, o) => t.toLocaleDateString('en-GB', Object.assign({ timeZone: 'UTC' }, o));
+        const period = 'Measured ' + (first.getUTCMonth() === last.getUTCMonth() ? fmt(first, { day: 'numeric' }) : fmt(first, { day: 'numeric', month: 'long' })) + '–' + fmt(last, { day: 'numeric', month: 'long' }) + '.';
+        assert.equal(period, 'Measured 17 May–' + fmt(last, { day: 'numeric', month: 'long' }) + '.');
+        assert(s.foot.includes(period), period + ' in ' + s.foot);
+        // Two by two on a wide screen, one under another on a phone.
+        const [c0, c1, c2, c3] = s.boxes;
+        if (width >= 900) {
+          assert(s.pageWidth > 900, 'the page widens: ' + s.pageWidth);
+          assert(c0.top === c1.top && c2.top === c3.top && c2.top > c0.top, 'two rows: ' + JSON.stringify(s.boxes));
+          assert(c0.left === c2.left && c1.left > c0.left + c0.width - 1 && Math.abs(c0.width - c1.width) <= 1, 'two columns: ' + JSON.stringify(s.boxes));
+        } else {
+          assert(s.boxes.every((b, i) => b.left === c0.left && b.width === c0.width && (i === 0 || b.top > s.boxes[i - 1].top)), 'one column: ' + JSON.stringify(s.boxes));
+        }
         assert.equal(s.scrollY, 0);
         assert(s.secs.top >= 0 && s.secs.bottom <= s.barTop, 'the first card\'s airtime on the first screen: ' + JSON.stringify(s.secs) + ' ' + s.barTop);
         if (width <= 640) {
@@ -203,6 +236,12 @@ const PAGE = '/#/tools/message-cost';
     await check('the Airtime tab links to the page', async (page, { base }) => {
       await page.goto(base + '/#/analytics?tab=airtime');
       await page.waitForSelector('[data-part="groups"] .air-g-cost-link');
+      // The days chart leaves the stray days out, with a note.
+      const answer = await (await fetch(base + SHARE)).json();
+      const rows = await page.locator('.air-g-day').evaluateAll(rs => rs.map(r => r.dataset.date));
+      assert.deepEqual(rows, shown(answer));
+      assert.equal(rows[0], '2026-05-17', 'a day apart with real airtime stays');
+      assert.equal(await page.locator('.air-g-apart').textContent(), '4 days apart from the others, with under 1% of the busiest day\'s airtime, are not shown; their airtime is in the figures above.');
       assert.match(await page.locator('.air-g-cost').textContent(), /^A channel message with a small scope costs far less airtime than one to the whole mesh: see What does a message cost\?$/);
       await page.locator('.air-g-cost-link').click();
       await drawn(page);
