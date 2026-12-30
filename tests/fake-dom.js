@@ -27,7 +27,7 @@ class El extends Target {
     super();
     this.tagName = tag.toUpperCase(); this.children = []; this.parentNode = null;
     this.attrs = {}; this.className = ''; this.hidden = false; this.style = {}; this._text = '';
-    this.type = ''; this.href = '';
+    this.type = ''; this.href = ''; this.dataset = {};
   }
   get classList() {
     const self = this;
@@ -73,6 +73,7 @@ function makeDoc() {
   doc.createElement = (t) => new El(t);
   doc.createElementNS = (_ns, t) => new El(t);
   doc.createDocumentFragment = () => new El('#fragment');
+  doc.createTextNode = (t) => { const n = new El('#text'); n._text = String(t); return n; };
   doc.hidden = false;
   doc.fullscreenElement = null;
   doc.fullscreenEnabled = true;

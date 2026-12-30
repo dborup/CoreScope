@@ -12,6 +12,9 @@
  *      teardown, and not into the next mount (its pkts counter stays 0).
  *   2. drawDashedPath(): the TRACE ghost timeouts raise no TypeError after
  *      teardown (pathsLayer is null then).
+ *   2b–2d (#1969). Leaflet's own frames and timers: a canvas redraw frame
+ *      queued before a resize refit, leaving during a pan animation, and
+ *      leaving during a zoom animation draw nothing on the removed map.
  *   3. pulseNode(): the ghost-marker timeout raises no TypeError after
  *      teardown, and never deletes the next mount's marker for the key.
  *      A fired liveLater() timeout leaves its set.
@@ -169,6 +172,68 @@ function advert(hash) {
       assert(await h.page.evaluate(() => !window._liveNodeMarkers()['ghost-remount']), 'the new ghost expires on its own');
       // Bounded: a fired timeout leaves the set.
       assert(await later() === idle, 'fired liveLater timeouts stay in the set: ' + idle + ' → ' + await later());
+      assert(!h.errors.length, h.errors.join('; '));
+      await h.ctx.close();
+    });
+
+    // ── 2b–2d. Leaflet's own frames and timers (#1969) ─────────────────
+    // The clock is paused, so a frame or timer Leaflet queued before the
+    // teardown is still due after it; runFor() then runs it. Red every run
+    // without public/leaflet-teardown.js (TypeError reading 'clearRect',
+    // resp. '_leaflet_pos').
+    const pause = (h) => h.page.evaluate(() => Date.now() + 1000).then((t) => h.page.clock.pauseAt(t));
+    const trace = (h, hash) => h.page.evaluate((x) => {
+      const d = window._liveNodeData();
+      const keys = Object.keys(d).filter((k) => d[k].lat && d[k].lon).slice(0, 3);
+      window._liveBufferPacket({ hash: x, timestamp: new Date().toISOString(), observer: 'x', raw: '',
+        decoded: { header: { payloadTypeName: 'TRACE' }, path: { hops: keys.map((k) => k.slice(0, 2)), hopsCompleted: 0 }, payload: {} } });
+    }, hash);
+    await step('2b canvas redraw: a frame queued before a resize refit draws nothing after teardown', async () => {
+      const h = await open(browser);
+      assert(!(await h.run(3000)), 'settle');
+      await pause(h);
+      await trace(h, 'trace1969a');            // queues a canvas redraw frame
+      // The map's ResizeObserver refits (invalidateSize → moveend → a sync
+      // redraw) while that frame is still queued: the CI case.
+      await h.page.setViewportSize({ width: 1180, height: 640 });
+      await h.page.waitForFunction(() => { const m = window._liveGetMap(), c = m.getContainer();
+        return m.getSize().x === c.clientWidth && m.getSize().y === c.clientHeight; }, null, { timeout: 10000 });
+      await h.page.evaluate(() => window._liveTestSeams.triggerPulse('ghost-1969', [37.3, -122.0], 'ADVERT'));
+      await h.go('#/packets');
+      const err = await h.run(3000);
+      assert(!err, 'after teardown: ' + err);
+      assert(!h.errors.length, h.errors.join('; '));
+      await h.ctx.close();
+    });
+    await step('2c leaving during a pan animation draws nothing after teardown', async () => {
+      const h = await open(browser);
+      assert(!(await h.run(3000)), 'settle');
+      await pause(h);
+      await trace(h, 'trace1969b');
+      // map.remove() stops the pan, which ends in a moveend: a sync redraw.
+      await h.page.evaluate(() => window._liveGetMap().panBy([200, 100], { animate: true, duration: 1 }));
+      await h.go('#/packets');
+      const err = await h.run(3000);
+      assert(!err, 'after teardown: ' + err);
+      assert(!h.errors.length, h.errors.join('; '));
+      await h.ctx.close();
+    });
+    await step('2d leaving during a zoom animation: its end touches no removed map', async () => {
+      const h = await open(browser);
+      assert(!(await h.run(3000)), 'settle');
+      await pause(h);
+      // The zoom ends at its CSS transitionend or by Leaflet's 250 ms timer.
+      // Under reduced motion the transition takes 0.01 ms of real time, so
+      // its transitionend raced this step (1 in 4 loaded runs). Without the
+      // transition only the timer ends it, on the paused clock: the reader
+      // who leaves within those 250 ms.
+      await h.page.addStyleTag({ content: '.leaflet-zoom-anim .leaflet-zoom-animated { transition: none !important; }' });
+      await h.page.evaluate(() => { const m = window._liveGetMap(); m.setZoom(m.getZoom() + 1, { animate: true }); });
+      assert(!(await h.run(50)), 'zoom start');   // the zoom starts in a frame
+      assert(await h.page.evaluate(() => window._liveGetMap()._animatingZoom), 'the zoom animation runs');
+      await h.go('#/packets');
+      const err = await h.run(3000);              // Leaflet's 250 ms zoom-end timer
+      assert(!err, 'after teardown: ' + err);
       assert(!h.errors.length, h.errors.join('; '));
       await h.ctx.close();
     });
