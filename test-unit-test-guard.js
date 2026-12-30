@@ -72,6 +72,18 @@ function assertGreen(r) {
 try {
   console.log('a step that never settles turns the file red');
 
+  test('a file reached through a symlinked folder, or itself a symlink', () => {
+    const real = path.join(DIR, 'real');
+    fs.mkdirSync(real);
+    fs.writeFileSync(path.join(real, 'linked.js'), loopFile([HANG, OK]));
+    fs.symlinkSync(real, path.join(DIR, 'link'));
+    fs.symlinkSync(path.join(real, 'linked.js'), path.join(DIR, 'link.js'));
+    for (const file of [path.join(DIR, 'link', 'linked.js'), path.join(DIR, 'link.js')]) {
+      const r = spawnSync(process.execPath, ['--require', GUARD, file], { cwd: DIR, encoding: 'utf8', timeout: 30000 });
+      assertRed({ status: r.status, out: r.stdout, err: r.stderr }, 'linked.js', loopLine(2));
+    }
+  });
+
   test('hang in the first test: exit 1, nothing after it ran', () => {
     const r = run('hang-first.js', loopFile([HANG, OK, OK]));
     assertRed(r, 'hang-first.js', loopLine(3));
@@ -262,7 +274,8 @@ try {
     const src = fs.readFileSync(path.join(__dirname, 'test-all.sh'), 'utf8');
     const body = src.slice(src.indexOf('run() {'), src.indexOf('\n}\n', src.indexOf('run() {')));
     assert(/node --require "\$GUARD" "\$1"/.test(body), 'run() must start each file as node --require "$GUARD" "$1":\n' + body);
-    assert(/^GUARD=\.\/scripts\/unit-test-guard\.js$/m.test(src), 'GUARD must point at ./scripts/unit-test-guard.js');
+    // absolute: a forked child inherits --require and may run in another folder
+    assert(/^GUARD="\$\(pwd\)\/scripts\/unit-test-guard\.js"$/m.test(src), 'GUARD must be the absolute path of scripts/unit-test-guard.js');
   });
 } finally {
   fs.rmSync(DIR, { recursive: true, force: true });

@@ -10,7 +10,7 @@
 # async test loop waits on a promise that never settles would otherwise exit
 # 0 by itself, with the test that hung and every test after it not run: the
 # guard makes it fail (#2001). A file's own exit code is kept.
-GUARD=./scripts/unit-test-guard.js
+GUARD="$(pwd)/scripts/unit-test-guard.js"
 
 passed=0
 failed=0

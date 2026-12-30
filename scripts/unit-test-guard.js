@@ -22,17 +22,30 @@
  * - promises made deeper down, e.g. a fake fetch that a test leaves pending
  *   on purpose inside the code under test.
  *
+ * A file that leaves such a promise pending on purpose (events.once for an
+ * event that never comes, a race's loser with a .then) and then ends turns
+ * red too: make the promise inside a test, or end with process.exit().
+ *
  * Cost: a 7-frame stack capture per promise made while the file's top-level
  * code runs (stopped on the first tick after it), and one Map lookup per
  * settled promise while a watched promise is pending.
  */
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const { promiseHooks } = require('v8');
 
-const MAIN = process.argv[1] ? path.resolve(process.argv[1]) : null;
+const MAIN = mainFile();
 const LOADER = 'node:internal/modules/';
+
+// The file as a stack frame names it: Node resolves symlinks, so a path
+// through one (macOS: /tmp, /var) would match no frame and guard nothing.
+function mainFile() {
+  if (!process.argv[1]) return null;
+  const file = path.resolve(process.argv[1]);
+  try { return fs.realpathSync(file); } catch { return file; }
+}
 
 // promise -> "file:line" where the top-level code started it
 const watched = new Map();
