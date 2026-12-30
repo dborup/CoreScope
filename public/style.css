@@ -235,8 +235,9 @@
   --power-unknown: var(--border);
   /* #1966 — Analytics Airtime, Where the airtime goes: the groups of the
      graph per day (public/analytics-airtime-groups.js, .air-g-*). The two
-     parts of fetching and of adverts share a hue: solid and hatched.
-     Dark values live in BOTH dark blocks. */
+     parts of fetching and of adverts share a hue: solid and hatched;
+     Cannot be told is dotted, so it differs from the solid parts without
+     colour. Dark values live in BOTH dark blocks. */
   --air-fetch: #1d4ed8;
   --air-adverts: #b45309;
   --air-readable: #15803d;
@@ -10242,12 +10243,14 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-g-bar { grid-area: bar; display: flex; gap: 2px; height: 14px; min-width: 0; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--border); overflow: hidden; }
 .air-g-seg { flex: 0 1 0; min-width: 2px; height: 100%; }
 .air-g-key { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }
+.air-g-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--text-muted); font-size: 13px; margin: 0 0 6px; max-width: 72ch; }
+.air-g-legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .air-g-fetch-often { background: var(--air-fetch); }
 .air-g-fetch { background: repeating-linear-gradient(135deg, var(--air-fetch) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--air-fetch); }
 .air-g-adverts-beyond { background: var(--air-adverts); }
 .air-g-adverts { background: repeating-linear-gradient(135deg, var(--air-adverts) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--air-adverts); }
 .air-g-readable { background: var(--air-readable); }
-.air-g-unknown { background: var(--air-unknown); }
+.air-g-unknown { background: radial-gradient(circle, var(--air-unknown) 1.3px, transparent 1.7px) 0 0 / 4px 4px; box-shadow: inset 0 0 0 1px var(--air-unknown); }
 .air-g-rest { background: var(--air-rest); }
 @media (max-width: 640px) {
   .air-g-day { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label hours" "bar bar"; gap: 2px 8px; }

@@ -377,10 +377,8 @@
   }
 
   // One part: its own heading, loading line, answer or error with Retry.
-  // live() false drops an answer: the tab was left or redrawn. Returns its
-  // run(); retry, when given, is what Retry runs instead (#1966: the two
-  // parts drawn from one answer load again together).
-  function part(section, load, draw, errorOf, live, retry) {
+  // live() false drops an answer: the tab was left or redrawn.
+  function part(section, load, draw, errorOf, live) {
     var body = h('div', 'air-an-body');
     section.appendChild(body);
     function run() {
@@ -400,18 +398,19 @@
         if (e.retry) {
           var b = h('button', 'air-an-retry', 'Retry');
           b.type = 'button';
-          b.addEventListener('click', function () { (retry || run)(); });
+          b.addEventListener('click', function () { run(); });
           body.appendChild(b);
         }
       });
     }
-    return run;
+    return run();
   }
 
   var gen = 0;
 
   // The tab's second intro paragraph; withGroups: Where the airtime goes
   // (#1966) is drawn above What uses the airtime, from the same count.
+  // Without it the paragraph is master's, word for word.
   function introText(withGroups) {
     return 'The airtime under Who and Where is a lower bound: only what the observers hear is counted. ' +
       (withGroups ? 'The first two parts show shares and averages, which can be too high or too low, from one count. ' : 'The first part shows shares and averages, which can be too high or too low. ') +
@@ -425,7 +424,9 @@
   // All data), requestStatsOff() (the client config says the request
   // statistics are off: no request then) and groups (#1966, the
   // AnalyticsAirtimeGroups module: Where the airtime goes, drawn from the
-  // loadWhat answer; no module, no section).
+  // loadWhat answer). Its section and intro appear only once an answer
+  // carries groups: while loading, on an error and with the groups off
+  // (analytics.airtimeGroups.enabled false) the tab is as without them.
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var my = ++gen;
@@ -436,51 +437,57 @@
     var intro = h('div', 'air-an-intro');
     intro.appendChild(h('p', null, 'What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others.'));
     var G = deps.groups;
-    var lead = h('p', null, introText(!!G));
+    var lead = h('p', null, introText(false));
     intro.appendChild(lead);
     wrap.appendChild(intro);
-    var sections = {};
-    var list = [['what', 'What uses the airtime'], ['who', 'Who: requests over the mesh'], ['where', 'Where: the busiest repeaters']];
-    if (G) list.unshift(['groups', 'Where the airtime goes']);
-    list.forEach(function (s) {
+    var section = function (key, title) {
       var sec = h('section', 'air-an-part');
-      sec.dataset.part = s[0];
-      var title = h('h4', 'air-an-h4', s[1]);
-      title.id = 'air-an-' + s[0];
-      sec.setAttribute('aria-labelledby', title.id);
-      sec.appendChild(title);
-      sections[s[0]] = sec;
-      wrap.appendChild(sec);
+      sec.dataset.part = key;
+      var heading = h('h4', 'air-an-h4', title);
+      heading.id = 'air-an-' + key;
+      sec.setAttribute('aria-labelledby', heading.id);
+      sec.appendChild(heading);
+      return sec;
+    };
+    var sections = {};
+    [['what', 'What uses the airtime'], ['who', 'Who: requests over the mesh'], ['where', 'Where: the busiest repeaters']].forEach(function (s) {
+      sections[s[0]] = section(s[0], s[1]);
+      wrap.appendChild(sections[s[0]]);
     });
     el.appendChild(wrap);
+
+    // Where the airtime goes, from What's answer: drawn above it when the
+    // answer carries groups, else left out.
+    var groupsSec = null;
+    var drawGroups = function (d) {
+      if (!G) return;
+      if (groupsSec && groupsSec.parentNode) groupsSec.parentNode.removeChild(groupsSec);
+      groupsSec = null;
+      var sec = section('groups', 'Where the airtime goes');
+      var body = h('div', 'air-an-body');
+      sec.appendChild(body);
+      var drawn = G.draw(body, d, {
+        ui: ui,
+        span: whatSpan(deps.windowLabel || ''),
+        requestsLink: !(deps.requestStatsOff && deps.requestStatsOff()),
+      });
+      if (drawn) {
+        wrap.insertBefore(sec, sections.what);
+        groupsSec = sec;
+      }
+      lead.textContent = introText(!!groupsSec);
+    };
 
     var plainError = function (text) { return function () { return { text: text, retry: true }; }; };
     var loadWho = function () {
       if (deps.requestStatsOff && deps.requestStatsOff()) return Promise.reject({ status: 404 });
       return fetchJSON(root.AnalyticsRequests.PATH, { ttl: REQUESTS_TTL, retry503: false });
     };
-    var runs = {};
-    var shareError = plainError('Could not load the airtime share.');
-    // Where the airtime goes and What uses the airtime are one answer: one
-    // request (the app's api() shares it), and one Retry loads both.
-    var both = function () { return Promise.all([runs.groups ? runs.groups() : null, runs.what()]); };
-    if (G) {
-      runs.groups = part(sections.groups, deps.loadWhat, function (b, d) {
-        var drawn = G.draw(b, d, {
-          ui: ui,
-          span: whatSpan(deps.windowLabel || ''),
-          requestsLink: !(deps.requestStatsOff && deps.requestStatsOff()),
-        });
-        if (drawn) return;
-        // Switched off on the server: no section, and the intro says so.
-        if (sections.groups.parentNode) sections.groups.parentNode.removeChild(sections.groups);
-        lead.textContent = introText(false);
-      }, shareError, live, both);
-    }
-    runs.what = part(sections.what, deps.loadWhat, function (b, d) { drawWhat(b, d, deps.windowLabel || ''); }, shareError, live, G ? both : null);
-    runs.who = part(sections.who, loadWho, drawWho, whoError, live);
-    runs.where = part(sections.where, deps.loadWhere, drawWhere, plainError('Could not load the repeaters.'), live);
-    return Promise.all(Object.keys(runs).map(function (k) { return runs[k](); })).then(function () {});
+    return Promise.all([
+      part(sections.what, deps.loadWhat, function (b, d) { drawGroups(d); drawWhat(b, d, deps.windowLabel || ''); }, plainError('Could not load the airtime share.'), live),
+      part(sections.who, loadWho, drawWho, whoError, live),
+      part(sections.where, deps.loadWhere, drawWhere, plainError('Could not load the repeaters.'), live),
+    ]).then(function () {});
   }
 
   // The DOM helpers the sections share (#1966 AnalyticsAirtimeGroups.draw).

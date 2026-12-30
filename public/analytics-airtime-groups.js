@@ -7,25 +7,32 @@
  *
  * Order on the page: the time span, three figures (fetching, adverts that
  * spread, readable channels), the pairs that ask often, adverts beyond a
- * number a day, what cannot be told, a 100 % bar per UTC day, what you can
- * do, and How it is counted. Figures shown together are rounded with
- * largest remainders, so they add up.
+ * number a day, wardriving, what cannot be told, a 100 % bar per UTC day
+ * (the days that hold packets), what you can do, and How it is counted.
+ * Figures shown together are rounded with largest remainders, so they add
+ * up. Averages run over the days with data: the hours of the window that
+ * hold packets (coveredHours) / 24.
  *
  * Nothing is called automation: asking often is a frequency, and the page
  * says it does not mean a program asks. No names, no message text.
  *
  * The DOM is built with createElement + textContent through the tab's own
  * helpers (AnalyticsAirtime.ui, passed in as opts.ui); colours are CSS
- * variables (style.css .air-g-*, --air-*). The graph is aria-hidden and an
- * sr-only table carries every figure.
+ * variables (style.css .air-g-*, --air-*), and the parts differ by pattern
+ * too (solid, hatched, dotted). The graph is aria-hidden and an sr-only
+ * table carries every figure.
  */
 (function (root) {
   'use strict';
 
-  var KEYS = ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'unknown', 'paths', 'other'];
+  var KEYS = ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'];
   var WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
   var HOUR_NS = 3.6e12; // nanoseconds in an hour
-  var OF_AIRTIME = 'of airtime'; // #1968's words for a share of relay airtime
+  var SHORT_HOURS = 24; // under this many covered hours the answer is short
+
+  // #1968's words for a share of relay airtime: share-words.js when the page
+  // has it (#1972), the same words otherwise.
+  function ofAirtime() { return (root.ShareWords && root.ShareWords.OF_AIRTIME) || 'of airtime'; }
 
   function num(v) { var n = Number(v); return v != null && v !== '' && isFinite(n) && n >= 0 ? n : 0; }
   function count(n) { return num(n).toLocaleString('en-US'); }
@@ -58,20 +65,31 @@
     return (h === Math.round(h) ? String(h) : h.toFixed(1)) + ' hours';
   }
 
+  // Hours of airtime, always in hours: 0 h, <0.1 h, 0.3 h, 12 h.
   function hoursText(ns) {
     var h = num(ns) / HOUR_NS;
     if (h === 0) return '0 h';
-    if (h < 0.1) return h * 60 < 1 ? '<1 min' : Math.round(h * 60) + ' min';
-    if (h < 10) return h.toFixed(1) + ' h';
+    if (h < 0.05) return '<0.1 h';
+    if (h < 9.95) return h.toFixed(1) + ' h';
     return Math.round(h) + ' h';
   }
 
-  function dayLabel(date, partial, last) {
+  // The days with data: covered hours / 24, as words for whole days up to
+  // ten, else with one decimal ("seven days", "1.5 days", "one day").
+  function daysWithData(coveredHours) {
+    var d = Math.round(num(coveredHours) / 24 * 10) / 10;
+    if (d === 1) return 'the one day with data';
+    return 'the ' + (d === Math.floor(d) ? words(d) : d.toFixed(1)) + ' days with data';
+  }
+
+  // today: the current UTC date (YYYY-MM-DD); a partial day that is today
+  // is "so far".
+  function dayLabel(date, partial, today) {
     var t = new Date(String(date) + 'T00:00:00Z');
     var s = isNaN(t.getTime()) ? String(date)
       : t.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(/,/g, '');
     if (!partial) return s;
-    return s + (last ? ' (so far)' : ' (part of the day)');
+    return s + (String(date) === today ? ' (so far)' : ' (part of the day)');
   }
 
   // A rounded share: "<1" when a part that is there rounds to nothing.
@@ -93,7 +111,7 @@
   }
 
   // The graph's seven parts. The two parts of fetching share a hue, as do
-  // the two parts of adverts.
+  // the two parts of adverts. Wardriving is in the last part.
   function partsOf(advertsPerDay) {
     return [
       { key: 'fetch_often', label: 'Pairs that ask often', cls: 'air-g-fetch-often', of: ['fetch_often'] },
@@ -102,17 +120,26 @@
       { key: 'adverts', label: 'Other adverts', cls: 'air-g-adverts', of: ['adverts'] },
       { key: 'readable', label: 'Readable channels', cls: 'air-g-readable', of: ['readable'] },
       { key: 'unknown', label: 'Cannot be told', cls: 'air-g-unknown', of: ['unknown'] },
-      { key: 'rest', label: 'Paths and the rest', cls: 'air-g-rest', of: ['paths', 'other'] },
+      { key: 'rest', label: 'Paths, wardriving and the rest', cls: 'air-g-rest', of: ['wardriving', 'paths', 'other'] },
     ];
+  }
+
+  // The sr-only table's columns: the graph's parts with wardriving in a
+  // column of its own, so each row still adds up to 100.
+  function columnsOf(parts) {
+    return parts.slice(0, -1).concat([
+      { key: 'wardriving', label: 'Wardriving', of: ['wardriving'] },
+      { key: 'rest', label: 'Paths and the rest', of: ['paths', 'other'] },
+    ]);
   }
 
   var EXPLAIN_PAIR = 'A pair is one node that asks and one that is asked. The server sees only the first byte of each node\'s key, so one pair can stand for several nodes. Asking often does not mean a program asks.';
   var REPEATER_ADVERT = 'A repeater sends one every 47 hours unless it is set otherwise.';
 
-  function pairsModel(f, t, fetchPct) {
+  function pairsModel(f, t, fetchPct, coveredHours) {
     var perDay = num(f.perDay) || 48;
     var pairs = num(f.pairs), often = num(f.oftenPairs);
-    var rule = 'at least every ' + everyText(perDay) + ' on average (' + count(perDay) + ' times a day or more)';
+    var rule = 'at least every ' + everyText(perDay) + ' on average over ' + daysWithData(coveredHours) + ' (' + count(perDay) + ' times a day or more)';
     if (!pairs) return { heading: 'Pairs that ask often', text: 'No pair of nodes fetched data in this time window.' };
     if (!often) return { heading: 'Pairs that ask often', text: 'No pair asked ' + rule + ', of ' + count(pairs) + ' pairs. ' + EXPLAIN_PAIR };
     var pts = largestRemainder([t.fetch_often, t.fetch], fetchPct)[0];
@@ -123,12 +150,24 @@
     };
   }
 
+  // "one advert", "two adverts"
+  function advertsText(n) { return words(n) + (n === 1 ? ' advert' : ' adverts'); }
+
+  // Wardriving's share, in tenths: "less than 0.1%" for a share below it.
+  function wardrivingModel(t, total) {
+    var share = total > 0 ? t.wardriving / total * 100 : 0;
+    var tail = ' is messages in #wardriving, from people who measure coverage. Other packets a wardriving app sends in other ways cannot be told apart and are not in this figure.';
+    if (!(t.wardriving > 0)) return { pct: 0, text: 'No messages in #wardriving in this time window.' };
+    if (share < 0.1) return { pct: share, text: 'Less than 0.1% ' + ofAirtime() + tail };
+    return { pct: share, text: share.toFixed(1) + '% ' + ofAirtime() + tail };
+  }
+
   function advertsModel(a, t, advertsPct) {
     var perDay = num(a.perDay) || 2;
     var nodes = num(a.nodes), beyond = num(a.nodesBeyond);
     var heading = 'Adverts beyond ' + words(perDay) + ' a day';
     if (!beyond) {
-      return { heading: heading, text: 'No node sent more than ' + words(perDay) + ' adverts that spread in one UTC day, of ' + count(nodes) + ' nodes that sent them. ' + REPEATER_ADVERT };
+      return { heading: heading, text: 'No node counted here sent more than ' + advertsText(perDay) + ' that spread in one UTC day, of ' + count(nodes) + ' nodes that sent them. ' + REPEATER_ADVERT };
     }
     var tenths = largestRemainder([t.adverts_beyond, t.adverts], advertsPct * 10)[0];
     var pts = tenths === 0 && t.adverts_beyond > 0 ? 'less than 0.1' : (tenths / 10).toFixed(1);
@@ -138,26 +177,30 @@
     };
   }
 
-  function daysModel(g, parts) {
+  // One row per listed day: fracs per graph part, pcts per table column.
+  function daysModel(g, parts, columns, today) {
     var list = Array.isArray(g.days) ? g.days.filter(Boolean) : [];
-    return list.map(function (d, i) {
+    var valsOf = function (s, of) { return of.map(function (p) { return sum(p.of.map(function (k) { return s[k]; })); }); };
+    return list.map(function (d) {
       var s = scoresOf(g.keys, d.scores);
-      var vals = parts.map(function (p) { return sum(p.of.map(function (k) { return s[k]; })); });
+      var vals = valsOf(s, parts);
+      var cols = valsOf(s, columns);
       var total = sum(vals);
-      var tenths = largestRemainder(vals, 1000);
+      var tenths = largestRemainder(cols, 1000);
       return {
         date: String(d.date),
-        label: dayLabel(d.date, !!d.partial, i === list.length - 1),
+        label: dayLabel(d.date, !!d.partial, today),
         total: total,
         hoursText: hoursText(total),
         fracs: vals.map(function (v) { return total > 0 ? v / total : 0; }),
-        pcts: vals.map(function (v, k) { return total > 0 ? (tenths[k] / 10).toFixed(1) : '—'; }),
+        pcts: cols.map(function (v, k) { return total > 0 ? (tenths[k] / 10).toFixed(1) : '—'; }),
       };
     });
   }
 
-  // Pure: the section from a relay-airtime-share answer.
-  function model(d) {
+  // Pure: the section from a relay-airtime-share answer. now (ms, default
+  // Date.now()) tells which day is today.
+  function model(d, now) {
     d = d || {};
     var g = d.groups;
     var t = totalsOf(g);
@@ -166,17 +209,26 @@
     if (!num(d.total_score)) return { state: 'norelay' };
     var f = g.fetch || {}, a = g.adverts || {};
     var advertsPerDay = num(a.perDay) || 2;
-    var top = [t.fetch_often + t.fetch, t.adverts_beyond + t.adverts, t.readable, t.unknown, t.paths + t.other];
+    var top = [t.fetch_often + t.fetch, t.adverts_beyond + t.adverts, t.readable, t.unknown, t.wardriving + t.paths + t.other];
     var pct = largestRemainder(top, 100);
-    var short = num(g.spanDays) < 1;
+    var coveredHours = num(g.coveredHours);
+    var short = coveredHours < SHORT_HOURS;
     var parts = partsOf(advertsPerDay);
+    var today = new Date(now == null ? Date.now() : now).toISOString().slice(0, 10);
     var notes = {};
     if (g.state === 'counting') notes.counting = 'Still counting after a restart: the oldest days are not all read yet, so their shares can change.';
-    if (short) notes.short = 'Pick a time window of 24 hours or more to see how often pairs ask, adverts beyond ' + words(advertsPerDay) + ' a day, and the days.';
+    var shortWhat = 'how often pairs ask, adverts beyond ' + words(advertsPerDay) + ' a day, and the days';
+    if (short) {
+      notes.short = g.shortWindow
+        ? 'This time window is shorter than a day. Pick 24 hours or more to see ' + shortWhat + '.'
+        : 'The server holds less than a day of packets in this time window so far, so ' + shortWhat + ' are not shown yet.';
+    }
+    var leftOut = num(g.daysLeftOut);
+    if (!short && leftOut > 0) notes.leftOut = count(leftOut) + (leftOut === 1 ? ' older day' : ' older days') + ' with packets ' + (leftOut === 1 ? 'is' : 'are') + ' left out; only the newest days are shown.';
     var tiles = [
       { key: 'fetch', label: 'Fetching data and logging in', desc: 'requests to nodes for status, telemetry and the like, their answers, and logins' },
       { key: 'adverts', label: 'Adverts that spread', desc: 'nodes announcing themselves across the mesh' },
-      { key: 'readable', label: 'Written in readable channels', desc: 'messages in channels the server can read; bot answers are still in this figure' },
+      { key: 'readable', label: 'Written in readable channels', desc: 'messages in channels the server can read; bot answers are still in this figure, #wardriving is counted on its own' },
     ].map(function (tile, i) {
       tile.pct = pct[i];
       tile.text = pctText(pct[i], top[i]);
@@ -187,12 +239,15 @@
       short: short,
       notes: notes,
       tiles: tiles,
-      unknown: { pct: pct[3], text: pctText(pct[3], top[3]) + ' is private messages and channels the server cannot read. People and programs both send them.' },
+      unknown: { pct: pct[3], text: pctText(pct[3], top[3]) + ' is private messages, group data and channels the server cannot read. People and programs both send them.' },
       restPct: pct[4],
-      pairs: short ? null : pairsModel(f, t, pct[0]),
+      wardriving: wardrivingModel(t, sum(KEYS.map(function (k) { return t[k]; }))),
+      pairs: short ? null : pairsModel(f, t, pct[0], coveredHours),
       adverts: short ? null : advertsModel(a, t, pct[1]),
       parts: parts,
-      days: short ? [] : daysModel(g, parts),
+      columns: columnsOf(parts),
+      days: short ? [] : daysModel(g, parts, columnsOf(parts), today),
+      coveredHours: coveredHours,
       askPerDay: num(f.perDay) || 48,
       advertsPerDay: advertsPerDay,
     };
@@ -202,7 +257,7 @@
   function drawDays(body, m, ui) {
     var h = ui.h;
     var box = h('div', 'air-g-days');
-    box.appendChild(h('h5', 'air-an-h5', 'Share ' + OF_AIRTIME + ' per day'));
+    box.appendChild(h('h5', 'air-an-h5', 'Share ' + ofAirtime() + ' per day'));
     var chart = h('div', 'air-g-chart');
     chart.setAttribute('aria-hidden', 'true');
     m.days.forEach(function (d) {
@@ -222,10 +277,11 @@
       chart.appendChild(row);
     });
     box.appendChild(chart);
-    var legend = h('p', 'air-an-legend air-g-legend');
+    if (m.notes.leftOut) box.appendChild(h('p', 'air-an-note air-g-left-out', m.notes.leftOut));
+    var legend = h('p', 'air-g-legend');
     legend.setAttribute('aria-hidden', 'true');
     m.parts.forEach(function (p) {
-      var item = h('span', 'air-an-legend-item');
+      var item = h('span', 'air-g-legend-item');
       item.appendChild(h('span', 'air-g-key ' + p.cls));
       item.appendChild(document.createTextNode(p.label));
       legend.appendChild(item);
@@ -235,8 +291,8 @@
     // whatever its own, and would widen the page on a phone.
     var srBox = h('div', 'sr-only air-g-sr');
     var t = h('table');
-    t.appendChild(ui.caption('Share ' + OF_AIRTIME + ' per day and group, in percent'));
-    ui.headRow(t, [ui.th('Day'), ui.th('Airtime in all')].concat(m.parts.map(function (p) { return ui.th(p.label); })));
+    t.appendChild(ui.caption('Share ' + ofAirtime() + ' per day and group, in percent'));
+    ui.headRow(t, [ui.th('Day'), ui.th('Airtime in all')].concat(m.columns.map(function (p) { return ui.th(p.label); })));
     var tbody = h('tbody');
     m.days.forEach(function (d) {
       var tr = h('tr');
@@ -267,11 +323,12 @@
     det.appendChild(h('p', null, 'Each packet counts once, in one group, with the same airtime as in What uses the airtime below: its time on air times the repeaters identified in its paths. The groups add up to 100% of that total. For most packets the sender cannot be seen, so some figures are estimates and some cannot be told.'));
     var ul = h('ul', 'air-an-members');
     [
-      ['Fetching data and logging in', 'REQ, RESPONSE and ANON_REQ. What is asked is encrypted. A pair\'s answers and logins count with it. A pair asks often at ' + count(m.askPerDay) + ' requests a day or more over the time span; it is an estimate, as a pair is two first bytes of keys.'],
-      ['Adverts that spread', 'ADVERT sent by flood or seen both ways. A node\'s first ' + words(m.advertsPerDay) + ' in a UTC day are within ' + words(m.advertsPerDay) + ' a day.'],
-      ['Written in readable channels', 'GRP_TXT the server decrypted, except #wardriving. Bot answers are still in it.'],
+      ['Fetching data and logging in', 'REQ, RESPONSE and ANON_REQ. What is asked is encrypted. A pair\'s answers and logins count with it. A pair asks often at ' + count(m.askPerDay) + ' requests a day or more on average over the days with data: the hours of the time window that hold at least one packet, divided by 24. It is an estimate, as a pair is two first bytes of keys.'],
+      ['Adverts that spread', 'ADVERT sent by flood or seen both ways. Up to ' + advertsText(m.advertsPerDay) + ' a node sends in a UTC day ' + (m.advertsPerDay === 1 ? 'is' : 'are') + ' within ' + words(m.advertsPerDay) + ' a day; the rest are beyond.'],
+      ['Written in readable channels', 'GRP_TXT the server decrypted, except #wardriving, which is counted on its own. Bot answers are still in it.'],
+      ['Wardriving', 'GRP_TXT in #wardriving, the channel the Wardriving tab counts. Other packets a wardriving app sends in other ways cannot be told apart. In the graph it is in Paths, wardriving and the rest.'],
       ['Cannot be told', 'TXT_MSG, GRP_DATA, and GRP_TXT it could not decrypt.'],
-      ['Paths and the rest', 'PATH, which follows requests or messages and cannot be told apart, and wardriving, zero-hop adverts, acknowledgements, traces and control packets.'],
+      ['Paths and the rest', 'PATH, which follows requests or messages and cannot be told apart, and zero-hop adverts, acknowledgements, traces and control packets.'],
       ['Hidden nodes', 'Hidden nodes are in no count of pairs or nodes; their airtime is counted.'],
       ['Missed', 'packets no observer heard, and repeaters not identified in a path.'],
     ].forEach(function (x) {
@@ -285,12 +342,13 @@
   }
 
   // draw fills body from a relay-airtime-share answer. opts: span (the
-  // time span sentence), requestsLink (the Requests tab exists) and ui (the
-  // tab's DOM helpers: h, caption, th, headRow). Returns false when the
-  // answer has no groups (switched off on the server): nothing is drawn.
+  // time span sentence), requestsLink (the Requests tab exists), ui (the
+  // tab's DOM helpers: h, caption, th, headRow) and now (ms, for tests).
+  // Returns false when the answer has no groups (switched off on the
+  // server): nothing is drawn.
   function draw(body, d, opts) {
     var ui = opts.ui, h = ui.h;
-    var m = model(d);
+    var m = model(d, opts.now);
     if (m.state === 'off') return false;
     body.appendChild(h('p', 'air-an-span', (opts.span || '') + ' Days are UTC days. The Region, Area and Danish area filters do not apply to this part.'));
     if (m.state === 'empty') { body.appendChild(h('p', 'air-an-empty', 'No packets in this time window.')); return true; }
@@ -306,7 +364,7 @@
       tile.dataset.group = t.key;
       tile.appendChild(h('span', 'air-g-tile-label', t.label));
       tile.appendChild(h('span', 'air-g-tile-value', t.text));
-      tile.appendChild(h('span', 'air-g-tile-of', ' ' + OF_AIRTIME));
+      tile.appendChild(h('span', 'air-g-tile-of', ' ' + ofAirtime()));
       tile.appendChild(h('p', 'air-g-tile-desc', t.desc));
       tiles.appendChild(tile);
     });
@@ -326,6 +384,14 @@
       body.appendChild(pairs);
       body.appendChild(block(ui, 'air-g-adverts-text', m.adverts.heading, m.adverts.text));
     }
+    var wd = block(ui, 'air-g-wardriving', 'Wardriving', m.wardriving.text);
+    var wp = wd.lastChild;
+    wp.appendChild(document.createTextNode(' See the '));
+    var wl = h('a', null, 'Wardriving tab');
+    wl.href = '#/analytics?tab=wardriving';
+    wp.appendChild(wl);
+    wp.appendChild(document.createTextNode('.'));
+    body.appendChild(wd);
     body.appendChild(block(ui, 'air-g-unknown-text', 'Cannot be told', m.unknown.text));
     if (m.days.length) drawDays(body, m, ui);
     var advice = h('div', 'air-g-advice');
@@ -341,7 +407,7 @@
 
   root.AnalyticsAirtimeGroups = {
     KEYS: KEYS,
-    largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel,
+    largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, daysWithData: daysWithData,
     model: model, draw: draw,
   };
 })(typeof window !== 'undefined' ? window : this);
