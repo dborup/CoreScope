@@ -369,13 +369,14 @@ function near(a, b, tol) { return Math.abs(a - b) <= (tol || 2); }
       await t.ctx.close();
     });
 
-    await step('Moments started before the DragManager exists still join this mount\'s manager', async () => {
+    await step('Moments started with the config already loaded join this mount\'s manager', async () => {
       // With the config loaded, MeshConfigReady is cleared, so initMoments()
-      // skips its await and startMoments() runs inside init(), before its
-      // DragManager block. A wrapped DragManager records, as it is made,
-      // whether Moments are up and the manager it replaces (none, or the
-      // last mount's). No served source is changed: CI serves live.js
-      // instrumented.
+      // skips its await and startMoments() runs inside init(). Since #1903,
+      // init() makes its DragManager before it awaits the nodes and starts
+      // Moments after, so the manager is always made first. A wrapped
+      // DragManager records, as it is made, whether Moments are up and the
+      // manager it replaces (none, or the last mount's). No served source is
+      // changed: CI serves live.js instrumented.
       const o = await open(browser);
       await o.page.goto(BASE + '/?r=' + Date.now() + '#/packets', { waitUntil: 'domcontentloaded' });
       await o.page.waitForFunction(() => window.MC_MOMENTS_CFG && window.DragManager && window._liveMoments, null, { timeout: 20000 });
@@ -400,7 +401,7 @@ function near(a, b, tol) { return Math.abs(a - b) <= (tol || 2); }
             ids: m._panels.map((p) => p.id).sort().join(','), connected: m._panels.every((p) => p.isConnected),
             prev: last && last.prev ? last.prev._panels.length : 0 };
         });
-        assert(r.made === mount && r.before, 'mount ' + mount + ': Moments started before this mount\'s manager: ' + JSON.stringify(r));
+        assert(r.made === mount && !r.before, 'mount ' + mount + ': this mount\'s manager made before Moments start (#1903): ' + JSON.stringify(r));
         assert(r.ids === 'liveFeed,liveLegend,liveMoments,liveNodeDetail' && r.connected && r.prev <= 3, 'mount ' + mount + ': ' + JSON.stringify(r));
         const s0 = await state(o.page);
         const c = await centre(o.page, '.live-moments-bar .live-moments-count');
