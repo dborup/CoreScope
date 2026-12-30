@@ -343,7 +343,7 @@
                 <button type="button" class="btn active" data-colour="importance" aria-pressed="true">Importance</button>
                 <button type="button" class="btn" data-colour="often" aria-pressed="false">How often</button>
               </div>
-              <ul id="mcTopRoutesLegend" class="mc-imp-legend" aria-label="How often the two ends were heard together" hidden>${topRoutesLegendHtml()}</ul>
+              <ul id="mcTopRoutesLegend" class="mc-imp-legend" aria-label="How often and how recently heard" title="How often and how recently heard" hidden>${topRoutesLegendHtml()}</ul>
               <div id="mcTopRoutesHint" style="display:none;font-size:11px;color:var(--text-muted);margin-top:4px">No links to show in this map view — endpoints may lack GPS, or the chosen axis has no scores yet.</div>
             </div>
           </fieldset>
@@ -721,7 +721,7 @@
         cb.checked = true;
         if (opts) opts.style.display = '';
         loadTopRoutes();
-      }
+      } else if (linkColour !== null) syncTopRoutesHash(); // a bad links= leaves the address
       syncTopRoutesColourControls();
       document.querySelectorAll('#mcTopRoutesColour .btn').forEach(btn => {
         btn.addEventListener('click', () => setTopRoutesColour(btn.dataset.colour));

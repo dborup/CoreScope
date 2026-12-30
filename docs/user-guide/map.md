@@ -222,6 +222,7 @@ The address of the Map page can carry the view and the layers, so a link opens t
 - `#/map?profile=<A>,<B>`: a terrain profile (see [Terrain profile](terrain-profile.md#links)).
 - `#/map?kommune=0751`, and likewise `landsdel=`, `dkregion=` or `postnr=`: filters the map to that Danish area and fits the view to it (see the [Area Filter](area-filter.md#links-and-saved-choice) guide).
 - Layers: `masts=0` turns antenna sites off and `mastsInt=1` turns the interference rings on. `terrain=terrain` or `terrain=surface` picks a hillshade. `contours=1`, `elevation=1` and `heritage=1` turn on contour lines, elevation colours and ancient monuments.
+- `#/map?links=importance` or `links=often`: turns Important Links on, coloured by Importance or by How often (see [Important Links](#important-links)). Any other value leaves the links off and is dropped from the address.
 
 Without a view in the link, the map opens where you left it last time, or at the site's default view. A link that names a Danish area is the exception: it fits the map to the area, even over the view you left. When the link also carries a view of its own (`lat`, `lon` and `zoom`, a node, a packet's route or a profile), that view wins and the area's outline is drawn without moving the map.
 

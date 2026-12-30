@@ -57,6 +57,20 @@ test('the three bands have three different colours in each mode', () => {
   }
 });
 
+test('the sometimes orange is #ea580c in dark mode too (3.56:1 on the white edge)', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
+  const all = css.match(/--imp-link-sometimes:\s*#[0-9a-fA-F]{6}/g) || [];
+  assert.strictEqual(all.length, 3, 'light, dark @media and dark block');
+  all.forEach((d) => assert.ok(/#ea580c$/i.test(d), d));
+});
+
+test('the legend says what the score is built from: how often and how recently', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public/map.js'), 'utf8');
+  const tag = /<ul id="mcTopRoutesLegend"[^>]*>/.exec(src)[0];
+  assert.ok(/aria-label="How often and how recently heard"/.test(tag), tag);
+  assert.ok(/title="How often and how recently heard"/.test(tag), tag);
+});
+
 test('each line class strokes with its token and no literal colour', () => {
   ['edge'].concat(BANDS).forEach((b) => {
     const body = rule('mc-imp-link-' + b);

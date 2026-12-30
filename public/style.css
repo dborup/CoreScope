@@ -452,6 +452,8 @@
      rarely, and the white edge under each line so it stands out on every
      base map. Read through the mc-imp-link-* classes. */
   --imp-link-often: #1d4ed8;
+  /* Same orange in both modes: 3.56:1 against the white edge (WCAG 1.4.11
+     asks 3:1); the lighter #f97316 was 2.80:1. */
   --imp-link-sometimes: #ea580c;
   --imp-link-rarely: #dc2626;
   --imp-link-edge: #ffffff;
@@ -690,7 +692,7 @@
     --geo-show-color: #e879f9;
     /* #1886: Important Links How often on dark tiles. */
     --imp-link-often: #3b82f6;
-    --imp-link-sometimes: #f97316;
+    --imp-link-sometimes: #ea580c;
     --imp-link-rarely: #ef4444;
     --imp-link-edge: #ffffff;
     /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
@@ -834,7 +836,7 @@
   --geo-show-color: #e879f9;
   /* #1886: Important Links How often on dark tiles (mirror of the @media block). */
   --imp-link-often: #3b82f6;
-  --imp-link-sometimes: #f97316;
+  --imp-link-sometimes: #ea580c;
   --imp-link-rarely: #ef4444;
   --imp-link-edge: #ffffff;
   /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
