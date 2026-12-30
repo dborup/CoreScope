@@ -1342,11 +1342,6 @@
     return el;
   }
 
-  /**
-   * #1780: fills the [data-node-badges] slot under root with the node's
-   * repeater badges (NodeBadges: one shared answer, started at route
-   * entry). The slot stays hidden without any; only repeaters have them.
-   */
   /** #1954: did the reader have the badge fold open in root? Read just
    *  before a redraw replaces root. A fold still waiting for its answer
    *  (a redraw before the badges came) carries the mark instead. */
@@ -1354,6 +1349,11 @@
     return !!(root && root.querySelector('.node-badges-fold[open], [data-reopen-badges][hidden]'));
   }
 
+  /**
+   * #1780: fills the [data-node-badges] slot under root with the node's
+   * repeater badges (NodeBadges: one shared answer, started at route
+   * entry). The slot stays hidden without any; only repeaters have them.
+   */
   function fillRepeaterBadges(root, n, inPane, badgesOpen) {
     const slot = root && root.querySelector('[data-node-badges]');
     if (!slot || !window.NodeBadges || !n || String(n.role || '').toLowerCase() !== 'repeater') return;
