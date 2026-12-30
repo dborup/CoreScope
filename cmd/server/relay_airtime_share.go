@@ -494,17 +494,19 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 	// All data holds every packet: no first_seen to parse (#1975 F12).
 	allData := window.IsZero()
 
-	for _, tx := range s.packets {
+	for i, tx := range s.packets {
+		if w.groups != nil && i%agTouchAhead == 0 {
+			// Start reading the bytes add will read of this packet and the
+			// next ones, all at once: the reads overlap one another and
+			// the lookups below instead of stalling add one by one (#1975
+			// F12; #1992 review F1).
+			w.groups.touchAhead(s.packets[i:min(i+agTouchAhead, len(s.packets))])
+		}
 		if tx == nil || tx.PayloadType == nil {
 			continue
 		}
 		if !allData && !window.Includes(tx.FirstSeen) {
 			continue
-		}
-		if w.groups != nil {
-			// Start reading its bytes now: the read runs under the lookups
-			// below instead of stalling add later (#1975 F12).
-			w.groups.touch(tx)
 		}
 		// Dedup per-hash: each distinct packet counted once. ACKs in the
 		// test fixture have unique hashes so this only collapses true
