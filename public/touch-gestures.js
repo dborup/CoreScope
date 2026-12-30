@@ -1,7 +1,9 @@
 /* public/touch-gestures.js — Gesture system for #1062.
  *
  * Three gestures for narrow viewports (≤768px):
- *   1. Swipe-LEFT on a packets/nodes/observers row → reveal row-action overlay.
+ *   1. Swipe-LEFT on a packets row → reveal row-action overlay (Trace, Filter,
+ *      Copy hash: packet actions; #1889: node and observer rows carry
+ *      data-key / data-observer-id, which findRow() does not take).
  *   2. Horizontal swipe on the bottom-nav strip → advance tabs in TAB order.
  *   3. Swipe-DOWN on a slide-over panel → close it.
  *
@@ -63,14 +65,22 @@
     return window.innerWidth <= NARROW_BP;
   }
 
+  // #1889: the gestures (row swipe, tab swipe, slide-over) work at NARROW_BP
+  // and below only. The one rule for it: the pointer handler asks it, and the
+  // row-swipe tip (gesture-hints.js) asks it, so the tip is never shown where
+  // the swipe does nothing.
+  function canSwipeRows() {
+    return isNarrow();
+  }
+
   function inLeaflet(target) {
     return !!(target && target.closest && target.closest('.leaflet-container'));
   }
 
   function findRow(target) {
     if (!target || !target.closest) return null;
-    // Packets/nodes/observers tables — generic: any tr inside a tbody whose
-    // table is inside one of the relevant pages.
+    // #1889: the rows packets.js builds (data-hash / data-id). Node rows
+    // (data-key) and observer rows (data-observer-id) do not match.
     var tr = target.closest('tr[data-hash], tr[data-id]');
     if (!tr) return null;
     var tbody = tr.closest('tbody');
@@ -208,7 +218,7 @@
     if (pointerActive) return;
     var t = e.target;
     if (inLeaflet(t)) return;
-    if (!isNarrow()) return;
+    if (!canSwipeRows()) return;
 
     var row = findRow(t);
     var nav = findBottomNav(t);
@@ -457,6 +467,7 @@
   window.TouchGestures = {
     dismissRowAction: dismissRowAction,
     canSwipeTabs: canSwipeTabs,
+    canSwipeRows: canSwipeRows,
     _navigateRelative: navigateRelative,
   };
 })();

@@ -680,6 +680,10 @@
     _container = container;
     if (opts && opts.dropdown) container._forceDropdown = true;
     await fetchRegions();
+    // #1903 review F2: the host left (release()) or another page's init()
+    // took over while the regions loaded. Rendering now would wire window
+    // and document listeners on a detached container that nothing releases.
+    if (_container !== container) return;
     render(container);
   }
 

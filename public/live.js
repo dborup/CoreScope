@@ -2646,6 +2646,11 @@
   // Async initialization and search callbacks belong to one Live mount.
   // Invalidate them on exit, including when the user immediately returns.
   let liveGeneration = 0;
+  // #1903: the newest loadNodes() call; an older one that answers later
+  // (a filter changed while it loaded) draws nothing.
+  let loadNodesSeq = 0;
+  // #1903 review F1: that newest call's promise, for newestNodesLoaded().
+  let newestNodesLoad = null;
   // #881 M2 — the moments controller (live-moments.js), null while the
   // server has moments off or the viewer is on another page.
   let moments = null;
@@ -3389,60 +3394,13 @@
     });
     initLiveDagi(generation);
     wireAreaRule();
-    await loadNodes();
-    if (generation !== liveGeneration) return;
-    // loadNodes waited for the DAGI check and synced the member sets, so
-    // they are keyed on the checked code before the first packet arrives.
-    renderLiveScopeNotice();
-    // A WS (re)open is when the server is back: retry a failed set (F1).
-    window.addEventListener('corescope:ws-open', onLiveMemberWsOpen);
-    applyLiveControlEffects();
-    connectWS();
-    initMoments(generation);
-    initKiosk(generation);
-    initSeasonal(generation);
+    // #1903: the node list loads while the controls are bound and their
+    // saved state applied, so they work from the first paint. It starts
+    // here as before (after the DAGI check is armed); the socket, the
+    // replay and the effects that need the nodes still wait for it below.
+    loadNodes();
     initResizeHandler();
-    initVCRHeightTracker();
     initLegendScrollRail();
-    startRateCounter();
-
-    // Check for packet replay from packets page (single or array of observations)
-    const replayData = sessionStorage.getItem('replay-packet');
-    if (replayData) {
-      sessionStorage.removeItem('replay-packet');
-      try {
-        const parsed = JSON.parse(replayData);
-        const packets = Array.isArray(parsed) ? parsed : [parsed];
-        // #1599 — mute live WS traffic but keep VCR in LIVE so the canvas
-        // engine keeps advancing animation progress. Using vcrPause() here
-        // set VCR.mode='PAUSED' which froze anim.progress in
-        // renderAnimations(), turning the replay into a blank, motionless map.
-        suppressLive = true;
-        liveLater(() => renderPacketTree(packets, true), 1500);
-        // Clear the suppression after the replay window has elapsed (the
-        // longest animation duration plus a margin) so live traffic resumes.
-        liveLater(() => { suppressLive = false; }, 12000);
-      } catch { }
-    } else {
-      // replayRecent(); // disabled — live page starts empty, fills from WS
-    }
-
-    map.on('zoomend', rescaleMarkers);
-
-    // Observer roster, fetched once per Live visit: observer_id → IATA for
-    // the region filter (#1045), and positions + clock_naive for a follow
-    // (#880). /api/observers returns `{observers:[...], server_time:"..."}`
-    // (cmd/server/types.go ObserverListResponse) — NOT a top-level array.
-    // Bug #1136: previously parsed as array → map empty → region filter
-    // dropped every packet.
-    _observerRosterPromise = fetch('/api/observers').then(function(r) { return r.json(); }).then(function(data) {
-      if (generation !== liveGeneration) return;
-      setObserverIataMap(buildObserverIataMap(data));
-      if (window.LiveFollow) observerRoster = window.LiveFollow.buildObserverRoster(data);
-    }).catch(function() { /* leave maps empty; filter will hide all when active */ });
-    // #880 — deep link #/live?follow=<hash>; its fetch waits for the roster.
-    // #883: ignored in kiosk, where the tour owns the camera.
-    if (!kioskOn) startFollowFromHash();
 
     // Region filter (#1045): dropdown of observer IATA regions
     (function initLiveRegionFilter() {
@@ -3636,6 +3594,7 @@
     (async function () {
       try {
         const gf = await api('/config/geo-filter', { ttl: 3600 });
+        if (generation !== liveGeneration) return; // left while it loaded (#1903)
         if (!gf || !gf.polygon || gf.polygon.length < 3) return;
         const geoColor = cssVar('--geo-filter-color') || '#3b82f6';
         const latlngs = gf.polygon.map(function (p) { return [p[0], p[1]]; });
@@ -3714,7 +3673,7 @@
         areaOutlinePending = !!key;
         if (!key) { refreshLiveBoundary(false); return; }
         var areas = await fetchAreaPolygons();
-        if (!map) return;
+        if (!map || generation !== liveGeneration) return; // #1903
         areaOutlinePending = false;
         if (_controlsRefit) _controlsRefit(); // the pick's rows are in (#1092 review N2)
         var entry = areas.find(function (a) { return a.key === key; });
@@ -4041,8 +4000,6 @@
         dragMgr.register(document.getElementById(dragPanels[di]));
       }
       dragMgr.restorePositions();
-      // #958: a Moments window that came up first joins it now.
-      joinMomentsPanel();
 
       // Responsive gate: disable drag below medium breakpoint or on touch
       var dragMql = window.matchMedia(DRAG_MQ);
@@ -4134,38 +4091,6 @@
     document.addEventListener('mousemove', _onFeedResizeMove);
     document.addEventListener('mouseup', _onFeedResizeUp);
     _feedResizeHandlers = { mousemove: _onFeedResizeMove, mouseup: _onFeedResizeUp };
-
-    // Save/restore map view. #1709: URL hash lat/lon/zoom overrides
-    // localStorage. Validated via shared parseViewportHash helper.
-    const urlVp = (typeof parseViewportHash === 'function')
-      ? parseViewportHash(location.hash) : null;
-    if (urlVp) {
-      map.setView([urlVp.lat, urlVp.lon], urlVp.zoom);
-    } else if (!kioskOn && !outlineFitted) {
-      // #883: kiosk starts from the hash or the map defaults, never from the
-      // viewer's own saved view; nor does a map the link's outline has
-      // already fitted (#740). An outline that fits later moves it anyway.
-      const savedView = localStorage.getItem('live-map-view');
-      if (savedView) {
-        // #1160: no animation. A saved view less than a screen from the
-        // default centre at the same zoom was restored as a 250 ms pan; the
-        // mount's first refit landed inside it, and the pan's moveend (not
-        // a refit, so saved) stored a centre 26 px off on every visit.
-        try { const v = JSON.parse(savedView); map.setView([v.lat, v.lng], v.zoom, { animate: false }); } catch {}
-      }
-    }
-    map.on('moveend', () => {
-      // Leaflet's remove() leaves invalidateSize's debounced moveend timer
-      // armed, so this can run after destroy() has nulled the map.
-      if (!map) return;
-      // #883: the tour moves the map every step; the viewer's saved view
-      // stays as it was before kiosk.
-      if (kioskOn) return;
-      // #1160: a container resize moved the centre, not the viewer.
-      if (_fittingMap) return;
-      const c = map.getCenter();
-      localStorage.setItem('live-map-view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
-    });
 
     // === VCR event listeners ===
     document.getElementById('vcrPauseBtn').addEventListener('click', vcrTogglePause);
@@ -4377,31 +4302,6 @@
       scrubRelease();
     });
 
-    // Fetch historical timestamps for timeline, then start refresh
-    fetchTimelineTimestamps().then(() => updateTimeline());
-    _timelineRefreshInterval = setInterval(() => {
-      VCR.timelineFetchedScope = 0; // force refetch
-      fetchTimelineTimestamps().then(() => updateTimeline());
-    }, 30000);
-
-    // Live clock tick — update LCD every second when in LIVE mode
-    _lcdClockInterval = setInterval(() => {
-      if (VCR.mode === 'LIVE') updateVCRClock(Date.now());
-    }, 1000);
-
-    // Prune stale nodes every 60 seconds
-    // One shared 60 s tick: nodes also age out of the "Last heard" filter
-    // here (#660), with no timer of its own.
-    _pruneInterval = setInterval(() => { pruneStaleNodes(); applyHeardFilter(); renderScopeLegend(); }, 60000);
-    if (!_scopeThemeListening) { window.addEventListener('theme-changed', onScopeThemeChanged); _scopeThemeListening = true; }
-
-    // Refresh relative timestamps in feed every 10 seconds (#701)
-    _feedTimestampInterval = setInterval(function() {
-      document.querySelectorAll('.feed-time[data-ts]').forEach(function(el) {
-        el.innerHTML = formatLiveTimestampHtml(Number(el.dataset.ts));
-      });
-    }, 10000);
-
     // Auto-hide nav with pin toggle (#62)
     const topNav = document.querySelector('.top-nav');
     if (topNav) { topNav.style.position = 'fixed'; topNav.style.width = '100%'; topNav.style.zIndex = '1100'; }
@@ -4457,6 +4357,120 @@
       livePage.addEventListener('click', showNav);
     }
     showNav();
+
+    // #1903: below here, as before, only after the nodes: the socket, the
+    // replay, the observer roster, the saved map view and the timeline fetch.
+    await newestNodesLoaded(generation);
+    if (generation !== liveGeneration) return;
+    // loadNodes waited for the DAGI check and synced the member sets, so
+    // they are keyed on the checked code before the first packet arrives.
+    renderLiveScopeNotice();
+    // A WS (re)open is when the server is back: retry a failed set (F1).
+    window.addEventListener('corescope:ws-open', onLiveMemberWsOpen);
+    applyLiveControlEffects();
+    connectWS();
+    initMoments(generation);
+    initKiosk(generation);
+    initSeasonal(generation);
+    // As before, after the nodes: until then the map credit sits where CSS
+    // alone puts it (test-883-kiosk checks that layout during the wait).
+    initVCRHeightTracker();
+    startRateCounter();
+
+    // Check for packet replay from packets page (single or array of observations)
+    const replayData = sessionStorage.getItem('replay-packet');
+    if (replayData) {
+      sessionStorage.removeItem('replay-packet');
+      try {
+        const parsed = JSON.parse(replayData);
+        const packets = Array.isArray(parsed) ? parsed : [parsed];
+        // #1599 — mute live WS traffic but keep VCR in LIVE so the canvas
+        // engine keeps advancing animation progress. Using vcrPause() here
+        // set VCR.mode='PAUSED' which froze anim.progress in
+        // renderAnimations(), turning the replay into a blank, motionless map.
+        suppressLive = true;
+        liveLater(() => renderPacketTree(packets, true), 1500);
+        // Clear the suppression after the replay window has elapsed (the
+        // longest animation duration plus a margin) so live traffic resumes.
+        liveLater(() => { suppressLive = false; }, 12000);
+      } catch { }
+    } else {
+      // replayRecent(); // disabled — live page starts empty, fills from WS
+    }
+
+    map.on('zoomend', rescaleMarkers);
+
+    // Observer roster, fetched once per Live visit: observer_id → IATA for
+    // the region filter (#1045), and positions + clock_naive for a follow
+    // (#880). /api/observers returns `{observers:[...], server_time:"..."}`
+    // (cmd/server/types.go ObserverListResponse) — NOT a top-level array.
+    // Bug #1136: previously parsed as array → map empty → region filter
+    // dropped every packet.
+    _observerRosterPromise = fetch('/api/observers').then(function(r) { return r.json(); }).then(function(data) {
+      if (generation !== liveGeneration) return;
+      setObserverIataMap(buildObserverIataMap(data));
+      if (window.LiveFollow) observerRoster = window.LiveFollow.buildObserverRoster(data);
+    }).catch(function() { /* leave maps empty; filter will hide all when active */ });
+    // #880 — deep link #/live?follow=<hash>; its fetch waits for the roster.
+    // #883: ignored in kiosk, where the tour owns the camera.
+    if (!kioskOn) startFollowFromHash();
+
+    // Save/restore map view. #1709: URL hash lat/lon/zoom overrides
+    // localStorage. Validated via shared parseViewportHash helper.
+    const urlVp = (typeof parseViewportHash === 'function')
+      ? parseViewportHash(location.hash) : null;
+    if (urlVp) {
+      map.setView([urlVp.lat, urlVp.lon], urlVp.zoom);
+    } else if (!kioskOn && !outlineFitted) {
+      // #883: kiosk starts from the hash or the map defaults, never from the
+      // viewer's own saved view; nor does a map the link's outline has
+      // already fitted (#740). An outline that fits later moves it anyway.
+      const savedView = localStorage.getItem('live-map-view');
+      if (savedView) {
+        // #1160: no animation. A saved view less than a screen from the
+        // default centre at the same zoom was restored as a 250 ms pan; the
+        // mount's first refit landed inside it, and the pan's moveend (not
+        // a refit, so saved) stored a centre 26 px off on every visit.
+        try { const v = JSON.parse(savedView); map.setView([v.lat, v.lng], v.zoom, { animate: false }); } catch {}
+      }
+    }
+    map.on('moveend', () => {
+      // Leaflet's remove() leaves invalidateSize's debounced moveend timer
+      // armed, so this can run after destroy() has nulled the map.
+      if (!map) return;
+      // #883: the tour moves the map every step; the viewer's saved view
+      // stays as it was before kiosk.
+      if (kioskOn) return;
+      // #1160: a container resize moved the centre, not the viewer.
+      if (_fittingMap) return;
+      const c = map.getCenter();
+      localStorage.setItem('live-map-view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
+    });
+
+    // Fetch historical timestamps for timeline, then start refresh
+    fetchTimelineTimestamps().then(() => updateTimeline());
+    _timelineRefreshInterval = setInterval(() => {
+      VCR.timelineFetchedScope = 0; // force refetch
+      fetchTimelineTimestamps().then(() => updateTimeline());
+    }, 30000);
+
+    // Live clock tick — update LCD every second when in LIVE mode
+    _lcdClockInterval = setInterval(() => {
+      if (VCR.mode === 'LIVE') updateVCRClock(Date.now());
+    }, 1000);
+
+    // Prune stale nodes every 60 seconds
+    // One shared 60 s tick: nodes also age out of the "Last heard" filter
+    // here (#660), with no timer of its own.
+    _pruneInterval = setInterval(() => { pruneStaleNodes(); applyHeardFilter(); renderScopeLegend(); }, 60000);
+    if (!_scopeThemeListening) { window.addEventListener('theme-changed', onScopeThemeChanged); _scopeThemeListening = true; }
+
+    // Refresh relative timestamps in feed every 10 seconds (#701)
+    _feedTimestampInterval = setInterval(function() {
+      document.querySelectorAll('.feed-time[data-ts]').forEach(function(el) {
+        el.innerHTML = formatLiveTimestampHtml(Number(el.dataset.ts));
+      });
+    }, 10000);
   }
 
   function injectSVGFilters() {
@@ -4652,13 +4666,34 @@
     }
   }
 
-  async function loadNodes(beforeTs) {
+  // Every node (re)load goes through here, so newestNodesLoad is the newest.
+  function loadNodes(beforeTs) {
+    newestNodesLoad = loadNodesOnce(beforeTs);
+    return newestNodesLoad;
+  }
+
+  // #1903 review F1: ends when the newest node load has drawn its nodes or
+  // failed. A region, area or VCR change during the first load supersedes
+  // it, and the superseded one returns without drawing; init() must not go
+  // on (heat map, socket, replay, kiosk, follow) with no nodes, so it waits
+  // for the load that replaced it. Leaving the page ends the wait too.
+  async function newestNodesLoaded(generation) {
+    let p;
+    do {
+      p = newestNodesLoad;
+      await p;
+    } while (p !== newestNodesLoad && generation === liveGeneration);
+  }
+
+  async function loadNodesOnce(beforeTs) {
     const generation = liveGeneration;
+    const seq = ++loadNodesSeq;
+    const stale = () => generation !== liveGeneration || seq !== loadNodesSeq;
     try {
       // #1055 M2: a DAGI code is sent only once /api/config/dagi has checked it.
       if (window.DagiFilter) {
         await DagiFilter.ready();
-        if (generation !== liveGeneration) return;
+        if (stale()) return;
       }
       // #1055 M2 review F1: every node reload (init, a filter change, a VCR
       // resume) also retries a member set that failed; a loaded one is free.
@@ -4686,7 +4721,7 @@
       const { nodes: list } = await fetchAllNodes(`${beforeQs}${aqs}${dqs}${rqs}`, {
         safetyCap: window.LIVE_MAP_MAX_NODES || 10000,
       });
-      if (generation !== liveGeneration) return;
+      if (stale()) return;
       var now = Date.now();
       // Time-scoped reload (VCR scrub/replay): reconcile against the existing
       // markers instead of tearing the layer down. addNodeMarker() already
@@ -5041,9 +5076,7 @@
       item.setAttribute('role', 'button');
       if (group.hash) item.setAttribute('data-hash', group.hash);
       item.style.cursor = 'pointer';
-      // Rebuilt items had no hash stripe before #882; only the scope stripe is added here.
-      var _stripe1 = colorByScope ? feedStripeColor(pkt, group.hash) : null;
-      if (_stripe1) item.style.borderLeft = '4px solid ' + _stripe1;
+      styleFeedRow(item, pkt, group.hash); // as a new item (#1909)
       item.innerHTML = `
         <span class="feed-icon" style="color:${color}">${icon}</span>
         <span class="feed-type" style="color:${color}">${typeName}</span>
@@ -5810,9 +5843,9 @@
   }
 
   // #958: makes the Moments window a panel of this mount's DragManager.
-  // startMoments() (after MeshConfigReady) and init()'s DragManager block
-  // both call it, so the order does not matter: once both exist, the one
-  // that runs second registers the window, once.
+  // startMoments() calls it. init() makes the DragManager before it awaits
+  // the nodes and starts Moments only after them (#1903), so the manager
+  // (if any) is there by then; the window is registered once.
   function joinMomentsPanel() {
     if (!moments || momentsPanelRelease) return;
     momentsPanelRelease = attachMomentsPanel(document.getElementById(MOMENTS_PANEL), liveDragMgr, kioskOn);
@@ -7046,6 +7079,16 @@
     return window.ChannelColors.getRowStyle(typeName, ch);
   }
 
+  /** A feed row's left edge, the same in all three row builders (#1909):
+   *  the scope or hash stripe (mirrors the packets table's border-left),
+   *  then a picked channel colour on a GRP_TXT row (#271), which wins. */
+  function styleFeedRow(item, pkt, hash) {
+    var stripe = feedStripeColor(pkt, hash);
+    if (stripe) item.style.borderLeft = '4px solid ' + stripe;
+    var cs = _getChannelStyle(pkt);
+    if (cs) item.style.cssText += cs;
+  }
+
   /** Build a clickable 12×12 color dot for a channel feed item (#674). */
   function _feedColorDot(channel) {
     if (!channel || !window.ChannelColors) return '';
@@ -7073,12 +7116,7 @@
     item.setAttribute('tabindex', '0');
     item.setAttribute('role', 'button');
     item.style.cursor = 'pointer';
-    // Scope- or hash-color stripe for feed items (mirrors packets table border-left)
-    var _stripe = feedStripeColor(pkt, pkt.hash);
-    if (_stripe) item.style.borderLeft = '4px solid ' + _stripe;
-    // Channel color highlighting for GRP_TXT packets (#271)
-    var _cs = _getChannelStyle(pkt);
-    if (_cs) item.style.cssText += _cs;
+    styleFeedRow(item, pkt, pkt.hash);
     item.innerHTML = `
       <span class="feed-icon" style="color:${color}">${icon}</span>
       <span class="feed-type" style="color:${color}">${typeName}</span>
@@ -7253,12 +7291,7 @@
     item.setAttribute('role', 'button');
     if (hash) item.setAttribute('data-hash', hash);
     item.style.cursor = 'pointer';
-    // Scope- or hash-color stripe for feed items (mirrors packets table border-left)
-    var _stripe = feedStripeColor(pkt, hash);
-    if (_stripe) item.style.borderLeft = '4px solid ' + _stripe;
-    // Channel color highlighting for GRP_TXT packets (#271)
-    var _chanStyle = _getChannelStyle(pkt);
-    if (_chanStyle) item.style.cssText += _chanStyle;
+    styleFeedRow(item, pkt, hash);
     item.innerHTML = `
       <span class="feed-icon" style="color:${color}">${icon}</span>
       <span class="feed-type" style="color:${color}">${typeName}</span>

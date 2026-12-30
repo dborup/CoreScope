@@ -219,6 +219,7 @@ run test-1145-owner-photo.js
 run test-1127-owner-badge.js
 run test-1306-station-card.js
 run test-1306-owner-edit.js
+run test-issue-1914-saved-line-scroll.js
 run test-1306-completeness-meter.js
 run test-1306-claim-stepper.js
 run test-issue-1017-station-block.js
@@ -451,10 +452,13 @@ run test-issue-1326-home-newcomer.js
 run test-issue-1326-kommune-search.js
 run test-issue-1491-home-first-screen.js
 run test-issue-1499-hints-customizer.js
+run test-issue-1865-swipe-tip.js
+run test-issue-1889-row-swipe-tip.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
 run test-issue-1829-relay-airtime.js
+run test-issue-1916-partial-airtime-note.js
 run test-analytics-dagi-links.js
 run test-analytics-dagi-traffic.js
 run test-issue-1037-dagi-power.js
@@ -542,6 +546,7 @@ run test-analytics-distance-view-path.js
 run test-analytics-wardriving-tab.js
 run test-issue-1878-column-measure-holds-height.js
 run test-issue-1878-lists-survive-refresh.js
+run test-issue-1881-late-answer.js
 run test-anl1-tooltip-render.js
 run test-channel-color-picker.js
 run test-channel-decrypt-ecb.js

@@ -63,7 +63,7 @@ function load(panel) {
     createElement: el,
     querySelector: (s) => {
       if (s === '.cust-overlay') return overlay;
-      if (s === '[data-bottom-nav]' || s === '.nav-drawer, [data-nav-drawer]') return nav;
+      if (s === '[data-bottom-nav]') return nav;
       return null;
     },
     querySelectorAll: () => [],
@@ -77,7 +77,10 @@ function load(panel) {
     navigator: { maxTouchPoints: 5 },
     location: { hash: '#/packets' },
     localStorage: { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } },
-    innerWidth: 375, innerHeight: 560,
+    // A touch tablet: the edge tip shows only where nav-drawer.js opens the
+    // drawer, wider than 768 px (#1865).
+    innerWidth: 820, innerHeight: 1180,
+    __navDrawer: { edgeSwipeOpens: () => true },
     setTimeout: () => 0, clearTimeout: () => {},
     setInterval: (fn) => { intervals.push(fn); return intervals.length; }, clearInterval: () => {},
     addEventListener: () => {},

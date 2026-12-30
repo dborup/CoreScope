@@ -4143,7 +4143,7 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   "rules": { "linkMinPackets": 100, "minCutOff": 3, "kommuneMinActive": 3, "kommuneMinPassedOn": 50,
              "leadPercent": 10, "leadPasses": 2, "hubMinScore": 0.05, "hubLead": 1.5,
              "hubKeepScore": 0.04, "hubKeepLead": 1.3,
-             "firewall": { "maxHop": 4, "minOffered": 10, "minExpect": 10, "minNear": 30,
+             "firewall": { "maxHop": 4, "minOffered": 10, "minExpect": 10, "minExpectKeep": 8, "minNear": 30,
                            "minScopedFar": 5, "minScoped": 30, "days": 7 } },  // absent with nodeBadges.firewall.enabled false
   "nodes": [                                // repeaters with a badge, by pubkey
     { "pubkey": string,                     // lower case
@@ -4160,7 +4160,7 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
         { "kind": "depends", "area": {…}, "cutOff": 41 },    // area: the finest one whose cut list names it
         { "kind": "firewall", "area": {…},                   // area: its kommune
           "variant": "upToHop", "hop": 3,                    // or "noUnscoped" (no hop, no near)
-          "offered": 4906, "near": 1760, "scoped": 667, "hours": 168 }
+          "offered": 4906, "near": 1760, "scoped": 667, "hours": 168 } // hours: the window's hours the store holds
       ] }
   ]
 }
@@ -4187,27 +4187,51 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
 - `depends`: cuts at least `minCutOff` repeaters off the main network. None
   while the cuts are `pending`.
 - `firewall`: a repeater seen keeping far unscoped floods out, over the
-  last `rules.firewall.days` days of the store (`hours`: the hours held),
-  counted once an hour from flood paths with 2- or 3-byte hashes. A hop
-  names a repeater only when no other key holds its prefix (any node, an
-  observer, a hidden key, or an archived node seen in the last 30 days).
-  `offered` counts offers: unscoped floods a neighbour passed on (hidden
-  and blacklisted neighbours left out) in packets the repeater was not
-  seen with at all, in hours it was seen passing anything on.
+  last `rules.firewall.days` days of the store, counted once an hour from
+  flood paths with 2- or 3-byte hashes. `hours` is how many hours of that
+  window the store really holds (its coverage: retention, eviction, the
+  history loaded), counted in whole hours and never more than the window;
+  with fewer than 23 no repeater gets the badge (23, so a store with
+  24 hours of retention still gives badges right after a restart). A
+  server whose history load failed or is unknown counts from the load or
+  its first live packet, so it shows no Firewall badges until it has
+  heard for 23 hours. A hop names a repeater only when no other key
+  holds its prefix (any node, an observer, a hidden key, or an archived
+  node seen in the last 30 days). `offered` counts offers: unscoped floods
+  a neighbour passed on (hidden and blacklisted neighbours left out) in
+  packets the repeater was not seen with in any copy, scoped or not, when
+  the path still had room for it after that neighbour (64 bytes of
+  hashes, as the firmware allows), in hours it was seen passing anything
+  on. "Seen passing anything on" means in that clock hour or the one
+  before or after it, so the repeater was heard within about an hour
+  either side of the offer: one that was off for a shorter while, or a
+  link that fell out, is not told apart.
   `upToHop`: seen passing on unscoped floods only up to hop `hop` (at most
   `maxHop`), none of the `offered` (at least `minOffered`) from hop `hop`
-  on, `near` (at least `minNear`) unscoped floods passed on and `scoped`
-  (at least `minScopedFar`) scoped floods passed on from that far.
+  on, `near` unscoped floods passed on (at least `minNear`, or fewer when
+  it passed on at least `minScoped` scoped floods at any position) and `scoped` (at least
+  `minScopedFar`) scoped floods passed on from that far.
   `noUnscoped`: no unscoped flood seen passing on, though `offered` (at
   least `minOffered`), and `scoped` (at least `minScoped`) scoped floods
   passed on. Both: expect is at least `minExpect`. expect sums, over the
   neighbours that supplied the unscoped offers (an offer several passed on
-  is split evenly), each one's part times the share of its own scoped
-  floods from that far that the repeater was seen taking from it, out of
-  all of them: one it was seen with from another neighbour only counts as
-  not taken. A neighbour with fewer than
-  `minScopedFar` such floods adds nothing (expect is not in the answer). Placed repeaters only (its kommune is
-  the area). Observed behaviour, not settings.
+  is split evenly) and over the depths they gave them at, each one's part
+  at a depth times the share of its own scoped floods at that depth or
+  deeper that the repeater was seen taking from it, named right after it,
+  out of all of them. A general hop limit that stops both kinds alike so
+  never earns the badge. One the repeater was seen with after that
+  neighbour, from another one, counts as not taken; one where it stood
+  before the neighbour counts as neither; one that also has unscoped
+  copies is never counted as taken. Fewer than `minScopedFar` such floods
+  from that deep: that part adds nothing (expect is not in the answer).
+  A holder of the last pass with the same variant and hop keeps the badge
+  while expect is at least `minExpectKeep`; any other limit missed, a new
+  far flood, an ambiguous hop or hiding ends it at once, and after a
+  restart the first pass asks `minExpect`. A limit counts as reached
+  within 1e-9 (the rounding of split offers). The answer comes from the
+  last pass, so a neighbour hidden since then can still count for up to
+  an hour. Placed repeaters only (its kommune is the area). Observed
+  behaviour, not settings.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link
   `#/analytics?tab=dagi-areas&<param>=<code>`.
 

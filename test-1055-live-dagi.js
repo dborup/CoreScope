@@ -490,7 +490,7 @@ test('F1: the backoff doubles to its cap, one timer at a time; a sync in between
 });
 
 test('F1: loadNodes syncs the member sets after the DAGI check (a node reload retries a failed set)', () => {
-  const f = LIVE.slice(LIVE.indexOf('  async function loadNodes('), LIVE.indexOf('  async function loadNodes(') + 1500);
+  const f = LIVE.slice(LIVE.indexOf('  async function loadNodesOnce('), LIVE.indexOf('  async function loadNodesOnce(') + 1500);
   const ready = f.indexOf('await DagiFilter.ready()');
   const sync = f.indexOf('syncLiveMemberScopes()');
   const dqs = f.indexOf("const dqs = ");
@@ -706,12 +706,12 @@ test('N4: newestFeedGroups takes the newest `limit` kept groups and groups obser
 // ---------- the map's nodes ----------
 
 test('loadNodes: the Live map waits for DAGI and sends DagiFilter.queryString() beside the area', async () => {
-  const start = LIVE.indexOf('  async function loadNodes(');
+  const start = LIVE.indexOf('  function loadNodes('); // the wrapper, then loadNodesOnce (#1903)
   const end = LIVE.indexOf('  // #984 — the neighbor-graph (hop affinity) poller', start);
   const queries = [];
   let ready = 0;
   const ctx = {
-    liveGeneration: 1, console, Date,
+    liveGeneration: 1, loadNodesSeq: 0, console, Date,
     AreaFilter: { areaQueryString: () => '&area=AARHUS' },
     nodesLayer: { clearLayers() {} }, nodeMarkers: {}, nodeData: {},
     fetchAllNodes: (q) => { queries.push(q); return Promise.resolve({ nodes: [] }); },

@@ -135,13 +135,15 @@ type NodeBadgeRules struct {
 
 // NodeBadgeFirewallRules are firewallRules as the answer says them.
 type NodeBadgeFirewallRules struct {
-	MaxHop       int `json:"maxHop"`
-	MinOffered   int `json:"minOffered"`
-	MinExpect    int `json:"minExpect"`
-	MinNear      int `json:"minNear"`
-	MinScopedFar int `json:"minScopedFar"`
-	MinScoped    int `json:"minScoped"`
-	Days         int `json:"days"`
+	MaxHop     int `json:"maxHop"`
+	MinOffered int `json:"minOffered"`
+	MinExpect  int `json:"minExpect"`
+	// MinExpectKeep: a holder keeps the badge down to this expect (#1925).
+	MinExpectKeep int `json:"minExpectKeep"`
+	MinNear       int `json:"minNear"`
+	MinScopedFar  int `json:"minScopedFar"`
+	MinScoped     int `json:"minScoped"`
+	Days          int `json:"days"`
 }
 
 // NodeBadgeEntry is one repeater's badges, each kind at most once, in the
@@ -177,8 +179,10 @@ type NodeBadge struct {
 	Packets int             `json:"packets,omitempty"`
 	Also    []NodeBadgePair `json:"also,omitempty"`
 	// Hours is the traffic walk's window (the store window): links; absent
-	// when it is unlimited. firewall: the hours of observations its pass
-	// counted (at most nodeBadges.firewall.days).
+	// when it is unlimited. firewall: the whole hours of the pass's window
+	// the store held (its coverage, firewallCoveredHours), at most
+	// nodeBadges.firewall.days × 24 and at least firewallMinHours (23):
+	// with fewer the pass gives no badge (#1925).
 	Hours int `json:"hours,omitempty"`
 	// hub: the repeater's bridge score (3 decimals).
 	Score float64 `json:"score,omitempty"`
@@ -286,7 +290,7 @@ func buildNodeBadges(in nodeBadgeInput) NodeBadgesResponse {
 		all = append(all, busiestBadges(in)...)
 	}
 	if r := in.firewallRules; r != nil {
-		resp.Rules.Firewall = &NodeBadgeFirewallRules{MaxHop: r.MaxHop, MinOffered: r.MinOffered, MinExpect: r.MinExpect, MinNear: r.MinNear,
+		resp.Rules.Firewall = &NodeBadgeFirewallRules{MaxHop: r.MaxHop, MinOffered: r.MinOffered, MinExpect: r.MinExpect, MinExpectKeep: r.MinExpectKeep, MinNear: r.MinNear,
 			MinScopedFar: r.MinScopedFar, MinScoped: r.MinScoped, Days: r.Days}
 		if in.firewall != nil {
 			resp.FirewallAt = in.firewall.builtAt.UTC().Format(time.RFC3339)

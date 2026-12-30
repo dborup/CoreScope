@@ -39,7 +39,7 @@ const ODENSE = { layer: 'kommune', param: 'kommune', code: '0461', name: 'Odense
 const AARHUS = { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus' };
 const RULES = { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinPassedOn: 50, leadPercent: 10, leadPasses: 2,
   hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3 };
-const FW_RULES = { maxHop: 4, minOffered: 10, minExpect: 10, minNear: 30, minScopedFar: 5, minScoped: 30, days: 7 };
+const FW_RULES = { maxHop: 4, minOffered: 10, minExpect: 10, minExpectKeep: 8, minNear: 30, minScopedFar: 5, minScoped: 30, days: 7 };
 const UP_SENTENCE = 'Seen passing on unscoped floods only up to hop 3 in the last 7 days: 1,760 near ones, and none of 4,906 from further out that neighbours passed on near it. It still passed on 667 scoped floods from that far. This is observed behaviour, not its settings.';
 const NONE_SENTENCE = 'Seen passing on no unscoped flood in the last 7 days, though neighbours passed on 4,906 near it. It passed on 667 scoped floods. This is observed behaviour, not its settings.';
 
@@ -197,7 +197,7 @@ async function step(name, fn) {
           'Only up to hop 3');
         const rule = await page.$$eval('.badges-how dt', (d) => d.map((x) => [x.textContent, x.nextElementSibling.textContent]));
         const fw = rule.find((r) => r[0] === 'Firewall');
-        assert.ok(fw && /at most hop 4/.test(fw[1]) && /not a prize and not a fault/.test(fw[1]), JSON.stringify(rule));
+        assert.ok(fw && /no further than hop 4/.test(fw[1]) && /from as far out, at least 10 of those would be expected \(8 to keep it\)\./.test(fw[1]) && /not a prize and not a fault/.test(fw[1]), JSON.stringify(rule));
         assert.ok(await noSideways(page), 'no sideways scroll');
         await shot(page, 'firewall-badges-page-' + size.name);
         // The area filter, by the address the Areas tab links with.
