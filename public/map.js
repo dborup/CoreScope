@@ -42,6 +42,7 @@
   let topRoutesPopupLine = null;
   let topRoutesRedrawHeld = false;
   let topRoutesAccentCache = ''; // cached --accent, invalidated on theme-refresh
+  let topRoutesNChosen = false; // #1976: the reader set the slider (stored or moved); the start number then stays
   let topRoutesColour = 'importance'; // #1886 "Colour by": 'importance' | 'often'
   // Bumped on every loadTopRoutes() call, toggle-off, and destroy() — the
   // guard token an in-flight request's await-continuation compares itself
@@ -337,7 +338,8 @@
                 <option value="affinity">Affinity only</option>
               </select>
               <label for="mcTopRoutesN" style="font-size:11px;color:var(--text-muted)">Top <span id="mcTopRoutesNVal">50</span> links</label>
-              <input type="range" id="mcTopRoutesN" min="10" max="200" step="10" value="50" style="width:100%">
+              <input type="range" id="mcTopRoutesN" min="10" max="200" step="10" value="50" style="width:100%" aria-describedby="mcTopRoutesNHelp">
+              <div id="mcTopRoutesNHelp" style="font-size:11px;color:var(--text-muted)">Starts at 50, or 200 when coloured by how often; a number you set stays.</div>
               <div id="mcTopRoutesColourLabel" style="font-size:11px;color:var(--text-muted);margin-top:6px">Colour by</div>
               <div class="filter-group" id="mcTopRoutesColour" role="group" aria-labelledby="mcTopRoutesColourLabel">
                 <button type="button" class="btn active" data-colour="importance" aria-pressed="true">Importance</button>
@@ -712,12 +714,14 @@
       if (savedAxis && rankBy) rankBy.value = savedAxis;
       const savedN = localStorage.getItem('meshcore-top-routes-n');
       if (savedN && nSlider) { nSlider.value = savedN; if (nVal) nVal.textContent = savedN; }
+      topRoutesNChosen = !!savedN; // a stored number is a chosen one
       // #1886: "Colour by", saved like the other choices; a link with
       // links=importance|often opens with the overlay on in that colouring.
       topRoutesColour = topRoutesColourOf(localStorage.getItem('meshcore-top-routes-colour'));
       const linkColour = urlParams.get('links');
+      if (TOP_ROUTES_COLOURS.indexOf(linkColour) !== -1) topRoutesColour = linkColour;
+      syncTopRoutesStartN(); // before any load or redraw reads the slider
       if (TOP_ROUTES_COLOURS.indexOf(linkColour) !== -1) {
-        topRoutesColour = linkColour;
         cb.checked = true;
         if (opts) opts.style.display = '';
         loadTopRoutes();
@@ -745,6 +749,7 @@
       });
       if (nSlider) nSlider.addEventListener('input', e => {
         if (nVal) nVal.textContent = e.target.value;
+        topRoutesNChosen = true;
         localStorage.setItem('meshcore-top-routes-n', e.target.value);
         // Debounce: dragging the slider fires 'input' rapidly; redraw at most
         // ~every 80ms so a large top-N doesn't lag the map.
@@ -4607,10 +4612,25 @@
     try { history.replaceState(history.state, '', location.pathname + location.search + next); } catch (e) { /* Safari throttles replaceState */ }
   }
 
+  // #1976: the links shown at the start. Top 50 by importance all land in
+  // "Often heard", so by how often the start is 200, enough to reach all three
+  // colours. A number the reader has chosen is never replaced.
+  const TOP_ROUTES_START_N = { importance: 50, often: 200 };
+
+  function syncTopRoutesStartN() {
+    if (topRoutesNChosen) return;
+    const n = String(TOP_ROUTES_START_N[topRoutesColour] || 50);
+    const slider = document.getElementById('mcTopRoutesN');
+    const val = document.getElementById('mcTopRoutesNVal');
+    if (slider) slider.value = n;
+    if (val) val.textContent = n;
+  }
+
   function setTopRoutesColour(v) {
     topRoutesColour = topRoutesColourOf(v);
     localStorage.setItem('meshcore-top-routes-colour', topRoutesColour);
     syncTopRoutesColourControls();
+    syncTopRoutesStartN();
     syncTopRoutesHash();
     if (topRoutesEdges && document.getElementById('mcTopRoutes')?.checked) renderTopRoutes();
   }
@@ -5023,6 +5043,9 @@
       LINK_OFTEN_BANDS: LINK_OFTEN_BANDS, linkOftenBand: linkOftenBand,
       topRoutesLegendHtml: topRoutesLegendHtml, setTopRoutesColour: setTopRoutesColour,
       onTopRoutesThemeRefresh: onTopRoutesThemeRefresh,
+      // #1976: the start number follows the colour until the reader picks one.
+      syncTopRoutesStartN: syncTopRoutesStartN, TOP_ROUTES_START_N: TOP_ROUTES_START_N,
+      setTopRoutesNChosenForTesting: function (v) { topRoutesNChosen = !!v; },
       getTopRoutesLayerForTesting: function () { return topRoutesLayer; },
       getTopRoutesEdgesForTesting: function () { return topRoutesEdges; },
       getTopRoutesGenerationForTesting: function () { return topRoutesGeneration; },
