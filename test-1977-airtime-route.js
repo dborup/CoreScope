@@ -140,13 +140,13 @@ test('model: the route block from the answer, with the undercount in the same pl
   assert.ok(m.route, 'route block');
   eq(m.route.heading, 'Sent to the whole mesh, or along a known route');
   const t = m.route.text;
-  for (const w of ['Of 71,468 requests, answers and logins, 11,331 (one in six) were sent to the whole mesh, about 40 s of airtime each.',
+  for (const w of ['Of 71,468 requests, answers and logins the observers heard, 11,331 were sent to the whole mesh, about 40 s of airtime each.',
     '60,137 went along a known route, about 0.10 s each as counted.',
-    'That figure is too low: observers hear few packets along a known route.',
+    'The count and the airtime along a known route are both too low: observers hear few packets along a known route.',
     'If each passed four repeaters, it would be about 2.0 s, an estimate.']) {
     assert.ok(t.includes(w), 'missing: ' + w + '\n' + t);
   }
-  assert.ok(!/%/.test(t), 'no share of airtime by route: ' + t);
+  assert.ok(!/%|one in|half|third|quarter/.test(t), 'no share by route, of airtime or of packets: ' + t);
 });
 
 test('model: the route block in its other states', () => {
@@ -154,12 +154,15 @@ test('model: the route block in its other states', () => {
   const none = AG.model(answer(null, { flood: { packets: 0, score: 0, toaNs: 0 }, direct: { packets: 0, score: 0, toaNs: 0 } }), NOW);
   eq(none.route.text, 'No requests, answers or logins in this time window.');
   const half = AG.model(answer(null, { flood: { packets: 10, score: 400 * S, toaNs: 0.5 * S }, direct: { packets: 10, score: 0, toaNs: 0.5 * S } }), NOW);
-  assert.ok(half.route.text.startsWith('Of 20 requests, answers and logins, 10 (half) were sent to the whole mesh, about 40 s of airtime each.'), half.route.text);
+  assert.ok(half.route.text.startsWith('Of 20 requests, answers and logins the observers heard, 10 were sent to the whole mesh, about 40 s of airtime each.'), half.route.text);
   assert.ok(half.route.text.includes('10 went along a known route, with no repeater seen.'), half.route.text);
   const most = AG.model(answer(null, { flood: { packets: 90, score: 90 * 30 * S, toaNs: 0.5 * S }, direct: { packets: 10, score: 10 * 0.2 * S, toaNs: 0.5 * S } }), NOW);
-  assert.ok(most.route.text.includes('90 (90%) were sent'), 'a share of packets, not of airtime: ' + most.route.text);
+  // PR#1990 review F3: no share of packets either; the known-route count
+  // is too low too, and the sentence says so.
+  assert.ok(most.route.text.includes(', 90 were sent to the whole mesh') && !/%/.test(most.route.text), 'counts, no share: ' + most.route.text);
+  assert.ok(most.route.text.includes('The count and the airtime along a known route are both too low'), most.route.text);
   const some = AG.model(answer(null, { flood: { packets: 590, score: 590 * S, toaNs: 0.5 * S }, direct: { packets: 770, score: 770 * S, toaNs: 0.5 * S } }), NOW);
-  assert.ok(some.route.text.includes('590 (43%) were sent'), '"one in two" would hide 43%: ' + some.route.text);
+  assert.ok(some.route.text.includes(', 590 were sent') && !/%|half/.test(some.route.text), some.route.text);
   const onlyFlood = AG.model(answer(null, { direct: { packets: 0, score: 0, toaNs: 0 } }), NOW);
   assert.ok(onlyFlood.route.text.includes('All 11,331 requests, answers and logins were sent to the whole mesh'), onlyFlood.route.text);
   assert.ok(!onlyFlood.route.text.includes('four repeaters'), onlyFlood.route.text);
