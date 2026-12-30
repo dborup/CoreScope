@@ -77,6 +77,15 @@ try {
     assert.strictEqual(bad.length, 0, bad.join('\n    '));
   });
 
+  // #1969: .nycrc.json still excluded public/leaflet-*.js (the names Leaflet
+  // had before #442), so a new page script of that name was never emitted and
+  // every page got index.html for it.
+  test('every page script in public/ is emitted, so none falls back to index.html', () => {
+    const missing = fs.readdirSync(path.join(ROOT, 'public')).filter((f) => f.endsWith('.js') &&
+      !fs.existsSync(path.join(INSTRUMENTED, f)));
+    assert.strictEqual(missing.length, 0, 'missing from public-instrumented/: ' + missing.join(', '));
+  });
+
   test('the four #442 dependency directories specifically survive the copy', () => {
     for (const name of ['leaflet/1.9.4/leaflet.js', 'leaflet.heat/0.2.0/leaflet-heat.js',
       'chart.js/4.5.1/chart.umd.min.js', 'swagger-ui-dist/5.33.2/swagger-ui-bundle.js']) {
