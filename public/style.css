@@ -2880,7 +2880,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .node-replacement-line + .node-replacement-line { margin-top: 2px; }
 .node-replacement-link { font-size: 12px; }
 .node-replacement-why { margin-top: 4px; font-size: 11px; color: var(--text-muted); }
-.node-detail-role { margin-bottom: 12px; }
+/* #1981: the pane's buttons (Details, Analytics, Reach, Telemetry) are a row
+   of their own under the role chips, one line while they fit. */
+.node-detail-role { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; margin-bottom: 12px; }
+.node-detail .node-detail-chips { margin: 4px 0 6px; }
 .node-detail-section {
   background: var(--card-bg); border: 1px solid var(--border);
   border-radius: 8px; padding: 12px; margin-bottom: 8px;
@@ -8733,7 +8736,7 @@ body.embed .warmup-pills { display: none !important; }
 @media (max-width: 768px) {
   .node-action-chip { --chip-inset: 6px; min-height: 44px; min-width: 44px; justify-content: center; }
   /* 44 px boxes with 32 px pills: the rows sit 12 px apart without a row gap. */
-  .node-full-actions, .node-detail-actions { row-gap: 0; }
+  .node-full-actions, .node-detail-actions, .node-detail-role { row-gap: 0; }
 }
 /* #959: the same chips in the Map page's node popup, a row under View Node
    and Show Neighbors. Leaflet colours every popup link, so the chip text

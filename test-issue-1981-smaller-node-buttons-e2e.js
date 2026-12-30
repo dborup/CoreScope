@@ -438,6 +438,20 @@ function probe([sel, bgSel]) {
       const rs = await rects(page, '#nodesRight .node-action-chip');
       assert(!overlaps(rs).length, 'overlap ' + overlaps(rs).join(', '));
     });
+    await step(`side pane (${theme}): the button row stays on one line from 420 px down to the narrowest pane (280 px)`, async () => {
+      for (const w of [420, 360, 320, 280]) {
+        await page.evaluate(w => { document.querySelector('#nodesRight').style.width = w + 'px'; }, w);
+        await page.waitForTimeout(150);
+        const r = await page.evaluate(() => {
+          const row = document.querySelector('#nodesRight .node-detail-role');
+          const rr = row.getBoundingClientRect();
+          const kids = [...row.children].map(e => e.getBoundingClientRect());
+          return { h: rr.height, tops: new Set(kids.map(k => Math.round(k.top))).size, over: Math.max(...kids.map(k => k.right)) - rr.right, n: kids.length };
+        });
+        assert(r.n >= 3 && r.tops === 1 && r.over <= 0.5 && r.h < 48, `pane ${w}px: ${JSON.stringify(r)}`);
+      }
+      await page.evaluate(() => { document.querySelector('#nodesRight').style.width = ''; });
+    });
     await step(`side pane (${theme}): Copy URL is the same outlined chip; no filled blue button is left`, async () => {
       assert(labels.some(l => l.includes('Copy URL')), 'Copy URL is no chip: ' + labels.join(' | '));
       const filled = await page.$$eval('#nodesRight .btn-primary', els => els.filter(e => {
