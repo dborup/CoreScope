@@ -10383,3 +10383,30 @@ a.node-badge { min-height: 24px; }
   .pt-place .node-filter-option { min-height: 44px; display: flex; align-items: center; }
   .pt-place .pt-place-how > summary { min-height: 44px; display: flex; align-items: center; }
 }
+
+/* #1958 — iOS Safari zooms the page into a focused field whose text is under
+   16 px and stays zoomed after the field loses focus. One rule for every
+   text, number and search field and select on a touch screen. It sits last,
+   so it beats the class rules (and the browser default of an unstyled
+   select) that set the smaller sizes a computer keeps. Fields that need a
+   bigger size than 16 px keep their own rule: this only raises. */
+@media (pointer: coarse) {
+  :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="range"], [type="color"], [type="file"], [type="image"], [type="hidden"]) {
+    font-size: max(16px, 1em);
+  }
+}
+
+/* Analytics fields that used to size themselves inline (#1958). */
+.pt-prefix-input {
+  font-family: var(--mono); font-size: 1em; padding: 6px 10px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; min-width: 180px; flex: 1;
+}
+.ng-confidence-select { font-size: 12px; padding: 2px 4px; }
+.pt-place-input {
+  font-size: 1em; padding: 6px 10px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; flex: 1; min-width: 0;
+}
+.pt-place-input.pt-reach-input { flex: 0 1 auto; width: 7em; }
+/* 7em was 98 px beside the Node field at 14 px; the 16 px floor would wrap
+   the pair on a 375 px phone, so keep the same width there. */
+@media (pointer: coarse) { .pt-place-input.pt-reach-input { width: 6em; } }

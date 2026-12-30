@@ -4368,7 +4368,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
             <span id="ngMinScoreVal">0.70</span>
           </label>
           <label style="font-size:13px">Confidence:
-            <select id="ngConfidence" style="font-size:12px;padding:2px 4px">
+            <select id="ngConfidence" class="ng-confidence-select">
               <option value="all">Show All</option>
               <option value="high">High Only</option>
               <option value="hide-ambiguous">Hide Ambiguous</option>
@@ -5088,16 +5088,14 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
             <label for="ptPlaceInput" style="font-size:0.85em">Node</label>
             <div class="node-filter-wrap mine-filter-wrap" id="ptPlaceWrap" style="display:flex">
               <input type="text" id="ptPlaceInput" class="pt-place-input" placeholder="Name or key…" autocomplete="off"
-                role="combobox" aria-expanded="false" aria-controls="ptPlaceDropdown" aria-autocomplete="list" aria-activedescendant=""
-                style="font-size:1em;padding:6px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;flex:1;min-width:0">
+                role="combobox" aria-expanded="false" aria-controls="ptPlaceDropdown" aria-autocomplete="list" aria-activedescendant="">
               <div class="node-filter-dropdown hidden" id="ptPlaceDropdown" role="listbox" aria-label="Nodes"></div>
             </div>
           </div>` : ''}
           <div style="display:flex;flex-direction:column;gap:4px">
             <label for="ptReachInput" style="font-size:0.85em">Reach (km)</label>
-            <input type="number" id="ptReachInput" class="pt-place-input" min="${PP.REACH_MIN_KM}" max="${PP.REACH_MAX_KM}" step="1" inputmode="numeric"
-              value="${place.reach || defaultReach}" aria-describedby="ptReachHint"
-              style="font-size:1em;padding:6px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;width:7em">
+            <input type="number" id="ptReachInput" class="pt-place-input pt-reach-input" min="${PP.REACH_MIN_KM}" max="${PP.REACH_MAX_KM}" step="1" inputmode="numeric"
+              value="${place.reach || defaultReach}" aria-describedby="ptReachHint">
           </div>
           <button type="button" id="ptPlaceClear" class="pt-place-btn" hidden
             style="padding:6px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Clear place</button>
@@ -5208,8 +5206,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         <h3 style="margin-top:0">Check a Prefix</h3>
         <p class="text-muted" style="margin-top:0;font-size:0.9em">Enter a 1-byte (2 hex chars), 2-byte (4 hex chars), or 3-byte (6 hex chars) prefix — or paste a full public key.</p>
         <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap">
-          <input id="ptPrefixInput" type="text" placeholder="e.g. A3F1" maxlength="64"
-            style="font-family:var(--mono);font-size:1em;padding:6px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;min-width:180px;flex:1"
+          <input id="ptPrefixInput" class="pt-prefix-input" type="text" placeholder="e.g. A3F1" maxlength="64"
             value="${esc(initPrefix)}">
           <button id="ptCheckBtn" class="btn-active-accent" style="padding:6px 16px;border:none;border-radius:4px;cursor:pointer;font-size:0.95em">Check</button>
         </div>

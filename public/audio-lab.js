@@ -93,6 +93,8 @@
       .alab-slider-group { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
       .alab-slider-group input[type=range] { width: 80px; }
       .alab-slider-group select { font-size: 12px; padding: 2px 4px; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
+      /* #1958: iOS zooms into a field under 16 px; this rule is later than style.css. */
+      @media (pointer: coarse) { .alab-slider-group select { font-size: 16px; } }
       @media (max-width: 768px) {
         .alab { flex-direction: column; }
         .alab-sidebar { width: 100%; max-height: 200px; border-right: none; border-bottom: 1px solid var(--border); }
