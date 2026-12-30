@@ -317,6 +317,29 @@ func TestAirtimeHours1992_MidnightPacketStays(t *testing.T) {
 // #1992 review F7: an hour the span covers only in part counts as no day:
 // in a window from 23 Dec 00:30 to 30 Dec 00:30, hour 00 holds six whole
 // days (24 to 29 Dec), every other hour seven.
+// #1992 review F4: a packet more than 15 minutes ahead of the server's clock
+// does not stretch the time counted, on its own day too: its hour and the
+// hour of now are not whole hours. The clock is 29 Dec 12:50 and a packet
+// is dated 14:00; the hour 12:00 of 29 Dec is not whole, so hour 12 has 6
+// days (capping the packet to 13:05 would make it 7).
+func TestAirtimeHours1992_AheadPacketKeepsEnd(t *testing.T) {
+	b := newAgBuilder()
+	for h := 0; h <= 6*24+12; h++ {
+		b.add(agDay0.Add(time.Duration(h)*time.Hour), PayloadACK, RouteFlood, make([]byte, 4), 10)
+	}
+	b.add(agDay0.Add(6*24*time.Hour+14*time.Hour), PayloadACK, RouteFlood, make([]byte, 4), 10)
+	now := agDay0.Add(6*24*time.Hour + 12*time.Hour + 50*time.Minute)
+	g := agGroupsAt(t, b.store(nil), TimeWindow{}, now)
+	if apart, ahead := agDayFlags(g); apart != "" || ahead != "" {
+		t.Fatalf("apart %q, ahead %q: the packet's day is today", apart, ahead)
+	}
+	for h, want := range map[int]int{11: 7, 12: 6, 13: 6, 14: 6} {
+		if g.Hours.Days[h] != want {
+			t.Errorf("hour %d: %d days, want %d", h, g.Hours.Days[h], want)
+		}
+	}
+}
+
 func TestAirtimeHours1992_EdgeHoursLeftOut(t *testing.T) {
 	b := newAgBuilder()
 	for h := 0; h <= 7*24; h++ {

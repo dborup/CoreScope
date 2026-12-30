@@ -966,10 +966,9 @@ func (p *airtimeGroupsPass) span(window TimeWindow, oldest string, now time.Time
 	if until, ok := agParse(window.Until); ok && window.Until != "" {
 		end = until
 	}
-	if lim := now.UTC().Add(airtimeGroupsAheadGrace); last.After(lim) {
-		last = lim
-	}
-	if end.Before(last) {
+	// A last packet further ahead of the clock than the grace is not data
+	// the server holds yet (#1992 review F4): it does not move the end.
+	if !last.After(now.UTC().Add(airtimeGroupsAheadGrace)) && end.Before(last) {
 		end = last
 	}
 	return start, end, true
