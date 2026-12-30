@@ -1,18 +1,32 @@
 :root {
-  --wire-bg: #0a110e;
-  --wire-control: #12231b;
-  --wire-text: #e4eee7;
-  --wire-muted: #a6bbaa;
-  --wire-green: #89e0a6;
-  --wire-big: #ffe091;
-  --wire-border: #42624f;
+  /* The terminal palette: wall display only (#1908). */
+  --wire-terminal-bg: #0a110e;
+  --wire-terminal-control: #12231b;
+  --wire-terminal-text: #e4eee7;
+  --wire-terminal-muted: #a6bbaa;
+  --wire-terminal-green: #89e0a6;
+  --wire-terminal-big: #ffe091;
+  --wire-terminal-border: #42624f;
 }
 
+/* #1908: the page wears the site's colours, in light, dark and a
+   customized theme; wall display (below) keeps the terminal look. */
 .wire-page {
+  --wire-bg: transparent;
+  --wire-card: var(--card-bg);
+  --wire-control: var(--surface-2);
+  --wire-hover: var(--hover-bg);
+  --wire-text: var(--text);
+  --wire-muted: var(--text-muted);
+  --wire-green: var(--status-green-text);
+  --wire-big: var(--status-amber-text);
+  --wire-border: var(--border);
+  --wire-focus: var(--accent);
   box-sizing: border-box;
   height: 100%;
   max-width: 90rem;
-  padding: clamp(0.625rem, 3vw, 2rem);
+  /* The margins of the other pages under Tools (#1910). */
+  padding: 24px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -20,13 +34,13 @@
   overflow: auto;
   color: var(--wire-text);
   background: var(--wire-bg);
-  color-scheme: dark;
 }
 
+/* The Tools header's heading: the site's font, 1.5 times its size. */
 .wire-page h2 {
   margin: 0;
-  color: var(--wire-green);
-  font: 700 clamp(1.25rem, 4vw, 2rem)/1.2 var(--mono);
+  font-size: 1.5em;
+  line-height: 1.2;
 }
 
 .wire-controls, .wire-actions, .wire-kinds {
@@ -48,20 +62,22 @@
   align-items: center;
   gap: 0.375rem;
   min-height: 44px;
+  min-width: 44px;
   max-width: 100%;
   box-sizing: border-box;
   padding: 0.25rem 0.625rem;
   border: 1px solid var(--wire-border);
-  border-radius: 0.375rem;
+  border-radius: 8px;
   background: var(--wire-control);
   color: var(--wire-text);
   font: inherit;
+  font-size: 0.875rem;
   text-decoration: none;
 }
 
 .wire-option, .wire-button { cursor: pointer; }
-.wire-option input { margin: 0; accent-color: var(--wire-green); }
-.wire-option:focus-within, .wire-page :focus-visible { outline: 2px solid var(--wire-green); outline-offset: -2px; }
+.wire-option input { margin: 0; accent-color: var(--wire-focus); }
+.wire-option:focus-within, .wire-page :focus-visible { outline: 2px solid var(--wire-focus); outline-offset: -2px; }
 /* The router focuses the heading (and a failure focuses the status) for
    screen readers: they are not controls, so no visible frame. */
 .wire-page [tabindex="-1"]:focus { outline: none; }
@@ -91,18 +107,27 @@
 .wire-button[aria-pressed="true"] { color: var(--wire-big); }
 .wire-status, .wire-truncated, .wire-credit { color: var(--wire-muted); margin: 0; }
 .wire-credit:empty, .wire-status:empty { display: none; }
-.wire-scroll .wire-credit { display: block; padding: 0.5rem 0.25rem; border-top: 1px solid var(--wire-border); }
+.wire-scroll .wire-credit { display: block; padding: 0.625rem 0.75rem; border-top: 1px solid var(--wire-border); }
 .wire-page [hidden], [data-wire-card][hidden] { display: none; }
+/* No status and no button: the empty row takes no gap either. */
+.wire-page:not(.wire-wall) .wire-actions:not(:has(> :not([hidden]):not(:empty))) { display: none; }
 
 .wire-scroll {
   flex: 1 1 16rem;
   min-height: 10rem;
   overflow: auto;
   overflow-anchor: none;
-  border-block: 1px solid var(--wire-border);
+  /* One card for the lines, as the site's cards. */
+  border: 1px solid var(--wire-border);
+  border-radius: 8px;
+  background: var(--wire-card);
 }
 
 .wire-scroll.wire-revalidating { visibility: hidden; }
+/* No lines (an empty window, a failed load): no tall empty card. A phone
+   keeps the credit under its rule. The feed stays drawn, never display:
+   none: wire.js moves the focus to it when the focused line goes. */
+.wire-page:not(.wire-wall) .wire-scroll:not(:has(.wire-line)) { flex: 0 0 auto; min-height: 0; border: 0; background: none; }
 .wire-list { list-style: none; margin: 0; padding: 0; font-family: var(--mono); }
 .wire-line {
   display: grid;
@@ -111,18 +136,29 @@
   align-content: center;
   gap: 0.25rem 0.75rem;
   min-height: 44px;
-  padding: 0.375rem 0.25rem;
+  padding: 0.625rem 0.75rem;
   color: var(--wire-text);
+  font-size: 0.875rem;
   text-decoration: none;
   box-sizing: border-box;
 }
 
 .wire-row + .wire-row { border-top: 1px solid var(--wire-border); }
-.wire-kind { color: var(--wire-green); font-weight: 700; }
+/* The kind is a small pill beside the time; its word is the sign. Pill,
+   time and status line keep the site's floor for small text (#1668 M3:
+   at least 12 px at weight 500 or more). */
+.wire-kind {
+  justify-self: start;
+  padding: 0 0.5rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  color: var(--wire-green);
+  font: var(--fw-semibold) max(12px, 0.75rem)/1.2 var(--font);
+}
 .wire-big .wire-kind { color: var(--wire-big); }
-.wire-line time { color: var(--wire-muted); }
+.wire-line time { color: var(--wire-muted); font-size: max(12px, 0.75rem); font-weight: var(--fw-medium); }
 .wire-message { overflow-wrap: anywhere; }
-.wire-line:hover, .wire-line:focus-visible { background: var(--wire-control); }
+.wire-line:hover, .wire-line:focus-visible { background: var(--wire-hover); }
 .wire-line:hover .wire-message, .wire-line:focus-visible .wire-message { text-decoration: underline; }
 
 /* #1806 part B: the status line that always moves, beside the title. */
@@ -134,30 +170,72 @@
 }
 .wire-pulse {
   margin: 0;
-  color: var(--wire-green);
-  font: 0.875rem/1.4 var(--mono);
+  color: var(--wire-muted);
+  font-size: max(12px, 0.8125rem);
+  font-weight: var(--fw-medium);
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
+}
+/* The dot says the page is live (wire.js sets data-state): a green disc
+   while the news comes in, a ring that is not green when paused or
+   without a connection. Shape and colour both change. */
+.wire-pulse::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.375rem;
+  border: 2px solid var(--wire-muted);
+  border-radius: 50%;
+}
+.wire-pulse[data-state="live"]::before { border-color: var(--wire-green); background: var(--wire-green); }
+/* Forced colours paint every background as Canvas: keep the disc filled,
+   so live still differs from the ring by shape. */
+@media (forced-colors: active) {
+  .wire-pulse[data-state="live"]::before { forced-color-adjust: none; background: CanvasText; border-color: CanvasText; }
 }
 .wire-pulse-short,
 .wire-pulse-spoken { display: none; }
 
 /* Wall display: the whole viewport (also without the Fullscreen API),
-   larger text, and an exit that stays in view. */
+   larger text, and an exit that stays in view. It keeps the terminal
+   look of the page before #1908, colours included, in both themes. */
 .wire-page.wire-wall {
+  --wire-bg: var(--wire-terminal-bg);
+  --wire-card: transparent;
+  --wire-control: var(--wire-terminal-control);
+  --wire-hover: var(--wire-terminal-control);
+  --wire-text: var(--wire-terminal-text);
+  --wire-muted: var(--wire-terminal-muted);
+  --wire-green: var(--wire-terminal-green);
+  --wire-big: var(--wire-terminal-big);
+  --wire-border: var(--wire-terminal-border);
+  --wire-focus: var(--wire-terminal-green);
+  color-scheme: dark;
   position: fixed;
   inset: 0;
   /* Above the navigation, below modals, tooltips and toasts. */
   z-index: var(--z-modal-backdrop);
   max-width: none;
   height: auto;
+  padding: clamp(0.625rem, 3vw, 2rem);
   font-size: 1.375rem;
 }
 @media (min-width: 900px) { .wire-page.wire-wall { font-size: 1.75rem; } }
 @media (min-width: 1600px) { .wire-page.wire-wall { font-size: 2.25rem; } }
 .wire-page.wire-wall:fullscreen { width: 100%; height: 100%; }
 .wire-wall .wire-controls { display: none; }
-.wire-wall .wire-pulse { font-size: 0.875em; }
-.wire-wall .wire-line { grid-template-columns: max-content 8em minmax(0, 1fr); min-height: 2.5em; }
+.wire-wall h2 { color: var(--wire-green); font: 700 clamp(1.25rem, 4vw, 2rem)/1.2 var(--mono); }
+.wire-wall .wire-pulse { color: var(--wire-green); font-family: var(--mono); font-size: 0.875em; font-weight: inherit; }
+.wire-wall .wire-pulse::before { content: none; }
+.wire-wall .wire-scroll { border-inline: 0; border-radius: 0; }
+.wire-wall .wire-scroll .wire-credit { padding: 0.5rem 0.25rem; }
+.wire-wall .wire-line { grid-template-columns: max-content 8em minmax(0, 1fr); min-height: 2.5em; padding: 0.375rem 0.25rem; font-size: inherit; }
+.wire-wall .wire-line time { font-size: inherit; font-weight: inherit; }
+.wire-wall .wire-kind { justify-self: auto; padding: 0; border: 0; border-radius: 0; font: inherit; font-weight: 700; }
+.wire-wall .wire-button { border-radius: 0.375rem; font-size: inherit; }
+.wire-wall .wire-exit { font-size: 1rem; }
 .wire-exit {
   position: fixed;
   top: max(0.5rem, env(safe-area-inset-top));
@@ -168,18 +246,23 @@
 .wire-wall .wire-head { padding-right: 12rem; }
 
 @media (max-width: 600px) {
-  .wire-page { gap: 0.375rem; padding-block: 0.375rem; }
+  /* Less above the heading than on Tools, so 390x844 keeps its 12 whole
+     lines (#1908); the wall keeps its own. */
+  .wire-page { gap: 0.375rem; padding-block: 16px 0.375rem; }
+  .wire-page.wire-wall { padding-block: 0.375rem; }
   .wire-controls, .wire-kinds { gap: 0.25rem; }
   .wire-controls :is(.wire-option, .wire-button) { padding-inline: 0.25rem; }
   .wire-controls .wire-select-option { flex: 1 1 8rem; padding: 0; }
   .wire-select { width: 100%; }
   .wire-select-option span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .wire-line { grid-template-columns: max-content minmax(0, 1fr); }
+  /* Two rows a line: a little less padding keeps as many lines in view
+     as the terminal look had (#1908). */
+  .wire-line { grid-template-columns: max-content minmax(0, 1fr); padding-block: 0.5rem; }
   .wire-message { grid-column: 1 / -1; }
   .wire-wall .wire-line { grid-template-columns: max-content minmax(0, 1fr); }
   .wire-wall .wire-head { padding-right: 0; margin-top: 3rem; }
   .wire-head { column-gap: 0.5rem; }
-  .wire-pulse { font-size: 0.75rem; }
+  .wire-pulse { font-size: max(12px, 0.75rem); }
   .wire-pulse-long { display: none; }
   .wire-pulse-short,
   .wire-pulse-spoken { display: inline; }

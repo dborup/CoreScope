@@ -101,6 +101,11 @@ async function newPage(browser, w, h, touch, theme, stub) {
   return { ctx, page, errors, timeline };
 }
 
+// #1905: the map's own markers and offset lines come with the node list;
+// map.js marks the container data-loaded once that load has drawn them
+// (renderMarkers). A step that counts them waits for it, not for a time.
+const mapLoaded = (page) => page.waitForSelector('#leaflet-map[data-loaded="true"]', { state: 'attached', timeout: 15000 });
+
 async function settle(page) {
   await page.waitForTimeout(800);
   await page.evaluate(() => document.querySelectorAll('.gesture-hint-dismiss').forEach((b) => b.click()));
@@ -227,6 +232,7 @@ async function walk(browser, w, h, touch, theme) {
   await page.waitForSelector('[data-testid="tm-toggle"]', { state: 'visible', timeout: 15000 });
   await settle(page);
   assert(timeline.length === 0, `${label}: nothing requested before the time machine opens`);
+  await mapLoaded(page);
   const staticBefore = await staticMarkersOnTop(page);
   await tap(page, touch, '[data-testid="tm-toggle"]');
   await page.waitForSelector('[data-testid="tm-panel"]', { state: 'visible' });
@@ -506,6 +512,7 @@ async function offsetIndicators(browser) {
       }
       return { all: all.length, dashed, visible, top };
     });
+    await mapLoaded(page);
     const before = await shown();
     assert(before.dashed > 0 && before.all > before.dashed && before.visible > 0, `${label}: offset lines and dots drawn before (${JSON.stringify(before)})`);
     await tap(page, touch, '[data-testid="tm-toggle"]');
