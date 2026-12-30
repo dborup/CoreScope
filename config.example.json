@@ -544,6 +544,7 @@
     "loginCodeMinutes": 15,
     "maxMyNodes": 200,
     "maxFavorites": 200,
+    "maxSuccessions": 50,
     "loginsPerHour": 120,
     "loginsPerMinutePerIP": 2,
     "writesPerHour": 600,

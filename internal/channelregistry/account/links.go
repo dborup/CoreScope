@@ -188,10 +188,10 @@ func IsAdminOp(op string) bool { return op == OpAdminLinkRemove || op == OpAdmin
 // SkipsWriteBudget reports whether op is never charged to a write window:
 // the revocations and leaving a node. A stolen session must not be able to
 // keep an owner from ending it, nor lock an owner in by spending the
-// budget. Marking notices read is charged like any other write: uncharged,
+// budget, nor keep an owner from removing a succession (#1340). Marking notices read is charged like any other write: uncharged,
 // one account could fill the queue with it.
 func SkipsWriteBudget(op string) bool {
-	return IsRevocation(op) || op == OpLeave || op == OpIdentityRemove || op == OpPasskeyRemove
+	return IsRevocation(op) || op == OpLeave || op == OpIdentityRemove || op == OpPasskeyRemove || op == OpSuccessionRemove
 }
 
 // AccountOps lists every op a signed-in account can send.
@@ -199,7 +199,7 @@ func AccountOps() []string {
 	return []string{OpLogin, OpMyNodesSet, OpMyNodeAdd, OpMyNodeRemove, OpProfileSet, OpSignOutAll, OpDelete, OpRedeem,
 		OpLink, OpLinkAdminLogin, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw, OpStationSet,
 		OpIdentityAdd, OpIdentityAddSigned, OpIdentityRemove, OpIdentityLabel, OpPasskeyAdd, OpPasskeyRemove, OpPasskeyUsed, OpSignInTouch,
-		OpAdminKeyReport, OpAccessListReport}
+		OpAdminKeyReport, OpAccessListReport, OpSuccessionAdd, OpSuccessionRemove}
 }
 
 // ValidObjectionReason accepts the fixed reasons.

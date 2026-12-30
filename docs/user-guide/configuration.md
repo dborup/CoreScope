@@ -299,6 +299,7 @@ A value outside its range falls back to its default.
 | `loginCodeMinutes` | `15` | A sign-in code's lifetime. At most 60. |
 | `maxMyNodes` | `200` | Nodes on one account's list. At most 1000. |
 | `maxFavorites` | `200` | Favorites one account can keep (#342), counted only for an account that turned on **Keep my favorites on my account**. At most 1000. |
+| `maxSuccessions` | `50` | Records "this new node replaces my old one" one account can keep (#1340). Only the account sees them. At most 200. |
 | `loginsPerHour` | `120` | Global sliding window on new sign-ins. This is the limit that holds in the shipped Docker setup, where per-client limits cannot tell clients apart. |
 | `loginsPerMinutePerIP` | `2` | Per-client limit on new sign-ins. Only enforced when `webSocket.trustedProxies` names your reverse proxy. |
 | `writesPerHour` | `600` | Global sliding window on account changes (the list and the display name). Sign out everywhere and delete account are never counted, so an owner can always end a stolen session. |
