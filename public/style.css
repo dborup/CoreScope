@@ -10386,13 +10386,17 @@ a.node-badge { min-height: 24px; }
 
 /* #1958 — iOS Safari zooms the page into a focused field whose text is under
    16 px and stays zoomed after the field loses focus. One rule for every
-   text, number and search field and select on a touch screen. It sits last,
-   so it beats the class rules (and the browser default of an unstyled
-   select) that set the smaller sizes a computer keeps. Fields that need a
-   bigger size than 16 px keep their own rule: this only raises. */
+   text, number, search and password field, textarea and select on a touch
+   screen. It is !important on purpose: the smaller sizes come from class rules
+   in files that load after this one (live.css, home.css, node-reach.css, ...),
+   from rules with a higher specificity, and from inline style="font-size" in
+   generated panels (the customizer), so no order or selector can be relied on.
+   Inline sizes are therefore left as they are: a computer (pointer: fine)
+   still reads them. No touch field was above 16 px when this was added, so
+   the floor never shrinks one; the sweep in test-issue-1958 keeps it so. */
 @media (pointer: coarse) {
   :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="range"], [type="color"], [type="file"], [type="image"], [type="hidden"]) {
-    font-size: max(16px, 1em);
+    font-size: max(16px, 1em) !important;
   }
 }
 

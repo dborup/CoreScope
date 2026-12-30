@@ -11,8 +11,11 @@
  *      fields stay inside the screen.
  *   2. Every other page at 375x560 touch: no visible field under 16 px, no
  *      sideways scroll, no field outside the screen.
- *   3. The viewport tag does not lock the zoom.
- *   4. A computer (1280x800, mouse): the look is unchanged - the sizes are
+ *   3. Panels the reader opens (Live options, each customizer tab, the Packets
+ *      filter at 768x1024, one observer page, one node page): no visible field
+ *      under 16 px, however a rule or an inline style sizes it.
+ *   4. The viewport tag does not lock the zoom.
+ *   5. A computer (1280x800, mouse): the look is unchanged - the sizes are
  *      the ones the page had before (a fixed list).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1958-field-zoom-e2e.js
@@ -134,6 +137,92 @@ async function otherPages(browser, w, h) {
   await ctx.close();
 }
 
+// Panels a page hides until the reader opens them (the first sweep only sees the
+// initial state, which is how the Live options, the customizer, the observer
+// page and the tablet filter were missed). Each opener runs in a fresh page.
+async function openedPanels(browser) {
+  const ids = await (async () => {
+    const ctx = await browser.newContext();
+    const pg = await ctx.newPage();
+    const get = async u => { try { return await (await pg.request.get(BASE + u)).json(); } catch (_) { return null; } };
+    const obs = await get('/api/observers'), nodes = await get('/api/nodes?limit=1');
+    await ctx.close();
+    const o = obs && (obs.observers || obs)[0], n = nodes && nodes.nodes && nodes.nodes[0];
+    return { obs: o && (o.id || o.observer_id), node: n && n.public_key };
+  })();
+  const checks = (page, mayBeEmpty) => async () => {
+    const m = await page.evaluate(readFields);
+    assert(mayBeEmpty || m.fields.length > 0, 'no visible field found (the panel did not open?)');
+    assert(small(m).length === 0, 'under 16 px: ' + small(m).join(', '));
+    const out = m.fields.filter(f => f.left < -0.5 || f.right > m.iw + 0.5);
+    assert(out.length === 0, 'outside the screen: ' + out.map(f => f.name).join(', '));
+    assert(m.sw <= m.iw, 'sideways scroll ' + m.sw + ' > ' + m.iw);
+  };
+  for (const [w, h] of [[375, 560], [768, 1024]]) {
+    const ctx = await newCtx(browser, w, h, true, false);
+    const tag = w + 'x' + h + ' touch: ';
+    let page = await ctx.newPage();
+    await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#liveControlsToggle', { timeout: 20000 });
+    await page.waitForTimeout(1500);
+    await page.tap('#liveControlsToggle');
+    await page.waitForTimeout(400);
+    await step(tag + 'Live options panel opened: fields >= 16 px', async () => {
+      for (const id of ['#liveHeardSelect', '#liveNodeFilterInput', '#liveMineInput']) {
+        assert(await page.locator(id).isVisible(), id + ' is not visible');
+      }
+      await checks(page)();
+    });
+    await page.close();
+
+    page = await ctx.newPage();
+    await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#customizeToggle', { state: 'attached', timeout: 20000 });
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => document.getElementById('customizeToggle').click());
+    await page.waitForSelector('.cust-tab[data-tab]', { timeout: 10000 });
+    const tabs = await page.$$eval('.cust-tab[data-tab]', els => els.map(e => e.dataset.tab));
+    await step(tag + 'customizer has tabs to sweep (' + tabs.length + ')', async () => assert(tabs.length >= 4, 'tabs: ' + tabs));
+    for (const t of tabs) {
+      await step(tag + 'customizer tab "' + t + '": fields >= 16 px', async () => {
+        await page.evaluate(id => document.querySelector('.cust-tab[data-tab="' + id + '"]').click(), t);
+        await page.waitForTimeout(500);
+        await checks(page)();
+      });
+    }
+    await page.close();
+
+    if (w === 768) {
+      page = await ctx.newPage();
+      await page.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#packetFilterInput', { timeout: 20000 });
+      await page.waitForTimeout(1500);
+      await step(tag + 'Packets filter bar: #packetFilterInput visible and >= 16 px', async () => {
+        assert(await page.locator('#packetFilterInput').isVisible(), '#packetFilterInput not visible');
+        await checks(page)();
+      });
+      const tg = page.locator('#filterToggleBtn');
+      if (await tg.isVisible()) {
+        await tg.tap(); await page.waitForTimeout(400);
+        await step(tag + 'Packets filters toggled open: fields >= 16 px', checks(page));
+      }
+      await page.close();
+    }
+
+    for (const [label, route] of [['observer page', ids.obs && '#/observers/' + encodeURIComponent(ids.obs)], ['node page', ids.node && '#/nodes/' + ids.node]]) {
+      await step(tag + label + ': fields >= 16 px', async () => {
+        assert(route, 'no ' + label + ' id from the API');
+        const p = await ctx.newPage();
+        await p.goto(BASE + '/' + route, { waitUntil: 'domcontentloaded' });
+        await p.waitForTimeout(3000);
+        await checks(p, label === 'node page')(); // a node page may show no field at all
+        await p.close();
+      });
+    }
+    await ctx.close();
+  }
+}
+
 async function viewportTag(browser) {
   const ctx = await newCtx(browser, 375, 560, true, false);
   const page = await ctx.newPage();
@@ -168,6 +257,7 @@ async function desktop(browser) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   for (const [w, h] of [[375, 560], [360, 640]]) for (const dark of [false, true]) await prefixTool(browser, w, h, dark);
   await otherPages(browser, 375, 560);
+  await openedPanels(browser);
   await viewportTag(browser);
   await desktop(browser);
   await browser.close();
