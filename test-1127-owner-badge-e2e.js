@@ -393,9 +393,9 @@ async function main() {
         await openNode(p, REP.ver);
         await p.page.waitForSelector(BADGE);
         const v = await p.page.$eval(BADGE, (el) => {
-          // #1981: the verified badge is outlined in the link colour, not filled.
+          // #1981: the verified badge is outlined in the owner colour (--owner-verified-line), not filled.
           const probe = document.createElement('span');
-          probe.style.color = 'var(--link-color)';
+          probe.style.color = 'var(--owner-verified-line)';
           document.body.appendChild(probe);
           const tok = getComputedStyle(probe).color;
           probe.remove();
@@ -404,7 +404,7 @@ async function main() {
         });
         assert.strictEqual(v.bg, 'rgba(0, 0, 0, 0)', 'the verified badge is filled');
         assert.strictEqual(v.pillBg, 'rgba(0, 0, 0, 0)', 'the verified pill is filled');
-        assert.strictEqual(v.border, v.tok, 'verified outline is not --link-color');
+        assert.strictEqual(v.border, v.tok, 'verified outline is not --owner-verified-line');
         await p.shot(`1127-desktop-${theme}-verified`, '.node-full-card');
         await p.tap(BADGE);
         await sectionInView(p);

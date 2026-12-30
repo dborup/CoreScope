@@ -59,6 +59,12 @@ const SKF_BLOCK = {
     licenseName: 'CC BY 4.0', licenseUrl: 'https://creativecommons.org/licenses/by/4.0/' },
 };
 
+const COVERAGE_BLOCK = {
+  enabled: true, maxRadiusKm: 40, radiusKm: 40, resolutionM: 30, rxHeightM: 2,
+  pointAntenna: { m: 2, source: 'point-default' },
+  radio: { txPowerDbm: 22, antennaGainDbi: 3, rxGainDbi: 3, lossDb: 0, sensitivityDbm: -130 }, dhm: true,
+};
+
 let passed = 0, failed = 0;
 async function step(name, fn) {
   try { await fn(); passed++; console.log('  ✓ ' + name); }
@@ -73,6 +79,12 @@ function probe([sel, bgSel]) {
     if (m) { const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; }
     m = /^color\(srgb ([^)]+)\)$/.exec(s);
     if (m) { const p = m[1].split(/[ /]+/).filter(Boolean).map(Number); return [p[0] * 255, p[1] * 255, p[2] * 255, p.length > 3 ? p[3] : 1]; }
+    if (/^(oklch|oklab|lab|lch|color)\(/.test(s)) {
+      const g = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      g.clearRect(0, 0, 1, 1); g.fillStyle = s; g.fillRect(0, 0, 1, 1);
+      const d = g.getImageData(0, 0, 1, 1).data;
+      return [d[0], d[1], d[2], d[3] / 255];
+    }
     m = /\/ *([\d.]+) *\)$/.exec(s);
     return [0, 0, 0, m ? Number(m[1]) : 0];
   };
@@ -107,6 +119,8 @@ function probe([sel, bgSel]) {
     outlineW: hasPill ? parseFloat(ps.borderTopWidth) : parseFloat(cs.borderTopWidth),
     outlineStyle: hasPill ? ps.borderTopStyle : cs.borderTopStyle,
     outlineC: hasPill ? ps.borderTopColor : cs.borderTopColor,
+    outlineRGB: parse(hasPill ? ps.borderTopColor : cs.borderTopColor).slice(0, 3),
+    iconRGB: icon ? parse(getComputedStyle(icon).color).slice(0, 3) : null,
     weight: parseInt(cs.fontWeight, 10),
     color: cs.color, textVar,
     textRatio: ratio(parse(cs.color), bg),
@@ -137,6 +151,7 @@ function probe([sel, bgSel]) {
       const config = await response.json();
       config.dhm = DHM_BLOCK;
       config.skraafoto = SKF_BLOCK;
+      config.coverage = COVERAGE_BLOCK;
       await route.fulfill({ response, json: config });
     });
     await ctx.route(url => new URL(url).pathname === '/api/skraafoto/search', (route) =>
@@ -145,11 +160,12 @@ function probe([sel, bgSel]) {
       route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }));
     await ctx.route(url => new URL(url).pathname === '/api/map/dhm/wms', (route) =>
       route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }));
-    if (o.verified) {
+    if (o.verified || o.telemetry) {
       await ctx.route(url => /^\/api\/nodes\/[0-9a-f]{64}$/i.test(new URL(url).pathname), async (route) => {
         const response = await route.fetch();
         const body = await response.json();
-        if (body && body.node) { body.node.ownerTier = 'verified'; body.node.ownerSince = '2026-11-01T00:00:00Z'; }
+        if (body && body.node && o.verified) { body.node.ownerTier = 'verified'; body.node.ownerSince = '2026-11-01T00:00:00Z'; }
+        if (body && o.telemetry) body.telemetry = true;
         await route.fulfill({ response, json: body });
       });
     }
@@ -166,6 +182,13 @@ function probe([sel, bgSel]) {
     return { ctx, page, rec };
   }
 
+  // A route callback still in flight when the context closes throws
+  // TargetClosedError out of route.fetch (review of PR#1985, finding 4).
+  async function closeCtx(ctx) {
+    await ctx.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+    await ctx.close();
+  }
+
   const node = await (async () => {
     const { ctx, page } = await newCtx({ viewport: { width: 1280, height: 800 } });
     await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
@@ -173,7 +196,7 @@ function probe([sel, bgSel]) {
       const d = await (await fetch('/api/nodes?limit=2000')).json();
       return (d.nodes || d).map(n => ({ pk: n.public_key, name: n.name, lat: n.lat, lon: n.lon, role: n.role }));
     });
-    await ctx.close();
+    await closeCtx(ctx);
     return list.find(n => n.lat != null && n.lon != null && !(n.lat === 0 && n.lon === 0) &&
       /^[0-9a-f]{64}$/i.test(n.pk) && n.name && n.role === 'repeater');
   })();
@@ -189,6 +212,14 @@ function probe([sel, bgSel]) {
     await c.page.waitForSelector(`${ROW} ${TP}`, { timeout: 10000 });
     if (o.verified) await c.page.waitForSelector('[data-testid="owner-badge"]', { timeout: 10000 });
     await c.page.waitForTimeout(400);
+    return c;
+  }
+  // The node page with Telemetry and Predicted reach in the row too.
+  async function newCtxOpen(o) {
+    const c = await openPage(o);
+    await c.page.waitForSelector(`${ROW} [data-testid="node-telemetry-btn"]`, { timeout: 15000 });
+    await c.page.waitForSelector(`${ROW} [data-testid="node-predicted-reach"]`, { timeout: 15000 });
+    await c.page.waitForTimeout(300);
     return c;
   }
   // Marks every chip of the row with data-c1981=<index> so each can be probed.
@@ -272,7 +303,7 @@ function probe([sel, bgSel]) {
       });
     }
     await step(`${o.name}: ${rec.errors.length ? rec.errors.join(' | ') : 'no page errors'}`, async () => assert(rec.errors.length === 0, rec.errors.join(' | ')));
-    await ctx.close();
+    await closeCtx(ctx);
   }
 
   // ── Verified owner ───────────────────────────────────────────────────────
@@ -313,7 +344,7 @@ function probe([sel, bgSel]) {
           .catch(() => { throw new Error('no navigation to section=node-antenna for a hit at y=' + yy); });
       }
     });
-    await ctx.close();
+    await closeCtx(ctx);
   }
 
   // ── Focus, hover, pressed (desktop), Copied, long label, missing chip ──
@@ -367,7 +398,7 @@ function probe([sel, bgSel]) {
       assert(await noScroll(page) <= 0, 'page scrolls sideways');
     });
     void labels;
-    await ctx.close();
+    await closeCtx(ctx);
   }
   {
     const { ctx, page } = await openPage({ viewport: { width: 375, height: 560 }, touch: true, theme: 'light' });
@@ -381,7 +412,7 @@ function probe([sel, bgSel]) {
       assert(!overlaps(rs).length, 'overlap: ' + overlaps(rs).join(', '));
       assert(await noScroll(page) <= 0, 'page scrolls sideways by ' + await noScroll(page));
     });
-    await ctx.close();
+    await closeCtx(ctx);
   }
 
   // ── The side pane (desktop) ──────────────────────────────────────────────
@@ -407,7 +438,15 @@ function probe([sel, bgSel]) {
       const rs = await rects(page, '#nodesRight .node-action-chip');
       assert(!overlaps(rs).length, 'overlap ' + overlaps(rs).join(', '));
     });
-    await ctx.close();
+    await step(`side pane (${theme}): Copy URL is the same outlined chip; no filled blue button is left`, async () => {
+      assert(labels.some(l => l.includes('Copy URL')), 'Copy URL is no chip: ' + labels.join(' | '));
+      const filled = await page.$$eval('#nodesRight .btn-primary', els => els.filter(e => {
+        const b = getComputedStyle(e).backgroundColor;
+        return b !== 'rgba(0, 0, 0, 0)' && b !== 'transparent';
+      }).map(e => e.textContent.trim()));
+      assert(!filled.length, 'filled buttons in the pane: ' + filled.join(', '));
+    });
+    await closeCtx(ctx);
   }
 
   // ── The My Mesh card's and the map popup's chips: the same class ─────────
@@ -440,7 +479,115 @@ function probe([sel, bgSel]) {
       // Re-marking the second scope restarts the index; clear the first.
       await page.$$eval('[data-c1981]', els => els.forEach(e => e.removeAttribute('data-c1981')));
     }
-    await ctx.close();
+    await closeCtx(ctx);
+  }
+
+
+  // ── All nine buttons of the issue (review of PR#1985, finding 3) ─────────
+  for (const o of [modes[0], modes[5]]) {
+    const phone = o.viewport.width <= 768;
+    const { ctx, page, rec } = await newCtxOpen({ ...o, verified: true, telemetry: true });
+    const labels = await mark(page, `${ROW} > *`);
+    await step(`${o.name}: the row holds all nine (${labels.join(', ')}), each an unfilled pill, no overlap, no sideways scroll`, async () => {
+      assert(labels.length === 9, `${labels.length} chips: ${labels.join(' | ')}`);
+      for (const want of ['Copy URL', 'Copy short URL', 'Analytics', 'Reach', 'Telemetry', 'Observer', 'Terrain profile', 'Predicted reach', 'Oblique photo']) {
+        assert(labels.some(l => l.includes(want)), 'missing ' + want + ' in ' + labels.join(' | '));
+      }
+      for (let i = 0; i < labels.length; i++) {
+        const p = await page.evaluate(probe, [sel(i), CARD]);
+        assert(p.drawnH >= 28 && p.drawnH <= 36, `${labels[i]}: drawn ${p.drawnH}`);
+        assert(p.elBgA === 0 && p.pillBgA === 0, `${labels[i]}: filled`);
+        assert(p.outlineW >= 1 && p.outlineStyle === 'solid', `${labels[i]}: no outline`);
+        assert(p.textRatio >= 4.5 && p.outlineRatio >= 3 && p.iconRatio >= 3, `${labels[i]}: contrast ${p.textRatio.toFixed(2)} / ${p.outlineRatio.toFixed(2)} / ${p.iconRatio.toFixed(2)}`);
+        if (phone) assert(p.box.h >= 43.99, `${labels[i]}: box ${p.box.h}`);
+      }
+      const rs = await rects(page, `${ROW} > *`);
+      assert(!overlaps(rs).length, 'overlap: ' + overlaps(rs).join(', '));
+      assert(await noScroll(page) <= 0, 'page scrolls sideways by ' + await noScroll(page));
+      assert(rec.errors.length === 0, rec.errors.join(' | '));
+    });
+    await closeCtx(ctx);
+  }
+
+  // ── The operator's colours reach the chips and the badge ─────────────────
+  // (review of PR#1985, finding 1) The customizer sets --accent and
+  // --owner-verified on <html>; the outline and icon follow them, with the
+  // lightness held to where the card gives 3:1, light and dark.
+  for (const theme of ['light', 'dark']) {
+    const { ctx, page } = await openPage({ viewport: { width: 1280, height: 800 }, theme, verified: true });
+    await mark(page, `${ROW} > *`);
+    await page.evaluate(() => document.querySelector('[data-testid="owner-badge"]').setAttribute('data-c1981', 'badge'));
+    const read = async () => ({
+      chip: await page.evaluate(probe, [sel(2), CARD]),
+      badge: await page.evaluate(probe, ['[data-c1981="badge"]', CARD]),
+    });
+    const dflt = await read();
+    await step(`${theme}: the default look is the AA blue (outline and icon, chips and badge)`, async () => {
+      const [r, g, b] = dflt.chip.outlineRGB;
+      assert(b > r + 40 && b > g, `chip outline is not blue: ${r},${g},${b}`);
+      assert(dflt.chip.outlineRatio >= 3 && dflt.chip.iconRatio >= 3 && dflt.badge.outlineRatio >= 3, 'default contrast');
+    });
+    for (const [name, accent, verified, hue] of [
+      ['red accent, green badge', '#e11d2e', '#16a34a', 'red'],
+      ['pale yellow accent and badge', '#ffee00', '#fff3a0', 'yellow'],
+    ]) {
+      await page.evaluate(([a, v]) => {
+        document.documentElement.style.setProperty('--accent', a);
+        document.documentElement.style.setProperty('--owner-verified', v);
+      }, [accent, verified]);
+      await page.waitForTimeout(150);
+      const now = await read();
+      await step(`${theme}: custom ${name} reaches the chips and the badge at 3:1`, async () => {
+        const c = now.chip.outlineRGB, b = now.badge.outlineRGB;
+        assert(now.chip.outlineC !== dflt.chip.outlineC, 'the chip outline did not change: ' + now.chip.outlineC);
+        assert(now.badge.outlineC !== dflt.badge.outlineC, 'the badge outline did not change: ' + now.badge.outlineC);
+        if (hue === 'red') {
+          assert(c[0] > c[1] + 60 && c[0] > c[2] + 60, 'chip outline is not red: ' + c);
+          assert(b[1] > b[0] + 30 && b[1] > b[2] + 30, 'badge outline is not green: ' + b);
+          const i = now.chip.iconRGB;
+          assert(i[0] > i[1] + 60, 'chip icon is not red: ' + i);
+        } else {
+          assert(c[0] > c[2] + 60 && c[1] > c[2] + 40, 'chip outline is not yellow: ' + c);
+        }
+        assert(now.chip.outlineRatio >= 3, 'chip outline contrast ' + now.chip.outlineRatio.toFixed(2));
+        assert(now.chip.iconRatio >= 3, 'chip icon contrast ' + now.chip.iconRatio.toFixed(2));
+        assert(now.badge.outlineRatio >= 3, 'badge outline contrast ' + now.badge.outlineRatio.toFixed(2));
+        assert(now.chip.textRatio >= 4.5, 'chip text still readable');
+      });
+    }
+    await closeCtx(ctx);
+  }
+
+  // ── The slide-over (tablet width) ────────────────────────────────────────
+  // (review of PR#1985, findings 2 and 3) "Open full detail" is its one
+  // filled button; its Telemetry button is a chip, as on the page.
+  for (const theme of ['light', 'dark']) {
+    const { ctx, page, rec } = await newCtx({ viewport: { width: 800, height: 800 }, theme, telemetry: true });
+    await page.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
+    const row = `tr[data-key="${node.pk}"]`;
+    await page.waitForSelector(row, { timeout: 30000 });
+    await page.locator(row + ' td:visible').first().click();
+    await page.waitForSelector('.slide-over-panel [data-testid="node-telemetry-btn"]', { timeout: 15000 });
+    await page.waitForTimeout(300);
+    const SO = '.slide-over-panel';
+    await step(`slide-over (${theme}): Telemetry is an unfilled outlined pill; Open full detail stays filled`, async () => {
+      await page.evaluate((so) => {
+        document.querySelector(so + ' [data-testid="node-telemetry-btn"]').setAttribute('data-c1981', 'tel');
+        document.querySelector(so + ' a.btn-primary[href^="#/nodes/"]:not([data-testid])').setAttribute('data-c1981', 'full');
+      }, SO);
+      const t = await page.evaluate(probe, ['[data-c1981="tel"]', SO]);
+      assert(t.drawnH >= 28 && t.drawnH <= 36, 'telemetry drawn ' + t.drawnH);
+      assert(t.elBgA === 0 && t.pillBgA === 0, 'telemetry is filled: ' + t.pillBgRaw);
+      assert(t.outlineW >= 1 && t.outlineStyle === 'solid', 'telemetry has no outline');
+      assert(t.textRatio >= 4.5 && t.outlineRatio >= 3 && t.iconRatio >= 3, `contrast ${t.textRatio.toFixed(2)} / ${t.outlineRatio.toFixed(2)} / ${t.iconRatio.toFixed(2)}`);
+      const f = await page.evaluate(probe, ['[data-c1981="full"]', SO]);
+      assert(f.elBgA > 0.99, 'Open full detail lost its fill: ' + f.pillBgRaw);
+      const rs = await rects(page, `${SO} a.btn-primary[href^="#/nodes/"], ${SO} [data-testid="node-telemetry-btn"]`);
+      assert(!overlaps(rs).length, 'overlap: ' + overlaps(rs).join(', '));
+      assert(await noScroll(page) <= 0, 'sideways scroll');
+      assert(rec.errors.length === 0, rec.errors.join(' | '));
+    });
+    await closeCtx(ctx);
   }
 
   await browser.close();

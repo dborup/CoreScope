@@ -2919,11 +2919,11 @@
           const full = body.querySelector('a.btn-primary[href^="#/nodes/"]');
           closeSheetOnLink(full);
           if (!(data && data.telemetry === true)) return;
-          // Next to "Open full detail →" and styled like it (a button, not
-          // a chip). It closes the panel itself, like the link.
+          // Next to "Open full detail →", the one filled button here; the
+          // Telemetry button is a chip, as on the page (#1981). It closes
+          // the panel itself, like the link.
           const tb = full && showTelemetryButton(full.parentNode, n.public_key);
           if (tb) {
-            tb.classList.remove('node-action-chip');
             tb.style.marginLeft = '8px';
             tb.addEventListener('click', () => window.SlideOver.close());
           }
@@ -3024,7 +3024,7 @@
 
         <div class="node-detail-section">
           <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:4px">${n.public_key}</div>
-          <button class="btn-primary" id="panelCopyUrlBtn" style="font-size:11px;padding:2px 8px;cursor:pointer"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
+          <button class="btn-primary node-action-chip" id="panelCopyUrlBtn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
         </div>
 
         <div class="node-detail-section">
