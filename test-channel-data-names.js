@@ -148,6 +148,21 @@ test('a broken MCO envelope is not a picture (the app name stays)', () => {
   }
 });
 
+test('overlong 3- and 4-byte UTF-8 in the name is not a picture (#1986 review F3)', () => {
+  // E0 80 AF and F0 80 80 AF are "/" in more bytes than it needs.
+  const overlong3 = grpData(0x0120, '03e080af' + IM4);
+  const overlong4 = grpData(0x0120, '04f08080af' + IM4);
+  for (const d of [overlong3, overlong4]) {
+    assert.strictEqual(CD.picture(d), null, d.decryptedBlob);
+    assert.strictEqual(CD.label(d), 'MCO Advanced', d.decryptedBlob);
+  }
+});
+
+test('the shortest valid 3- and 4-byte UTF-8 names are still read', () => {
+  assert.strictEqual(CD.picture(grpData(0x0120, '03e0a080' + IM4)).sender, '\u0800');
+  assert.strictEqual(CD.picture(grpData(0x0120, '04f0908080' + IM4)).sender, '\u{10000}');
+});
+
 test('a blob over the largest group data the radio sends is not a picture', () => {
   const big = blob('Tester', '14' + '00'.repeat(170));
   assert.strictEqual(CD.picture(grpData(0x0120, big)), null);
@@ -254,6 +269,44 @@ test('data is listed among the fields, and its values are suggested after "data 
   assert.ok(s.indexOf('Picture') !== -1, s.join());
   assert.ok(s.indexOf('"Channel Data"') !== -1, s.join());
   assert.ok(s.indexOf('"MCO Advanced"') !== -1, s.join());
+});
+
+test('data != Picture matches no packet that is not channel data, as payload.* fields (#1986 review F4)', () => {
+  assert.strictEqual(match('data != Picture', textRow), false);
+  assert.strictEqual(match('data != Picture', row(4, { type: 'ADVERT', name: 'N' })), false);
+  assert.strictEqual(match('data != Picture', { payload_type: 6, decoded_json: null }), true); // channel data, contents unknown
+  assert.strictEqual(match('data != Picture', appRow), true);
+  assert.strictEqual(match('data != Picture', lockedRow), true);
+  assert.strictEqual(match('data != Picture', picRow), false);
+});
+
+test('the data field help says other packets match nothing', () => {
+  assert.ok(/no value|none matches/.test(PF.FIELDS.find(f => f.name === 'data').desc));
+});
+
+test('the data filter parses a row once and keeps it on the row (#1986 review F2)', () => {
+  const r = row(6, grpData(0x0120, blob('Tester', IM4)));
+  assert.strictEqual(r._parsedDecoded, undefined);
+  assert.strictEqual(match('data == Picture', r), true);
+  const parsed = r._parsedDecoded;
+  assert.ok(parsed && parsed.type === 'GRP_DATA');
+  r.decoded_json = 'not json'; // a second pass must read the kept object, not the string
+  assert.strictEqual(match('data == Picture', r), true);
+  assert.strictEqual(r._parsedDecoded, parsed);
+  // a row the Packets page already parsed is used as is
+  const pre = { payload_type: 6, decoded_json: '{}', _parsedDecoded: grpData(0x0150, '0102') };
+  assert.strictEqual(match('data == "Road Events"', pre), true);
+});
+
+test('data filter over 30,000 rows is fast on a second pass', () => {
+  const rows = [];
+  for (let i = 0; i < 30000; i++) rows.push(i % 3 ? row(6, grpData(0x0120, blob('Tester', IM4))) : Object.assign({}, textRow));
+  const c = PF.compile('data == Picture');
+  const t0 = Date.now(); rows.forEach(r => c.filter(r));
+  const t1 = Date.now(); let n = 0; rows.forEach(r => { if (c.filter(r)) n++; });
+  const second = Date.now() - t1;
+  assert.strictEqual(n, 20000);
+  assert.ok(second < 150, 'second pass ' + second + ' ms (first ' + (t1 - t0) + ' ms)');
 });
 
 test('without channel-data.js loaded the data field is empty, not an error', () => {

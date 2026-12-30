@@ -136,6 +136,7 @@ function loadPacketsSandbox(captureRoutes = false) {
   const ctx = makeSandbox();
   // Load dependencies first
   loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/channel-data.js'); // #1986: index.html loads it after payload-labels.js
   loadInCtx(ctx, 'public/link-margin.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
@@ -2679,6 +2680,42 @@ async function testChannelDestinations() {
   }
 }
 
+// #1986 review finding 1: the sender name in a picture envelope is untrusted
+// and shows in the detail line (sender -> channel); it must be written escaped.
+async function testPictureSenderEscape() {
+  console.log('\n=== packets.js: picture sender in the detail line is escaped (#1986) ===');
+  try {
+    const EVIL = '<img src=x onerror=alert(1)>';
+    const IM4 = '144c098f7721a2e7695b4477c2aa16ff70e1075ec6651ccaa01400';
+    const blob = Buffer.byteLength(EVIL).toString(16).padStart(2, '0') + Buffer.from(EVIL).toString('hex') + IM4;
+    const ctx = loadPacketsSandbox(true);
+    const elements = [];
+    const createElement = ctx.document.createElement;
+    ctx.document.createElement = tag => { const el = createElement(tag); elements.push(el); return el; };
+    ctx.api = async path => {
+      if (path === '/observers') return [];
+      if (path === '/packets/picture-fixture') return {
+        packet: { id: 1, hash: 'picture-fixture', payload_type: 6, route_type: 1, timestamp: '2026-01-01T00:00:00Z', path_json: '[]',
+          decoded_json: JSON.stringify({ type: 'GRP_DATA', channel: 'Public', decryptionStatus: 'decrypted', dataType: 0x0120, dataLen: blob.length / 2, decryptedBlob: blob }) },
+        observations: [],
+      };
+      throw new Error('Unexpected API request: ' + path);
+    };
+    const app = createElement('div');
+    await ctx._registeredPages['packet-detail'].init(app, 'picture-fixture');
+    const detail = elements.find(el => el.innerHTML.includes('class="detail-srcdst"'));
+    assert.ok(detail, 'real packet detail must render, got: ' + app.innerHTML);
+    const row = detail.innerHTML.match(/<div class="detail-srcdst">(.*?)<\/div>/)[1];
+    assert.ok(row.startsWith('&lt;img src=x onerror=alert(1)&gt; <span class="arrow">'), row);
+    assert.ok(!detail.innerHTML.includes('<img'), 'the sender name must never be written as markup');
+    passed++;
+    console.log('  ✅ the picture sender in the detail line is escaped');
+  } catch (e) {
+    failed++;
+    console.log('  ❌ the picture sender in the detail line is escaped: ' + e.message);
+  }
+}
+
 console.log('\n=== #242 server-side type exclusions ===');
 {
   const api = loadPacketsSandbox()._packetsTestAPI;
@@ -2884,7 +2921,7 @@ console.log('\n=== packets.js: channel data names (#1986) ===');
   });
 }
 
-testChannelDestinations().then(() => {
+testChannelDestinations().then(testPictureSenderEscape).then(() => {
   console.log(`\n${'='.repeat(40)}`);
   console.log(`packets.js tests: ${passed} passed, ${failed} failed, ${knownBugs} known bug(s) still failing`);
   if (failed > 0) process.exit(1);
