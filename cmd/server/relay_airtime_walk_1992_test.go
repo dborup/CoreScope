@@ -27,7 +27,7 @@ func relayWalkSameAnswer(t *testing.T, s *PacketStore, windows ...TimeWindow) {
 
 // Every payload type of the header, types outside it (the map), adverts in
 // each route class (mask flood, zero-hop and mixed; route type only; none),
-// duplicate hashes and packets without a type.
+// duplicate hashes, packets without a type and a nil packet.
 func TestRelayAirtimeWalk1992_RowsSameAsMaster(t *testing.T) {
 	at := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 	var txs []*StoreTx
@@ -67,6 +67,8 @@ func TestRelayAirtimeWalk1992_RowsSameAsMaster(t *testing.T) {
 	for _, tx := range txs {
 		s.addToResolvedPubkeyIndex(tx.ID, []string{"r1", fmt.Sprintf("r%d", tx.ID%5)})
 	}
+	// A gap in the store inside the first batch the walk reads ahead.
+	s.packets = append(append(append([]*StoreTx{}, s.packets[:5]...), nil), s.packets[5:]...)
 	got := s.computeRelayAirtimeShare(TimeWindow{})
 	// 22 types from -2 to 19 and 99, and the adverts' three other classes.
 	if n := len(got["rows"].([]map[string]interface{})); n != 26 {

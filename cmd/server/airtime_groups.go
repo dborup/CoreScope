@@ -72,7 +72,8 @@ import (
 // spreading advert its 8 key bytes and one count in its day's slice; for
 // GRP_TXT one search in its stored JSON and one pass over the rest of it
 // (BenchmarkRelayAirtimeShareGroups7d1966). The walk starts reading those
-// bytes before its own lookups (touch).
+// bytes before its own lookups, agTouchAhead packets at a time (touch,
+// touchAhead).
 //
 // Memory, bounded: a 256 KiB array (pair to number), per pair 14 bytes
 // (pair, REQs, airtime) plus 8 bytes for each of the newest
@@ -687,6 +688,21 @@ func (p *airtimeGroupsPass) touch(tx *StoreTx) {
 	case PayloadGRP_TXT:
 		if tx.DecodedJSON != "" {
 			p.sink ^= tx.DecodedJSON[0]
+		}
+	}
+}
+
+// agTouchAhead is how many packets touchAhead reads ahead of the walk.
+const agTouchAhead = 16
+
+// touchAhead touches the next packets of the walk (touch) one after
+// another, with no work between them, so their memory reads are under way
+// together rather than one per packet; a packet outside the window is read
+// for nothing. The walk calls it every agTouchAhead packets.
+func (p *airtimeGroupsPass) touchAhead(txs []*StoreTx) {
+	for _, tx := range txs {
+		if tx != nil && tx.PayloadType != nil {
+			p.touch(tx)
 		}
 	}
 }
