@@ -1651,6 +1651,14 @@ img.brand-logo {
    * (border, colors) live here so the customizer can theme them and so we
    * don't ship them as inline cssText strings. */
   .mpa-btn-icon {
+    /* #1920: a 48 px touch target (the channel-fluid suite's size; the count
+     * of waiting packets fits). */
+    min-width: 48px;
+    min-height: 48px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
     padding: 4px 6px;
     font-size: 14px;
     background: transparent;
@@ -1660,6 +1668,7 @@ img.brand-logo {
     cursor: pointer;
   }
   .mpa-btn-pill {
+    min-height: 48px;
     padding: 4px 10px;
     font-size: 12px;
     background: transparent;

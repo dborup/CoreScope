@@ -9,7 +9,8 @@
   function isMobile() { return window.innerWidth <= MOBILE_BP; }
   // #254: packets.js renders a group row as select-hash under this breakpoint,
   // where the #1461 #7 redirect below makes activating it select.
-  window.MobilePageActions = { isMobile: isMobile };
+  // #1920: follow() is how packets.js says its real buttons were drawn.
+  window.MobilePageActions = { isMobile: isMobile, follow: function () { followReal(); } };
 
   function ensureSlot() {
     let slot = document.getElementById(SLOT_ID);
@@ -42,6 +43,29 @@
     return b;
   }
 
+  // #1920: a mirror shows what the real button shows. packets.js draws the
+  // real buttons (the pause button in syncPauseButton(), the Filters toggle
+  // when it flips) and then calls MobilePageActions.follow(); the mirror
+  // copies icon, count, title and aria-label from the real one. No poll: it
+  // runs on that call and when the mirrors are made.
+  const MIRRORS = [
+    { cls: 'mpa-pause-mirror',  real: function () { return document.getElementById('pktPauseBtn'); } },
+    { cls: 'mpa-filters-mirror', real: function () { return document.getElementById('filterToggleBtn'); } },
+  ];
+  function followReal() {
+    const slot = document.getElementById(SLOT_ID);
+    if (!slot) return;
+    MIRRORS.forEach(function (m) {
+      const mirror = slot.querySelector('.' + m.cls);
+      const real = mirror && m.real();
+      if (!real) return;
+      while (mirror.firstChild) mirror.removeChild(mirror.firstChild);
+      Array.prototype.forEach.call(real.childNodes, function (n) { mirror.appendChild(n.cloneNode(true)); });
+      const title = real.getAttribute('title');
+      if (title) { mirror.title = title; mirror.setAttribute('aria-label', title); }
+    });
+  }
+
   function syncForRoute() {
     // #1461 #6: close mobile detail sheet on route change away from packets
     try {
@@ -68,15 +92,16 @@
         const real = document.getElementById('pktPauseBtn');
         if (real) real.click();
       });
-      pause.classList.add('mpa-btn-icon');
+      pause.className = 'nav-btn mpa-btn-icon mpa-pause-mirror';
       slot.appendChild(pause);
       // Mirror filter toggle as a labeled "Filters ▾" pill (matches inline style)
       const filt = makeBtn('Filters ▾', 'Toggle filters', function () {
         const real = document.querySelector('.filter-bar .filter-toggle-btn, #filterToggleBtn');
         if (real) real.click();
       });
-      filt.className = 'nav-btn filter-toggle-btn-mirror mpa-btn-pill';
+      filt.className = 'nav-btn filter-toggle-btn-mirror mpa-btn-pill mpa-filters-mirror';
       slot.appendChild(filt);
+      followReal();
     }
   }
 

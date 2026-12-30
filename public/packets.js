@@ -747,8 +747,42 @@
       .map(m => {
         const p = m.data.packet;
         const o = !p.observer_iata && p.observer_id ? observerMap.get(p.observer_id) : null;
-        return o && o.iata ? {...p, observer_iata: o.iata} : p;
+        if (!(o && o.iata)) return p;
+        const copy = {...p, observer_iata: o.iata};
+        if (liveArrival.has(p)) liveArrival.set(copy, liveArrival.get(p)); // #1920
+        return copy;
       });
+  }
+  // #1913: adds the packet frames of a WS batch to `held`, keeping the newest
+  // `max`. Other frame types are not for the list.
+  function holdLiveFrames(held, msgs, max) {
+    for (const m of msgs) if (m && m.type === 'packet') held.push(m);
+    if (held.length > max) held.splice(0, held.length - max);
+    return held;
+  }
+  // #1913: the live packets a list answer does not count yet, so no packet
+  // shows twice. `index` maps a hash to the answer's row as drawn (see
+  // answerIndex). A flat row (expand=observations) has its observations: the
+  // packet's observation id, or else its observer and time, is looked up
+  // there. A grouped row only has its newest reception (`latest`): a packet
+  // no newer than that is taken as counted. One Map lookup per packet.
+  // #1920: with arrivalOf, only a packet that arrived before the answer now
+  // shown was handed over (arrivalOf(p) < answers) is compared; one heard
+  // after that, or a paused one with no load since, is always kept.
+  function dropLiveInAnswer(pkts, index, arrivalOf, answers) {
+    return pkts.filter((p) => {
+      if (arrivalOf && !(arrivalOf(p) < answers)) return true;
+      const row = p && p.hash ? index.get(p.hash) : null;
+      if (!row) return true;
+      const t = Date.parse(liveReceptionTime(p));
+      if (Array.isArray(row.observations)) {
+        const oid = frameObservationId(p);
+        return !row.observations.some((o) => oid != null ? Number(o.id) === oid
+          : String(o.observer_id) === String(p.observer_id) && Date.parse(o.timestamp) === t);
+      }
+      const latest = Date.parse(row.latest);
+      return !(Number.isFinite(t) && Number.isFinite(latest) && t <= latest);
+    });
   }
   // #1692: whether a live row belongs in a window of the last `windowMin`
   // minutes. /api/packets selects since= by a packet's first time heard,
@@ -931,6 +965,33 @@
   let focusAfterRetry = false;
   let packetsPaused = false;
   let pauseBuffer = [];
+  // #1913: the live packet frames heard while init's first loads (the list
+  // and /api/observers) are in flight, or null when not holding. The handler
+  // is registered before the loads, so nothing heard in that time is lost.
+  // At most LIVE_HOLD_MAX, the newest, as for the pause buffer: a hold lasts
+  // as long as the loads, and past the cap the oldest go (they are the first
+  // the list would evict, and the next load returns them).
+  const LIVE_HOLD_MAX = 2000;
+  let liveHeld = null;
+  // #1920: init's first loads are in flight: a list answer alone does not
+  // end the hold, the observers are needed too (releaseLive).
+  let liveInitLoading = false;
+  // #1920: the newest list load is still out; a hold ends only without one.
+  let listLoadOut = false;
+  // #1920: list answers handed over to the live path so far (releaseLive;
+  // never reset), the count when each live packet arrived (noteLiveArrival,
+  // as it comes, before debouncedOnWS's timer), and the last answer's rows
+  // as drawn: hash -> { latest, observations }, kept apart because live
+  // packets move a row's latest on. A packet that arrived before the answer
+  // now shown was handed over is compared with it where it joins the list
+  // (applyLiveBatch), however it waited: held, in the timer, resolving hop
+  // names, or paused. answerDrawn: an answer was drawn in this hold.
+  let listAnswers = 0;
+  const liveArrival = new WeakMap();
+  let answerIndex = new Map();
+  let answerDrawn = false;
+  // #1920 E2E: live batches waiting for their hop names (resolveIncomingHops).
+  let liveResolving = 0;
   let observers = [];
   let observerMap = new Map(); // id → observer for O(1) lookups (#383)
   // #1693 — hook set by renderLeft() so loadObservers() can refresh the
@@ -1842,6 +1903,18 @@
     document.getElementById('pktRight').addEventListener('click', function(e) {
       if (e.target.closest('.panel-close-btn')) closeDetailPanel();
     });
+    // #1913: listen before the loads and hold what is heard until both are
+    // in. destroy() takes the handler off; a stale init (the page left or
+    // re-entered while loading) never touches it again (#881 F2), and a
+    // batch its debounce timer still delivers is dropped by the gen check.
+    if (wsHandler) offWS(wsHandler);
+    liveHeld = [];
+    liveInitLoading = true;
+    wsHandler = debouncedOnWS(function (msgs) {
+      if (gen !== initGeneration) return;
+      if (liveHeld) { holdLiveFrames(liveHeld, msgs, LIVE_HOLD_MAX); return; }
+      applyLiveBatch(msgs);
+    }, undefined, noteLiveArrival);
     // #1692 — parallelize loadObservers + loadPackets. Both hit independent
     // API endpoints (/api/observers, /api/packets) and have no data
     // dependency between the two fetches; only the post-fetch renderLeft()
@@ -1854,6 +1927,11 @@
     // listeners that only destroy() takes off, so a stale init must stop here
     // or it leaks them into whichever page is current now.
     if (gen !== initGeneration) return;
+    // #1913: the list is drawn (or its failure line) and the observers are
+    // known, which the region filter and badge read. The held packets go
+    // through the live path now, under the filters, window and pause of now.
+    liveInitLoading = false;
+    releaseLive();
 
     // Auto-select packet detail when arriving via hash URL
     if (directPacketHash) {
@@ -1893,19 +1971,13 @@
       else if (btn.dataset.action === 'pkt-byop') showBYOP();
       else if (btn.dataset.action === 'pkt-pause') {
         packetsPaused = !packetsPaused;
-        const pauseBtn = document.getElementById('pktPauseBtn');
-        if (pauseBtn) {
-          // #1648 M4: Phosphor sprite glyph for play/pause (was ▶/⏸). // EMOJI-OK: comment
-          pauseBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' +
-            (packetsPaused ? 'ph-play' : 'ph-pause') + '"/></svg>';
-          pauseBtn.title = packetsPaused ? 'Resume live updates' : 'Pause live updates';
-          pauseBtn.classList.toggle('active', packetsPaused);
-        }
-        if (!packetsPaused && pauseBuffer.length) {
-          const handler = wsHandler;
-          pauseBuffer.forEach(msg => { if (handler) handler(msg); });
-          pauseBuffer = [];
-        }
+        // #1920: replayed through the live path, where a waiting packet that
+        // a list loaded since its arrival already counts is not merged again.
+        const waiting = packetsPaused ? [] : pauseBuffer;
+        if (!packetsPaused) pauseBuffer = [];
+        syncPauseButton();
+        const handler = wsHandler;
+        waiting.forEach(msg => { if (handler) handler(msg); });
       }
     });
 
@@ -1938,80 +2010,132 @@
         }
       } catch {}
     }
-    // The directPacketId lookup above awaits too: same stale-init guard.
-    if (gen !== initGeneration) return;
-    wsHandler = debouncedOnWS(function (msgs) {
-      if (packetsPaused) {
-        // Only packets are replayed on resume, so only packets count in the
-        // badge: a #881 moment (or any other frame type) is not a packet.
-        pauseBuffer.push(...msgs.filter(m => m && m.type === 'packet'));
-        if (pauseBuffer.length > 2000) pauseBuffer = pauseBuffer.slice(-2000);
-        const btn = document.getElementById('pktPauseBtn');
-        if (btn) btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-play"/></svg> ' + pauseBuffer.length;
-        return;
+  }
+
+  // #1920: live frames wait while any list load is on its way (init's first
+  // loads and every loadPackets() after), so an answer cannot replace a
+  // packet drawn meanwhile. One hold for all of them, the #1913 one:
+  // loadPackets() starts it, and the newest load ends it once its answer
+  // (or failure) is drawn; a stale load returns before. It ends only when
+  // no load is out (listLoadOut), and during init the observers are awaited
+  // too (liveInitLoading). The held frames go through applyLiveBatch under
+  // the filters, window and pause of then; there the ones the answer
+  // already counts are dropped.
+  function holdLive() { if (!liveHeld) liveHeld = []; }
+  function releaseLive() {
+    if (!liveHeld || liveInitLoading || listLoadOut) return;
+    const held = liveHeld;
+    liveHeld = null;
+    if (answerDrawn) { listAnswers++; answerDrawn = false; }
+    if (held.length) applyLiveBatch(held);
+  }
+  // #1920: stamps a live packet with the answers handed over when it
+  // arrived. A replayed one (Resume) keeps its first stamp.
+  function noteLiveArrival(msg) {
+    const p = msg && msg.type === 'packet' && msg.data ? msg.data.packet : null;
+    if (p && typeof p === 'object' && !liveArrival.has(p)) liveArrival.set(p, listAnswers);
+  }
+  const liveArrivalOf = (p) => liveArrival.get(p);
+
+  // #1920: the pause button as the state is: play, "Resume live updates"
+  // and the count of waiting packets while paused; pause otherwise. Drawn
+  // with the page too, so a page opened while paused says so.
+  function syncPauseButton() {
+    const btn = document.getElementById('pktPauseBtn');
+    if (!btn) return;
+    const label = packetsPaused ? 'Resume live updates' : 'Pause live updates';
+    // #1648 M4: Phosphor sprite glyph for play/pause.
+    btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + (packetsPaused ? 'ph-play' : 'ph-pause') + '"/></svg>';
+    if (packetsPaused && pauseBuffer.length) btn.appendChild(document.createTextNode(' ' + pauseBuffer.length));
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    btn.classList.toggle('active', packetsPaused);
+    // #1920: the phone's top-bar mirror (mobile-page-actions.js) follows.
+    if (window.MobilePageActions) window.MobilePageActions.follow();
+  }
+
+  // A batch of live WS frames for the list: into the pause buffer while
+  // paused, otherwise the packets that pass the filters and the time window
+  // are merged by hash and drawn on the next frame (#396). Also gets the
+  // frames held while init loads (#1913).
+  function applyLiveBatch(msgs) {
+    if (packetsPaused) {
+      // Only packets are replayed on resume, so only packets count in the
+      // badge: a #881 moment (or any other frame type) is not a packet.
+      pauseBuffer.push(...msgs.filter(m => m && m.type === 'packet'));
+      if (pauseBuffer.length > 2000) pauseBuffer = pauseBuffer.slice(-2000);
+      syncPauseButton();
+      return;
+    }
+    const newPkts = livePackets(msgs);
+    if (!newPkts.length) return;
+
+    // Check if new packets pass current filters
+    const filtered = newPkts.filter(p => {
+      // When user pinned a hash, accept ONLY that exact packet — bypass all
+      // other filters (window/region/type/observer/node).
+      if (filters.hash) return p.hash === filters.hash;
+      if (!packetMatchesChannel(p, filters.channel)) return false;
+      // Excluded live traffic must not consume the bounded matching page.
+      if (hideControl && p.payload_type === PAYLOAD_TYPE_CONTROL) return false;
+      // Respect time window filter — drop packets outside the selected window
+      if (!liveInWindow(p, savedTimeWindowMin, Date.now())) return false;
+      if (filters.type) { const types = filters.type.split(',').map(Number); if (!types.includes(p.payload_type)) return false; }
+      if (filters.observer) { const obsSet = new Set(filters.observer.split(',')); if (!obsSet.has(p.observer_id) && !(p._children && p._children.some(c => obsSet.has(String(c.observer_id))))) return false; }
+      if (RegionFilter.getRegionParam()) {
+        const selectedRegions = RegionFilter.getRegionParam().split(',');
+        const obs = observerMap.get(p.observer_id);
+        if (!obs || !selectedRegions.includes(obs.iata)) return false;
       }
-      const newPkts = livePackets(msgs);
-      if (!newPkts.length) return;
+      if (!passesMemberFilters(p)) return false;
+      if (filters.node && !(p.decoded_json || '').includes(filters.node)) return false;
+      return true;
+    });
+    if (!filtered.length) return;
 
-      // Check if new packets pass current filters
-      const filtered = newPkts.filter(p => {
-        // When user pinned a hash, accept ONLY that exact packet — bypass all
-        // other filters (window/region/type/observer/node).
-        if (filters.hash) return p.hash === filters.hash;
-        if (!packetMatchesChannel(p, filters.channel)) return false;
-        // Excluded live traffic must not consume the bounded matching page.
-        if (hideControl && p.payload_type === PAYLOAD_TYPE_CONTROL) return false;
-        // Respect time window filter — drop packets outside the selected window
-        if (!liveInWindow(p, savedTimeWindowMin, Date.now())) return false;
-        if (filters.type) { const types = filters.type.split(',').map(Number); if (!types.includes(p.payload_type)) return false; }
-        if (filters.observer) { const obsSet = new Set(filters.observer.split(',')); if (!obsSet.has(p.observer_id) && !(p._children && p._children.some(c => obsSet.has(String(c.observer_id))))) return false; }
-        if (RegionFilter.getRegionParam()) {
-          const selectedRegions = RegionFilter.getRegionParam().split(',');
-          const obs = observerMap.get(p.observer_id);
-          if (!obs || !selectedRegions.includes(obs.iata)) return false;
-        }
-        if (!passesMemberFilters(p)) return false;
-        if (filters.node && !(p.decoded_json || '').includes(filters.node)) return false;
-        return true;
-      });
-      if (!filtered.length) return;
-
-      // Resolve any new hops, then update and re-render
-      resolveIncomingHops(filtered).then(() => {
-        // The channel or area may change while hop initialization is in
-        // flight. Do not let stale updates occupy the new bounded matching page.
-        const accepted = filters.hash ? filtered
-          : filterChannelPackets(filtered, filters.channel).filter(passesMemberFilters);
-        if (!accepted.length) return;
-        if (groupByHash) {
-          // Update existing groups or create new ones
-          for (const p of accepted) {
-            const h = p.hash;
-            const existing = hashIndex.get(h);
-            if (existing) {
-              mergeLiveObservation(existing, p);
-              noteLiveMoved(existing); // #1641: heard again, it moves to its new time
-            } else {
-              const newGroup = newLiveGroup(p);
-              packets.unshift(newGroup);
-              noteLiveMoved(newGroup);
-              if (h) hashIndex.set(h, newGroup);
-            }
+    // Resolve any new hops, then update and re-render
+    liveResolving++;
+    resolveIncomingHops(filtered).then(() => {
+      liveResolving--;
+      // #1920: a list load started while the hops resolved; its answer will
+      // replace the list, so these wait with what that load holds.
+      if (liveHeld) { holdLiveFrames(liveHeld, filtered.map(p => ({ type: 'packet', data: { packet: p } })), LIVE_HOLD_MAX); return; }
+      // #1920: the packets that arrived before the list answer now shown
+      // was handed over, and that it already counts, are not merged again.
+      const fresh = dropLiveInAnswer(filtered, answerIndex, liveArrivalOf, listAnswers);
+      // The channel or area may change while hop initialization is in
+      // flight. Do not let stale updates occupy the new bounded matching page.
+      const accepted = filters.hash ? fresh
+        : filterChannelPackets(fresh, filters.channel).filter(passesMemberFilters);
+      if (!accepted.length) return;
+      if (groupByHash) {
+        // Update existing groups or create new ones
+        for (const p of accepted) {
+          const h = p.hash;
+          const existing = hashIndex.get(h);
+          if (existing) {
+            mergeLiveObservation(existing, p);
+            noteLiveMoved(existing); // #1641: heard again, it moves to its new time
+          } else {
+            const newGroup = newLiveGroup(p);
+            packets.unshift(newGroup);
+            noteLiveMoved(newGroup);
+            if (h) hashIndex.set(h, newGroup);
           }
-          // Re-sort, then evict oldest beyond the limit
-          resortGroupedPackets();
-          for (const p of evictOldestGroups(packets, PACKET_LIMIT)) { if (p.hash) hashIndex.delete(p.hash); }
-        } else {
-          // Flat mode: prepend, then evict oldest beyond the limit
-          packets = accepted.concat(packets);
-          if (packets.length > PACKET_LIMIT) packets.length = PACKET_LIMIT;
-          for (const p of accepted) noteLiveMoved(p); // #1641
         }
-        totalCount += accepted.length;
-        if (loadFailure && !loadFailure.live) noteLiveAfterFailure();
-        // Coalesce WS-triggered renders via rAF (#396)
-        scheduleWSRender();
-      });
+        // Re-sort, then evict oldest beyond the limit
+        resortGroupedPackets();
+        for (const p of evictOldestGroups(packets, PACKET_LIMIT)) { if (p.hash) hashIndex.delete(p.hash); }
+      } else {
+        // Flat mode: prepend, then evict oldest beyond the limit
+        packets = accepted.concat(packets);
+        if (packets.length > PACKET_LIMIT) packets.length = PACKET_LIMIT;
+        for (const p of accepted) noteLiveMoved(p); // #1641
+      }
+      totalCount += accepted.length;
+      if (loadFailure && !loadFailure.live) noteLiveAfterFailure();
+      // Coalesce WS-triggered renders via rAF (#396)
+      scheduleWSRender();
     });
   }
 
@@ -2101,6 +2225,14 @@
     hadAnswer = false;
     loadFailure = null;
     focusAfterRetry = false;
+    liveHeld = null; // #1913
+    liveInitLoading = false;
+    listLoadOut = false; // #1920
+    answerIndex = new Map();
+    answerDrawn = false;
+    // #1920: the pause stays on (syncPauseButton draws it next time), but
+    // what waited is dropped: the next visit's first load has it.
+    pauseBuffer = [];
     _displayPackets = [];
     _rowCounts = [];
     _rowCountsDirty = false;
@@ -2212,6 +2344,8 @@
   const AUTO_RETRY = {};
   async function loadPackets(how) {
     const generation = ++packetLoadGeneration;
+    holdLive(); // #1920
+    listLoadOut = true;
     const autoRetried = how === AUTO_RETRY;
     clearTimeout(busyRetryTimer); busyRetryTimer = null;
     const requestGrouped = groupByHash;
@@ -2246,7 +2380,12 @@
       if (generation !== packetLoadGeneration) return;
       packets = data.packets || [];
       hashIndex = new Map();
-      for (const p of packets) { if (p.hash) hashIndex.set(p.hash, p); }
+      const answered = new Map(); // #1920: answerIndex once drawn
+      for (const p of packets) {
+        if (!p.hash) continue;
+        hashIndex.set(p.hash, p);
+        answered.set(p.hash, { latest: p.latest, observations: p.observations });
+      }
       totalCount = data.total || packets.length;
       dagiHidden = data.dagi ? Number(data.dagi.unpositionedHidden) || 0 : 0;
       const partial = data.partial === true;
@@ -2330,6 +2469,12 @@
       renderLeft();
       renderDagiNotice();
       renderLoadStatus(packetsLoadOutcome({ error: null, partial }));
+      // #1920: the answer is drawn; what arrived before it is handed over
+      // (releaseLive) is compared with it.
+      answerIndex = answered;
+      answerDrawn = true;
+      listLoadOut = false;
+      releaseLive();
     } catch (e) {
       if (generation !== packetLoadGeneration) return;
       console.error('Failed to load packets:', e);
@@ -2342,6 +2487,12 @@
       loadStatusKind = outcome.kind;
       if (!filtersBuilt) { packets = []; hashIndex = new Map(); totalCount = 0; renderLeft(); }
       renderLoadStatus(outcome);
+      // #1920: the old rows stay and the held packets join them; this load
+      // drew no answer, so they are compared only with one an earlier load
+      // of this hold drew (init's, when a later load fails before the
+      // observers are in).
+      listLoadOut = false;
+      releaseLive();
       if (outcome.kind === 'busy') {
         busyRetryTimer = setTimeout(function () {
           busyRetryTimer = null;
@@ -2513,6 +2664,7 @@
         <tbody id="pktBody"></tbody>
       </table></div>
     `;
+    syncPauseButton(); // #1920: a page opened while paused shows it
 
     // Init shared RegionFilter component
     RegionFilter.init(document.getElementById('packetsRegionFilter'), { dropdown: true });
@@ -2776,6 +2928,7 @@
       const bar = document.getElementById('pktFilters');
       bar.classList.toggle('filters-expanded');
       this.textContent = bar.classList.contains('filters-expanded') ? 'Filters ▴' : 'Filters ▾';
+      if (window.MobilePageActions) window.MobilePageActions.follow(); // #1920: the top-bar mirror follows
     });
 
     // --- Clear filters button ---
@@ -6301,6 +6454,12 @@
       sortGroupChildren,
       livePackets,
       liveInWindow,
+      holdLiveFrames,
+      dropLiveInAnswer,
+      LIVE_HOLD_MAX,
+      // #1913 E2E: frames held while init loads, or null when not holding.
+      _heldLiveCount: function() { return liveHeld ? liveHeld.length : null; },
+      _liveResolving: function() { return liveResolving; },
       getPathHopCount,
       adoptBestObservation,
       mergeLiveObservation,

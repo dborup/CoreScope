@@ -1599,12 +1599,15 @@ function nodePassesGeoFilter(lat, lon, gf) {
   return true;
 }
 
-/* Debounced WS helper — batches rapid messages, calls fn with array of msgs */
-function debouncedOnWS(fn, ms) {
+/* Debounced WS helper — batches rapid messages, calls fn with array of msgs.
+ * onArrive(msg), when given, runs as each message comes, before it waits
+ * (packets.js notes when a live packet arrived, #1920). */
+function debouncedOnWS(fn, ms, onArrive) {
   if (typeof ms === 'undefined') ms = 250;
   let pending = [];
   let timer = null;
   function handler(msg) {
+    if (onArrive) onArrive(msg);
     pending.push(msg);
     if (!timer) {
       timer = setTimeout(function () {
