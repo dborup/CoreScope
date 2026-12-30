@@ -5,10 +5,10 @@
  *
  * Covers:
  *   1. largestRemainder: whole figures that add up to their total;
- *   2. model(): the states (off, empty, no relay, short for a short window
- *      and for a server that holds less than a day, counting), the three
+ *   2. model(): the states (off, empty, no relay, short for a short window,
+ *      a server that holds less than a day and sparse packets, counting), the three
  *      figures, wardriving, "Cannot be told", the pairs line averaged over
- *      the days with data, the adverts line with points that add up to
+ *      the hours with data, the adverts line with points that add up to
  *      their figure, the thresholds' words from the answer (one a day too),
  *      the days (labels, hours in one unit, shares that add up to 100.0,
  *      older days left out);
@@ -132,11 +132,11 @@ test('model: the three figures and Cannot be told add up with the rest to 100', 
 test('model: the pairs line, points that add up to the fetching figure', () => {
   const m = AG.model(answer());
   eq(m.pairs.heading, 'A few pairs do much of the fetching');
-  eq(m.pairs.text, 'Pairs that ask at least every half hour on average over the seven days with data (48 times a day or more): 61 of 911 pairs, about 10 of these 26 points. ' +
+  eq(m.pairs.text, 'Pairs that ask at least every half hour on average over the 168 hours with data (48 times a day or more): 61 of 911 pairs, about 10 of these 26 points. ' +
     'A pair is one node that asks and one that is asked. The server sees only the first byte of each node\'s key, so one pair can stand for several nodes. Asking often does not mean a program asks.');
   const none = AG.model(answer({ fetch: { pairs: 30, oftenPairs: 0, perDay: 48 }, totals: [0, 258, 45, 114, 129, 8, 324, 111, 11].map(v => v * T) }));
   eq(none.pairs.heading, 'Pairs that ask often');
-  assert.ok(none.pairs.text.startsWith('No pair asked at least every half hour on average over the seven days with data (48 times a day or more), of 30 pairs. A pair is one node'), none.pairs.text);
+  assert.ok(none.pairs.text.startsWith('No pair asked at least every half hour on average over the 168 hours with data (48 times a day or more), of 30 pairs. A pair is one node'), none.pairs.text);
   eq(AG.model(answer({ fetch: { pairs: 0, oftenPairs: 0, perDay: 48 } })).pairs.text, 'No pair of nodes fetched data in this time window.');
   // a tiny often part reads "less than 1", not 0
   const tiny = AG.model(answer({ totals: [0.1, 257.9, 45, 114, 129, 8, 324, 111, 11].map(v => v * T) }));
@@ -145,7 +145,7 @@ test('model: the pairs line, points that add up to the fetching figure', () => {
 
 test('model: the thresholds\' words come from the answer', () => {
   const m = AG.model(answer({ fetch: { pairs: 9, oftenPairs: 2, perDay: 24 }, adverts: { nodes: 5, nodesBeyond: 1, perDay: 3 } }));
-  assert.ok(m.pairs.text.startsWith('Pairs that ask at least every hour on average over the seven days with data (24 times a day or more): 2 of 9 pairs'), m.pairs.text);
+  assert.ok(m.pairs.text.startsWith('Pairs that ask at least every hour on average over the 168 hours with data (24 times a day or more): 2 of 9 pairs'), m.pairs.text);
   eq(m.adverts.heading, 'Adverts beyond three a day');
   eq(AG.everyText(96), '15 minutes');
   eq(AG.everyText(1440), 'minute');
@@ -175,15 +175,16 @@ test('model and draw: one advert a day reads right', () => {
   assert.ok(two.includes('Up to two adverts a node sends in a UTC day are within two a day; the rest are beyond.'), two);
 });
 
-// #1975 F4: the averages run over the days with data.
-test('model: the days with data in the pairs sentence', () => {
-  eq(AG.daysWithData(168), 'the seven days with data');
-  eq(AG.daysWithData(36), 'the 1.5 days with data');
-  eq(AG.daysWithData(24), 'the one day with data');
-  eq(AG.daysWithData(25), 'the one day with data');
-  eq(AG.daysWithData(720), 'the 30 days with data');
-  const m = AG.model(answer({ coveredHours: 37 }));
-  assert.ok(m.pairs.text.includes('on average over the 1.5 days with data (48 times a day or more)'), m.pairs.text);
+// #1975 F4, P1: the averages run over the hours with data, and the
+// sentence counts hours, so it cannot disagree with the number of day bars
+// (170 hours over 8 partly covered days read "7.1 days" before).
+test('model: the hours with data in the pairs sentence', () => {
+  eq(AG.hoursWithData(168), 'the 168 hours with data');
+  eq(AG.hoursWithData(24), 'the 24 hours with data');
+  eq(AG.hoursWithData(2160), 'the 2,160 hours with data');
+  const m = AG.model(answer({ coveredHours: 170 }));
+  assert.ok(m.pairs.text.includes('on average over the 170 hours with data (48 times a day or more)'), m.pairs.text);
+  assert.ok(!/\bdays? with data\b/.test(m.pairs.text), 'no count of days: ' + m.pairs.text);
 });
 
 test('model: the days, their labels, hours and shares', () => {
@@ -403,7 +404,7 @@ test('draw: How it is counted says what is measured, estimated and cannot be tol
   for (const w of ['Each packet counts once, in one group, with the same airtime as in What uses the airtime below',
     'The groups add up to 100% of that total.', 'some figures are estimates and some cannot be told',
     'REQ, RESPONSE and ANON_REQ. What is asked is encrypted. A pair\'s answers and logins count with it.',
-    'on average over the days with data: the hours of the time window that hold at least one packet, divided by 24.',
+    'requests or more per 24 hours with data, the hours of the time window that hold at least one packet.',
     'GRP_TXT the server decrypted, except #wardriving, which is counted on its own. Bot answers are still in it.',
     'GRP_TXT in #wardriving, the channel the Wardriving tab counts. Other packets a wardriving app sends in other ways cannot be told apart.',
     'TXT_MSG, GRP_DATA, and GRP_TXT it could not decrypt.', 'PATH, which follows requests or messages',

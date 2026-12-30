@@ -10,8 +10,9 @@
  * number a day, wardriving, what cannot be told, a 100 % bar per UTC day
  * (the days that hold packets), what you can do, and How it is counted.
  * Figures shown together are rounded with largest remainders, so they add
- * up. Averages run over the days with data: the hours of the window that
- * hold packets (coveredHours) / 24.
+ * up. Averages run over the hours with data, the hours of the window that
+ * hold packets (coveredHours), and say so in hours: a count of days could
+ * disagree with the number of day bars (#1975 P1).
  *
  * Nothing is called automation: asking often is a frequency, and the page
  * says it does not mean a program asks. No names, no message text.
@@ -74,12 +75,10 @@
     return Math.round(h) + ' h';
   }
 
-  // The days with data: covered hours / 24, as words for whole days up to
-  // ten, else with one decimal ("seven days", "1.5 days", "one day").
-  function daysWithData(coveredHours) {
-    var d = Math.round(num(coveredHours) / 24 * 10) / 10;
-    if (d === 1) return 'the one day with data';
-    return 'the ' + (d === Math.floor(d) ? words(d) : d.toFixed(1)) + ' days with data';
+  // The hours the averages run over: "the 168 hours with data". The answer
+  // is short under 24 of them, so the sentence never needs one hour.
+  function hoursWithData(coveredHours) {
+    return 'the ' + count(coveredHours) + ' hours with data';
   }
 
   // today: the current UTC date (YYYY-MM-DD); a partial day that is today
@@ -139,7 +138,7 @@
   function pairsModel(f, t, fetchPct, coveredHours) {
     var perDay = num(f.perDay) || 48;
     var pairs = num(f.pairs), often = num(f.oftenPairs);
-    var rule = 'at least every ' + everyText(perDay) + ' on average over ' + daysWithData(coveredHours) + ' (' + count(perDay) + ' times a day or more)';
+    var rule = 'at least every ' + everyText(perDay) + ' on average over ' + hoursWithData(coveredHours) + ' (' + count(perDay) + ' times a day or more)';
     if (!pairs) return { heading: 'Pairs that ask often', text: 'No pair of nodes fetched data in this time window.' };
     if (!often) return { heading: 'Pairs that ask often', text: 'No pair asked ' + rule + ', of ' + count(pairs) + ' pairs. ' + EXPLAIN_PAIR };
     var pts = largestRemainder([t.fetch_often, t.fetch], fetchPct)[0];
@@ -327,7 +326,7 @@
     det.appendChild(h('p', null, 'Each packet counts once, in one group, with the same airtime as in What uses the airtime below: its time on air times the repeaters identified in its paths. The groups add up to 100% of that total. For most packets the sender cannot be seen, so some figures are estimates and some cannot be told.'));
     var ul = h('ul', 'air-an-members');
     [
-      ['Fetching data and logging in', 'REQ, RESPONSE and ANON_REQ. What is asked is encrypted. A pair\'s answers and logins count with it. A pair asks often at ' + count(m.askPerDay) + ' requests a day or more on average over the days with data: the hours of the time window that hold at least one packet, divided by 24. It is an estimate, as a pair is two first bytes of keys.'],
+      ['Fetching data and logging in', 'REQ, RESPONSE and ANON_REQ. What is asked is encrypted. A pair\'s answers and logins count with it. A pair asks often at ' + count(m.askPerDay) + ' requests or more per 24 hours with data, the hours of the time window that hold at least one packet. It is an estimate, as a pair is two first bytes of keys.'],
       ['Adverts that spread', 'ADVERT sent by flood or seen both ways. Up to ' + advertsText(m.advertsPerDay) + ' a node sends in a UTC day ' + (m.advertsPerDay === 1 ? 'is' : 'are') + ' within ' + words(m.advertsPerDay) + ' a day; the rest are beyond.'],
       ['Written in readable channels', 'GRP_TXT the server decrypted, except #wardriving, which is counted on its own. Bot answers are still in it.'],
       ['Wardriving', 'GRP_TXT in #wardriving, the channel the Wardriving tab counts. Other packets a wardriving app sends in other ways cannot be told apart. In the graph it is in Paths, wardriving and the rest.'],
@@ -411,7 +410,7 @@
 
   root.AnalyticsAirtimeGroups = {
     KEYS: KEYS,
-    largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, daysWithData: daysWithData,
+    largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, hoursWithData: hoursWithData,
     model: model, draw: draw,
   };
 })(typeof window !== 'undefined' ? window : this);
