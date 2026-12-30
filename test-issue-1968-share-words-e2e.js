@@ -55,6 +55,8 @@ let passed = 0;
 
   for (const [w, h, touch] of [[1280, 800, false], [375, 560, true], [360, 640, true]]) {
     await check(`${w}x${h}: Overview words, note, link to the Airtime tab, no overflow`, [w, h, touch], async page => {
+      let asked = null; // the page's own request, asked again below
+      page.on('request', q => { if (q.url().includes('/api/analytics/relay-airtime-share')) asked = q.url(); });
       await open(page, '#/analytics');
       await overview(page);
       const link = page.locator('.payload-mix-note a');
@@ -68,15 +70,15 @@ let passed = 0;
       const legend = await page.locator('.air-an-legend-item').evaluateAll(els => els.map(e =>
         (e.querySelector('.air-an-key-packets') ? 'packets swatch: ' : 'airtime swatch: ') + e.textContent));
       assert(legend.join('|') === 'airtime swatch: of airtime|packets swatch: of packets', legend.join('|'));
-      // The figures stand under their own heading: the widest group's cells against the answer.
-      const cell = await page.locator('.air-an-what tbody tr').evaluateAll(trs => trs.map(tr => [tr.querySelector('.air-an-value').textContent, tr.querySelectorAll('td.air-an-num')[0].textContent]));
-      const api = await page.evaluate(() => fetch(performance.getEntriesByType('resource').map(e => e.name).filter(u => u.includes('/api/analytics/relay-airtime-share')).pop()).then(r => r.json()));
+      // The figures stand under their own heading: Private messages (TXT_MSG alone) against the answer.
+      const cell = await page.locator('.air-an-what tbody tr[data-group="private"]').evaluate(tr => [tr.querySelector('.air-an-value').textContent, tr.querySelectorAll('td.air-an-num')[0].textContent]);
+      const api = await page.evaluate(u => fetch(u).then(r => r.json()), asked);
       const sum = k => api.rows.reduce((n, r) => n + r[k], 0);
       assert(Math.abs(sum('airtime_pct') - 100) < 1 && Math.abs(sum('count_pct') - 100) < 1, 'the answer adds up');
       const priv = api.rows.find(r => r.payload_type === 'TXT_MSG');
-      if (!priv) throw new Error('fixture: no TXT_MSG row, so the columns cannot be told apart');
+      assert(priv && Math.abs(priv.airtime_pct - priv.count_pct) > 0.5, 'fixture: TXT_MSG must have two different shares to tell the columns apart: ' + JSON.stringify(priv));
       const near = (t, v) => Math.abs(parseFloat(t) - v) < 0.06;
-      assert(cell.some(c => near(c[0], priv.airtime_pct) && near(c[1], priv.count_pct)), JSON.stringify([cell, priv]));
+      assert(near(cell[0], priv.airtime_pct) && near(cell[1], priv.count_pct), JSON.stringify([cell, priv]));
       await fits(page, '.air-an-what');
     });
   }
