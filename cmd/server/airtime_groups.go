@@ -43,7 +43,10 @@ import (
 // and its airtime stays in fetch. The hidden keys are the identities
 // themselves (the hidden snapshot's keys and the config's blacklists),
 // never the transmission predicate, which is nil while no hidden identity
-// has an ADVERT or ANON_REQ in the store (#1975 review F1).
+// has an ADVERT or ANON_REQ in the store (#1975 review F1). A sender the
+// predicate hides that the snapshot does not cover yet (an advert of any
+// route with a new hidden name) is hidden in the whole answer, its adverts
+// counted earlier in the same pass included (#1975 review R1).
 //
 // Averages run over the time that holds data: the UTC hours of the window
 // with at least one packet counted (coveredHours, one bit per hour of each
@@ -386,10 +389,12 @@ func fetchPair(tx *StoreTx) (uint16, bool) {
 	return uint16(asker)<<8 | uint16(asked), true
 }
 
-// advertNode is the first 8 bytes of the key in an ADVERT's frame, as one
-// number.
-func advertNode(tx *StoreTx) (uint64, bool) {
+// frameNode is the first 8 bytes of a key that starts at byte at of the
+// payload, as one number: at 0 in an ADVERT, at 1 (after the dest byte) in
+// an ANON_REQ.
+func frameNode(tx *StoreTx, at int) (uint64, bool) {
 	off, ok := framePayloadStart(tx.RawHex)
+	off += at
 	if !ok || 2*(off+8) > len(tx.RawHex) {
 		return 0, false
 	}
@@ -410,8 +415,9 @@ func advertNode(tx *StoreTx) (uint64, bool) {
 type airtimeGroupsPass struct {
 	cfg airtimeGroupsSettings
 	// hidden is the store's transmission predicate (hiddenPredicateLocked),
-	// set under the lock; nil when no stored transmission is hidden. It
-	// only adds adverts the snapshot does not cover yet (fail closed).
+	// set under the lock before the first add; nil when no stored
+	// transmission is hidden. It only adds senders the snapshot does not
+	// cover yet (fail closed, hideSender).
 	hidden *hiddenPredicate
 	// hiddenBytes and hiddenNodes come from the hidden identities' keys:
 	// their first byte, and their first 8 bytes.
@@ -444,6 +450,10 @@ type airtimeGroupsPass struct {
 	nodeOver  []bool     // number → beyond advertsPerDay on some day
 	dayNodes  [][]uint16 // day → number → spreading adverts that day
 	noDayNode []uint16   // the same for packets whose first_seen has no date
+	// With a predicate only: day → number → airtime counted beyond, so a
+	// node hidden later in the pass can be moved back (unBeyond).
+	dayBeyond   [][]int64
+	noDayBeyond []int64
 
 	first, last string // the smallest and largest first_seen scored
 	sink        byte   // touch's reads
@@ -533,6 +543,7 @@ func (p *airtimeGroupsPass) newDay(d string) int32 {
 	p.days = append(p.days, [agKeyCount]int64{})
 	p.dayHours = append(p.dayHours, 0)
 	p.dayNodes = append(p.dayNodes, nil)
+	p.dayBeyond = append(p.dayBeyond, nil)
 	p.dayPairs = append(p.dayPairs, nil)
 	p.kept = append(p.kept, false)
 	p.dateIdx[d] = idx
@@ -628,6 +639,9 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
 		}
 	}
 	g := airtimeGroupOf(tx)
+	if p.hidden != nil {
+		p.hideSender(tx)
+	}
 	switch g {
 	case agFetch:
 		if pair, ok := fetchPair(tx); ok {
@@ -635,11 +649,71 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
 			return
 		}
 	case agAdverts:
-		if p.beyond(tx, day) {
+		if num, over := p.beyond(tx, day); over {
 			g = agAdvertsBeyond
+			if p.hidden != nil {
+				p.noteBeyond(num, day, score)
+			}
 		}
 	}
 	p.put(g, day, score)
+}
+
+// hideSender: an ADVERT (any route, zero-hop too) or ANON_REQ the
+// transmission predicate hides marks its sender's first byte and node, so
+// a sender hidden after the snapshot was built (a new hidden name, a key
+// blacklisted while the pass runs) leaves the pair and node counts at
+// once (#1975 review R1). The snapshot's own senders are marked already.
+func (p *airtimeGroupsPass) hideSender(tx *StoreTx) {
+	at := 0
+	switch *tx.PayloadType {
+	case PayloadADVERT:
+	case PayloadANON_REQ:
+		at = 1 // the dest byte, then the sender's key
+	default:
+		return
+	}
+	if !p.hidden.hidesTx(tx) {
+		return
+	}
+	if node, ok := frameNode(tx, at); ok {
+		p.hiddenBytes[node>>56] = true
+		p.hiddenNodes[node] = struct{}{}
+	}
+}
+
+// noteBeyond records a spreading advert counted beyond for its node and
+// day. Only a pass with a predicate can hide a node after its adverts were
+// counted, so only that pass records them.
+func (p *airtimeGroupsPass) noteBeyond(num int32, day int32, score int64) {
+	if day >= 0 {
+		sums := growInt64(p.dayBeyond[day], int(num))
+		sums[num] += score
+		p.dayBeyond[day] = sums
+		return
+	}
+	p.noDayBeyond = growInt64(p.noDayBeyond, int(num))
+	p.noDayBeyond[num] += score
+}
+
+// unBeyond moves the airtime a node had counted beyond back to adverts:
+// the node was hidden later in the pass, and a hidden node is never
+// beyond.
+func (p *airtimeGroupsPass) unBeyond(num int) {
+	move := func(v int64) {
+		p.totals[agAdvertsBeyond] -= v
+		p.totals[agAdverts] += v
+	}
+	for day, sums := range p.dayBeyond {
+		if num < len(sums) && sums[num] != 0 {
+			move(sums[num])
+			p.days[day][agAdvertsBeyond] -= sums[num]
+			p.days[day][agAdverts] += sums[num]
+		}
+	}
+	if num < len(p.noDayBeyond) {
+		move(p.noDayBeyond[num])
+	}
 }
 
 // addPair counts one fetching packet for its pair: its airtime over the
@@ -664,26 +738,21 @@ func (p *airtimeGroupsPass) addPair(pair uint16, req bool, day int32, score int6
 	}
 }
 
-// beyond counts a spreading advert for its node and day; true for the
-// node's advertsPerDay+1st and later. A hidden node is never counted: a
-// hidden key's, or one the transmission predicate hides that the snapshot
-// does not cover yet, whose first byte then leaves the pair counts too.
-func (p *airtimeGroupsPass) beyond(tx *StoreTx, day int32) bool {
-	node, ok := advertNode(tx)
+// beyond counts a spreading advert for its node and day; over is true for
+// the node's advertsPerDay+1st and later, num is the node's number. A
+// hidden node is never counted (hideSender has marked this advert's own
+// sender already).
+func (p *airtimeGroupsPass) beyond(tx *StoreTx, day int32) (num int32, over bool) {
+	node, ok := frameNode(tx, 0)
 	if !ok {
-		return false
+		return 0, false
 	}
 	if p.hiddenBytes[node>>56] {
 		if _, hid := p.hiddenNodes[node]; hid {
-			return false
+			return 0, false
 		}
 	}
-	if p.hidden.hidesTx(tx) {
-		p.hiddenBytes[node>>56] = true
-		p.hiddenNodes[node] = struct{}{}
-		return false
-	}
-	num, ok := p.nodeNum[node]
+	num, ok = p.nodeNum[node]
 	if !ok {
 		num = int32(len(p.nodeOf))
 		p.nodeNum[node] = num
@@ -702,11 +771,11 @@ func (p *airtimeGroupsPass) beyond(tx *StoreTx, day int32) bool {
 	if counts[num] < 1<<16-1 { // advertsPerDay is at most 1440
 		counts[num]++
 	}
-	over := n > p.cfg.advertsPerDay
+	over = n > p.cfg.advertsPerDay
 	if over {
 		p.nodeOver[num] = true
 	}
-	return over
+	return num, over
 }
 
 func agParse(ts string) (time.Time, bool) {
@@ -807,7 +876,8 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 	for num, node := range p.nodeOf {
 		if len(p.hiddenNodes) > 0 {
 			if _, hid := p.hiddenNodes[node]; hid {
-				continue // hidden after its adverts were counted (fail closed above)
+				p.unBeyond(num) // hidden after its adverts were counted
+				continue
 			}
 		}
 		out.Adverts.Nodes++
