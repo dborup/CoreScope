@@ -40,8 +40,11 @@ import (
 // asks; its answers and logins count with it. A node is the first 8 bytes
 // of the key in an ADVERT's frame. Hidden identities (plan §3, D2): their
 // spreading adverts always count as within, and they are in neither node
-// count; a pair that touches a hidden key's first byte is in no pair count
-// and its airtime stays in fetch. The hidden keys are the identities
+// count. Pairs are counted whoever holds their bytes: a pair is two bytes,
+// never a name, and the senders and receivers list the same pairs, so no
+// difference between two figures of one answer depends on whether a byte
+// belongs to a hidden identity (#1977, PR#1990 review F1; the Requests tab
+// counts its prefixes the same way). The hidden keys are the identities
 // themselves (the hidden snapshot's keys and the config's blacklists),
 // never the transmission predicate, which is nil while no hidden identity
 // has an ADVERT or ANON_REQ in the store (#1975 review F1). A sender the
@@ -118,13 +121,18 @@ type airtimeGroupsSettings struct {
 	enabled        bool
 	askOftenPerDay int
 	advertsPerDay  int
+	// askers: the request statistics are on (repeaterRequestStats.enabled),
+	// so the answer lists the first bytes that ask and are asked, as the
+	// Requests tab does; off, it lists none (#1977, PR#1990 review F4).
+	askers bool
 }
 
 // resolveAirtimeGroupsConfig returns the effective settings. Unset values
 // take the defaults silently; a value out of 1..1440 takes the default and
 // warn (when not nil) logs it.
 func resolveAirtimeGroupsConfig(c *Config, warn func(string, ...interface{})) airtimeGroupsSettings {
-	out := airtimeGroupsSettings{enabled: true, askOftenPerDay: airtimeGroupsAskOftenDefault, advertsPerDay: airtimeGroupsAdvertsDefault}
+	out := airtimeGroupsSettings{enabled: true, askOftenPerDay: airtimeGroupsAskOftenDefault, advertsPerDay: airtimeGroupsAdvertsDefault,
+		askers: c.repeaterRequestStatsConfig().Enabled}
 	if c == nil || c.Analytics == nil || c.Analytics.AirtimeGroups == nil {
 		return out
 	}
@@ -215,6 +223,8 @@ type AirtimeFetchPairs struct {
 	// #1977: the first bytes that ask (Senders) and are asked (Receivers)
 	// with the most airtime, at most airtimeAskersMax of each, by the
 	// groups' rule: a pair's requests, the answers to them and its logins.
+	// Only bytes with requests, as the Requests tab lists them; empty when
+	// the request statistics are switched off.
 	Senders   []AirtimeAsker `json:"senders"`
 	Receivers []AirtimeAsker `json:"receivers"`
 }
@@ -575,8 +585,8 @@ func (s *PacketStore) startAirtimeGroupsPass(cfg airtimeGroupsSettings) *airtime
 	return newAirtimeGroupsPass(cfg, s.hiddenSnap.Load(), s.config)
 }
 
-// hideKey marks a hidden key (lower-case hex): its first byte leaves the
-// pair counts, its first 8 bytes the node counts.
+// hideKey marks a hidden key (lower-case hex): its first 8 bytes leave the
+// node counts (hiddenBytes is the quick test before the node lookup).
 func (p *airtimeGroupsPass) hideKey(k string) {
 	b, ok := hexByteAt(k, 0)
 	if !ok {
@@ -767,8 +777,8 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64, relays int) {
 // hideSender: an ADVERT (any route, zero-hop too) or ANON_REQ the
 // transmission predicate hides marks its sender's first byte and node, so
 // a sender hidden after the snapshot was built (a new hidden name, a key
-// blacklisted while the pass runs) leaves the pair and node counts at
-// once (#1975 review R1). The snapshot's own senders are marked already.
+// blacklisted while the pass runs) leaves the node counts at once (#1975
+// review R1). The snapshot's own senders are marked already.
 func (p *airtimeGroupsPass) hideSender(tx *StoreTx) {
 	at := 0
 	switch *tx.PayloadType {
@@ -950,10 +960,7 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 	// Often: reqs / (coveredHours / 24) >= perDay, in whole numbers.
 	hours := int64(out.CoveredHours)
 	often := make([]bool, len(p.pairOf))
-	for num, pair := range p.pairOf {
-		if p.hiddenBytes[pair>>8] || p.hiddenBytes[pair&0xFF] {
-			continue
-		}
+	for num := range p.pairOf {
 		out.Fetch.Pairs++
 		if !short && int64(p.pairReqs[num])*24 >= int64(p.cfg.askOftenPerDay)*hours {
 			often[num] = true
@@ -993,7 +1000,11 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 		out.Adverts.NodesBeyond = 0
 	}
 	out.Fetch.Flood, out.Fetch.Direct = p.routePart(0), p.routePart(1)
-	out.Fetch.Senders, out.Fetch.Receivers = p.askers()
+	if p.cfg.askers {
+		out.Fetch.Senders, out.Fetch.Receivers = p.askers()
+	} else {
+		out.Fetch.Senders, out.Fetch.Receivers = []AirtimeAsker{}, []AirtimeAsker{}
+	}
 	out.Costs = p.costs.result(out.Fetch.Direct, p.preset)
 	out.Totals = append([]int64(nil), p.totals[:]...)
 	start, end, spanOK := p.span(window, oldest, now)
@@ -1025,9 +1036,11 @@ func (p *airtimeGroupsPass) routePart(r int) AirtimeRoutePart {
 
 // askers sums the pairs by the byte that asks and by the byte asked, after
 // the walk: two 256-entry arrays each, O(pairs). Bytes are listed as the
-// request statistics list them, a byte shared with a hidden identity
-// included: a row is a byte, never a name, and leaving it out would mark
-// the byte. Pairs whose frame could not be read are in no row.
+// request statistics list them: only a byte with requests (one that only
+// logs in or only answers is in no row, PR#1990 review F2), and a byte
+// shared with a hidden identity included: a row is a byte, never a name,
+// and leaving it out would mark the byte. Pairs whose frame could not be
+// read are in no row.
 func (p *airtimeGroupsPass) askers() (senders, receivers []AirtimeAsker) {
 	var reqs [2][256]int
 	var score [2][256]int64
@@ -1040,7 +1053,7 @@ func (p *airtimeGroupsPass) askers() (senders, receivers []AirtimeAsker) {
 	top := func(side int) []AirtimeAsker {
 		out := make([]AirtimeAsker, 0, 16)
 		for b := 0; b < 256; b++ {
-			if reqs[side][b] > 0 || score[side][b] > 0 {
+			if reqs[side][b] > 0 {
 				out = append(out, AirtimeAsker{Prefix: hexPrefixByte(byte(b)), Requests: reqs[side][b], Score: score[side][b]})
 			}
 		}

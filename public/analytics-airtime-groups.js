@@ -187,16 +187,9 @@
     };
   }
 
-  // #1977: fetching by route. A share of packets, never of airtime: the
-  // packets along a known route are undercounted, so a share of airtime
-  // would read as a fact it is not.
-  function partOf(part, all) {
-    var s = part / all;
-    if (Math.round(s * 100) === 50) return 'half';
-    if (s < 0.3) return 'one in ' + words(Math.round(1 / s)); // "one in two" would hide 43 %
-    return Math.round(s * 100) + '%';
-  }
-
+  // #1977: fetching by route, in counts. No share, of airtime or of
+  // packets: both are undercounted along a known route, so a share would
+  // read as a fact it is not.
   function routeModel(f) {
     var heading = 'Sent to the whole mesh, or along a known route';
     if (!f || !f.flood || !f.direct || typeof f.flood !== 'object' || typeof f.direct !== 'object') return null;
@@ -206,13 +199,16 @@
     var each = function (p) { return num(p.score) > 0 ? secs(num(p.score) / num(p.packets) / 1e9) : ''; };
     var floodText = each(f.flood) ? 'about ' + each(f.flood) + ' of airtime each.' : 'with no repeater seen.';
     var directText = each(f.direct) ? 'about ' + each(f.direct) + ' each as counted.' : 'with no repeater seen.';
-    var low = ' That figure is too low: observers hear few packets along a known route.';
+    // #1977, PR#1990 review F3: no share by route, of airtime or of
+    // packets: the known-route count is too low for the same reason as its
+    // airtime, so a share would lean toward the whole mesh.
+    var low = ' The count and the airtime along a known route are both too low: observers hear few packets along a known route.';
     var est = num(f.direct.toaNs) > 0 ? ' If each passed four repeaters, it would be about ' + secs(num(f.direct.toaNs) * 4 / 1e9) + ', an estimate.' : '';
     var text;
     if (!di) text = 'All ' + count(fl) + ' requests, answers and logins were sent to the whole mesh, ' + floodText;
     else if (!fl) text = 'All ' + count(di) + ' requests, answers and logins went along a known route, ' + directText + low + est;
     else {
-      text = 'Of ' + count(all) + ' requests, answers and logins, ' + count(fl) + ' (' + partOf(fl, all) + ') were sent to the whole mesh, ' + floodText +
+      text = 'Of ' + count(all) + ' requests, answers and logins the observers heard, ' + count(fl) + ' were sent to the whole mesh, ' + floodText +
         ' ' + count(di) + ' went along a known route, ' + directText + low + est;
     }
     return { heading: heading, text: text };
@@ -407,7 +403,7 @@
       ['Wardriving', 'GRP_TXT in #wardriving, the channel the Wardriving tab counts. Other packets a wardriving app sends in other ways cannot be told apart. In the graph it is in Paths, wardriving and the rest.'],
       ['Cannot be told', 'TXT_MSG, GRP_DATA, and GRP_TXT it could not decrypt.'],
       ['Paths and the rest', 'PATH, which follows requests or messages and cannot be told apart, and zero-hop adverts, acknowledgements, traces and control packets.'],
-      ['Hidden nodes', 'Hidden nodes are in no count of pairs or nodes; their airtime is counted.'],
+      ['Hidden nodes', 'Hidden nodes are in no count of nodes. Their pairs and airtime are counted like any other, as a pair is two first bytes of keys and names no one.'],
       ['Missed', 'packets no observer heard, and repeaters not identified in a path.'],
     ].forEach(function (x) {
       var li = h('li');
