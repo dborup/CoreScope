@@ -2066,6 +2066,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const navLeft = document.querySelector('.nav-left');
   const navRightEl = document.querySelector('.nav-right');
   const navBrand = document.querySelector('.nav-brand');
+  const navStatsEl = document.getElementById('navStats');
   const linksContainer = document.querySelector('.nav-links');
   // Belt-and-braces null guards (#1105 MINOR 4): the outer block measures
   // and mutates all of these; if any are missing the layout math throws
@@ -2168,6 +2169,11 @@ window.addEventListener('DOMContentLoaded', () => {
       // measurement, the overflow count and the menu rebuild — so every
       // stage of a single run agrees on the same set of links.
       const allLinks = currentLinks();
+      // #1982: the counter is shown again at the start of every run and
+      // hidden below only if the bar does not fit without it (see the floor
+      // after the fit loop). Shown, hidden and measured in the same task, so
+      // the browser never paints the try (a test fit, not a flicker).
+      if (navStatsEl) navStatsEl.classList.remove('sr-only');
       // Skip on mobile (<768px) — hamburger CSS owns that layout.
       if (window.innerWidth < 768) {
         allLinks.forEach(a => a.classList.remove('is-overflow'));
@@ -2311,9 +2317,8 @@ window.addEventListener('DOMContentLoaded', () => {
       // overflowQueue and dropped Home/Packets/Map/Live/Nodes too —
       // leaving the user with just brand + "More ▾" + the active pill.
       // High-priority links are inline-pinned by contract; if the strip
-      // still doesn't fit at that point, that's a layout issue (e.g.
-      // shrink the active pill, drop nav-stats earlier) — never the
-      // measurer's call to delete primary navigation.
+      // still doesn't fit at that point, the counter gives way instead
+      // (#1982, below the loop) — never primary navigation.
       //
       // #1391: also break on .active — buildOverflowQueue already
       // excludes the active link from the queue, but the break is a
@@ -2329,6 +2334,19 @@ window.addEventListener('DOMContentLoaded', () => {
         overflowQueue[i].classList.add('is-overflow');
         i++;
       }
+      // #1982: only the links that must stay are left (the primary links and
+      // the active page) and the bar still does not fit: hide the counter.
+      // Measured at 1101-1250px with a six-digit counter and a 200px operator
+      // logo, the strip otherwise ran up to 57px under "More ▾" and the
+      // counter; the width at which that stops depends on the counter, the
+      // logo and the font, so the same fit decides, not a breakpoint.
+      // .sr-only rather than display:none: it leaves the box (the fit then
+      // reads .nav-right without it) but stays in the accessibility tree with
+      // the same text, so a screen reader has nothing new to announce when
+      // it returns. No loop: the width .nav-right gets here is what
+      // watchNavParts() records after the run, and every run decides afresh
+      // from the same widths, so the same bar gives the same answer.
+      if (navStatsEl && (!fits() || !contained())) navStatsEl.classList.add('sr-only');
       // #1139 Bug B: floor the More menu at >=2 items. The greedy
       // fits() loop above is happy to stop after pushing exactly ONE
       // link into overflow (commonly "🎵 Lab" at ~1600px viewports), // EMOJI-OK: comment referencing prior nav label

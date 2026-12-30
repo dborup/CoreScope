@@ -21,7 +21,13 @@
  *  2. the fit's own width changes (links leaving the strip, More showing)
  *     start no further run: the bar settles, at most one run a frame;
  *  3. a counter whose text changes but not its width costs no run;
- *  4. a removed link is no longer observed (the observed set is bounded).
+ *  4. a removed link is no longer observed (the observed set is bounded);
+ *  5. (review of PR #1988) when only the primary links and the active page
+ *     are left and the bar still does not fit, the counter is hidden
+ *     (.sr-only), by the same fit: only then, shown again as soon as it
+ *     fits, at the same width going up and down, with no run of its own and
+ *     never seen shown between frames; its text stays and it gets no live
+ *     region. At 768-1100 px and on phones the CSS hides it, not the fit.
  *
  * Geometry measured in Chromium at 1280x800 on the fixture server.
  */
@@ -50,6 +56,8 @@ if (!CLOSE_SRC) throw new Error('could not slice closeNav/closeMoreMenu from pub
 const G = {
   client: 1280, pad: 25.6, topGap: 16, leftGap: 21.6, linkGap: 3.92,
   brand: 125, more: 68.8, rightEmpty: 227, rightFull: 490,
+  // .nav-right with the counter hidden (.sr-only): no box, no flex gap.
+  rightHidden: 215,
   w: { home: 57.78, packets: 69.27, map: 48.45, regions: 70.7, live: 63.03, channels: 77.88,
        nodes: 60.66, tools: 53.48, observers: 82.88, analytics: 75, perf: 63.02, 'audio-lab': 60.89,
        'rx-coverage': 88 },
@@ -142,10 +150,14 @@ function boot(opts) {
   // gets: whatever .nav-left has left after the brand, the gaps and More.
   let client = G.client;
   Object.defineProperty(topNav, 'clientWidth', { get: () => client });
-  Object.defineProperty(navRight, 'scrollWidth', { get: () => Math.round(navRight.w) });
+  // .nav-right's width: navRight.w with the counter in the row, rightHidden
+  // once the fit hides it (#1982: .sr-only takes it out of the row).
+  const counterHidden = () => navStats.classList.contains('sr-only');
+  const rightNow = () => counterHidden() ? G.rightHidden : navRight.w;
+  Object.defineProperty(navRight, 'scrollWidth', { get: () => Math.round(rightNow()) });
   const inline = () => linksEl.children.filter(a => a.shown);
   const natural = () => inline().reduce((s, a) => s + a.w, 0) + Math.max(0, inline().length - 1) * G.linkGap;
-  const granted = () => client - 2 * G.pad - G.topGap - navRight.w - brand.w - 2 * G.leftGap - moreWrap.rendered;
+  const granted = () => client - 2 * G.pad - G.topGap - rightNow() - brand.w - 2 * G.leftGap - moreWrap.rendered;
   Object.defineProperty(linksEl, 'scrollWidth', { get: () => Math.round(natural()) });
   Object.defineProperty(linksEl, 'clientWidth', { get: () => Math.round(Math.max(0, Math.min(natural(), granted()))) });
 
@@ -162,7 +174,7 @@ function boot(opts) {
   // as Chromium does. A box: the content width of the bar, else the
   // rendered width (0 while display:none).
   const ros = [];
-  const box = el => el === topNav ? client - 2 * G.pad : el === navRight ? navRight.w : el.rendered;
+  const box = el => el === topNav ? client - 2 * G.pad : el === navRight ? rightNow() : el.rendered;
   function RO(cb) {
     const obs = new Map();
     this.cb = cb; this.obs = obs;
@@ -228,7 +240,7 @@ function boot(opts) {
 
   settle();
   return {
-    topNav, brand, linksEl, moreWrap, navRight, navStats, mkLink, frame, settle, overflowed,
+    topNav, brand, linksEl, moreWrap, navRight, navStats, mkLink, frame, settle, overflowed, counterHidden, fire,
     runs: () => runs,
     pending: () => raf.length,
     setClient(w) { client = w; },
@@ -362,6 +374,97 @@ test('768–1100 px band and phones: late growth runs once and changes nothing',
     n.frame(); n.settle();
     assert.strictEqual(n.overflowed().join(','), before, vw + ' px: the band contract changed');
     assert(n.runs() - r0 <= 1, vw + ' px: ' + (n.runs() - r0) + ' runs for one change');
+  }
+});
+
+// #1982 review: at 1101-1250 px only the primary links and the active page
+// are left, and with a six-digit counter and a wide logo they still ran under
+// More and the counter. The counter gives way then, decided by the same fit.
+const droppableInline = n => n.linksEl.children.filter(a => a.shown && HIGH.indexOf(a.dataset.route) < 0 && !a.classList.contains('active')).length;
+const pinnedInline = (n, active) => HIGH.concat([active]).every(r => n.link(r).shown);
+// A bar with the widest logo (200 px) and the six-digit counter.
+function narrowBar(active) {
+  const n = boot({ active });
+  n.brand.w = 200; n.statsLand(); n.settle();
+  return n;
+}
+
+test('at the floor the counter is hidden and the bar is clear; the pinned links stay', () => {
+  for (const active of ['analytics', 'tools']) {
+    const n = narrowBar(active);
+    for (let c = 1101; c <= 1270; c += 1) {
+      n.setClient(c); n.frame(); n.settle();
+      assert(n.clear(), active + ' at ' + c + ' px: the strip reaches under More / the counter (spare ' + n.spare().toFixed(1) + ')');
+      assert(pinnedInline(n, active), active + ' at ' + c + ' px: a primary link or the active page left the strip');
+      if (n.counterHidden()) assert.strictEqual(droppableInline(n), 0, active + ' at ' + c + ' px: the counter was hidden while a link could still go to More');
+    }
+  }
+});
+
+test('the counter is hidden only when the bar does not fit with it, and shown again at once when it does', () => {
+  const n = narrowBar('analytics');
+  // Room with the counter: the pinned strip + More + the full right side.
+  const roomFor = () => n.spare() + (n.counterHidden() ? G.rightHidden - G.rightFull : 0);
+  const seen = [];
+  for (let c = 1101; c <= 1400; c++) {
+    n.setClient(c); n.frame(); n.settle();
+    const hidden = n.counterHidden();
+    seen.push(hidden);
+    // The fit keeps 1 px (FIT_EPS) and reads whole-pixel scrollWidths.
+    if (hidden) assert(roomFor() < 2, c + ' px: hidden although it fits with the counter (room ' + roomFor().toFixed(1) + ')');
+    else assert(n.clear(), c + ' px: shown although the bar does not fit with it');
+  }
+  // One switch on the way up, at the same width as on the way down.
+  const up = seen.indexOf(false);
+  assert(up > 0 && seen.slice(up).every(h => !h), 'growing: the counter came back and left again: ' + seen.join(''));
+  for (let c = 1400; c >= 1101; c--) {
+    n.setClient(c); n.frame(); n.settle();
+    assert.strictEqual(n.counterHidden(), seen[c - 1101], c + ' px: shrinking gives a different answer than growing');
+  }
+});
+
+test('no flicker and no loop: one run hides it, then quiet; triggers that change nothing keep it as it is', () => {
+  const n = narrowBar('analytics');
+  n.setClient(1300); n.frame(); n.settle();
+  assert(!n.counterHidden(), 'precondition: the counter fits at 1300 px');
+  const r0 = n.runs();
+  n.setClient(1150);
+  n.frame(); n.settle();
+  assert(n.counterHidden(), 'the counter is not hidden at 1150 px');
+  assert.strictEqual(n.runs() - r0, 1, 'hiding the counter took ' + (n.runs() - r0) + ' runs');
+  for (let i = 0; i < 30; i++) n.frame();
+  assert.strictEqual(n.runs() - r0, 1, 'the bar kept fitting itself after the counter was hidden');
+  // A stats update, a route change and fonts all reach the scheduler: each
+  // run shows the counter, measures and hides it again in the same task, so
+  // between frames it is never seen shown.
+  for (let i = 0; i < 30; i++) {
+    n.fire(i % 2 ? 'resize' : 'hashchange');
+    const before = n.runs();
+    n.frame();
+    assert.strictEqual(n.runs() - before, 1, 'frame ' + i + ': the trigger did not run the fit');
+    assert(n.counterHidden(), 'frame ' + i + ': the counter showed between frames');
+  }
+  for (let i = 0; i < 30; i++) n.frame();
+  assert.strictEqual(n.pending(), 0, 'a run is still queued after 30 quiet frames');
+});
+
+test('hiding the counter keeps its text and adds no live region', () => {
+  const n = narrowBar('analytics');
+  n.navStats.textContent = '234567 pkts · 2345 nodes · 45 obs';
+  n.setClient(1150); n.frame(); n.settle();
+  assert(n.counterHidden(), 'precondition: hidden at 1150 px');
+  assert.strictEqual(n.navStats.textContent, '234567 pkts · 2345 nodes · 45 obs', 'the text changed when it was hidden');
+  n.setClient(1400); n.frame(); n.settle();
+  assert(!n.counterHidden(), 'precondition: shown at 1400 px');
+  assert.strictEqual(n.navStats.textContent, '234567 pkts · 2345 nodes · 45 obs', 'the text changed when it returned');
+  ['aria-live', 'role', 'aria-hidden'].forEach(k => assert.strictEqual(n.navStats.getAttribute(k), null, k + ' set on the counter'));
+});
+
+test('768–1100 px and phones: the fit never hides the counter itself (the CSS does)', () => {
+  for (const vw of [1024, 375]) {
+    const n = boot({ viewport: vw });
+    n.brand.w = 200; n.statsLand(); n.settle();
+    assert(!n.counterHidden(), vw + ' px: .sr-only set by the fit');
   }
 });
 
