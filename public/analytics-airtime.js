@@ -8,9 +8,13 @@
  *           makes (same query, same cache): the share of relay airtime
  *           per kind of packet, grouped for people, and the airtime of
  *           one packet of each group (score / count, all repeats counted).
- *   Who   — GET /api/analytics/requests (#1548), the Requests tab's cached
- *           answer: the ten that ask the most and the ten asked the most,
- *           drawn by the Requests tab's own row and cell functions.
+ *   Who   — the ten prefixes that ask and are asked with the most
+ *           airtime. #1977: counted in What's walk by its rule (the
+ *           answer's groups.fetch.senders and receivers), names and nodes
+ *           from GET /api/analytics/requests (#1548), the Requests tab's
+ *           cached answer, by that tab's rule, drawn by its own row and
+ *           cell functions. An answer without those fields (older server,
+ *           groups switched off) shows the Requests rows, by airtime.
  *   Where — the nodes and observers behind Busiest Repeaters (Repeater
  *           Metrics), ranked by busiest-repeaters.js: the ten repeaters
  *           with the most seen airtime in their busiest hour.
@@ -81,6 +85,12 @@
     return parts.join(', ');
   }
 
+  // #1977: the walk's fetching by route, or null for an answer without it.
+  function routeOf(d) {
+    var f = d && d.groups && d.groups.fetch;
+    return f && f.flood && f.direct && typeof f.flood === 'object' && typeof f.direct === 'object' ? f : null;
+  }
+
   // Pure: the What part from a relay-airtime-share answer. The groups'
   // sums are the rows' sums: every row lands in exactly one group.
   function whatModel(d) {
@@ -105,9 +115,19 @@
       .filter(function (g) { return g.count > 0 || g.score > 0; })
       .sort(function (a, b) { return b.airtimePct - a.airtimePct || b.count - a.count; });
     if (other.count > 0 || other.score > 0) groups.push(other);
+    var route = routeOf(d);
     groups.forEach(function (g) {
       g.perPacket = perPacketSeconds(g.score, g.count);
       g.perPacketText = secondsText(g.perPacket);
+      // #1977: requests and answers are two very different things by
+      // route; their average describes neither, so both are shown.
+      g.perPacketParts = null;
+      if (g.key === 'requests' && route && (num(route.flood.packets) || num(route.direct.packets))) {
+        g.perPacketParts = [
+          { text: secondsText(perPacketSeconds(route.flood.score, route.flood.packets)), label: 'to the whole mesh' },
+          { text: secondsText(perPacketSeconds(route.direct.score, route.direct.packets)), label: 'along a known route, too low' },
+        ];
+      }
       g.airtimeText = pctText(g.airtimePct);
       g.countText = pctText(g.countPct);
       delete g.names;
@@ -131,10 +151,61 @@
       : 'Time span: every packet the server holds in memory (the time window above is set to All data).';
   }
 
-  // Pure: the Who part, the Requests tab's own rows, cut to ten.
-  function whoModel(d) {
+  // #1977: the answer's groups when they carry the walk's senders and
+  // receivers, else null.
+  function walkOf(share) {
+    var g = share && share.groups;
+    var f = g && g.fetch;
+    return f && Array.isArray(f.senders) && Array.isArray(f.receivers) ? g : null;
+  }
+
+  // Pure: the Who part. d is the Requests answer (null when it is not
+  // there), share the relay-airtime-share answer. #1977: with the walk's
+  // rows, those rows by airtime, a day over the days with data, and names
+  // and nodes from the Requests answer's row of the same prefix, under the
+  // Requests tab's rule; else the Requests tab's own rows, by airtime.
+  // Both are cut to ten and drawn by the Requests tab's row functions.
+  function whoModel(d, share) {
     var AR = root.AnalyticsRequests;
-    var sort = { column: 'requests', direction: 'desc' };
+    var g = walkOf(share);
+    if (!g) return requestsWho(d);
+    var hours = num(g.coveredHours);
+    var out = { mode: 'walk', coveredHours: hours, senders: { rows: [], count: '' }, receivers: { rows: [], count: '' }, short: '', named: !!d, canName: !!d && AR.canName(d) };
+    if (hours < 24) {
+      out.short = g.shortWindow
+        ? 'This time window is shorter than a day. Pick 24 hours or more to see who asks the most.'
+        : 'The server holds less than a day of packets in this time window so far, so who asks the most is not shown yet.';
+      return out;
+    }
+    var days = hours / 24;
+    var side = function (list, table, build, which) {
+      var byPrefix = {};
+      list(((d || {})[table] || {}).rows).forEach(function (r) { if (r && r.prefix) byPrefix[String(r.prefix).toLowerCase()] = r; });
+      var rows = list(g.fetch[table]).slice(0, 10).filter(function (a) { return a && /^[0-9a-f]{2}$/i.test(a.prefix || ''); }).map(function (a) {
+        var prefix = String(a.prefix).toLowerCase();
+        var own = byPrefix[prefix];
+        // Counts from the walk, in the Requests tab's words.
+        var counted = build({ prefix: prefix, requests: num(a.requests), requestsPerDay: num(a.requests) / days, airtimeMsPerDay: num(a.score) / 1e6 / days }, false);
+        var row = own ? build(own, out.canName) : counted;
+        row.prefix = prefix;
+        row.code = prefix.toUpperCase();
+        row.perDay = counted.perDay;
+        row.total = counted.total;
+        row.airtime = counted.airtime;
+        row.unlisted = !own;
+        return row;
+      });
+      return { rows: rows, count: rows.length ? 'The ' + rows.length + ' prefixes ' + which + ' with the most airtime.' : '' };
+    };
+    out.senders = side(list, 'senders', AR.senderRow, 'that ask');
+    out.receivers = side(list, 'receivers', AR.receiverRow, 'asked');
+    return out;
+  }
+
+  // The Requests tab's own rows, by airtime (older answers, groups off).
+  function requestsWho(d) {
+    var AR = root.AnalyticsRequests;
+    var sort = { column: 'airtime', direction: 'desc' };
     var s = AR.buildModel(d, { table: 'senders', sort: sort });
     var r = AR.buildModel(d, { table: 'receivers', sort: sort });
     var cut = function (m, table, many, which) {
@@ -149,11 +220,12 @@
       };
     };
     return {
+      mode: 'requests',
       period: s.period,
       coverage: s.coverage,
       incomplete: s.incomplete,
-      senders: cut(s, 'senders', 'sender prefixes', 'senders with the most requests'),
-      receivers: cut(r, 'receivers', 'receiver prefixes', 'receivers asked the most'),
+      senders: cut(s, 'senders', 'sender prefixes', 'senders with the most airtime'),
+      receivers: cut(r, 'receivers', 'receiver prefixes', 'receivers asked with the most airtime'),
     };
   }
 
@@ -213,7 +285,8 @@
     return tr;
   }
 
-  function drawWhat(body, d, windowLabel) {
+  // notes: the tab's warnings, when no Where the airtime goes holds them.
+  function drawWhat(body, d, windowLabel, notes) {
     var m = whatModel(d);
     body.appendChild(h('p', 'air-an-span', whatSpan(windowLabel) + ' The Region, Area and Danish area filters do not apply to this part.'));
     if (m.state === 'empty') { body.appendChild(h('p', 'air-an-empty', 'No packets in this time window.')); return; }
@@ -241,7 +314,16 @@
       cell.appendChild(h('span', 'air-an-value', g.airtimeText));
       tr.appendChild(cell);
       tr.appendChild(h('td', 'air-an-num air-an-muted', g.countText));
-      tr.appendChild(h('td', 'air-an-num', g.perPacketText));
+      var per = h('td', 'air-an-num');
+      if (g.perPacketParts) {
+        g.perPacketParts.forEach(function (p) {
+          per.appendChild(h('span', 'air-an-per', p.text));
+          per.appendChild(h('span', 'air-an-per-label', p.label));
+        });
+      } else {
+        per.textContent = g.perPacketText;
+      }
+      tr.appendChild(per);
       tbody.appendChild(tr);
     });
     t.appendChild(tbody);
@@ -260,6 +342,7 @@
     if (m.sentence) body.appendChild(h('p', 'air-an-sentence', m.sentence));
     var det = h('details', 'air-an-how');
     det.appendChild(h('summary', null, 'How it is counted'));
+    (notes || []).forEach(function (n) { det.appendChild(h('p', null, n)); });
     det.appendChild(h('p', null, 'Each distinct packet counts once. Its airtime is the LoRa time on air of its bytes, times the number of different repeaters we could identify in the paths the observers heard. For a packet sent along a known route, the repeaters still ahead in its path count too, seen or not. The sender\'s own transmission is not counted, so a message that reaches its receiver without a repeater counts zero.' +
       (m.preset ? ' Assumed radio preset: ' + m.preset + '.' : '')));
     det.appendChild(h('p', null, 'Airtime per packet is the airtime of the group divided by its packets: what one packet costs on average, over every repeater counted for it.'));
@@ -292,7 +375,7 @@
       var tr = h('tr');
       tr.dataset.prefix = row.prefix;
       keys.forEach(function (k) {
-        var td = cell(k, row);
+        var td = k === 'nodes' && row.unlisted ? h('td', 'req-an-muted', '—') : cell(k, row);
         var c = cols.filter(function (x) { return x.key === k; })[0];
         if (c.num) td.classList.add('req-an-num');
         td.dataset.col = k;
@@ -304,13 +387,44 @@
     return t;
   }
 
-  function drawWho(body, d) {
-    var AR = root.AnalyticsRequests;
-    var m = whoModel(d);
+  // x: { req, reqErr, share } from loadWhoParts; off: request statistics
+  // are switched off (no Requests tab to link to).
+  function drawWho(body, x, windowLabel, off) {
+    var m = whoModel(x.req, x.share);
+    if (m.mode === 'walk') {
+      drawWhoWalk(body, m, x, windowLabel, off);
+      return;
+    }
     body.appendChild(h('p', 'air-an-span', 'Time span: ' + m.period + ', the period of the request statistics. This part is network-wide: the Region, Area and Danish area filters and the time window above do not apply.'));
     body.appendChild(h('p', 'air-an-note', 'A request names its sender and receiver by the first byte of their keys only, so a row is a prefix, not a proven node. Names follow the Requests tab\'s rule, and a node hidden elsewhere by its name is shown as text without a link.'));
     if (m.coverage) body.appendChild(h('p', 'air-an-note req-an-coverage', m.coverage));
     if (m.incomplete) body.appendChild(h('p', 'air-an-note req-an-incomplete', m.incomplete));
+    whoTables(body, m, 'No requests counted in ' + m.period + '.', true);
+  }
+
+  // #1977: Who from the walk, by the first part's rule.
+  function drawWhoWalk(body, m, x, windowLabel, off) {
+    var G = root.AnalyticsAirtimeGroups;
+    var span = windowLabel ? 'the time window above, ' + String(windowLabel).toLowerCase() : 'every packet the server holds in memory';
+    body.appendChild(h('p', 'air-an-span', 'Time span: ' + span + ', as for the first part.'));
+    if (m.short) {
+      body.appendChild(h('p', 'air-an-note air-an-who-short', m.short));
+      if (!off) body.appendChild(a('Full table on the Requests tab', '#/analytics?tab=requests'));
+      return;
+    }
+    body.appendChild(h('p', 'air-an-note', 'Airtime is counted as in the first part: a prefix\'s requests, the answers to them and its logins, over every repeater identified, a day over ' +
+      (G ? G.daysWithData(m.coveredHours) : 'the days with data') + '. The Requests tab counts one path per request and the sender\'s own transmission, so its airtime is lower.'));
+    var names = 'A request names its sender and receiver by the first byte of their keys only, so a row is a prefix, not a proven node. ';
+    if (off) names += 'Request statistics are switched off on this server, so no names are shown.';
+    else if (!m.named) names += root.AnalyticsRequests.errorText(x.reqErr) + ' Names are left out.';
+    else if (!m.canName) names += 'Names are left out until the Requests tab has counted its whole period.';
+    else names += 'Names and nodes come from the Requests tab, under its rule, and a node hidden elsewhere by its name is shown as text without a link.';
+    body.appendChild(h('p', 'air-an-note', names));
+    whoTables(body, m, 'No requests counted in this time window.', !off);
+  }
+
+  function whoTables(body, m, none, link) {
+    var AR = root.AnalyticsRequests;
     var wrap = h('div', 'req-an air-an-who-wrap');
     [['senders', 'Who asks the most', AR.senderCell, '#/analytics?tab=requests'],
       ['receivers', 'Asked the most', AR.receiverCell, '#/analytics?tab=requests&rtable=receivers']].forEach(function (spec) {
@@ -318,12 +432,12 @@
       var sec = h('div', 'air-an-sub');
       sec.appendChild(h('h5', 'air-an-h5', spec[1]));
       if (!part.rows.length) {
-        sec.appendChild(h('p', 'air-an-empty', 'No requests counted in ' + m.period + '.'));
+        sec.appendChild(h('p', 'air-an-empty', none));
       } else {
         sec.appendChild(h('p', 'air-an-count', part.count));
         sec.appendChild(whoTable(part.rows, spec[0], spec[1] + ', ' + part.count, spec[2]));
       }
-      sec.appendChild(a('Full table on the Requests tab', spec[3]));
+      if (link) sec.appendChild(a('Full table on the Requests tab', spec[3]));
       wrap.appendChild(sec);
     });
     body.appendChild(wrap);
@@ -408,13 +522,16 @@
 
   var gen = 0;
 
-  // The tab's second intro paragraph; withGroups: Where the airtime goes
-  // (#1966) is drawn above What uses the airtime, from the same count.
-  // Without it the paragraph is master's, word for word.
-  function introText(withGroups) {
-    return 'The airtime under Who and Where is a lower bound: only what the observers hear is counted. ' +
+  // The tab's warnings (#1977: in How it is counted, so a phone's first
+  // screen shows figures). withGroups: Where the airtime goes (#1966) is
+  // drawn above What uses the airtime, from the same count; walk: Who is
+  // counted in that walk, else it is the Requests tab's figure.
+  function howNotes(withGroups, walk) {
+    return ['The airtime under Who and Where is a lower bound: only what the observers hear is counted. ' +
       (withGroups ? 'The first two parts show shares and averages, which can be too high or too low, from one count. ' : 'The first part shows shares and averages, which can be too high or too low. ') +
-      'It leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.';
+      (walk ? 'Who is counted by the same rule as the first two parts, over the same time window. '
+        : 'The airtime a day under Who comes from the Requests tab: one path per request and the sender\'s own transmission, not every repeater that passed it on. Do not compare it with the shares here. ') +
+      'A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.'];
   }
 
   // render draws the tab into el. fetchJSON is the app's cached api();
@@ -437,8 +554,6 @@
     var intro = h('div', 'air-an-intro');
     intro.appendChild(h('p', null, 'What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others.'));
     var G = deps.groups;
-    var lead = h('p', null, introText(false));
-    intro.appendChild(lead);
     wrap.appendChild(intro);
     var section = function (key, title) {
       var sec = h('section', 'air-an-part');
@@ -470,22 +585,38 @@
         ui: ui,
         span: whatSpan(deps.windowLabel || ''),
         requestsLink: !(deps.requestStatsOff && deps.requestStatsOff()),
+        howNotes: howNotes(true, !!walkOf(d)),
       });
       if (drawn) {
         wrap.insertBefore(sec, sections.what);
         groupsSec = sec;
       }
-      lead.textContent = introText(!!groupsSec);
+      return !!groupsSec;
     };
 
     var plainError = function (text) { return function () { return { text: text, retry: true }; }; };
+    var off = function () { return !!(deps.requestStatsOff && deps.requestStatsOff()); };
     var loadWho = function () {
-      if (deps.requestStatsOff && deps.requestStatsOff()) return Promise.reject({ status: 404 });
+      if (off()) return Promise.reject({ status: 404 });
       return fetchJSON(root.AnalyticsRequests.PATH, { ttl: REQUESTS_TTL, retry503: false });
     };
+    // #1977: Who needs What's answer (the walk's rows; the app's api()
+    // shares one request) and the Requests answer for names. Without the
+    // walk's rows a failed Requests answer is the part's error, as before.
+    var loadWhoParts = function () {
+      var req = Promise.resolve().then(loadWho).then(function (d) { return { req: d }; }, function (err) { return { reqErr: err }; });
+      var share = Promise.resolve().then(deps.loadWhat).then(null, function () { return null; });
+      return Promise.all([req, share]).then(function (x) {
+        if (!walkOf(x[1]) && x[0].reqErr) throw x[0].reqErr;
+        return { req: x[0].req || null, reqErr: x[0].reqErr, share: x[1] };
+      });
+    };
     return Promise.all([
-      part(sections.what, deps.loadWhat, function (b, d) { drawGroups(d); drawWhat(b, d, deps.windowLabel || ''); }, plainError('Could not load the airtime share.'), live),
-      part(sections.who, loadWho, drawWho, whoError, live),
+      part(sections.what, deps.loadWhat, function (b, d) {
+        var withGroups = drawGroups(d);
+        drawWhat(b, d, deps.windowLabel || '', withGroups ? null : howNotes(false, !!walkOf(d)));
+      }, plainError('Could not load the airtime share.'), live),
+      part(sections.who, loadWhoParts, function (b, x) { drawWho(b, x, deps.windowLabel || '', off()); }, whoError, live),
       part(sections.where, deps.loadWhere, drawWhere, plainError('Could not load the repeaters.'), live),
     ]).then(function () {});
   }
@@ -496,7 +627,7 @@
   root.AnalyticsAirtime = {
     GROUPS: GROUPS,
     groupKey: groupKey, perPacketSeconds: perPacketSeconds, secondsText: secondsText,
-    whatModel: whatModel, whatSpan: whatSpan, whoModel: whoModel, whoError: whoError, whereModel: whereModel,
+    whatModel: whatModel, whatSpan: whatSpan, whoModel: whoModel, whoError: whoError, whereModel: whereModel, howNotes: howNotes,
     render: render, ui: ui,
   };
 })(typeof window !== 'undefined' ? window : this);

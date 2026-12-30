@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/packetpath"
 )
 
@@ -44,6 +45,11 @@ import (
 // themselves (the hidden snapshot's keys and the config's blacklists),
 // never the transmission predicate, which is nil while no hidden identity
 // has an ADVERT or ANON_REQ in the store (#1975 review F1).
+//
+// #1977: fetching is also split by route (fetchFlood), to the whole mesh or
+// along a known route, in the same add: a route_mask test or one header
+// nibble, and three adds into a two-entry array. The senders and receivers
+// by airtime are summed from the pairs after the lock (askers), O(pairs).
 //
 // Averages run over the time that holds data: the UTC hours of the window
 // with at least one packet counted (coveredHours, one bit per hour of each
@@ -186,7 +192,38 @@ type AirtimeFetchPairs struct {
 	Pairs      int `json:"pairs"`
 	OftenPairs int `json:"oftenPairs"`
 	PerDay     int `json:"perDay"`
+	// #1977: fetching by how it was sent, to the whole mesh (Flood) or
+	// along a known route (Direct). The two hold every fetching packet:
+	// their packets add up to the REQ, RESPONSE and ANON_REQ counted, their
+	// scores to fetch_often + fetch.
+	Flood  AirtimeRoutePart `json:"flood"`
+	Direct AirtimeRoutePart `json:"direct"`
+	// #1977: the first bytes that ask (Senders) and are asked (Receivers)
+	// with the most airtime, at most airtimeAskersMax of each, by the
+	// groups' rule: a pair's requests, the answers to them and its logins.
+	Senders   []AirtimeAsker `json:"senders"`
+	Receivers []AirtimeAsker `json:"receivers"`
 }
+
+// AirtimeRoutePart is one way of sending fetching packets. ToANs is the
+// time on air of one transmission of the part's average frame, so a page
+// can estimate what a packet costs over repeaters it did not see.
+type AirtimeRoutePart struct {
+	Packets int   `json:"packets"`
+	Score   int64 `json:"score"`
+	ToANs   int64 `json:"toaNs"`
+}
+
+// AirtimeAsker is one first byte of a key: its REQs and the airtime of
+// every fetching packet of its pairs, in the time window.
+type AirtimeAsker struct {
+	Prefix   string `json:"prefix"`
+	Requests int    `json:"requests"`
+	Score    int64  `json:"score"`
+}
+
+// airtimeAskersMax is how many senders and receivers the answer lists.
+const airtimeAskersMax = 10
 
 // AirtimeAdvertNodes counts the nodes that sent adverts that spread;
 // PerDay is how many a UTC day count as within.
@@ -445,8 +482,36 @@ type airtimeGroupsPass struct {
 	dayNodes  [][]uint16 // day → number → spreading adverts that day
 	noDayNode []uint16   // the same for packets whose first_seen has no date
 
+	// #1977: fetching by route, 0 flood and 1 direct (fetchFlood).
+	route [2]agRouteSum
+	// preset is the walk's, for the route parts' time on air.
+	preset lora.Preset
+
 	first, last string // the smallest and largest first_seen scored
 	sink        byte   // touch's reads
+}
+
+// agRouteSum sums one route's fetching packets.
+type agRouteSum struct {
+	packets      int
+	score, bytes int64
+}
+
+// fetchFlood: a fetching packet sent to the whole mesh (routes 0 and 1),
+// not along a known route (2 and 3). Every route observed for its hash
+// decides when known (route_mask, #89): seen both ways counts as flood, as
+// the request statistics count it. Otherwise the stored frame's header,
+// then the stored route type; a packet with neither counts as flood.
+func fetchFlood(tx *StoreTx) bool {
+	if m := int64(tx.routeMask); tx.routeMaskKnown && m&packetpath.RouteMaskAll != 0 {
+		return m&packetpath.RouteMaskFlood != 0
+	}
+	if len(tx.RawHex) >= 2 {
+		if v := hexNibble[tx.RawHex[1]]; v < 16 {
+			return v&3 < RouteDirect
+		}
+	}
+	return tx.RouteType == nil || *tx.RouteType == RouteFlood || *tx.RouteType == RouteTransportFlood
 }
 
 // newAirtimeGroupsPass starts a pass. snap is the hidden snapshot (nil
@@ -630,6 +695,13 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
 	g := airtimeGroupOf(tx)
 	switch g {
 	case agFetch:
+		r := &p.route[1]
+		if fetchFlood(tx) {
+			r = &p.route[0]
+		}
+		r.packets++
+		r.score += score
+		r.bytes += int64(len(tx.RawHex) >> 1)
 		if pair, ok := fetchPair(tx); ok {
 			p.addPair(pair, *tx.PayloadType == PayloadREQ, day, score)
 			return
@@ -820,6 +892,8 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 		p.totals[agAdvertsBeyond] = 0
 		out.Adverts.NodesBeyond = 0
 	}
+	out.Fetch.Flood, out.Fetch.Direct = p.routePart(0), p.routePart(1)
+	out.Fetch.Senders, out.Fetch.Receivers = p.askers()
 	out.Totals = append([]int64(nil), p.totals[:]...)
 	if !short {
 		start, end, _ := p.span(window, oldest, now)
@@ -832,6 +906,60 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 		out.State = "short"
 	}
 	return out
+}
+
+// routePart is route r's packets and airtime, and the time on air of its
+// average frame (rounded to whole bytes).
+func (p *airtimeGroupsPass) routePart(r int) AirtimeRoutePart {
+	sum := p.route[r]
+	out := AirtimeRoutePart{Packets: sum.packets, Score: sum.score}
+	if sum.packets > 0 {
+		n := int64(sum.packets)
+		out.ToANs = int64(lora.TimeOnAir(int((sum.bytes+n/2)/n), p.preset))
+	}
+	return out
+}
+
+// askers sums the pairs by the byte that asks and by the byte asked, after
+// the walk: two 256-entry arrays each, O(pairs). Bytes are listed as the
+// request statistics list them, a byte shared with a hidden identity
+// included: a row is a byte, never a name, and leaving it out would mark
+// the byte. Pairs whose frame could not be read are in no row.
+func (p *airtimeGroupsPass) askers() (senders, receivers []AirtimeAsker) {
+	var reqs [2][256]int
+	var score [2][256]int64
+	for num, pair := range p.pairOf {
+		for side, b := range [2]byte{byte(pair >> 8), byte(pair)} {
+			reqs[side][b] += int(p.pairReqs[num])
+			score[side][b] += p.pairSum[num]
+		}
+	}
+	top := func(side int) []AirtimeAsker {
+		out := make([]AirtimeAsker, 0, 16)
+		for b := 0; b < 256; b++ {
+			if reqs[side][b] > 0 || score[side][b] > 0 {
+				out = append(out, AirtimeAsker{Prefix: hexPrefixByte(byte(b)), Requests: reqs[side][b], Score: score[side][b]})
+			}
+		}
+		sort.Slice(out, func(i, j int) bool {
+			a, c := out[i], out[j]
+			if a.Score != c.Score {
+				return a.Score > c.Score
+			}
+			if a.Requests != c.Requests {
+				return a.Requests > c.Requests
+			}
+			return a.Prefix < c.Prefix
+		})
+		return out[:min(len(out), airtimeAskersMax)]
+	}
+	return top(0), top(1)
+}
+
+// hexPrefixByte is a byte as two lower-case hex digits.
+func hexPrefixByte(b byte) string {
+	const digits = "0123456789abcdef"
+	return string([]byte{digits[b>>4], digits[b&15]})
 }
 
 // dayList is the days that hold packets, oldest first, at most the newest

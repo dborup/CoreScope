@@ -595,7 +595,7 @@ func TestAirtimeGroups1966_JSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{`"state":"ok"`, `"totalScore":`, `"coveredHours":48`, `"shortWindow":false`, `"keys":[`, `"totals":[`, `"days":[{"date":"2026-12-23","partial":false,"total":`, `"daysLeftOut":0`, `"scores":[`, `"fetch":{"pairs":0,"oftenPairs":0,"perDay":48}`, `"adverts":{"nodes":0,"nodesBeyond":0,"perDay":2}`} {
+	for _, f := range []string{`"state":"ok"`, `"totalScore":`, `"coveredHours":48`, `"shortWindow":false`, `"keys":[`, `"totals":[`, `"days":[{"date":"2026-12-23","partial":false,"total":`, `"daysLeftOut":0`, `"scores":[`, `"fetch":{"pairs":0,"oftenPairs":0,"perDay":48,`, `"adverts":{"nodes":0,"nodesBeyond":0,"perDay":2}`} {
 		if !strings.Contains(string(raw), f) {
 			t.Errorf("JSON lacks %s: %s", f, raw)
 		}

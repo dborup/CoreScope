@@ -5,10 +5,12 @@
  * The server puts every packet into one group, so the groups add up to the
  * total of What uses the airtime; nothing is computed here but shares.
  *
- * Order on the page: the time span, three figures (fetching, adverts that
- * spread, readable channels), the pairs that ask often, adverts beyond a
+ * Order on the page: three figures (fetching, adverts that spread,
+ * readable channels), fetching sent to the whole mesh or along a known
+ * route (#1977), the time span, the pairs that ask often, adverts beyond a
  * number a day, wardriving, what cannot be told, a 100 % bar per UTC day
- * (the days that hold packets), what you can do, and How it is counted.
+ * (the days that hold packets), what you can do, and How it is counted,
+ * which holds the warnings (#1977: a phone's first screen shows figures).
  * Figures shown together are rounded with largest remainders, so they add
  * up. Averages run over the days with data: the hours of the window that
  * hold packets (coveredHours) / 24.
@@ -150,6 +152,37 @@
     };
   }
 
+  // #1977: fetching by route. A share of packets, never of airtime: the
+  // packets along a known route are undercounted, so a share of airtime
+  // would read as a fact it is not.
+  function partOf(part, all) {
+    var s = part / all;
+    if (Math.round(s * 100) === 50) return 'half';
+    if (s < 0.3) return 'one in ' + words(Math.round(1 / s)); // "one in two" would hide 43 %
+    return Math.round(s * 100) + '%';
+  }
+
+  function routeModel(f) {
+    var heading = 'Sent to the whole mesh, or along a known route';
+    if (!f || !f.flood || !f.direct || typeof f.flood !== 'object' || typeof f.direct !== 'object') return null;
+    var secs = root.AnalyticsAirtime.secondsText;
+    var fl = num(f.flood.packets), di = num(f.direct.packets), all = fl + di;
+    if (!all) return { heading: heading, text: 'No requests, answers or logins in this time window.' };
+    var each = function (p) { return num(p.score) > 0 ? secs(num(p.score) / num(p.packets) / 1e9) : ''; };
+    var floodText = each(f.flood) ? 'about ' + each(f.flood) + ' of airtime each.' : 'with no repeater seen.';
+    var directText = each(f.direct) ? 'about ' + each(f.direct) + ' each as counted.' : 'with no repeater seen.';
+    var low = ' That figure is too low: observers hear few packets along a known route.';
+    var est = num(f.direct.toaNs) > 0 ? ' If each passed four repeaters, it would be about ' + secs(num(f.direct.toaNs) * 4 / 1e9) + ', an estimate.' : '';
+    var text;
+    if (!di) text = 'All ' + count(fl) + ' requests, answers and logins were sent to the whole mesh, ' + floodText;
+    else if (!fl) text = 'All ' + count(di) + ' requests, answers and logins went along a known route, ' + directText + low + est;
+    else {
+      text = 'Of ' + count(all) + ' requests, answers and logins, ' + count(fl) + ' (' + partOf(fl, all) + ') were sent to the whole mesh, ' + floodText +
+        ' ' + count(di) + ' went along a known route, ' + directText + low + est;
+    }
+    return { heading: heading, text: text };
+  }
+
   // "one advert", "two adverts"
   function advertsText(n) { return words(n) + (n === 1 ? ' advert' : ' adverts'); }
 
@@ -242,6 +275,7 @@
       unknown: { pct: pct[3], text: pctText(pct[3], top[3]) + ' is private messages, group data and channels the server cannot read. People and programs both send them.' },
       restPct: pct[4],
       wardriving: wardrivingModel(t, sum(KEYS.map(function (k) { return t[k]; }))),
+      route: routeModel(f),
       pairs: short ? null : pairsModel(f, t, pct[0], coveredHours),
       adverts: short ? null : advertsModel(a, t, pct[1]),
       parts: parts,
@@ -316,14 +350,17 @@
     return b;
   }
 
-  function drawHow(body, m, ui) {
+  // notes: the tab's warnings (#1977), first in the fold.
+  function drawHow(body, m, ui, notes) {
     var h = ui.h;
     var det = h('details', 'air-an-how');
     det.appendChild(h('summary', null, 'How it is counted'));
-    det.appendChild(h('p', null, 'Each packet counts once, in one group, with the same airtime as in What uses the airtime below: its time on air times the repeaters identified in its paths. The groups add up to 100% of that total. For most packets the sender cannot be seen, so some figures are estimates and some cannot be told.'));
+    (notes || []).forEach(function (n) { det.appendChild(h('p', null, n)); });
+    det.appendChild(h('p', null, 'Each packet counts once, in one group, with the same airtime as in What uses the airtime below: its time on air times the repeaters identified in its paths. The groups add up to 100% of that total. For most packets the sender cannot be seen, so some figures are estimates and some cannot be told. The Region, Area and Danish area filters do not apply to this part.'));
     var ul = h('ul', 'air-an-members');
     [
       ['Fetching data and logging in', 'REQ, RESPONSE and ANON_REQ. What is asked is encrypted. A pair\'s answers and logins count with it. A pair asks often at ' + count(m.askPerDay) + ' requests a day or more on average over the days with data: the hours of the time window that hold at least one packet, divided by 24. It is an estimate, as a pair is two first bytes of keys.'],
+      ['Sent to the whole mesh or along a known route', 'by the routes the observers heard for each request, answer and login; one seen both ways counts as sent to the whole mesh. A packet along a known route passes only the repeaters on its path, and observers hear few of them, so its airtime here is too low. The estimate assumes four repeaters.'],
       ['Adverts that spread', 'ADVERT sent by flood or seen both ways. Up to ' + advertsText(m.advertsPerDay) + ' a node sends in a UTC day ' + (m.advertsPerDay === 1 ? 'is' : 'are') + ' within ' + words(m.advertsPerDay) + ' a day; the rest are beyond.'],
       ['Written in readable channels', 'GRP_TXT the server decrypted, except #wardriving, which is counted on its own. Bot answers are still in it.'],
       ['Wardriving', 'GRP_TXT in #wardriving, the channel the Wardriving tab counts. Other packets a wardriving app sends in other ways cannot be told apart. In the graph it is in Paths, wardriving and the rest.'],
@@ -343,16 +380,21 @@
 
   // draw fills body from a relay-airtime-share answer. opts: span (the
   // time span sentence), requestsLink (the Requests tab exists), ui (the
-  // tab's DOM helpers: h, caption, th, headRow) and now (ms, for tests).
+  // tab's DOM helpers: h, caption, th, headRow), howNotes (the tab's
+  // warnings, #1977) and now (ms, for tests).
   // Returns false when the answer has no groups (switched off on the
   // server): nothing is drawn.
   function draw(body, d, opts) {
     var ui = opts.ui, h = ui.h;
     var m = model(d, opts.now);
     if (m.state === 'off') return false;
-    body.appendChild(h('p', 'air-an-span', (opts.span || '') + ' Days are UTC days. The Region, Area and Danish area filters do not apply to this part.'));
-    if (m.state === 'empty') { body.appendChild(h('p', 'air-an-empty', 'No packets in this time window.')); return true; }
-    if (m.state === 'norelay') { body.appendChild(h('p', 'air-an-empty', 'No packet in this time window was seen passing a repeater, so there is no airtime to share out.')); return true; }
+    var span = h('p', 'air-an-span', (opts.span || '') + ' Days are UTC days.');
+    if (m.state === 'empty' || m.state === 'norelay') {
+      span.textContent += ' The Region, Area and Danish area filters do not apply to this part.';
+      body.appendChild(span);
+      body.appendChild(h('p', 'air-an-empty', m.state === 'empty' ? 'No packets in this time window.' : 'No packet in this time window was seen passing a repeater, so there is no airtime to share out.'));
+      return true;
+    }
     if (m.notes.counting) {
       var c = h('p', 'air-an-note air-g-counting', m.notes.counting);
       c.setAttribute('role', 'status');
@@ -369,6 +411,8 @@
       tiles.appendChild(tile);
     });
     body.appendChild(tiles);
+    if (m.route) body.appendChild(block(ui, 'air-g-route', m.route.heading, m.route.text));
+    body.appendChild(span);
     if (m.short) {
       body.appendChild(h('p', 'air-an-note air-g-short', m.notes.short));
     } else {
@@ -396,12 +440,12 @@
     if (m.days.length) drawDays(body, m, ui);
     var advice = h('div', 'air-g-advice');
     advice.appendChild(h('h5', 'air-an-h5', 'What you can do'));
-    var ap = h('p', 'air-g-text', 'If a program of yours fetches data from nodes, let it fetch less often. If you run a repeater, keep its flood advert interval long (');
+    var ap = h('p', 'air-g-text', 'If a program of yours fetches data from nodes, let it use the known route, and ask less often. If you run a repeater, keep its flood advert interval long (');
     ap.appendChild(h('code', null, 'set flood.advert.interval'));
     ap.appendChild(document.createTextNode('; the default is 47 hours).'));
     advice.appendChild(ap);
     body.appendChild(advice);
-    drawHow(body, m, ui);
+    drawHow(body, m, ui, opts.howNotes);
     return true;
   }
 

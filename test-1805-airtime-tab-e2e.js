@@ -30,7 +30,7 @@ const requests = {
       name: { pubkey: key('ab', '01'), name: hostileName, knownExit: false, matchedBy: 'login-prefix', receivers: 2, requests: 1400 } },
     { prefix: 'ef', requests: 1050, requestsPerDay: 150, floodShare: 1, airtimeMsPerDay: 9000, receivers: 3, topReceivers: [],
       name: { pubkey: key('ef', '05'), name: 'Hidden sender', knownExit: false, matchedBy: 'login-prefix', receivers: 3, requests: 1050, nameHidden: true } },
-    { prefix: 'cd', requests: 900, requestsPerDay: 128.6, floodShare: 0, airtimeMsPerDay: 0, receivers: 1, topReceivers: [],
+    { prefix: 'cd', requests: 900, requestsPerDay: 128.6, floodShare: 0, airtimeMsPerDay: 600, receivers: 1, topReceivers: [],
       name: { pubkey: key('cd', '06'), name: longName, knownExit: false, matchedBy: 'login-prefix', receivers: 1, requests: 900 } },
   ].concat(Array.from({ length: 11 }, (_, i) => ({ prefix: (0x30 + i).toString(16), requests: 100 - i, requestsPerDay: (100 - i) / 7, floodShare: 0, airtimeMsPerDay: 500, receivers: 1, topReceivers: [] }))) },
   receivers: { total: 2, rows: [
@@ -65,6 +65,15 @@ const SOURCES = {
       calls[src].push(u.pathname + u.search);
       if (routes[src]) return routes[src](route, calls[src].length);
       if (src === 'who') return whoStatus === 200 ? route.fulfill({ json: who }) : route.fulfill({ status: whoStatus, json: { error: 'x' } });
+      // #1977: Who takes its rows from the share answer's walk when it has
+      // them (test-1977-airtime-e2e.js); without them it shows the Requests
+      // rows, by airtime, which this suite checks with its routed answer.
+      if (src === 'what') {
+        return route.fetch().then(r => r.json().then(j => {
+          if (j && j.groups && j.groups.fetch) { delete j.groups.fetch.senders; delete j.groups.fetch.receivers; }
+          return route.fulfill({ response: r, json: j });
+        }));
+      }
       return route.continue();
     });
     await ctx.addInitScript(theme => {
@@ -126,13 +135,17 @@ const SOURCES = {
         assert.match(await page.evaluate(() => location.hash), /tab=airtime/);
         const root = page.locator('.air-an');
         const text = flat(await root.innerText());
-        for (const t of ['under Who and Where is a lower bound', 'can be too high or too low', 'leaves out the sender\'s own transmission', 'under Who includes it', 'not a fault', 'serves others',
-          'Channel messages', 'Requests and answers', 'Adverts that spread', 'Private messages', 'Paths',
+        // #1977: the warnings are in How it is counted, folded.
+        const warnings = flat(await root.locator('.air-an-how').first().textContent());
+        for (const t of ['under Who and Where is a lower bound', 'can be too high or too low', 'one path per request and the sender\'s own transmission', 'not a fault', 'serves others']) {
+          assert(warnings.includes(t), 'How it is counted: ' + t);
+        }
+        for (const t of ['Channel messages', 'Requests and answers', 'Adverts that spread', 'Private messages', 'Paths',
           'Time span: every packet the server holds in memory', 'filters do not apply to this part',
           'Time span: the last 7 days', 'network-wide',
           'Time span: the last 24 hours', 'filters apply; the time window above does not',
           'One channel message costs about', 'of airtime in all, over every repeater counted for it',
-          'The 10 senders with the most requests, of 14 sender prefixes.', hostileName, longName, 'Hidden sender', 'Hill top']) {
+          'The 10 senders with the most airtime, of 14 sender prefixes.', hostileName, longName, 'Hidden sender', 'Hill top']) {
           assert(text.includes(t), 'missing ' + t);
         }
         assert(!/NaN|undefined|Infinity/.test(text), 'no NaN');

@@ -10202,6 +10202,9 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-an-table thead .air-an-bar-col { width: 34%; }
 .air-an-table a { color: var(--link-color); }
 .air-an-muted, .air-an-tag { color: var(--text-muted); }
+/* #1977: Requests and answers, two figures per packet: by route. */
+.air-an-per { display: block; }
+.air-an-per-label { display: block; color: var(--text-muted); font-size: 11px; line-height: 1.2; margin-bottom: 4px; }
 .air-an-bars { display: flex; flex-direction: column; gap: 2px; margin: 3px 0 2px; background: var(--border); border-radius: 3px; }
 .air-an-bar { height: 10px; min-width: 1px; border-radius: 3px; background: var(--accent); }
 .air-an-bar-packets { height: 4px; background: var(--text-muted); }

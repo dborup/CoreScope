@@ -323,9 +323,11 @@ const blocks = (body) => body.children.map(c => {
 test('draw: the order of the sketch', () => {
   const { body, kept } = drawn(answer());
   eq(kept, true);
-  eq(blocks(body), ['air-an-span', 'air-g-tiles', 'A few pairs do much of the fetching', 'Adverts beyond two a day', 'Wardriving', 'Cannot be told',
+  // #1977: the figures first, the time span after them.
+  eq(blocks(body), ['air-g-tiles', 'air-an-span', 'A few pairs do much of the fetching', 'Adverts beyond two a day', 'Wardriving', 'Cannot be told',
     'Share of airtime per day', 'What you can do', 'How it is counted']);
-  eq(body.children[0].textContent, 'Time span: the time window above, last 7 days. Days are UTC days. The Region, Area and Danish area filters do not apply to this part.');
+  eq(body.find('air-an-span')[0].textContent, 'Time span: the time window above, last 7 days. Days are UTC days.');
+  assert.ok(body.find('air-an-how')[0].textContent.includes('The Region, Area and Danish area filters do not apply to this part.'), 'the filters note is in How it is counted');
   const tiles = body.find('air-g-tile');
   eq(tiles.map(t => t.dataset.group), ['fetch', 'adverts', 'readable']);
   eq(tiles[0].textContent, 'Fetching data and logging in26% of airtimerequests to nodes for status, telemetry and the like, their answers, and logins');
@@ -373,14 +375,14 @@ test('draw: the Requests link only while the Requests tab exists', () => {
 
 test('draw: short, counting, empty, no relay and off', () => {
   const s = drawn(answer({ coveredHours: 10, shortWindow: true, state: 'short' })).body;
-  eq(blocks(s), ['air-an-span', 'air-g-tiles', 'air-an-note', 'Wardriving', 'Cannot be told', 'What you can do', 'How it is counted']);
+  eq(blocks(s), ['air-g-tiles', 'air-an-span', 'air-an-note', 'Wardriving', 'Cannot be told', 'What you can do', 'How it is counted']);
   eq(s.find('air-g-short')[0].textContent, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
   const held = drawn(answer({ coveredHours: 10, shortWindow: false, state: 'short' })).body;
   eq(held.find('air-g-short')[0].textContent, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, and the days are not shown yet.');
   const c = drawn(answer({ state: 'counting' })).body;
   const note = c.find('air-g-counting')[0];
   eq(note.getAttribute('role'), 'status');
-  eq(c.children.indexOf(note), 1, 'right under the time span');
+  eq(c.children.indexOf(note), 0, 'first, above the figures it is about');
   const e = drawn({ rows: [], total_count: 0, total_score: 0, groups: answer().groups }).body;
   eq(e.find('air-an-empty')[0].textContent, 'No packets in this time window.');
   const n = drawn({ rows: [{}], total_count: 4, total_score: 0, groups: answer().groups }).body;
@@ -453,7 +455,8 @@ async function masterTab(opts) {
   for (let i = 0; i < 3; i++) await tick();
   return m.el.textContent;
 }
-const MASTER_INTRO = 'The airtime under Who and Where is a lower bound: only what the observers hear is counted. The first part shows shares and averages, which can be too high or too low. It leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.';
+// #1977: the intro is one sentence; its warnings are in How it is counted.
+const MASTER_INTRO = 'What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others.';
 
 // #1975 F6: with analytics.airtimeGroups.enabled false (no groups field)
 // the tab is as on master in every state.

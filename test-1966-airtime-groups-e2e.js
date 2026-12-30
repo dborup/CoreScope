@@ -45,7 +45,8 @@ const { countGroups, compare } = require('./scripts/airtime-groups-check-1966');
 const SEED = 'test-fixtures/seed-1966-airtime-groups.sql';
 const HIDDEN_KEY = 'd21966e2e0000000000000000000000000000000000000000000000000000002';
 const SHARE = '/api/analytics/relay-airtime-share';
-const ORDER = ['air-an-span', 'air-g-tiles', 'air-g-pairs', 'air-g-adverts-text', 'air-g-wardriving', 'air-g-unknown-text', 'air-g-days', 'air-g-advice', 'air-an-how'];
+// #1977: the figures first, then fetching by route, then the time span.
+const ORDER = ['air-g-tiles', 'air-g-route', 'air-an-span', 'air-g-pairs', 'air-g-adverts-text', 'air-g-wardriving', 'air-g-unknown-text', 'air-g-days', 'air-g-advice', 'air-an-how'];
 const flat = s => s.replace(/\s+/g, ' ').trim();
 
 (async () => {
@@ -295,7 +296,7 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
       await drawn(page);
       const order = await page.evaluate(() => [...document.querySelector('[data-part="groups"] .air-g-tiles').parentNode.children]
         .map(c => c.className.split(' ').find(k => /^air-(g|an)-/.test(k))));
-      assert.deepEqual(order, ['air-an-span', 'air-g-tiles', 'air-an-note', 'air-g-wardriving', 'air-g-unknown-text', 'air-g-advice', 'air-an-how']);
+      assert.deepEqual(order, ['air-g-tiles', 'air-g-route', 'air-an-span', 'air-an-note', 'air-g-wardriving', 'air-g-unknown-text', 'air-g-advice', 'air-an-how']);
       assert.equal(await page.locator('[data-part="groups"] .air-g-short').innerText(),
         'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
       await noSidewaysScroll(page);
@@ -310,7 +311,8 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
       assert.equal('groups' in week[0].json, false, 'no groups in the answer');
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.air-an-part')].map(p => p.dataset.part)), ['what', 'who', 'where']);
       assert.equal(await page.locator('.air-g-tiles').count(), 0);
-      assert.match(await page.locator('.air-an').first().innerText(), /The first part shows shares and averages/);
+      // #1977: the warnings are in What's How it is counted, folded.
+      assert.match(await page.locator('[data-part="what"] .air-an-how').first().textContent(), /The first part shows shares and averages/);
     }, { base: B.base });
 
     console.log(`\n${passed} passed, 0 failed`);

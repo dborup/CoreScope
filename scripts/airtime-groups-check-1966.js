@@ -16,7 +16,11 @@
 // covered hours as the UTC hours that hold a packet, from Date, not from
 // the server's string positions; averages over covered hours / 24; adverts
 // counted per node and UTC day whatever the rows' order; the day list as
-// the newest 31 days that hold packets. Then it asks the server for
+// the newest 31 days that hold packets. #1977: fetching by route (route_mask
+// when it has route bits, else the frame's header: routes 0/1 flood, 2/3 a
+// known route), with the time on air of each part's average frame; and the
+// first bytes that ask and are asked with the most airtime, every byte
+// listed. Then it asks the server for
 // /api/analytics/relay-airtime-share?window=… and compares the groups, the
 // pair and node counts, the covered hours, the day rows and the total.
 // Exit 0 when they agree, 1 otherwise.
@@ -133,6 +137,7 @@ function countGroups(db, opts) {
   const pairReqs = new Map(), pairScore = new Map(), pairDayScore = new Map();
   const nodes = new Map(); // node → beyond on some day
   const nodeDay = new Map(); // node|date → adverts
+  const route = { flood: { packets: 0, score: 0, bytes: 0 }, direct: { packets: 0, score: 0, bytes: 0 } };
   const seen = new Set();
   let first = null, last = null, totalScore = 0, totalCount = 0;
   const put = (g, day, score) => {
@@ -158,6 +163,11 @@ function countGroups(db, opts) {
     const pt = tx.payload_type;
     let g = 'other';
     if (pt === 0 || pt === 1 || pt === 7) {
+      const mask = masks.get(tx.id);
+      const head = byteAt(hex, 0);
+      const flood = mask != null && (mask & 15) ? (mask & 3) !== 0 : head !== null ? (head & 3) < 2 : tx.route_type == null || tx.route_type < 2;
+      const r = route[flood ? 'flood' : 'direct'];
+      r.packets++; r.score += score; r.bytes += Math.floor(hex.length / 2);
       const off = payloadStart(hex);
       const b0 = off === null ? null : byteAt(hex, off), b1 = off === null ? null : byteAt(hex, off + 1);
       if (b0 === null || b1 === null) { put('fetch', day, score); continue; }
@@ -225,7 +235,23 @@ function countGroups(db, opts) {
       return { date, partial: d0 < start || d0 + 86400e3 > end, scores, total: KEYS.reduce((a, k) => a + scores[k], 0) };
     });
   }
-  return { totals, totalScore, totalCount, coveredHours, shortWindow, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut };
+  const part = (r) => ({ packets: r.packets, score: r.score, toaNs: r.packets ? timeOnAirNs(Math.floor((r.bytes + Math.floor(r.packets / 2)) / r.packets), PRESET) : 0 });
+  // The askers: every byte, hidden or not, as the request statistics list them.
+  const askers = (side) => {
+    const by = new Map();
+    for (const [pair, score] of pairScore.entries()) {
+      const b = side === 0 ? pair >> 8 : pair & 255;
+      const a = by.get(b) || { requests: 0, score: 0 };
+      a.requests += pairReqs.get(pair) || 0;
+      a.score += score;
+      by.set(b, a);
+    }
+    return [...by.entries()].map(([b, a]) => ({ prefix: b.toString(16).padStart(2, '0'), requests: a.requests, score: a.score }))
+      .filter(a => a.requests > 0 || a.score > 0)
+      .sort((x, y) => y.score - x.score || y.requests - x.requests || (x.prefix < y.prefix ? -1 : 1)).slice(0, 10);
+  };
+  return { totals, totalScore, totalCount, coveredHours, shortWindow, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,
+    flood: part(route.flood), direct: part(route.direct), senders: askers(0), receivers: askers(1) };
 }
 
 // The differences between a count and the server's answer; [] when they agree.
@@ -239,6 +265,9 @@ function compare(mine, answer) {
   if (answer.total_count !== mine.totalCount) out.push(`total_count: server ${answer.total_count}, count ${mine.totalCount}`);
   for (const [k, v] of fields(g)) {
     if (v !== mine[k]) out.push(`${k}: server ${v}, count ${mine[k]}`);
+  }
+  for (const k of ['flood', 'direct', 'senders', 'receivers']) {
+    if (JSON.stringify(g.fetch[k]) !== JSON.stringify(mine[k])) out.push(`fetch.${k}: server ${JSON.stringify(g.fetch[k])}, count ${JSON.stringify(mine[k])}`);
   }
   const days = g.days || [];
   if (days.length !== mine.days.length) out.push(`days: server ${days.length}, count ${mine.days.length}`);
@@ -267,6 +296,10 @@ function table(mine, answer) {
   lines.push(`| total_score | ${answer.total_score} | ${mine.totalScore} | ${answer.total_score === mine.totalScore ? 'yes' : 'NO'} |`);
   for (const [k, v] of fields(g)) {
     lines.push(`| ${k} | ${v} | ${mine[k]} | ${v === mine[k] ? 'yes' : 'NO'} |`);
+  }
+  for (const k of ['flood', 'direct', 'senders', 'receivers']) {
+    const same = JSON.stringify(g.fetch[k]) === JSON.stringify(mine[k]);
+    lines.push(`| fetch.${k} | ${k === 'senders' || k === 'receivers' ? (g.fetch[k] || []).map(a => a.prefix).join(' ') : JSON.stringify(g.fetch[k])} | ${k === 'senders' || k === 'receivers' ? mine[k].map(a => a.prefix).join(' ') : JSON.stringify(mine[k])} | ${same ? 'yes' : 'NO'} |`);
   }
   const days = g.days || [];
   const same = days.length === mine.days.length && days.every((d, i) => mine.days[i] && d.date === mine.days[i].date && d.partial === mine.days[i].partial &&

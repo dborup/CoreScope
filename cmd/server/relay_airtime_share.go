@@ -472,6 +472,7 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 	}
 	if groups != nil {
 		groups.hidden = s.hiddenPredicateLocked()
+		groups.preset = w.preset
 	}
 	if len(s.packets) > 0 && s.packets[0] != nil {
 		w.oldest = s.packets[0].FirstSeen

@@ -1,0 +1,186 @@
+'use strict';
+/* #1977: Analytics › Airtime, to everyone or along a known route.
+ *
+ * Two Go servers of its own on migrated copies of the fixture with
+ * test-fixtures/seed-1966-airtime-groups.sql and
+ * test-fixtures/seed-1977-airtime-route.sql (a prefix that asks most often
+ * along a known route with little airtime, beside the #1966 seed's prefix
+ * that asks by flood):
+ *   A  nodeBlacklist on the #1966 seed's hidden node (groups on);
+ *   B  analytics.airtimeGroups.enabled false.
+ * Checks:
+ *   - the endpoint's fetching by route and its senders and receivers equal
+ *     an independent count of A's rows (scripts/airtime-groups-check-1966.js);
+ *   - 1280x800 and 375x560, light and dark: the intro is one sentence and a
+ *     figure is on the first screen, above the bottom bar, without
+ *     scrolling; the route block as the page's own model gives it, with the
+ *     undercount and no share of airtime by route; the advice; Requests and
+ *     answers with two figures per packet; Who by airtime from the walk
+ *     (the flood asker first, the busier known-route asker after it, the
+ *     number of requests in each row); the warnings in How it is counted;
+ *     no sideways scroll; one share request; no page error; screenshots
+ *     when E2E_SCREENSHOT_DIR is set;
+ *   - B: the tab without groups, Who from the Requests answer by airtime.
+ *
+ *   CORESCOPE_SERVER_BIN=./corescope-server CORESCOPE_MIGRATE_BIN=./corescope-migrate \
+ *     node test-1977-airtime-e2e.js
+ *
+ * E2E_PORT_BASE (default 19770) is the first port tried; E2E_FIXTURE_DB is
+ * the fixture to copy.
+ */
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub();
+process.env.E2E_PORT_BASE = process.env.E2E_PORT_BASE || '19770';
+const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
+const { countGroups, compare } = require('./scripts/airtime-groups-check-1966');
+
+const SEEDS = ['test-fixtures/seed-1966-airtime-groups.sql', 'test-fixtures/seed-1977-airtime-route.sql'];
+const HIDDEN_KEY = 'd21966e2e0000000000000000000000000000000000000000000000000000002';
+const SHARE = '/api/analytics/relay-airtime-share';
+const INTRO = 'What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others.';
+
+(async () => {
+  const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1977-'));
+  const shots = process.env.E2E_SCREENSHOT_DIR || '';
+  let A, B, browser, passed = 0;
+  const next = srv => { process.env.E2E_PORT_BASE = String(Number(new URL(srv.base).port) + 1); };
+  try {
+    A = await startServer(serverBin, path.join(scratch, 'a'), undefined, SEEDS, { nodeBlacklist: [HIDDEN_KEY] });
+    next(A);
+    B = await startServer(serverBin, path.join(scratch, 'b'), undefined, SEEDS, { analytics: { airtimeGroups: { enabled: false } } });
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined,
+      args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
+
+    async function check(name, run, opts = {}) {
+      const { width = 1280, height = 800, theme = 'light', base = A.base } = opts;
+      const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: width <= 640, isMobile: width <= 640 });
+      await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/i, route => route.abort());
+      await ctx.addInitScript(t => {
+        localStorage.setItem('meshcore-theme', t);
+        ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
+          .forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+      }, theme);
+      const page = await ctx.newPage();
+      const errors = [];
+      const shares = [];
+      page.on('pageerror', e => errors.push(e.message));
+      page.on('response', async r => {
+        const u = new URL(r.url());
+        if (u.pathname !== SHARE) return;
+        const entry = { window: u.searchParams.get('window') || '', status: r.status() };
+        shares.push(entry);
+        try { entry.json = await r.json(); } catch (_) { /* aborted */ }
+      });
+      page.setDefaultTimeout(20000);
+      try {
+        await run(page, { base, shares, width, height, theme });
+        assert.deepEqual(errors, [], 'page errors');
+        passed++;
+        console.log('  ✓ ' + name);
+      } finally { await ctx.close(); }
+    }
+
+    const drawn = page => page.waitForFunction(() => document.querySelectorAll('.air-an-part').length >= 3 &&
+      !document.querySelector('.air-an-loading') && !document.querySelector('.air-an-error'));
+
+    await check('the endpoint\'s route split, senders and receivers agree with an independent count', async () => {
+      const answer = await (await fetch(A.base + SHARE + '?window=7d')).json();
+      const mine = countGroups(path.join(scratch, 'a', 'fixture.db'), { window: '7d', blacklist: [HIDDEN_KEY] });
+      assert.deepEqual(compare(mine, answer), []);
+      const f = answer.groups.fetch;
+      assert(f.flood.packets > 0 && f.direct.packets === 770, 'the seed\'s 770 packets along a known route: ' + JSON.stringify(f.direct));
+      assert.equal(f.flood.packets + f.direct.packets, answer.rows.filter(r => [0, 1, 7].includes(r.type)).reduce((a, r) => a + r.count, 0), 'every fetching packet in one part');
+      assert.equal(f.senders[0].prefix, '19', 'the flood asker has the most airtime');
+      const k = f.senders.find(s => s.prefix === '2b');
+      assert(k && k.requests === 700 && k.requests > f.senders[0].requests, 'the known-route asker asks more, with less airtime');
+      assert(f.receivers.some(r => r.prefix === 'd2'), 'a byte shared with a hidden node is listed like any other');
+    });
+
+    for (const [width, height, theme] of [[1280, 800, 'light'], [1280, 800, 'dark'], [375, 560, 'light'], [375, 560, 'dark']]) {
+      await check(`${width}x${height} ${theme}: figures first, the route, Who by airtime`, async (page, { base, shares }) => {
+        await page.goto(base + '/#/analytics?tab=airtime&window=7d');
+        await page.waitForSelector('[data-part="groups"] .air-g-tiles');
+        await drawn(page);
+        await page.waitForFunction(() => document.querySelector('[data-part="who"] table'));
+        const week = shares.filter(s => s.window === '7d');
+        assert.equal(week.length, 1, 'one share request: ' + JSON.stringify(shares.map(s => s.window)));
+        const answer = week[0].json;
+        const m = await page.evaluate(a => window.AnalyticsAirtimeGroups.model(a), answer);
+        const s = await page.evaluate(() => {
+          const value = document.querySelector('[data-part="groups"] .air-g-tile-value').getBoundingClientRect();
+          // The phone's bottom bar covers the foot of the screen.
+          const tab = document.querySelector('[data-bottom-nav-tab="more"]');
+          const visible = tab && tab.getBoundingClientRect().height > 0;
+          const barTop = visible ? tab.getBoundingClientRect().top : innerHeight;
+          const reqRow = document.querySelector('[data-part="what"] tr[data-group="requests"]');
+          return {
+            scrollY, value: { top: value.top, bottom: value.bottom }, barTop,
+            intro: [...document.querySelectorAll('.air-an-intro p')].map(p => p.textContent),
+            route: document.querySelector('.air-g-route .air-g-text').textContent,
+            advice: document.querySelector('.air-g-advice').textContent,
+            how: document.querySelector('[data-part="groups"] .air-an-how').textContent,
+            per: [...reqRow.lastChild.children].map(c => c.textContent),
+            senders: [...document.querySelectorAll('[data-part="who"] table[data-table="senders"] tbody tr')].map(r => ({
+              prefix: r.dataset.prefix, requests: r.querySelector('[data-col="requests"]').textContent })),
+            receivers: [...document.querySelectorAll('[data-part="who"] table[data-table="receivers"] tbody tr')].map(r => r.dataset.prefix),
+            who: document.querySelector('[data-part="who"]').textContent,
+            sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          };
+        });
+        assert.equal(s.scrollY, 0);
+        assert.deepEqual(s.intro, [INTRO], 'one sentence');
+        assert(s.value.top >= 0 && s.value.bottom <= s.barTop, 'a figure on the first screen: ' + JSON.stringify(s));
+        if (width <= 640) assert(s.barTop < height, 'the bottom bar is there on a phone');
+        assert.equal(s.route, m.route.text);
+        assert.match(s.route, /That figure is too low: observers hear few packets along a known route\./);
+        assert.doesNotMatch(s.route, /% of|% /, 'no share of airtime by route');
+        assert.match(s.advice, /let it use the known route, and ask less often/);
+        assert.match(s.how, /The airtime under Who and Where is a lower bound/);
+        assert.match(s.how, /Who is counted by the same rule as the first two parts/);
+        assert.equal(s.per.length, 4, 'two figures, each with its label: ' + JSON.stringify(s.per));
+        assert.equal(s.per[1], 'to the whole mesh');
+        assert.equal(s.per[3], 'along a known route, too low');
+        assert.deepEqual(s.senders.map(r => r.prefix), answer.groups.fetch.senders.map(a => a.prefix), 'the walk\'s order, by airtime');
+        assert.deepEqual(s.receivers, answer.groups.fetch.receivers.map(a => a.prefix));
+        assert.equal(s.senders[0].prefix, '19');
+        // The Requests tab's cell: requests a day over the days with data,
+        // then the total (700 seeded); the days follow the answer's hours.
+        const perDay = Math.round(700 * 24 / answer.groups.coveredHours);
+        assert.equal(s.senders.find(r => r.prefix === '2b').requests, perDay + '700 requests', 'the number still shown');
+        assert.match(s.who, /Airtime is counted as in the first part/);
+        assert.equal(s.sideways, 0, 'no sideways scroll');
+        if (shots) {
+          await page.screenshot({ path: path.join(shots, `1977-airtime-${width}-${theme}-first.png`) });
+          await page.locator('[data-part="groups"]').screenshot({ path: path.join(shots, `1977-airtime-${width}-${theme}-groups.png`) });
+          await page.locator('[data-part="who"]').screenshot({ path: path.join(shots, `1977-airtime-${width}-${theme}-who.png`) });
+        }
+      }, { width, height, theme });
+    }
+
+    await check('switched off: Who from the Requests answer, by airtime; the warnings in What\'s How it is counted', async (page, { base }) => {
+      await page.goto(base + '/#/analytics?tab=airtime&window=7d');
+      await drawn(page);
+      await page.waitForFunction(() => document.querySelector('[data-part="what"] table'));
+      assert.equal(await page.locator('.air-g-tiles').count(), 0);
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.air-an-intro p')].map(p => p.textContent)), [INTRO]);
+      assert.match(await page.locator('[data-part="what"] .air-an-how').textContent(), /one path per request and the sender's own transmission/);
+      assert.equal(await page.locator('[data-part="what"] tr[data-group="requests"] .air-an-per').count(), 0, 'one figure per packet without the split');
+    }, { base: B.base });
+
+    console.log(`\n${passed} passed, 0 failed`);
+  } catch (e) {
+    console.error(e);
+    if (A) console.error('server A log tail:\n' + A.log().slice(-3000));
+    process.exitCode = 1;
+  } finally {
+    if (browser) await browser.close();
+    if (A) await stop(A.child);
+    if (B) await stop(B.child);
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+})();
