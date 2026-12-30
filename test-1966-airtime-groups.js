@@ -371,10 +371,14 @@ test('draw: the graph is hidden from screen readers; the table carries every fig
   eq(trs[0].children[0].getAttribute('scope'), 'row');
 });
 
-test('draw: the Requests link only while the Requests tab exists', () => {
+test('draw: the Requests link only while the Requests tab exists; both links keep the time window', () => {
   const links = (b) => b.all().filter(n => n.tagName === 'A').map(n => [n.textContent, n.href]);
   eq(links(drawn(answer()).body), [['Requests', '#/analytics?tab=requests'], ['Wardriving tab', '#/analytics?tab=wardriving']]);
   eq(links(drawn(answer(), { requestsLink: false }).body), [['Wardriving tab', '#/analytics?tab=wardriving']]);
+  // #1975 P3: window= stays, so the select does not fall back to All data
+  eq(links(drawn(answer(), { windowValue: '7d' }).body), [['Requests', '#/analytics?tab=requests&window=7d'], ['Wardriving tab', '#/analytics?tab=wardriving&window=7d']]);
+  eq(links(drawn(answer({ state: 'short', coveredHours: 1, shortWindow: true }), { windowValue: '1h' }).body), [['Wardriving tab', '#/analytics?tab=wardriving&window=1h']]);
+  eq(AG.tabHref('wardriving', 'a&b'), '#/analytics?tab=wardriving&window=a%26b');
 });
 
 test('draw: short, counting, empty, no relay and off', () => {
@@ -430,6 +434,7 @@ function harness(opts) {
     }).finally(() => { setTimeout(() => { inflight = null; }, 0); })),
     loadWhere: () => Promise.resolve([{ nodes: [] }, []]),
     windowLabel: 'Last 7 days',
+    windowValue: '7d',
     requestStatsOff: () => !!opts.off,
     groups: opts.noGroups ? undefined : AG,
   };
@@ -451,6 +456,8 @@ test('render: the section comes first and shares one request with What uses the 
   eq(h.calls.what, 1, 'one request');
   assert.ok(part(h.el, 'groups').textContent.includes('A few pairs do much of the fetching'));
   assert.ok(h.el.textContent.includes('The first two parts show shares and averages'), 'the intro names both share parts');
+  // the tab passes the window on to the section's links (#1975 P3)
+  eq(part(h.el, 'groups').all().filter(n => n.tagName === 'A').map(n => n.href), ['#/analytics?tab=requests&window=7d', '#/analytics?tab=wardriving&window=7d']);
 });
 
 // The tab as on master: the same render without the module (analytics.js
@@ -537,8 +544,9 @@ test('the source: no HTML sinks, no hardcoded colour, no airtime formula, neutra
 
 test('wiring: analytics.js passes the module; index.html loads it after analytics-airtime.js', () => {
   const an = fs.readFileSync(path.join(__dirname, 'public', 'analytics.js'), 'utf8');
-  const deps = an.slice(an.indexOf('function _airtimeDeps'), an.indexOf('function _airtimeDeps') + 900);
+  const deps = an.slice(an.indexOf('function _airtimeDeps'), an.indexOf('function _airtimeDeps') + 1100);
   assert.ok(/groups: window\.AnalyticsAirtimeGroups/.test(deps), 'deps.groups');
+  assert.ok(/windowValue: tw \? tw\.value : ''/.test(deps), 'deps.windowValue, for links that keep the window (#1975 P3)');
   const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
   const a = html.indexOf('src="analytics-airtime.js?v=__BUST__"'), g = html.indexOf('src="analytics-airtime-groups.js?v=__BUST__"');
   assert.ok(a > 0 && g > a, 'loaded after analytics-airtime.js');

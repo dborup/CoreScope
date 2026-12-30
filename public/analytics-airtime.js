@@ -421,7 +421,8 @@
   // current() says whether the tab is still shown. deps: loadWhat() and
   // loadWhere() (analytics.js passes the same cached calls Overview and
   // Repeater Metrics make), windowLabel (the time window's text, '' for
-  // All data), requestStatsOff() (the client config says the request
+  // All data), windowValue (its value, for links that keep it),
+  // requestStatsOff() (the client config says the request
   // statistics are off: no request then) and groups (#1966, the
   // AnalyticsAirtimeGroups module: Where the airtime goes, drawn from the
   // loadWhat answer). Its section and intro appear only once an answer
@@ -470,6 +471,7 @@
         ui: ui,
         span: whatSpan(deps.windowLabel || ''),
         requestsLink: !(deps.requestStatsOff && deps.requestStatsOff()),
+        windowValue: deps.windowValue || '',
       });
       if (drawn) {
         wrap.insertBefore(sec, sections.what);

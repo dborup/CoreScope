@@ -91,6 +91,12 @@
     return s + (String(date) === today ? ' (so far)' : ' (part of the day)');
   }
 
+  // A link to another Analytics tab that keeps the time window (window=),
+  // so the select does not fall back to All data (#1975 P3).
+  function tabHref(tab, windowValue) {
+    return '#/analytics?tab=' + tab + (windowValue ? '&window=' + encodeURIComponent(windowValue) : '');
+  }
+
   // A rounded share: "<1" when a part that is there rounds to nothing.
   function pctText(p, raw) { return p === 0 && raw > 0 ? '<1%' : p + '%'; }
 
@@ -345,8 +351,10 @@
   }
 
   // draw fills body from a relay-airtime-share answer. opts: span (the
-  // time span sentence), requestsLink (the Requests tab exists), ui (the
-  // tab's DOM helpers: h, caption, th, headRow) and now (ms, for tests).
+  // time span sentence), requestsLink (the Requests tab exists), windowValue
+  // (the time window select's value, '' for All data, which the links
+  // keep), ui (the tab's DOM helpers: h, caption, th, headRow) and now (ms,
+  // for tests).
   // Returns false when the answer has no groups (switched off on the
   // server): nothing is drawn.
   function draw(body, d, opts) {
@@ -380,7 +388,7 @@
         var p = pairs.lastChild;
         p.appendChild(document.createTextNode(' See who asks the most under '));
         var link = h('a', null, 'Requests');
-        link.href = '#/analytics?tab=requests';
+        link.href = tabHref('requests', opts.windowValue);
         p.appendChild(link);
         p.appendChild(document.createTextNode('.'));
       }
@@ -391,7 +399,7 @@
     var wp = wd.lastChild;
     wp.appendChild(document.createTextNode(' See the '));
     var wl = h('a', null, 'Wardriving tab');
-    wl.href = '#/analytics?tab=wardriving';
+    wl.href = tabHref('wardriving', opts.windowValue);
     wp.appendChild(wl);
     wp.appendChild(document.createTextNode('.'));
     body.appendChild(wd);
@@ -411,6 +419,6 @@
   root.AnalyticsAirtimeGroups = {
     KEYS: KEYS,
     largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, hoursWithData: hoursWithData,
-    model: model, draw: draw,
+    tabHref: tabHref, model: model, draw: draw,
   };
 })(typeof window !== 'undefined' ? window : this);
