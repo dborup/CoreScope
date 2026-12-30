@@ -75,7 +75,7 @@ CoreScope answers pings. A message whose whole text is `ping` or `/ping` (any le
 
 MeshCore Open can send a small picture to a channel, as a message or as channel data. CoreScope shows both the same way: a message with the sender, the time and a **Show picture** button, with the picture's size in bytes and its format (`im3` or `im4`). Nothing is drawn until you press the button; the first press loads the picture decoder from this site. **Hide** takes the picture away again. Screen readers read who sent it, its size and any words in the picture.
 
-A picture in an older format (`im:`) or a newer one CoreScope cannot draw shows **Unsupported picture format**, and one that cannot be decoded shows **Damaged picture**. Both have **Show original text**, the text the message carried. Pictures are shown only on channels the server can read, and the operator can switch them off (see [Configuration](configuration.md#channel-pictures)); then such a message shows its text. On the [Packets](packets.md) page a picture sent as channel data has the type **Picture**.
+A picture in an older format (`im:`) or a newer one CoreScope cannot draw shows **Unsupported picture format**, and one that cannot be decoded shows **Damaged picture**. Both have **Show original text**, the text the message carried. If the picture decoder itself does not load (a network problem), the message says so and **Show picture** tries again. Pictures are shown only on channels the server can read, and the operator can switch them off (see [Configuration](configuration.md#channel-pictures)); then such a message shows its text. On the [Packets](packets.md) page a picture sent as channel data has the type **Picture**.
 
 ### Links to a channel
 

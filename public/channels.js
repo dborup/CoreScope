@@ -2011,12 +2011,15 @@
         var isFirstObservation = pktHash && !seenHashes.has(pktHash + ':' + channelKey);
         if (pktHash) seenHashes.add(pktHash + ':' + channelKey);
 
+        // #1986: a picture text (at most 512 characters) is kept whole, so the
+        // list preview can apply the message's strict rule to it.
+        var lastText = window.ChannelPicture && window.ChannelPicture.previewLabel(displayText) ? displayText : truncate(displayText, 100);
         var ch = channels.find(function (c) { return c.hash === channelKey; });
         if (ch) {
           if (isFirstObservation) ch.messageCount = (ch.messageCount || 0) + 1;
           ch.lastActivityMs = Date.now();
           ch.lastSender = sender;
-          ch.lastMessage = truncate(displayText, 100);
+          ch.lastMessage = lastText;
           ch._wsSeq = ++wsActivitySeq; // #152: see mergeClientChannelState()
           channelListDirty = true;
         } else if (isFirstObservation && !hiddenChannelNames.has(channelKey)) {
@@ -2027,7 +2030,7 @@
             messageCount: 1,
             lastActivityMs: Date.now(),
             lastSender: sender,
-            lastMessage: truncate(displayText, 100),
+            lastMessage: lastText,
             _wsSeq: ++wsActivitySeq,
           });
           channelListDirty = true;

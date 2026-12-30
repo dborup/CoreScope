@@ -28,6 +28,10 @@
   // The one script this page adds from code. test-issue-336-external-asset-
   // pinning.js checks that it is this vendored, same-origin file and that
   // VENDOR_INTEGRITY is its sha384 (docs/browser-dependencies.md).
+  // Licences: the file is MeshMonitor's (BSD 3-Clause, LICENSE) with code
+  // from meshcore-open (MIT, LICENSE-meshcore-open), both served from the
+  // same folder; the server names them in a Link rel="license" header on
+  // the file itself (cmd/server/main.go, vendorLicenseLinks).
   var VENDOR_FILE = 'vendor/mcoimg-meshmonitor-46a0d4b/mcoimg-meshmonitor.global.js';
   var VENDOR_INTEGRITY = 'sha384-9rU53jiZBOKICS/Jgl11UjAyKy7sEXk3DDAJVCy+eXDLolr3YHx+Hjq40PAuFSq0';
 
@@ -60,6 +64,7 @@
   var LABEL_HIDE = 'Hide';
   var LABEL_UNSUPPORTED = 'Unsupported picture format';
   var LABEL_DAMAGED = 'Damaged picture';
+  var LABEL_NO_DECODER = 'The picture viewer did not load. Press Show picture to try again.';
   var LABEL_ORIGINAL = 'Show original text';
   var LABEL_ORIGINAL_HIDE = 'Hide original text';
 
@@ -71,7 +76,6 @@
     return t;
   })();
   var TEXT_RE = /^im([0-9]{0,2}):([A-Za-z0-9!#$%&()*+,./:;<=>?@[\]^_`{|}~"]+)$/;
-  var PREVIEW_RE = /^im[0-9]{0,2}:[A-Za-z0-9!#$%&()*+,./:;<=>?@[\]^_`{|}~"]{5}/;
 
   function enabled() { return root.MC_CHANNEL_PICTURES === true; }
 
@@ -141,9 +145,13 @@
     };
   }
 
-  /** The channel list preview of a last message: 'Picture' or null. */
+  /**
+   * The channel list preview of a last message: 'Picture' or null. The
+   * same strict rule as the message (detect), so text that only starts
+   * like a picture text stays text.
+   */
   function previewLabel(text) {
-    return enabled() && typeof text === 'string' && PREVIEW_RE.test(text) ? 'Picture' : null;
+    return enabled() && detect(text) ? 'Picture' : null;
   }
 
   // The ingestor's channel casing (cmd/ingestor/decoder.go): a text
@@ -197,6 +205,9 @@
 
   var registry = new Map();  // key -> { info, sender }, the rendered pictures
   var shown = new Set();     // keys the reader opened, kept across re-renders
+  var drawn = new Map();     // key -> its drawn box (canvas and Hide), only for keys in shown
+  var pending = new WeakMap(); // block element -> the press being decoded
+  var opening = new Set();   // keys pressed and still decoding (a re-render picks them up)
   var cache = new Map();     // text -> Promise of a decoded picture (LRU)
   var queue = Promise.resolve();
   var loading = null;        // the decoder's script, once asked for
@@ -212,7 +223,16 @@
   function beginRender() { registry.clear(); }
 
   /** Forget everything the reader opened (another channel). */
-  function reset() { registry.clear(); shown.clear(); }
+  function reset() { registry.clear(); shown.clear(); drawn.clear(); opening.clear(); }
+
+  function forget(key) { shown.delete(key); drawn.delete(key); }
+
+  function remember(key, box) {
+    shown.delete(key);
+    shown.add(key); // most recent last
+    drawn.set(key, box);
+    while (shown.size > LIMITS.shown) forget(shown.values().next().value);
+  }
 
   /**
    * The bubble of a picture message, before any press. Only the format,
@@ -233,15 +253,27 @@
     return '<div class="ch-pic" data-ch-pic="' + escapeHtml(key) + '">' +
       '<button type="button" class="ch-pic-btn" data-ch-pic-show>' +
       '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-camera"/></svg> ' + LABEL_SHOW + '</button>' +
-      size + '<span class="ch-pic-note" hidden>' + LABEL_DAMAGED + '</span>' + orig + '</div>';
+      size + '<span class="ch-pic-note" hidden>' + LABEL_DAMAGED + '</span>' +
+      '<span class="ch-pic-note ch-pic-load-note" role="status" hidden>' + LABEL_NO_DECODER + '</span>' + orig + '</div>';
   }
 
   // ---- decoder -----------------------------------------------------------
 
-  /** Loads the vendored decoder once, on the first press. */
+  // A decoder that is not there (off, or the script did not load): not the
+  // picture's fault, so it is never cached and never shown as damaged.
+  function decoderError(message) {
+    var e = new Error(message);
+    e.decoderUnavailable = true;
+    return e;
+  }
+
+  /**
+   * Loads the vendored decoder once, on the first press. A failed load is
+   * forgotten, so the next press asks again.
+   */
   function loadDecoder(doc) {
     if (root.MCOImgMeshMonitor) return Promise.resolve(root.MCOImgMeshMonitor);
-    if (!enabled()) return Promise.reject(new Error('channel pictures are off'));
+    if (!enabled()) return Promise.reject(decoderError('channel pictures are off'));
     if (loading) return loading;
     loading = new Promise(function (resolve, reject) {
       var d = doc || root.document;
@@ -252,9 +284,9 @@
       s.async = true;
       s.onload = function () {
         if (root.MCOImgMeshMonitor) resolve(root.MCOImgMeshMonitor);
-        else reject(new Error('decoder did not load'));
+        else { loading = null; reject(decoderError('decoder did not load')); }
       };
-      s.onerror = function () { loading = null; reject(new Error('decoder did not load')); };
+      s.onerror = function () { loading = null; reject(decoderError('decoder did not load')); };
       stats.loads++;
       d.head.appendChild(s);
     });
@@ -311,7 +343,9 @@
 
   /**
    * The decoded picture, from the cache or decoded after the one before it
-   * (one at a time). Rejects when it cannot be shown.
+   * (one at a time: a decode starts only once the one before it has been
+   * handed to its caller). Rejects when it cannot be shown; a rejection
+   * because the decoder is not there is not cached.
    */
   function decode(info, doc) {
     var hit = cache.get(info.text);
@@ -324,6 +358,9 @@
       return loadDecoder(doc).then(function (M) { return decodeWith(M, info); });
     });
     queue = p.then(null, function () {}); // the next waits, whatever this one does
+    p.then(null, function (err) {
+      if (err && err.decoderUnavailable && cache.get(info.text) === p) cache.delete(info.text);
+    });
     cache.set(info.text, p);
     while (cache.size > LIMITS.cache) cache.delete(cache.keys().next().value);
     return p;
@@ -346,6 +383,7 @@
   // ---- DOM ---------------------------------------------------------------
 
   function showDamaged(el) {
+    setLoadNote(el, false);
     var btn = el.querySelector('[data-ch-pic-show]');
     if (btn) btn.hidden = true;
     var note = el.querySelector('.ch-pic-note');
@@ -353,6 +391,23 @@
     var orig = el.querySelector('[data-ch-pic-orig]');
     if (orig) orig.hidden = false;
     el.classList.add('ch-pic-damaged');
+  }
+
+  // The decoder did not load: say so, and keep Show picture to try again.
+  function setLoadNote(el, on) {
+    var note = el.querySelector('.ch-pic-load-note');
+    if (note) note.hidden = !on;
+  }
+
+  /** Puts a drawn box into block el, in place of Show picture. */
+  function place(el, box) {
+    setLoadNote(el, false);
+    var btn = el.querySelector('[data-ch-pic-show]');
+    if (btn) btn.hidden = true;
+    var oldSize = el.querySelector(':scope > .ch-pic-size');
+    if (oldSize) oldSize.hidden = true;
+    el.insertBefore(box, el.firstChild);
+    el.classList.add('ch-pic-open');
   }
 
   function draw(el, entry, pic) {
@@ -386,39 +441,46 @@
     box.className = 'ch-pic-shown';
     box.appendChild(canvas);
     box.appendChild(bar);
-
-    var btn = el.querySelector('[data-ch-pic-show]');
-    if (btn) btn.hidden = true;
-    var oldSize = el.querySelector(':scope > .ch-pic-size');
-    if (oldSize) oldSize.hidden = true;
-    el.insertBefore(box, el.firstChild);
-    el.classList.add('ch-pic-open');
-    return hide;
+    place(el, box);
+    return box;
   }
 
-  /** Shows the picture of block el; resolves when drawn or marked damaged. */
+  /**
+   * Shows the picture of block el; resolves when drawn or marked damaged.
+   * A press while the same block is still loading or decoding is the same
+   * press: one picture, one Hide button.
+   */
   function show(el, focus) {
     var key = el.getAttribute('data-ch-pic');
     var entry = registry.get(key);
     if (!entry || el.querySelector('.ch-pic-shown')) return Promise.resolve();
+    var busy = pending.get(el);
+    if (busy) return busy;
     el.setAttribute('aria-busy', 'true');
-    return decode(entry.info, el.ownerDocument).then(function (pic) {
-      if (!el.isConnected) return;
-      shown.add(key);
-      while (shown.size > LIMITS.shown) shown.delete(shown.values().next().value);
-      var hide = draw(el, entry, pic);
-      if (focus) hide.focus();
+    opening.add(key);
+    var p = decode(entry.info, el.ownerDocument).then(function (pic) {
+      if (!el.isConnected || el.querySelector('.ch-pic-shown')) return;
+      var box = draw(el, entry, pic);
+      remember(key, box);
+      if (focus) box.querySelector('[data-ch-pic-hide]').focus();
     }, function (err) {
       if (!el.isConnected) return;
       if (root.console && console.debug) console.debug('[channel-picture] not shown:', err && err.name, err && err.message);
-      showDamaged(el);
-    }).then(function () { el.removeAttribute('aria-busy'); });
+      if (err && err.decoderUnavailable) setLoadNote(el, true);
+      else showDamaged(el);
+    }).then(function () {
+      pending.delete(el);
+      opening.delete(key);
+      el.removeAttribute('aria-busy');
+    });
+    pending.set(el, p);
+    return p;
   }
 
   function hide(el, focus) {
     var box = el.querySelector('.ch-pic-shown');
     if (box) box.remove();
-    shown.delete(el.getAttribute('data-ch-pic'));
+    forget(el.getAttribute('data-ch-pic'));
     el.classList.remove('ch-pic-open');
     var btn = el.querySelector('[data-ch-pic-show]');
     if (btn) { btn.hidden = false; if (focus) btn.focus(); }
@@ -450,12 +512,21 @@
     });
   }
 
-  /** After a re-render: draw again what the reader had open. */
+  /**
+   * After a re-render: put back what the reader had open. The drawn boxes
+   * are kept (as many as LIMITS.shown), so nothing is decoded or painted
+   * again. A picture still decoding when the list was drawn again joins
+   * that decode (the cache holds its promise).
+   */
   function restore(container) {
-    if (!container || !shown.size) return;
+    if (!container || (!shown.size && !opening.size)) return;
     var blocks = container.querySelectorAll('[data-ch-pic]');
     for (var i = 0; i < blocks.length; i++) {
-      if (shown.has(blocks[i].getAttribute('data-ch-pic'))) show(blocks[i], false);
+      var key = blocks[i].getAttribute('data-ch-pic');
+      if (!(shown.has(key) || opening.has(key)) || blocks[i].querySelector('.ch-pic-shown')) continue;
+      var box = drawn.get(key);
+      if (box && !box.isConnected) place(blocks[i], box);
+      else show(blocks[i], false);
     }
   }
 
@@ -467,6 +538,7 @@
     LABEL_SHOW: LABEL_SHOW,
     LABEL_UNSUPPORTED: LABEL_UNSUPPORTED,
     LABEL_DAMAGED: LABEL_DAMAGED,
+    LABEL_NO_DECODER: LABEL_NO_DECODER,
     enabled: enabled,
     base91Encode: base91Encode,
     base91Decode: base91Decode,
@@ -489,7 +561,8 @@
     restore: restore,
     _stats: stats,
     _cache: cache,
-    _shown: shown
+    _shown: shown,
+    _drawn: drawn
   };
   root.ChannelPicture = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

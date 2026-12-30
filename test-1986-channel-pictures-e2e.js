@@ -15,6 +15,12 @@
  * picture from the live feed is one message, once; a shown picture stays
  * shown when the list is drawn again; channelPictures off keeps the text.
  *
+ * Review of PR 1995: quick presses while a slow decoder loads give one
+ * picture and one Hide button; a decoder that fails to load says so, is not
+ * cached and loads on the next press; a re-render keeps the drawn canvas
+ * (nothing decoded or painted again); a picture text shaped like markup
+ * reaches the page as text only.
+ *
  * Run: BASE_URL=http://localhost:13581 node test-1986-channel-pictures-e2e.js
  */
 'use strict';
@@ -29,6 +35,8 @@ const HASH_IM5 = 'f74d1f7accaf3423';     // channel data, im5 (no decoder)
 const HASH_TEXT = 'ed048058ec56c790';    // channel text, im4
 const HASH_DAMAGED = '6d2680b0b35a2682'; // channel text, damaged im4
 const HASH_OLD = '7a7002f06322923e';     // channel text, im:
+const HASH_MARKUP = '1161baec6a5193c9';  // channel text, im4 shaped like markup
+const MARKUP_TEXT = 'im4:<img/src=x/onerror=alert(document.domain)>';
 const IM4_BLOB = '0c506978656c20546573746572144c098f7721a2e7695b4477c2aa16ff70e1075ec6651ccaa01400';
 const IM4_TEXT = 'im4:OaI@wX{q5#LG)bE8p|ngxF;j[RUOH0CA';
 
@@ -46,17 +54,22 @@ async function openChannel(browser, viewport, opts) {
   opts = opts || {};
   const ctx = await browser.newContext({ viewport });
   const decoderRequests = [];
+  // A route still in flight when a step closes its context must not end
+  // the whole run (a TargetClosedError from a route callback is uncaught).
+  const safe = (fn) => async (route) => { try { await fn(route); } catch (e) { if (!/closed/i.test(String(e && e.message))) throw e; } };
+  if (opts.decoder) await ctx.route('**/vendor/mcoimg-meshmonitor-*/**', safe(opts.decoder));
   if (opts.off) {
-    await ctx.route('**/api/config/client', async (route) => {
+    await ctx.route('**/api/config/client', safe(async (route) => {
       const res = await route.fetch();
       const body = await res.json();
       body.channelPictures = false;
       await route.fulfill({ response: res, json: body });
-    });
+    }));
   }
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.message)));
+  page.on('dialog', (d) => { errors.push('dialog: ' + d.message()); d.dismiss().catch(() => {}); });
   page.on('request', (r) => { if (/mcoimg/.test(r.url())) decoderRequests.push(r.url()); });
   await page.goto(BASE + '/?r=' + Date.now() + '#/channels/' + encodeURIComponent(CH), { waitUntil: 'domcontentloaded' });
   await page.waitForFunction((h) => {
@@ -144,9 +157,26 @@ async function openChannel(browser, viewport, opts) {
         await page.waitForSelector(block(HASH_IM3) + ' canvas', { timeout: 5000 });
         assert(decoderRequests.length === 1, 'the decoder is loaded once');
 
-        // A re-render (a new live message) keeps them shown.
+        // A re-render (a new live message) keeps them shown: the same drawn
+        // canvases, put back, with nothing decoded or painted again.
+        const keep = await page.evaluate((hs) => {
+          hs.forEach((h, i) => { document.querySelector(`[data-ch-pic="${h}"] canvas`).__keep1995 = i + 1; });
+          return window.ChannelPicture._stats.decodes;
+        }, [HASH_IM4, HASH_TEXT, HASH_IM3]);
         await page.evaluate(() => window._channelsRenderMessagesForTest());
+        await page.evaluate((ch) => window._channelsHandleWSBatchForTest([{ type: 'packet', data: {
+          id: 1986903, hash: '1986e2e000000004', observer_id: 'obsA', observer_name: 'obsA', snr: 5,
+          decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { type: 'CHAN', channel: ch, decryptionStatus: 'decrypted', sender: 'Live Tester', text: 'Live Tester: a new message' }, path: { hops: [] } },
+        } }]), CH);
         await page.waitForSelector(block(HASH_IM4) + ' canvas', { timeout: 5000 });
+        const after = await page.evaluate((hs) => ({
+          marks: hs.map((h) => { const c = document.querySelectorAll(`[data-ch-pic="${h}"] canvas`); return c.length === 1 ? c[0].__keep1995 : 'canvases: ' + c.length; }),
+          decodes: window.ChannelPicture._stats.decodes,
+          live: !!document.querySelector('#chMessages') && /a new message/.test(document.getElementById('chMessages').textContent),
+        }), [HASH_IM4, HASH_TEXT, HASH_IM3]);
+        assert(after.live, 'the live message was drawn (the list was rendered again)');
+        assert(JSON.stringify(after.marks) === '[1,2,3]', 'the same canvases after the re-render: ' + JSON.stringify(after.marks));
+        assert(after.decodes === keep, 'nothing decoded again: ' + keep + ' -> ' + after.decodes);
 
         await page.locator(block(HASH_IM4) + ' [data-ch-pic-hide]').click();
         assert(await page.locator(block(HASH_IM4) + ' canvas').count() === 0, 'Hide removes the drawing');
@@ -173,6 +203,77 @@ async function openChannel(browser, viewport, opts) {
         assert((await old.locator('[data-ch-pic-orig]').getAttribute('aria-expanded')) === 'true');
         await old.locator('[data-ch-pic-orig]').click();
         assert(!(await old.locator('.ch-pic-orig').isVisible()), 'pressed again: hidden');
+        assert(errors.length === 0, errors.join('; '));
+      } finally { await ctx.close(); }
+    });
+
+    await step(`${tag}: quick presses while a slow decoder loads give one picture and one Hide button`, async () => {
+      const slow = async (route) => { await new Promise((r) => setTimeout(r, 800)); await route.continue(); };
+      const { ctx, page, errors, decoderRequests } = await openChannel(browser, vp, { decoder: slow });
+      try {
+        const hs = [HASH_IM4, HASH_IM3, HASH_TEXT];
+        await page.waitForSelector(block(HASH_IM4), { timeout: 10000 });
+        // Four presses on each in one go, all before the decoder arrives.
+        await page.evaluate((list) => list.forEach((h) => {
+          const b = document.querySelector(`[data-ch-pic="${h}"] [data-ch-pic-show]`);
+          for (let i = 0; i < 4; i++) b.click();
+        }), hs);
+        await page.waitForFunction((list) => list.every((h) => document.querySelector(`[data-ch-pic="${h}"] canvas`)), hs, { timeout: 10000 });
+        // A press on a picture already shown (its button is hidden) adds nothing either.
+        await page.evaluate((h) => document.querySelector(`[data-ch-pic="${h}"] [data-ch-pic-show]`).click(), HASH_IM4);
+        await page.waitForTimeout(400);
+        const n = await page.evaluate((list) => list.map((h) => {
+          const el = document.querySelector(`[data-ch-pic="${h}"]`);
+          return [el.querySelectorAll('canvas').length, el.querySelectorAll('[data-ch-pic-hide]').length, el.getAttribute('aria-busy')];
+        }), hs);
+        assert(JSON.stringify(n) === JSON.stringify(hs.map(() => [1, 1, null])), 'canvases, Hide buttons, aria-busy per picture: ' + JSON.stringify(n));
+        assert(decoderRequests.length === 1, 'one decoder request: ' + decoderRequests.length);
+        assert(errors.length === 0, errors.join('; '));
+      } finally { await ctx.close(); }
+    });
+
+    await step(`${tag}: a decoder that fails to load says so, is not cached, and loads on the next press`, async () => {
+      let n = 0;
+      const failFirst = async (route) => { if (++n === 1) await route.abort('failed'); else await route.continue(); };
+      const { ctx, page, errors, decoderRequests } = await openChannel(browser, vp, { decoder: failFirst });
+      try {
+        const el = page.locator(block(HASH_IM4));
+        await el.scrollIntoViewIfNeeded();
+        await el.locator('[data-ch-pic-show]').click();
+        await page.waitForSelector(block(HASH_IM4) + ' .ch-pic-load-note:not([hidden])', { timeout: 10000 });
+        const st = await page.evaluate((h) => {
+          const b = document.querySelector(`[data-ch-pic="${h}"]`);
+          const visible = (sel) => { const x = b.querySelector(sel); return !!x && !x.hidden && x.getClientRects().length > 0; };
+          return { text: b.innerText, damaged: b.classList.contains('ch-pic-damaged'), show: visible('[data-ch-pic-show]'), orig: visible('[data-ch-pic-orig]'), canvas: b.querySelectorAll('canvas').length };
+        }, HASH_IM4);
+        assert(/did not load/.test(st.text) && !/Damaged picture/.test(st.text), 'its own words: ' + st.text);
+        assert(!st.damaged && st.show && !st.orig && st.canvas === 0, JSON.stringify(st));
+        // Drawn again (a live message), the picture is still offered, not damaged.
+        await page.evaluate(() => window._channelsRenderMessagesForTest());
+        assert(!(await page.locator(block(HASH_IM4) + '.ch-pic-damaged').count()), 'not damaged after a re-render');
+        await page.locator(block(HASH_IM4) + ' [data-ch-pic-show]').click();
+        await page.waitForSelector(block(HASH_IM4) + ' canvas', { timeout: 10000 });
+        assert(await page.locator(block(HASH_IM4) + ' .ch-pic-load-note').isHidden(), 'the note goes once it is drawn');
+        assert(decoderRequests.length === 2, 'asked again: ' + decoderRequests.length);
+        // A pageerror would be the failed script itself only if it threw; the aborted request is not one.
+        assert(errors.length === 0, errors.join('; '));
+      } finally { await ctx.close(); }
+    });
+
+    await step(`${tag}: a picture text shaped like markup reaches the page as text only`, async () => {
+      const { ctx, page, errors } = await openChannel(browser, vp);
+      try {
+        const b = page.locator(block(HASH_MARKUP));
+        await b.waitFor({ state: 'attached', timeout: 10000 });
+        assert(await page.locator('#chMessages img').count() === 0, 'no element from the text before a press');
+        await b.scrollIntoViewIfNeeded();
+        await b.locator('[data-ch-pic-show]').click();
+        await page.waitForSelector(block(HASH_MARKUP) + '.ch-pic-damaged', { timeout: 10000 });
+        await b.locator('[data-ch-pic-orig]').click();
+        const shown = await b.locator('.ch-pic-orig').innerText();
+        assert(shown === MARKUP_TEXT, 'Show original text shows the text as written: ' + JSON.stringify(shown));
+        assert(await page.locator('#chMessages img, #chMessages [onerror]').count() === 0, 'no element made from the text');
+        await page.waitForTimeout(200);
         assert(errors.length === 0, errors.join('; '));
       } finally { await ctx.close(); }
     });

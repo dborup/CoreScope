@@ -9,15 +9,30 @@ const path = require('path');
 const crypto = require('crypto');
 const assert = require('assert');
 
-let passed = 0, failed = 0;
+let passed = 0, failed = 0, finished = false;
 const pending = [];
+// A test whose promise never settles fails by name after TEST_TIMEOUT_MS
+// instead of letting Node drain its event loop and exit 0 with the rest of
+// the file unrun; the exit guard below catches anything that still ends the
+// run before its summary.
+const TEST_TIMEOUT_MS = 10000;
 function test(name, fn) {
   const run = async () => {
-    try { await fn(); passed++; console.log('  ✓ ' + name); }
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('did not finish within ' + TEST_TIMEOUT_MS + ' ms (a promise that never settles)')), TEST_TIMEOUT_MS);
+    });
+    try { await Promise.race([Promise.resolve().then(fn), timeout]); passed++; console.log('  ✓ ' + name); }
     catch (e) { failed++; console.log('  ✗ ' + name + '\n    ' + (e && e.stack || e)); }
+    finally { clearTimeout(timer); }
   };
   pending.push(run);
 }
+process.on('exit', () => {
+  if (finished) return;
+  console.log(`\n  ✗ the run ended before its summary (${passed} passed, ${failed} failed, ${pending.length - passed - failed} not run)`);
+  process.exitCode = 1;
+});
 
 const PUB = path.join(__dirname, 'public');
 const VENDOR = path.join(PUB, 'vendor', 'mcoimg-meshmonitor-46a0d4b', 'mcoimg-meshmonitor.global.js');
@@ -28,6 +43,10 @@ const IM4_PAYLOAD = '144c098f7721a2e7695b4477c2aa16ff70e1075ec6651ccaa01400';
 const IM4_TEXT = 'im4:OaI@wX{q5#LG)bE8p|ngxF;j[RUOH0CA';
 const IM3_PAYLOAD = '1398123c6d8be84e58d5e21f2efcc0cbb88c43199402';
 const IM3_TEXT = 'im3:&(5B;<Gw?NCe(}TQ+C^R{IL0DaB';
+// Every character here is in the picture-text alphabet, so this is a picture
+// text to detect() (review of PR 1995, finding 3): it must stay text.
+const MARKUP_TEXT = 'im4:<img/src=x/onerror=alert(document.domain)>';
+const MARKUP_ESCAPED = 'im4:&lt;img/src=x/onerror=alert(document.domain)&gt;';
 
 function context(opts) {
   opts = opts || {};
@@ -116,10 +135,19 @@ test('detect: a payload over 167 bytes is marked over the limit', () => {
 });
 
 test('previewLabel: Picture for a picture text, only while the setting is on', () => {
-  assert.strictEqual(context().ChannelPicture.previewLabel(IM4_TEXT), 'Picture');
-  assert.strictEqual(context().ChannelPicture.previewLabel(IM4_TEXT.slice(0, 20) + '…'), 'Picture');
-  assert.strictEqual(context().ChannelPicture.previewLabel('hello'), null);
+  const CP = context().ChannelPicture;
+  assert.strictEqual(CP.previewLabel(IM4_TEXT), 'Picture');
+  assert.strictEqual(CP.previewLabel('im4:' + 'A'.repeat(300)), 'Picture', 'a long picture text');
+  assert.strictEqual(CP.previewLabel('hello'), null);
   assert.strictEqual(context({ enabled: false }).ChannelPicture.previewLabel(IM4_TEXT), null);
+});
+
+test('previewLabel: the same strict rule as the message, so text that only starts like a picture stays text', () => {
+  const CP = context().ChannelPicture;
+  for (const t of ['im:sorry, typo', 'im3:Hallo alle sammen', 'im4:Hello there, see you at 8', IM4_TEXT + ' ', IM4_TEXT.slice(0, 20) + '…', 'im4:abcd']) {
+    assert.strictEqual(CP.detect(t), null, 'the message shows as text: ' + t);
+    assert.strictEqual(CP.previewLabel(t), null, 'so does the preview: ' + t);
+  }
 });
 
 test('fromGrpData: a channel-data picture reads as the channel text of the same picture', () => {
@@ -163,6 +191,19 @@ test('blockHtml: a button and the size before any press, everything escaped, no 
   assert.ok(html.includes('data-ch-pic-orig aria-expanded="false" hidden>'), 'a picture offers its text only once damaged');
   const un = CP.blockHtml(CP.detect('im:ABCDEFGHijkl'), 'k2', 'Bob');
   assert.ok(un.includes('Unsupported picture format') && un.includes('Show original text') && !un.includes('data-ch-pic-show'));
+});
+
+test('blockHtml: a picture text shaped like markup is written as text, escaped', () => {
+  const { ChannelPicture: CP } = context();
+  const info = CP.detect(MARKUP_TEXT);
+  assert.ok(info && info.format === 'im4' && info.supported, 'markup-shaped text is a picture text: ' + JSON.stringify(info));
+  const html = CP.blockHtml(info, 'k3', 'Mallory');
+  assert.ok(!/<img/i.test(html), 'no element from the text: ' + html);
+  assert.ok(html.includes('<code class="ch-pic-orig" hidden>' + MARKUP_ESCAPED + '</code>'), html);
+  // The same text under a revision without a decoder shows its text at once.
+  const un = CP.blockHtml(CP.detect('im5:' + MARKUP_TEXT.slice(4)), 'k4', 'Mallory');
+  assert.ok(!/<img/i.test(un), un);
+  assert.ok(un.includes('<code class="ch-pic-orig" hidden>im5:' + MARKUP_ESCAPED.slice(4) + '</code>'), un);
 });
 
 test('displaySize: whole-number scale up to 192 px, scaled down above it', () => {
@@ -210,9 +251,47 @@ test('decodeWith: our own limits come before the decoder\'s', () => {
 test('loadDecoder: never while the setting is off', async () => {
   const doc = fakeDocument();
   const { ChannelPicture: CP } = context({ enabled: false, document: doc });
-  await assert.rejects(CP.loadDecoder(doc));
+  const load = CP.loadDecoder(doc);
+  assert.strictEqual(doc.scripts.length, 0, 'no script tag');
+  await assert.rejects(load, (e) => e.decoderUnavailable === true);
   await assert.rejects(CP.decode(CP.detect(IM4_TEXT), doc));
   assert.strictEqual(doc.scripts.length, 0);
+});
+
+test('a decoder that fails to load: its own error, not cached, the next press loads it', async () => {
+  let sb, n = 0;
+  const doc = fakeDocument((el) => setTimeout(() => {
+    if (++n === 1) { el.onerror(); return; } // the network, or a wrong integrity
+    sb.MCOImgMeshMonitor = { decodeV4Text() { return { document: { width: 8, height: 8, figures: [] } }; }, collectV4Captions() { return []; } };
+    el.onload();
+  }, 5));
+  sb = context({ document: doc });
+  const CP = sb.ChannelPicture;
+  const info = CP.detect(IM4_TEXT);
+  await assert.rejects(CP.decode(info, doc), (e) => e.decoderUnavailable === true && /did not load/.test(e.message));
+  assert.strictEqual(CP._cache.has(info.text), false, 'the failure is not cached');
+  const pic = await CP.decode(info, doc);
+  assert.strictEqual(pic.width, 8);
+  assert.strictEqual(doc.scripts.length, 2, 'asked again');
+  assert.ok(/did not load/.test(CP.LABEL_NO_DECODER) && CP.LABEL_NO_DECODER !== CP.LABEL_DAMAGED);
+  // A damaged picture, on the other hand, stays damaged without a second decode.
+  const bad = CP.detect('im4:' + 'z'.repeat(24));
+  sb.MCOImgMeshMonitor.decodeV4Text = () => { throw new Error('bad picture'); };
+  await assert.rejects(CP.decode(bad, doc), (e) => !e.decoderUnavailable);
+  assert.strictEqual(CP._cache.has(bad.text), true, 'damaged is cached');
+});
+
+test('a decoder script that loads without its global: also not cached, asked again', async () => {
+  let sb, n = 0;
+  const doc = fakeDocument((el) => setTimeout(() => {
+    if (++n > 1) sb.MCOImgMeshMonitor = { decodeV4Text() { return { document: { width: 4, height: 4, figures: [] } }; }, collectV4Captions() { return []; } };
+    el.onload();
+  }, 5));
+  sb = context({ document: doc });
+  const CP = sb.ChannelPicture;
+  await assert.rejects(CP.decode(CP.detect(IM4_TEXT), doc), (e) => e.decoderUnavailable === true);
+  assert.strictEqual((await CP.decode(CP.detect(IM4_TEXT), doc)).width, 4);
+  assert.strictEqual(doc.scripts.length, 2);
 });
 
 test('loadDecoder: one script tag, from this server\'s vendor folder, however often it is asked', async () => {
@@ -232,7 +311,7 @@ test('loadDecoder: one script tag, from this server\'s vendor folder, however of
   assert.ok(!/^[a-z]+:|^\/\//i.test(doc.scripts[0].src), 'a relative URL: this server');
 });
 
-test('decode: one picture at a time, a bounded cache, a failed load can be tried again', async () => {
+test('decode: a bounded cache; a cached picture is not decoded again', async () => {
   const sb = context();
   const CP = sb.ChannelPicture;
   let active = 0, maxActive = 0, decodes = 0;
@@ -254,6 +333,22 @@ test('decode: one picture at a time, a bounded cache, a failed load can be tried
   assert.strictEqual(decodes, 40, 'a cached picture is not decoded again');
   await CP.decode(CP.detect(texts[0]));
   assert.strictEqual(decodes, 41, 'an evicted one is');
+});
+
+test('decode: one at a time, each handed to its caller before the next starts', async () => {
+  const sb = context();
+  const CP = sb.ChannelPicture;
+  const events = [];
+  sb.MCOImgMeshMonitor = {
+    decodeV4Text(text) { events.push('decode ' + text.slice(-2)); return { document: { width: 8, height: 8, figures: [] } }; },
+    collectV4Captions() { return []; }
+  };
+  const texts = [];
+  for (let i = 0; i < 4; i++) texts.push('im4:' + CP.base91Encode([100 + i, 1, 2, 3, 4, 5]));
+  await Promise.all(texts.map((t) => CP.decode(CP.detect(t)).then(() => events.push('drawn ' + t.slice(-2)))));
+  const want = [];
+  for (const t of texts) want.push('decode ' + t.slice(-2), 'drawn ' + t.slice(-2));
+  assert.deepStrictEqual(events, want);
 });
 
 test('vendored decoder: unmodified (SHA-256), with both licences and a README naming the checksum', () => {
@@ -310,6 +405,7 @@ test('fuzz (quick): 3,000 mutated and random texts through detect and the decode
 
 (async () => {
   for (const run of pending) await run();
+  finished = true;
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();
