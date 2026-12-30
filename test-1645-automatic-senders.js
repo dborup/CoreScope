@@ -799,6 +799,82 @@ test('#1804 render: the row says what was measured, bot= opens its detail', asyn
   const old = await renderReply(REPLY, '#/analytics?tab=automatic-senders&as=' + ID(9));
   eq(old.el.byClass('as-detail')[0].dataset.key, 'n|WX-Station');
 });
+// ---- #1964: a sender's cell names its two busiest channels ----
+const ch = (hash, name, messages, share) => ({ hash: hash, name: name, messages: messages, shareOfChannel: share });
+const shownText = p => p.shown.map(c => (c.name || 'hash ' + c.hash) + ' ' + AS.pctText(c.shareOfChannel, 1)).join(', ') + (p.more ? ', +' + p.more + ' more' : '');
+test('#1964 channelPicks: none, one, two, four channels', () => {
+  eq(AS.channelPicks([]), { shown: [], more: 0 });
+  eq(AS.channelPicks(null), { shown: [], more: 0 });
+  eq(shownText(AS.channelPicks([ch('7F', '#test', 50, 0.12)])), '#test 12 %');
+  eq(shownText(AS.channelPicks([ch('7F', '#test', 50, 0.12), ch('3A', '#vest', 31, 0.15)])), '#test 12 %, #vest 15 %', 'two: no "more"');
+  eq(shownText(AS.channelPicks([ch('7F', '#test', 50, 0.12), ch('3A', '#vest', 31, 0.15), ch('11', '#c', 9, 0.02), ch('12', '#d', 3, 0.01)])),
+    '#test 12 %, #vest 15 %, +2 more', 'four: the two busiest and "+2 more"');
+});
+test('#1964 channelPicks: a share of 25 % or more takes the second place', () => {
+  const list = [ch('7F', '#test', 50, 0.12), ch('3A', '#a', 30, 0.10), ch('11', '#vestjylland', 30, 0.39), ch('12', '#d', 3, 0.01)];
+  eq(shownText(AS.channelPicks(list)), '#test 12 %, #vestjylland 39 %, +2 more', 'the issue example, in the order of the list');
+  eq(AS.channelPicks(list).shown.map(c => c.hash), ['7F', '11']);
+  // Exactly 25 % counts; 24.9 % does not.
+  eq(AS.channelPicks([ch('1', 'a', 9, 0.1), ch('2', 'b', 8, 0.1), ch('3', 'c', 7, 0.25)]).shown.map(c => c.hash), ['1', '3']);
+  eq(AS.channelPicks([ch('1', 'a', 9, 0.1), ch('2', 'b', 8, 0.1), ch('3', 'c', 7, 0.249)]).shown.map(c => c.hash), ['1', '2']);
+  // Two of them: the higher share wins the one place; the top channel stays.
+  eq(AS.channelPicks([ch('1', 'a', 9, 0.1), ch('2', 'b', 8, 0.1), ch('3', 'c', 7, 0.3), ch('4', 'd', 6, 0.6)]).shown.map(c => c.hash), ['1', '4']);
+  // A high share already among the two changes nothing.
+  const kept = AS.channelPicks([ch('1', 'a', 9, 0.4), ch('2', 'b', 8, 0.5), ch('3', 'c', 7, 0.3)]);
+  eq(kept.shown.map(c => c.hash), ['1', '2']);
+  eq(kept.more, 1);
+});
+test('#1964 channelPicks: a channel with no name, and equal counts keep the list order', () => {
+  eq(shownText(AS.channelPicks([ch('7F', '', 10, 0.005), ch('3A', '#b', 10, 0.2), ch('11', '#c', 10, 0.2)])), 'hash 7F <1 %, #b 20 %, +1 more');
+  eq(AS.channelPicks([ch('1', 'a', 5, 0.1), ch('2', 'b', 5, 0.1), ch('3', 'c', 5, 0.1)]).shown.map(c => c.hash), ['1', '2'], 'equal counts: the server order');
+  eq(AS.channelPicks([ch('1', 'a', 5, 0.1), ch('2', 'b', 5, 0.3), ch('3', 'c', 5, 0.3)]).shown.map(c => c.hash), ['1', '2'], 'equal shares of 25 % or more: the list order too');
+});
+function multi(channels) {
+  const d = JSON.parse(JSON.stringify(REPLY));
+  d.senders[0].channels = channels;
+  return d;
+}
+const FOUR = [ch('7F', '#test', 60, 0.12), ch('3A', '#a', 30, 0.1), ch('11', '#vestjylland', 30, 0.39), ch('12', '', 3, 0.01)];
+test('#1964 render: one channel reads as today; four name two and "+2 more", which opens the More', async () => {
+  const one = await renderReply(REPLY);
+  const c1 = rowByKey(one.el, 'n|HarbourBot').byClass('as-channel')[0];
+  eq(c1.textContent, '#ping24 % of the channel', 'one channel: as today');
+  eq(c1.byClass('as-more-channels').length, 0);
+  const st = await renderReply(multi(FOUR));
+  const cell = rowByKey(st.el, 'n|HarbourBot').byClass('as-channel')[0];
+  eq(cell.byTag('bdi').map(b => b.textContent), ['#test', '#vestjylland']);
+  eq(cell.textContent.replace(/\s+/g, ' '), '#test 12 %, #vestjylland 39 %, +2 more');
+  const more = cell.byClass('as-more-channels')[0];
+  eq(more.tagName.toLowerCase(), 'button');
+  eq(more.textContent, '+2 more');
+  eq(more.getAttribute('aria-expanded'), 'false');
+  eq(st.el.byClass('as-detail').length, 0, 'closed');
+  more.click();
+  const det = st.el.byClass('as-detail')[0];
+  assert.ok(det && det.dataset.key === 'n|HarbourBot', 'it opens the row\'s More');
+  const li = det.byClass('as-channels')[0].byTag('li').map(l => l.textContent);
+  eq(li.length, 4, 'every channel is listed there');
+  assert.ok(/#vestjylland: 30 messages, 39 % of the channel's readable messages/.test(li[2]), li[2]);
+  eq(rowByKey(st.el, 'n|HarbourBot').byClass('as-more-channels')[0].getAttribute('aria-expanded'), 'true');
+});
+test('#1964 render: two channels have no "+N more"; a channel with no name shows its hash; the column is named Channels', async () => {
+  const st = await renderReply(multi([ch('7F', '', 60, 0.12), ch('3A', '#a', 30, 0.1)]));
+  const cell = rowByKey(st.el, 'n|HarbourBot').byClass('as-channel')[0];
+  eq(cell.byClass('as-more-channels').length, 0);
+  eq(cell.textContent.replace(/\s+/g, ' '), 'hash 7F 12 %, #a 10 %');
+  eq(cell.byClass('as-code').map(x => x.textContent), ['hash 7F']);
+  assert.ok(st.el.byTag('th').map(t => t.textContent).includes('Channels'));
+  eq(rowByKey(st.el, 'n|HarbourBot').byClass('as-channel')[0].getAttribute('data-label'), 'Channels');
+});
+testSerial('#1964 refresh: a change of a hidden channel that moves the cell redraws the row', async () => {
+  const st = await renderReply(multi(FOUR));
+  st.data = multi(FOUR);
+  st.data.senders[0].channels[2].shareOfChannel = 0.1; // #vestjylland drops under 25 %
+  st.data.senders[0].channels[3] = ch('12', '', 3, 0.3); // hash 12: now takes the second place
+  eq(await AS.refresh(), true);
+  const cell = rowByKey(st.el, 'n|HarbourBot').byClass('as-channel')[0];
+  eq(cell.textContent.replace(/\s+/g, ' '), '#test 12 %, hash 12 30 %, +2 more');
+});
 test('#1804 wording: no row, detail, title or aria-label calls a sender a bot', async () => {
   const BOT = /\bbots?\b/i;
   const stripNames = n => { n.byClass('as-name').forEach(b => { b._text = ''; b.children = []; }); return n; };
