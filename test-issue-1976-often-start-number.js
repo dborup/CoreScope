@@ -1,0 +1,172 @@
+/**
+ * #1976: Map -> Important links, "Colour by: How often" starts with 200 links
+ * (the top 50 by importance are all "Often heard", so one colour showed under
+ * a legend of three); Importance keeps 50. A number the reader has chosen
+ * (moved in this visit, or stored) stays, in both colourings.
+ *
+ * Runs the REAL public/map.js in a vm sandbox.
+ * Usage: node test-issue-1976-often-start-number.js
+ */
+'use strict';
+const vm = require('vm');
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+
+const src = fs.readFileSync(path.join(__dirname, 'public', 'map.js'), 'utf8');
+let passed = 0, failed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; console.log('  \u2713 ' + name); }
+  catch (e) { failed++; console.log('  \u2717 ' + name + ': ' + e.message); }
+}
+
+function makeLeafletShim() {
+  const L = {};
+  L.point = (x, y) => ({ x, y });
+  L.latLng = (a, b) => ({ lat: a, lng: b });
+  L.divIcon = (opts) => ({ _isDivIcon: true, options: opts });
+  L.layerGroup = () => {
+    const layers = [];
+    return {
+      _isLayerGroup: true,
+      _layers: layers,
+      addLayer(l) { layers.push(l); return this; },
+      removeLayer() { return this; },
+      clearLayers() { layers.length = 0; return this; },
+      eachLayer(fn) { layers.forEach(fn); },
+      addTo() { return this; },
+      hasLayer() { return false; },
+    };
+  };
+  L.polyline = (points, opts) => ({ _isPolyline: true, points, options: opts || {}, bindPopup() { return this; }, addTo() { return this; } });
+  L.marker = (latlng, opts) => ({ _isMarker: true, _latlng: latlng, options: opts || {}, getLatLng() { return this._latlng; }, bindPopup() { return this; }, bindTooltip() { return this; } });
+  function MarkerClusterGroup(opts) { this.options = opts || {}; }
+  MarkerClusterGroup.prototype.addLayer = function () { return this; };
+  MarkerClusterGroup.prototype.addLayers = function () { return this; };
+  MarkerClusterGroup.prototype.clearLayers = function () { return this; };
+  L.MarkerClusterGroup = MarkerClusterGroup;
+  L.markerClusterGroup = (opts) => new MarkerClusterGroup(opts);
+  return L;
+}
+
+function makeFakeElements() {
+  const el = (over) => Object.assign({ style: {}, textContent: '', checked: false, value: '' }, over);
+  return {
+    mcTopRoutes: el({ checked: true }),
+    mcTopRoutesRankBy: el({ value: 'usefulness' }),
+    mcTopRoutesN: el({ value: '50' }),
+    mcTopRoutesHint: el({}),
+  };
+}
+
+function makeSandbox(apiImpl, elements) {
+  const doc = {
+    documentElement: { style: {} },
+    getElementById(id) { return elements[id] || null; },
+    createElement() { return { id: '', textContent: '', innerHTML: '', style: {}, appendChild() {}, addEventListener() {}, setAttribute() {}, classList: { add() {}, remove() {}, toggle() {} } }; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+    head: { appendChild() {} },
+    body: { appendChild() {} },
+  };
+  let apiCalls = 0;
+  const ctx = {
+    window: {}, document: doc, console, Math, String, Number, JSON, Promise, Error, Date,
+    setTimeout, clearTimeout, parseInt, parseFloat, isFinite, isNaN, Array, Object,
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    escapeHtml: (s) => (s == null ? '' : String(s)),
+    api: (...a) => { apiCalls++; return apiImpl(...a); },
+    CLIENT_TTL: { analyticsRF: 300000 },
+    registerPage: () => {}, onWS: () => {}, offWS: () => {},
+    localStorage: (() => { const s = {}; return { getItem: k => (k in s ? s[k] : null), setItem: (k, v) => { s[k] = String(v); }, removeItem: k => { delete s[k]; } }; })(),
+    fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+    addEventListener() {}, dispatchEvent() {},
+    navigator: { userAgent: '' },
+    L: makeLeafletShim(),
+  };
+  ctx.window.L = ctx.L;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'roles.js'), 'utf8'), ctx);
+  for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  vm.runInContext(src, ctx);
+  for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  ctx.getApiCallCount = () => apiCalls;
+  return ctx;
+}
+
+
+const FAKE_MAP = { removeLayer() {}, hasLayer() { return false; }, remove() {},
+  getBounds: () => ({ getSouth: () => -90, getWest: () => -180, getNorth: () => 90, getEast: () => 180 }) };
+
+// 300 repeater pairs = 300 links, each with a different score.
+const NODES = [], EDGES = [];
+for (let i = 0; i < 300; i++) {
+  const a = 'a' + String(i).padStart(3, '0'), b = 'b' + String(i).padStart(3, '0');
+  NODES.push({ public_key: a, lat: 56 + i * 0.001, lon: 9, role: 'repeater', hash_size: 1, usefulness_score: 0.9, name: a });
+  NODES.push({ public_key: b, lat: 56 + i * 0.001, lon: 9.1, role: 'repeater', hash_size: 1, usefulness_score: 0.9, name: b });
+  EDGES.push({ source: a, target: b, score: 1 - i / 300 });
+}
+
+function setup() {
+  const elements = makeFakeElements();
+  elements.mcTopRoutesN.value = '50';
+  elements.mcTopRoutesNVal = { textContent: '50' };
+  const ctx = makeSandbox(() => Promise.resolve({ edges: EDGES }), elements);
+  const m = ctx.window.__meshcoreMapInternals;
+  m.setMapForTesting(FAKE_MAP);
+  m.setNodesForTesting(NODES);
+  return { elements, m };
+}
+const drawn = (m) => m.getTopRoutesLayerForTesting()._layers.length;
+
+(async () => {
+  console.log('\n=== #1976 start number follows the colouring ===');
+  await test('How often draws 200 links (400 lines) when the reader has not chosen a number', async () => {
+    const { elements, m } = setup();
+    await m.loadTopRoutes();
+    assert.strictEqual(drawn(m), 50, 'Importance: 50 links as before');
+    m.setTopRoutesColour('often');
+    assert.strictEqual(elements.mcTopRoutesN.value, '200');
+    assert.strictEqual(elements.mcTopRoutesNVal.textContent, '200', 'the number beside the slider says what is drawn');
+    assert.strictEqual(drawn(m), 400);
+  });
+  await test('switching back and forth goes 200 <-> 50, slider and label follow', async () => {
+    const { elements, m } = setup();
+    await m.loadTopRoutes();
+    m.setTopRoutesColour('often');
+    m.setTopRoutesColour('importance');
+    assert.strictEqual(elements.mcTopRoutesN.value, '50');
+    assert.strictEqual(elements.mcTopRoutesNVal.textContent, '50');
+    assert.strictEqual(drawn(m), 50);
+    m.setTopRoutesColour('often');
+    assert.strictEqual(elements.mcTopRoutesN.value, '200');
+  });
+  await test('a chosen number stays in both colourings', async () => {
+    const { elements, m } = setup();
+    await m.loadTopRoutes();
+    elements.mcTopRoutesN.value = '80';
+    m.setTopRoutesNChosenForTesting(true);
+    m.setTopRoutesColour('often');
+    assert.strictEqual(elements.mcTopRoutesN.value, '80');
+    assert.strictEqual(drawn(m), 160);
+    m.setTopRoutesColour('importance');
+    assert.strictEqual(elements.mcTopRoutesN.value, '80');
+    assert.strictEqual(drawn(m), 80);
+  });
+  await test('a redraw after a map move does not put the old number back', async () => {
+    const { elements, m } = setup();
+    await m.loadTopRoutes();
+    m.setTopRoutesColour('often');
+    m.renderTopRoutes(); // what the move timer calls
+    assert.strictEqual(elements.mcTopRoutesN.value, '200');
+    assert.strictEqual(drawn(m), 400);
+  });
+  await test('the slider handler and the stored number mark the number as chosen (source)', () => {
+    assert.ok(/nSlider\.addEventListener\('input'[\s\S]{0,300}topRoutesNChosen = true/.test(src), 'input handler');
+    assert.ok(/topRoutesNChosen = !!savedN/.test(src), 'stored number');
+    assert.ok(/syncTopRoutesStartN\(\); \/\/ before any load/.test(src), 'start number is set before the first load');
+  });
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+})();
