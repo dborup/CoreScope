@@ -2666,42 +2666,41 @@ async function run() {
 
   // ─── End neighbor section tests ───────────────────────────────────────────
 
-  // ─── Affinity debug overlay tests ─────────────────────────────────────────
+  // ─── Affinity debug tests (the map overlay is removed, #1886) ─────────────
 
-  await test('Map: affinity debug checkbox exists in DOM', async () => {
+  await test('Map: the affinity debug checkbox is gone (#1886)', async () => {
     await page.goto(BASE + '/#/map');
     await page.waitForSelector('#mapControls', { timeout: 5000 });
-    const checkbox = await page.$('#mcAffinityDebug');
-    assert(checkbox !== null, 'Affinity debug checkbox should exist in DOM');
+    const left = await page.evaluate(() => ['mcAffinityDebug', 'mcAffinityDebugLabel'].filter((id) => document.getElementById(id)));
+    assert(left.length === 0, 'the removed affinity debug overlay left ' + left.join(', ') + ' in Map Controls');
   });
 
-  await test('Map: affinity debug checkbox: a refused request turns it off again, no page error', async () => {
-    // #1882: this step ended with assert(true). The test server has no API
-    // key, so /api/debug/affinity refuses; the drawn overlay is not covered.
+  await test('Map: the affinity debug key shows no overlay toggle and asks nothing of /api/debug/affinity (#1886)', async () => {
+    // #1886: the hidden overlay is removed; its ideas moved to Important
+    // Links. The key still shows the node page's debug card (below).
     const crashes = [];
+    const asked = [];
     const onError = (e) => crashes.push(String(e.message));
+    const onRequest = (r) => { if (new URL(r.url()).pathname === '/api/debug/affinity') asked.push(r.url()); };
     page.on('pageerror', onError);
+    page.on('request', onRequest);
     try {
       await page.goto(BASE + '/#/map');
       await page.waitForSelector('#mapControls', { timeout: 5000 });
-      // The checkbox is shown when debugAffinity or this key is set.
       await page.evaluate(() => localStorage.setItem('meshcore-affinity-debug', 'true'));
       await page.reload();
       await page.waitForSelector('#mapControls', { timeout: 5000 });
-      await until(page, () => { const l = document.getElementById('mcAffinityDebugLabel'); return !!l && getComputedStyle(l).display !== 'none'; });
-      const shown = await page.evaluate(() => { const l = document.getElementById('mcAffinityDebugLabel'); return !!l && getComputedStyle(l).display !== 'none'; });
-      assert(shown, 'the affinity debug checkbox is not shown with the key set');
-      const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/debug/affinity', { timeout: 10000 });
-      // The box can lie in a folded control section: the click is the page's own.
-      await page.$eval('#mcAffinityDebug', (el) => el.click());
-      const status = (await answer).status();
-      assert(status === 403, `/api/debug/affinity without a key answered ${status}, not 403`);
-      await until(page, () => !document.getElementById('mcAffinityDebug').checked);
-      assert(!(await page.$eval('#mcAffinityDebug', (el) => el.checked)), 'the checkbox stays on though the server refused');
-      await page.waitForTimeout(200);   // errors after the last redraw
-      assert(crashes.length === 0, 'page errors while toggling: ' + crashes.join('; '));
+      await until(page, () => document.getElementById('leaflet-map')?.getAttribute('data-loaded') === 'true');
+      const left = await page.evaluate(() => ['mcAffinityDebug', 'mcAffinityDebugLabel'].filter((id) => document.getElementById(id)));
+      assert(left.length === 0, 'with the key set the map still has ' + left.join(', '));
+      const text = await page.$eval('#mapControls', (el) => el.textContent);
+      assert(!/Affinity Debug/i.test(text), 'Map Controls still offer "Affinity Debug"');
+      await page.waitForTimeout(200);   // a late request or error
+      assert(asked.length === 0, 'the map asked /api/debug/affinity: ' + asked.join(', '));
+      assert(crashes.length === 0, 'page errors: ' + crashes.join('; '));
     } finally {
       page.off('pageerror', onError);
+      page.off('request', onRequest);
       await page.evaluate(() => localStorage.removeItem('meshcore-affinity-debug'));
     }
   });

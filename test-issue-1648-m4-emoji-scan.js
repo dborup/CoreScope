@@ -40,8 +40,10 @@ const MIN_USE_REFS = {
   // #1033: the Node Types legend's five role icons (and their fallback)
   // are no longer Phosphor glyphs but the markers' own inline SVG shapes
   // (roles.js makeRoleMarkerSVG), which left 17. The emoji and misc-icon
-  // checks below still forbid ●■▲◆★ in map.js.
-  'map.js': 17,
+  // checks below still forbid ●■▲◆★ in map.js. #1886 removed the hidden
+  // Affinity Debug overlay with its two glyphs (its checkbox's
+  // magnifying-glass and its unresolved-prefix question mark): 15.
+  'map.js': 15,
   'area-map.html': 1,
   'analytics.js': 60,
   'packets.js': 8,
