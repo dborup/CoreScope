@@ -5,7 +5,7 @@
  * test-fixtures/seed-1966-airtime-groups.sql (a pair that asks 60 times a
  * day, a node with four adverts that spread a day, a hidden node with five,
  * a pair touching the hidden node's first byte, readable and unreadable
- * channels, private messages, paths; see the seed's header):
+ * channels, #wardriving, private messages, paths; see the seed's header):
  *   A  nodeBlacklist on the seed's hidden node (groups on, the default);
  *   B  analytics.airtimeGroups.enabled false.
  * Checks:
@@ -45,7 +45,7 @@ const { countGroups, compare } = require('./scripts/airtime-groups-check-1966');
 const SEED = 'test-fixtures/seed-1966-airtime-groups.sql';
 const HIDDEN_KEY = 'd21966e2e0000000000000000000000000000000000000000000000000000002';
 const SHARE = '/api/analytics/relay-airtime-share';
-const ORDER = ['air-an-span', 'air-g-tiles', 'air-g-pairs', 'air-g-adverts-text', 'air-g-unknown-text', 'air-g-days', 'air-g-advice', 'air-an-how'];
+const ORDER = ['air-an-span', 'air-g-tiles', 'air-g-pairs', 'air-g-adverts-text', 'air-g-wardriving', 'air-g-unknown-text', 'air-g-days', 'air-g-advice', 'air-an-how'];
 const flat = s => s.replace(/\s+/g, ' ').trim();
 
 (async () => {
@@ -129,10 +129,12 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
         pairsHeading: text('.air-g-pairs h5'), pairs: text('.air-g-pairs .air-g-text'),
         advertsHeading: text('.air-g-adverts-text h5'), adverts: text('.air-g-adverts-text .air-g-text'),
         unknown: text('.air-g-unknown-text .air-g-text'),
+        wardrivingHeading: text('.air-g-wardriving h5'), wardriving: text('.air-g-wardriving .air-g-text'),
+        wardrivingHref: body.querySelector('.air-g-wardriving a') && body.querySelector('.air-g-wardriving a').getAttribute('href'),
         requestsHref: body.querySelector('.air-g-pairs a') && body.querySelector('.air-g-pairs a').getAttribute('href'),
         chartHidden: body.querySelector('.air-g-chart').getAttribute('aria-hidden'),
         legendHidden: body.querySelector('.air-g-legend').getAttribute('aria-hidden'),
-        legend: [...body.querySelectorAll('.air-g-legend .air-an-legend-item')].map(e => e.textContent),
+        legend: [...body.querySelectorAll('.air-g-legend .air-g-legend-item')].map(e => e.textContent),
         days: [...body.querySelectorAll('.air-g-day')].map(r => ({
           label: r.querySelector('.air-g-day-label').textContent,
           hours: r.querySelector('.air-g-day-hours').textContent,
@@ -214,6 +216,11 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
         assert.equal(s.adverts, m.adverts.text);
         assert.match(s.adverts, new RegExp('from 1 of ' + answer.groups.adverts.nodes.toLocaleString('en-US') + ' nodes that sent adverts that spread'));
         assert.equal(s.unknown, m.unknown.text);
+        assert.equal(s.wardrivingHeading, 'Wardriving');
+        assert.equal(s.wardriving, m.wardriving.text + ' See the Wardriving tab.');
+        assert.match(s.wardriving, /^\d+\.\d% of airtime is messages in #wardriving, from people who measure coverage\. Other packets a wardriving app sends in other ways cannot be told apart/);
+        assert.equal(s.wardrivingHref, '#/analytics?tab=wardriving');
+        assert(answer.groups.totals[answer.groups.keys.indexOf('wardriving')] > 0, 'the seed\'s #wardriving messages are in their own group');
         // One bar and one table row per UTC day: the first and the last
         // are parts of a day.
         assert.equal(s.days.length, 8);
@@ -227,7 +234,9 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
         assert.equal(s.legendHidden, 'true');
         assert.deepEqual(s.legend, m.parts.map(p => p.label));
         assert.equal(s.caption, 'Share of airtime per day and group, in percent');
-        assert.deepEqual(s.head, ['Day', 'Airtime in all'].concat(m.parts.map(p => p.label)));
+        // The table splits the chart's last part: wardriving has a column of its own.
+        assert.deepEqual(s.head, ['Day', 'Airtime in all'].concat(m.columns.map(p => p.label)));
+        assert.deepEqual(m.columns.slice(-2).map(p => p.label), ['Wardriving', 'Paths and the rest']);
         assert.deepEqual(s.rows, m.days.map(d => [d.label, d.hoursText].concat(d.pcts)));
         assert(s.rowScope, 'row headers');
         s.rows.forEach(r => assert(Math.abs(r.slice(2).reduce((a, v) => a + Number(v), 0) - 100) < 1e-9, 'a day adds up to 100: ' + r));
@@ -286,9 +295,9 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
       await drawn(page);
       const order = await page.evaluate(() => [...document.querySelector('[data-part="groups"] .air-g-tiles').parentNode.children]
         .map(c => c.className.split(' ').find(k => /^air-(g|an)-/.test(k))));
-      assert.deepEqual(order, ['air-an-span', 'air-g-tiles', 'air-an-note', 'air-g-unknown-text', 'air-g-advice', 'air-an-how']);
+      assert.deepEqual(order, ['air-an-span', 'air-g-tiles', 'air-an-note', 'air-g-wardriving', 'air-g-unknown-text', 'air-g-advice', 'air-an-how']);
       assert.equal(await page.locator('[data-part="groups"] .air-g-short').innerText(),
-        'Pick a time window of 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
+        'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
       await noSidewaysScroll(page);
     }, { width: 375, height: 560 });
 

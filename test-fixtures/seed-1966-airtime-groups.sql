@@ -21,6 +21,9 @@
 --   F   12 GRP_TXT the server decrypted (#e2e-1966): readable channels.
 --   G   12 GRP_TXT it could not decrypt, 10 TXT_MSG: cannot be told.
 --   H   10 PATH: paths and the rest.
+--   W    6 GRP_TXT the server decrypted in #wardriving: wardriving, a group
+--      of its own (in the chart's last part, "Paths, wardriving and the
+--      rest").
 
 WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 419)
 INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen)
@@ -91,6 +94,14 @@ INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_ty
 SELECT 1966960 + i, '2101a17733' || printf('%08x', i) || '6e1966e2e1966e2e1966e2e1966e2e1966e2e1966e2e19', 'e2e19662' || printf('%08x', i),
        strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || (i * 1000 + 71) || ' minutes'), 1, 8, 0, '{"type":"PATH"}',
        CAST(strftime('%s', 'now') AS INTEGER) - (i * 1000 + 71) * 60
+FROM n;
+
+WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 5)
+INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, channel_hash, last_seen)
+SELECT 1966980 + i, '1501a181' || printf('%08x', i) || '7e1966e2e1966e2e1966e2e1966e2e1966e2e1966e2e1966', 'e2e19663' || printf('%08x', i),
+       strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || (i * 1600 + 79) || ' minutes'), 1, 5, 0,
+       '{"type":"CHAN","channelHash":129,"channelHashHex":"81","decryptionStatus":"decrypted","channel":"#wardriving","sender":"E2E","text":"e2e 1966 coverage ' || i || '"}',
+       '#wardriving', CAST(strftime('%s', 'now') AS INTEGER) - (i * 1600 + 79) * 60
 FROM n;
 
 -- One observation per packet: adverts by three repeaters, the rest by two.

@@ -11,10 +11,15 @@
 // JavaScript, sharing no code with the server: LoRa time on air (SF 8,
 // BW 62.5 kHz, CR 4/5, preamble 32, the server's default preset) times the
 // distinct repeaters in the observations' resolved_path, each content hash
-// once; every packet into one group by the plan's rules; pairs and nodes
-// from the frame bytes. Then it asks the server for
+// once; every packet into one group by the plan's rules (#wardriving
+// messages a group of their own); pairs and nodes from the frame bytes;
+// covered hours as the UTC hours that hold a packet, from Date, not from
+// the server's string positions; averages over covered hours / 24; adverts
+// counted per node and UTC day whatever the rows' order; the day list as
+// the newest 31 days that hold packets. Then it asks the server for
 // /api/analytics/relay-airtime-share?window=… and compares the groups, the
-// pair and node counts and the total. Exit 0 when they agree, 1 otherwise.
+// pair and node counts, the covered hours, the day rows and the total.
+// Exit 0 when they agree, 1 otherwise.
 //
 // Rows with a negative id are left out, as the server's cold load leaves
 // them out (cmd/server/chunked_load.go starts its id cursor at -1; fixture
@@ -31,7 +36,8 @@
 const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 
-const KEYS = ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'unknown', 'paths', 'other'];
+const KEYS = ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'];
+const MAX_DAYS = 31;
 const WINDOWS = { '1h': 1, '24h': 24, '3d': 72, '7d': 168, '30d': 720 };
 
 // LoRa time on air in nanoseconds, Semtech AN1200.13 with CRC on, explicit
@@ -92,7 +98,7 @@ function grpGroup(decoded) {
   if (channel && status === 'decrypted') readable = true;
   else if (channel && status === '' && d.type === 'CHAN' && (d.text || d.sender) && !placeholder(channel) && nameMatches(channel, hash || '?')) readable = true;
   if (!readable) return 'unknown';
-  return channel === '#wardriving' ? 'other' : 'readable';
+  return channel === '#wardriving' ? 'wardriving' : 'readable';
 }
 
 function countGroups(db, opts) {
@@ -100,8 +106,10 @@ function countGroups(db, opts) {
   const now = opts.now || Date.now();
   const hours = WINDOWS[opts.window || ''];
   const since = hours ? now - hours * 3600e3 : null;
-  const hidden = new Set((opts.blacklist || []).map(k => k.toLowerCase()));
-  const hiddenBytes = new Set([...hidden].map(k => parseInt(k.slice(0, 2), 16)));
+  const perDayAsks = opts.askOftenPerDay || 48, perDayAdverts = opts.advertsPerDay || 2;
+  const hidden = (opts.blacklist || []).map(k => k.toLowerCase());
+  const hiddenBytes = new Set(hidden.map(k => parseInt(k.slice(0, 2), 16)));
+  const hiddenNodes = new Set(hidden.filter(k => k.length >= 16).map(k => k.slice(0, 16)));
   const txs = rows(db, 'SELECT id, raw_hex, hash, first_seen, route_type, payload_type, decoded_json, ' +
     "(SELECT COUNT(*) FROM pragma_table_info('transmissions') WHERE name = 'route_mask') AS has_mask FROM transmissions " +
     'WHERE payload_type IS NOT NULL AND id > -1 ORDER BY first_seen, id');
@@ -118,33 +126,45 @@ function countGroups(db, opts) {
   const allTimes = rows(db, 'SELECT MIN(first_seen) AS t FROM transmissions WHERE id > -1')[0];
   const oldest = allTimes && allTimes.t ? Date.parse(allTimes.t) : null;
 
-  const totals = Object.fromEntries(KEYS.map(k => [k, 0]));
-  const pairReqs = new Map(), pairScore = new Map();
-  const nodes = new Map();
-  let dayCounts = new Map(), curDay = '';
+  const zero = () => Object.fromEntries(KEYS.map(k => [k, 0]));
+  const totals = zero();
+  const days = new Map(); // UTC date → scores by group
+  const hoursSeen = new Set(); // UTC hours that hold a packet
+  const pairReqs = new Map(), pairScore = new Map(), pairDayScore = new Map();
+  const nodes = new Map(); // node → beyond on some day
+  const nodeDay = new Map(); // node|date → adverts
   const seen = new Set();
   let first = null, last = null, totalScore = 0, totalCount = 0;
+  const put = (g, day, score) => {
+    totals[g] += score;
+    if (day) days.get(day)[g] += score;
+  };
   for (const tx of txs) {
     const t = Date.parse(tx.first_seen);
     if (since !== null && !(t >= since)) continue;
     if (tx.hash) { if (seen.has(tx.hash)) continue; seen.add(tx.hash); }
-    if (first === null) first = t;
-    last = t;
+    if (first === null || t < first) first = t;
+    if (last === null || t > last) last = t;
     totalCount++;
     const hex = tx.raw_hex || '';
     const score = timeOnAirNs(Math.floor(hex.length / 2), PRESET) * ((relays.get(tx.id) || new Set()).size);
     totalScore += score;
-    const day = tx.first_seen.slice(0, 10);
-    if (day !== curDay) { curDay = day; dayCounts = new Map(); }
+    const iso = Number.isFinite(t) ? new Date(t).toISOString() : '';
+    const day = iso.slice(0, 10);
+    if (day) {
+      hoursSeen.add(iso.slice(0, 13));
+      if (!days.has(day)) days.set(day, zero());
+    }
     const pt = tx.payload_type;
     let g = 'other';
     if (pt === 0 || pt === 1 || pt === 7) {
       const off = payloadStart(hex);
       const b0 = off === null ? null : byteAt(hex, off), b1 = off === null ? null : byteAt(hex, off + 1);
-      if (b0 === null || b1 === null) { totals.fetch += score; continue; }
+      if (b0 === null || b1 === null) { put('fetch', day, score); continue; }
       const pair = pt === 1 ? b0 * 256 + b1 : b1 * 256 + b0; // asker, asked
       pairReqs.set(pair, (pairReqs.get(pair) || 0) + (pt === 0 ? 1 : 0));
       pairScore.set(pair, (pairScore.get(pair) || 0) + score);
+      if (day) pairDayScore.set(pair + '|' + day, (pairDayScore.get(pair + '|' + day) || 0) + score);
       continue;
     }
     if (pt === 4) {
@@ -154,39 +174,58 @@ function countGroups(db, opts) {
       else route = tx.route_type === 0 || tx.route_type === 1 ? 'flood' : tx.route_type === 2 || tx.route_type === 3 ? 'zero' : 'legacy';
       if (route === 'flood' || route === 'mixed') {
         g = 'adverts';
-        let key = '';
-        try { const d = JSON.parse(tx.decoded_json || '{}'); key = String(d.pubKey || d.public_key || '').toLowerCase(); } catch (_) { /* no key */ }
         const off = payloadStart(hex);
         const node = off === null ? null : hex.substr(2 * off, 16).toLowerCase();
-        if (node && node.length === 16 && !hidden.has(key)) {
-          const n = (dayCounts.get(node) || 0) + 1;
-          dayCounts.set(node, n);
-          const over = n > (opts.advertsPerDay || 2);
-          if (over || !nodes.get(node)) nodes.set(node, over);
+        if (node && /^[0-9a-f]{16}$/.test(node) && !hiddenNodes.has(node)) {
+          const k = node + '|' + day;
+          const n = (nodeDay.get(k) || 0) + 1;
+          nodeDay.set(k, n);
+          const over = n > perDayAdverts;
+          nodes.set(node, nodes.get(node) || over);
           if (over) g = 'adverts_beyond';
         }
       }
     } else if (pt === 5) g = grpGroup(tx.decoded_json);
     else if (pt === 2 || pt === 6) g = 'unknown';
     else if (pt === 8) g = 'paths';
-    totals[g] += score;
+    put(g, day, score);
   }
-  let start = first;
-  if (since !== null && oldest !== null && oldest <= since) start = since;
-  const end = Math.max(now, last || now);
-  const spanDays = first === null ? 0 : (end - start) / 86400e3;
-  const short = Math.round(spanDays * 1000) / 1000 < 1; // on the span as sent, three decimals
+  const coveredHours = hoursSeen.size;
+  const short = coveredHours < 24;
+  const shortWindow = hours !== undefined && hours < 24;
   let pairs = 0, often = 0;
-  for (const [pair, reqs] of pairScore.entries()) {
+  const oftenPair = new Set();
+  for (const [pair, score] of pairScore.entries()) {
     const touches = hiddenBytes.has(pair >> 8) || hiddenBytes.has(pair & 255);
-    const isOften = !touches && !short && (pairReqs.get(pair) || 0) / spanDays >= (opts.askOftenPerDay || 48);
-    if (!touches) { pairs++; if (isOften) often++; }
-    totals[isOften ? 'fetch_often' : 'fetch'] += reqs;
+    // reqs a day over the covered days: reqs / (coveredHours / 24)
+    const isOften = !touches && !short && (pairReqs.get(pair) || 0) * 24 >= perDayAsks * coveredHours;
+    if (!touches) { pairs++; if (isOften) { often++; oftenPair.add(pair); } }
+    totals[isOften ? 'fetch_often' : 'fetch'] += score;
+  }
+  for (const [k, score] of pairDayScore.entries()) {
+    const [pair, day] = k.split('|');
+    days.get(day)[oftenPair.has(Number(pair)) ? 'fetch_often' : 'fetch'] += score;
   }
   let nodesBeyond = 0;
   for (const over of nodes.values()) if (over) nodesBeyond++;
   if (short) { totals.adverts += totals.adverts_beyond; totals.adverts_beyond = 0; nodesBeyond = 0; }
-  return { totals, totalScore, totalCount, spanDays, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond };
+
+  // The day list: the newest 31 days that hold packets; partial when the
+  // day is not wholly inside the time counted.
+  let dayList = [], daysLeftOut = 0;
+  if (!short && first !== null) {
+    let start = first;
+    if (since !== null && oldest !== null && oldest <= since) start = since;
+    const end = Math.max(now, last);
+    const dates = [...days.keys()].sort();
+    daysLeftOut = Math.max(0, dates.length - MAX_DAYS);
+    dayList = dates.slice(daysLeftOut).map(date => {
+      const d0 = Date.parse(date + 'T00:00:00Z');
+      const scores = days.get(date);
+      return { date, partial: d0 < start || d0 + 86400e3 > end, scores, total: KEYS.reduce((a, k) => a + scores[k], 0) };
+    });
+  }
+  return { totals, totalScore, totalCount, coveredHours, shortWindow, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut };
 }
 
 // The differences between a count and the server's answer; [] when they agree.
@@ -198,10 +237,26 @@ function compare(mine, answer) {
   for (const k of KEYS) if (theirs[k] !== mine.totals[k]) out.push(`${k}: server ${theirs[k]}, count ${mine.totals[k]}`);
   if (answer.total_score !== mine.totalScore) out.push(`total_score: server ${answer.total_score}, count ${mine.totalScore}`);
   if (answer.total_count !== mine.totalCount) out.push(`total_count: server ${answer.total_count}, count ${mine.totalCount}`);
-  for (const [k, v] of [['pairs', g.fetch.pairs], ['oftenPairs', g.fetch.oftenPairs], ['nodes', g.adverts.nodes], ['nodesBeyond', g.adverts.nodesBeyond]]) {
+  for (const [k, v] of fields(g)) {
     if (v !== mine[k]) out.push(`${k}: server ${v}, count ${mine[k]}`);
   }
+  const days = g.days || [];
+  if (days.length !== mine.days.length) out.push(`days: server ${days.length}, count ${mine.days.length}`);
+  days.forEach((d, i) => {
+    const m = mine.days[i];
+    if (!m) return;
+    if (d.date !== m.date) { out.push(`day ${i}: server ${d.date}, count ${m.date}`); return; }
+    if (d.partial !== m.partial) out.push(`${d.date} partial: server ${d.partial}, count ${m.partial}`);
+    if (d.total !== m.total) out.push(`${d.date} total: server ${d.total}, count ${m.total}`);
+    g.keys.forEach((k, j) => { if (d.scores[j] !== m.scores[k]) out.push(`${d.date} ${k}: server ${d.scores[j]}, count ${m.scores[k]}`); });
+  });
   return out;
+}
+
+// The answer's single figures beside the count's names.
+function fields(g) {
+  return [['pairs', g.fetch.pairs], ['oftenPairs', g.fetch.oftenPairs], ['nodes', g.adverts.nodes], ['nodesBeyond', g.adverts.nodesBeyond],
+    ['coveredHours', g.coveredHours], ['shortWindow', g.shortWindow], ['daysLeftOut', g.daysLeftOut]];
 }
 
 function table(mine, answer) {
@@ -210,9 +265,13 @@ function table(mine, answer) {
   const lines = ['| Group | Endpoint (ns) | Own count (ns) | Same |', '|---|---:|---:|---|'];
   for (const k of KEYS) lines.push(`| ${k} | ${theirs[k]} | ${mine.totals[k]} | ${theirs[k] === mine.totals[k] ? 'yes' : 'NO'} |`);
   lines.push(`| total_score | ${answer.total_score} | ${mine.totalScore} | ${answer.total_score === mine.totalScore ? 'yes' : 'NO'} |`);
-  for (const [k, v] of [['pairs', g.fetch.pairs], ['oftenPairs', g.fetch.oftenPairs], ['nodes', g.adverts.nodes], ['nodesBeyond', g.adverts.nodesBeyond]]) {
+  for (const [k, v] of fields(g)) {
     lines.push(`| ${k} | ${v} | ${mine[k]} | ${v === mine[k] ? 'yes' : 'NO'} |`);
   }
+  const days = g.days || [];
+  const same = days.length === mine.days.length && days.every((d, i) => mine.days[i] && d.date === mine.days[i].date && d.partial === mine.days[i].partial &&
+    d.total === mine.days[i].total && g.keys.every((k, j) => d.scores[j] === mine.days[i].scores[k]));
+  lines.push(`| day rows | ${days.length} | ${mine.days.length} | ${same ? 'yes' : 'NO'} |`);
   return lines.join('\n');
 }
 
