@@ -18,7 +18,12 @@
  *   6. the dots: one picture per card, at most 200, a label for screen
  *      readers; no server value in markup;
  *   7. the address (?send=, ?scope=), one request, clicks redraw;
- *   8. the Airtime tab's sentence with the link.
+ *   8. the Airtime tab's sentence with the link;
+ *   9. the region: the scope nearest the geometric middle of the widest
+ *      and the local scope, none when nothing lies clearly between;
+ *  10. the period and the days chart without stray days (one rule,
+ *      AnalyticsAirtimeGroups.daysShown);
+ *  11. the plain words say #wardriving is left out.
  *
  * Usage: node test-1977-message-cost.js
  */
@@ -82,10 +87,12 @@ const summary = (m) => m.summary.map((p) => p.text != null ? p.text : p.name).jo
 // ---- 1. which scopes ----
 test('channel: no scope always, the widest, a region and the local scope, from the figures', () => {
   const m = MC.model(answer(), view());
+  // The region: 21 repeaters lies nearer the geometric middle of 123 and 9
+  // (33) than #dk-mj's 66, though #dk-mj has more messages.
   eq(cards(m), [
     ['#dk', 'the widest scope here', '93 s', 123],
     ['none', 'as far as repeaters allow', '48 s', 64],
-    ['#dk-mj', 'a region', '41 s', 66],
+    ['#dk-nj', 'a region', '16 s', 21],
     ['#dk-horsens', 'a local area', '9.0 s', 9],
   ]);
   assert.strictEqual(m.cards[0].cls, 'mc-wide');
@@ -121,11 +128,12 @@ test('channel: the region and the local scope come from the scopes named under t
 });
 
 test('channel: ?scope= picks the last card; the region is not shown twice', () => {
-  let m = MC.model(answer(), view('channel', '#dk-nj'));
-  eq(m.cards.map((c) => [c.key, c.role]), [['#dk', 'the widest scope here'], ['none', 'as far as repeaters allow'], ['#dk-mj', 'a region'], ['#dk-nj', 'the scope you picked']]);
+  let m = MC.model(answer(), view('channel', '#dk-mj'));
+  eq(m.cards.map((c) => [c.key, c.role]), [['#dk', 'the widest scope here'], ['none', 'as far as repeaters allow'], ['#dk-nj', 'a region'], ['#dk-mj', 'the scope you picked']]);
+  eq(summary(m), 'One message to #dk costs as much airtime as about two to #dk-mj.');
+  m = MC.model(answer(), view('channel', '#dk-nj'));
+  eq(m.cards.map((c) => c.key), ['#dk', 'none', '#dk-nj']);
   eq(summary(m), 'One message to #dk costs as much airtime as about six to #dk-nj.');
-  m = MC.model(answer(), view('channel', '#dk-mj'));
-  eq(m.cards.map((c) => c.key), ['#dk', 'none', '#dk-mj']);
   m = MC.model(answer(), view('channel', 'other'));
   eq(m.cards.map((c) => [c.key, c.title, c.role]).pop(), ['other', 'Other scopes', 'scopes this server does not list']);
   // A scope the answer does not hold: the local one, as by default.
@@ -133,7 +141,7 @@ test('channel: ?scope= picks the last card; the region is not shown twice', () =
   assert.strictEqual(m.chosen, '#dk-horsens');
   // The widest itself: no second card for it, no summary.
   m = MC.model(answer(), view('channel', '#dk'));
-  eq(m.cards.map((c) => c.key), ['#dk', 'none', '#dk-mj']);
+  eq(m.cards.map((c) => c.key), ['#dk', 'none', '#dk-nj']);
   eq(m.summary, []);
 });
 
@@ -222,7 +230,7 @@ test('dots: one picture per card with a label; at most 200 drawn', async () => {
   eq(svgs.map((s) => s.getAttribute('aria-label')), [
     '200 dots, one for each repeater, and 60 more not drawn',
     '64 dots, one for each repeater',
-    '66 dots, one for each repeater',
+    '66 dots, one for each repeater', // the middle of 260 and 9 is 48: #dk-mj
     '9 dots, one for each repeater',
   ]);
   svgs.forEach((s) => assert.strictEqual(s.getAttribute('role'), 'img'));
@@ -239,13 +247,17 @@ test('render: names as text, the order of the sketch, the plain words under it',
   d.groups.costs.scopes[4].name = '#dk-<img src=x onerror=alert(1)>';
   const app = await render(d);
   const titles = app.find('mc-card-title').map((e) => e.textContent);
-  eq(titles, ['#dk', 'No scope', '#dk-mj', '#dk-<img src=x onerror=alert(1)>']);
+  eq(titles, ['#dk', 'No scope', '#dk-nj', '#dk-<img src=x onerror=alert(1)>']);
   assert.strictEqual(app.all().filter((e) => e.tagName === 'IMG').length, 0);
   const order = app.find('mc-body')[0].children.map((c) => c.className.split(' ')[0]);
   eq(order, ['mc-cards', 'mc-pick', 'mc-tip', 'mc-h3', 'mc-others', 'mc-foot']);
   const foot = app.find('mc-foot')[0].textContent;
   for (const t of ['One dot is one repeater we saw pass it on; there may be more.', 'Scopes far from our observers look smaller than they are.',
-    'the mesh is not silent for that long in any one place', 'Measured 23–29 December.', 'Typically is the median']) assert.ok(foot.includes(t), t);
+    'the mesh is not silent for that long in any one place', 'Measured 23–29 December.', 'Typically is the median',
+    'Channel messages in #wardriving are left out of the message counts, so a scope used mostly by wardriving can be missing from the list.']) assert.ok(foot.includes(t), t);
+  // The "how" paragraph holds it, after the threshold.
+  const how = app.find('mc-foot')[0].children[1].textContent;
+  assert.ok(how.indexOf('#wardriving') > how.indexOf('readable messages in the period'), how);
   assert.strictEqual(app.find('mc-more')[0].href, '#/analytics?tab=airtime');
   assert.strictEqual(app.find('mc-card-line')[0].textContent, 'typically 123 repeaters (middle half 23–184), from 2,923 messages');
   assert.strictEqual(app.find('mc-tip-main')[0].children.filter((c) => c.tagName === 'BDI').length, 2);
@@ -316,6 +328,90 @@ test('the Airtime tab keeps one sentence with a link to the page', () => {
   const app = fs.readFileSync(path.join(__dirname, 'public', 'app.js'), 'utf8');
   assert.ok(/routeParam === 'message-cost'\) \{\s*basePage = 'message-cost-tool';/.test(app));
   assert.ok(app.includes('href="#/tools/message-cost" class="tools-card"'));
+});
+
+
+// ---- 9. the region ----
+const sc = (name, reps, messages) => ({ name, messages: messages || 100, repeaters: q(1, reps, reps + 1) });
+const picked = (p) => [p.wide && p.wide.name, p.region ? p.region.name : null, p.local && p.local.name];
+
+test('region: the scope nearest the geometric middle of the widest and the local one, not the busiest', () => {
+  // The review's mesh: the busiest region (12 repeaters, most messages)
+  // looks like the local scope (9); the middle of 138 and 9 is 35.
+  eq(picked(MC.pickScopes([
+    sc('#c', 138, 3000), sc('#c-busy', 12, 900), sc('#c-town', 9, 400), sc('#c-mid1', 21, 120), sc('#c-mid2', 31, 80), sc('#c-big', 80, 300),
+  ])), ['#c', '#c-mid2', '#c-town']);
+  // In ratios, not differences: 40 is as near 20 as 10 is; ties go to more
+  // messages, then the name.
+  eq(picked(MC.pickScopes([sc('#w', 100), sc('#w-l', 4), sc('#w-a', 10, 50), sc('#w-b', 40, 80)])), ['#w', '#w-b', '#w-l']);
+  eq(picked(MC.pickScopes([sc('#w', 100), sc('#w-l', 4), sc('#w-a', 10, 80), sc('#w-b', 40, 50)])), ['#w', '#w-a', '#w-l']);
+  eq(picked(MC.pickScopes([sc('#w', 100), sc('#w-l', 4), sc('#w-b', 40, 80), sc('#w-a', 10, 80)])), ['#w', '#w-a', '#w-l']);
+});
+
+test('region: none unless it lies clearly between (1.5 times the local one, two thirds of the widest)', () => {
+  // 12 is under 1.5 x 9; 95 over two thirds of 138.
+  eq(picked(MC.pickScopes([sc('#c', 138), sc('#c-busy', 12, 900), sc('#c-town', 9), sc('#c-wide2', 95, 900)])), ['#c', null, '#c-town']);
+  // Limits included: 13.5 is not a median, 15 = 10 x 1.5 and 20 = 30 / 1.5 are.
+  eq(picked(MC.pickScopes([sc('#c', 30), sc('#c-l', 10), sc('#c-r', 15)])), ['#c', '#c-r', '#c-l']);
+  eq(picked(MC.pickScopes([sc('#c', 30), sc('#c-l', 10), sc('#c-r', 20)])), ['#c', '#c-r', '#c-l']);
+  eq(picked(MC.pickScopes([sc('#c', 30), sc('#c-l', 10), sc('#c-r', 21)])), ['#c', null, '#c-l']);
+  // Close together: nothing between 10 and 14.
+  eq(picked(MC.pickScopes([sc('#c', 14), sc('#c-l', 10), sc('#c-r', 12)])), ['#c', null, '#c-l']);
+  // A local scope whose messages typically pass no repeater counts as one.
+  eq(picked(MC.pickScopes([sc('#c', 30), sc('#c-l', 0), sc('#c-r', 5)])), ['#c', '#c-r', '#c-l']);
+  eq(picked(MC.pickScopes([sc('#c', 30), sc('#c-l', 0), sc('#c-r', 1)])), ['#c', null, '#c-l']);
+  // No region: three cards, the summary still compares the widest and the local one.
+  const m = MC.model(answer({ scopes: [
+    Object.assign({ kind: 'named', name: '#c' }, cost(900, [100, 138, 160], 102)),
+    Object.assign({ kind: 'none' }, cost(600, [40, 61, 70], 48)),
+    Object.assign({ kind: 'named', name: '#c-busy' }, cost(800, [8, 12, 15], 9.9)),
+    Object.assign({ kind: 'named', name: '#c-town' }, cost(300, [7, 9, 11], 8.4)),
+  ] }), view());
+  eq(m.cards.map((c) => [c.key, c.role]), [['#c', 'the widest scope here'], ['none', 'as far as repeaters allow'], ['#c-town', 'a local area']]);
+  eq(summary(m), 'One message to #c costs as much airtime as about ten to #c-town.');
+});
+
+// ---- 10. the period and the days chart without stray days ----
+const H = 3600 * S;
+const day = (date, hours, partial) => ({ date, partial: !!partial, total: hours * H, scores: [0, 0, 0, 0, hours * H, 0, 0, 0, 0] });
+// Seven days the server holds, and a few packets with old times on three
+// days before them.
+const strayDays = () => [
+  day('2026-11-30', 0.01), day('2026-12-01', 0.02), day('2026-12-12', 0.005),
+  day('2026-12-24', 0.6, true), day('2026-12-25', 20), day('2026-12-26', 21), day('2026-12-27', 0), day('2026-12-28', 19), day('2026-12-29', 22), day('2026-12-30', 9, true),
+];
+
+test('days: a stretch apart from the newest with under 1% of the busiest day is left out', () => {
+  let r = AG.daysShown(strayDays());
+  eq(r.days.map((d) => d.date), ['2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30'], 'a part day and a day without airtime in the stretch stay');
+  eq(r.apart, 3);
+  // A stretch after a day without packets that holds real airtime stays.
+  const gap = strayDays().slice(3);
+  gap.unshift(day('2026-12-20', 15), day('2026-12-21', 0.3));
+  r = AG.daysShown(gap);
+  eq([r.days.length, r.apart], [9, 0]);
+  // At 1%: 0.22 h of the busiest 22 h stays, under it goes.
+  eq(AG.daysShown([day('2026-12-01', 0.22)].concat(strayDays().slice(3))).apart, 0);
+  eq(AG.daysShown([day('2026-12-01', 0.2199)].concat(strayDays().slice(3))).apart, 1);
+  // The newest stretch always stays, however small; no airtime at all or no
+  // days: nothing is left out.
+  eq(AG.daysShown([day('2026-12-01', 20), day('2026-12-30', 0.001, true)]).days.length, 2);
+  eq(AG.daysShown([day('2026-12-01', 0), day('2026-12-30', 0)]).apart, 0);
+  eq(AG.daysShown(null), { days: [], apart: 0 });
+});
+
+test('days: the period and the days chart use the same rule', () => {
+  const d = { total_count: 10, total_score: 10, groups: Object.assign({}, answer().groups, { state: 'ok', totalScore: 1, coveredHours: 160, keys: ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'], totals: [0, 0, 0, 0, 1, 0, 0, 0, 0], days: strayDays(), daysLeftOut: 0 }) };
+  eq(MC.periodText(d), 'Measured 24–30 December.');
+  const m = AG.model(d, Date.UTC(2026, 11, 30, 12));
+  eq(m.days.map((x) => x.date), AG.daysShown(d.groups.days).days.map((x) => x.date));
+  eq(m.notes.apart, '3 days apart from the others, with under 1% of the busiest day\'s airtime, are not shown; their airtime is in the figures above.');
+  d.groups.days = strayDays().slice(2);
+  eq(AG.model(d, Date.UTC(2026, 11, 30, 12)).notes.apart, '1 day apart from the others, with under 1% of the busiest day\'s airtime, is not shown; its airtime is in the figures above.');
+  d.groups.days = strayDays().slice(3);
+  assert.strictEqual(AG.model(d, Date.UTC(2026, 11, 30, 12)).notes.apart, undefined);
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'message-cost.js'), 'utf8');
+  assert.ok(/AnalyticsAirtimeGroups\.daysShown\(/.test(src), 'the period reads the shared rule');
 });
 
 (async () => {

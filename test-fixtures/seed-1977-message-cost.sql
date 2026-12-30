@@ -19,6 +19,11 @@
 --
 --   P   60 TXT_MSG sent by flood, 12 + i % 7 repeaters: private messages
 --       without a known route.
+--   S   4 ACKs with old times, one repeater each: 20 and 21 days ago (one
+--       stretch of days), 27 days ago, and on 1 March 2026, before the
+--       fixture's own day (17 May 2026). The days chart and the period
+--       leave these stray days out (#1977 review,
+--       AnalyticsAirtimeGroups.daysShown); the answer lists them.
 --
 -- One observation each, at fixture observer rowid 1, whose resolved path
 -- holds that many made-up repeater keys (e2e19770…, 64 hex digits each).
@@ -70,6 +75,16 @@ INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, s
 SELECT id, 1, 'rx', 4.5, -105, NULL, '["a1"]', last_seen,
        '[' || substr((SELECT s FROM e2e1977_keys), 1, (12 + (id - 1979000) % 7) * 67 - 1) || ']'
 FROM transmissions WHERE id BETWEEN 1979000 AND 1979059;
+
+INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen)
+SELECT 1979100 + i, '0d01a1' || printf('%08x', 1979100 + i), 'e2e1977s' || printf('%08x', i),
+       CASE WHEN d IS NULL THEN '2026-03-01T12:00:00Z' ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || d || ' days') END, 1, 3, 0, '{"type":"ACK"}',
+       CASE WHEN d IS NULL THEN CAST(strftime('%s', '2026-03-01 12:00:00') AS INTEGER) ELSE CAST(strftime('%s', 'now') AS INTEGER) - d * 86400 END
+FROM (SELECT 0 AS i, 20 AS d UNION ALL SELECT 1, 21 UNION ALL SELECT 2, 27 UNION ALL SELECT 3, NULL);
+
+INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp, resolved_path)
+SELECT id, 1, 'rx', 4.5, -105, NULL, '["a1"]', last_seen, '[' || substr((SELECT s FROM e2e1977_keys), 1, 66) || ']'
+FROM transmissions WHERE id BETWEEN 1979100 AND 1979103;
 
 DROP TABLE e2e1977_groups;
 DROP TABLE e2e1977_keys;
