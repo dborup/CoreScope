@@ -464,8 +464,8 @@ test('F2: the comparison is right both ways, with Other scopes too', () => {
   eq(both([named('#a', 100, [20, 30, 40], 8), named('#a-b', 80, [5, 9, 9], 10)], '#a-b'), 'One message to #a costs about as much airtime as one to #a-b.');
   eq(both([named('#a', 100, [20, 30, 40], 10), named('#a-b', 80, [5, 9, 9], 8)], '#a-b'), 'One message to #a costs about as much airtime as one to #a-b.');
   // The limit: 1.5 either way is a ratio.
-  eq(both([named('#a', 100, [20, 30, 40], 10), named('#a-b', 80, [5, 9, 9], 15)], '#a-b'), 'One message to #a-b costs as much airtime as about two to #a.');
-  eq(both([named('#a', 100, [20, 30, 40], 15), named('#a-b', 80, [5, 9, 9], 10)], '#a-b'), 'One message to #a costs as much airtime as about two to #a-b.');
+  eq(both([named('#a', 100, [20, 30, 40], 10), named('#a-b', 80, [5, 9, 9], 15)], '#a-b'), 'One message to #a-b costs about one and a half times the airtime of one to #a.');
+  eq(both([named('#a', 100, [20, 30, 40], 15), named('#a-b', 80, [5, 9, 9], 10)], '#a-b'), 'One message to #a costs about one and a half times the airtime of one to #a-b.');
 });
 
 // F4: only scopes the server does not list.
@@ -517,6 +517,57 @@ test('F9: a name that shares the start without a hyphen is not under the widest'
   eq(picked(MC.pickScopes([sc('#dk', 120), sc('#dkx-a', 2), sc('#dk-b', 9), sc('#dk-c', 30)])), ['#dk', '#dk-c', '#dk-b']);
   // Without a scope under #dk every other scope is the pool.
   eq(picked(MC.pickScopes([sc('#dk', 120), sc('#dkx-a', 2), sc('#dkz', 30)])), ['#dk', '#dkz', '#dkx-a']);
+});
+
+// ---- 12. the PR#1991 re-review ----
+const CAPS = { repeatersCap: 255, airtimeCapNs: 358 * S };
+const topCost = (messages, ns) => ({ messages, repeaters: q(200, 255, 255), airtimeNs: q(ns, ns, ns) });
+const sayCaps = (scopes, scope) => summary(MC.model(answer(Object.assign({ scopes }, CAPS)), view('channel', scope)));
+
+// N2: one side at the airtime cap and the ratio under 1.5 is never "about
+// as much": the capped side costs at least as much as the other.
+test('N2: a side at the airtime cap with a ratio under 1.5 says "at least as much as"', () => {
+  const dk = Object.assign({ kind: 'named', name: '#dk' }, topCost(900, 358 * S));
+  eq(sayCaps([dk, named('#dk-x', 300, [7, 9, 11], 300)], '#dk-x'), 'One message to #dk costs at least as much airtime as one to #dk-x.');
+  const small = Object.assign({ kind: 'named', name: '#dk' }, cost(900, [20, 30, 40], 300));
+  const big = Object.assign({ kind: 'named', name: '#dk-x' }, topCost(300, 358 * S));
+  eq(sayCaps([small, big], '#dk-x'), 'One message to #dk-x costs at least as much airtime as one to #dk.');
+  // Neither capped: about as much, as before.
+  eq(sayCaps([named('#a', 100, [20, 30, 40], 300), named('#a-b', 80, [5, 9, 9], 310)], '#a-b'), 'One message to #a costs about as much airtime as one to #a-b.');
+});
+
+// N4: 1.5 times is not "about two" beside "about as much" at 1.49, and a
+// lower bound under two times is never "as much as 1 to".
+test('N4: 1.5 times reads as one and a half; a lower bound under two is not "1 to"', () => {
+  const at = (secs) => sayCaps([named('#a', 100, [20, 30, 40], 10), named('#a-b', 80, [5, 9, 9], secs)], '#a-b');
+  eq(at(14.9), 'One message to #a costs about as much airtime as one to #a-b.');
+  eq(at(15), 'One message to #a-b costs about one and a half times the airtime of one to #a.');
+  eq(at(19), 'One message to #a-b costs about one and a half times the airtime of one to #a.');
+  eq(at(20), 'One message to #a-b costs as much airtime as about two to #a.');
+  const dk = Object.assign({ kind: 'named', name: '#dk' }, topCost(900, 358 * S));
+  eq(sayCaps([dk, named('#dk-x', 300, [7, 9, 11], 200)], '#dk-x'), 'One message to #dk costs at least one and a half times the airtime of one to #dk-x.');
+  eq(sayCaps([dk, named('#dk-x', 300, [7, 9, 11], 100)], '#dk-x'), 'One message to #dk costs at least as much airtime as 3 to #dk-x.');
+});
+
+// N3: the upper quartile at the repeaters' cap is "or more" too, whatever
+// the median.
+test('N3: the upper quartile at the repeaters\' cap says "or more"', async () => {
+  const sc = Object.assign({ kind: 'named', name: '#dk' }, { messages: 900, repeaters: q(100, 200, 255), airtimeNs: q(1 * S, 2 * S, 3 * S) });
+  const d = answer(Object.assign({ scopes: [sc, named('#dk-x', 300, [7, 9, 11], 9)] }, CAPS));
+  eq((await render(d)).find('mc-card-line')[0].textContent, 'typically 200 repeaters (middle half 100–255 or more), from 900 messages');
+  // An older answer without caps: no "or more".
+  const old = answer({ scopes: [sc, named('#dk-x', 300, [7, 9, 11], 9)] });
+  eq((await render(old)).find('mc-card-line')[0].textContent, 'typically 200 repeaters (middle half 100–255), from 900 messages');
+});
+
+// The Fetch data card counts requests and answers, not messages.
+test('Fetch data: the card counts requests and answers', async () => {
+  const d = answer({ fetchFlood: cost(661, [30, 50, 70], 35) });
+  eq((await render(d, '#/tools/message-cost?send=fetch')).find('mc-card-line')[0].textContent, 'typically 50 repeaters (middle half 30–70), from 661 requests and answers');
+  const none = answer({ fetchFlood: Object.assign(cost(661, [0, 0, 0], 0), {}) });
+  eq((await render(none, '#/tools/message-cost?send=fetch')).find('mc-card-line')[0].textContent, 'our observers saw no repeater pass it on, from 661 requests and answers');
+  // A channel message card still says messages.
+  eq((await render(d)).find('mc-card-line')[0].textContent.endsWith('messages'), true);
 });
 
 (async () => {
