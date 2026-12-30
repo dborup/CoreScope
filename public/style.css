@@ -10234,7 +10234,7 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mc-tip { margin: 14px 0 0; padding: 10px 14px; border: 1px solid var(--border); border-left: 4px solid var(--success); border-radius: 8px; background: var(--card-bg); }
 .mc-tip p { margin: 0; }
 .mc-tip-main { font-weight: 700; }
-/* A scope name may be long: it wraps rather than widen the page (PR#1991 review F3). */
+/* A scope name may be long: it wraps rather than widen the page (the PR 1991 review, F3). */
 .mc-name { overflow-wrap: anywhere; }
 .mc-tip-advice { color: var(--text-muted); margin-top: 4px !important; }
 .mc-h3 { margin: 22px 0 8px; font-size: 16px; }
