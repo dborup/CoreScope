@@ -23,20 +23,22 @@
 --   GY889   sees tx 1..6  + tx 11,12                        (|O| = 8, shared = 6 -> 60.0% / 75.0%, the issue's own worked example)
 --   DUBLIN  sees tx 1..3                                    (|O| = 3, shared = 3 -> 30.0% / 100.0%)
 
+-- Each packet has its own raw_hex (0100 and the packet number): the server merges
+-- packets with the same content at start (#1935).
 INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type)
 VALUES
-  (-1220001, '0100', '122cmp0000000001', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220002, '0100', '122cmp0000000002', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220003, '0100', '122cmp0000000003', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220004, '0100', '122cmp0000000004', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220005, '0100', '122cmp0000000005', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220006, '0100', '122cmp0000000006', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220007, '0100', '122cmp0000000007', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220008, '0100', '122cmp0000000008', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220009, '0100', '122cmp0000000009', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220010, '0100', '122cmp0000000010', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220011, '0100', '122cmp0000000011', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
-  (-1220012, '0100', '122cmp0000000012', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1);
+  (-1220001, '01000001', '122cmp0000000001', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220002, '01000002', '122cmp0000000002', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220003, '01000003', '122cmp0000000003', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220004, '01000004', '122cmp0000000004', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220005, '01000005', '122cmp0000000005', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220006, '01000006', '122cmp0000000006', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220007, '01000007', '122cmp0000000007', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220008, '01000008', '122cmp0000000008', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220009, '01000009', '122cmp0000000009', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220010, '0100000a', '122cmp0000000010', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220011, '0100000b', '122cmp0000000011', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1),
+  (-1220012, '0100000c', '122cmp0000000012', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 1);
 
 INSERT INTO observations (transmission_id, observer_idx, direction, path_json, timestamp)
 VALUES
