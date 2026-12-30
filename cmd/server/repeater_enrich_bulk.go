@@ -107,7 +107,9 @@ func relayScopesForRead(info RepeaterRelayInfo, set *regions.ScopeSupport) Repea
 // total candidate-bucket entries): each tx's identity-safe keys and timestamp
 // are computed once (hop tokens memoized per request), then every key walks
 // only its own candidate buckets (see forEachRelayCandidate) with O(1)
-// generation-stamped dedupe. A unique raw prefix belongs to only one full key,
+// generation-stamped dedupe, then its own transmit reports (#1895), which
+// the walk over each candidate's observations already found. A unique raw
+// prefix belongs to only one full key,
 // avoiding collided-prefix fanout. Memory: O(unique tx + keys + distinct hop
 // tokens), bounded by store eviction.
 func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[string]RepeaterRelayInfo {
@@ -156,6 +158,10 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 	defer observers.release()
 	collect := &relayKeyCollector{resolve: resolve, confirmed: confirmed}
 	visitKey := collect.visit
+	// #1895: per key, the transmissions its own transmit reports credit to
+	// it (ownRelayReportKey), as indexes into txs. Only observers that
+	// report themselves have entries.
+	ownReports := make(map[string][]int32)
 	add := func(list []*StoreTx) {
 		for _, tx := range list {
 			if tx == nil {
@@ -178,6 +184,14 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 				forEachObservedRelayHop(tx, visitKey)
 			}
 			collect.keys = nil
+			for _, o := range tx.Observations {
+				if o == nil || !isTxDirection(o.Direction) {
+					continue
+				}
+				if key := ownRelayReportKey(tx, o, resolve.key); key != "" {
+					ownReports[key] = append(ownReports[key], int32(len(txs)-1))
+				}
+			}
 		}
 	}
 	for _, list := range s.byPathHop {
@@ -220,28 +234,36 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 	var refs []relayRef
 	perKey := make([]keyRefs, 0, len(keys))
 	gen := 0
-	for key := range keys {
+	var key string
+	credit := func(i int, fromPrefix bool) {
+		b := &txs[i]
+		if b.gen == gen {
+			return
+		}
+		b.gen = gen
+		for _, have := range b.keys {
+			if have == key {
+				refs = append(refs, relayRef{tx: i, fromPrefix: fromPrefix})
+				return
+			}
+		}
+	}
+	for key = range keys {
 		gen++
 		start := len(refs)
 		m := newRelayKeyMatcher(key, pm)
 		if m.possible() {
 			forEachRelayCandidate(s.byPathHop, s.byNode, m, func(tx *StoreTx, fromPrefix bool) {
-				i, ok := index[tx.ID]
-				if !ok {
-					return
-				}
-				b := &txs[i]
-				if b.gen == gen {
-					return
-				}
-				b.gen = gen
-				for _, have := range b.keys {
-					if have == key {
-						refs = append(refs, relayRef{tx: i, fromPrefix: fromPrefix})
-						return
-					}
+				if i, ok := index[tx.ID]; ok {
+					credit(i, fromPrefix)
 				}
 			})
+			// After the candidate buckets, like collectRelayEntriesLocked's
+			// forEachOwnRelayReport: a transmission found there keeps its
+			// bucket's scope provenance.
+			for _, i := range ownReports[key] {
+				credit(int(i), true)
+			}
 		}
 		perKey = append(perKey, keyRefs{key: key, start: start, end: len(refs)})
 	}

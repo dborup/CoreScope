@@ -41,8 +41,9 @@ type RepeaterRelayInfo struct {
 	// duty cycle (#697): LoRa time-on-air of every packet it relayed in the
 	// last 24 h, adverts included, as a percentage of 24 h and of its busiest
 	// rolling hour. A lower bound: only flood packets an observer heard with
-	// the repeater in the raw path count; its own adverts and direct-routed
-	// traffic do not.
+	// the repeater in the raw path count, the repeater's report of its own
+	// relayed transmission included (#1895); its own adverts and
+	// direct-routed traffic do not.
 	EstAirtimePct24h  float64 `json:"estAirtimePct24h"`
 	EstAirtimePeakPct float64 `json:"estAirtimePeakPct"`
 	// TransportedScopes is the deduplicated, sorted set of region scope
@@ -205,7 +206,9 @@ func newRelayEntry(tx *StoreTx, fromPrefix bool, toa *relayToA) relayEntry {
 
 // collectRelayEntriesLocked returns one relayEntry per transmission that is a
 // relay candidate for key (see forEachRelayCandidate) and whose raw observed
-// flood paths confirm key. Caller MUST hold s.mu at least for reading.
+// flood paths confirm key, and per transmission key's own report credits to
+// it (forEachOwnRelayReport, #1895). computeRepeaterRelaySnapshot credits
+// the same transmissions. Caller MUST hold s.mu at least for reading.
 //
 // Candidate membership is never proof: persisted/live resolution can include
 // heuristic guesses. Every candidate is verified against its raw observation
@@ -218,7 +221,7 @@ func (s *PacketStore) collectRelayEntriesLocked(key string, snapshots ...pathNod
 	}
 	seen := make(map[int]struct{})
 	toa := &relayToA{preset: s.resolveLoRaPreset()}
-	forEachRelayCandidate(s.byPathHop, s.byNode, m, func(tx *StoreTx, fromPrefix bool) {
+	visit := func(tx *StoreTx, fromPrefix bool) {
 		if _, done := seen[tx.ID]; done {
 			return
 		}
@@ -228,8 +231,96 @@ func (s *PacketStore) collectRelayEntriesLocked(key string, snapshots ...pathNod
 			e.self = isSelfAdvert(e.origin, m.key)
 			entries = append(entries, e)
 		}
+	}
+	forEachRelayCandidate(s.byPathHop, s.byNode, m, visit)
+	// An own report is itself a flood path naming m.key, so it confirms the
+	// relay without txConfirmsRelay's walk over the other observations.
+	forEachOwnRelayReport(s.byObserver, s.byTxID, m, func(tx *StoreTx) {
+		if _, done := seen[tx.ID]; done {
+			return
+		}
+		seen[tx.ID] = struct{}{}
+		e := newRelayEntry(tx, true, toa)
+		e.self = isSelfAdvert(e.origin, m.key)
+		entries = append(entries, e)
 	})
 	return entries
+}
+
+// ownRelayReportKey returns the relay key obs credits as its observer's
+// report of its own transmission, or "" (#1895). A repeater that is also an
+// observer reports what it sends: its bridge gets the packet from
+// Dispatcher::logTx as it went on air (firmware src/Dispatcher.cpp,
+// examples/simple_repeater/MyMesh.cpp), and Mesh::routeRecvPacket appended
+// the repeater's own hash to a flood packet's path before it was queued
+// (src/Mesh.cpp). So a flood report with direction "tx" whose last hop names
+// the observer itself is that observer relaying. The ingestor leaves that
+// hop null in resolved_path (an observer is never the last hop of a
+// reception), and the report is rarely the display path, so neither
+// byPathHop nor byNode holds it.
+//
+// What the observer sent but did not relay credits nobody: a packet it
+// originates goes out with no hops (Mesh::sendFlood), a forwarded direct
+// packet has the sender's hash removed (Mesh::removeSelfFromPath) and is not
+// flood, and its own adverts stay out of the relay counts and airtime
+// downstream (relayEntry.self). keyOf maps a raw hop to its identity-safe
+// relay key ("" for none), so a prefix the observer shares with another
+// relay credits nobody. Both relay passes use this rule: the per-node pass
+// through forEachOwnRelayReport, the bulk pass while it walks each
+// candidate's observations. Caller holds s.mu.
+func ownRelayReportKey(tx *StoreTx, obs *StoreObs, keyOf func(token string) string) string {
+	if obs == nil || !isTxDirection(obs.Direction) || obs.ObserverID == "" {
+		return ""
+	}
+	last, hops, ok := pathLastHop(obs.PathJSON)
+	if !ok || hops == 0 {
+		return ""
+	}
+	key := keyOf(last)
+	// The route check last: it is the dearest.
+	if key == "" || !strings.EqualFold(obs.ObserverID, key) || !isFloodObservation(obs, tx) {
+		return ""
+	}
+	return key
+}
+
+// isTxDirection reports whether an observation's direction is "tx" in any
+// case: the observer sent the packet. It is cheap enough to filter every
+// observation of a relay pass with.
+func isTxDirection(dir string) bool {
+	return len(dir) == 2 && dir[0]|0x20 == 't' && dir[1]|0x20 == 'x'
+}
+
+// forEachOwnRelayReport visits the transmissions m.key's own reports credit
+// to m.key (ownRelayReportKey), possibly more than once. byObserver keys
+// are observer IDs as stored, whose case varies, so every observer ID is
+// compared once; then only that observer's observations are read. Such a
+// transmission is also in byPathHop (its display path is at least as long
+// as the report), which is where the bulk pass finds it. Caller holds s.mu.
+func forEachOwnRelayReport(byObserver map[string][]*StoreObs, byTxID map[int]*StoreTx, m relayKeyMatcher, visit func(tx *StoreTx)) {
+	if !m.possible() || len(m.key) != 64 {
+		return
+	}
+	keyOf := func(token string) string {
+		if m.matches(token) {
+			return m.key
+		}
+		return ""
+	}
+	for id, list := range byObserver {
+		if len(id) != len(m.key) || !strings.EqualFold(id, m.key) {
+			continue
+		}
+		for i := len(list) - 1; i >= 0; i-- {
+			o := list[i]
+			if o == nil || !isTxDirection(o.Direction) {
+				continue
+			}
+			if tx := byTxID[o.TransmissionID]; tx != nil && ownRelayReportKey(tx, o, keyOf) != "" {
+				visit(tx)
+			}
+		}
+	}
 }
 
 // forEachRelayCandidate visits key's candidate transmissions, possibly more
@@ -422,8 +513,9 @@ func airtimePct(d, of time.Duration) float64 {
 
 // GetRepeaterRelayInfo returns relay-activity information for a node by
 // scanning byPathHop for non-advert flood packets with identity-safe observed
-// hop evidence. Direct routes describe planned hops and are not relay evidence.
-// It computes the most recent appearance timestamp,
+// hop evidence, and the node's own transmit reports when it is also an
+// observer (ownRelayReportKey, #1895). Direct routes describe planned hops
+// and are not relay evidence. It computes the most recent appearance timestamp,
 // 1h/24h hop counts, and whether the latest appearance falls within
 // windowHours.
 //
