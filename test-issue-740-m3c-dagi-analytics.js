@@ -238,6 +238,7 @@ function pageEnv(opts) {
   ctx.registerPage = (name, obj) => { pages[name] = obj; };
   load('public/dagi-filter.js');
   load('public/advert-interval-analytics.js');
+  load('public/share-words.js');
   load('public/analytics.js');
   const page = pages.analytics;
 
