@@ -4113,9 +4113,9 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 .timeline-chart svg { display: block; }
 /* Relay Airtime Share dumbbell (analytics.js): label | 0–100 % track | values. */
-.dumbbell-row, .dumbbell-axis { display: grid; grid-template-columns: 80px 1fr 180px; gap: 10px; }
+.dumbbell-row, .dumbbell-axis { display: grid; grid-template-columns: 80px 1fr 250px; gap: 10px; }
 .dumbbell-axis-scale { display: flex; justify-content: space-between; }
-.dumbbell-values { text-align: right; }
+.dumbbell-values { text-align: right; overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   /* #1180 review F7 — a 180 px values column left the track ~20 px wide and
      the "0% 50% 100%" axis labels pushed the grid past the screen. On a

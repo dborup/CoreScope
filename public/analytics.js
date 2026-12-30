@@ -1054,18 +1054,23 @@
       html += `<div class="payload-bar-row">
         <div class="payload-bar-label"><span class="legend-dot" style="background:${colors[i]}"></span>${escapeHtml(t.name)}</div>
         <div class="hash-bar-track"><div class="hash-bar-fill" style="width:${w}%;background:${colors[i]}"></div></div>
-        <div class="payload-bar-value">${t.count} <span class="text-muted">(${pct}%)</span></div>
+        <div class="payload-bar-value">${t.count} <span class="text-muted">(${window.ShareWords.packets(pct + '%')})</span></div>
       </div>`;
     });
-    return html + '</div>';
+    html += '</div>';
+    // #1968: the bars count packets; say so, and point at the airtime view.
+    html += '<p class="text-muted payload-mix-note" style="font-size:12px;margin-top:8px">' + esc(window.ShareWords.MIX_NOTE) +
+      (window.AnalyticsAirtime ? ' <a href="#/analytics?tab=airtime">' + esc(window.ShareWords.AIRTIME_LINK_TEXT) + '</a>' : '') + '</p>';
+    return html;
   }
 
   // === Relay Airtime Share — dumbbell chart (#1359) ===
-  // Two dots per payload_type row: gray = count %, colored = airtime %.
+  // Two dots per payload_type row: gray = share of packets, colored = share of airtime.
   // Connector line between them = the divergence. Shared 0–100% axis.
   // Sorted desc by airtime (server-side) so count dots visibly scatter
   // out of rank order — that visible disorder IS the headline.
   function renderRelayAirtimeDumbbell(data) {
+    var W = window.ShareWords;
     var rows = (data && Array.isArray(data.rows)) ? data.rows : [];
     if (!rows.length) {
       return '<div class="text-muted" style="padding:20px">No relay-airtime data in this window.</div>';
@@ -1128,20 +1133,20 @@
       var tip =
         name + '\n' +
         (isMixed ? 'Same payload observed on both flood and zero-hop routes; counted once.\n' : '') +
-        'Count: ' + cnt.toLocaleString() + ' (' + cpct.toFixed(2) + '%)\n' +
-        'Airtime: ' + apct.toFixed(2) + '% (score ' + scoreStr + ' · airtime × repeaters)\n' +
+        'Packets: ' + cnt.toLocaleString() + ' (' + W.packets(cpct.toFixed(2) + '%') + ')\n' +
+        'Airtime: ' + W.airtime(apct.toFixed(2) + '%') + ' (score ' + scoreStr + ' · airtime × repeaters)\n' +
         'Score = LoRa Time-on-Air × distinct repeaters. Within-mesh only.';
       html += '<div class="dumbbell-row" title="' + esc(tip) + '"' + identityAttrs + ' style="align-items:center;font-size:12px">' +
         '<div class="dumbbell-label" style="font-weight:600;color:var(--text)">' + esc(name) + '</div>' +
         '<div class="dumbbell-track" style="position:relative;height:18px;background:var(--bg-elev,rgba(127,127,127,0.12));border-radius:9px">' +
           '<div class="dumbbell-connector" style="position:absolute;top:50%;left:' + loPct.toFixed(3) + '%;width:' + (hiPct - loPct).toFixed(3) + '%;height:2px;background:var(--text-muted,#888);transform:translateY(-50%);opacity:0.5"></div>' +
-          '<div class="dumbbell-dot dumbbell-dot-count" style="position:absolute;top:50%;left:' + cpct.toFixed(3) + '%;width:10px;height:10px;border-radius:50%;background:var(--text-muted,#888);transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="count share"></div>' +
-          '<div class="dumbbell-dot dumbbell-dot-airtime" style="position:absolute;top:50%;left:' + apct.toFixed(3) + '%;width:12px;height:12px;border-radius:50%;background:' + color + ';transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="airtime share"></div>' +
+          '<div class="dumbbell-dot dumbbell-dot-count" style="position:absolute;top:50%;left:' + cpct.toFixed(3) + '%;width:10px;height:10px;border-radius:50%;background:var(--text-muted,#888);transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.OF_PACKETS)+'"></div>' +
+          '<div class="dumbbell-dot dumbbell-dot-airtime" style="position:absolute;top:50%;left:' + apct.toFixed(3) + '%;width:12px;height:12px;border-radius:50%;background:' + color + ';transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.OF_AIRTIME)+'"></div>' +
         '</div>' +
         '<div class="dumbbell-values" style="color:var(--text-muted);font-variant-numeric:tabular-nums">' +
-          '<span style="color:var(--text-muted)">cnt ' + cpct.toFixed(1) + '%</span>' +
+          '<span style="color:var(--text-muted)">' + esc(W.packets(cpct.toFixed(1) + '%')) + '</span>' +
           ' &nbsp;·&nbsp; ' +
-          '<span style="display:inline-flex;align-items:center;gap:4px;color:var(--text);font-weight:600"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + '" aria-hidden="true"></span>air ' + apct.toFixed(1) + '%</span>' +
+          '<span style="display:inline-flex;align-items:center;gap:4px;color:var(--text);font-weight:600"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + '" aria-hidden="true"></span>' + esc(W.airtime(apct.toFixed(1) + '%')) + '</span>' +
         '</div>' +
       '</div>';
     });
@@ -1151,7 +1156,7 @@
       '<div class="dumbbell-axis-scale"><span>0%</span><span>50%</span><span>100%</span></div>' +
       '<div></div>' +
     '</div>';
-    html += '<div class="dumbbell-legend" style="display:flex;gap:14px;font-size:11px;color:var(--text-muted);padding:4px 0 0 84px"><span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--text-muted,#888);vertical-align:middle"></span> count %</span><span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent,#3b82f6);vertical-align:middle"></span> airtime %</span></div>';
+    html += '<div class="dumbbell-legend" style="display:flex;gap:14px;font-size:11px;color:var(--text-muted);padding:4px 0 0 84px"><span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--text-muted,#888);vertical-align:middle"></span> ' + W.OF_PACKETS + '</span><span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent,#3b82f6);vertical-align:middle"></span> ' + W.OF_AIRTIME + '</span></div>';
     html += '</div>';
     return html;
   }
@@ -4318,6 +4323,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderChannelTimeline = renderChannelTimeline;
     window._analyticsRfNFColumnChart = rfNFColumnChart;
     window._analyticsRenderRelayAirtimeDumbbell = renderRelayAirtimeDumbbell;
+    window._analyticsRenderPayloadPie = renderPayloadPie;
     window._analyticsRenderMultiByteCapability = renderMultiByteCapability;
     window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;
     window._analyticsRenderHashSizes = renderHashSizes;

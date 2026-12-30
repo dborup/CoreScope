@@ -201,6 +201,7 @@ function pageEnv(warmMs, latencyMs, opts) {
   load('public/heard-by.js');
   try { load('public/app.js'); } catch (e) { /* DOM-only tail */ }
   ctx.registerPage = (name, obj) => { pages[name] = obj; };   // app.js defines its own
+  load('public/share-words.js');
   load('public/analytics.js');
   return {
     clock, el, page: pages.analytics,
