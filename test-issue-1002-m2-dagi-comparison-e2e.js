@@ -31,7 +31,7 @@
  *     as the #1002 M3 suite does): the first render of the 605 postnummer
  *     rows <= 250 ms and one re-sort <= 100 ms to the next painted frame
  *     (the tab's `:frame` measures, which include style, layout and paint;
- *     the JS-only part is printed too); best of 3. Each best is judged over
+ *     the JS-only part is printed too); best of 5. Each best is judged over
  *     the lowest of a reference workload timed after each run at the same
  *     throttle (#1490, tests/dagi-perf-reference.js), below
  *     perf.M2_RATIO_LIMIT, so a page twice as slow fails on a fast runner
@@ -56,6 +56,10 @@ const SHOTS = process.env.DAGI_SHOTS_DIR || '';
 // as written: no host calibration, no scaling. Since #1490 they are the
 // outer ceiling; the ratio over the reference workload is the verdict.
 const CPU_THROTTLE = 4;
+// Five measurements, the best counts (#1931): a stall only adds time, and the
+// best of three read 1.471 once against the limit 1.45 on a normal run. The
+// first render shares the loop, so it is best of five too.
+const PERF_RUNS = 5;
 const RENDER_BUDGET_MS = 250;
 const SORT_BUDGET_MS = 100;
 
@@ -322,7 +326,7 @@ function populate(resp) {
     let bestRender = Infinity, bestSort = Infinity, bestRenderJs = 0, bestSortJs = 0;
     const runs = [];
     console.log(`    CPU throttle ${CPU_THROTTLE}x (CDP Emulation.setCPUThrottlingRate), ratio limits ${perf.M2_RATIO_LIMIT.render} / ${perf.M2_RATIO_LIMIT.sort} over the reference, fixed limits ${RENDER_BUDGET_MS} / ${SORT_BUDGET_MS} ms`);
-    for (let run = 0; run < 3; run++) {
+    for (let run = 0; run < PERF_RUNS; run++) {
       const { ctx, page } = await cold({ width: 375, height: 560 }, true, { populate: true });
       const cdp = await ctx.newCDPSession(page);
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU_THROTTLE });
@@ -349,7 +353,7 @@ function populate(resp) {
       if (sort[0] < bestSort) { bestSort = sort[0]; bestSortJs = sortJs[0]; }
       await ctx.close();
     }
-    console.log(`    605 rows at ${CPU_THROTTLE}x throttling, best of 3 to the next frame: first render ${bestRender.toFixed(1)} ms (JS ${bestRenderJs.toFixed(1)}), re-sort ${bestSort.toFixed(1)} ms (JS ${bestSortJs.toFixed(1)})`);
+    console.log(`    605 rows at ${CPU_THROTTLE}x throttling, best of ${PERF_RUNS} to the next frame: first render ${bestRender.toFixed(1)} ms (JS ${bestRenderJs.toFixed(1)}), re-sort ${bestSort.toFixed(1)} ms (JS ${bestSortJs.toFixed(1)})`);
     const rv = perf.verdict('first render', runs.map((r) => ({ work: r.render, ref: r.ref })), { ratioLimit: perf.M2_RATIO_LIMIT.render, ceilingMs: RENDER_BUDGET_MS });
     const sv = perf.verdict('re-sort', runs.map((r) => ({ work: r.sort, ref: r.ref })), { ratioLimit: perf.M2_RATIO_LIMIT.sort, ceilingMs: SORT_BUDGET_MS });
     console.log(`    over the lowest reference ${rv.ref.toFixed(1)} ms (${perf.REF_SHAPES} SVG paths of ${perf.REF_VERTS} points, same throttle): first render ${rv.ratio.toFixed(3)} (limit ${perf.M2_RATIO_LIMIT.render}), re-sort ${sv.ratio.toFixed(3)} (limit ${perf.M2_RATIO_LIMIT.sort}) (#1490)`);

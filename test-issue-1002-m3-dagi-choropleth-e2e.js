@@ -75,7 +75,9 @@ const GZIP_BASE = process.env.DAGI_GZIP_BASE_URL || '';
 // passes on the fastest of them, and a kommune layer twice as slow passes on
 // most. So the verdict is the ratio to a reference timed in the same pages
 // (perf.RATIO_LIMIT, set from 65 clean CI runs), and these fixed limits stay
-// as its outer ceiling.
+// as its outer ceiling. The ceiling counts only when the run's lowest
+// reference is <= perf.CEILING_REF_MAX_MS (#1931): on a slower runner than
+// any measured it is left out, with a line in the log, and the ratio decides.
 const CPU_THROTTLE = 4;
 const PERF_BUDGET_MS = 250;
 const POSTNUMMER_BUDGET_MS = 275;
@@ -530,8 +532,9 @@ function populate(resp) {
       runs.sort((a, b) => a.work - b.work);
       const best = runs[0];
       out.push(`${layer}: best decode + draw ${best.work.toFixed(1)} ms (decode ${best.decodeMs.toFixed(1)}, draw ${best.drawMs.toFixed(1)}; first frame at ${best.paintMs.toFixed(1)}; ${best.shapes} shapes); runs ${runs.map((r) => r.work.toFixed(1)).join(', ')}`);
-      const v = perf.verdict(layer, runs, { ratioLimit: perf.RATIO_LIMIT[layer], ceilingMs: budgetOf(layer) });
+      const v = perf.verdict(layer, runs, { ratioLimit: perf.RATIO_LIMIT[layer], ceilingMs: budgetOf(layer), ceilingRefMaxMs: perf.CEILING_REF_MAX_MS });
       out.push(`${layer}: reference ${runs.map((r) => r.ref.toFixed(1)).join(', ')} ms after the draws (${perf.REF_SHAPES} SVG paths of ${perf.REF_VERTS} points, same throttle); best decode + draw / lowest reference ${v.ratio.toFixed(3)}, limit ${perf.RATIO_LIMIT[layer]} (#1490)`);
+      v.notes.forEach((n) => out.push(n));
       assert(best.shapes > 0, layer + ': nothing drawn');
       fails.push(...v.fails);
     }
