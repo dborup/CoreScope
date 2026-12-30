@@ -65,6 +65,13 @@ test('firstByteShare keys are exactly the 1-byte blocked set (one rule)', () => 
   assert.deepStrictEqual([...keys].sort(), [...b1].sort());
 });
 
+test('the own key counts: its first byte is held, as in the 1-byte rule', () => {
+  const me = rep('3C11', 56.0, 10.0);
+  const c = PP.classify([me, rep('FE01', 56.1, 10.0)], { position: HERE, hops: null, reachKm: 50, selfKey: me.public_key });
+  assert.strictEqual(PP.firstByteShare(c).get('3C'), 1);
+  assert.ok(PP.blocked(c, 1).has('3C'));
+});
+
 test('generate 2-byte: the first byte is free when one exists (never FE here)', () => {
   const c = classified([rep('FE01', 56.1, 10.0)]);
   const share = PP.firstByteShare(c);
