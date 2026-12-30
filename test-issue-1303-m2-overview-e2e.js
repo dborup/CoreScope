@@ -34,6 +34,8 @@
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1303-m2-overview-e2e.js
  */
 'use strict';
+const fs = require('fs');
+const path = require('path');
 const { chromium } = require('playwright');
 const { AxeBuilder } = require('@axe-core/playwright');
 const { RULES_DESKTOP, RULES_MOBILE } = require('./test-a11y-axe-1668.js');
@@ -332,13 +334,11 @@ async function main() {
       const { ctx, rec } = await newCtx(browser, { local, realSummary: real, recordAnswers: real,
         mutateAnswer: mutated ? (body, n) => { if (n === 2) body.nodes.find((e) => e.key === mutated).stats.totalPackets += 1; } : null });
       if (patchSource) {
-        await ctx.route((u) => /\/my-mesh-overview\.js$/.test(pathOf(u)), async (r) => {
-          const res = await r.fetch();
-          const src = await res.text();
-          const out = patchSource(src);
-          assert(out !== src, 'the patch changed my-mesh-overview.js (the cardOf line moved?)');
-          return r.fulfill({ response: res, body: out });
-        });
+        // From the source file: CI serves instrumented copies, where the line reads differently.
+        const src = fs.readFileSync(path.join(__dirname, 'public', 'my-mesh-overview.js'), 'utf8');
+        const out = patchSource(src);
+        assert(out !== src, 'the patch changed my-mesh-overview.js (the cardOf line moved?)');
+        await ctx.route((u) => /\/my-mesh-overview\.js$/.test(pathOf(u)), (r) => r.fulfill({ contentType: 'application/javascript', body: out }));
       }
       // A fixed client clock in both runs (review R1): a ticking "… ago" text
       // legitimately rebuilds its card, and that is not what this step tests.
