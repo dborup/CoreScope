@@ -27,6 +27,8 @@
  */
 'use strict';
 const assert = require('assert');
+// The firewall badge's Areas link in the open fold, by the badge's name.
+const FW_LINK = '.node-full-card [data-node-badges] .node-badges-item:has(.node-badge-name:text-is("Keeps far floods out")) a.node-badge-area';
 const path = require('path');
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub();
@@ -140,11 +142,8 @@ async function step(name, fn) {
         assert.ok(await noSideways(page), 'no sideways scroll with the sentences open');
         if (size.touch) await shot(page, 'firewall-node-page-open-' + size.name);
         if (size.touch) {
-          // The firewall badge's Areas link: the last one in the open fold.
-          const areaLinks = await page.$$(slot + ' a.node-badge-area');
-          assert.ok(areaLinks.length >= 2, 'an Areas link per badge');
-          await areaLinks[areaLinks.length - 1].evaluate((e) => e.setAttribute('data-e2e', 'fw-area'));
-          await tap(slot + ' a[data-e2e="fw-area"]', { minHeight: 24 });
+          // The firewall badge's Areas link, found by its badge's name.
+          await tap(FW_LINK, { minHeight: 24 });
         } else {
           await page.click(slot + ' a.node-badge[data-kind="firewall"]');
         }
@@ -152,6 +151,78 @@ async function step(name, fn) {
         const hash = await page.evaluate(() => location.hash);
         assert.ok(/tab=dagi-areas/.test(hash) && /kommune=0461/.test(hash), hash);
         assert.strictEqual(badgeReqs.length, 1, 'one badge request');
+        assert.deepStrictEqual(errors, []);
+      } finally { await ctx.close(); }
+    });
+
+    if (size.touch) await step(tag + ': #1954 a redraw of the page keeps the opened badge texts open, so the link can still be tapped', async () => {
+      const { ctx, page, errors, tap } = await newCtx(size);
+      const slot = '.node-full-card [data-node-badges]:not([hidden])';
+      const redraw = () => page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      const foldOpen = () => page.evaluate(() => { const f = document.querySelector('.node-full-card [data-node-badges] .node-badges-fold'); return !!f && f.open; });
+      try {
+        await page.goto(BASE + '/#/nodes/' + A, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(slot + ' .node-badge[data-kind="firewall"]', { timeout: 15000 });
+        await tap(slot + ' .node-badges-fold > summary', { minHeight: 24 });
+        await page.waitForFunction(() => document.querySelector('.node-full-card [data-node-badges] .node-badges-fold').open, null, { timeout: 5000 });
+        await redraw();
+        await page.waitForTimeout(300);
+        assert.ok(await foldOpen(), 'the fold is open after one redraw');
+        await redraw(); await redraw();
+        await page.waitForTimeout(300);
+        assert.ok(await foldOpen(), 'the fold is open after quick redraws');
+        await tap(FW_LINK, { minHeight: 24 });
+        await page.waitForFunction(() => location.hash.startsWith('#/analytics'), null, { timeout: 15000 });
+        assert.ok(/kommune=0461/.test(await page.evaluate(() => location.hash)));
+        assert.deepStrictEqual(errors, []);
+      } finally { await ctx.close(); }
+    });
+
+    if (size.touch) await step(tag + ': #1954 a redraw before the badges answer, a fold the reader closed, the next node, focus and scroll', async () => {
+      const { ctx, page, errors, tap } = await newCtx(size);
+      const slot = '.node-full-card [data-node-badges]:not([hidden])';
+      const redraw = () => page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      const foldState = () => page.evaluate(() => { const f = document.querySelector('.node-full-card [data-node-badges] .node-badges-fold'); return f ? (f.open ? 'open' : 'closed') : 'none'; });
+      try {
+        await page.goto(BASE + '/#/nodes/' + A, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(slot + ' .node-badge[data-kind="firewall"]', { timeout: 15000 });
+        await tap(slot + ' .node-badges-fold > summary', { minHeight: 24 });
+        await page.waitForFunction(() => document.querySelector('.node-full-card [data-node-badges] .node-badges-fold').open, null, { timeout: 5000 });
+        // Focus on the summary stays; the page is scrolled a little.
+        await page.evaluate(() => { document.querySelector('.node-full-card [data-node-badges] .node-badges-fold > summary').focus(); });
+        const scrolled = await page.evaluate(() => { const b = document.getElementById('nodeFullBody'); b.scrollTop = 40; return b.scrollTop; });
+        await redraw();
+        await page.waitForTimeout(300);
+        assert.strictEqual(await foldState(), 'open', 'open after a redraw');
+        assert.strictEqual(await page.evaluate(() => document.activeElement && document.activeElement.tagName), 'SUMMARY', 'focus stays on the summary');
+        assert.strictEqual(await page.evaluate(() => document.getElementById('nodeFullBody').scrollTop), scrolled, 'scroll position stays');
+        // A slow route: the answer is old and the next one is held back.
+        let release;
+        const gate = new Promise((r) => { release = r; });
+        const body = JSON.stringify(fixture(keys, true));
+        await page.route((u) => u.pathname === '/api/analytics/node-badges', async (route) => { await gate; route.fulfill({ status: 200, contentType: 'application/json', body }); });
+        await page.evaluate(() => window.NodeBadges.reset());
+        await redraw();
+        await page.waitForTimeout(200);
+        await redraw(); // a second redraw while the first still waits
+        await page.waitForTimeout(200);
+        release();
+        await page.waitForFunction(() => { const f = document.querySelector('.node-full-card [data-node-badges] .node-badges-fold'); return !!f && f.open; }, null, { timeout: 10000 });
+        assert.strictEqual(await foldState(), 'open', 'open after two redraws before the answer');
+        assert.strictEqual(await page.evaluate(() => document.getElementById('nodeFullBody').scrollTop), scrolled, 'scroll position stays after the slow answer');
+        // Closed by the reader: stays closed.
+        await tap(slot + ' .node-badges-fold > summary', { minHeight: 24 });
+        await page.waitForFunction(() => !document.querySelector('.node-full-card [data-node-badges] .node-badges-fold').open, null, { timeout: 5000 });
+        await redraw();
+        await page.waitForTimeout(300);
+        assert.strictEqual(await foldState(), 'closed', 'a fold the reader closed stays closed');
+        // Open again, then the next node starts closed.
+        await tap(slot + ' .node-badges-fold > summary', { minHeight: 24 });
+        await page.waitForFunction(() => document.querySelector('.node-full-card [data-node-badges] .node-badges-fold').open, null, { timeout: 5000 });
+        await page.evaluate((k) => { location.hash = '#/nodes/' + k; }, B);
+        await page.waitForFunction((k) => document.getElementById('nodeFullBody') && document.getElementById('nodeFullBody').getAttribute('data-node') === k, B, { timeout: 15000 });
+        await page.waitForSelector('.node-full-card [data-node-badges]:not([hidden]) .node-badges-fold', { timeout: 15000 });
+        assert.strictEqual(await foldState(), 'closed', 'the next node starts closed');
         assert.deepStrictEqual(errors, []);
       } finally { await ctx.close(); }
     });

@@ -287,7 +287,7 @@ test('the popup chips use CSS variables only', () => {
   const rules = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]*\.map-popup-tools[^{]*\{[^}]*\}/g) || [];
   assert.ok(rules.length >= 2, 'no .map-popup-tools rules');
   for (const r of rules) assert.ok(!/#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i.test(r.replace(/var\([^)]*\)/g, '')), 'hard-coded colour: ' + r.trim());
-  assert.ok(rules.some(r => /\.leaflet-container \.map-popup-tools \.node-action-chip[^{]*\{[^}]*color:\s*var\(--text-on-accent\)/.test(r)),
+  assert.ok(rules.some(r => /\.leaflet-container \.map-popup-tools \.node-action-chip[^{]*\{[^}]*color:\s*var\(--text\)/.test(r)),
     'Leaflet\'s popup link colour must not win over the chip text');
 });
 

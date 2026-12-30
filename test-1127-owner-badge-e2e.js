@@ -393,14 +393,18 @@ async function main() {
         await openNode(p, REP.ver);
         await p.page.waitForSelector(BADGE);
         const v = await p.page.$eval(BADGE, (el) => {
+          // #1981: the verified badge is outlined in the owner colour (--owner-verified-line), not filled.
           const probe = document.createElement('span');
-          probe.style.color = 'var(--owner-verified)';
+          probe.style.color = 'var(--owner-verified-line)';
           document.body.appendChild(probe);
           const tok = getComputedStyle(probe).color;
           probe.remove();
-          return { bg: getComputedStyle(el).backgroundColor, tok };
+          return { bg: getComputedStyle(el).backgroundColor, pillBg: getComputedStyle(el, '::before').backgroundColor,
+            border: getComputedStyle(el, '::before').borderTopColor, tok };
         });
-        assert.strictEqual(v.bg, v.tok, 'verified badge fill is not --owner-verified');
+        assert.strictEqual(v.bg, 'rgba(0, 0, 0, 0)', 'the verified badge is filled');
+        assert.strictEqual(v.pillBg, 'rgba(0, 0, 0, 0)', 'the verified pill is filled');
+        assert.strictEqual(v.border, v.tok, 'verified outline is not --owner-verified-line');
         await p.shot(`1127-desktop-${theme}-verified`, '.node-full-card');
         await p.tap(BADGE);
         await sectionInView(p);
@@ -413,7 +417,7 @@ async function main() {
           const tok = getComputedStyle(probe).color;
           probe.remove();
           const cs = getComputedStyle(el);
-          return { border: cs.borderTopColor, color: cs.color, bg: cs.backgroundColor, tok };
+          return { border: getComputedStyle(el, '::before').borderTopColor, color: cs.color, bg: cs.backgroundColor, tok };
         });
         assert.strictEqual(s.border, s.tok, 'self-reported outline is not --owner-self');
         assert.strictEqual(s.color, s.tok);
@@ -435,10 +439,14 @@ async function main() {
             const g = cv.getContext('2d', { willReadFrequently: true });
             const rgb = (col) => { g.clearRect(0, 0, 1, 1); g.fillStyle = '#000'; g.fillStyle = col; g.fillRect(0, 0, 1, 1); return Array.from(g.getImageData(0, 0, 1, 1).data.slice(0, 3)); };
             const lum = (c3) => { const l = c3.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]; };
-            const a = lum(rgb(cs.color)), b = lum(rgb(cs.backgroundColor));
-            return { ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), color: cs.color, bg: cs.backgroundColor };
+            // #1981: the badge is outlined, so its text sits on the card whatever
+            // the operator-set --owner-verified is.
+            const cardBg = getComputedStyle(document.querySelector('.node-full-card')).backgroundColor;
+            const a = lum(rgb(cs.color)), b = lum(rgb(cardBg));
+            return { ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), color: cs.color, bg: cardBg, fillBg: cs.backgroundColor };
           }, fill);
-          assert.ok(c.ratio >= 4.5, `Verified owner on ${fill}: ${c.ratio.toFixed(2)}:1 (${c.color} on ${c.bg})`);
+          assert.ok(c.ratio >= 4.5, `Verified owner with --owner-verified ${fill}: ${c.ratio.toFixed(2)}:1 (${c.color} on ${c.bg})`);
+          assert.strictEqual(c.fillBg, 'rgba(0, 0, 0, 0)', `the badge took the operator fill ${fill}`);
         }
         await p.page.evaluate(() => document.documentElement.style.removeProperty('--owner-verified'));
       });

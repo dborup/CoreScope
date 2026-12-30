@@ -212,7 +212,10 @@ test('F1: the #0f0f23 fallback is unconditional; the derived colour is only insi
   assert.strictEqual(d.chain[1], ':root');
   assert.ok(d.at > fallback[0].at, 'the derived declaration comes after the fallback');
   assert.ok(/^color\(from var\(--owner-verified\) xyz-d65\s/.test(d.value), 'derived from the badge colour in XYZ: ' + d.value);
-  assert.ok(/\.owner-badge-verified\s*\{[^}]*color:\s*var\(--owner-verified-text\)/.test(css), 'the badge uses it');
+  // #1981: the verified badge is an outlined pill, no longer filled, so its
+  // text is the page's text colour and --owner-verified-text is not used by it.
+  assert.ok(/\.owner-badge-verified\s*\{[^}]*color:\s*var\(--text\)/.test(css), 'the badge text is the page text colour');
+  assert.ok(!/\.owner-badge-verified\s*\{[^}]*background:\s*var\(--owner-verified\)/.test(css), 'the verified badge is not filled');
 });
 
 // F2 (review PR#1174): the switch from white to black text sits where both
