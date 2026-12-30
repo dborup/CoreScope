@@ -180,12 +180,13 @@
     var dear = r >= SAME ? wide : last, cheap = dear === wide ? last : wide;
     if (dear !== wide) r = 1 / r;
     // From 1.5 up to two times: "about two" would sit right beside "about
-    // as much" at 1.49, and a lower bound of 1 is no bound (N4).
+    // as much" at 1.49, and a lower bound of 1 is no bound (N4). An estimate
+    // is rounded to the nearer of the two, a lower bound down.
     var oneHalf = r < 2;
     if (dear === wide ? capA : capB) {
       return [{ text: 'One message to ' }, name(dear), { text: oneHalf ? ' costs at least one and a half times the airtime of one to ' : ' costs at least as much airtime as ' + count(Math.floor(r)) + ' to ' }, name(cheap), { text: '.' }];
     }
-    if (oneHalf) return [{ text: 'One message to ' }, name(dear), { text: ' costs about one and a half times the airtime of one to ' }, name(cheap), { text: '.' }];
+    if (r < 1.75) return [{ text: 'One message to ' }, name(dear), { text: ' costs about one and a half times the airtime of one to ' }, name(cheap), { text: '.' }];
     return [{ text: 'One message to ' }, name(dear), { text: ' costs as much airtime as ' + timesText(r) + ' to ' }, name(cheap), { text: '.' }];
   }
 
