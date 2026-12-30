@@ -130,7 +130,10 @@ function makeSandbox(apiImpl, elements) {
   return ctx;
 }
 
-const FAKE_MAP = { removeLayer() {}, hasLayer() { return false; }, remove() {} };
+// The whole world in view (#1886: renderTopRoutes picks among the links in
+// map.getBounds()).
+const FAKE_MAP = { removeLayer() {}, hasLayer() { return false; }, remove() {},
+  getBounds: () => ({ getSouth: () => -90, getWest: () => -180, getNorth: () => 90, getEast: () => 180 }) };
 
 console.log('\n=== nodePassesByteSizeFilter (pure predicate, behavioral) ===');
 {
