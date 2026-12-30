@@ -363,9 +363,7 @@
   // notes: the tab's warnings (#1977), first in the fold.
   function drawHow(body, m, ui, notes) {
     var h = ui.h;
-    var det = h('details', 'air-an-how');
-    det.appendChild(h('summary', null, 'How it is counted'));
-    (notes || []).forEach(function (n) { det.appendChild(h('p', null, n)); });
+    var det = ui.how(notes);
     det.appendChild(h('p', null, 'Each packet counts once, in one group, with the same airtime as in What uses the airtime below: its time on air times the repeaters identified in its paths. The groups add up to 100% of that total. For most packets the sender cannot be seen, so some figures are estimates and some cannot be told. The Region, Area and Danish area filters do not apply to this part.'));
     var ul = h('ul', 'air-an-members');
     [
@@ -391,7 +389,7 @@
   // draw fills body from a relay-airtime-share answer. opts: span (the
   // time span sentence), requestsLink (the Requests tab exists), windowValue
   // (the time window select's value, '' for All data, which the links
-  // keep), ui (the tab's DOM helpers: h, caption, th, headRow), howNotes
+  // keep), ui (the tab's DOM helpers: h, caption, th, headRow, how), howNotes
   // (the tab's warnings, #1977) and now (ms, for tests).
   // Returns false when the answer has no groups (switched off on the
   // server): nothing is drawn.
@@ -404,6 +402,8 @@
       span.textContent += ' The Region, Area and Danish area filters do not apply to this part.';
       body.appendChild(span);
       body.appendChild(h('p', 'air-an-empty', m.state === 'empty' ? 'No packets in this time window.' : 'No packet in this time window was seen passing a repeater, so there is no airtime to share out.'));
+      // The tab's warnings hold for Who and Where, which still show figures.
+      if (opts.howNotes) body.appendChild(ui.how(opts.howNotes));
       return true;
     }
     if (m.notes.counting) {
