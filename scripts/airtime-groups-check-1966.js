@@ -54,7 +54,7 @@ function timeOnAirNs(bytes, p) {
 const PRESET = { sf: 8, bwKHz: 62.5, cr: 5, preamble: 32 };
 
 function rows(db, sql) {
-  const out = execFileSync('sqlite3', ['-readonly', '-json', db, sql], { maxBuffer: 1 << 30 }).toString().trim();
+  const out = execFileSync('sqlite3', ['-cmd', '.timeout 5000', '-readonly', '-json', db, sql], { maxBuffer: 1 << 30 }).toString().trim();
   return out ? JSON.parse(out) : [];
 }
 
