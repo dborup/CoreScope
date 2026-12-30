@@ -1,0 +1,299 @@
+#!/usr/bin/env node
+'use strict';
+// airtime-groups-check-1966.js — an independent count of #1966's "Where the
+// airtime goes" straight from a database's rows, set beside the server's
+// answer.
+//
+//   node scripts/airtime-groups-check-1966.js --db <sqlite db> --base <http://127.0.0.1:PORT>
+//        [--window 7d] [--blacklist <pubkey,...>]
+//
+// It reads transmissions and observations with the sqlite3 CLI and counts in
+// JavaScript, sharing no code with the server: LoRa time on air (SF 8,
+// BW 62.5 kHz, CR 4/5, preamble 32, the server's default preset) times the
+// distinct repeaters in the observations' resolved_path, each content hash
+// once; every packet into one group by the plan's rules (#wardriving
+// messages a group of their own); pairs and nodes from the frame bytes;
+// covered hours as the UTC hours that hold a packet, from Date, not from
+// the server's string positions; averages over covered hours / 24; adverts
+// counted per node and UTC day whatever the rows' order; the day list as
+// the newest 31 days that hold packets. Then it asks the server for
+// /api/analytics/relay-airtime-share?window=… and compares the groups, the
+// pair and node counts, the covered hours, the day rows and the total.
+// Exit 0 when they agree, 1 otherwise.
+//
+// Rows with a negative id are left out, as the server's cold load leaves
+// them out (cmd/server/chunked_load.go starts its id cursor at -1; fixture
+// seeds use such ids to keep rows out of memory). The server must hold every
+// other row: no memory cap reached, no retention cut, no packets arriving.
+//
+// Covers the server's default config plus nodeBlacklist (--blacklist): no
+// hiddenNamePrefixes, no observer blacklist, no loraPreset. Run it against
+// a database whose packets are not near the window's start: the window
+// starts when each side reads the clock.
+//
+// countGroups(dbPath, opts) is exported for test-1966-airtime-groups-e2e.js.
+
+const { execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
+
+const KEYS = ['fetch_often', 'fetch', 'adverts_beyond', 'adverts', 'readable', 'wardriving', 'unknown', 'paths', 'other'];
+const MAX_DAYS = 31;
+const WINDOWS = { '1h': 1, '24h': 24, '3d': 72, '7d': 168, '30d': 720 };
+
+// LoRa time on air in nanoseconds, Semtech AN1200.13 with CRC on, explicit
+// header, low data rate optimisation from 16 ms symbols; truncated to whole
+// nanoseconds.
+function timeOnAirNs(bytes, p) {
+  const tSym = Math.pow(2, p.sf) / (p.bwKHz * 1000);
+  const de = tSym * 1000 >= 16 ? 1 : 0;
+  const num = 8 * bytes - 4 * p.sf + 28 + 16;
+  const den = 4 * (p.sf - 2 * de);
+  const payload = num <= 0 ? 8 : 8 + Math.ceil(num / den) * p.cr;
+  return Math.trunc((p.preamble + 4.25 + payload) * tSym * 1e9);
+}
+const PRESET = { sf: 8, bwKHz: 62.5, cr: 5, preamble: 32 };
+
+function rows(db, sql) {
+  const out = execFileSync('sqlite3', ['-cmd', '.timeout 5000', '-readonly', '-json', db, sql], { maxBuffer: 1 << 30 }).toString().trim();
+  return out ? JSON.parse(out) : [];
+}
+
+function byteAt(hex, i) { return /^[0-9a-f]{2}$/i.test(hex.substr(2 * i, 2)) ? parseInt(hex.substr(2 * i, 2), 16) : null; }
+// Offset of the payload: header, transport codes on routes 0 and 3, path.
+function payloadStart(hex) {
+  const h = byteAt(hex, 0);
+  if (h === null) return null;
+  let off = (h & 3) === 0 || (h & 3) === 3 ? 5 : 1;
+  const pb = byteAt(hex, off);
+  if (pb === null) return null;
+  const size = (pb >> 6) + 1, n = pb & 63;
+  if (size === 4 || size * n > 64) return null;
+  off += 1 + size * n;
+  return 2 * off <= hex.length ? off : null;
+}
+
+function placeholder(name) { return /^ch\d+$/.test(name); }
+function nameMatches(name, hash) {
+  const h = Number(hash);
+  if (!Number.isInteger(h)) return false;
+  const n = name.startsWith('#') ? name : '#' + name;
+  const h1 = crypto.createHash('sha256').update(n).digest();
+  return crypto.createHash('sha256').update(h1.subarray(0, 16)).digest()[0] === h;
+}
+function legacyHash(v) {
+  if (typeof v === 'string' && /^\d+$/.test(v) && Number(v) <= 255) return String(Number(v));
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 255) return String(v);
+  return '';
+}
+// The group of a GRP_TXT by its decoded row.
+function grpGroup(decoded) {
+  let d;
+  try { d = JSON.parse(decoded || ''); } catch (_) { return 'unknown'; }
+  if (!d || typeof d !== 'object') return 'unknown';
+  const channel = typeof d.channel === 'string' ? d.channel : '';
+  const status = typeof d.decryptionStatus === 'string' ? d.decryptionStatus : '';
+  let hash = typeof d.channelHashHex === 'string' && /^[0-9a-f]{2}$/i.test(d.channelHashHex) ? String(parseInt(d.channelHashHex, 16)) : legacyHash(d.channelHash);
+  if (!hash) hash = legacyHash(d.channel_hash);
+  let readable = false;
+  if (channel && status === 'decrypted') readable = true;
+  else if (channel && status === '' && d.type === 'CHAN' && (d.text || d.sender) && !placeholder(channel) && nameMatches(channel, hash || '?')) readable = true;
+  if (!readable) return 'unknown';
+  return channel === '#wardriving' ? 'wardriving' : 'readable';
+}
+
+function countGroups(db, opts) {
+  opts = opts || {};
+  const now = opts.now || Date.now();
+  const hours = WINDOWS[opts.window || ''];
+  const since = hours ? now - hours * 3600e3 : null;
+  const perDayAsks = opts.askOftenPerDay || 48, perDayAdverts = opts.advertsPerDay || 2;
+  const hidden = (opts.blacklist || []).map(k => k.toLowerCase());
+  const hiddenBytes = new Set(hidden.map(k => parseInt(k.slice(0, 2), 16)));
+  const hiddenNodes = new Set(hidden.filter(k => k.length >= 16).map(k => k.slice(0, 16)));
+  const txs = rows(db, 'SELECT id, raw_hex, hash, first_seen, route_type, payload_type, decoded_json, ' +
+    "(SELECT COUNT(*) FROM pragma_table_info('transmissions') WHERE name = 'route_mask') AS has_mask FROM transmissions " +
+    'WHERE payload_type IS NOT NULL AND id > -1 ORDER BY first_seen, id');
+  const masks = txs.length && txs[0].has_mask ? new Map(rows(db, 'SELECT id, route_mask FROM transmissions').map(r => [r.id, r.route_mask])) : new Map();
+  const relays = new Map();
+  for (const o of rows(db, 'SELECT transmission_id AS id, resolved_path AS rp FROM observations WHERE resolved_path IS NOT NULL')) {
+    let list;
+    try { list = JSON.parse(o.rp); } catch (_) { continue; }
+    if (!Array.isArray(list)) continue;
+    const set = relays.get(o.id) || new Set();
+    list.forEach(k => { if (typeof k === 'string' && k) set.add(k.toLowerCase()); });
+    relays.set(o.id, set);
+  }
+  const allTimes = rows(db, 'SELECT MIN(first_seen) AS t FROM transmissions WHERE id > -1')[0];
+  const oldest = allTimes && allTimes.t ? Date.parse(allTimes.t) : null;
+
+  const zero = () => Object.fromEntries(KEYS.map(k => [k, 0]));
+  const totals = zero();
+  const days = new Map(); // UTC date → scores by group
+  const hoursSeen = new Set(); // UTC hours that hold a packet
+  const pairReqs = new Map(), pairScore = new Map(), pairDayScore = new Map();
+  const nodes = new Map(); // node → beyond on some day
+  const nodeDay = new Map(); // node|date → adverts
+  const seen = new Set();
+  let first = null, last = null, totalScore = 0, totalCount = 0;
+  const put = (g, day, score) => {
+    totals[g] += score;
+    if (day) days.get(day)[g] += score;
+  };
+  for (const tx of txs) {
+    const t = Date.parse(tx.first_seen);
+    if (since !== null && !(t >= since)) continue;
+    if (tx.hash) { if (seen.has(tx.hash)) continue; seen.add(tx.hash); }
+    if (first === null || t < first) first = t;
+    if (last === null || t > last) last = t;
+    totalCount++;
+    const hex = tx.raw_hex || '';
+    const score = timeOnAirNs(Math.floor(hex.length / 2), PRESET) * ((relays.get(tx.id) || new Set()).size);
+    totalScore += score;
+    const iso = Number.isFinite(t) ? new Date(t).toISOString() : '';
+    const day = iso.slice(0, 10);
+    if (day) {
+      hoursSeen.add(iso.slice(0, 13));
+      if (!days.has(day)) days.set(day, zero());
+    }
+    const pt = tx.payload_type;
+    let g = 'other';
+    if (pt === 0 || pt === 1 || pt === 7) {
+      const off = payloadStart(hex);
+      const b0 = off === null ? null : byteAt(hex, off), b1 = off === null ? null : byteAt(hex, off + 1);
+      if (b0 === null || b1 === null) { put('fetch', day, score); continue; }
+      const pair = pt === 1 ? b0 * 256 + b1 : b1 * 256 + b0; // asker, asked
+      pairReqs.set(pair, (pairReqs.get(pair) || 0) + (pt === 0 ? 1 : 0));
+      pairScore.set(pair, (pairScore.get(pair) || 0) + score);
+      if (day) pairDayScore.set(pair + '|' + day, (pairDayScore.get(pair + '|' + day) || 0) + score);
+      continue;
+    }
+    if (pt === 4) {
+      const mask = masks.get(tx.id);
+      let route;
+      if (mask != null && (mask & 15)) route = (mask & 3) && (mask & 12) ? 'mixed' : (mask & 3) ? 'flood' : 'zero';
+      else route = tx.route_type === 0 || tx.route_type === 1 ? 'flood' : tx.route_type === 2 || tx.route_type === 3 ? 'zero' : 'legacy';
+      if (route === 'flood' || route === 'mixed') {
+        g = 'adverts';
+        const off = payloadStart(hex);
+        const node = off === null ? null : hex.substr(2 * off, 16).toLowerCase();
+        if (node && /^[0-9a-f]{16}$/.test(node) && !hiddenNodes.has(node)) {
+          const k = node + '|' + day;
+          const n = (nodeDay.get(k) || 0) + 1;
+          nodeDay.set(k, n);
+          const over = n > perDayAdverts;
+          nodes.set(node, nodes.get(node) || over);
+          if (over) g = 'adverts_beyond';
+        }
+      }
+    } else if (pt === 5) g = grpGroup(tx.decoded_json);
+    else if (pt === 2 || pt === 6) g = 'unknown';
+    else if (pt === 8) g = 'paths';
+    put(g, day, score);
+  }
+  const coveredHours = hoursSeen.size;
+  const short = coveredHours < 24;
+  const shortWindow = hours !== undefined && hours < 24;
+  let pairs = 0, often = 0;
+  const oftenPair = new Set();
+  for (const [pair, score] of pairScore.entries()) {
+    const touches = hiddenBytes.has(pair >> 8) || hiddenBytes.has(pair & 255);
+    // reqs a day over the covered days: reqs / (coveredHours / 24)
+    const isOften = !touches && !short && (pairReqs.get(pair) || 0) * 24 >= perDayAsks * coveredHours;
+    if (!touches) { pairs++; if (isOften) { often++; oftenPair.add(pair); } }
+    totals[isOften ? 'fetch_often' : 'fetch'] += score;
+  }
+  for (const [k, score] of pairDayScore.entries()) {
+    const [pair, day] = k.split('|');
+    days.get(day)[oftenPair.has(Number(pair)) ? 'fetch_often' : 'fetch'] += score;
+  }
+  let nodesBeyond = 0;
+  for (const over of nodes.values()) if (over) nodesBeyond++;
+  if (short) { totals.adverts += totals.adverts_beyond; totals.adverts_beyond = 0; nodesBeyond = 0; }
+
+  // The time counted: from the window's start, or the first packet when
+  // the server holds nothing that old, to the window's end (now).
+  let dayList = [], daysLeftOut = 0, shortSpan = false;
+  let start = first;
+  if (first !== null && since !== null && oldest !== null && oldest <= since) start = since;
+  const end = first === null ? null : Math.max(now, last);
+  // Short: waiting adds hours when the time counted is under a day.
+  if (short && first !== null) shortSpan = end - start < 86400e3;
+  // The day list: the newest 31 days that hold packets; partial when the
+  // day is not wholly inside the time counted.
+  if (!short && first !== null) {
+    const dates = [...days.keys()].sort();
+    daysLeftOut = Math.max(0, dates.length - MAX_DAYS);
+    dayList = dates.slice(daysLeftOut).map(date => {
+      const d0 = Date.parse(date + 'T00:00:00Z');
+      const scores = days.get(date);
+      return { date, partial: d0 < start || d0 + 86400e3 > end, scores, total: KEYS.reduce((a, k) => a + scores[k], 0) };
+    });
+  }
+  return { totals, totalScore, totalCount, coveredHours, shortWindow, shortSpan, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut };
+}
+
+// The differences between a count and the server's answer; [] when they agree.
+function compare(mine, answer) {
+  const g = answer && answer.groups;
+  if (!g) return ['the answer has no groups'];
+  const out = [];
+  const theirs = Object.fromEntries(g.keys.map((k, i) => [k, g.totals[i]]));
+  for (const k of KEYS) if (theirs[k] !== mine.totals[k]) out.push(`${k}: server ${theirs[k]}, count ${mine.totals[k]}`);
+  if (answer.total_score !== mine.totalScore) out.push(`total_score: server ${answer.total_score}, count ${mine.totalScore}`);
+  if (answer.total_count !== mine.totalCount) out.push(`total_count: server ${answer.total_count}, count ${mine.totalCount}`);
+  for (const [k, v] of fields(g)) {
+    if (v !== mine[k]) out.push(`${k}: server ${v}, count ${mine[k]}`);
+  }
+  const days = g.days || [];
+  if (days.length !== mine.days.length) out.push(`days: server ${days.length}, count ${mine.days.length}`);
+  days.forEach((d, i) => {
+    const m = mine.days[i];
+    if (!m) return;
+    if (d.date !== m.date) { out.push(`day ${i}: server ${d.date}, count ${m.date}`); return; }
+    if (d.partial !== m.partial) out.push(`${d.date} partial: server ${d.partial}, count ${m.partial}`);
+    if (d.total !== m.total) out.push(`${d.date} total: server ${d.total}, count ${m.total}`);
+    g.keys.forEach((k, j) => { if (d.scores[j] !== m.scores[k]) out.push(`${d.date} ${k}: server ${d.scores[j]}, count ${m.scores[k]}`); });
+  });
+  return out;
+}
+
+// The answer's single figures beside the count's names.
+function fields(g) {
+  return [['pairs', g.fetch.pairs], ['oftenPairs', g.fetch.oftenPairs], ['nodes', g.adverts.nodes], ['nodesBeyond', g.adverts.nodesBeyond],
+    ['coveredHours', g.coveredHours], ['shortWindow', g.shortWindow], ['shortSpan', g.shortSpan], ['daysLeftOut', g.daysLeftOut]];
+}
+
+function table(mine, answer) {
+  const g = answer.groups;
+  const theirs = Object.fromEntries(g.keys.map((k, i) => [k, g.totals[i]]));
+  const lines = ['| Group | Endpoint (ns) | Own count (ns) | Same |', '|---|---:|---:|---|'];
+  for (const k of KEYS) lines.push(`| ${k} | ${theirs[k]} | ${mine.totals[k]} | ${theirs[k] === mine.totals[k] ? 'yes' : 'NO'} |`);
+  lines.push(`| total_score | ${answer.total_score} | ${mine.totalScore} | ${answer.total_score === mine.totalScore ? 'yes' : 'NO'} |`);
+  for (const [k, v] of fields(g)) {
+    lines.push(`| ${k} | ${v} | ${mine[k]} | ${v === mine[k] ? 'yes' : 'NO'} |`);
+  }
+  const days = g.days || [];
+  const same = days.length === mine.days.length && days.every((d, i) => mine.days[i] && d.date === mine.days[i].date && d.partial === mine.days[i].partial &&
+    d.total === mine.days[i].total && g.keys.every((k, j) => d.scores[j] === mine.days[i].scores[k]));
+  lines.push(`| day rows | ${days.length} | ${mine.days.length} | ${same ? 'yes' : 'NO'} |`);
+  return lines.join('\n');
+}
+
+async function main(argv) {
+  const arg = (name) => { const i = argv.indexOf('--' + name); return i >= 0 ? argv[i + 1] : ''; };
+  const db = arg('db'), base = arg('base'), window = arg('window');
+  if (!db || !base) { console.error('Usage: node scripts/airtime-groups-check-1966.js --db <db> --base <url> [--window 7d] [--blacklist k1,k2]'); return 2; }
+  const res = await fetch(base.replace(/\/$/, '') + '/api/analytics/relay-airtime-share' + (window ? '?window=' + encodeURIComponent(window) : ''));
+  if (!res.ok) { console.error('HTTP ' + res.status); return 1; }
+  const answer = await res.json();
+  const mine = countGroups(db, { window, blacklist: arg('blacklist') ? arg('blacklist').split(',') : [] });
+  console.log(table(mine, answer));
+  const diff = compare(mine, answer);
+  if (diff.length) { console.error('\nDifferent:\n  ' + diff.join('\n  ')); return 1; }
+  console.log('\nThe same.');
+  return 0;
+}
+
+if (require.main === module) main(process.argv.slice(2)).then(code => process.exit(code), e => { console.error(e); process.exit(1); });
+
+module.exports = { countGroups, compare, table, timeOnAirNs, KEYS };
