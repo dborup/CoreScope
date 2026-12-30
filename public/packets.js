@@ -1915,6 +1915,28 @@
       if (liveHeld) { holdLiveFrames(liveHeld, msgs, LIVE_HOLD_MAX); return; }
       applyLiveBatch(msgs);
     }, undefined, noteLiveArrival);
+    // Event delegation for data-action buttons (pause, Refresh, BYOP). #1946:
+    // on before the loads, as the buttons are drawn with the list and the
+    // observers can come much later. Paused while the first loads are out,
+    // what is heard is held (#1913) and goes to the pause once they are in.
+    // destroy() takes it off, and a later init's bind replaces it, so a stale
+    // init leaves none behind (#881 F2).
+    bindDocumentHandler('action', 'click', function (e) {
+      var btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      if (btn.dataset.action === 'pkt-refresh') loadPackets();
+      else if (btn.dataset.action === 'pkt-byop') showBYOP();
+      else if (btn.dataset.action === 'pkt-pause') {
+        packetsPaused = !packetsPaused;
+        // #1920: replayed through the live path, where a waiting packet that
+        // a list loaded since its arrival already counts is not merged again.
+        const waiting = packetsPaused ? [] : pauseBuffer;
+        if (!packetsPaused) pauseBuffer = [];
+        syncPauseButton();
+        const handler = wsHandler;
+        waiting.forEach(msg => { if (handler) handler(msg); });
+      }
+    });
     // #1692 — parallelize loadObservers + loadPackets. Both hit independent
     // API endpoints (/api/observers, /api/packets) and have no data
     // dependency between the two fetches; only the post-fetch renderLeft()
@@ -1963,23 +1985,6 @@
     }
 
     if (gen !== initGeneration) return; // the directPacketHash lookup awaited
-    // Event delegation for data-action buttons
-    bindDocumentHandler('action', 'click', function (e) {
-      var btn = e.target.closest('[data-action]');
-      if (!btn) return;
-      if (btn.dataset.action === 'pkt-refresh') loadPackets();
-      else if (btn.dataset.action === 'pkt-byop') showBYOP();
-      else if (btn.dataset.action === 'pkt-pause') {
-        packetsPaused = !packetsPaused;
-        // #1920: replayed through the live path, where a waiting packet that
-        // a list loaded since its arrival already counts is not merged again.
-        const waiting = packetsPaused ? [] : pauseBuffer;
-        if (!packetsPaused) pauseBuffer = [];
-        syncPauseButton();
-        const handler = wsHandler;
-        waiting.forEach(msg => { if (handler) handler(msg); });
-      }
-    });
 
     // If linked directly to a packet by ID, load its detail and filter list
     if (directPacketId) {

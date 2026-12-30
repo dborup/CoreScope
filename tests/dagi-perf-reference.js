@@ -39,6 +39,15 @@ const RATIO_LIMIT = { kommune: 2.7, postnummer: 4.5 };
  * 0.935 to 1.121. Below twice the local reading too (render 1.80). */
 const M2_RATIO_LIMIT = { render: 3.4, sort: 1.45 };
 
+/* The M3 choropleth's fixed limits (250 / 275 ms) count only when the lowest
+ * reference of the same run is at most this many ms (#1931). A fixed limit in
+ * ms depends on the runner's speed, the ratio does not. 22 CI passes on
+ * 30 December 2026 had references up to about 66 ms; a run at 94 ms (a runner
+ * some 40 % slower than any of them) failed the fixed limit with a normal
+ * ratio. Above this the fixed limit is left out and the verdict says so; the
+ * ratio limit always counts. */
+const CEILING_REF_MAX_MS = 70;
+
 /** Runs in the page (serialised): ms for the reference workload. */
 function referenceWork(shapes, verts) {
   const t0 = performance.now();
@@ -92,19 +101,28 @@ function layerRatio(runs) {
 
 /** The verdict on one measured quantity: the ratio of layerRatio(runs), and
  *  a failure when the ratio passes ratioLimit (null: logged, not judged) or
- *  the best work passes ceilingMs, the fixed limit. A measure that is not a
- *  positive number fails too: NaN is above no limit. */
-function verdict(label, runs, { ratioLimit, ceilingMs }) {
+ *  the best work passes ceilingMs, the fixed limit. With ceilingRefMaxMs set
+ *  (#1931) the fixed limit counts only when the lowest reference is at most
+ *  that; above it the limit is left out and a note says so. The ratio limit
+ *  is never left out. A measure that is not a positive finite number fails
+ *  too, and never leaves a limit out: NaN is above no limit. */
+function verdict(label, runs, { ratioLimit, ceilingMs, ceilingRefMaxMs }) {
   const r = layerRatio(runs);
   const fails = [];
-  if (!(r.work > 0 && r.ref > 0 && Number.isFinite(r.ratio))) {
+  const notes = [];
+  const usable = r.work > 0 && r.ref > 0 && Number.isFinite(r.work) && Number.isFinite(r.ref) && Number.isFinite(r.ratio);
+  if (!usable) {
     fails.push(`${label}: no usable measure (work ${r.work}, reference ${r.ref})`);
   }
   if (ratioLimit != null && r.ratio > ratioLimit) {
     fails.push(`${label}: best ${r.work.toFixed(1)} ms / lowest reference ${r.ref.toFixed(1)} ms = ${r.ratio.toFixed(3)} > ${ratioLimit} (ratio limit)`);
   }
-  if (r.work > ceilingMs) fails.push(`${label}: ${r.work.toFixed(1)} ms > ${ceilingMs} ms (fixed limit)`);
-  return { ...r, fails };
+  if (usable && ceilingRefMaxMs != null && r.ref > ceilingRefMaxMs) {
+    notes.push(`${label}: fixed limit ${ceilingMs} ms left out, lowest reference ${r.ref.toFixed(1)} ms > ${ceilingRefMaxMs} ms (a slower runner than the fixed limit was set on); best ${r.work.toFixed(1)} ms, the ratio limit still counts`);
+  } else if (r.work > ceilingMs) {
+    fails.push(`${label}: ${r.work.toFixed(1)} ms > ${ceilingMs} ms (fixed limit)`);
+  }
+  return { ...r, fails, notes };
 }
 
-module.exports = { REF_SHAPES, REF_VERTS, RATIO_LIMIT, M2_RATIO_LIMIT, referenceWork, layerRatio, verdict };
+module.exports = { REF_SHAPES, REF_VERTS, RATIO_LIMIT, M2_RATIO_LIMIT, CEILING_REF_MAX_MS, referenceWork, layerRatio, verdict };

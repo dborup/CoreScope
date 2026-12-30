@@ -121,6 +121,15 @@ test('the side pane: the badges slot right under the name, before the role chips
   assert.strictEqual(count(h, BADGES), 1);
 });
 
+test('the side pane: the badges and the status are their own row; the role row holds only the buttons (#1981)', () => {
+  const h = w._nodesRenderPaneTop(node(), '#22c55e', '');
+  assertOrder(h, [NAME, BADGES, CHIPS, 'class="node-detail-role"', 'node-replacement-slot']);
+  const role = h.slice(h.indexOf('class="node-detail-role"'), h.indexOf('class="node-detail-actions"'));
+  assert.ok(!/class="badge/.test(role), 'a badge is in the button row: ' + role);
+  assert.strictEqual(count(role, 'node-action-chip'), 3, role);
+  assert.ok(!/style="margin-left/.test(role), 'the row spaces its chips with gap, not inline margins');
+});
+
 test('the slide-over: the badges slot first, before the replaced slot and the details', () => {
   const h = w._nodesRenderSlideOverBody(node());
   assertOrder(h, [BADGES, 'node-replacement-slot', '<dl']);

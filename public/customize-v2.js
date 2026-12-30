@@ -104,6 +104,9 @@
     // #1221 review r2 — the Map's dashed outline of the area a Position
     // link only shows (apart from the selected area's outline).
     geoShowColor: '--geo-show-color',
+    // #1886 — the Map's Important Links, Colour by How often.
+    impLinkOften: '--imp-link-often', impLinkSometimes: '--imp-link-sometimes',
+    impLinkRarely: '--imp-link-rarely', impLinkEdge: '--imp-link-edge',
     // #1017 M7 — the Analytics Hardware groups and Power cut classes
     // (public/analytics-stations.js).
     hwEsp: '--hw-esp', hwNrf: '--hw-nrf', hwOther: '--hw-other', hwUnknown: '--hw-unknown',
@@ -114,6 +117,10 @@
     // bands and the map's long links (public/analytics-propagation.js).
     propLifted: '--prop-lifted', propEdge: '--prop-edge', propEdgeSuspect: '--prop-edge-suspect',
     propEdgePersistent: '--prop-edge-persistent', propEdgeSelected: '--prop-edge-selected',
+    // #1966 — Analytics Airtime, Where the airtime goes: the groups of the
+    // graph per day (public/analytics-airtime-groups.js).
+    airFetch: '--air-fetch', airAdverts: '--air-adverts', airReadable: '--air-readable',
+    airUnknown: '--air-unknown', airRest: '--air-rest',
     // #882 M2 — the Live "Color by scope" palette: 12 slots, then no scope,
     // unknown scope and the overflow colour (public/live-scope-color.js).
     scope1: '--scope-1', scope2: '--scope-2', scope3: '--scope-3', scope4: '--scope-4',
@@ -193,8 +200,12 @@
     'powerBatteryOnly', 'powerDaylightOnly', 'powerGoesDown', 'powerUnknown'];
   // #1111 M2b — likewise outside preset detection: no preset defines them.
   var PROP_COLOR_KEYS = ['propLifted', 'propEdge', 'propEdgeSuspect', 'propEdgePersistent', 'propEdgeSelected'];
+  // #1966 — likewise outside preset detection: no preset defines them.
+  var AIRTIME_COLOR_KEYS = ['airFetch', 'airAdverts', 'airReadable', 'airUnknown', 'airRest'];
   // #1221 review r2 — likewise outside preset detection: no preset defines it.
   var MAP_AREA_COLOR_KEYS = ['geoShowColor'];
+  // #1886 — likewise outside preset detection: no preset defines them.
+  var IMP_LINK_COLOR_KEYS = ['impLinkOften', 'impLinkSometimes', 'impLinkRarely', 'impLinkEdge'];
   // Likewise outside preset detection: no preset defines
   // them. Their Theme-tab group shows only while the server collects
   // telemetry (/api/config/client gatewayTelemetry).
@@ -228,7 +239,9 @@
       FOLLOW_COLOR_KEYS.indexOf(k) === -1 && SEASONAL_COLOR_KEYS.indexOf(k) === -1 &&
       DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1 &&
       STATION_AN_COLOR_KEYS.indexOf(k) === -1 && PROP_COLOR_KEYS.indexOf(k) === -1 &&
-      MAP_AREA_COLOR_KEYS.indexOf(k) === -1 && TELEMETRY_COLOR_KEYS.indexOf(k) === -1;
+      AIRTIME_COLOR_KEYS.indexOf(k) === -1 &&
+      MAP_AREA_COLOR_KEYS.indexOf(k) === -1 && IMP_LINK_COLOR_KEYS.indexOf(k) === -1 &&
+      TELEMETRY_COLOR_KEYS.indexOf(k) === -1;
   });
 
   // ── Brand logo swap helper (PR #1137) ──
@@ -603,7 +616,10 @@
     powerDaylightOnly: 'Daylight Only', powerGoesDown: 'Goes Down', powerUnknown: 'Power Unknown',
     propLifted: 'Lifted Hours', propEdge: 'Long Link', propEdgeSuspect: 'Suspect Link',
     propEdgePersistent: 'Persistent Link', propEdgeSelected: 'Selected Link',
+    airFetch: 'Fetching', airAdverts: 'Adverts That Spread', airReadable: 'Readable Channels',
+    airUnknown: 'Cannot Be Told', airRest: 'Paths and the Rest',
     geoShowColor: 'Shown Area',
+    impLinkOften: 'Often Heard', impLinkSometimes: 'Sometimes', impLinkRarely: 'Rarely', impLinkEdge: 'Line Edge',
     scope1: 'Scope 1', scope2: 'Scope 2', scope3: 'Scope 3', scope4: 'Scope 4', scope5: 'Scope 5', scope6: 'Scope 6',
     scope7: 'Scope 7', scope8: 'Scope 8', scope9: 'Scope 9', scope10: 'Scope 10', scope11: 'Scope 11', scope12: 'Scope 12',
     scopeNone: 'No Scope', scopeUnknown: 'Unknown Scope', scopeOther: 'Other Scopes',
@@ -644,7 +660,7 @@
     terrainBuilding: 'Path profile: the surface inside a building footprint, where buildings are told from trees',
     terrainVegetation: 'Path profile: the raised surface with no building footprint — trees or other',
     ownerBadge: 'Path profile and node page: the badge on an antenna height the node\u2019s owner set',
-    ownerVerified: 'Node page, Nodes list and map: the filled badge of an owner the node\u2019s own advert proved',
+    ownerVerified: 'Node page, Nodes list and map: the outline and icon of the badge of an owner the node\u2019s own advert proved',
     ownerSelf: 'Node page, Nodes list and map: the outlined badge of an owner who signed in to the node as admin',
     mastSite: 'Map: every Mastedatabasen antenna site (mast, tower or rooftop)',
     mastInterference: 'Map: the ring around sites with a 700/800/900 MHz transmitter',
@@ -696,7 +712,16 @@
     propEdgeSuspect: 'Analytics, Propagation map: a suspect link (dotted) and its badge',
     propEdgePersistent: 'Analytics, Propagation map: a persistent link (dashed) and its badge',
     propEdgeSelected: 'Analytics, Propagation map: the selected link and its row',
+    airFetch: 'Analytics, Airtime: fetching data and logging in in the graph per day (solid: pairs that ask often; hatched: the rest)',
+    airAdverts: 'Analytics, Airtime: adverts that spread in the graph per day (solid: beyond the number a day; hatched: the rest)',
+    airReadable: 'Analytics, Airtime: messages in readable channels in the graph per day',
+    airUnknown: 'Analytics, Airtime: what cannot be told (private messages, unreadable channels) in the graph per day',
+    airRest: 'Analytics, Airtime: paths and everything else in the graph per day',
     geoShowColor: 'Map: the dashed outline of the area an observer\u2019s Position link shows (not a selected area)',
+    impLinkOften: 'Map, Important Links coloured by How often: an often heard link (solid) and its legend line',
+    impLinkSometimes: 'Map, Important Links coloured by How often: a sometimes heard link (dashed) and its legend line',
+    impLinkRarely: 'Map, Important Links coloured by How often: a rarely heard link (dotted) and its legend line',
+    impLinkEdge: 'Map, Important Links coloured by How often: the edge under every line, so it stands out on any base map',
     scope1: 'Live, Color by scope: one of 12 colours a scope name is given (lines, feed stripe, legend)',
     scope2: 'Live, Color by scope: palette slot 2', scope3: 'Live, Color by scope: palette slot 3',
     scope4: 'Live, Color by scope: palette slot 4', scope5: 'Live, Color by scope: palette slot 5',
@@ -3301,10 +3326,20 @@
       var pck = PROP_COLOR_KEYS[pci];
       propRows += _renderColorRow(pck, section, current[pck] || _cssVarValue(pck), serverCurrent[pck]);
     }
+    var airtimeRows = '';
+    for (var ati = 0; ati < AIRTIME_COLOR_KEYS.length; ati++) {
+      var atk = AIRTIME_COLOR_KEYS[ati];
+      airtimeRows += _renderColorRow(atk, section, current[atk] || _cssVarValue(atk), serverCurrent[atk]);
+    }
     var mapAreaRows = '';
     for (var mai = 0; mai < MAP_AREA_COLOR_KEYS.length; mai++) {
       var mak = MAP_AREA_COLOR_KEYS[mai];
       mapAreaRows += _renderColorRow(mak, section, current[mak] || _cssVarValue(mak), serverCurrent[mak]);
+    }
+    var impLinkRows = '';
+    for (var ili = 0; ili < IMP_LINK_COLOR_KEYS.length; ili++) {
+      var ilk = IMP_LINK_COLOR_KEYS[ili];
+      impLinkRows += _renderColorRow(ilk, section, current[ilk] || _cssVarValue(ilk), serverCurrent[ilk]);
     }
     var choroRows = '';
     for (var dci = 0; dci < DAGI_CHORO_COLOR_KEYS.length; dci++) {
@@ -3335,8 +3370,10 @@
       '<details class="cust-seasonal-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live seasonal: Santa and snow (' + SEASONAL_COLOR_KEYS.length + ' options)</summary>' + seasonalRows + '</details>' +
       '<details class="cust-dagi-choro-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Areas (DAGI) map (' + DAGI_CHORO_COLOR_KEYS.length + ' options)</summary>' + choroRows + '</details>' +
       '<details class="cust-map-area-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Map shown area (' + MAP_AREA_COLOR_KEYS.length + ' option)</summary>' + mapAreaRows + '</details>' +
+      '<details class="cust-imp-link-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Map important links: how often (' + IMP_LINK_COLOR_KEYS.length + ' options)</summary>' + impLinkRows + '</details>' +
       '<details class="cust-station-an-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics hardware and power cut (' + STATION_AN_COLOR_KEYS.length + ' options)</summary>' + stationAnRows + '</details>' +
       '<details class="cust-prop-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics propagation (' + PROP_COLOR_KEYS.length + ' options)</summary>' + propRows + '</details>' +
+      '<details class="cust-airtime-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics airtime (' + AIRTIME_COLOR_KEYS.length + ' options)</summary>' + airtimeRows + '</details>' +
       '<details class="cust-scope-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live scope colours (' + SCOPE_COLOR_KEYS.length + ' options)</summary>' + scopeRows + '</details>' +
       // Filled by _renderPanel (_fillTelemetryColors).
       '<div data-cv2-telemetry-colors-mount></div>' +
@@ -6509,7 +6546,10 @@
     DAGI_CHORO_COLOR_KEYS: DAGI_CHORO_COLOR_KEYS,
     STATION_AN_COLOR_KEYS: STATION_AN_COLOR_KEYS,
     PROP_COLOR_KEYS: PROP_COLOR_KEYS,
+    AIRTIME_COLOR_KEYS: AIRTIME_COLOR_KEYS,
     MAP_AREA_COLOR_KEYS: MAP_AREA_COLOR_KEYS,
+    // #1886 — exposed for tests; see test-issue-1886-link-colours.js.
+    IMP_LINK_COLOR_KEYS: IMP_LINK_COLOR_KEYS,
     // Exposed for tests; see test-node-telemetry-theme.js.
     TELEMETRY_COLOR_KEYS: TELEMETRY_COLOR_KEYS,
     buildTelemetryColors: _buildTelemetryColors,

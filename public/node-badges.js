@@ -41,6 +41,9 @@
  * rule, whyEl, kindIcon, state, rules and retry; #1844 also icon (a
  * sprite glyph, for its area line's remove button).
  *
+ * #1948: status, pendingNote and pending say which kinds the server has not
+ * counted yet (from the answer's timestamps), so no page calls it "nobody".
+ *
  * The pure functions (index, label, sentence, href, compact, period) are
  * exported for test-node-badges.js, which runs this file in
  * vm.createContext.
@@ -61,6 +64,11 @@
   var LINE_MAX = 2;
   var KEEP_MS = 10 * 60 * 1000;
   var RETRY_MS = 60 * 1000;
+  // #1948: an answer that is still missing a count is asked again after a
+  // minute (not ten); after LONG_MS of waiting the line stops promising
+  // minutes (the Firewall pass retries only hourly when it fails).
+  var PENDING_KEEP_MS = 60 * 1000;
+  var LONG_MS = 10 * 60 * 1000;
 
   function num(n) {
     var v = Number(n) || 0;
@@ -83,6 +91,53 @@
       }
     });
     return out;
+  }
+
+  /* ── what the server has not counted yet (#1948) ─────────────────── */
+
+  /** Which kinds the answer says are not counted yet, from its own
+   *  timestamps and rules (no field of its own): links needs
+   *  trafficBuiltAt, depends linksBuiltAt, hub areasAt, busiest areasAt
+   *  and trafficBuiltAt, firewall firewallAt and only when the answer's
+   *  rules carry the firewall pass (off: never pending). starting: no
+   *  traffic count yet and not one badge in the answer, the first count
+   *  after a restart. Anything else gives no pending kind. */
+  function countStatus(resp) {
+    var none = { kinds: [], starting: false };
+    if (!resp || typeof resp !== 'object' || Array.isArray(resp)) return none;
+    var traffic = !!resp.trafficBuiltAt, links = !!resp.linksBuiltAt, areas = !!resp.areasAt;
+    var missing = {
+      links: !traffic, depends: !links, hub: !areas, busiest: !areas || !traffic,
+      firewall: !!(resp.rules && resp.rules.firewall) && !resp.firewallAt
+    };
+    var kinds = KINDS.filter(function (k) { return missing[k]; });
+    var nodes = Array.isArray(resp.nodes) ? resp.nodes : [];
+    var any = nodes.some(function (e) { return e && Array.isArray(e.badges) && e.badges.length; });
+    return { kinds: kinds, starting: !traffic && !any && kinds.length > 0 };
+  }
+
+  function joinNames(kinds) {
+    var n = kinds.map(function (k) { return NAMES[k]; });
+    return n.length < 2 ? n.join('') : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1];
+  }
+
+  /** The one line for a status (pure; '' when nothing is pending).
+   *  waitedMs: how long this page has seen it pending; from LONG_MS on
+   *  it promises no time. mode: 'empty' (no badge of the other kinds is
+   *  held), 'kind' (a filter on the pending kind(s)), else the badges
+   *  that are ready are shown. */
+  function pendingNote(st, waitedMs, mode) {
+    var kinds = st && Array.isArray(st.kinds) ? st.kinds : [];
+    if (!kinds.length) return '';
+    var long = Number(waitedMs) >= LONG_MS;
+    if (st.starting) {
+      return long ? 'The server is still counting. This is taking longer than usual; the badges appear here when it is done.'
+        : 'The server has just started and is still counting. The badges come back in a few minutes.';
+    }
+    var tail = mode === 'empty' ? 'No repeater holds a badge of the other kinds right now.'
+      : mode === 'kind' ? (kinds.length === 1 ? 'Its badges appear here when it is done.' : 'Their badges appear here when it is done.')
+        : 'The badges that are ready are shown.';
+    return joinNames(kinds) + (kinds.length === 1 ? ' is' : ' are') + ' still being counted. ' + (long ? 'This is taking longer than usual. ' : '') + tail;
   }
 
   /** The badge's short label. */
@@ -362,6 +417,7 @@
   var pending = null;
   var loaded = null;   // Map of the last good answer
   var loadedRules = null;
+  var loadedStatus = null;
   var loadedAt = 0;
   var failedAt = -Infinity;
   // #1834: how the last load ended: idle (not asked), ok, off (the client
@@ -370,7 +426,9 @@
   var EMPTY = new Map();
 
   function off() { return root.MC_NODE_BADGES === false; }
-  function fresh() { return !!loaded && clock() - loadedAt < KEEP_MS; }
+  function fresh() {
+    return !!loaded && clock() - loadedAt < (loadedStatus && loadedStatus.kinds.length ? PENDING_KEEP_MS : KEEP_MS);
+  }
 
   /** The badges Map. A good answer is kept KEEP_MS; after that, and after
    *  a failure (at most once per RETRY_MS), the next call asks again. A
@@ -388,6 +446,7 @@
       }).then(function (resp) {
         loaded = index(resp);
         loadedRules = resp && resp.rules && typeof resp.rules === 'object' ? resp.rules : null;
+        loadedStatus = countStatus(resp);
         loadedAt = clock();
         status = 'ok';
         return loaded;
@@ -410,6 +469,8 @@
   function state() { return status; }
   /** The rules of the last good answer; null before one. */
   function rules() { return loadedRules; }
+  /** #1948: status() of the last good answer; null before one. */
+  function pendingStatus() { return loadedStatus; }
 
   /** The badges of pubkey from a fresh answer, synchronously; null when
    *  there is none (not asked yet, older than KEEP_MS, failed). */
@@ -448,13 +509,13 @@
   }
 
   /** Tests: forget the answer; set the clock. */
-  function reset() { pending = null; loaded = null; loadedRules = null; loadedAt = 0; failedAt = -Infinity; status = 'idle'; }
+  function reset() { pending = null; loaded = null; loadedRules = null; loadedStatus = null; loadedAt = 0; failedAt = -Infinity; status = 'idle'; }
   function setClock(fn) { clock = fn; }
 
   root.NodeBadges = {
     API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS, KINDS: KINDS, NAMES: NAMES,
     index: index, label: label, sentence: sentence, short: short, href: href, noUnscoped: noUnscoped, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
-    listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, icon: icon, load: load, retry: retry, state: state, rules: rules,
+    listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, icon: icon, load: load, retry: retry, state: state, rules: rules, pending: pendingStatus, status: countStatus, pendingNote: pendingNote, PENDING_KEEP_MS: PENDING_KEEP_MS, LONG_MS: LONG_MS,
     peek: peek, fill: fill, reset: reset, setClock: setClock
   };
 })(typeof window !== 'undefined' ? window : this);
