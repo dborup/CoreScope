@@ -9000,7 +9000,7 @@ body.embed .warmup-pills { display: none !important; }
    and its note stack in the cell. Rows past the tenth carry [hidden]. */
 .analytics-dagi-airtime { margin-top: 16px; }
 .analytics-dagi-airtime-title { margin: 0 0 6px; font-size: 14px; color: var(--text); }
-.analytics-dagi-airtime-lead, .analytics-dagi-airtime-note { margin: 0 0 6px; font-size: 12px; }
+.analytics-dagi-airtime-lead, .analytics-dagi-airtime-note, .analytics-dagi-airtime-partial { margin: 0 0 6px; font-size: 12px; }
 .analytics-dagi-airtime-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .analytics-dagi-airtime-table th { text-align: left; font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); padding: 4px 8px 4px 0; border-bottom: 1px solid var(--border); }
 .analytics-dagi-airtime-table td { vertical-align: top; padding: 0 8px 0 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }

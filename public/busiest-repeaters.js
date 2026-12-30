@@ -21,6 +21,12 @@
 
   var AIRTIME_TITLE = 'Seen airtime: LoRa time-on-air of the relayed packets the observers saw. A lower bound: on staging data the real airtime was about 1.5 to 2 times higher for well-observed repeaters and up to 50 times for others. Flagged when even the seen part is at or above the 10% duty-cycle limit.';
 
+  // #1916: a seen airtime (est_airtime_pct_24h, the DAGI card's
+  // seenAirtimePct) is a share of a full 24 h. While the server holds fewer
+  // hours (after a restart) it is too low; it is not scaled up, as part of a
+  // day is not the day's share. The one sentence for wherever that is shown.
+  var PARTIAL_AIRTIME_TEXT = 'Seen airtime is a share of a full 24 h, so it is too low until the server holds 24 h.';
+
   // observerIds: a Set of lower-case observer ids, which are node public keys.
   function rows(nodes, observerIds, sortKey, includeObservers) {
     var order = ORDER[sortKey] || ORDER['24h'];
@@ -65,5 +71,5 @@
       .map(function (o) { return String((o && o.id) || '').toLowerCase(); }).filter(Boolean));
   }
 
-  root.BusiestRepeaters = { ORDER: ORDER, AIRTIME_TITLE: AIRTIME_TITLE, rows: rows, airtime: airtime, observerIds: observerIds };
+  root.BusiestRepeaters = { ORDER: ORDER, AIRTIME_TITLE: AIRTIME_TITLE, PARTIAL_AIRTIME_TEXT: PARTIAL_AIRTIME_TEXT, rows: rows, airtime: airtime, observerIds: observerIds };
 })(typeof window !== 'undefined' ? window : this);

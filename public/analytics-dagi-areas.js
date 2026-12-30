@@ -380,8 +380,11 @@
     return cards;
   }
 
-  /** The national notes under the card. */
-  function notices(resp) {
+  /** The national notes under the card. airtime: the drawn overview has the
+   *  seen relay airtime list (#1916). The overview and the comparison table
+   *  both write these notes, and only the overview's answer has the list, so
+   *  the caller passes what is known; left out, resp's own relayAirtime. */
+  function notices(resp, airtime) {
     var out = [];
     var t = (resp && resp.totals) || {};
     if (t.unpositioned > 0) {
@@ -391,7 +394,9 @@
       out.push(plural(t.outsideDenmark, 'node is', 'nodes are') + ' outside Denmark (abroad or at sea) and in no area.');
     }
     if (resp && resp.partialWindow) {
-      out.push('The server holds ' + fmtDec(resp.coveredHours, 1) + ' h of traffic, not 24 h: the packet numbers and per-hour rates cover those hours.');
+      // #1916: and the airtime list, a share of a full 24 h, is too low.
+      out.push('The server holds ' + fmtDec(resp.coveredHours, 1) + ' h of traffic, not 24 h: the packet numbers and per-hour rates cover those hours' +
+        ((airtime === undefined ? !!resp.relayAirtime : airtime === true) ? ', and the seen relay airtime list is too low until 24 h are loaded.' : '.'));
     }
     return out;
   }
@@ -530,8 +535,9 @@
    *  server). state ({expanded}) is the area's: "Show all" sets it, and a
    *  redraw of the same area draws it open again; state.toggle is the
    *  button. Every row is drawn once; the toggle hides or shows those past
-   *  AIRTIME_TOP (no rebuild, no request). */
-  function buildRelayAirtime(doc, block, state) {
+   *  AIRTIME_TOP (no rebuild, no request). partial: the server holds less
+   *  than 24 h, so the figures are too low (#1916, said, not scaled). */
+  function buildRelayAirtime(doc, block, state, partial) {
     if (!block || !Array.isArray(block.repeaters)) return null;
     state = state || { expanded: false };
     var sec = make(doc, 'section', 'analytics-dagi-airtime');
@@ -545,6 +551,8 @@
     sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-lead',
       'The share of the last ' + hours + ' h each repeater spent relaying packets an observer heard, from ' + min + '% up.'));
     sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-note', AIRTIME_NOTE));
+    var B = window.BusiestRepeaters;
+    if (partial && B) sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-partial', B.PARTIAL_AIRTIME_TEXT));
     var list = block.repeaters;
     if (!list.length) {
       sec.appendChild(make(doc, 'p', 'text-muted analytics-dagi-airtime-empty', 'No repeater here was seen using ' + min + '% or more of the last ' + hours + ' h relaying.'));
@@ -824,7 +832,7 @@
     panel.setAttribute('aria-live', 'polite');
     var rankings = make(doc, 'div', 'analytics-dagi-rankings');
     rankings.appendChild(buildBusiest(doc, resp.busiestRepeaters, resp.busiestPending === true));
-    var airtime = buildRelayAirtime(doc, resp.relayAirtime, parts && parts.airtime);
+    var airtime = buildRelayAirtime(doc, resp.relayAirtime, parts && parts.airtime, resp.partialWindow === true);
     if (airtime) rankings.appendChild(airtime);
     panel.appendChild(rankings);
     card.appendChild(panel);
@@ -1706,9 +1714,13 @@
       view.body.appendChild(node);
       hold(before);
     }
-    function setNotices(resp) {
+    /** One state for both writers (#1916): the overview sets view.hasAirtime
+     *  (reset when a load starts, so an old answer is not carried to a new
+     *  area or window); the table's answer uses it, never its own. */
+    function setNotices(resp, fromOverview) {
+      if (fromOverview) view.hasAirtime = !!resp.relayAirtime;
       view.notices.textContent = '';
-      notices(resp).forEach(function (t) { view.notices.appendChild(make(doc, 'p', 'text-muted', t)); });
+      notices(resp, view.hasAirtime === true).forEach(function (t) { view.notices.appendChild(make(doc, 'p', 'text-muted', t)); });
     }
     function credit() {
       if (view.credit) return;
@@ -1789,6 +1801,7 @@
       show(make(doc, 'p', 'text-muted', OFF));
     }
     if (!dagi) { off(); return Promise.resolve(); }
+    view.hasAirtime = false;
     show(make(doc, 'span', '', 'Loading…'));
     return dagi.enabled().then(function (on) {
       if (!current()) return null;
@@ -1859,7 +1872,7 @@
             view.hold = false; // the overview is in: the table stays where it is now
             view.card = card;
             view.drawn = true;
-            setNotices(resp);
+            setNotices(resp, true);
             if (view.reveal) {
               view.reveal = false;
               (deps.reveal || revealNode)(card);
