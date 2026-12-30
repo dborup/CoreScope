@@ -814,6 +814,20 @@
     });
   }
 
+  // Puts every .analytics-table of el that is not yet the direct child of an
+  // .analytics-table-scroll box into one. Idempotent.
+  function wrapAnalyticsTables(el) {
+    el.querySelectorAll('.analytics-table').forEach(tbl => {
+      const parent = tbl.parentElement;
+      if (parent && !parent.classList.contains('analytics-table-scroll')) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'analytics-table-scroll';
+        parent.insertBefore(wrapper, tbl);
+        wrapper.appendChild(tbl);
+      }
+    });
+  }
+
   // What Analytics › Airtime (#1805) needs from this page: the same cached
   // calls as Overview and Busiest Repeaters, and the window's own words.
   function _airtimeDeps() {
@@ -878,21 +892,19 @@
       // #1645 M2 — public/analytics-automatic-senders.js, one cached /analytics/automatic-senders, none while off.
       case 'automatic-senders': if (window.AnalyticsAutomaticSenders) await AnalyticsAutomaticSenders.render(el, api, function () { return _currentTab === 'automatic-senders'; }); break;
     }
+    // #206 — Wrap analytics tables in scroll containers on mobile. #1989:
+    // in the task that drew them, not a frame later: for that frame a phone
+    // showed a 409 px table without its box and the page was wider than the
+    // screen (a fixed sheet opened then was too wide, and the page could
+    // jump sideways). A table that a click or a timer draws again later
+    // carries the box in its own markup (#1872,
+    // test-issue-1872-analytics-scroll-box.js).
+    wrapAnalyticsTables(el);
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
+      // Whatever a tab drew between its render and this frame is boxed too.
+      wrapAnalyticsTables(el);
       assignAnalyticsTableIds(el, tab);
-      // #206 — Wrap analytics tables in scroll containers on mobile.
-      // #1872: this runs only after a tab render; a table that a click or a
-      // timer draws again later carries the box in its own markup
-      // (test-issue-1872-analytics-scroll-box.js).
-      el.querySelectorAll('.analytics-table').forEach(tbl => {
-        if (!tbl.parentElement.classList.contains('analytics-table-scroll')) {
-          const wrapper = document.createElement('div');
-          wrapper.className = 'analytics-table-scroll';
-          tbl.parentElement.insertBefore(wrapper, tbl);
-          wrapper.appendChild(tbl);
-        }
-      });
     });
     // Deep-link scroll to section within tab
     const sectionId = new URLSearchParams((location.hash.split('?')[1] || '')).get('section');
