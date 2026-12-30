@@ -59,10 +59,12 @@
  *        page where the reader put it (review PR#1348 N1 of the delta
  *        review);
  *     8c. #1914: the card's refresh after Save comes late (/station held
- *        behind a gate the step opens): a reader who scrolled the page away
- *        from "Saved." meanwhile stays where they are; one who did not is
- *        shown the line, clear of the top bar and bottom nav (review
- *        PR#1095 F7 on a slow line);
+ *        behind a gate the step opens once the change log is drawn and
+ *        the browser has kept its place, #1967): a reader who scrolled the
+ *        page away from "Saved." meanwhile stays where they are; one who
+ *        did not is shown the line, clear of the top bar and bottom nav
+ *        (review PR#1095 F7 on a slow line); a red round lists the scroll events
+ *        since Save, with the box's scrollTop and scrollHeight (#1967);
  *     9. ⋯ → Remove details → Yes sends {clearDetails:true} only;
  *    10. an owner of a node with nothing given: the empty card with Edit;
  *        height and antenna type saved make the card's rows;
@@ -761,9 +763,13 @@ async function main() {
     // #1914: after Save the card above "Saved." is drawn again once /station
     // answers, and the line is shown again if the card pushed it out of view
     // (review PR#1095 F7). Here that answer is late: the step holds GET
-    // /station behind a gate and opens it itself (no timed wait). Round 1:
-    // the reader scrolls to the top before it comes, and stays there. Round
-    // 2: the reader does not scroll, and the line is in view.
+    // /station behind a gate and opens it itself (no timed wait), and only
+    // once the change log is drawn under the line (#1967): that makes the
+    // section taller after Save, and the browser keeps its place (scroll
+    // anchoring) with a scroll the reader did not make, the order that left
+    // the line out of view on CI. Round 1: the reader scrolls to the top
+    // before the answer comes, and stays there. Round 2: the reader does
+    // not scroll, and the line is in view.
     for (const combo of [COMBOS[0], COMBOS[2]]) {
       await step(combo.label + ': a late refresh after Save: scrolled away, the page stays; not scrolled, "Saved." is in view', async () => {
         const p = await newPage(combo);
@@ -793,6 +799,26 @@ async function main() {
           const navTop = nav && nav.getBoundingClientRect().height ? nav.getBoundingClientRect().top : window.innerHeight;
           return { top: r.top, bottom: r.bottom, navTop, scroll: box.scrollTop, inView: r.top >= 52 && r.bottom <= navTop };
         }, STATUS);
+        // #1967: a red round says who moved the page. From the Save tap on,
+        // every scroll event as [ms since Save, the box, its scrollTop, its
+        // scrollHeight, the line's top]. A scroll that moves by as much as
+        // the box grew is the browser keeping its place (scroll anchoring),
+        // not the reader.
+        const recordScrolls = () => p.page.evaluate((sel) => {
+          if (!window.__e2eScrolls) {
+            window.__e2eScrolls = { t0: 0, list: [] };
+            document.addEventListener('scroll', (e) => {
+              const s = window.__e2eScrolls, t = e.target === document ? document.scrollingElement : e.target;
+              const line = document.querySelector(sel);
+              if (t && s.list.length < 40) s.list.push([Math.round(performance.now() - s.t0), t.id || t.tagName.toLowerCase(),
+                Math.round(t.scrollTop), t.scrollHeight, line ? Math.round(line.getBoundingClientRect().top) : null]);
+            }, { capture: true, passive: true });
+          }
+          window.__e2eScrolls.t0 = performance.now();
+          window.__e2eScrolls.list = [];
+        }, STATUS);
+        const scrollsSinceSave = async () => '; scroll events since Save [ms, box, scrollTop, scrollHeight, line top]: ' +
+          JSON.stringify(await p.page.evaluate(() => (window.__e2eScrolls || {}).list || []));
         try {
           await signIn(p, 'owner');
           await openNode(p, REP.late);
@@ -802,9 +828,14 @@ async function main() {
             await p.page.waitForFunction((sel) => /^\d/.test((document.querySelector(sel) || {}).value || ''), SECTION + ' [data-testid="ac-gain"]');
             await p.page.fill(SECTION + ' [data-testid="ac-gain"]', round === 'scrolled' ? '7.0' : '7.5');
             const g = hold();
+            await recordScrolls();
             await p.tap(SECTION + ' [data-testid="ac-submit"]');
             await p.page.waitForFunction((sel) => /^Saved\./.test((document.querySelector(sel) || {}).textContent || ''), STATUS, { timeout: 30000 });
             await g.asked; // the card's refresh is waiting for /station
+            // #1967: the change log first, and a frame for the browser's
+            // scroll event that keeps its place.
+            await p.page.waitForFunction((sel) => !!document.querySelector(sel + ' [data-testid="acst-history"]'), SECTION, { timeout: 15000 });
+            await p.page.evaluate(() => new Promise((k) => requestAnimationFrame(() => requestAnimationFrame(k))));
             if (round === 'scrolled') {
               // The reader scrolls the page to the top, away from the line,
               // and the scroll event has fired before the answer comes.
@@ -823,12 +854,11 @@ async function main() {
             gate = null;
             g.open();
             await p.page.waitForSelector(SECTION + ' [data-testid="ac-station"]:not([hidden])');
-            await p.page.waitForFunction((sel) => !!document.querySelector(sel + ' [data-testid="acst-history"]'), SECTION, { timeout: 15000 });
             // Two frames: the reveal runs in the refresh's own task.
             await p.page.evaluate(() => new Promise((k) => requestAnimationFrame(() => requestAnimationFrame(k))));
             const w = await where();
-            if (round === 'scrolled') assert.ok(w.scroll <= 3, 'the late refresh scrolled the page back to "Saved.": ' + JSON.stringify(w));
-            else assert.ok(w.inView, '"Saved." is out of view after the late refresh: ' + JSON.stringify(w));
+            if (round === 'scrolled') assert.ok(w.scroll <= 3, 'the late refresh scrolled the page back to "Saved.": ' + JSON.stringify(w) + (w.scroll <= 3 ? '' : await scrollsSinceSave()));
+            else assert.ok(w.inView, '"Saved." is out of view after the late refresh: ' + JSON.stringify(w) + (w.inView ? '' : await scrollsSinceSave()));
             assert.ok(gainRow(await state(p)).includes(round === 'scrolled' ? '7.0' : '7.5'), 'the card does not show the saved gain');
           }
           assert.strictEqual(p.edits.length, 2, 'edits: ' + JSON.stringify(p.edits));
