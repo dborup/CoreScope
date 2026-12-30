@@ -76,17 +76,21 @@
   }
   function airtimeCapped(cost, caps) { return median(cost.airtimeNs) >= caps.airtimeNs; }
 
-  function cardOf(key, title, role, cost, cls, caps) {
+  function cardOf(key, title, role, cost, cls, caps, noun) {
     var reps = median(cost.repeaters);
     caps = caps || capsOf(null);
     var capped = airtimeCapped(cost, caps);
     return {
       key: key, title: title, role: role, cls: cls,
       messages: num(cost.messages),
+      // What the count counts: a fetch is a request or its answer (N6).
+      noun: noun || 'messages',
       seconds: median(cost.airtimeNs) / 1e9,
       secondsText: median(cost.airtimeNs) === 0 ? '0 s' : seconds(median(cost.airtimeNs) / 1e9) + (capped ? ' or more' : ''),
       repeaters: reps,
       repeatersCapped: reps >= caps.repeaters,
+      // The upper quartile can sit in the top bucket under a lower median.
+      highCapped: cost.repeaters ? num(cost.repeaters.high) >= caps.repeaters : false,
       low: cost.repeaters ? num(cost.repeaters.low) : 0,
       high: cost.repeaters ? num(cost.repeaters.high) : 0,
       dots: Math.min(reps, MAX_DOTS),
@@ -163,12 +167,25 @@
       return [{ text: 'Messages to ' }, name(wide), { text: ' and to ' }, name(last), { text: ' both typically cost ' + seconds(caps.airtimeNs / 1e9) + ' or more, so these figures cannot tell them apart.' }];
     }
     var r = a / b;
-    if (r < SAME && r > 1 / SAME) return [{ text: 'One message to ' }, name(wide), { text: ' costs about as much airtime as one to ' }, name(last), { text: '.' }];
+    // One side at the cap is the dearer one (a median at the cap is the
+    // largest the answer holds), and its figure is a lower bound: under
+    // 1.5 times it is "at least as much as", never "about as much" (N2).
+    if (r < SAME && r > 1 / SAME) {
+      if (capA || capB) {
+        var top = capA ? wide : last, low = capA ? last : wide;
+        return [{ text: 'One message to ' }, name(top), { text: ' costs at least as much airtime as one to ' }, name(low), { text: '.' }];
+      }
+      return [{ text: 'One message to ' }, name(wide), { text: ' costs about as much airtime as one to ' }, name(last), { text: '.' }];
+    }
     var dear = r >= SAME ? wide : last, cheap = dear === wide ? last : wide;
     if (dear !== wide) r = 1 / r;
+    // From 1.5 up to two times: "about two" would sit right beside "about
+    // as much" at 1.49, and a lower bound of 1 is no bound (N4).
+    var oneHalf = r < 2;
     if (dear === wide ? capA : capB) {
-      return [{ text: 'One message to ' }, name(dear), { text: ' costs at least as much airtime as ' + count(Math.floor(r)) + ' to ' }, name(cheap), { text: '.' }];
+      return [{ text: 'One message to ' }, name(dear), { text: oneHalf ? ' costs at least one and a half times the airtime of one to ' : ' costs at least as much airtime as ' + count(Math.floor(r)) + ' to ' }, name(cheap), { text: '.' }];
     }
+    if (oneHalf) return [{ text: 'One message to ' }, name(dear), { text: ' costs about one and a half times the airtime of one to ' }, name(cheap), { text: '.' }];
     return [{ text: 'One message to ' }, name(dear), { text: ' costs as much airtime as ' + timesText(r) + ' to ' }, name(cheap), { text: '.' }];
   }
 
@@ -239,7 +256,7 @@
       out.advice = 'If you run a repeater, keep its flood advert interval long; the default is 47 hours.';
       if (!costs.advert) out.missing = 'Too few adverts that spread to tell: a figure is shown from ' + count(costs.minMessages) + ' in the period.';
     } else {
-      if (costs.fetchFlood) out.cards.push(cardOf('flood', 'Sent to the whole mesh', 'every repeater that hears it passes it on', costs.fetchFlood, 'mc-wide', capsOf(costs)));
+      if (costs.fetchFlood) out.cards.push(cardOf('flood', 'Sent to the whole mesh', 'every repeater that hears it passes it on', costs.fetchFlood, 'mc-wide', capsOf(costs), 'requests and answers'));
       if (est) out.cards.push({ key: 'direct', title: 'Along a known route', role: 'only the repeaters on its path', cls: 'mc-local', seconds: est.seconds, secondsText: est.secondsText, repeaters: ESTIMATE_REPEATERS, dots: ESTIMATE_REPEATERS, more: 0, estimate: true });
       out.advice = 'Let a program that fetches data use the known route, and ask less often.';
       if (!costs.fetchFlood) out.missing = 'Too few requests sent to the whole mesh to tell: a figure is shown from ' + count(costs.minMessages) + ' in the period.';
@@ -365,11 +382,11 @@
     var line;
     if (card.zero) line = 'only the nodes in range hear it';
     else if (card.estimate) line = 'an estimate: ' + words(card.repeaters) + ' repeaters; observers hear too few of these to measure';
-    else if (card.repeaters === 0) line = 'our observers saw no repeater pass it on, from ' + count(card.messages) + ' messages';
+    else if (card.repeaters === 0) line = 'our observers saw no repeater pass it on, from ' + count(card.messages) + ' ' + card.noun;
     else {
       line = 'typically ' + count(card.repeaters) + (card.repeatersCapped ? ' or more repeaters' : card.repeaters === 1 ? ' repeater' : ' repeaters');
-      if (card.high > card.low) line += ' (middle half ' + count(card.low) + '–' + count(card.high) + (card.high >= card.repeaters && card.repeatersCapped ? ' or more' : '') + ')';
-      line += ', from ' + count(card.messages) + ' messages';
+      if (card.high > card.low) line += ' (middle half ' + count(card.low) + '–' + count(card.high) + (card.highCapped ? ' or more' : '') + ')';
+      line += ', from ' + count(card.messages) + ' ' + card.noun;
     }
     box.appendChild(el('p', 'mc-card-line', line));
     return box;

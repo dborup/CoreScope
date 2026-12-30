@@ -1137,13 +1137,8 @@
 .mnc-hear-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
 .mnc-hear-meta { white-space: nowrap; }
 .mnc-hears-note { margin: 0 0 6px; }
-.mnc-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
-.mnc-tools .node-action-chip { min-height: 44px; min-width: 44px; justify-content: center; }
-/* The global .btn-primary is white on --accent (under 4.5:1); here the
-   chips take the toggle's pressed pair, which passes in both themes. */
-.mnc-tools .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
-.mnc-tools .btn-primary:hover { background: var(--accent-hover); color: var(--text-on-accent); }
-.mnc-tools .btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mnc-tools { display: flex; flex-wrap: wrap; gap: 0 6px; align-items: flex-start; }
+.mnc-tools .node-action-chip { --chip-inset: 6px; min-height: 44px; min-width: 44px; justify-content: center; }
 /* A phone width or any touch screen (a 768 px tablet too) gets the 44 px
    target; a desktop pointer keeps the compact 24 px line. rc4 QA F4: the
    card's other controls get a 44 px hit area too: the action buttons (Node

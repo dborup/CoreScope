@@ -1160,6 +1160,7 @@
     const text = btn.querySelector('.mnc-short-url-text');
     window.copyToClipboard(NodeShare.shortCopyURL(key, btn.getAttribute('data-role')), () => {
       if (!text) return;
+      window.holdChipWidth(btn, 2000);
       text.textContent = 'Copied!';
       setTimeout(() => { text.textContent = 'Copy short URL'; }, 2000);
     });

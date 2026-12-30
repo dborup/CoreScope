@@ -205,7 +205,7 @@
         row.total = counted.total;
         row.airtime = counted.airtime;
         row.unlisted = !own;
-        if (row.name) row.name.scope = 'by the Requests tab, over ' + period;
+        if (row.name) row.name.scope += ', on the Requests tab over ' + period;
         return row;
       });
       return { rows: rows, count: rows.length ? 'The ' + rows.length + ' prefixes ' + which + ' with the most airtime.' : '' };
