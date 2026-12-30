@@ -557,7 +557,10 @@ test('N4: 1.5 times reads as one and a half; a lower bound under two is not "1 t
   const at = (secs) => sayCaps([named('#a', 100, [20, 30, 40], 10), named('#a-b', 80, [5, 9, 9], secs)], '#a-b');
   eq(at(14.9), 'One message to #a costs about as much airtime as one to #a-b.');
   eq(at(15), 'One message to #a-b costs about one and a half times the airtime of one to #a.');
-  eq(at(19), 'One message to #a-b costs about one and a half times the airtime of one to #a.');
+  eq(at(17), 'One message to #a-b costs about one and a half times the airtime of one to #a.');
+  // Nearer two than one and a half: about two.
+  eq(at(17.5), 'One message to #a-b costs as much airtime as about two to #a.');
+  eq(at(19), 'One message to #a-b costs as much airtime as about two to #a.');
   eq(at(20), 'One message to #a-b costs as much airtime as about two to #a.');
   const dk = Object.assign({ kind: 'named', name: '#dk' }, topCost(900, 358 * S));
   eq(sayCaps([dk, named('#dk-x', 300, [7, 9, 11], 200)], '#dk-x'), 'One message to #dk costs at least one and a half times the airtime of one to #dk-x.');
