@@ -1111,3 +1111,239 @@ func TestAirtimeGroups1966_WardrivingOwnGroup(t *testing.T) {
 		t.Errorf("wardriving by day %+v, want %d and %d", g.Days, wantDay0, wantDay1)
 	}
 }
+
+// agAppendAfterSnapshot adds packets past the hidden snapshot's maxTxID, as
+// a poll's IngestNewFromDB does before refreshHiddenIdentities runs: the
+// snapshot does not cover them, so only the transmission predicate can
+// tell that one of them is hidden.
+func agAppendAfterSnapshot(t *testing.T, s *PacketStore, txs ...*StoreTx) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, tx := range txs {
+		tx.ID = s.maxTxID + 1
+		tx.Hash = fmt.Sprintf("late%012d", tx.ID)
+		s.maxTxID = tx.ID
+		s.packets = append(s.packets, tx)
+		s.byTxID[tx.ID] = tx
+		s.byHash[tx.Hash] = tx
+		s.byPayloadType[*tx.PayloadType] = append(s.byPayloadType[*tx.PayloadType], tx)
+		s.addToResolvedPubkeyIndex(tx.ID, []string{"r00", "r01"})
+	}
+}
+
+// agLateTx is a packet for agAppendAfterSnapshot.
+func agLateTx(at time.Time, pt, route int, payload []byte, decoded string) *StoreTx {
+	p, rt := pt, route
+	return &StoreTx{FirstSeen: at.UTC().Format(time.RFC3339), PayloadType: &p, RouteType: &rt,
+		RawHex: agFrame(pt, route, 2, payload), DecodedJSON: decoded}
+}
+
+// agGroupsAddUp fails unless the totals and each day's scores add up.
+func agGroupsAddUp(t *testing.T, g AirtimeGroups) {
+	t.Helper()
+	var sum int64
+	for _, v := range g.Totals {
+		sum += v
+	}
+	if sum != g.TotalScore {
+		t.Errorf("groups add up to %d, total_score %d", sum, g.TotalScore)
+	}
+	for _, d := range g.Days {
+		var n int64
+		for _, v := range d.Scores {
+			n += v
+		}
+		if n != d.Total {
+			t.Errorf("day %s adds up to %d, total %d", d.Date, n, d.Total)
+		}
+	}
+}
+
+// A node that takes a hidden name in an advert the snapshot does not cover
+// yet leaves every count at once (#1975 review R1): in any advert type,
+// zero-hop too, and also when its earlier adverts in the same pass were
+// already counted beyond two a day, whose airtime then moves back to
+// adverts. An ANON_REQ the predicate hides takes its asker byte out of the
+// pair counts the same way.
+func TestAirtimeGroups1966_HiddenNameAfterSnapshot(t *testing.T) {
+	key := agKey(0x41, 9)
+	keyHex := hex.EncodeToString(key)
+	advertJSON := func(name string) string {
+		return `{"type":"ADVERT","pubKey":"` + keyHex + `","name":"` + name + `"}`
+	}
+	window := TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)}
+	// The node asks 0x42 60 times a day and sends five flood adverts on
+	// day 0 under a plain name: three of them are beyond two a day.
+	build := func(b *agBuilder) {
+		for i := 0; i < 120; i++ {
+			b.add(agDay0.Add(time.Duration(i)*24*time.Minute+5*time.Second), PayloadREQ, RouteFlood, agReq(0x42, 0x41), 2)
+		}
+		for i := 0; i < 5; i++ {
+			b.add(agDay0.Add(time.Duration(i+1)*time.Hour+11*time.Second), PayloadADVERT, RouteFlood, agAdvert(key), 2).DecodedJSON = advertJSON("Me")
+		}
+	}
+	hiddenAfter := func(t *testing.T, s *PacketStore, g AirtimeGroups) {
+		t.Helper()
+		if g.Fetch.Pairs != 1 || g.Fetch.OftenPairs != 1 {
+			t.Errorf("fetch %+v, want only the visible pair (1 pair, 1 often)", g.Fetch)
+		}
+		if g.Adverts.Nodes != 0 || g.Adverts.NodesBeyond != 0 {
+			t.Errorf("adverts %+v: the renamed node is in a node count", g.Adverts)
+		}
+		if got := agTotal(t, g, "adverts_beyond"); got != 0 {
+			t.Errorf("adverts_beyond %d, want 0: a hidden node is never beyond", got)
+		}
+		var spreading int64
+		for _, tx := range s.packets {
+			if *tx.PayloadType == PayloadADVERT && *tx.RouteType == RouteFlood {
+				spreading += agScore(s, tx)
+			}
+		}
+		if got := agTotal(t, g, "adverts"); got != spreading || spreading == 0 {
+			t.Errorf("adverts %d, want all spreading adverts' %d", got, spreading)
+		}
+		for i, k := range g.Keys {
+			if k == "adverts_beyond" {
+				for _, d := range g.Days {
+					if d.Scores[i] != 0 {
+						t.Errorf("day %s adverts_beyond %d, want 0", d.Date, d.Scores[i])
+					}
+				}
+			}
+		}
+		agGroupsAddUp(t, g)
+	}
+	newStore := func(t *testing.T) *PacketStore {
+		cfg := &Config{}
+		cfg.SetHiddenNamePrefixes([]string{"🚫"})
+		s := agHiddenStore(t, cfg, nil, build)
+		if len(s.hiddenSnap.Load().pk) != 0 {
+			t.Fatal("setup: the node is hidden before the rename")
+		}
+		// Before the rename it counts: two pairs ask often, one node is beyond.
+		g := agGroups(t, s, window)
+		if g.Fetch.OftenPairs != 2 || g.Adverts.NodesBeyond != 1 || agTotal(t, g, "adverts_beyond") == 0 {
+			t.Fatalf("setup: before the rename fetch %+v adverts %+v", g.Fetch, g.Adverts)
+		}
+		return s
+	}
+
+	for _, route := range []struct {
+		name  string
+		route int
+	}{{"zero-hop", RouteDirect}, {"flood", RouteFlood}} {
+		t.Run(route.name+" advert with a hidden name", func(t *testing.T) {
+			s := newStore(t)
+			agAppendAfterSnapshot(t, s, agLateTx(agDay0.Add(30*time.Hour), PayloadADVERT, route.route, agAdvert(key), advertJSON("🚫Me")))
+			agHiddenPredicateNil(t, s, false)
+			hiddenAfter(t, s, agGroups(t, s, window))
+		})
+	}
+
+	t.Run("ANON_REQ of a key blacklisted while the pass runs", func(t *testing.T) {
+		anonKey := agKey(0x43, 10)
+		cfg := &Config{}
+		s := agHiddenStore(t, cfg, nil, func(b *agBuilder) {
+			for i := 0; i < 4; i++ {
+				b.add(agDay0.Add(time.Duration(i+2)*time.Hour), PayloadANON_REQ, RouteFlood, agAnon(0x44, anonKey), 2).DecodedJSON =
+					`{"type":"ANON_REQ","srcPubKey":"` + hex.EncodeToString(anonKey) + `"}`
+			}
+		})
+		// The pass reads the config's keys before the lock; the blacklist
+		// changes in between, so only the predicate knows.
+		pass := s.startAirtimeGroupsPass(s.airtimeGroupsSettings())
+		cfg.SetNodeBlacklist([]string{hex.EncodeToString(anonKey)})
+		s.mu.RLock()
+		walk := s.relayAirtimeWalk(window, pass)
+		s.mu.RUnlock()
+		if walk.groups.hidden == nil {
+			t.Fatal("setup: no transmission predicate")
+		}
+		g := walk.groups.result(window, walk.oldest, walk.totalScore, true, agDay0.Add(48*time.Hour))
+		if g.Fetch.Pairs != 1 || g.Fetch.OftenPairs != 1 {
+			t.Errorf("fetch %+v, want only the visible pair: the ANON_REQ's asker is hidden", g.Fetch)
+		}
+		agGroupsAddUp(t, g)
+	})
+}
+
+// A node's count of spreading adverts in a day does not wrap (#1975 review
+// T1): 70,000 in one day, past 65,535, are the first two within and every
+// later one beyond.
+func TestAirtimeGroups1966_AdvertCountPast65535(t *testing.T) {
+	const n = 70000
+	b := newAgBuilder()
+	key := agKey(0x45, 11)
+	for i := 0; i < n; i++ { // spread over all 24 hours of day 0
+		b.add(agDay0.Add(time.Duration(i)*24*time.Hour/n), PayloadADVERT, RouteFlood, agAdvert(key), 1)
+	}
+	s := b.store(nil)
+	g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(24 * time.Hour).Format(time.RFC3339)})
+	one := agScore(s, s.packets[0])
+	if g.State != "ok" || g.Adverts.Nodes != 1 || g.Adverts.NodesBeyond != 1 {
+		t.Fatalf("state %s adverts %+v, want ok and one node beyond", g.State, g.Adverts)
+	}
+	if got, want := agTotal(t, g, "adverts"), 2*one; got != want {
+		t.Errorf("adverts %d, want the first two's %d", got, want)
+	}
+	if got, want := agTotal(t, g, "adverts_beyond"), int64(n-2)*one; got != want {
+		t.Errorf("adverts_beyond %d, want %d (%d adverts)", got, want, n-2)
+	}
+	agGroupsAddUp(t, g)
+}
+
+// A packet with no first_seen (which TimeWindow.Includes lets in) leaves
+// the pass's first and last packet alone (#1975 review P6): the first is
+// the smallest first_seen, whatever comes after it.
+func TestAirtimeGroups1966_EmptyFirstSeenKeepsSpan(t *testing.T) {
+	p := newAirtimeGroupsPass(resolveAirtimeGroupsConfig(nil, nil), nil, nil)
+	ack := func(fs string) *StoreTx {
+		pt, rt := PayloadACK, RouteFlood
+		return &StoreTx{FirstSeen: fs, PayloadType: &pt, RouteType: &rt, RawHex: agFrame(PayloadACK, RouteFlood, 0, make([]byte, 4))}
+	}
+	first, later, last := agDay0.Format(time.RFC3339), agDay0.Add(5*time.Hour).Format(time.RFC3339), agDay0.Add(9*time.Hour).Format(time.RFC3339)
+	for _, fs := range []string{later, first, "", last, ""} {
+		p.add(ack(fs), 1, 0)
+	}
+	if p.first != first || p.last != last {
+		t.Errorf("first %q last %q, want %q and %q", p.first, p.last, first, last)
+	}
+}
+
+// shortSpan says whether waiting adds hours (#1975 review P2): in a short
+// answer it is true when the time counted (from the window's start, or the
+// server's first packet when that is later, to the window's end) is under
+// a day, false when that time is longer but its packets fall in fewer
+// than 24 hours (sparse traffic). Never set in an answer that is not short.
+func TestAirtimeGroups1966_ShortSpanWaits(t *testing.T) {
+	week := func(end time.Time) TimeWindow {
+		return TimeWindow{Since: end.Add(-7 * 24 * time.Hour).Format(time.RFC3339), Until: end.Format(time.RFC3339)}
+	}
+	t.Run("the server holds ten hours", func(t *testing.T) {
+		b := newAgBuilder()
+		coverHours(b, agDay0, 10)
+		g := agGroups(t, b.store(nil), week(agDay0.Add(11*time.Hour)))
+		if g.State != "short" || g.ShortWindow || !g.ShortSpan {
+			t.Errorf("state %q shortWindow %v shortSpan %v, want short false true", g.State, g.ShortWindow, g.ShortSpan)
+		}
+	})
+	t.Run("three days in ten hours", func(t *testing.T) {
+		b := newAgBuilder()
+		coverHours(b, agDay0, 4)
+		coverHours(b, agDay0.Add(30*time.Hour), 3)
+		coverHours(b, agDay0.Add(60*time.Hour), 3)
+		g := agGroups(t, b.store(nil), week(agDay0.Add(70*time.Hour)))
+		if g.State != "short" || g.CoveredHours != 10 || g.ShortWindow || g.ShortSpan {
+			t.Errorf("state %q coveredHours %d shortWindow %v shortSpan %v, want short 10 false false", g.State, g.CoveredHours, g.ShortWindow, g.ShortSpan)
+		}
+	})
+	t.Run("not short", func(t *testing.T) {
+		b := newAgBuilder()
+		coverHours(b, agDay0, 24)
+		g := agGroups(t, b.store(nil), week(agDay0.Add(23*time.Hour+30*time.Minute)))
+		if g.State != "ok" || g.ShortSpan {
+			t.Errorf("state %q shortSpan %v, want ok false", g.State, g.ShortSpan)
+		}
+	})
+}

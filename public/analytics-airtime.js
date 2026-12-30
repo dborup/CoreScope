@@ -161,7 +161,7 @@
 
   // Pure: the Who part. d is the Requests answer (null when it is not
   // there), share the relay-airtime-share answer. #1977: with the walk's
-  // rows, those rows by airtime, a day over the days with data, and names
+  // rows, those rows by airtime, per 24 hours with data, and names
   // and nodes from the Requests answer's row of the same prefix, under the
   // Requests tab's rule; else the Requests tab's own rows, by airtime.
   // Both are cut to ten and drawn by the Requests tab's row functions.
@@ -172,9 +172,12 @@
     var hours = num(g.coveredHours);
     var out = { mode: 'walk', coveredHours: hours, senders: { rows: [], count: '' }, receivers: { rows: [], count: '' }, short: '', named: !!d, canName: !!d && AR.canName(d) };
     if (hours < 24) {
+      // "so far" only when waiting adds hours, as in the first part (#1975 P2).
       out.short = g.shortWindow
         ? 'This time window is shorter than a day. Pick 24 hours or more to see who asks the most.'
-        : 'The server holds less than a day of packets in this time window so far, so who asks the most is not shown yet.';
+        : g.shortSpan
+          ? 'The server holds less than a day of packets in this time window so far, so who asks the most is not shown yet.'
+          : 'The packets in this time window fall in fewer than 24 different hours, so who asks the most is not shown.';
       return out;
     }
     var days = hours / 24;
@@ -412,8 +415,8 @@
       if (!off) body.appendChild(a('Full table on the Requests tab', '#/analytics?tab=requests'));
       return;
     }
-    body.appendChild(h('p', 'air-an-note', 'Airtime is counted as in the first part: a prefix\'s requests, the answers to them and its logins, over every repeater identified, a day over ' +
-      (G ? G.daysWithData(m.coveredHours) : 'the days with data') + '. The Requests tab counts one path per request and the sender\'s own transmission, so its airtime is lower.'));
+    body.appendChild(h('p', 'air-an-note', 'Airtime is counted as in the first part: a prefix\'s requests, the answers to them and its logins, over every repeater identified, per 24 of ' +
+      (G ? G.hoursWithData(m.coveredHours) : 'the hours with data') + '. The Requests tab counts one path per request and the sender\'s own transmission, so its airtime is lower.'));
     var names = 'A request names its sender and receiver by the first byte of their keys only, so a row is a prefix, not a proven node. ';
     if (off) names += 'Request statistics are switched off on this server, so no names are shown.';
     else if (!m.named) names += root.AnalyticsRequests.errorText(x.reqErr) + ' Names are left out.';
@@ -538,7 +541,8 @@
   // current() says whether the tab is still shown. deps: loadWhat() and
   // loadWhere() (analytics.js passes the same cached calls Overview and
   // Repeater Metrics make), windowLabel (the time window's text, '' for
-  // All data), requestStatsOff() (the client config says the request
+  // All data), windowValue (its value, for links that keep it),
+  // requestStatsOff() (the client config says the request
   // statistics are off: no request then) and groups (#1966, the
   // AnalyticsAirtimeGroups module: Where the airtime goes, drawn from the
   // loadWhat answer). Its section and intro appear only once an answer
@@ -586,6 +590,7 @@
         span: whatSpan(deps.windowLabel || ''),
         requestsLink: !(deps.requestStatsOff && deps.requestStatsOff()),
         howNotes: howNotes(true, !!walkOf(d)),
+        windowValue: deps.windowValue || '',
       });
       if (drawn) {
         wrap.insertBefore(sec, sections.what);

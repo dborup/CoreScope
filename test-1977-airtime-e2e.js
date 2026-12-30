@@ -155,7 +155,7 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
         assert.deepEqual(s.senders.map(r => r.prefix), answer.groups.fetch.senders.map(a => a.prefix), 'the walk\'s order, by airtime');
         assert.deepEqual(s.receivers, answer.groups.fetch.receivers.map(a => a.prefix));
         assert.equal(s.senders[0].prefix, '19');
-        // The Requests tab's cell: requests a day over the days with data,
+        // The Requests tab's cell: requests per 24 hours with data,
         // then the total (700 seeded); the days follow the answer's hours.
         const perDay = Math.round(700 * 24 / answer.groups.coveredHours);
         assert.equal(s.senders.find(r => r.prefix === '2b').requests, perDay + '700 requests', 'the number still shown');
