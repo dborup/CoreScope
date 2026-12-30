@@ -22,8 +22,12 @@
  *     when E2E_SCREENSHOT_DIR is set;
  *   - part 3, the hours of the day: in each case's time zone (UTC+1, a
  *     half-hour zone, UTC−5 and UTC), the heading names the offset, the
- *     words say how the hours are shifted, 24 columns, and the table for
- *     screen readers equals the page's own model of the answer;
+ *     words say how the hours are shifted (summer time only where the zone
+ *     has it), the sentences on which parts follow the time of day (over
+ *     seven days, read by screen readers), the scale line, an axis without
+ *     "24", 24 columns, and the table for screen readers equal the page's
+ *     own model of the answer; Asia/Tokyo over 24 hours: no summer-time
+ *     sentence and, too thin, no sentence on the parts;
  *   - B: the tab without groups, Who from the Requests answer by airtime.
  *
  *   CORESCOPE_SERVER_BIN=./corescope-server CORESCOPE_MIGRATE_BIN=./corescope-migrate \
@@ -89,6 +93,44 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
         passed++;
         console.log('  ✓ ' + name);
       } finally { await ctx.close(); }
+    }
+
+    // The hours box as drawn, beside the page's own model of the answer in
+    // this browser's zone (offset and summer time from the Bots tab's
+    // helpers, as the page reads them); the shared checks: the zone words,
+    // the sentence on the parts, the scale line, the axis, 24 columns, the
+    // table for screen readers and the fit.
+    async function hoursOf(page, answer) {
+      const hours = await page.evaluate(() => {
+        const box = document.querySelector('.air-g-hours');
+        const pattern = box.querySelector('.air-g-hour-pattern');
+        return {
+          heading: box.querySelector('h5').textContent,
+          zone: box.querySelector('.air-g-hour-zone').textContent,
+          pattern: pattern ? pattern.textContent : null,
+          patternHidden: pattern ? !!pattern.closest('[aria-hidden="true"]') : null,
+          scale: box.querySelector('.air-g-hour-scale').textContent,
+          axis: [...box.querySelectorAll('.air-g-hour-axis span')].map(t => t.textContent),
+          columns: box.querySelectorAll('.air-g-hour').length,
+          rows: [...box.querySelectorAll('.air-g-sr tbody tr')].map(r => [...r.children].map(c => c.textContent)),
+          width: box.getBoundingClientRect().right <= innerWidth,
+        };
+      });
+      const hm = await page.evaluate(a => {
+        const AS = window.AnalyticsAutomaticSenders;
+        return window.AnalyticsAirtimeGroups.hoursModel(a.groups, AS.offsetMinutes(), AS.summerTime());
+      }, answer);
+      assert.equal(hours.zone, hm.zone);
+      assert.equal(hours.pattern, hm.pattern || null, 'the sentence on the parts is the model\'s');
+      if (hours.pattern) assert.equal(hours.patternHidden, false, 'screen readers read it');
+      assert.equal(hours.scale, hm.scale);
+      assert.match(hours.scale, /^Column height: the airtime in that hour on a day with data; the tallest column is .+\.$/);
+      assert.deepEqual(hours.axis.filter(Boolean), ['00', '06', '12', '18'], 'no 24 on the axis');
+      assert.equal(hours.axis.length, 24);
+      assert.equal(hours.columns, 24);
+      assert.deepEqual(hours.rows, hm.columns.map(c => [c.hour + ':00', c.text].concat(c.texts)), 'the table is the model');
+      assert(hours.width, 'the chart fits');
+      return { hours, hm };
     }
 
     const drawn = page => page.waitForFunction(() => document.querySelectorAll('.air-an-part').length >= 3 &&
@@ -183,25 +225,14 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
         assert.equal(s.senders[at('2b')].requests, perDay.toLocaleString('en-US') + k.requests.toLocaleString('en-US') + ' requests', 'the number still shown');
         assert.match(s.who, /Airtime is counted as in the first part/);
         // Part 3: the hours of the day, in this case's time zone.
-        const hours = await page.evaluate(() => {
-          const box = document.querySelector('.air-g-hours');
-          return {
-            heading: box.querySelector('h5').textContent,
-            zone: box.querySelector('.air-g-hour-zone').textContent,
-            columns: box.querySelectorAll('.air-g-hour').length,
-            rows: [...box.querySelectorAll('.air-g-sr tbody tr')].map(r => [...r.children].map(c => c.textContent)),
-            offset: -new Date().getTimezoneOffset(),
-            width: box.getBoundingClientRect().right <= innerWidth,
-          };
-        });
+        const { hours, hm } = await hoursOf(page, answer);
         assert.equal(hours.heading, 'Airtime per hour of the day (' + zoneLabel + ')');
-        const hm = await page.evaluate(([a, off]) => window.AnalyticsAirtimeGroups.hoursModel(a.groups, off), [answer, hours.offset]);
         assert.equal(hm.label, zoneLabel);
-        assert.equal(hours.zone, hm.zone);
         assert.match(hours.zone, zoneLabel === 'UTC+1' || zoneLabel === 'UTC−5' ? /summer time/ : timezoneId === 'Asia/Kolkata' ? /not a whole number of hours/ : /^The hours are in UTC\.$/);
-        assert.equal(hours.columns, 24);
-        assert.deepEqual(hours.rows, hm.columns.map(c => [c.hour + ':00', c.text].concat(c.texts)), 'the table is the model');
-        assert(hours.width, 'the chart fits');
+        // Seven days: every hour has three days of data or more, so the
+        // page says which parts follow the time of day (#1992 review F3).
+        assert(answer.groups.hours.days.every(n => n >= 3), 'days per hour ' + answer.groups.hours.days.join());
+        assert(hours.pattern && /follow the time of day|run day and night/.test(hours.pattern), 'the sentences on the parts: ' + hours.pattern);
         assert.equal(s.sideways, 0, 'no sideways scroll');
         if (shots) {
           await page.screenshot({ path: path.join(shots, `1977-airtime-${width}-${theme}-first.png`) });
@@ -211,6 +242,24 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
         }
       }, { width, height, theme, timezoneId });
     }
+
+    // #1992 review F6, F3: a zone without summer time (Asia/Tokyo, UTC+9
+    // all year) gets no summer-time sentence; 24 hours are too thin to
+    // say which part follows the time of day, so nothing is said.
+    await check('Asia/Tokyo, 24 hours: no summer time, too thin for the parts', async (page, { base, shares }) => {
+      await page.goto(base + '/#/analytics?tab=airtime&window=24h');
+      await page.waitForSelector('.air-g-hours');
+      await drawn(page);
+      const day = shares.filter(x => x.window === '24h' && x.json);
+      assert.equal(day.length, 1, 'one share request: ' + JSON.stringify(shares.map(x => x.window)));
+      const answer = day[0].json;
+      const { hours, hm } = await hoursOf(page, answer);
+      assert.equal(hours.heading, 'Airtime per hour of the day (UTC+9)');
+      assert.equal(hours.zone, 'The hours are shifted to UTC+9, the offset of this device today.');
+      assert(answer.groups.hours.days.some(n => n < 3), 'thin: days per hour ' + answer.groups.hours.days.join());
+      assert.equal(hours.pattern, null, 'no sentence on the parts');
+      assert.equal(hm.pattern, '');
+    }, { timezoneId: 'Asia/Tokyo' });
 
     await check('switched off: Who from the Requests answer, by airtime; the warnings in What\'s How it is counted', async (page, { base }) => {
       await page.goto(base + '/#/analytics?tab=airtime&window=7d');
