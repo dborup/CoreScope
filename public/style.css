@@ -10279,7 +10279,7 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-an-how p { margin: 0 0 6px; }
 .air-an-members { margin: 0 0 6px; padding-left: 18px; }
 @media (max-width: 640px) {
-  /* PR#1990 review: the first figure ended 3 px above the bottom bar at
+  /* The PR 1990 review: the first figure ended 3 px above the bottom bar at
      375x560; tighter gaps above it give it about 17 px. */
   .air-an { gap: 8px; }
   .air-an-intro p { margin-bottom: 0; }
