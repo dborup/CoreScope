@@ -455,6 +455,8 @@ window.SOURCE_REPO_URL = 'https://github.com/dborup/CoreScope';
     } else {
       if (velocity > VELOCITY_OPEN || (x - startX) > drawerWidth * OPEN_THRESHOLD) {
         open();
+        // #2004: the edge swipe has been used, so its tip is not shown again.
+        if (window.GestureHints) window.GestureHints.dismiss('edge-drawer');
       } else {
         close();
       }
