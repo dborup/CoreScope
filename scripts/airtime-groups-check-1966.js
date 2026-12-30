@@ -112,7 +112,6 @@ function countGroups(db, opts) {
   const since = hours ? now - hours * 3600e3 : null;
   const perDayAsks = opts.askOftenPerDay || 48, perDayAdverts = opts.advertsPerDay || 2;
   const hidden = (opts.blacklist || []).map(k => k.toLowerCase());
-  const hiddenBytes = new Set(hidden.map(k => parseInt(k.slice(0, 2), 16)));
   const hiddenNodes = new Set(hidden.filter(k => k.length >= 16).map(k => k.slice(0, 16)));
   const txs = rows(db, 'SELECT id, raw_hex, hash, first_seen, route_type, payload_type, decoded_json, ' +
     "(SELECT COUNT(*) FROM pragma_table_info('transmissions') WHERE name = 'route_mask') AS has_mask FROM transmissions " +
@@ -205,11 +204,13 @@ function countGroups(db, opts) {
   const shortWindow = hours !== undefined && hours < 24;
   let pairs = 0, often = 0;
   const oftenPair = new Set();
+  // Every pair counts, hidden bytes or not (#1977, PR#1990 review F1): a
+  // pair is two bytes, and the askers below list the same pairs.
   for (const [pair, score] of pairScore.entries()) {
-    const touches = hiddenBytes.has(pair >> 8) || hiddenBytes.has(pair & 255);
     // reqs a day over the covered days: reqs / (coveredHours / 24)
-    const isOften = !touches && !short && (pairReqs.get(pair) || 0) * 24 >= perDayAsks * coveredHours;
-    if (!touches) { pairs++; if (isOften) { often++; oftenPair.add(pair); } }
+    const isOften = !short && (pairReqs.get(pair) || 0) * 24 >= perDayAsks * coveredHours;
+    pairs++;
+    if (isOften) { often++; oftenPair.add(pair); }
     totals[isOften ? 'fetch_often' : 'fetch'] += score;
   }
   for (const [k, score] of pairDayScore.entries()) {
@@ -240,7 +241,9 @@ function countGroups(db, opts) {
     });
   }
   const part = (r) => ({ packets: r.packets, score: r.score, toaNs: r.packets ? timeOnAirNs(Math.floor((r.bytes + Math.floor(r.packets / 2)) / r.packets), PRESET) : 0 });
-  // The askers: every byte, hidden or not, as the request statistics list them.
+  // The askers: every byte with requests, hidden or not, as the request
+  // statistics list them (PR#1990 review F2: a byte that only logs in or
+  // only answers is in no row).
   // limit: the server's ten rows; Infinity for every byte (allSenders,
   // allReceivers: what a test expects of a byte outside the ten).
   const askers = (side, limit = 10) => {
@@ -253,7 +256,7 @@ function countGroups(db, opts) {
       by.set(b, a);
     }
     return [...by.entries()].map(([b, a]) => ({ prefix: b.toString(16).padStart(2, '0'), requests: a.requests, score: a.score }))
-      .filter(a => a.requests > 0 || a.score > 0)
+      .filter(a => a.requests > 0)
       .sort((x, y) => y.score - x.score || y.requests - x.requests || (x.prefix < y.prefix ? -1 : 1)).slice(0, limit);
   };
   return { totals, totalScore, totalCount, coveredHours, shortWindow, shortSpan, pairs, oftenPairs: often, nodes: nodes.size, nodesBeyond, days: dayList, daysLeftOut,

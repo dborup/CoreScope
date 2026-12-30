@@ -374,7 +374,7 @@
       ['Wardriving', 'GRP_TXT in #wardriving, the channel the Wardriving tab counts. Other packets a wardriving app sends in other ways cannot be told apart. In the graph it is in Paths, wardriving and the rest.'],
       ['Cannot be told', 'TXT_MSG, GRP_DATA, and GRP_TXT it could not decrypt.'],
       ['Paths and the rest', 'PATH, which follows requests or messages and cannot be told apart, and zero-hop adverts, acknowledgements, traces and control packets.'],
-      ['Hidden nodes', 'Hidden nodes are in no count of pairs or nodes; their airtime is counted.'],
+      ['Hidden nodes', 'Hidden nodes are in no count of nodes. Their pairs and airtime are counted like any other, as a pair is two first bytes of keys and names no one.'],
       ['Missed', 'packets no observer heard, and repeaters not identified in a path.'],
     ].forEach(function (x) {
       var li = h('li');

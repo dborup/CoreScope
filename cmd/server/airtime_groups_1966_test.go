@@ -343,9 +343,10 @@ func TestAirtimeGroups1966_AdvertsBeyondTwoADay(t *testing.T) {
 }
 
 // A hidden identity's spreading adverts always count as within two a day,
-// and it is in neither node count (plan §3). Pairs that touch a hidden
-// identity's first byte are in no pair count; their airtime stays in
-// fetching, never in the often part (D2).
+// and it is in neither node count (plan §3). Pairs are counted whoever
+// holds their bytes (PR#1990 review F1): a pair touching a hidden
+// identity's first byte counts and can ask often, as without the hiding,
+// and the answer equals the one without it but for the node counts.
 func TestAirtimeGroups1966_HiddenIdentities(t *testing.T) {
 	b := newAgBuilder()
 	w := twoDays(b)
@@ -383,15 +384,16 @@ func TestAirtimeGroups1966_HiddenIdentities(t *testing.T) {
 	if g.Adverts.Nodes != 1 || g.Adverts.NodesBeyond != 0 {
 		t.Errorf("adverts %+v, want 1 node, 0 beyond", g.Adverts)
 	}
-	if got := agTotal(t, g, "fetch_often"); got != 0 {
-		t.Errorf("fetch_often %d, want 0 for a pair touching a hidden byte", got)
+	if got := agTotal(t, g, "fetch_often"); got != req {
+		t.Errorf("fetch_often %d, want %d: the pair asks often, hidden byte or not", got, req)
 	}
-	if got := agTotal(t, g, "fetch"); got != req {
-		t.Errorf("fetch %d, want %d", got, req)
+	if got := agTotal(t, g, "fetch"); got != 0 {
+		t.Errorf("fetch %d, want 0", got)
 	}
-	if g.Fetch.Pairs != 0 || g.Fetch.OftenPairs != 0 {
-		t.Errorf("fetch %+v, want no pair counted", g.Fetch)
+	if g.Fetch.Pairs != 1 || g.Fetch.OftenPairs != 1 {
+		t.Errorf("fetch %+v, want the pair counted", g.Fetch)
 	}
+	agSameButNodes(t, g, agGroups(t, b.store(nil), w))
 }
 
 // Under 24 covered hours the per-day parts cannot be told: state short,
@@ -734,16 +736,21 @@ func agHiddenPredicateNil(t *testing.T, s *PacketStore, want bool) {
 	}
 }
 
-// Hidden identities leave the pair and node counts whether or not they
-// have a transmission in the store (#1975 review F1, F2): the hidden bytes
-// come from the identities' keys (the snapshot's and the config's), not
-// from the transmission predicate, which is nil when no hidden identity
-// has an ADVERT or ANON_REQ stored. Their airtime stays in fetch.
+// Hidden identities leave the node counts whether or not they have a
+// transmission in the store (#1975 review F1, F2): the hidden keys come
+// from the identities' keys (the snapshot's and the config's), not from the
+// transmission predicate, which is nil when no hidden identity has an
+// ADVERT or ANON_REQ stored. Their pairs count as any other (PR#1990 review
+// F1): the answer equals the one with nothing hidden but for the node
+// counts.
 func TestAirtimeGroups1966_HiddenIdentitiesFromKeys(t *testing.T) {
-	visibleOnly := func(t *testing.T, g AirtimeGroups, hiddenFetch int64, s *PacketStore) {
+	// allPairs: both pairs ask often, with all their airtime, and the
+	// answer is the plain store's (same packets, nothing hidden) but for
+	// the node counts.
+	allPairs := func(t *testing.T, g AirtimeGroups, hiddenFetch int64, s *PacketStore, plain AirtimeGroups) {
 		t.Helper()
-		if g.Fetch.Pairs != 1 || g.Fetch.OftenPairs != 1 {
-			t.Errorf("fetch %+v, want only the visible pair (1 pair, 1 often)", g.Fetch)
+		if g.Fetch.Pairs != 2 || g.Fetch.OftenPairs != 2 {
+			t.Errorf("fetch %+v, want both pairs (2 pairs, 2 often)", g.Fetch)
 		}
 		var visible int64
 		for _, tx := range s.packets {
@@ -751,12 +758,18 @@ func TestAirtimeGroups1966_HiddenIdentitiesFromKeys(t *testing.T) {
 				visible += agScore(s, tx)
 			}
 		}
-		if got := agTotal(t, g, "fetch_often"); got != visible {
-			t.Errorf("fetch_often %d, want the visible pair's %d only", got, visible)
+		if got := agTotal(t, g, "fetch_often"); got != visible+hiddenFetch {
+			t.Errorf("fetch_often %d, want both pairs' %d", got, visible+hiddenFetch)
 		}
-		if got := agTotal(t, g, "fetch"); got != hiddenFetch {
-			t.Errorf("fetch %d, want the hidden pair's airtime %d", got, hiddenFetch)
+		if got := agTotal(t, g, "fetch"); got != 0 {
+			t.Errorf("fetch %d, want 0", got)
 		}
+		agSameButNodes(t, g, plain)
+	}
+	agWindow := TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)}
+	plainOf := func(t *testing.T, fill func(b *agBuilder)) AirtimeGroups {
+		t.Helper()
+		return agGroups(t, agHiddenStore(t, &Config{}, nil, fill), agWindow)
 	}
 	// reqs adds 60 REQs a day for two days from asker to asked.
 	reqs := func(b *agBuilder, asked, asker byte) (txs []*StoreTx) {
@@ -776,16 +789,18 @@ func TestAirtimeGroups1966_HiddenIdentitiesFromKeys(t *testing.T) {
 		key := agKey(0x32, 3)
 		keyHex := hex.EncodeToString(key)
 		var hiddenTx []*StoreTx
-		s := agHiddenStore(t, &Config{NodeBlacklist: []string{keyHex}}, nil, func(b *agBuilder) {
+		fill := func(b *agBuilder) {
 			hiddenTx = reqs(b, 0x31, 0x32)
 			for i := 0; i < 5; i++ {
 				b.add(agDay0.Add(time.Duration(i+1)*time.Hour+7*time.Second), PayloadADVERT, RouteFlood, agAdvert(key), 2).DecodedJSON =
 					`{"type":"ADVERT","pubKey":"` + keyHex + `","name":"Asker"}`
 			}
-		})
+		}
+		plain := plainOf(t, fill)
+		s := agHiddenStore(t, &Config{NodeBlacklist: []string{keyHex}}, nil, fill)
 		agHiddenPredicateNil(t, s, false)
-		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
-		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+		g := agGroups(t, s, agWindow)
+		allPairs(t, g, sumScores(s, hiddenTx), s, plain)
 		if g.Adverts.Nodes != 0 || g.Adverts.NodesBeyond != 0 || agTotal(t, g, "adverts_beyond") != 0 {
 			t.Errorf("adverts %+v beyond %d: the hidden node is in a node count", g.Adverts, agTotal(t, g, "adverts_beyond"))
 		}
@@ -794,17 +809,19 @@ func TestAirtimeGroups1966_HiddenIdentitiesFromKeys(t *testing.T) {
 	t.Run("hidden asked node", func(t *testing.T) {
 		key := agKey(0x33, 4)
 		var hiddenTx []*StoreTx
-		s := agHiddenStore(t, &Config{NodeBlacklist: []string{hex.EncodeToString(key)}}, nil, func(b *agBuilder) {
+		fill := func(b *agBuilder) {
 			hiddenTx = reqs(b, 0x33, 0x61)
 			// Its adverts carry no decoded key, so no transmission of it
 			// is hidden: only its key in the frame tells it apart.
 			for i := 0; i < 5; i++ {
 				b.add(agDay0.Add(time.Duration(i+1)*time.Hour+9*time.Second), PayloadADVERT, RouteFlood, agAdvert(key), 2)
 			}
-		})
+		}
+		plain := plainOf(t, fill)
+		s := agHiddenStore(t, &Config{NodeBlacklist: []string{hex.EncodeToString(key)}}, nil, fill)
 		agHiddenPredicateNil(t, s, true)
-		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
-		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+		g := agGroups(t, s, agWindow)
+		allPairs(t, g, sumScores(s, hiddenTx), s, plain)
 		if g.Adverts.Nodes != 0 || g.Adverts.NodesBeyond != 0 || agTotal(t, g, "adverts_beyond") != 0 {
 			t.Errorf("adverts %+v beyond %d: the hidden node is in a node count", g.Adverts, agTotal(t, g, "adverts_beyond"))
 		}
@@ -813,14 +830,16 @@ func TestAirtimeGroups1966_HiddenIdentitiesFromKeys(t *testing.T) {
 	t.Run("hidden key with no advert and no login in the store", func(t *testing.T) {
 		key := agKey(0x34, 5)
 		var hiddenTx []*StoreTx
-		s := agHiddenStore(t, &Config{NodeBlacklist: []string{strings.ToUpper(hex.EncodeToString(key))}}, nil, func(b *agBuilder) {
+		fill := func(b *agBuilder) {
 			hiddenTx = reqs(b, 0x62, 0x34)
-			// Its answers count with the pair and stay out of the counts too.
+			// Its answers count with the pair.
 			hiddenTx = append(hiddenTx, b.add(agDay0.Add(5*time.Hour), PayloadRESPONSE, RouteDirect, agReq(0x34, 0x62), 3))
-		})
+		}
+		plain := plainOf(t, fill)
+		s := agHiddenStore(t, &Config{NodeBlacklist: []string{strings.ToUpper(hex.EncodeToString(key))}}, nil, fill)
 		agHiddenPredicateNil(t, s, true)
-		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
-		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+		g := agGroups(t, s, agWindow)
+		allPairs(t, g, sumScores(s, hiddenTx), s, plain)
 	})
 
 	t.Run("blacklisted after the snapshot was built", func(t *testing.T) {
@@ -830,14 +849,15 @@ func TestAirtimeGroups1966_HiddenIdentitiesFromKeys(t *testing.T) {
 		s := agHiddenStore(t, cfg, nil, func(b *agBuilder) {
 			hiddenTx = reqs(b, 0x64, 0x36)
 		})
+		plain := agGroups(t, s, agWindow)
 		// The config hides the key before the next rebuild: only the
 		// config's own keys can say so.
 		cfg.SetNodeBlacklist([]string{hex.EncodeToString(key)})
 		if _, ok := s.hiddenSnap.Load().pk[hex.EncodeToString(key)]; ok {
 			t.Fatal("setup: the snapshot already holds the key")
 		}
-		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
-		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+		g := agGroups(t, s, agWindow)
+		allPairs(t, g, sumScores(s, hiddenTx), s, plain)
 	})
 
 	t.Run("name-hidden node", func(t *testing.T) {
@@ -851,15 +871,17 @@ func TestAirtimeGroups1966_HiddenIdentitiesFromKeys(t *testing.T) {
 		cfg := &Config{}
 		cfg.SetHiddenNamePrefixes([]string{"🚫"})
 		var hiddenTx []*StoreTx
-		s := agHiddenStore(t, cfg, db, func(b *agBuilder) {
+		fill := func(b *agBuilder) {
 			hiddenTx = reqs(b, 0x63, 0x35)
-		})
+		}
+		plain := plainOf(t, fill)
+		s := agHiddenStore(t, cfg, db, fill)
 		agHiddenPredicateNil(t, s, true)
 		if _, ok := s.hiddenSnap.Load().pk[keyHex]; !ok {
 			t.Fatal("setup: the name-hidden key is not in the snapshot")
 		}
-		g := agGroups(t, s, TimeWindow{Since: agDay0.Format(time.RFC3339), Until: agDay0.Add(48 * time.Hour).Format(time.RFC3339)})
-		visibleOnly(t, g, sumScores(s, hiddenTx), s)
+		g := agGroups(t, s, agWindow)
+		allPairs(t, g, sumScores(s, hiddenTx), s, plain)
 	})
 }
 
@@ -1161,11 +1183,11 @@ func agGroupsAddUp(t *testing.T, g AirtimeGroups) {
 }
 
 // A node that takes a hidden name in an advert the snapshot does not cover
-// yet leaves every count at once (#1975 review R1): in any advert type,
+// yet leaves the node counts at once (#1975 review R1): in any advert type,
 // zero-hop too, and also when its earlier adverts in the same pass were
 // already counted beyond two a day, whose airtime then moves back to
-// adverts. An ANON_REQ the predicate hides takes its asker byte out of the
-// pair counts the same way.
+// adverts. Its pairs still count (PR#1990 review F1), and an ANON_REQ the
+// predicate hides leaves the pair counts as they are.
 func TestAirtimeGroups1966_HiddenNameAfterSnapshot(t *testing.T) {
 	key := agKey(0x41, 9)
 	keyHex := hex.EncodeToString(key)
@@ -1185,8 +1207,8 @@ func TestAirtimeGroups1966_HiddenNameAfterSnapshot(t *testing.T) {
 	}
 	hiddenAfter := func(t *testing.T, s *PacketStore, g AirtimeGroups) {
 		t.Helper()
-		if g.Fetch.Pairs != 1 || g.Fetch.OftenPairs != 1 {
-			t.Errorf("fetch %+v, want only the visible pair (1 pair, 1 often)", g.Fetch)
+		if g.Fetch.Pairs != 2 || g.Fetch.OftenPairs != 2 {
+			t.Errorf("fetch %+v, want both pairs (2 pairs, 2 often)", g.Fetch)
 		}
 		if g.Adverts.Nodes != 0 || g.Adverts.NodesBeyond != 0 {
 			t.Errorf("adverts %+v: the renamed node is in a node count", g.Adverts)
@@ -1261,8 +1283,8 @@ func TestAirtimeGroups1966_HiddenNameAfterSnapshot(t *testing.T) {
 			t.Fatal("setup: no transmission predicate")
 		}
 		g := walk.groups.result(window, walk.oldest, walk.totalScore, true, agDay0.Add(48*time.Hour))
-		if g.Fetch.Pairs != 1 || g.Fetch.OftenPairs != 1 {
-			t.Errorf("fetch %+v, want only the visible pair: the ANON_REQ's asker is hidden", g.Fetch)
+		if g.Fetch.Pairs != 2 || g.Fetch.OftenPairs != 1 {
+			t.Errorf("fetch %+v, want both pairs, one asking often: the ANON_REQ's pair counts though its asker is hidden", g.Fetch)
 		}
 		agGroupsAddUp(t, g)
 	})

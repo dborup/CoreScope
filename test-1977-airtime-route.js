@@ -353,6 +353,38 @@ test('whoModel: names and nodes only from the Requests answer, by its rule', () 
   assert.ok(none.senders.rows.every(r => r.name === null));
 });
 
+// PR#1990 review F2, F6: only prefixes with requests, as the Requests tab
+// lists them; a name's line says it is the Requests tab's, over its
+// period; a prefix not among that tab's rows says so.
+test('whoModel: only prefixes with requests; the name\'s period; a prefix the Requests tab does not list', async () => {
+  const m = AA.whoModel(requests(), answer(null, {
+    senders: [{ prefix: 'ab', requests: 0, score: 9 * 3600 * S }, { prefix: '2a', requests: 140, score: 7 * 3600 * S }, { prefix: '19', requests: 7000, score: 0.5 * 3600 * S }],
+  }));
+  eq(m.senders.rows.map(r => r.prefix), ['2a', '19'], 'a prefix that only logs in is not listed');
+  eq(m.senders.count, 'The 2 prefixes that ask with the most airtime.');
+  const by = Object.fromEntries(m.senders.rows.map(r => [r.prefix, r]));
+  eq(by['19'].name.scope, 'by the Requests tab, over the last 7 days', 'not the Requests period\'s share beside this window\'s total');
+  eq(by['19'].total, '7,000 requests', 'the total is this window\'s');
+  eq(by['2a'].unlisted, true);
+  const one = AA.whoModel(requests({ windowDays: 1, coverageHours: 24 }), answer());
+  eq(one.senders.rows.find(r => r.prefix === '19').name.scope, 'by the Requests tab, over the last 24 hours');
+  // Drawn: the unlisted prefix says so, where a shared prefix would be marked.
+  const who = part((await rendered({})).el, 'who');
+  const cell = who.all().find(n => n.tagName === 'TR' && n.dataset.prefix === '2a').children[0];
+  assert.ok(cell.textContent.includes("not among the Requests tab's rows"), cell.textContent);
+  const listed = who.all().find(n => n.tagName === 'TR' && n.dataset.prefix === '19').children[0];
+  assert.ok(!listed.textContent.includes('not among'), listed.textContent);
+});
+
+// PR#1990 review F4: switched off, no prefix at all, and why.
+test('whoModel: request statistics off list no prefix', () => {
+  const m = AA.whoModel(null, answer(), true);
+  eq(m.mode, 'walk');
+  eq(m.off, true);
+  eq(m.senders.rows, []);
+  eq(m.receivers.rows, []);
+});
+
 test('whoModel: without walk rows, the Requests rows by airtime, the number still shown', () => {
   const m = AA.whoModel(requests(), oldAnswer());
   eq(m.mode, 'requests');
@@ -398,12 +430,12 @@ test('render: Who draws the walk\'s rows with the Requests tab\'s cells', async 
   eq(h.calls.requests, 1);
 });
 
-test('render: request statistics off still show the walk\'s rows, without names', async () => {
+test('render: request statistics off list no prefix, and say why (PR#1990 review F4)', async () => {
   const h = await rendered({ off: true });
   const who = part(h.el, 'who');
   eq(who.find('air-an-error').length, 0);
-  const rows = who.all().filter(n => n.tagName === 'TR' && n.dataset.prefix);
-  eq(rows.length, 5);
+  eq(who.all().filter(n => n.tagName === 'TR').length, 0, 'no table');
+  eq(who.find('air-an-who-off')[0].textContent, 'Request statistics are switched off on this server, so this part lists no prefixes, as there is no Requests tab: a prefix is the first byte of a node\'s key.');
   assert.ok(!who.textContent.includes('Full table on the Requests tab'), 'no link to a tab that is not there');
   eq(h.calls.requests, 0);
 });
