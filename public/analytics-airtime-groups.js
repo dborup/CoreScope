@@ -389,7 +389,7 @@
       zone: zone,
       // F7: the days chart lists the newest days, the hours older ones too, but
       // never a day apart. daysLeftOut counts those as well, so no number here.
-      daysNote: leftOut > 0 ? 'The hours are not limited to the days in the days chart: they count older days with data too, except days that stand apart from the others.' : '',
+      daysNote: leftOut > 0 ? 'The hours are not limited to the days in the days chart: they can count older days with data too, except days that stand apart from the others.' : '',
       pattern: pattern.text,
       patternParts: pattern.parts,
       scale: max > 0 ? 'Column height: the airtime in that hour on a day with data; the tallest column is ' + busiest.text + '.' : '',

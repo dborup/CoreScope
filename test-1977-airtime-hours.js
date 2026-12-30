@@ -275,7 +275,7 @@ test('pattern: one part named agrees in number; the figures are averages over th
 test('hours: say that they count older days than the days chart lists, but no day apart (F7)', () => {
   const x = AG.hoursModel(answer({ daysLeftOut: 3 }).groups, 0);
   // daysLeftOut also counts days apart, which the hours leave out: no number.
-  eq(x.daysNote, 'The hours are not limited to the days in the days chart: they count older days with data too, except days that stand apart from the others.');
+  eq(x.daysNote, 'The hours are not limited to the days in the days chart: they can count older days with data too, except days that stand apart from the others.');
   eq(AG.hoursModel(answer().groups, 0).daysNote, '', 'no day left out: nothing to say');
   const box = drawn(answer({ daysLeftOut: 3 })).find('air-g-hours')[0];
   eq(box.find('air-g-hour-days')[0].textContent, x.daysNote);
