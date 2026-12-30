@@ -68,14 +68,25 @@
   }
 
   // ---- the model ----
-  function cardOf(key, title, role, cost, cls) {
+  // The answer's caps: a median at or above them is its top bucket's, which
+  // holds everything from there up, so it is said with "or more" (PR#1991
+  // review F5). An older answer has none.
+  function capsOf(costs) {
+    return { repeaters: num(costs && costs.repeatersCap) || Infinity, airtimeNs: num(costs && costs.airtimeCapNs) || Infinity };
+  }
+  function airtimeCapped(cost, caps) { return median(cost.airtimeNs) >= caps.airtimeNs; }
+
+  function cardOf(key, title, role, cost, cls, caps) {
     var reps = median(cost.repeaters);
+    caps = caps || capsOf(null);
+    var capped = airtimeCapped(cost, caps);
     return {
       key: key, title: title, role: role, cls: cls,
       messages: num(cost.messages),
       seconds: median(cost.airtimeNs) / 1e9,
-      secondsText: seconds(median(cost.airtimeNs) / 1e9),
+      secondsText: median(cost.airtimeNs) === 0 ? '0 s' : seconds(median(cost.airtimeNs) / 1e9) + (capped ? ' or more' : ''),
       repeaters: reps,
+      repeatersCapped: reps >= caps.repeaters,
       low: cost.repeaters ? num(cost.repeaters.low) : 0,
       high: cost.repeaters ? num(cost.repeaters.high) : 0,
       dots: Math.min(reps, MAX_DOTS),
@@ -133,38 +144,67 @@
     return x.replace(/ s$/, '') + '–' + y;
   }
 
+  // The summary in parts (text, and scope names kept whole): how one
+  // message to the widest scope compares with one to the last card's, the
+  // dearer named first whichever it is (PR#1991 review F2). A median of no
+  // repeater is said as such, never a ratio against it (F1); a median in
+  // the top bucket is a lower bound (F5).
+  var SAME = 1.5;
+  function summaryOf(wide, last, caps) {
+    var name = function (s) { return { name: scopeTitle(s) }; };
+    var zero = [last, wide].filter(function (s) { return median(s.repeaters) === 0 || median(s.airtimeNs) === 0; })[0];
+    if (zero) {
+      var other = zero === last ? wide : last;
+      return [{ text: 'Our observers saw no repeater pass on a typical message to ' }, name(zero), { text: ', so it is not compared with ' }, name(other), { text: '.' }];
+    }
+    var a = median(wide.airtimeNs), b = median(last.airtimeNs);
+    var capA = airtimeCapped(wide, caps), capB = airtimeCapped(last, caps);
+    if (capA && capB) {
+      return [{ text: 'Messages to ' }, name(wide), { text: ' and to ' }, name(last), { text: ' both typically cost ' + seconds(caps.airtimeNs / 1e9) + ' or more, so these figures cannot tell them apart.' }];
+    }
+    var r = a / b;
+    if (r < SAME && r > 1 / SAME) return [{ text: 'One message to ' }, name(wide), { text: ' costs about as much airtime as one to ' }, name(last), { text: '.' }];
+    var dear = r >= SAME ? wide : last, cheap = dear === wide ? last : wide;
+    if (dear !== wide) r = 1 / r;
+    if (dear === wide ? capA : capB) {
+      return [{ text: 'One message to ' }, name(dear), { text: ' costs at least as much airtime as ' + count(Math.floor(r)) + ' to ' }, name(cheap), { text: '.' }];
+    }
+    return [{ text: 'One message to ' }, name(dear), { text: ' costs as much airtime as ' + timesText(r) + ' to ' }, name(cheap), { text: '.' }];
+  }
+
   function channelModel(costs, view) {
     var scopes = list(costs.scopes).filter(Boolean);
     var named = scopes.filter(function (s) { return s.kind === 'named' && typeof s.name === 'string'; });
     var none = scopes.filter(function (s) { return s.kind === 'none'; })[0] || null;
     var other = scopes.filter(function (s) { return s.kind === 'other'; })[0] || null;
+    var caps = capsOf(costs);
     var p = pickScopes(named);
+    // The widest is never the one compared with it (PR#1991 review F7).
+    var comparable = named.filter(function (s) { return s !== p.wide; });
     var picked = null;
     if (view.scope) {
-      picked = named.filter(function (s) { return s.name === view.scope; })[0] || null;
+      picked = comparable.filter(function (s) { return s.name === view.scope; })[0] || null;
       if (!picked && view.scope === 'other') picked = other;
     }
-    var last = picked || p.local || null;
+    // Without a listed scope to compare, Other scopes is the last card
+    // (PR#1991 review F4).
+    var last = picked || p.local || (named.length ? null : other);
     var cards = [];
-    if (p.wide) cards.push(cardOf(p.wide.name, p.wide.name, 'the widest scope here', p.wide, 'mc-wide'));
-    if (none) cards.push(cardOf('none', 'No scope', 'as far as repeaters allow', none, 'mc-none'));
-    if (p.region && p.region !== last) cards.push(cardOf(p.region.name, p.region.name, 'a region', p.region, 'mc-region'));
+    if (p.wide) cards.push(cardOf(p.wide.name, p.wide.name, 'the widest scope here', p.wide, 'mc-wide', caps));
+    if (none) cards.push(cardOf('none', 'No scope', 'as far as repeaters allow', none, 'mc-none', caps));
+    if (p.region && p.region !== last) cards.push(cardOf(p.region.name, p.region.name, 'a region', p.region, 'mc-region', caps));
     if (last && last !== p.wide) {
       var role = last === p.local ? 'a local area' : last.kind === 'other' ? 'scopes this server does not list' : 'the scope you picked';
-      cards.push(cardOf(last.kind === 'other' ? 'other' : last.name, scopeTitle(last), role, last, 'mc-local'));
+      cards.push(cardOf(last.kind === 'other' ? 'other' : last.name, scopeTitle(last), role, last, 'mc-local', caps));
     }
-    // The summary in parts: text, and scope names kept whole.
-    var summary = [];
-    if (p.wide && last && last !== p.wide && median(last.airtimeNs) > 0) {
-      var r = median(p.wide.airtimeNs) / median(last.airtimeNs);
-      summary = r >= 1.5
-        ? [{ text: 'One message to ' }, { name: p.wide.name }, { text: ' costs as much airtime as ' + timesText(r) + ' to ' }, { name: scopeTitle(last) }, { text: '.' }]
-        : [{ text: 'One message to ' }, { name: p.wide.name }, { text: ' costs about as much airtime as one to ' }, { name: scopeTitle(last) }, { text: '.' }];
-    }
+    var summary = p.wide && last && last !== p.wide ? summaryOf(p.wide, last, caps) : [];
     var missing = '';
-    if (!named.length && !none) missing = 'Too few readable channel messages to tell: a scope is shown from ' + count(costs.minMessages) + ' messages in the period.';
+    if (!named.length && other) {
+      missing = 'No scope this server lists had ' + count(costs.minMessages) + ' readable messages or more in the period; ' + count(other.messages) +
+        ' went to scopes it does not list, shown as Other scopes.';
+    } else if (!named.length && !none) missing = 'Too few readable channel messages to tell: a scope is shown from ' + count(costs.minMessages) + ' messages in the period.';
     else if (!named.length) missing = 'No scope listed by this server had ' + count(costs.minMessages) + ' readable messages or more in the period, so there is nothing to compare with.';
-    var choices = named.map(function (s) { return { value: s.name, label: s.name + ' (' + count(s.messages) + ' messages)' }; })
+    var choices = comparable.map(function (s) { return { value: s.name, label: s.name + ' (' + count(s.messages) + ' messages)' }; })
       .sort(function (a, b) { return a.value < b.value ? -1 : 1; });
     if (other) choices.push({ value: 'other', label: 'Scopes this server does not list (' + count(other.messages) + ' messages)' });
     return {
@@ -194,12 +234,12 @@
     if (view.send === 'channel') {
       Object.keys(c).forEach(function (k) { out[k] = c[k]; });
     } else if (view.send === 'advert') {
-      if (costs.advert) out.cards.push(cardOf('advert', 'Advert that spreads', 'sent by flood, across the mesh', costs.advert, 'mc-wide'));
+      if (costs.advert) out.cards.push(cardOf('advert', 'Advert that spreads', 'sent by flood, across the mesh', costs.advert, 'mc-wide', capsOf(costs)));
       out.cards.push({ key: 'zero', title: 'Advert to neighbours', role: 'zero-hop: no repeater passes it on', cls: 'mc-local', seconds: 0, secondsText: '0 s', repeaters: 0, dots: 0, more: 0, estimate: false, zero: true });
       out.advice = 'If you run a repeater, keep its flood advert interval long; the default is 47 hours.';
       if (!costs.advert) out.missing = 'Too few adverts that spread to tell: a figure is shown from ' + count(costs.minMessages) + ' in the period.';
     } else {
-      if (costs.fetchFlood) out.cards.push(cardOf('flood', 'Sent to the whole mesh', 'every repeater that hears it passes it on', costs.fetchFlood, 'mc-wide'));
+      if (costs.fetchFlood) out.cards.push(cardOf('flood', 'Sent to the whole mesh', 'every repeater that hears it passes it on', costs.fetchFlood, 'mc-wide', capsOf(costs)));
       if (est) out.cards.push({ key: 'direct', title: 'Along a known route', role: 'only the repeaters on its path', cls: 'mc-local', seconds: est.seconds, secondsText: est.secondsText, repeaters: ESTIMATE_REPEATERS, dots: ESTIMATE_REPEATERS, more: 0, estimate: true });
       out.advice = 'Let a program that fetches data use the known route, and ask less often.';
       if (!costs.fetchFlood) out.missing = 'Too few requests sent to the whole mesh to tell: a figure is shown from ' + count(costs.minMessages) + ' in the period.';
@@ -219,7 +259,8 @@
   // known route, and a picture sent as channel data, calculated.
   function othersModel(costs, est, scope) {
     var rows = [];
-    var add = function (label, cost) { if (cost) rows.push({ label: label, seconds: median(cost.airtimeNs) / 1e9, text: seconds(median(cost.airtimeNs) / 1e9) }); };
+    var caps = capsOf(costs);
+    var add = function (label, cost) { if (cost) rows.push({ label: label, seconds: median(cost.airtimeNs) / 1e9, text: seconds(median(cost.airtimeNs) / 1e9) + (airtimeCapped(cost, caps) ? ' or more' : '') }); };
     add('Advert that spreads', costs.advert);
     add('Private message, route not known', costs.private);
     add('Fetch data, sent to the whole mesh', costs.fetchFlood);
@@ -243,17 +284,23 @@
   // "Measured 23–29 December", from the days the answer holds, as the
   // Airtime tab's days chart shows them: without stray days apart from the
   // rest (AnalyticsAirtimeGroups.daysShown: the days the server marks apart).
+  // The costs cover every packet the server holds, while the answer lists
+  // only its newest days: with older days left out the period says so
+  // (PR#1991 review F8).
   function periodText(d) {
     var days = root.AnalyticsAirtimeGroups.daysShown(d && d.groups && d.groups.days).days;
+    var older = num(d && d.groups && d.groups.daysLeftOut);
     if (!days.length) return 'Measured over the packets the server holds now.';
     var fmt = function (date, opts) {
       var t = new Date(String(date) + 'T00:00:00Z');
       return isNaN(t.getTime()) ? String(date) : t.toLocaleDateString('en-GB', Object.assign({ timeZone: 'UTC' }, opts));
     };
     var a = days[0].date, b = days[days.length - 1].date;
-    if (a === b) return 'Measured on ' + fmt(a, { day: 'numeric', month: 'long' }) + '.';
     var sameMonth = String(a).slice(0, 7) === String(b).slice(0, 7);
-    return 'Measured ' + (sameMonth ? fmt(a, { day: 'numeric' }) : fmt(a, { day: 'numeric', month: 'long' })) + '–' + fmt(b, { day: 'numeric', month: 'long' }) + '.';
+    var span = a === b ? fmt(a, { day: 'numeric', month: 'long' }) : (sameMonth ? fmt(a, { day: 'numeric' }) : fmt(a, { day: 'numeric', month: 'long' })) + '–' + fmt(b, { day: 'numeric', month: 'long' });
+    if (older > 0) return 'Measured over every packet the server holds: ' + span + ', and ' + count(older) + (older === 1 ? ' older day' : ' older days') + ' with packets.';
+    if (a === b) return 'Measured on ' + span + '.';
+    return 'Measured ' + span + '.';
   }
 
   // ---- DOM ----
@@ -318,9 +365,10 @@
     var line;
     if (card.zero) line = 'only the nodes in range hear it';
     else if (card.estimate) line = 'an estimate: ' + words(card.repeaters) + ' repeaters; observers hear too few of these to measure';
+    else if (card.repeaters === 0) line = 'our observers saw no repeater pass it on, from ' + count(card.messages) + ' messages';
     else {
-      line = 'typically ' + count(card.repeaters) + (card.repeaters === 1 ? ' repeater' : ' repeaters');
-      if (card.high > card.low) line += ' (middle half ' + count(card.low) + '–' + count(card.high) + ')';
+      line = 'typically ' + count(card.repeaters) + (card.repeatersCapped ? ' or more repeaters' : card.repeaters === 1 ? ' repeater' : ' repeaters');
+      if (card.high > card.low) line += ' (middle half ' + count(card.low) + '–' + count(card.high) + (card.high >= card.repeaters && card.repeatersCapped ? ' or more' : '') + ')';
       line += ', from ' + count(card.messages) + ' messages';
     }
     box.appendChild(el('p', 'mc-card-line', line));

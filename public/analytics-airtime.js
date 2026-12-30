@@ -165,12 +165,15 @@
   // and nodes from the Requests answer's row of the same prefix, under the
   // Requests tab's rule; else the Requests tab's own rows, by airtime.
   // Both are cut to ten and drawn by the Requests tab's row functions.
-  function whoModel(d, share) {
+  // off: the request statistics are switched off; then the walk's rows
+  // list no prefix, as the Requests tab lists none (PR#1990 review F4).
+  function whoModel(d, share, off) {
     var AR = root.AnalyticsRequests;
     var g = walkOf(share);
     if (!g) return requestsWho(d);
     var hours = num(g.coveredHours);
-    var out = { mode: 'walk', coveredHours: hours, senders: { rows: [], count: '' }, receivers: { rows: [], count: '' }, short: '', named: !!d, canName: !!d && AR.canName(d) };
+    var out = { mode: 'walk', coveredHours: hours, senders: { rows: [], count: '' }, receivers: { rows: [], count: '' }, short: '', off: !!off, named: !!d, canName: !!d && AR.canName(d) };
+    if (off) return out;
     if (hours < 24) {
       // "so far" only when waiting adds hours, as in the first part (#1975 P2).
       out.short = g.shortWindow
@@ -181,10 +184,16 @@
       return out;
     }
     var days = hours / 24;
+    // The Requests answer's period, for the name's line: a name and its
+    // share come from there, the row's counts from this time window
+    // (PR#1990 review F6).
+    var period = d ? AR.buildModel(d, { table: 'senders', sort: { column: 'requests', direction: 'desc' } }).period : '';
     var side = function (list, table, build, which) {
       var byPrefix = {};
       list(((d || {})[table] || {}).rows).forEach(function (r) { if (r && r.prefix) byPrefix[String(r.prefix).toLowerCase()] = r; });
-      var rows = list(g.fetch[table]).slice(0, 10).filter(function (a) { return a && /^[0-9a-f]{2}$/i.test(a.prefix || ''); }).map(function (a) {
+      // Only prefixes with requests, as the Requests tab lists them (PR#1990
+      // review F2; the server lists no other).
+      var rows = list(g.fetch[table]).filter(function (a) { return a && /^[0-9a-f]{2}$/i.test(a.prefix || '') && num(a.requests) > 0; }).slice(0, 10).map(function (a) {
         var prefix = String(a.prefix).toLowerCase();
         var own = byPrefix[prefix];
         // Counts from the walk, in the Requests tab's words.
@@ -196,6 +205,7 @@
         row.total = counted.total;
         row.airtime = counted.airtime;
         row.unlisted = !own;
+        if (row.name) row.name.scope = 'by the Requests tab, over ' + period;
         return row;
       });
       return { rows: rows, count: rows.length ? 'The ' + rows.length + ' prefixes ' + which + ' with the most airtime.' : '' };
@@ -391,6 +401,8 @@
       tr.dataset.prefix = row.prefix;
       keys.forEach(function (k) {
         var td = k === 'nodes' && row.unlisted ? h('td', 'req-an-muted', '—') : cell(k, row);
+        // Whether such a prefix is shared is not known here (PR#1990 review F6).
+        if (k === 'prefix' && row.unlisted) td.appendChild(h('span', 'req-an-sub air-an-unlisted', 'not among the Requests tab\'s rows'));
         var c = cols.filter(function (x) { return x.key === k; })[0];
         if (c.num) td.classList.add('req-an-num');
         td.dataset.col = k;
@@ -405,7 +417,7 @@
   // x: { req, reqErr, share } from loadWhoParts; off: request statistics
   // are switched off (no Requests tab to link to).
   function drawWho(body, x, windowLabel, off) {
-    var m = whoModel(x.req, x.share);
+    var m = whoModel(x.req, x.share, off);
     if (m.mode === 'walk') {
       drawWhoWalk(body, m, x, windowLabel, off);
       return;
@@ -422,6 +434,10 @@
     var G = root.AnalyticsAirtimeGroups;
     var span = windowLabel ? 'the time window above, ' + String(windowLabel).toLowerCase() : 'every packet the server holds in memory';
     body.appendChild(h('p', 'air-an-span', 'Time span: ' + span + ', as for the first part.'));
+    if (m.off) {
+      body.appendChild(h('p', 'air-an-note air-an-who-off', 'Request statistics are switched off on this server, so this part lists no prefixes, as there is no Requests tab: a prefix is the first byte of a node\'s key.'));
+      return;
+    }
     if (m.short) {
       body.appendChild(h('p', 'air-an-note air-an-who-short', m.short));
       if (!off) body.appendChild(a('Full table on the Requests tab', '#/analytics?tab=requests'));
@@ -430,12 +446,11 @@
     body.appendChild(h('p', 'air-an-note', 'Airtime is counted as in the first part: a prefix\'s requests, the answers to them and its logins, over every repeater identified, per 24 of ' +
       (G ? G.hoursWithData(m.coveredHours) : 'the hours with data') + '. The Requests tab counts one path per request and the sender\'s own transmission, so its airtime is lower.'));
     var names = 'A request names its sender and receiver by the first byte of their keys only, so a row is a prefix, not a proven node. ';
-    if (off) names += 'Request statistics are switched off on this server, so no names are shown.';
-    else if (!m.named) names += root.AnalyticsRequests.errorText(x.reqErr) + ' Names are left out.';
+    if (!m.named) names += root.AnalyticsRequests.errorText(x.reqErr) + ' Names are left out.';
     else if (!m.canName) names += 'Names are left out until the Requests tab has counted its whole period.';
-    else names += 'Names and nodes come from the Requests tab, under its rule, and a node hidden elsewhere by its name is shown as text without a link.';
+    else names += 'Names, nodes and shared prefixes come from the Requests tab, under its rule and over its period, and a node hidden elsewhere by its name is shown as text without a link. A prefix not among that tab\'s rows has no name or nodes here.';
     body.appendChild(h('p', 'air-an-note', names));
-    whoTables(body, m, 'No requests counted in this time window.', !off);
+    whoTables(body, m, 'No requests counted in this time window.', true);
   }
 
   function whoTables(body, m, none, link) {

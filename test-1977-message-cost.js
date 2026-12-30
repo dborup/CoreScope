@@ -98,9 +98,11 @@ test('channel: no scope always, the widest, a region and the local scope, from t
   assert.strictEqual(m.cards[0].cls, 'mc-wide');
   assert.strictEqual(m.cards[3].cls, 'mc-local');
   assert.strictEqual(m.chosen, '#dk-horsens');
-  // Other scopes and the scopes under 50 are choices, not cards.
-  eq(m.choices.map((c) => c.value), ['#dk', '#dk-horsens', '#dk-mj', '#dk-nj', 'other']);
-  assert.ok(m.choices[4].label.startsWith('Scopes this server does not list (90 messages)'));
+  // Other scopes and the scopes under 50 are choices, not cards; the
+  // widest is not one (PR#1991 review F7: comparing it with itself showed
+  // nothing).
+  eq(m.choices.map((c) => c.value), ['#dk-horsens', '#dk-mj', '#dk-nj', 'other']);
+  assert.ok(m.choices[3].label.startsWith('Scopes this server does not list (90 messages)'));
 });
 
 test('channel: the source names no country', () => {
@@ -139,10 +141,12 @@ test('channel: ?scope= picks the last card; the region is not shown twice', () =
   // A scope the answer does not hold: the local one, as by default.
   m = MC.model(answer(), view('channel', '#nowhere'));
   assert.strictEqual(m.chosen, '#dk-horsens');
-  // The widest itself: no second card for it, no summary.
+  // The widest itself is not a choice: as by default (PR#1991 review F7),
+  // so the address leaves it.
   m = MC.model(answer(), view('channel', '#dk'));
-  eq(m.cards.map((c) => c.key), ['#dk', 'none', '#dk-nj']);
-  eq(m.summary, []);
+  eq(m.cards.map((c) => c.key), ['#dk', 'none', '#dk-nj', '#dk-horsens']);
+  assert.strictEqual(m.chosen, '#dk-horsens');
+  eq(summary(m), 'One message to #dk costs as much airtime as about ten to #dk-horsens.');
 });
 
 // ---- 2. the summary and the advice ----
@@ -206,9 +210,9 @@ test('other things: measured, the estimate, and the picture calculated for the c
   ]);
   assert.strictEqual(m.others[4].note, '144–161 bytes, about 0.94–1.0 s for each repeater, times the 9 repeaters a message there typically passes. Calculated, not measured.');
   assert.strictEqual(m.others[0].frac, 1);
-  m = MC.model(answer(), view('channel', '#dk'));
-  assert.ok(m.others[4].label.endsWith('to #dk'), m.others[4].label);
-  assert.strictEqual(m.others[4].text, 'about 115–126 s (calculated)');
+  m = MC.model(answer(), view('channel', '#dk-mj'));
+  assert.ok(m.others[4].label.endsWith('to #dk-mj'), m.others[4].label);
+  assert.strictEqual(m.others[4].text, 'about 62–67 s (calculated)');
   // Advert and Fetch data show the picture for the scope a channel message
   // would have.
   m = MC.model(answer(), view('advert'));
@@ -437,6 +441,97 @@ test('days: the note on days apart sits under the legend, after the left-out not
   const box = body.find('air-g-days')[0];
   const order = box.children.map(c => c.className.split(' ').find(k => /^air-g-|^air-an-h5$/.test(k)));
   eq(order, ['air-an-h5', 'air-g-chart', 'air-g-legend', 'air-g-left-out', 'air-g-apart', 'air-g-sr']);
+});
+
+// ---- 11. the PR#1991 review ----
+const named = (name, messages, reps, secs) => Object.assign({ kind: 'named', name }, cost(messages, reps, secs));
+const exact = (messages, reps, ns) => ({ messages, repeaters: q(...reps), airtimeNs: q(ns, ns, ns) });
+
+// F1: a median of no repeater is said as such, never a ratio against it.
+test('F1: a scope whose messages pass no repeater we saw: said so, no ratio', async () => {
+  const d = answer({ scopes: [named('#w', 120, [100, 120, 140], 90), Object.assign({ kind: 'named', name: '#w-far' }, exact(60, [0, 0, 0], 0))] });
+  const m = MC.model(d, view());
+  eq(m.cards.map((c) => c.key), ['#w', '#w-far']);
+  const far = m.cards[1];
+  eq([far.secondsText, far.repeaters, far.dots], ['0 s', 0, 0]);
+  eq(summary(m), 'Our observers saw no repeater pass on a typical message to #w-far, so it is not compared with #w.');
+  assert.ok(!/about|as much/.test(summary(m)), summary(m));
+  const app = await render(d);
+  eq(app.find('mc-card-line')[1].textContent, 'our observers saw no repeater pass it on, from 60 messages');
+  eq(app.find('mc-card')[1].find('mc-dots').length, 0, 'no dots for no repeater');
+  // The picture is not calculated for no repeater.
+  assert.ok(!m.others.some((r) => /picture/.test(r.label)), JSON.stringify(m.others));
+  // Picked: Other scopes at no repeater, the same sentence.
+  const o = MC.model(answer({ scopes: [named('#w', 120, [100, 120, 140], 90), named('#w-a', 60, [5, 9, 9], 8), Object.assign({ kind: 'other' }, exact(70, [0, 0, 0], 0))] }), view('channel', 'other'));
+  eq(summary(o), 'Our observers saw no repeater pass on a typical message to Other scopes, so it is not compared with #w.');
+});
+
+// F2: the dearer scope is named first, whichever it is.
+test('F2: the comparison is right both ways, with Other scopes too', () => {
+  const both = (scopes, scope) => summary(MC.model(answer({ scopes }), view('channel', scope)));
+  // Other scopes dearer than the widest.
+  eq(both([named('#a', 100, [20, 30, 40], 30), named('#a-b', 80, [5, 9, 9], 9), Object.assign({ kind: 'other' }, cost(90, [40, 50, 60], 100))], 'other'),
+    'One message to Other scopes costs as much airtime as about three to #a.');
+  // A picked scope with fewer repeaters but more airtime than the widest.
+  eq(both([named('#big', 100, [90, 100, 110], 10), named('#big-x', 80, [40, 50, 60], 40)], '#big-x'),
+    'One message to #big-x costs as much airtime as about four to #big.');
+  // Close either way: about as much (a ratio of 0.8 and of 1.25).
+  eq(both([named('#a', 100, [20, 30, 40], 8), named('#a-b', 80, [5, 9, 9], 10)], '#a-b'), 'One message to #a costs about as much airtime as one to #a-b.');
+  eq(both([named('#a', 100, [20, 30, 40], 10), named('#a-b', 80, [5, 9, 9], 8)], '#a-b'), 'One message to #a costs about as much airtime as one to #a-b.');
+  // The limit: 1.5 either way is a ratio.
+  eq(both([named('#a', 100, [20, 30, 40], 10), named('#a-b', 80, [5, 9, 9], 15)], '#a-b'), 'One message to #a-b costs as much airtime as about two to #a.');
+  eq(both([named('#a', 100, [20, 30, 40], 15), named('#a-b', 80, [5, 9, 9], 10)], '#a-b'), 'One message to #a costs as much airtime as about two to #a-b.');
+});
+
+// F4: only scopes the server does not list.
+test('F4: only Other scopes, or No scope and Other scopes: shown, and the words are true', () => {
+  let m = MC.model(answer({ scopes: [Object.assign({ kind: 'other' }, cost(420, [3, 5, 8], 3))] }), view());
+  eq(m.cards.map((c) => [c.key, c.role]), [['other', 'scopes this server does not list']]);
+  eq(m.missing, 'No scope this server lists had 50 readable messages or more in the period; 420 went to scopes it does not list, shown as Other scopes.');
+  m = MC.model(answer({ scopes: [Object.assign({ kind: 'none' }, cost(600, [40, 61, 70], 48)), Object.assign({ kind: 'other' }, cost(90, [3, 5, 8], 3))] }), view());
+  eq(m.cards.map((c) => c.key), ['none', 'other'], 'Other scopes can be reached');
+  eq(m.chosen, 'other');
+  m = MC.model(answer({ scopes: [Object.assign({ kind: 'none' }, cost(600, [40, 61, 70], 48))] }), view());
+  eq(m.missing, 'No scope listed by this server had 50 readable messages or more in the period, so there is nothing to compare with.');
+  m = MC.model(answer({ scopes: [] }), view());
+  eq(m.missing, 'Too few readable channel messages to tell: a scope is shown from 50 messages in the period.');
+});
+
+// F5: a median in a top bucket is "or more", and a ratio against it a
+// lower bound.
+test('F5: the top buckets are said with "or more"', async () => {
+  const caps = { repeatersCap: 255, airtimeCapNs: 358 * S };
+  const top = Object.assign({ kind: 'named', name: '#dk' }, { messages: 900, repeaters: q(200, 255, 255), airtimeNs: q(300 * S, 358 * S, 358 * S) });
+  const d = answer(Object.assign({ scopes: [top, named('#dk-town', 300, [7, 9, 11], 9)] }, caps));
+  const m = MC.model(d, view());
+  eq(m.cards[0].secondsText, '358 s or more');
+  eq(summary(m), 'One message to #dk costs at least as much airtime as 39 to #dk-town.');
+  const app = await render(d);
+  eq(app.find('mc-card-line')[0].textContent, 'typically 255 or more repeaters (middle half 200–255 or more), from 900 messages');
+  // Both in the top bucket: not told apart.
+  const two = MC.model(answer(Object.assign({ scopes: [top, Object.assign({}, top, { name: '#dk-x', messages: 100 })] }, caps)), view());
+  eq(summary(two), 'Messages to #dk and to #dk-x both typically cost 358 s or more, so these figures cannot tell them apart.');
+  // An older answer without caps: no "or more".
+  eq(MC.model(answer({ scopes: [top, named('#dk-town', 300, [7, 9, 11], 9)] }), view()).cards[0].secondsText, '358 s');
+});
+
+// F8: the costs cover every packet the server holds; the days listed are
+// its newest.
+test('F8: the period says when older days are left out', () => {
+  const days = [];
+  for (let i = 1; i <= 31; i++) days.push(day('2026-12-' + String(i).padStart(2, '0'), 10));
+  eq(MC.periodText({ groups: { days, daysLeftOut: 4 } }), 'Measured over every packet the server holds: 1–31 December, and 4 older days with packets.');
+  eq(MC.periodText({ groups: { days, daysLeftOut: 1 } }), 'Measured over every packet the server holds: 1–31 December, and 1 older day with packets.');
+  eq(MC.periodText({ groups: { days, daysLeftOut: 0 } }), 'Measured 1–31 December.');
+});
+
+// F9: a scope "under" the widest starts with its name and a hyphen.
+test('F9: a name that shares the start without a hyphen is not under the widest', () => {
+  // #dkx-a passes the fewest repeaters but is not under #dk: the local one
+  // comes from #dk's own scopes.
+  eq(picked(MC.pickScopes([sc('#dk', 120), sc('#dkx-a', 2), sc('#dk-b', 9), sc('#dk-c', 30)])), ['#dk', '#dk-c', '#dk-b']);
+  // Without a scope under #dk every other scope is the pool.
+  eq(picked(MC.pickScopes([sc('#dk', 120), sc('#dkx-a', 2), sc('#dkz', 30)])), ['#dk', '#dkz', '#dkx-a']);
 });
 
 (async () => {

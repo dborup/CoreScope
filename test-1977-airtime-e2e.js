@@ -202,11 +202,13 @@ const INTRO = 'What uses the airtime in the mesh, who asks for it, and which rep
         });
         assert.equal(s.scrollY, 0);
         assert.deepEqual(s.intro, [INTRO], 'one sentence');
-        assert(s.value.top >= 0 && s.value.bottom <= s.barTop, 'a figure on the first screen: ' + JSON.stringify(s));
+        // At least 8 px above the bar, so other fonts' metrics keep it there
+        // (PR#1990 review: it was 3 px at 375x560).
+        assert(s.value.top >= 0 && s.value.bottom + 8 <= s.barTop, 'a figure on the first screen, 8 px or more above the bar: ' + JSON.stringify({ value: s.value, barTop: s.barTop }));
         if (width <= 640) assert(s.barTop < height, 'the bottom bar is there on a phone');
         assert.equal(s.route, m.route.text);
-        assert.match(s.route, /That figure is too low: observers hear few packets along a known route\./);
-        assert.doesNotMatch(s.route, /% of|% /, 'no share of airtime by route');
+        assert.match(s.route, /The count and the airtime along a known route are both too low: observers hear few packets along a known route\./);
+        assert.doesNotMatch(s.route, /%|one in |half/, 'no share by route, of airtime or of packets');
         assert.match(s.advice, /let it use the known route, and ask less often/);
         assert.match(s.how, /The airtime under Who and Where is a lower bound/);
         assert.match(s.how, /Who is counted by the same rule as the first two parts/);

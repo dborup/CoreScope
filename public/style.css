@@ -10234,12 +10234,13 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mc-tip { margin: 14px 0 0; padding: 10px 14px; border: 1px solid var(--border); border-left: 4px solid var(--success); border-radius: 8px; background: var(--card-bg); }
 .mc-tip p { margin: 0; }
 .mc-tip-main { font-weight: 700; }
-.mc-name { white-space: nowrap; }
+/* A scope name may be long: it wraps rather than widen the page (PR#1991 review F3). */
+.mc-name { overflow-wrap: anywhere; }
 .mc-tip-advice { color: var(--text-muted); margin-top: 4px !important; }
 .mc-h3 { margin: 22px 0 8px; font-size: 16px; }
 .mc-others { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .mc-other-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; }
-.mc-other-label { min-width: 0; }
+.mc-other-label { min-width: 0; overflow-wrap: anywhere; }
 .mc-other-secs { flex: none; font-variant-numeric: tabular-nums; text-align: right; }
 .mc-bar { height: 6px; margin-top: 4px; border-radius: 3px; background: var(--border); overflow: hidden; }
 .mc-bar-fill { display: block; height: 100%; background: var(--accent); }
@@ -10278,6 +10279,10 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-an-how p { margin: 0 0 6px; }
 .air-an-members { margin: 0 0 6px; padding-left: 18px; }
 @media (max-width: 640px) {
+  /* PR#1990 review: the first figure ended 3 px above the bottom bar at
+     375x560; tighter gaps above it give it about 17 px. */
+  .air-an { gap: 8px; }
+  .air-an-intro p { margin-bottom: 0; }
   .air-an-part { padding: 10px 8px; }
   .air-an-table th, .air-an-table td { padding: 6px 4px; }
   .air-an-table thead .air-an-num { width: 72px; }

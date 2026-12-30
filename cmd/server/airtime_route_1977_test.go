@@ -197,7 +197,8 @@ func TestAirtimeRoute1977_AskersByAirtime(t *testing.T) {
 
 // Bytes are listed as the request statistics list them: a prefix shared
 // with a hidden node is still a row, with no name in it. Leaving it out
-// would mark the byte as hidden.
+// would mark the byte as hidden; so would leaving its pairs out of the
+// pair count (PR#1990 review F1).
 func TestAirtimeRoute1977_AskersKeepHiddenBytes(t *testing.T) {
 	hidden := strings.Repeat("d2", 32)
 	cfg := &Config{NodeBlacklist: []string{hidden}}
@@ -209,8 +210,8 @@ func TestAirtimeRoute1977_AskersKeepHiddenBytes(t *testing.T) {
 	if len(g.Fetch.Senders) != 2 || g.Fetch.Senders[0].Prefix != "d2" || g.Fetch.Receivers[1].Prefix != "d2" {
 		t.Errorf("senders %+v receivers %+v", g.Fetch.Senders, g.Fetch.Receivers)
 	}
-	if g.Fetch.Pairs != 0 {
-		t.Errorf("pairs %d: a pair touching a hidden byte is in no pair count", g.Fetch.Pairs)
+	if g.Fetch.Pairs != 2 {
+		t.Errorf("pairs %d: a pair touching a hidden byte counts as any other", g.Fetch.Pairs)
 	}
 }
 

@@ -178,11 +178,15 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
       const mine = countGroups(path.join(scratch, 'a', 'fixture.db'), { window: '7d', blacklist: [HIDDEN_KEY] });
       assert.deepEqual(compare(mine, answer), []);
       assert.equal(answer.groups.state, 'ok');
-      assert.equal(answer.groups.fetch.oftenPairs, 1, 'the seed\'s pair asks often; the pair on the hidden byte is not counted');
+      assert.equal(answer.groups.fetch.oftenPairs, 1, 'the seed\'s pair asks often; the pair on the hidden byte asks under 48 a day');
       assert.equal(answer.groups.adverts.nodesBeyond, 1, 'the seed\'s busy node; the hidden node is not counted');
-      // Without the hidden node the count is not the server's: the check sees it.
+      // Without the hidden node the count is not the server's: the check
+      // sees it, and only in what counts nodes (PR#1990 review F1): the
+      // node counts and the adverts' split within and beyond two a day.
       const blind = countGroups(path.join(scratch, 'a', 'fixture.db'), { window: '7d' });
-      assert.notDeepEqual(compare(blind, answer), []);
+      const diff = compare(blind, answer);
+      assert.notDeepEqual(diff, []);
+      assert.deepEqual(diff.filter(d => !/^(\d{4}-\d\d-\d\d )?(adverts|adverts_beyond|nodes|nodesBeyond):/.test(d)), [], 'only the node counts differ: ' + diff.join('; '));
     });
 
     let lightColours = null;
@@ -256,7 +260,7 @@ const flat = s => s.replace(/\s+/g, ' ').trim();
         assert((await summary.boundingBox()).height >= 44, 'summary is 44 px tall');
         if (width <= 640) await summary.tap(); else await summary.click();
         assert.equal(await page.locator('[data-part="groups"] .air-an-how').evaluate(d => d.open), true);
-        assert.match(flat(await page.locator('[data-part="groups"] .air-an-how').innerText()), /Hidden nodes are in no count of pairs or nodes; their airtime is counted\./);
+        assert.match(flat(await page.locator('[data-part="groups"] .air-an-how').innerText()), /Hidden nodes are in no count of nodes\. Their pairs and airtime are counted like any other, as a pair is two first bytes of keys and names no one\./);
         if (shots) {
           fs.mkdirSync(shots, { recursive: true });
           await page.evaluate(() => { const d = document.querySelector('[data-part="groups"] .air-an-how'); d.open = false; document.activeElement.blur(); });

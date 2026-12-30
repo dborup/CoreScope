@@ -128,7 +128,6 @@ function countGroups(db, opts) {
   const since = hours ? now - hours * 3600e3 : null;
   const perDayAsks = opts.askOftenPerDay || 48, perDayAdverts = opts.advertsPerDay || 2;
   const hidden = (opts.blacklist || []).map(k => k.toLowerCase());
-  const hiddenBytes = new Set(hidden.map(k => parseInt(k.slice(0, 2), 16)));
   const hiddenNodes = new Set(hidden.filter(k => k.length >= 16).map(k => k.slice(0, 16)));
   const scopeList = new Set((opts.scopes || []).map(n => (String(n).trim().startsWith('#') ? '' : '#') + String(n).trim()).filter(n => n !== '#'));
   const hasScope = rows(db, "SELECT COUNT(*) AS n FROM pragma_table_info('transmissions') WHERE name = 'scope_name'")[0].n > 0;
@@ -252,11 +251,13 @@ function countGroups(db, opts) {
   const shortWindow = hours !== undefined && hours < 24;
   let pairs = 0, often = 0;
   const oftenPair = new Set();
+  // Every pair counts, hidden bytes or not (#1977, PR#1990 review F1): a
+  // pair is two bytes, and the askers below list the same pairs.
   for (const [pair, score] of pairScore.entries()) {
-    const touches = hiddenBytes.has(pair >> 8) || hiddenBytes.has(pair & 255);
     // reqs a day over the covered days: reqs / (coveredHours / 24)
-    const isOften = !touches && !short && (pairReqs.get(pair) || 0) * 24 >= perDayAsks * coveredHours;
-    if (!touches) { pairs++; if (isOften) { often++; oftenPair.add(pair); } }
+    const isOften = !short && (pairReqs.get(pair) || 0) * 24 >= perDayAsks * coveredHours;
+    pairs++;
+    if (isOften) { often++; oftenPair.add(pair); }
     totals[isOften ? 'fetch_often' : 'fetch'] += score;
   }
   for (const [k, score] of pairDayScore.entries()) {
@@ -307,7 +308,9 @@ function countGroups(db, opts) {
     });
   }
   const part = (r) => ({ packets: r.packets, score: r.score, toaNs: r.packets ? timeOnAirNs(Math.floor((r.bytes + Math.floor(r.packets / 2)) / r.packets), PRESET) : 0 });
-  // The askers: every byte, hidden or not, as the request statistics list them.
+  // The askers: every byte with requests, hidden or not, as the request
+  // statistics list them (PR#1990 review F2: a byte that only logs in or
+  // only answers is in no row).
   // limit: the server's ten rows; Infinity for every byte (allSenders,
   // allReceivers: what a test expects of a byte outside the ten).
   const askers = (side, limit = 10) => {
@@ -320,7 +323,7 @@ function countGroups(db, opts) {
       by.set(b, a);
     }
     return [...by.entries()].map(([b, a]) => ({ prefix: b.toString(16).padStart(2, '0'), requests: a.requests, score: a.score }))
-      .filter(a => a.requests > 0 || a.score > 0)
+      .filter(a => a.requests > 0)
       .sort((x, y) => y.score - x.score || y.requests - x.requests || (x.prefix < y.prefix ? -1 : 1)).slice(0, limit);
   };
   // Quartiles by a sort: the (n-1)*q/4-th packet, 0-based, exact.
@@ -358,21 +361,25 @@ function countGroups(db, opts) {
     allSenders: askers(0, Infinity), allReceivers: askers(1, Infinity), costs, hours: hoursOut };
 }
 
-// #1977: the server's costs beside the count's. Repeaters are exact; the
-// server gives airtime as the middle of a bucket of 0.25 s up to 32 s and
-// 1 s above (up to 160 s), so it may differ from the exact value by half a
-// bucket. [] when they agree.
+// #1977: the server's costs beside the count's. Repeaters are exact up to
+// 254 (255 and more: 255). The server gives airtime exactly when it is zero,
+// else as the middle of a bucket of 31.25 ms up to 2 s, 0.25 s up to 32 s
+// and 1 s up to 358 s, so it may differ from the exact value by half a
+// bucket; from 358 s it gives 358 s, "or more" (PR#1991 review F1, F5). []
+// when they agree.
 function compareCosts(mine, server) {
   const out = [];
   if (!server) return mine ? ['costs: missing in the answer'] : [];
-  const half = v => (v < 32e9 ? 125e6 : 500e6);
+  const half = v => (v < 2e9 ? 15.625e6 : v < 32e9 ? 125e6 : 500e6);
+  const CAP = 358e9;
+  const airtimeOk = (got, e) => e === 0 ? got === 0 : e >= CAP ? got === CAP : Math.abs(got - e) <= half(e);
   const one = (name, m, s) => {
     if (!m || !s) { if (m || s) out.push(`costs.${name}: server ${JSON.stringify(s)}, count ${JSON.stringify(m)}`); return; }
     if (m.messages !== s.messages) out.push(`costs.${name}.messages: server ${s.messages}, count ${m.messages}`);
     for (const q of ['low', 'median', 'high']) {
       if (m.repeaters[q] !== s.repeaters[q] && !(m.repeaters[q] >= 255 && s.repeaters[q] === 255)) out.push(`costs.${name}.repeaters.${q}: server ${s.repeaters[q]}, count ${m.repeaters[q]}`);
       const e = m.airtimeNs[q];
-      if (!(Math.abs(s.airtimeNs[q] - e) <= half(e) || (e >= 160e9 && s.airtimeNs[q] === 159.5e9))) out.push(`costs.${name}.airtimeNs.${q}: server ${s.airtimeNs[q]}, count ${e}`);
+      if (!airtimeOk(s.airtimeNs[q], e)) out.push(`costs.${name}.airtimeNs.${q}: server ${s.airtimeNs[q]}, count ${e}`);
     }
   };
   for (const k of ['advert', 'private', 'fetchFlood']) one(k, mine[k], server[k]);
@@ -381,6 +388,7 @@ function compareCosts(mine, server) {
   for (const m of mine.scopes) one('scope ' + key(m), m, theirs.get(key(m)) || null);
   for (const k of theirs.keys()) if (!mine.scopes.some(m => key(m) === k)) out.push(`costs: scope ${k} in the answer only`);
   if (server.scopesUnder !== mine.scopesUnder) out.push(`costs.scopesUnder: server ${server.scopesUnder}, count ${mine.scopesUnder}`);
+  if ('airtimeCapNs' in server && (server.airtimeCapNs !== CAP || server.repeatersCap !== 255)) out.push(`costs caps: server ${server.repeatersCap}, ${server.airtimeCapNs}`);
   return out;
 }
 

@@ -29,8 +29,8 @@ func costTx(b *agBuilder, at time.Time, route int, scope string, zeroCode bool, 
 }
 
 // wantCost is the cost by a plain sort: the median and quartiles of the
-// repeaters and of the airtime, the airtime rounded to its bucket's middle
-// as the server reports it.
+// repeaters and of the airtime, the airtime as the server reports its
+// bucket (costBucketValue: zero, the middle, or the top bucket's edge).
 func wantCost(t *testing.T, s *PacketStore, txs []*StoreTx) AirtimeCost {
 	t.Helper()
 	n := len(txs)
@@ -45,7 +45,7 @@ func wantCost(t *testing.T, s *PacketStore, txs []*StoreTx) AirtimeCost {
 	at := func(p int) int { return (n - 1) * p / 4 }
 	out := AirtimeCost{Messages: n}
 	out.Repeaters = AirtimeQuartiles{Low: int64(reps[at(1)]), Median: int64(reps[at(2)]), High: int64(reps[at(3)])}
-	mid := func(v int64) int64 { return costBucketMid(costAirtimeBucket(v)) }
+	mid := func(v int64) int64 { return costBucketValue(costAirtimeBucket(v)) }
 	out.AirtimeNs = AirtimeQuartiles{Low: mid(airs[at(1)]), Median: mid(airs[at(2)]), High: mid(airs[at(3)])}
 	return out
 }
@@ -192,27 +192,78 @@ func TestAirtimeCosts1977_TooFew(t *testing.T) {
 	}
 }
 
-// The histogram's top buckets hold everything above them; a median there
-// is the top bucket's, never past it.
+// The histogram's buckets (PR#1991 review F1, F5): zero on its own, then
+// 31.25 ms up to 2 s, 0.25 s up to 32 s, 1 s up to 358 s; the top buckets
+// hold everything above them, and a median there is the top bucket's lower
+// edge, the cap the answer names, never past it.
 func TestAirtimeCosts1977_Buckets(t *testing.T) {
 	for _, c := range []struct {
 		ns   int64
 		want int
-	}{{0, 0}, {249e6, 0}, {250e6, 1}, {31_999e6, 127}, {32e9, 128}, {32_999e6, 128}, {33e9, 129}, {159e9, 255}, {500e9, 255}, {-1, 0}} {
+	}{{-1, 0}, {0, 0}, {1, 1}, {31_249_999, 1}, {31_250_000, 2}, {1_999_999_999, 64}, {2e9, 65}, {2_249_999_999, 65}, {2_250_000_000, 66},
+		{31_999_999_999, 184}, {32e9, 185}, {32_999_999_999, 185}, {357e9, 510}, {358e9, 511}, {900e9, 511}} {
 		if got := costAirtimeBucket(c.ns); got != c.want {
 			t.Errorf("bucket(%d) = %d, want %d", c.ns, got, c.want)
 		}
 	}
-	if costBucketMid(0) != 125e6 || costBucketMid(128) != 32_500e6 {
-		t.Errorf("mids %d %d", costBucketMid(0), costBucketMid(128))
+	for _, c := range []struct {
+		b    int
+		want int64
+	}{{0, 0}, {1, 15_625_000}, {10, 296_875_000}, {65, 2_125_000_000}, {185, 32_500_000_000}, {510, 357_500_000_000}, {511, 358e9}} {
+		if got := costBucketValue(c.b); got != c.want {
+			t.Errorf("value(%d) = %d, want %d", c.b, got, c.want)
+		}
+	}
+	// Every bucket's value lies in it (the top one at its edge).
+	for b := 0; b < costBuckets; b++ {
+		if got := costAirtimeBucket(costBucketValue(b)); got != b {
+			t.Errorf("bucket %d reports %d, which is in bucket %d", b, costBucketValue(b), got)
+		}
+	}
+	if costAirtimeCap != 358e9 {
+		t.Errorf("cap %d", costAirtimeCap)
 	}
 	var h costHist
 	for i := 0; i < 4; i++ {
 		h.add(400, 900e9)
 	}
 	got := h.cost()
-	if got.Repeaters.Median != costRelayBuckets-1 || got.AirtimeNs.Median != costBucketMid(costBuckets-1) {
+	if got.Repeaters.Median != costRelayBuckets-1 || got.AirtimeNs.Median != costAirtimeCap {
 		t.Errorf("top: %+v", got)
+	}
+}
+
+// PR#1991 review F1: messages that pass no repeater we identified cost 0 s;
+// a median of zero is reported as zero, never as a bucket's middle. One
+// repeater at about 0.3 s is within 16 ms, not 25 %.
+func TestAirtimeCosts1977_ZeroAndSmall(t *testing.T) {
+	b := newAgBuilder()
+	w := twoDays(b)
+	at := agDay0.Add(time.Hour)
+	var zero, one []*StoreTx
+	for i := 0; i < 60; i++ {
+		zero = append(zero, costTx(b, at.Add(time.Duration(i)*time.Minute), RouteTransportFlood, "#here", false, 0, 20))
+		one = append(one, costTx(b, at.Add(time.Duration(i)*time.Minute+30*time.Second), RouteTransportFlood, "#near", false, 1, 20+i%5))
+	}
+	s := b.store(&Config{HashRegions: []string{"#here", "#near"}})
+	g := agGroups(t, s, w)
+	here, near := scopeByKey(g, "named", "#here"), scopeByKey(g, "named", "#near")
+	if here == nil || near == nil {
+		t.Fatalf("scopes %+v", g.Costs.Scopes)
+	}
+	if here.AirtimeNs != (AirtimeQuartiles{}) || here.Repeaters != (AirtimeQuartiles{}) {
+		t.Errorf("#here %+v: no repeater, so zero airtime", here.AirtimeCost)
+	}
+	want := wantCost(t, s, one)
+	if near.AirtimeCost != want {
+		t.Errorf("#near %+v, want %+v", near.AirtimeCost, want)
+	}
+	exact := agScore(s, one[30])
+	if d := near.AirtimeNs.Median - exact; d < -costTinyStep || d > costTinyStep {
+		t.Errorf("#near median %d, a packet's %d: off by %d", near.AirtimeNs.Median, exact, d)
+	}
+	if g.Costs.RepeatersCap != 255 || g.Costs.AirtimeCapNs != 358e9 {
+		t.Errorf("caps %d %d", g.Costs.RepeatersCap, g.Costs.AirtimeCapNs)
 	}
 }
 

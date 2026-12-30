@@ -41,15 +41,18 @@ import (
 // airtimeCostsPictureMin to Max bytes, under the walk's preset: calculated.
 //
 // Memory: one fixed histogram pair per kind and scope, 256 uint32 buckets
-// for repeaters (one each; 255 and more together) and 256 for airtime
-// (0.25 s up to 32 s, then 1 s up to 160 s; more together): 2 KiB. A
-// scope's pair is made on its first readable message, so there are at most
-// len(list) + 2 scope pairs plus three kind pairs (6 KiB, in the pass): a
-// mesh with 30 scopes in use adds 66 KiB a pass, a list of 1,100 names
-// every one of them in use 2.2 MiB. The list's name → index map is built
-// with the pass, before the lock: about 24 bytes a name. A quartile is its
-// bucket's lower edge for repeaters (exact up to 254) and its middle for
-// airtime (within 0.125 s up to 32 s, 0.5 s above).
+// for repeaters (one each; 255 and more together) and 512 for airtime
+// (exactly zero; then 31.25 ms up to 2 s, 0.25 s up to 32 s and 1 s up to
+// 358 s; more together): 3 KiB. A scope's pair is made on its first
+// readable message, so there are at most len(list) + 2 scope pairs plus
+// three kind pairs (9 KiB, in the pass): a mesh with 30 scopes in use adds
+// 99 KiB a pass, a list of 1,100 names every one of them in use 3.3 MiB.
+// The list's name → index map is built with the pass, before the lock:
+// about 24 bytes a name. A quartile is its bucket's lower edge for
+// repeaters (exact up to 254) and its middle for airtime (exact at zero,
+// within 16 ms up to 2 s, 0.125 s up to 32 s, 0.5 s up to 358 s). A
+// quartile in a top bucket is that bucket's lower edge, RepeatersCap or
+// AirtimeCapNs: the page says "or more" (#1977, PR#1991 review F1, F5).
 //
 // Cost in the walk: per readable flood message its scope (a header nibble,
 // one compare with the last message's scope name, a map lookup when it
@@ -58,12 +61,20 @@ import (
 
 const (
 	airtimeCostsMinMessages = 50
-	costBuckets             = 256
+	costBuckets             = 512
 	costRelayBuckets        = 256
-	// Airtime buckets: costFineBuckets of costFineStep, then costCoarseStep.
-	costFineBuckets = 128
+	// Airtime buckets: 0 holds exactly zero (no repeater identified); then
+	// costTinyBuckets of costTinyStep from 0, costFineBuckets of
+	// costFineStep from costFineFrom, and costCoarseStep to the top.
+	costTinyBuckets = 64
+	costTinyStep    = int64(31_250_000)
+	costFineFrom    = costTinyStep * costTinyBuckets // 2 s
+	costFineBuckets = 120
 	costFineStep    = int64(250e6)
+	costCoarseFrom  = costFineFrom + costFineStep*costFineBuckets // 32 s
 	costCoarseStep  = int64(1e9)
+	costFirstFine   = 1 + costTinyBuckets
+	costFirstCoarse = costFirstFine + costFineBuckets
 	// A picture sent as channel data (IM3, IM4): its frame, in bytes.
 	airtimeCostsPictureMin = 144
 	airtimeCostsPictureMax = 161
@@ -83,6 +94,10 @@ type AirtimeCosts struct {
 	FetchFlood  *AirtimeCost     `json:"fetchFlood"`
 	FetchDirect AirtimeRoutePart `json:"fetchDirect"`
 	ChannelData AirtimePicture   `json:"channelData"`
+	// RepeatersCap and AirtimeCapNs: a quartile at or above them is the
+	// top bucket's, which holds everything from there up: "or more".
+	RepeatersCap int64 `json:"repeatersCap"`
+	AirtimeCapNs int64 `json:"airtimeCapNs"`
 }
 
 // AirtimeScopeCost is one scope. Kind is none (no scope), named (Name, from
@@ -118,21 +133,41 @@ type AirtimePicture struct {
 // costAirtimeBucket is the airtime bucket of a score.
 func costAirtimeBucket(ns int64) int {
 	switch {
-	case ns < 0:
+	case ns <= 0:
 		return 0
-	case ns < int64(costFineBuckets)*costFineStep:
-		return int(ns / costFineStep)
+	case ns < costFineFrom:
+		return 1 + int(ns/costTinyStep)
+	case ns < costCoarseFrom:
+		return costFirstFine + int((ns-costFineFrom)/costFineStep)
 	}
-	b := costFineBuckets + int((ns-int64(costFineBuckets)*costFineStep)/costCoarseStep)
-	return min(b, costBuckets-1)
+	return min(costFirstCoarse+int((ns-costCoarseFrom)/costCoarseStep), costBuckets-1)
 }
 
-// costBucketMid is the middle of an airtime bucket.
-func costBucketMid(b int) int64 {
-	if b < costFineBuckets {
-		return int64(b)*costFineStep + costFineStep/2
+// costBucketLow is an airtime bucket's lower edge, and step its width.
+func costBucketLow(b int) (low, step int64) {
+	switch {
+	case b <= 0:
+		return 0, 0
+	case b < costFirstFine:
+		return int64(b-1) * costTinyStep, costTinyStep
+	case b < costFirstCoarse:
+		return costFineFrom + int64(b-costFirstFine)*costFineStep, costFineStep
 	}
-	return int64(costFineBuckets)*costFineStep + int64(b-costFineBuckets)*costCoarseStep + costCoarseStep/2
+	return costCoarseFrom + int64(b-costFirstCoarse)*costCoarseStep, costCoarseStep
+}
+
+// costAirtimeCap is the top bucket's lower edge: it holds everything above.
+var costAirtimeCap, _ = costBucketLow(costBuckets - 1)
+
+// costBucketValue is what a quartile in airtime bucket b reports: zero for
+// zero, the top bucket's lower edge (costAirtimeCap, "or more"), else the
+// bucket's middle.
+func costBucketValue(b int) int64 {
+	low, step := costBucketLow(b)
+	if b <= 0 || b >= costBuckets-1 {
+		return low
+	}
+	return low + step/2
 }
 
 // costHist is one kind's or scope's histograms.
@@ -163,7 +198,7 @@ func costQuantile(b []uint32, k int) int {
 func (h *costHist) cost() AirtimeCost {
 	k := func(q int) int { return (h.n - 1) * q / 4 }
 	r := func(q int) int64 { return int64(costQuantile(h.relays[:], k(q))) }
-	a := func(q int) int64 { return costBucketMid(costQuantile(h.airtime[:], k(q))) }
+	a := func(q int) int64 { return costBucketValue(costQuantile(h.airtime[:], k(q))) }
 	return AirtimeCost{
 		Messages:  h.n,
 		Repeaters: AirtimeQuartiles{Low: r(1), Median: r(2), High: r(3)},
@@ -255,12 +290,14 @@ func (c *costsPass) channel(tx *StoreTx, relays int, score int64) {
 // result builds the costs field; fetchDirect is the pass's direct part.
 func (c *costsPass) result(fetchDirect AirtimeRoutePart, preset lora.Preset) *AirtimeCosts {
 	out := &AirtimeCosts{
-		MinMessages: airtimeCostsMinMessages,
-		Scopes:      []AirtimeScopeCost{},
-		Advert:      costOf(&c.advert),
-		Private:     costOf(&c.private),
-		FetchFlood:  costOf(&c.fetchFlood),
-		FetchDirect: fetchDirect,
+		MinMessages:  airtimeCostsMinMessages,
+		Scopes:       []AirtimeScopeCost{},
+		Advert:       costOf(&c.advert),
+		Private:      costOf(&c.private),
+		FetchFlood:   costOf(&c.fetchFlood),
+		FetchDirect:  fetchDirect,
+		RepeatersCap: costRelayBuckets - 1,
+		AirtimeCapNs: costAirtimeCap,
 		ChannelData: AirtimePicture{
 			MinBytes: airtimeCostsPictureMin, MaxBytes: airtimeCostsPictureMax,
 			MinNs: int64(lora.TimeOnAir(airtimeCostsPictureMin, preset)),

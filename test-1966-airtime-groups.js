@@ -420,7 +420,7 @@ test('draw: How it is counted says what is measured, estimated and cannot be tol
     'GRP_TXT the server decrypted, except #wardriving, which is counted on its own. Bot answers are still in it.',
     'GRP_TXT in #wardriving, the channel the Wardriving tab counts. Other packets a wardriving app sends in other ways cannot be told apart.',
     'TXT_MSG, GRP_DATA, and GRP_TXT it could not decrypt.', 'PATH, which follows requests or messages',
-    'Hidden nodes are in no count of pairs or nodes; their airtime is counted.', 'packets no observer heard']) {
+    'Hidden nodes are in no count of nodes. Their pairs and airtime are counted like any other, as a pair is two first bytes of keys and names no one.', 'packets no observer heard']) {
     assert.ok(t.includes(w), 'missing: ' + w + '\n' + t);
   }
   eq(how.tagName, 'DETAILS');
