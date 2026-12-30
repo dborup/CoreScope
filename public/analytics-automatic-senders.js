@@ -833,12 +833,54 @@
     }
   }
 
-  function channelCell(td, row) {
+  // The channels a sender's cell names (#1964): the two with the most
+  // messages (the list is in that order), except that a channel with
+  // SHARE_SHOWN or more of its own channel's messages takes the second place
+  // (the highest share among the channels after the first; the list order on
+  // a tie), so a high share is never behind "+N more". A second place that
+  // already has such a share is only given up to a higher one. Shown in list
+  // order.
+  var SHARE_SHOWN = 0.25;
+  function channelPicks(channels) {
+    var list = Array.isArray(channels) ? channels : [];
+    if (list.length <= 2) return { shown: list.slice(), more: 0 };
+    var second = 1, best = -1;
+    for (var i = 1; i < list.length; i++) {
+      var sh = num(list[i].shareOfChannel);
+      if (sh >= SHARE_SHOWN && sh > best) { best = sh; second = i; }
+    }
+    return { shown: [list[0], list[second]], more: list.length - 2 };
+  }
+
+  function channelNameNode(c) {
+    return c.name ? bdi(capName(c.name)) : h('span', 'as-code', senderChannelText(c));
+  }
+
+  function channelCell(td, row, isOpen, onToggle) {
     if (row.sender) {
-      var c = row.sender.channels[0];
-      if (!c) { td.appendChild(h('span', 'as-muted', '—')); return; }
-      if (c.name) td.appendChild(bdi(capName(c.name))); else td.appendChild(h('span', 'as-code', senderChannelText(c)));
-      td.appendChild(h('span', 'as-sub', pctText(c.shareOfChannel, 1) + ' of the channel'));
+      var picks = channelPicks(row.sender.channels);
+      if (!picks.shown.length) { td.appendChild(h('span', 'as-muted', '—')); return; }
+      if (picks.shown.length === 1) {
+        td.appendChild(channelNameNode(picks.shown[0]));
+        td.appendChild(h('span', 'as-sub', pctText(picks.shown[0].shareOfChannel, 1) + ' of the channel'));
+        return;
+      }
+      picks.shown.forEach(function (c, i) {
+        if (i) td.appendChild(txt(', '));
+        td.appendChild(channelNameNode(c));
+        td.appendChild(txt(' ' + pctText(c.shareOfChannel, 1)));
+      });
+      if (picks.more) {
+        td.appendChild(txt(', '));
+        var more = h('button', 'as-more-channels', '+' + picks.more + ' more');
+        more.type = 'button';
+        more.setAttribute('aria-expanded', String(isOpen));
+        // Its visible text first, so it is not a second button with the row's
+        // own name and voice control finds it.
+        more.setAttribute('aria-label', '+' + picks.more + ' more ' + (picks.more === 1 ? 'channel' : 'channels') + ': ' + toggleLabel(row, isOpen));
+        more.addEventListener('click', function () { onToggle(row, isOpen); });
+        td.appendChild(more);
+      }
       return;
     }
     var e = row.head;
@@ -870,7 +912,7 @@
     var m = cell(tr, 'Messages', 'as-num as-msgs');
     m.textContent = fmtNum(row.messages);
     if (!row.sender && row.groups[0].runs.length > 1) m.appendChild(h('span', 'as-sub', 'in ' + plural(row.groups[0].runs.length, 'run', 'runs')));
-    channelCell(cell(tr, 'Main channel', 'as-channel'), row);
+    channelCell(cell(tr, 'Channels', 'as-channel'), row, isOpen, onToggle);
     var ac = cell(tr, airtimeLabel(ctx.repeats), 'as-num as-air' + (row.sender ? '' : ' as-na'));
     if (row.sender) {
       var air = senderAirtime(row.sender, ctx.repeats);
@@ -1031,7 +1073,7 @@
   // A row's signature: what its <tr> shows. A row whose signature did not
   // change keeps its element on a redraw.
   function rowSig(row, isOpen, ctx) {
-    return JSON.stringify([row.sender && [row.sender.name, row.sender.messages, row.sender.airtimeMs, row.sender.relayAirtimeMs, row.sender.channels[0] || null],
+    return JSON.stringify([row.sender && [row.sender.name, row.sender.messages, row.sender.airtimeMs, row.sender.relayAirtimeMs, row.sender.channels],
       row.answers && [row.answers.askers, row.answers.askersCapped, row.answers.medianSec],
       row.groups.map(function (g) { return [g.messages, g.since, g.runs.length, g.head]; }), row.running, isOpen, ctx.repeats]);
   }
@@ -1084,7 +1126,7 @@
     var thead = h('thead');
     var hr = h('tr');
     var airTh = null;
-    ['Sender', 'What was measured', 'Median answer', 'Messages', 'Main channel', 'Airtime', ''].forEach(function (label) {
+    ['Sender', 'What was measured', 'Median answer', 'Messages', 'Channels', 'Airtime', ''].forEach(function (label) {
       var th = h('th', null, label);
       if (label === 'Airtime') airTh = th;
       th.scope = 'col';
@@ -1517,7 +1559,7 @@
     parseView: parseView, viewParams: viewParams, resolveView: resolveView,
     periodText: periodText, secText: secText, pctText: pctText, airtimeText: airtimeText, askersText: askersText, shareDays: shareDays,
     senderAirtime: senderAirtime, airtimeLabel: airtimeLabel,
-    answersText: answersText, answerSummary: answerSummary, startText: startText, channelShareText: channelShareText,
+    answersText: answersText, answerSummary: answerSummary, startText: startText, channelShareText: channelShareText, channelPicks: channelPicks,
     hourProfile: hourProfile, channelText: channelText, routeText: routeText, hopModel: hopModel, stateText: stateText,
     senderList: senderList, ruleText: ruleText, replyRuleText: replyRuleText, buildModel: buildModel, errorText: errorText,
     wardrivingHref: wardrivingHref,
