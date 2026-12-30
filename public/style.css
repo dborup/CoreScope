@@ -7053,14 +7053,23 @@ body { touch-action: pan-y; }
   bottom: 80px;
   transform: translateX(-50%);
 }
+/* #1865: the edge swipe tip (touch screens wider than 768px only, where
+ * there is no bottom nav) has its own slot at the bottom of the window, in
+ * the room the page reserves for it (--gesture-tip-h in
+ * --bottom-nav-reserve, bottom-nav.css), under the bottom slot
+ * (gesture-hints.js keeps that slot's pills above it). Centred by its
+ * margins (left and right 16px). */
+.gesture-hint-dock {
+  left: 16px;
+  right: 16px;
+  margin: 0 auto;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  animation-name: gesture-hint-dock-in;
+}
 .gesture-hint-top {
   left: 50%;
   top: 16px;
   transform: translateX(-50%);
-}
-.gesture-hint-top-left {
-  left: 16px;
-  top: 80px;
 }
 .gesture-hint-inner {
   pointer-events: none;
@@ -7098,10 +7107,9 @@ body { touch-action: pan-y; }
   from { opacity: 0; transform: translateX(-50%) translateY(8px); }
   to   { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
-.gesture-hint-top-left { animation-name: gesture-hint-fade-in; }
-@keyframes gesture-hint-fade-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
+@keyframes gesture-hint-dock-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
 @media (prefers-reduced-motion: reduce) {

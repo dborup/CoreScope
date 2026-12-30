@@ -451,6 +451,8 @@ run test-issue-1326-home-newcomer.js
 run test-issue-1326-kommune-search.js
 run test-issue-1491-home-first-screen.js
 run test-issue-1499-hints-customizer.js
+run test-issue-1865-swipe-tip.js
+run test-issue-1889-row-swipe-tip.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js

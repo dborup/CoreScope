@@ -62,7 +62,7 @@ function load(home) {
     readyState: 'complete', body,
     getElementById: (id) => (id === 'homeAreaSlot' ? slot : null),
     createElement: el,
-    querySelector: (s) => (s === '.nav-drawer, [data-nav-drawer]' || s === '[data-bottom-nav]' ? drawer : null),
+    querySelector: (s) => (s === '[data-bottom-nav]' ? drawer : null),
     querySelectorAll: () => [],
     addEventListener: () => {},
     elementFromPoint: () => null,
@@ -73,7 +73,10 @@ function load(home) {
     navigator: { maxTouchPoints: 5 },
     location: { hash: home === 'none' ? '#/map' : '#/home' },
     localStorage: { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } },
-    innerWidth: 375, innerHeight: 560,
+    // A touch tablet: the edge tip shows only where nav-drawer.js opens the
+    // drawer, wider than 768 px (#1865).
+    innerWidth: 820, innerHeight: 1180,
+    __navDrawer: { edgeSwipeOpens: () => true },
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     addEventListener: () => {},
     TouchGestures: { canSwipeTabs: () => true },

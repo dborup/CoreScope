@@ -27,8 +27,9 @@
  *          gesture works normally).
  *   (cov9) lostpointercapture — same as cov8 but via lostpointercapture
  *          event (browser-stolen capture path).
- *   (cov10) findRow nodes-table coverage — swipe a #nodesTable row, overlay
- *           must appear (proves findRow's nodes-table branch executes).
+ *   (cov10) #1889: a swipe on a #nodesTable row opens nothing (quick actions
+ *           are packet actions; node rows carry data-key, which findRow()
+ *           does not take). The node rows must exist: no silent skip.
  *
  * Pointer events are synthesized at the document level (same approach as
  * test-gestures-1062-e2e.js) because headless Chromium's native
@@ -462,39 +463,34 @@ async function main() {
       fail('(cov9) no row for lostpointercapture test');
     }
 
-    // ── (cov10) findRow nodes-table branch ──
-    // Navigate to #/nodes and verify the nodes-table swipe path executes.
+    // ── (cov10) #1889: a swipe on a Nodes row opens nothing ──
+    // Quick actions (Trace, Filter, Copy hash) are packet actions: findRow()
+    // takes only tr[data-hash] / tr[data-id], and node rows carry data-key.
+    // The old step looked for data-id/data-hash rows in the nodes table, found
+    // none and printed a skip on every run. Now: the node rows must be there
+    // (no skip: a missing row fails), and the swipe opens no overlay.
     await pP.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
-    // Either id="nodesTable" or class="nodes-table" — try both.
-    await pP.waitForSelector('#nodesTable tr[data-id], .nodes-table tr[data-id], #nodesTable tr[data-hash], .nodes-table tr[data-hash]', { timeout: 8000 }).catch(() => {});
+    await pP.waitForSelector('#nodesTable tbody tr[data-key]', { timeout: 15000 })
+      .catch(() => {});
     await pP.waitForTimeout(200);
-    const nRow = await pP.evaluate(() => {
-      const sels = [
-        '#nodesTable tbody tr[data-id]', '.nodes-table tbody tr[data-id]',
-        '#nodesTable tbody tr[data-hash]', '.nodes-table tbody tr[data-hash]',
-      ];
-      for (const s of sels) {
-        const r = document.querySelector(s);
-        if (!r) continue;
-        const b = r.getBoundingClientRect();
-        if (b.width === 0 || b.height === 0) continue;
-        return { sel: s, x: b.left, y: b.top, w: b.width, h: b.height };
-      }
-      return null;
-    });
+    const nRow = await rowRect(pP, '#nodesTable tbody tr[data-key]');
     if (!nRow) {
-      // Don't fail — fixture may not populate /#/nodes the same way. The
-      // important branch (findRow nodes-table) is still walked at handler
-      // registration; record as a soft skip so the suite stays informative.
-      console.log('  SKIP: (cov10) no rows in #/nodes table at this viewport — branch executes at module load, no assertion possible without rows');
+      fail('(cov10) no node rows in #nodesTable at this viewport: the check cannot run (it must not skip, #1889)');
     } else {
       await clearOverlays(pP);
       const cx = nRow.x + nRow.w / 2, cy = nRow.y + nRow.h / 2;
       await synthSwipe(pP, cx + 100, cy, cx - 100, cy);
-      const overlay = await pP.evaluate(() =>
-        !!document.querySelector('.row-action-overlay.row-action-overlay-open'));
-      if (overlay) pass(`(cov10) findRow accepted nodes-table row (sel=${nRow.sel}) — overlay shown`);
-      else fail(`(cov10) findRow did not produce overlay on nodes-table row (sel=${nRow.sel})`);
+      const after = await pP.evaluate(() => ({
+        overlay: !!document.querySelector('.row-action-overlay'),
+        open: !!document.querySelector('.row-action-overlay-open'),
+        transform: (document.querySelector('#nodesTable tbody tr[data-key]') || {}).style.transform || '',
+        swiping: !!document.querySelector('#nodesTable tr.row-swiping'),
+      }));
+      if (!after.overlay && !after.open && !after.swiping && after.transform === '') {
+        pass('(cov10) a left swipe on a Nodes row opens no quick actions (Trace/Filter/Copy are packet actions)');
+      } else {
+        fail(`(cov10) a swipe on a Nodes row did something: ${JSON.stringify(after)}`);
+      }
       await clearOverlays(pP);
     }
 

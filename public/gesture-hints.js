@@ -10,18 +10,32 @@
  *   page control (placeAll()). A tap on a hint's pill, outside "Got it",
  *   dismisses that hint alone and still reaches the control underneath; a
  *   tap elsewhere, a scroll or a drag dismisses nothing. A hint shows only
- *   where its gesture works: row swipe on the lists (never on a detail page
- *   such as #/nodes/<key>), tab swipe on the bottom-nav tabs' routes, the
- *   edge and pull swipes on any page but Live.
+ *   where its gesture works: row swipe on the Packets list only, and only
+ *   where touch-gestures.js says it works (#1889; never on a detail page such
+ *   as #/packets/<hash>), tab swipe on the bottom-nav tabs' routes, the
+ *   pull swipe on any page but Live, the edge swipe as below.
  * - prefers-reduced-motion: animation-name: none (style.css handles via media query).
  * - Singleton + cleanup: module-scoped guard; SPA re-mount must not re-show dismissed.
  * - Pull-to-refresh hint only when .pull-to-reconnect element exists in DOM.
- * - Edge-drawer hint only at viewport <= 768px (mobile layout, where the
- *   edge-swipe drawer is the nav UI; nav-drawer.js NARROW_MAX=768, inclusive).
- * - Row-swipe hint only on table pages: /#/packets, /#/nodes, etc.
+ * - #1865: the edge-drawer hint only where the edge swipe opens the drawer
+ *   (nav-drawer.js's own rule, window.__navDrawer.edgeSwipeOpens()): a touch
+ *   screen wider than 768px (Option A), on a page whose left edge does not
+ *   lie in a sideways scroller (the lists' tables, Wire's feed). At 768px
+ *   and below the drawer is off and the bottom nav's More opens the same
+ *   pages, so no hint there. A hint up when that stops holding (a tablet
+ *   turned narrow) goes, not seen (recheck, placeAll()).
+ * - #1889: Row-swipe hint only on #/packets (list, with or without a query):
+ *   the quick actions are packet actions and no other page's rows open them;
+ *   and only where TouchGestures.canSwipeRows() (768px and below: wider, the
+ *   swipe does nothing). A tip up when a tablet goes wide goes, not seen.
  * - #1491: no hint on Home's first screen with Find your area above the
  *   chooser (onHomeFirstScreen()).
  * - #1499: no hint while the customizer is open (customizerOpen()).
+ * - #1865: the edge swipe tip has its own slot at the bottom of the window
+ *   (position 'dock'), not over the top of the page, and the page leaves
+ *   room for it (reserveDock()); it hides while a heading or control is
+ *   under it (placeDock()), and the bottom slot's pills keep above it. No hint shows on a wall display (onKiosk()), and a
+ *   hint that faded on its own is not shown again in this visit (_faded).
  */
 (function () {
   'use strict';
@@ -42,10 +56,14 @@
     var h = location.hash || '';
     return /^#\/live(\/|$|\?)/.test(h);
   }
-  // #911: a hint shows only where its gesture works. A row swipe needs the
-  // list's rows, so not on a detail page (#/nodes/<key>, #/packets/<hash>).
-  function onListRoute() {
-    return /^#\/(packets|nodes|channels|observers)\/?(\?|$)/.test(location.hash || '');
+  // #911, #1889: a hint shows only where its gesture works. A row swipe opens
+  // quick actions (Trace, Filter, Copy hash) only on the Packets list: those
+  // are packet actions, and only packets.js builds the rows touch-gestures.js
+  // findRow() accepts (tr[data-hash] / tr[data-id]). Nodes, Observers and
+  // Channels rows do not match, so no tip there; nor on a detail page
+  // (#/packets/<hash>).
+  function onPacketsListRoute() {
+    return /^#\/packets\/?(\?|$)/.test(location.hash || '');
   }
   // #1491: Home's first screen with Find your area above the chooser has
   // no free spot for a pill: the top one lies over the field and Find, the
@@ -62,6 +80,18 @@
   function customizerOpen() {
     var panel = document.querySelector('.cust-overlay');
     return !!(panel && !panel.classList.contains('hidden'));
+  }
+  // #1865: a wall display (Live's kiosk=1, or any route a kiosk link opens)
+  // has nobody to swipe and no space to spare.
+  function onKiosk() {
+    if (document.body && document.body.classList.contains('kiosk')) return true;
+    return /[?&]kiosk=1(&|$)/.test(location.hash || '');
+  }
+  // #1889: a row swipe opens the quick actions only where touch-gestures.js
+  // says so (its own rule, not a copy of its width).
+  function canSwipeRows() {
+    var tg = window.TouchGestures;
+    return !tg || !tg.canSwipeRows || tg.canSwipeRows();
   }
   // A tab swipe switches tabs only on a bottom-nav tab's route
   // (touch-gestures.js); #/nodes is reached through More and is not one.
@@ -88,8 +118,12 @@
       relevant: function () {
         if (!hasTouchCapability()) return false;
         if (onLiveRoute()) return false; // #1244
-        return onListRoute();
+        if (!canSwipeRows()) return false; // #1889
+        return onPacketsListRoute();
       },
+      // #1889: the width changes when a tablet turns: a tip up when the row
+      // swipe stops working goes, not seen (placeAll()).
+      recheck: true,
       position: 'bottom',
     },
     'tab-swipe': {
@@ -109,14 +143,21 @@
       relevant: function () {
         if (!hasTouchCapability()) return false;
         if (onLiveRoute()) return false; // #1244
-        // nav-drawer.js: NARROW_MAX=768; "narrow" is inclusive — narrow when
-        // width <= NARROW_MAX (nav-drawer treats width > NARROW_MAX as the
-        // non-narrow / sidebar layout). The edge-swipe drawer is the MOBILE
-        // (≤768) layout's nav UI per #1064/#1184. Above 768, the persistent
-        // sidebar is visible and no edge-swipe is needed.
-        return window.innerWidth <= 768 && !!document.querySelector('.nav-drawer, [data-nav-drawer]');
+        // #1865: only where nav-drawer.js says the swipe opens the drawer,
+        // at the top, middle and bottom of the window: wider than its
+        // NARROW_MAX (768px), outside a sideways scroller. At 768px and below
+        // the bottom nav's More opens the same pages, and a tip there
+        // described a dead gesture.
+        var nd = window.__navDrawer;
+        if (!nd || !nd.edgeSwipeOpens) return false;
+        return [0.25, 0.5, 0.75].every(function (f) { return nd.edgeSwipeOpens(innerHeight * f); });
       },
-      position: 'top-left',
+      // The width changes when a tablet turns, the page under the edge as it
+      // renders: placeAll() asks again.
+      recheck: true,
+      // #1865: at the top-left it lay over the heading and first controls
+      // of every page a shared link opens (Wire, the digest, Account).
+      position: 'dock',
     },
     'pull-refresh': {
       key: NS + 'pull-refresh',
@@ -134,6 +175,7 @@
   var AUTO_FADE_MS = 8000;
 
   var _shown = Object.create(null); // hint id → element (currently rendered)
+  var _faded = Object.create(null); // #1865: hint id → true once it faded on its own
   var _scheduledTimer = null;
   var _routeChangeBound = false;
 
@@ -201,6 +243,8 @@
     if (isSeen(id)) return;
     var def = HINTS[id];
     if (!def || !def.relevant()) return;
+    if (_faded[id]) return; // #1865: shown once per visit
+    if (onKiosk()) return; // #1865
     if (onHomeFirstScreen()) return;
     if (customizerOpen()) return;
     if (slotTaken(def.position)) return;
@@ -208,6 +252,7 @@
     var el = buildHintEl(id);
     document.body.appendChild(el);
     _shown[id] = el;
+    if (def.position === 'dock') reserveDock(el.getBoundingClientRect().height);
     placeAll();
     // The slide-in moves the pill by a few px: place it again once it ends.
     el.addEventListener('animationend', placeAll);
@@ -217,6 +262,8 @@
     // (per AC: "Got it" button clears the flag).
     var fadeTimer = setTimeout(function () {
       if (_shown[id] === el) {
+        // Seen only if it was on screen: a docked tip can spend its time hidden.
+        if (el.style.visibility !== 'hidden') _faded[id] = true;
         el.classList.add('gesture-hint-fading');
         setTimeout(function () {
           if (el.parentNode) el.parentNode.removeChild(el);
@@ -308,18 +355,98 @@
     });
   }
 
+  // #1865: the docked tip's own space. bottom-nav.css makes --gesture-tip-h
+  // the --bottom-nav-reserve above 768px (where the bottom nav is hidden and
+  // the tip can show), so pages leave room for it as phones do for the nav: a
+  // fixed page (the map) ends above it, and a page that pads its end by the
+  // reserve (Account, Analytics) clears it there. The room stays when the tip
+  // goes (Got it, the fade), so nothing on the page moves then; the next
+  // route gives it back. A resize event lets the map, which sizes
+  // itself on resize, follow.
+  var DOCK_GAP_PX = 8;
+  var _reservePx = 0;
+  function reserveDock(pillPx) {
+    var px = pillPx > 0 ? Math.ceil(pillPx) + 2 * DOCK_GAP_PX : 0;
+    if (px === _reservePx) return;
+    _reservePx = px;
+    try {
+      var st = document.documentElement.style;
+      if (px) st.setProperty('--gesture-tip-h', px + 'px');
+      else st.removeProperty('--gesture-tip-h');
+      window.dispatchEvent(new Event('resize'));
+    } catch (_e) {}
+  }
+
+  // #1865: the docked tip stays in its slot at the bottom of the window. It
+  // hides while a heading or control lies under it, and shows once a scroll
+  // moves it away. Only the headings and controls whose box meets the pill
+  // are hit-tested, at up to three points of the overlap (the pill takes no
+  // hits; its button is excluded for the test), so content a scroller clips
+  // or something else covers does not count.
+  var COVERED = CONTROLS + ', h1, h2, h3, h4, h5, h6, [role="heading"], .leaflet-control';
+  function dockCovers(el) {
+    var r = el.querySelector('.gesture-hint-inner').getBoundingClientRect();
+    if (!r.width) return false;
+    var list = document.querySelectorAll(COVERED);
+    var btn = el.querySelector('[data-gesture-hint-dismiss]');
+    var covered = false;
+    btn.style.pointerEvents = 'none';
+    try {
+      for (var i = 0; i < list.length && !covered; i++) {
+        var c = list[i];
+        if (el.contains(c)) continue;
+        var b = c.getBoundingClientRect();
+        var l = Math.max(b.left, r.left), t = Math.max(b.top, r.top);
+        var rt = Math.min(b.right, r.right), bt = Math.min(b.bottom, r.bottom);
+        if (rt <= l || bt <= t) continue;
+        var y = (t + bt) / 2, xs = [(l + rt) / 2, l + 1, rt - 1];
+        for (var k = 0; k < xs.length && !covered; k++) {
+          var hit = document.elementFromPoint(xs[k], y);
+          if (hit && (hit === c || (c.contains && c.contains(hit)))) covered = true;
+        }
+      }
+    } finally { btn.style.pointerEvents = ''; }
+    return covered;
+  }
+  function placeDock(el) {
+    var vis = dockCovers(el) ? 'hidden' : '';
+    if (el.style.visibility === vis) return;
+    el.style.visibility = vis;
+    // Text put in again so the polite status is read out when it shows.
+    var msg = el.querySelector('.gesture-hint-text');
+    if (!vis && msg) msg.textContent = HINTS[el.getAttribute('data-gesture-hint')].text;
+  }
+
   var _placeTimer = null;
   var _settleTimer = null;
   function placeAll() {
     var ids = Object.keys(_shown);
     if (!ids.length) return;
     if (customizerOpen()) { ids.forEach(remove); return; }
+    // #1865: a hint whose gate can change while it is up (the edge tip when
+    // a tablet turns narrow) goes, not seen, once its gesture stops working.
+    ids = ids.filter(function (id) {
+      if (!HINTS[id].recheck || HINTS[id].relevant()) return true;
+      remove(id);
+      // The page changed under it (it turned, a list rendered): its room
+      // goes too, or the page would keep an empty strip until the next route.
+      if (HINTS[id].position === 'dock') reserveDock(0);
+      return false;
+    });
     var vw = innerWidth, floor = innerHeight;
     var nav = document.querySelector('[data-bottom-nav]');
     var nr = nav && nav.getBoundingClientRect();
     if (nr && nr.height && nr.top < floor) floor = nr.top;
-    var mids = controlMiddles(vw, innerHeight);
-    ids.forEach(function (id) { place(_shown[id], mids, vw, floor); });
+    // The bottom slot's pills keep above the docked tip.
+    var dock = ids.filter(function (id) { return HINTS[id].position === 'dock'; })[0];
+    var dr = dock && _shown[dock].querySelector('.gesture-hint-inner').getBoundingClientRect();
+    if (dr && dr.height && dr.top - DOCK_GAP_PX < floor) floor = dr.top - DOCK_GAP_PX;
+    var mids = null; // only the other hints need the controls' middles
+    ids.forEach(function (id) {
+      if (HINTS[id].position === 'dock') { placeDock(_shown[id]); return; }
+      mids = mids || controlMiddles(vw, innerHeight);
+      place(_shown[id], mids, vw, floor);
+    });
   }
   function startPlacing() {
     if (_placeTimer) return;
@@ -404,8 +531,11 @@
     // Remove hints that are no longer relevant for the new route.
     Object.keys(_shown).forEach(function (id) {
       var def = HINTS[id];
-      if (!def || !def.relevant()) remove(id);
+      if (!def || !def.relevant() || onKiosk()) remove(id);
     });
+    // #1865: the room a docked tip that has gone kept (no jump) comes back.
+    var docked = Object.keys(_shown).some(function (id) { return HINTS[id].position === 'dock'; });
+    if (!docked) reserveDock(0);
     // Re-evaluate: show any not-yet-seen relevant hints.
     scheduleHints();
   }
