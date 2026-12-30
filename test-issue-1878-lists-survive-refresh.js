@@ -157,6 +157,14 @@ async function runRefresh(ctx, tab, el) {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 }
 
+// Opens the tab, then draws it: renderTab only draws the open tab, and a
+// tab's answer draws only while its tab is open (#1881).
+const RENDER = { 'foreign-traffic': 'ForeignTraffic', wardriving: 'Wardriving', areas: 'Areas' };
+function renderOpen(ctx, tab, el, redraw) {
+  ctx.window._analyticsSetCurrentTab(tab);
+  return ctx.window['_analyticsRender' + RENDER[tab] + 'Tab'](el, redraw);
+}
+
 const range = (n) => Array.from({ length: n }, (_, i) => i);
 
 (async () => {
@@ -206,7 +214,7 @@ const range = (n) => Array.from({ length: n }, (_, i) => i);
   await testAsync('#1878 Foreign Traffic: the 60 s refresh keeps an open list open, with the new rows and count', async () => {
     const ctx = makeAnalyticsSandbox(() => Promise.resolve(null), ftNodes(12));
     const el = fakeRoot({});
-    await ctx.window._analyticsRenderForeignTrafficTab(el);
+    await renderOpen(ctx, 'foreign-traffic', el);
     assert.ok(section(el.innerHTML, 'foreignTrafficRelays').includes('Show all 12 repeaters'), 'folded at first');
     assert.strictEqual(ctx.__intervals.length, 1, 'the tab starts its 60 s refresh');
     // The reader opened the relays list; 13 repeaters now.
@@ -223,7 +231,7 @@ const range = (n) => Array.from({ length: n }, (_, i) => i);
   await testAsync('#1878 Foreign Traffic: a folded list stays folded, and its count is the new one', async () => {
     const ctx = makeAnalyticsSandbox(() => Promise.resolve(null), ftNodes(12));
     const el = fakeRoot({ foreignTrafficRelays: fakeList({ open: false }) });
-    await ctx.window._analyticsRenderForeignTrafficTab(el);
+    await renderOpen(ctx, 'foreign-traffic', el);
     ctx.__nodes = ftNodes(14);
     await runRefresh(ctx, 'foreign-traffic', el);
     const relays = section(el.innerHTML, 'foreignTrafficRelays');
@@ -237,7 +245,7 @@ const range = (n) => Array.from({ length: n }, (_, i) => i);
     ctx.fetchAllNodes = async () => { await gate; return { nodes: ctx.__nodes }; };
     const el = fakeRoot({ foreignTrafficRelays: fakeList({ open: true }) });
     el.innerHTML = 'OLD TAB';
-    const done = ctx.window._analyticsRenderForeignTrafficTab(el, true);
+    const done = renderOpen(ctx, 'foreign-traffic', el, true);
     assert.strictEqual(el.innerHTML, 'OLD TAB', 'no "Loading" placeholder over the tab while the new answer is on its way');
     release();
     await done;
@@ -250,7 +258,7 @@ const range = (n) => Array.from({ length: n }, (_, i) => i);
     const ctx = makeAnalyticsSandbox(() => Promise.resolve(null), ftNodes(12));
     ctx.fetchAllNodes = async () => { await gate; return { nodes: ctx.__nodes }; };
     const el = fakeRoot({ foreignTrafficRelays: fakeList({ open: true }) });
-    const done = ctx.window._analyticsRenderForeignTrafficTab(el);
+    const done = renderOpen(ctx, 'foreign-traffic', el);
     assert.ok(el.innerHTML.includes('Loading repeater relay stats'), 'placeholder as before');
     release();
     await done;
@@ -271,7 +279,7 @@ const range = (n) => Array.from({ length: n }, (_, i) => i);
     let resp = wdResp(12, 12);
     const ctx = makeAnalyticsSandbox((p) => Promise.resolve(p.indexOf('/analytics/wardriving') === 0 ? resp : { resolved: {} }));
     const el = fakeRoot({});
-    await ctx.window._analyticsRenderWardrivingTab(el);
+    await renderOpen(ctx, 'wardriving', el);
     const html0 = el.innerHTML;
     Object.assign(el, fakeRoot({
       wardrivingSenders: fakeList({ open: true }), wardrivingSessions: fakeList({ open: false }),
@@ -291,14 +299,14 @@ const range = (n) => Array.from({ length: n }, (_, i) => i);
   await testAsync('#1878 Wardriving: coming back to the tab (no redraw) starts folded', async () => {
     const ctx = makeAnalyticsSandbox((p) => Promise.resolve(p.indexOf('/analytics/wardriving') === 0 ? wdResp(12, 12) : { resolved: {} }));
     const el = fakeRoot({ wardrivingSenders: fakeList({ open: true }) });
-    await ctx.window._analyticsRenderWardrivingTab(el);
+    await renderOpen(ctx, 'wardriving', el);
     assert.ok(section(el.innerHTML, 'wardrivingSenders').includes('Show all 12 senders'));
   });
 
   await testAsync('#1878 Wardriving: theme-refresh (redraw) keeps an open list open', async () => {
     const ctx = makeAnalyticsSandbox((p) => Promise.resolve(p.indexOf('/analytics/wardriving') === 0 ? wdResp(12, 12) : { resolved: {} }));
     const el = fakeRoot({ wardrivingSessions: fakeList({ open: true }) });
-    await ctx.window._analyticsRenderWardrivingTab(el, true);
+    await renderOpen(ctx, 'wardriving', el, true);
     assert.ok(section(el.innerHTML, 'wardrivingSessions').includes('Show fewer'));
   });
 
@@ -313,7 +321,7 @@ const range = (n) => Array.from({ length: n }, (_, i) => i);
     let resp = areasResp(12);
     const ctx = makeAnalyticsSandbox((p) => Promise.resolve(p.indexOf('/analytics/areas') === 0 ? resp : {}));
     const el = fakeRoot({});
-    await ctx.window._analyticsRenderAreasTab(el);
+    await renderOpen(ctx, 'areas', el);
     const html0 = el.innerHTML;
     Object.assign(el, fakeRoot({ areasDensity: fakeList({ open: true, sort: { col: 'area', dir: 'asc' } }) }));
     el.innerHTML = html0;
@@ -330,12 +338,12 @@ const range = (n) => Array.from({ length: n }, (_, i) => i);
     const kept = () => fakeRoot({ areasDensity: fakeList({ open: false, sort: { col: 'total', dir: 'asc' } }) });
     let el = kept();
     el.innerHTML = 'OLD TAB';
-    const p = ctx.window._analyticsRenderAreasTab(el, true);
+    const p = renderOpen(ctx, 'areas', el, true);
     assert.strictEqual(el.innerHTML, 'OLD TAB', 'no placeholder over the tab');
     await p;
     assert.ok(/data-sort-col="total"[^>]*aria-sort="ascending"/.test(section(el.innerHTML, 'areasDensity')), 'sort kept');
     el = kept();
-    await ctx.window._analyticsRenderAreasTab(el);
+    await renderOpen(ctx, 'areas', el);
     assert.ok(!/aria-sort="ascending"/.test(section(el.innerHTML, 'areasDensity')), 'back to the default sort');
   });
 
