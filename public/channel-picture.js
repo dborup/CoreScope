@@ -1,0 +1,496 @@
+/**
+ * channel-picture.js: small pictures in Channels (#1986).
+ *
+ * MeshCore Open sends a small picture (MCOimg) to a channel in one of two
+ * ways: as channel text, "im4:" or "im3:" + Base91, or as channel data
+ * (GRP_DATA, data type 0x0120), which the server lists as a message whose
+ * text is the same "im4:…" (cmd/server/channel_picture.go) and which this
+ * file turns into one on the live feed. Either way the page shows the
+ * message with a "Show picture" button; nothing is drawn before the reader
+ * presses it.
+ *
+ * The decoder is MeshMonitor's, vendored unmodified (VENDOR_FILE). It is
+ * loaded from this server on the first press only, and never while
+ * channelPictures.enabled is false (window.MC_CHANNEL_PICTURES, roles.js).
+ * In front of it this file keeps its own limits (LIMITS, V4_LIMITS): text
+ * length, payload size, width x height, one picture decoded at a time and
+ * a bounded cache. Everything in a picture is untrusted: it is drawn on a
+ * canvas, its words go into aria-label with setAttribute, and nothing from
+ * it is written as HTML. "im:" (MCOimg v0-v2) and revisions without a
+ * decoder show "Unsupported picture format"; a picture the decoder refuses
+ * shows "Damaged picture"; both keep the original text one press away.
+ *
+ * Exposes window.ChannelPicture (and module.exports for the unit tests).
+ */
+(function (root) {
+  'use strict';
+
+  // The one script this page adds from code. test-issue-336-external-asset-
+  // pinning.js checks that it is this vendored, same-origin file and that
+  // VENDOR_INTEGRITY is its sha384 (docs/browser-dependencies.md).
+  var VENDOR_FILE = 'vendor/mcoimg-meshmonitor-46a0d4b/mcoimg-meshmonitor.global.js';
+  var VENDOR_INTEGRITY = 'sha384-9rU53jiZBOKICS/Jgl11UjAyKy7sEXk3DDAJVCy+eXDLolr3YHx+Hjq40PAuFSq0';
+
+  var LIMITS = Object.freeze({
+    maxText: 512,       // characters of picture text
+    maxBytes: 167,      // payload bytes (the companion frame's group data limit)
+    maxSide: 256,       // width and height
+    maxPixels: 65536,   // width x height
+    cache: 24,          // decoded pictures kept
+    shown: 200,         // shown pictures remembered across re-renders
+    displayMax: 192     // CSS pixels, the longer side
+  });
+
+  // Tighter than the decoder's own (MCO_V4_DEFAULT_LIMITS); 167 bytes cannot
+  // hold more than this of anything real.
+  var V4_LIMITS = Object.freeze({
+    maxFigures: 1024,
+    maxGroupDepth: 8,
+    maxPathPoints: 4096,
+    maxRasterLayers: 8,
+    maxRasterPixels: 65536,
+    maxTextCodePoints: 512
+  });
+
+  var MIN_BASE91 = { 3: 6, 4: 5 }; // the reference detectors' shortest texts
+  var MIN_BASE91_REVISION = 3;     // another revision: 2 payload bytes, as the envelope rule
+  var MIN_BASE91_OLD = 8;          // "im:" without a revision: real ones are long
+
+  var LABEL_SHOW = 'Show picture';
+  var LABEL_HIDE = 'Hide';
+  var LABEL_UNSUPPORTED = 'Unsupported picture format';
+  var LABEL_DAMAGED = 'Damaged picture';
+  var LABEL_ORIGINAL = 'Show original text';
+  var LABEL_ORIGINAL_HIDE = 'Hide original text';
+
+  var ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~"';
+  var DECODE_TABLE = (function () {
+    var t = new Array(128);
+    for (var i = 0; i < 128; i++) t[i] = -1;
+    for (var j = 0; j < ALPHABET.length; j++) t[ALPHABET.charCodeAt(j)] = j;
+    return t;
+  })();
+  var TEXT_RE = /^im([0-9]{0,2}):([A-Za-z0-9!#$%&()*+,./:;<=>?@[\]^_`{|}~"]+)$/;
+  var PREVIEW_RE = /^im[0-9]{0,2}:[A-Za-z0-9!#$%&()*+,./:;<=>?@[\]^_`{|}~"]{5}/;
+
+  function enabled() { return root.MC_CHANNEL_PICTURES === true; }
+
+  /** basE91 with the MCOimg alphabet: bytes (array-like) -> string. */
+  function base91Encode(data) {
+    var queue = 0, bits = 0, out = '';
+    for (var i = 0; i < data.length; i++) {
+      queue |= (data[i] & 255) << bits;
+      bits += 8;
+      if (bits > 13) {
+        var v = queue & 8191;
+        if (v > 88) { queue >>>= 13; bits -= 13; } else { v = queue & 16383; queue >>>= 14; bits -= 14; }
+        out += ALPHABET[v % 91] + ALPHABET[Math.floor(v / 91)];
+      }
+    }
+    if (bits > 0) {
+      out += ALPHABET[queue % 91];
+      if (bits > 7 || queue > 90) out += ALPHABET[Math.floor(queue / 91)];
+    }
+    return out;
+  }
+
+  /** basE91 string -> number[], or null on a character outside the alphabet. */
+  function base91Decode(s) {
+    var queue = 0, bits = 0, v = -1, out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      var d = c < 128 ? DECODE_TABLE[c] : -1;
+      if (d < 0) return null;
+      if (v < 0) { v = d; continue; }
+      v += d * 91;
+      queue |= v << bits;
+      bits += (v & 8191) > 88 ? 13 : 14;
+      do { out.push(queue & 255); queue >>>= 8; bits -= 8; } while (bits > 7);
+      v = -1;
+    }
+    if (v >= 0) out.push((queue | (v << bits)) & 255);
+    return out;
+  }
+
+  /**
+   * A picture text -> { format ('im3', 'im4', 'im', 'imN'), revision (a
+   * number, or null for 'im'), supported, text, bytes (payload size),
+   * overLimit } or null for anything else. Strict: the whole text, no
+   * spaces, Base91 only, at most LIMITS.maxText characters.
+   */
+  function detect(text) {
+    if (typeof text !== 'string' || text.length > LIMITS.maxText || text.charCodeAt(0) !== 105) return null;
+    var m = TEXT_RE.exec(text);
+    if (!m) return null;
+    var rev = m[1] === '' ? null : Number(m[1]);
+    var body = m[2];
+    var min = rev == null ? MIN_BASE91_OLD : (MIN_BASE91[rev] || MIN_BASE91_REVISION);
+    if (body.length < min) return null;
+    var supported = rev === 3 || rev === 4;
+    var decoded = base91Decode(body);
+    if (!decoded) return null;
+    // im4's text leaves out the subtype/revision byte; every other carries it.
+    var bytes = rev === 4 ? decoded.length + 1 : decoded.length;
+    return {
+      format: 'im' + (rev == null ? '' : rev),
+      revision: rev,
+      supported: supported,
+      text: text,
+      bytes: bytes,
+      overLimit: bytes > LIMITS.maxBytes
+    };
+  }
+
+  /** The channel list preview of a last message: 'Picture' or null. */
+  function previewLabel(text) {
+    return enabled() && typeof text === 'string' && PREVIEW_RE.test(text) ? 'Picture' : null;
+  }
+
+  // The ingestor's channel casing (cmd/ingestor/decoder.go): a text
+  // message's "public" is "Public"; GRP_DATA keeps the key's name.
+  function channelName(name) {
+    return typeof name === 'string' && name.toLowerCase() === 'public' ? 'Public' : name;
+  }
+
+  /**
+   * A GRP_DATA decoded payload -> { channel, sender, text } as a channel
+   * text message would carry it, or null (not a whole, valid picture
+   * envelope, or no channel name). Uses channel-data.js's envelope rule.
+   */
+  function fromGrpData(payload) {
+    var CD = root.ChannelData;
+    if (!CD || !payload || !payload.channel) return null;
+    var pic = CD.picture(payload);
+    if (!pic) return null;
+    var bytes = [];
+    for (var i = 0; i < pic.payloadHex.length; i += 2) bytes.push(parseInt(pic.payloadHex.substr(i, 2), 16));
+    var text = pic.revision === 4
+      ? 'im4:' + base91Encode(bytes.slice(1))
+      : 'im' + pic.revision + ':' + base91Encode(bytes);
+    return { channel: channelName(payload.channel), sender: pic.sender, text: text };
+  }
+
+  /**
+   * Live feed pre-pass: a GRP_DATA picture packet becomes a copy that
+   * reads like a channel text message (payload channel, sender, text) and
+   * is marked _channelPicture; everything else passes through unchanged.
+   * The original objects are never changed (other listeners share them).
+   */
+  function rewriteWSBatch(msgs) {
+    if (!enabled() || !Array.isArray(msgs)) return msgs;
+    var out = msgs;
+    for (var i = 0; i < msgs.length; i++) {
+      var m = msgs[i];
+      var d = m && m.type === 'packet' && m.data && m.data.decoded;
+      if (!d || !d.header || d.header.payloadTypeName !== 'GRP_DATA') continue;
+      var p = fromGrpData(d.payload);
+      if (!p) continue;
+      if (out === msgs) out = msgs.slice();
+      var payload = Object.assign({}, d.payload, { channel: p.channel, sender: p.sender, text: p.text });
+      var decoded = Object.assign({}, d, { payload: payload });
+      out[i] = Object.assign({}, m, { data: Object.assign({}, m.data, { decoded: decoded }), _channelPicture: true });
+    }
+    return out;
+  }
+
+  // ---- state -------------------------------------------------------------
+
+  var registry = new Map();  // key -> { info, sender }, the rendered pictures
+  var shown = new Set();     // keys the reader opened, kept across re-renders
+  var cache = new Map();     // text -> Promise of a decoded picture (LRU)
+  var queue = Promise.resolve();
+  var loading = null;        // the decoder's script, once asked for
+  var stats = { loads: 0, decodes: 0 };
+
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function bytesLabel(n) { return n + (n === 1 ? ' byte' : ' bytes'); }
+
+  /** Start of a render of the message list: forget the old blocks. */
+  function beginRender() { registry.clear(); }
+
+  /** Forget everything the reader opened (another channel). */
+  function reset() { registry.clear(); shown.clear(); }
+
+  /**
+   * The bubble of a picture message, before any press. Only the format,
+   * the size and the original text (escaped, hidden) are written; key is
+   * the message's own id (packet hash), escaped.
+   */
+  function blockHtml(info, key, sender) {
+    registry.set(key, { info: info, sender: sender || '' });
+    var size = '<span class="ch-pic-size">' + escapeHtml(bytesLabel(info.bytes) + ' · ' + info.format) + '</span>';
+    // The original text: offered at once for a format without a decoder,
+    // for a picture only once it turns out damaged (showDamaged).
+    var orig = '<button type="button" class="ch-pic-btn ch-pic-orig-btn" data-ch-pic-orig aria-expanded="false"' + (info.supported ? ' hidden' : '') + '>' + LABEL_ORIGINAL + '</button>' +
+      '<code class="ch-pic-orig" hidden>' + escapeHtml(info.text) + '</code>';
+    if (!info.supported) {
+      return '<div class="ch-pic ch-pic-unsupported" data-ch-pic="' + escapeHtml(key) + '">' +
+        '<span class="ch-pic-note">' + LABEL_UNSUPPORTED + '</span>' + size + orig + '</div>';
+    }
+    return '<div class="ch-pic" data-ch-pic="' + escapeHtml(key) + '">' +
+      '<button type="button" class="ch-pic-btn" data-ch-pic-show>' +
+      '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-camera"/></svg> ' + LABEL_SHOW + '</button>' +
+      size + '<span class="ch-pic-note" hidden>' + LABEL_DAMAGED + '</span>' + orig + '</div>';
+  }
+
+  // ---- decoder -----------------------------------------------------------
+
+  /** Loads the vendored decoder once, on the first press. */
+  function loadDecoder(doc) {
+    if (root.MCOImgMeshMonitor) return Promise.resolve(root.MCOImgMeshMonitor);
+    if (!enabled()) return Promise.reject(new Error('channel pictures are off'));
+    if (loading) return loading;
+    loading = new Promise(function (resolve, reject) {
+      var d = doc || root.document;
+      var s = d.createElement('script');
+      s.src = VENDOR_FILE;
+      s.integrity = VENDOR_INTEGRITY;
+      s.crossOrigin = 'anonymous';
+      s.async = true;
+      s.onload = function () {
+        if (root.MCOImgMeshMonitor) resolve(root.MCOImgMeshMonitor);
+        else reject(new Error('decoder did not load'));
+      };
+      s.onerror = function () { loading = null; reject(new Error('decoder did not load')); };
+      stats.loads++;
+      d.head.appendChild(s);
+    });
+    return loading;
+  }
+
+  function checkSize(w, h) {
+    if (!(w >= 1 && h >= 1 && w <= LIMITS.maxSide && h <= LIMITS.maxSide && w * h <= LIMITS.maxPixels)) {
+      throw new Error('picture over the size limit');
+    }
+  }
+
+  /**
+   * Decodes a picture text with the decoder M: { width, height, captions,
+   * paint(ctx, pixelWidth, pixelHeight, fontFamily) }. Throws on anything
+   * the decoder refuses or that is over a limit.
+   */
+  function decodeWith(M, info) {
+    if (!info.supported || info.overLimit || info.text.length > LIMITS.maxText) throw new Error('not decodable');
+    stats.decodes++;
+    if (info.revision === 4) {
+      var r = M.decodeV4Text(info.text, V4_LIMITS);
+      var doc = r.document;
+      checkSize(doc.width, doc.height);
+      var captions = M.collectV4Captions(doc);
+      return {
+        width: doc.width,
+        height: doc.height,
+        captions: captions,
+        paint: function (ctx, pw, ph, fontFamily) {
+          ctx.imageSmoothingEnabled = false;
+          M.paintMcoImageV4(ctx, doc, { pixelWidth: pw, pixelHeight: ph, fontFamily: fontFamily || 'sans-serif' });
+        }
+      };
+    }
+    var img = M.decodeV3Text(info.text);
+    checkSize(img.width, img.height);
+    var rgba = M.v3ToRgba(img);
+    return {
+      width: img.width,
+      height: img.height,
+      captions: [],
+      paint: function (ctx, pw, ph) {
+        var c = ctx.canvas.ownerDocument.createElement('canvas');
+        c.width = img.width;
+        c.height = img.height;
+        c.getContext('2d').putImageData(new ImageData(rgba, img.width, img.height), 0, 0);
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, pw, ph);
+        ctx.drawImage(c, 0, 0, pw, ph);
+      }
+    };
+  }
+
+  /**
+   * The decoded picture, from the cache or decoded after the one before it
+   * (one at a time). Rejects when it cannot be shown.
+   */
+  function decode(info, doc) {
+    var hit = cache.get(info.text);
+    if (hit) {
+      cache.delete(info.text);
+      cache.set(info.text, hit); // most recent last
+      return hit;
+    }
+    var p = queue.then(function () {
+      return loadDecoder(doc).then(function (M) { return decodeWith(M, info); });
+    });
+    queue = p.then(null, function () {}); // the next waits, whatever this one does
+    cache.set(info.text, p);
+    while (cache.size > LIMITS.cache) cache.delete(cache.keys().next().value);
+    return p;
+  }
+
+  /** CSS size of a picture: integer scale up to displayMax, else down. */
+  function displaySize(w, h) {
+    var side = Math.max(w, h);
+    var k = side <= LIMITS.displayMax ? Math.floor(LIMITS.displayMax / side) : LIMITS.displayMax / side;
+    return { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) };
+  }
+
+  function ariaLabel(sender, info, pic) {
+    var who = sender ? 'Picture from ' + sender : 'Picture';
+    var label = who + ', ' + bytesLabel(info.bytes);
+    if (pic && pic.captions && pic.captions.length) label += '. Text in the picture: ' + pic.captions.join(' ');
+    return label;
+  }
+
+  // ---- DOM ---------------------------------------------------------------
+
+  function showDamaged(el) {
+    var btn = el.querySelector('[data-ch-pic-show]');
+    if (btn) btn.hidden = true;
+    var note = el.querySelector('.ch-pic-note');
+    if (note) note.hidden = false;
+    var orig = el.querySelector('[data-ch-pic-orig]');
+    if (orig) orig.hidden = false;
+    el.classList.add('ch-pic-damaged');
+  }
+
+  function draw(el, entry, pic) {
+    var d = el.ownerDocument;
+    var view = root.getComputedStyle ? root.getComputedStyle(el) : null;
+    var size = displaySize(pic.width, pic.height);
+    var dpr = Math.min(Math.max(Math.round(root.devicePixelRatio || 1), 1), 3);
+    var canvas = d.createElement('canvas');
+    canvas.className = 'ch-pic-canvas';
+    canvas.width = size.width * dpr;
+    canvas.height = size.height * dpr;
+    canvas.style.width = size.width + 'px';
+    canvas.style.height = size.height + 'px';
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', ariaLabel(entry.sender, entry.info, pic));
+    pic.paint(canvas.getContext('2d'), canvas.width, canvas.height, view ? view.fontFamily : 'sans-serif');
+
+    var hide = d.createElement('button');
+    hide.type = 'button';
+    hide.className = 'ch-pic-btn';
+    hide.setAttribute('data-ch-pic-hide', '');
+    hide.textContent = LABEL_HIDE;
+    var size2 = d.createElement('span');
+    size2.className = 'ch-pic-size';
+    size2.textContent = bytesLabel(entry.info.bytes);
+    var bar = d.createElement('div');
+    bar.className = 'ch-pic-bar';
+    bar.appendChild(hide);
+    bar.appendChild(size2);
+    var box = d.createElement('div');
+    box.className = 'ch-pic-shown';
+    box.appendChild(canvas);
+    box.appendChild(bar);
+
+    var btn = el.querySelector('[data-ch-pic-show]');
+    if (btn) btn.hidden = true;
+    var oldSize = el.querySelector(':scope > .ch-pic-size');
+    if (oldSize) oldSize.hidden = true;
+    el.insertBefore(box, el.firstChild);
+    el.classList.add('ch-pic-open');
+    return hide;
+  }
+
+  /** Shows the picture of block el; resolves when drawn or marked damaged. */
+  function show(el, focus) {
+    var key = el.getAttribute('data-ch-pic');
+    var entry = registry.get(key);
+    if (!entry || el.querySelector('.ch-pic-shown')) return Promise.resolve();
+    el.setAttribute('aria-busy', 'true');
+    return decode(entry.info, el.ownerDocument).then(function (pic) {
+      if (!el.isConnected) return;
+      shown.add(key);
+      while (shown.size > LIMITS.shown) shown.delete(shown.values().next().value);
+      var hide = draw(el, entry, pic);
+      if (focus) hide.focus();
+    }, function (err) {
+      if (!el.isConnected) return;
+      if (root.console && console.debug) console.debug('[channel-picture] not shown:', err && err.name, err && err.message);
+      showDamaged(el);
+    }).then(function () { el.removeAttribute('aria-busy'); });
+  }
+
+  function hide(el, focus) {
+    var box = el.querySelector('.ch-pic-shown');
+    if (box) box.remove();
+    shown.delete(el.getAttribute('data-ch-pic'));
+    el.classList.remove('ch-pic-open');
+    var btn = el.querySelector('[data-ch-pic-show]');
+    if (btn) { btn.hidden = false; if (focus) btn.focus(); }
+    var size = el.querySelector(':scope > .ch-pic-size');
+    if (size) size.hidden = false;
+  }
+
+  function toggleOriginal(el, btn) {
+    var code = el.querySelector('.ch-pic-orig');
+    if (!code) return;
+    code.hidden = !code.hidden;
+    btn.textContent = code.hidden ? LABEL_ORIGINAL : LABEL_ORIGINAL_HIDE;
+    btn.setAttribute('aria-expanded', String(!code.hidden));
+  }
+
+  /** Click handling for the message list (one listener, delegated). */
+  function attach(container) {
+    if (!container || container._chPicAttached) return;
+    container._chPicAttached = true;
+    container.addEventListener('click', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('[data-ch-pic-show],[data-ch-pic-hide],[data-ch-pic-orig]') : null;
+      if (!t) return;
+      var el = t.closest('[data-ch-pic]');
+      if (!el) return;
+      e.preventDefault();
+      if (t.hasAttribute('data-ch-pic-show')) show(el, true);
+      else if (t.hasAttribute('data-ch-pic-hide')) hide(el, true);
+      else toggleOriginal(el, t);
+    });
+  }
+
+  /** After a re-render: draw again what the reader had open. */
+  function restore(container) {
+    if (!container || !shown.size) return;
+    var blocks = container.querySelectorAll('[data-ch-pic]');
+    for (var i = 0; i < blocks.length; i++) {
+      if (shown.has(blocks[i].getAttribute('data-ch-pic'))) show(blocks[i], false);
+    }
+  }
+
+  var api = {
+    VENDOR_FILE: VENDOR_FILE,
+    VENDOR_INTEGRITY: VENDOR_INTEGRITY,
+    LIMITS: LIMITS,
+    V4_LIMITS: V4_LIMITS,
+    LABEL_SHOW: LABEL_SHOW,
+    LABEL_UNSUPPORTED: LABEL_UNSUPPORTED,
+    LABEL_DAMAGED: LABEL_DAMAGED,
+    enabled: enabled,
+    base91Encode: base91Encode,
+    base91Decode: base91Decode,
+    detect: detect,
+    previewLabel: previewLabel,
+    channelName: channelName,
+    fromGrpData: fromGrpData,
+    rewriteWSBatch: rewriteWSBatch,
+    beginRender: beginRender,
+    reset: reset,
+    blockHtml: blockHtml,
+    loadDecoder: loadDecoder,
+    decodeWith: decodeWith,
+    decode: decode,
+    displaySize: displaySize,
+    ariaLabel: ariaLabel,
+    show: show,
+    hide: hide,
+    attach: attach,
+    restore: restore,
+    _stats: stats,
+    _cache: cache,
+    _shown: shown
+  };
+  root.ChannelPicture = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);

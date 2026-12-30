@@ -1889,6 +1889,8 @@
     });
 
     msgEl.addEventListener('click', handleNodeTap);
+    // #1986: Show picture / Hide / Show original text (channel-picture.js).
+    if (window.ChannelPicture) window.ChannelPicture.attach(msgEl);
     msgEl.addEventListener('click', function (e) {
       const el = e.target.closest('[data-view-path]');
       if (el && window.PacketPathMap) window.PacketPathMap.open(el.dataset.viewPath);
@@ -1941,7 +1943,9 @@
 
     function processWSBatch(msgs, selectedRegions) {
       var dominated = msgs.filter(function (m) {
-        return m.type === 'message' || (m.type === 'packet' && m.data?.decoded?.header?.payloadTypeName === 'GRP_TXT');
+        // m._channelPicture: a GRP_DATA picture that channel-picture.js
+        // rewrote into a channel message (#1986, handleWSBatch).
+        return m.type === 'message' || (m.type === 'packet' && (m.data?.decoded?.header?.payloadTypeName === 'GRP_TXT' || m._channelPicture === true));
       });
       if (!dominated.length) return;
 
@@ -2100,6 +2104,9 @@
 
     function handleWSBatch(msgs) {
       var selectedRegions = getSelectedRegionsSnapshot();
+      // #1986: a channel-data picture counts as one message of its channel,
+      // like the text message the server lists for it.
+      if (window.ChannelPicture) msgs = window.ChannelPicture.rewriteWSBatch(msgs);
       processWSBatch(msgs, selectedRegions);
     }
 
@@ -2418,7 +2425,8 @@
     // server-known activity, not actually-decrypted messages.
     let preview;
     if (ch.lastSender && ch.lastMessage) {
-      preview = `${ch.lastSender}: ${truncate(ch.lastMessage, 28)}`;
+      const picLabel = window.ChannelPicture && window.ChannelPicture.previewLabel(ch.lastMessage); // #1986
+      preview = `${ch.lastSender}: ${picLabel || truncate(ch.lastMessage, 28)}`;
     } else if (isEncrypted && !isUserAdded) {
       preview = `0x${formatHashHex(ch.hash)}`;
     } else if (typeof ch.messageCount === 'number' && ch.messageCount > 0) {
@@ -2499,7 +2507,8 @@
       : '';
     let preview = '';
     if (ch.lastSender && ch.lastMessage) {
-      preview = ch.lastSender + ': ' + ch.lastMessage;
+      const picLabel = window.ChannelPicture && window.ChannelPicture.previewLabel(ch.lastMessage); // #1986
+      preview = ch.lastSender + ': ' + (picLabel || ch.lastMessage);
     } else if (isEncrypted && !isUserAdded) {
       preview = '0x' + formatHashHex(ch.hash);
     } else if (typeof ch.messageCount === 'number' && ch.messageCount > 0) {
@@ -3115,9 +3124,14 @@
     const msgEl = document.getElementById('chMessages');
     if (!msgEl) return;
     if (messages.length === 0) { msgEl.innerHTML = '<div class="ch-empty">No messages in this channel yet</div>'; return; }
+    // #1986: a picture text gets a Show picture button instead of its text
+    // (channel-picture.js); off, it stays plain text.
+    const CP = window.ChannelPicture && window.ChannelPicture.enabled() ? window.ChannelPicture : null;
+    if (CP) CP.beginRender();
 
-    msgEl.innerHTML = messages.map(msg => {
+    msgEl.innerHTML = messages.map((msg, msgIdx) => {
       const sender = msg.sender || 'Unknown';
+      const picture = CP ? CP.detect(msg.text) : null;
       const senderColor = getSenderColor(sender);
       const senderLetter = sender.replace(/[^\w]/g, '').charAt(0).toUpperCase() || '?';
 
@@ -3206,11 +3220,12 @@
         <div class="ch-avatar ch-tappable" style="background:${senderColor}" tabindex="0" role="button" data-node="${safeId}">${senderLetter}</div>
         <div class="ch-msg-content ch-message-content">
           <div class="ch-msg-sender ch-message-sender ch-sender-link ch-tappable" style="color:${senderColor}" tabindex="0" role="button" data-node="${safeId}">${escapeHtml(sender)}</div>
-          <div class="ch-msg-bubble ch-message-bubble" dir="auto">${displayText}</div>
+          <div class="ch-msg-bubble ch-message-bubble${picture ? ' ch-msg-picture' : ''}" dir="auto">${picture ? CP.blockHtml(picture, String(msg.packetHash || msg.packetId || 'i' + msgIdx), msg.sender || '') : displayText}</div>
           <div class="ch-msg-meta ch-message-meta">${pathHashBadgeHtml}${pathHashBadgeHtml && meta.length ? ' · ' : ''}${meta.join(' · ')}${msg.packetHash ? ` · <a href="#/packets/${escapeHtml(msg.packetHash)}" class="ch-analyze-link">View packet →</a> · <button type="button" class="ch-analyze-link" data-view-path="${escapeHtml(msg.packetHash)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit">View path →</button>` : ''}</div>
         </div>
       </div>${botReplyHtml}`;
     }).join('');
+    if (CP) CP.restore(msgEl);
   }
 
   function scrollToBottom() {

@@ -123,6 +123,7 @@
     {"file":"test-issue-111-drawer-version-e2e.js","shard":1,"env":{"CHROMIUM_REQUIRE":"1","BASE_URL":"$BASE_URL"},"output":"e2e","meanSeconds":7.831,"secondsByExecution":[7.851,7.81,7.831]},
     {"file":"test-customize-export-e2e.js","shard":1,"env":{"BASE_URL":"$BASE_URL"},"output":"e2e","meanSeconds":1.664,"secondsByExecution":[1.631,1.68,1.681]},
     {"file":"test-channels-ws-batch-e2e.js","shard":1,"env":{"CHROMIUM_REQUIRE":"1","BASE_URL":"$BASE_URL"},"output":"e2e","meanSeconds":0.705,"secondsByExecution":[0.685,0.73,0.701]},
+    {"file":"test-1986-channel-pictures-e2e.js","shard":1,"env":{"BASE_URL":"$BASE_URL"},"output":"e2e","meanSeconds":6.2,"measurementNote":"#1986, pictures in Channels (Show picture, Hide, damaged and unsupported, live, setting off) at 1280x800 and 375x560. Measured locally, 3 runs (6.20, 6.26, 6.14 s), not on the CI runners.","secondsByExecution":[6.2,6.26,6.14]},
     {"file":"test-reach-rank-e2e.js","shard":1,"env":{"CHROMIUM_REQUIRE":"1","BASE_URL":"$BASE_URL"},"output":"e2e","meanSeconds":2.221,"secondsByExecution":[2.255,2.211,2.197]},
     {"file":"test-live-pulse-ring-weight-e2e.js","shard":1,"env":{"CHROMIUM_REQUIRE":"1","BASE_URL":"$BASE_URL"},"output":"e2e","meanSeconds":1.626,"secondsByExecution":[1.643,1.623,1.611]},
     {"file":"test-path-inspector-e2e.js","shard":1,"env":{"CHROMIUM_REQUIRE":"1","BASE_URL":"$BASE_URL"},"output":"e2e","meanSeconds":1.915,"secondsByExecution":[1.885,1.916,1.944]},

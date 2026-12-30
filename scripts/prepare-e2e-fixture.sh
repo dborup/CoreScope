@@ -31,6 +31,7 @@ fi
 bash "$ROOT/tools/freshen-fixture.sh" "$DB"
 sqlite3 "$DB" < "$ROOT/test-fixtures/seed-1486-1791-packets.sql"
 sqlite3 "$DB" < "$ROOT/test-fixtures/seed-1986-channel-data.sql"
+sqlite3 "$DB" < "$ROOT/test-fixtures/seed-1986-channel-pictures.sql"
 # Server ASSERTs the schema is migrated and refuses to start otherwise
 # (#1287); in prod the ingestor migrates, CI starts only the server.
 "$MIGRATE" -db "$DB"
