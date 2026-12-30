@@ -18,8 +18,11 @@
  * Asserts, at 1280x800 (mouse) and 375x560 (touch, real taps):
  *   1. With Important Links on, the drawn links are exactly those with an
  *      end in the view: W1–W2, W1–W3, W2–W3 and W3–E1.
- *   2. A real drag of the map to the east group redraws the pick: E1–E2,
- *      E1–E3, E2–E3 and W3–E1, with no new neighbour-graph request.
+ *   2. A real drag of the map to the east group (released without inertia)
+ *      redraws the pick, which is computed from the map's own bounds after
+ *      the drag (the east group's links among them), with no new
+ *      neighbour-graph request. A pan under an open link popup is held;
+ *      closing the popup draws it..
  * and, in light and in dark:
  *   3. "Colour by" starts on Importance (pressed, no legend, plain lines).
  *      A tap on How often: pressed, the legend shows the three lines, the
@@ -77,7 +80,8 @@ const EDGES = LINKS.map(([a, b, score, weight]) => ({
   { source: pk('E2'), target: pk('HIDDEN'), weight: 30, score: 0.85, bidirectional: true, avg_snr: null, ambiguous: false },
 ]);
 const WEST_PICK = ['W1-W2', 'W1-W3', 'W2-W3', 'W3-E1'];
-const EAST_PICK = ['E1-E2', 'E1-E3', 'E2-E3', 'W3-E1'];
+// The links inside the east group: in view after the drag, whatever else is.
+const EAST_GROUP = ['E1-E2', 'E1-E3', 'E2-E3'];
 
 const VIEWPORTS = [
   { tag: '1280x800', viewport: { width: 1280, height: 800 }, touch: false, zoom: 11, drag: 800 },
@@ -189,7 +193,11 @@ async function turnOnLinks(page, vp) {
 }
 
 // A real drag of the map, `dx` px to the left: the mouse, or one finger
-// through the DevTools protocol (Playwright's touchscreen only taps).
+// through the DevTools protocol (Playwright's touchscreen only taps). The
+// pointer holds still before it lets go, longer than Leaflet's
+// inertiaThreshold (200 ms), so the map stops where the pointer stopped
+// and does not glide on by a varying amount.
+const HOLD_BEFORE_RELEASE_MS = 300;
 async function dragLeft(page, vp, dx) {
   const box = await page.locator('#leaflet-map').boundingBox();
   const y = Math.round(box.y + box.height * 0.6);
@@ -200,6 +208,7 @@ async function dragLeft(page, vp, dx) {
     await page.mouse.move(x0, y);
     await page.mouse.down();
     for (let i = 1; i <= steps; i++) await page.mouse.move(x0 - (dx * i) / steps, y);
+    await page.waitForTimeout(HOLD_BEFORE_RELEASE_MS);
     await page.mouse.up();
     return;
   }
@@ -208,8 +217,37 @@ async function dragLeft(page, vp, dx) {
   for (let i = 1; i <= steps; i++) {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: Math.round(x0 - (dx * i) / steps), y }] });
   }
+  await page.waitForTimeout(HOLD_BEFORE_RELEASE_MS);
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await cdp.detach();
+}
+
+// The links with at least one end inside the map's current bounds (borders
+// included), as "A-B" keys, computed from the map's own view and the
+// fixture's links: what the overlay must draw.
+async function expectedInView(page) {
+  const b = await page.evaluate(() => {
+    const m = window.__meshcoreMapInternals.getTopRoutesLayerForTesting()._map.getBounds();
+    return { south: m.getSouth(), west: m.getWest(), north: m.getNorth(), east: m.getEast() };
+  });
+  const at = Object.fromEntries(NODES.map((n) => [NAME_BY_PK[n.public_key], n]));
+  const inside = (n) => n.lat >= b.south && n.lat <= b.north && n.lon >= b.west && n.lon <= b.east;
+  return LINKS.filter(([a, c]) => inside(at[a]) || inside(at[c])).map(([a, c]) => a + '-' + c).sort();
+}
+
+// Waits until the drawn links are those the map's bounds call for, and
+// returns them. Bounds are read again on every poll.
+async function waitForViewPick(page) {
+  const deadline = Date.now() + 10000;
+  let got, want;
+  while (Date.now() < deadline) {
+    want = await expectedInView(page);
+    got = await drawnLinks(page);
+    if (got && JSON.stringify(got) === JSON.stringify(want)) return got;
+    await page.waitForTimeout(100);
+  }
+  assert.deepEqual(got, want);
+  return got;
 }
 
 async function waitForPick(page, want) {
@@ -305,12 +343,17 @@ function assertNoUnknown(st) {
 // Opens the popup of a band line by a real tap or click on its middle.
 async function openLinePopup(page, vp, band) {
   const pt = await page.evaluate((cls) => {
-    const el = document.querySelector('path.' + cls);
-    const len = el.getTotalLength();
-    const p = el.getPointAtLength(len / 2);
-    const m = el.getScreenCTM();
-    return { x: Math.round(p.x * m.a + m.e), y: Math.round(p.y * m.d + m.f) };
+    // The first line of the band whose middle is the topmost thing there
+    // (the desktop's controls panel may cover another's).
+    for (const el of document.querySelectorAll('path.' + cls)) {
+      const p = el.getPointAtLength(el.getTotalLength() / 2);
+      const m = el.getScreenCTM();
+      const pt = { x: Math.round(p.x * m.a + m.e), y: Math.round(p.y * m.d + m.f) };
+      if (document.elementFromPoint(pt.x, pt.y) === el) return pt;
+    }
+    return null;
   }, 'mc-imp-link-' + band);
+  assert.ok(pt, 'no ' + band + ' line is free to tap');
   if (vp.touch) await page.touchscreen.tap(pt.x, pt.y);
   else await page.mouse.click(pt.x, pt.y);
   await page.waitForSelector('.leaflet-popup-content', { state: 'visible' });
@@ -350,9 +393,38 @@ async function shot(page, file) {
       await waitForPick(page, WEST_PICK);
       const requests = page._graph;
       await dragLeft(page, vp, vp.drag);
-      await waitForPick(page, EAST_PICK);
+      const east = await waitForViewPick(page);
+      assert.ok(EAST_GROUP.every((k) => east.includes(k)), 'the drag did not reach the east group: ' + east);
       assert.equal(page._graph, requests, 'the pan fetched the neighbour graph again');
       await shot(page, `1886-pan-${vp.tag}.png`);
+      assert.deepEqual(page._errors, []);
+      await page.context().close();
+    });
+  }
+
+  for (const vp of VIEWPORTS) {
+    await step(`${vp.tag}: a pan under an open link popup is held; closing the popup draws it`, async () => {
+      const page = await newPage(browser, vp, 'light');
+      await page.goto(BASE + '/' + startHash(vp, '&links=often'));
+      await loaded(page);
+      await waitForViewPick(page);
+      await closeControls(page, vp);
+      await openLinePopup(page, vp, 'often');
+      const before = await drawnLinks(page);
+      // A pan of the map while the popup is open (the map's own panBy: the
+      // popup sits over part of the map, a drag could start on it).
+      await page.evaluate((dx) => {
+        window.__meshcoreMapInternals.getTopRoutesLayerForTesting()._map.panBy([dx, 0], { animate: false });
+      }, vp.drag);
+      const want = await expectedInView(page);
+      assert.notDeepEqual(want, before, 'the pan did not change the pick');
+      await page.waitForTimeout(3 * 150 + 300); // well past the redraw debounce
+      assert.deepEqual(await drawnLinks(page), before, 'the redraw was not held under the open popup');
+      assert.ok(await page.$('.leaflet-popup-content'), 'the popup closed by itself');
+      await page.evaluate(() => document.querySelector('.leaflet-popup-close-button').click());
+      await page.waitForSelector('.leaflet-popup-content', { state: 'detached' });
+      const after = await waitForViewPick(page);
+      assert.deepEqual(after, want);
       assert.deepEqual(page._errors, []);
       await page.context().close();
     });
@@ -389,7 +461,8 @@ async function shot(page, file) {
         await closeControls(page, vp);
         await shot(page, `1886-often-west-${vp.tag}-${theme}.png`);
         await dragLeft(page, vp, vp.drag);
-        await waitForPick(page, EAST_PICK);
+        const east = await waitForViewPick(page);
+        assert.ok(EAST_GROUP.every((k) => east.includes(k)), 'the drag did not reach the east group: ' + east);
         st = await oftenState(page);
         assertOftenPaths(st, { often: 2, rarely: 2 });
         assertNoUnknown(st);
