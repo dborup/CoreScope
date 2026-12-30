@@ -280,6 +280,11 @@
   var PATTERN_FLAT = 1.5;
   var PATTERN_NAMES = { fetch: 'fetching data', adverts: 'adverts that spread', readable: 'readable channel messages',
     unknown: 'packets whose kind cannot be told', rest: 'paths, wardriving and the rest' };
+  // Only "fetching data" is singular; any list of parts is plural (N2).
+  var PATTERN_SINGULAR = { fetch: true };
+  // The hours are per-day averages, so no sentence reads as one day's burst
+  // (N3).
+  var PATTERN_AVERAGE = ', on average over these days.';
 
   function listText(names) {
     if (names.length < 2) return names.join('');
@@ -314,18 +319,20 @@
     var flat = parts.filter(function (p) { return p.kind === 'flat'; });
     var out = [];
     var names = function (ps) { return capital(listText(ps.map(function (p) { return PATTERN_NAMES[p.key]; }))); };
+    // The verb's ending and the pronoun for one part named.
+    var one = function (p) { return PATTERN_SINGULAR[p.key] === true; };
     if (day.length === 1) {
-      out.push(names(day) + ' follow the time of day: their busiest six hours in a row (' + day[0].from + ':00 to ' + day[0].to + ':00) use ' +
-        timesText(day[0].ratio) + ' the airtime of their quietest six.');
+      out.push(names(day) + (one(day[0]) ? ' follows' : ' follow') + ' the time of day: ' + (one(day[0]) ? 'its' : 'their') + ' busiest six hours in a row (' + day[0].from + ':00 to ' + day[0].to + ':00) use ' +
+        timesText(day[0].ratio) + ' the airtime of ' + (one(day[0]) ? 'its' : 'their') + ' quietest six' + PATTERN_AVERAGE);
     } else if (day.length > 1) {
       out.push(names(day) + ' follow the time of day: in each, the busiest six hours in a row use at least ' +
-        timesText(Math.min.apply(null, day.map(function (p) { return p.ratio; }))) + ' the airtime of the quietest six.');
+        timesText(Math.min.apply(null, day.map(function (p) { return p.ratio; }))) + ' the airtime of the quietest six' + PATTERN_AVERAGE);
     }
     if (flat.length === 1) {
-      out.push(names(flat) + ' run day and night: their busiest six hours in a row use only ' + timesText(flat[0].ratio) + ' the airtime of their quietest six.');
+      out.push(names(flat) + (one(flat[0]) ? ' runs' : ' run') + ' day and night: ' + (one(flat[0]) ? 'its' : 'their') + ' busiest six hours in a row use only ' + timesText(flat[0].ratio) + ' the airtime of ' + (one(flat[0]) ? 'its' : 'their') + ' quietest six' + PATTERN_AVERAGE);
     } else if (flat.length > 1) {
       out.push(names(flat) + ' run day and night: in each, the busiest six hours in a row use at most ' +
-        timesText(Math.max.apply(null, flat.map(function (p) { return p.ratio; }))) + ' the airtime of the quietest six.');
+        timesText(Math.max.apply(null, flat.map(function (p) { return p.ratio; }))) + ' the airtime of the quietest six' + PATTERN_AVERAGE);
     }
     return { text: out.join(' '), parts: parts, thin: false };
   }
@@ -371,6 +378,7 @@
       : 'The hours are shifted to ' + label + ', the offset of this device today.' +
         (summerTime === true ? ' Days before a change to or from summer time had another offset, so their hours are one off.' : '');
     var pattern = hourPattern(columns, hs.days);
+    var leftOut = num(g.daysLeftOut);
     return {
       label: label,
       parts: HOUR_PARTS,
@@ -378,6 +386,8 @@
       max: max,
       text: max > 0 ? 'The busiest hour is ' + busiest.hour + ':00, with about ' + busiest.text + ' of airtime on a day with data, added up over the repeaters.' : 'No airtime in this time window.',
       zone: zone,
+      // F7: the hours count every day, the days chart lists the newest.
+      daysNote: leftOut > 0 ? 'The hours count every day with data, including the ' + count(leftOut) + (leftOut === 1 ? ' older day' : ' older days') + ' the days chart leaves out; the chart lists only the newest days.' : '',
       pattern: pattern.text,
       patternParts: pattern.parts,
       scale: max > 0 ? 'Column height: the airtime in that hour on a day with data; the tallest column is ' + busiest.text + '.' : '',
@@ -559,6 +569,7 @@
     });
     box.appendChild(legend);
     box.appendChild(h('p', 'air-an-note air-g-hour-zone', x.zone));
+    if (x.daysNote) box.appendChild(h('p', 'air-an-note air-g-hour-days', x.daysNote));
     var srBox = h('div', 'sr-only air-g-sr');
     var t = h('table');
     t.appendChild(ui.caption('Airtime per hour of the day (' + x.label + ') and group, on a day with data'));

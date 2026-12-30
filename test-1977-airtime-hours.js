@@ -214,8 +214,8 @@ function steadyHours(over) {
 
 test('pattern: the part that follows the time of day and the parts that run day and night', () => {
   const x = AG.hoursModel(answer({ hours: steadyHours() }).groups, 0);
-  eq(x.pattern, 'Readable channel messages follow the time of day: their busiest six hours in a row (12:00 to 18:00) use 8.0 times the airtime of their quietest six. ' +
-    'Fetching data and adverts that spread run day and night: in each, the busiest six hours in a row use at most 1.2 times the airtime of the quietest six.');
+  eq(x.pattern, 'Readable channel messages follow the time of day: their busiest six hours in a row (12:00 to 18:00) use 8.0 times the airtime of their quietest six, on average over these days. ' +
+    'Fetching data and adverts that spread run day and night: in each, the busiest six hours in a row use at most 1.2 times the airtime of the quietest six, on average over these days.');
   const by = Object.fromEntries(x.patternParts.map(p => [p.key, p]));
   eq([by.readable.kind, by.fetch.kind, by.adverts.kind, by.unknown.kind, by.rest.kind], ['day', 'flat', 'flat', null, null]);
   assert.ok(by.unknown.share < 0.05, 'under 5 %: not named');
@@ -240,11 +240,43 @@ test('pattern: the hours follow the reader\'s offset; around midnight; two parts
     h.scores[u][0] = (u >= 9 && u < 21 ? 6 : 0) * 7 * MIN;
   }
   const x = AG.hoursModel(answer({ hours: h }).groups, 0);
-  eq(x.pattern, 'Fetching data and readable channel messages follow the time of day: in each, the busiest six hours in a row use at least 8.0 times the airtime of the quietest six. ' +
-    'Adverts that spread run day and night: their busiest six hours in a row use only 1.2 times the airtime of their quietest six.');
+  eq(x.pattern, 'Fetching data and readable channel messages follow the time of day: in each, the busiest six hours in a row use at least 8.0 times the airtime of the quietest six, on average over these days. ' +
+    'Adverts that spread run day and night: their busiest six hours in a row use only 1.2 times the airtime of their quietest six, on average over these days.');
   const one = steadyHours();
   for (let u = 0; u < 24; u++) one.scores[u][2] = (u >= 21 || u < 3 ? 4 : 0) * 7 * MIN;
   assert.ok(/\(21:00 to 03:00\) use over 10 times/.test(AG.hoursModel(answer({ hours: one }).groups, 0).pattern), AG.hoursModel(answer({ hours: one }).groups, 0).pattern);
+});
+
+// PR#1992 re-review N2, N3: one part named agrees in verb and pronoun
+// ("Fetching data" is singular, the other parts are plural); the sums are
+// averages over the days, and the sentence says so.
+test('pattern: one part named agrees in number; the figures are averages over the days (N2, N3)', () => {
+  const only = (fetchAt, others) => {
+    const h = steadyHours();
+    for (let u = 0; u < 24; u++) {
+      h.scores[u] = [fetchAt(u), others, others, others, others].map(m => m * 7 * MIN);
+    }
+    return AG.hoursModel(answer({ hours: h }).groups, 0).pattern;
+  };
+  eq(only((u) => (u >= 9 && u < 15 ? 6 : 0.5), 0.1),
+    'Fetching data follows the time of day: its busiest six hours in a row (09:00 to 15:00) use over 10 times the airtime of its quietest six, on average over these days.');
+  eq(only(() => 6, 0.1),
+    'Fetching data runs day and night: its busiest six hours in a row use only 1.0 times the airtime of its quietest six, on average over these days.');
+  // A plural part keeps its verb and pronoun.
+  const h = steadyHours();
+  eq(AG.hoursModel(answer({ hours: h }).groups, 0).pattern.startsWith('Readable channel messages follow the time of day: their busiest'), true);
+});
+
+// PR#1992 re-review F7: the hours count every day, the days chart lists the
+// newest ones.
+test('hours: say that they count every day while the days chart lists the newest (F7)', () => {
+  const x = AG.hoursModel(answer({ daysLeftOut: 3 }).groups, 0);
+  eq(x.daysNote, 'The hours count every day with data, including the 3 older days the days chart leaves out; the chart lists only the newest days.');
+  eq(AG.hoursModel(answer({ daysLeftOut: 1 }).groups, 0).daysNote, 'The hours count every day with data, including the 1 older day the days chart leaves out; the chart lists only the newest days.');
+  eq(AG.hoursModel(answer().groups, 0).daysNote, '', 'no day left out: nothing to say');
+  const box = drawn(answer({ daysLeftOut: 3 })).find('air-g-hours')[0];
+  eq(box.find('air-g-hour-days')[0].textContent, x.daysNote);
+  eq(drawn(answer()).find('air-g-hours')[0].find('air-g-hour-days').length, 0);
 });
 
 test('pattern: nothing said when the data is thin (an hour with under three days) or nothing is named', () => {
