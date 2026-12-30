@@ -231,6 +231,14 @@ const (
 	relayAirtimeAdvertMixed // #89: the same content hash was seen on flood and zero-hop routes
 )
 
+// relayAirtimeFastTypes and relayAirtimeFastRoutes bound relayAirtimeWalk's
+// fixed array: payload types 0-15 (4 bits of the header) and the four
+// advert route classes.
+const (
+	relayAirtimeFastTypes                          = 16
+	relayAirtimeFastRoutes relayAirtimeAdvertRoute = relayAirtimeAdvertMixed + 1
+)
+
 type relayAirtimeBucketKey struct {
 	payloadType int
 	advertRoute relayAirtimeAdvertRoute
@@ -478,6 +486,11 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 		w.oldest = s.packets[0].FirstSeen
 	}
 	seenHash := make(map[string]bool, len(s.packets))
+	// The rows' sums: a fixed array for the header's payload types and the
+	// advert route classes, so the loop does no map lookup per packet
+	// (#1992 review F1); any other type in the map. Folded into the map
+	// after the loop, so the answer is the same.
+	var fast [relayAirtimeFastTypes][relayAirtimeFastRoutes]relayAirtimeBucket
 	// All data holds every packet: no first_seen to parse (#1975 F12).
 	allData := window.IsZero()
 
@@ -503,10 +516,15 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 			seenHash[tx.Hash] = true
 		}
 		key := relayAirtimeKey(tx)
-		b := w.buckets[key]
-		if b == nil {
-			b = &relayAirtimeBucket{}
-			w.buckets[key] = b
+		var b *relayAirtimeBucket
+		if uint(key.payloadType) < relayAirtimeFastTypes && key.advertRoute < relayAirtimeFastRoutes {
+			b = &fast[key.payloadType][key.advertRoute]
+		} else {
+			b = w.buckets[key]
+			if b == nil {
+				b = &relayAirtimeBucket{}
+				w.buckets[key] = b
+			}
 		}
 		b.count++
 		w.totalCount++
@@ -519,6 +537,14 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 		w.totalScore += score
 		if w.groups != nil {
 			w.groups.add(tx, score)
+		}
+	}
+	for pt := range fast {
+		for r := range fast[pt] {
+			if fast[pt][r].count > 0 {
+				sum := fast[pt][r]
+				w.buckets[relayAirtimeBucketKey{payloadType: pt, advertRoute: relayAirtimeAdvertRoute(r)}] = &sum
+			}
 		}
 	}
 	return w
