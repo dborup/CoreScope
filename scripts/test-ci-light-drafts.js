@@ -12,7 +12,8 @@
  *      needs one. Push, workflow_dispatch, ready PRs and `full-ci` drafts run them.
  *   3. pull_request types include ready_for_review and NOT labeled: a label
  *      must not restart a full run; full-ci is a sticky opt-in for the next push.
- *   4. Master pushes cancel in progress. Tag runs never do and never share a group with master.
+ *   4. Only PR pushes cancel a started run. Master pushes share one group and let the
+ *      started run finish. Tag runs never share a group with master.
  *   5. paths-ignore is exactly the info site on push and pull_request.
  *
  * Usage: node scripts/test-ci-light-drafts.js [path/to/deploy.yml]
@@ -159,7 +160,9 @@ if (conc) {
   const cancel = g => evaluate(conc[2], g) === true;
   check('PR runs cancel in progress', cancel(pr(true)) && cancel(pr(false)));
   check('PR group is per PR number', group(pr(false)) === 'ci-7', group(pr(false)));
-  check('master push cancels in progress', cancel(push('refs/heads/master')));
+  check('master push lets the started master run finish', !cancel(push('refs/heads/master')));
+  check('master pushes share one group, so only one runs and the newest waits',
+    group(push('refs/heads/master')) === 'ci-refs/heads/master', group(push('refs/heads/master')));
   check('tag runs are never cancelled', !cancel(dispatch('refs/tags/v3.9.0')) && !cancel(push('refs/tags/v3.9.0')));
   check('workflow_dispatch on master is not cancel-in-progress', !cancel(dispatch('refs/heads/master')));
   check('tag group differs from the master group',
