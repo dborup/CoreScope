@@ -72,6 +72,10 @@ async function favoritesCase(browser, vp, theme, nodes, opts = {}) {
   const { ctx, page, errors } = await newPage(browser, vp, theme, { 'meshcore-favorites': favs });
   if (opts.slowScripts) await slowScriptRuns(page);
   const tag = '[favorites ' + vp.name + ' ' + theme + (opts.slowScripts ? ' slow scripts' : '') + '] ';
+  const unanswered = new Map(); // /api request -> sent at, for the diagnosis below
+  page.on('request', r => { if (new URL(r.url()).pathname.startsWith('/api/')) unanswered.set(r, Date.now()); });
+  page.on('requestfinished', r => unanswered.delete(r));
+  page.on('requestfailed', r => unanswered.delete(r));
   await page.goto(BASE + '/#/packets', { waitUntil: 'networkidle' });
   if (opts.slowScripts) {
     assert.strictEqual(await page.evaluate(() => document.readyState), 'loading',
@@ -87,7 +91,19 @@ async function favoritesCase(browser, vp, theme, nodes, opts = {}) {
   } else {
     await tap(page, vp, '#favToggle');
   }
-  await page.waitForSelector('#favDropdown .fav-dd-item[data-key]', { timeout: 10000 });
+  try {
+    await page.waitForSelector('#favDropdown .fav-dd-item[data-key]', { timeout: 10000 });
+  } catch (e) {
+    // #1961: say which state the menu was in (closed, "Loading...", empty)
+    // and which /api answers were still missing.
+    const menu = await page.evaluate(() => {
+      const d = document.getElementById('favDropdown');
+      return { open: d.classList.contains('open'), text: d.textContent.trim().slice(0, 40), rows: d.querySelectorAll('.fav-dd-item[data-key]').length, readyState: document.readyState };
+    }).catch(err => String(err));
+    const waiting = [...unanswered].map(([r, at]) => new URL(r.url()).pathname + ' ' + (Date.now() - at) + ' ms');
+    e.message += '\n' + tag + 'menu ' + JSON.stringify(menu) + '; unanswered /api: ' + JSON.stringify(waiting);
+    throw e;
+  }
   const geo = await page.evaluate(() => {
     const dd = document.getElementById('favDropdown');
     const r = dd.getBoundingClientRect();
