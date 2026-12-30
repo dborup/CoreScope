@@ -12,7 +12,8 @@
  *      needs one. Push, workflow_dispatch, ready PRs and `full-ci` drafts run them.
  *   3. pull_request types include ready_for_review and NOT labeled: a label
  *      must not restart a full run; full-ci is a sticky opt-in for the next push.
- *   4. Master pushes cancel in progress. Tag runs never do and never share a group with master.
+ *   4. Only PR pushes cancel a started run. Master pushes share one group and let the
+ *      started run finish. Tag runs never share a group with master.
  *   5. paths-ignore is exactly the info site on push and pull_request.
  *
  * Usage: node scripts/test-ci-light-drafts.js [path/to/deploy.yml]
