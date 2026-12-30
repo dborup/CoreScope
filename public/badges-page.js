@@ -34,6 +34,15 @@
  * behaviour, neither a prize nor a fault, so it is not counted in the
  * order either.
  *
+ * #1948 Not counted yet: the answer's timestamps say which kinds the server
+ * has not counted (node-badges.js status/pendingNote, the one rule). Nothing
+ * counted: that line instead of "No repeater holds a badge"; one kind
+ * missing: the ready badges and a line naming it, the kind's filter shows
+ * "…" instead of 0. The page asks again once a minute while that lasts, never
+ * while the tab is hidden, and stops when the count is complete or the page
+ * is left; a redraw keeps the scroll, the open "Why?" folds, the focus and
+ * the search.
+ *
  * The pure parts (merge, counts, matches, filter, order, parse, hashFor,
  * linksHours, inArea, areaName, firewallOn) are exported for test-badges-page.js (vm.createContext).
  */
@@ -309,7 +318,8 @@
   function setCounts() {
     var v = view;
     var c = counts(v.cards, v.st.area);
-    FILTERS.forEach(function (k) { v.counts[k].textContent = String(c[k]); });
+    var p = NB.pending();
+    FILTERS.forEach(function (k) { v.counts[k].textContent = p && p.kinds.indexOf(k) >= 0 ? '…' : String(c[k]); });
     return c;
   }
 
@@ -324,7 +334,8 @@
     var name = nameOf(a, v.cards);
     v.areaName.textContent = plain(name);
     v.areaClear.setAttribute('aria-label', 'Remove the area ' + plain(name) + ': show all areas');
-    v.areaNoneText.textContent = 'No repeater holds a badge in ' + plain(name) + '.';
+    var p = NB.pending();
+    v.areaNoneText.textContent = 'No repeater holds a badge in ' + plain(name) + (p && p.kinds.length ? ' so far.' : '.');
   }
 
   /** #1844: drop the area: every area's badges again. The button leaves,
@@ -354,6 +365,10 @@
     });
     // An area without any badge says so itself (areaNone).
     v.none.hidden = shown > 0 || !v.areaNone.hidden;
+    // #1948: a filter on a kind that is still being counted says so, not "no match".
+    var p = NB.pending();
+    var kindPending = p && v.st.kind !== 'all' && p.kinds.indexOf(v.st.kind) >= 0;
+    v.none.textContent = kindPending ? NB.pendingNote({ kinds: [v.st.kind], starting: false }, waited(), 'kind') : 'No repeater matches.';
     v.live.textContent = shown + ' of ' + v.cards.length + ' repeater' + (v.cards.length === 1 ? '' : 's') + ' shown.';
   }
 
@@ -375,6 +390,66 @@
     if (retry && v.retryFocus) { v.retryFocus = false; box.lastChild.focus(); }
   }
 
+  /* ── #1948: not counted yet ──────────────────────────────────────── */
+
+  /** How long this page has seen the answer pending (0 when not). */
+  function waited() {
+    var v = view;
+    return v && v.pendingSince ? Math.max(0, Date.now() - v.pendingSince) : 0;
+  }
+
+  /** The line for "no repeater holds a badge": the pending line while the
+   *  server is still counting, else today's sentence. */
+  function emptyLine() {
+    var p = NB.pending();
+    if (p && p.kinds.length) return NB.pendingNote(p, waited(), p.starting ? '' : 'empty');
+    return 'No repeater holds a badge right now.';
+  }
+
+  /** The line above the cards that names the kinds still being counted. */
+  function noteEl(doc, mode) {
+    var p = NB.pending();
+    var text = p && p.kinds.length ? NB.pendingNote(p, waited(), mode) : '';
+    if (!text) return null;
+    var n = el(doc, 'p', 'badges-note text-muted', text);
+    n.setAttribute('role', 'note');
+    return n;
+  }
+
+  // What a redraw must not lose: the open "Why?" folds, the scroll, the
+  // focused link or fold of a card.
+  function snapshot() {
+    var v = view;
+    var doc = v.doc;
+    var open = [];
+    (v.items || []).forEach(function (li, i) {
+      var d = li.querySelector && li.querySelector('details.badges-why');
+      if (d && d.open && v.cards[i]) open.push(v.cards[i].pubkey);
+    });
+    var f = doc.activeElement;
+    var card = f && f.closest ? f.closest('.badges-card') : null;
+    var focus = card ? { pk: card.getAttribute('data-pubkey'), sel: f.tagName === 'SUMMARY' ? 'summary' : f.tagName === 'A' ? 'a' : '' } : null;
+    var host = v.body.closest ? v.body.closest('#app') : null;
+    return { open: open, focus: focus, winY: root.scrollY || 0, appY: host ? host.scrollTop : 0, host: host };
+  }
+  function restore(k) {
+    var v = view;
+    if (!k) return;
+    if (k.open.length) {
+      v.cards.forEach(function (c, i) {
+        if (k.open.indexOf(c.pubkey) >= 0) { var d = v.items[i].querySelector('details.badges-why'); if (d) d.open = true; }
+      });
+    }
+    if (k.focus && k.focus.sel) {
+      var i = -1;
+      v.cards.some(function (c, j) { if (c.pubkey === k.focus.pk) { i = j; return true; } return false; });
+      var t = i >= 0 ? v.items[i].querySelector(k.focus.sel === 'a' ? 'a' : 'summary') : null;
+      if (t && !v.items[i].hidden) t.focus({ preventScroll: true });
+    }
+    if (k.host) k.host.scrollTop = k.appY;
+    if (k.winY && root.scrollTo) root.scrollTo(0, k.winY);
+  }
+
   function draw(badges, nodes) {
     var v = view;
     var doc = v.doc;
@@ -386,7 +461,8 @@
     if (!fwOn && fw.parentNode) fw.parentNode.removeChild(fw);
     if (!fwOn && v.st.kind === 'firewall') { v.st.kind = 'all'; writeHash(); }
     var cards = order(merge(badges, nodes));
-    if (!cards.length) { message('No repeater holds a badge right now.'); return; }
+    if (!cards.length) { message(emptyLine()); return; }
+    var keep = snapshot();
     v.cards = cards;
     var ul = el(doc, 'ul', 'badges-list');
     v.items = cards.map(function (card) { var li = cardEl(doc, card); ul.appendChild(li); return li; });
@@ -400,11 +476,14 @@
     v.areaNone.appendChild(all);
     drawArea(setCounts());
     var frag = [v.areaNone, ul, v.none];
+    var note = noteEl(doc, 'ready');
+    if (note) frag.unshift(note);
     var how = howEl(doc, cards, badges);
     if (how) frag.push(how);
     v.body.replaceChildren.apply(v.body, frag);
     v.controls.hidden = false;
     apply();
+    restore(keep);
     if (v.retryFocus) { v.retryFocus = false; v.buttons[v.st.kind].focus(); }
   }
 
@@ -412,6 +491,64 @@
     var ttl = typeof CLIENT_TTL !== 'undefined' && CLIENT_TTL.nodeList ? CLIENT_TTL.nodeList : 90000;
     if (typeof fetchAllNodes !== 'function') return Promise.reject(new Error('no node list'));
     return fetchAllNodes('', { ttl: ttl }).then(function (r) { return r && r.nodes; });
+  }
+
+  /** What to show for the answer: the pending clock, the page, and the
+   *  next ask. Returns a Promise when the node list is needed. */
+  function show(v, map) {
+    var p = NB.pending();
+    if (p && p.kinds.length) { if (!v.pendingSince) v.pendingSince = Date.now(); } else v.pendingSince = 0;
+    arm(v);
+    if (!map.size) { message(emptyLine()); v.sig = sigOf(map, p, true); return null; }
+    return nodeList().then(function (nodes) {
+      if (view !== v) return;
+      if (!Array.isArray(nodes)) throw new Error('no node list');
+      v.sig = sigOf(map, p, false);
+      draw(map, nodes);
+    });
+  }
+
+  // Whether an answer differs from what is drawn: the badges, the pending
+  // kinds and whether the wait has become long.
+  function sigOf(map, p, empty) {
+    var parts = [];
+    map.forEach(function (list, pk) { parts.push(pk + JSON.stringify(list)); });
+    return [p ? p.kinds.join() : '', p && p.starting, waited() >= NB.LONG_MS, empty, parts.join(';')].join('|');
+  }
+
+  /** Ask again after a minute while the answer is missing a count: not
+   *  once the count is complete, not when the page is left. */
+  function arm(v) {
+    clearTimeout(v.timer);
+    v.timer = null;
+    var p = NB.pending();
+    if (view !== v || !p || !p.kinds.length) return;
+    v.timer = setTimeout(function () { v.timer = null; tick(v); }, NB.PENDING_KEEP_MS);
+  }
+  function tick(v) {
+    if (view !== v) return;
+    if (v.doc.hidden) { v.resume = true; return; }
+    v.resume = false;
+    refresh(v);
+  }
+  function onVisible() {
+    var v = view;
+    if (v && v.resume && !v.doc.hidden) { v.resume = false; refresh(v); }
+  }
+
+  /** The poll: a new answer redraws only when it differs; a failed one
+   *  keeps what is shown and asks again in a minute. */
+  function refresh(v) {
+    var token = ++v.token;
+    NB.load().then(function (map) {
+      if (view !== v || token !== v.token) return null;
+      if (NB.state() !== 'ok') { arm(v); return null; }
+      var p = NB.pending();
+      if (v.sig === sigOf(map, p, !map.size)) { arm(v); return null; }
+      return show(v, map);
+    }).catch(function () {
+      if (view === v && token === v.token) arm(v);
+    });
   }
 
   function start(again) {
@@ -428,12 +565,7 @@
       var st = NB.state();
       if (st === 'off') { message('Badges are switched off on this server.'); return null; }
       if (st !== 'ok') { message('The badges could not be loaded.', true); return null; }
-      if (!map.size) { message('No repeater holds a badge right now.'); return null; }
-      return nodeList().then(function (nodes) {
-        if (view !== v || token !== v.token) return;
-        if (!Array.isArray(nodes)) throw new Error('no node list');
-        draw(map, nodes);
-      });
+      return show(v, map);
     }).catch(function () {
       if (view === v && token === v.token) message('The badges could not be loaded.', true);
     });
@@ -514,12 +646,19 @@
 
     view = { doc: doc, st: st, controls: controls, group: group, buttons: buttons, counts: countEls, input: input, live: live, body: body,
       area: areaLine, areaName: areaNameEl, areaClear: areaClear, areaNone: null, areaNoneText: null,
-      cards: null, items: [], none: null, token: 0, retryFocus: false };
+      cards: null, items: [], none: null, token: 0, retryFocus: false, timer: null, resume: false, pendingSince: 0, sig: '' };
+    if (doc.addEventListener) doc.addEventListener('visibilitychange', onVisible);
     FILTERS.forEach(function (k) { buttons[k].setAttribute('aria-pressed', String(k === st.kind)); });
     start(false);
   }
 
-  function destroy() { view = null; }
+  function destroy() {
+    if (view) {
+      clearTimeout(view.timer);
+      if (view.doc.removeEventListener) view.doc.removeEventListener('visibilitychange', onVisible);
+    }
+    view = null;
+  }
 
   root.BadgesPage = {
     merge: merge, counts: counts, matches: matches, filter: filter, order: order,
