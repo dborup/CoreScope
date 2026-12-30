@@ -90,6 +90,7 @@ run test-my-repeaters-dashboard.js
 run test-repeater-metric-scatter.js
 run test-top-routes-overlay.js
 run test-important-links-byte-filter.js
+run test-issue-1976-often-start-number.js
 run test-issue-1886-link-colours.js
 run test-issue-807-hash-size-unknown.js
 run test-url-state.js
@@ -200,6 +201,7 @@ run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
 run test-live-overlay.js
+run test-1969-leaflet-teardown.js
 run test-live-seasonal.js
 run test-1305-seasonal-followups.js
 run test-880-m3-follow-customizer.js

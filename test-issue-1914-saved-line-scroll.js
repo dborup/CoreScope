@@ -15,7 +15,14 @@
  *   - not the reader's: an event that does not move the box, and a box
  *     that got shorter clamping its scroll to its new end (the section is
  *     drawn again on Save); a reader's scroll to the very end counts;
- *   - stop() takes the one capture listener off.
+ *   - #1967: not the reader either: the browser keeping its place (scroll
+ *     anchoring), a scroll by as much as the box got taller or shorter;
+ *     the reader wins every doubt: a scroll unlike the change (theirs in
+ *     the same frame, or a part below the view grown too), and any scroll
+ *     after their wheel, pointer, mouse button, touch or key (smooth or
+ *     momentum scrolling, a scrollbar, a browser without scroll anchoring)
+ *     counts; 1 px of play for a fractional scrollTop, not 2;
+ *   - stop() takes the capture listeners off.
  * The page side is covered by test-1306-owner-edit-e2e.js (a late /station
  * after Save, desktop and phone) and test-1018-m2d-station-e2e.js (F7).
  */
@@ -59,7 +66,8 @@ function fakeDoc() {
       const i = ls.findIndex((l) => l.type === type && l.fn === fn && l.capture === capture);
       if (i >= 0) ls.splice(i, 1);
     },
-    scroll(target) { ls.filter((l) => l.type === 'scroll').forEach((l) => l.fn({ type: 'scroll', target })); },
+    scroll(target) { this.fire('scroll', target); },
+    fire(type, target) { ls.filter((l) => l.type === type).forEach((l) => l.fn({ type, target: target === undefined ? this : target })); },
   };
 }
 // The line, at `top` px from the top of the viewport, 20 px tall.
@@ -154,10 +162,85 @@ test('the reader\'s scroll to the very end, or up from it, counts', () => {
   assert.strictEqual(w2.wanted(), false, 'up from the end');
 });
 
-test('one capture scroll listener while watching; stop() takes it off', () => {
+test('#1967 not the reader: the box grew above the view and its scroll moved by as much (scroll anchoring)', () => {
+  // As measured at 1280x800: after Save the section is drawn again with
+  // the line above the top (-264 px, box at 1235 of 1235); the change log
+  // drawn under the line makes the section 56 px taller and the browser
+  // moves the scroll down by as much (1235 -> 1291) to keep its place.
+  const doc = fakeDoc();
+  const page = box(1235, 1235, () => true);
+  const line = fakeLine(page);
+  line.top = -264;
+  const w = AC.watchSavedLine(line, doc);
+  page.max += 56; line.top = -320; scrollTo(doc, page, 1291);
+  assert.strictEqual(w.wanted(), true, 'an anchoring scroll is not the reader\'s');
+  page.max += 250; scrollTo(doc, page, 1541);        // the card drawn above
+  assert.strictEqual(w.wanted(), true, 'a second anchoring scroll is not the reader\'s');
+  // Away from the box's end, so the clamp rule does not apply: a part
+  // above the view got shorter, and the browser moved up by as much.
+  const doc2 = fakeDoc();
+  const page2 = box(1235, 3000, () => true);
+  const line2 = fakeLine(page2);
+  line2.top = -264;
+  const w2 = AC.watchSavedLine(line2, doc2);
+  page2.max -= 30; line2.top = -234; scrollTo(doc2, page2, 1205);
+  assert.ok(page2.scrollTop < page2.max - 1, 'not a clamp');
+  assert.strictEqual(w2.wanted(), true, 'nor one up for a part above that got shorter');
+  // Two parts above the view drawn in one frame (the owners line +40 and
+  // the badges +16): one event, the scroll moved by their sum.
+  page2.max += 40 + 16; line2.top = -290; scrollTo(doc2, page2, 1261);
+  assert.strictEqual(w2.wanted(), true, 'nor one for two parts above grown in one frame');
+});
+
+test('#1967 the anchoring rule allows 1 px (a fractional scrollTop), not 2', () => {
+  for (const [moved, want] of [[57, true], [55, true], [58, false], [54, false]]) {
+    const doc = fakeDoc();
+    const page = box(1235, 3000, () => true);
+    const line = fakeLine(page);
+    line.top = -264;
+    const w = AC.watchSavedLine(line, doc);
+    page.max += 56; line.top = -264 - moved; scrollTo(doc, page, 1235 + moved);
+    assert.strictEqual(w.wanted(), want, '+56 px taller, moved ' + moved);
+  }
+});
+
+test('#1967 the reader\'s scroll still counts: no change of height, or a move unlike the change', () => {
+  const doc = fakeDoc();
+  const page = box(1235, 3000, () => true);
+  const line = fakeLine(page);
+  line.top = 300;
+  const w = AC.watchSavedLine(line, doc);
+  line.top = -400; scrollTo(doc, page, 1935);        // the reader, height unchanged
+  assert.strictEqual(w.wanted(), false, 'a plain scroll away');
+  const w2 = AC.watchSavedLine(line, doc);
+  page.max += 56; line.top = -600; scrollTo(doc, page, 2135); // +200 while +56 taller
+  assert.strictEqual(w2.wanted(), false, 'a scroll larger than the growth (the reader in the same frame)');
+  const w3 = AC.watchSavedLine(line, doc);
+  page.max += 96; line.top = -656; scrollTo(doc, page, 2191); // +56 above the view, +40 below it, anchored by 56
+  assert.strictEqual(w3.wanted(), false, 'in doubt (a part below grew too) the scroll is the reader\'s');
+});
+
+test('#1967 after the reader\'s wheel, pointer, mouse button, touch or key every scroll counts, also one by as much as the box grew', () => {
+  for (const type of ['wheel', 'pointerdown', 'mousedown', 'touchstart', 'keydown']) {
+    const doc = fakeDoc();
+    const page = box(1235, 1235, () => true);
+    const line = fakeLine(page);
+    line.top = 300;
+    const w = AC.watchSavedLine(line, doc);
+    // A part below the view grew without a scroll event (no anchoring, as
+    // in Safari, or a smooth scroll's later step); the reader then scrolls
+    // by exactly as much.
+    page.max += 100;
+    doc.fire(type);
+    line.top = -100; scrollTo(doc, page, 1335);
+    assert.strictEqual(w.wanted(), false, type + ': the reader\'s scroll counts');
+  }
+});
+
+test('capture listeners while watching (scroll, and the reader\'s input, #1967); stop() takes them off', () => {
   const doc = fakeDoc(), line = fakeLine();
   const w = AC.watchSavedLine(line, doc);
-  assert.deepStrictEqual(doc.ls.map((l) => l.type + ':' + l.capture), ['scroll:true']);
+  assert.deepStrictEqual(doc.ls.map((l) => l.type + ':' + l.capture), ['scroll:true', 'wheel:true', 'pointerdown:true', 'mousedown:true', 'touchstart:true', 'keydown:true']);
   w.stop();
   assert.strictEqual(doc.ls.length, 0);
   line.top = 2000; scrollTo(doc, doc.scrollingElement, 700);
