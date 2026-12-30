@@ -72,7 +72,8 @@ import (
 // spreading advert its 8 key bytes and one count in its day's slice; for
 // GRP_TXT one search in its stored JSON and one pass over the rest of it
 // (BenchmarkRelayAirtimeShareGroups7d1966). The walk starts reading those
-// bytes before its own lookups (touch).
+// bytes before its own lookups, agTouchAhead packets at a time (touch,
+// touchAhead).
 //
 // Memory, bounded: a 256 KiB array (pair to number), per pair 14 bytes
 // (pair, REQs, airtime) plus 8 bytes for each of the newest
@@ -732,19 +733,39 @@ func (p *airtimeGroupsPass) put(g airtimeGroupKey, day int32, score int64) {
 	}
 }
 
-// touch reads the first byte add will read of tx: its frame for fetching
-// and adverts, its stored JSON for GRP_TXT. The walk calls it before its
-// own map lookups, so the memory read, which costs more than the work,
-// runs under them instead of after them (#1975 F12). sink keeps the read.
+// touch reads the first byte add will read of tx: its frame for fetching,
+// adverts and TXT_MSG (whether a private message went by flood, #1977),
+// its stored JSON and its frame for GRP_TXT (a readable message's scope,
+// #1977). The walk calls it ahead of add (touchAhead), so the memory
+// reads, which cost more than the work, run under other work instead of
+// stalling add (#1975 F12; #1992 review F1). sink keeps the reads.
 func (p *airtimeGroupsPass) touch(tx *StoreTx) {
 	switch *tx.PayloadType {
-	case PayloadREQ, PayloadRESPONSE, PayloadANON_REQ, PayloadADVERT:
+	case PayloadREQ, PayloadRESPONSE, PayloadANON_REQ, PayloadADVERT, PayloadTXT_MSG:
 		if tx.RawHex != "" {
 			p.sink ^= tx.RawHex[0]
 		}
 	case PayloadGRP_TXT:
 		if tx.DecodedJSON != "" {
 			p.sink ^= tx.DecodedJSON[0]
+		}
+		if tx.RawHex != "" {
+			p.sink ^= tx.RawHex[0]
+		}
+	}
+}
+
+// agTouchAhead is how many packets touchAhead reads ahead of the walk.
+const agTouchAhead = 16
+
+// touchAhead touches the next packets of the walk (touch) one after
+// another, with no work between them, so their memory reads are under way
+// together rather than one per packet; a packet outside the window is read
+// for nothing. The walk calls it every agTouchAhead packets.
+func (p *airtimeGroupsPass) touchAhead(txs []*StoreTx) {
+	for _, tx := range txs {
+		if tx != nil && tx.PayloadType != nil {
+			p.touch(tx)
 		}
 	}
 }
