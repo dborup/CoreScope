@@ -465,6 +465,7 @@
     const idle = btn.innerHTML;
     btn.addEventListener('click', () => {
       window.copyToClipboard(window.NodeShare.copyURL(n), () => {
+        window.holdChipWidth(btn, 2000);
         btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
         setTimeout(() => { btn.innerHTML = idle; }, 2000);
       });
@@ -1765,6 +1766,7 @@
       document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
         const btn = document.getElementById('copyShortUrlBtn');
         window.copyToClipboard(window.NodeShare.shortCopyURL(n.public_key, n.role), () => {
+          window.holdChipWidth(btn, 2000);
           btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
           setTimeout(() => btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL', 2000);
         });
