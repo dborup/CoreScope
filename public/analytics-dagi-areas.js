@@ -649,7 +649,17 @@
         !/^\d{4}$/.test(String(entry.code)) || !entry.name) return null;
     var a = make(doc, 'a', 'analytics-dagi-wire-link', 'News from ' + String(entry.name) + ' →');
     a.href = '#/wire?kommune=' + String(entry.code);
+    a.setAttribute('data-testid', 'analytics-dagi-wire-link');
     return a;
+  }
+
+  /** #1943: the Wire link goes into the drawn card's head once the client
+   *  config has settled: in this task when it already has, else when it
+   *  arrives (the head of a card that has left the page gets nothing).
+   *  mountConfigAction (roles.js) adds it at most once. */
+  function mountWireLink(doc, head, entry) {
+    if (!head || typeof window.mountConfigAction !== 'function') return;
+    window.mountConfigAction(head, 'analytics-dagi-wire-link', function () { return wireLink(doc, entry); }).catch(function () {});
   }
 
   /** #1230: one row of a card's list: the name linked to the node (an
@@ -817,9 +827,8 @@
     if (digest) head.appendChild(digest);
     var badges = badgesLink(doc, entry);
     if (badges) head.appendChild(badges);
-    var wire = wireLink(doc, entry);
-    if (wire) head.appendChild(wire);
     card.appendChild(head);
+    if (parts) parts.head = head;
     card.appendChild(buildCards(doc, resp, parts));
     var sparks = make(doc, 'div', 'analytics-dagi-sparks');
     sparks.appendChild(buildSpark(doc, 'Packets heard per hour', resp.heardPerHour || [], 'heard'));
@@ -1703,7 +1712,8 @@
       var t = topOf(view.cmp.el);
       if (t != null && Math.abs(t - before) >= 1) win.scrollBy({ top: t - before, left: 0, behavior: 'instant' });
     }
-    function show(node) {
+    // placed(): runs once node is in the page, before hold() measures.
+    function show(node, placed) {
       // Measured around this change only: a scroll of the user's own
       // while the overview loads is not undone.
       var before = view.hold && view.cmp ? topOf(view.cmp.el) : null;
@@ -1712,6 +1722,7 @@
       view.card = null;
       view.body.textContent = '';
       view.body.appendChild(node);
+      if (placed) placed();
       hold(before);
     }
     /** One state for both writers (#1916): the overview sets view.hasAirtime
@@ -1839,7 +1850,7 @@
             var parts = { buttons: {}, panel: null, grid: null, airtime: view.airtime };
             var card = buildOverview(doc, entry, resp, parts);
             frag.appendChild(card);
-            show(frag);
+            show(frag, function () { mountWireLink(doc, parts.head, entry); });
             if (airFocus && prevAir && view.airtime.toggle) {
               try { view.airtime.toggle.focus({ preventScroll: true }); } catch (e) { /* old browser */ }
             }
