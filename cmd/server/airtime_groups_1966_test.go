@@ -1292,3 +1292,21 @@ func TestAirtimeGroups1966_AdvertCountPast65535(t *testing.T) {
 	}
 	agGroupsAddUp(t, g)
 }
+
+// A packet with no first_seen (which TimeWindow.Includes lets in) leaves
+// the pass's first and last packet alone (#1975 review P6): the first is
+// the smallest first_seen, whatever comes after it.
+func TestAirtimeGroups1966_EmptyFirstSeenKeepsSpan(t *testing.T) {
+	p := newAirtimeGroupsPass(resolveAirtimeGroupsConfig(nil, nil), nil, nil)
+	ack := func(fs string) *StoreTx {
+		pt, rt := PayloadACK, RouteFlood
+		return &StoreTx{FirstSeen: fs, PayloadType: &pt, RouteType: &rt, RawHex: agFrame(PayloadACK, RouteFlood, 0, make([]byte, 4))}
+	}
+	first, later, last := agDay0.Format(time.RFC3339), agDay0.Add(5*time.Hour).Format(time.RFC3339), agDay0.Add(9*time.Hour).Format(time.RFC3339)
+	for _, fs := range []string{later, first, "", last, ""} {
+		p.add(ack(fs), 1)
+	}
+	if p.first != first || p.last != last {
+		t.Errorf("first %q last %q, want %q and %q", p.first, p.last, first, last)
+	}
+}

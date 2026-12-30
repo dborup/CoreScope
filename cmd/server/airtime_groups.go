@@ -616,7 +616,7 @@ func (p *airtimeGroupsPass) touch(tx *StoreTx) {
 // add puts one scored packet into its group.
 func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
 	fs := tx.FirstSeen
-	if p.first == "" || fs < p.first {
+	if fs != "" && (p.first == "" || fs < p.first) { // "" is no time (#1975 P6)
 		p.first = fs
 	}
 	if fs > p.last {
