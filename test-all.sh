@@ -219,6 +219,7 @@ run test-1145-owner-photo.js
 run test-1127-owner-badge.js
 run test-1306-station-card.js
 run test-1306-owner-edit.js
+run test-issue-1914-saved-line-scroll.js
 run test-1306-completeness-meter.js
 run test-1306-claim-stepper.js
 run test-issue-1017-station-block.js

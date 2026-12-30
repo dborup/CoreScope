@@ -1238,6 +1238,7 @@
         closeEdit(view, { keepHash: true });
         disposeUploaders(view);
         disposeOwnerPhoto(view);
+        stopSavedWatch(view); // #1914
       },
       adopt: function (next) {
         if (!view.alive) return false;
@@ -1509,6 +1510,7 @@
     disposeOwnerPhoto(view);
     view.savedLineClaim = null;
     view.savedLine = null;
+    stopSavedWatch(view);
     section.textContent = '';
     markSection(section);
     var title = el('h4', null, view.detailsEnabled ? 'Antenna and station (owner)' : 'Antenna height (owner)');
@@ -1626,6 +1628,8 @@
       setStatus(line, view.flash);
       view.flash = null;
       view.savedLine = line;
+      stopSavedWatch(view);
+      view.savedWatch = watchSavedLine(line, document);
       // #1017 M6 (review PR#1102 F4, #1018 M2d): the edit just saved set
       // station details and photos are on, so its request id is a claim id
       // the photo upload takes: an owner without the permanent upload (not
@@ -1683,8 +1687,11 @@
       else if (view.focusEdit && view.editButton && lostFocus()) view.editButton.focus({ preventScroll: true });
       view.focusEdit = false;
       // The card above it has grown: show the "Saved." line again if it was
-      // pushed under the bottom nav (review PR#1095 F7).
-      if (view.savedLine && view.savedLine.isConnected) reveal(view.savedLine);
+      // pushed under the bottom nav (review PR#1095 F7), unless the reader
+      // has scrolled away from it since Save (#1914: the card can be late).
+      var watch = view.savedWatch;
+      stopSavedWatch(view);
+      if (view.savedLine && view.savedLine.isConnected && (!watch || watch.wanted())) reveal(view.savedLine);
     });
   }
 
@@ -3323,9 +3330,53 @@
   // partly in the viewport but under the bottom nav where it is (#868 F3).
   function reveal(line) {
     if (!line || !line.textContent || !line.scrollIntoView) return;
+    var b = lineBounds(line);
+    if (b.bottom > b.maxBottom) line.scrollIntoView({ block: 'end' });
+    else if (b.top < b.minTop) line.scrollIntoView({ block: 'start' });
+  }
+
+  // lineBounds: a line's top and bottom in the viewport, and how far up and
+  // down it is clear of the fixed top bar and bottom nav (its scroll-margin).
+  function lineBounds(line) {
     var r = line.getBoundingClientRect(), cs = getComputedStyle(line);
-    if (r.bottom > window.innerHeight - (parseFloat(cs.scrollMarginBottom) || 0)) line.scrollIntoView({ block: 'end' });
-    else if (r.top < (parseFloat(cs.scrollMarginTop) || 0)) line.scrollIntoView({ block: 'start' });
+    return { top: r.top, bottom: r.bottom, minTop: parseFloat(cs.scrollMarginTop) || 0,
+      maxBottom: window.innerHeight - (parseFloat(cs.scrollMarginBottom) || 0) };
+  }
+
+  // watchSavedLine (#1914): whether the "Saved." line may be shown again when
+  // the card above it is drawn after a Save (review PR#1095 F7). On a slow
+  // line that comes late, and the reader may have scrolled away: wanted()
+  // only while the reader has not scrolled since the line appeared, or the
+  // line was in view at their last scroll. Not the reader's: a scroll of
+  // something that does not hold the line (a list sideways), an event that
+  // does not move its box, and a box that got shorter clamping its scroll to
+  // its new end (the section drawn again on Save). So each box that holds
+  // the line keeps its last scrollTop, read now (the line's ancestors) or at
+  // its first event. One capture listener on doc until stop().
+  function watchSavedLine(line, doc) {
+    var scrolled = false, inView = true, last = [];
+    for (var a = line.parentElement; a; a = a.parentElement) last.push([a, a.scrollTop]);
+    function onScroll(e) {
+      var t = e.target === doc ? doc.scrollingElement : e.target;
+      if (!t || !t.contains || !t.contains(line)) return;
+      var now = t.scrollTop, prev = null, i;
+      for (i = 0; i < last.length; i++) if (last[i][0] === t) { prev = last[i][1]; last[i][1] = now; break; }
+      if (i === last.length) last.push([t, now]);
+      if (now === prev || (prev !== null && now < prev && now >= t.scrollHeight - t.clientHeight - 1)) return;
+      scrolled = true;
+      var b = lineBounds(line);
+      inView = b.top >= b.minTop && b.bottom <= b.maxBottom;
+    }
+    doc.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    return {
+      wanted: function () { return !scrolled || inView; },
+      stop: function () { doc.removeEventListener('scroll', onScroll, { capture: true }); }
+    };
+  }
+
+  function stopSavedWatch(view) {
+    if (view.savedWatch) view.savedWatch.stop();
+    view.savedWatch = null;
   }
 
   // rowOf is the list row of a claim or a photo id.
@@ -3735,6 +3786,7 @@
     decisionsFor: decisionsFor,
     decisionError: decisionError,
     mountOwnerSection: mountOwnerSection,
+    watchSavedLine: watchSavedLine,
     renderAdminRow: renderAdminRow,
     fmtAmount: fmtAmount
   };
