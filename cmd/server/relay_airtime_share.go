@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/meshcore-analyzer/lora"
@@ -363,55 +364,23 @@ func relayAirtimeRouteClass(key relayAirtimeBucketKey) *string {
 //	  "total_score": int64 (nanoseconds of LoRa Time-on-Air × repeater-count, summed across packets),
 //	  "window":      window label,
 //	  "cached":      false (overwritten by cached wrapper),
+//	  "groups":      AirtimeGroups, "Where the airtime goes" (#1966,
+//	                 airtime_groups.go); absent when analytics.airtimeGroups
+//	                 is switched off,
 //	}
 func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]interface{} {
+	agCfg := s.airtimeGroupsSettings()
+	// Read before the walk, so a load that ends during it errs toward
+	// "counting".
+	loaded := s.startupLoaded()
+	// The groups' pass, its 256 KiB pair array and its hidden keys are
+	// built before the lock.
+	groups := s.startAirtimeGroupsPass(agCfg)
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	walk := s.relayAirtimeWalk(window, groups)
+	s.mu.RUnlock()
 
-	preset := s.resolveLoRaPreset()
-
-	type bucket struct {
-		count int
-		score int64 // sum of ToA(payload) × relays, in nanoseconds
-	}
-	buckets := make(map[relayAirtimeBucketKey]*bucket)
-	seenHash := make(map[string]bool, len(s.packets))
-	totalCount := 0
-	var totalScore int64
-
-	for _, tx := range s.packets {
-		if tx == nil || tx.PayloadType == nil {
-			continue
-		}
-		if !window.Includes(tx.FirstSeen) {
-			continue
-		}
-		// Dedup per-hash: each distinct packet counted once. ACKs in the
-		// test fixture have unique hashes so this only collapses true
-		// re-observations of the same packet.
-		if tx.Hash != "" {
-			if seenHash[tx.Hash] {
-				continue
-			}
-			seenHash[tx.Hash] = true
-		}
-		key := relayAirtimeKey(tx)
-		b := buckets[key]
-		if b == nil {
-			b = &bucket{}
-			buckets[key] = b
-		}
-		b.count++
-		totalCount++
-
-		// payload bytes from RawHex (2 hex chars per byte). Score is
-		// LoRa Time-on-Air (nanoseconds) × distinct relays — see
-		// resolveLoRaPreset for the assumed PHY block (issue #1768).
-		score := int64(relayAirtime(len(tx.RawHex)/2, s.distinctRelayCount(tx), preset))
-		b.score += score
-		totalScore += score
-	}
-
+	preset, buckets, totalCount, totalScore := walk.preset, walk.buckets, walk.totalCount, walk.totalScore
 	rows := make([]map[string]interface{}, 0, len(buckets))
 	for key, b := range buckets {
 		name := relayAirtimeBucketName(key)
@@ -461,7 +430,7 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]int
 	if !window.IsZero() {
 		label = window.Label
 	}
-	return map[string]interface{}{
+	result := map[string]interface{}{
 		"rows":        rows,
 		"total_count": totalCount,
 		"total_score": totalScore,
@@ -469,6 +438,105 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]int
 		"window":      label,
 		"cached":      false,
 	}
+	// #1966: "Where the airtime goes", left out when switched off.
+	if walk.groups != nil {
+		result["groups"] = walk.groups.result(window, walk.oldest, totalScore, loaded, time.Now())
+	}
+	return result
+}
+
+type relayAirtimeBucket struct {
+	count int
+	score int64 // sum of ToA(payload) × relays, in nanoseconds
+}
+
+// relayAirtimeWalkResult is what relayAirtimeWalk collects under the lock.
+type relayAirtimeWalkResult struct {
+	preset     lora.Preset
+	buckets    map[relayAirtimeBucketKey]*relayAirtimeBucket
+	totalCount int
+	totalScore int64
+	groups     *airtimeGroupsPass // nil when airtimeGroups is off
+	oldest     string             // first_seen of the store's oldest packet
+}
+
+// relayAirtimeWalk is the part of computeRelayAirtimeShare that reads the
+// store: one pass over the packets in window, each distinct hash once.
+// groups is the pass startAirtimeGroupsPass built (nil when off).
+// Caller MUST hold s.mu at least RLock.
+func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsPass) relayAirtimeWalkResult {
+	w := relayAirtimeWalkResult{
+		preset:  s.resolveLoRaPreset(),
+		buckets: make(map[relayAirtimeBucketKey]*relayAirtimeBucket),
+		groups:  groups,
+	}
+	if groups != nil {
+		groups.hidden = s.hiddenPredicateLocked()
+	}
+	if len(s.packets) > 0 && s.packets[0] != nil {
+		w.oldest = s.packets[0].FirstSeen
+	}
+	seenHash := make(map[string]bool, len(s.packets))
+	// All data holds every packet: no first_seen to parse (#1975 F12).
+	allData := window.IsZero()
+
+	for _, tx := range s.packets {
+		if tx == nil || tx.PayloadType == nil {
+			continue
+		}
+		if !allData && !window.Includes(tx.FirstSeen) {
+			continue
+		}
+		if w.groups != nil {
+			// Start reading its bytes now: the read runs under the lookups
+			// below instead of stalling add later (#1975 F12).
+			w.groups.touch(tx)
+		}
+		// Dedup per-hash: each distinct packet counted once. ACKs in the
+		// test fixture have unique hashes so this only collapses true
+		// re-observations of the same packet.
+		if tx.Hash != "" {
+			if seenHash[tx.Hash] {
+				continue
+			}
+			seenHash[tx.Hash] = true
+		}
+		key := relayAirtimeKey(tx)
+		b := w.buckets[key]
+		if b == nil {
+			b = &relayAirtimeBucket{}
+			w.buckets[key] = b
+		}
+		b.count++
+		w.totalCount++
+
+		// payload bytes from RawHex (2 hex chars per byte). Score is
+		// LoRa Time-on-Air (nanoseconds) × distinct relays — see
+		// resolveLoRaPreset for the assumed PHY block (issue #1768).
+		score := int64(relayAirtime(len(tx.RawHex)/2, s.distinctRelayCount(tx), w.preset))
+		b.score += score
+		w.totalScore += score
+		if w.groups != nil {
+			w.groups.add(tx, score)
+		}
+	}
+	return w
+}
+
+// relayAirtimeShareCacheKey is the rfCache key of one window. The groups
+// (#1966) leave hidden identities out of their counts, so the key carries
+// the hidden keys' epoch and the config generations that change them.
+func (s *PacketStore) relayAirtimeShareCacheKey(window TimeWindow) string {
+	key := "relay-airtime-share|"
+	if !window.IsZero() {
+		key += window.CacheKey()
+	}
+	var epoch uint64
+	if snap := s.hiddenSnap.Load(); snap != nil {
+		epoch = snap.keyEpoch
+	}
+	vis := currentVisibilityGen(s.config)
+	return key + "|k" + strconv.FormatUint(epoch, 10) + "." + strconv.FormatUint(vis.blacklist, 10) + "." + strconv.FormatUint(vis.hiddenPrefixes, 10)
 }
 
 // GetRelayAirtimeShareWithWindow is the cached wrapper around
@@ -476,10 +544,7 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]int
 // (shared with RF / topology / distance analytics — no new cache layer per
 // #1359 spec).
 func (s *PacketStore) GetRelayAirtimeShareWithWindow(window TimeWindow) map[string]interface{} {
-	cacheKey := "relay-airtime-share|"
-	if !window.IsZero() {
-		cacheKey += window.CacheKey()
-	}
+	cacheKey := s.relayAirtimeShareCacheKey(window)
 	s.cacheMu.Lock()
 	if cached, ok := s.rfCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
 		s.cacheHits++

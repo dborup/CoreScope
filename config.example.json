@@ -1006,6 +1006,12 @@
       "advertIntervals": 300,
       "dagiAreas": 300
     },
+    "airtimeGroups": {
+      "enabled": true,
+      "askOftenPerDay": 48,
+      "advertsPerDay": 2,
+      "_comment_": "Issue #1966. Where the airtime goes on Analytics > Airtime: the groups field of /api/analytics/relay-airtime-share puts every packet of Relay Airtime Share into one group (fetching, adverts that spread, readable channels, what cannot be told, paths and the rest). enabled false leaves the field out and the page shows no section. askOftenPerDay: a pair of nodes (the first byte of the asker's key and of the asked node's key) asks often at this many REQ a day or more over the time span (48 = every half hour on average). advertsPerDay: a node's adverts that spread beyond this many in one UTC day are counted apart. Both 1..1440; 0 or a missing key is the default, any other value outside the range logs a warning and uses the default."
+    },
     "loraPreset": {
       "freq": 869600000,
       "bw": 62.5,

@@ -7969,7 +7969,10 @@
     areaOutlinePending = false;
     liveNoticeGeneration++;
     if (_mapResizeObs) { _mapResizeObs.disconnect(); _mapResizeObs = null; }
-    if (map) { map.remove(); map = null; }
+    // #1969: removeMap() ends a running zoom first; leaflet-teardown.js also
+    // keeps the canvas renderer from losing a queued frame, so nothing
+    // Leaflet queued draws on the removed map.
+    if (map) { LeafletTeardown.removeMap(map); map = null; }
     if (_onResize) {
       window.removeEventListener('resize', _onResize);
       window.removeEventListener('warmup-pills-resize', _onResize);

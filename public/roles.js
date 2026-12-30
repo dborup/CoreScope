@@ -1428,6 +1428,15 @@
     }
   };
 
+  // #1981: "Copied!" is shorter than "Copy short URL"; a chip that shrinks
+  // for a moment pulls the chips after it along. The chip keeps the width it
+  // has now until ms have passed (the caller's own timer restores its label).
+  window.holdChipWidth = function(btn, ms) {
+    if (!btn) return;
+    btn.style.minWidth = btn.getBoundingClientRect().width + 'px';
+    setTimeout(function() { btn.style.minWidth = ''; }, ms);
+  };
+
   /* #368 — attribute escape for the Markdown link destination below.
      Same 5-char-minus-&<> set as the escapeAttr helpers in public/home.js and
      public/path-inspector.js: by the time miniMarkdown() captures a
