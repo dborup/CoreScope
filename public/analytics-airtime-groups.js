@@ -286,7 +286,6 @@
       chart.appendChild(row);
     });
     box.appendChild(chart);
-    if (m.notes.leftOut) box.appendChild(h('p', 'air-an-note air-g-left-out', m.notes.leftOut));
     var legend = h('p', 'air-g-legend');
     legend.setAttribute('aria-hidden', 'true');
     m.parts.forEach(function (p) {
@@ -296,6 +295,8 @@
       legend.appendChild(item);
     });
     box.appendChild(legend);
+    // Under the legend, which belongs right under the chart (#1975 P5).
+    if (m.notes.leftOut) box.appendChild(h('p', 'air-an-note air-g-left-out', m.notes.leftOut));
     // The table sits in an sr-only box: a table takes its content's width
     // whatever its own, and would widen the page on a phone.
     var srBox = h('div', 'sr-only air-g-sr');

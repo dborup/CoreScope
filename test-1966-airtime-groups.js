@@ -223,6 +223,9 @@ test('model: older days left out are said', () => {
   const b = drawn(answer({ daysLeftOut: 4 })).body;
   eq(b.find('air-g-left-out')[0].textContent, '4 older days with packets are left out; only the newest days are shown.');
   assert.ok(b.find('air-g-days')[0].find('air-g-left-out').length === 1, 'under the graph');
+  // #1975 P5: the legend sits right under the chart, the note after it
+  const order = b.find('air-g-days')[0].children.map(c => c.className.split(' ').find(k => /^air-g-|^air-an-h5$/.test(k)));
+  eq(order, ['air-an-h5', 'air-g-chart', 'air-g-legend', 'air-g-left-out', 'air-g-sr']);
 });
 
 // The owner's addition to the #1975 round: wardriving on its own.
