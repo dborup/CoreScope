@@ -20,6 +20,12 @@ step and does not change it.
   bundled files are ports of HDDen/meshcore-open and carry this notice in
   their source; the bundle does not repeat the per-file headers.
 
+The served file has no licence banner (esbuild drops the per-file headers,
+and CoreScope does not change the file). The CoreScope server names both
+licences in a `Link: <…/LICENSE>; rel="license"` header on the file itself
+(`vendorLicenseLinks` in `cmd/server/main.go`), and both are served from
+this folder next to it, as is this README.
+
 ## What it provides
 
 | File | Global | Provides |
@@ -38,8 +44,13 @@ Read for #1986:
   context the caller passes. Text in a drawing is drawn on the canvas with
   `fillText`, in the font family the caller passes.
 - It defines one global, `MCOImgMeshMonitor`.
-- It also bundles a text-message codec (mcotxt) that only throws ("requires
-  a language model"); CoreScope does not call it.
+- It also bundles MeshCore Open's text codec (mcotxt), which a v4 drawing
+  uses for its words: `decodeV4Text` reaches it through `readText` and
+  `decodeMcotxtStream`. Words stored in its raw UTF-8 mode are decoded and
+  drawn (at most 512 code points, `V4_LIMITS.maxTextCodePoints`); only the
+  compressed mode, which needs a language model this build does not have,
+  throws, and that picture then shows as damaged. CoreScope never calls the
+  codec on its own.
 
 ## How CoreScope uses it
 
@@ -51,7 +62,9 @@ limits: at most 512 characters of text, 167 bytes of payload, 256x256 and
 pictures, and tighter v4 limits than the decoder's own (see `V4_LIMITS`
 there). A picture it cannot decode shows "Damaged picture", one in a format
 it has no decoder for "Unsupported picture format", each with the original
-text one press away.
+text one press away. When this file does not load (the network, or an
+integrity mismatch), the picture says that the picture viewer did not load,
+nothing is cached, and the next press asks for the file again.
 
 ESLint (`npx eslint public/*.js`) and the coverage tool (`.nycrc.json`
 excludes `public/vendor/**`) leave this folder alone.

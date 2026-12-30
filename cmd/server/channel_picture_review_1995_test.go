@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -135,3 +138,34 @@ func TestChannelPictures1995_PerChannelLimit(t *testing.T) {
 	}
 }
 
+// TestChannelPictures1995_VendorLicenceLink: the served decoder bundle,
+// which carries no licence banner, names its licences in a Link header,
+// and the licence texts it names are served (finding 10).
+func TestChannelPictures1995_VendorLicenceLink(t *testing.T) {
+	h := spaHandler("../../public", http.FileServer(http.Dir("../../public")))
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec
+	}
+	const dir = "/vendor/mcoimg-meshmonitor-46a0d4b/"
+	rec := get(dir + "mcoimg-meshmonitor.global.js")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "MCOImgMeshMonitor") {
+		t.Fatalf("bundle: %d", rec.Code)
+	}
+	link := rec.Header().Get("Link")
+	for _, want := range []string{`<` + dir + `LICENSE>; rel="license"`, `<` + dir + `LICENSE-meshcore-open>; rel="license"`} {
+		if !strings.Contains(link, want) {
+			t.Errorf("Link %q lacks %q", link, want)
+		}
+	}
+	for path, text := range map[string]string{dir + "LICENSE": "BSD 3-Clause", dir + "LICENSE-meshcore-open": "MIT License"} {
+		if r := get(path); r.Code != 200 || !strings.Contains(r.Body.String(), text) || strings.Contains(r.Body.String(), "<html") {
+			t.Errorf("%s: %d, want the licence text", path, r.Code)
+		}
+	}
+	if l := get("/app.js").Header().Get("Link"); l != "" {
+		t.Errorf("another file got a Link header: %q", l)
+	}
+}
