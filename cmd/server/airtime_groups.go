@@ -1,0 +1,925 @@
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"math/bits"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
+)
+
+// airtime_groups.go — issue #1966 M1: Analytics › Airtime, "Where the
+// airtime goes".
+//
+// Relay Airtime Share's walk (computeRelayAirtimeShare) puts every packet it
+// scores into exactly one group, so the groups add up to its total_score by
+// construction, with no second walk:
+//
+//	fetch          REQ, RESPONSE, ANON_REQ; split by pair into
+//	               fetch_often (pairs that ask askOftenPerDay times a day
+//	               or more) and fetch (the rest)
+//	adverts        ADVERT by flood or seen both ways (advertRouteClass);
+//	               split into adverts_beyond (a node's spreading adverts
+//	               beyond advertsPerDay in a UTC day) and adverts
+//	readable       GRP_TXT the server read (grpTxtDecoded.readable, the
+//	               channel analytics' rule), except #wardriving
+//	wardriving     GRP_TXT the server read in #wardriving, the channel
+//	               the Wardriving tab counts
+//	unknown        TXT_MSG, GRP_DATA, GRP_TXT it could not read
+//	paths          PATH
+//	other          everything else: zero-hop and legacy adverts, ACK,
+//	               TRACE, CONTROL, the rest
+//
+// A pair is (asker byte, asked byte) from the frame: REQ (src, dest),
+// RESPONSE reversed (dest, src), ANON_REQ (pubkey[0], dest)
+// (firmware docs/payloads.md). Only REQs count toward how often a pair
+// asks; its answers and logins count with it. A node is the first 8 bytes
+// of the key in an ADVERT's frame. Hidden identities (plan §3, D2): their
+// spreading adverts always count as within, and they are in neither node
+// count; a pair that touches a hidden key's first byte is in no pair count
+// and its airtime stays in fetch. The hidden keys are the identities
+// themselves (the hidden snapshot's keys and the config's blacklists),
+// never the transmission predicate, which is nil while no hidden identity
+// has an ADVERT or ANON_REQ in the store (#1975 review F1). A sender the
+// predicate hides that the snapshot does not cover yet (an advert of any
+// route with a new hidden name) is hidden in the whole answer, its adverts
+// counted earlier in the same pass included (#1975 review R1).
+//
+// Averages run over the time that holds data: the UTC hours of the window
+// with at least one packet counted (coveredHours, one bit per hour of each
+// day). A pair asks often at askOftenPerDay REQs a day or more over those
+// hours / 24 days; under 24 such hours the answer is short.
+//
+// Nothing depends on the order of s.packets, which live ingest appends in
+// ID order while first_seen is the observer's time: adverts are counted per
+// (node, UTC day), and the first and last packet are a minimum and maximum.
+//
+// Cost: no map in the per-packet path but one lookup per spreading advert
+// (its node's running number). Per scored packet: a type switch, its UTC
+// day's small index (looked up only when the date changes from the last
+// packet's), one bit for its hour; for fetching two to four header bytes
+// read from the stored hex through a lookup table, the pair's running
+// number from a 65,536-entry array and two adds into flat slices; for a
+// spreading advert its 8 key bytes and one count in its day's slice; for
+// GRP_TXT one search in its stored JSON and one pass over the rest of it
+// (BenchmarkRelayAirtimeShareGroups7d1966). The walk starts reading those
+// bytes before its own lookups (touch).
+//
+// Memory, bounded: a 256 KiB array (pair to number), per pair 14 bytes
+// (pair, REQs, airtime) plus 8 bytes for each of the newest
+// airtimeGroupsMaxDays days that hold packets (older days need only the
+// totals); per node about 17 bytes plus 4 bytes per day with packets. With
+// 65,536 pairs, 2,000 nodes and 90 days that is at most 0.3 MB + 0.9 MB +
+// 31 x 0.5 MB = 17 MB for the pairs (every byte pair fetching on every day,
+// which no mesh does) and 2,000 x 90 x 4 B = 0.72 MB for the nodes; the
+// week of BenchmarkRelayAirtimeShareGroups7d1966 (311 pairs, 1,600 nodes)
+// adds about 0.6 MB to a pass, the 256 KiB array included. A day's slice is
+// made on its first use and grows by doubling to the highest running number
+// seen that day. A pass with a transmission predicate (only while the
+// hidden snapshot does not cover every packet) also keeps 8 bytes per node
+// and day for the airtime counted beyond (dayBeyond), up to the highest
+// node beyond that day: at most 2,000 x 90 x 8 B = 1.4 MB. The pass and
+// its hidden keys are built before the read lock; the thresholds and the
+// day list are applied after it is released.
+
+const (
+	airtimeGroupsAskOftenDefault = 48
+	airtimeGroupsAdvertsDefault  = 2
+	airtimeGroupsMaxPerDay       = 1440
+	// airtimeGroupsShortHours: under this many covered hours, how often
+	// pairs ask and adverts per day cannot be told.
+	airtimeGroupsShortHours = 24
+	// airtimeGroupsMaxDays is how many days (the newest that hold packets)
+	// the answer lists.
+	airtimeGroupsMaxDays = 31
+	// airtimeGroupsWardriving is the wardriving channel, as /api/wardriving
+	// names it (routes.go handleWardrivingStats).
+	airtimeGroupsWardriving = "#wardriving"
+)
+
+// AirtimeGroupsConfig is analytics.airtimeGroups in config.json.
+type AirtimeGroupsConfig struct {
+	Enabled        *bool `json:"enabled,omitempty"`
+	AskOftenPerDay int   `json:"askOftenPerDay,omitempty"`
+	AdvertsPerDay  int   `json:"advertsPerDay,omitempty"`
+}
+
+type airtimeGroupsSettings struct {
+	enabled        bool
+	askOftenPerDay int
+	advertsPerDay  int
+}
+
+// resolveAirtimeGroupsConfig returns the effective settings. Unset values
+// take the defaults silently; a value out of 1..1440 takes the default and
+// warn (when not nil) logs it.
+func resolveAirtimeGroupsConfig(c *Config, warn func(string, ...interface{})) airtimeGroupsSettings {
+	out := airtimeGroupsSettings{enabled: true, askOftenPerDay: airtimeGroupsAskOftenDefault, advertsPerDay: airtimeGroupsAdvertsDefault}
+	if c == nil || c.Analytics == nil || c.Analytics.AirtimeGroups == nil {
+		return out
+	}
+	if warn == nil {
+		warn = func(string, ...interface{}) {}
+	}
+	cfg := c.Analytics.AirtimeGroups
+	if cfg.Enabled != nil {
+		out.enabled = *cfg.Enabled
+	}
+	pick := func(name string, v int, into *int) {
+		switch {
+		case v == 0:
+		case v < 1 || v > airtimeGroupsMaxPerDay:
+			warn("[analytics.airtimeGroups] WARN: %s=%d out of range [1,%d], using default %d", name, v, airtimeGroupsMaxPerDay, *into)
+		default:
+			*into = v
+		}
+	}
+	pick("askOftenPerDay", cfg.AskOftenPerDay, &out.askOftenPerDay)
+	pick("advertsPerDay", cfg.AdvertsPerDay, &out.advertsPerDay)
+	return out
+}
+
+// airtimeGroupsSettings resolves the config; an invalid value is logged once
+// per store, not on every pass.
+func (s *PacketStore) airtimeGroupsSettings() airtimeGroupsSettings {
+	if s == nil {
+		return resolveAirtimeGroupsConfig(nil, nil)
+	}
+	s.airtimeGroupsWarnOnce.Do(func() { resolveAirtimeGroupsConfig(s.config, log.Printf) })
+	return resolveAirtimeGroupsConfig(s.config, nil)
+}
+
+// AirtimeGroups is the "groups" field of /api/analytics/relay-airtime-share.
+// Totals and each day's Scores are nanoseconds in Keys order; they add up to
+// TotalScore, which equals the answer's total_score.
+type AirtimeGroups struct {
+	// State is ok, counting (the startup load still runs: the oldest days
+	// are not all read) or short (under 24 covered hours: the often and
+	// beyond parts are folded into their groups and there are no days).
+	State      string `json:"state"`
+	TotalScore int64  `json:"totalScore"`
+	// CoveredHours are the UTC hours of the window that hold at least one
+	// packet counted; the averages run over CoveredHours / 24 days.
+	CoveredHours int `json:"coveredHours"`
+	// ShortWindow: the time window itself is shorter than a day, so it can
+	// never cover 24 hours.
+	ShortWindow bool `json:"shortWindow"`
+	// ShortSpan, only in a short answer: the time counted (span) is under a
+	// day, so waiting adds hours. False when that time is longer but its
+	// packets fall in fewer than 24 hours (#1975 review P2).
+	ShortSpan bool     `json:"shortSpan"`
+	Keys      []string `json:"keys"`
+	Totals    []int64  `json:"totals"`
+	// Days are the days that hold packets, the newest airtimeGroupsMaxDays
+	// of them, oldest first; DaysLeftOut counts the older ones left out.
+	Days        []AirtimeGroupDay  `json:"days"`
+	DaysLeftOut int                `json:"daysLeftOut"`
+	Fetch       AirtimeFetchPairs  `json:"fetch"`
+	Adverts     AirtimeAdvertNodes `json:"adverts"`
+}
+
+// AirtimeGroupDay is one UTC day. Partial: the window, or the packets the
+// server holds, start or end within the day.
+type AirtimeGroupDay struct {
+	Date    string  `json:"date"`
+	Partial bool    `json:"partial"`
+	Total   int64   `json:"total"`
+	Scores  []int64 `json:"scores"`
+}
+
+// AirtimeFetchPairs counts the pairs seen fetching; PerDay is the
+// threshold for asking often.
+type AirtimeFetchPairs struct {
+	Pairs      int `json:"pairs"`
+	OftenPairs int `json:"oftenPairs"`
+	PerDay     int `json:"perDay"`
+}
+
+// AirtimeAdvertNodes counts the nodes that sent adverts that spread;
+// PerDay is how many a UTC day count as within.
+type AirtimeAdvertNodes struct {
+	Nodes       int `json:"nodes"`
+	NodesBeyond int `json:"nodesBeyond"`
+	PerDay      int `json:"perDay"`
+}
+
+type airtimeGroupKey uint8
+
+const (
+	agFetchOften airtimeGroupKey = iota
+	agFetch
+	agAdvertsBeyond
+	agAdverts
+	agReadable
+	agWardriving
+	agUnknown
+	agPaths
+	agOther
+	agKeyCount
+)
+
+var airtimeGroupKeys = [agKeyCount]string{"fetch_often", "fetch", "adverts_beyond", "adverts", "readable", "wardriving", "unknown", "paths", "other"}
+
+// airtimeGroupOf is the group of a packet by kind alone: fetch, adverts,
+// readable, unknown, paths or other. tx.PayloadType must be non-nil.
+func airtimeGroupOf(tx *StoreTx) airtimeGroupKey {
+	switch *tx.PayloadType {
+	case PayloadREQ, PayloadRESPONSE, PayloadANON_REQ:
+		return agFetch
+	case PayloadADVERT:
+		switch advertRouteClass(tx) {
+		case relayAirtimeAdvertFlood, relayAirtimeAdvertMixed:
+			return agAdverts
+		}
+		return agOther
+	case PayloadGRP_TXT:
+		return grpTxtAirtimeGroup(tx.DecodedJSON)
+	case PayloadTXT_MSG, PayloadGRP_DATA:
+		return agUnknown
+	case PayloadPATH:
+		return agPaths
+	}
+	return agOther
+}
+
+// grpTxtAirtimeGroup: readable, wardriving for #wardriving, unknown when the
+// server could not read it, by grpTxtDecoded.readable. grpTxtGroupFast
+// decides most stored rows without decoding them; anything it cannot
+// decide is decoded in full.
+func grpTxtAirtimeGroup(decodedJSON string) airtimeGroupKey {
+	if decodedJSON == "" {
+		return agUnknown
+	}
+	if g, ok := grpTxtGroupFast(decodedJSON); ok {
+		return g
+	}
+	return grpTxtGroupDecoded(decodedJSON)
+}
+
+func grpTxtGroupDecoded(decodedJSON string) airtimeGroupKey {
+	var d grpTxtDecoded
+	if json.Unmarshal([]byte(decodedJSON), &d) != nil || !d.readable(d.channelHash()) {
+		return agUnknown
+	}
+	if d.Channel == airtimeGroupsWardriving {
+		return agWardriving
+	}
+	return agReadable
+}
+
+const (
+	agStatusKey  = `"decryptionStatus":"`
+	agChannelKey = `"channel":"`
+)
+
+// jsonFlatValue is the raw string value that starts at v (just after a
+// key's opening quote), and the text after it from its closing quote on.
+// ok is false when it does not end or holds an escape.
+func jsonFlatValue(v string) (val, rest string, ok bool) {
+	end := strings.IndexByte(v, '"')
+	if end < 0 || strings.IndexByte(v[:end], '\\') >= 0 {
+		return "", "", false
+	}
+	return v[:end], v[end:], true
+}
+
+// grpTxtGroupFast decides a row with an explicit decryption status, which
+// the ingestor writes on every row it stores (its struct puts
+// decryptionStatus, then channel, then text): any status but "decrypted"
+// is unreadable; "decrypted" is readable when the channel is named. It
+// reads compact JSON as Go's encoder writes it, where a quote inside a
+// string value is escaped, so the searched text can only be a key. Like the
+// decoder it takes a key's last value: the channel is the last one after
+// the status, read in one pass over the rest of the row (#1975 F12). ok is
+// false for any row it leaves to the decoder: no status or an empty one,
+// the status twice, no channel after it, escapes, other spellings.
+// TestAirtimeGroups1966_GrpTxtFastPathAgrees holds it to grpTxtGroupDecoded.
+func grpTxtGroupFast(doc string) (airtimeGroupKey, bool) {
+	i := strings.Index(doc, agStatusKey)
+	if i < 0 {
+		return 0, false
+	}
+	status, rest, ok := jsonFlatValue(doc[i+len(agStatusKey):])
+	if !ok || status == "" {
+		return 0, false
+	}
+	channel, haveChannel := "", false
+	for k := strings.IndexByte(rest[1:], '"'); k >= 0; k = strings.IndexByte(rest[1:], '"') {
+		rest = rest[1+k:] // at a quote
+		switch {
+		case strings.HasPrefix(rest, agStatusKey):
+			return 0, false // the status twice: the decoder takes the last
+		case strings.HasPrefix(rest, agChannelKey):
+			channel, rest, ok = jsonFlatValue(rest[len(agChannelKey):])
+			if !ok {
+				return 0, false
+			}
+			haveChannel = true
+		}
+	}
+	switch {
+	case status != "decrypted":
+		return agUnknown, true
+	case !haveChannel:
+		return 0, false
+	case channel == "":
+		return agUnknown, true
+	case channel == airtimeGroupsWardriving:
+		return agWardriving, true
+	}
+	return agReadable, true
+}
+
+// hexNibble is the value of a hex digit, 0xff for any other byte.
+var hexNibble = func() (t [256]uint8) {
+	for i := range t {
+		t[i] = 0xff
+	}
+	for c := '0'; c <= '9'; c++ {
+		t[c] = uint8(c - '0')
+	}
+	for c := 'a'; c <= 'f'; c++ {
+		t[c] = uint8(c-'a') + 10
+		t[c-'a'+'A'] = uint8(c-'a') + 10
+	}
+	return t
+}()
+
+// hexByteAt is byte i of a hex string, without allocating.
+func hexByteAt(s string, i int) (byte, bool) {
+	if i < 0 || 2*i+1 >= len(s) {
+		return 0, false
+	}
+	hi, lo := hexNibble[s[2*i]], hexNibble[s[2*i+1]]
+	return hi<<4 | lo, hi|lo < 16
+}
+
+// framePayloadStart is the byte offset of the payload in a stored frame:
+// after the header, the transport codes on transport routes and the path
+// (decoder.go DecodePacket). ok is false for a frame that does not parse.
+func framePayloadStart(rawHex string) (int, bool) {
+	h, ok := hexByteAt(rawHex, 0)
+	if !ok {
+		return 0, false
+	}
+	off := 1
+	if packetpath.IsTransportRoute(int(h & 0x03)) {
+		off += 4
+	}
+	pb, ok := hexByteAt(rawHex, off)
+	if !ok || !isValidPathLen(pb) {
+		return 0, false
+	}
+	off += 1 + (int(pb>>6)+1)*int(pb&0x3F)
+	return off, 2*off <= len(rawHex)
+}
+
+// fetchPair is the pair (asker byte << 8 | asked byte) of a REQ, RESPONSE
+// or ANON_REQ, read from its frame.
+func fetchPair(tx *StoreTx) (uint16, bool) {
+	off, ok := framePayloadStart(tx.RawHex)
+	if !ok {
+		return 0, false
+	}
+	b0, ok0 := hexByteAt(tx.RawHex, off)
+	b1, ok1 := hexByteAt(tx.RawHex, off+1)
+	if !ok0 || !ok1 {
+		return 0, false
+	}
+	asker, asked := b1, b0 // REQ: dest, src; ANON_REQ: dest, pubkey[0]
+	if *tx.PayloadType == PayloadRESPONSE {
+		asker, asked = b0, b1 // the answer goes from the asked to the asker
+	}
+	return uint16(asker)<<8 | uint16(asked), true
+}
+
+// frameNode is the first 8 bytes of a key that starts at byte at of the
+// payload, as one number: at 0 in an ADVERT, at 1 (after the dest byte) in
+// an ANON_REQ.
+func frameNode(tx *StoreTx, at int) (uint64, bool) {
+	off, ok := framePayloadStart(tx.RawHex)
+	off += at
+	if !ok || 2*(off+8) > len(tx.RawHex) {
+		return 0, false
+	}
+	h := tx.RawHex[2*off : 2*off+16]
+	var n uint64
+	var bad uint8
+	for i := 0; i < 16; i++ {
+		v := hexNibble[h[i]]
+		bad |= v
+		n = n<<4 | uint64(v&0x0f)
+	}
+	return n, bad < 16
+}
+
+// airtimeGroupsPass collects one walk. It is built before the store's read
+// lock (startAirtimeGroupsPass); add runs under the lock; result runs after
+// it is released.
+type airtimeGroupsPass struct {
+	cfg airtimeGroupsSettings
+	// hidden is the store's transmission predicate (hiddenPredicateLocked),
+	// set under the lock before the first add; nil when no stored
+	// transmission is hidden. It only adds senders the snapshot does not
+	// cover yet (fail closed, hideSender).
+	hidden *hiddenPredicate
+	// hiddenBytes and hiddenNodes come from the hidden identities' keys:
+	// their first byte, and their first 8 bytes.
+	hiddenBytes [256]bool
+	hiddenNodes map[uint64]struct{}
+	totals      [agKeyCount]int64
+
+	// Days: a small index per UTC day, in order of first sight.
+	dates    []string
+	dateIdx  map[string]int32 // read only when the date changes
+	days     [][agKeyCount]int64
+	dayHours []uint32 // per day: bit h is set when hour h holds a packet
+	curDate  string
+	cur      int32
+	// keep: the newest airtimeGroupsMaxDays days so far, whose per-pair
+	// airtime is kept (dayPairs); kept[day] says whether a day is one.
+	keep []int32
+	kept []bool
+
+	// Pairs: a running number per pair on first sight.
+	pairNum  *[1 << 16]int32 // pair → number + 1; 0 for a pair not seen
+	pairOf   []uint16        // number → pair
+	pairReqs []int32         // number → REQs
+	pairSum  []int64         // number → airtime over the whole window
+	dayPairs [][]int64       // day → number → airtime; nil for a day not kept
+
+	// Nodes that sent spreading adverts: a running number per node.
+	nodeNum   map[uint64]int32
+	nodeOf    []uint64  // number → node
+	nodeOver  []bool    // number → beyond advertsPerDay on some day
+	dayNodes  [][]int32 // day → number → spreading adverts that day
+	noDayNode []int32   // the same for packets whose first_seen has no date
+	// With a predicate only: day → number → airtime counted beyond, so a
+	// node hidden later in the pass can be moved back (unBeyond).
+	dayBeyond   [][]int64
+	noDayBeyond []int64
+
+	first, last string // the smallest and largest first_seen scored
+	sink        byte   // touch's reads
+}
+
+// newAirtimeGroupsPass starts a pass. snap is the hidden snapshot (nil
+// before the first build) and conf the config: the hidden identities are
+// snap.pk plus the config's blacklists (hiddenConfigKeys), whether or not
+// any of them has a transmission in the store. It takes no store lock.
+func newAirtimeGroupsPass(cfg airtimeGroupsSettings, snap *hiddenIdentitySnapshot, conf *Config) *airtimeGroupsPass {
+	p := &airtimeGroupsPass{
+		cfg:         cfg,
+		hiddenNodes: make(map[uint64]struct{}),
+		dateIdx:     make(map[string]int32, 16),
+		cur:         -1,
+		pairNum:     new([1 << 16]int32),
+		nodeNum:     make(map[uint64]int32, 256),
+	}
+	keys := make(map[string]struct{})
+	if snap != nil {
+		for k := range snap.pk {
+			keys[k] = struct{}{}
+		}
+	}
+	if conf != nil {
+		hiddenConfigKeys(conf, keys)
+	}
+	for k := range keys {
+		p.hideKey(k)
+	}
+	return p
+}
+
+// startAirtimeGroupsPass is newAirtimeGroupsPass for the store, called
+// before s.mu is taken; nil when the groups are switched off.
+func (s *PacketStore) startAirtimeGroupsPass(cfg airtimeGroupsSettings) *airtimeGroupsPass {
+	if !cfg.enabled {
+		return nil
+	}
+	return newAirtimeGroupsPass(cfg, s.hiddenSnap.Load(), s.config)
+}
+
+// hideKey marks a hidden key (lower-case hex): its first byte leaves the
+// pair counts, its first 8 bytes the node counts.
+func (p *airtimeGroupsPass) hideKey(k string) {
+	b, ok := hexByteAt(k, 0)
+	if !ok {
+		return
+	}
+	p.hiddenBytes[b] = true
+	var n uint64
+	for i := 0; i < 8; i++ {
+		b, ok := hexByteAt(k, i)
+		if !ok {
+			return // shorter than 8 bytes: in no node count's form
+		}
+		n = n<<8 | uint64(b)
+	}
+	p.hiddenNodes[n] = struct{}{}
+}
+
+// day is the index of the packet's UTC day, -1 when its first_seen has no
+// date. The index is looked up only when the date differs from the last
+// packet's.
+func (p *airtimeGroupsPass) day(firstSeen string) int32 {
+	if len(firstSeen) < 10 || firstSeen[4] != '-' || firstSeen[7] != '-' {
+		return -1
+	}
+	d := firstSeen[:10]
+	if d == p.curDate {
+		return p.cur
+	}
+	idx, ok := p.dateIdx[d]
+	if !ok {
+		idx = p.newDay(d)
+	}
+	p.curDate, p.cur = d, idx
+	return idx
+}
+
+// newDay adds a UTC day and decides whether its per-pair airtime is kept:
+// it is while it is one of the newest airtimeGroupsMaxDays days so far.
+// Days come rarely, so the scan of at most that many is cheap.
+func (p *airtimeGroupsPass) newDay(d string) int32 {
+	idx := int32(len(p.dates))
+	p.dates = append(p.dates, d)
+	p.days = append(p.days, [agKeyCount]int64{})
+	p.dayHours = append(p.dayHours, 0)
+	p.dayNodes = append(p.dayNodes, nil)
+	p.dayBeyond = append(p.dayBeyond, nil)
+	p.dayPairs = append(p.dayPairs, nil)
+	p.kept = append(p.kept, false)
+	p.dateIdx[d] = idx
+	if len(p.keep) < airtimeGroupsMaxDays {
+		p.keep = append(p.keep, idx)
+		p.kept[idx] = true
+		return idx
+	}
+	oldest := 0
+	for i, k := range p.keep {
+		if p.dates[k] < p.dates[p.keep[oldest]] {
+			oldest = i
+		}
+	}
+	if old := p.keep[oldest]; d > p.dates[old] {
+		p.kept[old], p.dayPairs[old] = false, nil // its totals are in pairSum
+		p.keep[oldest] = idx
+		p.kept[idx] = true
+	}
+	return idx
+}
+
+// agHour is the UTC hour of a first_seen whose date day() read, from the
+// same string: "2006-01-02T15…" or "2006-01-02 15…".
+func agHour(firstSeen string) (uint, bool) {
+	if len(firstSeen) < 13 || (firstSeen[10] != 'T' && firstSeen[10] != ' ') {
+		return 0, false
+	}
+	hi, lo := firstSeen[11]-'0', firstSeen[12]-'0'
+	if hi > 9 || lo > 9 || hi*10+lo > 23 {
+		return 0, false
+	}
+	return uint(hi*10 + lo), true
+}
+
+// grow returns s long enough to index n, grown by doubling.
+func grow[T int32 | int64](s []T, n int) []T {
+	if n < len(s) {
+		return s
+	}
+	t := make([]T, max(2*len(s), n+1, 16))
+	copy(t, s)
+	return t
+}
+
+func (p *airtimeGroupsPass) put(g airtimeGroupKey, day int32, score int64) {
+	p.totals[g] += score
+	if day >= 0 {
+		p.days[day][g] += score
+	}
+}
+
+// touch reads the first byte add will read of tx: its frame for fetching
+// and adverts, its stored JSON for GRP_TXT. The walk calls it before its
+// own map lookups, so the memory read, which costs more than the work,
+// runs under them instead of after them (#1975 F12). sink keeps the read.
+func (p *airtimeGroupsPass) touch(tx *StoreTx) {
+	switch *tx.PayloadType {
+	case PayloadREQ, PayloadRESPONSE, PayloadANON_REQ, PayloadADVERT:
+		if tx.RawHex != "" {
+			p.sink ^= tx.RawHex[0]
+		}
+	case PayloadGRP_TXT:
+		if tx.DecodedJSON != "" {
+			p.sink ^= tx.DecodedJSON[0]
+		}
+	}
+}
+
+// add puts one scored packet into its group.
+func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
+	fs := tx.FirstSeen
+	if fs != "" && (p.first == "" || fs < p.first) { // "" is no time (#1975 P6)
+		p.first = fs
+	}
+	if fs > p.last {
+		p.last = fs
+	}
+	day := p.day(fs)
+	if day >= 0 {
+		if h, ok := agHour(fs); ok {
+			p.dayHours[day] |= 1 << h
+		}
+	}
+	g := airtimeGroupOf(tx)
+	if p.hidden != nil {
+		p.hideSender(tx)
+	}
+	switch g {
+	case agFetch:
+		if pair, ok := fetchPair(tx); ok {
+			p.addPair(pair, *tx.PayloadType == PayloadREQ, day, score)
+			return
+		}
+	case agAdverts:
+		if num, over := p.beyond(tx, day); over {
+			g = agAdvertsBeyond
+			if p.hidden != nil {
+				p.noteBeyond(num, day, score)
+			}
+		}
+	}
+	p.put(g, day, score)
+}
+
+// hideSender: an ADVERT (any route, zero-hop too) or ANON_REQ the
+// transmission predicate hides marks its sender's first byte and node, so
+// a sender hidden after the snapshot was built (a new hidden name, a key
+// blacklisted while the pass runs) leaves the pair and node counts at
+// once (#1975 review R1). The snapshot's own senders are marked already.
+func (p *airtimeGroupsPass) hideSender(tx *StoreTx) {
+	at := 0
+	switch *tx.PayloadType {
+	case PayloadADVERT:
+	case PayloadANON_REQ:
+		at = 1 // the dest byte, then the sender's key
+	default:
+		return
+	}
+	if !p.hidden.hidesTx(tx) {
+		return
+	}
+	if node, ok := frameNode(tx, at); ok {
+		p.hiddenBytes[node>>56] = true
+		p.hiddenNodes[node] = struct{}{}
+	}
+}
+
+// noteBeyond records a spreading advert counted beyond for its node and
+// day. Only a pass with a predicate can hide a node after its adverts were
+// counted, so only that pass records them.
+func (p *airtimeGroupsPass) noteBeyond(num int32, day int32, score int64) {
+	if day >= 0 {
+		sums := grow(p.dayBeyond[day], int(num))
+		sums[num] += score
+		p.dayBeyond[day] = sums
+		return
+	}
+	p.noDayBeyond = grow(p.noDayBeyond, int(num))
+	p.noDayBeyond[num] += score
+}
+
+// unBeyond moves the airtime a node had counted beyond back to adverts:
+// the node was hidden later in the pass, and a hidden node is never
+// beyond.
+func (p *airtimeGroupsPass) unBeyond(num int) {
+	move := func(v int64) {
+		p.totals[agAdvertsBeyond] -= v
+		p.totals[agAdverts] += v
+	}
+	for day, sums := range p.dayBeyond {
+		if num < len(sums) && sums[num] != 0 {
+			move(sums[num])
+			p.days[day][agAdvertsBeyond] -= sums[num]
+			p.days[day][agAdverts] += sums[num]
+		}
+	}
+	if num < len(p.noDayBeyond) {
+		move(p.noDayBeyond[num])
+	}
+}
+
+// addPair counts one fetching packet for its pair: its airtime over the
+// window and, on a kept day, that day's; a REQ toward how often it asks.
+func (p *airtimeGroupsPass) addPair(pair uint16, req bool, day int32, score int64) {
+	num := p.pairNum[pair] - 1
+	if num < 0 {
+		num = int32(len(p.pairOf))
+		p.pairNum[pair] = num + 1
+		p.pairOf = append(p.pairOf, pair)
+		p.pairReqs = append(p.pairReqs, 0)
+		p.pairSum = append(p.pairSum, 0)
+	}
+	if req {
+		p.pairReqs[num]++
+	}
+	p.pairSum[num] += score
+	if day >= 0 && p.kept[day] {
+		sums := grow(p.dayPairs[day], int(num))
+		sums[num] += score
+		p.dayPairs[day] = sums
+	}
+}
+
+// beyond counts a spreading advert for its node and day; over is true for
+// the node's advertsPerDay+1st and later, num is the node's number. A
+// hidden node is never counted (hideSender has marked this advert's own
+// sender already).
+func (p *airtimeGroupsPass) beyond(tx *StoreTx, day int32) (num int32, over bool) {
+	node, ok := frameNode(tx, 0)
+	if !ok {
+		return 0, false
+	}
+	if p.hiddenBytes[node>>56] {
+		if _, hid := p.hiddenNodes[node]; hid {
+			return 0, false
+		}
+	}
+	num, ok = p.nodeNum[node]
+	if !ok {
+		num = int32(len(p.nodeOf))
+		p.nodeNum[node] = num
+		p.nodeOf = append(p.nodeOf, node)
+		p.nodeOver = append(p.nodeOver, false)
+	}
+	var counts []int32
+	if day >= 0 {
+		counts = grow(p.dayNodes[day], int(num))
+		p.dayNodes[day] = counts
+	} else {
+		counts = grow(p.noDayNode, int(num))
+		p.noDayNode = counts
+	}
+	counts[num]++ // a count of stored packets: int32 does not wrap (#1975 T1)
+	over = int(counts[num]) > p.cfg.advertsPerDay
+	if over {
+		p.nodeOver[num] = true
+	}
+	return num, over
+}
+
+func agParse(ts string) (time.Time, bool) {
+	t, err := parseAnyRFC3339(ts)
+	return t.UTC(), err == nil
+}
+
+// span is the time the pass covers: from the window's start when the store
+// holds packets that old (oldest is its first packet), else from the first
+// packet scored; to the window's end, else now, and never before the last
+// packet scored.
+func (p *airtimeGroupsPass) span(window TimeWindow, oldest string, now time.Time) (start, end time.Time, ok bool) {
+	first, ok1 := agParse(p.first)
+	last, ok2 := agParse(p.last)
+	if !ok1 || !ok2 {
+		return time.Time{}, time.Time{}, false
+	}
+	start = first
+	if since, ok := agParse(window.Since); ok && window.Since != "" {
+		if o, ok := agParse(oldest); ok && !o.After(since) {
+			start = since
+		}
+	}
+	end = now.UTC()
+	if until, ok := agParse(window.Until); ok && window.Until != "" {
+		end = until
+	}
+	if end.Before(last) {
+		end = last
+	}
+	return start, end, true
+}
+
+// coveredHours are the hours that hold a packet, over every day.
+func (p *airtimeGroupsPass) coveredHours() int {
+	n := 0
+	for _, h := range p.dayHours {
+		n += bits.OnesCount32(h)
+	}
+	return n
+}
+
+// shortWindow: the window is shorter than a day (All data never is).
+func shortWindow(window TimeWindow, now time.Time) bool {
+	since, ok := agParse(window.Since)
+	if window.Since == "" || !ok {
+		return false
+	}
+	end := now.UTC()
+	if until, ok := agParse(window.Until); ok && window.Until != "" {
+		end = until
+	}
+	return end.Sub(since) < 24*time.Hour
+}
+
+// result applies the thresholds and builds the answer. total is the walk's
+// total_score; loaded is startupLoaded() read before the walk.
+func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64, loaded bool, now time.Time) AirtimeGroups {
+	out := AirtimeGroups{
+		State:        "ok",
+		TotalScore:   total,
+		CoveredHours: p.coveredHours(),
+		ShortWindow:  shortWindow(window, now),
+		Keys:         airtimeGroupKeys[:],
+		Fetch:        AirtimeFetchPairs{PerDay: p.cfg.askOftenPerDay},
+		Adverts:      AirtimeAdvertNodes{PerDay: p.cfg.advertsPerDay},
+	}
+	short := out.CoveredHours < airtimeGroupsShortHours
+
+	// Often: reqs / (coveredHours / 24) >= perDay, in whole numbers.
+	hours := int64(out.CoveredHours)
+	often := make([]bool, len(p.pairOf))
+	for num, pair := range p.pairOf {
+		if p.hiddenBytes[pair>>8] || p.hiddenBytes[pair&0xFF] {
+			continue
+		}
+		out.Fetch.Pairs++
+		if !short && int64(p.pairReqs[num])*24 >= int64(p.cfg.askOftenPerDay)*hours {
+			often[num] = true
+			out.Fetch.OftenPairs++
+		}
+	}
+	split := func(num int) airtimeGroupKey {
+		if often[num] {
+			return agFetchOften
+		}
+		return agFetch
+	}
+	for num, sum := range p.pairSum {
+		p.totals[split(num)] += sum
+	}
+	for _, day := range p.keep {
+		sums := p.dayPairs[day]
+		for num, sum := range sums[:min(len(sums), len(often))] { // past it: slack from doubling, all zero
+			p.days[day][split(num)] += sum
+		}
+	}
+	for num, node := range p.nodeOf {
+		if len(p.hiddenNodes) > 0 {
+			if _, hid := p.hiddenNodes[node]; hid {
+				p.unBeyond(num) // hidden after its adverts were counted
+				continue
+			}
+		}
+		out.Adverts.Nodes++
+		if p.nodeOver[num] {
+			out.Adverts.NodesBeyond++
+		}
+	}
+	if short {
+		p.totals[agAdverts] += p.totals[agAdvertsBeyond]
+		p.totals[agAdvertsBeyond] = 0
+		out.Adverts.NodesBeyond = 0
+	}
+	out.Totals = append([]int64(nil), p.totals[:]...)
+	start, end, spanOK := p.span(window, oldest, now)
+	if short {
+		out.ShortSpan = spanOK && end.Sub(start) < 24*time.Hour
+	} else {
+		out.Days, out.DaysLeftOut = p.dayList(start, end)
+	}
+	switch {
+	case !loaded:
+		out.State = "counting"
+	case short:
+		out.State = "short"
+	}
+	return out
+}
+
+// dayList is the days that hold packets, oldest first, at most the newest
+// airtimeGroupsMaxDays; left is how many older ones are left out. A day is
+// partial when the span [start, end) does not cover all of it.
+func (p *airtimeGroupsPass) dayList(start, end time.Time) (out []AirtimeGroupDay, left int) {
+	dates := append([]string(nil), p.dates...)
+	sort.Strings(dates)
+	if n := len(dates) - airtimeGroupsMaxDays; n > 0 {
+		left, dates = n, dates[n:]
+	}
+	out = make([]AirtimeGroupDay, 0, len(dates))
+	for _, date := range dates {
+		idx := p.dateIdx[date]
+		day := AirtimeGroupDay{Date: date, Scores: append([]int64(nil), p.days[idx][:]...)}
+		if d, err := time.Parse("2006-01-02", date); err == nil {
+			day.Partial = d.Before(start) || d.Add(24*time.Hour).After(end)
+		}
+		for _, v := range p.days[idx] {
+			day.Total += v
+		}
+		out = append(out, day)
+	}
+	return out, left
+}
