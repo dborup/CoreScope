@@ -1342,6 +1342,13 @@
     return el;
   }
 
+  /** #1954: did the reader have the badge fold open in root? Read just
+   *  before a redraw replaces root. A fold still waiting for its answer
+   *  (a redraw before the badges came) carries the mark instead. */
+  function badgesWereOpen(root) {
+    return !!(root && root.querySelector('.node-badges-fold[open], [data-reopen-badges][hidden]'));
+  }
+
   /**
    * #1780: fills the [data-node-badges] slot under root with the node's
    * repeater badges (NodeBadges: one shared answer, started at route
@@ -1607,6 +1614,8 @@
       // #1543: the redraw below replaces the page; the focus goes back to
       // the same control or its replacement once the page is in.
       const handOff = holdFocus(body, body);
+      // #1954: the same node redrawn keeps an open badge fold open.
+      const badgesOpen = !!keep && badgesWereOpen(body);
       const previousRequests = keep && body.querySelector('#node-requests');
       const openCandidates = keep ? openCandidateLists(body.querySelector('#fullNeighborsContent')) : null;
       // The ?section= hold (#1106) checks the page before it is replaced,
@@ -1711,7 +1720,7 @@
 
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
       fillReplacementSlot(body, nodeData);
-      fillRepeaterBadges(body, n);
+      fillRepeaterBadges(body, n, false, badgesOpen);
       restoreKeptParts(keep);
       // Keep the one requests snapshot (including a pending fetch) across a
       // same-node redraw. Insert it before layout/scroll restoration.
@@ -3006,7 +3015,7 @@
     const keep = nodeViewKeep(panel, n.public_key, id => document.getElementById(id), PANE_LATE_PARTS);
     // Read after the click, just before replacing the pane. A second redraw
     // may arrive while the first is still waiting for fresh badges.
-    const badgesOpen = !!(keep && panel.querySelector('.node-badges-fold[open], [data-reopen-badges][hidden]'));
+    const badgesOpen = !!keep && badgesWereOpen(panel);
     const openCandidates = keep ? openCandidateLists(panel.querySelector('#panelNeighborsContent')) : null;
     removeDetailMap();
     panel.setAttribute('data-node', n.public_key);
@@ -3274,6 +3283,7 @@
   window._nodesPaneHash = paneHash;
   window._nodesRedrawSlideOverBody = redrawSlideOverBody;
   window._nodesHoldFocus = holdFocus;
+  window._nodesBadgesWereOpen = badgesWereOpen;
   window._nodesOpenCandidateLists = openCandidateLists;
   window._nodesReopenCandidateLists = reopenCandidateLists;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;

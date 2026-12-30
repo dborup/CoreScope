@@ -839,6 +839,8 @@ type PacketStore struct {
 	// Main hub badge reads only that one.
 	startupLoadStarted atomic.Bool
 	bridgeScoreFull    atomic.Pointer[map[string]float64]
+	// #1966: an invalid analytics.airtimeGroups value is logged once.
+	airtimeGroupsWarnOnce sync.Once
 }
 
 // Precomputed distance records for fast analytics aggregation.
@@ -7457,32 +7459,6 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	type decodedGrp struct {
-		Type             string      `json:"type"`
-		Channel          string      `json:"channel"`
-		ChannelHash      interface{} `json:"channelHash"`
-		ChannelHash2     interface{} `json:"channel_hash"`
-		ChannelHashHex   interface{} `json:"channelHashHex"`
-		Text             string      `json:"text"`
-		Sender           string      `json:"sender"`
-		DecryptionStatus string      `json:"decryptionStatus,omitempty"`
-	}
-
-	// Legacy numeric and decimal-string hashes describe the same byte.
-	// Canonicalise both; malformed values are not protocol evidence.
-	chHashStr := func(v interface{}) string {
-		switch val := v.(type) {
-		case string:
-			if n, err := strconv.ParseUint(val, 10, 8); err == nil {
-				return strconv.FormatUint(n, 10)
-			}
-		case float64:
-			if val >= 0 && val <= 255 && val == math.Trunc(val) {
-				return strconv.Itoa(int(val))
-			}
-		}
-		return ""
-	}
 	// The hash keys below are canonical decimal byte strings or "?".
 	// Compare valid bytes numerically and keep the unavailable hash last.
 	hashLess := func(a, b string) bool {
@@ -7546,37 +7522,12 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 			}
 		}
 
-		var decoded decodedGrp
+		var decoded grpTxtDecoded
 		if json.Unmarshal([]byte(tx.DecodedJSON), &decoded) != nil {
 			continue
 		}
-
-		// The decoder's channelHashHex is the authoritative wire byte,
-		// including 00 (numeric channelHash has omitempty). For older rows
-		// without a valid wire field, retain their legacy decimal byte.
-		var hash string
-		if wire, valid := normalizeChannelHashHex(decoded.ChannelHashHex); valid {
-			n, _ := strconv.ParseUint(wire, 16, 8)
-			hash = strconv.FormatUint(n, 10)
-		} else {
-			hash = chHashStr(decoded.ChannelHash)
-		}
-		if hash == "" {
-			hash = chHashStr(decoded.ChannelHash2)
-		}
-		if hash == "" {
-			hash = "?"
-		}
-		// The ingestor's successful MAC-checked decryption is authoritative
-		// even for non-hashtag PSKs (Public, approved operator keys). Older
-		// CHAN rows without a status need real plaintext AND a valid named
-		// hashtag match. A known/guessed name alone is not evidence, and
-		// explicit no_key/decryption_failed must stay opaque.
-		ingestorDecrypted := decoded.DecryptionStatus == "decrypted"
-		legacyDecrypted := decoded.DecryptionStatus == "" && decoded.Type == "CHAN" &&
-			(decoded.Text != "" || decoded.Sender != "") &&
-			!isPlaceholderName(decoded.Channel) && channelNameMatchesHash(decoded.Channel, hash)
-		encrypted := decoded.Channel == "" || !(ingestorDecrypted || legacyDecrypted)
+		hash := decoded.channelHash()
+		encrypted := !decoded.readable(hash)
 		// The companion bridge constructs plaintext CHAN records with a local
 		// channel index, no raw frame/hash/status, and the synthetic companion
 		// observer. Keep their genuine sender/length statistics without

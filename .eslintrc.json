@@ -45,6 +45,7 @@
     "IATA_CITIES": "readonly",
     "IATA_COORDS_GEO": "readonly",
     "L": "readonly",
+    "LeafletTeardown": "readonly",
     "LIMITS": "readonly",
     "Logo": "readonly",
     "MAX_HOP_DIST": "readonly",

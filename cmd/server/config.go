@@ -2333,6 +2333,10 @@ type AnalyticsConfig struct {
 	// EU MeshCore deployment: 869.6 MHz / BW 62.5 kHz / SF 8 / CR 4/5.
 	// freq is informational only and surfaces in the analytics caption.
 	LoRaPreset *LoRaPresetConfig `json:"loraPreset,omitempty"`
+	// AirtimeGroups is Analytics › Airtime's "Where the airtime goes"
+	// (#1966, airtime_groups.go): on by default, with the thresholds for
+	// pairs that ask often and adverts beyond a number a day.
+	AirtimeGroups *AirtimeGroupsConfig `json:"airtimeGroups,omitempty"`
 }
 
 // LoRaPresetConfig is the user-facing PHY preset for ToA scoring.

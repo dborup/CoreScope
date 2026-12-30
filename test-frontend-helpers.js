@@ -5292,6 +5292,32 @@ console.log('\n=== nodes.js: full node page re-render (nodeViewKeep / fullPathsH
   });
 }
 
+// ===== NODES.JS: badgesWereOpen (#1954) =====
+console.log('\n=== nodes.js: badgesWereOpen (#1954) ===');
+{
+  const ctx = makeNodesSandbox();
+  const were = ctx.window._nodesBadgesWereOpen;
+  // A root whose querySelector matches the real selector's parts against
+  // the states the page can be in.
+  const rootIn = (state) => ({
+    querySelector(sel) {
+      const open = state === 'open' && sel.includes('.node-badges-fold[open]');
+      const waiting = state === 'waiting' && sel.includes('[data-reopen-badges][hidden]');
+      return open || waiting ? {} : null;
+    },
+  });
+  test('#1954 an open fold counts as open', () => assert.strictEqual(were(rootIn('open')), true));
+  test('#1954 a fold still waiting for its answer (reopen mark, slot hidden) counts as open', () => assert.strictEqual(were(rootIn('waiting')), true));
+  test('#1954 a closed fold stays closed', () => assert.strictEqual(were(rootIn('closed')), false));
+  test('#1954 no root: not open', () => assert.strictEqual(were(null), false));
+  const src = fs.readFileSync('public/nodes.js', 'utf8');
+  test('#1954 the full page reads the fold only for the same node and hands it to the fill', () => {
+    assert.ok(/const badgesOpen = !!keep && badgesWereOpen\(body\);/.test(src), 'full page reads keep && badgesWereOpen(body)');
+    assert.ok(src.includes('fillRepeaterBadges(body, n, false, badgesOpen);'), 'full page passes it on');
+    assert.ok(/const badgesOpen = !!keep && badgesWereOpen\(panel\);/.test(src), 'the side pane uses the same helper');
+  });
+}
+
 // ===== NODES.JS: holdFocus, the focus hand-off across a redraw (#1541, #1543, #1573) =====
 console.log('\n=== nodes.js: holdFocus (#1543 review F1/F4, #1573) ===');
 {
