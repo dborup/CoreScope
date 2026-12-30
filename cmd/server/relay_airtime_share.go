@@ -487,6 +487,11 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 		if !allData && !window.Includes(tx.FirstSeen) {
 			continue
 		}
+		if w.groups != nil {
+			// Start reading its bytes now: the read runs under the lookups
+			// below instead of stalling add later (#1975 F12).
+			w.groups.touch(tx)
+		}
 		// Dedup per-hash: each distinct packet counted once. ACKs in the
 		// test fixture have unique hashes so this only collapses true
 		// re-observations of the same packet.

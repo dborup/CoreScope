@@ -624,6 +624,12 @@ func TestAirtimeGroups1966_GrpTxtFastPathAgrees(t *testing.T) {
 		`{"type":"CHAN","decryptionStatus": "decrypted","channel": "#test"}`,
 		`{"type":"CHAN","decryptionStatus":"decrypted","channel":"#test","decryptionStatus":"no_key"}`,
 		`{"type":"CHAN","decryptionStatus":"decrypted","channel":"#test","channel":""}`,
+		`{"type":"CHAN","decryptionStatus":"decrypted","channel":"","channel":"#wardriving"}`,
+		`{"type":"CHAN","decryptionStatus":"decrypted","channel":"#wardriving","channel":"#test"}`,
+		`{"type":"CHAN","channel":"#wardriving","decryptionStatus":"decrypted"}`,
+		`{"type":"CHAN","channel":"#wardriving","decryptionStatus":"decrypted","channel":"#test"}`,
+		`{"type":"CHAN","channel":"","decryptionStatus":"decrypted","channel":"#wardriving"}`,
+		`{"type":"CHAN","decryptionStatus":"decrypted","channel":"#test","channel":"#a\"b"}`,
 		`{"type":"CHAN","text":"\"decryptionStatus\":\"decrypted\",\"channel\":\"#x\"","decryptionStatus":"no_key"}`,
 		`{"type":"CHAN","decryptionStatus":"decrypted","channel":"#test","text":"ends with a backslash \\"}`,
 		`{"type":"CHAN","decryptionStatus":"decrypted\\","channel":"#test"}`,
@@ -963,6 +969,80 @@ func TestAirtimeGroups1966_DayListNewest31(t *testing.T) {
 	}
 	if listed >= g.TotalScore {
 		t.Errorf("the left-out days' airtime is still in the totals: listed %d, total %d", listed, g.TotalScore)
+	}
+}
+
+// Each listed day carries its own pairs' airtime when the days arrive in
+// any order and more of them than are listed: the pass keeps per-pair
+// airtime only for the newest 31 days with packets (#1975 F12).
+func TestAirtimeGroups1966_DayRowsKeepPairsOutOfOrder(t *testing.T) {
+	for _, order := range []string{"oldest first", "newest first", "mixed"} {
+		b := newAgBuilder()
+		var req *StoreTx
+		for d := 0; d < 40; d++ {
+			day := d
+			switch order {
+			case "newest first":
+				day = 39 - d
+			case "mixed":
+				day = (d * 17) % 40
+			}
+			at := agDay0.Add(time.Duration(-day) * 24 * time.Hour).Add(10 * time.Hour)
+			req = b.add(at, PayloadREQ, RouteFlood, agReq(1, 2), 1)
+			b.add(at.Add(time.Hour), PayloadPATH, RouteFlood, agReq(1, 2), 1)
+		}
+		s := b.storeAsIngested(nil)
+		g := agGroups(t, s, TimeWindow{})
+		if len(g.Days) != 31 || g.DaysLeftOut != 9 {
+			t.Fatalf("%s: days %d left out %d", order, len(g.Days), g.DaysLeftOut)
+		}
+		one := int64(relayAirtime(len(req.RawHex)/2, 1, s.resolveLoRaPreset()))
+		for _, d := range g.Days {
+			if f := d.Scores[agFetch] + d.Scores[agFetchOften]; f != one {
+				t.Errorf("%s: %s fetching %d, want %d", order, d.Date, f, one)
+			}
+		}
+		if f := agTotal(t, g, "fetch") + agTotal(t, g, "fetch_often"); f != 40*one {
+			t.Errorf("%s: fetching in the totals %d, want %d", order, f, 40*one)
+		}
+	}
+}
+
+// Bytes that are not hex make no pair and no node: hexByteAt's table.
+func TestAirtimeGroups1966_HexByteAt(t *testing.T) {
+	for _, c := range []struct {
+		s  string
+		i  int
+		b  byte
+		ok bool
+	}{
+		{"00ff", 0, 0x00, true}, {"00ff", 1, 0xff, true}, {"A9", 0, 0xa9, true}, {"fF", 0, 0xff, true},
+		{"0g", 0, 0, false}, {"g0", 0, 0, false}, {"/0", 0, 0, false}, {":0", 0, 0, false},
+		{"@0", 0, 0, false}, {"0G", 0, 0, false}, {"0 ", 0, 0, false}, {"\xff0", 0, 0, false},
+		{"0", 0, 0, false}, {"00", 1, 0, false}, {"00", -1, 0, false},
+	} {
+		b, ok := hexByteAt(c.s, c.i)
+		if ok != c.ok || (ok && b != c.b) {
+			t.Errorf("hexByteAt(%q, %d) = %#x, %v; want %#x, %v", c.s, c.i, b, ok, c.b, c.ok)
+		}
+	}
+	b := newAgBuilder()
+	twoDays(b)
+	req := b.add(agDay0.Add(time.Hour), PayloadREQ, RouteFlood, agReq(0x12, 0x34), 1)
+	adv := b.add(agDay0.Add(2*time.Hour), PayloadADVERT, RouteFlood, agAdvert(agKey(0x56, 1)), 1)
+	off, ok := framePayloadStart(req.RawHex)
+	if !ok {
+		t.Fatal("no payload in the REQ's frame")
+	}
+	req.RawHex = req.RawHex[:2*off] + "1z" + req.RawHex[2*off+2:]
+	off, _ = framePayloadStart(adv.RawHex)
+	adv.RawHex = adv.RawHex[:2*off+14] + "x6" + adv.RawHex[2*off+16:]
+	g := agGroups(t, b.store(nil), TimeWindow{})
+	if g.Fetch.Pairs != 0 || g.Adverts.Nodes != 0 {
+		t.Errorf("pairs %d nodes %d from frames that are not hex, want none", g.Fetch.Pairs, g.Adverts.Nodes)
+	}
+	if agTotal(t, g, "fetch") == 0 || agTotal(t, g, "adverts") == 0 {
+		t.Errorf("their airtime left the groups: %v", g.Totals)
 	}
 }
 
