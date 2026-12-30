@@ -366,11 +366,19 @@ test('whoModel: only prefixes with requests; the name\'s period; a prefix the Re
   eq(m.senders.rows.map(r => r.prefix), ['2a', '19'], 'a prefix that only logs in is not listed');
   eq(m.senders.count, 'The 2 prefixes that ask with the most airtime.');
   const by = Object.fromEntries(m.senders.rows.map(r => [r.prefix, r]));
-  eq(by['19'].name.scope, 'by the Requests tab, over the last 7 days', 'not the Requests period\'s share beside this window\'s total');
+  eq(by['19'].name.scope, 'for all 3 receiver prefixes it asks, on the Requests tab over the last 7 days', 'not the Requests period\'s share beside this window\'s total');
   eq(by['19'].total, '7,000 requests', 'the total is this window\'s');
   eq(by['2a'].unlisted, true);
   const one = AA.whoModel(requests({ windowDays: 1, coverageHours: 24 }), answer());
-  eq(one.senders.rows.find(r => r.prefix === '19').name.scope, 'by the Requests tab, over the last 24 hours');
+  eq(one.senders.rows.find(r => r.prefix === '19').name.scope, 'for all 3 receiver prefixes it asks, on the Requests tab over the last 24 hours');
+  // N1 (PR#1990 re-review): a name that holds for only some pairs keeps its own limit beside the period.
+  const part2 = requests();
+  part2.senders.rows[0].receivers = 5;
+  part2.senders.rows[0].requests = 500;
+  part2.senders.rows[0].name.receivers = 2;
+  part2.senders.rows[0].name.requests = 300;
+  eq(AA.whoModel(part2, answer()).senders.rows.find(r => r.prefix === '19').name.scope,
+    'for 2 of the 5 receiver prefixes it asks, 300 of 500 requests, on the Requests tab over the last 7 days', 'the name holds only for those pairs');
   // Drawn: the unlisted prefix says so, where a shared prefix would be marked.
   const who = part((await rendered({})).el, 'who');
   const cell = who.all().find(n => n.tagName === 'TR' && n.dataset.prefix === '2a').children[0];

@@ -703,6 +703,9 @@ const agTouchAhead = 16
 // another, with no work between them, so their memory reads are under way
 // together rather than one per packet; a packet outside the window is read
 // for nothing. The walk calls it every agTouchAhead packets.
+//
+// Kept on purpose: on x86 it pays, and the servers are x86. On an Apple M4
+// it costs about 3 % and helps nothing, so a run there looks slower with it.
 func (p *airtimeGroupsPass) touchAhead(txs []*StoreTx) {
 	for _, tx := range txs {
 		if tx != nil && tx.PayloadType != nil {
