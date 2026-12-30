@@ -264,6 +264,42 @@ let STRAYS, HELD, APART, SHOWN;
       }, { width, height, theme });
     }
 
+    // PR#1991 review F3: a 60-character scope name (with markup in it)
+    // wraps on a phone; the page does not widen and the name stays text.
+    for (const [width, height] of [[375, 560], [360, 640]]) {
+      await check(`${width}x${height}: a 60-character scope name wraps, no sideways scroll`, async (page, { base }) => {
+        const long = ('#land-<img src=x onerror=window.__mcX=1>' + 'x'.repeat(60)).slice(0, 60);
+        await page.route(u => new URL(u).pathname === SHARE, async route => {
+          const r = await route.fetch();
+          const j = await r.json();
+          for (const sc of j.groups.costs.scopes) if (sc.name === '#land-town') sc.name = long;
+          await route.fulfill({ response: r, json: j });
+        });
+        await page.goto(base + PAGE);
+        await drawn(page);
+        const s = await page.evaluate(n => {
+          const tip = document.querySelector('.mc-tip').getBoundingClientRect();
+          const names = [...document.querySelectorAll('.mc-tip .mc-name')];
+          const label = [...document.querySelectorAll('.mc-other-label')].map(e => e.getBoundingClientRect().right);
+          return {
+            sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            named: names.some(e => e.textContent === n),
+            inside: names.every(e => e.getBoundingClientRect().right <= tip.right + 0.5),
+            labels: label.every(r => r <= innerWidth),
+            img: document.querySelectorAll('.mc-page img').length,
+            ran: window.__mcX === 1,
+            last: document.querySelector('.mc-card:last-of-type .mc-card-title').textContent,
+          };
+        }, long);
+        assert.equal(s.last, long, 'the local card has the long name');
+        assert(s.named && s.inside, 'the name is in the summary and inside its box: ' + JSON.stringify(s));
+        assert(s.labels, 'the Other things labels fit');
+        assert.equal(s.sideways, 0, 'no sideways scroll');
+        assert.equal(s.img, 0, 'the markup is text');
+        assert.equal(s.ran, false);
+      }, { width, height });
+    }
+
     await check('the Airtime tab links to the page', async (page, { base }) => {
       await page.goto(base + '/#/analytics?tab=airtime');
       await page.waitForSelector('[data-part="groups"] .air-g-cost-link');
