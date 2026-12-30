@@ -473,6 +473,9 @@ const flat = s => s.replace(/\s+/g, ' ');
       await page.waitForSelector('.as-table');
       assert.equal(st.calls.length, 1);
       await page.clock.runFor(60000);
+      // "Updated" stands there since the first draw, so it says nothing about
+      // the refresh: wait until its request has reached the route above.
+      for (const end = Date.now() + 10000; st.calls.length < 2 && Date.now() < end;) await new Promise(r => setTimeout(r, 20));
       await page.waitForFunction(() => /Updated/.test(document.querySelector('.as-updated').textContent));
       assert.equal(st.calls.length, 2, 'one more request after a minute');
       // A failed refresh says so and keeps the list.

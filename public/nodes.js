@@ -465,6 +465,7 @@
     const idle = btn.innerHTML;
     btn.addEventListener('click', () => {
       window.copyToClipboard(window.NodeShare.copyURL(n), () => {
+        window.holdChipWidth(btn, 2000);
         btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
         setTimeout(() => { btn.innerHTML = idle; }, 2000);
       });
@@ -750,15 +751,17 @@
   }
 
   // #1792: the side pane's head: the name, the repeater badges right under
-  // it, then the role chips with the buttons, the status line and the
-  // replaced-hardware note.
+  // it, then the role chips and the status line (as on the full page), the
+  // row of buttons on a line of its own (#1981: a 32 px chip under the
+  // badges' line made the one row 54 px), and the replaced-hardware note.
   function renderPaneTop(n, roleColor, dupBadge) {
     return `<div class="node-detail-name">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
         <div class="node-badges-slot" data-node-badges hidden></div>
-        <div class="node-detail-role">${renderNodeBadges(n, roleColor)}
-          <button class="btn-primary node-action-chip node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}" style="margin-left:8px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip" style="margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
+        <div class="node-detail-chips">${renderNodeBadges(n, roleColor)}</div>
+        <div class="node-detail-role">
+          <button class="btn-primary node-action-chip node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
+          <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
+          <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary node-action-chip"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
         </div>
         <div class="node-detail-actions"></div>
         ${renderStatusExplanation(n)}
@@ -1342,6 +1345,13 @@
     return el;
   }
 
+  /** #1954: did the reader have the badge fold open in root? Read just
+   *  before a redraw replaces root. A fold still waiting for its answer
+   *  (a redraw before the badges came) carries the mark instead. */
+  function badgesWereOpen(root) {
+    return !!(root && root.querySelector('.node-badges-fold[open], [data-reopen-badges][hidden]'));
+  }
+
   /**
    * #1780: fills the [data-node-badges] slot under root with the node's
    * repeater badges (NodeBadges: one shared answer, started at route
@@ -1607,6 +1617,8 @@
       // #1543: the redraw below replaces the page; the focus goes back to
       // the same control or its replacement once the page is in.
       const handOff = holdFocus(body, body);
+      // #1954: the same node redrawn keeps an open badge fold open.
+      const badgesOpen = !!keep && badgesWereOpen(body);
       const previousRequests = keep && body.querySelector('#node-requests');
       const openCandidates = keep ? openCandidateLists(body.querySelector('#fullNeighborsContent')) : null;
       // The ?section= hold (#1106) checks the page before it is replaced,
@@ -1711,7 +1723,7 @@
 
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
       fillReplacementSlot(body, nodeData);
-      fillRepeaterBadges(body, n);
+      fillRepeaterBadges(body, n, false, badgesOpen);
       restoreKeptParts(keep);
       // Keep the one requests snapshot (including a pending fetch) across a
       // same-node redraw. Insert it before layout/scroll restoration.
@@ -1765,6 +1777,7 @@
       document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
         const btn = document.getElementById('copyShortUrlBtn');
         window.copyToClipboard(window.NodeShare.shortCopyURL(n.public_key, n.role), () => {
+          window.holdChipWidth(btn, 2000);
           btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
           setTimeout(() => btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL', 2000);
         });
@@ -2917,11 +2930,11 @@
           const full = body.querySelector('a.btn-primary[href^="#/nodes/"]');
           closeSheetOnLink(full);
           if (!(data && data.telemetry === true)) return;
-          // Next to "Open full detail →" and styled like it (a button, not
-          // a chip). It closes the panel itself, like the link.
+          // Next to "Open full detail →", the one filled button here; the
+          // Telemetry button is a chip, as on the page (#1981). It closes
+          // the panel itself, like the link.
           const tb = full && showTelemetryButton(full.parentNode, n.public_key);
           if (tb) {
-            tb.classList.remove('node-action-chip');
             tb.style.marginLeft = '8px';
             tb.addEventListener('click', () => window.SlideOver.close());
           }
@@ -3006,7 +3019,7 @@
     const keep = nodeViewKeep(panel, n.public_key, id => document.getElementById(id), PANE_LATE_PARTS);
     // Read after the click, just before replacing the pane. A second redraw
     // may arrive while the first is still waiting for fresh badges.
-    const badgesOpen = !!(keep && panel.querySelector('.node-badges-fold[open], [data-reopen-badges][hidden]'));
+    const badgesOpen = !!keep && badgesWereOpen(panel);
     const openCandidates = keep ? openCandidateLists(panel.querySelector('#panelNeighborsContent')) : null;
     removeDetailMap();
     panel.setAttribute('data-node', n.public_key);
@@ -3022,7 +3035,7 @@
 
         <div class="node-detail-section">
           <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:4px">${n.public_key}</div>
-          <button class="btn-primary" id="panelCopyUrlBtn" style="font-size:11px;padding:2px 8px;cursor:pointer"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
+          <button class="btn-primary node-action-chip" id="panelCopyUrlBtn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
         </div>
 
         <div class="node-detail-section">
@@ -3274,6 +3287,7 @@
   window._nodesPaneHash = paneHash;
   window._nodesRedrawSlideOverBody = redrawSlideOverBody;
   window._nodesHoldFocus = holdFocus;
+  window._nodesBadgesWereOpen = badgesWereOpen;
   window._nodesOpenCandidateLists = openCandidateLists;
   window._nodesReopenCandidateLists = reopenCandidateLists;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
