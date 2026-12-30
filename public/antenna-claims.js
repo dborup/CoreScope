@@ -3349,28 +3349,47 @@
   // only while the reader has not scrolled since the line appeared, or the
   // line was in view at their last scroll. Not the reader's: a scroll of
   // something that does not hold the line (a list sideways), an event that
-  // does not move its box, and a box that got shorter clamping its scroll to
-  // its new end (the section drawn again on Save). So each box that holds
-  // the line keeps its last scrollTop, read now (the line's ancestors) or at
-  // its first event. One capture listener on doc until stop().
+  // does not move its box, a box that got shorter clamping its scroll to
+  // its new end (the section drawn again on Save), and (#1967) the browser
+  // keeping its place (scroll anchoring): a part above the view drawn late
+  // (the change log, the owners line, the badges) and the scroll moved by
+  // as much as the box's scrollHeight changed. In doubt the scroll is the
+  // reader's: one that moves by more or less than the change (theirs in the
+  // same frame, a part below the view grown too), and every scroll once
+  // they have used the wheel, a pointer, a mouse button (a scrollbar), a
+  // touch or a key (smooth and momentum scrolling, a browser without scroll
+  // anchoring). 1 px of play for a fractional scrollTop. So each box that
+  // holds the line keeps its last scrollTop and scrollHeight, read now (the
+  // line's ancestors) or at its first event. Left open: a box that grew
+  // with no scroll event, then one jump with no input event (the browser's
+  // find bar, a screen reader) by that growth to the pixel. Capture
+  // listeners on doc until stop().
+  var READER_INPUT = ['wheel', 'pointerdown', 'mousedown', 'touchstart', 'keydown'];
   function watchSavedLine(line, doc) {
-    var scrolled = false, inView = true, last = [];
-    for (var a = line.parentElement; a; a = a.parentElement) last.push([a, a.scrollTop]);
+    var scrolled = false, inView = true, input = false, last = [];
+    for (var a = line.parentElement; a; a = a.parentElement) last.push([a, a.scrollTop, a.scrollHeight]);
+    function onInput() { input = true; }
     function onScroll(e) {
       var t = e.target === doc ? doc.scrollingElement : e.target;
       if (!t || !t.contains || !t.contains(line)) return;
-      var now = t.scrollTop, prev = null, i;
-      for (i = 0; i < last.length; i++) if (last[i][0] === t) { prev = last[i][1]; last[i][1] = now; break; }
-      if (i === last.length) last.push([t, now]);
-      if (now === prev || (prev !== null && now < prev && now >= t.scrollHeight - t.clientHeight - 1)) return;
+      var now = t.scrollTop, high = t.scrollHeight, prev = null, prevHigh = null, i;
+      for (i = 0; i < last.length; i++) if (last[i][0] === t) { prev = last[i][1]; prevHigh = last[i][2]; last[i][1] = now; last[i][2] = high; break; }
+      if (i === last.length) last.push([t, now, high]);
+      if (now === prev || (prev !== null && now < prev && now >= high - t.clientHeight - 1)) return;
+      if (!input && prev !== null && high !== prevHigh && Math.abs((now - prev) - (high - prevHigh)) <= 1) return;
       scrolled = true;
       var b = lineBounds(line);
       inView = b.top >= b.minTop && b.bottom <= b.maxBottom;
     }
-    doc.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    var opts = { capture: true, passive: true };
+    doc.addEventListener('scroll', onScroll, opts);
+    READER_INPUT.forEach(function (type) { doc.addEventListener(type, onInput, opts); });
     return {
       wanted: function () { return !scrolled || inView; },
-      stop: function () { doc.removeEventListener('scroll', onScroll, { capture: true }); }
+      stop: function () {
+        doc.removeEventListener('scroll', onScroll, { capture: true });
+        READER_INPUT.forEach(function (type) { doc.removeEventListener(type, onInput, { capture: true }); });
+      }
     };
   }
 
