@@ -286,4 +286,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   #app:has(.wire-page).page-enter { animation: none; }
+  /* style.css gives every element a 0.01 ms transition of all properties
+     here. The feed and the shell then kept their old shape for one frame:
+     the feed came at 224 px (no border, no grow) when the lines came, or
+     taller while #app left its min-height, and a restored line moved
+     down with the border (#1939). Neither has a transition of its own. */
+  #app:has(.wire-page), .wire-scroll { transition-property: none; }
 }

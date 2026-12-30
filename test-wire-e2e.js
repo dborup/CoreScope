@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { installOffsiteStub } = require('./tests/e2e-offsite-stub');
-const { settledFeedHeight } = require('./tests/e2e-wire-feed');
+const { settled, settledFeedHeight, recordFeedFrames, feedFrames } = require('./tests/e2e-wire-feed');
 installOffsiteStub();
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -195,8 +195,12 @@ async function recovery(browser, mobile, colorScheme, reading = 'follow') {
   const directory = new Promise(resolve => { releaseDirectory = resolve; });
   const state = { on: true, dagi: true, events, directory, queries: [] };
   const base = await setup(page, state);
+  await page.addInitScript(recordFeedFrames);
   await page.goto(base + '/#/wire' + (mobile ? '?window=7d' : ''), { waitUntil: 'domcontentloaded' });
   await waitText(page, '.wire-list', 'Node 59 heard');
+  // #1939: the feed has its height in the first frame that draws lines.
+  const coldFrames = await feedFrames(page);
+  assert.deepEqual(coldFrames, coldFrames.map(() => coldFrames.at(-1)), 'the feed jumped when the lines came: ' + coldFrames.join(', ') + ' px');
   const scroller = page.locator('.wire-scroll');
   const list = page.locator('.wire-list');
   const lines = page.locator('.wire-line');
@@ -279,7 +283,12 @@ async function recovery(browser, mobile, colorScheme, reading = 'follow') {
   state.events = state.events.slice(1).concat(story('late', 'Waiting'));
   await page.getByRole('button', { name: 'Try again' }).tap();
   await page.waitForFunction(() => document.querySelector('.wire-status').textContent === '');
-  assert(Math.abs(await offset() - before) <= 1, 'restore reading position');
+  const restoredFrames = await feedFrames(page);
+  assert.deepEqual(restoredFrames, restoredFrames.map(() => restoredFrames.at(-1)), 'the feed jumped when the lines came back: ' + restoredFrames.join(', ') + ' px');
+  // #1939: where the line is once the layout has settled, not in the frame
+  // that brought it back.
+  const restored = await settled(offset, 'the reading position');
+  assert(Math.abs(restored - before) <= 1, 'restore reading position: ' + before + ' px before, ' + restored + ' px after');
   assert.doesNotMatch(await list.textContent(), /Node 1 heard|Waiting/);
   await page.getByRole('button', { name: '1 new line' }).tap();
   await waitText(page, '.wire-list', 'Waiting');
