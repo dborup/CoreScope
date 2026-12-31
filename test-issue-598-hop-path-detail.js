@@ -1060,7 +1060,7 @@ await testAsync('ensureHopAffinity asks for the shape the server keeps cached', 
 
 console.log('\n=== #598 r2 F6: opening a packet detail does not change the Live view ===');
 
-test('the neighbour graph the inference loads is invisible to resolve()', async () => {
+await testAsync('the neighbour graph the inference loads is invisible to resolve()', async () => {
   // ensureHopAffinity() is the first setAffinity() call in the app, so before
   // #598 one packet-detail open switched live.js's resolve() from geographic
   // picks to graph-based ones. The PR says Live is unchanged, so inferPath()
