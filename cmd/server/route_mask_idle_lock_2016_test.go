@@ -73,6 +73,12 @@ func TestRouteMaskChanges_QuietPollerTickRunsBesideReader2016(t *testing.T) {
 	if err := s.Load(); err != nil {
 		t.Fatal(err)
 	}
+	// Load installs the path-hop index in the background, under s.mu.Lock. Still
+	// waiting when the reader below holds the lock, it would block the tick's own
+	// read locks: that is not the tick's write lock this test is about.
+	if !s.WaitIndexesReady(10 * time.Second) {
+		t.Fatal("the background index build did not finish")
+	}
 	poll := newRMPoller(db, s)
 	poll.tick() // first tick records the baselines
 
