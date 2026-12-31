@@ -1917,11 +1917,12 @@ type ClientConfigResponse struct {
 	// on the first press. On false the page shows picture texts as text and
 	// never loads it.
 	ChannelPictures bool `json:"channelPictures"`
-	// FrameAirtimeMs (#2057, omitted while channelPictures is off) is the
-	// time on air of one transmission of a frame of n bytes, n = 0..255
-	// (the firmware's MAX_TRANS_UNIT), in whole milliseconds, under
+	// FrameAirtimeMs (#2057; always present since #2067) is the time on
+	// air of one transmission of a frame of n bytes, n = 0..255 (the
+	// firmware's MAX_TRANS_UNIT), in whole milliseconds, under
 	// analytics.loraPreset: lora.TimeOnAir, the formula of the Airtime tab.
-	// Channels reads a picture's airtime from it.
+	// Channels reads a picture's airtime and every message's "airtime at
+	// least" from it.
 	FrameAirtimeMs []int64 `json:"frameAirtimeMs,omitempty"`
 	// DagiGapLinks is dagi.gapLinks (the same as /api/config/dagi's
 	// gapLinks), present only when Dagi is true and a link is set. The Home

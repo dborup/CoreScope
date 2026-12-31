@@ -2969,7 +2969,9 @@ Messages for a specific channel.
       "snr":              number | null,
       "observedPathHashSizes": [number],    // sorted unique relayed path widths (1–3)
       "senderPathHashSize": number,         // 0 if unknown, otherwise header width (1–3)
-      "airBytes":         number            // #2057: picture messages only, the stored frame's length in bytes
+      "airBytes":         number,           // #2057: picture messages only, the stored frame's length in bytes
+      "relayCount":       number,           // #2067: distinct repeaters resolved in the paths of all its observations; flood only, with relayFrameBytes
+      "relayFrameBytes":  number            // #2067: the frame one repeater sends: the stored frame with its path cut to one hash
     }
   ],
   "total": number                           // total deduplicated messages
@@ -2995,11 +2997,30 @@ would add a line to their meta line on a 360 px phone).
 picture, or channel text with the shape of a picture text) while
 `channelPictures.enabled` is on: the length of the transmission's stored
 frame, the frame of its first stored observation, so its path is in it.
-Channels shows "On the air: N bytes, about S s each time it is sent on",
-with S from `/api/config/client` `frameAirtimeMs`. Pictures sent once and
+Channels shows it on the size line ("· N bytes on the air"); a picture
+without `relayCount` keeps the older line "On the air: N bytes, about S s
+each time it is sent on", with S from `/api/config/client`
+`frameAirtimeMs`. Pictures sent once and
 heard again much later as the very same packet keep `first_seen` (the first
 reception) apart from `timestamp` (the latest); Channels says "Sent more
 than once" when the two are more than an hour apart.
+
+`relayCount` and `relayFrameBytes` (#2067) come together, on channel
+messages (GRP_TXT, GRP_DATA) sent by flood or transport flood, when the
+database has the ingestor's `observations.resolved_path`. `relayCount` is
+the number of distinct repeater keys in the resolved paths of every
+observation the message's row aggregates, read in the same query (no query
+per message); it is the count of the Relay Airtime Share and of
+`/api/analytics/airtime-costs` for the same transmission, the sender not
+included, hidden repeaters included, and 0 when no hop was resolved.
+`relayFrameBytes` is the stored frame's length with its path cut to one hash
+of the frame's hash width, the shortest frame any repeater sends for it (a
+repeater adds its own hash), at most 255. Channels shows "airtime at least
+S": `relayCount` × `frameAirtimeMs[relayFrameBytes]`, each entry taken at
+the lower edge of its whole millisecond and rounded down. Both are left out
+for a direct route (its path is the route still ahead, not who sent it on),
+a malformed frame, other types, and a database without `resolved_path`; the
+in-memory fallback (no database) does not send them.
 
 `senderPathHashSize` is read from the transmission's raw frame header, not
 inferred from its observations. A flood can encode this width even when no
@@ -5533,7 +5554,7 @@ The default environment loss (`coverage.environmentLossDb`) remains 25 dB.
     "maxMedianAnonGapSec":    null
   },
   "exitNodeHintSet":    boolean,         // whether config.json has a usable exitNodeHint section
-  "frameAirtimeMs":     [number],      // #2057; omitted while channelPictures is off: 256 whole milliseconds, entry n the time on air of one transmission of an n-byte frame (lora.TimeOnAir under analytics.loraPreset)
+  "frameAirtimeMs":     [number],      // #2057, always present since #2067: 256 whole milliseconds, entry n the time on air of one transmission of an n-byte frame (lora.TimeOnAir under analytics.loraPreset)
   "linkMargin": {                        // always present
     "sf":             8,                 // the spreading factor the link margin assumes (analytics.loraPreset.sf)
     "snrThresholdDb": -10                // the firmware's SNR threshold at sf, in dB; null for SF6
@@ -6169,6 +6190,7 @@ Broadcast on every new packet ingestion.
 | `data.observation_count`  |         | ✓          |        |             |
 | `data.path_json`          | ✓       |            |        |             |
 | `data.observed_path_hash_sizes` |       |            |        | ✓           |
+| `data.relay_count`, `data.relay_frame_bytes` (also in `data.packet`) | | |   | ✓           |
 | (any)                     |         |            | ✓ (*)  |             |
 
 (*) `app.js` passes all messages to registered `wsListeners` and uses them only for cache invalidation.
@@ -6177,6 +6199,14 @@ Broadcast on every new packet ingestion.
 
 Broadcast for GRP_TXT (channel message) packets only. Same `data` shape as `"packet"` type.
 `channels.js` listens for this type to update the channel message feed in real time.
+
+`relay_count` and `relay_frame_bytes` (#2067) are on `data` and `data.packet`
+of every broadcast of a GRP_TXT or GRP_DATA reception sent by flood, under
+the rules of the channel messages' `relayCount` and `relayFrameBytes`: the
+count is the server's index of the transmission's resolved paths, updated
+before the broadcast, so it grows with each copy. Channels keeps the highest
+count it has seen; a copy without the fields hides the figure until the
+next fetch.
 
 ```jsonc
 {

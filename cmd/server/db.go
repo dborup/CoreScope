@@ -4334,6 +4334,12 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		// out.
 		Observers       map[string]struct{}
 		ObserverUnknown bool
+		// Relays (#2067) are the distinct repeaters identified in the
+		// resolved paths of every observation; RelayFrame is the shortest
+		// frame a repeater sends for it, 0 when there is no figure (not
+		// flood, no resolved_path column, a frame that does not read).
+		Relays     relayKeySet
+		RelayFrame int
 	}
 	msgMap := make(map[int]*msg, len(pageIDs))
 
@@ -4421,6 +4427,7 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		pathHashSizeMask := observedPathHashSizeMask(nullStrVal(pathJSON))
 		if existing, ok := msgMap[txID]; ok {
 			existing.Repeats++
+			existing.Relays.add(resolvedPath) // #2067
 			if observerKey == "" {
 				existing.ObserverUnknown = true
 			} else {
@@ -4521,6 +4528,14 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 			m.ObserverUnknown = true
 		} else {
 			m.Observers[observerKey] = struct{}{}
+		}
+		// #2067: the repeaters and the shortest relayed frame, for "airtime
+		// at least …". Only with resolved paths to count from.
+		if db.hasResolvedPath() && rawHexLen.Valid {
+			if n, ok := messageRelayFrameBytes(rawHexHead.String, int(rawHexLen.Int64/2)); ok {
+				m.RelayFrame = n
+				m.Relays.add(resolvedPath)
+			}
 		}
 		// #2057: a picture's frame length, for "On the air: N bytes"; the
 		// page reads its airtime from /api/config/client frameAirtimeMs.
@@ -4716,6 +4731,10 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		m.Data["repeats"] = m.Repeats
 		if !m.ObserverUnknown {
 			m.Data["observerCount"] = len(m.Observers) // #2057
+		}
+		if m.RelayFrame > 0 { // #2067
+			m.Data["relayCount"] = len(m.Relays)
+			m.Data["relayFrameBytes"] = m.RelayFrame
 		}
 		// Issue #1366: emit LatestSeen (max obs timestamp) as the rendered
 		// `timestamp` field. `first_seen` stays alongside for debug.

@@ -318,9 +318,9 @@ func TestChannelPictureDetails2057_FrameAirtimeTable(t *testing.T) {
 	srv.cfg.Analytics = &AnalyticsConfig{LoRaPreset: &LoRaPresetConfig{SF: 11, BWkHz: 250}}
 	check(t, resolveLoRaPresetConfig(srv.cfg, nil))
 
+	// #2067: every channel message's airtime reads it, so it stays with
+	// channelPictures off.
 	off := false
 	srv.cfg.ChannelPictures = &ChannelPicturesConfig{Enabled: &off}
-	if v, ok := picDetClientConfig(t, router)["frameAirtimeMs"]; ok {
-		t.Fatalf("channelPictures off: frameAirtimeMs = %v, want it left out", v)
-	}
+	check(t, resolveLoRaPresetConfig(srv.cfg, nil))
 }
