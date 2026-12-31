@@ -2106,8 +2106,12 @@
       }
     }
 
-    function handleWSBatch(msgs) {
-      var selectedRegions = getSelectedRegionsSnapshot();
+    // Every live batch goes through here: the page's own socket handler
+    // (wsHandler, with the regions as they were when the batch came) and the
+    // tests. #2058: the socket handler used to skip it, so a channel-data
+    // picture showed only after a reload.
+    function handleWSBatch(msgs, regions) {
+      var selectedRegions = regions === undefined ? getSelectedRegionsSnapshot() : regions;
       // #1986: a channel-data picture counts as one message of its channel,
       // like the text message the server lists for it.
       if (window.ChannelPicture) msgs = window.ChannelPicture.rewriteWSBatch(msgs);
@@ -2188,7 +2192,7 @@
             bumped = true;
           }
         }
-        processWSBatch(msgs, selectedRegions);
+        handleWSBatch(msgs, selectedRegions);
         if (bumped) renderChannelList();
       });
     });
