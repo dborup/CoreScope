@@ -44,7 +44,7 @@
     ACK:        { enumName: 'ACK',        short: 'ACK',         long: 'Acknowledgment of a prior message or request',          enumId: 3  },
     ADVERT:     { enumName: 'ADVERT',     short: 'Advert',      long: 'Node identity and capability advertisement',              enumId: 4  },
     GRP_TXT:    { enumName: 'GRP_TXT',    short: 'Channel Msg', long: 'Channel-scoped group text message',                     enumId: 5  },
-    GRP_DATA:   { enumName: 'GRP_DATA',   short: 'Group Data',  long: 'Channel-scoped group datagram (non-text payload)',      enumId: 6  },
+    GRP_DATA:   { enumName: 'GRP_DATA',   short: 'Channel Data', long: 'Channel-scoped group datagram (non-text payload)',      enumId: 6  },
     ANON_REQ:   { enumName: 'ANON_REQ',   short: 'Anon Req',    long: 'Anonymous encrypted request via ephemeral key',         enumId: 7  },
     PATH:       { enumName: 'PATH',       short: 'Path',        long: 'Network path discovery and return-path advertisement',    enumId: 8  },
     TRACE:      { enumName: 'TRACE',      short: 'Trace',       long: 'Per-hop route trace with SNR samples',                  enumId: 9  },
@@ -96,6 +96,8 @@
     'advert': 'ADVERT',
     'channel msg': 'GRP_TXT',
     'channel': 'GRP_TXT',
+    // #1986: 'Channel Data' is the label; 'group data' stays for saved filters.
+    'channel data': 'GRP_DATA',
     'group data': 'GRP_DATA',
     'anon req': 'ANON_REQ',
     'path': 'PATH',

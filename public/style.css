@@ -2733,6 +2733,61 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
  * onto the mesh, distinct from a real observed message. */
 .ch-bot-message { margin-top: -8px; }
 .ch-bot-message .ch-msg-bubble { border-style: dashed; font-style: italic; }
+/* #1986: a picture message (public/channel-picture.js). The buttons look
+ * like the outlined node chips (#1981): the element keeps its box, 44 px on
+ * a phone, and its ::before draws the smaller pill. The picture is drawn
+ * at a whole-number scale with pixelated sampling, at most 192 px. */
+.ch-msg-picture { display: inline-flex; flex-direction: column; gap: 4px; }
+.ch-pic { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ch-pic-btn {
+  --chip-inset: 0px;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ch-pic-btn::before {
+  content: "";
+  position: absolute;
+  inset: var(--chip-inset) 0;
+  z-index: -1;
+  box-sizing: border-box;
+  border: 1px solid var(--link-color);
+  border-radius: 999px;
+  transition: background-color .15s;
+}
+.ch-pic-btn .ph-icon { color: var(--link-color); }
+.ch-pic-btn:hover::before { background: color-mix(in srgb, var(--link-color) 12%, transparent); }
+.ch-pic-btn:active::before { background: color-mix(in srgb, var(--link-color) 24%, transparent); }
+.ch-pic-btn:focus-visible { outline: none; }
+.ch-pic-btn:focus-visible::before { outline: 2px solid var(--link-color); outline-offset: 2px; }
+.ch-pic-btn[hidden], .ch-pic-size[hidden], .ch-pic-note[hidden] { display: none; }
+.ch-pic-size, .ch-pic-note { font-size: 12px; color: var(--text-muted); }
+.ch-pic-damaged .ch-pic-note, .ch-pic-unsupported .ch-pic-note { color: var(--text); font-style: italic; }
+.ch-pic-orig { flex-basis: 100%; font-size: 12px; word-break: break-all; color: var(--text-muted); }
+.ch-pic-shown { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex-basis: 100%; }
+.ch-pic-canvas {
+  display: block;
+  max-width: 100%;
+  image-rendering: pixelated;
+  border: 1px solid var(--text-muted);
+  border-radius: 2px;
+}
+.ch-pic-bar { display: flex; align-items: center; gap: 8px; }
+@media (max-width: 768px) {
+  .ch-pic-btn { --chip-inset: 6px; min-height: 44px; min-width: 44px; justify-content: center; }
+}
 .ch-encrypted-text { font-size: 11px; color: var(--text-muted); }
 .ch-msg-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
 .ch-path-hash-badge {

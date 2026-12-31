@@ -994,9 +994,9 @@ async function run() {
     assert(rowsAfter.length > 0, 'No packets after filtering');
   });
 
-  // Test (#1791): "Group Data" (payload_type=6) appears in the message-type
+  // Test (#1791, #1986): "Channel Data" (payload_type=6, "Group Data" before #1986) appears in the message-type
   // filter checklist and selecting it narrows the table to type-6 rows only.
-  await test('Packets type filter includes Group Data (#1791)', async () => {
+  await test('Packets type filter includes Channel Data (#1791, #1986)', async () => {
     // Selector shared across assertion + interaction; keep in one place.
     const TYPE_6_CHECKBOX_SEL = '#typeMenu input[data-type-id="6"]';
     // Wide time window so the seeded GRP_DATA fixture row is included.
@@ -1016,31 +1016,36 @@ async function run() {
     await typeTrigger.click();
     await page.waitForSelector('#typeMenu.open', { timeout: 5000 });
 
-    // Assert the Group Data checkbox exists (regression: was missing in #1791).
+    // Assert the Channel Data checkbox exists (regression: was missing in #1791).
     const grpDataCheckbox = await page.$(TYPE_6_CHECKBOX_SEL);
-    assert(grpDataCheckbox, '#1791: "Group Data" (data-type-id="6") checkbox missing from type filter menu');
+    assert(grpDataCheckbox, '#1791: "Channel Data" (data-type-id="6") checkbox missing from type filter menu');
     const grpDataLabel = await page.$eval(TYPE_6_CHECKBOX_SEL, el => (el.parentElement && el.parentElement.textContent || '').trim());
-    // Strict equality: the rendered label must be exactly "Group Data"
+    // Strict equality: the rendered label must be exactly "Channel Data"
     // (no casing/whitespace drift) to guard against silent renames.
-    assert(grpDataLabel === 'Group Data', `#1791: checkbox for type 6 should be labeled exactly "Group Data", got "${grpDataLabel}"`);
+    assert(grpDataLabel === 'Channel Data', `#1791: checkbox for type 6 should be labeled exactly "Channel Data", got "${grpDataLabel}"`);
 
-    // Select only Group Data and verify the table narrows to type-6 rows.
+    // Select only Channel Data and verify the table narrows to type-6 rows.
     await grpDataCheckbox.click();
     // Filter is applied via renderTableRows synchronously; allow a frame for DOM swap.
     await page.waitForFunction(() => {
       const rows = document.querySelectorAll('#pktBody tr:not([id^=vscroll])');
       if (rows.length === 0) return false;
-      // Every visible row should show the Group Data badge.
+      // Every visible row should show a type-6 badge. #1986: its text names
+      // what the packet holds (Picture, an app, Channel Data), so the class
+      // is what marks the type.
       return Array.from(rows).every(r => {
         const badge = r.querySelector('.col-type .badge');
-        return badge && /Group Data/i.test(badge.textContent || '');
+        return badge && badge.classList.contains('badge-grp-data');
       });
     }, { timeout: 5000 });
 
-    const badgeTexts = await page.$$eval('#pktBody tr:not([id^=vscroll]) .col-type .badge', els => els.map(e => e.textContent.trim()));
-    assert(badgeTexts.length > 0, '#1791: expected at least one Group Data row after filter');
-    const nonGrp = badgeTexts.filter(t => !/Group Data/i.test(t));
-    assert(nonGrp.length === 0, `#1791: type filter should yield only Group Data rows, found other types: ${nonGrp.join(',')}`);
+    const badges = await page.$$eval('#pktBody tr:not([id^=vscroll]) .col-type .badge', els => els.map(e => ({ cls: e.className, text: e.textContent.trim() })));
+    assert(badges.length > 0, '#1791: expected at least one Channel Data row after filter');
+    const nonGrp = badges.filter(b => !/\bbadge-grp-data\b/.test(b.cls));
+    assert(nonGrp.length === 0, `#1791: type filter should yield only type-6 rows, found other types: ${nonGrp.map(b => b.text).join(',')}`);
+    const named = await page.evaluate(() => [window.ChannelData.LABEL_PICTURE, window.ChannelData.LABEL_DATA].concat(window.ChannelData.APP_NAMES));
+    const unnamed = badges.filter(b => named.indexOf(b.text) === -1);
+    assert(unnamed.length === 0, `#1986: a type-6 row must say Picture, an app or Channel Data, got: ${unnamed.map(b => b.text).join(',')}`);
 
     // Cleanup: close the open #typeMenu, clear all localStorage keys this
     // test set, and reload so the in-memory `selectedTypes` Set is reset
