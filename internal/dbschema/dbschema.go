@@ -1772,8 +1772,9 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 // Gateway phase 2 adds the admin keys and access lists the admin
 // console reported.
 // #342 M2 adds the account's favorites.
+// #1340 adds the account's successions ("my new node replaces my old one").
 var AccountTables = []string{"accounts", "account_identities", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections", "account_passkeys",
-	"account_admin_keys", "account_access_lists", "account_favorites"}
+	"account_admin_keys", "account_access_lists", "account_favorites", "account_node_successions"}
 
 // accountsTableDDL is the accounts table as of #1129, %s its name: the
 // account's companions live in account_identities, so it has no key of its
@@ -1973,6 +1974,27 @@ var accountDDL = []string{
 		added_at INTEGER NOT NULL,
 		PRIMARY KEY (account_id, pubkey)
 	) WITHOUT ROWID`,
+	// #1340 (owner part, M1): "old_pubkey was replaced by new_pubkey", one
+	// account's own record, never shown publicly. At most one successor and
+	// one predecessor per key and account (the two unique indexes); the
+	// ingestor refuses a loop and counts accounts.maxSuccessions in the
+	// add's transaction. old_link_id and new_link_id are the verified links
+	// that proved the add: plain values, not foreign keys, as leaving a node
+	// keeps the record (owner decision 5) and ended links are pruned. The
+	// administrator removing the account's link to either node, and deleting
+	// the account, delete it (the ingestor; the cascade for an older version).
+	`CREATE TABLE IF NOT EXISTS account_node_successions (
+		succession_id TEXT PRIMARY KEY CHECK(length(succession_id) = 32),
+		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		old_pubkey TEXT NOT NULL CHECK(length(old_pubkey) = 64),
+		new_pubkey TEXT NOT NULL CHECK(length(new_pubkey) = 64),
+		old_link_id TEXT NOT NULL,
+		new_link_id TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		CHECK(old_pubkey != new_pubkey)
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_successions_old ON account_node_successions(account_id, old_pubkey)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_successions_new ON account_node_successions(account_id, new_pubkey)`,
 }
 
 // EnsureAccounts creates the account tables exactly as Apply does, also for
