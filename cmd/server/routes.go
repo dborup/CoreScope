@@ -2952,7 +2952,11 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 		// leaves the very next answer, and one that shows itself again is
 		// back under its new name (#2049 review F1). The rule is the
 		// aggregate views' (#1023 M3, as topology uses): both blacklists,
-		// HiddenNamePrefixes and the hidden-identity snapshot.
+		// HiddenNamePrefixes and the hidden-identity snapshot. The node's own
+		// observer row counts too: a key whose current observer (or
+		// inactive-node) name has a hidden prefix is hidden now, read live as
+		// the Heard By filter reads observer names, not at the snapshot's next
+		// rebuild (#2049 review round 2).
 		keys := make([]string, len(cached))
 		for i := range cached {
 			keys[i] = cached[i].PublicKey
@@ -2963,11 +2967,18 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "node visibility lookup failed")
 			return
 		}
+		// nil when no hidden-name prefix is configured.
+		hiddenNames, err := s.hiddenIdentityNames(r.Context(), keys)
+		if err != nil {
+			log.Printf("WARN bulk-health node visibility: %v", err)
+			writeError(w, 500, "node visibility lookup failed")
+			return
+		}
 		hiddenNodes := s.hiddenIdentities()
 		results := make([]BulkHealthEntry, 0, len(cached))
 		for _, entry := range cached {
 			n, ok := live[entry.PublicKey]
-			if !ok || hiddenNodes.hidesIdentity(entry.PublicKey, n.name) {
+			if !ok || hiddenNodes.hidesIdentity(entry.PublicKey, n.name) || len(hiddenNames[strings.ToLower(entry.PublicKey)]) > 0 {
 				continue
 			}
 			entry.Name, entry.Role, entry.Lat, entry.Lon = nilIfEmpty(n.name), nilIfEmpty(n.role), n.lat, n.lon

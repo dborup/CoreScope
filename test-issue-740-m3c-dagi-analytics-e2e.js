@@ -313,8 +313,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.waitForFunction(() => /[?&]window=7d(&|$)/.test(location.hash));
     const h = await page.evaluate(() => location.hash);
     assert(/[?&]tab=topology(&|$)/.test(h) && /[?&]kommune=0751(&|$)/.test(h), 'hash: ' + h);
-    await page.waitForFunction(() => performance.getEntriesByType('resource').some((e) => /\/api\/analytics\/topology\?kommune=0751&window=7d$/.test(e.name)));
-    assert(reqs.some((u) => /\/api\/analytics\/topology\?kommune=0751&window=7d$/.test(u)), reqs.join(' '));
+    await page.waitForFunction(() => performance.getEntriesByType('resource').some((e) => /\/api\/analytics\/topology\?kommune=0751&window=7d&reach=shown$/.test(e.name)));
+    assert(reqs.some((u) => /\/api\/analytics\/topology\?kommune=0751&window=7d&reach=shown$/.test(u)), reqs.join(' '));
     await ctx.close();
   });
 
