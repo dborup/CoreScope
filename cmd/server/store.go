@@ -6259,7 +6259,7 @@ func (s *PacketStore) computeDistanceRecords(inputs []distTxInput, meta pathNode
 			s.distanceTxHook()
 		}
 		// Per-tx context for hop disambiguation (#1197).
-		setContext(hopContextPubkeys(in.tx.ParsedDecoded(), in.observerID, in.hops, pm))
+		setContext(hopContextPubkeys(txSenderPubkey(in.tx), in.observerID, in.hops, pm))
 		txHops, txPath := computeDistancesForTx(in, nodeByPk, repeaterSet, resolveHop)
 		if len(txHops) > 0 {
 			hops = append(hops, txHops...)
@@ -6833,13 +6833,22 @@ func buildHopContextPubkeys(tx *StoreTx, pm *prefixMap) []string {
 	if tx == nil || pm == nil {
 		return nil
 	}
-	return hopContextPubkeys(tx.ParsedDecoded(), tx.ObserverID, txGetParsedPath(tx), pm)
+	return hopContextPubkeys(txSenderPubkey(tx), tx.ObserverID, txGetParsedPath(tx), pm)
 }
 
-// hopContextPubkeys is buildHopContextPubkeys over values: the parsed
-// decoded payload, the observer ID and the parsed path of a transmission.
+// txSenderPubkey is the pubkey in the transmission's decoded payload, or "".
+// It uses the cached ParsedDecoded() (sync.Once-gated) instead of
+// re-unmarshaling: the callers are hot (3 distance sites + analytics
+// topology, all 30k+ tx loops). See #1197 (carmack/adversarial r1).
+func txSenderPubkey(tx *StoreTx) string {
+	pk, _ := tx.ParsedDecoded()["pubKey"].(string)
+	return pk
+}
+
+// hopContextPubkeys is buildHopContextPubkeys over values: the sender's
+// pubkey, the observer ID and the parsed path of a transmission.
 // The full distance build passes the copies it took under s.mu (#2033).
-func hopContextPubkeys(dec map[string]interface{}, observerID string, path []string, pm *prefixMap) []string {
+func hopContextPubkeys(senderPK, observerID string, path []string, pm *prefixMap) []string {
 	if pm == nil {
 		return nil
 	}
@@ -6857,15 +6866,8 @@ func hopContextPubkeys(dec map[string]interface{}, observerID string, path []str
 		out = append(out, l)
 	}
 
-	// Sender / originator pubkey from decoded payload. Use the cached
-	// ParsedDecoded() (sync.Once-gated) instead of re-unmarshaling — the
-	// helper is hot (3 distance sites + analytics topology, all 30k+ tx
-	// loops). See #1197 (carmack/adversarial r1).
-	if dec != nil {
-		if pk, ok := dec["pubKey"].(string); ok {
-			add(pk)
-		}
-	}
+	// Sender / originator pubkey (txSenderPubkey), "" when there is none.
+	add(senderPK)
 
 	// Observer pubkey, where available. ObserverID is the observers.id PRIMARY
 	// KEY from the MQTT topic — it is NOT guaranteed to be a node pubkey hex
