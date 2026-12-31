@@ -1483,6 +1483,21 @@ type OneByteNode struct {
 	LastAdvert string `json:"lastAdvert"`
 }
 
+// HashSizeNode is one advert originator in the unified Hash Sizes node list.
+// HashSize is the node badge's size, where zero means unknown (#2052).
+type HashSizeNode struct {
+	Pubkey         string    `json:"pubkey"`
+	Name           string    `json:"name"`
+	Role           string    `json:"role"`
+	HashSize       int       `json:"hashSize"`
+	Evidence       string    `json:"evidence"`
+	EvidenceSource string    `json:"evidenceSource"`
+	Adverts        int       `json:"adverts"`
+	LastAdvert     string    `json:"lastAdvert"`
+	Kommune        *DagiArea `json:"kommune"`
+	Postnummer     *DagiArea `json:"postnummer"`
+}
+
 type HashSizeAnalyticsResponse struct {
 	Total          int              `json:"total"`
 	Distribution   map[string]int   `json:"distribution"`
@@ -1490,6 +1505,7 @@ type HashSizeAnalyticsResponse struct {
 	TopHops        []HashSizeHop    `json:"topHops"`
 	MultiByteNodes []MultiByteNode  `json:"multiByteNodes"`
 	OneByteNodes   []OneByteNode    `json:"oneByteNodes"`
+	Nodes          []HashSizeNode   `json:"nodes"`
 }
 
 // ─── Analytics — Subpaths ──────────────────────────────────────────────────────

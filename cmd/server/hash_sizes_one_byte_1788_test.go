@@ -426,6 +426,19 @@ func BenchmarkComputeAnalyticsHashSizes1788(b *testing.B) {
 	}
 }
 
+// BenchmarkGetAnalyticsHashSizes2052 measures a cold full request at fleet
+// scale, including capability inference and response construction.
+func BenchmarkGetAnalyticsHashSizes2052(b *testing.B) {
+	s := hashSizes1788WorldN(b, 2500)
+	s.rfCacheTTL = 0
+	s.GetNodeHashSizeInfo()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = s.GetAnalyticsHashSizes("", "", TimeWindow{})
+	}
+}
+
 // BenchmarkNodeHashSizeInfoCold1788 is the badge's per-node pass on the same
 // store: what a Hash Sizes request pays on top when the 15 s badge cache has
 // expired and no capability pass refreshed it.
@@ -439,8 +452,12 @@ func BenchmarkNodeHashSizeInfoCold1788(b *testing.B) {
 }
 
 func hashSizes1788World(b *testing.B) *PacketStore {
+	return hashSizes1788WorldN(b, 2000)
+}
+
+func hashSizes1788WorldN(b *testing.B, nodes int) *PacketStore {
 	b.Helper()
-	const nodes, adverts, others = 2000, 60000, 40000
+	const adverts, others = 60000, 40000
 	db := setupTestDB(b)
 	b.Cleanup(func() { db.Close() })
 	now := time.Now().UTC().Truncate(time.Second)

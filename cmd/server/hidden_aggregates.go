@@ -176,7 +176,7 @@ func hidesHashSizeNode(p *hiddenPredicate, m *jsonObject) bool {
 }
 
 // visibleHashSizes returns the hash-size analytics with hidden nodes left
-// out of multiByteNodes, oneByteNodes and multiByteCapability and unnamed in topHops (a top hop keeps its raw
+// out of nodes, multiByteNodes, oneByteNodes and multiByteCapability and unnamed in topHops (a top hop keeps its raw
 // prefix and counts, like a hop that matches no node); data itself when
 // nothing is hidden.
 func visibleHashSizes(p *hiddenPredicate, data jsonObject) jsonObject {
@@ -212,6 +212,11 @@ func visibleHashSizes(p *hiddenPredicate, data jsonObject) jsonObject {
 			out = withField(out, "oneByteNodes", kept)
 		}
 	}
+	if nodes, ok := data["nodes"].([]HashSizeNode); ok {
+		if kept := visibleOf(p, nodes, hidesHashSizeRow); len(kept) != len(nodes) {
+			out = withField(out, "nodes", kept)
+		}
+	}
 	// The capability list is also the ingestor's handoff snapshot, so it
 	// is filtered here, never where it is computed.
 	if caps, ok := data["multiByteCapability"].([]MultiByteCapEntry); ok {
@@ -220,6 +225,10 @@ func visibleHashSizes(p *hiddenPredicate, data jsonObject) jsonObject {
 		}
 	}
 	return out
+}
+
+func hidesHashSizeRow(p *hiddenPredicate, n *HashSizeNode) bool {
+	return p.hidesIdentity(n.Pubkey, n.Name)
 }
 
 func hidesOneByteNode(p *hiddenPredicate, n *OneByteNode) bool {
