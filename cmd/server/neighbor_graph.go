@@ -153,6 +153,10 @@ type NeighborGraph struct {
 	// Accessed via sync/atomic. See issue #1228.
 	RejectedEdgesGeoFar uint64
 
+	// tier1EdgeReads counts the edges resolveWithContext's tier 1 has read
+	// in this graph: the work a call does, which tests bound (#2016).
+	tier1EdgeReads atomic.Int64
+
 	// maxEdgeKm is the geo-sanity threshold copied from config at build
 	// time. 0 means "no limit" / filter disabled.
 	maxEdgeKm float64
@@ -198,6 +202,29 @@ func (g *NeighborGraph) Neighbors(pubkey string) []*NeighborEdge {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return g.byNode[strings.ToLower(pubkey)]
+}
+
+// eachEdgeBetween calls visit(j, e) for the unambiguous edge e between each
+// node of from and each to[j] that skip(j) does not leave out: from in
+// order, and to in order for each, under one read lock. One map lookup per
+// pair, so the cost does not depend on the nodes' degrees (#2016); counted
+// in tier1EdgeReads. Pubkeys are compared as given (callers lowercase).
+func (g *NeighborGraph) eachEdgeBetween(from, to []string, skip func(int) bool, visit func(int, *NeighborEdge)) {
+	var reads int64
+	g.mu.RLock()
+	for _, a := range from {
+		for j, b := range to {
+			if skip(j) {
+				continue
+			}
+			reads++
+			if e := g.edges[makeEdgeKey(a, b)]; e != nil && !e.Ambiguous {
+				visit(j, e)
+			}
+		}
+	}
+	g.mu.RUnlock()
+	g.tier1EdgeReads.Add(reads)
 }
 
 // AllEdges returns all edges in the graph.

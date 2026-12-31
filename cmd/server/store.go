@@ -345,6 +345,12 @@ type PacketStore struct {
 	routeMaskParked         map[int]uint8
 	routeMaskLoadSettled    atomic.Bool // Load() or RunStartupLoad returned: start-up loading is over
 	routeMaskChangeRowsRead atomic.Int64
+	// routeMaskParkedLen is len(routeMaskParked), stored under s.mu after
+	// each change and read without it (#2016). routeMaskMergeLocks counts
+	// RefreshRouteMaskChanges passes that took s.mu for writing; tests
+	// bound it.
+	routeMaskParkedLen  atomic.Int64
+	routeMaskMergeLocks atomic.Int64
 	// #380: the ingestor's decode-backfill revision this server has seen.
 	// decodeBackfillState is 0 before the first poll (which only records the
 	// baseline), 1 while polling, -1 when the state table does not exist.
@@ -8779,11 +8785,8 @@ func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, gra
 		//   2. Lowercases candidate pubkeys at most once per call and
 		//      uses raw == comparisons against NeighborEdge.NodeA/NodeB
 		//      (which makeEdgeKey already lowercases).
-		//   3. Loops outer-ctx / inner-edge / matched-cand-lookup. The
-		//      previous shape was outer-cand / inner-ctx / inner-edge,
-		//      which called graph.Neighbors(ctxPK) — taking the graph
-		//      RLock each time — once per (cand, ctx) pair instead of
-		//      once per ctx.
+		//   3. Takes the graph RLock once per call (#2016: one edge
+		//      lookup per (ctx, cand) pair, see below).
 		lowerCtx := contextPubkeys
 		needLower := false
 		for _, p := range contextPubkeys {
@@ -8814,30 +8817,28 @@ func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, gra
 				candPKs[i] = strings.ToLower(c.PublicKey)
 			}
 		}
+		// A pubkey listed twice among the candidates is scored at its
+		// last index only.
 		candByPK := make(map[string]int, len(candidates))
 		for i, pk := range candPKs {
 			candByPK[pk] = i
 		}
-		for _, ctxPK := range lowerCtx {
-			for _, e := range graph.Neighbors(ctxPK) {
-				if e.Ambiguous {
-					continue
-				}
-				otherPK := e.NodeA
-				if otherPK == ctxPK {
-					otherPK = e.NodeB
-				}
-				ci, ok := candByPK[otherPK]
-				if !ok {
-					continue
-				}
+		// #2016: look up the one edge per (context node, candidate) pair
+		// instead of reading every edge of every context node: the cost is
+		// context nodes × candidates, whatever the context nodes' degrees.
+		// Every unambiguous edge is stored under makeEdgeKey of its two
+		// ends, the key both ends' Neighbors lists hold it for, so each
+		// candidate sees the same edges in the same context order as
+		// before (same scores, same counts on a tie).
+		graph.eachEdgeBetween(lowerCtx, candPKs,
+			func(ci int) bool { return candByPK[candPKs[ci]] != ci },
+			func(ci int, e *NeighborEdge) {
 				s := e.Score(now) * e.Confidence()
 				if s > bestScores[ci] {
 					bestScores[ci] = s
 					bestCounts[ci] = e.Count
 				}
-			}
-		}
+			})
 		var scores []scored
 		for i, s := range bestScores {
 			if s > 0 {
