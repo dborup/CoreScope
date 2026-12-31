@@ -97,6 +97,55 @@ func TestReview2049_RuntimeBlacklistLeavesNextAnswer(t *testing.T) {
 	}
 }
 
+// Round 2 (F2): a node whose own observer row (same key) renames itself to
+// a hidden marker leaves the very next answer, read live like the Heard By
+// filter reads observer names, not after the hidden-identity snapshot's
+// next rebuild.
+func TestReview2049_ObserverRenameToHiddenLeavesNextAnswer(t *testing.T) {
+	s, _ := heardByBenchStore(t, 20, 400, 6)
+	get := rv2049Router(t, s, &Config{Port: 3000, HiddenNamePrefixes: []string{"!"}})
+	pk := get("?limit=10")[0]["public_key"].(string)
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.db.conn.Exec("INSERT INTO observers (id, name, last_seen, first_seen) VALUES (?, 'Fine', ?, ?)", pk, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := rv2049Find(get("?limit=10"), pk); !has {
+		t.Fatal("fixture: the node is not in the answer while its observer name is plain")
+	}
+	if _, err := s.db.conn.Exec("UPDATE observers SET name='!private' WHERE id=?", pk); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := rv2049Find(get("?limit=10"), pk); has {
+		t.Error("node whose observer renamed itself to a hidden marker is still in the next answer")
+	}
+}
+
+// Round 2 (F4): a node that left the nodes table leaves the next answer,
+// though its row is still in the cached walk.
+func TestReview2049_NodeGoneFromNodesLeavesNextAnswer(t *testing.T) {
+	s, _ := heardByBenchStore(t, 20, 400, 6)
+	get := rv2049Router(t, s, &Config{Port: 3000})
+	pk := get("?limit=10")[0]["public_key"].(string)
+	if _, err := s.db.conn.Exec("DELETE FROM nodes WHERE public_key=?", pk); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := rv2049Find(get("?limit=10"), pk); has {
+		t.Error("node gone from nodes is still in the next answer")
+	}
+}
+
+// Round 2 (F4): the rule is the aggregate views' (hiddenIdentities), not
+// master's node blacklist and name prefix alone: an observer-blacklisted
+// key leaves the cached answer too.
+func TestReview2049_ObserverBlacklistLeavesNextAnswer(t *testing.T) {
+	s, _ := heardByBenchStore(t, 20, 400, 6)
+	pk := rv2049Router(t, s, &Config{Port: 3000})("?limit=10")[0]["public_key"].(string)
+	get := rv2049Router(t, s, &Config{Port: 3000, ObserverBlacklist: []string{pk}}) // same store and cache
+	if has, _ := rv2049Find(get("?limit=10"), pk); has {
+		t.Error("observer-blacklisted key still in the next answer")
+	}
+}
+
 // fakeClock is a settable clock for the cache.
 type rv2049Clock struct {
 	mu sync.Mutex

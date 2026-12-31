@@ -751,12 +751,13 @@ unfiltered query and shares its answer.
   usable answer waits, and concurrent requests of one query share its walk.
 - **Who is shown is decided on every request, after the cache:** each row's
   node is looked up in `nodes` again (one query per 499 rows), so a node
-  that renamed itself to a hidden name prefix, was blacklisted, or left
-  `nodes` is gone from the very next answer, and a node that shows itself
-  again is back under its current name; `name`, `role`, `lat` and `lon` are
-  the current ones. The rule is the one the other aggregate answers use
-  (both blacklists, `hiddenNamePrefixes`, hidden identities). Hidden
-  observers leave the Heard By lists on every request too.
+  that renamed itself to a hidden name prefix (or whose own observer row
+  did), was blacklisted, or left `nodes` is gone from the very next answer,
+  and a node that shows itself again is back under its current name; `name`,
+  `role`, `lat` and `lon` are the current ones. The rule is the one the
+  other aggregate answers use (both blacklists, `hiddenNamePrefixes`, hidden
+  identities). Hidden observers leave the Heard By lists on every request
+  too.
 - **Bounds:** at most 32 queries and at most 16 MiB in all are kept, as
   estimated per row: 320 B for the node, plus 128 B per observer in its
   direct Heard By list and 48 B per observer in its relay list. So a row is
