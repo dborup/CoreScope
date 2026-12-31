@@ -33,6 +33,16 @@
 -- One observation each, at fixture observer rowid 1, whose resolved path
 -- holds that many made-up repeater keys (e2e19770…, 64 hex digits each).
 
+-- Channel messages that other suites' seeds add to the shared fixture leave
+-- this suite's copy: the pictures of seed-1986-channel-pictures.sql are
+-- readable, without scope, and moved the median of "no scope" from 19 to 18.
+-- What stays: the fixture's own packets (ids 1 to 500) and the airtime seeds.
+DELETE FROM observations WHERE transmission_id IN (
+  SELECT id FROM transmissions WHERE payload_type = 5 AND id NOT BETWEEN 1 AND 500
+    AND hash NOT LIKE 'e2e1966%' AND hash NOT LIKE 'e2e1977%');
+DELETE FROM transmissions WHERE payload_type = 5 AND id NOT BETWEEN 1 AND 500
+  AND hash NOT LIKE 'e2e1966%' AND hash NOT LIKE 'e2e1977%';
+
 CREATE TEMP TABLE e2e1977_keys AS
 WITH RECURSIVE k(i, s) AS (
   SELECT 1, '"e2e19770' || printf('%056x', 1) || '"'
