@@ -177,7 +177,7 @@ func TestComputeDistancesForTx_CompanionNeverInResolvedChain(t *testing.T) {
 		return pm.resolve(hop)
 	}
 
-	hops, pathRec := computeDistancesForTx(tx, nodeByPk, repeaterSet, resolveHop)
+	hops, pathRec := computeDistancesForTx(distInputOf(tx), nodeByPk, repeaterSet, resolveHop)
 
 	// Verify BadCompanion's pubkey never appears in hops
 	badPK := "7a1234abcdef"
