@@ -2417,7 +2417,7 @@ func pathFirstHop(pathJSON string) string {
 //     clear()s it on entry.
 //   - Safe to call once per observation: every index it feeds is
 //     idempotent per (transmission, pubkey) — byNode via nodeTxIDs,
-//     the resolved index via its forward-list check, byPathHop via
+//     the resolved index via the tx's own reverse record, byPathHop via
 //     pathHopResolved (#158).
 func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen map[string]bool) {
 	if len(pks) == 0 {

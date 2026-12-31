@@ -140,7 +140,8 @@ func TestResolvedIndex2002_EvictReadsEachListOnce(t *testing.T) {
 	}
 }
 
-// A hash merge's duplicates leave the index as a batch too.
+// The batch removal the hash merge uses reads each list once. That
+// finishHashMerge calls it with the whole batch is not tested here.
 func TestResolvedIndex2002_RemoveBatchReadsEachListOnce(t *testing.T) {
 	const hot = "aa0000"
 	s := growth2002Store(t, growth2002N, hot)
