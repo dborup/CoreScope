@@ -122,6 +122,10 @@ func TestSuccession1340_OneRefusalForEveryUnprovenKey(t *testing.T) {
 	// node 4 is known, not linked
 	r.linked(a, 5)
 	r.acc.blacklisted = func(pk string) bool { return pk == r.nodes[5].pk }
+	// Review F3 (PR#2008): a key put on the observer blacklist after the
+	// server's check is refused here too, in the same transaction.
+	r.linked(a, 6)
+	r.acc.observerBlacklisted = func(pk string) bool { return pk == r.nodes[6].pk }
 	unknown := strings.Repeat("9e", 32)
 	cases := map[string]account.Command{
 		"another account's node as old": {OldPubKey: r.nodes[2].pk, PubKey: r.nodes[1].pk},
@@ -132,6 +136,8 @@ func TestSuccession1340_OneRefusalForEveryUnprovenKey(t *testing.T) {
 		"an unknown key":                {OldPubKey: unknown, PubKey: r.nodes[1].pk},
 		"a blacklisted old node":        {OldPubKey: r.nodes[5].pk, PubKey: r.nodes[1].pk},
 		"a blacklisted new node":        {OldPubKey: r.nodes[0].pk, PubKey: r.nodes[5].pk},
+		"an observer-blacklisted old":   {OldPubKey: r.nodes[6].pk, PubKey: r.nodes[1].pk},
+		"an observer-blacklisted new":   {OldPubKey: r.nodes[0].pk, PubKey: r.nodes[6].pk},
 	}
 	for name, c := range cases {
 		c.Op, c.AccountID = account.OpSuccessionAdd, a
@@ -339,4 +345,61 @@ func TestSuccession1340_OlderDatabase(t *testing.T) {
 		t.Fatalf("links after reopening: %d", n)
 	}
 	sucDone(t, "add on the migrated file", r.succession(a, 0, 1))
+}
+
+// Review F4 (PR#2008): repeating an add is a retry only while both links
+// still prove it. After the account left either node, the same add is
+// refused, not read as done, and the record stays as it was.
+func TestSuccession1340_RetryAfterLeavingRefused(t *testing.T) {
+	for _, side := range []int{0, 1} {
+		r := newSucRig(t, nil)
+		a := r.acct(1)
+		r.linked(a, 0)
+		r.linked(a, 1)
+		sucDone(t, "add", r.succession(a, 0, 1))
+		sucDone(t, "leave", r.cmd(account.Command{Op: account.OpLeave, AccountID: a, PubKey: r.nodes[side].pk}))
+		sucRefused(t, "the same add after leaving", r.succession(a, 0, 1), errSuccessionRefused)
+		if got := r.successions(a); len(got) != 1 || got[r.nodes[0].pk] != r.nodes[1].pk {
+			t.Fatalf("side %d: records %v", side, got)
+		}
+	}
+}
+
+// Review F4 (PR#2008): deleteAccounts removes the records itself, not only
+// through the cascade: with foreign keys off (a connection that did not
+// turn them on) they still go, and another account's stay.
+func TestSuccession1340_DeleteIsExplicit(t *testing.T) {
+	r := newSucRig(t, nil)
+	a, b := r.acct(1), r.acct(2)
+	for _, acc := range []string{a, b} {
+		r.linked(acc, 0)
+		r.linked(acc, 1)
+		sucDone(t, "add", r.succession(acc, 0, 1))
+	}
+	ctx := context.Background()
+	conn, err := r.store.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteAccounts(ctx, tx, r.clock.UnixMilli(), `account_id = ?`, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var mine, theirs int
+	conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_node_successions WHERE account_id = ?`, a).Scan(&mine)
+	conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_node_successions WHERE account_id = ?`, b).Scan(&theirs)
+	if mine != 0 || theirs != 1 {
+		t.Fatalf("without the cascade: %d of the deleted account's records left, %d of the other's", mine, theirs)
+	}
 }

@@ -36,7 +36,10 @@ const (
 
 // VerifiedLinkSQL selects account ?1's active verified link to node ?2:
 // the proof both keys of a succession need. The server's pre-check and the
-// ingestor's transaction share it so they never disagree.
+// ingestor's transaction share it, and both also refuse a key on the node
+// or the observer blacklist. They can still disagree when a link ends or a
+// key is blacklisted between the check and the apply (the queue is applied
+// every 2 s); then the ingestor's transaction refuses the add.
 const VerifiedLinkSQL = `SELECT link_id FROM account_node_links
 	WHERE account_id = ?1 AND pubkey = ?2 AND status = 'active' AND tier = 'verified'`
 

@@ -370,3 +370,96 @@ func TestSuccession1340_AnonymousAnswersUnchanged(t *testing.T) {
 		t.Errorf("the owner's view of the hidden old node: %d %q / %d %q", a.Code, a.Body, b.Code, b.Body)
 	}
 }
+
+// Review F4 (PR#2008): a node hidden only by the name its observer carries
+// counts as hidden as well. While the account holds a verified link to it,
+// it is named and marked hidden. After the account left it, the side is
+// empty, with no key and no name.
+func TestSuccession1340_HiddenByObserverName(t *testing.T) {
+	e, tok := linksEnv(t, nil)
+	verifiedOld, leftOld, newA, newB := sucKey(1), sucKey(2), sucKey(3), sucKey(4)
+	for _, n := range []struct{ pk, name string }{{verifiedOld, "Plain-Verified"}, {leftOld, "Plain-Left"}, {newA, "New-A"}, {newB, "New-B"}} {
+		e.addNode(n.pk, n.name, "repeater", true)
+	}
+	for _, pk := range []string{verifiedOld, leftOld} {
+		if _, err := e.srv.db.conn.Exec(`INSERT INTO observers (id, name) VALUES (?, '🚫 Observer')`, strings.ToUpper(pk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, pk := range []string{verifiedOld, newA, newB} {
+		e.linkFixture(lnkID(i+1), accAID, pk, account.TierVerified, e.now)
+	}
+	if _, err := e.srv.db.conn.Exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, ended_at, ended_by)
+		VALUES (?, ?, ?, 'verified', 'manual', 'left', 'ab', 1, 2, 'owner')`, lnkID(30), accAID, leftOld); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.cfg.SetHiddenNamePrefixes([]string{"🚫"})
+	e.successionFixture(sucRowID(1), accAID, verifiedOld, newA)
+	e.successionFixture(sucRowID(2), accAID, leftOld, newB)
+	resp, raw := readAccount1340(t, e, tok)
+	byID := map[string]AccountSuccession{}
+	for _, s := range resp.Successions {
+		byID[s.ID] = s
+	}
+	if o := byID[sucRowID(1)].Old; o.PubKey != verifiedOld || o.Name != "Plain-Verified" || !o.Hidden {
+		t.Errorf("verified, hidden by its observer's name: %+v", o)
+	}
+	if o := byID[sucRowID(2)].Old; o != (AccountSuccessionNode{}) {
+		t.Errorf("left, hidden by its observer's name: %+v, want an empty side", o)
+	}
+	for _, leak := range []string{leftOld, "Plain-Left"} {
+		if strings.Contains(raw, leak) {
+			t.Errorf("the account answer carries %q", leak)
+		}
+	}
+}
+
+// Review F5 (PR#2008): a hidden node that the account left and that no
+// table holds any more has lost its hidden name. The account's own My nodes
+// list may still hold that name (name_hint). When it is hidden, the side is
+// "an earlier node", with no key. When the account's data holds no hidden
+// name, it cannot be known, and the key is still shown as no longer stored.
+func TestSuccession1340_GoneHiddenByOwnNameHint(t *testing.T) {
+	e, tok := linksEnv(t, nil)
+	hintHidden, hintPlain, noHint, newA, newB, newC := sucKey(1), sucKey(2), sucKey(3), sucKey(4), sucKey(5), sucKey(6)
+	for i, pk := range []string{newA, newB, newC} {
+		e.addNode(pk, "New-"+string(rune('A'+i)), "repeater", true)
+		e.linkFixture(lnkID(i+1), accAID, pk, account.TierVerified, e.now)
+	}
+	for i, pk := range []string{hintHidden, hintPlain, noHint} {
+		if _, err := e.srv.db.conn.Exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, ended_at, ended_by)
+			VALUES (?, ?, ?, 'verified', 'manual', 'left', 'ab', 1, 2, 'owner')`, lnkID(30+i), accAID, pk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for pk, hint := range map[string]string{hintHidden: "🚫 Mast-Old", hintPlain: "Mast-Plain"} {
+		if _, err := e.srv.db.conn.Exec(`INSERT INTO account_my_nodes (account_id, pubkey, name_hint, added_at) VALUES (?, ?, ?, 1)`, accAID, pk, hint); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Another account's hidden hint for the same key says nothing about this account's.
+	e.signedInAs(linkSecondCompanion, accOtherAID, "e000000000000009")
+	if _, err := e.srv.db.conn.Exec(`INSERT INTO account_my_nodes (account_id, pubkey, name_hint, added_at) VALUES (?, ?, '🚫 Theirs', 1)`, accOtherAID, noHint); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.cfg.SetHiddenNamePrefixes([]string{"🚫"})
+	e.successionFixture(sucRowID(1), accAID, hintHidden, newA)
+	e.successionFixture(sucRowID(2), accAID, hintPlain, newB)
+	e.successionFixture(sucRowID(3), accAID, noHint, newC)
+	resp, raw := readAccount1340(t, e, tok)
+	byID := map[string]AccountSuccession{}
+	for _, s := range resp.Successions {
+		byID[s.ID] = s
+	}
+	if o := byID[sucRowID(1)].Old; o != (AccountSuccessionNode{}) {
+		t.Errorf("gone, left, the account's own hint hidden: %+v, want an empty side", o)
+	}
+	if strings.Contains(raw, hintHidden) {
+		t.Errorf("the account answer carries the hidden key")
+	}
+	for i, pk := range map[int]string{2: hintPlain, 3: noHint} {
+		if o := byID[sucRowID(i)].Old; o.PubKey != pk || !o.Gone || o.Hidden || o.Name != "" {
+			t.Errorf("record %d, gone without a hidden hint of the account's own: %+v", i, o)
+		}
+	}
+}

@@ -178,6 +178,7 @@ func main() {
 	}
 	accounts := newAccountRunner(store, cfg.Accounts)
 	accounts.blacklisted = cfg.IsNodeBlacklisted
+	accounts.observerBlacklisted = cfg.IsObserverBlacklisted
 	accounts.limits.AdminKeysMax = cfg.Gateway.Limits().AdminKeysMax
 	if cfg.Accounts.Requested() {
 		oc := newOwnerSnapshotConfig(cfg)

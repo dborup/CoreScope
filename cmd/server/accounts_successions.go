@@ -150,7 +150,8 @@ type successionNodeInfo struct {
 // old key. Bounded reads: the records (at most HardMaxSuccessions, by
 // idx_successions_old), the verified links (ownedNodes, at most
 // maxLinkedNodes), then one bulk name read and one hidden-name lookup for
-// the keys of both.
+// the keys of both, and for keys no longer stored the account's own My
+// nodes names (goneNameHints).
 func (s *Server) readSuccessions(ctx context.Context, aid string, resp *AccountResponse) error {
 	a := s.accountsSvc()
 	resp.Successions, resp.SuccessionCandidates = []AccountSuccession{}, []AccountSuccessionNode{}
@@ -212,13 +213,17 @@ func (s *Server) readSuccessions(ctx context.Context, aid string, resp *AccountR
 	if err != nil {
 		return err
 	}
+	hints, err := s.goneNameHints(ctx, aid, keys, info)
+	if err != nil {
+		return err
+	}
 	// side is pk as its own account may see it; ok is false for a side
 	// that may not be named.
 	side := func(pk string) (AccountSuccessionNode, bool) {
 		pk = strings.ToLower(pk)
 		in := info[pk]
 		nameHidden := false
-		for _, nm := range append(hidden[pk], in.name) {
+		for _, nm := range append(hidden[pk], in.name, hints[pk]) {
 			nameHidden = nameHidden || s.cfg.IsNameHidden(nm)
 		}
 		if !account.SuccessionShown(s.successionBlacklisted(pk), nameHidden, verified[pk]) {
@@ -244,6 +249,50 @@ func (s *Server) readSuccessions(ctx context.Context, aid string, resp *AccountR
 		return ci.PubKey < cj.PubKey
 	})
 	return nil
+}
+
+// goneNameHints reads, for the keys neither nodes nor inactive_nodes holds
+// any more, the name account aid's own My nodes list keeps for them
+// (name_hint). Such a key has lost the name it hid itself with; when the
+// account's own entry still shows a hidden name, the key counts as hidden
+// (review F5 of PR#2008). Another account's entries are never read. No
+// query when no key is gone or no hidden-name prefix is set; otherwise one
+// read of at most maxMyNodes rows, by the primary key (account_id, pubkey).
+func (s *Server) goneNameHints(ctx context.Context, aid string, keys []string, info map[string]successionNodeInfo) (map[string]string, error) {
+	if len(s.cfg.EnforcedHiddenNamePrefixes()) == 0 {
+		return nil, nil
+	}
+	var gone []string
+	for _, pk := range keys {
+		if !info[pk].stored {
+			gone = append(gone, pk)
+		}
+	}
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	arg, err := json.Marshal(gone)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.accountsSvc().db.QueryContext(ctx, `SELECT pubkey, COALESCE(name_hint, '') FROM account_my_nodes
+		WHERE account_id = ? AND pubkey IN (SELECT value FROM json_each(?))`, aid, string(arg))
+	if isMissingAccountTable(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string, len(gone))
+	for rows.Next() {
+		var pk, hint string
+		if err := rows.Scan(&pk, &hint); err != nil {
+			return nil, err
+		}
+		out[pk] = hint
+	}
+	return out, rows.Err()
 }
 
 // successionNodeInfo reads the name, role and last advert of keys from

@@ -90,6 +90,9 @@ type accountRunner struct {
 	// blacklisted reports a key in nodeBlacklist (nil: none). An add of a
 	// blacklisted companion is refused when it is proven (#1129).
 	blacklisted func(pubkey string) bool
+	// observerBlacklisted reports a key in observerBlacklist (nil: none).
+	// A succession naming one is refused, as the server refuses it (#1340).
+	observerBlacklisted func(pubkey string) bool
 
 	mu sync.Mutex
 	// pending maps a companion key to its pending sign-ins: at most
@@ -112,6 +115,13 @@ type accountRunner struct {
 // isBlacklisted reports whether pubkey is in nodeBlacklist.
 func (r *accountRunner) isBlacklisted(pubkey string) bool {
 	return r.blacklisted != nil && r.blacklisted(pubkey)
+}
+
+// isSuccessionBlacklisted reports whether pubkey is in nodeBlacklist or
+// observerBlacklist: the server's pre-check reads the same two lists
+// (#1340 owner decision 2).
+func (r *accountRunner) isSuccessionBlacklisted(pubkey string) bool {
+	return r.isBlacklisted(pubkey) || (r.observerBlacklisted != nil && r.observerBlacklisted(pubkey))
 }
 
 func newAccountRunner(store *Store, cfg *account.Config) *accountRunner {
@@ -634,7 +644,7 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 			return fail(err)
 		}
 	case cmd.Op == account.OpSuccessionAdd || cmd.Op == account.OpSuccessionRemove:
-		if err := r.store.applySuccessionWrite(ctx, cmd, r.limits, nowMs, r.isBlacklisted); err != nil {
+		if err := r.store.applySuccessionWrite(ctx, cmd, r.limits, nowMs, r.isSuccessionBlacklisted); err != nil {
 			return fail(err)
 		}
 	case account.IsAdminOp(cmd.Op):

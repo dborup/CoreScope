@@ -6,7 +6,9 @@ package main
 //
 // An add runs in one transaction with checkGen: the account's active
 // verified link to both keys (owner decision 1; a self-reported link never
-// counts), neither key on nodeBlacklist (decision 2), at most one successor
+// counts), neither key on nodeBlacklist or observerBlacklist (decision 2;
+// the same lists the server checks before it queues the add, read again
+// here, so a key blacklisted in between is refused), at most one successor
 // and one predecessor per key, no loop, and at most accounts.maxSuccessions
 // records. Every refusal that could tell whether a node exists, is another
 // account's or is blacklisted is the one errSuccessionRefused. A remove
@@ -27,7 +29,8 @@ import (
 
 // User-facing outcomes of the succession ops.
 var (
-	errSuccessionRefused = errors.New("this could not be saved: both nodes must be linked to your account as verified")
+	// The page puts "This could not be saved: " in front of every reason.
+	errSuccessionRefused = errors.New("both nodes must be linked to your account as verified")
 	errSuccessionTaken   = errors.New("one of these nodes already has a replacement recorded: remove that one first")
 	errSuccessionLoop    = errors.New("this would make a loop: the old node already replaces the new one")
 	errSuccessionCap     = errors.New("you have reached the limit of replacements")
@@ -47,7 +50,8 @@ func (c cappedSuccessions) Error() string {
 func (c cappedSuccessions) Is(target error) bool { return target == errSuccessionCap }
 
 // applySuccessionWrite applies one succession op in its own transaction,
-// after checkGen. blacklisted is nodeBlacklist (nil: none).
+// after checkGen. blacklisted is nodeBlacklist and observerBlacklist
+// together (nil: none).
 func (s *Store) applySuccessionWrite(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64, blacklisted func(string) bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

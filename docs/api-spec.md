@@ -5737,10 +5737,11 @@ nothing is shown publicly and no numbers are merged.
 { "requestId": string }   // poll GET /api/account/requests/:requestId
 ```
 
-The ingestor checks the links again and refuses (as an `error` status) a
-key that already has a replacement recorded, a loop, and anything past
-`accounts.maxSuccessions` (50). Counted against the account write windows
-(`429`).
+The ingestor checks the links and both blacklists again, in the add's
+transaction, and refuses (as an `error` status) a link that no longer holds,
+a key blacklisted since, a key that already has a replacement recorded, a
+loop, and anything past `accounts.maxSuccessions` (50). Counted against the
+account write windows (`429`).
 
 ### DELETE /api/account/successions/:id
 
@@ -5761,7 +5762,9 @@ Remove one of the account's own records (`404` for any other id). Answers
 //           account holds a verified link to it
 //   gone:   no longer stored
 //   {} (no key, no name): a side that may not be named (blacklisted, or
-//           hidden and no longer linked)
+//           hidden and no longer linked; a key no longer stored counts as
+//           hidden when the account's own My nodes entry for it has a
+//           hidden name)
 ```
 
 ### GET /api/account/nodes/:pubkey/admin-keys
