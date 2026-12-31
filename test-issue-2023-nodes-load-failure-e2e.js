@@ -10,6 +10,10 @@
  *   B. "Try again" (a real click, a real tap) while the server still fails: the
  *      line stays and the button has the focus again.
  *   C. "Try again" once the server answers: the list is drawn, the line is gone.
+ *   D. Two fast taps on "Try again" send one request, and the button is disabled
+ *      (same words) while it waits.
+ *   E. A live ADVERT after the server is back reloads the list: the failure line
+ *      goes and the list is drawn, with no tap on Try again.
  *
  * Runs at 1280x800 and at 375x560 with touch.
  * Run: BASE_URL=http://localhost:13581 node test-issue-2023-nodes-load-failure-e2e.js
@@ -40,9 +44,10 @@ async function scenario(browser, vp) {
     sessionStorage.setItem('t2023-seeded', '1');
     localStorage.clear();
   });
-  let failing = true, asked = 0;
-  await page.route((u) => new URL(u).pathname === '/api/nodes', (route) => {
+  let failing = true, asked = 0, gate = null;
+  await page.route((u) => new URL(u).pathname === '/api/nodes', async (route) => {
     asked++;
+    if (gate) await gate; // a request the test holds, so the busy state can be looked at
     if (failing) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"held-fail"}' });
     return route.continue();
   });
@@ -83,6 +88,24 @@ async function scenario(browser, vp) {
     if (!touch) assert(s.focusOnRetry, 'focus is not on Try again: ' + JSON.stringify(s));
   });
 
+  await step(`${vp.name} D: two fast taps on Try again send one request; the button waits disabled`, async () => {
+    let release; gate = new Promise((r) => { release = r; });
+    const before = asked;
+    const box = await page.locator('#nodesLeft button', { hasText: /try again/i }).first().boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    for (let i = 0; i < 2; i++) { // real input, no wait for the button to be enabled between the two
+      if (touch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+    }
+    const s = await page.evaluate(() => {
+      const b = [...document.querySelectorAll('#nodesLeft button')].find((e) => /try again/i.test(e.textContent));
+      return b ? { disabled: b.disabled, text: b.textContent.trim() } : null;
+    });
+    release(); gate = null; // always, so a failed check below cannot leave requests held
+    assert(s && s.disabled && s.text === 'Try again', 'button while waiting: ' + JSON.stringify(s));
+    await page.waitForFunction(() => { const b = [...document.querySelectorAll('#nodesLeft button')].find((e) => /try again/i.test(e.textContent)); return b && !b.disabled; });
+    assert(asked - before === 1, `${asked - before} requests for two taps`);
+  });
+
   await step(`${vp.name} C: Try again once the server answers draws the list and removes the line`, async () => {
     failing = false;
     await press();
@@ -90,6 +113,43 @@ async function scenario(browser, vp) {
     const s = await state();
     assert(!s.alert && !s.retry, 'line still there: ' + JSON.stringify(s));
     assert(s.rows > 0, 'no rows');
+  });
+  await ctx.close();
+}
+
+async function scenarioAdvert(browser, vp) {
+  const touch = !!vp.hasTouch;
+  console.log(`\n── ${vp.name}: a live advert after a failed first load`);
+  const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: touch, isMobile: touch });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  const sockets = [];
+  await ctx.routeWebSocket(/.*/, (ws) => { sockets.push(ws); });
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('t2023-seeded')) return;
+    sessionStorage.setItem('t2023-seeded', '1');
+    localStorage.clear();
+  });
+  let failing = true, asked = 0;
+  await page.route((u) => new URL(u).pathname === '/api/nodes', (route) => {
+    asked++;
+    if (failing) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"held-fail"}' });
+    return route.continue();
+  });
+  await page.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
+  await step(`${vp.name} E: an ADVERT after the server is back draws the list and removes the failure line`, async () => {
+    await page.waitForFunction(() => document.querySelector('#nodesLeft [role=alert]'));
+    assert(sockets.length > 0, 'no app socket');
+    failing = false;
+    const before = asked;
+    sockets[sockets.length - 1].send(JSON.stringify({ type: 'packet', data: { packet: { payload_type: 4, hash: 'advert-2023' } } }));
+    await page.waitForFunction(() => document.querySelectorAll('#nodesBody tr[data-key]').length > 0);
+    const s = await page.evaluate(() => ({
+      alert: !!document.querySelector('#nodesLeft [role=alert]'),
+      retry: [...document.querySelectorAll('#nodesLeft button')].some((b) => /try again/i.test(b.textContent)),
+    }));
+    assert(asked > before, 'the advert loaded nothing');
+    assert(!s.alert && !s.retry, 'failure line still shown: ' + JSON.stringify(s));
   });
   await ctx.close();
 }
@@ -114,6 +174,8 @@ async function scenario(browser, vp) {
   try {
     await scenario(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
     await scenario(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
+    await scenarioAdvert(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
+    await scenarioAdvert(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
   } catch (e) {
     failures++;
     console.error('  FAIL: ' + e.message.split('\n')[0]);

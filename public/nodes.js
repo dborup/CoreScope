@@ -2353,7 +2353,10 @@
     }
     const btn = document.getElementById('nodesRetryBtn');
     if (!btn) return;
-    btn.addEventListener('click', function () { loadNodes(false, { retried: true, bust: true }); });
+    btn.addEventListener('click', function () {
+      btn.disabled = true; // one request per tap; the answer draws a new line or the list (as Packets does)
+      loadNodes(false, { retried: true, bust: true });
+    });
     if (focusRetry) btn.focus();
   }
 
@@ -2491,7 +2494,10 @@
       renderCounts();
       renderDagiNotice();
       updateExportBtn();
-      if (refreshOnly) {
+      // #2023: a refresh draws the rows in place; with no table yet (the first
+      // load failed and the failure line is showing) it draws the whole pane,
+      // which also removes the failure line.
+      if (refreshOnly && document.getElementById('nodesBody')) {
         renderRows();
       } else {
         renderLeft();
