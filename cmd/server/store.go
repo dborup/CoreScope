@@ -498,6 +498,10 @@ type PacketStore struct {
 	// to the build's result when it is swapped in (#2033). Written under
 	// s.mu.Lock, and set by the one build in flight under s.mu.RLock.
 	distJournal *distBuildJournal
+	// evictListReads counts the entries eviction's byObserver and
+	// byPayloadType filters read (#2033, deleteFirstN): what a pass costs
+	// there. Written under s.mu.Lock; read by tests.
+	evictListReads int
 
 	// Cached GetNodeHashSizeInfo result — recomputed at most once every 15s
 	hashSizeInfoMu    sync.Mutex
@@ -6680,9 +6684,11 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 		evictedTxSet[tx] = true
 	}
 	evictedObsIDs := make(map[int]struct{}, cutoffIdx*2)
-	// Track which observer IDs and payload types need filtering
-	affectedObservers := make(map[string]struct{})
-	affectedPayloadTypes := make(map[int]struct{})
+	// Which observer IDs and payload types need filtering, and how many of
+	// their entries this pass evicts: the filters stop when they found them
+	// all (#2033).
+	affectedObservers := make(map[string]int)
+	affectedPayloadTypes := make(map[int]int)
 
 	// First pass: remove from primary indexes (byHash, byTxID, byObsID),
 	// collect IDs for batch secondary index cleanup, and handle non-index work
@@ -6698,14 +6704,14 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 			evictedObsIDs[obs.ID] = struct{}{}
 			evictedBytes += estimateStoreObsBytes(obs)
 			if obs.ObserverID != "" {
-				affectedObservers[obs.ObserverID] = struct{}{}
+				affectedObservers[obs.ObserverID]++
 			}
 			evictedObs++
 		}
 
 		s.untrackAdvertPubkey(tx)
 		if tx.PayloadType != nil {
-			affectedPayloadTypes[*tx.PayloadType] = struct{}{}
+			affectedPayloadTypes[*tx.PayloadType]++
 		}
 
 		// Its byNode memberships go in the sweep below; the record of the
@@ -6725,11 +6731,12 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 	}
 	s.invalidateRelayStatsCache()
 
-	// Batch-remove from byObserver: single pass per affected observer slice.
-	// slices.DeleteFunc clears the vacated tail, which would otherwise keep
-	// evicted pointers alive until an append overwrote them (#621).
-	for obsID := range affectedObservers {
-		filtered := slices.DeleteFunc(s.byObserver[obsID], func(o *StoreObs) bool {
+	// Batch-remove from byObserver: one pass per affected observer slice,
+	// up to its last evicted entry. The vacated tail is cleared, which would
+	// otherwise keep evicted pointers alive until an append overwrote them
+	// (#621).
+	for obsID, n := range affectedObservers {
+		filtered := deleteFirstN(s, s.byObserver[obsID], n, func(o *StoreObs) bool {
 			_, evicted := evictedObsIDs[o.ID]
 			return evicted
 		})
@@ -6740,9 +6747,10 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 		}
 	}
 
-	// Batch-remove from byPayloadType: single pass per affected type slice
-	for pt := range affectedPayloadTypes {
-		filtered := slices.DeleteFunc(s.byPayloadType[pt], func(t *StoreTx) bool {
+	// Batch-remove from byPayloadType: one pass per affected type slice, up
+	// to its last evicted entry.
+	for pt, n := range affectedPayloadTypes {
+		filtered := deleteFirstN(s, s.byPayloadType[pt], n, func(t *StoreTx) bool {
 			_, evicted := evictedTxIDs[t.ID]
 			return evicted
 		})
@@ -6808,6 +6816,32 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 	s.CheckResolvedPubkeyIndexSize()
 
 	return evictCount
+}
+
+// deleteFirstN removes from list, in place and keeping the order, the
+// entries del reports, reading entries only until it found n of them (#2033).
+// The lists eviction filters are in arrival order, so a pass's entries are
+// mostly at the head and the read stops there; an entry further on (a late
+// observation, an older chunk the background load appended) is found by
+// reading on, and a list holding fewer than n is read to its end. The
+// vacated tail is cleared (#621). Caller holds s.mu for writing.
+func deleteFirstN[T any](s *PacketStore, list []T, n int, del func(T) bool) []T {
+	w, i, found := 0, 0, 0
+	for ; i < len(list) && found < n; i++ {
+		s.evictListReads++
+		if del(list[i]) {
+			found++
+			continue
+		}
+		list[w] = list[i]
+		w++
+	}
+	if w == i {
+		return list
+	}
+	kept := w + copy(list[w:], list[i:])
+	clear(list[kept:])
+	return list[:kept]
 }
 
 // RunEviction acquires the write lock and runs eviction. Safe to call from
