@@ -102,7 +102,7 @@ async function openChannel(browser, viewport, opts) {
         }), [HASH_IM4, HASH_IM3, HASH_TEXT, HASH_DAMAGED, HASH_IM5, HASH_OLD]);
         assert(r.every(Boolean), 'a picture block is missing: ' + JSON.stringify(r));
         assert(r[0].show && r[1].show && r[2].show && r[3].show, 'Show picture on im4/im3, both ways: ' + JSON.stringify(r));
-        assert(/27 bytes · im4/.test(r[0].text) && /22 bytes · im3/.test(r[1].text), JSON.stringify(r));
+        assert(/27 bytes \(IM4\)/.test(r[0].text) && /22 bytes \(IM3\)/.test(r[1].text), JSON.stringify(r));
         assert(/Unsupported picture format/.test(r[4].text) && /Unsupported picture format/.test(r[5].text), JSON.stringify(r));
         assert(await page.locator('#chMessages canvas, #chMessages img').count() === 0, 'something drawn before a press');
         assert(decoderRequests.length === 0, 'decoder loaded before a press: ' + decoderRequests);
@@ -140,13 +140,13 @@ async function openChannel(browser, viewport, opts) {
         assert(c.w <= 192 && c.h <= 192 && c.w >= 150, 'size ' + c.w + 'x' + c.h);
         assert(c.w <= vp.width, 'fits the screen');
         assert(c.rendering === 'pixelated', 'image-rendering ' + c.rendering);
-        assert(c.role === 'img' && c.label === 'Picture from Pixel Tester, 27 bytes', c.label);
+        assert(c.role === 'img' && c.label === 'Picture from Pixel Tester, 16 × 16 pixels, 4 colours, 27 bytes', c.label);
         assert(c.border === '1px', 'border ' + c.border);
         // The test picture: a red frame around a white field.
         assert(c.corner[0] > 200 && c.corner[1] < 80 && c.corner[3] === 255, 'red frame ' + c.corner);
         assert(c.centre[0] > 200 && c.centre[1] > 200 && c.centre[2] > 200, 'white field ' + c.centre);
         assert(/Hide/.test(c.focus), 'focus on Hide: ' + c.focus);
-        assert(/27 bytes/.test(c.size), c.size);
+        assert(/^Hide16 × 16 pixels · 4 colours · 27 bytes \(IM4\)$/.test(c.size), c.size);
         assert(decoderRequests.length === 1, 'one decoder request: ' + decoderRequests);
         assert(new URL(decoderRequests[0]).origin === new URL(BASE).origin, 'from this server: ' + decoderRequests[0]);
         assert(/\/vendor\/mcoimg-meshmonitor-46a0d4b\//.test(decoderRequests[0]), decoderRequests[0]);
@@ -154,7 +154,7 @@ async function openChannel(browser, viewport, opts) {
         // The same picture sent as channel text shows the same way.
         await page.locator(block(HASH_TEXT) + ' [data-ch-pic-show]').click();
         await page.waitForSelector(block(HASH_TEXT) + ' canvas', { timeout: 5000 });
-        assert(await page.$eval(block(HASH_TEXT) + ' canvas', (cv) => cv.getAttribute('aria-label')) === 'Picture from Text Tester, 27 bytes');
+        assert(await page.$eval(block(HASH_TEXT) + ' canvas', (cv) => cv.getAttribute('aria-label')) === 'Picture from Text Tester, 16 × 16 pixels, 4 colours, 27 bytes');
         await page.locator(block(HASH_IM3) + ' [data-ch-pic-show]').click();
         await page.waitForSelector(block(HASH_IM3) + ' canvas', { timeout: 5000 });
         assert(decoderRequests.length === 1, 'the decoder is loaded once');

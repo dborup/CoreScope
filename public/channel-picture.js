@@ -20,6 +20,16 @@
  * decoder show "Unsupported picture format"; a picture the decoder refuses
  * shows "Damaged picture"; both keep the original text one press away.
  *
+ * #2057: under the picture the page says what it is and what it costs:
+ * "41 bytes (IM4)" before a press, "16 × 16 pixels · 3 colours · 41 bytes
+ * (IM4)" once drawn (the colours are counted from the decoder's own paint
+ * calls, see v4Colours), then "On the air: 89 bytes, about 0.9 s each time
+ * it is sent on" from the message's airBytes and the server's airtime table
+ * (window.MC_FRAME_AIRTIME_MS, /api/config/client frameAirtimeMs: the page
+ * has no airtime formula of its own), and "Sent more than once, first
+ * <date time>" when the very same packet was heard again much later
+ * (RESENT_AFTER_MS). Only numbers and the page's own words are written.
+ *
  * Exposes window.ChannelPicture (and module.exports for the unit tests).
  */
 (function (root) {
@@ -67,6 +77,21 @@
   var LABEL_NO_DECODER = 'The picture viewer did not load. Press Show picture to try again.';
   var LABEL_ORIGINAL = 'Show original text';
   var LABEL_ORIGINAL_HIDE = 'Hide original text';
+  var LABEL_COST = 'What does it cost?';
+  var COST_HREF = '#/tools/message-cost';
+
+  // #2057: a packet heard again more than this long after its first
+  // reception was sent again (its "heard" count holds both sendings), not
+  // passed on by the mesh. A flood copy is late by at most the repeaters'
+  // delays: per hop a random retransmit delay of up to 5 x airtime x
+  // txdelay (at most 2.0: firmware examples/simple_repeater/MyMesh.cpp
+  // getRetransmitDelay, CommonCLI.cpp constrain), a receive delay of up to
+  // (rxdelay^0.85 - 1) x airtime (rxdelay at most 20: calcRxDelay) and a
+  // channel-busy wait of up to 4 s (Dispatcher::getCADFailMaxDuration). For
+  // the longest frame (255 bytes, about 1.5 s at the EU preset) that is
+  // about 37 s a hop, and a path holds at most 64 hops (MAX_PATH_SIZE):
+  // about 40 minutes in the very worst case. An hour is past that.
+  var RESENT_AFTER_MS = 60 * 60 * 1000;
 
   var ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~"';
   var DECODE_TABLE = (function () {
@@ -220,6 +245,92 @@
 
   function bytesLabel(n) { return n + (n === 1 ? ' byte' : ' bytes'); }
 
+  /** "41 bytes (IM4)": what a picture is before it is decoded. */
+  function sizeLabel(info) { return bytesLabel(info.bytes) + ' (' + info.format.toUpperCase() + ')'; }
+
+  function countLabel(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  function isCount(n) { return typeof n === 'number' && isFinite(n) && n >= 0 && Math.floor(n) === n; }
+
+  /** "16 × 16 pixels · 3 colours · 41 bytes (IM4)": once decoded. */
+  function detailsText(info, pic) {
+    var parts = [pic.width + ' × ' + pic.height + ' pixels'];
+    if (isCount(pic.colours)) parts.push(countLabel(pic.colours, 'colour', 'colours'));
+    parts.push(sizeLabel(info));
+    return parts.join(' · ');
+  }
+
+  /** Airtime in ms -> "0.9 s": one decimal below 10 s, whole seconds above. */
+  function airtimeText(ms) {
+    var sec = ms / 1000;
+    if (sec >= 10) return Math.round(sec) + ' s';
+    var one = sec.toFixed(1);
+    return (one === '0.0' ? sec.toFixed(2) : one) + ' s';
+  }
+
+  /** The time on air of one transmission of n bytes, from the server's table, or null. */
+  function frameAirtimeMs(n) {
+    var t = root.MC_FRAME_AIRTIME_MS;
+    if (!Array.isArray(t) || !(n >= 0 && n < t.length)) return null;
+    var ms = t[n];
+    return typeof ms === 'number' && isFinite(ms) && ms > 0 ? ms : null;
+  }
+
+  function parseTime(v) {
+    if (typeof v !== 'string' || !v) return null;
+    var ms = Date.parse(v);
+    return isFinite(ms) ? ms : null;
+  }
+
+  /**
+   * The first reception of a packet heard again more than RESENT_AFTER_MS
+   * after it (a Date), or null. Only the one packet's own times count:
+   * pictures are never compared with each other.
+   */
+  function resentFirst(firstSeen, lastHeard) {
+    var a = parseTime(firstSeen), b = parseTime(lastHeard);
+    return a != null && b != null && b - a > RESENT_AFTER_MS ? new Date(a) : null;
+  }
+
+  function dateTimeText(d) {
+    return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  /**
+   * The lines under a picture: what it costs on the air and, when it was,
+   * that it was sent more than once. facts: { airBytes, firstSeen,
+   * lastHeard } (each optional). Numbers and the page's own words only.
+   */
+  function factsHtml(facts) {
+    facts = facts || {};
+    var out = '';
+    if (isCount(facts.airBytes) && facts.airBytes > 0) {
+      var ms = frameAirtimeMs(facts.airBytes);
+      var line = 'On the air: ' + bytesLabel(facts.airBytes) + (ms != null ? ', about ' + airtimeText(ms) + ' each time it is sent on' : '');
+      out += '<div class="ch-pic-facts">' + escapeHtml(line) + ' · <a href="' + COST_HREF + '" class="ch-pic-cost">' + LABEL_COST + '</a></div>';
+    }
+    var first = resentFirst(facts.firstSeen, facts.lastHeard);
+    if (first) out += '<div class="ch-pic-facts">' + escapeHtml('Sent more than once, first ' + dateTimeText(first)) + '</div>';
+    return out;
+  }
+
+  /**
+   * A live packet (a WebSocket message's data) -> the facts of factsHtml:
+   * its frame's length, its first reception and this reception.
+   */
+  function factsFromWS(data) {
+    data = data || {};
+    var pkt = data.packet || {};
+    var raw = typeof data.raw_hex === 'string' ? data.raw_hex : pkt.raw_hex;
+    var air = typeof raw === 'string' && raw.length > 0 && raw.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(raw) ? raw.length / 2 : null;
+    var str = function (v) { return typeof v === 'string' && v ? v : null; };
+    return {
+      airBytes: air,
+      firstSeen: str(data.first_seen) || str(pkt.first_seen),
+      lastHeard: str(pkt.observation_timestamp) || str(data.observation_timestamp)
+    };
+  }
+
   /** Start of a render of the message list: forget the old blocks. */
   function beginRender() { registry.clear(); }
 
@@ -240,25 +351,26 @@
    * the size and the original text (escaped, hidden) are written; key is
    * the message's own id (packet hash), escaped.
    */
-  function blockHtml(info, key, sender) {
+  function blockHtml(info, key, sender, facts) {
     // Two messages with one key stay two blocks: each press opens only its own.
     var base = key;
     for (var n = 2; registry.has(key); n++) key = base + '~' + n;
     registry.set(key, { info: info, sender: sender || '' });
-    var size = '<span class="ch-pic-size">' + escapeHtml(bytesLabel(info.bytes) + ' · ' + info.format) + '</span>';
+    var size = '<span class="ch-pic-size">' + escapeHtml(sizeLabel(info)) + '</span>';
+    var lines = factsHtml(facts);
     // The original text: offered at once for a format without a decoder,
     // for a picture only once it turns out damaged (showDamaged).
     var orig = '<button type="button" class="ch-pic-btn ch-pic-orig-btn" data-ch-pic-orig aria-expanded="false"' + (info.supported ? ' hidden' : '') + '>' + LABEL_ORIGINAL + '</button>' +
       '<code class="ch-pic-orig" hidden>' + escapeHtml(info.text) + '</code>';
     if (!info.supported) {
       return '<div class="ch-pic ch-pic-unsupported" data-ch-pic="' + escapeHtml(key) + '">' +
-        '<span class="ch-pic-note">' + LABEL_UNSUPPORTED + '</span>' + size + orig + '</div>';
+        '<span class="ch-pic-note">' + LABEL_UNSUPPORTED + '</span>' + size + orig + lines + '</div>';
     }
     return '<div class="ch-pic" data-ch-pic="' + escapeHtml(key) + '">' +
       '<button type="button" class="ch-pic-btn" data-ch-pic-show>' +
       '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-camera"/></svg> ' + LABEL_SHOW + '</button>' +
       size + '<span class="ch-pic-note" hidden>' + LABEL_DAMAGED + '</span>' +
-      '<span class="ch-pic-note ch-pic-load-note" role="status" hidden>' + LABEL_NO_DECODER + '</span>' + orig + '</div>';
+      '<span class="ch-pic-note ch-pic-load-note" role="status" hidden>' + LABEL_NO_DECODER + '</span>' + orig + lines + '</div>';
   }
 
   // ---- decoder -----------------------------------------------------------
@@ -303,6 +415,89 @@
     }
   }
 
+  // ---- colours (#2057) ----------------------------------------------------
+
+  // A count that cannot be made is left out of the line, never guessed, and
+  // never stops the picture from being shown.
+  function safeCount(fn) {
+    try { var n = fn(); return isCount(n) ? n : null; } catch (e) { return null; }
+  }
+
+  function rgbaKey(a, o) {
+    if (a[o + 3] === 0) return 'transparent';
+    var k = '#' + ((1 << 24) | (a[o] << 16) | (a[o + 1] << 8) | a[o + 2]).toString(16).slice(1);
+    return a[o + 3] === 255 ? k : k + '/' + a[o + 3];
+  }
+
+  /** Distinct colours of RGBA pixels; every transparent pixel is one colour. */
+  function rgbaColours(rgba) {
+    var seen = new Set();
+    for (var o = 0; o + 3 < rgba.length; o += 4) seen.add(rgbaKey(rgba, o));
+    return seen.size;
+  }
+
+  /**
+   * The distinct colours an im4 picture shows, counted from the decoder's
+   * own paint (M.paintMcoImageV4) on a context that records what is drawn
+   * instead of drawing it, at one canvas pixel per picture pixel. A figure
+   * or a line of text counts its fill and stroke colours, as the decoder
+   * picks them; the blended edges a real canvas adds around shapes and
+   * letters are not colours of the picture, so a count read back from the
+   * canvas would be too high. Rasters are counted pixel by pixel on a grid
+   * of the picture's cells, and the background (or transparency, without
+   * one) counts while any cell still shows it. A figure is drawn on the
+   * cell centres, so it never hides the background entirely, and its
+   * colours count even where a later figure covers it.
+   */
+  function v4Colours(M, doc) {
+    var w = doc.width, h = doc.height;
+    var ops = [];
+    var state = { fillStyle: '', strokeStyle: '', font: '10px sans-serif' };
+    var draw = function (kind) { return function () { ops.push({ op: kind, colour: kind === 'stroke' ? String(state.strokeStyle) : String(state.fillStyle) }); }; };
+    var fontPx = function () { var n = parseFloat(String(state.font)); return isFinite(n) && n > 0 ? n : 10; };
+    var noop = function () {};
+    var ctx = {
+      canvas: { width: w, height: h },
+      save: noop, restore: noop, setTransform: noop, translate: noop, scale: noop, clearRect: noop,
+      beginPath: noop, closePath: noop, rect: noop, clip: noop, moveTo: noop, lineTo: noop, arc: noop,
+      ellipse: noop, quadraticCurveTo: noop, bezierCurveTo: noop,
+      fill: draw('fill'), stroke: draw('stroke'), fillRect: draw('fillRect'), fillText: draw('fillText'),
+      strokeRect: draw('stroke'), strokeText: draw('stroke'),
+      measureText: function (t) { return { width: String(t).length * fontPx() * 0.6, actualBoundingBoxAscent: fontPx() * 0.7 }; },
+      drawImage: function (src, x, y) { ops.push({ op: 'image', src: src, x: Math.round(x), y: Math.round(y) }); }
+    };
+    ['fillStyle', 'strokeStyle', 'font'].forEach(function (k) {
+      Object.defineProperty(ctx, k, { get: function () { return state[k]; }, set: function (v) { state[k] = v; } });
+    });
+    M.paintMcoImageV4(ctx, doc, {
+      pixelWidth: w, pixelHeight: h, fontFamily: 'sans-serif',
+      createLayerSource: function (rgba, lw, lh) { return { rgba: rgba, width: lw, height: lh }; }
+    });
+    // The background is painted first, as one fillRect, when there is one.
+    var start = 0, bg = 'transparent';
+    if (doc.background != null && ops.length && ops[0].op === 'fillRect') { bg = ops[0].colour.toLowerCase(); start = 1; }
+    var grid = new Array(w * h);
+    for (var i = 0; i < grid.length; i++) grid[i] = bg;
+    var seen = new Set();
+    for (var k = start; k < ops.length; k++) {
+      var op = ops[k];
+      if (op.op !== 'image') { seen.add(op.colour.toLowerCase()); continue; }
+      var src = op.src;
+      if (!src || !src.rgba) continue;
+      for (var py = 0; py < src.height; py++) {
+        var cy = op.y + py;
+        if (cy < 0 || cy >= h) continue;
+        for (var px = 0; px < src.width; px++) {
+          var cx = op.x + px, o = (py * src.width + px) * 4;
+          if (cx < 0 || cx >= w || src.rgba[o + 3] === 0) continue; // a transparent pixel shows what is under it
+          grid[cy * w + cx] = rgbaKey(src.rgba, o);
+        }
+      }
+    }
+    for (var g = 0; g < grid.length; g++) seen.add(grid[g]);
+    return seen.size;
+  }
+
   /**
    * Decodes a picture text with the decoder M: { width, height, captions,
    * paint(ctx, pixelWidth, pixelHeight, fontFamily) }. Throws on anything
@@ -319,6 +514,7 @@
       return {
         width: doc.width,
         height: doc.height,
+        colours: safeCount(function () { return v4Colours(M, doc); }),
         captions: captions,
         paint: function (ctx, pw, ph, fontFamily) {
           ctx.imageSmoothingEnabled = false;
@@ -332,6 +528,7 @@
     return {
       width: img.width,
       height: img.height,
+      colours: safeCount(function () { return rgbaColours(rgba); }),
       captions: [],
       paint: function (ctx, pw, ph) {
         var c = ctx.canvas.ownerDocument.createElement('canvas');
@@ -379,7 +576,10 @@
 
   function ariaLabel(sender, info, pic) {
     var who = sender ? 'Picture from ' + sender : 'Picture';
-    var label = who + ', ' + bytesLabel(info.bytes);
+    var label = who + ', ';
+    if (pic && isCount(pic.width) && isCount(pic.height)) label += pic.width + ' × ' + pic.height + ' pixels, ';
+    if (pic && isCount(pic.colours)) label += countLabel(pic.colours, 'colour', 'colours') + ', ';
+    label += bytesLabel(info.bytes);
     if (pic && pic.captions && pic.captions.length) label += '. Text in the picture: ' + pic.captions.join(' ');
     return label;
   }
@@ -436,7 +636,7 @@
     hide.textContent = LABEL_HIDE;
     var size2 = d.createElement('span');
     size2.className = 'ch-pic-size';
-    size2.textContent = bytesLabel(entry.info.bytes);
+    size2.textContent = detailsText(entry.info, pic);
     var bar = d.createElement('div');
     bar.className = 'ch-pic-bar';
     bar.appendChild(hide);
@@ -544,6 +744,7 @@
     LABEL_UNSUPPORTED: LABEL_UNSUPPORTED,
     LABEL_DAMAGED: LABEL_DAMAGED,
     LABEL_NO_DECODER: LABEL_NO_DECODER,
+    RESENT_AFTER_MS: RESENT_AFTER_MS,
     enabled: enabled,
     base91Encode: base91Encode,
     base91Decode: base91Decode,
@@ -555,6 +756,13 @@
     beginRender: beginRender,
     reset: reset,
     blockHtml: blockHtml,
+    sizeLabel: sizeLabel,
+    detailsText: detailsText,
+    airtimeText: airtimeText,
+    factsHtml: factsHtml,
+    factsFromWS: factsFromWS,
+    resentFirst: resentFirst,
+    v4Colours: v4Colours,
     loadDecoder: loadDecoder,
     decodeWith: decodeWith,
     decode: decode,

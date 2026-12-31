@@ -2956,8 +2956,9 @@ configuration.
 among the observations `repeats` counts, read in the same pass; like
 `repeats` it counts a hidden or blacklisted observer's observations too. It
 is left out when an observation has no observer, and the in-memory fallback
-(no database) does not send it. Channels then shows "N× heard by M
-observers".
+(no database) does not send it. Channels shows "N× heard by M observers"
+on a picture message; other messages keep "N× heard" (the longer phrase
+would add a line to their meta line on a 360 px phone).
 
 `airBytes` (#2057) is sent only on a picture message (a channel-data
 picture, or channel text with the shape of a picture text) while

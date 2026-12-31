@@ -2008,6 +2008,11 @@
         // broadcast time, just read it here.
         var area = m.data?.area || m.data?.packet?.area || null;
 
+        // #2057: a picture's frame length and reception times, for the lines
+        // under it (only while pictures are on and the text is a picture).
+        var picFacts = window.ChannelPicture && window.ChannelPicture.enabled() && window.ChannelPicture.detect(displayText)
+          ? window.ChannelPicture.factsFromWS(m.data) : null;
+
         // Update channel list entry — only once per unique packet hash
         var isFirstObservation = pktHash && !seenHashes.has(pktHash + ':' + channelKey);
         if (pktHash) seenHashes.add(pktHash + ':' + channelKey);
@@ -2046,7 +2051,13 @@
             existing.repeats = (existing.repeats || 1) + 1;
             if (observer && existing.observers && existing.observers.indexOf(observer) === -1) {
               existing.observers.push(observer);
+              // #2057: a live message counts its own observers; a loaded
+              // one keeps the server's count (it names one observer only)
+              // until the next load.
+              if (existing._liveObservers) existing.observerCount = existing.observers.length;
             }
+            // #2057: heard again: a picture's "Sent more than once" reads it.
+            if (picFacts && picFacts.lastHeard) existing.lastHeard = picFacts.lastHeard;
             existing.observedPathHashSizes = unionObservedPathHashSizes(existing, observedPathHashSizes);
             // #1498 round-1 finding #2: a WS-arriving observer update on a
             // REST-loaded message must be stamped so the next REST tick
@@ -2055,7 +2066,7 @@
             existing._wsAt = Date.now();
           } else {
             var wsHops = payload.path_len || 0;
-            messages.push({
+            var liveMsg = {
               sender: sender,
               text: displayText,
               timestamp: ts,
@@ -2078,7 +2089,17 @@
               // live messages that landed during the in-flight fetch.
               _fromWS: true,
               _wsAt: Date.now(),
-            });
+              // #2057: its observers are the ones this page saw.
+              observerCount: observer ? 1 : undefined,
+              _liveObservers: true,
+            };
+            // #2057: a live picture gets the lines a loaded one gets.
+            if (picFacts) {
+              liveMsg.airBytes = picFacts.airBytes;
+              liveMsg.first_seen = picFacts.firstSeen;
+              liveMsg.lastHeard = picFacts.lastHeard;
+            }
+            messages.push(liveMsg);
           }
           messagesDirty = true;
         }
@@ -3127,6 +3148,41 @@
     } catch {}
   }
 
+  // #2057: on a picture message, "236× heard by 81 observers" from the
+  // server's distinct observerCount (or a live message's own list of
+  // observers), kept on one line. Every other message, and a picture
+  // without a count, keeps the old "236× heard · 2 observers": on a 360 px
+  // phone the longer phrase adds a line to the meta line of some ordinary
+  // messages.
+  function heardMeta(msg, picture) {
+    const n = msg.observerCount;
+    if (picture && msg.repeats > 1 && typeof n === 'number' && isFinite(n) && n >= 1 && Math.floor(n) === n) {
+      return [`<span class="ch-meta-heard">${Number(msg.repeats)}× heard by ${n} ${n === 1 ? 'observer' : 'observers'}</span>`];
+    }
+    const out = [];
+    if (msg.repeats > 1) out.push(`${msg.repeats}× heard`);
+    if (msg.observers?.length > 1) out.push(`${msg.observers.length} observers`);
+    return out;
+  }
+
+  // #2057: what channel-picture.js needs for the lines under a picture: the
+  // frame's length, the first reception and the latest one.
+  function pictureFacts(msg) {
+    return { airBytes: msg.airBytes, firstSeen: msg.first_seen, lastHeard: latestHeard(msg) };
+  }
+  // The latest reception by the server's clock: a loaded message's
+  // timestamp, or a later live reception of it. A message that came in live
+  // has only this page's clock in its timestamp, which first_seen (the
+  // server's) must not be compared with.
+  function latestHeard(msg) {
+    const b = msg.lastHeard || null;
+    if (msg._liveObservers) return b;
+    const a = msg.timestamp;
+    if (!b) return a;
+    if (!a) return b;
+    return Date.parse(b) > Date.parse(a) ? b : a;
+  }
+
   function renderMessages() {
     const msgEl = document.getElementById('chMessages');
     if (!msgEl) return;
@@ -3163,8 +3219,7 @@
 
       const meta = [];
       meta.push(date + ' ' + time);
-      if (msg.repeats > 1) meta.push(`${msg.repeats}× heard`);
-      if (msg.observers?.length > 1) meta.push(`${msg.observers.length} observers`);
+      meta.push(...heardMeta(msg, picture));
       if (msg.hops > 0) meta.push(`${msg.hops} hops`);
       if (msg.snr !== null && msg.snr !== undefined) meta.push(`SNR ${msg.snr}`);
       // Scope only applies to TRANSPORT_FLOOD(0)/TRANSPORT_DIRECT(3) routes.
@@ -3227,7 +3282,7 @@
         <div class="ch-avatar ch-tappable" style="background:${senderColor}" tabindex="0" role="button" data-node="${safeId}">${senderLetter}</div>
         <div class="ch-msg-content ch-message-content">
           <div class="ch-msg-sender ch-message-sender ch-sender-link ch-tappable" style="color:${senderColor}" tabindex="0" role="button" data-node="${safeId}">${escapeHtml(sender)}</div>
-          <div class="ch-msg-bubble ch-message-bubble${picture ? ' ch-msg-picture' : ''}" dir="auto">${picture ? CP.blockHtml(picture, String(msg.packetHash || msg.packetId || 'i' + msgIdx), msg.sender || '') : displayText}</div>
+          <div class="ch-msg-bubble ch-message-bubble${picture ? ' ch-msg-picture' : ''}" dir="auto">${picture ? CP.blockHtml(picture, String(msg.packetHash || msg.packetId || 'i' + msgIdx), msg.sender || '', pictureFacts(msg)) : displayText}</div>
           <div class="ch-msg-meta ch-message-meta">${pathHashBadgeHtml}${pathHashBadgeHtml && meta.length ? ' · ' : ''}${meta.join(' · ')}${msg.packetHash ? ` · <a href="#/packets/${escapeHtml(msg.packetHash)}" class="ch-analyze-link">View packet →</a> · <button type="button" class="ch-analyze-link" data-view-path="${escapeHtml(msg.packetHash)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit">View path →</button>` : ''}</div>
         </div>
       </div>${botReplyHtml}`;

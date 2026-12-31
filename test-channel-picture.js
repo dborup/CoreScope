@@ -184,7 +184,7 @@ test('blockHtml: a button and the size before any press, everything escaped, no 
   const { ChannelPicture: CP } = context();
   const html = CP.blockHtml(CP.detect(IM4_TEXT), 'k"><img src=x onerror=alert(1)>', '<b>Bob</b>');
   assert.ok(html.includes('data-ch-pic-show') && html.includes('Show picture'));
-  assert.ok(html.includes('27 bytes · im4'));
+  assert.ok(html.includes('27 bytes (IM4)'));
   assert.ok(!/<img|<canvas|<b>/.test(html), html); // escaped text may still read onerror=, as text
   assert.ok(html.includes('data-ch-pic="k&quot;&gt;&lt;img src=x onerror=alert(1)&gt;"'));
   assert.ok(html.includes('<code class="ch-pic-orig" hidden>' + IM4_TEXT.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;') + '</code>'));
