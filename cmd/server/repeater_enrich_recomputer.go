@@ -75,6 +75,18 @@ func (s *PacketStore) StartRepeaterEnrichmentRecomputer(windowHours float64, int
 	// snapshot against an empty s.byPathHop and serve relay_count_24h=0
 	// for the entire `interval` window. The next ticker fire will pick
 	// up the populated index.
+	//
+	// #2033: the prewarm runs once the indexes are ready, which is before
+	// the startup load ends, so its snapshot says loading (and misses the
+	// background fill) -- and /api/regions/observed served that for a whole
+	// interval after every start. One more pass as soon as the startup load
+	// is done, as the bridge recomputer does (#1780). Looked up before the
+	// prewarm: a load that ends during it still gets its pass. nil (never
+	// ready) when nothing is loading.
+	var loaded <-chan struct{}
+	if !s.startupLoaded() {
+		loaded = s.StartupLoadDone()
+	}
 	if s.WaitIndexesReady(repeaterEnrichmentPrewarmWait) {
 		recomputeRepeaterEnrichmentSafe(s, windowHours)
 	}
@@ -86,6 +98,9 @@ func (s *PacketStore) StartRepeaterEnrichmentRecomputer(windowHours float64, int
 		defer t.Stop()
 		for {
 			select {
+			case <-loaded:
+				loaded = nil
+				recomputeRepeaterEnrichmentSafe(s, windowHours)
 			case <-t.C:
 				recomputeRepeaterEnrichmentSafe(s, windowHours)
 			case <-stop:

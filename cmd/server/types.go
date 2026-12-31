@@ -1301,8 +1301,9 @@ type ReachNode struct {
 }
 
 type ReachRing struct {
-	Hops  int         `json:"hops"`
-	Nodes []ReachNode `json:"nodes"`
+	Hops      int         `json:"hops"`
+	Nodes     []ReachNode `json:"nodes"`     // every node; the 8 most heard with ?reach=shown (#2043)
+	NodeCount int         `json:"nodeCount"` // the ring's size (#2043)
 }
 
 type ObserverReach struct {

@@ -2943,33 +2943,52 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
 		area := s.lenientScope(r.URL.Query()) // #740 M2: unknown codes dropped, like an unknown area
-		results := s.store.GetBulkHealth(lim, region, area)
-		// Filter blacklisted nodes + hidden-prefix nodes (#1181).
-		needsBlacklist := len(s.cfg.NodeBlacklist) > 0
-		needsHidden := len(s.cfg.HiddenNamePrefixes) > 0
-		if needsBlacklist || needsHidden {
-			filtered := make([]map[string]interface{}, 0, len(results))
-			for _, entry := range results {
-				if pk, ok := entry["public_key"].(string); ok && needsBlacklist && s.cfg.IsBlacklisted(pk) {
-					continue
-				}
-				if needsHidden {
-					name, _ := entry["name"].(string)
-					if s.cfg.IsNameHidden(name) {
-						continue
-					}
-				}
-				filtered = append(filtered, entry)
+		// #2043: served from the per-query cache. The rows are shared with
+		// every reader, so everything below builds new rows and lists.
+		cached := s.store.BulkHealth(lim, region, area)
+		// Who is shown follows each node's current nodes row, read now for
+		// every cached row in one query, as master read it per request: a
+		// node renamed to a hidden marker, blacklisted, or gone from nodes
+		// leaves the very next answer, and one that shows itself again is
+		// back under its new name (#2049 review F1). The rule is the
+		// aggregate views' (#1023 M3, as topology uses): both blacklists,
+		// HiddenNamePrefixes and the hidden-identity snapshot. The node's own
+		// observer row counts too: a key whose current observer (or
+		// inactive-node) name has a hidden prefix is hidden now, read live as
+		// the Heard By filter reads observer names, not at the snapshot's next
+		// rebuild (#2049 review round 2).
+		keys := make([]string, len(cached))
+		for i := range cached {
+			keys[i] = cached[i].PublicKey
+		}
+		live, err := s.db.bulkHealthLiveNodes(r.Context(), keys)
+		if err != nil {
+			log.Printf("WARN bulk-health node visibility: %v", err)
+			writeError(w, 500, "node visibility lookup failed")
+			return
+		}
+		// nil when no hidden-name prefix is configured.
+		hiddenNames, err := s.hiddenIdentityNames(r.Context(), keys)
+		if err != nil {
+			log.Printf("WARN bulk-health node visibility: %v", err)
+			writeError(w, 500, "node visibility lookup failed")
+			return
+		}
+		hiddenNodes := s.hiddenIdentities()
+		results := make([]BulkHealthEntry, 0, len(cached))
+		for _, entry := range cached {
+			n, ok := live[entry.PublicKey]
+			if !ok || hiddenNodes.hidesIdentity(entry.PublicKey, n.name) || len(hiddenNames[strings.ToLower(entry.PublicKey)]) > 0 {
+				continue
 			}
-			results = filtered
+			entry.Name, entry.Role, entry.Lat, entry.Lon = nilIfEmpty(n.name), nilIfEmpty(n.role), n.lat, n.lon
+			results = append(results, entry)
 		}
 		// Hidden observer identities leave the Heard By lists (#76), with
 		// one identity lookup for every row.
 		var ids []string
 		for _, entry := range results {
-			direct, _ := entry["directObservers"].([]HeardDirectObserver)
-			relay, _ := entry["relayObservers"].([]HeardRelayObserver)
-			ids = heardByIDs(ids, direct, relay)
+			ids = heardByIDs(ids, entry.DirectObservers, entry.RelayObservers)
 		}
 		hidden, err := s.heardByHiddenFilter(r.Context(), ids)
 		if err != nil {
@@ -2977,8 +2996,8 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "observer visibility lookup failed")
 			return
 		}
-		for _, entry := range results {
-			applyVisibleHeardBy(entry, hidden)
+		for i := range results {
+			results[i] = results[i].visibleHeardBy(hidden)
 		}
 		writeJSON(w, results)
 		return
@@ -3696,7 +3715,11 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 		// The store hands out its shared cached result; the filter never
 		// writes to it and returns a filtered copy when anything is hidden.
 		data := s.store.GetAnalyticsTopologyWithWindow(region, area, window)
-		writeJSON(w, s.filterBlacklistedFromTopology(data)) // nothing hidden: data itself
+		// #2043: every reach ring gets nodeCount; ?reach=shown (the page's
+		// form) cuts its nodes to what the page draws, after the hidden
+		// nodes left them. Both return copies.
+		data = s.filterBlacklistedFromTopology(data) // nothing hidden: data itself
+		writeJSON(w, topologyReachView(data, r.URL.Query().Get("reach") == "shown"))
 		return
 	}
 	writeJSON(w, TopologyResponse{
