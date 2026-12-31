@@ -34,7 +34,7 @@ const EXPECTED_SHORT = {
   ACK:        'ACK',
   ADVERT:     'Advert',
   GRP_TXT:    'Channel Msg',
-  GRP_DATA:   'Group Data',
+  GRP_DATA:   'Channel Data', // 'Group Data' before #1986
   ANON_REQ:   'Anon Req',
   PATH:       'Path',
   TRACE:      'Trace',
@@ -287,6 +287,7 @@ async function packetsTypeLabels(page) {
       { alias: 'dm',          id: 2 },
       { alias: 'direct msg',  id: 2 },
       { alias: 'group data',  id: 6 },
+      { alias: 'channel data', id: 6 },
       { alias: 'raw custom',  id: 15 },
       { alias: 'anon req',    id: 7 },
       { alias: 'request',     id: 0 }

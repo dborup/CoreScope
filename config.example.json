@@ -496,6 +496,10 @@
     "#bookclub",
     "#shtf"
   ],
+  "channelPictures": {
+    "enabled": true,
+    "_comment": "#1986: small pictures (MCOimg im3 and im4, as MeshCore Open sends them) in Channels. A picture sent as channel data (GRP_DATA, data type 0x0120) on a channel the server can read is listed as a message with its sender and time, older ones from the database included; one sent as channel text (im3:/im4:) shows the same way. Nothing is drawn until the reader presses Show picture; the decoder (public/vendor/mcoimg-meshmonitor-46a0d4b/) loads on that first press, from this server. Hidden and blacklisted senders follow the rules for text messages. Served on GET /api/config/client as channelPictures. Omit this section or enabled to keep the default (true). false lists no channel-data picture in Channels, shows picture texts as plain text and never loads the decoder; Packets and Live still name the packet Picture. Requires a server restart."
+  },
   "channelProposals": {
     "enabled": false,
     "autoApprove": false,

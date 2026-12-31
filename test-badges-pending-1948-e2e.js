@@ -105,6 +105,13 @@ async function step(name, fn) {
     page.on('pageerror', (e) => errors.push(String(e)));
     page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|tile/i.test(m.text())) errors.push(m.text()); });
     await page.clock.install();
+    // Counts the page's one-minute timers: the next ask is set when an answer
+    // has come, in real time, which the installed clock does not wait for.
+    await page.addInitScript(() => {
+      const set = window.setTimeout;
+      window.__armed = 0;
+      window.setTimeout = function (fn, ms) { if (ms === 60000) window.__armed++; return set.apply(window, arguments); };
+    });
     await page.route((u) => u.pathname === '/api/analytics/node-badges', (route) => {
       const r = o.replies[Math.min(reqs.length, o.replies.length - 1)];
       reqs.push(1);
@@ -113,6 +120,8 @@ async function step(name, fn) {
     const tap = (sel) => (touch ? tapWhenSettled(page, sel) : page.click(sel));
     return { ctx, page, errors, reqs, tap };
   }
+  // The page has set its nth next ask: only then does running the clock reach it.
+  const armed = (page, n) => page.waitForFunction((k) => window.__armed >= k, n, { polling: 20, timeout: 10000 });
   const minute = (page, n) => page.clock.runFor((n || 1) * 60000);
   const noSideways = (page) => page.evaluate(() => document.scrollingElement.scrollWidth <= window.innerWidth + 1);
   const body = (page) => page.locator('.badges-body').innerText();
@@ -160,8 +169,9 @@ async function step(name, fn) {
         assert.strictEqual((await page.locator('.badges-note').innerText()).trim(), FW_LINE);
         // An answer that changes nothing redraws nothing.
         await page.evaluate(() => { document.querySelector('.badges-card').__mark = 1; });
+        await armed(page, 1);
         await page.clock.runFor(61000);
-        await page.waitForFunction(() => true);
+        await armed(page, 2);
         await page.waitForTimeout(300);
         assert.strictEqual(reqs.length, 2);
         assert.strictEqual(await page.evaluate(() => document.querySelector('.badges-card').__mark), 1, 'the same cards: no redraw');
@@ -259,8 +269,9 @@ async function step(name, fn) {
     try {
       await go(page, '#/tools/badges');
       await page.waitForSelector('.badges-card:not([hidden])', { timeout: 15000 });
+      await armed(page, 1);
       await page.clock.runFor(61000);
-      await page.waitForFunction(() => true);
+      await armed(page, 2);
       assert.strictEqual(reqs.length, 2);
       assert.strictEqual((await shown(page)).length, 5, 'the cards stay');
       assert.strictEqual((await page.locator('.badges-note').innerText()).trim(), FW_LINE, 'the line stays');
@@ -304,7 +315,8 @@ async function step(name, fn) {
         await go(page, '#/tools/badges');
         await page.waitForSelector('.badges-message, .badges-note', { timeout: 15000 });
         assert.strictEqual((await page.locator('.badges-message, .badges-note').first().innerText()).trim(), first);
-        await minute(page, 11);
+        for (let i = 1; i <= 11; i++) { await armed(page, i); await minute(page); }
+        await armed(page, 12);
         await page.waitForFunction((src) => new RegExp(src).test(document.querySelector('.badges-message, .badges-note').textContent), long.source, { timeout: 10000 });
         const t = await page.locator('.badges-message, .badges-note').first().innerText();
         assert.ok(!/few minutes/.test(t), t);
