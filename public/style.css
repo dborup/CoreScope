@@ -4232,9 +4232,9 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 .timeline-chart svg { display: block; }
 /* Relay Airtime Share dumbbell (analytics.js): label | 0–100 % track | values. */
-.dumbbell-row, .dumbbell-axis { display: grid; grid-template-columns: 80px 1fr 180px; gap: 10px; }
+.dumbbell-row, .dumbbell-axis { display: grid; grid-template-columns: 80px 1fr 250px; gap: 10px; }
 .dumbbell-axis-scale { display: flex; justify-content: space-between; }
-.dumbbell-values { text-align: right; }
+.dumbbell-values { text-align: right; overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   /* #1180 review F7 — a 180 px values column left the track ~20 px wide and
      the "0% 50% 100%" axis labels pushed the grid past the screen. On a
@@ -10596,3 +10596,34 @@ a.node-badge { min-height: 24px; }
   .pt-place .node-filter-option { min-height: 44px; display: flex; align-items: center; }
   .pt-place .pt-place-how > summary { min-height: 44px; display: flex; align-items: center; }
 }
+
+/* #1958 — iOS Safari zooms the page into a focused field whose text is under
+   16 px and stays zoomed after the field loses focus. One rule for every
+   text, number, search and password field, textarea and select on a touch
+   screen. It is !important on purpose: the smaller sizes come from class rules
+   in files that load after this one (live.css, home.css, node-reach.css, ...),
+   from rules with a higher specificity, and from inline style="font-size" in
+   generated panels (the customizer), so no order or selector can be relied on.
+   Inline sizes are therefore left as they are: a computer (pointer: fine)
+   still reads them. No touch field was above 16 px when this was added, so
+   the floor never shrinks one; the sweep in test-issue-1958 keeps it so. */
+@media (pointer: coarse) {
+  :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="range"], [type="color"], [type="file"], [type="image"], [type="hidden"]) {
+    font-size: max(16px, 1em) !important;
+  }
+}
+
+/* Analytics fields that used to size themselves inline (#1958). */
+.pt-prefix-input {
+  font-family: var(--mono); font-size: 1em; padding: 6px 10px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; min-width: 180px; flex: 1;
+}
+.ng-confidence-select { font-size: 12px; padding: 2px 4px; }
+.pt-place-input {
+  font-size: 1em; padding: 6px 10px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; flex: 1; min-width: 0;
+}
+.pt-place-input.pt-reach-input { flex: 0 1 auto; width: 7em; }
+/* 7em was 98 px beside the Node field at 14 px; the 16 px floor would wrap
+   the pair on a 375 px phone, so keep the same width there. */
+@media (pointer: coarse) { .pt-place-input.pt-reach-input { width: 6em; } }

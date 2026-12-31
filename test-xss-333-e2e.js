@@ -213,31 +213,62 @@ function assertInert(r, label) {
     }
   });
 
-  // 4. Favorites dropdown — node name in the fav-dd-name span.
-  await test('favorites dropdown: hostile node name renders inert', async () => {
-    const expr = liftTemplate('app.js',
-      /<span class="fav-dd-name">'\s*\+\s*([\s\S]*?)\s*\+\s*'<\/span>'/);
-    const renderExpr = "'<span class=\"fav-dd-name\">' + (" + expr + ") + '</span>'";
-    const r = await renderAndInspect(page, {
-      renderExpr, argNames: ['h', 'pk'],
-      args: [{ node: { name: PAYLOAD } }, 'abcdef0123456789'],
+  // 4. Favorites dropdown — node name in a row's fav-dd-name cell. The rows
+  //    are DOM nodes (#1971), so the real favRowEl() and setFavRow() run here:
+  //    once with the name the page knows, once with the name an answer brings.
+  async function favRow(first, later) {
+    const src = fs.readFileSync(path.join(__dirname, 'public', 'app.js'), 'utf8');
+    const fns = ['setFavRow', 'favRowEl'].map((name) => {
+      const m = src.match(new RegExp('\\n  function ' + name + '\\([\\s\\S]*?\\n  \\}\\n'));
+      if (!m) throw new Error('could not lift ' + name + '() from public/app.js');
+      return m[0];
     });
-    assertInert(r, 'favorites dropdown');
-    if (!r.text.includes(PAYLOAD))
-      throw new Error('favorites dropdown: payload not shown as literal text: ' + r.text);
+    return page.evaluate(({ fns, first, later }) => {
+      delete window.__xss333;
+      const { setFavRow, favRowEl } = (new Function('favStar', fns.join('') + 'return { setFavRow, favRowEl };'))(() => '');
+      const host = document.getElementById('host');
+      const look = () => {
+        const out = {
+          html: host.innerHTML,
+          // The status cell draws one icon of its own; any other element of
+          // these kinds came from the name.
+          dangerousCount: host.querySelectorAll('img, script, iframe, svg').length
+            - host.querySelectorAll('.fav-dd-status > svg.ph-icon').length,
+          handlerCount: Array.from(host.querySelectorAll('*')).filter(
+            (el) => el.getAttributeNames().some((a) => /^on/i.test(a))).length,
+          sideEffect: window.__xss333,
+          text: host.querySelector('.fav-dd-name').textContent,
+          children: host.querySelector('.fav-dd-name').childElementCount,
+        };
+        return out;
+      };
+      host.innerHTML = '';
+      host.appendChild(favRowEl('abcdef0123456789', first));
+      const drawn = look();
+      setFavRow(host.firstElementChild, later, 'never', 'status-muted', 'unknown', 'ph-circle-fill');
+      const answered = look();
+      host.innerHTML = '';
+      return [drawn, answered];
+    }, { fns, first, later });
+  }
+
+  await test('favorites dropdown: hostile node name renders inert, first drawn and when the answer arrives', async () => {
+    for (const [first, later] of [[PAYLOAD, BENIGN], [BENIGN, PAYLOAD], [PAYLOAD, PAYLOAD]]) {
+      const rows = await favRow(first, later);
+      rows.forEach((r, i) => {
+        assertInert(r, 'favorites dropdown');
+        if (r.children !== 0 || r.text !== [first, later][i])
+          throw new Error('favorites dropdown: name not shown as literal text: ' + r.html);
+      });
+    }
   });
 
   await test('favorites dropdown: benign node name displays verbatim', async () => {
-    const expr = liftTemplate('app.js',
-      /<span class="fav-dd-name">'\s*\+\s*([\s\S]*?)\s*\+\s*'<\/span>'/);
-    const renderExpr = "'<span class=\"fav-dd-name\">' + (" + expr + ") + '</span>'";
-    const r = await renderAndInspect(page, {
-      renderExpr, argNames: ['h', 'pk'],
-      args: [{ node: { name: BENIGN } }, 'abcdef0123456789'],
-    });
-    assertInert(r, 'favorites dropdown benign');
-    if (r.text !== BENIGN)
-      throw new Error('favorites dropdown: benign name mangled: ' + JSON.stringify(r.text));
+    for (const r of await favRow(BENIGN, BENIGN)) {
+      assertInert(r, 'favorites dropdown benign');
+      if (r.text !== BENIGN)
+        throw new Error('favorites dropdown: benign name mangled: ' + JSON.stringify(r.text));
+    }
   });
 
   await context.close();

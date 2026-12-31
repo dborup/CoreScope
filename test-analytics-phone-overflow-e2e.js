@@ -16,7 +16,7 @@
  * It also checks that the three offenders were rendered (so the pass is not
  * vacuous), that the dumbbell stays readable on the phone (each track at
  * least 150 px, values on a line under the track) and that desktop
- * (1280x800) keeps the 80px / 1fr / 180px dumbbell grid.
+ * (1280x800) keeps the 80px / 1fr / 250px dumbbell grid.
  *
  * On a freshly started server the distance index is built lazily (202
  * building, #1011) and rf/topology/channels warm up (503, #1659); the page
@@ -101,7 +101,7 @@ async function desktop(browser) {
   const cols = await page.evaluate(() => [...document.querySelectorAll('#analyticsContent .dumbbell-row, #analyticsContent .dumbbell-axis')]
     .map((e) => { const cs = getComputedStyle(e); return cs.display + ' ' + cs.gridTemplateColumns + ' ' + cs.columnGap; }));
   assert(cols.length >= 2, `${cols.length} dumbbell grids`);
-  assert(cols.every((c) => /^grid 80px \d+(\.\d+)?px 180px 10px$/.test(c)), 'desktop dumbbell grid stays 80px | 1fr | 180px, gap 10px: ' + cols[0]);
+  assert(cols.every((c) => /^grid 80px \d+(\.\d+)?px 250px 10px$/.test(c)), 'desktop dumbbell grid stays 80px | 1fr | 250px, gap 10px: ' + cols[0]);
   await ctx.close();
 }
 
