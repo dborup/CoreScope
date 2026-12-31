@@ -284,40 +284,54 @@ func TestDagiAreaComparisonFromSnapshot(t *testing.T) {
 	}
 }
 
-// The postnummer answer, the largest (605 rows): its encode time and size
-// at the research's 2,500 nodes / 70K transmissions, best of five.
+// The postnummer answer, the largest (605 rows): its size and the work to
+// build and encode it at the research's 2,500 nodes / 70K transmissions.
+// Asserted on work, not on a fixed time (#2027):
+//   - the encoded size;
+//   - allocations and bytes per row of one build and encode (2.9 and
+//     341 bytes measured, 3.8 under -race): extra allocations per row or
+//     a copy of the rows per row go past the ceilings;
+//   - the time per row of the 605 postnummer rows against the kommune
+//     layer's 98, in the same run, for a scan over the rows per row that
+//     allocates nothing (linear is 1x, quadratic 6x).
+//
+// Not caught: a constant delay in comparison or the encoder, which has no
+// clock-free signal and no reference to compare with.
 func TestDagiAreaComparisonEncodeBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("perf")
 	}
 	store := perfWorld1002(t, 2500, 70000)
 	st := store.computeDagiAreaStats(store.dagiAreaClock())
-	var best time.Duration
-	var size int
-	for i := 0; i < 5; i++ {
-		t0 := time.Now()
-		var buf bytes.Buffer
-		if err := json.NewEncoder(&buf).Encode(st.comparison(DagiPostnummer)); err != nil {
-			t.Fatal(err)
-		}
-		if d := time.Since(t0); best == 0 || d < best {
-			best, size = d, buf.Len()
-		}
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(st.comparison(DagiPostnummer)); err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("postnummer comparison: %d rows, %d bytes, encode %v", len(st.comparison(DagiPostnummer).Rows), size, best)
-	// The encode is bounded by what the clock cannot change (#2027): the
-	// size, and the allocations of one encode (the encoder's, per row).
+	size := buf.Len()
+	rows := len(st.comparison(DagiPostnummer).Rows)
+	small := len(st.comparison(DagiKommune).Rows)
+	t.Logf("postnummer comparison: %d rows, %d bytes; kommune %d rows", rows, size, small)
 	if size > 400_000 {
 		t.Errorf("postnummer comparison encodes to %d bytes", size)
 	}
-	rows := len(st.comparison(DagiPostnummer).Rows)
-	allocs := testing.AllocsPerRun(3, func() {
-		_ = json.NewEncoder(io.Discard).Encode(st.comparison(DagiPostnummer))
-	})
-	t.Logf("postnummer comparison encode: %v allocations for %d rows", allocs, rows)
-	if per := allocs / float64(rows); per > 6 {
-		t.Errorf("postnummer encode makes %.1f allocations per row, ceiling 6 (2.9 plain, 3.8 -race)", per)
+	if rows < 500 || small < 50 || rows < 4*small {
+		t.Fatalf("%d postnummer rows and %d kommune rows: the layers cannot show growth", rows, small)
 	}
+	encode := func(l DagiLayer) func() {
+		return func() { _ = json.NewEncoder(io.Discard).Encode(st.comparison(l)) }
+	}
+	allocs, bytes := workPerCall(10, encode(DagiPostnummer))
+	t.Logf("postnummer comparison encode: %.0f allocations, %.0f bytes for %d rows", allocs, bytes, rows)
+	if per := allocs / float64(rows); per > 4.5 {
+		t.Errorf("postnummer encode makes %.1f allocations per row, ceiling 4.5 (2.9 plain, 3.8 -race)", per)
+	}
+	if per := bytes / float64(rows); per > 450 {
+		t.Errorf("postnummer encode allocates %.0f bytes per row, ceiling 450 (341 plain, 375 -race)", per)
+	}
+	smallAllocs, smallBytes := workPerCall(10, encode(DagiKommune))
+	requireLinearWork(t, "comparison allocations", float64(rows)/float64(small), 1.25, smallAllocs, allocs)
+	requireLinearWork(t, "comparison bytes", float64(rows)/float64(small), 1.5, smallBytes, bytes)
+	requireNotQuadraticTime(t, "comparison encode", 15, float64(rows)/float64(small), encode(DagiKommune), encode(DagiPostnummer))
 }
 
 func BenchmarkDagiAreaComparisonPostnummer(b *testing.B) {

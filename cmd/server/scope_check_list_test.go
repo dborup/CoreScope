@@ -386,34 +386,43 @@ func slBenchRows(n int) []nodeScopeListRow {
 
 // The build is O(positioned repeaters and rooms): one DAGI point lookup and
 // M1's Recommend + Compare per row. 5,000 rows are about 6x the live
-// network's positioned repeaters and rooms. Asserted on allocations, which
-// the machine's load does not change (#2027): per row (5.7 measured, 7.2 under -race) and the
-// growth from n to 2n rows in the same run (2.0 for a linear build, 4 for a
-// quadratic one).
+// network's positioned repeaters and rooms. Asserted on work, not on a fixed
+// time (#2027):
+//   - allocations and bytes per row (5.7 allocations and 1.06 KB measured, 7.2 and 1.1 KB under
+//     -race), and their growth from 1250 to 5000 rows (4x for a linear
+//     build; a copy of the row set per row is 16x in bytes);
+//   - the build's own time at 1250 and at 5000 rows in the same run, for a
+//     scan that allocates nothing (16x for a quadratic one).
+//
+// Not caught: a constant delay in the build, which has no clock-free signal
+// and no reference to compare with.
 func TestScopeCheckListBuildBudget(t *testing.T) {
 	g, err := scopeguide.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	idx := dagiIndexOrNil()
-	allocs := func(n int) (float64, int) {
-		rows := slBenchRows(n)
-		now := time.Now()
-		resp := &buildScopeCheckList(g, idx, rows, now, meshguideScopesURL).resp // warm
-		return testing.AllocsPerRun(3, func() { buildScopeCheckList(g, idx, rows, now, meshguideScopesURL) }), len(resp.Rows)
+	now := time.Now()
+	build := func(rows []nodeScopeListRow) func() {
+		return func() { buildScopeCheckList(g, idx, rows, now, meshguideScopesURL) }
 	}
-	half, _ := allocs(2500)
-	full, applicable := allocs(5000)
-	t.Logf("buildScopeCheckList: %v allocations for 2500 rows, %v for 5000 (%d applicable)", half, full, applicable)
+	small, big := slBenchRows(1250), slBenchRows(5000)
+	smallAllocs, smallBytes := workPerCall(3, build(small))
+	allocs, bytes := workPerCall(3, build(big))
+	applicable := len(buildScopeCheckList(g, idx, big, now, meshguideScopesURL).resp.Rows)
+	t.Logf("buildScopeCheckList: %.0f allocations, %.0f bytes for 1250 rows; %.0f, %.0f for 5000 (%d applicable)", smallAllocs, smallBytes, allocs, bytes, applicable)
 	if applicable < 4000 {
 		t.Fatalf("only %d of 5000 bench rows applicable; the bench points left Denmark", applicable)
 	}
-	if per := full / 5000; per > 10 {
-		t.Fatalf("buildScopeCheckList makes %.1f allocations per row, ceiling 8 (5.7 measured, 7.2 under -race)", per)
+	if per := allocs / 5000; per > 8 {
+		t.Errorf("buildScopeCheckList makes %.1f allocations per row, ceiling 8 (5.7 measured, 7.2 under -race)", per)
 	}
-	if full > half*2.3 {
-		t.Fatalf("buildScopeCheckList allocations grew %.2fx from 2500 to 5000 rows, want about 2x", full/half)
+	if per := bytes / 5000; per > 1250 {
+		t.Errorf("buildScopeCheckList allocates %.0f bytes per row, ceiling %d", per, 1250)
 	}
+	requireLinearWork(t, "buildScopeCheckList allocations", 4, 1.25, smallAllocs, allocs)
+	requireLinearWork(t, "buildScopeCheckList bytes", 4, 1.5, smallBytes, bytes)
+	requireNotQuadraticTime(t, "buildScopeCheckList", 9, 4, build(small), build(big))
 }
 
 func BenchmarkScopeCheckList(b *testing.B) {

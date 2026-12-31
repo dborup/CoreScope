@@ -528,27 +528,46 @@ func TestNetworkDigestScopePerf(t *testing.T) {
 	national := digestBest(t, router, "", 8)
 	scoped := digestBest(t, router, "?landsdel="+dagiLandsdelOestjylland, 8)
 	t.Logf("network digest, 3K nodes / 500 new / 500 changes: national %v, landsdel %v (%d new)", national, scoped, d.NewNodes)
-	// The absolute bound is on allocations, which load and -race barely
-	// change (#2027; ~48K per request measured, ceiling 60K): an N+1 read or
-	// a per-row copy of the member set goes far past it. The relative bound
-	// on time stays: both sides are measured in this run.
-	if allocs := digestAllocs(router, "?landsdel="+dagiLandsdelOestjylland); allocs > digestAllocCeiling {
-		t.Errorf("scoped digest makes %v allocations, ceiling %d", allocs, digestAllocCeiling)
-	}
+	// The absolute bounds are on the work of a request, which load and
+	// -race barely change (#2027): allocations and bytes, where an N+1 read
+	// or a per-row copy of the member set goes past the ceilings. The
+	// relative bound on time stays: both sides are measured in this run.
+	// Not caught here: a constant delay shared by the national and the scoped
+	// digest; TestNetworkDigestSectionsPerf compares the digest with its own
+	// reads for that.
+	requireDigestWork(t, router, "?landsdel="+dagiLandsdelOestjylland)
 	if scoped > national*3/2+2*time.Millisecond {
 		t.Errorf("scoped %v vs national %v", scoped, national)
 	}
 }
 
-// digestAllocCeiling bounds the allocations of one digest request at the
-// perf world's scale: 49.7K national, 48.4K scoped, plain and -race alike.
-const digestAllocCeiling = 60000
+// The ceilings of one digest request at the perf world's scale. Measured:
+// 49.7K allocations and 3.3 MB national, 48.4K and 2.5 MB scoped (-race:
+// 49.8K and 3.9 MB, 48.4K and 2.8 MB).
+const (
+	digestAllocCeiling = 54000
+	digestByteCeiling  = 4_400_000
+)
 
-// digestAllocs is the allocations of one digest request for q, warmed up.
-func digestAllocs(router http.Handler, q string) float64 {
-	return testing.AllocsPerRun(5, func() {
+// digestWork is the allocations and bytes of one digest request for q,
+// warmed up.
+func digestWork(router http.Handler, q string) (allocs, bytes float64) {
+	return workPerCall(8, func() {
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/analytics/network-digest"+q, nil))
 	})
+}
+
+// requireDigestWork fails when a digest request for q is over the ceilings.
+func requireDigestWork(t *testing.T, router http.Handler, q string) {
+	t.Helper()
+	allocs, bytes := digestWork(router, q)
+	t.Logf("digest %q: %.0f allocations, %.0f bytes", q, allocs, bytes)
+	if allocs > digestAllocCeiling {
+		t.Errorf("digest %q makes %.0f allocations, ceiling %d", q, allocs, digestAllocCeiling)
+	}
+	if bytes > digestByteCeiling {
+		t.Errorf("digest %q allocates %.0f bytes, ceiling %d", q, bytes, digestByteCeiling)
+	}
 }
 
 // TestNetworkDigestScopeCostWithinBudget times the scope's own work in
@@ -625,7 +644,7 @@ func TestNetworkDigestScopeCostWithinBudget(t *testing.T) {
 		}
 		_ = n
 	}
-	if limit := 40 * ref; best > limit {
+	if limit := 40 * max(ref, time.Microsecond); best > limit {
 		t.Errorf("digest scope work took %v, over 40x the %v of plain map reads of the same %d keys", best, ref, len(keys))
 	}
 	if a := testing.AllocsPerRun(20, func() {

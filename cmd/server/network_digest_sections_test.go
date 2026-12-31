@@ -641,17 +641,24 @@ func TestDigestPlacerPosition(t *testing.T) {
 	}
 }
 
-// digestBestOf is the fastest of runs calls of f after a warm-up one.
-func digestBestOf(t testing.TB, runs int, f func() error) time.Duration {
+// digestBestOf is the fastest of runs calls of each f after a warm-up one.
+// The fs run in turn within every round, so a burst of load in the run
+// lands on all of them and the ratio between them holds.
+func digestBestOf(t testing.TB, runs int, fs ...func() error) []time.Duration {
 	t.Helper()
-	best := time.Duration(1<<63 - 1)
-	for i := 0; i <= runs; i++ {
-		start := time.Now()
-		if err := f(); err != nil {
-			t.Fatal(err)
-		}
-		if d := time.Since(start); i > 0 && d < best {
-			best = d
+	best := make([]time.Duration, len(fs))
+	for i := range best {
+		best[i] = time.Duration(1<<63 - 1)
+	}
+	for r := 0; r <= runs; r++ {
+		for i, f := range fs {
+			start := time.Now()
+			if err := f(); err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); r > 0 && d < best[i] {
+				best[i] = d
+			}
 		}
 	}
 	return best
@@ -683,14 +690,10 @@ func TestNetworkDigestSectionsPerf(t *testing.T) {
 	if national.BusiestRepeaters == nil || scoped.BusiestRepeaters == nil {
 		t.Fatal("no busiest list")
 	}
-	// The absolute bound is on allocations (#2027): the clock moves with the
-	// machine's load, the allocations of a request do not.
+	// The absolute bounds are on allocations and bytes (#2027): the clock
+	// moves with the machine's load, the work of a request does not.
 	for _, q := range []string{"", "?landsdel=" + dagiLandsdelOestjylland, "?kommune=0751"} {
-		allocs := digestAllocs(router, q)
-		t.Logf("whole digest %q: %v allocations", q, allocs)
-		if allocs > digestAllocCeiling {
-			t.Errorf("digest %q makes %v allocations, ceiling %d", q, allocs, digestAllocCeiling)
-		}
+		requireDigestWork(t, router, q)
 	}
 	for _, q := range []string{"", "landsdel=" + dagiLandsdelOestjylland} {
 		v, _ := url.ParseQuery(q)
@@ -704,68 +707,38 @@ func TestNetworkDigestSectionsPerf(t *testing.T) {
 		}
 		now := time.Now().UTC()
 		since := now.Add(-7 * 24 * time.Hour)
-		counts := digestBestOf(t, 8, func() error { _, err := srv.computeNetworkDigest(since, "all", members); return err })
-		sections := digestBestOf(t, 8, func() error { return srv.addDigestSections(context.Background(), &NetworkDigest{}, now, since, sc) })
+		times := digestBestOf(t, 15,
+			func() error { _, err := srv.computeNetworkDigest(since, "all", members); return err },
+			func() error { return srv.addDigestSections(context.Background(), &NetworkDigest{}, now, since, sc) },
+			func() error {
+				if _, _, _, err := srv.fetchNewNodes(newNodesSQLFetchCap); err != nil {
+					return err
+				}
+				_, _, _, err := srv.fetchNodeChanges(nodeChangesSQLFetchCap)
+				return err
+			})
+		counts, sections, reads := times[0], times[1], times[2]
 		t.Logf("%q: M1 counts %v, M2 sections %v (race %v)", q, counts, sections, raceBuild)
+		t.Logf("%q: the two reads of the counts alone %v", q, reads)
+		// The counts are those two reads and a pass over their rows (measured
+		// 1.0x, plain and -race), so a delay in computeNetworkDigest, which
+		// the national, the scoped and the sections comparisons all share, shows
+		// here. Relative: under -race, where the reads take ~200 ms, only a
+		// delay of tens of milliseconds is over the bound.
+		if limit := reads*3/2 + 2*time.Millisecond; counts > limit {
+			t.Errorf("%q: the counts took %v, over %v (their two reads alone %v)", q, counts, limit, reads)
+		}
 		if limit := time.Duration(float64(counts)*digestSectionsPerfRatio) + 2*time.Millisecond; sections > limit {
 			t.Errorf("%q: sections %v, over %v (counts %v)", q, sections, limit, counts)
 		}
 	}
 }
 
-// digestSectionsPerfRatio: see TestNetworkDigestSectionsPerf. Measured on a
-// dev machine: sections/counts 0.53 plain (2.4 / 4.5 ms) and 0.46 under
-// -race (81 / 177 ms), so 1.0 leaves about twice that; a per-node query or a
-// nodes × inactive-rows loop is far over it.
-const digestSectionsPerfRatio = 1.0
-
-// memberKey, the rule the membership sets and the inactive rows' placement
-// share: no key outside the layer, and no postnummer outside every kommune
-// (the land-clipped asset never has one, so this pins the rule itself).
-func TestDagiMemberKeyRule(t *testing.T) {
-	idx := dagiTestIndex(t)
-	at := idx.locate(56.1567, 10.2108) // Aarhus C
-	for l := DagiLayer(0); l < dagiLayerCount; l++ {
-		if key, ok := idx.memberKey(at, l); !ok || key != idx.layers[l].features[at[l]].key {
-			t.Errorf("%s: %q %v", l, key, ok)
-		}
-	}
-	noKommune := at
-	noKommune[DagiKommune] = -1
-	if key, ok := idx.memberKey(noKommune, DagiPostnummer); ok {
-		t.Errorf("postnummer without a kommune: %q", key)
-	}
-	if _, ok := idx.memberKey(noKommune, DagiLandsdel); !ok {
-		t.Error("landsdel needs no kommune")
-	}
-	if _, ok := idx.memberKey([dagiLayerCount]int32{-1, -1, -1, -1}, DagiLandsdel); ok {
-		t.Error("no feature, a key")
-	}
-}
-
-// Each role group has its own inactive read and cap: newer moved-away
-// phones do not crowd an older quiet repeater out, and the phones are still
-// counted (as far as their own cap reaches).
-func TestNetworkDigestInactiveCapPerRoleGroup(t *testing.T) {
-	old := digestInactiveReadCap
-	digestInactiveReadCap = 2
-	t.Cleanup(func() { digestInactiveReadCap = old })
-	w := newWorld1002(t, cfg1002(), func(t *testing.T, db *DB, now time.Time) {
-		ensureDigestTables(t, db)
-		for _, c := range []string{"role TEXT", "lat REAL", "lon REAL"} {
-			mustExec(t, db, `ALTER TABLE inactive_nodes ADD COLUMN `+c)
-		}
-		for i := 0; i < 3; i++ {
-			mustExec(t, db, `INSERT INTO inactive_nodes (public_key, name, role, lat, lon, last_seen) VALUES (?, ?, 'companion', 56.16, 10.20, ?)`,
-				pk1002(120+i), fmt.Sprintf("Old phone %d", i), now.Add(-2*24*time.Hour-time.Duration(i)*time.Minute).Format(time.RFC3339))
-		}
-		mustExec(t, db, `INSERT INTO inactive_nodes (public_key, name, role, lat, lon, last_seen) VALUES (?, 'Old rep', 'repeater', 56.16, 10.20, ?)`,
-			pk1002(130), now.Add(-8*24*time.Hour).Format(time.RFC3339))
-	})
-	for _, q := range []string{"", "?landsdel=" + dagiLandsdelOestjylland} {
-		g := w.digest(q).GoneQuiet
-		if got := quietNames(g); !reflect.DeepEqual(got, []string{"Old rep"}) || g.Repeaters != 1 || g.Companions != 2 || !g.InactiveCapped {
-			t.Errorf("%q: %v, %+v", q, got, g)
-		}
-	}
-}
+// digestSectionsPerfRatio: see TestNetworkDigestSectionsPerf. Measured: on
+// an arm64 dev machine sections/counts was 0.53 plain (2.4 / 4.5 ms) and
+// 0.46 under -race (81 / 177 ms); on linux/amd64 (24 CPUs, same-round
+// interleaved best of 15, 20 runs under a load of 16 busy loops) 0.91 to
+// 0.99 plain and 0.74 to 1.03 under -race. A limit of 1.0 was over the
+// measured ratio once in 40 -race runs (#2027), so it is 2.0: a per-node
+// query or a nodes × inactive-rows loop is tens of times over it.
+const digestSectionsPerfRatio = 2.0

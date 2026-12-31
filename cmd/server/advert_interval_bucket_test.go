@@ -671,33 +671,62 @@ func aabOneBucketRows(n int) []advertIntervalNodeRow {
 
 // Perf proof (AGENTS.md rule 0): membership, sort and one 200-row page of a
 // 5000-member bucket, as the handler computes it after the identity
-// lookup. Asserted on what the clock cannot change (#2027): allocations per
-// call, and their growth from 2500 to 5000 members in the same run (2.0 for
-// a linear build, 4 for a quadratic one).
+// lookup. Asserted on work, not on a fixed time (#2027):
+//   - allocations and bytes per call, and their growth from 1250 to 5000
+//     members (4x for a linear build, 16x for a quadratic one or a copy of
+//     the member set per row);
+//   - the time of the call at 1250 and at 5000 members in the same run, for
+//     a scan that allocates nothing;
+//   - the page against a plain loop over the same members in the same run,
+//     for a delay inside the page (a lock held too long).
+//
+// Not caught by this test: a constant delay in advertIntervalBucketMembers
+// (the filter and the sort), which has no clock-free signal and no
+// reference to compare with; only a delay that grows with the members is.
 func TestAdvertIntervalBucket_Perf(t *testing.T) {
 	q := advertIntervalBucketQuery{class: advertIntervalFlood, className: advertClassFlood,
 		key: advertIntervalBucketKey{10800, true}, limit: advertIntervalBucketMaxLimit}
-	run := func(n int) (float64, AdvertIntervalBucketResponse) {
-		rows := aabOneBucketRows(n)
-		var resp AdvertIntervalBucketResponse
-		call := func() {
-			members := advertIntervalBucketMembers(rows, advertIntervalFilter("", nil), q.class, q.key)
-			resp = advertIntervalBucketPage(members, nil, q, aabAt)
-		}
-		call() // warm
-		return testing.AllocsPerRun(5, call), resp
+	members := func(rows []advertIntervalNodeRow) []*advertIntervalNodeRow {
+		return advertIntervalBucketMembers(rows, advertIntervalFilter("", nil), q.class, q.key)
 	}
-	half, _ := run(2500)
-	full, resp := run(5000)
-	t.Logf("bucket page: %v allocations for 2500 nodes, %v for 5000", half, full)
+	var resp AdvertIntervalBucketResponse
+	call := func(rows []advertIntervalNodeRow) func() {
+		return func() { resp = advertIntervalBucketPage(members(rows), nil, q, aabAt) }
+	}
+	small, big := aabOneBucketRows(1250), aabOneBucketRows(5000)
+	smallAllocs, smallBytes := workPerCall(5, call(small))
+	allocs, bytes := workPerCall(5, call(big))
+	t.Logf("bucket page: %.0f allocations, %.0f bytes for 1250 members; %.0f, %.0f for 5000", smallAllocs, smallBytes, allocs, bytes)
 	if resp.Nodes != 5000 || len(resp.Members) != 200 {
 		t.Fatalf("nodes %d members %d", resp.Nodes, len(resp.Members))
 	}
-	if full > 2*half+64 || full < half {
-		t.Fatalf("allocations %v at 5000 nodes vs %v at 2500: not linear", full, half)
+	if ceiling := 5700.0; allocs > ceiling {
+		t.Errorf("bucket of 5000 nodes makes %.0f allocations per call, ceiling %.0f", allocs, ceiling)
 	}
-	if ceiling := 7500.0; full > ceiling {
-		t.Fatalf("bucket of 5000 nodes makes %v allocations per call, ceiling %v", full, ceiling)
+	if ceiling := 780_000.0; bytes > ceiling {
+		t.Errorf("bucket of 5000 nodes allocates %.0f bytes per call, ceiling %.0f", bytes, ceiling)
+	}
+	requireLinearWork(t, "bucket allocations", 4, 1.25, smallAllocs, allocs)
+	requireLinearWork(t, "bucket bytes", 4, 1.5, smallBytes, bytes)
+	requireNotQuadraticTime(t, "bucket build", 9, 4, func() { call(small)() }, func() { call(big)() })
+
+	// A delay in the page itself: the page is a pass over the members with
+	// a map read per member, so it is compared with that pass.
+	m := members(big)
+	var hidden map[string]bool
+	pass := 0
+	page := bestOf(15, func() { resp = advertIntervalBucketPage(m, hidden, q, aabAt) })
+	ref := bestOf(15, func() {
+		pass = 0
+		for _, r := range m {
+			if hidden[r.pubkey] {
+				pass++
+			}
+		}
+	})
+	t.Logf("bucket page %v, plain pass over the %d members %v (%d hidden)", page, len(m), ref, pass)
+	if limit := 40 * max(ref, time.Microsecond); page > limit {
+		t.Errorf("bucket page took %v, over 40x the %v of a plain pass over its %d members", page, ref, len(m))
 	}
 }
 
