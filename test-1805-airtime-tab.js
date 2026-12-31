@@ -220,23 +220,29 @@ test('What: the preset and the time span it says', () => {
 });
 
 // ---- 2. Who ----
-test('Who: the ten busiest of each table, through the Requests tab\'s buildModel', () => {
+// #1977 fault 1: by airtime, the number of requests still shown. An answer
+// without the walk's rows (this one) shows the Requests tab's rows.
+test('Who: the ten with the most airtime of each table, through the Requests tab\'s buildModel', () => {
   const m = AA.whoModel(REQ);
   eq(m.senders.rows.length, 10);
-  eq(m.senders.rows.map(r => r.prefix).slice(0, 3), ['cd', 'ab', 'ef'], 'most requests first');
+  eq(m.senders.rows.map(r => r.prefix).slice(0, 3), ['ab', 'ef', '30'], 'most airtime first');
+  eq(m.senders.rows[0].total, '1,400 requests', 'the number still shown');
   eq(m.receivers.rows.length, 2);
   // The same row objects the Requests tab builds.
-  const full = ctx.AnalyticsRequests.buildModel(REQ, { table: 'senders', sort: { column: 'requests', direction: 'desc' } });
+  const full = ctx.AnalyticsRequests.buildModel(REQ, { table: 'senders', sort: { column: 'airtime', direction: 'desc' } });
   eq(m.senders.rows, full.rows.slice(0, 10));
   eq(m.period, 'the last 7 days');
-  eq(m.senders.count, 'The 10 senders with the most requests, of 60 sender prefixes.');
-  eq(m.receivers.count, 'The 2 receivers asked the most, of 3 receiver prefixes.');
+  eq(m.senders.count, 'The 10 senders with the most airtime, of 60 sender prefixes.');
+  eq(m.receivers.count, 'The 2 receivers asked with the most airtime, of 3 receiver prefixes.');
   const all = JSON.parse(JSON.stringify(REQ)); all.receivers.total = 2;
   eq(AA.whoModel(all).receivers.count, '2 receiver prefixes.', 'no "2 of 2"');
 });
 
 test('Who: names only where the answer names them; hidden as text; airtime where the answer has it', () => {
-  const m = AA.whoModel(REQ);
+  const three = JSON.parse(JSON.stringify(REQ));
+  three.senders.rows = three.senders.rows.slice(0, 3);
+  three.senders.total = 3;
+  const m = AA.whoModel(three);
   const by = Object.fromEntries(m.senders.rows.map(r => [r.prefix, r]));
   eq(by.ab.name, null, 'no name in the answer, none shown');
   eq(by.cd.name.link.name, 'Named');
@@ -310,7 +316,9 @@ test('neutral wording and the lower bound', () => {
   assert.ok(/lower bound/i.test(SRC) && /own transmission/.test(SRC), 'says which figures are lower bounds');
   assert.ok(!/every figure[^.]*lower bound/i.test(SRC) && /under Who and Where is a lower bound/.test(SRC), 'shares are not called a lower bound');
   assert.ok(/still ahead in its path count too, seen or not/.test(SRC), 'says how direct packets count');
-  assert.ok(/It leaves out the sender/.test(SRC) && /under Who includes it/.test(SRC), 'only What leaves out the sender\'s own transmission');
+  // #1977: the reason the two differ is one path per request, not the
+  // sender's own transmission alone.
+  assert.ok(/one path per request and the sender\\'s own transmission, not every repeater/.test(SRC), 'says why the Requests figure differs');
   assert.ok(/not a fault/.test(SRC) && /serves others/.test(SRC), 'a high number is not a fault');
 });
 
@@ -320,8 +328,14 @@ function harness(opts) {
   const calls = { what: 0, who: 0, where: 0 };
   const fail = Object.assign({ what: 0, who: 0, where: 0 }, opts.fail || {});
   const reject = (status) => Promise.reject(Object.assign(new Error('HTTP ' + status), { status }));
+  // loadWhat shares one request between callers that ask at the same time,
+  // as the app's api() does (#1977: What and Who both read this answer).
+  let inflight = null;
   const deps = {
-    loadWhat: () => { calls.what++; return fail.what-- > 0 ? reject(500) : Promise.resolve(SHARE); },
+    loadWhat: () => inflight || (inflight = Promise.resolve().then(() => {
+      calls.what++;
+      return fail.what-- > 0 ? reject(500) : SHARE;
+    }).finally(() => { inflight = null; })),
     loadWhere: () => { calls.where++; return fail.where-- > 0 ? reject(500) : Promise.resolve([{ nodes: NODES }, OBSERVERS]); },
     windowLabel: 'Last 7 days',
     requestStatsOff: () => !!opts.off,
@@ -344,7 +358,7 @@ test('render: one request per source, all three parts drawn, a table behind the 
   await AA.render(h.el, h.fetchJSON, () => true, h.deps);
   eq(h.calls, { what: 1, who: 1, where: 1 });
   const text = h.el.textContent;
-  for (const t of ['Channel messages', '49 s', 'One channel message costs about 49 s', 'CD', 'Busy', '≥10.0%', 'lower bound']) assert.ok(text.includes(t), 'missing ' + t);
+  for (const t of ['Channel messages', '49 s', 'One channel message costs about 49 s', 'AB', 'Busy', '≥10.0%', 'lower bound']) assert.ok(text.includes(t), 'missing ' + t);
   const whatTable = part(h.el, 'what').all().find(n => n.tagName === 'TABLE');
   assert.ok(whatTable, 'the bars are a table');
   assert.ok(whatTable.all().some(n => n.tagName === 'CAPTION'), 'with a caption');
@@ -360,7 +374,7 @@ test('render: a failing part leaves the other two standing, and Retry asks again
   await AA.render(h.el, h.fetchJSON, () => true, h.deps);
   const what = part(h.el, 'what');
   assert.ok(what.byClass('air-an-error').length === 1, 'what shows an error');
-  assert.ok(part(h.el, 'who').textContent.includes('CD') && part(h.el, 'where').textContent.includes('Busy'), 'the others stand');
+  assert.ok(part(h.el, 'who').textContent.includes('AB') && part(h.el, 'where').textContent.includes('Busy'), 'the others stand');
   const retry = what.all().find(n => n.tagName === 'BUTTON');
   assert.ok(retry && retry.textContent === 'Retry');
   retry.click();

@@ -136,6 +136,7 @@ function loadPacketsSandbox(captureRoutes = false) {
   const ctx = makeSandbox();
   // Load dependencies first
   loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/channel-data.js'); // #1986: index.html loads it after payload-labels.js
   loadInCtx(ctx, 'public/link-margin.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
@@ -2679,6 +2680,42 @@ async function testChannelDestinations() {
   }
 }
 
+// #1986 review finding 1: the sender name in a picture envelope is untrusted
+// and shows in the detail line (sender -> channel); it must be written escaped.
+async function testPictureSenderEscape() {
+  console.log('\n=== packets.js: picture sender in the detail line is escaped (#1986) ===');
+  try {
+    const EVIL = '<img src=x onerror=alert(1)>';
+    const IM4 = '144c098f7721a2e7695b4477c2aa16ff70e1075ec6651ccaa01400';
+    const blob = Buffer.byteLength(EVIL).toString(16).padStart(2, '0') + Buffer.from(EVIL).toString('hex') + IM4;
+    const ctx = loadPacketsSandbox(true);
+    const elements = [];
+    const createElement = ctx.document.createElement;
+    ctx.document.createElement = tag => { const el = createElement(tag); elements.push(el); return el; };
+    ctx.api = async path => {
+      if (path === '/observers') return [];
+      if (path === '/packets/picture-fixture') return {
+        packet: { id: 1, hash: 'picture-fixture', payload_type: 6, route_type: 1, timestamp: '2026-01-01T00:00:00Z', path_json: '[]',
+          decoded_json: JSON.stringify({ type: 'GRP_DATA', channel: 'Public', decryptionStatus: 'decrypted', dataType: 0x0120, dataLen: blob.length / 2, decryptedBlob: blob }) },
+        observations: [],
+      };
+      throw new Error('Unexpected API request: ' + path);
+    };
+    const app = createElement('div');
+    await ctx._registeredPages['packet-detail'].init(app, 'picture-fixture');
+    const detail = elements.find(el => el.innerHTML.includes('class="detail-srcdst"'));
+    assert.ok(detail, 'real packet detail must render, got: ' + app.innerHTML);
+    const row = detail.innerHTML.match(/<div class="detail-srcdst">(.*?)<\/div>/)[1];
+    assert.ok(row.startsWith('&lt;img src=x onerror=alert(1)&gt; <span class="arrow">'), row);
+    assert.ok(!detail.innerHTML.includes('<img'), 'the sender name must never be written as markup');
+    passed++;
+    console.log('  ✅ the picture sender in the detail line is escaped');
+  } catch (e) {
+    failed++;
+    console.log('  ❌ the picture sender in the detail line is escaped: ' + e.message);
+  }
+}
+
 console.log('\n=== #242 server-side type exclusions ===');
 {
   const api = loadPacketsSandbox()._packetsTestAPI;
@@ -2807,7 +2844,84 @@ console.log('\n=== packets.js: grouped rows heard in the same second (#1578) ===
   }
 }
 
-testChannelDestinations().then(() => {
+// #1986: a channel data packet is named by what it holds.
+console.log('\n=== packets.js: channel data names (#1986) ===');
+{
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/channel-data.js');
+  loadInCtx(ctx, 'public/link-margin.js');
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  loadInCtx(ctx, 'public/packet-helpers.js');
+  vm.runInContext(`window.HopDisplay = { renderHop: function(h) { return h; }, _showFromBtn: function() {} };`, ctx);
+  loadInCtx(ctx, 'public/packets.js');
+  const api = ctx._packetsTestAPI;
+  // A 16x16 im4 payload made for these tests; the sender name is invented.
+  const IM4 = '144c098f7721a2e7695b4477c2aa16ff70e1075ec6651ccaa01400';
+  const blobOf = (name, payload) => Buffer.byteLength(name).toString(16).padStart(2, '0') + Buffer.from(name).toString('hex') + payload;
+  const grpData = (dataType, blob) => ({ type: 'GRP_DATA', channel: 'Public', channelHash: 17, channelHashHex: '11',
+    decryptionStatus: 'decrypted', dataType, dataLen: blob.length / 2, decryptedBlob: blob });
+  const row = (decoded, id) => ({ id: id || 1, hash: 'ab' + (id || 1), payload_type: 6, route_type: 1, raw_hex: '1500',
+    timestamp: '2026-12-30T10:00:00Z', decoded_json: JSON.stringify(decoded), path_json: '[]' });
+  const typeCell = (html) => (html.match(/<td class="col-type"[^>]*>[\s\S]*?<\/td>/) || [''])[0];
+
+  test('a picture row says "Picture" in its Type cell, right-click filter data == Picture', () => {
+    const cell = typeCell(api.buildFlatRowHtml(row(grpData(0x0120, blobOf('Tester', IM4)))));
+    assert(/>Picture<\/span>/.test(cell), cell);
+    assert(cell.includes('data-filter-field="data"') && cell.includes('data-filter-value="Picture"'), cell);
+  });
+
+  test('an app row says the app name; an unreadable one "Channel Data"', () => {
+    assert(/>Road Events<\/span>/.test(typeCell(api.buildFlatRowHtml(row(grpData(0x0150, '0102'))))));
+    const locked = { type: 'GRP_DATA', channelHash: 17, channelHashHex: '11', decryptionStatus: 'no_key' };
+    assert(/>Channel Data<\/span>/.test(typeCell(api.buildFlatRowHtml(row(locked)))));
+  });
+
+  test('a grouped picture row and its child rows say "Picture" too', () => {
+    const p = Object.assign(row(grpData(0x0120, blobOf('Tester', IM4))), { count: 2, observation_count: 2, latest: '2026-12-30T10:00:00Z' });
+    const html = api.buildGroupRowHtml(p);
+    assert(/>Picture<\/span>/.test(typeCell(html)), typeCell(html));
+  });
+
+  test('other payload types keep their label and a type == filter', () => {
+    const r = { id: 3, hash: 'cc', payload_type: 4, route_type: 1, raw_hex: '1100', timestamp: '2026-12-30T10:00:00Z',
+      decoded_json: JSON.stringify({ type: 'ADVERT', name: 'N' }), path_json: '[]' };
+    const cell = typeCell(api.buildFlatRowHtml(r));
+    assert(/>Advert<\/span>/.test(cell) && cell.includes('data-filter-field="type"'), cell);
+  });
+
+  test('the details preview of a picture names it, its sender and size, never its bytes', () => {
+    const out = api.getDetailPreview(grpData(0x0120, blobOf('Tester', IM4)));
+    assert(out.includes('Picture from Tester'), out);
+    assert(out.includes('27 bytes'), out);
+    assert(out.includes('im4'), out);
+    assert(!out.includes(IM4) && !out.includes('<code>'), out);
+  });
+
+  test('a sender name with markup in a picture envelope is escaped', () => {
+    const out = api.getDetailPreview(grpData(0x0120, blobOf('<img src=x onerror=alert(1)>', IM4)));
+    assert(!out.includes('<img'), out);
+    assert(out.includes('&lt;img'), out);
+  });
+
+  test('a revision without a decoder is shown as an unsupported picture', () => {
+    const out = api.getDetailPreview(grpData(0x0120, blobOf('Tester', '1501020304')));
+    assert(out.includes('Picture from Tester') && out.includes('unsupported'), out);
+  });
+
+  test('the details preview of app data puts the app name before type and length', () => {
+    const out = api.getDetailPreview(grpData(0x0150, '0102'));
+    assert(out.includes('Road Events <span class="muted">type=0x0150 len=2</span>'), out);
+  });
+
+  test('no app name for a type outside the firmware table', () => {
+    const out = api.getDetailPreview(grpData(0xFFF0, '0102'));
+    assert(out.includes('type=0xFFF0') && !/Ripple|MCO|Road|Knit/.test(out), out);
+  });
+}
+
+testChannelDestinations().then(testPictureSenderEscape).then(() => {
   console.log(`\n${'='.repeat(40)}`);
   console.log(`packets.js tests: ${passed} passed, ${failed} failed, ${knownBugs} known bug(s) still failing`);
   if (failed > 0) process.exit(1);
