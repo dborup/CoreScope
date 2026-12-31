@@ -1481,16 +1481,20 @@
     if (!data || !data.rings.length) return '<div class="text-muted">No path data for this observer</div>';
     let html = `<div class="reach-rings">`;
     data.rings.forEach(ring => {
+      // #2043: the server sends a ring's first 8 nodes and its size as
+      // nodeCount; an answer without it (reach=all, an old one) is whole.
+      const total = ring.nodeCount != null ? ring.nodeCount : ring.nodes.length;
       const nodeLinks = ring.nodes.slice(0, 8).map(n => {
         const label = n.name ? `<a href="#/nodes/${encodeURIComponent(n.pubkey)}" class="analytics-link">${esc(n.name)}</a>` : `<span class="mono">${n.hop}</span>`;
         const detail = n.distRange ? ` <span class="text-muted">(${n.distRange})</span>` : '';
         return label + detail;
       }).join(', ');
-      const extra = ring.nodes.length > 8 ? ` <span class="text-muted">+${ring.nodes.length - 8} more</span>` : '';
+      const shown = Math.min(ring.nodes.length, 8);
+      const extra = total > shown ? ` <span class="text-muted">+${total - shown} more</span>` : '';
       html += `<div class="reach-ring">
         <div class="reach-hop">${ring.hops} hop${ring.hops > 1 ? 's' : ''}</div>
         <div class="reach-nodes">${nodeLinks}${extra}</div>
-        <div class="reach-count">${ring.nodes.length} node${ring.nodes.length > 1 ? 's' : ''}</div>
+        <div class="reach-count">${total} node${total > 1 ? 's' : ''}</div>
       </div>`;
     });
     return html + '</div>';
@@ -4346,6 +4350,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderChannelTimeline = renderChannelTimeline;
     window._analyticsRfNFColumnChart = rfNFColumnChart;
     window._analyticsRenderRelayAirtimeDumbbell = renderRelayAirtimeDumbbell;
+    window._analyticsRenderPerObserverReach = renderPerObserverReach;
     window._analyticsRenderPayloadPie = renderPayloadPie;
     window._analyticsRenderMultiByteCapability = renderMultiByteCapability;
     window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;

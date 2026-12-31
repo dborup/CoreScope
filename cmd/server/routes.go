@@ -3690,7 +3690,10 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 		// The store hands out its shared cached result; the filter never
 		// writes to it and returns a filtered copy when anything is hidden.
 		data := s.store.GetAnalyticsTopologyWithWindow(region, area, window)
-		writeJSON(w, s.filterBlacklistedFromTopology(data)) // nothing hidden: data itself
+		// #2043: the reach rings are cut to what the page draws, after the
+		// hidden nodes left them, unless ?reach=all. Both return copies.
+		data = s.filterBlacklistedFromTopology(data) // nothing hidden: data itself
+		writeJSON(w, topologyReachView(data, r.URL.Query().Get("reach") == "all"))
 		return
 	}
 	writeJSON(w, TopologyResponse{

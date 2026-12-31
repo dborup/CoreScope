@@ -166,8 +166,10 @@ message ReachNode {
 message ReachRing {
   // Hop distance from observer.
   int32 hops = 1;
-  // Nodes at this distance.
+  // Nodes at this distance: the 8 most heard unless ?reach=all (#2043).
   repeated ReachNode nodes = 2;
+  // How many nodes the ring has in all (#2043).
+  int32 nodeCount = 3;
 }
 
 // Observer reach data (rings of nodes by hop distance).

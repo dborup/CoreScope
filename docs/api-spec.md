@@ -3193,6 +3193,7 @@ Network topology analytics.
 |----------|--------|---------|-------------------------------------|
 | `region` | string | —       | Comma-separated IATA codes          |
 | `area`   | string | —       | Area key — only hops that resolve to nodes inside the area are counted in repeater/pair frequency tables |
+| `reach`  | string | —       | `all`: every node of every `perObserverReach` ring. Omitted: each ring's first 8 nodes only (#2043) |
 
 ### Response `200`
 
@@ -3236,7 +3237,8 @@ Network topology analytics.
       "rings": [
         {
           "hops": number,
-          "nodes": [
+          "nodeCount": number,   // the ring's size (#2043)
+          "nodes": [             // the 8 most heard unless reach=all (#2043)
             {
               "hop":       string,
               "name":      string | null,
@@ -3276,6 +3278,14 @@ Network topology analytics.
   ]
 }
 ```
+
+**Reach rings (#2043):** `perObserverReach` names, for every observer, every
+hop prefix it heard at each distance, so on a mesh of thousands of nodes it
+was most of a multi-megabyte answer. The Analytics page draws a ring's
+first 8 nodes (its most heard: nodes are sorted by `count`, then `hop`) and
+its size. So by default each ring's `nodes` holds those 8, and `nodeCount`
+is the ring's full size; `?reach=all` returns every node. Hidden nodes leave
+a ring before it is cut, and `nodeCount` counts visible nodes only.
 
 ---
 
