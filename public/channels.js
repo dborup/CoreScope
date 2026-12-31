@@ -208,7 +208,7 @@
     for (var c = 0; c < currentMsgs.length; c++) {
       var current = currentMsgs[c];
       if (!current || !current.packetHash) continue;
-      if (typeof current.relayCount === 'number') currentRelaysByHash.set(current.packetHash, current.relayCount);
+      if (typeof current.relayHashCount === 'number') currentRelaysByHash.set(current.packetHash, current.relayHashCount);
       currentEvidenceByHash.set(
         current.packetHash,
         unionObservedPathHashSizes(currentEvidenceByHash.get(current.packetHash), current));
@@ -243,9 +243,9 @@
       // #2067: a live reception may have counted more repeaters than this
       // response (read before it): the airtime never goes down.
       var liveRelays = h ? currentRelaysByHash.get(h) : undefined;
-      if (liveRelays !== undefined && typeof mergedRest[i].relayCount === 'number' && liveRelays > mergedRest[i].relayCount) {
+      if (liveRelays !== undefined && typeof mergedRest[i].relayHashCount === 'number' && liveRelays > mergedRest[i].relayHashCount) {
         if (mergedRest[i] === restMsgs[i]) mergedRest[i] = Object.assign({}, restMsgs[i]);
-        mergedRest[i].relayCount = liveRelays;
+        mergedRest[i].relayHashCount = liveRelays;
       }
     }
     var now = Date.now();
@@ -2131,8 +2131,8 @@
             }
             // #2067: its airtime, from this first reception on.
             if (airLive) {
-              liveMsg.relayCount = airLive.relayCount;
-              liveMsg.relayFrameBytes = airLive.relayFrameBytes;
+              liveMsg.relayHashCount = airLive.relayHashCount;
+              liveMsg.minFrameBytes = airLive.minFrameBytes;
             }
             messages.push(liveMsg);
             messagesDirty = true;
@@ -3172,7 +3172,7 @@
       var mergedMessages = mergeWsAppendedIntoRest(messages, newMsgs);
       var _getEvidenceSignature = function (arr) {
         return arr.map(function (m) {
-          return String((m && m.packetHash) || '') + ':' + normalizeObservedPathHashSizes(m).join(',') + ':' + String(m && m.relayCount); // #2067
+          return String((m && m.packetHash) || '') + ':' + normalizeObservedPathHashSizes(m).join(',') + ':' + String(m && m.relayHashCount); // #2067
         }).join('|');
       };
       if (mergedMessages.length === messages.length &&

@@ -4,19 +4,22 @@
  * Needs test-fixtures/seed-2067-message-airtime.sql (scripts/prepare-e2e-
  * fixture.sh applies it): on #test, senders and repeaters named as in the
  * fixture,
- *   d2ee3614dfc0ac80  a picture in a 150-byte frame, heard by 8 observers,
- *                     19 repeaters identified in their paths;
- *   c6d0febed4767b52  a text in a 96-byte frame, heard by 6 observers,
- *                     12 repeaters;
- *   e3e153007cf096f7  a text heard once, straight from its sender.
+ *   d2ee3614dfc0ac80  a picture in a 150-byte frame (145 without its path),
+ *                     heard by 8 observers, 23 different hop hashes in their
+ *                     paths;
+ *   c6d0febed4767b52  a text in a 96-byte frame (93), heard by 6 observers,
+ *                     15 hashes;
+ *   e3e153007cf096f7  a text in a 74-byte frame heard once, straight from its
+ *                     sender: no hash.
  *
  * At 1280x800 and 375x560 (taps, touch) in light and 360x640 and 1280x800 in
- * dark: the meta line says "airtime at least N s" (the server's relayCount ×
- * the time on air of relayFrameBytes from the page's frameAirtimeMs, each
- * sending at the lower edge of its whole millisecond, rounded down), a text
- * with no repeater "airtime: no repeater identified"; under the picture
- * "Airtime: at least N s in all, sent on by at least 19 repeaters · What does
- * it cost?" and "41 bytes (IM4) · 150 bytes on the air" above it. Either is a
+ * dark: the meta line says "airtime at least N s" (the server's
+ * relayHashCount + 1 for the sender, times the time on air of minFrameBytes
+ * from the page's frameAirtimeMs, each sending at the lower edge of its whole
+ * millisecond, rounded down), also for the text no repeater sent on; under
+ * the picture "Airtime: at least N s in all, sent on by at least 23
+ * repeaters · What does it cost?" and "41 bytes (IM4) · 150 bytes on the air"
+ * above it. Either is a
  * real button (44 px tall on touch, the meta line no taller for it) that
  * opens one explanation under the message, with a link to Tools › What does a
  * message cost?, closed by Escape with the focus back on the button. AA
@@ -79,10 +82,11 @@ async function press(page, v, sel) {
   if (v.touch) await el.tap(); else await el.click();
 }
 
-// "at least" from the page's own table, independently of message-airtime.js.
+// "at least" from the page's own table, independently of message-airtime.js:
+// the sender and each repeater once.
 function expectSeconds(page, relays, frame) {
   return page.evaluate(([r, f]) => {
-    const ms = r * (window.MC_FRAME_AIRTIME_MS[f] - 0.5);
+    const ms = (r + 1) * (window.MC_FRAME_AIRTIME_MS[f] - 0.5);
     const s = ms / 1000;
     return s >= 10 ? Math.floor(s) + ' s' : (Math.floor(s * 10) / 10).toFixed(1) + ' s';
   }, [relays, frame]);
@@ -106,13 +110,13 @@ async function contrastOf(page, sel) {
 }
 
 // A reception of a #test message as the server broadcasts it (store.go):
-// relay_count and relay_frame_bytes on both levels (setLiveRelayFields).
+// relay_hash_count and min_frame_bytes on both levels (setLiveRelayFields).
 function wsPacket(hash, body, obs, relays, frame) {
   const raw = '1502aabb11' + 'cd'.repeat(frame - 4);
-  const pkt = { observer_name: obs, raw_hex: raw, observation_timestamp: new Date().toISOString(), relay_count: relays, relay_frame_bytes: frame };
+  const pkt = { observer_name: obs, raw_hex: raw, observation_timestamp: new Date().toISOString(), relay_hash_count: relays, min_frame_bytes: frame };
   return { type: 'packet', data: {
     id: 2067900, hash, observer_id: obs, observer_name: obs, snr: 5, raw_hex: raw, first_seen: new Date().toISOString(),
-    relay_count: relays, relay_frame_bytes: frame, packet: pkt,
+    relay_hash_count: relays, min_frame_bytes: frame, packet: pkt,
     decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { type: 'CHAN', channel: CH, text: body, path_len: 2 }, path: { hops: [] } },
   } };
 }
@@ -145,14 +149,14 @@ function wsPacket(hash, body, obs, relays, frame) {
             onAir: /On the air/.test(get(p).textContent),
           };
         }, [PIC, TXT, ZERO]);
-        const t12 = await expectSeconds(page, 12, 94), p19 = await expectSeconds(page, 19, 146);
+        const t12 = await expectSeconds(page, 15, 93), p19 = await expectSeconds(page, 23, 145), z0 = await expectSeconds(page, 0, 74);
         assert(r.btn && r.btn.text === 'airtime at least ' + t12 && r.btn.expanded === 'false' && r.btn.controls === 'chAirtimeExplain', JSON.stringify(r.btn));
         assert(/6× heard · 6 observers · \d+ hops · airtime at least /.test(r.txt) || /airtime at least /.test(r.txt), r.txt);
-        assert(r.zero.indexOf('airtime: no repeater identified') > 0, r.zero);
+        assert(r.zero.indexOf('airtime at least ' + z0 + ' · ') > 0, r.zero);
         assert(!/airtime/.test(r.picMeta), 'a picture says it under the picture: ' + r.picMeta);
         // The frame's bytes on the size line where they fit; on a phone they do not.
         assert(r.picSize === (v.width > 480 ? '41 bytes (IM4) · 150 bytes on the air' : '41 bytes (IM4)'), r.picSize);
-        assert(r.picLine === `Airtime: at least ${p19} in all, sent on by at least 19 repeaters · What does it cost?`, r.picLine);
+        assert(r.picLine === `Airtime: at least ${p19} in all, sent on by at least 23 repeaters · What does it cost?`, r.picLine);
         assert(!r.onAir, 'the airtime line replaces "On the air"');
         for (const sel of [msgSel(TXT) + ' .ch-airtime-btn', msgSel(PIC) + ' .ch-pic-airtime', msgSel(PIC) + ' .ch-pic-airtime .ch-airtime-btn']) {
           const c = await contrastOf(page, sel);
@@ -238,9 +242,10 @@ function wsPacket(hash, body, obs, relays, frame) {
           return { n: document.querySelectorAll('#chAirtimeExplain').length, text: p.textContent.replace(/\s+/g, ' '), href: p.querySelector('a').getAttribute('href'),
             expanded: document.querySelector(b).getAttribute('aria-expanded') };
         }, btn);
-        const t12 = await expectSeconds(page, 12, 94);
+        const t12 = await expectSeconds(page, 15, 93);
         assert(r.n === 1 && r.expanded === 'true', JSON.stringify(r));
-        assert(r.text.indexOf('Airtime at least ' + t12 + '.') === 0 && /at least 12 repeaters/.test(r.text) && /sender's own sending are not counted/.test(r.text), r.text);
+        assert(r.text.indexOf('At least ' + t12 + ' in all. The sender and at least 15 repeaters sent this message, about ') === 0 &&
+          /Repeaters that no observer heard are not counted, so the real figure is the same or higher\./.test(r.text), r.text);
         assert(r.href === '#/tools/message-cost', r.href);
         assert(await contrastOf(page, '#chAirtimeExplain p') >= 4.5, 'explanation contrast');
         if (!v.touch) {
@@ -253,7 +258,7 @@ function wsPacket(hash, body, obs, relays, frame) {
         await press(page, v, msgSel(PIC) + ' .ch-pic-airtime .ch-airtime-btn');
         await page.waitForSelector(msgSel(PIC) + ' #chAirtimeExplain', { timeout: 5000 });
         const p = await page.evaluate(() => ({ n: document.querySelectorAll('#chAirtimeExplain').length, text: document.getElementById('chAirtimeExplain').textContent }));
-        assert(p.n === 1 && /at least 19 repeaters/.test(p.text), 'one panel, the picture\'s figure: ' + JSON.stringify(p));
+        assert(p.n === 1 && /at least 23 repeaters/.test(p.text), 'one panel, the picture\'s figure: ' + JSON.stringify(p));
         await press(page, v, '#chAirtimeExplain a');
         await page.waitForFunction(() => location.hash === '#/tools/message-cost', null, { timeout: 5000 });
         assert(errors.length === 0, errors.join('; '));
@@ -265,10 +270,10 @@ function wsPacket(hash, body, obs, relays, frame) {
       try {
         const H = '2067e2e000000001';
         const before = messageRequests.length;
-        sendLive([wsPacket(H, 'Volna: copies coming in', 'obsLiveA', 3, 94)]);
+        sendLive([wsPacket(H, 'Volna: copies coming in', 'obsLiveA', 3, 93)]);
         await page.waitForSelector(msgSel(H) + ' .ch-airtime-btn', { timeout: 5000 });
         const first = await page.$eval(msgSel(H) + ' .ch-airtime-btn', (b) => b.textContent);
-        assert(first === 'airtime at least ' + await expectSeconds(page, 3, 94), first);
+        assert(first === 'airtime at least ' + await expectSeconds(page, 3, 93), first);
         // Open its explanation and the picture, scroll up a little, mark the nodes.
         await press(page, v, msgSel(H) + ' .ch-airtime-btn');
         await page.waitForSelector(msgSel(H) + ' #chAirtimeExplain', { timeout: 5000 });
@@ -282,9 +287,9 @@ function wsPacket(hash, body, obs, relays, frame) {
           window.__scroll = l.scrollTop;
         }, [H, PIC]);
         // Two more copies of the live message, and a later copy of the loaded picture.
-        sendLive([wsPacket(H, 'Volna: copies coming in', 'obsLiveB', 7, 94), wsPacket(H, 'Volna: copies coming in', 'obsLiveC', 11, 94),
-          wsPacket(PIC, 'PerMeshian😺: ' + 'im4:HcI@wX=*z3iw62;#AeAPBAY41dsL8LlBFs]diZJAC"~7AeVAA', 'obsLiveD', 25, 146)]);
-        const want11 = 'airtime at least ' + await expectSeconds(page, 11, 94);
+        sendLive([wsPacket(H, 'Volna: copies coming in', 'obsLiveB', 7, 93), wsPacket(H, 'Volna: copies coming in', 'obsLiveC', 11, 93),
+          wsPacket(PIC, 'PerMeshian😺: ' + 'im4:HcI@wX=*z3iw62;#AeAPBAY41dsL8LlBFs]diZJAC"~7AeVAA', 'obsLiveD', 25, 145)]);
+        const want11 = 'airtime at least ' + await expectSeconds(page, 11, 93);
         await page.waitForFunction(([h, w]) => {
           const b = document.querySelector(`.ch-msg-content[data-msg-hash="${h}"] .ch-airtime-btn`);
           return b && b.textContent === w;
@@ -308,7 +313,7 @@ function wsPacket(hash, body, obs, relays, frame) {
         assert(/3× heard/.test(r.meta), r.meta);
         assert(/sent on by at least 25 repeaters/.test(r.picLine), r.picLine);
         // A copy with a lower count does not lower it.
-        sendLive([wsPacket(H, 'Volna: copies coming in', 'obsLiveE', 9, 94)]);
+        sendLive([wsPacket(H, 'Volna: copies coming in', 'obsLiveE', 9, 93)]);
         await page.waitForFunction((h) => /4× heard/.test(document.querySelector(`.ch-msg-content[data-msg-hash="${h}"] .ch-msg-meta`).textContent), H, { timeout: 5000 });
         assert(await page.$eval(msgSel(H) + ' .ch-airtime-btn', (b) => b.textContent) === want11, 'never lower');
         assert(messageRequests.length === before, 'no request per message');

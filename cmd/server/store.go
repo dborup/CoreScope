@@ -253,12 +253,15 @@ func (tx *StoreTx) ParsedDecoded() map[string]interface{} {
 // All other locks are acquired independently (no nesting).
 // When adding new lock acquisitions, respect this ordering.
 type PacketStore struct {
-	mu               sync.RWMutex
-	db               *DB
-	packets          []*StoreTx             // sorted by first_seen ASC (oldest first; newest at tail)
-	byHash           map[string]*StoreTx    // hash → *StoreTx
-	byTxID           map[int]*StoreTx       // transmission_id → *StoreTx
-	byObsID          map[int]*StoreObs      // observation_id → *StoreObs
+	mu      sync.RWMutex
+	db      *DB
+	packets []*StoreTx          // sorted by first_seen ASC (oldest first; newest at tail)
+	byHash  map[string]*StoreTx // hash → *StoreTx
+	byTxID  map[int]*StoreTx    // transmission_id → *StoreTx
+	byObsID map[int]*StoreObs   // observation_id → *StoreObs
+	// hopTallies (#2067, message_airtime.go): the hop hashes of the
+	// channel messages heard live, for their airtime; bounded.
+	hopTallies       liveHopTallies
 	maxTxID          int                    // highest transmission_id in store
 	maxObsID         int                    // highest observation_id in store
 	byObserver       map[string][]*StoreObs // observer_id → observations; keys added and removed only by addByObserver/dropByObserver
@@ -4248,7 +4251,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			if tx.PayloadType != nil && *tx.PayloadType == PayloadGRP_TXT {
 				pkt["observed_path_hash_sizes"] = tx.observedPathHashSizes()
 			}
-			s.setLiveRelayFields(pkt, tx) // #2067
+			s.setLiveRelayFields(pkt, tx, obs, cachedPM) // #2067
 			// Same entry-point area resolution as the REST channel message
 			// list (annotateMessageAreas), applied live so a message
 			// appended via WebSocket shows "Area:" immediately instead of
@@ -4591,7 +4594,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 		if tx.PayloadType != nil && *tx.PayloadType == PayloadGRP_TXT {
 			pkt["observed_path_hash_sizes"] = tx.observedPathHashSizes()
 		}
-		s.setLiveRelayFields(pkt, tx) // #2067
+		s.setLiveRelayFields(pkt, tx, obs, pm) // #2067
 		// Same live entry-point area resolution as IngestNewFromDB above --
 		// see the comment there.
 		if entryPrefix := pathFirstHop(obs.PathJSON); entryPrefix != "" {

@@ -4363,7 +4363,14 @@ func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, err.Error())
 			return
 		}
-		messages, total, err := s.db.getVisibleChannelMessages(hash, limit, offset, region, hops)
+		// #2067: a message's airtime counts a hop hash one observer saw
+		// only when it matches a repeater a visitor may see.
+		var known relayHashKnown
+		if s.store != nil {
+			_, pm := s.store.getCachedNodesAndPM()
+			known = visibleRelayHashes(pm, hops)
+		}
+		messages, total, err := s.db.getVisibleChannelMessages(hash, limit, offset, region, hops, known)
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return

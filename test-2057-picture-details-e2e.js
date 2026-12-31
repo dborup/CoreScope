@@ -14,9 +14,10 @@
  *
  * At 1280x800, 375x560 and 360x640 (real taps from a cold start on the
  * phones), light and dark: before a press the block says "41 bytes (IM4) ·
- * 89 bytes on the air", "Airtime: no repeater identified · What does it
- * cost?" (#2067: the seed's paths name no repeater; a picture without the
- * figure keeps "On the air: 89 bytes, about 0.7 s each time it is sent on")
+ * 89 bytes on the air", "Airtime: at least N s in all, sent on by at least 2
+ * repeaters · What does it cost?" (#2067: its paths hold two hop hashes; a
+ * picture without the figure keeps "On the air: 89 bytes, about 0.7 s each
+ * time it is sent on")
  * and "Sent more than once, first <date time>", and nothing is
  * decoded or loaded; after Show picture the bar says "16 × 16 pixels · 3
  * colours · 41 bytes (IM4)" and the canvas's label gives size and colours;
@@ -147,6 +148,9 @@ async function contrastOf(page, sel) {
         const r = await page.evaluate((hs) => {
           const table = window.MC_FRAME_AIRTIME_MS;
           const out = { table89: table && table[89], table68: table && table[68], at89: window.ChannelPicture.airtimeText(table[89]), at68: window.ChannelPicture.airtimeText(table[68]) };
+          // #2067: H3's paths hold 2 different hop hashes; its frame without them is 85 bytes.
+          const s3 = 3 * (table[85] - 0.5) / 1000;
+          out.h3 = s3 >= 10 ? Math.floor(s3) + ' s' : (Math.floor(s3 * 10) / 10).toFixed(1) + ' s';
           out.blocks = hs.map((h) => {
             const el = document.querySelector(`[data-ch-pic="${h}"]`);
             const msg = el && el.closest('.ch-msg');
@@ -165,7 +169,7 @@ async function contrastOf(page, sel) {
         assert(r.table89 === 652 && r.at89 === '0.7 s', 'the default preset: 89 bytes take 652 ms: ' + JSON.stringify(r));
         const air = (n) => (v.width > 480 ? ` · ${n} bytes on the air` : ''); // #2067: where it fits
         assert(b3.text.indexOf('41 bytes (IM4)' + air(89)) >= 0, b3.text);
-        assert(b3.facts[0] === 'Airtime: no repeater identified · What does it cost?', JSON.stringify(b3.facts));
+        assert(b3.facts[0] === `Airtime: at least ${r.h3} in all, sent on by at least 2 repeaters · What does it cost?`, JSON.stringify(b3.facts));
         assert(b3.button, 'What does it cost? is a button');
         assert(b3.facts[1] === 'Sent more than once, first ' + r.firstText, JSON.stringify(b3.facts));
         assert(/6× heard by 5 observers/.test(b3.meta) && !/· 5 observers/.test(b3.meta), b3.meta);

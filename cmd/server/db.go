@@ -4149,7 +4149,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	if len(region) > 0 {
 		r = region[0]
 	}
-	return db.getVisibleChannelMessages(channelHash, limit, offset, r, nil)
+	return db.getVisibleChannelMessages(channelHash, limit, offset, r, nil, nil)
 }
 
 // channelMessagesWithPicturesFrom is a channel's messages as a table t of
@@ -4167,8 +4167,9 @@ const channelMessagesWithPicturesFrom = `(
 // /api/channels/{hash}/messages (#1023 M2): the ping-bot reply does not
 // name a hidden relay. Its hop is shown by its raw path prefix, as the
 // Packets page shows a hop that did not resolve, and its key is not
-// looked up. A nil hidden names every relay.
-func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, regionParam string, hidden *hiddenPredicate) ([]jsonObject, int, error) {
+// looked up. A nil hidden names every relay. known is the hop test of a
+// message's airtime (#2067, visibleRelayHashes); nil knows no repeater.
+func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, regionParam string, hidden *hiddenPredicate, known relayHashKnown) ([]jsonObject, int, error) {
 	support := db.packetScopeSupport(context.Background())
 	if limit <= 0 {
 		limit = 100
@@ -4334,12 +4335,12 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		// out.
 		Observers       map[string]struct{}
 		ObserverUnknown bool
-		// Relays (#2067) are the distinct repeaters identified in the
-		// resolved paths of every observation; RelayFrame is the shortest
-		// frame a repeater sends for it, 0 when there is no figure (not
-		// flood, no resolved_path column, a frame that does not read).
-		Relays     relayKeySet
-		RelayFrame int
+		// Hops (#2067) are the different hop hashes of every observation's
+		// path, with the observers that saw them; MinFrame is its frame
+		// without any path hash. Hops is nil when there is no figure (not
+		// flood, a frame that does not read).
+		Hops     *hopTally
+		MinFrame int
 	}
 	msgMap := make(map[int]*msg, len(pageIDs))
 
@@ -4427,7 +4428,9 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		pathHashSizeMask := observedPathHashSizeMask(nullStrVal(pathJSON))
 		if existing, ok := msgMap[txID]; ok {
 			existing.Repeats++
-			existing.Relays.add(resolvedPath) // #2067
+			if existing.Hops != nil { // #2067
+				existing.Hops.addPath(pathHops, observerTag(observerKey))
+			}
 			if observerKey == "" {
 				existing.ObserverUnknown = true
 			} else {
@@ -4529,12 +4532,13 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		} else {
 			m.Observers[observerKey] = struct{}{}
 		}
-		// #2067: the repeaters and the shortest relayed frame, for "airtime
-		// at least …". Only with resolved paths to count from.
-		if db.hasResolvedPath() && rawHexLen.Valid {
-			if n, ok := messageRelayFrameBytes(rawHexHead.String, int(rawHexLen.Int64/2)); ok {
-				m.RelayFrame = n
-				m.Relays.add(resolvedPath)
+		// #2067: the hop hashes and the frame without a path, for "airtime
+		// at least …".
+		if rawHexLen.Valid {
+			if n, w, ok := messageMinFrameBytes(rawHexHead.String, int(rawHexLen.Int64/2)); ok {
+				m.MinFrame = n
+				m.Hops = newHopTally(w)
+				m.Hops.addPath(pathHops, observerTag(observerKey))
 			}
 		}
 		// #2057: a picture's frame length, for "On the air: N bytes"; the
@@ -4732,9 +4736,9 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		if !m.ObserverUnknown {
 			m.Data["observerCount"] = len(m.Observers) // #2057
 		}
-		if m.RelayFrame > 0 { // #2067
-			m.Data["relayCount"] = len(m.Relays)
-			m.Data["relayFrameBytes"] = m.RelayFrame
+		if m.Hops != nil { // #2067
+			m.Data["relayHashCount"] = m.Hops.count(known)
+			m.Data["minFrameBytes"] = m.MinFrame
 		}
 		// Issue #1366: emit LatestSeen (max obs timestamp) as the rendered
 		// `timestamp` field. `first_seen` stays alongside for debug.

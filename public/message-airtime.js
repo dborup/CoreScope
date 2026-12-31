@@ -2,19 +2,23 @@
  * #2067: what one channel message cost on the air, "at least".
  *
  * The server sends, for a message sent by flood (cmd/server/message_airtime.go):
- *   relayCount       the distinct repeaters identified in the paths of all its
- *                    observations: the count of Relay Airtime Share and Tools ›
- *                    What does a message cost?, the sender's own sending not in it;
- *   relayFrameBytes  the shortest frame a repeater sends for it.
- * A live reception carries relay_count (the store's count after it) and
- * relay_frame_bytes. The figure is relayCount × the time on air of
- * relayFrameBytes from /api/config/client frameAirtimeMs (roles.js puts it in
- * window.MC_FRAME_AIRTIME_MS), the site's one radio setting.
+ *   relayHashCount  the different hop hashes in the paths of all its copies,
+ *                   resolved or not: two different hashes of one width are two
+ *                   different repeaters (a hash one observer saw that matches
+ *                   no known repeater is left out: it may be a corrupted byte);
+ *   minFrameBytes   its frame without any path hash, the shortest any of its
+ *                   sendings has.
+ * A live reception carries relay_hash_count (the store's count after it) and
+ * min_frame_bytes. The figure is (relayHashCount + 1, the sender's own
+ * sending) × the time on air of minFrameBytes from /api/config/client
+ * frameAirtimeMs (roles.js puts it in window.MC_FRAME_AIRTIME_MS), the site's
+ * one radio setting.
  *
- * Always "at least": repeaters no observer heard, hops the ingestor could not
- * name and the sender's own sending are not counted, the frame is the
- * shortest a repeater sends, and the table's whole milliseconds are taken at
- * their lower edge and the seconds rounded down. No colours, no ranking.
+ * Always "at least": repeaters no observer heard are not counted, every
+ * sending is taken at the shortest frame, and the table's whole milliseconds
+ * are taken at their lower edge and the seconds rounded down. The cost page
+ * counts differently (recognised repeaters, the stored frame, no sender). No
+ * colours, no ranking.
  *
  * Channels shows it in a message's meta line ("airtime at least 189 s") and
  * under a picture (channel-picture.js); either button opens one explanation,
@@ -40,14 +44,14 @@
 
   /**
    * A message's figure, or null when there is none: { relays, frameBytes,
-   * perSendMs, totalMs }. totalMs is the lower bound: each sending at the
-   * lower edge of its rounded table entry.
+   * perSendMs, totalMs }. totalMs is the lower bound: the sender and each
+   * repeater once, each sending at the lower edge of its rounded table entry.
    */
   function figure(msg) {
-    if (!msg || !isCount(msg.relayCount) || !isCount(msg.relayFrameBytes) || msg.relayFrameBytes === 0) return null;
-    var ms = frameMs(msg.relayFrameBytes);
+    if (!msg || !isCount(msg.relayHashCount) || !isCount(msg.minFrameBytes) || msg.minFrameBytes === 0) return null;
+    var ms = frameMs(msg.minFrameBytes);
     if (ms == null) return null;
-    return { relays: msg.relayCount, frameBytes: msg.relayFrameBytes, perSendMs: ms, totalMs: msg.relayCount * (ms - 0.5) };
+    return { relays: msg.relayHashCount, frameBytes: msg.minFrameBytes, perSendMs: ms, totalMs: (msg.relayHashCount + 1) * (ms - 0.5) };
   }
 
   /** ms -> "189 s" from 10 s, "4.2 s" below: always rounded down. */
@@ -67,12 +71,12 @@
 
   /** The meta line's words: "airtime at least 189 s". */
   function metaText(fig) {
-    return fig.relays === 0 ? 'airtime: no repeater identified' : 'airtime at least ' + secondsAtLeast(fig.totalMs);
+    return 'airtime at least ' + secondsAtLeast(fig.totalMs);
   }
 
   /** The line under a picture, without its button. */
   function pictureText(fig) {
-    if (fig.relays === 0) return 'Airtime: no repeater identified';
+    if (fig.relays === 0) return 'Airtime: at least ' + secondsAtLeast(fig.totalMs) + ', no repeater seen sending it on';
     return 'Airtime: at least ' + secondsAtLeast(fig.totalMs) + ' in all, sent on by at least ' + repeaters(fig.relays);
   }
 
@@ -90,25 +94,24 @@
 
   /** The one explanation, for a message's figure. Numbers and fixed words only. */
   function explanationHtml(fig) {
-    var one = 'One sending of it takes about ' + secondsAbout(fig.perSendMs) + ' on the air: the shortest frame a repeater sends for it, ' +
-      fig.frameBytes + ' bytes, with the radio settings of this site.';
-    var head = fig.relays === 0
-      ? '<p><strong>No repeater identified.</strong> Our observers saw no repeater we could name send this message on. ' + one + '</p>'
-      : '<p><strong>Airtime at least ' + secondsAtLeast(fig.totalMs) + '.</strong> Our observers saw at least ' + repeaters(fig.relays) +
-        ' send this message on. ' + one + ' Together that is at least ' + secondsAtLeast(fig.totalMs) + '.</p>';
-    return head +
-      '<p>It is at least: repeaters no observer heard, hops whose repeater the path does not name for certain, and the sender\'s own sending are not counted. ' +
-      'The seconds are added up over all the repeaters, so the mesh is not busy that long in any one place.</p>' +
-      '<p><a href="' + COST_HREF + '">What does a message cost?</a></p>';
+    var total = secondsAtLeast(fig.totalMs);
+    var each = secondsAbout(fig.perSendMs);
+    var who = fig.relays === 0
+      ? 'The sender sent this message, about ' + each + '; no observer saw a repeater send it on.'
+      : 'The sender and at least ' + repeaters(fig.relays) + ' sent this message, about ' + each + ' each.';
+    return '<p><strong>At least ' + total + ' in all.</strong> ' + who +
+      ' Repeaters that no observer heard are not counted, so the real figure is the same or higher.' +
+      (fig.relays === 0 ? '' : ' The seconds are added up: the mesh is not busy that long in any one place.') +
+      ' <a href="' + COST_HREF + '">What does a message cost?</a></p>';
   }
 
   /** A live reception's figure fields, or null when it carries none. */
   function liveFields(data) {
     data = data || {};
     var pkt = data.packet || {};
-    var c = isCount(data.relay_count) ? data.relay_count : pkt.relay_count;
-    var f = isCount(data.relay_frame_bytes) ? data.relay_frame_bytes : pkt.relay_frame_bytes;
-    return isCount(c) && isCount(f) && f > 0 ? { relayCount: c, relayFrameBytes: f } : null;
+    var c = isCount(data.relay_hash_count) ? data.relay_hash_count : pkt.relay_hash_count;
+    var f = isCount(data.min_frame_bytes) ? data.min_frame_bytes : pkt.min_frame_bytes;
+    return isCount(c) && isCount(f) && f > 0 ? { relayHashCount: c, minFrameBytes: f } : null;
   }
 
   /**
@@ -119,16 +122,16 @@
    */
   function grow(msg, live) {
     if (!live) {
-      if (msg.relayCount === undefined && msg.relayFrameBytes === undefined) return false;
-      msg.relayCount = undefined;
-      msg.relayFrameBytes = undefined;
+      if (msg.relayHashCount === undefined && msg.minFrameBytes === undefined) return false;
+      msg.relayHashCount = undefined;
+      msg.minFrameBytes = undefined;
       return true;
     }
-    var c = isCount(msg.relayCount) ? Math.max(msg.relayCount, live.relayCount) : live.relayCount;
-    var f = isCount(msg.relayFrameBytes) && msg.relayFrameBytes > 0 ? msg.relayFrameBytes : live.relayFrameBytes;
-    if (c === msg.relayCount && f === msg.relayFrameBytes) return false;
-    msg.relayCount = c;
-    msg.relayFrameBytes = f;
+    var c = isCount(msg.relayHashCount) ? Math.max(msg.relayHashCount, live.relayHashCount) : live.relayHashCount;
+    var f = isCount(msg.minFrameBytes) && msg.minFrameBytes > 0 ? msg.minFrameBytes : live.minFrameBytes;
+    if (c === msg.relayHashCount && f === msg.minFrameBytes) return false;
+    msg.relayHashCount = c;
+    msg.minFrameBytes = f;
     return true;
   }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,18 +10,17 @@ import (
 // #2067: what one channel message cost on the air, "at least". The message
 // list carries, from the read it already makes:
 //
-//   - relayCount: the distinct repeaters identified in the paths of all the
-//     message's observations (the resolved_path the ingestor stored), the
-//     count Relay Airtime Share and Tools › What does a message cost? take
-//     from the store (distinctRelayCount), the sender's own sending not
-//     in it;
-//   - relayFrameBytes: the shortest frame a repeater sends for it, its
-//     stored frame with the path cut to one hash;
+//   - relayHashCount: the different hop hashes in the paths of all the
+//     message's copies (path_json, resolved or not), of the width the
+//     sender set: two different hashes of one width are two different
+//     repeaters. A hash that only one observer saw and that matches no
+//     repeater a visitor may see is left out (it may be a corrupted byte);
+//   - minFrameBytes: its frame with no path hash, the shortest frame any of
+//     its sendings has (the sender's own included);
 //
-// both only for a message sent by flood and while observations have a
-// resolved_path column. A live reception (the WebSocket) carries the same
-// two, relay_count from the store's index. The page multiplies relayCount
-// by the frame's time on air from /api/config/client frameAirtimeMs.
+// both only for a message sent by flood. A live reception carries the same
+// two (relay_hash_count, min_frame_bytes). The page shows (relayHashCount
+// + 1, the sender) × the time on air of minFrameBytes.
 
 // maFrame is a GRP_TXT frame of n bytes: header (flood or transport flood),
 // path byte, hops (each size bytes) and filler.
@@ -42,60 +42,71 @@ func maHex(v byte) string {
 	return string([]byte{digits[v>>4], digits[v&15]})
 }
 
-func TestMessageAirtime2067_RelayFrameBytes(t *testing.T) {
+func TestMessageAirtime2067_MinFrameBytes(t *testing.T) {
 	for _, c := range []struct {
 		name              string
 		route, size, hops int
-		frame, want       int
+		frame, want, w    int
 		ok                bool
 	}{
-		{"flood, 2 one-byte hops", 1, 1, 2, 153, 152, true},
-		{"flood, heard from the sender: one hash more", 1, 1, 0, 60, 61, true},
-		{"transport flood, 3 two-byte hops", 0, 2, 3, 120, 116, true},
-		{"three-byte hops", 1, 3, 4, 100, 91, true},
-		{"direct: the path is the route still to go", 2, 1, 2, 100, 0, false},
-		{"transport direct", 3, 1, 2, 100, 0, false},
-		{"reserved hash size", 1, 4, 1, 100, 0, false},
-		{"path longer than the frame", 1, 1, 40, 30, 0, false},
-		{"a 255-byte frame heard from the sender: no repeater can add a hash", 1, 1, 0, 255, 0, false},
+		{"flood, 2 one-byte hops", 1, 1, 2, 153, 151, 1, true},
+		{"flood, heard from the sender", 1, 1, 0, 60, 60, 1, true},
+		{"transport flood, 3 two-byte hops", 0, 2, 3, 120, 114, 2, true},
+		{"three-byte hops", 1, 3, 4, 100, 88, 3, true},
+		{"direct: the path is the route still to go", 2, 1, 2, 100, 0, 0, false},
+		{"transport direct", 3, 1, 2, 100, 0, 0, false},
+		{"reserved hash size", 1, 4, 1, 100, 0, 0, false},
+		{"path longer than the frame", 1, 1, 40, 30, 0, 0, false},
 	} {
 		raw := maFrame(c.route, c.size, c.hops, c.frame)
-		got, ok := messageRelayFrameBytes(raw[:min(12, len(raw))], c.frame)
-		if ok != c.ok || got != c.want {
-			t.Errorf("%s: messageRelayFrameBytes = %d, %v; want %d, %v", c.name, got, ok, c.want, c.ok)
+		got, w, ok := messageMinFrameBytes(raw[:min(12, len(raw))], c.frame)
+		if ok != c.ok || got != c.want || w != c.w {
+			t.Errorf("%s: messageMinFrameBytes = %d, width %d, %v; want %d, %d, %v", c.name, got, w, ok, c.want, c.w, c.ok)
 		}
 	}
-	if _, ok := messageRelayFrameBytes("1", 10); ok {
+	if _, _, ok := messageMinFrameBytes("1", 10); ok {
 		t.Error("a frame without a path byte reads")
 	}
-	if _, ok := messageRelayFrameBytes("15zz", 10); ok {
+	if _, _, ok := messageMinFrameBytes("15zz", 10); ok {
 		t.Error("a path byte that is not hex reads")
 	}
 }
 
-// maDB is setupTestDB with two observers (rowid 1, 2) and one #dk text.
-func maDB(t *testing.T, raw string, route int) (*DB, int64) {
+// maDB is setupTestDB with three observers (rowid 1–3), the repeaters
+// maPK1–3 and one #dk text.
+func maDB(t testing.TB, raw string, route int) (*DB, int64) {
 	t.Helper()
 	db := setupTestDB(t)
 	t.Cleanup(func() { db.Close() })
-	mustNoErr(t, execErr(db.conn, `INSERT INTO observers (rowid, id, name, iata) VALUES (1, 'obs-a', 'Obs A', 'CPH'), (2, 'obs-b', 'Obs B', 'CPH')`))
+	mustNoErr(t, execErr(db.conn, `INSERT INTO observers (rowid, id, name, iata) VALUES (1, 'obs-a', 'Obs A', 'CPH'), (2, 'obs-b', 'Obs B', 'CPH'), (3, 'obs-c', 'Obs C', 'CPH')`))
+	now := time.Now().UTC().Format(time.RFC3339)
+	for i, pk := range []string{maPK1, maPK2, maPK3} {
+		mustNoErr(t, execErr(db.conn, `INSERT INTO nodes (public_key, name, role, last_seen, first_seen) VALUES (?, ?, 'repeater', ?, ?)`, pk, fmt.Sprint("Rep", i+1), now, now))
+	}
 	res, err := db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, channel_hash)
 		VALUES (?, 'ma-hash', ?, ?, 5, '{"type":"CHAN","channel":"#dk","text":"Ann: hello","sender":"Ann"}', '#dk')`,
-		raw, time.Now().UTC().Format(time.RFC3339), route)
+		raw, now, route)
 	mustNoErr(t, err)
 	id, _ := res.LastInsertId()
 	return db, id
 }
 
-func maObs(t *testing.T, db *DB, tx int64, observer int, path string, resolved interface{}, sec int) {
+func maObs(t testing.TB, db *DB, tx int64, observer int, path string, resolved interface{}, sec int) {
 	t.Helper()
 	mustNoErr(t, execErr(db.conn, `INSERT INTO observations (transmission_id, observer_idx, snr, path_json, timestamp, resolved_path) VALUES (?, ?, 5, ?, ?, ?)`,
 		tx, observer, path, time.Now().Unix()+int64(sec), resolved))
 }
 
-func maMessage(t *testing.T, db *DB) jsonObject {
+// maKnown is the hop test of the message list for the repeaters maPK1–3
+// (prefixes aa, bb, cc), hiding the keys given.
+func maKnown(hidden ...string) relayHashKnown {
+	pm := buildPrefixMap([]nodeInfo{{PublicKey: maPK1, Name: "Rep1", Role: "repeater"}, {PublicKey: maPK2, Name: "Rep2", Role: "repeater"}, {PublicKey: maPK3, Name: "Rep3", Role: "repeater"}})
+	return visibleRelayHashes(pm, hiddenKeysPredicate(hidden))
+}
+
+func maMessage(t *testing.T, db *DB, known relayHashKnown) jsonObject {
 	t.Helper()
-	msgs, _, err := db.getVisibleChannelMessages("#dk", 10, 0, "", nil)
+	msgs, _, err := db.getVisibleChannelMessages("#dk", 10, 0, "", nil, known)
 	mustNoErr(t, err)
 	if len(msgs) != 1 {
 		t.Fatalf("messages = %d, want 1", len(msgs))
@@ -109,82 +120,128 @@ const (
 	maPK3 = "cc33000000000000000000000000000000000000000000000000000000000003"
 )
 
-// The repeaters of every observation, each once: a pubkey written in
-// capitals in one observation is the same repeater; an unresolved hop (null)
-// and an observation without a resolved_path add none.
-func TestMessageAirtime2067_RelayCountAcrossObservations(t *testing.T) {
+// The different hashes of every copy, each once and in any case: aa (two
+// observers), bb and cc (one observer, a known repeater), ee (two observers,
+// no known repeater) count; dd (one observer, no known repeater: perhaps a
+// corrupted byte) does not; a hash of another width ("AABB" in a message of
+// one-byte hashes) is no hop of this message.
+func TestMessageAirtime2067_HashesAcrossCopies(t *testing.T) {
 	db, id := maDB(t, maFrame(1, 1, 2, 153), 1)
-	maObs(t, db, id, 1, `["AA","BB"]`, `["`+maPK1+`","`+maPK2+`"]`, 0)
-	maObs(t, db, id, 2, `["AA","CC","DD"]`, `["`+strings.ToUpper(maPK1)+`","`+maPK3+`",null]`, 1)
-	maObs(t, db, id, 1, `["EE"]`, nil, 2)
-	m := maMessage(t, db)
-	if m["relayCount"] != 3 {
-		t.Errorf("relayCount = %v (%T), want 3", m["relayCount"], m["relayCount"])
+	maObs(t, db, id, 1, `["AA","BB","EE"]`, nil, 0)
+	maObs(t, db, id, 2, `["aa","CC","DD","ee","AABB"]`, nil, 1)
+	maObs(t, db, id, 1, `["BB"]`, nil, 2)
+	m := maMessage(t, db, maKnown())
+	if m["relayHashCount"] != 4 {
+		t.Errorf("relayHashCount = %v (%T), want 4", m["relayHashCount"], m["relayHashCount"])
 	}
-	if m["relayFrameBytes"] != 152 {
-		t.Errorf("relayFrameBytes = %v, want 152 (153 bytes with 2 hops, cut to 1)", m["relayFrameBytes"])
+	if m["minFrameBytes"] != 151 {
+		t.Errorf("minFrameBytes = %v, want 151 (153 bytes less 2 one-byte hops)", m["minFrameBytes"])
 	}
-	if _, ok := m["airBytes"]; ok {
-		t.Errorf("airBytes on a plain text: %v", m["airBytes"])
+	for _, k := range []string{"airBytes", "relayCount", "relayFrameBytes"} {
+		if v, ok := m[k]; ok {
+			t.Errorf("%s on a plain text: %v", k, v)
+		}
 	}
 }
 
-// No repeater identified is a count of 0, not a missing figure.
+// Hashes, not the repeaters the ingestor named: one hash resolved to two
+// repeaters in two copies is one (with one-byte hashes the names may be
+// wrong), and a hash it could not name counts as well.
+func TestMessageAirtime2067_HashesNotResolvedNodes(t *testing.T) {
+	db, id := maDB(t, maFrame(1, 1, 3, 120), 1)
+	maObs(t, db, id, 1, `["AA","DD","EE"]`, `["`+maPK1+`",null,null]`, 0)
+	maObs(t, db, id, 2, `["AA","DD","EE"]`, `["aa99000000000000000000000000000000000000000000000000000000000009",null,null]`, 1)
+	m := maMessage(t, db, maKnown())
+	if m["relayHashCount"] != 3 {
+		t.Fatalf("relayHashCount = %v, want 3 (aa once though named as two repeaters; dd and ee unnamed, seen twice)", m["relayHashCount"])
+	}
+}
+
+// Heard straight from the sender only: no hash, a count of 0, and the frame
+// as stored (it has no path).
 func TestMessageAirtime2067_NoRepeaterIsZero(t *testing.T) {
 	db, id := maDB(t, maFrame(1, 1, 0, 60), 1)
 	maObs(t, db, id, 1, `[]`, nil, 0)
-	maObs(t, db, id, 2, `["AA"]`, nil, 1)
-	m := maMessage(t, db)
-	if m["relayCount"] != 0 || m["relayFrameBytes"] != 61 {
-		t.Fatalf("relayCount %v, relayFrameBytes %v; want 0 and 61", m["relayCount"], m["relayFrameBytes"])
+	maObs(t, db, id, 2, ``, nil, 1)
+	m := maMessage(t, db, maKnown())
+	if m["relayHashCount"] != 0 || m["minFrameBytes"] != 60 {
+		t.Fatalf("relayHashCount %v, minFrameBytes %v; want 0 and 60", m["relayHashCount"], m["minFrameBytes"])
 	}
 }
 
 // A message sent along a route (direct): its path is the route still to go,
-// not who sent it on, so no figure; as on the cost page, which counts only
-// flood messages.
+// not who sent it on, so no figure.
 func TestMessageAirtime2067_DirectHasNoFigure(t *testing.T) {
 	db, id := maDB(t, maFrame(2, 1, 2, 100), 2)
-	maObs(t, db, id, 1, `["AA","BB"]`, `["`+maPK1+`","`+maPK2+`"]`, 0)
-	m := maMessage(t, db)
-	for _, k := range []string{"relayCount", "relayFrameBytes"} {
+	maObs(t, db, id, 1, `["AA","BB"]`, nil, 0)
+	m := maMessage(t, db, maKnown())
+	for _, k := range []string{"relayHashCount", "minFrameBytes"} {
 		if v, ok := m[k]; ok {
 			t.Errorf("direct message carries %s = %v", k, v)
 		}
 	}
 }
 
-// Without a resolved_path column no repeater can be counted: no figure,
-// never a 0 that only means "not read".
-func TestMessageAirtime2067_NoResolvedPathColumnNoFigure(t *testing.T) {
-	db, id := maDB(t, maFrame(1, 1, 1, 80), 1)
-	maObs(t, db, id, 1, `["AA"]`, `["`+maPK1+`"]`, 0)
-	db.hasResolvedPathFlag.v.Store(false)
-	m := maMessage(t, db)
-	for _, k := range []string{"relayCount", "relayFrameBytes"} {
-		if v, ok := m[k]; ok {
-			t.Errorf("no resolved_path column, yet %s = %v", k, v)
-		}
+// A hidden repeater is no known repeater: a hash only one observer saw that
+// only it matches is left out exactly like a hash no node matches, so the
+// count cannot tell whether a hidden node has that prefix. Seen by two
+// observers, its hash counts whatever matches it.
+func TestMessageAirtime2067_HiddenNodeIsLikeNoNode(t *testing.T) {
+	db, id := maDB(t, maFrame(1, 1, 2, 120), 1)
+	maObs(t, db, id, 1, `["AA","BB"]`, nil, 0)
+	maObs(t, db, id, 2, `["AA","CC"]`, nil, 1)
+	visible := maMessage(t, db, maKnown())["relayHashCount"]
+	hidden := maMessage(t, db, maKnown(maPK2))["relayHashCount"]
+	pm := buildPrefixMap([]nodeInfo{{PublicKey: maPK1, Role: "repeater"}, {PublicKey: maPK3, Role: "repeater"}})
+	none := maMessage(t, db, visibleRelayHashes(pm, nil))["relayHashCount"]
+	if visible != 3 || hidden != 2 || none != 2 {
+		t.Fatalf("bb visible %v, hidden %v, no such node %v; want 3, 2, 2", visible, hidden, none)
+	}
+	if got := maMessage(t, db, maKnown(maPK1))["relayHashCount"]; got != 3 {
+		t.Fatalf("aa hidden but seen by two observers: %v, want 3 (aa, bb, cc)", got)
 	}
 }
 
-// One rule for the site: the message list's count equals the store's
-// distinctRelayCount (what Relay Airtime Share and the cost page use) for
-// the same observations, loaded or live.
-func TestMessageAirtime2067_SameCountAsTheStore(t *testing.T) {
-	db, id := maDB(t, maFrame(1, 1, 3, 140), 1)
-	maObs(t, db, id, 1, `["AA","BB","CC"]`, `["`+maPK1+`",null,"`+maPK3+`"]`, 0)
-	maObs(t, db, id, 2, `["AA","BB"]`, `["`+strings.ToUpper(maPK1)+`","`+maPK2+`"]`, 1)
-	maObs(t, db, id, 1, `["DD"]`, nil, 2)
-	rest := maMessage(t, db)["relayCount"]
+// Without the node list (no store) no hash is known: only hashes two
+// observers saw count, which is lower, never higher.
+func TestMessageAirtime2067_NoNodeListCountsSharedHashesOnly(t *testing.T) {
+	db, id := maDB(t, maFrame(1, 1, 2, 120), 1)
+	maObs(t, db, id, 1, `["AA","BB"]`, nil, 0)
+	maObs(t, db, id, 2, `["AA","CC"]`, nil, 1)
+	if got := maMessage(t, db, nil)["relayHashCount"]; got != 1 {
+		t.Fatalf("relayHashCount = %v, want 1", got)
+	}
+}
 
-	store := NewPacketStore(db, nil)
-	mustNoErr(t, store.Load())
-	store.mu.RLock()
-	got := store.distinctRelayCount(store.byTxID[int(id)])
-	store.mu.RUnlock()
-	if rest != 3 || got != 3 {
-		t.Fatalf("message list %v, store %d; want both 3", rest, got)
+// One observer's copy stored twice is still one copy: its unknown hash
+// does not count.
+func TestMessageAirtime2067_SameObserverTwiceIsOneCopy(t *testing.T) {
+	tl := newHopTally(1)
+	a := observerTag("obs-a")
+	tl.addPath([]string{"DD", "AA"}, a)
+	tl.addPath([]string{"dd"}, a)
+	if got := tl.count(maKnown()); got != 1 {
+		t.Fatalf("count = %d, want 1 (aa known; dd one observer, unknown)", got)
+	}
+	tl.addPath([]string{"DD"}, observerTag("obs-b"))
+	if got := tl.count(maKnown()); got != 2 {
+		t.Fatalf("count = %d, want 2 after a second observer saw dd", got)
+	}
+	if observerTag("") == observerTag("obs-a") || observerTag("") == 0 || observerTag("x") == 0 {
+		t.Fatal("observer tags: 0 is reserved and an unknown observer is one tag")
+	}
+}
+
+// A tally keeps at most hopTallyMaxHashes hashes: past that the count stops
+// growing (lower, never higher) and the memory stays bounded.
+func TestMessageAirtime2067_TallyIsBounded(t *testing.T) {
+	tl := newHopTally(3)
+	for i := 0; i < hopTallyMaxHashes+50; i++ {
+		tl.addPath([]string{fmt.Sprintf("%06x", i)}, observerTag("a"))
+		tl.addPath([]string{fmt.Sprintf("%06x", i)}, observerTag("b"))
+	}
+	if len(tl.sights) != hopTallyMaxHashes || tl.count(nil) != hopTallyMaxHashes {
+		t.Fatalf("sights %d, count %d; want %d", len(tl.sights), tl.count(nil), hopTallyMaxHashes)
 	}
 }
 
@@ -194,36 +251,87 @@ func maBroadcastInts(t *testing.T, b map[string]interface{}) (count, frame inter
 	if !ok {
 		t.Fatalf("broadcast packet = %T", b["packet"])
 	}
-	if b["relay_count"] != pkt["relay_count"] || b["relay_frame_bytes"] != pkt["relay_frame_bytes"] {
-		t.Fatalf("top level and packet differ: %v/%v vs %v/%v", b["relay_count"], b["relay_frame_bytes"], pkt["relay_count"], pkt["relay_frame_bytes"])
+	if b["relay_hash_count"] != pkt["relay_hash_count"] || b["min_frame_bytes"] != pkt["min_frame_bytes"] {
+		t.Fatalf("top level and packet differ: %v/%v vs %v/%v", b["relay_hash_count"], b["min_frame_bytes"], pkt["relay_hash_count"], pkt["min_frame_bytes"])
 	}
-	return pkt["relay_count"], pkt["relay_frame_bytes"]
+	return pkt["relay_hash_count"], pkt["min_frame_bytes"]
 }
 
-// Live: a new message's reception carries the store's count after it, and
-// a later reception of it carries the count grown by its repeaters, so the
-// page's figure grows with the copies.
+// maIngest is the next live reception from observer obs with path.
+func maIngest(t *testing.T, store *PacketStore, db *DB, id int64, obs int, path string, sec int) map[string]interface{} {
+	t.Helper()
+	var last int64
+	mustNoErr(t, db.conn.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM observations`).Scan(&last))
+	maObs(t, db, id, obs, path, nil, sec)
+	bs, _ := store.IngestNewObservations(int(last), 10)
+	if len(bs) != 1 {
+		t.Fatalf("broadcasts = %d, want 1", len(bs))
+	}
+	return bs[0]
+}
+
+// Live: each reception carries the count after it, by the rule of the
+// message list: aa (known) → 1; a second observer with aa, bb (known) and dd
+// (unknown, one observer) → 2; a third observer with dd → 3.
 func TestMessageAirtime2067_LiveReceptionsCarryTheCount(t *testing.T) {
 	db, id := maDB(t, maFrame(1, 1, 1, 100), 1)
-	maObs(t, db, id, 1, `["AA"]`, `["`+maPK1+`"]`, 0)
+	maObs(t, db, id, 1, `["AA"]`, nil, 0)
 	store := NewPacketStore(db, nil)
 	bs, _ := store.IngestNewFromDB(0, 10)
 	if len(bs) != 1 {
 		t.Fatalf("broadcasts = %d, want 1", len(bs))
 	}
-	if c, f := maBroadcastInts(t, bs[0]); c != 1 || f != 100 {
-		t.Fatalf("first reception: relay_count %v, relay_frame_bytes %v; want 1 and 100", c, f)
+	if c, f := maBroadcastInts(t, bs[0]); c != 1 || f != 99 {
+		t.Fatalf("first reception: relay_hash_count %v, min_frame_bytes %v; want 1 and 99", c, f)
+	}
+	if c, _ := maBroadcastInts(t, maIngest(t, store, db, id, 2, `["AA","BB","DD"]`, 1)); c != 2 {
+		t.Fatalf("second reception: relay_hash_count %v, want 2", c)
+	}
+	if c, _ := maBroadcastInts(t, maIngest(t, store, db, id, 3, `["DD"]`, 2)); c != 3 {
+		t.Fatalf("third reception: relay_hash_count %v, want 3", c)
+	}
+	// The message list says the same for the same copies.
+	_, pm := store.getCachedNodesAndPM()
+	if got := maMessage(t, db, visibleRelayHashes(pm, nil))["relayHashCount"]; got != 3 {
+		t.Fatalf("message list %v, live 3", got)
+	}
+}
+
+// A message loaded at start, then heard again: its tally is built once from
+// its copies so far, so the count is the message list's, not only the new
+// copy's.
+func TestMessageAirtime2067_LiveAfterLoadCountsEarlierCopies(t *testing.T) {
+	db, id := maDB(t, maFrame(1, 1, 2, 100), 1)
+	maObs(t, db, id, 1, `["AA","DD"]`, nil, 0)
+	maObs(t, db, id, 2, `["BB","DD"]`, nil, 1)
+	store := NewPacketStore(db, nil)
+	mustNoErr(t, store.Load())
+	if c, _ := maBroadcastInts(t, maIngest(t, store, db, id, 3, `["CC"]`, 2)); c != 4 {
+		t.Fatalf("relay_hash_count %v, want 4 (aa, bb, cc known; dd two observers)", c)
+	}
+}
+
+// The store keeps tallies for at most liveHopTalliesMax messages, the
+// oldest going first; a message whose tally went is counted again from its
+// copies at its next reception.
+func TestMessageAirtime2067_LiveTalliesBounded(t *testing.T) {
+	var l liveHopTallies
+	for i := 1; i <= liveHopTalliesMax+10; i++ {
+		l.put(i, newHopTally(1))
+	}
+	if len(l.byTx) != liveHopTalliesMax || l.get(1) != nil || l.get(10) != nil || l.get(11) == nil || l.get(liveHopTalliesMax+10) == nil {
+		t.Fatalf("tallies %d; want %d, the 10 oldest gone", len(l.byTx), liveHopTalliesMax)
 	}
 
-	var obsID int64
-	mustNoErr(t, db.conn.QueryRow(`SELECT MAX(id) FROM observations`).Scan(&obsID))
-	maObs(t, db, id, 2, `["AA","BB","CC"]`, `["`+maPK1+`","`+maPK2+`","`+maPK3+`"]`, 1)
-	bs, _ = store.IngestNewObservations(int(obsID), 10)
-	if len(bs) != 1 {
-		t.Fatalf("broadcasts = %d, want 1", len(bs))
-	}
-	if c, f := maBroadcastInts(t, bs[0]); c != 3 || f != 100 {
-		t.Fatalf("second reception: relay_count %v, relay_frame_bytes %v; want 3 and 100", c, f)
+	db, id := maDB(t, maFrame(1, 1, 1, 100), 1)
+	maObs(t, db, id, 1, `["AA"]`, nil, 0)
+	store := NewPacketStore(db, nil)
+	store.IngestNewFromDB(0, 10)
+	store.mu.Lock()
+	store.hopTallies = liveHopTallies{}
+	store.mu.Unlock()
+	if c, _ := maBroadcastInts(t, maIngest(t, store, db, id, 2, `["BB"]`, 1)); c != 2 {
+		t.Fatalf("after its tally went: relay_hash_count %v, want 2", c)
 	}
 }
 
@@ -231,12 +339,12 @@ func TestMessageAirtime2067_LiveReceptionsCarryTheCount(t *testing.T) {
 // is no channel message.
 func TestMessageAirtime2067_LiveDirectAndOtherTypesCarryNone(t *testing.T) {
 	db, id := maDB(t, maFrame(2, 1, 1, 90), 2)
-	maObs(t, db, id, 1, `["AA"]`, `["`+maPK1+`"]`, 0)
+	maObs(t, db, id, 1, `["AA"]`, nil, 0)
 	res, err := db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json)
 		VALUES (?, 'ma-advert', ?, 1, 4, '{"type":"ADVERT"}')`, "1101aa"+strings.Repeat("ab", 40), time.Now().UTC().Format(time.RFC3339))
 	mustNoErr(t, err)
 	adv, _ := res.LastInsertId()
-	maObs(t, db, adv, 1, `["AA"]`, `["`+maPK1+`"]`, 1)
+	maObs(t, db, adv, 1, `["AA"]`, nil, 1)
 	store := NewPacketStore(db, nil)
 	bs, _ := store.IngestNewFromDB(0, 10)
 	if len(bs) != 2 {
@@ -244,7 +352,7 @@ func TestMessageAirtime2067_LiveDirectAndOtherTypesCarryNone(t *testing.T) {
 	}
 	for _, b := range bs {
 		pkt := b["packet"].(map[string]interface{})
-		for _, k := range []string{"relay_count", "relay_frame_bytes"} {
+		for _, k := range []string{"relay_hash_count", "min_frame_bytes", "relay_count", "relay_frame_bytes"} {
 			if v, ok := pkt[k]; ok {
 				t.Errorf("%v carries %s = %v", pkt["hash"], k, v)
 			}
