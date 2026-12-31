@@ -4,21 +4,22 @@ const vm = require('vm');
 const fs = require('fs');
 const assert = require('assert');
 
-let passed = 0, failed = 0;
-function test(name, fn) {
-  try { fn(); passed++; console.log(`  ✅ ${name}`); }
-  catch (e) { failed++; console.log(`  ❌ ${name}: ${e.message}`); }
-}
+const { createRunner } = require('./scripts/awaited-test-runner');
+const runner = createRunner();
+const test = runner.test;
 
 // Minimal sandbox to run perf.js in a browser-like context
 function makeSandbox() {
   let capturedHtml = '';
+  let overviewHtml = '';
   const pages = {};
   const ctx = {
     window: { addEventListener: () => {}, apiPerf: null, SOURCE_REPO_URL: 'https://github.com/dborup/CoreScope' },
     document: {
       getElementById: (id) => {
         if (id === 'perfContent') return { set innerHTML(v) { capturedHtml = v; } };
+        // The server overview row (with the Version card) renders here.
+        if (id === 'perfOverview') return { set innerHTML(v) { overviewHtml = v; } };
         return null;
       },
       addEventListener: () => {},
@@ -36,7 +37,7 @@ function makeSandbox() {
   };
   ctx.window.document = ctx.document;
   ctx.globalThis = ctx;
-  return { ctx, pages, getHtml: () => capturedHtml };
+  return { ctx, pages, getHtml: () => overviewHtml + capturedHtml };
 }
 
 // Load perf.js into sandbox
@@ -70,7 +71,7 @@ const nodeHealth = {
 };
 
 const goRuntime = {
-  goroutines: 17, numGC: 31, pauseTotalMs: 2.1, lastPauseMs: 0.03,
+  goroutines: 17, numGC: 31, pauseTotalMs: 2.1, lastPauseMs: 0.4,
   heapAllocMB: 473, heapSysMB: 1035, heapInuseMB: 663, heapIdleMB: 371, numCPU: 2
 };
 
@@ -154,11 +155,11 @@ test('Go engine shows goRuntime values', async () => {
   assert.ok(html.includes('17'), 'goroutines value');
   assert.ok(html.includes('31'), 'numGC value');
   assert.ok(html.includes('2.1ms'), 'pauseTotalMs value');
-  assert.ok(html.includes('0.03ms'), 'lastPauseMs value');
-  assert.ok(html.includes('473MB'), 'heapAllocMB value');
-  assert.ok(html.includes('1035MB'), 'heapSysMB value');
-  assert.ok(html.includes('663MB'), 'heapInuseMB value');
-  assert.ok(html.includes('371MB'), 'heapIdleMB value');
+  assert.ok(html.includes('0.4ms'), 'lastPauseMs value');
+  assert.ok(html.includes('473.0MB'), 'heapAllocMB value');
+  assert.ok(html.includes('1035.0MB'), 'heapSysMB value');
+  assert.ok(html.includes('663.0MB'), 'heapInuseMB value');
+  assert.ok(html.includes('371.0MB'), 'heapIdleMB value');
 });
 
 test('Go engine does NOT show Event Loop labels', async () => {
@@ -431,5 +432,4 @@ test('renderVersionCard: uses perf-num--small class (no inline style)', () => {
   assert.ok(!card.includes('font-size'), 'should not use inline font-size style');
 });
 
-console.log(`\n${passed} passed, ${failed} failed\n`);
-process.exit(failed ? 1 : 0);
+runner.finish().then((code) => process.exit(code));

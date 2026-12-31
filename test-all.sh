@@ -710,6 +710,9 @@ run test-ci-shard-rebalance.js
 run test-fixture-age-audit.js
 # No E2E seed gives two packets the same content: the server merges them at start (#1935)
 run test-seed-content-twins.js
+# No unit file gives an async test to a runner that does not wait (#2015)
+run test-check-async-tests-awaited.js
+run scripts/check-async-tests-awaited.js
 
 echo ""
 echo "═══════════════════════════════════════"
