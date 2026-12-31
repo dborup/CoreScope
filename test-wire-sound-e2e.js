@@ -28,6 +28,9 @@ async function setup(page, state) {
     }
     if (url.pathname === '/api/wire') {
       state.requests++;
+      // A held answer (#2003): the request is out, its answer waits for the test.
+      // The page may have given up on it by then; a late fulfil is not an error.
+      if (state.wireGate) return state.wireGate.then(() => route.fulfill({ json: { enabled: true, dagi: false, window: '24h', asOf: new Date(START).toISOString(), truncated: false, events: state.events } })).catch(() => {});
       if (state.status) return route.fulfill({ status: state.status, body: 'Bad gateway' });
       // "Big news only" is a server filter (big=1), as on the real server.
       const events = url.searchParams.get('big') === '1' ? state.events.filter(e => e.big) : state.events;
@@ -204,6 +207,30 @@ async function scenario(browser, viewport, colorScheme) {
     await page.locator('.wire-line', { hasText: 'Node 9' }).waitFor();
     await poll(page, state);
     assert.equal((await tones(page)).length, 1, `${label}: none for a hidden tab`);
+
+    // #2003: an answer already in flight when the tab hides must not be drawn
+    // or played either. The block above never has one: the poll timer is
+    // stopped first, so a page that handles answers while hidden stayed green.
+    state.events = [...state.events, story(12)];
+    let release;
+    state.wireGate = new Promise(resolve => { release = resolve; });
+    const out = state.requests;
+    await page.clock.fastForward(61000);
+    while (state.requests === out) await new Promise(r => setTimeout(r, 20)); // real time: the page's clock is the fake one
+    assert.equal(state.requests, out + 1, `${label}: the poll is out`);
+    await page.evaluate(() => { window.testHidden = true; document.dispatchEvent(new Event('visibilitychange')); });
+    state.wireGate = null;
+    release();
+    await answersHandled(page);
+    assert.equal((await tones(page)).length, 1, `${label}: no tone for an answer that arrives in a hidden tab`);
+    assert.equal(await page.locator('.wire-line', { hasText: 'Node 12' }).count(), 0, `${label}: no line drawn for an answer that arrives in a hidden tab`);
+    await Promise.all([
+      page.waitForResponse(r => r.url().includes('/api/wire?')),
+      page.evaluate(() => { window.testHidden = false; document.dispatchEvent(new Event('visibilitychange')); }),
+    ]);
+    await page.locator('.wire-line', { hasText: 'Node 12' }).waitFor();
+    await poll(page, state);
+    assert.equal((await tones(page)).length, 1, `${label}: still none after the return`);
 
     // Big news: one lower tone.
     state.events = [...state.events, story(10), story(11, { kind: 'back', awayDays: 40, big: true })];

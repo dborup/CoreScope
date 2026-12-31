@@ -417,6 +417,7 @@ run test-node-changes-tool.js
 run test-network-digest-tool.js
 run test-wire.js
 run test-wire-sound.js
+run test-real-stack-port-claim.js
 run test-position-gaps-tool.js
 run test-gps-sanity-tool.js
 run test-estimated-positions-config.js
