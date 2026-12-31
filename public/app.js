@@ -3,7 +3,7 @@
 
 // --- Route/Payload name maps ---
 const ROUTE_TYPES = { 0: 'TRANSPORT_FLOOD', 1: 'FLOOD', 2: 'DIRECT', 3: 'TRANSPORT_DIRECT' };
-const PAYLOAD_TYPES = { 0: 'Request', 1: 'Response', 2: 'Direct Msg', 3: 'ACK', 4: 'Advert', 5: 'Channel Msg', 6: 'Group Data', 7: 'Anon Req', 8: 'Path', 9: 'Trace', 10: 'Multipart', 11: 'Control', 15: 'Raw Custom' };
+const PAYLOAD_TYPES = { 0: 'Request', 1: 'Response', 2: 'Direct Msg', 3: 'ACK', 4: 'Advert', 5: 'Channel Msg', 6: 'Channel Data', 7: 'Anon Req', 8: 'Path', 9: 'Trace', 10: 'Multipart', 11: 'Control', 15: 'Raw Custom' };
 const PAYLOAD_COLORS = { 0: 'req', 1: 'response', 2: 'txt-msg', 3: 'ack', 4: 'advert', 5: 'grp-txt', 6: 'grp-data', 7: 'anon-req', 8: 'path', 9: 'trace', 10: 'multipart', 11: 'control', 15: 'raw-custom' };
 
 function routeTypeName(n) { return ROUTE_TYPES[n] || 'UNKNOWN'; }
@@ -933,7 +933,7 @@ function favStarIconHtml(on) {
 }
 function favStar(pubkey, cls) {
   const on = isFavorite(pubkey);
-  return '<button class="fav-star ' + (cls || '') + (on ? ' on' : '') + '" data-fav="' + pubkey + '" aria-label="Toggle favorite" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + (on ? 'Remove from favorites' : 'Add to favorites') + '">' + favStarIconHtml(on) + '</button>';
+  return '<button class="fav-star ' + (cls || '') + (on ? ' on' : '') + '" data-fav="' + escapeHtml(pubkey) + '" aria-label="Toggle favorite" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + (on ? 'Remove from favorites' : 'Add to favorites') + '">' + favStarIconHtml(on) + '</button>';
 }
 function setFavStarButton(btn, on) {
   btn.innerHTML = favStarIconHtml(on);
@@ -1638,6 +1638,7 @@ registerPage('tools-landing', {
           '<div class="tools-menu">' +
             '<a href="#/tools/new-nodes" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-rocket"/></svg> New Nodes</h3><p>Nodes seen on the mesh for the very first time, newest first, with their area.</p></a>' +
             '<a href="#/tools/node-changes" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-pulse"/></svg> Node Changes</h3><p>Audit log of role/name/position changes and nodes returning after being pruned for inactivity.</p></a>' +
+            '<a href="#/tools/message-cost" class="tools-card" data-testid="tools-message-cost-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chat-circle"/></svg> What does a message cost?</h3><p>The airtime one message uses, with no scope, a wide scope and a local one side by side, and the other things you send.</p></a>' +
             '<a href="#/tools/network-digest" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Network Digest</h3><p>Rolling-window summary of New Nodes and Node Changes activity -- what happened lately, at a glance.</p></a>' +
             '<a href="#/wire" class="tools-card" data-wire-card hidden><h3>MeshView Wire</h3><p>Live news about infrastructure nodes.</p></a>' +
           '</div>' +
@@ -1807,6 +1808,9 @@ function navigate() {
     } else if (routeParam === 'badges') {
       basePage = 'badges-tool';
       routeParam = null;
+    } else if (routeParam === 'message-cost') {
+      basePage = 'message-cost-tool';
+      routeParam = null;
     } else if (!routeParam) {
       // Default tools landing shows menu with both entries.
       basePage = 'tools-landing';
@@ -1819,7 +1823,7 @@ function navigate() {
 
   // Update nav active state
   document.querySelectorAll('.nav-link[data-route]').forEach(el => {
-    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'wire' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'node-owners-tool' || basePage === 'badges-tool' || basePage === 'tools-landing')));
+    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'wire' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'node-owners-tool' || basePage === 'badges-tool' || basePage === 'message-cost-tool' || basePage === 'tools-landing')));
   });
   // Update "More" button to show active state if a low-priority page is selected
   var moreBtn = document.getElementById('navMoreBtn');
@@ -2065,6 +2069,8 @@ window.addEventListener('DOMContentLoaded', () => {
   const navTop  = document.querySelector('.top-nav');
   const navLeft = document.querySelector('.nav-left');
   const navRightEl = document.querySelector('.nav-right');
+  const navBrand = document.querySelector('.nav-brand');
+  const navStatsEl = document.getElementById('navStats');
   const linksContainer = document.querySelector('.nav-links');
   // Belt-and-braces null guards (#1105 MINOR 4): the outer block measures
   // and mutates all of these; if any are missing the layout math throws
@@ -2167,6 +2173,11 @@ window.addEventListener('DOMContentLoaded', () => {
       // measurement, the overflow count and the menu rebuild — so every
       // stage of a single run agrees on the same set of links.
       const allLinks = currentLinks();
+      // #1982: the counter is shown again at the start of every run and
+      // hidden below only if the bar does not fit without it (see the floor
+      // after the fit loop). Shown, hidden and measured in the same task, so
+      // the browser never paints the try (a test fit, not a flicker).
+      if (navStatsEl) navStatsEl.classList.remove('sr-only');
       // Skip on mobile (<768px) — hamburger CSS owns that layout.
       if (window.innerWidth < 768) {
         allLinks.forEach(a => a.classList.remove('is-overflow'));
@@ -2218,7 +2229,6 @@ window.addEventListener('DOMContentLoaded', () => {
       // handler is rAF-debounced and runs *after* the layout flip, so
       // navRightEl.scrollWidth measured here reflects the post-flip
       // intrinsic width — not stale pre-flip width.
-      const navBrand   = document.querySelector('.nav-brand');
       // Sub-pixel tolerance for both the budget test and the containment
       // test. Widths here are fractional (e.g. 82.79px links, 22.8px gaps)
       // while clientWidth/scrollWidth are integers, so an exact comparison
@@ -2311,9 +2321,8 @@ window.addEventListener('DOMContentLoaded', () => {
       // overflowQueue and dropped Home/Packets/Map/Live/Nodes too —
       // leaving the user with just brand + "More ▾" + the active pill.
       // High-priority links are inline-pinned by contract; if the strip
-      // still doesn't fit at that point, that's a layout issue (e.g.
-      // shrink the active pill, drop nav-stats earlier) — never the
-      // measurer's call to delete primary navigation.
+      // still doesn't fit at that point, the counter gives way instead
+      // (#1982, below the loop) — never primary navigation.
       //
       // #1391: also break on .active — buildOverflowQueue already
       // excludes the active link from the queue, but the break is a
@@ -2329,6 +2338,19 @@ window.addEventListener('DOMContentLoaded', () => {
         overflowQueue[i].classList.add('is-overflow');
         i++;
       }
+      // #1982: only the links that must stay are left (the primary links and
+      // the active page) and the bar still does not fit: hide the counter.
+      // Measured at 1101-1250px with a six-digit counter and a 200px operator
+      // logo, the strip otherwise ran up to 57px under "More ▾" and the
+      // counter; the width at which that stops depends on the counter, the
+      // logo and the font, so the same fit decides, not a breakpoint.
+      // .sr-only rather than display:none: it leaves the box (the fit then
+      // reads .nav-right without it) but stays in the accessibility tree with
+      // the same text, so a screen reader has nothing new to announce when
+      // it returns. No loop: the width .nav-right gets here is what
+      // watchNavParts() records after the run, and every run decides afresh
+      // from the same widths, so the same bar gives the same answer.
+      if (navStatsEl && (!fits() || !contained())) navStatsEl.classList.add('sr-only');
       // #1139 Bug B: floor the More menu at >=2 items. The greedy
       // fits() loop above is happy to stop after pushing exactly ONE
       // link into overflow (commonly "🎵 Lab" at ~1600px viewports), // EMOJI-OK: comment referencing prior nav label
@@ -2392,7 +2414,68 @@ window.addEventListener('DOMContentLoaded', () => {
       requestAnimationFrame(function () {
         navPriorityPending = false;
         applyNavPriority();
+        watchNavParts();
       });
+    }
+
+    // #1982: every part whose width enters fits() is watched, not just
+    // .nav-right. The fit was right whenever it ran, but a part that changed
+    // width after the last run left the strip as it was until a resize.
+    // Measured at 1280px with an operator logo (branding.logoUrl): the last
+    // run came at 358ms with .nav-brand 0px wide (the <img> swapped in, its
+    // image not loaded), the image grew it to 144px at 2843ms, and Tools and
+    // Analytics stayed under "More ▾" and the counter. Other such widths: the
+    // links (a theme font), a late link, the bar itself (a scrollbar appearing
+    // fires no resize event), .nav-right (the counter, see below).
+    //
+    // No loop, although the fit changes widths itself (links leave the strip,
+    // More shows or hides): after each run watchNavParts() records every
+    // part's width as the run left it, and the observer schedules a run only
+    // for a width that differs from that record. The notifications the run
+    // caused therefore compare equal and schedule nothing; a run can follow
+    // only a width the run did not make. The scheduler keeps it to at most one
+    // run a frame however many parts change together.
+    //
+    // Cost: the observer only calls back when a box changes size, so the
+    // counter's text changing at the same width (the usual stats update) costs
+    // nothing here, and nothing at all runs per WebSocket packet. The record
+    // is one read per part (about 16) right after a run; it forces at most
+    // the one layout the browser makes before the next paint anyway (measured
+    // at 1280px: a run took 0.70-0.76ms before, 0.83-1.18ms with the record,
+    // inside the same frame). The parts are re-read each run, so a link roles.js adds
+    // later is watched and a removed one is unobserved; the set stays bounded
+    // by the links in the bar.
+    let navPartWidths = new Map();
+    let watchedNavParts = [];
+    // The width fits() reads for a part: the bar's box, else the intrinsic
+    // width (0 while display:none, as for a link in More or a hidden More).
+    function navPartWidth(el) {
+      if (el === navTop) return navTop.clientWidth;
+      return Math.max(el.getBoundingClientRect().width, el.scrollWidth);
+    }
+    const navPartsRO = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(function (entries) {
+        for (let k = 0; k < entries.length; k++) {
+          const el = entries[k].target;
+          if (navPartWidths.has(el) && navPartWidth(el) !== navPartWidths.get(el)) {
+            scheduleNavPriority();
+            return;
+          }
+        }
+      })
+      : null;
+    function watchNavParts() {
+      const parts = [navTop, navBrand, navMoreWrap, navRightEl].concat(currentLinks()).filter(Boolean);
+      if (navPartsRO) {
+        watchedNavParts.forEach(function (el) {
+          if (parts.indexOf(el) < 0 && navPartsRO.unobserve) navPartsRO.unobserve(el);
+        });
+        parts.forEach(function (el) {
+          if (watchedNavParts.indexOf(el) < 0) navPartsRO.observe(el);
+        });
+      }
+      watchedNavParts = parts;
+      navPartWidths = new Map(parts.map(function (el) { return [el, navPartWidth(el)]; }));
     }
 
     // Run once on load, again after fonts settle (label widths shift),
@@ -2401,6 +2484,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // callsites (updateNavStats) are coalesced automatically.
     navPriorityFn = scheduleNavPriority;
     applyNavPriority();
+    watchNavParts();
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(scheduleNavPriority);
     }
@@ -2418,22 +2502,9 @@ window.addEventListener('DOMContentLoaded', () => {
     // re-measured afterwards, so links stayed inline underneath "More ▾"
     // until the next resize. Observing .nav-right closes that window for any
     // late-filling right-hand content, not just the stats.
-    //
-    // Safe against feedback: .nav-right is flex-grow:0/flex-shrink:0, so
-    // collapsing links on the left cannot change its width (verified live —
-    // collapsing 3 links left scrollWidth at 467). The width guard below is
-    // a second belt: a run that does not change the observed width cannot
-    // schedule another run, so this cannot loop.
-    if (typeof ResizeObserver === 'function') {
-      var lastRightW = -1;
-      var ro = new ResizeObserver(function () {
-        var w = navRightEl.scrollWidth;
-        if (w === lastRightW) return;
-        lastRightW = w;
-        scheduleNavPriority();
-      });
-      ro.observe(navRightEl);
-    }
+    // .nav-right is one of the parts navPartsRO watches (#1982, above): its
+    // scrollWidth is what fits() reads, and a counter tick that keeps the
+    // width schedules nothing.
 
     // #1406: position the fixed dropdown relative to the More button on each open.
     // Required because .nav-more-menu is position:fixed (so it escapes
@@ -2484,6 +2555,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const favToggle = document.getElementById('favToggle');
   const favDropdown = document.getElementById('favDropdown');
   let favOpen = false;
+  let favRenderGen = 0; // #1971, see renderFavDropdown
   // #1033: .top-nav has overflow:hidden (Priority+ relies on it) and hides
   // .nav-right on phones, so a dropdown inside it is clipped or never drawn.
   // It lives on <body> instead, position:fixed, placed on each open.
@@ -2495,17 +2567,30 @@ window.addEventListener('DOMContentLoaded', () => {
     favDropdown.style.right = pos.right + 'px';
   }
 
+  // #1971: every way the menu closes also drops the answers still on their
+  // way (favRenderGen), so an old answer never writes into a later menu.
+  function closeFavDropdown() {
+    favOpen = false;
+    favRenderGen++;
+    favDropdown.classList.remove('open');
+  }
+  function toggleFavDropdown() {
+    if (favOpen) { closeFavDropdown(); return; }
+    favOpen = true;
+    renderFavDropdown();
+    positionFavDropdown();
+    favDropdown.classList.add('open');
+  }
   favToggle.addEventListener('click', (e) => {
     e.stopPropagation();
-    favOpen = !favOpen;
-    if (favOpen) {
-      renderFavDropdown();
-      positionFavDropdown();
-      favDropdown.classList.add('open');
-    } else {
-      favDropdown.classList.remove('open');
-    }
+    toggleFavDropdown();
   });
+  // #1971: a click on the star before this point was kept by the inline
+  // script in index.html (same idea as Customize, #1815): open once now.
+  if (window.__favEarly) {
+    window.__favEarly.stop();
+    if (window.__favEarly.clicked) toggleFavDropdown();
+  }
   window.addEventListener('resize', () => { if (favOpen) positionFavDropdown(); });
 
   document.addEventListener('click', (e) => {
@@ -2513,60 +2598,106 @@ window.addEventListener('DOMContentLoaded', () => {
     // forwards to favToggle; its own click must not close what it opened.
     if (favOpen && !favDropdown.contains(e.target) &&
         !e.target.closest('.nav-fav-wrap, [data-mpa-mirror="favToggle"]')) {
-      favOpen = false;
-      favDropdown.classList.remove('open');
+      closeFavDropdown();
     }
   });
 
-  async function renderFavDropdown() {
+  // #1971: the menu draws every favourite at once, from what the page
+  // already knows, and fills each row in place when its own answer arrives.
+  // favRenderGen is bumped by every render and every close: an answer from an
+  // older one is dropped.
+  // Rewrites the three cells of a row; the link and its star stay, so focus
+  // and the order of the rows are untouched.
+  function setFavRow(row, name, meta, statusCls, label, iconId) {
+    const st = row.querySelector('.fav-dd-status');
+    st.className = 'fav-dd-status ' + statusCls;
+    st.title = label;
+    st.setAttribute('aria-label', label);
+    st.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + iconId + '"/></svg>';
+    row.querySelector('.fav-dd-name').textContent = name;
+    row.querySelector('.fav-dd-meta').textContent = meta;
+    row.dataset.state = label;
+  }
+  function favRowEl(pk, name) {
+    const a = document.createElement('a');
+    a.href = '#/nodes/' + pk;
+    a.className = 'fav-dd-item';
+    a.dataset.key = pk;
+    for (const c of ['fav-dd-status', 'fav-dd-name', 'fav-dd-meta']) {
+      const el = document.createElement('span');
+      el.className = c;
+      a.appendChild(el);
+    }
+    a.insertAdjacentHTML('beforeend', favStar(pk, 'fav-dd-star'));
+    setFavRow(a, name, 'checking…', 'status-muted', 'checking', 'ph-circle-fill');
+    return a;
+  }
+  function favKnownName(pk) {
+    // Last health answer in the client cache, even an expired one.
+    const c = _apiCache.get('/nodes/' + pk + '/health');
+    return (c && c.data && c.data.node && c.data.node.name) || '';
+  }
+  // The row of a favourite in the menu that is on screen now.
+  function favRowOf(pk) {
+    for (const el of favDropdown.children) if (el.dataset && el.dataset.key === pk) return el;
+    return null;
+  }
+  function renderFavDropdown() {
+    const gen = ++favRenderGen;
     const favs = getFavorites();
     if (!favs.length) {
       favDropdown.innerHTML = '<div class="fav-dd-empty">No favorites yet.<br><small>Click the star on any node to add it.</small></div>';
       return;
     }
-    favDropdown.innerHTML = '<div class="fav-dd-loading">Loading...</div>';
-    // #902: one cached bulk roster for the whole list, so a favorite that is
-    // also a reporting observer is credited. A failure only drops the credit.
-    // Fetched in parallel with the health reads, not before them.
-    const observerIdxP = api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null).then(MyMeshObservers.index);
-    const items = await Promise.all(favs.map(async (pk) => {
-      try {
-        const [h, observerIdx] = await Promise.all([api('/nodes/' + pk + '/health', { ttl: CLIENT_TTL.nodeHealth }), observerIdxP]);
-        const heardAt = getHealthLastHeard(h.node, h.stats);
-        const status = getNodeHealth(h.node.role, heardAt, MyMeshObservers.reportedAt(observerIdx, pk)).status;
-        const statusCls = getHealthStatusClass(h.node.role, status);
-        const statusLabel = getHealthLabel(h.node.role, status) || 'unknown';
-        return '<a href="#/nodes/' + pk + '" class="fav-dd-item" data-key="' + pk + '">'
-          + '<span class="fav-dd-status ' + statusCls + '" title="' + statusLabel + '" aria-label="' + statusLabel + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>'
-          + '<span class="fav-dd-name">' + escapeHtml(h.node.name || truncate(pk, 12)) + '</span>'
-          + '<span class="fav-dd-meta">' + (heardAt ? timeAgo(heardAt) : 'never') + '</span>'
-          + favStar(pk, 'fav-dd-star')
-          + '</a>';
-      } catch {
-        return '<a href="#/nodes/' + pk + '" class="fav-dd-item" data-key="' + pk + '">'
-          + '<span class="fav-dd-status status-muted" title="not found" aria-label="not found"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg></span>'
-          + '<span class="fav-dd-name">' + truncate(pk, 16) + '</span>'
-          + '<span class="fav-dd-meta">not found</span>'
-          + favStar(pk, 'fav-dd-star')
-          + '</a>';
-      }
-    }));
+    favDropdown.textContent = '';
+    for (const pk of favs) favDropdown.appendChild(favRowEl(pk, favKnownName(pk) || truncate(pk, 16)));
     // Footer action, separated from the favorites list by a top border. It is
     // deliberately not a favorite row (no star), so it carries no data-key the
     // star handler would act on.
-    favDropdown.innerHTML = items.join('')
-      + '<a href="#/analytics?tab=my-repeaters" class="fav-dd-item" style="border-top:1px solid var(--border)">'
+    favDropdown.insertAdjacentHTML('beforeend',
+      '<a href="#/analytics?tab=my-repeaters" class="fav-dd-item" style="border-top:1px solid var(--border)">'
       + '<span class="fav-dd-status"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-line"/></svg></span>'
       + '<span class="fav-dd-name">Monitor my repeaters</span>'
       + '<span class="fav-dd-meta"></span>'
-      + '</a>';
+      + '</a>');
     bindFavStars(favDropdown, () => renderFavDropdown());
-    // Close dropdown on link click
     favDropdown.querySelectorAll('.fav-dd-item').forEach(a => {
       a.addEventListener('click', (e) => {
         if (e.target.closest('.fav-star')) { e.preventDefault(); return; }
-        favOpen = false;
-        favDropdown.classList.remove('open');
+        closeFavDropdown();
+      });
+    });
+    const live = () => gen === favRenderGen && favOpen;
+    // #902: one cached bulk roster, so a favorite that is also a reporting
+    // observer is credited. It never holds a row: rows fill from the health
+    // answer alone and are filled again if the roster arrives later.
+    let observerIdx = null;
+    const healths = new Map();
+    const fill = (pk) => {
+      const row = favRowOf(pk), h = healths.get(pk);
+      if (!row || !h) return;
+      const heardAt = getHealthLastHeard(h.node, h.stats);
+      const status = getNodeHealth(h.node.role, heardAt, MyMeshObservers.reportedAt(observerIdx, pk)).status;
+      const statusCls = getHealthStatusClass(h.node.role, status);
+      const statusLabel = getHealthLabel(h.node.role, status) || 'unknown';
+      setFavRow(row, h.node.name || truncate(pk, 12), heardAt ? timeAgo(heardAt) : 'never', statusCls, statusLabel, 'ph-circle-fill');
+    };
+    api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null).then(MyMeshObservers.index).then(idx => {
+      if (!live() || !idx) return;
+      observerIdx = idx;
+      healths.forEach((_, pk) => fill(pk));
+    }).catch(() => {});
+    favs.forEach(pk => {
+      api('/nodes/' + pk + '/health', { ttl: CLIENT_TTL.nodeHealth }).then(h => {
+        if (!live()) return;
+        healths.set(pk, h);
+        fill(pk);
+      }).catch(err => {
+        if (!live()) return;
+        const row = favRowOf(pk);
+        if (!row) return;
+        if (err && err.status === 404) setFavRow(row, truncate(pk, 16), 'not found', 'status-muted', 'not found', 'ph-question');
+        else setFavRow(row, favKnownName(pk) || truncate(pk, 16), 'unavailable', 'status-muted', 'unavailable', 'ph-question');
       });
     });
   }

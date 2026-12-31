@@ -44,6 +44,25 @@
     return null;
   }
 
+  // #1986: what a channel data packet holds, from public/channel-data.js.
+  // Looked up per call like linkMargin(). Missing module: an empty field.
+  function channelData() {
+    if (typeof window !== 'undefined' && window.ChannelData) return window.ChannelData;
+    if (typeof module !== 'undefined' && module.exports && typeof require === 'function') return require('./channel-data.js');
+    return null;
+  }
+
+  // The packet's parsed decoded_json, kept on the packet as getParsedDecoded()
+  // (packet-helpers.js) does, so a filter pass and the page parse it once and
+  // channel-data.js's memo (keyed on the object) hits on every later pass.
+  function parsedDecoded(packet) {
+    if (packet._parsedDecoded !== undefined) return packet._parsedDecoded || {};
+    var raw = packet.decoded_json;
+    if (raw && typeof raw === 'object') packet._parsedDecoded = raw;
+    else { try { packet._parsedDecoded = JSON.parse(raw) || {}; } catch (e) { packet._parsedDecoded = {}; } }
+    return packet._parsedDecoded;
+  }
+
   // ── Lexer ──────────────────────────────────────────────────────────────────
   var TK = {
     FIELD: 'FIELD', OP: 'OP', STRING: 'STRING', NUMBER: 'NUMBER', BOOL: 'BOOL',
@@ -282,6 +301,13 @@
   function resolveField(packet, field) {
     if (field === 'type') return FW_PAYLOAD_TYPES[packet.payload_type] || '';
     if (field === 'route') return getRT()[packet.route_type] || '';
+    if (field === 'data') {
+      // Like payload.*: a packet that is not channel data has no value, so
+      // `data != Picture` does not match it either.
+      var cd = channelData();
+      if (!cd || Number(packet.payload_type) !== 6) return null;
+      return cd.typeLabel(packet.payload_type, parsedDecoded(packet));
+    }
     if (field === 'transport') return isTransportRouteType(packet.route_type);
     if (field === 'hash') return packet.hash || '';
     if (field === 'raw') return packet.raw_hex || '';
@@ -491,6 +517,7 @@
   var FIELDS = [
     { name: 'type',          desc: 'Packet payload type (ADVERT, GRP_TXT, TXT_MSG, ACK, …)' },
     { name: 'route',         desc: 'Route type (FLOOD, DIRECT, TRANSPORT_FLOOD, TRANSPORT_DIRECT)' },
+    { name: 'data',          desc: 'What a channel data packet holds: Picture, an app name, or "Channel Data" (#1986). Other packets have no value, so none matches, not even !=' },
     { name: 'transport',     desc: 'true if route is TRANSPORT_FLOOD or TRANSPORT_DIRECT' },
     { name: 'hash',          desc: 'Packet hash (hex)' },
     { name: 'raw',           desc: 'Full raw hex of the packet' },
@@ -547,6 +574,14 @@
   // Canonical type names (firmware payload types)
   var TYPE_VALUES = ['REQ', 'RESPONSE', 'TXT_MSG', 'ACK', 'ADVERT', 'GRP_TXT', 'GRP_DATA', 'ANON_REQ', 'PATH', 'TRACE', 'MULTIPART', 'CONTROL', 'RAW_CUSTOM'];
   var ROUTE_VALUES = ['TRANSPORT_FLOOD', 'FLOOD', 'DIRECT', 'TRANSPORT_DIRECT'];
+  // #1986: values of the data field, quoted when they hold a space.
+  function dataValues() {
+    var cd = channelData();
+    if (!cd) return [];
+    return [cd.LABEL_PICTURE, cd.LABEL_DATA].concat(cd.APP_NAMES).map(function (v) {
+      return v.indexOf(' ') === -1 ? v : '"' + v + '"';
+    });
+  }
 
   // suggest(input, cursor, opts?) → { suggestions: [{value, kind, desc?}], replaceStart, replaceEnd }
   // Token-aware autocomplete:
@@ -602,6 +637,9 @@
       }
       if (fieldBefore === 'route' && (lastTok === '==' || lastTok === '!=')) {
         return { suggestions: makePrefixSuggestions(ROUTE_VALUES, 'value'), replaceStart: replaceStart, replaceEnd: replaceEnd };
+      }
+      if (fieldBefore === 'data' && (lastTok === '==' || lastTok === '!=')) {
+        return { suggestions: makePrefixSuggestions(dataValues(), 'value'), replaceStart: replaceStart, replaceEnd: replaceEnd };
       }
     }
 

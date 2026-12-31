@@ -29,6 +29,9 @@ echo "════════════════════════�
 echo ""
 echo "── Unit Tests ──"
 run test-packet-filter.js
+run test-channel-data-names.js
+run test-channel-picture.js
+run test-channels-picture-1986.js
 run test-node-relays.js
 run test-link-margin.js
 run test-observer-score-check.js
@@ -77,6 +80,7 @@ run test-issue-739-og-outline.js
 run test-nav-dynamic-link-lifecycle.js
 run test-nav-first-load-fit.js
 run test-nav-priority-scheduler.js
+run test-nav-fit-late-width-1982.js
 run test-nav-stats-throttle-491.js
 run test-geo-filter.js
 run test-fetch-all-nodes-pagination.js
@@ -100,9 +104,13 @@ run test-node-requests.js
 run test-1769-request-receiver.js
 run test-1548-requests-analytics.js
 run test-1805-airtime-tab.js
+run test-issue-1968-share-words.js
 run test-1765-request-name-share.js
 run test-1726-request-stats-off.js
 run test-1966-airtime-groups.js
+run test-1977-airtime-route.js
+run test-1977-message-cost.js
+run test-1977-airtime-hours.js
 run test-release-walk.js
 run test-1645-automatic-senders.js
 run test-recommended-adverts.js
@@ -392,6 +400,7 @@ run test-naive-banner-tone.js
 run test-issue-1473-reserved-prefixes.js
 run test-issue-1473-prefix-generator.js
 run test-issue-1789-prefix-place.js
+run test-issue-1959-first-byte.js
 run test-issue-1770-mobile-row-clamp.js
 run test-issue-1849-trace-hashbytes.js
 run test-issue-608-observation-route.js

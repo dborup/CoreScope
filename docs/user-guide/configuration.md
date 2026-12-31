@@ -210,6 +210,16 @@ An administrator can also revoke a previously approved channel (see [Channels](c
 
 Leave it empty and nothing is read and nothing runs. Restart the server after changing it.
 
+### Channel pictures
+
+`channelPictures` shows small pictures in Channels: the im3 and im4 formats (MCOimg) that MeshCore Open sends.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `true` | Lists pictures sent as channel data (GRP_DATA, data type 0x0120) as messages of their channel, with their sender and time, older pictures in the database included, and shows a picture sent as channel text (`im3:` / `im4:`) the same way. |
+
+Only channels the server can read are listed. Nothing is drawn until a reader presses **Show picture**; the decoder loads on that first press, from this server, and makes no request anywhere. An older picture format (`im:`) or a newer revision shows **Unsupported picture format**, with the original text one press away. Hidden and blacklisted senders follow the rules for text messages. With `enabled` false, Channels behaves as before: no channel-data picture is listed, a picture text is plain text and the decoder is never loaded. Packets and Live still name the packet **Picture**. Restart the server after changing it.
+
 ## Owner antenna heights
 
 `antennaClaims` lets a node's owner set its antenna height for path profiles. The owner gets a 6-character code on the node page, puts it into the node's advert name and sends an advert; the advert's signature proves control of the node. Owners follow [Setting your node's antenna height](antenna-height-claims.md). The server and the ingestor read the same block; changing it requires a restart of both.

@@ -97,11 +97,12 @@ type accountRunner struct {
 	mu sync.Mutex
 	// pending maps a companion key to its pending sign-ins: at most
 	// MaxPendingPerKey each and MaxPendingLogins in all, both enforced at
-	// insert. Rebuilt from the table after every change.
+	// insert. A new code goes in just before its commit (logins, #1999);
+	// rebuilt from the table after every pass that changed it.
 	pending pendingCodes[pendingLogin]
 	// links maps a node key to its pending link codes (#1018 M2a): at most
 	// MaxPendingLinksPerNode each and MaxPendingLinks in all, enforced at
-	// insert; rebuilt with pending.
+	// insert; filled and rebuilt as pending is (linkCodes).
 	links  pendingCodes[pendingLink]
 	loaded bool
 	// passkeys is accounts.passkeys.enabled (#1170): a passkey-add is
@@ -110,6 +111,16 @@ type accountRunner struct {
 	// snapshot is the daily owner snapshot's config (#1114 M4b); nil while
 	// owner accounts are off, and then no snapshot is written.
 	snapshot *ownerSnapshotConfig
+}
+
+// logins is the sign-in matcher a new sign-in or add-companion code is
+// committed into; linkCodes the node-link one (#1999).
+func (r *accountRunner) logins() codeBook[pendingLogin] {
+	return codeBook[pendingLogin]{&r.mu, &r.pending}
+}
+
+func (r *accountRunner) linkCodes() codeBook[pendingLink] {
+	return codeBook[pendingLink]{&r.mu, &r.links}
 }
 
 // isBlacklisted reports whether pubkey is in nodeBlacklist.
@@ -283,8 +294,9 @@ func signInAccount(ctx context.Context, q queryer, pubkey string, nowMs int64) (
 
 // insertLogin stores a new pending sign-in, or reports the stored status of
 // a replayed command. A sign-in over a cap is refused; it never evicts
-// another, so a stranger cannot cancel the owner's.
-func (s *Store) insertLogin(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) (string, error) {
+// another, so a stranger cannot cancel the owner's. The code is in book
+// before the row can be seen (#1999).
+func (s *Store) insertLogin(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64, book codeBook[pendingLogin]) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -305,13 +317,14 @@ func (s *Store) insertLogin(ctx context.Context, cmd account.Command, l account.
 	if created <= 0 {
 		created = nowMs
 	}
+	pl := pendingLogin{id: cmd.RequestID, kind: account.ProofKindLogin, code: cmd.Code, expiresAt: created + l.LoginTTL.Milliseconds()}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO account_proofs
 		(request_id, kind, pubkey, code, redeem_hash, status, created_at, expires_at)
 		VALUES (?, 'login', ?, ?, ?, 'pending', ?, ?)`,
-		cmd.RequestID, cmd.PubKey, cmd.Code, cmd.RedeemHash, created, created+l.LoginTTL.Milliseconds()); err != nil {
+		pl.id, cmd.PubKey, pl.code, cmd.RedeemHash, created, pl.expiresAt); err != nil {
 		return "", err
 	}
-	return account.StatusPending, tx.Commit()
+	return account.StatusPending, book.commit(tx, pendingCodes[pendingLogin]{cmd.PubKey: {pl}})
 }
 
 // checkPendingCaps refuses a new code for the companion pubkey when the
@@ -622,18 +635,18 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 	switch {
 	case cmd.Op == account.OpLogin || cmd.Op == account.OpLink ||
 		cmd.Op == account.OpIdentityAdd || cmd.Op == account.OpIdentityAddSigned:
-		insert := r.store.insertLogin
+		var status string
+		var err error
 		switch cmd.Op {
+		case account.OpLogin:
+			status, err = r.store.insertLogin(ctx, cmd, r.limits, nowMs, r.logins())
 		case account.OpLink:
-			insert = r.store.insertLinks
+			status, err = r.store.insertLinks(ctx, cmd, r.limits, nowMs, r.linkCodes())
 		case account.OpIdentityAdd:
-			insert = r.store.insertIdentityAdd
-		case account.OpIdentityAddSigned:
-			insert = func(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) (string, error) {
-				return r.store.insertSignedIdentity(ctx, cmd, l, nowMs, r.isBlacklisted)
-			}
+			status, err = r.store.insertIdentityAdd(ctx, cmd, r.limits, nowMs, r.logins())
+		default:
+			status, err = r.store.insertSignedIdentity(ctx, cmd, r.limits, nowMs, r.isBlacklisted)
 		}
-		status, err := insert(ctx, cmd, r.limits, nowMs)
 		if err != nil {
 			return fail(err)
 		}

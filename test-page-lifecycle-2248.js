@@ -85,6 +85,7 @@ function analyticsEnvironment() {
   vm.createContext(context);
   // index.html loads roles.js (window.safeCollator, #1219) before analytics.js.
   vm.runInContext(fs.readFileSync('public/roles.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('public/share-words.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('public/analytics.js', 'utf8'), context);
   return { page, app, requests, el, RegionFilter, AreaFilter, context, windowListeners };
 }

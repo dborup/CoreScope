@@ -326,6 +326,7 @@ function boot(opts) {
     moreRoutes: () => moreMenu.children.map(e => e.dataset.route),
     link: r => linksEl.querySelector('[data-route="' + r + '"]'),
     observerCount: () => observers.length,
+    observedEls: () => observers.map(o => o.el),
     activeRoute: () => { const a = api.all().find(x => x.classList.contains('active')); return a ? a.dataset.route : null; },
     /** THE acceptance contract: the strip must fit the box flex granted it. */
     containment() {
@@ -613,9 +614,15 @@ function assertContract(n, label) {
     assert(n.moreWrap.classList.contains('is-hidden'), 'More hidden on mobile');
   });
 
-  await test('the observer is wired exactly once and only on .nav-right', async () => {
+  // #1982: every part of the bar is observed now, not only .nav-right; the
+  // contract kept is that nothing is wired twice, however many runs follow.
+  await test('each part is observed exactly once, .nav-right included', async () => {
     const n = boot({ viewport: 1440 });
-    assert.strictEqual(n.observerCount(), 1, 'expected exactly one observe() call');
+    const once = n.observerCount();
+    for (let i = 0; i < 10; i++) { n.resize(); n.statsArrive(); }
+    assert.strictEqual(n.observerCount(), once, 'observe() called again for parts already observed');
+    assert(n.observedEls().filter(el => el === n.navRight).length === 1, '.nav-right must be observed exactly once');
+    assert.strictEqual(new Set(n.observedEls()).size, n.observedEls().length, 'a part is observed twice');
   });
 
   await test('repeated identical stats notifications do not loop', async () => {

@@ -300,7 +300,7 @@ func noticeOtherOwners(ctx context.Context, tx *sql.Tx, pubkey, except string, n
 // the code and the batch id (the command's request id). A replayed command
 // reports pending. Every bound is checked for the whole command, so a
 // command is applied in full or refused.
-func (s *Store) insertLinks(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) (string, error) {
+func (s *Store) insertLinks(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64, book codeBook[pendingLink]) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -346,19 +346,23 @@ func (s *Store) insertLinks(ctx context.Context, cmd account.Command, l account.
 	if created <= 0 {
 		created = nowMs
 	}
+	add := pendingCodes[pendingLink]{}
 	for _, pk := range cmd.PubKeys {
 		id, err := account.NewID()
 		if err != nil {
 			return "", err
 		}
+		pl := pendingLink{id: id, code: cmd.Code, expiresAt: created + l.LinkTTL.Milliseconds()}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO account_proofs
 			(request_id, kind, account_id, pubkey, code, status, created_at, expires_at, batch_id)
 			VALUES (?, 'link', ?, ?, ?, 'pending', ?, ?, ?)`,
-			id, cmd.AccountID, pk, cmd.Code, created, created+l.LinkTTL.Milliseconds(), cmd.RequestID); err != nil {
+			pl.id, cmd.AccountID, pk, pl.code, created, pl.expiresAt, cmd.RequestID); err != nil {
 			return "", err
 		}
+		add[pk] = append(add[pk], pl)
 	}
-	return account.StatusPending, tx.Commit()
+	// The codes are in book before the rows can be seen (#1999).
+	return account.StatusPending, book.commit(tx, add)
 }
 
 // linkable checks one node of a link command: a repeater or room heard
