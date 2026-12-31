@@ -2963,11 +2963,13 @@ Messages for a specific channel.
       "packetId":         number,
       "packetHash":       string,
       "repeats":          number,           // dedup count
+      "observerCount":    number,           // #2057: distinct observers among those observations; omitted when one has no observer
       "observers":        [string],         // observer names
       "hops":             number,
       "snr":              number | null,
       "observedPathHashSizes": [number],    // sorted unique relayed path widths (1–3)
-      "senderPathHashSize": number          // 0 if unknown, otherwise header width (1–3)
+      "senderPathHashSize": number,         // 0 if unknown, otherwise header width (1–3)
+      "airBytes":         number            // #2057: picture messages only, the stored frame's length in bytes
     }
   ],
   "total": number                           // total deduplicated messages
@@ -2980,6 +2982,24 @@ zero-hop copies provide no hash-size evidence and do not add a value. More than
 one value means different widths were observed for the same deduplicated
 message; the field describes those observations, not the sender's permanent
 configuration.
+
+`observerCount` (#2057) counts the distinct observers (by key, else by name)
+among the observations `repeats` counts, read in the same pass; like
+`repeats` it counts a hidden or blacklisted observer's observations too. It
+is left out when an observation has no observer, and the in-memory fallback
+(no database) does not send it. Channels shows "N× heard by M observers"
+on a picture message; other messages keep "N× heard" (the longer phrase
+would add a line to their meta line on a 360 px phone).
+
+`airBytes` (#2057) is sent only on a picture message (a channel-data
+picture, or channel text with the shape of a picture text) while
+`channelPictures.enabled` is on: the length of the transmission's stored
+frame, the frame of its first stored observation, so its path is in it.
+Channels shows "On the air: N bytes, about S s each time it is sent on",
+with S from `/api/config/client` `frameAirtimeMs`. Pictures sent once and
+heard again much later as the very same packet keep `first_seen` (the first
+reception) apart from `timestamp` (the latest); Channels says "Sent more
+than once" when the two are more than an hour apart.
 
 `senderPathHashSize` is read from the transmission's raw frame header, not
 inferred from its observations. A flood can encode this width even when no
@@ -5513,6 +5533,7 @@ The default environment loss (`coverage.environmentLossDb`) remains 25 dB.
     "maxMedianAnonGapSec":    null
   },
   "exitNodeHintSet":    boolean,         // whether config.json has a usable exitNodeHint section
+  "frameAirtimeMs":     [number],      // #2057; omitted while channelPictures is off: 256 whole milliseconds, entry n the time on air of one transmission of an n-byte frame (lora.TimeOnAir under analytics.loraPreset)
   "linkMargin": {                        // always present
     "sf":             8,                 // the spreading factor the link margin assumes (analytics.loraPreset.sf)
     "snrThresholdDb": -10                // the firmware's SNR threshold at sf, in dB; null for SF6

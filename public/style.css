@@ -2784,7 +2784,11 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   border: 1px solid var(--text-muted);
   border-radius: 2px;
 }
-.ch-pic-bar { display: flex; align-items: center; gap: 8px; }
+.ch-pic-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+/* #2057: what a picture costs on the air, and whether it was sent again. */
+.ch-pic-facts { flex-basis: 100%; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.ch-pic-facts a { color: var(--link-color); }
+.ch-meta-heard { white-space: nowrap; }
 @media (max-width: 768px) {
   .ch-pic-btn { --chip-inset: 6px; min-height: 44px; min-width: 44px; justify-content: center; }
 }

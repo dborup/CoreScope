@@ -1005,6 +1005,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Dagi:                s.dagiIndex() != nil,
 		NodeBadges:          s.dagiIndex() != nil && s.cfg.NodeBadgesEnabled(),
 		ChannelPictures:     s.cfg.ChannelPicturesEnabled(),
+		FrameAirtimeMs:      s.cfg.frameAirtimeClientConfig(),
 		DagiGapLinks:        s.dagiGapLinks(),
 		ChannelSuggestions:  s.meshguide != nil,
 		GatewayTelemetry:    s.gatewayTelemetrySvc().enabled,
