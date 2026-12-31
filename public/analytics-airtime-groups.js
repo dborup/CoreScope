@@ -713,6 +713,6 @@
   root.AnalyticsAirtimeGroups = {
     KEYS: KEYS,
     largestRemainder: largestRemainder, everyText: everyText, hoursText: hoursText, dayLabel: dayLabel, hoursWithData: hoursWithData,
-    tabHref: tabHref, model: model, hoursModel: hoursModel, hourPattern: hourPattern, draw: draw, words: words, daysShown: daysShown, minutesText: minutesText,
+    tabHref: tabHref, model: model, hoursModel: hoursModel, hourPattern: hourPattern, draw: draw, words: words, daysShown: daysShown,
   };
 })(typeof window !== 'undefined' ? window : this);

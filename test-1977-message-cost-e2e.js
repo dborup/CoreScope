@@ -330,7 +330,7 @@ let STRAYS, HELD, APART, SHOWN;
     }
 
     for (const [width, height, theme] of [[1280, 800, 'light'], [375, 560, 'dark']]) {
-      await check(`#2060 ${width}x${height} ${theme}: a picture of 100 s or more is said in minutes, one unit a row`, async (page, { base }) => {
+      await check(`#2060 ${width}x${height} ${theme}: a picture of 100 s or more is in seconds, as the cards are`, async (page, { base }) => {
         await page.route(u => new URL(u).pathname === SHARE, async route => {
           const r = await route.fetch();
           const j = await r.json();
@@ -340,9 +340,9 @@ let STRAYS, HELD, APART, SHOWN;
         await page.goto(base + PAGE);
         await drawn(page);
         const p = await page.evaluate(PICTURE_STATE);
-        assert.match(p.rows[0].text, /^about \d+\.\d–\d+\.\d min$/, p.rows[0].text);
+        assert.match(p.rows[0].text, /^about 1\d\d–1\d\d s$/, p.rows[0].text);
         assert.match(p.rows[0].label, /^to #land, 166 repeaters$/);
-        assert.match(p.rows[1].text, /^about \d+–\d+ s$/, 'under 100 s stays in seconds: ' + p.rows[1].text);
+        assert.match(p.rows[1].text, /^about \d+–\d+ s$/, p.rows[1].text);
         assert.equal(p.sideways, 0);
         const nodes = await page.locator('.mc-picture-row').count();
         assert.equal(nodes, 3);

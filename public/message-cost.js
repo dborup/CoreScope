@@ -148,16 +148,6 @@
     return x.replace(/ s$/, '') + '–' + y;
   }
 
-  // The same range for a picture: from 100 s on in minutes, as the Airtime
-  // tab says its large figures (AnalyticsAirtimeGroups.minutesText), one
-  // unit for both ends, chosen by the upper one.
-  var MINUTES_FROM = 100;
-  function longRangeText(a, b) {
-    if (b < MINUTES_FROM) return rangeText(a, b);
-    var x = root.AnalyticsAirtimeGroups.minutesText(a * 1e9).replace(/ min$/, ''), y = root.AnalyticsAirtimeGroups.minutesText(b * 1e9).replace(/ min$/, '');
-    return (x === y ? y : x + '–' + y) + ' min';
-  }
-
   // The summary in parts (text, and scope names kept whole): how one
   // message to the widest scope compares with one to the last card's, the
   // dearer named first whichever it is (PR#1991 review F2). A median of no
@@ -307,7 +297,7 @@
         return {
           label: to + ', ' + count(n) + (n >= capsOf(costs).repeaters ? ' or more' : '') + (n === 1 ? ' repeater' : ' repeaters'),
           scope: scopeTitle(s), seconds: hi,
-          text: 'about ' + longRangeText(lo, hi),
+          text: 'about ' + rangeText(lo, hi),
           repeaters: n,
         };
       });
@@ -577,7 +567,7 @@
 
   root.MessageCost = {
     PATH: PATH, MAX_DOTS: MAX_DOTS,
-    parseView: parseView, viewHash: viewHash, hashParams: hashParams, pickScopes: pickScopes, timesText: timesText, rangeText: rangeText, longRangeText: longRangeText,
+    parseView: parseView, viewHash: viewHash, hashParams: hashParams, pickScopes: pickScopes, timesText: timesText, rangeText: rangeText,
     model: model, periodText: periodText, init: init, destroy: destroy,
   };
   if (typeof root.registerPage === 'function') root.registerPage('message-cost-tool', { init: function (app) { return init(app); }, destroy: destroy });

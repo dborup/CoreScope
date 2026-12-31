@@ -216,7 +216,7 @@ test('#2060 picture: a row for the widest, no scope and the local scope, each wi
   let m = MC.model(answer(), view());
   eq(m.picture.title, 'A picture (IM3 or IM4) as channel data');
   eq(m.picture.rows.map((r) => [r.scope, r.label, r.text]), [
-    ['#dk', 'to #dk, 123 repeaters', 'about 1.9\u20132.1 min'],
+    ['#dk', 'to #dk, 123 repeaters', 'about 115\u2013126 s'],
     ['No scope', 'without a scope, 64 repeaters', 'about 60\u201365 s'],
     ['#dk-horsens', 'to #dk-horsens, 9 repeaters', 'about 8.5\u20139.2 s'],
   ]);
@@ -259,14 +259,11 @@ test('#2060 picture: a scope left out as its card is; one scope alone is one row
   assert.strictEqual(noCosts.picture, null);
 });
 
-test('#2060 picture: from 100 s on minutes, as the Airtime tab says them', () => {
-  eq(MC.longRangeText(70, 75), '70\u201375 s');
-  eq(MC.longRangeText(99.4, 99.9), '99\u2013100 s');
-  eq(MC.longRangeText(232, 249), '3.9\u20134.2 min');
-  eq(MC.longRangeText(95, 105), '1.6\u20131.8 min');
-  eq(MC.longRangeText(1200, 1300), '20\u201322 min');
-  eq(MC.longRangeText(100, 100.2), '1.7 min');
-  eq(MC.model(answer(), view()).picture.rows[0].text, 'about 1.9\u20132.1 min');
+test('#2060 picture: in seconds at any size, as the message cards above it, so the two can be compared', () => {
+  eq(MC.rangeText(232, 249), '232\u2013249 s');
+  const m = MC.model(answer(), view());
+  eq(m.picture.rows[0].text, 'about 115\u2013126 s');
+  assert.ok(m.picture.rows.every((r) => / s$/.test(r.text)));
 });
 
 // ---- 6. the dots ----
