@@ -7187,167 +7187,47 @@ console.log('\n=== analytics.js: distHistogramSection (#1033) ===');
   });
 }
 
-// ===== analytics.js: renderMultiByteCapability =====
-console.log('\n=== analytics.js: renderMultiByteCapability ===');
+// ===== analytics.js: unified Hash Stats node transforms (#2052) =====
+console.log('\n=== analytics.js: unified Hash Stats nodes (#2052) ===');
 {
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
   try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) { /* IIFE side-effects ok */ }
-
-  const render = ctx.window._analyticsRenderMultiByteCapability;
-  test('renderMultiByteCapability is exposed', () => assert.ok(render, '_analyticsRenderMultiByteCapability must be exposed'));
-
-  if (render) {
-    test('empty array returns empty string', () => {
-      assert.strictEqual(render([]), '');
-    });
-
-    test('renders confirmed status with green indicator', () => {
-      const html = render([{ pubkey: 'aabb', name: 'RepA', role: 'repeater', status: 'confirmed', evidence: 'advert', maxHashSize: 2, lastSeen: '' }]);
-      assert.ok(html.includes('#ph-check-circle') || html.includes('✅'), 'should contain confirmed icon (✅ or ph-check-circle)');
-      assert.ok(html.includes('Confirmed'), 'should contain Confirmed label');
-      assert.ok(html.includes('--success'), 'should use --success CSS var for green');
-    });
-
-    test('renders suspected status with yellow indicator', () => {
-      const html = render([{ pubkey: 'ccdd', name: 'RepB', role: 'repeater', status: 'suspected', evidence: 'path', maxHashSize: 2, lastSeen: '' }]);
-      assert.ok(html.includes('#ph-warning') || html.includes('⚠️'), 'should contain suspected icon (⚠️ or ph-warning)');
-      assert.ok(html.includes('Suspected'), 'should contain Suspected label');
-      assert.ok(html.includes('--warning'), 'should use --warning CSS var for yellow');
-    });
-
-    test('renders unknown status with gray indicator', () => {
-      const html = render([{ pubkey: 'eeff', name: 'RepC', role: 'repeater', status: 'unknown', evidence: '', maxHashSize: 1, lastSeen: '' }]);
-      assert.ok(html.includes('#ph-question') || html.includes('❓'), 'should contain unknown icon (❓ or ph-question)');
-      assert.ok(html.includes('Unknown'), 'should contain Unknown label');
-      assert.ok(html.includes('--text-muted'), 'should use --text-muted CSS var for gray');
-    });
-
-    test('renders all three statuses together', () => {
-      const caps = [
-        { pubkey: 'aa11', name: 'R1', role: 'repeater', status: 'confirmed', evidence: 'advert', maxHashSize: 3, lastSeen: '' },
-        { pubkey: 'bb22', name: 'R2', role: 'repeater', status: 'suspected', evidence: 'path', maxHashSize: 2, lastSeen: '' },
-        { pubkey: 'cc33', name: 'R3', role: 'repeater', status: 'unknown', evidence: '', maxHashSize: 1, lastSeen: '' },
-      ];
-      const html = render(caps);
-      assert.ok(html.includes('R1'), 'should contain R1');
-      assert.ok(html.includes('R2'), 'should contain R2');
-      assert.ok(html.includes('R3'), 'should contain R3');
-      assert.ok(html.includes('3-byte'), 'should show 3-byte badge');
-      assert.ok(html.includes('2-byte'), 'should show 2-byte badge');
-      assert.ok(html.includes('1-byte'), 'should show 1-byte badge');
-    });
-
-    test('filter buttons show correct counts', () => {
-      const caps = [
-        { pubkey: 'a1', name: 'C1', role: 'repeater', status: 'confirmed', evidence: 'advert', maxHashSize: 2, lastSeen: '' },
-        { pubkey: 'a2', name: 'C2', role: 'repeater', status: 'confirmed', evidence: 'advert', maxHashSize: 2, lastSeen: '' },
-        { pubkey: 'b1', name: 'S1', role: 'repeater', status: 'suspected', evidence: 'path', maxHashSize: 2, lastSeen: '' },
-        { pubkey: 'c1', name: 'U1', role: 'repeater', status: 'unknown', evidence: '', maxHashSize: 1, lastSeen: '' },
-      ];
-      const html = render(caps);
-      assert.ok(html.includes('All (4)'), 'should show total count 4');
-      assert.ok(html.includes('Confirmed (2)'), 'should show 2 confirmed');
-      assert.ok(html.includes('Suspected (1)'), 'should show 1 suspected');
-      assert.ok(html.includes('Unknown (1)'), 'should show 1 unknown');
-    });
-
-    test('evidence labels map to status display', () => {
-      const html = render([
-        { pubkey: 'a1', name: 'R1', role: 'repeater', status: 'confirmed', evidence: 'advert', maxHashSize: 2, lastSeen: '' },
-        { pubkey: 'b1', name: 'R2', role: 'repeater', status: 'suspected', evidence: 'path', maxHashSize: 2, lastSeen: '' },
-        { pubkey: 'c1', name: 'R3', role: 'repeater', status: 'unknown', evidence: '', maxHashSize: 1, lastSeen: '' },
-      ]);
-      assert.ok(html.includes('Confirmed'), 'confirmed status should be shown');
-      assert.ok(html.includes('Suspected'), 'suspected status should be shown');
-      assert.ok(html.includes('Unknown'), 'unknown status should be shown');
-    });
-
-    test('table rows link to node detail', () => {
-      const html = render([{ pubkey: 'aabbccdd', name: 'Rep1', role: 'repeater', status: 'confirmed', evidence: 'advert', maxHashSize: 2, lastSeen: '' }]);
-      assert.ok(html.includes('#/nodes/aabbccdd'), 'row should link to node detail page');
-    });
-
-    test('node names are HTML-escaped', () => {
-      const html = render([{ pubkey: 'x1', name: '<script>alert(1)</script>', role: 'repeater', status: 'unknown', evidence: '', maxHashSize: 1, lastSeen: '' }]);
-      assert.ok(!html.includes('<script>'), 'should escape HTML in name');
-    });
-
-    test('table has sortable column headers', () => {
-      const html = render([{ pubkey: 'a1', name: 'R1', role: 'repeater', status: 'confirmed', evidence: 'advert', maxHashSize: 2, lastSeen: '' }]);
-      assert.ok(html.includes('data-sort="status"'), 'status column should be sortable');
-      assert.ok(html.includes('data-sort="name"'), 'name column should be sortable');
-    });
+  const view = ctx.window._analyticsHashNodeView;
+  test('Hash Stats node helpers are exposed', () => assert.ok(view && view.filter && view.matrix && view.sort));
+  const nodes = [
+    { pubkey: 'a', name: 'R1', role: 'repeater', hashSize: 1, evidence: 'unknown', adverts: 2, kommune: { code: '0751', name: 'Aarhus' }, postnummer: { code: '8000', name: 'Aarhus C' } },
+    { pubkey: 'b', name: 'R2', role: 'repeater', hashSize: 2, evidence: 'confirmed', adverts: 1, kommune: { code: '0101', name: 'København' }, postnummer: { code: '1050', name: 'København K' } },
+    { pubkey: 'c', name: 'R3', role: 'repeater', hashSize: 3, evidence: 'suspected', adverts: 0 },
+    { pubkey: 'd', name: 'C1', role: 'companion', hashSize: 1, evidence: 'unknown', adverts: 3 },
+    { pubkey: 'e', name: 'C2', role: 'companion', hashSize: 0, evidence: 'unknown', adverts: 1 },
+    { pubkey: 'f', name: 'Room', role: 'room', hashSize: 2, evidence: 'confirmed', adverts: 2 },
+    { pubkey: 'g', name: 'Sensor', role: 'sensor', hashSize: 0, evidence: 'unknown', adverts: 4 },
+  ];
+  const keys = (rows) => Array.from(rows, r => r.pubkey);
+  for (const [size, want] of [['0', 'eg'], ['1', 'ad'], ['2', 'bf'], ['3', 'c']]) {
+    test('Hash Stats filters size ' + size, () => assert.deepStrictEqual(keys(view.filter(nodes, { hs: size, role: 'all', ev: 'all' })).join(''), want));
   }
-}
-
-// ===== analytics.js: renderMultiByteAdopters (integrated) =====
-console.log('\n=== analytics.js: renderMultiByteAdopters ===');
-{
-  const ctx = makeSandbox();
-  loadInCtx(ctx, 'public/roles.js');
-  loadInCtx(ctx, 'public/app.js');
-  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) { /* IIFE side-effects ok */ }
-
-  const renderAdopters = ctx.window._analyticsRenderMultiByteAdopters;
-  test('renderMultiByteAdopters is exposed', () => assert.ok(renderAdopters, '_analyticsRenderMultiByteAdopters must be exposed'));
-
-  if (renderAdopters) {
-    test('empty nodes returns no-adopters message', () => {
-      const html = renderAdopters([], []);
-      assert.ok(html.includes('No multi-byte adopters found'), 'should show empty message');
-    });
-
-    test('integrates capability status into adopter rows', () => {
-      const nodes = [
-        { name: 'NodeA', pubkey: 'aa11', role: 'repeater', hashSize: 2, packets: 5, lastSeen: '2026-01-01T00:00:00Z' },
-      ];
-      const caps = [
-        { pubkey: 'aa11', name: 'NodeA', role: 'repeater', status: 'confirmed', evidence: 'advert', maxHashSize: 2, lastSeen: '' },
-      ];
-      const html = renderAdopters(nodes, caps);
-      assert.ok(html.includes('#ph-check-circle') || html.includes('✅'), 'should show confirmed icon');
-      assert.ok(html.includes('Confirmed'), 'should show Confirmed label');
-      assert.ok(html.includes('2-byte'), 'should show hash size badge');
-    });
-
-    test('filter buttons have text labels with counts', () => {
-      const nodes = [
-        { name: 'N1', pubkey: 'a1', role: 'repeater', hashSize: 2, packets: 3, lastSeen: '' },
-        { name: 'N2', pubkey: 'b1', role: 'repeater', hashSize: 2, packets: 1, lastSeen: '' },
-      ];
-      const caps = [
-        { pubkey: 'a1', name: 'N1', role: 'repeater', status: 'confirmed', evidence: 'advert', maxHashSize: 2, lastSeen: '' },
-        { pubkey: 'b1', name: 'N2', role: 'repeater', status: 'suspected', evidence: 'path', maxHashSize: 2, lastSeen: '' },
-      ];
-      const html = renderAdopters(nodes, caps);
-      assert.ok(html.includes('Confirmed (1)'), 'should show "Confirmed (1)"');
-      assert.ok(html.includes('Suspected (1)'), 'should show "Suspected (1)"');
-      assert.ok(html.includes('Unknown (0)'), 'should show "Unknown (0)"');
-      assert.ok(html.includes('All (2)'), 'should show total "All (2)"');
-    });
-
-    test('nodes without capability data default to unknown', () => {
-      const nodes = [
-        { name: 'Orphan', pubkey: 'zz99', role: 'repeater', hashSize: 2, packets: 1, lastSeen: '' },
-      ];
-      const html = renderAdopters(nodes, []); // no caps
-      assert.ok(html.includes('#ph-question') || html.includes('❓'), 'should show unknown icon');
-      assert.ok(html.includes('Unknown'), 'should show Unknown label');
-    });
-
-    test('integrated table has Status column', () => {
-      const nodes = [
-        { name: 'R1', pubkey: 'a1', role: 'repeater', hashSize: 2, packets: 1, lastSeen: '' },
-      ];
-      const html = renderAdopters(nodes, []);
-      assert.ok(html.includes('Status'), 'should have Status column header');
-      assert.ok(html.includes('data-sort="status"'), 'Status should be sortable');
-    });
+  for (const [role, want] of [['repeater', 'abc'], ['companion', 'de'], ['room', 'f'], ['sensor', 'g']]) {
+    test('Hash Stats filters role ' + role, () => assert.deepStrictEqual(keys(view.filter(nodes, { hs: 'all', role, ev: 'all' })).join(''), want));
   }
+  for (const [ev, want] of [['confirmed', 'bf'], ['suspected', 'c'], ['unknown', 'adeg']]) {
+    test('Hash Stats filters evidence ' + ev, () => assert.deepStrictEqual(keys(view.filter(nodes, { hs: 'all', role: 'all', ev })).join(''), want));
+  }
+  for (const [size, role, want] of [['1', 'repeater', 'a'], ['2', 'repeater', 'b'], ['0', 'companion', 'e'], ['0', 'sensor', 'g']]) {
+    test('Hash Stats intersects ' + role + ' size ' + size, () => assert.deepStrictEqual(keys(view.filter(nodes, { hs: size, role, ev: 'all' })).join(''), want));
+  }
+  test('Hash Stats combines all three filters', () => assert.deepStrictEqual(keys(view.filter(nodes, { hs: '2', role: 'repeater', ev: 'confirmed' })), ['b']));
+  test('Hash Stats matrix keeps unknown separate', () => {
+    const m = view.matrix(nodes);
+    assert.strictEqual(m.companion[0], 1); assert.strictEqual(m.sensor[0], 1);
+    assert.strictEqual(m.repeater[1], 1); assert.strictEqual(m.repeater[2], 1); assert.strictEqual(m.repeater[3], 1);
+  });
+  test('Hash Stats sorts name ascending', () => assert.deepStrictEqual(keys(view.sort(nodes, 'name', 'asc')).slice(0, 2), ['d', 'e']));
+  test('Hash Stats sorts adverts descending', () => assert.deepStrictEqual(keys(view.sort(nodes, 'adverts', 'desc')).slice(0, 2), ['g', 'd']));
+  test('Hash Stats sorts postnummer and leaves missing last', () => assert.deepStrictEqual(keys(view.sort(nodes, 'postnummer', 'asc')).slice(0, 2), ['b', 'a']));
 }
-
 
 // ===== packets.js: anomaly banner rendering =====
 console.log('\n=== packets.js: anomaly UI rendering ===');
@@ -8206,42 +8086,22 @@ console.log('\n=== analytics.js: Collision Risk badge classes, Appearances class
   });
 }
 
-// ===== analytics.js: Hash Stats "Still on 1-byte" keeps its open list (#1877) =====
-console.log('\n=== analytics.js: a Hash Stats redraw keeps the open "Still on 1-byte" list (#1877) ===');
+// ===== analytics.js: Hash Stats keeps its expanded node list (#2052) =====
+console.log('\n=== analytics.js: Hash Stats node list redraw state ===');
 {
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
-  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
-    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
-  }
-  const keepOf = ctx.window._analyticsOneByteListKeep;
-  // A tab root with the list's button (aria-expanded) and the pressed filter.
-  const root = (o) => {
-    const btn = o.button ? { getAttribute: (k) => (k === 'aria-expanded' ? o.expanded : null) } : null;
-    const filter = o.filter ? { dataset: { obFilter: o.filter } } : null;
-    return {
-      btn,
-      querySelector(sel) {
-        if (sel === '#oneByteSection .one-byte-show-all') return btn;
-        if (sel === '#oneByteFilters [aria-pressed="true"]') return filter;
-        return null;
-      },
-    };
-  };
-
-  test('#1877 oneByteListKeep: the filter, open and focused state of "Show all" before a redraw', () => {
-    assert.strictEqual(typeof keepOf, 'function', 'analytics.js exposes _analyticsOneByteListKeep');
-    const r = root({ button: true, expanded: 'true', filter: 'suspected' });
-    ctx.document.activeElement = r.btn;
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(keepOf(r))), { filter: 'suspected', expanded: true, focused: true });
-    ctx.document.activeElement = null;
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(keepOf(root({ button: true, expanded: 'false', filter: 'all' })))), { filter: 'all', expanded: false, focused: false });
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) { /* IIFE side-effects ok */ }
+  const keepOf = ctx.window._analyticsHashNodeListKeep;
+  test('Hash Stats reads expanded and focus state before redraw', () => {
+    assert.strictEqual(typeof keepOf, 'function');
+    const btn = { getAttribute: () => 'true' };
+    ctx.document.activeElement = btn;
+    const root = { querySelector: (sel) => sel === '#hashNodesShowAll' ? btn : { dataset: { viewHash: '#/analytics?tab=hashsizes&hs=1' } } };
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(keepOf(root))), { key: '#/analytics?tab=hashsizes&hs=1', expanded: true, focused: true });
   });
-
-  test('#1877 oneByteListKeep: nothing to keep without the button (10 rows or fewer, another tab)', () => {
-    assert.strictEqual(keepOf(root({ button: false, filter: 'all' })), null);
-  });
+  test('Hash Stats has no list state without the table', () => assert.strictEqual(keepOf({ querySelector: () => null }), null));
 }
 
 // ===== analytics.js: Collision Risk pairs (#1786) =====

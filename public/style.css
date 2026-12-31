@@ -4773,24 +4773,28 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .collision-own-size { font-size: 9px; padding: 1px 4px; vertical-align: 1px; }
 .collision-more-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; font-size: 0.85em; }
 @media (pointer: coarse) {
-  .collision-show-all, .one-byte-show-all { min-height: 48px; } /* #1788: Hash Stats "Still on 1-byte" */
+  .collision-show-all, #hashNodesShowAll { min-height: 48px; }
 }
-/* #1788 — Hash Stats "Still on 1-byte" on a phone: the Role column is left
- * out and the role stands small under the name, and the cells may wrap, so
- * Node, evidence, 1-byte adverts and Last advert fit without a sideways
- * swipe. */
-.one-byte-role-inline { display: none; }
+/* #2052 — one Hash Stats node table. The table scrolls within its card on a
+ * phone, and the role sits below the name as in the former one-byte table. */
+.hash-node-matrix-scroll { overflow-x: auto; max-width: 100%; }
+.analytics-table-scroll .hash-node-matrix, .hash-node-matrix-scroll .hash-node-matrix { width: 560px; max-width: 100%; min-width: 320px; table-layout: fixed; margin: 8px 0 16px; }
+.hash-node-matrix th, .hash-node-matrix td { text-align: center; padding: 4px; }
+.hash-node-matrix th:first-child { text-align: left; width: 28%; }
+.hash-node-matrix-cell { min-width: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elev); color: var(--text); cursor: pointer; }
+.hash-node-matrix-cell.active { border-color: var(--link-color); color: var(--link-color); font-weight: 700; }
+.hash-node-filter { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.hash-node-filter > span { min-width: 125px; }
+.hash-node-filter-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
+.analytics-table-scroll #hashNodesTable { min-width: 760px; }
+#hashNodesShowAll[hidden], #hashNodesEmpty[hidden], #hashNodesMore[hidden] { display: none !important; }
+.hash-node-role-inline { display: none; }
 @media (max-width: 640px) {
-  /* Not the 480 px floor of #206: it fits, like Busiest Repeaters. */
-  .analytics-table-scroll #oneByteTable { min-width: 0; }
-  #oneByteTable .one-byte-role-col { display: none; }
-  #oneByteTable .one-byte-role-inline { display: table; margin-top: 2px; font-size: 10px; }
-  #oneByteTable th, #oneByteTable td { padding: 8px 4px; white-space: normal; }
-  /* The resizer's inline header widths were measured with Role shown;
-   * here the content sets the widths, and the name takes what is left. */
-  #oneByteTable th { width: auto !important; }
-  #oneByteTable th:nth-child(n+3), #oneByteTable td:nth-child(n+3) { width: 1%; }
-  #oneByteTable .one-byte-name { overflow-wrap: anywhere; }
+  #hashNodesTable .hash-node-role-col { display: none; }
+  #hashNodesTable .hash-node-role-inline { display: block; margin-top: 2px; font-size: 10px; }
+  #hashNodesTable .hash-node-name { min-width: 120px; overflow-wrap: anywhere; }
+  .hash-node-filter > span { min-width: 0; width: 100%; }
+  .hash-node-filter-buttons .tab-btn { min-height: 44px; }
 }
 /* #716 — "24h"/"1h" became "Relayed 24h"/"Relayed 1h" so the columns say
  * what they count without relying on the group header above them; tighter
