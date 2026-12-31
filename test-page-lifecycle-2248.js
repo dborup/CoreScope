@@ -166,7 +166,9 @@ function analyticsEnvironment() {
     assert.equal(env.requests.length, 8, 'first shared tab starts one six-request batch');
     const firstBatch = env.requests.slice(2);
     const sharedEndpoints = ['hash-sizes', 'rf', 'topology', 'channels', 'hash-collisions', 'relay-airtime-share'];
-    const batchPaths = area => sharedEndpoints.map(endpoint => '/analytics/' + endpoint + (endpoint === 'channels' ? '' : '?area=' + area));
+    // #2043: topology asks for the page's short form of the reach rings.
+    const batchPaths = area => sharedEndpoints.map(endpoint => '/analytics/' + endpoint +
+      (endpoint === 'channels' ? '' : '?area=' + area) + (endpoint === 'topology' ? '&reach=shown' : ''));
     assert.deepEqual(firstBatch.map(request => request.path), batchPaths('A'), 'the deferred batch uses the current filter');
     click('rf');
     assert.equal(env.requests.length, 8, 'another shared tab joins the in-flight batch');

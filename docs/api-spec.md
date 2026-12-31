@@ -734,6 +734,36 @@ Returns a JSON array (not wrapped in an object):
 **Note:** This is a bare array, not `{ nodes: [...] }`. The rows carry no
 `can_relay`; the single-node endpoint does.
 
+**Caching (#2043):** one answer walks every observation of every
+transmission of its nodes, and the most recently seen nodes are the busy
+repeaters, so the server keeps the answer of each query (`limit`, `region`,
+area) for `cacheTTL.analyticsRF` (60 s by default), like the other analytics
+answers. An area answer holds the area's whole filtered set and ignores
+`limit`, so it is kept once for every `limit`; an unknown area is the
+unfiltered query and shares its answer.
+
+- **How old an answer can be:** younger than the TTL it is served as is.
+  Between one and two TTLs old it is still served at once while one
+  background walk refreshes it. Two TTLs old or older it counts as a miss:
+  the request waits for a walk (or for the refresh already running). So no
+  answer is served more than two TTLs plus one walk after it was computed
+  (with the default, 120 s plus one walk). Only a request that finds no
+  usable answer waits, and concurrent requests of one query share its walk.
+- **Who is shown is decided on every request, after the cache:** each row's
+  node is looked up in `nodes` again (one query per 499 rows), so a node
+  that renamed itself to a hidden name prefix, was blacklisted, or left
+  `nodes` is gone from the very next answer, and a node that shows itself
+  again is back under its current name; `name`, `role`, `lat` and `lon` are
+  the current ones. The rule is the one the other aggregate answers use
+  (both blacklists, `hiddenNamePrefixes`, hidden identities). Hidden
+  observers leave the Heard By lists on every request too.
+- **Bounds:** at most 32 queries and at most 16 MiB in all are kept, as
+  estimated per row: 320 B for the node, plus 128 B per observer in its
+  direct Heard By list and 48 B per observer in its relay list. So a row is
+  between 320 B and 320 B + 176 B × observers (about 10.9 KB with 60
+  observers). An answer larger than the budget is served but not kept. At
+  most 2 walks run at once; the others wait for a turn.
+
 ---
 
 ## GET /api/nodes/network-status
@@ -3184,6 +3214,7 @@ Network topology analytics.
 |----------|--------|---------|-------------------------------------|
 | `region` | string | —       | Comma-separated IATA codes          |
 | `area`   | string | —       | Area key — only hops that resolve to nodes inside the area are counted in repeater/pair frequency tables |
+| `reach`  | string | —       | `shown`: each `perObserverReach` ring's first 8 nodes only, the ones the Analytics page draws. Omitted: every node (#2043) |
 
 ### Response `200`
 
@@ -3227,7 +3258,8 @@ Network topology analytics.
       "rings": [
         {
           "hops": number,
-          "nodes": [
+          "nodeCount": number,   // the ring's size (#2043)
+          "nodes": [             // every node; the 8 most heard with reach=shown (#2043)
             {
               "hop":       string,
               "name":      string | null,
@@ -3267,6 +3299,15 @@ Network topology analytics.
   ]
 }
 ```
+
+**Reach rings (#2043):** `perObserverReach` names, for every observer, every
+hop prefix it heard at each distance, so on a mesh of thousands of nodes it
+was most of a multi-megabyte answer. Every ring has `nodeCount`, its size,
+and by default every node. The Analytics page draws only a ring's first 8
+nodes (its most heard: nodes are sorted by `count`, then `hop`) and its
+size, so it asks for `?reach=shown`, where each ring's `nodes` holds those 8
+and `nodeCount` stays the ring's full size. Hidden nodes leave a ring before
+it is cut, and `nodeCount` counts visible nodes only.
 
 ---
 

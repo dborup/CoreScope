@@ -475,7 +475,7 @@ func visibleHeardBy(direct []HeardDirectObserver, relay []HeardRelayObserver, hi
 // applyVisibleHeardBy removes hidden observers from entry's Heard By lists
 // and, when any direct row went, recomputes stats.avgSnr over the rows that
 // stay, so a hidden observer's SNR never outlives its row. entry is a
-// GetNodeHealth result or one GetBulkHealth row.
+// GetNodeHealth result.
 func applyVisibleHeardBy(entry map[string]interface{}, hidden func(id, name string) bool) {
 	direct, _ := entry["directObservers"].([]HeardDirectObserver)
 	relay, _ := entry["relayObservers"].([]HeardRelayObserver)
@@ -484,6 +484,16 @@ func applyVisibleHeardBy(entry map[string]interface{}, hidden func(id, name stri
 	if stats, ok := entry["stats"].(NodeHealthStats); ok {
 		entry["stats"] = statsOverVisible(stats, len(direct), visible)
 	}
+}
+
+// visibleHeardBy is applyVisibleHeardBy for a bulk-health row. It returns
+// a changed copy and never writes to e's lists, which the bulk-health cache
+// shares between requests (#2043).
+func (e BulkHealthEntry) visibleHeardBy(hidden func(id, name string) bool) BulkHealthEntry {
+	visible, relay := visibleHeardBy(e.DirectObservers, e.RelayObservers, hidden)
+	e.Stats = statsOverVisible(e.Stats, len(e.DirectObservers), visible)
+	e.DirectObservers, e.RelayObservers = visible, relay
+	return e
 }
 
 // statsOverVisible recomputes stats.avgSnr over the direct rows that stay
