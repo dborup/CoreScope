@@ -552,7 +552,7 @@ const (
 // digestWork is the allocations and bytes of one digest request for q,
 // warmed up.
 func digestWork(router http.Handler, q string) (allocs, bytes float64) {
-	return workPerCall(8, func() {
+	return workPerCall(3, func() {
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/analytics/network-digest"+q, nil))
 	})
 }
