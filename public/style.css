@@ -10325,6 +10325,69 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-an-table thead .air-an-bar-col { width: 34%; }
 .air-an-table a { color: var(--link-color); }
 .air-an-muted, .air-an-tag { color: var(--text-muted); }
+/* #1977: Requests and answers, two figures per packet: by route. */
+.air-an-per { display: block; }
+.air-an-per-label { display: block; color: var(--text-muted); font-size: 11px; line-height: 1.2; margin-bottom: 4px; }
+
+/* #1977: Tools › What does a message cost? (message-cost.js). The header
+   and padding are the Tools pages' (.tools-landing, .tools-header). Dots
+   are one SVG pattern per card, coloured by the card: the widest scope
+   --warning, the local one --success, the rest --accent. */
+.mc-seg { display: flex; gap: 0; margin: 0 0 16px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.mc-seg-btn { flex: 1 1 0; min-height: 44px; padding: 6px 8px; border: 0; border-left: 1px solid var(--border); background: var(--card-bg); color: var(--text); font: inherit; font-size: 14px; line-height: 1.2; cursor: pointer; }
+.mc-seg-btn:first-child { border-left: 0; }
+.mc-seg-btn[aria-pressed="true"] { background: var(--accent-strong); color: var(--text-on-accent); font-weight: 600; }
+.mc-seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.mc-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 12px 0 0; }
+.mc-pick-label { font-size: 14px; color: var(--text-muted); }
+.mc-select { min-height: 44px; max-width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; font-size: 14px; }
+.mc-cards { display: flex; flex-direction: column; gap: 10px; }
+.mc-card { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card-bg); min-width: 0; }
+.mc-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.mc-card-name { min-width: 0; overflow-wrap: anywhere; }
+.mc-card-title { font-weight: 700; }
+.mc-card-role { color: var(--text-muted); font-size: 13px; }
+.mc-card-secs { flex: none; font-size: 26px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.mc-dots { display: block; width: 100%; max-width: 300px; height: auto; margin: 8px 0 4px; color: var(--accent); }
+.mc-dots circle { fill: currentColor; }
+.mc-dots-estimate circle { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.mc-wide .mc-dots { color: var(--warning); }
+.mc-local .mc-dots { color: var(--success); }
+.mc-card-line { margin: 2px 0 0; color: var(--text-muted); font-size: 13px; }
+.mc-tip { margin: 14px 0 0; padding: 10px 14px; border: 1px solid var(--border); border-left: 4px solid var(--success); border-radius: 8px; background: var(--card-bg); }
+.mc-tip p { margin: 0; }
+.mc-tip-main { font-weight: 700; }
+/* A scope name may be long: it wraps rather than widen the page (the PR 1991 review, F3). */
+.mc-name { overflow-wrap: anywhere; }
+.mc-tip-advice { color: var(--text-muted); margin-top: 4px !important; }
+.mc-h3 { margin: 22px 0 8px; font-size: 16px; }
+.mc-others { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.mc-other-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; }
+.mc-other-label { min-width: 0; overflow-wrap: anywhere; }
+.mc-other-secs { flex: none; font-variant-numeric: tabular-nums; text-align: right; }
+.mc-bar { height: 6px; margin-top: 4px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.mc-bar-fill { display: block; height: 100%; background: var(--accent); }
+.mc-other-note { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; }
+.mc-message { color: var(--text-muted); }
+.mc-foot { margin-top: 20px; color: var(--text-muted); font-size: 13px; }
+.mc-foot p { margin: 0 0 8px; }
+.mc-more { display: inline-flex; align-items: center; min-height: 44px; }
+/* Wide screens: the cards two by two in a wider page; the words under
+   them keep a readable line length. The phone layout above is unchanged. */
+@media (min-width: 900px) {
+  .tools-landing.mc-page { max-width: 1000px; }
+  .mc-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .mc-seg { max-width: 552px; }
+  .mc-tip, .mc-foot p { max-width: 680px; }
+}
+@media (max-width: 640px) {
+  .mc-seg { margin-bottom: 12px; }
+  .mc-cards { gap: 8px; }
+  .mc-card { padding: 8px 12px; }
+  .mc-card-secs { font-size: 22px; }
+  .mc-dots { margin: 6px 0 2px; }
+  .mc-card-line { font-size: 12px; }
+}
 .air-an-bars { display: flex; flex-direction: column; gap: 2px; margin: 3px 0 2px; background: var(--border); border-radius: 3px; }
 .air-an-bar { height: 10px; min-width: 1px; border-radius: 3px; background: var(--accent); }
 .air-an-bar-packets { height: 4px; background: var(--text-muted); }
@@ -10339,6 +10402,10 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-an-how p { margin: 0 0 6px; }
 .air-an-members { margin: 0 0 6px; padding-left: 18px; }
 @media (max-width: 640px) {
+  /* The PR 1990 review: the first figure ended 3 px above the bottom bar at
+     375x560; tighter gaps above it give it about 17 px. */
+  .air-an { gap: 8px; }
+  .air-an-intro p { margin-bottom: 0; }
   .air-an-part { padding: 10px 8px; }
   .air-an-table th, .air-an-table td { padding: 6px 4px; }
   .air-an-table thead .air-an-num { width: 72px; }
@@ -10375,6 +10442,15 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-g-readable { background: var(--air-readable); }
 .air-g-unknown { background: radial-gradient(circle, var(--air-unknown) 1.3px, transparent 1.7px) 0 0 / 4px 4px; box-shadow: inset 0 0 0 1px var(--air-unknown); }
 .air-g-rest { background: var(--air-rest); }
+/* #1977: the hours of the day, 24 stacked columns. */
+.air-g-hours { max-width: 760px; min-width: 0; }
+.air-g-hour-chart { display: flex; align-items: flex-end; gap: 2px; height: 120px; margin: 6px 0 2px; padding-bottom: 1px; border-bottom: 1px solid var(--border); }
+.air-g-hour { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+.air-g-hour-stack { width: 100%; display: flex; flex-direction: column-reverse; gap: 1px; min-height: 1px; border-radius: 2px 2px 0 0; overflow: hidden; }
+.air-g-hour-seg { flex: 0 1 0; min-height: 1px; width: 100%; }
+.air-g-hour-axis { display: flex; gap: 2px; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; margin: 0 0 6px; }
+.air-g-hour-axis span { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: visible; }
+.air-g-hour-scale { margin: 4px 0 0; }
 @media (max-width: 640px) {
   .air-g-day { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label hours" "bar bar"; gap: 2px 8px; }
   .air-g-tile-value { font-size: 20px; }

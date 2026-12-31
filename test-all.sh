@@ -108,6 +108,9 @@ run test-issue-1968-share-words.js
 run test-1765-request-name-share.js
 run test-1726-request-stats-off.js
 run test-1966-airtime-groups.js
+run test-1977-airtime-route.js
+run test-1977-message-cost.js
+run test-1977-airtime-hours.js
 run test-release-walk.js
 run test-1645-automatic-senders.js
 run test-recommended-adverts.js
