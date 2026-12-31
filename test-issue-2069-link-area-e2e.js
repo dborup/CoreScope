@@ -33,7 +33,9 @@
  *      slide-over (900 px) writes #/nodes?postnr=2765, and a reload keeps
  *      the area; Details and "Open full detail" carry it to the full page,
  *      whose Back returns to the linked list;
- *  10. a node page opened from elsewhere (#/nodes/<pk>) goes back to plain
+ *  10. desktop (review F3): RF Health's range keeps 2765 in the URL, so the
+ *      Overview tab and a reload stay filtered by it;
+ *  11. a node page opened from elsewhere (#/nodes/<pk>) goes back to plain
  *      #/nodes, as before.
  * The fixture has no node in 2765 either, so the list's request with
  * postnr=2765 is answered in the browser with PK (and PK2, whose detail
@@ -399,6 +401,27 @@ async function chipState(page) {
         } finally {
           await page.setViewportSize(vp.opts.viewport);
         }
+      });
+    }
+
+    if (!vp.touch) {
+      // Review F3: RF Health rebuilt its hash from scratch, so a range click
+      // dropped the area while the page stayed filtered by it.
+      await step(label + ': RF Health\'s range keeps 2765 in the URL; the Overview tab and a reload stay on 2765', async () => {
+        await page.goto(BASE + '/#/analytics?tab=rf-health&postnr=2765', { waitUntil: 'domcontentloaded' });
+        await waitSelected(page, 'postnr=2765');
+        await page.waitForSelector('.rf-range-btn[data-range="3h"]');
+        await press(page, '.rf-range-btn[data-range="3h"]', vp.touch);
+        await page.waitForSelector('.rf-range-btn.active[data-range="3h"]');
+        const h = await page.evaluate(() => location.hash);
+        const q = new URLSearchParams(h.split('?')[1] || '');
+        assert(q.get('postnr') === '2765' && q.get('range') === '3h' && q.get('tab') === 'rf-health', 'after the range: ' + h);
+        await press(page, '.tab-btn[data-tab="overview"]', vp.touch);
+        await waitHash(page, /^#\/analytics\?postnr=2765$/);
+        await waitSelected(page, 'postnr=2765');
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitSelected(page, 'postnr=2765');
+        assert(await saved(page) === null, 'saved ' + await saved(page));
       });
     }
 
