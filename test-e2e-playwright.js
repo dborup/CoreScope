@@ -1312,16 +1312,18 @@ async function run() {
       title: e.getAttribute('title'),
     })));
 
+    // Not performance.getEntriesByType('resource'): it stops at 250 entries (#2024).
+    let shareUrl = null;
+    const seeShare = (r) => { if (/\/api\/analytics\/relay-airtime-share(\?|$)/.test(r.url())) shareUrl = r.url(); };
+    page.on('request', seeShare);
     await page.goto(`${BASE}/#/analytics?tab=overview`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'load' });
     await page.waitForSelector('.dumbbell-chart, .analytics-card .text-muted', { timeout: 15000 });
     // Re-read exactly the URL the page rendered from (window param included);
     // the server caches it and the fixture DB is static.
-    const api = await page.evaluate(async () => {
-      const hit = performance.getEntriesByType('resource').map(e => e.name)
-        .filter(u => /\/api\/analytics\/relay-airtime-share(\?|$)/.test(u)).pop();
-      return (await fetch(hit || '/api/analytics/relay-airtime-share')).json();
-    });
+    page.off('request', seeShare);
+    assert(shareUrl, 'Overview asked for no relay airtime share');
+    const api = await page.evaluate(async (u) => (await fetch(u)).json(), shareUrl);
     assert(api.route_mask_backfill && ['pending', 'backfilling', 'complete'].includes(api.route_mask_backfill.status),
       `route_mask_backfill must report a status, got ${JSON.stringify(api.route_mask_backfill)}`);
     const real = await readRows();

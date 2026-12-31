@@ -81,6 +81,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   async function cold(viewport, touch, theme) {
     const ctx = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch });
     await ctx.addInitScript(([t, fav]) => {
+      // The steps below look requests up in the resource list. It keeps 250 by
+      // default and drops the rest in silence; a page here makes that many (#2024).
+      performance.setResourceTimingBufferSize(5000);
       try {
         localStorage.setItem('meshcore-theme', t);
         if (fav) localStorage.setItem('meshcore-favorites', JSON.stringify([fav]));

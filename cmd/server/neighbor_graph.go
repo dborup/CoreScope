@@ -153,6 +153,10 @@ type NeighborGraph struct {
 	// Accessed via sync/atomic. See issue #1228.
 	RejectedEdgesGeoFar uint64
 
+	// tier1EdgeReads counts the edges resolveWithContext's tier 1 has read
+	// in this graph: the work a call does, which tests bound (#2016).
+	tier1EdgeReads atomic.Int64
+
 	// maxEdgeKm is the geo-sanity threshold copied from config at build
 	// time. 0 means "no limit" / filter disabled.
 	maxEdgeKm float64
@@ -198,6 +202,49 @@ func (g *NeighborGraph) Neighbors(pubkey string) []*NeighborEdge {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return g.byNode[strings.ToLower(pubkey)]
+}
+
+// edgeScanPerLookup is how many edges of a node's own list cost about as
+// much to read as one lookup in the edge map (building and hashing a key of
+// two pubkeys): below that, eachEdgeBetween reads the list.
+const edgeScanPerLookup = 2
+
+// eachEdgeBetween calls visit(j, e) for every unambiguous edge e between a
+// node of from and the node to holds at index j: from in order, under one
+// read lock. For each node of from it takes the cheaper way: a map lookup
+// per node of to, or the node's own edge list when that is short. So the
+// cost never grows with a node's degree (#2016) and a sparse graph costs no
+// more than reading its lists (#1247). The edges read are counted in
+// tier1EdgeReads. Pubkeys are compared as given (callers lowercase).
+func (g *NeighborGraph) eachEdgeBetween(from []string, to map[string]int, visit func(int, *NeighborEdge)) {
+	var reads int64
+	g.mu.RLock()
+	for _, a := range from {
+		if own := g.byNode[a]; len(own) <= edgeScanPerLookup*len(to) {
+			reads += int64(len(own))
+			for _, e := range own {
+				if e.Ambiguous {
+					continue
+				}
+				b := e.NodeA
+				if b == a {
+					b = e.NodeB
+				}
+				if j, ok := to[b]; ok {
+					visit(j, e)
+				}
+			}
+			continue
+		}
+		reads += int64(len(to))
+		for b, j := range to {
+			if e := g.edges[makeEdgeKey(a, b)]; e != nil && !e.Ambiguous {
+				visit(j, e)
+			}
+		}
+	}
+	g.mu.RUnlock()
+	g.tier1EdgeReads.Add(reads)
 }
 
 // AllEdges returns all edges in the graph.
