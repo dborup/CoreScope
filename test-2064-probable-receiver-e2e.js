@@ -22,7 +22,7 @@
  *   3. the intro says in text that most requests cannot be tied to a node
  *      and explains the column (no tooltip needed), the blocked node's
  *      name and key are nowhere on the page or in the answer;
- *   4. Who asks the most, Asks most: "88 · 160, prefix of …";
+ *   4. Who asks the most, Asks most: "88 · 160 requests to the prefix of …";
  *   5. no sideways scroll, the cell inside the viewport;
  *   6. the node page and /api/nodes/{pk}/requests carry no guess.
  *
@@ -203,8 +203,8 @@ async function main() {
           await press('.req-an-switch-btn[data-table="senders"]');
           await page.waitForSelector('.req-an-table[data-table="senders"]');
           const items = await page.locator('tr[data-prefix="a2"] td[data-col="most"] li').allTextContents();
-          assert(items.map(flat).some(t => /^88 · 160, prefix of .*E2E Probable Alpha.*\(shared prefix\)$/.test(t)), JSON.stringify(items));
-          assert(items.map(flat).some(t => t === '8A · 15, prefix of E2E Probable Papa'), JSON.stringify(items));
+          assert(items.map(flat).some(t => /^88 · 160 requests to the prefix of .*E2E Probable Alpha.*\(shared prefix\)$/.test(t)), JSON.stringify(items));
+          assert(items.map(flat).some(t => t === '8A · 15 requests to the prefix of E2E Probable Papa'), JSON.stringify(items));
         });
         await step(view.name + ': the node page shows no guess', async () => {
           await page.goto(srv.base + '/#/nodes/' + ALPHA + '?section=node-requests');

@@ -134,6 +134,11 @@ test('its own column, on a phone too, not sortable; Airtime unchanged', () => {
 test('the intro says most requests cannot be tied to a node, in text', () => {
   const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-requests.js'), 'utf8');
   assert.ok(src.includes("'Most requests cannot be tied to a node: they came by flood or were heard without their route."));
+  // PR 2066 F4, F5: which prefix, which neighbours, what the share is, what "—" is.
+  assert.ok(src.includes('when only one, two or three nodes whose key starts with this row\\\'s prefix are its known neighbours, the requests through it point to them.'));
+  assert.ok(src.includes('The share is how many of the row\\\'s requests point there; it is not how sure the guess is.'));
+  assert.ok(src.includes('"—" means too few requests point to one node or group, or the period is not fully counted.'));
+  assert.ok(!src.includes('are its neighbours,') && !src.includes('requests do;') && !src.includes('"—" means too few.'));
   const added = src.slice(src.indexOf('function probableEntry'), src.indexOf('// receivers counts receiver prefixes'));
   assert.ok(!/innerHTML|insertAdjacentHTML|#[0-9a-f]{3,6}\b|rgb\(/i.test(added));
   assert.ok(!/\.title\s*=/.test(src.slice(src.indexOf("case 'probable':"), src.indexOf("case 'probable':") + 900)), 'no tooltip-only text');

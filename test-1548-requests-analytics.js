@@ -21,8 +21,8 @@
  *      receiver prefixes (N2), a clear text for a 404 or 503 (F3), and an
  *      intro that does not claim more than the node page does (F4);
  *  10. a node hidden by its name is named, as text without a link;
- *  11. #2064: Asks most reads its count as the prefix's ("11 · 120,
- *      prefix of Hill"), not as one node's.
+ *  11. #2064: Asks most reads its count as the prefix's ("11 · 120
+ *      requests to the prefix of Hill"), not as one node's.
  *
  * Usage: node test-1548-requests-analytics.js
  */
@@ -246,7 +246,13 @@ test('Asks most: the count is the prefix\'s, not its node\'s (#2064)', () => {
     { prefix: '13', requests: 9, nodes: [{ pubkey: K('13', '21'), name: 'Dale', role: 'room' }], nodeCount: 3, ambiguous: true },
     { prefix: '15', requests: 4, nodes: [{ pubkey: 'not-a-key', name: 'Bad' }], nodeCount: 2, ambiguous: true }] }, true);
   const items = AR.senderCell('most', row).children[0].children.map(li => li.textContent);
-  assert.strictEqual(JSON.stringify(items), JSON.stringify(['11 · 120, prefix of Hill', '12 · 30 no listed node', '13 · 9, prefix of Dale and 2 more (shared prefix)', '15 · 4, prefix of 2 more (shared prefix)']));
+  assert.strictEqual(JSON.stringify(items), JSON.stringify(['11 · 120 requests to the prefix of Hill', '12 · 30 requests to the prefix, no listed node', '13 · 9 requests to the prefix of Dale and 2 more (shared prefix)', '15 · 4 requests to the prefix of 2 more (shared prefix)']));
+});
+
+test('Asks most: one request is singular (PR 2066 F7)', () => {
+  const row = AR.senderRow({ prefix: 'ab', requests: 1, receivers: 1, topReceivers: [
+    { prefix: '11', requests: 1, nodes: [{ pubkey: K('11', '20'), name: 'Hill', role: 'repeater' }], nodeCount: 1, ambiguous: false }] }, true);
+  eq(AR.senderCell('most', row).children[0].children[0].textContent, '11 · 1 request to the prefix of Hill');
 });
 
 test('neutral wording, no HTML from data, no hardcoded colour', () => {

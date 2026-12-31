@@ -3821,7 +3821,8 @@ apply.
   repeater or room server, as kept for the node page's `receiver`). When
   one, two or three keys with the receiver's byte are resolved neighbours
   of that repeater, its requests point to them. `nodes` is the set (one to
-  three entries, as in `nodes`, by name) that the most requests point to,
+  three entries shaped like those in the row's `nodes`, by name, not limited
+  to the five listed there) that the most requests point to,
   and `requests` how many of the row's requests that is: never the node's
   own count, as every other request says nothing about its receiver. It is
   left out below 20 requests or below 10% of the row's `requests`, and

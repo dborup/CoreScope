@@ -199,6 +199,7 @@
         return {
           code: prefixText(p.prefix),
           count: num(p.requests).toLocaleString('en-US'),
+          requests: num(p.requests),
           nodes: n.nodes,
           more: n.more,
           shared: n.shared,
@@ -343,7 +344,7 @@
           var li = h('li');
           li.appendChild(h('strong', 'req-an-code', p.code));
           // #2064: the count is the prefix's, not its node's.
-          li.appendChild(document.createTextNode(' · ' + p.count + (p.nodes.length || p.more > 0 ? ', prefix of ' : ' ')));
+          li.appendChild(document.createTextNode(' · ' + plural(p.requests, 'request', 'requests') + (p.nodes.length || p.more > 0 ? ' to the prefix of ' : ' to the prefix, ')));
           nodeList(li, p.nodes, p.more, p.shared);
           if (p.name) {
             var span = h('span', 'req-an-pair');
@@ -498,7 +499,7 @@
       // #2063: node pages show no senders any more, so no comparison with them.
       intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It needs the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them.'));
       // #2064: the explanation is text, not a tooltip, so a phone reads it too.
-      intro.appendChild(h('p', 'req-an-probable-note', 'Most requests cannot be tied to a node: they came by flood or were heard without their route. Probable node in Asked the most is a guess apart from the counts. On a direct route the last repeater is next to the receiver, and when only one, two or three nodes with the prefix are its neighbours, the requests through it point to them. The share is how many of the row\'s requests do; "—" means too few.'));
+      intro.appendChild(h('p', 'req-an-probable-note', 'Most requests cannot be tied to a node: they came by flood or were heard without their route. Probable node in Asked the most is a guess apart from the counts. On a direct route the last repeater is next to the receiver, and when only one, two or three nodes whose key starts with this row\'s prefix are its known neighbours, the requests through it point to them. The share is how many of the row\'s requests point there; it is not how sure the guess is. "—" means too few requests point to one node or group, or the period is not fully counted.'));
       intro.appendChild(h('p', null, 'A node hidden elsewhere on this site by its name is still named here, as text without a link: these tables show who spends airtime asking other people\'s nodes, and a new name does not change that. A node the operator has blocked is never named.'));
       wrap.appendChild(intro);
       wrap.appendChild(h('p', 'req-an-note req-an-scope-notice', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here. It always counts ' + period + '.'));
