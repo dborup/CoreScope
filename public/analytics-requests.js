@@ -54,7 +54,8 @@
         { key: 'airtime', label: 'Airtime a day', sort: 'desc', num: true, wide: true },
         { key: 'nodes', label: 'Nodes with this prefix' },
         // #2064: a guess from the routes, apart from the counted columns.
-        { key: 'probable', label: 'Probable node' },
+        // Hidden at 640 px and below: the phone gets guessRow() instead.
+        { key: 'probable', label: 'Probable node', wide: true },
       ],
     },
   };
@@ -392,15 +393,35 @@
         if (!row.probable) { td.appendChild(h('span', 'req-an-muted', '—')); break; }
         // The lead word muted: a guess, apart from the counted columns.
         td.appendChild(h('span', 'req-an-muted req-an-guess', 'probably '));
-        row.probable.nodes.forEach(function (n, i, all) {
-          if (i) td.appendChild(document.createTextNode(i === all.length - 1 ? ' or ' : ', '));
-          td.appendChild(link(n));
-        });
-        td.appendChild(document.createTextNode(' · ' + row.probable.count));
-        if (row.probable.incomplete) td.appendChild(h('span', 'req-an-sub', 'Some routes could not be kept, so this may be too low.'));
+        guessWords(td, row.probable);
         break;
     }
     return td;
+  }
+
+  // The guess itself, as the column and the phone line both word it.
+  function guessWords(parent, probable) {
+    probable.nodes.forEach(function (n, i, all) {
+      if (i) parent.appendChild(document.createTextNode(i === all.length - 1 ? ' or ' : ', '));
+      parent.appendChild(link(n));
+    });
+    parent.appendChild(document.createTextNode(' · ' + probable.count));
+    if (probable.incomplete) parent.appendChild(h('span', 'req-an-sub', 'Some routes could not be kept, so this may be too low.'));
+  }
+
+  // PR 2066 F3: at 640 px and below the column is hidden and a row with a
+  // guess gets this line under it, across the whole table, so names have the
+  // full width. A row without a guess gets nothing. The stylesheet shows it
+  // on phones only; it stays right after its row whatever the sort.
+  function guessRow(row, columns) {
+    if (!row.probable) return null;
+    var tr = h('tr', 'req-an-guess-row');
+    var td = h('td');
+    td.colSpan = columns;
+    td.appendChild(h('span', 'req-an-muted req-an-guess', 'Probable node: '));
+    guessWords(td, row.probable);
+    tr.appendChild(td);
+    return tr;
   }
 
   function table(model, view, onSort) {
@@ -443,6 +464,13 @@
         td.dataset.col = c.key;
         tr.appendChild(td);
       });
+      // colSpan counts the columns a phone shows: a larger span would add
+      // empty columns to the fixed layout and squeeze the others.
+      var line = view.table === 'receivers' ? guessRow(row, spec.columns.filter(function (c) { return !c.wide; }).length) : null;
+      if (line) {
+        tr.classList.add('req-an-has-guess');
+        tbody.appendChild(line);
+      }
     });
     return t;
   }
@@ -574,7 +602,7 @@
     buildModel: buildModel, coverageNote: coverageNote, errorText: errorText,
     // #1805: Analytics › Airtime draws its ten busiest rows with these, so a
     // prefix, a name and a hidden node read the same on both tabs.
-    senderCell: senderCell, receiverCell: receiverCell,
+    senderCell: senderCell, receiverCell: receiverCell, guessRow: guessRow,
     // #1977: Airtime's Who builds its rows from the airtime walk's counts
     // with these, so a row reads as on this tab, under this tab's naming rule.
     senderRow: senderRow, receiverRow: receiverRow, canName: canName,

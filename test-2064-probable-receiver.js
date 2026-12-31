@@ -114,6 +114,32 @@ test('a node hidden by its name is named as text without a link', () => {
   assert.strictEqual(JSON.stringify(all(g, e => e.tagName === 'A').map(a => a.textContent)), JSON.stringify(['North Ridge', 'Old Mill Øst']));
 });
 
+test('phones: the guess is a line of its own under the row, starting "Probable node:" (PR 2066 F3)', () => {
+  const line = AR.guessRow(AR.receiverRow(ROW, true), 7);
+  assert.strictEqual(line.tagName, 'TR');
+  assert.strictEqual(line.className, 'req-an-guess-row');
+  assert.strictEqual(line.children.length, 1, 'one cell across the table');
+  assert.strictEqual(line.children[0].colSpan, 7);
+  assert.strictEqual(line.textContent, 'Probable node: North Ridge, River Bend or Old Mill Øst · 1,796 of 2,689 (67%)');
+  const one = AR.guessRow(AR.receiverRow(ONE, true), 7);
+  assert.strictEqual(one.textContent, 'Probable node: Hilltop Relay · 240 of 1,802 requests (13%)');
+  // Names are links inside <bdi>, as in the column.
+  const links = all(line, e => e.tagName === 'A');
+  assert.strictEqual(links.length, 3);
+  assert.ok(links.every(a => a.children[0].tagName === 'BDI'));
+  // Nothing is drawn for a row without a guess, or while names are withheld.
+  assert.strictEqual(AR.guessRow(AR.receiverRow({ ...ROW, probableReceiver: undefined }, true), 7), null);
+  assert.strictEqual(AR.guessRow(AR.receiverRow({ ...ROW, probableReceiver: { requests: 0, nodes: [] } }, true), 7), null);
+  assert.strictEqual(AR.guessRow(AR.receiverRow(ROW, false), 7), null);
+  // A node hidden by its name is text, and the incomplete line is shown.
+  const hid = { ...ONE, probableReceiver: { requests: 240, incomplete: true, nodes: [{ ...ONE.probableReceiver.nodes[0], nameHidden: true }] } };
+  const hl = AR.guessRow(AR.receiverRow(hid, true), 7);
+  assert.strictEqual(all(hl, e => e.tagName === 'A').length, 0);
+  assert.ok(/could not be kept/.test(find(hl, e => e.className === 'req-an-sub').textContent));
+  // The same words as the column, after its lead word: one builder.
+  assert.strictEqual(cell(ROW).textContent.replace(/^probably /, ''), line.textContent.replace(/^Probable node: /, ''));
+});
+
 test('incomplete: a visible line under the entry', () => {
   const row = { ...ONE, probableReceiver: { ...ONE.probableReceiver, incomplete: true } };
   const sub = find(cell(row), e => e.className === 'req-an-sub');
@@ -121,10 +147,11 @@ test('incomplete: a visible line under the entry', () => {
   assert.ok(!find(cell(ONE), e => e.className === 'req-an-sub'));
 });
 
-test('its own column, on a phone too, not sortable; Airtime unchanged', () => {
+test('its own column on desktop, not sortable, hidden on a phone; Airtime unchanged', () => {
   const cols = AR.TABLES.receivers.columns;
   const c = cols[cols.length - 1];
-  assert.ok(c.key === 'probable' && c.label === 'Probable node' && !c.sort && !c.wide && !c.num, JSON.stringify(c));
+  // PR 2066 F3: no fifth narrow column; the phone gets a line of its own.
+  assert.ok(c.key === 'probable' && c.label === 'Probable node' && !c.sort && c.wide === true && !c.num, JSON.stringify(c));
   assert.ok(!AR.TABLES.senders.columns.some(x => x.key === 'probable'));
   assert.strictEqual(JSON.stringify(AR.parseView({ rtable: 'receivers', rsort: 'probable:asc' }).sort), JSON.stringify({ column: 'requests', direction: 'desc' }));
   const air = fs.readFileSync(path.join(__dirname, 'public', 'analytics-airtime.js'), 'utf8');

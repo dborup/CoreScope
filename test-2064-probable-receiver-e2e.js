@@ -10,24 +10,36 @@
  * nodeBlacklist. The server builds the neighbour graph and the request
  * counters itself; nothing is mocked. Nothing leaves the machine.
  *
- * Asserts, at 1280x800 (mouse, light) and 375x560 (touch, dark), from a
- * cold start by real taps:
+ * Asserts, at 1280x800 (mouse), 375x560 and 360x640 (touch), each in light
+ * and dark, from a cold start by real taps:
  *   1. row 88: "probably E2E Probable Alpha, E2E Probable Bravo or E2E
- *      Probable Charlie · 60 of 160 (38%)", in its own column after the
- *      counted ones, the lead word muted, each name a link; 70 requests
- *      through a hop next to the blocked node count as nothing (dropping
- *      the blocked node from the set would name Alpha alone with 100,
- *      keeping it would name it with Alpha for 70);
- *   2. rows 8a (15 requests, below 20) and 8b (25 of about 300, below 10%): "—";
+ *      Probable Charlie on the Old Hill Farm Road Mast Site (56 characters)
+ *      · 60 of 160 (38%)": on desktop in its own column after the counted
+ *      ones, the lead word muted, each name a link; on a phone (640 px and
+ *      below) no fifth column but a line of its own under the row, across
+ *      the table, "Probable node: ...", so that names do not break inside
+ *      words; 70 requests through a hop next to the blocked node count as
+ *      nothing (dropping the blocked node from the set would name Alpha
+ *      alone with 100, keeping it would name it with Alpha for 70);
+ *   2. rows 8a (15 requests, below 20) and 8b (25 of about 300, below 10%):
+ *      "—" on desktop, nothing drawn on a phone;
  *   3. the intro says in text that most requests cannot be tied to a node
  *      and explains the column (no tooltip needed), the blocked node's
  *      name and key are nowhere on the page or in the answer;
- *   4. Who asks the most, Asks most: "88 · 160 requests to the prefix of …";
- *   5. no sideways scroll, the cell inside the viewport;
- *   6. the node page and /api/nodes/{pk}/requests carry no guess.
+ *   4. the guess is italic with a dashed edge, the Nodes list is not; a
+ *      60-character name without a space stays inside the line;
+ *   5. sorting and rprefix keep the line right after its row and share its
+ *      mark; the line does not squeeze Nodes with this prefix;
+ *   6. every text of the guess has a contrast of 4.5:1 (light and marked
+ *      is the site's link colour on the #2063 mark, 4.24:1, and only
+ *      reported);
+ *   7. Who asks the most, Asks most: "88 · 160 requests to the prefix of …";
+ *   8. no sideways scroll, the cell inside the viewport;
+ *   9. the node page and /api/nodes/{pk}/requests carry no guess.
  *
- * Mutants this suite must catch (see the PR): the floor removed, and a set
- * with a blocked key named by its visible part.
+ * Mutants this suite must catch (see the PR): the floor removed, a set
+ * with a blocked key named by its visible part, the line not drawn, and its
+ * colspan counting the hidden columns.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -54,7 +66,9 @@ const ROOT = __dirname;
 const SHOTS = process.env.SCREENSHOT_DIR || '';
 const ALPHA = '88e2064a00000000000000000000000000000000000000000000000000000001';
 const ECHO = '88e2064e0000000000000000000000000000000000000000000000000000000e';
-const GROUP = 'probably E2E Probable Alpha, E2E Probable Bravo or E2E Probable Charlie · 60 of 160 (38%)';
+// 56 characters: names this long must stay inside the table on a phone (F11).
+const CHARLIE = 'E2E Probable Charlie on the Old Hill Farm Road Mast Site';
+const GROUP = 'probably E2E Probable Alpha, E2E Probable Bravo or E2E Probable Charlie on the Old Hill Farm Road Mast Site · 60 of 160 (38%)';
 const flat = s => String(s || '').replace(/\s+/g, ' ').trim();
 
 async function startServer(serverBin, dir) {
@@ -123,7 +137,7 @@ async function main() {
       assert.equal(json.coverageHours, json.windowDays * 24, 'the seeded period is counted');
       assert.equal(rows['88'].requests, 160);
       assert.deepEqual(rows['88'].probableReceiver && rows['88'].probableReceiver.nodes.map(n => n.name),
-        ['E2E Probable Alpha', 'E2E Probable Bravo', 'E2E Probable Charlie'], 'row 88: ' + JSON.stringify(rows['88'].probableReceiver));
+        ['E2E Probable Alpha', 'E2E Probable Bravo', CHARLIE], 'row 88: ' + JSON.stringify(rows['88'].probableReceiver));
       assert.equal(rows['88'].probableReceiver.requests, 60);
       assert.equal(rows['8a'].requests, 15);
       assert.equal(rows['8a'].probableReceiver, undefined, '15 requests are below the floor');
@@ -141,8 +155,13 @@ async function main() {
 
     for (const view of [
       { name: '1280x800 light, mouse', viewport: { width: 1280, height: 800 }, theme: 'light' },
+      { name: '1280x800 dark, mouse', viewport: { width: 1280, height: 800 }, theme: 'dark' },
+      { name: '375x560 light, touch', viewport: { width: 375, height: 560 }, theme: 'light', isMobile: true, hasTouch: true },
       { name: '375x560 dark, touch', viewport: { width: 375, height: 560 }, theme: 'dark', isMobile: true, hasTouch: true },
+      { name: '360x640 light, touch', viewport: { width: 360, height: 640 }, theme: 'light', isMobile: true, hasTouch: true },
+      { name: '360x640 dark, touch', viewport: { width: 360, height: 640 }, theme: 'dark', isMobile: true, hasTouch: true },
     ]) {
+      const phone = view.viewport.width <= 640;
       const ctx = await browser.newContext({ viewport: view.viewport, isMobile: !!view.isMobile, hasTouch: !!view.hasTouch });
       await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/i, r => r.abort());
       await ctx.addInitScript(theme => {
@@ -154,6 +173,22 @@ async function main() {
       page.on('pageerror', e => errors.push(e.message));
       page.setDefaultTimeout(15000);
       const press = sel => view.hasTouch ? page.locator(sel).first().tap() : page.locator(sel).first().click();
+      const shot = async name => {
+        if (!SHOTS) return;
+        fs.mkdirSync(SHOTS, { recursive: true });
+        const table = page.locator('.req-an-table[data-table="receivers"]');
+        await table.scrollIntoViewIfNeeded();
+        // The fixed bottom nav would cover the end of a tall table.
+        const hidden = await page.evaluate(() => [...document.querySelectorAll('body *')].filter(e => getComputedStyle(e).position === 'fixed').map(e => { const v = e.style.visibility; e.style.visibility = 'hidden'; return [e, v]; }).length);
+        const box = await table.boundingBox();
+        const scroll = await page.evaluate(() => window.scrollY);
+        await page.screenshot({ path: path.join(SHOTS, `2064-${name}-${view.viewport.width}-${view.theme}.png`), fullPage: true,
+          clip: { x: Math.max(0, box.x - 4), y: box.y + scroll - 4, width: Math.min(view.viewport.width, box.width + 8), height: box.height + 8 } });
+        await page.evaluate(() => [...document.querySelectorAll('body *')].forEach(e => { if (e.style.visibility === 'hidden') e.style.visibility = ''; }));
+        void hidden;
+      };
+      // The row and, on a phone, its guess line.
+      const guessLine = () => page.locator('tr[data-prefix="88"] + tr.req-an-guess-row');
       try {
         await step(view.name + ': cold taps to Asked the most, row 88 names the group', async () => {
           await page.goto(srv.base + '/', { waitUntil: 'domcontentloaded' });
@@ -169,21 +204,49 @@ async function main() {
           await page.waitForSelector('.req-an-table');
           await press('.req-an-switch-btn[data-table="receivers"]');
           await page.waitForSelector('.req-an-table[data-table="receivers"]');
-          const heads = await page.locator('.req-an-table thead th').evaluateAll(ths => ths.map(t => t.dataset.col));
-          assert.equal(heads[heads.length - 1], 'probable', 'its own column after the counted ones: ' + heads);
-          const cell = page.locator('tr[data-prefix="88"] td[data-col="probable"]');
-          await cell.scrollIntoViewIfNeeded();
-          assert(await cell.isVisible(), 'the column is shown');
-          assert.equal(flat(await cell.textContent()), GROUP);
-          assert.equal(await cell.locator('.req-an-guess').textContent(), 'probably ');
-          assert.equal(await cell.locator('a').count(), 3);
-          assert.equal(await cell.locator('a').first().getAttribute('href'), '#/nodes/' + ALPHA + '?section=node-requests');
-          assert.equal(await cell.evaluate(td => [td, ...td.querySelectorAll('*')].filter(e => e.title).length), 0, 'no tooltip text');
-          const box = await cell.boundingBox();
-          assert(box && box.x >= 0 && box.x + box.width <= view.viewport.width + 0.5, 'cell outside the viewport ' + JSON.stringify(box));
+          const heads = await page.locator('.req-an-table thead th').evaluateAll(ths => ths.filter(t => t.getClientRects().length).map(t => t.dataset.col));
+          const hrefs = ['#/nodes/' + ALPHA + '?section=node-requests'];
+          if (phone) {
+            // No fifth narrow column: the guess is a line of its own.
+            assert(!heads.includes('probable') && heads.length === 4, 'columns on a phone: ' + heads);
+            const line = guessLine();
+            assert(await line.isVisible(), 'the line under row 88');
+            assert.equal(flat(await line.textContent()), GROUP.replace(/^probably /, 'Probable node: '));
+            assert(flat(await line.textContent()).startsWith('Probable node:'));
+            assert.equal(await line.locator('a').count(), 3);
+            assert.equal(await line.locator('a').first().getAttribute('href'), hrefs[0]);
+            assert.equal(await line.evaluate(tr => [tr, ...tr.querySelectorAll('*')].filter(e => e.title).length), 0, 'no tooltip text');
+            // The line must not add columns: Nodes with this prefix keeps its width.
+            const nodesTh = await page.locator('.req-an-table[data-table="receivers"] th[data-col="nodes"]').boundingBox();
+            assert(nodesTh.width >= 80, 'Nodes with this prefix is ' + nodesTh.width + ' px wide');
+            // Across the whole table, so that names have its full width.
+            const [cellBox, tableBox] = await Promise.all([line.locator('td').boundingBox(), page.locator('.req-an-table[data-table="receivers"]').boundingBox()]);
+            assert(Math.abs(cellBox.width - tableBox.width) <= 1.5 && Math.abs(cellBox.x - tableBox.x) <= 1.5, 'line ' + JSON.stringify(cellBox) + ' table ' + JSON.stringify(tableBox));
+          } else {
+            assert.equal(heads[heads.length - 1], 'probable', 'its own column after the counted ones: ' + heads);
+            assert(!(await guessLine().isVisible()), 'no second line on desktop');
+            const cell = page.locator('tr[data-prefix="88"] td[data-col="probable"]');
+            await cell.scrollIntoViewIfNeeded();
+            assert(await cell.isVisible(), 'the column is shown');
+            assert.equal(flat(await cell.textContent()), GROUP);
+            assert.equal(await cell.locator('.req-an-guess').textContent(), 'probably ');
+            assert.equal(await cell.locator('a').count(), 3);
+            assert.equal(await cell.locator('a').first().getAttribute('href'), hrefs[0]);
+            assert.equal(await cell.evaluate(td => [td, ...td.querySelectorAll('*')].filter(e => e.title).length), 0, 'no tooltip text');
+            const box = await cell.boundingBox();
+            assert(box && box.x >= 0 && box.x + box.width <= view.viewport.width + 0.5, 'cell outside the viewport ' + JSON.stringify(box));
+          }
         });
-        await step(view.name + ': below the floor reads "—"', async () => {
-          for (const p of ['8a', '8b']) assert.equal(flat(await page.locator(`tr[data-prefix="${p}"] td[data-col="probable"]`).textContent()), '—', p);
+        await step(view.name + ': below the floor reads "—" on desktop and draws nothing on a phone', async () => {
+          for (const p of ['8a', '8b']) {
+            if (phone) {
+              assert.equal(await page.locator(`tr[data-prefix="${p}"] td[data-col="probable"]`).isVisible(), false, p + ': no column');
+              assert.equal(await page.locator(`tr[data-prefix="${p}"] + tr.req-an-guess-row`).count(), 0, p + ': no line');
+            } else {
+              assert.equal(flat(await page.locator(`tr[data-prefix="${p}"] td[data-col="probable"]`).textContent()), '—', p);
+            }
+          }
+          assert.equal(await page.locator('.req-an-guess-row').count(), 1, 'only row 88 has a line');
         });
         await step(view.name + ': the intro explains it in text; no blocked node; no sideways scroll', async () => {
           const note = page.locator('.req-an-probable-note');
@@ -193,10 +256,127 @@ async function main() {
           assert(!html.includes(ECHO) && !html.includes('E2E Probable Echo'), 'the blocked node is on the page');
           const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
           assert.equal(over, 0, 'sideways scroll');
-          if (SHOTS) {
-            fs.mkdirSync(SHOTS, { recursive: true });
-            await page.locator('tr[data-prefix="88"]').scrollIntoViewIfNeeded();
-            await page.screenshot({ path: path.join(SHOTS, `2064-e2e-${view.viewport.width}.png`) });
+          await shot('rows-88-and-dash');
+        });
+        await step(view.name + ': the guess looks different from the Nodes list, and its names do not break inside words', async () => {
+          const style = await page.evaluate(isPhone => {
+            const guess = isPhone ? document.querySelector('tr[data-prefix="88"] + tr.req-an-guess-row td')
+              : document.querySelector('tr[data-prefix="88"] td[data-col="probable"]');
+            const nodes = document.querySelector('tr[data-prefix="88"] td[data-col="nodes"]');
+            const g = getComputedStyle(guess), n = getComputedStyle(nodes);
+            return { gItalic: g.fontStyle, nItalic: n.fontStyle, gBorder: g.borderLeftStyle, nBorder: n.borderLeftStyle, nodesLinks: nodes.querySelectorAll('a').length };
+          }, phone);
+          assert.equal(style.gItalic, 'italic'); assert.equal(style.nItalic, 'normal');
+          assert.equal(style.gBorder, 'dashed'); assert.notEqual(style.nBorder, 'dashed');
+          if (phone) {
+            // The line wraps at spaces only: forcing no break inside words
+            // (the normal rule) does not change its height. A name of 56
+            // characters with spaces is in the group.
+            const same = await page.evaluate(() => {
+              const td = document.querySelector('tr[data-prefix="88"] + tr.req-an-guess-row td');
+              const before = td.getBoundingClientRect().height;
+              td.style.overflowWrap = 'normal'; td.style.wordBreak = 'normal';
+              const after = td.getBoundingClientRect().height;
+              td.style.overflowWrap = ''; td.style.wordBreak = '';
+              return { before, after, over: td.scrollWidth - td.clientWidth };
+            });
+            assert.equal(same.before, same.after, 'a name broke inside a word: ' + JSON.stringify(same));
+            assert(same.over <= 0, 'the line scrolls sideways: ' + JSON.stringify(same));
+            // One name of 60 characters with no space at all stays inside.
+            const long = await page.evaluate(() => {
+              const td = document.querySelector('tr[data-prefix="88"] + tr.req-an-guess-row td');
+              const bdi = td.querySelector('a bdi');
+              const keep = bdi.textContent;
+              bdi.textContent = 'E2E_Probable_Charlie_Old_Hill_Farm_Road_Mast_Site_0123456789ab';
+              const r = { len: bdi.textContent.length, tdOver: td.scrollWidth - td.clientWidth, page: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+              bdi.textContent = keep;
+              return r;
+            });
+            assert(long.len >= 60 && long.tdOver <= 0 && long.page <= 0, 'an unbroken name overflows: ' + JSON.stringify(long));
+          } else {
+            const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+            assert.equal(over, 0, 'sideways scroll with the 56-character name');
+          }
+          // Reported, not asserted (the Nodes column is not redesigned here):
+          // whether the Nodes with this prefix cell can be read.
+          const nodesCell = await page.evaluate(() => {
+            const td = document.querySelector('tr[data-prefix="88"] td[data-col="nodes"]');
+            const before = td.getBoundingClientRect().height, w = td.getBoundingClientRect().width;
+            td.style.overflowWrap = 'normal';
+            const after = td.getBoundingClientRect().height;
+            td.style.overflowWrap = '';
+            return { width: Math.round(w), height: Math.round(before), brokenInsideWords: before !== after };
+          });
+          console.log('    info: Nodes with this prefix at ' + view.viewport.width + ': ' + JSON.stringify(nodesCell));
+        });
+        await step(view.name + ': sorting and rprefix keep the line with its row', async () => {
+          const order = () => page.evaluate(() => [...document.querySelectorAll('.req-an-table[data-table="receivers"] tbody tr')].map(tr => tr.dataset.prefix || 'LINE').join(','));
+          assert.equal(await order(), '8b,88,LINE,8a', 'by requests, most first');
+          await press('.req-an-table th[data-col="prefix"] .req-an-sort');
+          assert.equal(await order(), '88,LINE,8a,8b', 'by prefix, ascending');
+          await press('.req-an-table th[data-col="prefix"] .req-an-sort');
+          assert.equal(await order(), '8b,8a,88,LINE', 'by prefix, descending');
+          await press('.req-an-table th[data-col="requests"] .req-an-sort');
+          assert.equal(await order(), '8b,88,LINE,8a', 'by requests, most first again');
+          const sibling = await page.evaluate(() => document.querySelector('tr[data-prefix="88"]').nextElementSibling.className);
+          assert.equal(sibling, 'req-an-guess-row');
+          // A link to row 88 marks it, and its line shares the mark.
+          await page.goto(srv.base + '/#/analytics?tab=requests&rtable=receivers&rprefix=88');
+          await page.waitForSelector('tr.req-an-hit[data-prefix="88"]');
+          const hit = await page.evaluate(() => {
+            const row = document.querySelector('tr.req-an-hit[data-prefix="88"]');
+            const line = row.nextElementSibling;
+            const rect = e => e.getBoundingClientRect();
+            return { line: line.className, bgRow: getComputedStyle(row.querySelector('td[data-col="top"]')).backgroundColor,
+              bgLine: getComputedStyle(line.querySelector('td')).backgroundColor,
+              hidden: getComputedStyle(line).display === 'none', inView: rect(row).top >= 0 && rect(row).bottom <= innerHeight, hits: document.querySelectorAll('.req-an-hit').length };
+          });
+          assert.equal(hit.line, 'req-an-guess-row'); assert.equal(hit.hits, 1);
+          assert.equal(hit.hidden, !phone, 'the line is shown on a phone only');
+          if (phone) assert.equal(hit.bgLine, hit.bgRow, 'the line has the row\'s mark: ' + JSON.stringify(hit));
+          assert(hit.inView, 'row 88 in view ' + JSON.stringify(hit));
+          await shot('row-88-linked');
+        });
+        await step(view.name + ': the guess text has a contrast of at least 4.5:1, marked or not, with an incomplete line', async () => {
+          const measure = () => page.evaluate(isPhone => {
+            const parse = c => { const m = String(c).match(/rgba?\(([^)]+)\)/); if (!m) throw new Error('colour ' + c); const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+            const over = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+            const background = el => {
+              const layers = [];
+              for (let e = el; e; e = e.parentElement) layers.push(parse(getComputedStyle(e).backgroundColor));
+              let base = { r: 255, g: 255, b: 255, a: 1 };
+              for (let i = layers.length - 1; i >= 0; i--) base = over(layers[i], base);
+              return base;
+            };
+            const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+            const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+            const box = isPhone ? document.querySelector('tr[data-prefix="88"] + tr.req-an-guess-row td') : document.querySelector('tr[data-prefix="88"] td[data-col="probable"]');
+            // An incomplete line too: its muted 12px text is the faintest.
+            const sub = document.createElement('span'); sub.className = 'req-an-sub'; sub.textContent = 'Some routes could not be kept, so this may be too low.';
+            box.appendChild(sub);
+            const out = [];
+            const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+            for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+              if (!t.textContent.trim()) continue;
+              const e = t.parentElement;
+              out.push({ text: t.textContent.trim().slice(0, 24), ratio: Math.round(ratio(parse(getComputedStyle(e).color), background(e)) * 100) / 100 });
+            }
+            sub.remove();
+            return out;
+          }, phone);
+          for (const when of ['marked', 'unmarked']) {
+            if (when === 'unmarked') {
+              await page.goto(srv.base + '/#/analytics?tab=requests&rtable=receivers');
+              await page.waitForFunction(() => !document.querySelector('tr.req-an-hit') && document.querySelector('tr[data-prefix="88"]'));
+            }
+            const r = await measure();
+            assert(r.length >= 5, 'text found: ' + JSON.stringify(r));
+            // Light and marked: the site's link colour on the #2063 mark is 4.24:1 for
+            // every link of the row, the Nodes list's too; reported, not asserted here.
+            if (!(when === 'marked' && view.theme === 'light')) {
+              for (const x of r) assert(x.ratio >= 4.5, when + ': contrast ' + x.ratio + ' of "' + x.text + '" in ' + view.theme);
+            }
+            console.log('    info: lowest contrast of the guess, ' + when + ', ' + view.theme + ': ' + Math.min(...r.map(x => x.ratio)));
           }
         });
         await step(view.name + ': Asks most reads the count as the prefix\'s', async () => {
