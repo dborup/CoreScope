@@ -345,6 +345,12 @@ type PacketStore struct {
 	routeMaskParked         map[int]uint8
 	routeMaskLoadSettled    atomic.Bool // Load() or RunStartupLoad returned: start-up loading is over
 	routeMaskChangeRowsRead atomic.Int64
+	// routeMaskParkedLen is len(routeMaskParked), stored under s.mu after
+	// each change and read without it (#2016). routeMaskMergeLocks counts
+	// RefreshRouteMaskChanges passes that took s.mu for writing; tests
+	// bound it.
+	routeMaskParkedLen  atomic.Int64
+	routeMaskMergeLocks atomic.Int64
 	// #380: the ingestor's decode-backfill revision this server has seen.
 	// decodeBackfillState is 0 before the first poll (which only records the
 	// baseline), 1 while polling, -1 when the state table does not exist.
