@@ -80,3 +80,27 @@ func TestResolveWithContextTier1ReadsBoundedByContextTimesCandidates2016(t *test
 		t.Fatalf("tier-1 edge reads = %d for %d context nodes of degree 200, want at most %d", reads, nCtx, nCtx*2)
 	}
 }
+
+// The edge that decides may belong to any context node, not only the first.
+func TestResolveWithContextTier1UsesEveryContextNode2016(t *testing.T) {
+	pm, g, ctx, want := tier1GrowthFixture(3, 5)
+	last := []string{ctx[2], ctx[1], ctx[0]} // the strong edge is ctx[0]'s
+	got, method, _ := pm.resolveWithContext("ab", last, g)
+	if got == nil || got.PublicKey != want || method != "neighbor_affinity" {
+		t.Fatalf("got %v via %q, want %s via neighbor_affinity: only the last context node knows the candidate", got, method, want)
+	}
+}
+
+// A pubkey listed twice among the candidates is scored once (at its last
+// index). Scored twice, it would be its own runner-up and never win.
+func TestResolveWithContextTier1ScoresAPubkeyOnce2016(t *testing.T) {
+	pm, g, ctx, want := tier1GrowthFixture(1, 5)
+	pm.m["ab"] = append(pm.m["ab"], pm.m["ab"][0])
+	if n := len(pm.m["ab"]); n != 3 || pm.m["ab"][2].PublicKey != want {
+		t.Fatalf("fixture: %d candidates, want the first one listed twice", n)
+	}
+	got, method, _ := pm.resolveWithContext("ab", ctx, g)
+	if got == nil || got.PublicKey != want || method != "neighbor_affinity" {
+		t.Fatalf("got %v via %q, want %s via neighbor_affinity", got, method, want)
+	}
+}
