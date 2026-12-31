@@ -10,12 +10,9 @@ const vm = require('vm');
 const fs = require('fs');
 const assert = require('assert');
 
-let passed = 0, failed = 0;
-function test(name, fn) {
-  const run = (r) => { if (r && typeof r.then === 'function') return r.then(() => { passed++; console.log(`  ✅ ${name}`); }, e => { failed++; console.log(`  ❌ ${name}: ${e.message}`); }); passed++; console.log(`  ✅ ${name}`); };
-  try { const r = fn(); if (r && typeof r.then === 'function') return r.then(() => { passed++; console.log(`  ✅ ${name}`); }, e => { failed++; console.log(`  ❌ ${name}: ${e.message}`); }); else { passed++; console.log(`  ✅ ${name}`); } }
-  catch (e) { failed++; console.log(`  ❌ ${name}: ${e.message}`); }
-}
+const { createRunner } = require('./scripts/awaited-test-runner');
+const runner = createRunner();
+const test = runner.test;
 
 function makeSandbox(opts = {}) {
   let capturedHtml = '';
@@ -134,7 +131,4 @@ test('endpoints table is sorted by total time descending', async () => {
     `expected SLOW < mid < fast in DOM order, got SLOW=${iSlow} mid=${iMid} fast=${iFast}`);
 });
 
-setTimeout(() => {
-  console.log(`\n${passed} passed, ${failed} failed\n`);
-  process.exit(failed ? 1 : 0);
-}, 500);
+runner.finish().then((code) => process.exit(code));

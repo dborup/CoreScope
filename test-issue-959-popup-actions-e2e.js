@@ -409,19 +409,39 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
             window.__chipSpy = (e) => {
               const a = e.target.closest && e.target.closest('.map-popup-tools a');
               if (!a) return;
-              window.__chipClicks.push({ testid: a.getAttribute('data-testid'), taken: e.defaultPrevented });
+              window.__chipClicks.push({ type: e.type, testid: a.getAttribute('data-testid'), taken: e.defaultPrevented });
               e.preventDefault();
             };
             window.addEventListener('click', window.__chipSpy);
+            // Chromium on macOS turns Control + left click into a right
+            // click: a contextmenu event and no click at all (#2020).
+            // Leaflet stops it inside the popup, so it is caught on the way
+            // down and judged after the chip's own handler has run.
+            window.__chipMenu = (e) => {
+              const a = e.target.closest && e.target.closest('.map-popup-tools a');
+              if (!a) return;
+              const entry = { type: e.type, testid: a.getAttribute('data-testid'), taken: false };
+              window.__chipClicks.push(entry);
+              setTimeout(() => { entry.taken = e.defaultPrevented; }, 0);
+            };
+            window.addEventListener('contextmenu', window.__chipMenu, true);
           });
           const before = rec.api.length;
+          // Every press must reach the page as a click or, for Control on
+          // macOS in Chromium, as a contextmenu: the chip may not take
+          // either over. Nothing seen at all is a failure, never a pass.
+          let pressed = 0, lastSeen = 0;
           const kept = async (what) => {
             await page.waitForTimeout(150);
             const r = await page.evaluate(() => ({
+              seen: window.__chipClicks.length,
               last: window.__chipClicks[window.__chipClicks.length - 1] || null,
               popup: !!document.querySelector('.leaflet-popup .map-popup-tools'),
             }));
-            assert(r.last && !r.last.taken && r.popup, what + ' was taken over by the chip: ' + JSON.stringify(r));
+            pressed++;
+            const fresh = r.seen > lastSeen; // this press reached the page
+            lastSeen = r.seen;
+            assert(fresh && r.last && !r.last.taken && r.popup, what + ' was taken over by the chip: ' + JSON.stringify(r));
           };
           for (const sel of [REACH, PROFILE]) {
             for (const mod of ['Control', 'Meta', 'Shift', 'Alt']) {
@@ -438,13 +458,13 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           }
           await page.waitForTimeout(300);
           const s = await page.evaluate(() => ({
-            off: window.removeEventListener('click', window.__chipSpy),
+            off: (window.removeEventListener('click', window.__chipSpy), window.removeEventListener('contextmenu', window.__chipMenu, true)),
             clicks: window.__chipClicks,
             popup: !!document.querySelector('.leaflet-popup .map-popup-tools'),
             reach: !!document.querySelector('[data-testid="reach-panel"]:not([hidden])'),
             profile: !!document.querySelector('[data-testid="tp-panel"].is-open'),
           }));
-          assert(s.clicks.length === 10, 'chip clicks seen: ' + JSON.stringify(s.clicks));
+          assert(s.clicks.length >= 10 && pressed === 10, 'chip clicks seen: ' + JSON.stringify(s.clicks));
           const taken = s.clicks.filter(c => c.taken);
           assert(taken.length === 0, 'the chip took over a click meant for the link: ' + JSON.stringify(taken));
           assert(s.popup && !s.reach && !s.profile, 'a tool opened or the popup closed: ' + JSON.stringify(s));

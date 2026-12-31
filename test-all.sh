@@ -5,6 +5,12 @@
 # listed at the end, and the script exits 1 if any file failed.
 # Only files that run with plain `node` and no server belong here. E2E files
 # run in the Playwright step of .github/workflows/deploy.yml.
+#
+# Every file runs with scripts/unit-test-guard.js preloaded. A file whose
+# async test loop waits on a promise that never settles would otherwise exit
+# 0 by itself, with the test that hung and every test after it not run: the
+# guard makes it fail (#2001). A file's own exit code is kept.
+GUARD="$(pwd)/scripts/unit-test-guard.js"
 
 passed=0
 failed=0
@@ -13,7 +19,7 @@ failed_files=
 run() {
   echo ""
   echo "── $1"
-  if node "$1"; then
+  if node --require "$GUARD" "$1"; then
     passed=$((passed + 1))
   else
     failed=$((failed + 1))
@@ -423,6 +429,7 @@ run test-node-changes-tool.js
 run test-network-digest-tool.js
 run test-wire.js
 run test-wire-sound.js
+run test-real-stack-port-claim.js
 run test-position-gaps-tool.js
 run test-gps-sanity-tool.js
 run test-estimated-positions-config.js
@@ -702,6 +709,8 @@ run test-node-scout-update.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js
+# the guard test-all.sh starts every file with (#2001)
+run test-unit-test-guard.js
 run test-ci-parallel-gates.js
 run test-ci-shards.js
 run test-api-ready-helper.js
@@ -711,6 +720,9 @@ run test-ci-shard-rebalance.js
 run test-fixture-age-audit.js
 # No E2E seed gives two packets the same content: the server merges them at start (#1935)
 run test-seed-content-twins.js
+# No unit file gives an async test to a runner that does not wait (#2015)
+run test-check-async-tests-awaited.js
+run scripts/check-async-tests-awaited.js
 
 echo ""
 echo "═══════════════════════════════════════"

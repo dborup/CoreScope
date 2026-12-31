@@ -64,6 +64,11 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     });
     await page.reload({ waitUntil: 'load' });
     await page.waitForSelector('#liveFeed .panel-corner-btn', { timeout: 8000 });
+    // #1905: the corner buttons work from the first paint, before the map
+    // exists. The corner anchors measured below (the panel stops short of
+    // the header and the map's control rail) only settle once the map's
+    // controls are drawn, so wait for them, not for a time.
+    await page.waitForSelector('#liveFullscreenToggle', { timeout: 15000 });
     await page.waitForTimeout(200);
   });
 

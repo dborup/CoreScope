@@ -108,7 +108,7 @@ async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'corescope-m2d-e2e-'));
   const procs = createProcesses(dir);
   const broker = await startFakeBroker();
-  const port = await portFrom(13700);
+  const port = await portFrom();
   const base = 'http://localhost:' + port; // a Secure session cookie needs a secure context
   const db = path.join(dir, 'meshcore.db');
   fs.copyFileSync(FIXTURE_DB, db);

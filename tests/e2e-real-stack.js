@@ -69,8 +69,35 @@ function startFakeBroker() {
 }
 
 // portFrom resolves with the first free port from `from` up (13700 by
-// default: other suites and agents use the lower ones).
+// default: other suites and agents use the lower ones). A free probe alone is
+// not a claim: two runs that probe at the same time both see the port free and
+// then collide when they bind. So the winner also takes an exclusive claim file
+// (O_EXCL) named after the port; it is removed at exit, and a claim whose
+// owner process is gone is taken over. E2E_PORT_FROM moves the default start.
+const os = require('os');
+function claimDir() { return path.join(os.tmpdir(), 'corescope-e2e-ports'); }
+function claimPort(p) {
+  fs.mkdirSync(claimDir(), { recursive: true });
+  const file = path.join(claimDir(), String(p));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.writeFileSync(file, String(process.pid), { flag: 'wx' });
+      process.on('exit', () => { try { if (fs.readFileSync(file, 'utf8') === String(process.pid)) fs.unlinkSync(file); } catch (e) { /* gone */ } });
+      return true;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let owner = 0;
+      try { owner = parseInt(fs.readFileSync(file, 'utf8'), 10); } catch (e2) { continue; }
+      let alive = owner > 0;
+      if (alive) { try { process.kill(owner, 0); } catch (e3) { alive = e3.code === 'EPERM'; } }
+      if (alive) return false;
+      try { fs.unlinkSync(file); } catch (e4) { /* someone else took it over */ }
+    }
+  }
+  return false;
+}
 function portFrom(from) {
+  const start = from || parseInt(process.env.E2E_PORT_FROM, 10) || 13700;
   const tryPort = (p) => new Promise((resolve) => {
     const s = net.createServer();
     s.once('error', () => resolve(false));
@@ -80,8 +107,8 @@ function portFrom(from) {
     s.listen(p, () => s.close(() => resolve(true)));
   });
   return (async () => {
-    for (let p = from || 13700; p < (from || 13700) + 200; p++) if (await tryPort(p)) return p;
-    throw new Error('no free port from ' + (from || 13700));
+    for (let p = start; p < start + 200; p++) if (await tryPort(p) && claimPort(p)) return p;
+    throw new Error('no free port from ' + start);
   })();
 }
 
