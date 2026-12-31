@@ -272,9 +272,17 @@
   // #2023: the last /api/channels load failed. The empty list then says so
   // and offers Try again, instead of reading "No channels found".
   var channelsLoadFailed = false;
-  function channelsFailureHtml() {
-    return '<div class="ch-empty" role="alert">Failed to load channels<br>'
-      + '<button type="button" class="ch-retry-btn" data-ch-retry>Try again</button></div>';
+  // The line and its button sit beside the list, not in it: #chList is a
+  // listbox and holds options only. Rendering the list never touches the
+  // line, so a live row or an own channel is drawn beside it, and a button
+  // waiting for its answer is not replaced; only a load's end redraws it.
+  function renderLoadFailure() {
+    var box = document.getElementById('chLoadFailure');
+    if (!box) return;
+    if (!channelsLoadFailed) { box.innerHTML = ''; box.hidden = true; return; }
+    box.innerHTML = '<div role="alert">Failed to load channels</div>'
+      + '<button type="button" class="ch-retry-btn" data-ch-retry>Try again</button>';
+    box.hidden = false;
   }
 
   // user:* rows exist only in this browser (mergeUserChannels() creates them
@@ -1199,6 +1207,7 @@
                   aria-label="Add channel" title="Add a channel — generate, paste a key, or monitor a hashtag">+ Add</button>
         </div>
         <div id="chAddStatus" class="ch-add-status" style="display:none"></div>
+        <div class="ch-load-failure" id="chLoadFailure" hidden></div>
         <div class="ch-channel-list" id="chList" role="listbox" aria-label="Channels">
           <div class="ch-loading">Loading channels…</div>
         </div>
@@ -1836,16 +1845,20 @@
     });
     chListEl.addEventListener('scroll', function () { closeRowMenu(false); });
     window.addEventListener('resize', _chRowMenuResize = function () { closeRowMenu(false); });
+    // #2023: Try again after a failed list load. One request per tap: the
+    // button is disabled (same words) until the answer; the focus follows
+    // the button when the load fails again.
+    var loadFailureEl = document.getElementById('chLoadFailure');
+    if (loadFailureEl) loadFailureEl.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-ch-retry]');
+      if (!btn || btn.disabled) return;
+      btn.disabled = true;
+      loadChannels(false, { bust: true }).then(function () {
+        var again = loadFailureEl.querySelector('[data-ch-retry]');
+        if (again) again.focus();
+      });
+    });
     chListEl.addEventListener('click', (e) => {
-      // #2023: Try again after a failed list load; the focus follows the
-      // button when the load fails again.
-      if (e.target.closest('[data-ch-retry]')) {
-        loadChannels(false, { bust: true }).then(function () {
-          var again = document.querySelector('#chList [data-ch-retry]');
-          if (again) again.focus();
-        });
-        return;
-      }
       // #354: the overflow trigger opens/closes the menu without selecting the row.
       const menuTrig = e.target.closest('[data-row-menu]');
       if (menuTrig) {
@@ -2265,6 +2278,7 @@
       _chSidebarDragHandlers = null;
     }
     channels = [];
+    channelsLoadFailed = false; // a new visit starts without the last visit's failure (#2023)
     messages = [];
     selectedHash = null;
     selectedNode = null;
@@ -2331,14 +2345,15 @@
       channels = mergeClientChannelState(channels, prevChannels, seqAtRequestStart);
       channels.sort((a, b) => (b.lastActivityMs || 0) - (a.lastActivityMs || 0));
       channelsLoadFailed = false;
+      renderLoadFailure();
       renderChannelList();
       reconcileSelectionAfterChannelRefresh();
     } catch (e) {
       if (requestId !== channelsRequestId) return latestChannelsLoad;
-      channelsLoadFailed = true;
       if (!silent) {
-        const el = document.getElementById('chList');
-        if (el) el.innerHTML = channelsFailureHtml();
+        channelsLoadFailed = true;
+        renderLoadFailure();
+        renderChannelList();
       }
     }
   }
@@ -2817,7 +2832,7 @@
     const el = document.getElementById('chList');
     if (!el) return;
     if (channels.length === 0) {
-      el.innerHTML = channelsLoadFailed ? channelsFailureHtml() : '<div class="ch-empty">No channels found</div>';
+      el.innerHTML = channelsLoadFailed ? '' : '<div class="ch-empty">No channels found</div>';
       // #1326 M4: suggestions also show when the list is empty.
       const emptyBlock = buildSuggestedBlock();
       if (emptyBlock) { el.appendChild(emptyBlock); bindKnownChannelsHandlers(); }
@@ -2861,7 +2876,7 @@
     sections.push(
       `<div class="ch-section ch-section-network" data-section="network">
         <div class="ch-section-header">Network</div>
-        ${network.length ? network.map(renderChannelRow).join('') : '<div class="ch-section-empty">No public channels reported by the server.</div>'}
+        ${network.length ? network.map(renderChannelRow).join('') : channelsLoadFailed ? '<div class="ch-section-empty">Public channels could not be loaded.</div>' : '<div class="ch-section-empty">No public channels reported by the server.</div>'}
       </div>`
     );
     sections.push(

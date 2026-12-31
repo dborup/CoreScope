@@ -2714,6 +2714,8 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   background: var(--content-bg);
 }
 .ch-empty, .ch-loading { color: var(--text-muted); text-align: center; padding: 40px; font-size: 14px; margin: auto; }
+.ch-load-failure { flex: none; padding: 12px; text-align: center; color: var(--text-muted); font-size: 14px; border-bottom: 1px solid var(--border); }
+.ch-load-failure[hidden] { display: none; }
 .ch-retry-btn { margin-top: 12px; min-height: 44px; padding: 0 16px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text); font-size: 14px; cursor: pointer; }
 .ch-msg { display: flex; gap: 12px; }
 .ch-avatar {

@@ -10,6 +10,13 @@
  *   B. Try again while the server still fails: the line stays and (keyboard
  *      focus) the button has the focus again.
  *   C. Try again once the server answers: the channels are listed, the line is gone.
+ *   D. Two fast taps on Try again send one request; the button waits disabled
+ *      (same words as Packets).
+ *   F. A visitor with an own channel in this browser sees the failure line and
+ *      Try again AND their own channel, never "No public channels reported".
+ *   G. A live message during the failure is listed beside the failure line, which
+ *      keeps its button; the line is not inside the listbox.
+ *   H. Try again once the server answers: line gone, own channel still listed.
  *
  * Runs at 1280x800 and at 375x560 with touch.
  * Run: BASE_URL=http://localhost:13581 node test-issue-2023-channels-load-failure-e2e.js
@@ -29,66 +36,136 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
-async function scenario(browser, vp) {
+
+const KEYS = JSON.stringify({ '#mine': '00112233445566778899aabbccddeeff' });
+
+async function open(browser, vp, ownKeys) {
   const touch = !!vp.hasTouch;
-  console.log(`\n── ${vp.name}`);
   const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
-  await page.addInitScript(() => {
+  const sockets = [];
+  await ctx.routeWebSocket(/.*/, (ws) => { sockets.push(ws); });
+  await page.addInitScript((keys) => {
     if (sessionStorage.getItem('t2023-seeded')) return;
     sessionStorage.setItem('t2023-seeded', '1');
     localStorage.clear();
-  });
-  let failing = true, asked = 0;
-  await page.route((u) => new URL(u).pathname === '/api/channels', (route) => {
-    asked++;
-    if (failing) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"held-fail"}' });
+    if (keys) localStorage.setItem('corescope_channel_keys', keys);
+  }, ownKeys || null);
+  const t = { failing: true, asked: 0, gate: null };
+  await page.route((u) => new URL(u).pathname === '/api/channels', async (route) => {
+    t.asked++;
+    if (t.gate) await t.gate; // a request the test holds, so the busy state can be looked at
+    if (t.failing) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"held-fail"}' });
     return route.continue();
   });
   await page.goto(`${BASE}/#/channels`, { waitUntil: 'domcontentloaded' });
   const state = () => page.evaluate(() => {
     const list = document.getElementById('chList');
-    const btn = list && list.querySelector('[data-ch-retry]');
+    const box = document.getElementById('chLoadFailure');
+    const btn = box && box.querySelector('[data-ch-retry]');
     const r = btn && btn.getBoundingClientRect();
     return {
-      text: list ? list.innerText.replace(/\s+/g, ' ').trim() : null,
+      line: box && !box.hidden ? box.innerText.replace(/\s+/g, ' ').trim() : null,
+      listText: list ? list.innerText.replace(/\s+/g, ' ').trim() : null,
       retry: !!btn,
+      retryInListbox: !!(btn && btn.closest('[role=listbox]')),
+      alertInListbox: !!(box && box.querySelector('[role=alert]') && box.querySelector('[role=alert]').closest('[role=listbox]')),
       height: r ? r.height : 0,
+      disabled: !!(btn && btn.disabled),
+      label: btn ? btn.textContent.trim() : null,
       focusOnRetry: !!btn && document.activeElement === btn,
-      rows: list ? list.querySelectorAll('.ch-item, .ch-row').length : 0,
     };
   });
   const press = async () => {
-    const loc = page.locator('#chList [data-ch-retry]').first();
+    const loc = page.locator('#chLoadFailure [data-ch-retry]').first();
     if (touch) await loc.tap(); else await loc.click();
   };
+  return { ctx, page, touch, sockets, t, state, press };
+}
 
-  await step(`${vp.name} A: a failed load says so, offers Try again and never says "No channels found"`, async () => {
-    await page.waitForSelector('#chList [data-ch-retry]');
+async function scenario(browser, vp) {
+  console.log(`\n── ${vp.name}`);
+  const { ctx, page, touch, t, state, press } = await open(browser, vp);
+
+  await step(`${vp.name} A: a failed load says so, offers Try again outside the listbox and never says "No channels found"`, async () => {
+    await page.waitForSelector('#chLoadFailure [data-ch-retry]');
     await page.waitForTimeout(500); // the init follow-up render must not undo it
     const s = await state();
-    assert(/Failed to load channels/.test(s.text), 'no failure line: ' + JSON.stringify(s));
-    assert(!/No channels found/.test(s.text), 'reads as an empty list: ' + JSON.stringify(s));
+    assert(/Failed to load channels/.test(s.line || ''), 'no failure line: ' + JSON.stringify(s));
+    assert(!/No channels found/.test(s.listText), 'reads as an empty list: ' + JSON.stringify(s));
     assert(s.height >= 44, 'Try again is ' + s.height + ' px high');
+    assert(!s.retryInListbox && !s.alertInListbox, 'the line or the button is inside the listbox');
   });
 
   await step(`${vp.name} B: Try again while the server still fails keeps the line and the focus`, async () => {
-    const before = asked;
+    const before = t.asked;
     await press();
-    await page.waitForTimeout(600);
-    assert(asked > before, 'Try again asked nothing');
+    await page.waitForFunction(() => { const b = document.querySelector('#chLoadFailure [data-ch-retry]'); return b && !b.disabled; });
+    assert(t.asked > before, 'Try again asked nothing');
     const s = await state();
-    assert(/Failed to load channels/.test(s.text) && s.retry, 'line or button gone: ' + JSON.stringify(s));
+    assert(/Failed to load channels/.test(s.line || '') && s.retry, 'line or button gone: ' + JSON.stringify(s));
     if (!touch) assert(s.focusOnRetry, 'focus is not on Try again: ' + JSON.stringify(s));
   });
 
+  await step(`${vp.name} D: two fast taps on Try again send one request; the button waits disabled`, async () => {
+    let release; t.gate = new Promise((r) => { release = r; });
+    const before = t.asked;
+    const box = await page.locator('#chLoadFailure [data-ch-retry]').first().boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    for (let i = 0; i < 2; i++) { // real input, no wait for the button to be enabled between the two
+      if (touch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+    }
+    const s = await state();
+    release(); t.gate = null; // always, so a failed check below cannot leave requests held
+    assert(s.disabled && s.label === 'Try again', 'button while waiting: ' + JSON.stringify(s));
+    await page.waitForFunction(() => { const b = document.querySelector('#chLoadFailure [data-ch-retry]'); return b && !b.disabled; });
+    assert(t.asked - before === 1, `${t.asked - before} requests for two taps`);
+  });
+
   await step(`${vp.name} C: Try again once the server answers lists the channels and removes the line`, async () => {
-    failing = false;
+    t.failing = false;
     await press();
     await page.waitForFunction(() => document.querySelectorAll('#chList .ch-item, #chList .ch-row').length > 0);
     const s = await state();
-    assert(!/Failed to load channels/.test(s.text) && !s.retry, 'line still there: ' + JSON.stringify(s));
+    assert(!s.line && !s.retry, 'line still there: ' + JSON.stringify(s));
+  });
+  await ctx.close();
+}
+
+async function scenarioOwn(browser, vp) {
+  console.log(`\n── ${vp.name}: an own channel in this browser`);
+  const { ctx, page, sockets, t, state, press } = await open(browser, vp, KEYS);
+
+  await step(`${vp.name} F: the failure line, Try again and the own channel are all shown; no "No public channels reported"`, async () => {
+    await page.waitForSelector('#chLoadFailure [data-ch-retry]');
+    await page.waitForSelector('#chList [data-hash="user:#mine"]');
+    await page.waitForTimeout(500);
+    const s = await state();
+    assert(/Failed to load channels/.test(s.line || '') && s.retry, 'no failure line or button: ' + JSON.stringify(s));
+    assert(/#mine/.test(s.listText), 'the own channel is not listed: ' + JSON.stringify(s));
+    assert(!/No public channels reported/.test(s.listText) && !/No channels found/.test(s.listText), 'reads as an empty network: ' + JSON.stringify(s));
+  });
+
+  await step(`${vp.name} G: a live message during the failure is listed beside the failure line and its button`, async () => {
+    assert(sockets.length > 0, 'no app socket');
+    sockets[sockets.length - 1].send(JSON.stringify({ type: 'packet', data: {
+      hash: 'live2023', decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { channel: '#live2023', text: 'Ann: hello' }, path: { hops: [] } },
+    } }));
+    await page.waitForFunction(() => /#live2023/.test(document.getElementById('chList').innerText));
+    const s = await state();
+    assert(/Failed to load channels/.test(s.line || '') && s.retry, 'the live row removed the failure line or its button: ' + JSON.stringify(s));
+    assert(!s.retryInListbox && !s.alertInListbox, 'the line or the button is inside the listbox');
+    assert(/#mine/.test(s.listText), 'the own channel went missing: ' + JSON.stringify(s));
+  });
+
+  await step(`${vp.name} H: Try again once the server answers removes the line and keeps the own channel`, async () => {
+    t.failing = false;
+    await press();
+    await page.waitForFunction(() => !document.querySelector('#chLoadFailure [data-ch-retry]'));
+    await page.waitForFunction(() => document.querySelectorAll('#chList .ch-item, #chList .ch-row').length > 1);
+    const s = await state();
+    assert(!s.line && /#mine/.test(s.listText), 'after the retry: ' + JSON.stringify(s));
   });
   await ctx.close();
 }
@@ -113,6 +190,8 @@ async function scenario(browser, vp) {
   try {
     await scenario(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
     await scenario(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
+    await scenarioOwn(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
+    await scenarioOwn(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
   } catch (e) {
     failures++;
     console.error('  FAIL: ' + e.message.split('\n')[0]);

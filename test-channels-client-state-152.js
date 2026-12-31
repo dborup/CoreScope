@@ -1899,9 +1899,12 @@ async function test(name, fn) {
     const h = makeHarness();
     h.respondChannels = () => Promise.reject(new Error('offline'));
     await h.init();
+    const line = h.elements.chLoadFailure.innerHTML;
     const html = h.elements.chList.innerHTML;
-    assert.ok(/Failed to load channels/.test(html), 'failure line missing: ' + html.slice(0, 200));
-    assert.ok(/data-ch-retry/.test(html), 'Try again button missing: ' + html.slice(0, 200));
+    assert.ok(/Failed to load channels/.test(line), 'failure line missing: ' + line.slice(0, 200));
+    assert.ok(/data-ch-retry/.test(line), 'Try again button missing: ' + line.slice(0, 200));
+    assert.strictEqual(h.elements.chLoadFailure.hidden, false, 'the failure line is shown');
+    assert.ok(!/data-ch-retry|Failed to load channels/.test(html), 'the failure line is not inside the listbox');
     assert.ok(!/No channels found/.test(html), 'a failed load must not read as an empty list');
   });
 
@@ -1913,7 +1916,8 @@ async function test(name, fn) {
     await h.w._channelsLoadChannelsForTest(false);
     const html = h.elements.chList.innerHTML;
     assert.ok(/#sfo/.test(html), 'list missing');
-    assert.ok(!/Failed to load channels|data-ch-retry/.test(html), 'failure line still shown');
+    assert.ok(!/Failed to load channels|data-ch-retry/.test(html + h.elements.chLoadFailure.innerHTML), 'failure line still shown');
+    assert.strictEqual(h.elements.chLoadFailure.hidden, true, 'the failure line is hidden again');
   });
 
   await test('#154: a dropped call resolves only after the newest list rendered (init deep link opens with the right row)', async () => {
