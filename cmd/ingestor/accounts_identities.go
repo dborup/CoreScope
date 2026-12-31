@@ -118,8 +118,9 @@ func addIdentity(ctx context.Context, q queryer, aid, pubkey string, maxIdentiti
 // insertIdentityAdd stores a pending add-companion code for the signed-in
 // account (its generation checked), or reports the stored status of a
 // replayed command. It shares the sign-in caps (checkPendingCaps) and an
-// account has at most maxIdentities codes waiting.
-func (s *Store) insertIdentityAdd(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) (string, error) {
+// account has at most maxIdentities codes waiting. The code is in book
+// before the row can be seen (#1999).
+func (s *Store) insertIdentityAdd(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64, book codeBook[pendingLogin]) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -151,13 +152,14 @@ func (s *Store) insertIdentityAdd(ctx context.Context, cmd account.Command, l ac
 	if created <= 0 {
 		created = nowMs
 	}
+	pl := pendingLogin{id: cmd.RequestID, kind: account.ProofKindIdentity, code: cmd.Code, expiresAt: created + l.LoginTTL.Milliseconds()}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO account_proofs
 		(request_id, kind, account_id, pubkey, code, status, created_at, expires_at)
 		VALUES (?, 'identity', ?, ?, ?, 'pending', ?, ?)`,
-		cmd.RequestID, cmd.AccountID, cmd.PubKey, cmd.Code, created, created+l.LoginTTL.Milliseconds()); err != nil {
+		pl.id, cmd.AccountID, cmd.PubKey, pl.code, created, pl.expiresAt); err != nil {
 		return "", err
 	}
-	return account.StatusPending, tx.Commit()
+	return account.StatusPending, book.commit(tx, pendingCodes[pendingLogin]{cmd.PubKey: {pl}})
 }
 
 // proveIdentity records the advert that proved add-companion code id of the

@@ -108,7 +108,7 @@ function check(label, fn) {
     // and the stats), the function the cards and the strip both use.
     ['My Mesh', (node, stats) => r.MyMeshAttention.entryOf({ key: 'f'.repeat(64), found: true, role: node.role, stats }, {}).status],
     ['Home health', decision('home.js', 'const ev = MyMeshActivity.statusEvidence({ node, stats, observerReportedAt });\n      const heardAt', 'const snr = MyMeshActivity.snr', 'status')],
-    ['Favorites', decision('app.js', 'const heardAt = getHealthLastHeard(h.node, h.stats);', 'return \'<a href=', 'status')],
+    ['Favorites', decision('app.js', 'const heardAt = getHealthLastHeard(h.node, h.stats);', 'setFavRow(row, h.node.name', 'status')],
     ['Live', decision('live.js', 'function liveNodeHealthView(', 'async function showNodeDetail', 'liveNodeHealthView(node, stats).status')],
   ];
   check('real Home, Favorites and Live decision blocks pass the node role', () => {

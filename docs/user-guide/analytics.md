@@ -94,11 +94,11 @@ The Overview tab shows the network at a glance.
 
 **Charts:**
 - **Packets / Hour:** one bar per hour.
-- **Payload Type Mix:** the share of each packet type.
+- **Payload Type Mix:** the share of each packet type, counted in packets (**of packets**). A long packet that many repeaters pass on uses more airtime than its count shows; the **Airtime** tab and Relay Airtime Share below show that.
 - **Hop Count Distribution:** how many packets took each number of hops.
 - **Relay Airtime Share:** one row per packet type, most airtime first, with two dots:
-  - the grey dot is the type's share of the packet count (**cnt %**);
-  - the coloured dot is its share of the relay airtime (**air %**).
+  - the grey dot is the type's share of the packet count (**of packets**);
+  - the coloured dot is its share of the relay airtime (**of airtime**).
 
   Adverts get a row per route: **ADVERT (flood)**, **ADVERT (zero-hop)**, and **ADVERT (mixed)** for an advert heard on both kinds of route. A plain **ADVERT** row holds adverts whose route is not known.
 

@@ -93,7 +93,8 @@ type antennaClaimRunner struct {
 	mu sync.Mutex
 	// pending maps a public key to its pending claims: at most
 	// MaxPendingPerNode each and MaxPending in all, both enforced when a
-	// claim is inserted. Rebuilt from the table after every change.
+	// claim is inserted. A new claim goes in just before its commit
+	// (#1999); rebuilt from the table after every pass that changed it.
 	pending pendingCodes[pendingClaim]
 	loaded  bool
 }
@@ -176,8 +177,8 @@ func (r *antennaClaimRunner) observeAdvert(p *Payload, hash string, isNew bool) 
 }
 
 // restore puts back a claim match took out, unless a reload in between
-// already brought it back. The slot it left is still free: nothing else adds
-// to the map outside reload, which is bounded by the table.
+// already brought it back. The slot it left is still free: only reload and
+// a claim's own commit add to the map, and both are bounded by the table.
 func (r *antennaClaimRunner) restore(pubkey string, pc pendingClaim) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -319,7 +320,8 @@ func dropContacts(ctx context.Context, tx *sql.Tx, id string) error {
 // of a replayed command (the claim's id is its request id). The caps are
 // checked here, inside the transaction: a claim over a cap is refused, it
 // never evicts another (a stranger's request must not cancel the owner's).
-func (s *Store) insertAntennaClaim(ctx context.Context, cmd antennaclaim.Command, l antennaclaim.Limits, nowMs int64) (string, error) {
+// The code is in book before the row can be seen (#1999).
+func (s *Store) insertAntennaClaim(ctx context.Context, cmd antennaclaim.Command, l antennaclaim.Limits, nowMs int64, book codeBook[pendingClaim]) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -350,10 +352,14 @@ func (s *Store) insertAntennaClaim(ctx context.Context, cmd antennaclaim.Command
 	if created <= 0 {
 		created = nowMs
 	}
-	if err := insertClaimRow(ctx, tx, cmd.RequestID, cmd.PubKey, cmd.Code, cmd.Edit(), cmd.NeedsReview, created, created+l.RequestTTL.Milliseconds()); err != nil {
+	// clearOnly from the edit is ClearOnlySQL of the row insertClaimRow
+	// writes from the same Parts (Validate refuses an edit with none).
+	e := cmd.Edit()
+	pc := pendingClaim{id: cmd.RequestID, code: cmd.Code, expiresAt: created + l.RequestTTL.Milliseconds(), clearOnly: e.ClearOnly()}
+	if err := insertClaimRow(ctx, tx, pc.id, cmd.PubKey, pc.code, e, cmd.NeedsReview, created, pc.expiresAt); err != nil {
 		return "", err
 	}
-	return antennaclaim.StatusPending, tx.Commit()
+	return antennaclaim.StatusPending, book.commit(tx, pendingCodes[pendingClaim]{cmd.PubKey: {pc}})
 }
 
 // insertClaimRow stores one pending claim row carrying e, and its admin
@@ -628,7 +634,7 @@ func (r *antennaClaimRunner) apply(ctx context.Context, data []byte) antennaclai
 	switch cmd.Op {
 	case antennaclaim.OpClaim:
 		res.ClaimID = cmd.RequestID
-		status, err = r.store.insertAntennaClaim(ctx, cmd, r.limits, nowMs)
+		status, err = r.store.insertAntennaClaim(ctx, cmd, r.limits, nowMs, codeBook[pendingClaim]{&r.mu, &r.pending})
 	case antennaclaim.OpApprove:
 		res.ClaimID = cmd.ClaimID
 		status, err = r.store.reviewAntennaClaim(ctx, cmd.ClaimID, []string{antennaclaim.StatusProven}, antennaclaim.StatusApproved, nowMs)

@@ -1077,18 +1077,23 @@
       html += `<div class="payload-bar-row">
         <div class="payload-bar-label"><span class="legend-dot" style="background:${colors[i]}"></span>${escapeHtml(t.name)}</div>
         <div class="hash-bar-track"><div class="hash-bar-fill" style="width:${w}%;background:${colors[i]}"></div></div>
-        <div class="payload-bar-value">${t.count} <span class="text-muted">(${pct}%)</span></div>
+        <div class="payload-bar-value">${t.count} <span class="text-muted">(${window.ShareWords.packets(pct + '%')})</span></div>
       </div>`;
     });
-    return html + '</div>';
+    html += '</div>';
+    // #1968: the bars count packets; say so, and point at the airtime view.
+    html += '<p class="text-muted payload-mix-note" style="font-size:12px;margin-top:8px">' + esc(window.ShareWords.MIX_NOTE) +
+      (window.AnalyticsAirtime ? ' <a href="#/analytics?tab=airtime">' + esc(window.ShareWords.AIRTIME_LINK_TEXT) + '</a>' : '') + '</p>';
+    return html;
   }
 
   // === Relay Airtime Share — dumbbell chart (#1359) ===
-  // Two dots per payload_type row: gray = count %, colored = airtime %.
+  // Two dots per payload_type row: gray = share of packets, colored = share of airtime.
   // Connector line between them = the divergence. Shared 0–100% axis.
   // Sorted desc by airtime (server-side) so count dots visibly scatter
   // out of rank order — that visible disorder IS the headline.
   function renderRelayAirtimeDumbbell(data) {
+    var W = window.ShareWords;
     var rows = (data && Array.isArray(data.rows)) ? data.rows : [];
     if (!rows.length) {
       return '<div class="text-muted" style="padding:20px">No relay-airtime data in this window.</div>';
@@ -1151,20 +1156,20 @@
       var tip =
         name + '\n' +
         (isMixed ? 'Same payload observed on both flood and zero-hop routes; counted once.\n' : '') +
-        'Count: ' + cnt.toLocaleString() + ' (' + cpct.toFixed(2) + '%)\n' +
-        'Airtime: ' + apct.toFixed(2) + '% (score ' + scoreStr + ' · airtime × repeaters)\n' +
+        'Packets: ' + cnt.toLocaleString() + ' (' + W.packets(cpct.toFixed(2) + '%') + ')\n' +
+        W.headAirtime + ': ' + apct.toFixed(2) + '% (score ' + scoreStr + ' · airtime × repeaters)\n' +
         'Score = LoRa Time-on-Air × distinct repeaters. Within-mesh only.';
       html += '<div class="dumbbell-row" title="' + esc(tip) + '"' + identityAttrs + ' style="align-items:center;font-size:12px">' +
         '<div class="dumbbell-label" style="font-weight:600;color:var(--text)">' + esc(name) + '</div>' +
         '<div class="dumbbell-track" style="position:relative;height:18px;background:var(--bg-elev,rgba(127,127,127,0.12));border-radius:9px">' +
           '<div class="dumbbell-connector" style="position:absolute;top:50%;left:' + loPct.toFixed(3) + '%;width:' + (hiPct - loPct).toFixed(3) + '%;height:2px;background:var(--text-muted,#888);transform:translateY(-50%);opacity:0.5"></div>' +
-          '<div class="dumbbell-dot dumbbell-dot-count" style="position:absolute;top:50%;left:' + cpct.toFixed(3) + '%;width:10px;height:10px;border-radius:50%;background:var(--text-muted,#888);transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="count share"></div>' +
-          '<div class="dumbbell-dot dumbbell-dot-airtime" style="position:absolute;top:50%;left:' + apct.toFixed(3) + '%;width:12px;height:12px;border-radius:50%;background:' + color + ';transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="airtime share"></div>' +
+          '<div class="dumbbell-dot dumbbell-dot-count" style="position:absolute;top:50%;left:' + cpct.toFixed(3) + '%;width:10px;height:10px;border-radius:50%;background:var(--text-muted,#888);transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.headPackets)+'"></div>' +
+          '<div class="dumbbell-dot dumbbell-dot-airtime" style="position:absolute;top:50%;left:' + apct.toFixed(3) + '%;width:12px;height:12px;border-radius:50%;background:' + color + ';transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.headAirtime)+'"></div>' +
         '</div>' +
         '<div class="dumbbell-values" style="color:var(--text-muted);font-variant-numeric:tabular-nums">' +
-          '<span style="color:var(--text-muted)">cnt ' + cpct.toFixed(1) + '%</span>' +
+          '<span style="color:var(--text-muted)">' + esc(W.packets(cpct.toFixed(1) + '%')) + '</span>' +
           ' &nbsp;·&nbsp; ' +
-          '<span style="display:inline-flex;align-items:center;gap:4px;color:var(--text);font-weight:600"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + '" aria-hidden="true"></span>air ' + apct.toFixed(1) + '%</span>' +
+          '<span style="display:inline-flex;align-items:center;gap:4px;color:var(--text);font-weight:600"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + '" aria-hidden="true"></span>' + esc(W.airtime(apct.toFixed(1) + '%')) + '</span>' +
         '</div>' +
       '</div>';
     });
@@ -1174,7 +1179,7 @@
       '<div class="dumbbell-axis-scale"><span>0%</span><span>50%</span><span>100%</span></div>' +
       '<div></div>' +
     '</div>';
-    html += '<div class="dumbbell-legend" style="display:flex;gap:14px;font-size:11px;color:var(--text-muted);padding:4px 0 0 84px"><span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--text-muted,#888);vertical-align:middle"></span> count %</span><span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent,#3b82f6);vertical-align:middle"></span> airtime %</span></div>';
+    html += '<div class="dumbbell-legend" style="display:flex;gap:14px;font-size:11px;color:var(--text-muted);padding:4px 0 0 84px"><span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--text-muted,#888);vertical-align:middle"></span> ' + W.OF_PACKETS + '</span><span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent,#3b82f6);vertical-align:middle"></span> ' + W.OF_AIRTIME + '</span></div>';
     html += '</div>';
     return html;
   }
@@ -4341,6 +4346,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderChannelTimeline = renderChannelTimeline;
     window._analyticsRfNFColumnChart = rfNFColumnChart;
     window._analyticsRenderRelayAirtimeDumbbell = renderRelayAirtimeDumbbell;
+    window._analyticsRenderPayloadPie = renderPayloadPie;
     window._analyticsRenderMultiByteCapability = renderMultiByteCapability;
     window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;
     window._analyticsRenderHashSizes = renderHashSizes;
@@ -5288,6 +5294,7 @@ ${placeCard}`;
     const scopeWords = regionLabel ? `the ${totalNodes.toLocaleString()} repeaters in region ${esc(regionLabel)}`
       : rq ? `the ${totalNodes.toLocaleString()} repeaters the filters leave in` : `all ${totalNodes.toLocaleString()} repeaters`;
     let genKeep = null;      // a shown prefix to keep while still free
+    const netClassified = PP ? PP.allInReach(nodes) : null; // no place: every repeater of the list (#1959)
     let genPending = null;   // #1863: a result a redraw puts back once the place can be judged
 
     // The active place, classified, or null (no place: the tool as before).
@@ -5348,6 +5355,36 @@ ${placeCard}`;
         + placeGroup(h.far, 'Outside reach, nearest first', 'far', ctx)
         + placeGroup(h.unknown, ctx.position ? 'No position known: distance not judged'
           : 'Not judged: the picked node has no position, and these are not heard neighbours', 'unknown', ctx);
+    }
+
+    // #1959: the first byte of a 2- or 3-byte prefix, judged by the 1-byte
+    // rule (in reach, or no known position; no place: every repeater of the
+    // list). Packets with a 1-byte hash carry only that byte, so only they can
+    // mistake a repeater sharing it for the prefix's owner. '' for 1 byte.
+    // cls: classified (place) or netClassified; leastShared: no first byte is
+    // free, so this one is among the least shared.
+    function firstByteHtml(prefix, b, cls, ctx, exceptKey, leastShared) {
+      if (b < 2 || !PP) return '';
+      const fb = prefix.slice(0, 2);
+      const h = PP.holders(cls, fb, 1, exceptKey || null);
+      const v = PP.verdict(h);
+      const plural = (k, one, many) => (k === 1 ? one : many);
+      const caveat = 'Packets with 1-byte hashes carry only the first byte, so only they can mistake one of these repeaters for yours.';
+      const code = `<code class="mono">${fb}</code>`;
+      const where = ctx ? 'in reach of the place or with no known position' : 'in the list';
+      let line, list = '';
+      if (v.kind === 'free') {
+        line = `<span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> The first byte ${code} is free too: no repeater ${where} starts with it.</span>`;
+      } else if (v.kind === 'taken') {
+        const names = h.reach.slice(0, 3).map(r => esc(r.node.name || r.node.public_key.slice(0, 12))).join(', ');
+        line = `<span style="font-weight:600"><svg class="ph-icon" aria-hidden="true" style="color:var(--status-yellow)"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> The first byte ${code} is also used by ${v.count} ${plural(v.count, 'repeater', 'repeaters')} ${ctx ? 'in reach' : 'in the list'}${ctx ? ' (nearest: ' : ' (e.g. '}${names}).</span> ${leastShared ? 'No first byte is free here, so this one is among the least shared. ' : ''}${caveat}`;
+        list = ctx ? placeGroup(h.reach, 'Within reach', 'reach', ctx) + placeGroup(h.unknown, 'No position known: distance not judged', 'unknown', ctx)
+          : `<div style="font-size:0.85em;max-height:140px;overflow-y:auto">${h.reach.map(r => nodeEntry(r.node)).join('')}</div>`;
+      } else {
+        line = `<span style="font-weight:600"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> The first byte ${code}: ${v.count} ${plural(v.count, 'repeater', 'repeaters')} with no known distance ${plural(v.count, 'starts', 'start')} with it, not judged.</span> ${leastShared ? 'No first byte is free here, so this one is among the least shared. ' : ''}${caveat}`;
+        list = ctx ? placeGroup(h.unknown, 'No position known: distance not judged', 'unknown', ctx) : '';
+      }
+      return `<div data-pt-first-byte="${v.kind}" style="margin-top:8px;font-size:0.9em"><div>${line}</div>${list}</div>`;
     }
 
     function renderPlaceStatus() {
@@ -5539,6 +5576,7 @@ ${placeCard}`;
             ${total === 0
               ? '<div class="text-muted" style="font-size:0.85em">No existing nodes use this prefix.</div>'
               : placeHoldersHtml(h, ctx)}
+            ${firstByteHtml(prefix, b, ctx.classified, ctx, isFullKey ? input : null)}
           </div>`;
           return;
         }
@@ -5555,6 +5593,7 @@ ${placeCard}`;
             ${count === 0
               ? '<div class="text-muted" style="font-size:0.85em">No existing nodes use this prefix.</div>'
               : `<div style="font-size:0.85em;max-height:140px;overflow-y:auto">${colliders.map(nodeEntry).join('')}</div>`}
+            ${firstByteHtml(prefix, b, netClassified, null, isFullKey ? input : null)}
           </div>`;
       });
 
@@ -5574,7 +5613,6 @@ ${placeCard}`;
       if (!genResultEl) return;
       genResultEl.dataset.size = String(b);
       genResultEl.dataset.prefix = '';
-      const hexLen = b * 2;
       const totalSpace = spaceSizes[b];
       const ctx = activePlace();
       if (ctx) { doGeneratePlace(genResultEl, b, ctx); return; }
@@ -5583,56 +5621,23 @@ ${placeCard}`;
       // re-rolls identities whose pub_key[0] is 0x00 or 0xFF — a keygen
       // CONVENTION (not a protocol rejection). See firmware
       // examples/simple_repeater/main.cpp:83 (HEAD 8ede7641).
-      // Available = space - used - reserved.
-      const reservedTotal = (typeof PrefixReserved !== 'undefined' && PrefixReserved)
-        ? PrefixReserved.reservedCount(b)
-        : 0;
-      // Count reserved prefixes that are ALREADY used so we don't subtract them twice.
-      let reservedUsed = 0;
-      if (typeof PrefixReserved !== 'undefined' && PrefixReserved) {
-        for (const p of idx[b].keys()) {
-          if (PrefixReserved.isReservedPrefix(p)) reservedUsed++;
-        }
-      }
-      const available = totalSpace - idx[b].size - (reservedTotal - reservedUsed);
+      // #1959: 2 and 3 bytes also get a first byte no repeater uses, else the
+      // least shared; the rule is prefix-place.js's, as with a place.
+      if (!PP) return; // prefix-place.js is always loaded by index.html
+      const blockedSet = new Set(idx[b].keys());
+      const share = b > 1 ? PP.firstByteShare(netClassified) : null;
+      const available = PP.availableCount(b, blockedSet);
 
       if (available <= 0) {
         const next = b < 3 ? (b + 1) + '-byte' : 'a different size';
         genResultEl.innerHTML = `<p style="color:var(--status-red);margin:0">No collision-free ${b}-byte prefixes available. Try ${next}.</p>`;
         return;
       }
-
-      const isReserved = (p) =>
-        (typeof PrefixReserved !== 'undefined' && PrefixReserved)
-          ? PrefixReserved.isReservedPrefix(p)
-          : false;
-
-      let prefix;
       // A shown prefix that is still free stays (a redraw, #1863).
-      if (genKeep && genKeep.length === hexLen && !idx[b].has(genKeep) && !isReserved(genKeep)) {
-        prefix = genKeep;
-      } else if (b === 1) {
-        // Enumerate all 256 options, skipping used + reserved.
-        const free = [];
-        for (let i = 0; i < totalSpace; i++) {
-          const p = i.toString(16).toUpperCase().padStart(hexLen, '0');
-          if (!idx[b].has(p) && !isReserved(p)) free.push(p);
-        }
-        prefix = free[Math.floor(Math.random() * free.length)];
-      } else {
-        // Random sampling — with 2K used / 65K space, hit rate >96%.
-        let attempts = 0;
-        do {
-          prefix = Math.floor(Math.random() * totalSpace).toString(16).toUpperCase().padStart(hexLen, '0');
-        } while ((idx[b].has(prefix) || isReserved(prefix)) && ++attempts < 500);
-        // Fallback to enumeration if sampling kept hitting used/reserved prefixes.
-        if (idx[b].has(prefix) || isReserved(prefix)) {
-          for (let i = 0; i < totalSpace; i++) {
-            const p = i.toString(16).toUpperCase().padStart(hexLen, '0');
-            if (!idx[b].has(p) && !isReserved(p)) { prefix = p; break; }
-          }
-        }
-      }
+      const g = PP.keepable(genKeep, b, blockedSet, share)
+        ? { prefix: genKeep, shared: share ? (share.get(genKeep.slice(0, 2)) || 0) : 0 }
+        : PP.generate(b, blockedSet, Math.random, share);
+      const prefix = g.prefix;
 
       genResultEl.dataset.prefix = prefix;
       genResultEl.innerHTML = `
@@ -5642,6 +5647,7 @@ ${placeCard}`;
             <span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No existing nodes use this prefix</span>
           </div>
           <div class="text-muted" style="font-size:0.85em;margin-top:6px">${available.toLocaleString()} of ${totalSpace.toLocaleString()} ${b}-byte prefixes are available.</div>
+          ${firstByteHtml(prefix, b, netClassified, null, null, g.shared > 0)}
           <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <button id="ptRegenBtn" style="padding:5px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Try another</button>
             <a href="https://agessaman.github.io/meshcore-web-keygen/?prefix=${prefix}" target="_blank" rel="noopener noreferrer"
@@ -5659,9 +5665,12 @@ ${placeCard}`;
       // A shown prefix that is still free here stays (a place, reach or
       // neighbour-graph change does not re-roll it under the reader).
       const blockedSet = PP.blocked(ctx.classified, b);
-      const keep = genKeep && genKeep.length === b * 2 && !blockedSet.has(genKeep)
-        && !(window.PrefixReserved && PrefixReserved.isReservedPrefix(genKeep)) ? genKeep : null;
-      const g = keep ? { prefix: keep, available: PP.availableCount(b, blockedSet) } : PP.generate(b, blockedSet, Math.random);
+      // #1959: 2 and 3 bytes also get a first byte free of the same repeaters
+      // (else the least shared one).
+      const share = b > 1 ? PP.firstByteShare(ctx.classified) : null;
+      const keep = PP.keepable(genKeep, b, blockedSet, share) ? genKeep : null;
+      const g = keep ? { prefix: keep, available: PP.availableCount(b, blockedSet), shared: share ? (share.get(keep.slice(0, 2)) || 0) : 0 }
+        : PP.generate(b, blockedSet, Math.random, share);
       if (!g.prefix) {
         const next = b < 3 ? (b + 1) + '-byte' : 'a different size';
         // A smaller reach is offered only when it could free a prefix: never
@@ -5685,6 +5694,7 @@ ${placeCard}`;
           </div>
           <div class="text-muted" style="font-size:0.85em;margin-top:6px">${g.available.toLocaleString()} of ${(spaceSizes[b] - (window.PrefixReserved ? PrefixReserved.reservedCount(b) : 0)).toLocaleString()} usable ${b}-byte prefixes are free near here (first bytes 00 and FF are left out).</div>
           ${far}
+          ${firstByteHtml(g.prefix, b, ctx.classified, ctx, null, g.shared > 0)}
           <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <button id="ptRegenBtn" style="padding:5px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Try another</button>
             <a href="https://agessaman.github.io/meshcore-web-keygen/?prefix=${g.prefix}" target="_blank" rel="noopener noreferrer"
