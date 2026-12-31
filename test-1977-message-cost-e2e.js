@@ -51,6 +51,50 @@ process.env.E2E_PORT_BASE = process.env.E2E_PORT_BASE || '19785';
 const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
 const { countGroups, compare } = require('./scripts/airtime-groups-check-1966');
 
+
+// #2060: the picture's price for the widest scope, no scope and the local
+// scope, read from the page (run inside the browser) and checked here.
+const PICTURE_STATE = () => {
+  const g = document.querySelector('.mc-picture');
+  if (!g) return null;
+  const track = el => el.querySelector('.mc-bar').getBoundingClientRect().width;
+  return {
+    titles: [...document.querySelectorAll('.mc-picture-title')].map(e => e.textContent),
+    labelledby: document.querySelector('.mc-picture-rows').getAttribute('aria-labelledby'),
+    titleId: document.querySelector('.mc-picture-title').id,
+    notes: [...document.querySelectorAll('.mc-other-note')].map(e => e.textContent),
+    rows: [...g.querySelectorAll('.mc-picture-row')].map(r => ({
+      scope: r.dataset.scope,
+      label: r.querySelector('.mc-other-label').textContent,
+      text: r.querySelector('.mc-other-secs').textContent,
+      fill: r.querySelector('.mc-bar-fill').getBoundingClientRect().width,
+      track: track(r),
+      right: Math.max(r.querySelector('.mc-other-label').getBoundingClientRect().right, r.querySelector('.mc-other-secs').getBoundingClientRect().right),
+    })),
+    others: [...document.querySelectorAll('.mc-others > li:not(.mc-picture)')].map(r => ({ fill: r.querySelector('.mc-bar-fill').getBoundingClientRect().width, track: track(r) })),
+    sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    width: innerWidth,
+  };
+};
+function checkPicture(p, m, width) {
+  assert(p, 'the picture group is there');
+  assert.deepEqual(p.titles, ['A picture (IM3 or IM4) as channel data'], 'one heading');
+  assert.equal(p.labelledby, p.titleId, 'the rows are named by the heading');
+  assert.equal(p.notes.filter(n => n.includes('Calculated, not measured.')).length, 1, 'said once');
+  assert.deepEqual(p.rows.map(r => r.scope), m.picture.rows.map(r => r.scope), 'widest, no scope, local');
+  assert.deepEqual(p.rows.map(r => r.label), m.picture.rows.map(r => r.label), 'each row says its scope and its repeaters');
+  assert.deepEqual(p.rows.map(r => r.text), m.picture.rows.map(r => r.text));
+  assert(p.rows.every(r => r.right <= p.width), 'rows fit the screen');
+  assert.equal(p.sideways, 0, 'no sideways scroll');
+  // One scale: bars in proportion to the seconds, the widest the longest.
+  const all = p.rows.concat(p.others);
+  const modelFrac = m.others.map(r => r.frac).concat(m.picture.rows.map(r => r.frac));
+  const shown = p.others.concat(p.rows);
+  shown.forEach((b, i) => assert(Math.abs(b.fill / b.track - Math.max(0.02, modelFrac[i])) < 0.03 || b.fill >= 4, 'bar ' + i));
+  assert(p.rows[0].fill >= Math.max.apply(null, all.map(r => r.fill)) - 0.5, 'the widest scope\'s picture is the longest bar');
+  assert(Math.min.apply(null, all.map(r => r.fill)) >= 4, 'the smallest bar can be seen: ' + Math.min.apply(null, all.map(r => r.fill)));
+}
+
 const SEEDS = ['test-fixtures/seed-1966-airtime-groups.sql', 'test-fixtures/seed-1977-airtime-route.sql', 'test-fixtures/seed-1977-message-cost.sql'];
 const SCOPES = ['#land', '#land-east', '#land-town', '#land-north'];
 const SHARE = '/api/analytics/relay-airtime-share';
@@ -187,7 +231,7 @@ let STRAYS, HELD, APART, SHOWN;
               colour: c.querySelector('svg.mc-dots') ? getComputedStyle(c.querySelector('svg.mc-dots circle')).fill : '',
             })),
             tip: document.querySelector('.mc-tip').textContent,
-            others: [...document.querySelectorAll('.mc-other-label')].map(e => e.textContent),
+            others: [...document.querySelectorAll('.mc-others > li:not(.mc-picture) .mc-other-label')].map(e => e.textContent),
             foot: document.querySelector('.mc-foot').textContent,
             warning: v('--warning'), success: v('--success'), accent: v('--accent'),
             secs: { top: secs.top, bottom: secs.bottom }, barTop: visible ? tab.getBoundingClientRect().top : innerHeight,
@@ -212,7 +256,8 @@ let STRAYS, HELD, APART, SHOWN;
         const ratio = m.summary.map(p => p.text != null ? p.text : p.name).join('');
         assert.match(ratio, /^One message to #land costs as much airtime as about (ten|11|eleven) to #land-town\.$/);
         assert(s.tip.includes(ratio) && s.tip.includes('Use the smallest scope that reaches the people you write to.'));
-        assert.deepEqual(s.others, ['Advert that spreads', 'Private message, route not known', 'Fetch data, sent to the whole mesh', 'Fetch data, known route', 'A picture (IM3 or IM4) as channel data, to #land-town']);
+        assert.deepEqual(s.others, ['Advert that spreads', 'Private message, route not known', 'Fetch data, sent to the whole mesh', 'Fetch data, known route']);
+        checkPicture(await page.evaluate(PICTURE_STATE), m, width);
         for (const t of ['One dot is one repeater we saw pass it on; there may be more.', 'Scopes far from our observers look smaller than they are.', 'not silent for that long',
           'Channel messages in #wardriving are left out of the message counts, so a scope used mostly by wardriving can be missing from the list.']) assert(s.foot.includes(t), t);
         // The period runs over the days shown: it starts after the stray
@@ -247,6 +292,17 @@ let STRAYS, HELD, APART, SHOWN;
         }
         if (shots) await page.screenshot({ path: path.join(shots, `1977-cost-${width}-${theme}-full.png`), fullPage: true });
 
+        // Compare with changes only the local row.
+        const before = await page.evaluate(PICTURE_STATE);
+        await page.selectOption('#mc-scope', 'other');
+        await page.waitForFunction(() => /scope=other/.test(location.hash));
+        const after = await page.evaluate(PICTURE_STATE);
+        const mo = await page.evaluate(a => window.MessageCost.model(a, window.MessageCost.parseView({ scope: 'other' })), answer);
+        assert.deepEqual(after.rows.slice(0, 2), before.rows.slice(0, 2), 'the widest scope and no scope stay');
+        assert.equal(after.rows[2].scope, 'Other scopes');
+        assert.equal(after.rows[2].label, mo.picture.rows[2].label);
+        assert.notEqual(after.rows[2].label, before.rows[2].label);
+        if (shots) await page.screenshot({ path: path.join(shots, `2060-picture-${width}-${theme}.png`), fullPage: true });
         // Another scope, in the address and kept on a reload.
         await page.selectOption('#mc-scope', 'other');
         await page.waitForFunction(() => /scope=other/.test(location.hash));
@@ -270,6 +326,26 @@ let STRAYS, HELD, APART, SHOWN;
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
         if (shots) await page.screenshot({ path: path.join(shots, `1977-cost-${width}-${theme}-fetch.png`) });
         assert.equal(shares.filter(x => x.window === '').length, 2, 'one request a load, none per click');
+      }, { width, height, theme });
+    }
+
+    for (const [width, height, theme] of [[1280, 800, 'light'], [375, 560, 'dark']]) {
+      await check(`#2060 ${width}x${height} ${theme}: a picture of 100 s or more is said in minutes, one unit a row`, async (page, { base }) => {
+        await page.route(u => new URL(u).pathname === SHARE, async route => {
+          const r = await route.fetch();
+          const j = await r.json();
+          for (const sc of j.groups.costs.scopes) if (sc.name === '#land') sc.repeaters = { low: 150, median: 166, high: 180 };
+          await route.fulfill({ response: r, json: j });
+        });
+        await page.goto(base + PAGE);
+        await drawn(page);
+        const p = await page.evaluate(PICTURE_STATE);
+        assert.match(p.rows[0].text, /^about \d+\.\d–\d+\.\d min$/, p.rows[0].text);
+        assert.match(p.rows[0].label, /^to #land, 166 repeaters$/);
+        assert.match(p.rows[1].text, /^about \d+–\d+ s$/, 'under 100 s stays in seconds: ' + p.rows[1].text);
+        assert.equal(p.sideways, 0);
+        const nodes = await page.locator('.mc-picture-row').count();
+        assert.equal(nodes, 3);
       }, { width, height, theme });
     }
 

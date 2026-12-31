@@ -10366,7 +10366,9 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mc-other-label { min-width: 0; overflow-wrap: anywhere; }
 .mc-other-secs { flex: none; font-variant-numeric: tabular-nums; text-align: right; }
 .mc-bar { height: 6px; margin-top: 4px; border-radius: 3px; background: var(--border); overflow: hidden; }
-.mc-bar-fill { display: block; height: 100%; background: var(--accent); }
+.mc-bar-fill { display: block; height: 100%; min-width: 4px; background: var(--accent); }
+.mc-picture-title { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.mc-picture-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .mc-other-note { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; }
 .mc-message { color: var(--text-muted); }
 .mc-foot { margin-top: 20px; color: var(--text-muted); font-size: 13px; }
