@@ -17,6 +17,9 @@
  *     the new colour and name are on the page, and the page redraws once.
  *  3. A theme answer that adds only the Home text (no colour, no name):
  *     Home still shows it, the other pages get no refresh.
+ *  4. Home's logo box (home-hero--pending, kept empty while a custom logo is
+ *     expected) is let go when the answer fails, is empty or changes nothing
+ *     drawn.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-2044-one-theme-refresh-e2e.js
  */
@@ -74,7 +77,10 @@ const SAME = [
   } },
 ];
 
-async function newPage(browser, vp, answer) {
+// how: 'abort' (the request fails), 500 (a server error) or undefined (answer
+// with `answer`, or the server's own when that is null). brandLogo stamps
+// <html data-brand-logo> as the server does when its config names a logo.
+async function newPage(browser, vp, answer, how, brandLogo) {
   const ctx = await browser.newContext(vp.opts);
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
@@ -84,8 +90,17 @@ async function newPage(browser, vp, answer) {
   await page.route('**/api/config/theme*', async (route) => {
     await new Promise((r) => setTimeout(r, HOLD_MS));
     answered = true;
-    if (answer) await route.fulfill({ json: answer }); else await route.continue();
+    if (how === 'abort') await route.abort('failed');
+    else if (how === 500) await route.fulfill({ status: 500, body: 'boom' });
+    else if (answer) await route.fulfill({ json: answer }); else await route.continue();
   });
+  if (brandLogo) {
+    // As cmd/server stampBrandLogo does to the served index.html.
+    await page.route((u) => u.origin === new URL(BASE).origin && (u.pathname === '/' || u.pathname === '/index.html'), async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, body: (await res.text()).replace('<html', '<html data-brand-logo') });
+    });
+  }
   await page.addInitScript(() => {
     try { localStorage.setItem('meshcore-user-level', 'experienced'); localStorage.setItem('meshcore-time-window', '525600'); } catch (_) {}
     window.__ev = [];
@@ -156,6 +171,39 @@ async function readyPage(page, pg, vp) {
           assert.strictEqual(got.accent, '#ff00aa');
           assert.ok(/Differs 2044/.test(got.brand), 'title: ' + got.brand);
           assert.ok(got.ev >= 2, 'theme-changed came for the boot theme and for the answer: ' + got.ev);
+          assert.deepStrictEqual(errors, []);
+        } finally { await ctx.close(); }
+      });
+    }
+    // Review F1: Home keeps its logo box empty (home-hero--pending) while the
+    // server's branding is not in and a custom logo is expected. An answer
+    // that fails, is empty or changes nothing drawn sends no theme-changed,
+    // so Home must be told by customizer-init-done that the wait is over.
+    const NO_LOGO = [
+      { name: 'the request fails', how: 'abort' },
+      { name: 'the server answers 500', how: 500 },
+      { name: 'the answer is empty', answer: async () => ({}) },
+      { name: 'the answer restates the accent and site name', answer: SAME[1].answer },
+    ];
+    for (const v of NO_LOGO) {
+      await step(`Home @${vp.label}: logo expected (data-brand-logo), ${v.name}: the logo is shown after the answer`, async () => {
+        const answer = v.answer ? await v.answer(browser, vp) : null;
+        const { ctx, page, errors } = await newPage(browser, vp, answer, v.how, true);
+        try {
+          await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+          await page.waitForSelector('.home-hero');
+          assert.ok(await page.locator('.home-hero.home-hero--pending').count(), 'set-up: the logo box is empty while the answer is held');
+          await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone);
+          await waitThemeSettled(page);
+          const got = await page.evaluate(() => {
+            const hero = document.querySelector('.home-hero');
+            const svg = hero.querySelector('svg.home-hero-logo');
+            const r = svg && svg.getBoundingClientRect();
+            return { pending: hero.classList.contains('home-hero--pending'), vis: svg ? getComputedStyle(svg).visibility : 'no svg', h: r ? r.height : 0 };
+          });
+          assert.strictEqual(got.pending, false, 'home-hero--pending is still set');
+          assert.strictEqual(got.vis, 'visible');
+          assert.ok(got.h > 0, 'the logo has no height');
           assert.deepStrictEqual(errors, []);
         } finally { await ctx.close(); }
       });

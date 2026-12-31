@@ -106,6 +106,39 @@ test('init always says the customizer is ready, announced or not', () => {
   assert.strictEqual(count(boot({}).events, 'customizer-init-done'), 1);
   assert.strictEqual(count(boot({ theme: { accent: '#ff00aa' } }).events, 'customizer-init-done'), 1);
 });
+// F3 (review of PR 2051). These three change what a page reads without moving
+// any inline CSS variable, so only the signature can see them.
+test('a type or role colour a page reads (window.TYPE_COLORS / ROLE_COLORS) is announced', () => {
+  ['TYPE_COLORS', 'ROLE_COLORS'].forEach((name) => {
+    const h = loadCustomizer({ setup: (ctx) => { ctx.window[name] = { A: '#111111' }; } });
+    h.api.init({});
+    h.events.length = 0;
+    h.api.init({});
+    assert.strictEqual(count(h.events, 'theme-changed'), 0, name + ' unchanged: ' + h.events.join(','));
+    h.ctx.window[name].A = '#222222';
+    h.api.init({});
+    assert.strictEqual(count(h.events, 'theme-changed'), 1, name + ' changed');
+  });
+});
+test('a timestamp setting a page reads is announced, each of the four', () => {
+  [['getTimestampMode', 'ago', 'absolute'], ['getTimestampTimezone', 'local', 'utc'],
+   ['getTimestampFormatPreset', 'iso', 'locale'], ['getTimestampCustomFormat', '', 'YYYY']].forEach(([fn, a, b]) => {
+    const h = loadCustomizer({ setup: (ctx) => { ctx.window[fn] = () => a; } });
+    h.api.init({});
+    h.events.length = 0;
+    h.api.init({});
+    assert.strictEqual(count(h.events, 'theme-changed'), 0, fn + ' unchanged: ' + h.events.join(','));
+    h.ctx.window[fn] = () => b;
+    h.api.init({});
+    assert.strictEqual(count(h.events, 'theme-changed'), 1, fn + ' changed');
+  });
+});
+test('the first run announces itself even when nothing at all is drawn or read', () => {
+  const h = loadCustomizer({});
+  h.api.init({});
+  assert.strictEqual(count(h.events, 'theme-changed'), 1);
+  assert.strictEqual(count(h.events, 'customizer-init-done'), 1);
+});
 test('a run the signature cannot read is announced (nothing is swallowed)', () => {
   const h = loadCustomizer({});
   h.api.init({});
