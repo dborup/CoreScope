@@ -2845,6 +2845,38 @@
   // the map to it, and so does a link that names the area (once, #740 owner
   // decision 2026-12-10) unless it has its own view (lat/lon/zoom, a
   // followed packet); in kiosk the link's area is fitted by the kiosk.
+  // #2069: the area chip under the header says which Danish area filters
+  // the page (the controls panel is collapsed most of the time), in the
+  // control's words ("Postnr: 2765 Smørum"); its clear is the control's,
+  // a choice, so it is saved. Shown only once the config knows the code.
+  function renderLiveAreaChip() {
+    const chip = document.getElementById('liveAreaChip');
+    if (!chip) return;
+    const on = !!(window.DagiFilter && DagiFilter.selectedEntry());
+    const label = document.getElementById('liveAreaChipLabel');
+    const text = on ? DagiFilter.triggerLabel() : '';
+    if (label && label.textContent !== text) label.textContent = text;
+    if (chip.hidden === on) chip.hidden = !on;
+  }
+  function initLiveAreaChip(generation) {
+    const btn = document.getElementById('liveAreaChipClear');
+    if (!btn || !window.DagiFilter) return;
+    btn.addEventListener('click', function () {
+      if (!DagiFilter.clear()) return;
+      // The chip is gone: focus goes to the controls, where the area is
+      // picked; in fullscreen (no controls toggle) to the header bar.
+      const toggle = document.getElementById('liveControlsToggle');
+      const header = document.getElementById('liveHeader');
+      if (toggle && toggle.getClientRects().length) { toggle.focus(); return; }
+      if (header) { header.setAttribute('tabindex', '-1'); header.focus({ preventScroll: true }); }
+    });
+    // Once the config has checked the selection; later changes come
+    // through initLiveDagi's change handler.
+    DagiFilter.enabled().then(function () {
+      if (generation === liveGeneration) renderLiveAreaChip();
+    });
+  }
+
   function initLiveDagi(generation) {
     linkSlot = outlineFitted = false;
     if (!window.DagiFilter) return;
@@ -2876,6 +2908,7 @@
       });
     }
     dagiChangeHandler = DagiFilter.onChange(function () {
+      renderLiveAreaChip();
       syncLiveMemberScopes();
       renderLiveScopeNotice();
       revealLiveScopeAfterPick();
@@ -3047,6 +3080,14 @@
             </div>
           </div>
         </div>
+          <!-- #2069: the Danish area in force (a link's or the saved one), with
+               the control's own words and its clear; hung under the header
+               like the member-loading chip, hidden while the controls (with
+               the control itself) are open, and in kiosk with the header. -->
+          <div id="liveAreaChip" class="live-area-chip" role="group" aria-label="Danish area filter" hidden>
+            <span id="liveAreaChipLabel" class="live-area-chip-label"></span>
+            <button type="button" id="liveAreaChipClear" class="live-area-chip-clear" aria-label="Clear the Danish area filter" title="Clear the Danish area filter"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
+          </div>
           <div id="liveMemberLoading" class="live-member-loading" role="status" hidden></div>
         </div><!-- /#liveHeader -->
         <div class="live-overlay live-feed" id="liveFeed" data-map-yield>
@@ -3505,6 +3546,7 @@
       loadNodes();
     });
     initLiveDagi(generation);
+    initLiveAreaChip(generation);
     wireAreaRule();
     // #1903: the node list loads while the controls are bound and their
     // saved state applied, so they work from the first paint. It starts
