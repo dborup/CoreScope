@@ -24,7 +24,20 @@
  *      area in the hash or storage, focus on the controls' toggle;
  *   6. fullscreen: the chip shows, and after its clear focus goes to the
  *      header bar (the controls' toggle is hidden there);
- *   7. kiosk: #/live?kiosk=1&kommune=0751 shows no chip and saves nothing.
+ *   7. kiosk: #/live?kiosk=1&kommune=0751 shows no chip and saves nothing;
+ *   8. phone (PR#2070 review F1): a node tapped in the linked list opens
+ *      #/nodes/<pk>?postnr=2765, and the node page's Back, Escape and
+ *      "Back to Nodes" return to #/nodes?postnr=2765, still unsaved; so
+ *      does a desktop pane link (#/nodes?postnr=2765&node=<pk>);
+ *   9. desktop (review F2): closing the pane (Escape, its ✕) and the
+ *      slide-over (900 px) writes #/nodes?postnr=2765, and a reload keeps
+ *      the area; Details and "Open full detail" carry it to the full page,
+ *      whose Back returns to the linked list;
+ *  10. a node page opened from elsewhere (#/nodes/<pk>) goes back to plain
+ *      #/nodes, as before.
+ * The fixture has no node in 2765 either, so the list's request with
+ * postnr=2765 is answered in the browser with PK (and PK2, whose detail
+ * request fails, for the error card's "Back to Nodes").
  * Screenshots go to $E2E_SHOTS when set. Nothing is written to the server.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-2069-link-area-e2e.js
@@ -141,6 +154,9 @@ async function chipState(page) {
   const PK = (nodes.find((n) => n.role === 'repeater' && n.lat && n.lon) || {}).public_key;
   assert(PK, 'the fixture needs a positioned repeater');
   const detailRe = new RegExp('/api/nodes/' + PK + '(\\?.*)?$');
+  const PK2 = (nodes.find((n) => n.public_key !== PK && n.role === 'repeater') || {}).public_key;
+  assert(PK2, 'the fixture needs a second repeater');
+  const failRe = new RegExp('/api/nodes/' + PK2 + '(\\?.*)?$');
 
   for (const vp of VIEWPORTS) {
     const label = vp.name;
@@ -151,6 +167,17 @@ async function chipState(page) {
       body.node = Object.assign({}, body.node, { place: SMORUM });
       await route.fulfill({ response: res, body: JSON.stringify(body), headers: Object.assign({}, res.headers(), { 'content-type': 'application/json' }) });
     });
+    // The linked list: the real answer without the area, cut to PK and PK2.
+    await ctx.route((url) => url.pathname === '/api/nodes' && url.searchParams.get('postnr') === '2765', async (route) => {
+      const u = new URL(route.request().url());
+      u.searchParams.delete('postnr');
+      const res = await route.fetch({ url: u.toString() });
+      const body = await res.json();
+      body.nodes = (body.nodes || []).filter((n) => n.public_key === PK || n.public_key === PK2);
+      body.total = body.nodes.length;
+      await route.fulfill({ response: res, body: JSON.stringify(body), headers: Object.assign({}, res.headers(), { 'content-type': 'application/json' }) });
+    });
+    await ctx.route((url) => failRe.test(url.pathname + url.search), (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"e2e"}' }));
     const page = await ctx.newPage();
     page.setDefaultTimeout(15000);
     const errors = [];
@@ -272,6 +299,117 @@ async function chipState(page) {
       assert(!(await chipState(k)).shown, 'a chip in kiosk');
       assert(await saved(k) === null, 'kiosk saved ' + await saved(k));
       await k.close();
+    });
+
+    // PR#2070 review F1/F2: the linked list, then a node from it.
+    const LIST = /^#\/nodes\?postnr=2765$/;
+    const rowSel = (pk) => '#nodesBody tr[data-key="' + pk + '"]';
+    const openRow = async (pk) => {
+      await page.waitForSelector(rowSel(pk));
+      await press(page, rowSel(pk), vp.touch);
+    };
+    const backOnList = async (how) => {
+      await waitHash(page, LIST).catch((e) => { throw new Error(how + ': ' + e.message); });
+      await waitSelected(page, 'postnr=2765');
+      await page.waitForSelector('#nodesDagiFilter .dagi-trigger', { state: 'visible' });
+      const t = await page.evaluate(() => document.querySelector('#nodesDagiFilter .dagi-trigger-label').textContent);
+      assert(t === 'Postnr: 2765 Smørum', how + ': trigger ' + t);
+      await page.waitForSelector(rowSel(PK));
+      assert(await saved(page) === null, how + ': saved ' + await saved(page));
+    };
+    const nodePage = new RegExp('^#/nodes/' + PK + '\\?postnr=2765$');
+
+    if (vp.touch) {
+      await step(label + ': a node from the linked list: its Back, Escape and "Back to Nodes" return to the list with 2765, unsaved', async () => {
+        await tapPlace();
+        await openRow(PK);
+        await waitHash(page, new RegExp('^#/nodes/' + PK));
+        await page.waitForSelector('#nodeBackBtn');
+        const opened = await page.evaluate(() => location.hash);
+        await press(page, '#nodeBackBtn', vp.touch);
+        await backOnList('Back');
+        await shot(page, '2069-phone-back-' + vp.name.replace(/ .*/, ''));
+        assert(nodePage.test(opened), 'the node page opened as ' + opened);
+        await openRow(PK);
+        await waitHash(page, nodePage);
+        await page.waitForSelector('#nodeBackBtn');
+        await page.keyboard.press('Escape');
+        await backOnList('Escape');
+        await openRow(PK2);
+        await waitHash(page, new RegExp('^#/nodes/' + PK2 + '\\?postnr=2765$'));
+        await page.waitForSelector('.node-load-error-actions a.btn-primary');
+        await press(page, '.node-load-error-actions a.btn-primary', vp.touch, 20); // the error card's link is 27 px tall (pre-existing)
+        await backOnList('Back to Nodes');
+        // A desktop pane link opened on a phone becomes the node page, area kept.
+        await page.goto(BASE + '/#/nodes?postnr=2765&node=' + PK, { waitUntil: 'domcontentloaded' });
+        await waitHash(page, nodePage);
+        await page.waitForSelector('#nodeBackBtn');
+        await page.waitForTimeout(700); // the boot theme refresh draws the page once more
+        await press(page, '#nodeBackBtn', vp.touch);
+        await backOnList('Back from a pane link');
+      });
+    } else {
+      await step(label + ': closing the pane keeps 2765 in the URL, and a reload keeps it', async () => {
+        await tapPlace();
+        await openRow(PK);
+        await waitHash(page, new RegExp('^#/nodes\\?postnr=2765&node=' + PK + '$'));
+        await page.waitForSelector('#nodesRight .panel-close-btn');
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('#nodesRight.empty');
+        await backOnList('Escape');
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await backOnList('reload after Escape');
+        await openRow(PK);
+        await page.waitForSelector('#nodesRight .panel-close-btn');
+        await press(page, '#nodesRight .panel-close-btn', vp.touch);
+        await page.waitForSelector('#nodesRight.empty');
+        await backOnList('the pane\'s ✕');
+      });
+
+      await step(label + ': Details carries 2765 to the node page, and its Back returns to the linked list', async () => {
+        await tapPlace();
+        await openRow(PK);
+        await page.waitForSelector('#nodesRight .node-detail-btn');
+        await press(page, '#nodesRight .node-detail-btn', vp.touch);
+        await page.waitForSelector('#nodeBackBtn');
+        const opened = await page.evaluate(() => location.hash);
+        await press(page, '#nodeBackBtn', vp.touch);
+        await backOnList('Back from Details');
+        assert(nodePage.test(opened), 'Details opened ' + opened);
+      });
+
+      await step(label + ': at 900 px the slide-over\'s close and its "Open full detail" keep 2765', async () => {
+        await tapPlace();
+        await page.setViewportSize({ width: 900, height: 800 });
+        try {
+          await openRow(PK);
+          await page.waitForSelector('.slide-over-close', { state: 'visible' });
+          await press(page, '.slide-over-close', vp.touch);
+          await page.waitForSelector('.slide-over-close', { state: 'hidden' });
+          await backOnList('slide-over close');
+          await openRow(PK);
+          const full = '.slide-over-content a.btn-primary[href^="#/nodes/"]';
+          await page.waitForSelector(full, { state: 'visible' });
+          await press(page, full, vp.touch);
+          await page.waitForSelector('#nodeBackBtn');
+          const opened = await page.evaluate(() => location.hash);
+          await press(page, '#nodeBackBtn', vp.touch);
+          await backOnList('Back from Open full detail');
+          assert(nodePage.test(opened), '"Open full detail" opened ' + opened);
+        } finally {
+          await page.setViewportSize(vp.opts.viewport);
+        }
+      });
+    }
+
+    await step(label + ': a node page opened from elsewhere goes back to plain #/nodes', async () => {
+      await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#nodeBackBtn');
+      await page.waitForTimeout(700); // the boot theme refresh draws the page once more
+      await press(page, '#nodeBackBtn', vp.touch);
+      await waitHash(page, /^#\/nodes$/);
+      await waitSelected(page, '');
+      assert(await saved(page) === null, 'saved ' + await saved(page));
     });
 
     await step(label + ': no page errors', async () => {

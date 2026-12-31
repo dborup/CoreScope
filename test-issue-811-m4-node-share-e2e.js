@@ -253,7 +253,9 @@ async function main() {
       });
       await step('1440: Details → the node page’s Copy URL hands out the same link', async () => {
         await press(page, '.node-detail-btn', false);
-        await page.waitForFunction(pk => location.hash === '#/nodes/' + pk && document.getElementById('copyUrlBtn'), REPEATER, { timeout: 10000 });
+        // #2069: a node page opened from the list carries the list's params (here
+        // ?search=), so its Back returns to that list; Copy URL still gives the node only.
+        await page.waitForFunction(pk => location.hash.split('?')[0] === '#/nodes/' + pk && document.getElementById('copyUrlBtn'), REPEATER, { timeout: 10000 });
         assert.equal(await copyWith(page, '#copyUrlBtn', false), SHARE);
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '811-m4-node-page-1440.png') });
       });
@@ -266,7 +268,7 @@ async function main() {
         const plain = BASE + '/#/nodes/' + COMPANION;
         assert.equal(await copyWith(page, '#panelCopyUrlBtn', false), plain);
         await press(page, '.node-detail-btn', false);
-        await page.waitForFunction(pk => location.hash === '#/nodes/' + pk && document.getElementById('copyUrlBtn'), COMPANION, { timeout: 10000 });
+        await page.waitForFunction(pk => location.hash.split('?')[0] === '#/nodes/' + pk && document.getElementById('copyUrlBtn'), COMPANION, { timeout: 10000 });
         assert.equal(await copyWith(page, '#copyUrlBtn', false), plain);
       });
 
@@ -342,7 +344,7 @@ async function main() {
       await page.goto(BASE + '/');
       await step('375x560: More → Nodes → search → tap the row → tap Copy URL → /p?node=<pk>', async () => {
         await openFromList(page, REPEATER_NAME, REPEATER, true);
-        await page.waitForFunction(pk => location.hash === '#/nodes/' + pk, REPEATER, { timeout: 10000 });
+        await page.waitForFunction(pk => location.hash.split('?')[0] === '#/nodes/' + pk, REPEATER, { timeout: 10000 });
         const copied = await copyWith(page, '#copyUrlBtn', true);
         assert.equal(copied, SHARE);
         const box = await page.locator('#copyUrlBtn').boundingBox();

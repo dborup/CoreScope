@@ -44,13 +44,15 @@ The page address keeps the role tab, the search and the sort, for example `#/nod
 
 ## The side pane
 
-Click a row to open the side pane. From 1024 px wide it opens on the right of the list; between 641 and 1023 px it slides in over the list. The address gets `node=<public key>` added, for example `#/nodes?tab=repeater&node=<public key>`, so a reload or a shared link opens the same pane. The **×** closes it.
+Click a row to open the side pane. From 1024 px wide it opens on the right of the list; between 641 and 1023 px it slides in over the list. The address gets `node=<public key>` added, for example `#/nodes?tab=repeater&node=<public key>`, so a reload or a shared link opens the same pane. The **×** (or Escape) closes it, and the address goes back to the list's own, for example `#/nodes?tab=repeater`, so a reload shows the same list with the same filters.
 
 The pane shows a short version of the [node page](#the-node-page): the name and badges, the status with its last activity, a map (when the node has a position) and a QR code, the public key with **Copy URL**, an **Overview** of the main facts, **Recent Adverts**, **Heard By** (when an observer heard it), **Neighbors**, **Paths Through This Node** and, when known, its clock skew.
 
 Three buttons at the top go further: **Details** opens the full node page, **Analytics** the node's charts and **Reach** the node's links map.
 
 At 640 px wide or less (a phone) there is no side pane: tapping a row opens the full node page.
+
+A node page opened from the list (a row on a phone, **Details** or **Open full detail →**) keeps the list's tab, search, sort and [Danish area](area-filter.md#danish-areas-dagi) in its address, for example `#/nodes/<public key>?postnr=2765`. Its **←** (or Escape, or **← Back to Nodes**) returns to that list, for example `#/nodes?postnr=2765`. They only say where Back goes; the node page itself is the same. A node page opened another way (the search box, My Mesh, a shared `#/nodes/<public key>`) goes back to the plain list. **Copy URL** and **Copy short URL** give only the node, never the list's filters.
 
 ## The node page
 
