@@ -483,6 +483,10 @@ type PacketStore struct {
 	// records and before it swaps them in, with no lock held. Tests change
 	// the store there (#2033); nil in production.
 	distanceSwapHook func()
+	// distanceSwapRoundHook, if non-nil, runs after each round of the swap
+	// that worked with the lock released, before the next one takes it, with
+	// the round's number (#2033); nil in production.
+	distanceSwapRoundHook func(round int)
 	// distJournal is non-nil while a lazy build computes outside s.mu: what
 	// the incremental maintenance did to the live index meanwhile, applied
 	// to the build's result when it is swapped in (#2033). Written under
@@ -6355,6 +6359,9 @@ func (s *PacketStore) swapDistanceIndex(hops []distHopRecord, paths []distPathRe
 		// does not reallocate under the lock.
 		hops = slices.Grow(hops, 2*needHops+64)
 		paths = slices.Grow(paths, 2*needPaths+16)
+		if s.distanceSwapRoundHook != nil {
+			s.distanceSwapRoundHook(round)
+		}
 	}
 }
 

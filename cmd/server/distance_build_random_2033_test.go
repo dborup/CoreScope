@@ -6,8 +6,7 @@ package main
 // during the compute, at the swap hook, and from a concurrent goroutine
 // while the swap loops), over several builds per seed. After every build the
 // index must equal a full build under the write lock, record for record
-// (multiset). Reaches the swap's last-resort round. From the independent
-// review of #2040. DIST2033_SEEDS=100 runs more seeds than the default.
+// (multiset). From the independent review of #2040. DIST2033_SEEDS=100 runs more seeds than the default.
 
 import (
 	"fmt"
@@ -27,7 +26,6 @@ type rnd2033 struct {
 	r        *rand.Rand
 	mu       sync.Mutex // serialises every op (DB writer, counters)
 	maxID    int
-	maxObs   int
 	hopLen   map[int]int // tx id -> longest path hops written so far
 	raws     map[int]string
 	evictRaw []string // raws of txs that may have been evicted
@@ -205,7 +203,7 @@ func rnd2033Seeds() int {
 
 func TestDistanceBuild2033_RandomChangesDuringBuild(t *testing.T) {
 	for seed := 1; seed <= rnd2033Seeds(); seed++ {
-		for _, mode := range []string{"during", "control", "hammer"} {
+		for _, mode := range []string{"during", "control"} {
 			seed, mode := seed, mode
 			t.Run(fmt.Sprintf("seed=%d/%s", seed, mode), func(t *testing.T) {
 				rnd2033Run(t, int64(seed), mode)
@@ -219,9 +217,6 @@ func rnd2033Run(t *testing.T, seed int64, mode string) {
 	d := hm215Create(t)
 	v := &rnd2033{t: t, d: d, r: r, hopLen: map[int]int{}, raws: map[int]string{}, ops: map[string]int{}}
 	n := 60 + r.Intn(200)
-	if mode == "hammer" {
-		n = 1500 + r.Intn(1500)
-	}
 	// Spread ages over 3..200 hours so evictions bite gradually.
 	for i := 0; i < n; i++ {
 		raw := v.rawFor()
@@ -244,7 +239,6 @@ func rnd2033Run(t *testing.T, seed int64, mode string) {
 	v.s = s
 
 	builds := 3 + r.Intn(3)
-	rounds := map[int]int{}
 	for b := 0; b < builds; b++ {
 		if b > 0 {
 			s.distDataGen.Add(1) // stale: a rebuild over a full live index
@@ -252,21 +246,7 @@ func rnd2033Run(t *testing.T, seed int64, mode string) {
 		var computed atomic.Int64
 		var stop atomic.Bool
 		var wg sync.WaitGroup
-		if mode == "hammer" {
-			// one goroutine mutates without pause from the copy until the build is done
-			s.distanceTxHook = func() {
-				if computed.Add(1) == 1 {
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						for !stop.Load() {
-							v.op()
-						}
-					}()
-				}
-			}
-			s.distanceSwapHook = nil
-		} else if mode == "during" {
+		if mode == "during" {
 			// ops during the compute, at random transmissions (index 0 = right after the copy)
 			at := map[int64]int{}
 			for i := 0; i < 1+r.Intn(4); i++ {
@@ -317,7 +297,6 @@ func rnd2033Run(t *testing.T, seed int64, mode string) {
 			t.Fatalf("build %d: journal left on after the build", b)
 		}
 		d2033AssertMatchesFreshBuild(t, s)
-		_ = rounds
 	}
 	t.Logf("seed %d %s: %d builds, ops %v", seed, mode, builds, v.ops)
 }

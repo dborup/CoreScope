@@ -270,6 +270,34 @@ func TestDistanceBuild2033_ChangesDuringBuildAreKept(t *testing.T) {
 	}
 }
 
+// A packet changes path before every round of the swap, so the bounded loop
+// runs out of rounds and drops the last change's stale records under the
+// lock: each packet has the records of its new path only.
+func TestDistanceBuild2033_LastRoundDropsWhatChanged(t *testing.T) {
+	s, d := d2033Store(t, 40)
+	longer := func(id int) {
+		since := d.obs
+		d.observation(t, id, 3, d2033Path(id, 5), "", time.Now().UTC().Add(-20*time.Minute).Format(time.RFC3339))
+		s.IngestNewObservations(since, 100)
+	}
+	ran := d2033OnceAtSwap(s, func() { longer(10) })
+	var rounds []int
+	s.distanceSwapRoundHook = func(round int) {
+		rounds = append(rounds, round)
+		longer(10 + round)
+	}
+	d2033Build(t, s)
+	if !ran.Load() || len(rounds) != distSwapMaxRounds-1 {
+		t.Fatalf("rounds with the lock released: %v, want 1 to %d", rounds, distSwapMaxRounds-1)
+	}
+	for id := 10; id < 10+distSwapMaxRounds; id++ {
+		if h, p := d2033TxRecords(s, id); h != 5 || p != 1 {
+			t.Errorf("tx %d has %d hop and %d path records, want 5 and 1", id, h, p)
+		}
+	}
+	d2033AssertMatchesFreshBuild(t, s)
+}
+
 // A content-hash migration that rehashes and merges while the build
 // computes: the merged-away duplicate has no records, and every record
 // carries the transmission's new hash.
