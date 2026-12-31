@@ -117,6 +117,21 @@ test('the prefix comes from the node\'s own key, also with a leading zero or let
   assert.equal(v.href, '#/analytics?tab=requests&rtable=receivers&rprefix=ab');
 });
 
+test('a lower-case key still says its prefix in capitals, in every sentence and in the link (PR 2065 F1)', () => {
+  const low = key('ab', '1');
+  assert.equal(low, low.toLowerCase());
+  const alone = NR.formatSection(low, answer({ sharedPrefix: [] }));
+  assert.equal(alone.text, WHY + ', here AB. No other known node starts with AB, but a node that is not known here can.');
+  assert.equal(alone.linkLead, 'See the requests to prefix AB: ');
+  assert.equal(alone.href, '#/analytics?tab=requests&rtable=receivers&rprefix=ab');
+  const unknown = NR.formatSection(low, null);
+  assert.equal(unknown.text, WHY + ', here AB, and other nodes can start with AB too.');
+  const several = NR.formatSection(low, answer({ sharedPrefix: [{ pubkey: key('ab', '2'), name: 'B' }, { pubkey: key('ab', '3'), name: 'C' }] }));
+  assert.equal(several.text, WHY + ', and 3 known nodes start with AB.');
+  assert.equal(several.othersHeading, 'Other known nodes that start with AB');
+  for (const v of [alone, unknown, several]) assert.doesNotMatch(words(v), /\bab\b/, 'a lower-case prefix in the words: ' + words(v));
+});
+
 test('no count, rate, airtime, comparison, sender or route guess, whatever the answer holds', () => {
   for (const over of [{}, { ambiguous: false, sharedPrefix: [] }, { requests: 0, requestsPerDay: 0, receiver: null },
     { coverageHours: 3, incomplete: true }, { requests: 7, requestsPerDay: 1, sharedPrefix: peers(2) }]) {
@@ -149,4 +164,55 @@ test('the code that only served the counts is gone', () => {
   }
 });
 
-console.log(`\n${passed} passed`);
+// The fold of the other known nodes, built into a minimal DOM (PR 2065 F3):
+// a name with a right-to-left override stays inside <bdi>, so it cannot turn
+// the words around it, and it is text, never markup.
+async function foldTest() {
+  const tree = tag => {
+    const e = {
+      tagName: tag.toUpperCase(), children: [], className: '', id: '', href: '', hidden: false, dataset: {}, attrs: {},
+      append(...xs) { for (const x of xs) e.children.push(typeof x === 'string' ? { text: x } : x); },
+      replaceChildren(...xs) { e.children = []; e.append(...xs); },
+      setAttribute(k, v) { e.attrs[k] = String(v); },
+      contains() { return false; },
+      closest() { return null; },
+      set textContent(t) { e.children = [{ text: String(t) }]; },
+      get textContent() { return e.children.map(c => 'text' in c ? c.text : c.textContent).join(''); },
+    };
+    return e;
+  };
+  const doc = { createElement: tree, activeElement: null };
+  const dom = { Intl, console, document: doc, window: {} };
+  vm.createContext(dom);
+  vm.runInContext(SRC, dom, { filename: 'node-requests.js' });
+  const RLO = '\u202E';
+  const evil = RLO + 'Hill Top';
+  const section = dom.window.NodeRequests.create({ public_key: self, role: 'repeater' },
+    () => Promise.resolve(answer({ sharedPrefix: [peer('1', evil), peer('2', 'Plain Peer')] })));
+  await new Promise(resolve => setImmediate(resolve));
+  const all = (e, pred, out = []) => { if (pred(e)) out.push(e); (e.children || []).forEach(c => all(c, pred, out)); return out; };
+  const fold = all(section, e => e.tagName === 'DETAILS')[0];
+  assert(fold, 'the fold is drawn');
+  const items = all(fold, e => e.tagName === 'LI');
+  assert.equal(items.length, 2);
+  for (const li of items) {
+    const a = li.children[0];
+    assert.equal(a.tagName, 'A');
+    assert.equal(a.children.length, 1, 'the link holds the name and nothing else');
+    assert.equal(a.children[0].tagName, 'BDI');
+  }
+  assert.equal(items[0].children[0].children[0].textContent, evil);
+  // The override is nowhere outside a <bdi>.
+  const outside = (e, inBdi = false, hits = []) => {
+    if ('text' in e) { if (!inBdi && e.text.includes(RLO)) hits.push(e.text); return hits; }
+    (e.children || []).forEach(c => outside(c, inBdi || e.tagName === 'BDI', hits));
+    return hits;
+  };
+  assert.deepEqual(outside(section), []);
+  assert(section.textContent.includes(RLO), 'the name is shown');
+}
+
+foldTest().then(() => {
+  passed++; console.log('  ok a name with a right-to-left override stays inside <bdi> in the fold');
+  console.log(`\n${passed} passed`);
+}, e => { console.error(e); process.exit(1); });
