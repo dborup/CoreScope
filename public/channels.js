@@ -1906,7 +1906,7 @@
     if (window.MessageAirtime) {
       airtimeExplainer = new window.MessageAirtime.Explainer(msgEl, function (hash) {
         return messages.find(function (m) { return m.packetHash === hash; }) || null;
-      });
+      }, { following: function () { return autoScroll; }, toBottom: scrollToBottom });
     }
     msgEl.addEventListener('click', function (e) {
       const el = e.target.closest('[data-view-path]');
@@ -2026,7 +2026,11 @@
         var area = m.data?.area || m.data?.packet?.area || null;
         // #2067: the store's repeater count after this reception, and the
         // shortest relayed frame (message-airtime.js).
-        var airLive = window.MessageAirtime ? window.MessageAirtime.liveFields(m.data) : null;
+        // A message this browser decrypted with the reader's own key (a channel
+        // added with a key) shows none: the server broadcasts the fields for any
+        // channel message, but it cannot read these, and a reload shows none
+        // (PR 2068 F4).
+        var airLive = window.MessageAirtime && !payload.decryptedLocally ? window.MessageAirtime.liveFields(m.data) : null;
 
         // #2057: a picture's frame length and reception times, for the lines
         // under it (only while pictures are on and the text is a picture).
@@ -3364,11 +3368,14 @@
       const el = byHash.get(msg.packetHash);
       if (!el) return;
       const picture = CP ? CP.detect(msg.text) : null;
-      const metaEl = el.querySelector(':scope > .ch-msg-meta');
-      if (metaEl) metaEl.innerHTML = metaLineHtml(msg, picture);
-      const block = picture ? el.querySelector('.ch-pic[data-ch-pic]') : null;
-      if (block) CP.updateFacts(block, pictureFacts(msg));
-      if (airtimeExplainer) airtimeExplainer.refresh(msg.packetHash);
+      const patch = function () {
+        const metaEl = el.querySelector(':scope > .ch-msg-meta');
+        if (metaEl) metaEl.innerHTML = metaLineHtml(msg, picture);
+        const block = picture ? el.querySelector('.ch-pic[data-ch-pic]') : null;
+        if (block) CP.updateFacts(block, pictureFacts(msg));
+      };
+      // The airtime buttons are redrawn with their line: the focus goes back to the one that had it.
+      if (airtimeExplainer) { airtimeExplainer.keepFocus(el, patch); airtimeExplainer.refresh(msg.packetHash); } else patch();
     });
   }
 

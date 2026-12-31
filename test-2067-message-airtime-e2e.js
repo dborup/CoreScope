@@ -64,6 +64,18 @@ async function open(browser, v, opts) {
   const ctx = await browser.newContext(v.touch ? { viewport: { width: v.width, height: v.height }, hasTouch: true, isMobile: true } : { viewport: { width: v.width, height: v.height } });
   await ctx.addInitScript((t) => { try { localStorage.setItem('meshcore-theme', t); } catch (e) { /* storage off */ } }, v.theme);
   const sockets = [];
+  // opts.newest: the channel's real response with a copy of one of the seeded
+  // messages (its figure and all) as the NEWEST message, so the cold start
+  // ends on a message with a figure whatever else the fixture holds.
+  if (opts.newest) {
+    await ctx.route('**/api/channels/*/messages*', async (route) => {
+      const res = await route.fetch();
+      const j = await res.json();
+      const src = j.messages.find((m) => m.packetHash === opts.newest.from);
+      if (src) j.messages.push(Object.assign({}, src, { packetHash: opts.newest.hash, packetId: 2068900 + j.messages.length, timestamp: new Date().toISOString() }));
+      await route.fulfill({ response: res, json: j });
+    });
+  }
   if (opts.ws) await ctx.routeWebSocket(/.*/, (ws) => { sockets.push(ws); });
   const sendLive = (msgs) => { for (const m of msgs) sockets[sockets.length - 1].send(JSON.stringify(m)); };
   const page = await ctx.newPage();
@@ -128,6 +140,19 @@ function wsPacket(hash, body, obs, relays, frame) {
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
   });
   console.log(`\n=== #2067 message airtime — E2E against ${BASE} ===`);
+
+  // PR 2068 F6: without the seed every step would wait 20 s for a message
+  // that is not there. Say so at once.
+  const seeded = await fetch(BASE + '/api/channels/' + encodeURIComponent(CH) + '/messages?limit=500')
+    .then((r) => r.json()).then((j) => [PIC, TXT, ZERO].every((h) => (j.messages || []).some((m) => m.packetHash === h)))
+    .catch(() => false);
+  if (!seeded) {
+    console.error(`\nSEED MISSING: ${BASE} has no ${CH} message ${PIC}, ${TXT} or ${ZERO}.\n` +
+      'This suite needs a fixture prepared with test-fixtures/seed-2067-message-airtime.sql:\n' +
+      '  bash scripts/prepare-e2e-fixture.sh <fixture.db>   (CI does this), then start the server on it.');
+    await browser.close();
+    process.exit(1);
+  }
 
   for (const v of VIEWS) {
     const tag = `${v.width}x${v.height} ${v.theme}`;
@@ -218,6 +243,82 @@ function wsPacket(hash, body, obs, relays, frame) {
         assert(r.linkHit, 'View packet stays on top: ' + JSON.stringify(r));
         assert(Math.abs(r.metaHeight - r.plain) <= 1, 'the button does not push the meta line apart: ' + JSON.stringify(r));
         assert(!r.overlap, 'the airtime words and View packet do not overlap: ' + JSON.stringify(r));
+        assert(errors.length === 0, errors.join('; '));
+      } finally { await ctx.close(); }
+    });
+  }
+
+  // PR 2068 F2: on a phone a tap shows the WHOLE explanation, also under the
+  // newest message and with the bottom nav; the list scrolls only as far as
+  // needed, and keeps following the newest message.
+  const NEWEST = { text: { from: TXT, hash: '2068e2e000000001', btn: ' .ch-msg-meta .ch-airtime-btn' },
+    picture: { from: PIC, hash: '2068e2e000000002', btn: ' .ch-pic-airtime .ch-airtime-btn' } };
+  const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 200)))));
+  // The explanation against what a reader sees of the list: not below the list, not behind the bottom nav.
+  const panelView = (page) => page.evaluate(() => {
+    const list = document.getElementById('chMessages').getBoundingClientRect();
+    const nav = document.querySelector('.bottom-nav');
+    const navTop = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect().top : Infinity;
+    const p = document.getElementById('chAirtimeExplain');
+    const r = p && p.getBoundingClientRect();
+    const l = document.getElementById('chMessages');
+    return {
+      panel: r && { top: r.top, bottom: r.bottom, height: r.height },
+      viewTop: list.top, viewBottom: Math.min(list.bottom, navTop, window.innerHeight),
+      fromEnd: l.scrollHeight - l.scrollTop - l.clientHeight, scrollTop: l.scrollTop,
+      newBtnHidden: document.getElementById('chScrollBtn').classList.contains('hidden'),
+    };
+  });
+  const wholeInView = (m) => m.panel && m.panel.top >= m.viewTop - 1 && m.panel.bottom <= m.viewBottom + 1;
+
+  for (const v of [VIEWS[1], VIEWS[2]]) {
+    for (const kind of ['text', 'picture']) {
+      const n = NEWEST[kind];
+      await step(`${v.width}x${v.height}: a tap on the ${kind === 'text' ? '"airtime at least"' : 'picture\'s "What does it cost?"'} of the newest message shows the whole explanation, and the list keeps following`, async () => {
+        const { ctx, page, errors, sendLive } = await open(browser, v, { newest: n, ws: true });
+        try {
+          await page.waitForSelector(msgSel(n.hash) + n.btn, { timeout: 10000 });
+          await settle(page);
+          const before = await panelView(page);
+          assert(before.fromEnd < 60 && before.newBtnHidden, 'a cold start ends at the newest message: ' + JSON.stringify(before));
+          await page.locator(msgSel(n.hash) + n.btn).tap(); // a real tap, no scrolling first
+          await page.waitForSelector(msgSel(n.hash) + ' #chAirtimeExplain', { timeout: 5000 });
+          await settle(page);
+          const after = await panelView(page);
+          assert(wholeInView(after), 'the whole explanation is in view: ' + JSON.stringify(after));
+          assert(after.fromEnd < 60 && after.newBtnHidden, 'still at the newest message, no "New messages" button: ' + JSON.stringify(after));
+          // Still following: a new live message is shown at the end.
+          sendLive([wsPacket('2068e2e0000000f1', 'Volna: after the tap', 'obsLiveF', 2, 93)]);
+          await page.waitForSelector(msgSel('2068e2e0000000f1'), { timeout: 5000 });
+          await settle(page);
+          const live = await page.evaluate(() => {
+            const l = document.getElementById('chMessages').getBoundingClientRect();
+            const m = document.querySelector('.ch-msg-content[data-msg-hash="2068e2e0000000f1"]').getBoundingClientRect();
+            return { top: m.top, bottom: m.bottom, listTop: l.top, listBottom: l.bottom, hidden: document.getElementById('chScrollBtn').classList.contains('hidden') };
+          });
+          assert(live.bottom <= live.listBottom + 1 && live.top >= live.listTop - 1 && live.hidden, 'the list follows the new message: ' + JSON.stringify(live));
+          assert(errors.length === 0, errors.join('; '));
+        } finally { await ctx.close(); }
+      });
+    }
+
+    await step(`${v.width}x${v.height}: a panel that is already in view does not scroll the list`, async () => {
+      const { ctx, page, errors } = await open(browser, v);
+      try {
+        const room = await page.evaluate((h) => {
+          const l = document.getElementById('chMessages');
+          const m = document.querySelector(`.ch-msg-content[data-msg-hash="${h}"]`);
+          l.scrollTop += m.getBoundingClientRect().top - l.getBoundingClientRect().top - 8; // the message at the top
+          return { msg: m.getBoundingClientRect().height, view: l.clientHeight, top: l.scrollTop };
+        }, TXT);
+        await settle(page);
+        assert(room.view - room.msg - 8 > 200, 'the panel has room below the message: ' + JSON.stringify(room));
+        const t0 = (await panelView(page)).scrollTop;
+        await page.locator(msgSel(TXT) + ' .ch-msg-meta .ch-airtime-btn').tap();
+        await page.waitForSelector(msgSel(TXT) + ' #chAirtimeExplain', { timeout: 5000 });
+        await settle(page);
+        const after = await panelView(page);
+        assert(wholeInView(after) && Math.abs(after.scrollTop - t0) <= 1, 'in view, so the list stays: ' + t0 + ' → ' + JSON.stringify(after));
         assert(errors.length === 0, errors.join('; '));
       } finally { await ctx.close(); }
     });
@@ -321,6 +422,54 @@ function wsPacket(hash, body, obs, relays, frame) {
       } finally { await ctx.close(); }
     });
   }
+
+  // PR 2068 F8: a live copy redraws the meta line and the picture line; the
+  // button that had the keyboard focus keeps it.
+  for (const which of ['meta line', 'picture line']) {
+    await step(`1280x800: a live copy redraws the ${which}; the focus stays on its button`, async () => {
+      const { ctx, page, errors, sendLive } = await open(browser, VIEWS[0], { ws: true });
+      try {
+        const H = which === 'meta line' ? TXT : PIC;
+        const sel = msgSel(H) + (which === 'meta line' ? ' .ch-msg-meta .ch-airtime-btn' : ' .ch-pic-airtime .ch-airtime-btn');
+        const body = which === 'meta line' ? 'Volna: anyone on the hill tonight? testing from the car' : 'PerMeshian😺: im4:HcI@wX=*z3iw62;#AeAPBAY41dsL8LlBFs]diZJAC"~7AeVAA';
+        const frame = which === 'meta line' ? 93 : 145;
+        await page.focus(sel);
+        await page.keyboard.press('Enter'); // the explanation is open as well
+        await page.waitForSelector(msgSel(H) + ' #chAirtimeExplain', { timeout: 5000 });
+        await page.evaluate((s) => { document.querySelector(s).__old = 1; }, sel);
+        sendLive([wsPacket(H, body, 'obsLiveF8', 40, frame)]);
+        await page.waitForFunction((s) => { const b = document.querySelector(s); return b && !b.__old; }, sel, { timeout: 5000 });
+        const r = await page.evaluate((s) => ({ focused: document.activeElement === document.querySelector(s), tag: document.activeElement.tagName, expanded: document.querySelector(s).getAttribute('aria-expanded') }), sel);
+        assert(r.focused && r.expanded === 'true', 'the focus stays on the button: ' + JSON.stringify(r));
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('chAirtimeExplain'), null, { timeout: 5000 });
+        assert(errors.length === 0, errors.join('; '));
+      } finally { await ctx.close(); }
+    });
+  }
+
+  // PR 2068 F4: a message this browser decrypted with the reader's own key
+  // shows no figure when it arrives (the server broadcasts the fields for any
+  // channel message), nor does a later copy bring one; a server-read message
+  // with the same fields does show it.
+  await step('1280x800: a live message decrypted with the reader\'s own key shows no figure', async () => {
+    const { ctx, page, errors, sendLive } = await open(browser, VIEWS[0], { ws: true });
+    try {
+      const OWN = '2068e2e0000000a1', SRV = '2068e2e0000000a2';
+      const own = wsPacket(OWN, 'Volna: read with my own key', 'obsLiveG', 5, 93);
+      own.data.decoded.payload.decryptedLocally = true; // what decryptLivePSKBatch stamps
+      sendLive([own, wsPacket(SRV, 'Volna: read by the server', 'obsLiveG', 5, 93)]);
+      await page.waitForSelector(msgSel(SRV) + ' .ch-airtime-btn', { timeout: 5000 });
+      const copy = wsPacket(OWN, 'Volna: read with my own key', 'obsLiveH', 9, 93);
+      copy.data.decoded.payload.decryptedLocally = true;
+      sendLive([copy]);
+      await page.waitForFunction((h) => /2× heard/.test(document.querySelector(`.ch-msg-content[data-msg-hash="${h}"] .ch-msg-meta`).textContent), OWN, { timeout: 5000 });
+      const r = await page.evaluate((h) => ({ btn: !!document.querySelector(`.ch-msg-content[data-msg-hash="${h}"] .ch-airtime-btn`),
+        meta: document.querySelector(`.ch-msg-content[data-msg-hash="${h}"] .ch-msg-meta`).textContent.replace(/\s+/g, ' ') }), OWN);
+      assert(!r.btn && !/airtime/.test(r.meta), 'no figure on an own-key message: ' + JSON.stringify(r));
+      assert(errors.length === 0, errors.join('; '));
+    } finally { await ctx.close(); }
+  });
 
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);

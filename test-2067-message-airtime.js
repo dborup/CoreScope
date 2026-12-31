@@ -300,6 +300,30 @@ test('REST merge: a fresher live count is kept when an older response comes back
   assert.strictEqual(merge([{ packetHash: 'aa01', relayHashCount: 100 }], rest)[0].relayHashCount, 128, 'a higher response count wins');
 });
 
+test('revealDelta: how far the list scrolls to show the whole explanation (PR 2068 F2)', () => {
+  const MA = airtimeContext();
+  const view = { top: 100, bottom: 400 };
+  assert.strictEqual(MA.revealDelta(view, { top: 150, bottom: 295 }), 0, 'in view: no scroll');
+  assert.strictEqual(MA.revealDelta(view, { top: 100, bottom: 400 }), 0, 'exactly the view: no scroll');
+  assert.strictEqual(MA.revealDelta(view, { top: 392, bottom: 537 }), 137, 'below: only as far as its bottom edge needs');
+  assert.strictEqual(MA.revealDelta(view, { top: 60, bottom: 205 }), -40, 'above: only as far as its top edge needs');
+  assert.strictEqual(MA.revealDelta(view, { top: 250, bottom: 650 }), 150, 'taller than the view: its top is shown');
+});
+
+test('a message the reader decrypted with their own key shows no figure, live (PR 2068 F4)', async () => {
+  const p = await livePage(loaded());
+  const own = wsPacket('bb01', 'Zed: own key', 'O1', 3, 93);
+  own.data.decoded.payload.decryptedLocally = true;
+  await p.hear([own, wsPacket('bb02', 'Yan: server read', 'O1', 3, 93)]);
+  assert.ok(metaOf(p.html(), 'Zed').indexOf('airtime') < 0, 'no figure on the own-key message');
+  assert.ok(metaOf(p.html(), 'Yan').indexOf('airtime at least') >= 0, 'the server-read one has it');
+  const copy = wsPacket('bb01', 'Zed: own key', 'O2', 9, 93);
+  copy.data.decoded.payload.decryptedLocally = true;
+  await p.hear([copy]);
+  const zed = p.state().find((m) => m.packetHash === 'bb01');
+  assert.strictEqual(zed.relayHashCount, undefined, 'a later copy brings none either');
+});
+
 (async () => {
   for (const [name, fn] of queue) {
     try { await fn(); passed++; console.log('  ✓ ' + name); }

@@ -135,17 +135,47 @@
     return true;
   }
 
+  // ---- showing the explanation ------------------------------------------
+
+  /**
+   * How far a scroller must scroll (px, down positive) so that a panel is
+   * whole in view: 0 when it already is. view and panel are { top, bottom }
+   * in the same coordinates. A panel taller than the view shows its top.
+   */
+  function revealDelta(view, panel) {
+    if (panel.top >= view.top && panel.bottom <= view.bottom) return 0;
+    if (panel.top < view.top || panel.bottom - panel.top > view.bottom - view.top) return panel.top - view.top;
+    return panel.bottom - view.bottom;
+  }
+
+  /** The bottom of what a reader sees of a list: not below the window, not behind a bottom nav. */
+  function visibleBottom(list) {
+    var bottom = Math.min(list.getBoundingClientRect().bottom, window.innerHeight || Infinity);
+    var nav = document.querySelector('.bottom-nav');
+    if (nav && getComputedStyle(nav).display !== 'none') {
+      var top = nav.getBoundingClientRect().top;
+      if (top > list.getBoundingClientRect().top) bottom = Math.min(bottom, top);
+    }
+    return bottom;
+  }
+
   // ---- the explanation ---------------------------------------------------
 
   /**
    * Wires the explanation into a message list. container holds messages as
-   * elements with data-msg-hash; lookup(hash) returns the message. One panel,
-   * under one message at a time; its state survives a redraw (restore) and a
-   * grown figure (refresh).
+   * elements with data-msg-hash and is the list that scrolls; lookup(hash)
+   * returns the message. One panel, under one message at a time; its state
+   * survives a redraw (restore) and a grown figure (refresh). A tap shows the
+   * whole panel: the list scrolls only as far as needed, and not at all when
+   * the panel is in view. opts.following() says whether the reader follows
+   * the newest message, opts.toBottom() scrolls the list to its end the way
+   * the page does (it keeps "following" on and the "New messages" button
+   * hidden).
    */
-  function Explainer(container, lookup) {
+  function Explainer(container, lookup, opts) {
     this.container = container;
     this.lookup = lookup;
+    this.opts = opts || {};
     this.openHash = null;
     this.trigger = 0; // which of the message's buttons opened it
     var self = this;
@@ -185,8 +215,26 @@
     var btns = this.buttons(holder);
     this.trigger = Math.max(0, Array.prototype.indexOf.call(btns, btn));
     this.openHash = hash;
-    this.place(holder, fig);
+    var following = !!(this.opts.following && this.opts.following());
+    var panel = this.place(holder, fig);
+    this.reveal(panel, following);
     document.addEventListener('keydown', this.onKey);
+  };
+
+  /** Scrolls the list just enough to show the whole panel (a tap, not a live patch). */
+  Explainer.prototype.reveal = function (panel, following) {
+    var list = this.container;
+    var view = { top: list.getBoundingClientRect().top, bottom: visibleBottom(list) };
+    var r = panel.getBoundingClientRect();
+    var delta = revealDelta(view, { top: r.top, bottom: r.bottom });
+    if (delta === 0) return;
+    // A reader who follows the newest message stays at its end when the panel
+    // still fits in view there: opening it must not switch that off.
+    if (following && this.opts.toBottom && r.top - (list.scrollHeight - list.scrollTop - list.clientHeight) >= view.top) {
+      this.opts.toBottom();
+      return;
+    }
+    list.scrollTop += delta;
   };
 
   Explainer.prototype.place = function (holder, fig) {
@@ -199,6 +247,7 @@
     content.appendChild(panel);
     var btns = this.buttons(holder);
     for (var i = 0; i < btns.length; i++) btns[i].setAttribute('aria-expanded', i === this.trigger ? 'true' : 'false');
+    return panel;
   };
 
   Explainer.prototype.close = function (focus) {
@@ -213,6 +262,21 @@
     this.openHash = null;
     document.removeEventListener('keydown', this.onKey);
     if (focus && btn) btn.focus();
+  };
+
+  /**
+   * Runs patch(), which may replace a message's meta line or picture line,
+   * and gives the focus back to the same airtime button (the n-th of its
+   * message) if it had it: a live copy must not drop a keyboard reader to
+   * the page (PR 2068 F8).
+   */
+  Explainer.prototype.keepFocus = function (holder, patch) {
+    var btns = this.buttons(holder);
+    var at = Array.prototype.indexOf.call(btns, document.activeElement);
+    patch();
+    if (at < 0) return;
+    var now = this.buttons(holder)[at];
+    if (now && now !== document.activeElement) now.focus({ preventScroll: true });
   };
 
   /** After the list was drawn again: the open explanation stays open. */
@@ -241,6 +305,7 @@
     COST_HREF: COST_HREF,
     PANEL_ID: PANEL_ID,
     figure: figure,
+    revealDelta: revealDelta,
     secondsAtLeast: secondsAtLeast,
     metaText: metaText,
     pictureText: pictureText,
