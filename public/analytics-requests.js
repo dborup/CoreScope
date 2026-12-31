@@ -17,6 +17,10 @@
  * compared with ===. A value that does not apply, such as a column a phone
  * hides, falls back to the default and is taken out of the URL.
  *
+ * Probable node (#2064, Asked the most only, never on a node page): the
+ * server's guess from the last repeater of direct routes, worded here as
+ * "probably X · n of m requests (p%)", "—" below the server's floor.
+ *
  * The DOM is built with createElement + textContent; no server value goes
  * into markup.
  */
@@ -49,6 +53,8 @@
         { key: 'top', label: 'Top sender' },
         { key: 'airtime', label: 'Airtime a day', sort: 'desc', num: true, wide: true },
         { key: 'nodes', label: 'Nodes with this prefix' },
+        // #2064: a guess from the routes, apart from the counted columns.
+        { key: 'probable', label: 'Probable node' },
       ],
     },
   };
@@ -153,6 +159,20 @@
     return { nodes: nodes, more: count - nodes.length, shared: v.ambiguous === true };
   }
 
+  // #2064: the row's probable receiver, a node or a group of two or three,
+  // and the share of the row's requests whose route points there. The
+  // server applies the rule and its floor; this only words it.
+  function probableEntry(p, total) {
+    if (!p) return null;
+    var nodes = list(p.nodes).map(nodeLink).filter(Boolean);
+    var n = num(p.requests);
+    // A group with an unusable entry is not shown in part.
+    if (!nodes.length || nodes.length !== list(p.nodes).length || !n || !total) return null;
+    var count = n.toLocaleString('en-US') + ' of ' + total.toLocaleString('en-US') +
+      (nodes.length === 1 ? ' requests' : '') + ' (' + Math.round(100 * n / total) + '%)';
+    return { nodes: nodes, count: count, incomplete: p.incomplete === true };
+  }
+
   // receivers counts receiver prefixes, not proven nodes (N2).
   function nameScope(all, part, requests, total) {
     if (part >= all) return 'for all ' + plural(all, 'receiver prefix', 'receiver prefixes') + ' it asks';
@@ -208,6 +228,7 @@
       nodes: n.nodes,
       more: n.more,
       shared: n.shared,
+      probable: canName ? probableEntry(r.probableReceiver, num(r.requests)) : null,
     };
   }
 
@@ -321,7 +342,8 @@
         row.most.forEach(function (p) {
           var li = h('li');
           li.appendChild(h('strong', 'req-an-code', p.code));
-          li.appendChild(document.createTextNode(' · ' + p.count + ' '));
+          // #2064: the count is the prefix's, not its node's.
+          li.appendChild(document.createTextNode(' · ' + p.count + (p.nodes.length || p.more > 0 ? ', prefix of ' : ' ')));
           nodeList(li, p.nodes, p.more, p.shared);
           if (p.name) {
             var span = h('span', 'req-an-pair');
@@ -365,6 +387,17 @@
         }
         break;
       case 'nodes': nodeList(td, row.nodes, row.more, row.shared); break;
+      case 'probable':
+        if (!row.probable) { td.appendChild(h('span', 'req-an-muted', '—')); break; }
+        // The lead word muted: a guess, apart from the counted columns.
+        td.appendChild(h('span', 'req-an-muted req-an-guess', 'probably '));
+        row.probable.nodes.forEach(function (n, i, all) {
+          if (i) td.appendChild(document.createTextNode(i === all.length - 1 ? ' or ' : ', '));
+          td.appendChild(link(n));
+        });
+        td.appendChild(document.createTextNode(' · ' + row.probable.count));
+        if (row.probable.incomplete) td.appendChild(h('span', 'req-an-sub', 'Some routes could not be kept, so this may be too low.'));
+        break;
     }
     return td;
   }
@@ -464,6 +497,8 @@
       intro.appendChild(h('p', null, 'A request carries only the first byte of each key, the prefix. A row is a prefix, not a proven node: several nodes can share one, and their requests are counted together. Asking often can be fine, for example for a status display.'));
       // #2063: node pages show no senders any more, so no comparison with them.
       intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It needs the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them.'));
+      // #2064: the explanation is text, not a tooltip, so a phone reads it too.
+      intro.appendChild(h('p', 'req-an-probable-note', 'Most requests cannot be tied to a node: they came by flood or were heard without their route. Probable node in Asked the most is a guess apart from the counts. On a direct route the last repeater is next to the receiver, and when only one, two or three nodes with the prefix are its neighbours, the requests through it point to them. The share is how many of the row\'s requests do; "—" means too few.'));
       intro.appendChild(h('p', null, 'A node hidden elsewhere on this site by its name is still named here, as text without a link: these tables show who spends airtime asking other people\'s nodes, and a new name does not change that. A node the operator has blocked is never named.'));
       wrap.appendChild(intro);
       wrap.appendChild(h('p', 'req-an-note req-an-scope-notice', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here. It always counts ' + period + '.'));

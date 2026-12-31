@@ -108,6 +108,7 @@ run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
 run test-1548-requests-analytics.js
+run test-2064-probable-receiver.js
 run test-1805-airtime-tab.js
 run test-issue-1968-share-words.js
 run test-1765-request-name-share.js

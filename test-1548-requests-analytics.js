@@ -20,7 +20,9 @@
  *      shared sender prefix says so (N4), the name's scope counts
  *      receiver prefixes (N2), a clear text for a 404 or 503 (F3), and an
  *      intro that does not claim more than the node page does (F4);
- *  10. a node hidden by its name is named, as text without a link.
+ *  10. a node hidden by its name is named, as text without a link;
+ *  11. #2064: Asks most reads its count as the prefix's ("11 · 120,
+ *      prefix of Hill"), not as one node's.
  *
  * Usage: node test-1548-requests-analytics.js
  */
@@ -37,7 +39,20 @@ function test(name, fn) {
 }
 function eq(a, b, m) { const x = JSON.stringify(a), y = JSON.stringify(b); assert.ok(x === y, (m ? m + ': ' : '') + x + ' !== ' + y); }
 
-const ctx = { console, Math, JSON, Object, Array, String, Number, isFinite, Intl, URLSearchParams, location: { hash: '' } };
+// A minimal DOM for the cells (#2064): elements with children and text.
+function el(tag) {
+  const e = {
+    tagName: tag.toUpperCase(), className: '', children: [], dataset: {}, title: '', href: '',
+    classList: { add(c) { e.className = (e.className ? e.className + ' ' : '') + c; } },
+    appendChild(c) { e.children.push(c); return c; },
+    setAttribute() {},
+    get textContent() { return e.children.map(c => c.textContent).join(''); },
+    set textContent(t) { e.children = t === '' ? [] : [{ textContent: String(t) }]; },
+  };
+  return e;
+}
+const document = { createElement: el, createTextNode: t => ({ textContent: String(t) }) };
+const ctx = { console, Math, JSON, Object, Array, String, Number, isFinite, Intl, URLSearchParams, location: { hash: '' }, document };
 ctx.window = ctx;
 vm.createContext(ctx);
 for (const f of ['url-state.js', 'node-requests.js', 'analytics-requests.js']) {
@@ -222,6 +237,16 @@ test('partly counted or incomplete: notes and no names', () => {
   // The server withholds names per pair; the page keeps the ones it sends.
   eq(m.rows[1].name.link.name, 'One sided');
   eq(AR.buildModel({ windowDays: 1, coverageHours: 24, senders: { total: 0, rows: [] } }, AR.parseView({})).period, 'the last 24 hours');
+});
+
+test('Asks most: the count is the prefix\'s, not its node\'s (#2064)', () => {
+  const row = AR.senderRow({ prefix: 'ab', requests: 120, receivers: 1, topReceivers: [
+    { prefix: '11', requests: 120, nodes: [{ pubkey: K('11', '20'), name: 'Hill', role: 'repeater' }], nodeCount: 1, ambiguous: false },
+    { prefix: '12', requests: 30, nodes: [], nodeCount: 0, ambiguous: false },
+    { prefix: '13', requests: 9, nodes: [{ pubkey: K('13', '21'), name: 'Dale', role: 'room' }], nodeCount: 3, ambiguous: true },
+    { prefix: '15', requests: 4, nodes: [{ pubkey: 'not-a-key', name: 'Bad' }], nodeCount: 2, ambiguous: true }] }, true);
+  const items = AR.senderCell('most', row).children[0].children.map(li => li.textContent);
+  assert.strictEqual(JSON.stringify(items), JSON.stringify(['11 · 120, prefix of Hill', '12 · 30 no listed node', '13 · 9, prefix of Dale and 2 more (shared prefix)', '15 · 4, prefix of 2 more (shared prefix)']));
 });
 
 test('neutral wording, no HTML from data, no hardcoded colour', () => {
