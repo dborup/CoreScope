@@ -1851,6 +1851,13 @@ input.live-node-filter-input:focus {
      the row has room for its right 6px. */
   .live-mine-wrap .live-mine-clear { position: relative; }
   .live-mine-wrap input.live-mine-input { position: relative; z-index: 1; }
+  /* The field's text is 16px on a touch screen (#1958), so the label takes
+     more of a phone's row: the field gives the width back instead of pushing
+     the × out of the row. The padding is the room for the square's right 6px. */
+  .live-mine-wrap.is-active { min-width: 0; max-width: 100%; padding-right: 6px; box-sizing: border-box; }
+  .live-mine-wrap.is-active .live-mine-hitarea { min-width: 0; }
+  .live-mine-wrap.is-active input.live-mine-input { flex: 0 1 auto; min-width: 80px; }
+  .live-mine-wrap .live-mine-clear { flex: none; }
   .live-mine-wrap .live-mine-clear::after {
     content: '';
     position: absolute;

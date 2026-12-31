@@ -814,6 +814,22 @@
     });
   }
 
+  // Puts every .analytics-table of el that is not yet the direct child of an
+  // .analytics-table-scroll box into one. Idempotent. Also wraps a table
+  // nested in a cell (the Wardriving sender drill-down, drawn on a click
+  // inside an already boxed table, so it never widens the page).
+  function wrapAnalyticsTables(el) {
+    el.querySelectorAll('.analytics-table').forEach(tbl => {
+      const parent = tbl.parentElement;
+      if (parent && !parent.classList.contains('analytics-table-scroll')) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'analytics-table-scroll';
+        parent.insertBefore(wrapper, tbl);
+        wrapper.appendChild(tbl);
+      }
+    });
+  }
+
   // What Analytics › Airtime (#1805) needs from this page: the same cached
   // calls as Overview and Busiest Repeaters, and the window's own words.
   function _airtimeDeps() {
@@ -822,7 +838,11 @@
       loadWhat: () => api(_relayAirtimePath(), { ttl: CLIENT_TTL.analyticsRF }),
       loadWhere: _loadBusiestSources,
       windowLabel: tw && tw.value && tw.selectedIndex >= 0 ? tw.options[tw.selectedIndex].text : '',
+      // #1966: the value itself, for links that keep the window.
+      windowValue: tw ? tw.value : '',
       requestStatsOff: () => window.MC_REQUEST_STATS === false,
+      // #1966: Where the airtime goes, drawn from the loadWhat answer.
+      groups: window.AnalyticsAirtimeGroups,
     };
   }
 
@@ -878,22 +898,25 @@
       // #1645 M2 — public/analytics-automatic-senders.js, one cached /analytics/automatic-senders, none while off.
       case 'automatic-senders': if (window.AnalyticsAutomaticSenders) await AnalyticsAutomaticSenders.render(el, api, function () { return _currentTab === 'automatic-senders'; }); break;
     }
-    // Auto-apply column resizing to all analytics tables
-    requestAnimationFrame(() => {
-      assignAnalyticsTableIds(el, tab);
-      // #206 — Wrap analytics tables in scroll containers on mobile.
-      // #1872: this runs only after a tab render; a table that a click or a
-      // timer draws again later carries the box in its own markup
-      // (test-issue-1872-analytics-scroll-box.js).
-      el.querySelectorAll('.analytics-table').forEach(tbl => {
-        if (!tbl.parentElement.classList.contains('analytics-table-scroll')) {
-          const wrapper = document.createElement('div');
-          wrapper.className = 'analytics-table-scroll';
-          tbl.parentElement.insertBefore(wrapper, tbl);
-          wrapper.appendChild(tbl);
-        }
-      });
-    });
+    // Auto-apply column resizing to all analytics tables, then (#206) wrap
+    // them in scroll containers on mobile. In master's order: the columns are
+    // measured with the table not yet in its box, so first-visit widths are
+    // the ones this page always had. #1989: both in the task that drew the
+    // tables, not a frame later: for that frame a phone showed a 409 px
+    // table without its box and the page was wider than the screen (a fixed
+    // sheet opened then was too wide, and the page could jump sideways).
+    // Every await of a tab's render is inside the switch above, so a table
+    // drawn after an await is handled here too. A table that a click or a
+    // timer draws again later carries the box in its own markup (#1872,
+    // test-issue-1872-analytics-scroll-box.js).
+    assignAnalyticsTableIds(el, tab);
+    wrapAnalyticsTables(el);
+    // A tab may start a cached fetch that it does not await (Scopes draws its
+    // stats tables a few ms after the render, with their own box in the
+    // markup): they get their ids and resizing one frame later, as before
+    // #1989, and are measured as they were then.
+    // test-issue-1989-analytics-first-paint-e2e.js pins that.
+    requestAnimationFrame(() => assignAnalyticsTableIds(el, tab));
     // Deep-link scroll to section within tab
     const sectionId = new URLSearchParams((location.hash.split('?')[1] || '')).get('section');
     if (sectionId) {
@@ -1054,18 +1077,23 @@
       html += `<div class="payload-bar-row">
         <div class="payload-bar-label"><span class="legend-dot" style="background:${colors[i]}"></span>${escapeHtml(t.name)}</div>
         <div class="hash-bar-track"><div class="hash-bar-fill" style="width:${w}%;background:${colors[i]}"></div></div>
-        <div class="payload-bar-value">${t.count} <span class="text-muted">(${pct}%)</span></div>
+        <div class="payload-bar-value">${t.count} <span class="text-muted">(${window.ShareWords.packets(pct + '%')})</span></div>
       </div>`;
     });
-    return html + '</div>';
+    html += '</div>';
+    // #1968: the bars count packets; say so, and point at the airtime view.
+    html += '<p class="text-muted payload-mix-note" style="font-size:12px;margin-top:8px">' + esc(window.ShareWords.MIX_NOTE) +
+      (window.AnalyticsAirtime ? ' <a href="#/analytics?tab=airtime">' + esc(window.ShareWords.AIRTIME_LINK_TEXT) + '</a>' : '') + '</p>';
+    return html;
   }
 
   // === Relay Airtime Share — dumbbell chart (#1359) ===
-  // Two dots per payload_type row: gray = count %, colored = airtime %.
+  // Two dots per payload_type row: gray = share of packets, colored = share of airtime.
   // Connector line between them = the divergence. Shared 0–100% axis.
   // Sorted desc by airtime (server-side) so count dots visibly scatter
   // out of rank order — that visible disorder IS the headline.
   function renderRelayAirtimeDumbbell(data) {
+    var W = window.ShareWords;
     var rows = (data && Array.isArray(data.rows)) ? data.rows : [];
     if (!rows.length) {
       return '<div class="text-muted" style="padding:20px">No relay-airtime data in this window.</div>';
@@ -1128,20 +1156,20 @@
       var tip =
         name + '\n' +
         (isMixed ? 'Same payload observed on both flood and zero-hop routes; counted once.\n' : '') +
-        'Count: ' + cnt.toLocaleString() + ' (' + cpct.toFixed(2) + '%)\n' +
-        'Airtime: ' + apct.toFixed(2) + '% (score ' + scoreStr + ' · airtime × repeaters)\n' +
+        'Packets: ' + cnt.toLocaleString() + ' (' + W.packets(cpct.toFixed(2) + '%') + ')\n' +
+        W.headAirtime + ': ' + apct.toFixed(2) + '% (score ' + scoreStr + ' · airtime × repeaters)\n' +
         'Score = LoRa Time-on-Air × distinct repeaters. Within-mesh only.';
       html += '<div class="dumbbell-row" title="' + esc(tip) + '"' + identityAttrs + ' style="align-items:center;font-size:12px">' +
         '<div class="dumbbell-label" style="font-weight:600;color:var(--text)">' + esc(name) + '</div>' +
         '<div class="dumbbell-track" style="position:relative;height:18px;background:var(--bg-elev,rgba(127,127,127,0.12));border-radius:9px">' +
           '<div class="dumbbell-connector" style="position:absolute;top:50%;left:' + loPct.toFixed(3) + '%;width:' + (hiPct - loPct).toFixed(3) + '%;height:2px;background:var(--text-muted,#888);transform:translateY(-50%);opacity:0.5"></div>' +
-          '<div class="dumbbell-dot dumbbell-dot-count" style="position:absolute;top:50%;left:' + cpct.toFixed(3) + '%;width:10px;height:10px;border-radius:50%;background:var(--text-muted,#888);transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="count share"></div>' +
-          '<div class="dumbbell-dot dumbbell-dot-airtime" style="position:absolute;top:50%;left:' + apct.toFixed(3) + '%;width:12px;height:12px;border-radius:50%;background:' + color + ';transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="airtime share"></div>' +
+          '<div class="dumbbell-dot dumbbell-dot-count" style="position:absolute;top:50%;left:' + cpct.toFixed(3) + '%;width:10px;height:10px;border-radius:50%;background:var(--text-muted,#888);transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.headPackets)+'"></div>' +
+          '<div class="dumbbell-dot dumbbell-dot-airtime" style="position:absolute;top:50%;left:' + apct.toFixed(3) + '%;width:12px;height:12px;border-radius:50%;background:' + color + ';transform:translate(-50%,-50%);border:1px solid var(--bg,#fff)" aria-label="'+esc(W.headAirtime)+'"></div>' +
         '</div>' +
         '<div class="dumbbell-values" style="color:var(--text-muted);font-variant-numeric:tabular-nums">' +
-          '<span style="color:var(--text-muted)">cnt ' + cpct.toFixed(1) + '%</span>' +
+          '<span style="color:var(--text-muted)">' + esc(W.packets(cpct.toFixed(1) + '%')) + '</span>' +
           ' &nbsp;·&nbsp; ' +
-          '<span style="display:inline-flex;align-items:center;gap:4px;color:var(--text);font-weight:600"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + '" aria-hidden="true"></span>air ' + apct.toFixed(1) + '%</span>' +
+          '<span style="display:inline-flex;align-items:center;gap:4px;color:var(--text);font-weight:600"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + '" aria-hidden="true"></span>' + esc(W.airtime(apct.toFixed(1) + '%')) + '</span>' +
         '</div>' +
       '</div>';
     });
@@ -1151,7 +1179,7 @@
       '<div class="dumbbell-axis-scale"><span>0%</span><span>50%</span><span>100%</span></div>' +
       '<div></div>' +
     '</div>';
-    html += '<div class="dumbbell-legend" style="display:flex;gap:14px;font-size:11px;color:var(--text-muted);padding:4px 0 0 84px"><span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--text-muted,#888);vertical-align:middle"></span> count %</span><span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent,#3b82f6);vertical-align:middle"></span> airtime %</span></div>';
+    html += '<div class="dumbbell-legend" style="display:flex;gap:14px;font-size:11px;color:var(--text-muted);padding:4px 0 0 84px"><span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--text-muted,#888);vertical-align:middle"></span> ' + W.OF_PACKETS + '</span><span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent,#3b82f6);vertical-align:middle"></span> ' + W.OF_AIRTIME + '</span></div>';
     html += '</div>';
     return html;
   }
@@ -4318,6 +4346,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderChannelTimeline = renderChannelTimeline;
     window._analyticsRfNFColumnChart = rfNFColumnChart;
     window._analyticsRenderRelayAirtimeDumbbell = renderRelayAirtimeDumbbell;
+    window._analyticsRenderPayloadPie = renderPayloadPie;
     window._analyticsRenderMultiByteCapability = renderMultiByteCapability;
     window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;
     window._analyticsRenderHashSizes = renderHashSizes;
@@ -4368,7 +4397,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
             <span id="ngMinScoreVal">0.70</span>
           </label>
           <label style="font-size:13px">Confidence:
-            <select id="ngConfidence" style="font-size:12px;padding:2px 4px">
+            <select id="ngConfidence" class="ng-confidence-select">
               <option value="all">Show All</option>
               <option value="high">High Only</option>
               <option value="hide-ambiguous">Hide Ambiguous</option>
@@ -5088,16 +5117,14 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
             <label for="ptPlaceInput" style="font-size:0.85em">Node</label>
             <div class="node-filter-wrap mine-filter-wrap" id="ptPlaceWrap" style="display:flex">
               <input type="text" id="ptPlaceInput" class="pt-place-input" placeholder="Name or key…" autocomplete="off"
-                role="combobox" aria-expanded="false" aria-controls="ptPlaceDropdown" aria-autocomplete="list" aria-activedescendant=""
-                style="font-size:1em;padding:6px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;flex:1;min-width:0">
+                role="combobox" aria-expanded="false" aria-controls="ptPlaceDropdown" aria-autocomplete="list" aria-activedescendant="">
               <div class="node-filter-dropdown hidden" id="ptPlaceDropdown" role="listbox" aria-label="Nodes"></div>
             </div>
           </div>` : ''}
           <div style="display:flex;flex-direction:column;gap:4px">
             <label for="ptReachInput" style="font-size:0.85em">Reach (km)</label>
-            <input type="number" id="ptReachInput" class="pt-place-input" min="${PP.REACH_MIN_KM}" max="${PP.REACH_MAX_KM}" step="1" inputmode="numeric"
-              value="${place.reach || defaultReach}" aria-describedby="ptReachHint"
-              style="font-size:1em;padding:6px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;width:7em">
+            <input type="number" id="ptReachInput" class="pt-place-input pt-reach-input" min="${PP.REACH_MIN_KM}" max="${PP.REACH_MAX_KM}" step="1" inputmode="numeric"
+              value="${place.reach || defaultReach}" aria-describedby="ptReachHint">
           </div>
           <button type="button" id="ptPlaceClear" class="pt-place-btn" hidden
             style="padding:6px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Clear place</button>
@@ -5208,8 +5235,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         <h3 style="margin-top:0">Check a Prefix</h3>
         <p class="text-muted" style="margin-top:0;font-size:0.9em">Enter a 1-byte (2 hex chars), 2-byte (4 hex chars), or 3-byte (6 hex chars) prefix — or paste a full public key.</p>
         <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap">
-          <input id="ptPrefixInput" type="text" placeholder="e.g. A3F1" maxlength="64"
-            style="font-family:var(--mono);font-size:1em;padding:6px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;min-width:180px;flex:1"
+          <input id="ptPrefixInput" class="pt-prefix-input" type="text" placeholder="e.g. A3F1" maxlength="64"
             value="${esc(initPrefix)}">
           <button id="ptCheckBtn" class="btn-active-accent" style="padding:6px 16px;border:none;border-radius:4px;cursor:pointer;font-size:0.95em">Check</button>
         </div>

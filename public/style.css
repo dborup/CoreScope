@@ -233,6 +233,16 @@
   --power-daylight-only: #c2410c;
   --power-goes-down: #b91c1c;
   --power-unknown: var(--border);
+  /* #1966 — Analytics Airtime, Where the airtime goes: the groups of the
+     graph per day (public/analytics-airtime-groups.js, .air-g-*). The two
+     parts of fetching and of adverts share a hue: solid and hatched;
+     Cannot be told is dotted, so it differs from the solid parts without
+     colour. Dark values live in BOTH dark blocks. */
+  --air-fetch: #1d4ed8;
+  --air-adverts: #b45309;
+  --air-readable: #15803d;
+  --air-unknown: #6d28d9;
+  --air-rest: #64748b;
   /* #1111 M2b — the Analytics Propagation tab: lifted hours and opening
      bands, and the map's long links (normal, suspect, persistent, selected).
      Read through CSS classes in public/analytics-propagation.js. Dark
@@ -279,6 +289,16 @@
   --owner-verified: var(--accent);
   --owner-self: var(--text-muted);
   --owner-verified-text: #0f0f23;
+  /* #1981 — the colour of a chip's outline and icon and of the Verified-owner
+     badge's outline: the operator's accent (--accent; --owner-verified for the
+     badge), with its lightness held to a band that gives 3:1 on the card in
+     the theme at hand (--ink-l-min / --ink-l-max, set per theme). The default
+     accent keeps its hue; outside @supports (relative colours) the AA link
+     colour stands in. */
+  --ink-l-min: 0;
+  --ink-l-max: 0.56;
+  --chip-accent: var(--link-color);
+  --owner-verified-line: var(--link-color);
   --owner-icon-verified: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M225.86,102.82c-3.77-3.94-7.67-8-9.14-11.57-1.36-3.27-1.44-8.69-1.52-13.94-.15-9.76-.31-20.82-8-28.51s-18.75-7.85-28.51-8c-5.25-.08-10.67-.16-13.94-1.52-3.56-1.47-7.63-5.37-11.57-9.14C146.28,23.51,138.44,16,128,16s-18.27,7.51-25.18,14.14c-3.94,3.77-8,7.67-11.57,9.14C88,40.64,82.56,40.72,77.31,40.8c-9.76.15-20.82.31-28.51,8S41,67.55,40.8,77.31c-.08,5.25-.16,10.67-1.52,13.94-1.47,3.56-5.37,7.63-9.14,11.57C23.51,109.72,16,117.56,16,128s7.51,18.27,14.14,25.18c3.77,3.94,7.67,8,9.14,11.57,1.36,3.27,1.44,8.69,1.52,13.94.15,9.76.31,20.82,8,28.51s18.75,7.85,28.51,8c5.25.08,10.67.16,13.94,1.52,3.56,1.47,7.63,5.37,11.57,9.14C109.72,232.49,117.56,240,128,240s18.27-7.51,25.18-14.14c3.94-3.77,8-7.67,11.57-9.14,3.27-1.36,8.69-1.44,13.94-1.52,9.76-.15,20.82-.31,28.51-8s7.85-18.75,8-28.51c.08-5.25.16-10.67,1.52-13.94,1.47-3.56,5.37-7.63,9.14-11.57C232.49,146.28,240,138.44,240,128S232.49,109.73,225.86,102.82Zm-11.55,39.29c-4.79,5-9.75,10.17-12.38,16.52-2.52,6.1-2.63,13.07-2.73,19.82-.1,7-.21,14.33-3.32,17.43s-10.39,3.22-17.43,3.32c-6.75.1-13.72.21-19.82,2.73-6.35,2.63-11.52,7.59-16.52,12.38S132,224,128,224s-9.15-4.92-14.11-9.69-10.17-9.75-16.52-12.38c-6.1-2.52-13.07-2.63-19.82-2.73-7-.1-14.33-.21-17.43-3.32s-3.22-10.39-3.32-17.43c-.1-6.75-.21-13.72-2.73-19.82-2.63-6.35-7.59-11.52-12.38-16.52S32,132,32,128s4.92-9.15,9.69-14.11,9.75-10.17,12.38-16.52c2.52-6.1,2.63-13.07,2.73-19.82.1-7,.21-14.33,3.32-17.43S70.51,56.9,77.55,56.8c6.75-.1,13.72-.21,19.82-2.73,6.35-2.63,11.52-7.59,16.52-12.38S124,32,128,32s9.15,4.92,14.11,9.69,10.17,9.75,16.52,12.38c6.1,2.52,13.07,2.63,19.82,2.73,7,.1,14.33.21,17.43,3.32s3.22,10.39,3.32,17.43c.1,6.75.21,13.72,2.73,19.82,2.63,6.35,7.59,11.52,12.38,16.52S224,124,224,128,219.08,137.15,214.31,142.11ZM173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34Z'/%3E%3C/svg%3E");
   --owner-icon-self: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M144,157.68a68,68,0,1,0-71.9,0c-20.65,6.76-39.23,19.39-54.17,37.17a8,8,0,0,0,12.25,10.3C50.25,181.19,77.91,168,108,168s57.75,13.19,77.87,37.15a8,8,0,0,0,12.25-10.3C183.18,177.07,164.6,164.44,144,157.68ZM56,100a52,52,0,1,1,52,52A52.06,52.06,0,0,1,56,100Zm197.66,33.66-32,32a8,8,0,0,1-11.32,0l-16-16a8,8,0,0,1,11.32-11.32L216,148.69l26.34-26.35a8,8,0,0,1,11.32,11.32Z'/%3E%3C/svg%3E");
   /* #881 M3 — Live "Moments" cards. The kind accents (icon + stripe) are the
@@ -654,6 +674,12 @@
       calc(1.08883 * clamp(0, (0.1791 - y) * 1000000, 1)) / 1);
   }
 }
+@supports (color: oklch(from red clamp(0, l, 1) c h)) {
+  :root {
+    --chip-accent: oklch(from var(--accent) clamp(var(--ink-l-min), l, var(--ink-l-max)) c h);
+    --owner-verified-line: oklch(from var(--owner-verified) clamp(var(--ink-l-min), l, var(--ink-l-max)) c h);
+  }
+}
 
 
 /* ⚠️ DARK THEME VARIABLES — KEEP BOTH BLOCKS IN SYNC EMOJI-OK-COMMENT
@@ -704,6 +730,12 @@
     --power-battery-only: #facc15;
     --power-daylight-only: #fb923c;
     --power-goes-down: #f87171;
+    /* #1966 — the airtime groups on dark surfaces. */
+    --air-fetch: #60a5fa;
+    --air-adverts: #f59e0b;
+    --air-readable: #4ade80;
+    --air-unknown: #a78bfa;
+    --air-rest: #94a3b8;
     /* #1111 M2b — the Propagation tab on dark surfaces. */
     --prop-lifted: #fb923c;
     --prop-edge: #60a5fa;
@@ -754,6 +786,8 @@
        was OK but borderline on card-bg; #60a5fa = palette-blue-400 ≈
        7.8:1 on surface-0, 5.4:1 on card-bg, AA pass either way). */
     --link-color: var(--palette-blue-400);
+    --ink-l-min: 0.7;
+    --ink-l-max: 1;
     /* #1668 M5 — bright -400/-500 hues for AA against dark surfaces */
     --success: var(--palette-green-400, #4ade80);
     --warning: #fcd34d;
@@ -848,6 +882,12 @@
   --power-battery-only: #facc15;
   --power-daylight-only: #fb923c;
   --power-goes-down: #f87171;
+  /* #1966 — the airtime groups on dark surfaces (mirror of the @media block). */
+  --air-fetch: #60a5fa;
+  --air-adverts: #f59e0b;
+  --air-readable: #4ade80;
+  --air-unknown: #a78bfa;
+  --air-rest: #94a3b8;
   /* #1111 M2b — the Propagation tab on dark surfaces (mirror of the @media block). */
   --prop-lifted: #fb923c;
   --prop-edge: #60a5fa;
@@ -896,6 +936,8 @@
   --role-observer:  #a78bfa;  /* 6.27:1 on #1a1a2e */
   /* #1668 M5 — see :root[data-theme="dark"] media block above for rationale */
   --link-color: var(--palette-blue-400);
+  --ink-l-min: 0.7;
+  --ink-l-max: 1;
   --success: var(--palette-green-400, #4ade80);
   --warning: #fcd34d;
   --danger:  var(--palette-red-400, #f87171);
@@ -2838,7 +2880,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .node-replacement-line + .node-replacement-line { margin-top: 2px; }
 .node-replacement-link { font-size: 12px; }
 .node-replacement-why { margin-top: 4px; font-size: 11px; color: var(--text-muted); }
-.node-detail-role { margin-bottom: 12px; }
+/* #1981: the pane's buttons (Details, Analytics, Reach, Telemetry) are a row
+   of their own under the role chips, one line while they fit. */
+.node-detail-role { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; margin-bottom: 12px; }
+.node-detail .node-detail-chips { margin: 4px 0 6px; }
 .node-detail-section {
   background: var(--card-bg); border: 1px solid var(--border);
   border-radius: 8px; padding: 12px; margin-bottom: 8px;
@@ -4132,9 +4177,9 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 .timeline-chart svg { display: block; }
 /* Relay Airtime Share dumbbell (analytics.js): label | 0–100 % track | values. */
-.dumbbell-row, .dumbbell-axis { display: grid; grid-template-columns: 80px 1fr 180px; gap: 10px; }
+.dumbbell-row, .dumbbell-axis { display: grid; grid-template-columns: 80px 1fr 250px; gap: 10px; }
 .dumbbell-axis-scale { display: flex; justify-content: space-between; }
-.dumbbell-values { text-align: right; }
+.dumbbell-values { text-align: right; overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   /* #1180 review F7 — a 180 px values column left the track ~20 px wide and
      the "0% 50% 100%" axis labels pushed the grid past the screen. On a
@@ -8634,20 +8679,50 @@ body.embed .warmup-pills { display: none !important; }
 /* #920 — every node action is one compact chip: on the full node page
    Copy URL, Copy short URL, Analytics, Reach and Observer →; in the side
    pane Details, Analytics and Reach; in both, the module actions "Terrain
-   profile" and "Oblique photo" (#681 M5, #737 M2). 12 px on the page,
-   11 px in the pane; on phones every chip grows to a 44 px tap target, so
-   a row keeps one height. */
+   profile" and "Oblique photo" (#681 M5, #737 M2).
+   #1981: a chip is an outlined pill about 32 px high, normal weight, the
+   icon in the link colour and the text in the page's text colour; it is no
+   filled button (the filled look is for one main action). The element
+   keeps its own box, 44 px high on a phone, and only the pill drawn by its
+   ::before is smaller (--chip-inset above and below it), so a finger has
+   the same target as before and two rows' boxes never overlap. The focus
+   ring, hover and pressed state belong to the pill, not to the box. */
 .node-action-chip {
+  --chip-inset: 0px;
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 10px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
   font-size: 12px;
+  font-weight: 400;
   line-height: 1.2;
   text-decoration: none;
   white-space: nowrap;
   vertical-align: middle;
 }
+.node-action-chip::before {
+  content: "";
+  position: absolute;
+  inset: var(--chip-inset) 0;
+  z-index: -1;
+  box-sizing: border-box;
+  border: 1px solid var(--chip-accent);
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color .15s;
+}
+.node-action-chip .ph-icon { color: var(--chip-accent); }
+.node-action-chip:hover { background: transparent; color: var(--text); }
+.node-action-chip:hover::before { background: color-mix(in srgb, var(--chip-accent) 12%, transparent); }
+.node-action-chip:active::before { background: color-mix(in srgb, var(--chip-accent) 24%, transparent); }
+.node-action-chip:focus-visible { outline: none; }
+.node-action-chip:focus-visible::before { outline: 2px solid var(--chip-accent); outline-offset: 2px; }
 /* The side pane gives the module chips a row of their own under the
    Details / Analytics / Reach chips, rather than letting them wrap there
    and double the height of that row (#711). Both rows align their chips to
@@ -8656,10 +8731,12 @@ body.embed .warmup-pills { display: none !important; }
 .node-full-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
 .node-detail-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; align-items: flex-start; }
 .node-detail-actions:empty { display: none; }
-.node-detail .node-action-chip { padding: 2px 8px; font-size: 11px; }
+.node-detail .node-action-chip { padding: 0 10px; font-size: 11px; }
 .node-terrain-icon { display: inline-flex; }
 @media (max-width: 768px) {
-  .node-action-chip { min-height: 44px; min-width: 44px; justify-content: center; }
+  .node-action-chip { --chip-inset: 6px; min-height: 44px; min-width: 44px; justify-content: center; }
+  /* 44 px boxes with 32 px pills: the rows sit 12 px apart without a row gap. */
+  .node-full-actions, .node-detail-actions, .node-detail-role { row-gap: 0; }
 }
 /* #959: the same chips in the Map page's node popup, a row under View Node
    and Show Neighbors. Leaflet colours every popup link, so the chip text
@@ -8691,7 +8768,7 @@ body.embed .warmup-pills { display: none !important; }
 @media (max-width: 768px), (max-height: 560px) {
   .map-popup-photo img { height: 72px; }
 }
-.leaflet-container .map-popup-tools .node-action-chip { color: var(--text-on-accent); }
+.leaflet-container .map-popup-tools .node-action-chip { color: var(--text); }
 /* #982: on a phone View Node and Show Neighbors are finger-sized, like the
    chips under them, and so is the popup's × (on a dense map it is how a
    popup is closed); the title keeps clear of the larger ×. */
@@ -9723,16 +9800,29 @@ p.scope-check-note { margin: 6px 0 0; }
 /* The claim line is rendered hidden and shown only with accounts on; the
    display above would otherwise beat the [hidden] attribute. */
 .owner-line[hidden] { display: none; }
+/* #1981: the badge is a small outlined pill, not a filled button. The
+   element keeps its box (24 px, 44 px on touch); the outline is its ::before,
+   inset by --badge-inset, so the drawn pill stays 24 px high on a phone. */
 .owner-badge {
+  --badge-inset: 0px;
+  position: relative; isolation: isolate;
   display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 10px;
-  border-radius: 12px; border: 1.5px solid var(--owner-verified); font-size: 12px; font-weight: 600;
+  border: 0; background: transparent; font-size: 12px; font-weight: 400;
   line-height: 1.2; text-decoration: none; cursor: pointer;
 }
+.owner-badge::before {
+  content: ""; position: absolute; inset: var(--badge-inset) 0; z-index: -1; box-sizing: border-box;
+  border: 1.5px solid var(--owner-verified-line); border-radius: 999px; background: transparent;
+}
 .owner-badge .ph-icon { width: 1.15em; height: 1.15em; }
-.owner-badge-verified { background: var(--owner-verified); color: var(--owner-verified-text); }
-.owner-badge.owner-badge-self { background: transparent; border-color: var(--owner-self); color: var(--owner-self); }
+.owner-badge-verified { color: var(--text); }
+.owner-badge-verified .ph-icon { color: var(--owner-verified-line); }
+.owner-badge.owner-badge-self { color: var(--owner-self); }
+.owner-badge.owner-badge-self::before { border-color: var(--owner-self); }
 .owner-badge:hover, .owner-badge:focus-visible { text-decoration: underline; }
-.owner-badge:focus-visible, .owner-claim:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.owner-claim:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.owner-badge:focus-visible { outline: none; }
+.owner-badge:focus-visible::before { outline: 2px solid var(--owner-verified-line); outline-offset: 2px; }
 .owner-name { color: var(--text); }
 .owner-contact { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .owner-note { color: var(--text-muted); font-size: 12px; }
@@ -9758,7 +9848,7 @@ p.scope-check-note { margin: 6px 0 0; }
 /* A finger-sized target on touch screens. */
 @media (pointer: coarse) {
   .owner-badge, .owner-claim { min-height: 44px; }
-  .owner-badge { border-radius: 22px; padding: 2px 14px; }
+  .owner-badge { --badge-inset: 10px; padding: 2px 14px; }
   .owner-upgrade-hint a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 .owner-upgrade-hint {
@@ -10199,6 +10289,41 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .air-an-table thead .air-an-num { width: 72px; }
   .air-an-table thead .air-an-bar-col { width: 30%; }
 }
+/* #1966 — Where the airtime goes (public/analytics-airtime-groups.js): three
+   figures, a 100 % bar per UTC day with a gap between parts and the day's
+   hours at its end, a legend. Colours only from the --air-* variables; the
+   second part of fetching and of adverts is hatched, so tone is not the
+   only cue, and the sr-only table carries every figure. */
+.air-g-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; max-width: 960px; }
+.air-g-tile { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.air-g-tile-label { display: block; font-size: 13px; font-weight: 600; }
+.air-g-tile-value { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.air-g-tile-of { font-size: 13px; color: var(--text-muted); }
+.air-g-tile-desc { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+.air-g-text { margin: 0 0 6px; font-size: 13px; max-width: 72ch; }
+.air-g-text a { color: var(--link-color); }
+.air-g-text code { font-size: 12px; overflow-wrap: anywhere; }
+.air-g-days { max-width: 760px; min-width: 0; }
+.air-g-chart { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+.air-g-day { display: grid; grid-template-columns: 13em minmax(0, 1fr) 4.5em; grid-template-areas: "label bar hours"; align-items: center; gap: 8px; font-size: 13px; }
+.air-g-day-label { grid-area: label; }
+.air-g-day-hours { grid-area: hours; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.air-g-bar { grid-area: bar; display: flex; gap: 2px; height: 14px; min-width: 0; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--border); overflow: hidden; }
+.air-g-seg { flex: 0 1 0; min-width: 2px; height: 100%; }
+.air-g-key { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }
+.air-g-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--text-muted); font-size: 13px; margin: 0 0 6px; max-width: 72ch; }
+.air-g-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.air-g-fetch-often { background: var(--air-fetch); }
+.air-g-fetch { background: repeating-linear-gradient(135deg, var(--air-fetch) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--air-fetch); }
+.air-g-adverts-beyond { background: var(--air-adverts); }
+.air-g-adverts { background: repeating-linear-gradient(135deg, var(--air-adverts) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--air-adverts); }
+.air-g-readable { background: var(--air-readable); }
+.air-g-unknown { background: radial-gradient(circle, var(--air-unknown) 1.3px, transparent 1.7px) 0 0 / 4px 4px; box-shadow: inset 0 0 0 1px var(--air-unknown); }
+.air-g-rest { background: var(--air-rest); }
+@media (max-width: 640px) {
+  .air-g-day { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label hours" "bar bar"; gap: 2px 8px; }
+  .air-g-tile-value { font-size: 20px; }
+}
 
 /* #1645 M2 — Analytics › Automatic senders (public/analytics-automatic-senders.js).
    A table at desktop; at 640 px and below each row becomes a card, so
@@ -10416,3 +10541,34 @@ a.node-badge { min-height: 24px; }
   .pt-place .node-filter-option { min-height: 44px; display: flex; align-items: center; }
   .pt-place .pt-place-how > summary { min-height: 44px; display: flex; align-items: center; }
 }
+
+/* #1958 — iOS Safari zooms the page into a focused field whose text is under
+   16 px and stays zoomed after the field loses focus. One rule for every
+   text, number, search and password field, textarea and select on a touch
+   screen. It is !important on purpose: the smaller sizes come from class rules
+   in files that load after this one (live.css, home.css, node-reach.css, ...),
+   from rules with a higher specificity, and from inline style="font-size" in
+   generated panels (the customizer), so no order or selector can be relied on.
+   Inline sizes are therefore left as they are: a computer (pointer: fine)
+   still reads them. No touch field was above 16 px when this was added, so
+   the floor never shrinks one; the sweep in test-issue-1958 keeps it so. */
+@media (pointer: coarse) {
+  :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="range"], [type="color"], [type="file"], [type="image"], [type="hidden"]) {
+    font-size: max(16px, 1em) !important;
+  }
+}
+
+/* Analytics fields that used to size themselves inline (#1958). */
+.pt-prefix-input {
+  font-family: var(--mono); font-size: 1em; padding: 6px 10px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; min-width: 180px; flex: 1;
+}
+.ng-confidence-select { font-size: 12px; padding: 2px 4px; }
+.pt-place-input {
+  font-size: 1em; padding: 6px 10px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; flex: 1; min-width: 0;
+}
+.pt-place-input.pt-reach-input { flex: 0 1 auto; width: 7em; }
+/* 7em was 98 px beside the Node field at 14 px; the 16 px floor would wrap
+   the pair on a 375 px phone, so keep the same width there. */
+@media (pointer: coarse) { .pt-place-input.pt-reach-input { width: 6em; } }

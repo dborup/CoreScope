@@ -219,8 +219,8 @@
     if (m.state === 'empty') { body.appendChild(h('p', 'air-an-empty', 'No packets in this time window.')); return; }
     if (m.state === 'norelay') { body.appendChild(h('p', 'air-an-empty', 'No packet in this time window was seen passing a repeater, so there is no relay airtime to share out.')); return; }
     var t = h('table', 'air-an-table air-an-what');
-    t.appendChild(caption('Share of relay airtime and of packets per kind of packet, with the airtime of one packet'));
-    headRow(t, [th('Kind of packet'), th('Share of airtime', 'air-an-bar-col'), th('Share of packets', 'air-an-num'), th('Airtime per packet', 'air-an-num')]);
+    t.appendChild(caption('Share ' + window.ShareWords.OF_AIRTIME + ' and ' + window.ShareWords.OF_PACKETS + ' per kind of packet, with the airtime of one packet'));
+    headRow(t, [th('Kind of packet'), th(window.ShareWords.headAirtime, 'air-an-bar-col'), th(window.ShareWords.headPackets, 'air-an-num'), th('Airtime per packet', 'air-an-num')]);
     var tbody = h('tbody');
     m.groups.forEach(function (g) {
       var tr = h('tr');
@@ -250,7 +250,7 @@
     body.appendChild(scroll);
     var legend = h('p', 'air-an-legend');
     legend.setAttribute('aria-hidden', 'true');
-    [['air-an-key', 'share of airtime'], ['air-an-key air-an-key-packets', 'share of packets']].forEach(function (k) {
+    [['air-an-key', window.ShareWords.OF_AIRTIME], ['air-an-key air-an-key-packets', window.ShareWords.OF_PACKETS]].forEach(function (k) {
       var item = h('span', 'air-an-legend-item');
       item.appendChild(h('span', k[0]));
       item.appendChild(document.createTextNode(k[1]));
@@ -408,12 +408,26 @@
 
   var gen = 0;
 
+  // The tab's second intro paragraph; withGroups: Where the airtime goes
+  // (#1966) is drawn above What uses the airtime, from the same count.
+  // Without it the paragraph is master's, word for word.
+  function introText(withGroups) {
+    return 'The airtime under Who and Where is a lower bound: only what the observers hear is counted. ' +
+      (withGroups ? 'The first two parts show shares and averages, which can be too high or too low, from one count. ' : 'The first part shows shares and averages, which can be too high or too low. ') +
+      'It leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.';
+  }
+
   // render draws the tab into el. fetchJSON is the app's cached api();
   // current() says whether the tab is still shown. deps: loadWhat() and
   // loadWhere() (analytics.js passes the same cached calls Overview and
   // Repeater Metrics make), windowLabel (the time window's text, '' for
-  // All data) and requestStatsOff() (the client config says the request
-  // statistics are off: no request then).
+  // All data), windowValue (its value, for links that keep it),
+  // requestStatsOff() (the client config says the request
+  // statistics are off: no request then) and groups (#1966, the
+  // AnalyticsAirtimeGroups module: Where the airtime goes, drawn from the
+  // loadWhat answer). Its section and intro appear only once an answer
+  // carries groups: while loading, on an error and with the groups off
+  // (analytics.airtimeGroups.enabled false) the tab is as without them.
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var my = ++gen;
@@ -423,20 +437,48 @@
     wrap.appendChild(h('h3', 'air-an-title', 'Airtime'));
     var intro = h('div', 'air-an-intro');
     intro.appendChild(h('p', null, 'What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others.'));
-    intro.appendChild(h('p', null, 'The airtime under Who and Where is a lower bound: only what the observers hear is counted. The first part shows shares and averages, which can be too high or too low. It leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.'));
+    var G = deps.groups;
+    var lead = h('p', null, introText(false));
+    intro.appendChild(lead);
     wrap.appendChild(intro);
+    var section = function (key, title) {
+      var sec = h('section', 'air-an-part');
+      sec.dataset.part = key;
+      var heading = h('h4', 'air-an-h4', title);
+      heading.id = 'air-an-' + key;
+      sec.setAttribute('aria-labelledby', heading.id);
+      sec.appendChild(heading);
+      return sec;
+    };
     var sections = {};
     [['what', 'What uses the airtime'], ['who', 'Who: requests over the mesh'], ['where', 'Where: the busiest repeaters']].forEach(function (s) {
-      var sec = h('section', 'air-an-part');
-      sec.dataset.part = s[0];
-      var title = h('h4', 'air-an-h4', s[1]);
-      title.id = 'air-an-' + s[0];
-      sec.setAttribute('aria-labelledby', title.id);
-      sec.appendChild(title);
-      sections[s[0]] = sec;
-      wrap.appendChild(sec);
+      sections[s[0]] = section(s[0], s[1]);
+      wrap.appendChild(sections[s[0]]);
     });
     el.appendChild(wrap);
+
+    // Where the airtime goes, from What's answer: drawn above it when the
+    // answer carries groups, else left out.
+    var groupsSec = null;
+    var drawGroups = function (d) {
+      if (!G) return;
+      if (groupsSec && groupsSec.parentNode) groupsSec.parentNode.removeChild(groupsSec);
+      groupsSec = null;
+      var sec = section('groups', 'Where the airtime goes');
+      var body = h('div', 'air-an-body');
+      sec.appendChild(body);
+      var drawn = G.draw(body, d, {
+        ui: ui,
+        span: whatSpan(deps.windowLabel || ''),
+        requestsLink: !(deps.requestStatsOff && deps.requestStatsOff()),
+        windowValue: deps.windowValue || '',
+      });
+      if (drawn) {
+        wrap.insertBefore(sec, sections.what);
+        groupsSec = sec;
+      }
+      lead.textContent = introText(!!groupsSec);
+    };
 
     var plainError = function (text) { return function () { return { text: text, retry: true }; }; };
     var loadWho = function () {
@@ -444,16 +486,19 @@
       return fetchJSON(root.AnalyticsRequests.PATH, { ttl: REQUESTS_TTL, retry503: false });
     };
     return Promise.all([
-      part(sections.what, deps.loadWhat, function (b, d) { drawWhat(b, d, deps.windowLabel || ''); }, plainError('Could not load the airtime share.'), live),
+      part(sections.what, deps.loadWhat, function (b, d) { drawGroups(d); drawWhat(b, d, deps.windowLabel || ''); }, plainError('Could not load the airtime share.'), live),
       part(sections.who, loadWho, drawWho, whoError, live),
       part(sections.where, deps.loadWhere, drawWhere, plainError('Could not load the repeaters.'), live),
     ]).then(function () {});
   }
 
+  // The DOM helpers the sections share (#1966 AnalyticsAirtimeGroups.draw).
+  var ui = { h: h, caption: caption, th: th, headRow: headRow };
+
   root.AnalyticsAirtime = {
     GROUPS: GROUPS,
     groupKey: groupKey, perPacketSeconds: perPacketSeconds, secondsText: secondsText,
     whatModel: whatModel, whatSpan: whatSpan, whoModel: whoModel, whoError: whoError, whereModel: whereModel,
-    render: render,
+    render: render, ui: ui,
   };
 })(typeof window !== 'undefined' ? window : this);

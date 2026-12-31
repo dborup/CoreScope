@@ -233,7 +233,7 @@ function check(label, fn) { fn(); passed++; console.log('PASS ' + label); }
   });
 
   check('Favorites dropdown uses the shared status, label and class', () => {
-    const fn = block('app.js', 'const heardAt = getHealthLastHeard(h.node, h.stats);', 'return \'<a href=', ['h', 'pk', 'observerIdx', 'getHealthLastHeard', 'getNodeHealth', 'getHealthLabel', 'getHealthStatusClass', 'MyMeshObservers'], '[statusLabel, statusCls]');
+    const fn = block('app.js', 'const heardAt = getHealthLastHeard(h.node, h.stats);', 'setFavRow(row, h.node.name', ['h', 'pk', 'observerIdx', 'getHealthLastHeard', 'getNodeHealth', 'getHealthLabel', 'getHealthStatusClass', 'MyMeshObservers'], '[statusLabel, statusCls]');
     const h = { node: { role: 'companion' }, stats: { lastHeard: iso(10 * HOUR) } };
     const run = ago => fn(h, KEY, obsIdx(ago), r.getHealthLastHeard, (a, b, c) => r.getNodeHealth(a, b, c, NOW), r.getHealthLabel, r.getHealthStatusClass, r.MyMeshObservers);
     assert.deepEqual(run(MIN), ['Active', 'status-ok']);
@@ -258,14 +258,18 @@ function check(label, fn) { fn(); passed++; console.log('PASS ' + label); }
     assert.deepEqual(run(null, 'room', 80 * HOUR), ['silent', 'Offline', 'health-red']);
   });
 
-  // #905 F6: the roster read must not delay the per-favorite health reads.
+  // #905 F6 / #1971: the roster read must not delay the per-favorite health
+  // reads, and must not hold a row: rows fill from the health answer alone and
+  // are filled again, in place, when the roster arrives.
   {
     const src = read('app.js');
-    const from = src.indexOf('const observerIdxP = '), to = src.indexOf('// Footer action', from);
+    const from = src.indexOf('let observerIdx = null;'), to = src.indexOf('// --- Search ---', from);
     assert.ok(from >= 0 && to > from, 'favorites fetch block exists in app.js');
     const AsyncFunction = (async () => {}).constructor;
-    const fn = new AsyncFunction('favs', 'api', 'CLIENT_TTL', 'MyMeshObservers', 'getHealthLastHeard', 'getNodeHealth', 'getHealthLabel', 'getHealthStatusClass', 'escapeHtml', 'truncate', 'timeAgo', 'favStar',
-      src.slice(from, to) + '\nreturn items;');
+    const names = ['favs', 'api', 'CLIENT_TTL', 'MyMeshObservers', 'getHealthLastHeard', 'getNodeHealth', 'getHealthLabel', 'getHealthStatusClass', 'truncate', 'timeAgo', 'live', 'favRowOf', 'setFavRow', 'favKnownName'];
+    // The slice ends with the function's closing brace; cut it off.
+    const body = src.slice(from, to).replace(/\n  \}\s*$/, '\n');
+    const fn = new AsyncFunction(...names, body);
     const calls = [];
     let releaseObservers;
     const api = route => {
@@ -273,15 +277,21 @@ function check(label, fn) { fn(); passed++; console.log('PASS ' + label); }
       if (route === '/observers') return new Promise(res => { releaseObservers = () => res({ observers: [{ id: KEY, last_seen: iso(MIN) }] }); });
       return Promise.resolve({ node: { role: 'companion', name: 'n' }, stats: { lastHeard: iso(10 * HOUR) } });
     };
-    const done = fn([KEY, 'd'.repeat(64)], api, { observers: 1, nodeHealth: 1 }, r.MyMeshObservers, r.getHealthLastHeard,
-      (a, b, c) => r.getNodeHealth(a, b, c, NOW), r.getHealthLabel, r.getHealthStatusClass, x => x, x => x, () => 'ago', () => '');
+    const rows = {}; const writes = [];
+    const setFavRow = (row, name, meta, cls, label) => { writes.push(row.k + ':' + label); };
+    const other = 'd'.repeat(64);
+    fn([KEY, other], api, { observers: 1, nodeHealth: 1 }, r.MyMeshObservers, r.getHealthLastHeard,
+      (a, b, c) => r.getNodeHealth(a, b, c, NOW), r.getHealthLabel, r.getHealthStatusClass, x => x, () => 'ago',
+      () => true, k => (rows[k] = rows[k] || { k: k === KEY ? 'a' : 'b' }), setFavRow, () => '');
     await new Promise(res => setImmediate(res));
-    assert.deepEqual(calls.slice().sort(), ['/nodes/' + 'd'.repeat(64) + '/health', '/nodes/' + KEY + '/health', '/observers'].sort(),
+    assert.deepEqual(calls.slice().sort(), ['/nodes/' + other + '/health', '/nodes/' + KEY + '/health', '/observers'].sort(),
       'health reads start while /observers is still pending');
+    assert.deepEqual(writes.slice().sort(), ['a:Quiet', 'b:Quiet'], 'rows are filled before the roster arrives');
     releaseObservers();
-    const items = await done;
-    assert.match(items[0], /title="Active"/, 'the observer credit still applies');
-    assert.match(items[1], /title="Quiet"/);
+    await new Promise(res => setImmediate(res));
+    await new Promise(res => setImmediate(res));
+    assert.ok(writes.includes('a:Active'), 'the observer credit still applies, in place');
+    assert.equal(writes.filter(w => w === 'b:Quiet').length, 2, 'the other row is rewritten, unchanged');
     assert.equal(calls.filter(c => c === '/observers').length, 1, 'one roster read for the list');
     passed++; console.log('PASS favorites: /observers and health reads run in parallel');
   }

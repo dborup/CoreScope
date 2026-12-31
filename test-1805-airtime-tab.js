@@ -63,7 +63,7 @@ const doc = {
 const ctx = { console, Math, JSON, Object, Array, String, Number, Set, Map, Promise, isFinite, isNaN, Intl, URLSearchParams, location: { hash: '' }, document: doc };
 ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['observer-airtime.js', 'busiest-repeaters.js', 'url-state.js', 'node-requests.js', 'analytics-requests.js', 'analytics-airtime.js']) {
+for (const f of ['share-words.js', 'observer-airtime.js', 'busiest-repeaters.js', 'url-state.js', 'node-requests.js', 'analytics-requests.js', 'analytics-airtime.js']) {
   const p = path.join(__dirname, 'public', f);
   vm.runInContext(fs.readFileSync(p, 'utf8'), ctx, { filename: p });
 }
