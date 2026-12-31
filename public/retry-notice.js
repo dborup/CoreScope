@@ -60,7 +60,32 @@
     return true;
   }
 
-  var api = { show: show, took: took };
+  /** When the load works: if the keyboard was on "Try again" (now gone),
+   *  moves the focus to host so it never falls to the document. */
+  function landed(host) {
+    if (!took(host)) return false;
+    host.tabIndex = -1;
+    if (typeof host.focus === 'function') host.focus({ preventScroll: true });
+    return true;
+  }
+
+  /** The keyboard's place follows a retry that redraws a larger host. */
+  function moveFocus(from, to) {
+    if (from && to && from !== to && took(from)) to[FOCUS_KEY] = true;
+  }
+
+  /** show() into `host`, a box inside `outer`, where again() redraws all of
+   *  `outer` (and returns its promise). The keyboard's place follows the press
+   *  to the next notice, or lands on `outer` when the load works. */
+  function showIn(host, outer, text, again) {
+    moveFocus(outer, host);
+    return show(host, text, function () {
+      moveFocus(host, outer);
+      Promise.resolve(again()).then(function () { landed(outer); });
+    });
+  }
+
+  var api = { show: show, took: took, landed: landed, moveFocus: moveFocus, showIn: showIn };
   root.RetryNotice = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : this);

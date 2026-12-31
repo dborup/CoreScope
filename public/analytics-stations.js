@@ -305,7 +305,10 @@
     }, function () {
       if (!live()) return;
       el.textContent = '';
-      el.appendChild(h('div', 'text-center text-muted st-an-error', 'Could not load the station analytics.'));
+      var box = h('div', 'text-center text-muted st-an-error', 'Could not load the station analytics.');
+      el.appendChild(box);
+      // #2038: a failed load can be tried again.
+      if (root.RetryNotice) root.RetryNotice.showIn(box, el, 'Could not load the station analytics.', function () { return render(el, tab, fetchJSON, current); });
     });
   }
 

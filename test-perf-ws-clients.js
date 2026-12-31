@@ -24,7 +24,7 @@ function makeSandbox(hash = '#/perf') {
     } },
     document: {
       getElementById: (id) => {
-        if (id === 'perfContent') return { set innerHTML(v) { capturedHtml = v; } };
+        if (id === 'perfContent') return { querySelector() { return null; }, set innerHTML(v) { capturedHtml = v; } };
         if (id === 'wsHistoryContent') return { set innerHTML(v) { historyHtml = v; } };
         if (id === 'perfOverview') return { set innerHTML(v) { overviewHtml = v; } };
         if (id === 'wsHistoryRange') return rangeSelect;
@@ -423,7 +423,7 @@ const PERF_FIXTURE = () => ({
     ctx.fetch = (url) => (url === '/api/perf/ws-clients' || url === '/api/health')
       ? Promise.reject(new Error('boom'))
       : Promise.resolve({ ok: true, json: () => Promise.resolve(url === '/api/perf' ? perf : {}) });
-    ctx.document.getElementById = (id) => id === 'perfContent' ? { set innerHTML(v) { ctx.__html = v; } }
+    ctx.document.getElementById = (id) => id === 'perfContent' ? { querySelector() { return null; }, set innerHTML(v) { ctx.__html = v; } }
       : id === 'perfOverview' ? { set innerHTML(v) { ctx.__overview = v; } } : null;
     ctx.pages.perf.init({ set innerHTML(v) {} });
     await flush();
@@ -443,7 +443,7 @@ const PERF_FIXTURE = () => ({
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(url === '/api/perf' ? perf : {}) });
     };
-    ctx.document.getElementById = (id) => id === 'perfContent' ? { set innerHTML(v) { ctx.__html = v; } }
+    ctx.document.getElementById = (id) => id === 'perfContent' ? { querySelector() { return null; }, set innerHTML(v) { ctx.__html = v; } }
       : id === 'perfOverview' ? { set innerHTML(v) { ctx.__overview = v; } } : null;
     ctx.pages.perf.init({ set innerHTML(v) {} });
     await flush();
@@ -461,7 +461,7 @@ const PERF_FIXTURE = () => ({
     const handlers = {};
     const getElementById = ctx.document.getElementById;
     ctx.document.getElementById = (id) => {
-      if (id === 'perfContent') return { set innerHTML(v) { ctx.__html = v; } };
+      if (id === 'perfContent') return { querySelector() { return null; }, set innerHTML(v) { ctx.__html = v; } };
       if (id === 'perfRefresh' || id === 'perfReset') {
         return { addEventListener: (ev, fn) => { handlers[id] = fn; } };
       }
@@ -552,7 +552,7 @@ const PERF_FIXTURE = () => ({
       if (url === '/api/perf/ws-clients') { wsCalls++; return Promise.resolve({ ok: true, json: () => Promise.resolve({ intervalSec: 60, samples: mk(10, i => i) }) }); }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(url === '/api/perf' ? perf : {}) });
     };
-    ctx.document.getElementById = (id) => id === 'perfContent' ? { set innerHTML(v) { ctx.__html = v; } }
+    ctx.document.getElementById = (id) => id === 'perfContent' ? { querySelector() { return null; }, set innerHTML(v) { ctx.__html = v; } }
       : id === 'perfOverview' ? { set innerHTML(v) { ctx.__overview = v; } } : null;
     ctx.pages.perf.init({ set innerHTML(v) {} });
     await flush();

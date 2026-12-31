@@ -26,7 +26,7 @@ function makeSandbox(opts = {}) {
     window: { addEventListener: () => {}, apiPerf: null },
     document: {
       getElementById: (id) => {
-        if (id === 'perfContent') return { set innerHTML(v) { capturedHtml = v; } };
+        if (id === 'perfContent') return { querySelector() { return null; }, set innerHTML(v) { capturedHtml = v; } };
         if (id === 'perfReset' || id === 'perfRefresh') return { addEventListener: () => {} };
         return null;
       },
@@ -44,7 +44,7 @@ function makeSandbox(opts = {}) {
     Map, Set, Promise,
     registerPage: (name, handler) => { pages[name] = handler; },
     _apiCache: { size: 0 },
-    fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
   };
   ctx.window.document = ctx.document;
   ctx.globalThis = ctx;
@@ -68,7 +68,7 @@ test('all initial fetches (including /api/health) issued in parallel', async () 
   sb.ctx.fetch = (url) => {
     order.push(url);
     // Don't resolve until all 5 calls have been issued — proves they're parallel
-    return gate.then(() => ({ json: () => Promise.resolve({}) }));
+    return gate.then(() => ({ ok: true, json: () => Promise.resolve({}) }));
   };
   const p = sb.pages.perf.init({ set innerHTML(v) {} });
   // Microtask flush
@@ -88,7 +88,7 @@ test('refresh interval does not fire when document is hidden', async () => {
   let fetchCount = 0;
   sb.ctx.fetch = (url) => {
     fetchCount++;
-    return Promise.resolve({ json: () => Promise.resolve({}) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
   };
   // Replace setInterval with fast firing
   let timerFn = null;
@@ -120,8 +120,8 @@ test('endpoints table is sorted by total time descending', async () => {
     },
   };
   sb.ctx.fetch = (url) => {
-    if (url === '/api/perf') return Promise.resolve({ json: () => Promise.resolve(perfData) });
-    return Promise.resolve({ json: () => Promise.resolve(null) });
+    if (url === '/api/perf') return Promise.resolve({ ok: true, json: () => Promise.resolve(perfData) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(null) });
   };
   await sb.pages.perf.init({ set innerHTML(v) {} });
   await new Promise(r => setTimeout(r, 30));

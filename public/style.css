@@ -10650,6 +10650,8 @@ a.node-badge { min-height: 24px; }
 .badges-why .node-badge-area { min-height: 44px; }
 .badges-message { margin: 12px 0; color: var(--text); }
 .badges-retry { min-height: 44px; }
+/* #2038: the Map's failed-load notice sits over the map, top centre. */
+.map-load-failed { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 1000; max-width: calc(100% - 24px); background: var(--card-bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 0 16px; box-shadow: 0 2px 8px var(--shadow); }
 /* #2038: the shared "Try again" notice (retry-notice.js). */
 .retry-notice { margin: 12px 0; padding: 12px 0; }
 .retry-notice-text { margin: 0 0 8px; color: var(--text); overflow-wrap: anywhere; }

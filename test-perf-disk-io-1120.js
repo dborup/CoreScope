@@ -25,7 +25,7 @@ function makeSandbox() {
     window: { addEventListener: () => {}, apiPerf: null },
     document: {
       getElementById: (id) => {
-        if (id === 'perfContent') return { set innerHTML(v) { capturedHtml = v; } };
+        if (id === 'perfContent') return { querySelector() { return null; }, set innerHTML(v) { capturedHtml = v; } };
         return null;
       },
       addEventListener: () => {},
@@ -39,7 +39,7 @@ function makeSandbox() {
     Map, Set, Promise,
     registerPage: (name, handler) => { pages[name] = handler; },
     _apiCache: null,
-    fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
   };
   ctx.window.document = ctx.document;
   ctx.globalThis = ctx;
@@ -55,12 +55,12 @@ function loadPerf() {
 
 function stubFetch(sb, perfData, healthData, ioData, sqliteData, sourcesData) {
   sb.ctx.fetch = (url) => {
-    if (url === '/api/perf') return Promise.resolve({ json: () => Promise.resolve(perfData) });
-    if (url === '/api/health') return Promise.resolve({ json: () => Promise.resolve(healthData) });
-    if (url === '/api/perf/io') return Promise.resolve({ json: () => Promise.resolve(ioData) });
-    if (url === '/api/perf/sqlite') return Promise.resolve({ json: () => Promise.resolve(sqliteData) });
-    if (url === '/api/perf/write-sources') return Promise.resolve({ json: () => Promise.resolve(sourcesData) });
-    return Promise.resolve({ json: () => Promise.resolve({}) });
+    if (url === '/api/perf') return Promise.resolve({ ok: true, json: () => Promise.resolve(perfData) });
+    if (url === '/api/health') return Promise.resolve({ ok: true, json: () => Promise.resolve(healthData) });
+    if (url === '/api/perf/io') return Promise.resolve({ ok: true, json: () => Promise.resolve(ioData) });
+    if (url === '/api/perf/sqlite') return Promise.resolve({ ok: true, json: () => Promise.resolve(sqliteData) });
+    if (url === '/api/perf/write-sources') return Promise.resolve({ ok: true, json: () => Promise.resolve(sourcesData) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
   };
 }
 

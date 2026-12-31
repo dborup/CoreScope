@@ -187,29 +187,39 @@
 
   registerPage('ping-scores', {
     init: function (container, param) {
-      var generation = ++pageGeneration;
-      var query = new URLSearchParams(String(location.hash || '').split('?')[1] || '');
-      var wantsMap = !!param && query.get('viewPath') === '1';
-      var record = query.get('record');
-      var invalidLink = wantsMap && !validRecord(record);
-      container.innerHTML = '<div class="ping-scores-page"><h2>' + phIcon('trophy') + ' Ping Scores</h2><p class="text-muted">Loading…</p></div>';
-      return api('/ping-scores').then(function (data) {
-        if (generation !== pageGeneration) return;
-        render(container, data, invalidLink);
-        if (!invalidLink && wantsMap && window.PacketPathMap) {
-          if (!window.PacketPathMap.restore(param, mapOptions(param, record))) {
-            query.delete('viewPath');
-            history.replaceState(null, '', String(location.hash).split('?')[0] + (query.toString() ? '?' + query.toString() : ''));
-          }
-        }
-      }).catch(function (e) {
-        if (generation !== pageGeneration) return;
-        container.innerHTML = '<div class="ping-scores-page"><h2>' + phIcon('trophy') + ' Ping Scores</h2><p class="text-muted">Failed to load: ' + escapeHtml(e.message) + '</p></div>';
-      });
+      return load(container, param, false);
     },
     destroy: function () {
       pageGeneration++;
       if (window.PacketPathMap) window.PacketPathMap.close();
     }
   });
+
+  function load(container, param, bust) {
+    var generation = ++pageGeneration;
+    var query = new URLSearchParams(String(location.hash || '').split('?')[1] || '');
+    var wantsMap = !!param && query.get('viewPath') === '1';
+    var record = query.get('record');
+    var invalidLink = wantsMap && !validRecord(record);
+    var heading = '<h2>' + phIcon('trophy') + ' Ping Scores</h2>';
+    container.innerHTML = '<div class="ping-scores-page">' + heading + '<p class="text-muted">Loading…</p></div>';
+    return api('/ping-scores', { bust: bust }).then(function (data) {
+      if (generation !== pageGeneration) return;
+      render(container, data, invalidLink);
+      if (window.RetryNotice) window.RetryNotice.landed(container);
+      if (!invalidLink && wantsMap && window.PacketPathMap) {
+        if (!window.PacketPathMap.restore(param, mapOptions(param, record))) {
+          query.delete('viewPath');
+          history.replaceState(null, '', String(location.hash).split('?')[0] + (query.toString() ? '?' + query.toString() : ''));
+        }
+      }
+    }).catch(function () {
+      if (generation !== pageGeneration) return;
+      // #2038: plain words and "Try again" (the host is the page itself, so
+      // the keyboard's place can be handed back when the load works).
+      window.RetryNotice.show(container, 'The ping scores could not be loaded.', function () { load(container, param, true); });
+      var notice = container.querySelector('.retry-notice');
+      if (notice) notice.insertAdjacentHTML('beforebegin', heading);
+    });
+  }
 })();

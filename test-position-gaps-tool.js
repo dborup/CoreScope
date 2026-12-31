@@ -67,6 +67,7 @@ function createSandbox(areasFixture) {
 
   const sandbox = {
     window: {
+      RetryNotice: { show: function (host, text, onRetry) { host.innerHTML = '[retry-notice] ' + text; host.__retry = onRetry; return {}; }, landed: function () { return false; } },
       AreaNodesMap: { open: function (label, points) { areaMapCalls.push({ label, points }); } },
     },
     document: {
@@ -359,7 +360,10 @@ function waitForLoad() {
     await waitForLoad();
     const status = sb.__docStore['position-gaps-status'];
     const content = sb.__docStore['position-gaps-content'];
-    assert.ok(status.textContent.includes('Failed to load'), `expected an error message, got: ${status.textContent}`);
+    // #2038: plain words and Try again, not the raw error.
+    assert.ok(content.innerHTML.includes('could not be loaded'), `expected a failure line, got: ${content.innerHTML}`);
+    assert.ok(!/boom|Failed to load/.test(content.innerHTML + status.textContent), 'no raw error');
+    assert.strictEqual(typeof content.__retry, 'function', 'Try again must be offered');
     assert.ok(!content.innerHTML.includes('Loading'), 'should not still show the loading placeholder after failure');
   });
 

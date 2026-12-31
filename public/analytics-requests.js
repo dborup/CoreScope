@@ -502,7 +502,12 @@
     }, function (err) {
       if (!live()) return;
       el.textContent = '';
-      el.appendChild(h('div', 'text-center text-muted req-an-error', errorText(err)));
+      var box = h('div', 'text-center text-muted req-an-error');
+      el.appendChild(box);
+      // #2038: "switched off" is final; any other failure can be tried again.
+      if (root.RetryNotice && !(err && err.status === 404)) {
+        root.RetryNotice.showIn(box, el, errorText(err), function () { return render(el, fetchJSON, current, deps); });
+      } else box.textContent = errorText(err);
     });
   }
 

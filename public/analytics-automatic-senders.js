@@ -1333,6 +1333,11 @@
       }, function (err) {
         if (!live()) return;
         say('as-error', errorText(err));
+        // #2038: "switched off" is final; any other failure can be tried again.
+        if (root.RetryNotice && !(err && err.status === 404)) {
+          var box = el.querySelector('.as-error');
+          root.RetryNotice.showIn(box, el, errorText(err), function () { return render(el, fetchJSON, current, deps); });
+        }
       });
     });
 

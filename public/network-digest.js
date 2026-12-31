@@ -259,7 +259,7 @@
     return '/analytics/network-digest?window=' + encodeURIComponent(window_) + '&origin=' + encodeURIComponent(origin_) + dagiQs();
   }
 
-  function load() {
+  function load(opts) {
     var my = ++loadGen;
     var statusEl = document.getElementById('network-digest-status');
     var contentEl = document.getElementById('network-digest-content');
@@ -270,15 +270,15 @@
     if (statusEl) statusEl.textContent = '';
     clearNode(document.getElementById('network-digest-sections'));
     clearNode(document.getElementById('network-digest-scope'));
-    api(apiPath())
+    api(apiPath(), { bust: !!(opts && opts.bust) })
       .then(function (data) {
         if (my !== loadGen || !container) return;
         render(data);
+        if (window.RetryNotice) window.RetryNotice.landed(contentEl);
       })
-      .catch(function (e) {
+      .catch(function () {
         if (my !== loadGen || !container) return;
-        if (contentEl) contentEl.innerHTML = '';
-        if (statusEl) statusEl.textContent = 'Failed to load: ' + (e && e.message ? e.message : String(e));
+        window.RetryNotice.show(contentEl, 'The network digest could not be loaded.', function () { load({ bust: true }); });
       });
   }
 

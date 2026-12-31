@@ -90,17 +90,21 @@
       body: JSON.stringify({ prefixes: prefixes })
     })
       .then(function (r) {
-        if (r.status === 503) return r.json().then(function (d) { throw new Error('Service warming up, retry in a few seconds.'); });
-        if (!r.ok) return r.json().then(function (d) { throw new Error(d.error || 'Request failed'); });
+        if (r.status === 400 || r.status === 422) return r.json().then(function (d) { var x = new Error((d && d.error) || 'Request failed'); x.rejected = true; throw x; });
+        if (!r.ok) throw new Error('inspect HTTP ' + r.status);
         return r.json();
       })
       .then(function (data) {
         currentResults = data;
         renderResults(data, resultsDiv);
+        if (window.RetryNotice) window.RetryNotice.landed(resultsDiv);
       })
       .catch(function (e) {
-        resultsDiv.innerHTML = '';
-        errDiv.textContent = e.message;
+        // #2038: a rejected input says why in the words of the server; a
+        // load that failed says so plainly and can be tried again.
+        if (e && e.rejected) { resultsDiv.innerHTML = ''; errDiv.textContent = e.message; return; }
+        errDiv.textContent = '';
+        window.RetryNotice.show(resultsDiv, 'The path candidates could not be loaded.', function () { submit(raw); });
       });
   }
 

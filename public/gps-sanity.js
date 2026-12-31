@@ -64,15 +64,16 @@
     rows = [];
   }
 
-  function load() {
+  function load(opts) {
     var statusEl = document.getElementById('gps-sanity-status');
     var contentEl = document.getElementById('gps-sanity-content');
+    var mount = container;
     if (contentEl) contentEl.innerHTML = '<p class="text-muted">Loading…</p>';
     if (statusEl) statusEl.textContent = '';
-    api('/analytics/gps-sanity', { ttl: 30000 })
+    api('/analytics/gps-sanity', { ttl: 30000, bust: !!(opts && opts.bust) })
       .then(async function (data) {
         if (window.MeshConfigReady) await window.MeshConfigReady;
-        if (!container) return;
+        if (!container || container !== mount) return;
         if (window.EstimatedPositions?.enabled(data) === false) {
           rows = [];
           if (statusEl) statusEl.textContent = '';
@@ -85,10 +86,11 @@
         totalRealGPS = (data && data.totalRealGps) || 0;
         evaluated = (data && data.evaluated) || 0;
         render();
+        if (window.RetryNotice) window.RetryNotice.landed(contentEl);
       })
-      .catch(function (e) {
-        if (contentEl) contentEl.innerHTML = '';
-        if (statusEl) statusEl.textContent = 'Failed to load: ' + escapeHtml(e.message);
+      .catch(function () {
+        if (!container || container !== mount) return;
+        window.RetryNotice.show(contentEl, 'The GPS sanity data could not be loaded.', function () { load({ bust: true }); });
       });
   }
 

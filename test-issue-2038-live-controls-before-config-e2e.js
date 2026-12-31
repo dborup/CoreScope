@@ -151,6 +151,73 @@ async function scenarioMoved(browser, vp) {
   await ctx.close();
 }
 
+// A point on the map that no overlay covers (the feed and the bars sit over it).
+const freeMapPoint = (page) => page.evaluate(() => {
+  const c = window._liveGetMap().getContainer();
+  const r = c.getBoundingClientRect();
+  for (let fy = 0.5; fy < 1; fy += 0.07) for (let fx = 0.5; fx < 1; fx += 0.07) {
+    const x = r.left + r.width * fx, y = r.top + r.height * fy;
+    const ok = [[0, 0], [-35, 0], [35, 0]].every(([dx, dy]) => { const t = document.elementFromPoint(x + dx, y + dy); return t && c.contains(t) && !t.closest('.leaflet-control, button, a'); });
+    if (ok) return { x, y };
+  }
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+});
+
+// A gesture that is under way when the late answer comes must not be moved
+// out from under the visitor: before the map reports any move, a held mouse
+// button, a finger, a held arrow key, the wheel and a pinch are all "moved".
+async function scenarioGesture(browser, vp) {
+  console.log(`\n── ${vp.name}: a gesture is under way when the config answers`);
+  const kinds = [
+    ['held mouse button (no movement yet)', async (page) => {
+      const pt = await freeMapPoint(page);
+      await page.mouse.move(pt.x, pt.y);
+      await page.mouse.down();
+      return async () => { await page.mouse.up(); };
+    }],
+    ['held arrow key', async (page) => {
+      await page.evaluate(() => { const c = window._liveGetMap().getContainer(); c.tabIndex = 0; c.focus(); });
+      await page.keyboard.down('ArrowLeft');
+      return async () => { await page.keyboard.up('ArrowLeft'); };
+    }],
+    ['wheel', async (page) => {
+      const pt = await freeMapPoint(page);
+      await page.mouse.move(pt.x, pt.y);
+      await page.mouse.wheel(0, -120);
+      return async () => {};
+    }],
+  ];
+  if (vp.hasTouch) {
+    const touchKind = (name, points) => [name, async (page) => {
+      const b = await freeMapPoint(page);
+      const cdp = await page.context().newCDPSession(page);
+      const pts = points.map(([dx, dy], i) => ({ x: b.x + dx, y: b.y + dy, id: i }));
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pts });
+      return async () => { await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); };
+    }];
+    kinds.push(touchKind('finger down (no drag yet)', [[0, 0]]));
+    kinds.push(touchKind('two fingers down (pinch)', [[-30, 0], [30, 0]]));
+  }
+  for (const [name, start] of kinds) {
+    const { ctx, page, gate } = await open(browser, vp, 'hold');
+    await page.waitForFunction(() => !!(window._liveGetMap && window._liveGetMap()), null, { timeout: 5000 });
+    await step(`${vp.name} E: a late answer does not move the map under a ${name}`, async () => {
+      const finish = await start(page);
+      await page.waitForTimeout(400);
+      const before = await center(page);
+      await gate.release();
+      await page.waitForTimeout(900);
+      const during = await center(page);
+      await finish();
+      await page.waitForTimeout(300);
+      assert(!near(during, CFG.center[0], CFG.center[1], CFG.zoom), 'the configured view was applied under the gesture: ' + JSON.stringify(during));
+      assert(before.zoom === during.zoom || name === 'wheel', `view zoom changed ${JSON.stringify(before)} -> ${JSON.stringify(during)}`);
+      assert(Math.abs(before.lat - during.lat) < 0.2 && Math.abs(before.lng - during.lng) < 0.2, `view jumped ${JSON.stringify(before)} -> ${JSON.stringify(during)}`);
+    });
+    await ctx.close();
+  }
+}
+
 async function scenarioPrompt(browser, vp) {
   console.log(`\n── ${vp.name}: config answered at once`);
   const { ctx, page } = await open(browser, vp, 'pass');
@@ -177,7 +244,7 @@ async function scenarioPrompt(browser, vp) {
     { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true },
   ];
   try {
-    for (const vp of vps) { await scenarioHeld(browser, vp); await scenarioMoved(browser, vp); await scenarioPrompt(browser, vp); }
+    for (const vp of vps) { await scenarioHeld(browser, vp); await scenarioMoved(browser, vp); await scenarioGesture(browser, vp); await scenarioPrompt(browser, vp); }
   } catch (e) { failures++; console.error('  FAIL: ' + e.message.split('\n')[0]); }
   finally { await browser.close(); }
   console.log(`\n${SELF}: ${passes} passed, ${failures} failed`);

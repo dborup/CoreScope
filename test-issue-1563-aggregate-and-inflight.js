@@ -42,7 +42,7 @@ function makeSandbox() {
       readyState: 'complete',
       createElement: () => ({ id: '', textContent: '', innerHTML: '' }),
       head: { appendChild: () => {} },
-      getElementById: () => ({ innerHTML: '' }),
+      getElementById: () => ({ innerHTML: '', querySelector: () => null }),
       addEventListener: () => {},
       querySelectorAll: () => [],
       querySelector: () => null,

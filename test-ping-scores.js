@@ -39,8 +39,9 @@ test('escapes leaderboard entry name/pubkey before interpolating', () => {
   assert.ok(/escapeHtml\(e\.name \|\| e\.pubkey/.test(src));
 });
 
-test('escapes the fetch-error message before interpolating', () => {
-  assert.ok(/escapeHtml\(e\.message\)/.test(src));
+test('never writes the fetch-error message into the page (#2038: plain words and Try again)', () => {
+  assert.ok(!/e\.message/.test(src));
+  assert.ok(/RetryNotice\.show\(container, 'The ping scores could not be loaded\.'/.test(src));
 });
 
 console.log('\n=== ping-scores.js: functional smoke test ===');
@@ -73,6 +74,7 @@ function makeSandbox(apiImpl) {
         }
       },
       get innerHTML() { return this._innerHTML || ''; },
+      querySelector() { return null; },
       appendChild(child) { this.children.push(child); child._parent = this; return child; },
       addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); },
       click() { (this._listeners.click || []).forEach(fn => fn()); },
@@ -93,7 +95,11 @@ function makeSandbox(apiImpl) {
   const container = makeElement('div');
   let registered = null;
   const ctx = {
-    window: { PacketPathMap: {
+    window: { RetryNotice: {
+      // The real notice has its own tests (test-retry-notice-2038.js); here it only records its call.
+      show: (host, text, onRetry) => { host.innerHTML = '<div class="retry-notice">' + text + '</div>'; ctx.window._retry = onRetry; },
+      landed: () => false,
+    }, PacketPathMap: {
       open: (h, options) => { ctx.window._openedHash = h; ctx.window._openedOptions = options; },
       restore: (h, options) => { ctx.window.PacketPathMap.open(h, options); return true; },
       close: () => { ctx.window._closed = true; },
@@ -327,9 +333,11 @@ function makeSandbox(apiImpl) {
 
   await (async () => {
     try {
-      const { container, getPage } = makeSandbox(() => Promise.reject(new Error('network down')));
+      const { ctx, container, getPage } = makeSandbox(() => Promise.reject(new Error('network down')));
       await getPage().init(container);
-      assert.ok(container.innerHTML.includes('Failed to load'), 'a failed fetch should show an error status, got: ' + container.innerHTML);
+      assert.ok(container.innerHTML.includes('The ping scores could not be loaded.'), 'a failed fetch should say so in plain words, got: ' + container.innerHTML);
+      assert.ok(!/network down|Failed to load/.test(container.innerHTML), 'no raw error: ' + container.innerHTML);
+      assert.strictEqual(typeof ctx.window._retry, 'function', 'Try again must be offered');
       passed++;
       console.log('  ✅ a failed fetch shows an error status without throwing');
     } catch (e) { failed++; console.log('  ❌ a failed fetch shows an error status without throwing: ' + e.message); }

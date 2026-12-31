@@ -399,9 +399,12 @@ function makeApiStub(resp) {
   await testAsync('shows a friendly message on API failure instead of throwing', async () => {
     const ctx = makeAnalyticsSandbox(function () { return Promise.reject(new Error('network down')); });
     const el = fakeEl();
+    // #2038: the shared notice says so in plain words and offers Try again.
+    ctx.window.RetryNotice = { show: (host, text, onRetry) => { host.innerHTML = '[notice] ' + text; host.__retry = onRetry; return {}; }, landed() {}, moveFocus() {}, took: () => false };
     await ctx.window._analyticsRenderAreasTab(el);
-    assert.ok(el.innerHTML.includes('Failed to load area analytics'), 'should show a failure message');
-    assert.ok(el.innerHTML.includes('network down'), 'should include the underlying error');
+    assert.strictEqual(el.innerHTML, '[notice] The area analytics could not be loaded.');
+    assert.ok(!/network down/.test(el.innerHTML), 'the raw error is not shown');
+    assert.strictEqual(typeof el.__retry, 'function', 'Try again must be offered');
   });
 
   await testAsync('rendering registers a real interval, and stop() actually clears it (not a no-op)', async () => {

@@ -3089,6 +3089,19 @@
     if (viewIsDefault && !earlyCfg) {
       let viewMoved = false; // anything but the late answer moved the map
       map.on('movestart', () => { if (!applyingLateCfg && !_fittingMap) viewMoved = true; });
+      // A gesture is under way before the map reports a move: a held mouse
+      // button or finger (no movement yet), a held arrow key, the wheel before
+      // its zoom starts, a pinch. The late answer must not take the map out of
+      // the visitor's hands, so any of these counts as "moved".
+      const gestureEl = map.getContainer();
+      // A press on a control drawn over the map (a button, a link, a form
+      // field, a Leaflet control) is not a gesture on the map.
+      const notMapGesture = 'button, a, input, select, textarea, .leaflet-control';
+      ['pointerdown', 'mousedown', 'touchstart', 'wheel', 'keydown'].forEach(ev =>
+        gestureEl.addEventListener(ev, (e) => {
+          if (e.target && e.target.closest && e.target.closest(notMapGesture)) return;
+          viewMoved = true;
+        }, { capture: true, passive: true }));
       mapCfgPromise.then(c => {
         if (!c || generation !== liveGeneration || !map || outlineFitted || viewMoved || (!c.center && c.zoom == null)) return;
         applyingLateCfg = true;

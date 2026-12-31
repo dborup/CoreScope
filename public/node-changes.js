@@ -155,12 +155,15 @@
     allRows = [];
   }
 
-  function load() {
+  function load(opts) {
     var statusEl = document.getElementById('node-changes-status');
     var wrap = document.getElementById('node-changes-table-wrap');
+    var mount = container;
+    if (statusEl) statusEl.textContent = '';
     if (wrap) wrap.innerHTML = '<p class="text-muted">Loading…</p>';
-    api('/analytics/node-changes?limit=200')
+    api('/analytics/node-changes?limit=200', { bust: !!(opts && opts.bust) })
       .then(function (data) {
+        if (!container || container !== mount) return;
         allRows = (data && Array.isArray(data.nodeChanges)) ? data.nodeChanges : [];
         knownTypes = Array.from(new Set(allRows.map(function (r) { return r.changeType; }))).sort();
         enabledTypes = new Set(knownTypes);
@@ -171,10 +174,11 @@
         var roleFiltersWrap = document.getElementById('node-changes-role-filters');
         if (roleFiltersWrap) roleFiltersWrap.innerHTML = roleCheckboxesHtml();
         renderTable();
+        if (window.RetryNotice) window.RetryNotice.landed(wrap);
       })
-      .catch(function (e) {
-        if (wrap) wrap.innerHTML = '';
-        if (statusEl) statusEl.textContent = 'Failed to load: ' + escapeHtml(e.message);
+      .catch(function () {
+        if (!container || container !== mount) return;
+        window.RetryNotice.show(wrap, 'The node changes could not be loaded.', function () { load({ bust: true }); });
       });
   }
 

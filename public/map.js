@@ -2175,6 +2175,35 @@
     popup.on('remove', () => { if (map) map.removeLayer(leader); });
   }
 
+  // #2038: a failed /api/nodes or /api/observers says so (the map stays, the
+  // notice sits over it) and offers "Try again", which drops the cached
+  // answers and loads again. Drawn only while this mount's map is open.
+  function loadFailedHost() { return document.getElementById('mapLoadFailed'); }
+  function showLoadFailed() {
+    const wrap = document.getElementById('map-wrap');
+    if (!wrap || !map) return;
+    let host = loadFailedHost();
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'mapLoadFailed';
+      host.className = 'map-load-failed';
+      wrap.appendChild(host);
+    }
+    window.RetryNotice.show(host, 'The nodes on the map could not be loaded.', function () {
+      invalidateApiCache('/nodes');
+      invalidateApiCache('/observers');
+      loadNodes();
+    });
+  }
+  function hideLoadFailed() {
+    const host = loadFailedHost();
+    if (!host) return;
+    if (window.RetryNotice && window.RetryNotice.took(host) && map) {
+      const c = map.getContainer(); c.tabIndex = -1; c.focus({ preventScroll: true });
+    }
+    host.remove();
+  }
+
   async function loadNodesRequest(req, alive) {
     const current = () => alive() && req === nodesLoadGeneration && !!map;
     const stale = () => (alive() ? nodesLoadPromise : undefined);
@@ -2219,6 +2248,7 @@
       buildConfiguredScopeOptions();
 
       renderMarkers();
+      hideLoadFailed();
 
       // Keep the Important Links overlay in sync on a full node reload:
       // re-fetch the neighbor-graph edges (not just re-render the stale
@@ -2284,6 +2314,7 @@
     } catch (e) {
       if (!current()) return stale();
       console.error('Map load error:', e);
+      showLoadFailed();
     } finally {
       // Always signal data-loaded — even on error — so E2E tests can proceed.
       // Otherwise an api() failure leaves the test waiting forever. Only the

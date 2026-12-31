@@ -82,5 +82,54 @@ t('a second notice replaces the first', () => {
   assert.strictEqual(find(host, 'retry-notice-text').textContent, 'two');
 });
 
+t('landed(): moves the focus to the host when the keyboard was on Try again', () => {
+  const { RN, doc, host } = setup();
+  host.focus = function () { doc.activeElement = host; };
+  const b1 = RN.show(host, 'x', () => {}, doc);
+  doc.activeElement = b1;
+  b1.fire('click');
+  assert.strictEqual(RN.landed(host), true);
+  assert.strictEqual(doc.activeElement, host);
+  assert.strictEqual(host.tabIndex, -1);
+  assert.strictEqual(RN.landed(host), false);
+});
+t('landed(): a mouse press leaves the focus alone', () => {
+  const { RN, doc, host } = setup();
+  host.focus = function () { doc.activeElement = host; };
+  const b1 = RN.show(host, 'x', () => {}, doc);
+  doc.activeElement = null;
+  b1.fire('click');
+  assert.strictEqual(RN.landed(host), false);
+  assert.notStrictEqual(doc.activeElement, host);
+});
+t('moveFocus(): the keyboard\'s place follows a retry that redraws a larger host', () => {
+  const { RN, doc, host } = setup();
+  const outer = doc.createElement('div');
+  const b1 = RN.show(host, 'x', () => {}, doc);
+  doc.activeElement = b1;
+  b1.fire('click');
+  RN.moveFocus(host, outer);
+  assert.strictEqual(RN.took(host), false);
+  assert.strictEqual(RN.took(outer), true);
+});
+t('showIn(): a failure after a keyboard press takes the focus; a load that works lands it on the outer host', async () => {
+  const { RN, doc, host } = setup();
+  const outer = doc.createElement('div');
+  outer.focus = function () { doc.activeElement = outer; };
+  let works = false;
+  const again = () => { if (!works) RN.showIn(host, outer, 'x', again); return Promise.resolve(); };
+  const b1 = RN.showIn(host, outer, 'x', again);
+  doc.activeElement = b1;
+  b1.fire('click');
+  await Promise.resolve(); await Promise.resolve();
+  const b2 = find(host, 'retry-notice').children[1];
+  assert.notStrictEqual(b2, b1);
+  assert.strictEqual(doc.activeElement, b2, 'the next Try again has the focus');
+  works = true;
+  b2.fire('click');
+  await Promise.resolve(); await Promise.resolve();
+  assert.strictEqual(doc.activeElement, outer, 'the focus is in the page');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

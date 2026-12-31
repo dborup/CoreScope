@@ -14,7 +14,7 @@ const src = fs.readFileSync(__dirname + '/public/live.js', 'utf8');
 
   let releaseConfig;
   const configCtx = {
-    liveGeneration: 0, window: {}, buildLegendHtml: () => '', wireLiveControls() {},
+    liveGeneration: 0, window: {}, buildLegendHtml: () => '', wireLiveControls() {}, setTimeout: () => 0, MAP_CONFIG_WAIT_MS: 250,
     fetch: () => new Promise(resolve => { releaseConfig = resolve; }),
     location: { hash: '#/live' }, continued: false,
     // #1055 M3: init reads the area rule from the hash before its first await.
