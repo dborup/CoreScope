@@ -90,6 +90,9 @@ type accountRunner struct {
 	// blacklisted reports a key in nodeBlacklist (nil: none). An add of a
 	// blacklisted companion is refused when it is proven (#1129).
 	blacklisted func(pubkey string) bool
+	// observerBlacklisted reports a key in observerBlacklist (nil: none).
+	// A succession naming one is refused, as the server refuses it (#1340).
+	observerBlacklisted func(pubkey string) bool
 
 	mu sync.Mutex
 	// pending maps a companion key to its pending sign-ins: at most
@@ -123,6 +126,13 @@ func (r *accountRunner) linkCodes() codeBook[pendingLink] {
 // isBlacklisted reports whether pubkey is in nodeBlacklist.
 func (r *accountRunner) isBlacklisted(pubkey string) bool {
 	return r.blacklisted != nil && r.blacklisted(pubkey)
+}
+
+// isSuccessionBlacklisted reports whether pubkey is in nodeBlacklist or
+// observerBlacklist: the server's pre-check reads the same two lists
+// (#1340 owner decision 2).
+func (r *accountRunner) isSuccessionBlacklisted(pubkey string) bool {
+	return r.isBlacklisted(pubkey) || (r.observerBlacklisted != nil && r.observerBlacklisted(pubkey))
 }
 
 func newAccountRunner(store *Store, cfg *account.Config) *accountRunner {
@@ -457,7 +467,8 @@ func insertMyNode(ctx context.Context, tx *sql.Tx, aid string, n account.MyNode,
 }
 
 // deleteAccounts removes the accounts matching where (on accounts) with
-// their lists, proofs, node links, notices and objections, inside tx; the
+// their lists, proofs, node links, notices, objections and successions
+// (#1340), inside tx; the
 // other owners of their nodes are told (#1018 M2a). The deletes are
 // explicit rather than left to ON DELETE CASCADE alone, except
 // account_identities (#1129), which only the cascade removes: the
@@ -477,7 +488,7 @@ func deleteAccounts(ctx context.Context, tx *sql.Tx, nowMs int64, where string, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM account_passkeys WHERE account_id IN (`+sel+`)`, args...); err != nil {
 		return err
 	}
-	for _, t := range []string{"account_admin_keys", "account_access_lists", "account_favorites"} {
+	for _, t := range []string{"account_admin_keys", "account_access_lists", "account_favorites", "account_node_successions"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+t+` WHERE account_id IN (`+sel+`)`, args...); err != nil {
 			return err
 		}
@@ -645,6 +656,10 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 		if err := r.store.touchSignIn(ctx, cmd, nowMs, r.isBlacklisted); err != nil {
 			return fail(err)
 		}
+	case cmd.Op == account.OpSuccessionAdd || cmd.Op == account.OpSuccessionRemove:
+		if err := r.store.applySuccessionWrite(ctx, cmd, r.limits, nowMs, r.isSuccessionBlacklisted); err != nil {
+			return fail(err)
+		}
 	case account.IsAdminOp(cmd.Op):
 		if err := r.store.applyAdminLink(ctx, cmd, nowMs); err != nil {
 			return fail(err)
@@ -666,7 +681,8 @@ func userFacingAccountError(err error) string {
 	switch {
 	case errors.Is(err, errTooManyLogins), errors.Is(err, errTooManyKeyLogins), errors.Is(err, errAccountNotFound),
 		errors.Is(err, errSessionEnded), errors.Is(err, errTooManyMyNodes), errors.Is(err, errAccountReqExpired),
-		errors.Is(err, errChallengeUsed), errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err), isIdentityOutcome(err), isPasskeyOutcome(err), isAdminKeyOutcome(err), isFavoritesOutcome(err):
+		errors.Is(err, errChallengeUsed), errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err), isIdentityOutcome(err), isPasskeyOutcome(err), isAdminKeyOutcome(err), isFavoritesOutcome(err),
+		isSuccessionOutcome(err):
 		return err.Error()
 	}
 	log.Printf("[accounts] command failed: %v", err)

@@ -656,8 +656,9 @@ func (s *Store) applyAdminLink(ctx context.Context, cmd account.Command, nowMs i
 	return tx.Commit()
 }
 
-// adminRemoveLink ends an active link (ended_by admin), upholds its open
-// objections and tells the owner, the objectors and the other owners.
+// adminRemoveLink ends an active link (ended_by admin), deletes the owner's
+// successions naming the node (#1340), upholds its open objections and
+// tells the owner, the objectors and the other owners.
 func adminRemoveLink(ctx context.Context, tx *sql.Tx, linkID string, nowMs int64) error {
 	var owner, pk string
 	err := tx.QueryRowContext(ctx, `SELECT account_id, pubkey FROM account_node_links WHERE link_id = ? AND status = 'active'`, linkID).Scan(&owner, &pk)
@@ -669,6 +670,11 @@ func adminRemoveLink(ctx context.Context, tx *sql.Tx, linkID string, nowMs int64
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE account_node_links SET status = 'removed', ended_at = ?, ended_by = 'admin' WHERE link_id = ?`,
 		nowMs, linkID); err != nil {
+		return err
+	}
+	// #1340 owner decision 5: the owner's records naming the node go with
+	// the administrator's removal (leaving keeps them).
+	if err := deleteSuccessionsOf(ctx, tx, owner, pk); err != nil {
 		return err
 	}
 	if err := addNotice(ctx, tx, notice{account: owner, kind: account.NoticeLinkRemovedByAdmin, pubkey: pk, linkID: linkID}, nowMs); err != nil {

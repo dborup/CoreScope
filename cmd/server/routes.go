@@ -726,6 +726,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/links/{pubkey}", s.handleAccountLinkLeave).Methods("DELETE")
 	r.HandleFunc("/api/account/links/{pubkey}/visibility", s.handleAccountLinkVisibility).Methods("POST")
 	r.HandleFunc("/api/account/notices/read", s.handleAccountNoticesRead).Methods("POST")
+	// "My new node replaces my old one" (#1340, owner part).
+	r.HandleFunc("/api/account/successions", s.handleAccountSuccessionAdd).Methods("POST")
+	r.HandleFunc("/api/account/successions/{id}", s.handleAccountSuccessionRemove).Methods("DELETE")
 	r.HandleFunc("/api/account/objections", s.handleAccountObject).Methods("POST")
 	r.HandleFunc("/api/account/objections/{id}/withdraw", s.handleAccountObjectionWithdraw).Methods("POST")
 	r.HandleFunc("/api/account/nodes/{pubkey}/station", s.handleAccountStation).Methods("POST")

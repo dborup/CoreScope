@@ -48,6 +48,10 @@ func lnkCmd(op string) Command {
 		c.PubKey, c.AdminKey, c.KeyStatus = lnkPK, lnkPK2, KeyPending
 	case OpAccessListReport:
 		c.PubKey, c.AccessList = lnkPK, "aabbccddeeff03"
+	case OpSuccessionAdd:
+		c.OldPubKey, c.PubKey = lnkPK, lnkPK2
+	case OpSuccessionRemove:
+		c.SuccessionID = lnkLink
 	case OpAdminLinkRemove:
 		c.AccountID, c.Gen, c.LinkID = "", 0, lnkLink
 	case OpAdminObjectionDecide:

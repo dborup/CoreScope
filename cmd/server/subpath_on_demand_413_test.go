@@ -663,7 +663,7 @@ func TestSubpathCountingReleasesStoreLock_413(t *testing.T) {
 
 			// Wait until the request is parked on the graph lock.
 			deadline := time.Now().Add(10 * time.Second)
-			for !strings.Contains(fullStackDump(), "(*NeighborGraph).Neighbors") {
+			for !strings.Contains(fullStackDump(), "(*NeighborGraph).eachEdgeBetween") {
 				if time.Now().After(deadline) {
 					t.Fatal("the request never reached hop resolution")
 				}

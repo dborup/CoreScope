@@ -5763,6 +5763,51 @@ When a turn-off is done, `GET /api/account/requests/:requestId` answers
 account: the favorites it deleted, hidden nodes left out, so the browser can
 keep them.
 
+### POST /api/account/successions
+
+Record that a new node of the account replaces an old one (#1340). Only when
+the account holds an active verified link to both keys and neither is
+blacklisted; every other case (unknown, another account's, linked only
+self-reported, blacklisted) answers the same `404`. Private to the account:
+nothing is shown publicly and no numbers are merged.
+
+```jsonc
+// Request
+{ "oldPubkey": string, "newPubkey": string }   // two different keys, else 400
+// Response 202
+{ "requestId": string }   // poll GET /api/account/requests/:requestId
+```
+
+The ingestor checks the links and both blacklists again, in the add's
+transaction, and refuses (as an `error` status) a link that no longer holds,
+a key blacklisted since, a key that already has a replacement recorded, a
+loop, and anything past `accounts.maxSuccessions` (50). Counted against the
+account write windows (`429`).
+
+### DELETE /api/account/successions/:id
+
+Remove one of the account's own records (`404` for any other id). Answers
+`202 { "requestId": string }`. Never counted against the write windows.
+
+`GET /api/account` lists them:
+
+```jsonc
+"successions": [                 // oldest first; [] when none
+  { "id": string,
+    "old": node, "new": node,     // "old" was replaced by "new"
+    "createdAt": number }         // Unix ms
+],
+"successionCandidates": [node],  // the account's verified links: what may be chosen as "old"
+// node: { "pubkey", "name", "role", "lastSeen", "hidden", "gone" }
+//   hidden: the node hides itself by its name; named here only while the
+//           account holds a verified link to it
+//   gone:   no longer stored
+//   {} (no key, no name): a side that may not be named (blacklisted, or
+//           hidden and no longer linked; a key no longer stored counts as
+//           hidden when the account's own My nodes entry for it has a
+//           hidden name)
+```
+
 ### GET /api/account/nodes/:pubkey/admin-keys
 
 The account's own admin keys and the last access list it read from a node it
