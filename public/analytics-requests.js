@@ -10,9 +10,11 @@
  *
  * Deep link: #/analytics?tab=requests&rtable=receivers&rsort=senders:asc.
  * rtable picks the table (senders by default), rsort its order (requests,
- * most first, by default). Values are only compared with ===. A value that
- * does not apply, such as a column a phone hides, falls back to the
- * default and is taken out of the URL.
+ * most first, by default). rprefix (#2063, two hex characters, receivers
+ * only) marks that prefix's row, for a link to one prefix; a prefix that
+ * is not listed gets one line. Values are only
+ * compared with ===. A value that does not apply, such as a column a phone
+ * hides, falls back to the default and is taken out of the URL.
  *
  * The DOM is built with createElement + textContent; no server value goes
  * into markup.
@@ -21,7 +23,7 @@
   'use strict';
 
   var PATH = '/analytics/requests';
-  var URL_PARAMS = ['rtable', 'rsort'];
+  var URL_PARAMS = ['rtable', 'rsort', 'rprefix'];
   var TABLES = {
     senders: {
       label: 'Who asks the most',
@@ -71,7 +73,8 @@
     var parsed = root.URLState && root.URLState.parseSort(params.rsort);
     var sort = { column: 'requests', direction: 'desc' };
     if (parsed && sortable(table, parsed.column, narrow)) sort = parsed;
-    return { table: table, sort: sort };
+    var prefix = table === 'receivers' && /^[0-9a-f]{2}$/i.test(params.rprefix || '') ? params.rprefix.toLowerCase() : '';
+    return { table: table, sort: sort, prefix: prefix || undefined };
   }
 
   // The hash parameters for a view; defaults are left out.
@@ -81,6 +84,7 @@
     return {
       rtable: view.table === 'receivers' ? 'receivers' : '',
       rsort: dflt || !root.URLState ? '' : root.URLState.serializeSort(s.column, s.direction),
+      rprefix: view.table === 'receivers' && view.prefix ? view.prefix : '',
     };
   }
 
@@ -233,14 +237,25 @@
       return view.table === 'senders' ? senderRow(r, canNameAll) : receiverRow(r, canNameAll);
     });
     var total = num(table.total);
+    var prefix = view.table === 'receivers' && view.prefix ? view.prefix : '';
+    var hit = !!prefix && rows.some(function (r) { return r.prefix.toLowerCase() === prefix; });
+    var period = hours === 24 ? 'the last 24 hours' : 'the last ' + num(d.windowDays) + ' days';
+    var prefixNote = '';
+    if (prefix && !hit && rows.length) {
+      prefixNote = rows.length < total
+        ? 'Prefix ' + prefixText(prefix) + ' is not among the ' + rows.length + ' busiest receiver prefixes.'
+        : 'No requests to prefix ' + prefixText(prefix) + ' were counted in ' + period + '.';
+    }
     return {
-      period: hours === 24 ? 'the last 24 hours' : 'the last ' + num(d.windowDays) + ' days',
+      period: period,
       coverage: coverageNote(d),
       incomplete: d.incomplete === true ? 'Some requests or logins could not be counted pair by pair, so totals per sender may be too low and some names may be left out.' : '',
       count: rows.length < total
         ? 'The ' + rows.length + ' busiest of ' + plural(total, TABLES[view.table].noun.replace(/es$/, ''), TABLES[view.table].noun) + '. Sorting reorders these rows.'
         : plural(total, TABLES[view.table].noun.replace(/es$/, ''), TABLES[view.table].noun) + '.',
       rows: rows,
+      hit: hit,
+      prefixNote: prefixNote,
     };
   }
 
@@ -382,6 +397,10 @@
     model.rows.forEach(function (row) {
       var tr = tbody.insertRow();
       tr.dataset.prefix = row.prefix;
+      if (view.prefix && view.table === 'receivers' && row.prefix.toLowerCase() === view.prefix) {
+        tr.classList.add('req-an-hit');
+        tr.setAttribute('aria-current', 'true');
+      }
       spec.columns.forEach(function (c) {
         var td = view.table === 'senders' ? senderCell(c.key, row) : receiverCell(c.key, row);
         if (c.num) td.classList.add('req-an-num');
@@ -456,7 +475,7 @@
         b.dataset.table = k;
         b.addEventListener('click', function () {
           if (view.table === k) return;
-          setView({ table: k, sort: { column: 'requests', direction: 'desc' } });
+          setView({ table: k, sort: { column: 'requests', direction: 'desc' }, prefix: undefined });
         });
         buttons[k] = b;
         switcher.appendChild(b);
@@ -471,12 +490,13 @@
       wrap.appendChild(slot);
       el.appendChild(wrap);
 
-      function draw(focusSort) {
+      function draw(focusSort, first) {
         var model = buildModel(d, view);
         Object.keys(buttons).forEach(function (k) { buttons[k].setAttribute('aria-pressed', String(view.table === k)); });
         notes.textContent = '';
         if (model.coverage) notes.appendChild(h('p', 'req-an-note req-an-coverage', model.coverage));
         if (model.incomplete) notes.appendChild(h('p', 'req-an-note req-an-incomplete', model.incomplete));
+        if (model.prefixNote) notes.appendChild(h('p', 'req-an-note req-an-prefix-note', model.prefixNote));
         count.textContent = model.count;
         slot.textContent = '';
         if (!model.rows.length) {
@@ -488,6 +508,10 @@
         if (focusSort) {
           var again = slot.querySelector('button[data-sort="' + focusSort + '"]');
           if (again) again.focus();
+        } else if (first) {
+          // A link to a prefix's row opens with that row in view.
+          var hitRow = slot.querySelector('tr.req-an-hit');
+          if (hitRow && hitRow.scrollIntoView) hitRow.scrollIntoView({ block: 'center' });
         }
       }
       function setView(patch, focusSort) {
@@ -498,7 +522,7 @@
         }
         draw(focusSort);
       }
-      draw();
+      draw(null, true);
     }, function (err) {
       if (!live()) return;
       el.textContent = '';

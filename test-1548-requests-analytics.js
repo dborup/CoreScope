@@ -82,10 +82,36 @@ test('deep link: defaults and known values only', () => {
   // A column of the other table, or an unknown one, falls back.
   eq(AR.parseView({ rtable: 'senders', rsort: 'senders' }).sort, { column: 'requests', direction: 'desc' });
   eq(AR.parseView({ rtable: 'x', rsort: '<img>' }), { table: 'senders', sort: { column: 'requests', direction: 'desc' } });
-  eq(AR.viewParams(AR.parseView({})), { rtable: '', rsort: '' });
-  eq(AR.viewParams({ table: 'receivers', sort: { column: 'airtime', direction: 'desc' } }), { rtable: 'receivers', rsort: 'airtime' });
-  eq(AR.viewParams({ table: 'senders', sort: { column: 'prefix', direction: 'asc' } }), { rtable: '', rsort: 'prefix:asc' });
-  eq(AR.URL_PARAMS, ['rtable', 'rsort']);
+  eq(AR.viewParams(AR.parseView({})), { rtable: '', rsort: '', rprefix: '' });
+  eq(AR.viewParams({ table: 'receivers', sort: { column: 'airtime', direction: 'desc' } }), { rtable: 'receivers', rsort: 'airtime', rprefix: '' });
+  eq(AR.viewParams({ table: 'senders', sort: { column: 'prefix', direction: 'asc' } }), { rtable: '', rsort: 'prefix:asc', rprefix: '' });
+  eq(AR.URL_PARAMS, ['rtable', 'rsort', 'rprefix']);
+});
+
+// #2063: a link opens Asked the most at one prefix's row (rprefix).
+test('deep link to a prefix row in Asked the most', () => {
+  eq(AR.parseView({ rtable: 'receivers', rprefix: '14' }).prefix, '14');
+  eq(AR.parseView({ rtable: 'receivers', rprefix: 'AB' }).prefix, 'ab');
+  for (const rprefix of ['1', '123', '<i', 'zz', '', undefined]) eq(AR.parseView({ rtable: 'receivers', rprefix }).prefix || '', '', String(rprefix));
+  eq(AR.parseView({ rtable: 'senders', rprefix: '14' }).prefix || '', '', 'only the receivers table has a receiver prefix');
+  eq(AR.parseView({ rprefix: '14' }).prefix || '', '');
+  eq(AR.viewParams(AR.parseView({ rtable: 'receivers', rprefix: '14' })), { rtable: 'receivers', rsort: '', rprefix: '14' });
+  eq(AR.viewParams(AR.parseView({ rtable: 'receivers', rprefix: 'zz' })).rprefix, '', 'a bad value leaves the URL');
+  let m = AR.buildModel(DATA, AR.parseView({ rtable: 'receivers', rprefix: '14' }));
+  eq([m.hit, m.prefixNote], [true, '']);
+  m = AR.buildModel(DATA, AR.parseView({ rtable: 'receivers', rsort: 'prefix:asc', rprefix: '14' }));
+  eq([m.hit, m.rows.map(r => r.prefix)], [true, ['11', '13', '14']], 'a sort keeps the row marked');
+  // Every receiver prefix is listed: the prefix had no request.
+  m = AR.buildModel(DATA, AR.parseView({ rtable: 'receivers', rprefix: '88' }));
+  eq([m.hit, m.prefixNote], [false, 'No requests to prefix 88 were counted in the last 7 days.']);
+  // Only the busiest are listed.
+  const capped = Object.assign({}, DATA, { receivers: Object.assign({}, DATA.receivers, { total: 812 }) });
+  m = AR.buildModel(capped, AR.parseView({ rtable: 'receivers', rprefix: '88' }));
+  eq(m.prefixNote, 'Prefix 88 is not among the 3 busiest receiver prefixes.');
+  // No rows at all: the empty table already says so, once.
+  m = AR.buildModel(Object.assign({}, DATA, { receivers: { total: 0, rows: [] } }), AR.parseView({ rtable: 'receivers', rprefix: '88' }));
+  eq([m.hit, m.prefixNote], [false, '']);
+  eq(AR.buildModel(DATA, AR.parseView({ rtable: 'receivers' })).prefixNote, '');
 });
 
 test('a phone never sorts by a column it hides', () => {
@@ -95,7 +121,7 @@ test('a phone never sorts by a column it hides', () => {
   eq(AR.parseView({ rsort: 'flood' }, false).sort, { column: 'flood', direction: 'desc' });
   eq(AR.parseView({ rtable: 'receivers', rsort: 'prefix:asc' }, true).sort, { column: 'prefix', direction: 'asc' });
   // The fallback leaves the URL.
-  eq(AR.viewParams(AR.parseView({ rtable: 'receivers', rsort: 'senders' }, true)), { rtable: 'receivers', rsort: '' });
+  eq(AR.viewParams(AR.parseView({ rtable: 'receivers', rsort: 'senders' }, true)), { rtable: 'receivers', rsort: '', rprefix: '' });
 });
 
 test('error texts', () => {
