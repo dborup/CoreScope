@@ -1895,6 +1895,27 @@ async function test(name, fn) {
     assert.ok(/#sfo/.test(h.elements.chList.innerHTML), 'the newer list stays rendered');
   });
 
+  await test('#2023: a list that failed to load says so and offers Try again, not "No channels found"', async () => {
+    const h = makeHarness();
+    h.respondChannels = () => Promise.reject(new Error('offline'));
+    await h.init();
+    const html = h.elements.chList.innerHTML;
+    assert.ok(/Failed to load channels/.test(html), 'failure line missing: ' + html.slice(0, 200));
+    assert.ok(/data-ch-retry/.test(html), 'Try again button missing: ' + html.slice(0, 200));
+    assert.ok(!/No channels found/.test(html), 'a failed load must not read as an empty list');
+  });
+
+  await test('#2023: a later successful load replaces the failure line with the list', async () => {
+    const h = makeHarness();
+    h.respondChannels = () => Promise.reject(new Error('offline'));
+    await h.init();
+    h.respondChannels = () => Promise.resolve({ channels: [serverChannel('#sfo')] });
+    await h.w._channelsLoadChannelsForTest(false);
+    const html = h.elements.chList.innerHTML;
+    assert.ok(/#sfo/.test(html), 'list missing');
+    assert.ok(!/Failed to load channels|data-ch-retry/.test(html), 'failure line still shown');
+  });
+
   await test('#154: a dropped call resolves only after the newest list rendered (init deep link opens with the right row)', async () => {
     const h = makeHarness();
     const parked = parkChannelRequests(h);

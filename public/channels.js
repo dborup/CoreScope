@@ -269,6 +269,14 @@
   // clocks, so comparing them depends on clock skew.
   var wsActivitySeq = 0;
 
+  // #2023: the last /api/channels load failed. The empty list then says so
+  // and offers Try again, instead of reading "No channels found".
+  var channelsLoadFailed = false;
+  function channelsFailureHtml() {
+    return '<div class="ch-empty" role="alert">Failed to load channels<br>'
+      + '<button type="button" class="ch-retry-btn" data-ch-retry>Try again</button></div>';
+  }
+
   // user:* rows exist only in this browser (mergeUserChannels() creates them
   // from stored keys with a placeholder preview), so their activity always
   // comes from the previous list.
@@ -1829,6 +1837,15 @@
     chListEl.addEventListener('scroll', function () { closeRowMenu(false); });
     window.addEventListener('resize', _chRowMenuResize = function () { closeRowMenu(false); });
     chListEl.addEventListener('click', (e) => {
+      // #2023: Try again after a failed list load; the focus follows the
+      // button when the load fails again.
+      if (e.target.closest('[data-ch-retry]')) {
+        loadChannels(false, { bust: true }).then(function () {
+          var again = document.querySelector('#chList [data-ch-retry]');
+          if (again) again.focus();
+        });
+        return;
+      }
       // #354: the overflow trigger opens/closes the menu without selecting the row.
       const menuTrig = e.target.closest('[data-row-menu]');
       if (menuTrig) {
@@ -2313,13 +2330,15 @@
       if (typeof ChannelDecrypt !== 'undefined' && ChannelDecrypt) mergeUserChannels();
       channels = mergeClientChannelState(channels, prevChannels, seqAtRequestStart);
       channels.sort((a, b) => (b.lastActivityMs || 0) - (a.lastActivityMs || 0));
+      channelsLoadFailed = false;
       renderChannelList();
       reconcileSelectionAfterChannelRefresh();
     } catch (e) {
       if (requestId !== channelsRequestId) return latestChannelsLoad;
+      channelsLoadFailed = true;
       if (!silent) {
         const el = document.getElementById('chList');
-        if (el) el.innerHTML = `<div class="ch-empty">Failed to load channels</div>`;
+        if (el) el.innerHTML = channelsFailureHtml();
       }
     }
   }
@@ -2798,7 +2817,7 @@
     const el = document.getElementById('chList');
     if (!el) return;
     if (channels.length === 0) {
-      el.innerHTML = '<div class="ch-empty">No channels found</div>';
+      el.innerHTML = channelsLoadFailed ? channelsFailureHtml() : '<div class="ch-empty">No channels found</div>';
       // #1326 M4: suggestions also show when the list is empty.
       const emptyBlock = buildSuggestedBlock();
       if (emptyBlock) { el.appendChild(emptyBlock); bindKnownChannelsHandlers(); }
