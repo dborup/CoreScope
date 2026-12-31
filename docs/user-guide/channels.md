@@ -77,6 +77,14 @@ MeshCore Open can send a small picture to a channel, as a message or as channel 
 
 A picture in an older format (`im:`) or a newer one CoreScope cannot draw shows **Unsupported picture format**, and one that cannot be decoded shows **Damaged picture**. Both have **Show original text**, the text the message carried. If the picture decoder itself does not load (a network problem), the message says so and **Show picture** tries again. A channel lists at most its newest 2,000 pictures sent as channel data; older ones are not listed or counted (pictures sent as channel text are not limited). Pictures are shown only on channels the server can read, and the operator can switch them off (see [Configuration](configuration.md#channel-pictures)); then such a message shows its text. On the [Packets](packets.md) page a picture sent as channel data has the type **Picture**.
 
+### What a message cost
+
+Under each message the meta line says what it cost on the air, for example **airtime at least 8.0 s** (one decimal under 10 s, whole seconds above). Under a picture the line says it in full, for example **Airtime: at least 17 s in all, sent on by at least 19 repeaters · What does it cost?**, and the size line above it gives the frame's bytes, "· 150 bytes on the air", where it fits (not on a phone). Press either one for a short explanation under the message, with a link to [What does a message cost?](analytics.md#what-does-a-message-cost-tools); **Escape** closes it.
+
+The figure is the number of different repeaters our observers saw send the message on, times the time on air of one such sending: the shortest frame a repeater sends for it (the message with one repeater's hash in its path), under the radio settings of this site (`analytics.loraPreset`). Repeaters are counted as on [What does a message cost?](analytics.md#what-does-a-message-cost-tools) and **Relay Airtime Share**: from the repeaters the server could name in every observation's path. It is always **at least**: repeaters no observer heard, hops whose repeater the path does not name for certain, and the sender's own sending are not counted. The seconds are added up over all the repeaters, so the mesh is not busy that long in any one place. A message no repeater was seen to pass on says **airtime: no repeater identified**.
+
+A new message's figure grows while its copies arrive, without the list jumping or an open explanation closing. Messages sent along a known route, messages the server cannot read (channels you added with your own key) and servers without stored path resolutions show no figure rather than one that is too low.
+
 ### Links to a channel
 
 When you open a channel, the address bar changes to `#/channels/<channel>`, for example `#/channels/%23bot` for `#bot`. Copy it to share that channel. A channel you added yourself that the server does not decrypt has `user:` in front, for example `#/channels/user%3A%23mychannel`.
