@@ -8,6 +8,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"math"
 	"reflect"
 	"strings"
@@ -304,12 +305,18 @@ func TestDagiAreaComparisonEncodeBudget(t *testing.T) {
 		}
 	}
 	t.Logf("postnummer comparison: %d rows, %d bytes, encode %v", len(st.comparison(DagiPostnummer).Rows), size, best)
-	budget := 25 * time.Millisecond
-	if raceBuild {
-		budget *= 12
+	// The encode is bounded by what the clock cannot change (#2027): the
+	// size, and the allocations of one encode (the encoder's, per row).
+	if size > 400_000 {
+		t.Errorf("postnummer comparison encodes to %d bytes", size)
 	}
-	if best > budget || size > 400_000 {
-		t.Errorf("postnummer encode %v (budget %v), %d bytes", best, budget, size)
+	rows := len(st.comparison(DagiPostnummer).Rows)
+	allocs := testing.AllocsPerRun(3, func() {
+		_ = json.NewEncoder(io.Discard).Encode(st.comparison(DagiPostnummer))
+	})
+	t.Logf("postnummer comparison encode: %v allocations for %d rows", allocs, rows)
+	if per := allocs / float64(rows); per > 6 {
+		t.Errorf("postnummer encode makes %.1f allocations per row, ceiling 6 (2.9 plain, 3.8 -race)", per)
 	}
 }
 

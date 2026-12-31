@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/meshcore-analyzer/scopeguide"
@@ -502,12 +501,11 @@ func TestScopeCheckNoInterfaceMaps(t *testing.T) {
 }
 
 // The work per request is one node row, one DAGI point lookup and M1's
-// Recommend+Compare: well under a millisecond, nothing proportional to the
-// number of nodes or packets.
+// Recommend+Compare: nothing proportional to the number of nodes or packets.
+// Asserted on allocations per call (13 measured, 15 under -race, the same idle and loaded;
+// the load does not change it), not on the clock (#2027): a per-call walk over a node or
+// packet set allocates per element and goes far past the ceiling.
 func TestScopeCheckComputeBudget(t *testing.T) {
-	if raceBuild {
-		t.Skip("timing is not meaningful under -race")
-	}
 	g, err := scopeguide.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -519,15 +517,12 @@ func TestScopeCheckComputeBudget(t *testing.T) {
 	row := nodeScopeRow{Role: "repeater", Lat: 55.6761, Lon: 12.5683, HasPosition: true,
 		DefaultScope: "dk", ListKnown: true, List: "*,#dk,#dk-kbh,#dk-sjl,#dk-kb"}
 	buildNodeScopeCheck(g, idx, scKbhKPK, row, meshguideScopesURL) // warm
-	const n = 5000
-	start := time.Now()
-	for i := 0; i < n; i++ {
+	allocs := testing.AllocsPerRun(200, func() {
 		buildNodeScopeCheck(g, idx, scKbhKPK, row, meshguideScopesURL)
-	}
-	per := time.Since(start) / n
-	t.Logf("buildNodeScopeCheck: %v per call (%d calls)", per, n)
-	if per > time.Millisecond {
-		t.Fatalf("buildNodeScopeCheck %v per call, budget 1ms", per)
+	})
+	t.Logf("buildNodeScopeCheck: %v allocations per call", allocs)
+	if allocs > 20 {
+		t.Fatalf("buildNodeScopeCheck makes %v allocations per call, ceiling 20 (13 plain, 15 -race)", allocs)
 	}
 }
 

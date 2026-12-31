@@ -512,7 +512,7 @@ func digestBest(t testing.TB, router http.Handler, q string, runs int) time.Dura
 	return times[0]
 }
 
-// A scoped digest at the plan's scale stays under 20 ms (without -race)
+// A scoped digest at the plan's scale stays under an allocation ceiling
 // and costs no more than the national one plus a set lookup per row.
 func TestNetworkDigestScopePerf(t *testing.T) {
 	if testing.Short() {
@@ -528,15 +528,27 @@ func TestNetworkDigestScopePerf(t *testing.T) {
 	national := digestBest(t, router, "", 8)
 	scoped := digestBest(t, router, "?landsdel="+dagiLandsdelOestjylland, 8)
 	t.Logf("network digest, 3K nodes / 500 new / 500 changes: national %v, landsdel %v (%d new)", national, scoped, d.NewNodes)
-	// Under -race the SQLite reads both digests share run ~40x slower
-	// (national 140 ms on a dev machine), so only the relative bound below
-	// measures the scope there.
-	if budget := 20 * time.Millisecond; !raceBuild && scoped > budget {
-		t.Errorf("scoped digest took %v, budget %v", scoped, budget)
+	// The absolute bound is on allocations, which load and -race barely
+	// change (#2027; ~48K per request measured, ceiling 60K): an N+1 read or
+	// a per-row copy of the member set goes far past it. The relative bound
+	// on time stays: both sides are measured in this run.
+	if allocs := digestAllocs(router, "?landsdel="+dagiLandsdelOestjylland); allocs > digestAllocCeiling {
+		t.Errorf("scoped digest makes %v allocations, ceiling %d", allocs, digestAllocCeiling)
 	}
 	if scoped > national*3/2+2*time.Millisecond {
 		t.Errorf("scoped %v vs national %v", scoped, national)
 	}
+}
+
+// digestAllocCeiling bounds the allocations of one digest request at the
+// perf world's scale: 49.7K national, 48.4K scoped, plain and -race alike.
+const digestAllocCeiling = 60000
+
+// digestAllocs is the allocations of one digest request for q, warmed up.
+func digestAllocs(router http.Handler, q string) float64 {
+	return testing.AllocsPerRun(5, func() {
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/analytics/network-digest"+q, nil))
+	})
 }
 
 // TestNetworkDigestScopeCostWithinBudget times the scope's own work in
@@ -594,12 +606,34 @@ func TestNetworkDigestScopeCostWithinBudget(t *testing.T) {
 	if in < 20 || in > len(keys)*3/4 {
 		t.Fatalf("Østjylland holds %d of %d rows", in, len(keys))
 	}
-	budget := 500 * time.Microsecond
-	if raceBuild {
-		budget *= 12
+	// The bounds hold on any machine (#2027): the scope's work is compared
+	// with plain map reads of the same keys, measured in this run (a member
+	// lookup by linear scan is ~100x slower than that), and the lookups
+	// themselves must not allocate.
+	members := snap.matching(srv.dagiRequest(q).sel)
+	var ref time.Duration
+	for i := 0; i < 20; i++ {
+		t0 := time.Now()
+		n := 0
+		for _, pk := range keys {
+			if members[pk] {
+				n++
+			}
+		}
+		if d := time.Since(t0); ref == 0 || d < ref {
+			ref = d
+		}
+		_ = n
 	}
-	if best > budget {
-		t.Errorf("digest scope work took %v, budget %v", best, budget)
+	if limit := 40 * ref; best > limit {
+		t.Errorf("digest scope work took %v, over 40x the %v of plain map reads of the same %d keys", best, ref, len(keys))
+	}
+	if a := testing.AllocsPerRun(20, func() {
+		for _, pk := range keys {
+			_ = inDigestScope(members, pk)
+		}
+	}); a != 0 {
+		t.Errorf("%d scope lookups allocate %v times", len(keys), a)
 	}
 }
 

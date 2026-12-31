@@ -659,7 +659,7 @@ func digestBestOf(t testing.TB, runs int, f func() error) time.Duration {
 
 // The sections at the plan's scale (3K nodes, a third quiet; 2K inactive
 // rows with the 500 cap hit; 300 observers, half gone; the published pass):
-// a whole digest stays under 20 ms without -race, and in any build the
+// a whole digest stays under an allocation ceiling, and in any build the
 // sections cost no more than the M1 counts of the same request (two
 // 500-row reads) times digestSectionsPerfRatio plus 2 ms. The ratio is the
 // CI-safe bound under -race, where both sides slow down alike.
@@ -683,17 +683,13 @@ func TestNetworkDigestSectionsPerf(t *testing.T) {
 	if national.BusiestRepeaters == nil || scoped.BusiestRepeaters == nil {
 		t.Fatal("no busiest list")
 	}
-	// The absolute budget is for a plain build: under -race the SQLite reads
-	// run ~25x slower (national ~260 ms on a dev machine), so the loop is
-	// skipped there and the ratio below is the guard.
+	// The absolute bound is on allocations (#2027): the clock moves with the
+	// machine's load, the allocations of a request do not.
 	for _, q := range []string{"", "?landsdel=" + dagiLandsdelOestjylland, "?kommune=0751"} {
-		if raceBuild {
-			break
-		}
-		d := digestBest(t, router, q, 8)
-		t.Logf("whole digest %q: %v", q, d)
-		if budget := 20 * time.Millisecond; d > budget {
-			t.Errorf("digest %q took %v, budget %v", q, d, budget)
+		allocs := digestAllocs(router, q)
+		t.Logf("whole digest %q: %v allocations", q, allocs)
+		if allocs > digestAllocCeiling {
+			t.Errorf("digest %q makes %v allocations, ceiling %d", q, allocs, digestAllocCeiling)
 		}
 	}
 	for _, q := range []string{"", "landsdel=" + dagiLandsdelOestjylland} {

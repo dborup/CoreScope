@@ -671,29 +671,33 @@ func aabOneBucketRows(n int) []advertIntervalNodeRow {
 
 // Perf proof (AGENTS.md rule 0): membership, sort and one 200-row page of a
 // 5000-member bucket, as the handler computes it after the identity
-// lookup. Budget 25 ms (250 ms under -race), the filtered histogram's.
+// lookup. Asserted on what the clock cannot change (#2027): allocations per
+// call, and their growth from 2500 to 5000 members in the same run (2.0 for
+// a linear build, 4 for a quadratic one).
 func TestAdvertIntervalBucket_Perf(t *testing.T) {
-	budget := 25 * time.Millisecond
-	if raceBuild {
-		budget = 250 * time.Millisecond
-	}
-	rows := aabOneBucketRows(5000)
 	q := advertIntervalBucketQuery{class: advertIntervalFlood, className: advertClassFlood,
 		key: advertIntervalBucketKey{10800, true}, limit: advertIntervalBucketMaxLimit}
-	start := time.Now()
-	const n = 20
-	var resp AdvertIntervalBucketResponse
-	for i := 0; i < n; i++ {
-		members := advertIntervalBucketMembers(rows, advertIntervalFilter("", nil), q.class, q.key)
-		resp = advertIntervalBucketPage(members, nil, q, aabAt)
+	run := func(n int) (float64, AdvertIntervalBucketResponse) {
+		rows := aabOneBucketRows(n)
+		var resp AdvertIntervalBucketResponse
+		call := func() {
+			members := advertIntervalBucketMembers(rows, advertIntervalFilter("", nil), q.class, q.key)
+			resp = advertIntervalBucketPage(members, nil, q, aabAt)
+		}
+		call() // warm
+		return testing.AllocsPerRun(5, call), resp
 	}
-	per := time.Since(start) / n
-	t.Logf("bucket of 5000 nodes, 200-row page: %v per call", per)
+	half, _ := run(2500)
+	full, resp := run(5000)
+	t.Logf("bucket page: %v allocations for 2500 nodes, %v for 5000", half, full)
 	if resp.Nodes != 5000 || len(resp.Members) != 200 {
 		t.Fatalf("nodes %d members %d", resp.Nodes, len(resp.Members))
 	}
-	if per > budget {
-		t.Fatalf("bucket of 5000 nodes took %v per call, budget %v", per, budget)
+	if full > 2*half+64 || full < half {
+		t.Fatalf("allocations %v at 5000 nodes vs %v at 2500: not linear", full, half)
+	}
+	if ceiling := 7500.0; full > ceiling {
+		t.Fatalf("bucket of 5000 nodes makes %v allocations per call, ceiling %v", full, ceiling)
 	}
 }
 
