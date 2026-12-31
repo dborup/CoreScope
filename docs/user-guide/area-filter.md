@@ -99,9 +99,12 @@ A pick puts the selection in the page's URL, so a link can be shared. A choice r
 | Region | `#/nodes?dkregion=1082` (regionskode; `region` is already the observer filter) |
 | Postnummer | `#/nodes?postnr=8000` (a street postcode such as `1051` selects its group) |
 
-- **A link wins over the saved choice.** The last pick is kept in `localStorage` (`meshcore-dagi-filter`) and applies when a link has no DAGI parameter.
+- **A link filters only the page it opens, and is never saved.** That goes for every link with an area: a tap on a node's postnummer, a link someone sent you, the onward links of Home's **Find your area**, a kiosk link. The page shows the link's area, also after a reload and when you come Back to it, because the area is in its URL. Going on from the menu (plain `#/live`, `#/packets`, `#/map`) drops it, and your own saved choice, if you have one, applies again. A link to the area you have saved changes nothing.
+- **Only a choice in the control is saved.** A pick or a clear (✕) in the control is kept in `localStorage` (`meshcore-dagi-filter`) and applies on every page whose link has no DAGI parameter, also after a reload and on a later visit. That includes a pick or a clear on a page a link opened, and picking the area the link already shows. A pick on the Areas (DAGI) tab (a row or a map tap) counts as a choice too. Home's **Find your area** lookup is not a choice: it never sets or saves the filter, and nor do its onward links.
+- **A choice saved before this rule** (when a link was still saved like a pick) cannot be told apart from a real choice, so it stays. The control shows it and clears it with ✕.
+- **Two tabs** share the saved choice: a pick in one tab is what another tab goes back to when it leaves a linked page, or after a reload.
 - **A link with several DAGI parameters** keeps the most specific one (postnr, then kommune, then landsdel, then region) and drops the others from the URL.
-- **An unknown code** is dropped without a message, and the page shows all of Denmark. This can happen with an old link, or with a landsdel id after a yearly boundary update. The code is checked against `/api/config/dagi` before any request uses it, so it is never sent to the server.
+- **An unknown code** is dropped without a message, and the page shows all of Denmark; your saved choice is not touched and applies again on the next page. This can happen with an old link, or with a landsdel id after a yearly boundary update. The code is checked against `/api/config/dagi` before any request uses it, so it is never sent to the server.
 
 ### Nodes without a position
 
@@ -189,7 +192,10 @@ unscoped Digest.
 Opening a Digest link never changes your saved area, whichever area the
 link is for: the page shows the link's area (also after a reload), and your
 saved area applies again as soon as you leave the Digest. If you pick an
-area on that page yourself, it is saved as usual. The area control's
+area on that page yourself, it is saved as usual. This is the rule every
+link with an area follows (see [Links and saved choice](#links-and-saved-choice));
+a Digest link for the whole network also shows no area, even when you have
+saved one. The area control's
 **Share** button is a different link: it shares the area on the map.
 
 ### Your settings (customizer)

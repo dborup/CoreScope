@@ -368,6 +368,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     // replacing decision 7). The viewer then leaves the map elsewhere: the
     // returns below (#/map, no area in the link) must keep that view.
     await page.evaluate(() => localStorage.setItem('map-view', JSON.stringify({ lat: 40, lng: -100, zoom: 5 })));
+    // #2069: the link's area is not saved, so Aarhus is saved as the
+    // viewer's own choice, which the returns below (no area in the link) use.
+    await page.evaluate(() => localStorage.setItem('meshcore-dagi-filter', JSON.stringify({ param: 'kommune', code: '0751' })));
     let first = null;
     for (let i = 0; i < 4; i++) {
       await page.evaluate(() => { location.hash = '#/packets'; });

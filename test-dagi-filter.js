@@ -233,18 +233,18 @@ test('no selection: "Denmark: All", no params, and ready() resolves without a re
   same(s.requests, []);
 });
 
-test('a link param wins over the saved choice and is saved like a pick', async () => {
+test('a link param wins over the saved choice on its page; #2069: it is not saved', async () => {
   const s = load({ stored: { param: 'kommune', code: '0860' } });
   assert.strictEqual(s.DF.syncFromUrl('#/nodes?kommune=0751'), true);
   same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
-  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' });
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0860' });
 });
 
-test('#1039 nit 3: keep names a param the page owns: the rest is applied and saved, the kept one stays in the URL', async () => {
+test('#1039 nit 3: keep names a param the page owns: the rest is applied (#2069: not saved), the kept one stays in the URL', async () => {
   const s = load({ hash: '#/home?postnr=8000&kommune=0751' });
   assert.strictEqual(s.DF.syncFromUrl(s.location.hash, 'postnr'), true);
   same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
-  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' });
+  assert.strictEqual(s.storage['meshcore-dagi-filter'], undefined);
   assert(/postnr=8000/.test(s.location.hash), 'postnr stays in the hash: ' + s.location.hash);
   assert(/kommune=0751/.test(s.location.hash), 'kommune stays in the hash: ' + s.location.hash);
 });
@@ -336,7 +336,7 @@ test('a link value is trimmed, and a blank one keeps the saved choice', async ()
   const s = load({ hash: '#/nodes?kommune=%200751%20&tab=repeater' });
   assert.strictEqual(s.DF.syncFromUrl(s.location.hash), true);
   same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
-  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' });
+  assert.strictEqual(s.storage['meshcore-dagi-filter'], undefined, '#2069: a link is not saved');
   assert.strictEqual(s.location.hash, '#/nodes?kommune=0751&tab=repeater');
   await s.DF.ready();
   assert.strictEqual(s.DF.queryString(), '&kommune=0751', 'the trimmed code is the known one');

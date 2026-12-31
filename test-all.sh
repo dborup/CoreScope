@@ -471,6 +471,7 @@ run test-scope-member-filter.js
 run test-1055-live-dagi.js
 run test-1055-m3-area-rule.js
 run test-dagi-filter.js
+run test-issue-2069-link-area.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
 run test-issue-1326-kommune-search.js

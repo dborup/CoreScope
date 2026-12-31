@@ -96,7 +96,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   for (const theme of ['light', 'dark']) {
     await step(`1440x900 ${theme}: Area and DAGI share one outline layer, one checkbox and one colour; the DAGI credit is text`, async () => {
-      const { ctx, page, polygons } = await cold({ width: 1440, height: 900 }, theme, { 'meshcore-area-filter': AREA.key });
+      // #2069: a link's area is never saved, so the DAGI choice this case
+      // returns to later is saved beforehand (the link names the same area).
+      const { ctx, page, polygons } = await cold({ width: 1440, height: 900 }, theme,
+        { 'meshcore-area-filter': AREA.key, 'meshcore-dagi-filter': JSON.stringify({ param: 'kommune', code: '0751' }) });
       await page.route('**/api/config/areas', (r) => r.fulfill({ json: [AREA] }));
       await page.route('**/api/config/areas/polygons', (r) => r.fulfill({ json: [{ key: AREA.key, label: AREA.label, polygon: AREA_POLYGON }] }));
       // The real polygon answer, with markup in its credit.
