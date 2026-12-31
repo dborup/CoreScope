@@ -2336,6 +2336,27 @@
   }
 
   // opts.bust: fetch fresh pages even if the same request is in flight (#279).
+  // opts.retried: "Try again" asked for this load (#2023); a failure then gives it the focus.
+  // #2023: the failure line goes into the table when there is one; a first
+  // load that failed has none yet (renderLeft() draws it), so it goes into
+  // the left pane. Either way "Try again" loads the list once more.
+  function renderLoadFailure(focusRetry) {
+    const block = '<div role="alert" aria-live="polite">Failed to load nodes. Please try again.</div>'
+      + '<button type="button" class="btn-secondary" id="nodesRetryBtn">Try again</button>';
+    const tbody = document.getElementById('nodesBody');
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding:24px;color:var(--error,#ef4444)">' + block + '</td></tr>';
+    } else {
+      const left = document.getElementById('nodesLeft');
+      if (!left) return;
+      left.innerHTML = '<div class="text-center" style="padding:24px;color:var(--error,#ef4444)">' + block + '</div>';
+    }
+    const btn = document.getElementById('nodesRetryBtn');
+    if (!btn) return;
+    btn.addEventListener('click', function () { loadNodes(false, { retried: true, bust: true }); });
+    if (focusRetry) btn.focus();
+  }
+
   async function loadNodes(refreshOnly, opts) {
     try {
       // A list cached under another selection (a link opened in this tab) is
@@ -2477,8 +2498,7 @@
       }
     } catch (e) {
       console.error('Failed to load nodes:', e);
-      const tbody = document.getElementById('nodesBody');
-      if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding:24px;color:var(--error,#ef4444)"><div role="alert" aria-live="polite">Failed to load nodes. Please try again.</div></td></tr>';
+      renderLoadFailure(!!(opts && opts.retried));
     } finally {
       // Always signal data-loaded — even on error — so E2E tests can proceed.
       var nodesContainer = document.getElementById('nodesLeft') || document.getElementById('nodesBody');
