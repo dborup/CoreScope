@@ -286,53 +286,62 @@ func resolvedPubkeyHash(pk string) uint64 {
 // addToResolvedPubkeyIndex adds a txID under each resolved pubkey hash.
 // Deduplicates both within a single call AND across calls — won't add the
 // same (hash, txID) pair twice even when called multiple times for the same tx.
+// The dedup reads the tx's own reverse record (the handful of hashes it is
+// indexed under), never the forward list: a busy relay's forward list holds
+// every tx it passed on, so reading it made each add cost what the relay
+// already held and a load quadratic in a relay's packets (#2002). The two
+// records are written and removed together, so they agree.
 // Must be called under s.mu write lock.
 func (s *PacketStore) addToResolvedPubkeyIndex(txID int, resolvedPubkeys []string) {
 	if !s.useResolvedPathIndex {
 		return
 	}
-	seen := make(map[uint64]bool, len(resolvedPubkeys))
 	for _, pk := range resolvedPubkeys {
 		if pk == "" {
 			continue
 		}
 		h := resolvedPubkeyHash(pk)
-		if seen[h] {
+		rev := s.resolvedPubkeyReverse[txID]
+		if slices.Contains(rev, h) {
 			continue
 		}
-		seen[h] = true
-
-		// Cross-call dedup: check if (h, txID) already exists in forward index.
-		existing := s.resolvedPubkeyIndex[h]
-		alreadyPresent := false
-		for _, id := range existing {
-			if id == txID {
-				alreadyPresent = true
-				break
-			}
-		}
-		if alreadyPresent {
-			continue
-		}
-
-		s.resolvedPubkeyIndex[h] = append(existing, txID)
-		s.resolvedPubkeyReverse[txID] = append(s.resolvedPubkeyReverse[txID], h)
+		s.resolvedPubkeyIndex[h] = append(s.resolvedPubkeyIndex[h], txID)
+		s.resolvedPubkeyReverse[txID] = append(rev, h)
 	}
 }
 
 // removeFromResolvedPubkeyIndex removes all index entries for a txID using the reverse map.
 // Must be called under s.mu write lock.
 func (s *PacketStore) removeFromResolvedPubkeyIndex(txID int) {
-	if !s.useResolvedPathIndex {
+	s.removeTxsFromResolvedPubkeyIndex(map[int]struct{}{txID: {}})
+}
+
+// removeTxsFromResolvedPubkeyIndex removes all index entries for the txIDs
+// (ALL occurrences, to prevent orphans), found through their reverse records.
+// Each affected forward list is filtered once for the whole batch: removing
+// the txs one by one read a busy relay's list once per tx (#2002).
+// Must be called under s.mu write lock.
+func (s *PacketStore) removeTxsFromResolvedPubkeyIndex(txIDs map[int]struct{}) {
+	if !s.useResolvedPathIndex || len(txIDs) == 0 {
 		return
 	}
-	hashes := s.resolvedPubkeyReverse[txID]
-	for _, h := range hashes {
+	affected := make(map[uint64]struct{})
+	for txID := range txIDs {
+		hashes, ok := s.resolvedPubkeyReverse[txID]
+		if !ok {
+			continue
+		}
+		for _, h := range hashes {
+			affected[h] = struct{}{}
+		}
+		delete(s.resolvedPubkeyReverse, txID)
+	}
+	for h := range affected {
 		list := s.resolvedPubkeyIndex[h]
-		// Remove ALL occurrences of txID (not just the first) to prevent orphans.
+		s.resolvedIndexListReads += len(list)
 		filtered := list[:0]
 		for _, id := range list {
-			if id != txID {
+			if _, gone := txIDs[id]; !gone {
 				filtered = append(filtered, id)
 			}
 		}
@@ -342,7 +351,6 @@ func (s *PacketStore) removeFromResolvedPubkeyIndex(txID int) {
 			s.resolvedPubkeyIndex[h] = filtered
 		}
 	}
-	delete(s.resolvedPubkeyReverse, txID)
 }
 
 // extractResolvedPubkeys extracts all non-nil, non-empty pubkeys from a resolved path.
