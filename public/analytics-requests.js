@@ -5,14 +5,15 @@
  *
  * A request names its sender and its receiver by one byte each, so every
  * row is a prefix, never a proven node. Names come from the server only,
- * under the node page's rule; the client never resolves a prefix itself.
+ * under the server's naming rule (#1335); the client never resolves a prefix
+ * itself. Node pages show no request counts (#2063) and link here.
  * The wording stays neutral: asking often can be fine.
  *
  * Deep link: #/analytics?tab=requests&rtable=receivers&rsort=senders:asc.
  * rtable picks the table (senders by default), rsort its order (requests,
  * most first, by default). rprefix (#2063, two hex characters, receivers
- * only) marks that prefix's row, for a link to one prefix; a prefix that
- * is not listed gets one line. Values are only
+ * only) marks that prefix's row, as a node page links here instead of
+ * counting; a prefix that is not listed gets one line. Values are only
  * compared with ===. A value that does not apply, such as a column a phone
  * hides, falls back to the default and is taken out of the URL.
  *
@@ -461,7 +462,8 @@
       var period = buildModel(d, view).period;
       intro.appendChild(h('p', null, 'Nodes ask each other over the mesh for status, telemetry or neighbours. These tables count those requests in ' + period + ', from what the observers heard.'));
       intro.appendChild(h('p', null, 'A request carries only the first byte of each key, the prefix. A row is a prefix, not a proven node: several nodes can share one, and their requests are counted together. Asking often can be fine, for example for a status display.'));
-      intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It follows the node page\'s rule: the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them. A node page lists only its ten busiest senders, so a name can appear here that no node page shows.'));
+      // #2063: node pages show no senders any more, so no comparison with them.
+      intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It needs the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them.'));
       intro.appendChild(h('p', null, 'A node hidden elsewhere on this site by its name is still named here, as text without a link: these tables show who spends airtime asking other people\'s nodes, and a new name does not change that. A node the operator has blocked is never named.'));
       wrap.appendChild(intro);
       wrap.appendChild(h('p', 'req-an-note req-an-scope-notice', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here. It always counts ' + period + '.'));
