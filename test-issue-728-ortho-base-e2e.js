@@ -42,6 +42,7 @@ const { chromium } = require('playwright');
 // so a request a timer makes late in any step must still be made while the
 // page is open (PR #1870 review).
 const { trackMapTraffic, waitForTileMapReady, keepFixedWaits } = require('./tests/e2e-skaermkort-settle');
+const { within } = require('./tests/e2e-within');
 const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
@@ -434,7 +435,8 @@ const allRequests = [];
       try {
         await gotoMap(page, '#/map', VIEWS.oresund);
         await page.click('#mapControlsToggle').catch(() => {});
-        await waitForTileMapReady(page, { floorMs: 400 }); // #2017: the drawn map, with the old 400 ms kept as a floor (keepFixedWaits)
+        // #2017: the drawn map, with the old 400 ms as floor (keepFixedWaits) and as limit: a map drawn later fails the counts below.
+        await within(400, left => waitForTileMapReady(page, { timeoutMs: left, floorMs: 400 }));
         const s = await state(page);
         assert(s.orthoTiles > 0 && s.imageryTiles > 0, theme + ': ortho ' + s.orthoTiles + ', Esri ' + s.imageryTiles);
         assert(s.zEsri < s.zOrtho && s.zOrtho < s.zTerrain, theme + ': panes Esri ' + s.zEsri + ' < ortho ' + s.zOrtho + ' < terrain ' + s.zTerrain);

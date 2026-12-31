@@ -160,37 +160,13 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     return { ctx, page, rec };
   }
 
-  /* mapQuiet waits for the state a fixed pause stood for (#2017): the map
-   * and its tiles loaded, no pan or zoom animation, and the centre, zoom,
-   * marker icons and popup holding the same place for 250 ms of frames. */
-  async function mapQuiet(page, timeout, quietMs) {
-    await page.waitForFunction((q) => {
-      const map = window.__maps && window.__maps[window.__maps.length - 1];
-      if (!window._customizerV2 || !window._customizerV2.initDone) return false;
-      if (!map || !map._loaded || map._animatingZoom || (map._panAnim && map._panAnim._inProgress)) return false;
-      if (Array.from(document.querySelectorAll('img.leaflet-tile')).some(t => !t.complete)) return false;
-      const c = map.getCenter();
-      const boxes = Array.from(document.querySelectorAll('.leaflet-marker-icon, .leaflet-popup')).map((e) => {
-        const r = e.getBoundingClientRect(); return [Math.round(r.left * 2), Math.round(r.top * 2), Math.round(r.width), e.className.length];
-      });
-      // Marker objects too: a rebuild of the layer (the boot theme refresh) swaps them.
-      let ids = 0, n = 0;
-      map.eachLayer((l) => { if (l._nodeKey) { if (!l.__qid) l.__qid = (window.__qidSeq = (window.__qidSeq || 0) + 1); ids += l.__qid; n++; } });
-      const sig = JSON.stringify([c.lat, c.lng, map.getZoom(), boxes, ids, n]);
-      const st = window.__mapQuiet;
-      const now = performance.now();
-      if (!st || st.sig !== sig) { window.__mapQuiet = { sig, since: now }; return false; }
-      return now - st.since >= q;
-    }, quietMs || 250, { timeout: timeout || 15000, polling: 'raf' });
-  }
-
   async function coldMap(page, rec) {
     await page.goto(`${BASE}/#/map`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
     await page.evaluate(() => window.MeshConfigReady);
     await page.waitForSelector('.leaflet-marker-icon', { timeout: 15000 });
     assert(rec.sockets.length > 0, 'the page opened no WebSocket');
-    await mapQuiet(page, 15000, 500); // past the 300 ms theme-refresh debounce
+    await page.waitForTimeout(800);
   }
 
   /* settledBox waits until sel holds still for two reads and a finger at
@@ -219,7 +195,6 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
    * lands near a tappable element onto it. Two taps are spaced so that
    * Chromium does not read them as a double tap. */
   async function fingerTap(page, cdp, x, y, radius) {
-    // Kept fixed: two taps must be a double-tap interval apart, a browser timing under test (#2017).
     await page.waitForTimeout(600);
     await page.evaluate(() => { window.__downs = []; });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, radiusX: radius, radiusY: radius, force: 1 }] });
@@ -281,7 +256,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const m = window.__maps[window.__maps.length - 1];
       return !(m._panAnim && m._panAnim._inProgress);
     }, null, { timeout: 5000 });
-    await mapQuiet(page);
+    await page.waitForTimeout(400);
   }
 
   /* popupState: whether the tagged popup is still the open one, and on
@@ -329,7 +304,6 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.waitForFunction(() => !window.__maps[window.__maps.length - 1].hasLayer(window.__other), null, { timeout: 10000 });
     if (o.fetch) assert(rec.nodes > n0, 'the refresh did not ask /api/nodes again');
     await page.waitForFunction(() => !window.__adds || window.__adds.every(a => a.done || a.threw), null, { timeout: 15000 });
-    // Kept fixed: the callers assert that the popup stays, so a late close must have time to show (#2017).
     await page.waitForTimeout(300);
   }
 
@@ -407,7 +381,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       window.__group.eachLayer((l) => { if (!pick && l._role === 'repeater' && !/9820[0-9a-f]{4}$/.test(l._nodeKey)) pick = l; });
       map.setView(pick.getLatLng(), 15, { animate: false });
     });
-    await mapQuiet(page);
+    await page.waitForTimeout(600);
   }
 
   /* chunkedRefresh: an ADVERT batch with the CPU slowed 4×, so the
@@ -533,14 +507,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const c = await clusterState(page);
       const big = c.adds.filter(a => a.total > 0);
       assert(ok && big.length === 2 && big.every(a => a.done && a.chunks > 1), 'two overlapping chunked adds: ' + JSON.stringify(c.adds));
-      // Kept fixed: the popup must stay open, a late close has to show (#2017).
       await page.waitForTimeout(300);
       assertKept(await popupState(page), node.pk, 'after two adds in flight');
       // The current add is still the one that settles: a refresh rebuilds.
       // (Its group may show few markers until then: markercluster's dropped
       // add went on into the group re-added under it, as on master.)
       assert(await chunkedRefresh(page, rec, cdp, { fetch: true }), 'the next refresh did not rebuild');
-      // Kept fixed: the popup must stay open (#2017).
       await page.waitForTimeout(300);
       assertKept(await popupState(page), node.pk, 'after the next refresh');
       const c2 = await clusterState(page);
@@ -583,7 +555,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           window.__group.eachLayer((l) => { if (String(l._nodeKey).toLowerCase() === pk) mk = l; });
           map.setView(mk.getLatLng(), 15, { animate: false });
         }, mast.keys[0]);
-        await mapQuiet(page);
+        await page.waitForTimeout(600);
         // Tap the mast's cluster: at the cluster group's last zoom it
         // spiderfies.
         await page.evaluate((pk) => {
@@ -598,7 +570,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           map.eachLayer((l) => { if (l._nodeKey && keys.indexOf(String(l._nodeKey).toLowerCase()) >= 0 && l._spiderLeg) n++; });
           return n === keys.length;
         }, mast.keys, { timeout: 5000 });
-        await mapQuiet(page);
+        await page.waitForTimeout(500);
         const node = await pickMarker(page, { keys: mast.keys });
         await openPopup(page, o.touch);
         let s = await popupState(page);
@@ -645,7 +617,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         window.__group.eachLayer((l) => { if (String(l._nodeKey).toLowerCase() === pk) mk = l; });
         map.setView(mk.getLatLng(), 15, { animate: false });
       }, mast.keys[0]);
-      await mapQuiet(page);
+      await page.waitForTimeout(600);
       await page.evaluate((pk) => {
         let mk = null;
         window.__group.eachLayer((l) => { if (String(l._nodeKey).toLowerCase() === pk) mk = l; });
@@ -658,7 +630,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         map.eachLayer((l) => { if (l._nodeKey && keys.indexOf(String(l._nodeKey).toLowerCase()) >= 0 && l._spiderLeg) n++; });
         return n === keys.length;
       }, mast.keys, { timeout: 5000 });
-      await mapQuiet(page);
+      await page.waitForTimeout(500);
       const node = await pickMarker(page, { keys: mast.keys });
       await openPopup(page, false);
       let s = await popupState(page);
@@ -668,7 +640,6 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         const what = fetch ? 'a chunked refetch' : 'a chunked cached refresh';
         const ok = await chunkedRefresh(page, rec, cdp, { fetch });
         assert(ok, what + ' did not end');
-        // Kept fixed: the popup must stay (assertKept below), a late close has to show (#2017).
         await page.waitForTimeout(300);
         const c = await clusterState(page);
         const last = c.adds.filter(a => a.total > 0).slice(-1)[0];
@@ -749,9 +720,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       return true;
     }, { fx, fy });
     assert(ok, 'no repeater marker to place');
-    // The cluster group redraws its icons after the pan; the placed marker's icon is that state.
-    await page.waitForFunction(() => !!(window.__placed && window.__placed._icon), null, { timeout: 15000 }).catch(() => {});
-    await mapQuiet(page);
+    await page.waitForTimeout(500);
     const marked = await page.evaluate(() => {
       const l = window.__placed;
       document.querySelectorAll('[data-test-marker]').forEach(e => e.removeAttribute('data-test-marker'));
@@ -819,7 +788,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           await page.waitForFunction(() => !document.querySelector('.leaflet-popup'), null, { timeout: 5000 });
           const back = await settledBox(page, '#map-wrap .leaflet-control-zoom-in');
           assert(back.onTarget, `${side}: the zoom button did not come back`);
-          await mapQuiet(page);
+          await page.waitForTimeout(600);
         }
       });
 
@@ -844,7 +813,6 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           if (!before.open) break;
           const z0 = await page.evaluate(() => window.__maps[window.__maps.length - 1].getZoom());
           await fingerTap(page, cdp, p.x, p.y, 12);
-          // Kept fixed: a tap on bare map must leave no popup, so a late reaction has to show (#2017).
           await page.waitForTimeout(500);
           const downs = await page.evaluate(() => window.__downs);
           const after = Object.assign(await popupState(page), { node: p.node,
@@ -906,7 +874,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         let res = null;
         // The step before may have left a zoom or a spider settling.
         await page.evaluate(() => window.__maps[window.__maps.length - 1].closePopup());
-        await mapQuiet(page);
+        await page.waitForTimeout(1500);
         for (let i = 0; i < 12 && !res; i++) {
           await placeMarker(page, 0.5, 0.15);
           assert(!(await popupState(page)).open, 'a popup is open before the tap');
@@ -915,7 +883,6 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           const p = cands[i];
           const z0 = await page.evaluate(() => window.__maps[window.__maps.length - 1].getZoom());
           await fingerTap(page, cdp, p.x, p.y, 12);
-          // Kept fixed: the touch adjustment's reaction time; the not-a-hit cases must stay quiet (#2017).
           await page.waitForTimeout(500);
           const downs = await page.evaluate(() => window.__downs);
           // Only a touch the browser moved onto the marker is the case.

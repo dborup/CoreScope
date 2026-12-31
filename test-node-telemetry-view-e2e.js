@@ -94,6 +94,7 @@ const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const path = require('path');
 const { tapWhenSettled } = require('./tests/e2e-tap');
+const { within } = require('./tests/e2e-within');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(BASE).hostname)) throw new Error('local server only');
@@ -429,16 +430,17 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
   // much lower depends on the platform's font (at 375 px the last card is
   // 291 px tall on Linux, 310 px on macOS), so the end is told apart and
   // not given a looser bound.
-  async function scrolledTo(page, topic) {
-    // #2017: wait until the topic is in place (a smooth scroll takes time); the assertion below still decides.
-    await page.waitForFunction((t) => {
+  async function scrolledTo(page, topic, ms) {
+    // #2017: wait until the topic is in place, but no longer than the fixed wait this replaced
+    // (ms): a scroll that lands later still fails the assertion below (PR#2039 review).
+    await within(ms, left => page.waitForFunction((t) => {
       const e = document.querySelector('[data-topic="' + t + '"]');
       if (!e) return false;
       const r = e.getBoundingClientRect(), nav = document.querySelector('.bottom-nav');
       const navTop = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect().top : innerHeight;
       const atEnd = scrollY >= document.scrollingElement.scrollHeight - innerHeight - 1;
       return r.top >= 0 && (r.top <= 140 || (atEnd && r.bottom <= navTop));
-    }, topic, { timeout: 15000 }).catch(() => {});
+    }, topic, { timeout: left }));
     const at = await page.$eval('[data-topic="' + topic + '"]', (e) => {
       const r = e.getBoundingClientRect(), nav = document.querySelector('.bottom-nav');
       const navTop = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect().top : innerHeight;
@@ -450,13 +452,13 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await step(w + ' px: topic=' + topic + ' scrolls to its topic; a tile scrolls without a request', async () => {
       const { ctx, page, rec } = await newCtx({ viewport: { width: w, height: h } });
       await open(page, '?topic=' + topic);
-      await scrolledTo(page, topic);
+      await scrolledTo(page, topic, 300);
       assert(await page.evaluate(() => scrollY) > 0, 'scrolled');
       await page.evaluate(() => scrollTo(0, 0));
       const before = rec.gets.length;
       await page.click('[data-testid="node-telemetry-tile"][data-tile="uptime"]');
       await page.waitForTimeout(400); // #2017: kept: a negative check follows (a tile asks for nothing)
-      await scrolledTo(page, 'load');
+      await scrolledTo(page, 'load', 400);
       assert((await hashParams(page)).topic === 'load', 'topic in the address');
       assert(await page.evaluate(() => location.hash.startsWith('#/nodes/')), 'still the view');
       assert(rec.gets.length === before, 'no request');
@@ -554,7 +556,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
       // One marker for all: Tab to the next graph shows its latest in
       // every graph; Escape shows the values at rest again.
       await page.keyboard.press('Tab');
-      await page.waitForFunction(() => { const a = document.activeElement && document.activeElement.closest('[data-graph]'); return !!a && a.getAttribute('data-graph') === 'queue'; }, null, { timeout: 15000 }).catch(() => {}); // #2017: the assertion below reports it
+      await within(100, left => page.waitForFunction(() => { const a = document.activeElement && document.activeElement.closest('[data-graph]'); return !!a && a.getAttribute('data-graph') === 'queue'; }, null, { timeout: left })); // #2017: within the old 100 ms; the assertion below reports it
       assert(await page.evaluate(() => document.activeElement.closest('[data-graph]').getAttribute('data-graph')) === 'queue', 'Tab: the next graph');
       assert(await page.textContent('[data-graph="airtime"] .ntv-when') === latest, 'its focus moves the marker to the latest');
       await page.keyboard.press('Escape');

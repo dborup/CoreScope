@@ -369,6 +369,7 @@ run test-issue-730-buildings-ui.js
 run test-issue-752-inset-attribution.js
 run test-issue-741-base-layer-factory.js
 run test-skaermkort-settle.js
+run test-within-bound.js
 run test-issue-741-skaermkort.js
 run test-issue-741-natur-friluft.js
 run test-issue-1065-skaermkort-datafordeler.js

@@ -32,7 +32,8 @@
 'use strict';
 const { chromium } = require('playwright');
 const zlib = require('zlib');
-const { trackMapTraffic, waitForTileMapReady } = require('./tests/e2e-skaermkort-settle');
+const { trackMapTraffic, waitForTileMapReady, keepFixedWaits } = require('./tests/e2e-skaermkort-settle');
+const { within } = require('./tests/e2e-within');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13839';
 const TOKEN = 'e2e-839-dummy-token';
@@ -155,7 +156,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 10000 });
     await page.evaluate(() => window.MeshConfigReady).catch(() => {});
-    await waitForTileMapReady(page, { timeoutMs: 15000 });
+    // #2017: drawn within the old 900 ms (a map that is later still fails the steps after it).
+    await within(900, left => waitForTileMapReady(page, { timeoutMs: left }));
     return { ctx, page, rec };
   }
   async function selectBase(page, id) {
@@ -164,7 +166,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       if (!input) throw new Error('no base layer ' + tid);
       input.click();
     }, id);
-    await waitForTileMapReady(page, { timeoutMs: 15000 });
+    await within(900, left => waitForTileMapReady(page, { timeoutMs: left })); // #2017: within the old 900 ms
   }
   const credit = (page) => page.$eval('.leaflet-control-attribution', el => el.textContent);
 
@@ -246,7 +248,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         if (theme === 'dark') {
           await page.click('.leaflet-control-layers-toggle').catch(() => {});
           await page.click('.leaflet-control-layers-base label[data-tile-id="dataforsyningen-skaermkort-graa-dark"]');
-          await page.waitForFunction((inv) => getComputedStyle(document.querySelector('.leaflet-tile-pane')).filter === inv, INVERT, { timeout: 15000 }).catch(() => {});
+          // #2017 (PR#2039 review F4): the previous dark base map (osm-dark) has
+          // the same filter, so the filter alone is true before the click has
+          // had any effect. Wait for the clicked entry to be the checked one and
+          // for the map to be drawn, and keep the old 900 ms as a floor (a
+          // deferred un-invert after the switch must still show).
+          keepFixedWaits(page);
+          await within(900, left => page.waitForSelector('.leaflet-control-layers-base label[data-tile-id="dataforsyningen-skaermkort-graa-dark"] input:checked', { timeout: left }),
+            left => waitForTileMapReady(page, { timeoutMs: left, floorMs: 900 }));
           const filter = await page.$eval('.leaflet-tile-pane', el => getComputedStyle(el).filter);
           assert(filter === INVERT, 'the dark Skærmkort grå entry is not inverted: ' + filter);
         }

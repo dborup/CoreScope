@@ -44,6 +44,7 @@
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
+const { within } = require('./tests/e2e-within');
 const { openReachAdvanced } = require('./tests/reach-advanced');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 
@@ -267,7 +268,8 @@ function rasterFor(c, radiusKm) {
       await page.goto(`${BASE}/#/map?lat=${node.lat}&lon=${node.lon}&zoom=16`, { waitUntil: 'domcontentloaded' });
     }
     await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
-    await page.waitForFunction(() => Array.from(document.querySelectorAll('#leaflet-map .leaflet-marker-icon')).some(e => e.getBoundingClientRect().width > 0), null, { timeout: 15000 });
+    // #2017: the marker is drawn within the old 600 ms; the lookup below reports it.
+    await within(600, left => page.waitForFunction(() => Array.from(document.querySelectorAll('#leaflet-map .leaflet-marker-icon')).some(e => e.getBoundingClientRect().width > 0), null, { timeout: left }));
     await settle(page, '#leaflet-map .leaflet-marker-icon');
     // The node's marker: the one nearest the map's centre, which is the node.
     const mk = await page.evaluate(() => {
@@ -446,11 +448,13 @@ function rasterFor(c, radiusKm) {
   }
 
   /* setReachField waits for the state the write must reach: the stored
-   * value, the field's value and, when given, the open panel's slider (#2017). */
+   * value, the field's value and, when given, the open panel's slider (#2017),
+   * but no longer than the 700 ms it used to wait: a write that lands later
+   * still fails the assertion after it (PR#2039 review). */
   async function setReachField(page, v, want) {
     await page.fill(REACH_INPUT, String(v));
     await page.dispatchEvent(REACH_INPUT, 'change');
-    await page.waitForFunction(({ sel, w }) => {
+    await within(700, left => page.waitForFunction(({ sel, w }) => {
       const i = document.querySelector(sel);
       let stored = null;
       try { stored = (JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').reach || {}).environmentLossDb; } catch (_) {}
@@ -458,7 +462,7 @@ function rasterFor(c, radiusKm) {
       if (!i || i.value !== w.value || stored !== w.stored) return false;
       if (w.env != null) { const e = document.querySelector('[data-testid="reach-env"]'); if (!e || e.value !== w.env) return false; }
       return true;
-    }, { sel: REACH_INPUT, w: want }, { timeout: 15000 });
+    }, { sel: REACH_INPUT, w: want }, { timeout: left }));
   }
 
   function resetLabel(page) {
@@ -512,7 +516,7 @@ function rasterFor(c, radiusKm) {
         s = await panelState(page);
         assert(s.env === '10' && s.budget === 'Maximum path loss 148 dB' && !s.resetDisabled, 'renv ' + JSON.stringify(s));
         await page.click('[data-testid="reach-env-reset"]');
-        await page.waitForFunction(() => document.querySelector('[data-testid="reach-env"]').value === '40' && document.querySelector('[data-testid="reach-env-reset"]').disabled && !/renv=/.test(location.hash) && /118 dB/.test(document.querySelector('[data-testid="reach-budget"]').textContent), null, { timeout: 15000 });
+        await within(800, left => page.waitForFunction(() => document.querySelector('[data-testid="reach-env"]').value === '40' && document.querySelector('[data-testid="reach-env-reset"]').disabled && !/renv=/.test(location.hash) && /118 dB/.test(document.querySelector('[data-testid="reach-budget"]').textContent), null, { timeout: left })); // #2017: within the old 800 ms; the assertion below reports it
         s = await panelState(page);
         assert(s.env === '40' && s.budget === 'Maximum path loss 118 dB' && s.resetDisabled && !/renv=/.test(s.hash), 'reset ' + JSON.stringify(s));
         await page.click('[data-testid="reach-nir-all"]');
@@ -562,10 +566,10 @@ function rasterFor(c, radiusKm) {
       await page.keyboard.press('Enter');
       // Leaving the field commits it, as on a phone keyboard's "done".
       await page.evaluate((sel) => document.querySelector(sel).blur(), REACH_INPUT);
-      await page.waitForFunction((sel) => {
+      await within(700, left => page.waitForFunction((sel) => {
         let st; try { st = (JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').reach || {}).environmentLossDb; } catch (_) {}
         return st === 40 && document.querySelector(sel).value === '40';
-      }, REACH_INPUT, { timeout: 15000 });
+      }, REACH_INPUT, { timeout: left })); // #2017: within the old 700 ms; the assertion below reports it
       c = await customizerReach(page);
       assert(JSON.stringify(c.stored) === '{"environmentLossDb":40}' && c.value === '40', 'phone stored ' + JSON.stringify(c));
       // The customizer re-renders its panel on every write (scrolling it to
