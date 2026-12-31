@@ -236,14 +236,12 @@ const channelFrameMaxBytes = 255
 
 // frameAirtimeClientConfig is /api/config/client frameAirtimeMs (#2057):
 // lora.TimeOnAir of a frame of 0..channelFrameMaxBytes bytes under
-// analytics.loraPreset, in whole milliseconds; nil while channelPictures is
-// off. The page has no airtime formula of its own: it reads a picture's
-// from this table. The preset is read without its warning, as the link
-// margin reads it: that is logged where the airtime metric uses it.
+// analytics.loraPreset, in whole milliseconds. The page has no airtime
+// formula of its own: it reads a picture's from this table, and (#2067)
+// every channel message's "airtime at least", so it is there whether
+// channelPictures is on or off. The preset is read without its warning, as
+// the link margin reads it: that is logged where the airtime metric uses it.
 func (c *Config) frameAirtimeClientConfig() []int64 {
-	if !c.ChannelPicturesEnabled() {
-		return nil
-	}
 	preset := resolveLoRaPresetConfig(c, nil)
 	out := make([]int64, channelFrameMaxBytes+1)
 	for n := range out {

@@ -47,14 +47,14 @@ func BenchmarkChannelMessages2057(b *testing.B) {
 		}
 	}
 	db.channelPictures = newChannelPictureIndex()
-	msgs, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil)
+	msgs, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil, nil)
 	if err != nil || len(msgs) != 200 {
 		b.Fatalf("got %d messages, %v", len(msgs), err)
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil); err != nil {
+		if _, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil, nil); err != nil {
 			b.Fatal(err)
 		}
 	}

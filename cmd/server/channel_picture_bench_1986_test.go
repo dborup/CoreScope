@@ -157,9 +157,12 @@ func TestChannelPictureBench1986(t *testing.T) {
 	runs := []run{
 		{"channel list, all regions (uncached)", func() { mustNoErr(t, db.queryChannelsErr("")) }},
 		{"channel list, region CPH (uncached)", func() { mustNoErr(t, db.queryChannelsErr("CPH")) }},
-		{"messages Public, newest 200", func() { _, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil); mustNoErr(t, err) }},
-		{"messages Public, offset 5000", func() { _, _, err := db.getVisibleChannelMessages("Public", 200, 5000, "", nil); mustNoErr(t, err) }},
-		{"messages #test, region CPH", func() { _, _, err := db.getVisibleChannelMessages("#test", 200, 0, "CPH", nil); mustNoErr(t, err) }},
+		{"messages Public, newest 200", func() { _, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil, nil); mustNoErr(t, err) }},
+		{"messages Public, offset 5000", func() {
+			_, _, err := db.getVisibleChannelMessages("Public", 200, 5000, "", nil, nil)
+			mustNoErr(t, err)
+		}},
+		{"messages #test, region CPH", func() { _, _, err := db.getVisibleChannelMessages("#test", 200, 0, "CPH", nil, nil); mustNoErr(t, err) }},
 	}
 	for _, r := range runs {
 		r.f() // warm the page cache and the picture index

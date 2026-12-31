@@ -35,7 +35,7 @@ func picDetObs(t *testing.T, db *DB, id int64, obs int, path string, at time.Tim
 
 func picDetMessages(t *testing.T, db *DB, channel string) map[string]jsonObject {
 	t.Helper()
-	msgs, _, err := db.getVisibleChannelMessages(channel, 50, 0, "", nil)
+	msgs, _, err := db.getVisibleChannelMessages(channel, 50, 0, "", nil, nil)
 	mustNoErr(t, err)
 	out := map[string]jsonObject{}
 	for _, m := range msgs {
@@ -145,7 +145,7 @@ func TestChannelPictureDetails2057_ObserverCountV2(t *testing.T) {
 		mustNoErr(t, execErr(db.conn, `INSERT INTO observations (transmission_id, observer_id, observer_name, path_json, timestamp) VALUES (?, ?, ?, ?, ?)`,
 			id, o, o, `["0`+string(rune('a'+i))+`"]`, picChBase.Unix()+int64(i)))
 	}
-	msgs, _, err := db.getVisibleChannelMessages("Public", 10, 0, "", nil)
+	msgs, _, err := db.getVisibleChannelMessages("Public", 10, 0, "", nil, nil)
 	mustNoErr(t, err)
 	if len(msgs) != 1 || msgs[0]["repeats"] != 3 || msgs[0]["observerCount"] != 2 {
 		t.Fatalf("v2 message = %v, want repeats 3 and observerCount 2", msgs)
@@ -318,9 +318,9 @@ func TestChannelPictureDetails2057_FrameAirtimeTable(t *testing.T) {
 	srv.cfg.Analytics = &AnalyticsConfig{LoRaPreset: &LoRaPresetConfig{SF: 11, BWkHz: 250}}
 	check(t, resolveLoRaPresetConfig(srv.cfg, nil))
 
+	// #2067: every channel message's airtime reads it, so it stays with
+	// channelPictures off.
 	off := false
 	srv.cfg.ChannelPictures = &ChannelPicturesConfig{Enabled: &off}
-	if v, ok := picDetClientConfig(t, router)["frameAirtimeMs"]; ok {
-		t.Fatalf("channelPictures off: frameAirtimeMs = %v, want it left out", v)
-	}
+	check(t, resolveLoRaPresetConfig(srv.cfg, nil))
 }

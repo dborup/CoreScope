@@ -304,7 +304,13 @@
   function factsHtml(facts) {
     facts = facts || {};
     var out = '';
-    if (isCount(facts.airBytes) && facts.airBytes > 0) {
+    // #2067: what it cost in all, at least, in place of the cost of one
+    // sending; the frame's bytes move to the size line (airSuffix).
+    var MA = root.MessageAirtime;
+    var fig = MA && facts.airtime ? facts.airtime : null;
+    if (fig) {
+      out += MA.pictureHtml(fig);
+    } else if (isCount(facts.airBytes) && facts.airBytes > 0) {
       var ms = frameAirtimeMs(facts.airBytes);
       var line = 'On the air: ' + bytesLabel(facts.airBytes) + (ms != null ? ', about ' + airtimeText(ms) + ' each time it is sent on' : '');
       out += '<div class="ch-pic-facts">' + escapeHtml(line) + ' · <a href="' + COST_HREF + '" class="ch-pic-cost">' + LABEL_COST + '</a></div>';
@@ -331,6 +337,32 @@
     };
   }
 
+  /**
+   * #2067: " · 89 bytes on the air" after the size, while the line under
+   * the picture gives its airtime in all instead of the cost of one sending.
+   * Its own span (.ch-pic-air): on a phone it does not fit on that line and
+   * is left out (style.css).
+   */
+  function airSuffix(facts) {
+    return facts && facts.airtime && isCount(facts.airBytes) && facts.airBytes > 0 ? ' · ' + bytesLabel(facts.airBytes) + ' on the air' : '';
+  }
+
+  function airSpan(d, air) {
+    var span = d.createElement('span');
+    span.className = 'ch-pic-air';
+    span.textContent = air;
+    return span;
+  }
+
+  /**
+   * #2067: block el's lines again for facts (a reception added repeaters):
+   * nothing else in the block is touched, so a drawn picture stays drawn.
+   */
+  function updateFacts(el, facts) {
+    var box = el && el.querySelector(':scope > .ch-pic-lines');
+    if (box) box.innerHTML = factsHtml(facts);
+  }
+
   /** Start of a render of the message list: forget the old blocks. */
   function beginRender() { registry.clear(); }
 
@@ -355,9 +387,10 @@
     // Two messages with one key stay two blocks: each press opens only its own.
     var base = key;
     for (var n = 2; registry.has(key); n++) key = base + '~' + n;
-    registry.set(key, { info: info, sender: sender || '' });
-    var size = '<span class="ch-pic-size">' + escapeHtml(sizeLabel(info)) + '</span>';
-    var lines = factsHtml(facts);
+    var air = airSuffix(facts);
+    registry.set(key, { info: info, sender: sender || '', air: air });
+    var size = '<span class="ch-pic-size">' + escapeHtml(sizeLabel(info)) + (air ? '<span class="ch-pic-air">' + escapeHtml(air) + '</span>' : '') + '</span>';
+    var lines = '<div class="ch-pic-lines">' + factsHtml(facts) + '</div>';
     // The original text: offered at once for a format without a decoder,
     // for a picture only once it turns out damaged (showDamaged).
     var orig = '<button type="button" class="ch-pic-btn ch-pic-orig-btn" data-ch-pic-orig aria-expanded="false"' + (info.supported ? ' hidden' : '') + '>' + LABEL_ORIGINAL + '</button>' +
@@ -682,6 +715,7 @@
     var size2 = d.createElement('span');
     size2.className = 'ch-pic-size';
     size2.textContent = detailsText(entry.info, pic);
+    if (entry.air) size2.appendChild(airSpan(d, entry.air));
     var bar = d.createElement('div');
     bar.className = 'ch-pic-bar';
     bar.appendChild(hide);
@@ -806,6 +840,8 @@
     airtimeText: airtimeText,
     factsHtml: factsHtml,
     factsFromWS: factsFromWS,
+    updateFacts: updateFacts,
+    airSuffix: airSuffix,
     resentFirst: resentFirst,
     v4Colours: v4Colours,
     loadDecoder: loadDecoder,

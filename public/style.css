@@ -2789,6 +2789,50 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .ch-pic-facts { flex-basis: 100%; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
 .ch-pic-facts a { color: var(--link-color); }
 .ch-meta-heard { white-space: nowrap; }
+/* #2067: "airtime at least 189 s" in the meta line and "What does it cost?"
+ * under a picture: buttons in the words of the line, a dotted underline
+ * says they explain. On touch a ::before 44 px tall is the target: the line
+ * keeps its height (a 44 px box would push its lines apart), and the links
+ * of the line are positioned too, so they stay on top of the overhang. */
+.ch-airtime-btn {
+  display: inline-block;
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ch-pic-airtime .ch-airtime-btn { color: var(--link-color); }
+.ch-airtime-btn[aria-expanded="true"] { text-decoration-style: solid; }
+.ch-airtime-btn:focus-visible { outline: 2px solid var(--link-color); outline-offset: 2px; border-radius: 2px; }
+@media (pointer: coarse) {
+  .ch-airtime-btn::before { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; height: 44px; transform: translateY(-50%); }
+  .ch-msg-meta .ch-analyze-link { position: relative; }
+}
+.ch-airtime-explain {
+  max-width: 36em;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.ch-airtime-explain p { margin: 0 0 6px; }
+.ch-airtime-explain p:last-child { margin-bottom: 0; }
+.ch-airtime-explain a { color: var(--link-color); }
+.ch-pic-lines { flex-basis: 100%; }
+/* .ch-pic-air ("· 150 bytes on the air") is left out on a phone: see the
+ * #2067 rule after the packets page's mobile block (that block must stay
+ * the first max-width: 480px block, test-issue-1415-packets-layout.js). */
 @media (max-width: 768px) {
   .ch-pic-btn { --chip-inset: 6px; min-height: 44px; min-width: 44px; justify-content: center; }
 }
@@ -4593,6 +4637,11 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
    * possible, badges + summary share a line. */
   .detail-title { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 15px; }
   .detail-srcdst { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
+}
+/* #2067: under a picture, the frame's bytes after its size do not fit on a
+ * phone's size line; the airtime line under it still says what it cost. */
+@media (max-width: 480px) {
+  .ch-pic-air { display: none; }
 }
 
 /* #1458 P0-B — raw-bytes disclosure styling (applies everywhere). */

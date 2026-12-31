@@ -39,6 +39,7 @@ run test-channel-data-names.js
 run test-channel-picture.js
 run test-channels-picture-1986.js
 run test-channel-picture-details-2057.js
+run test-2067-message-airtime.js
 run test-node-relays.js
 run test-link-margin.js
 run test-observer-score-check.js

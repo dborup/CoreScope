@@ -153,7 +153,8 @@ async function openChannel(browser, viewport, opts) {
         assert(c.corner[0] > 200 && c.corner[1] < 80 && c.corner[3] === 255, 'red frame ' + c.corner);
         assert(c.centre[0] > 200 && c.centre[1] > 200 && c.centre[2] > 200, 'white field ' + c.centre);
         assert(/Hide/.test(c.focus), 'focus on Hide: ' + c.focus);
-        assert(/^Hide16 × 16 pixels · 4 colours · 27 bytes \(IM4\)$/.test(c.size), c.size);
+        // #2067: the frame's bytes may follow (" · N bytes on the air").
+        assert(/^Hide16 × 16 pixels · 4 colours · 27 bytes \(IM4\)( · \d+ bytes on the air)?$/.test(c.size), c.size);
         assert(decoderRequests.length === 1, 'one decoder request: ' + decoderRequests);
         assert(new URL(decoderRequests[0]).origin === new URL(BASE).origin, 'from this server: ' + decoderRequests[0]);
         assert(/\/vendor\/mcoimg-meshmonitor-46a0d4b\//.test(decoderRequests[0]), decoderRequests[0]);

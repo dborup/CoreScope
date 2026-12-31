@@ -157,7 +157,7 @@ func TestChannelPictures1986_OffListsAsBefore(t *testing.T) {
 	if picChannel(t, db, "", "#pics") != nil {
 		t.Error("off: a pictures-only channel is listed")
 	}
-	msgs, total, err := db.getVisibleChannelMessages("Public", 50, 0, "", nil)
+	msgs, total, err := db.getVisibleChannelMessages("Public", 50, 0, "", nil, nil)
 	mustNoErr(t, err)
 	if total != 3 || len(msgs) != 3 {
 		t.Errorf("off: %d of %d messages, want 3", len(msgs), total)
@@ -176,7 +176,7 @@ func TestChannelPictures1986_Messages(t *testing.T) {
 	db, ids := picChDB(t, picChRows())
 	db.channelPictures = newChannelPictureIndex()
 
-	msgs, total, err := db.getVisibleChannelMessages("Public", 50, 0, "", nil)
+	msgs, total, err := db.getVisibleChannelMessages("Public", 50, 0, "", nil, nil)
 	mustNoErr(t, err)
 	want := "Ann|one ; Bo|" + picIM4Text + " ; Cy|two ; Far|" + picIM4Text + " ; Di|three ; Bo|" + picIM4Text
 	if total != 6 || picChTexts(msgs) != want {
@@ -189,7 +189,7 @@ func TestChannelPictures1986_Messages(t *testing.T) {
 	// Pages of two, newest first: every message once.
 	seen := map[interface{}]int{}
 	for off := 0; off < 8; off += 2 {
-		page, tot, err := db.getVisibleChannelMessages("Public", 2, off, "", nil)
+		page, tot, err := db.getVisibleChannelMessages("Public", 2, off, "", nil, nil)
 		mustNoErr(t, err)
 		if tot != 6 {
 			t.Errorf("offset %d: total %d", off, tot)
@@ -208,18 +208,18 @@ func TestChannelPictures1986_Messages(t *testing.T) {
 	}
 
 	// Region filter.
-	cph, total, err := db.getVisibleChannelMessages("Public", 50, 0, "CPH", nil)
+	cph, total, err := db.getVisibleChannelMessages("Public", 50, 0, "CPH", nil, nil)
 	mustNoErr(t, err)
 	if total != 5 || strings.Contains(picChTexts(cph), "Far|") {
 		t.Errorf("CPH: total %d %s", total, picChTexts(cph))
 	}
-	pics, total, err := db.getVisibleChannelMessages("#pics", 50, 0, "", nil)
+	pics, total, err := db.getVisibleChannelMessages("#pics", 50, 0, "", nil, nil)
 	mustNoErr(t, err)
 	if total != 1 || picChTexts(pics) != "Ed|"+picIM4Text {
 		t.Errorf("#pics: %d %s", total, picChTexts(pics))
 	}
 	// A channel without pictures keeps the text query.
-	tst, total, err := db.getVisibleChannelMessages("#test", 50, 0, "", nil)
+	tst, total, err := db.getVisibleChannelMessages("#test", 50, 0, "", nil, nil)
 	mustNoErr(t, err)
 	if total != 1 || picChTexts(tst) != "Fa|text only" {
 		t.Errorf("#test: %d %s", total, picChTexts(tst))
@@ -244,7 +244,7 @@ func TestChannelPictures1986_NewRowsAndRebuild(t *testing.T) {
 	// A removed row stays until the next rebuild, then drops out.
 	mustNoErr(t, execErr(db.conn, `DELETE FROM observations WHERE transmission_id = ?`, ids[1]))
 	mustNoErr(t, execErr(db.conn, `DELETE FROM transmissions WHERE id = ?`, ids[1]))
-	if _, total, _ := db.getVisibleChannelMessages("Public", 50, 0, "", nil); total != 6 {
+	if _, total, _ := db.getVisibleChannelMessages("Public", 50, 0, "", nil, nil); total != 6 {
 		t.Errorf("a removed picture is never counted by the message query: total %d", total)
 	}
 	now = now.Add(channelPictureRebuildEvery)
@@ -284,7 +284,7 @@ func TestChannelPictures1986_LegacyPublicCasing(t *testing.T) {
 	if len(e.channels) != 1 || e.channels[0]["name"] != "public" || e.channels[0]["messageCount"] != 2 {
 		t.Fatalf("want one channel public with 2 messages, got %v", e.channels)
 	}
-	_, total, err := db.getVisibleChannelMessages("public", 50, 0, "", nil)
+	_, total, err := db.getVisibleChannelMessages("public", 50, 0, "", nil, nil)
 	mustNoErr(t, err)
 	if total != 2 {
 		t.Errorf("messages of public: %d, want 2", total)

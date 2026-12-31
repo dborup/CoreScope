@@ -272,7 +272,7 @@ func TestObservationSignalDBReads1371(t *testing.T) {
 		}
 	}
 
-	msgs, _, err := db.getVisibleChannelMessages("#sig", 100, 0, "", nil)
+	msgs, _, err := db.getVisibleChannelMessages("#sig", 100, 0, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

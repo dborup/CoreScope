@@ -149,7 +149,11 @@ async function livePage(messages) {
   win._channelsRenderMessagesForTest();
   return {
     win,
-    hear: async (msgs) => { socket(msgs); await settle(); await settle(); },
+    // #2067: receptions of a message already shown update it in place
+    // (channels.js patchMessages), which this string-only DOM cannot show;
+    // the list is drawn again from the page's state here, and the browser
+    // suites check the update in place.
+    hear: async (msgs) => { socket(msgs); await settle(); await settle(); win._channelsRenderMessagesForTest(); },
     chunks: () => messageChunks(el('chMessages').innerHTML),
   };
 }
