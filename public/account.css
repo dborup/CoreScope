@@ -219,6 +219,14 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 .acct-succession-confirm { font-weight: 600; margin: 0 0 4px; overflow-wrap: anywhere; }
 .acct-succession-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .acct-succession-actions .btn { min-height: 44px; }
+/* Review F1 (PR#2008): the outcome of Confirm, under it, scrolled into view
+ * clear of the fixed bars. */
+.acct-succession-outcome {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 64px;
+  scroll-margin-bottom: calc(12px + var(--bottom-nav-reserve, 0px));
+}
 .acct-succession-list { list-style: none; margin: 4px 0; padding: 0; }
 .acct-succession-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .acct-succession-item .acct-succession-line { flex: 1 1 200px; }

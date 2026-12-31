@@ -27,6 +27,11 @@
  *
  * The picker is a short form inside the row, not a state to share, so it is
  * not in the address; the row itself is (#/account?tab=links&node=…).
+ * "Saving…", every refusal and every failure of Confirm show in the open
+ * sheet, under Confirm, where a phone shows them (review F1 of PR#2008);
+ * only the saved line goes to the section's status line. A refusal keeps
+ * the sheet open on the confirmation, with the choice, across the redraw
+ * every write ends with. Escape goes one step back.
  * Every server string reaches the page through textContent or a non-URL
  * attribute. The pure helpers have no DOM or network access and are tested
  * in Node (test-1340-account-successions.js).
@@ -88,6 +93,16 @@
     return fallback;
   }
 
+  // sideText is label with "(no longer stored)" for a key that neither
+  // nodes nor inactive_nodes holds any more.
+  function sideText(n, fallback) {
+    return label(n, fallback) + (n && n.gone ? ' (no longer stored)' : '');
+  }
+
+  // sentence ends s with one full stop: after the "…" of a key's start it
+  // adds none.
+  function sentence(s) { return /[.…]$/.test(s) ? s : s + '.'; }
+
   // nodeDetail is the picker's second line: role, last heard, and what
   // the owner alone sees.
   function nodeDetail(n) {
@@ -104,18 +119,23 @@
   function savedText(rec) {
     var o = rec && rec.old;
     var d = o && !o.gone ? dateText(o.lastSeen) : '';
-    return 'Replaces ' + label(o, 'an earlier node') + (d ? ' (until ' + d + ')' : '') +
-      (o && o.gone ? ' (no longer stored)' : '') + '. Only you see this.';
+    return sentence('Replaces ' + label(o, 'an earlier node') + (d ? ' (until ' + d + ')' : '') +
+      (o && o.gone ? ' (no longer stored)' : '')) + ' Only you see this.';
   }
 
   // replacedByText is the old node's line.
   function replacedByText(rec) {
-    return 'Replaced by ' + label(rec && rec.new, 'a later node') + '. Only you see this.';
+    return sentence('Replaced by ' + sideText(rec && rec.new, 'a later node')) + ' Only you see this.';
   }
 
   // confirmText says what Confirm records, naming both.
   function confirmText(newNode, oldNode) {
-    return label(newNode, 'This node') + ' replaces ' + label(oldNode, 'an earlier node') + '. Only you see this.';
+    return sentence(label(newNode, 'This node') + ' replaces ' + label(oldNode, 'an earlier node')) + ' Only you see this.';
+  }
+
+  // otherText is a record listed under the rows.
+  function otherText(rec) {
+    return sentence(sideText(rec && rec.new, 'A later node') + ' replaces ' + sideText(rec && rec.old, 'an earlier node')) + ' Only you see this.';
   }
 
   // REFUSED is the one text for the server's 404 (owner decision 1 and the
@@ -130,6 +150,27 @@
       var nk = s && s.new && lower(s.new.pubkey);
       return !(nk && keys[nk]);
     });
+  }
+
+  // ── Kept across redraws ───────────────────────────────────────────────
+
+  // held is, per owned row (lower-case key), a confirmation that was
+  // refused: {chosen, text, kind, said}. Every write ends with the page
+  // drawn again (deps.refresh), so the row's sheet reopens from it, on the
+  // confirmation, with the choice and the reason (review F2 of PR#2008).
+  // said: the reason was already put in a live line once. One visit of
+  // the page (deps.view); at most one entry per owned row.
+  var held = { view: null, rows: {} };
+  function heldRows(deps) {
+    if (held.view !== deps.view) { held.view = deps.view; held.rows = {}; }
+    return held.rows;
+  }
+
+  // later runs fn after the redraw in progress is done (and focus is put
+  // back), so a live line that gets its text then is heard once.
+  function later(fn) {
+    if (typeof root.setTimeout === 'function') root.setTimeout(fn, 0);
+    else fn();
   }
 
   // ── DOM helpers ───────────────────────────────────────────────────────
@@ -174,6 +215,7 @@
     box.setAttribute('data-testid', 'account-succession');
     var mine = forNew(acc, l.pubkey);
     var after = forOld(acc, l.pubkey);
+    if (mine) delete heldRows(deps)[lower(l.pubkey)];
     if (mine) {
       var line = el('p', 'acct-succession-line', savedText(mine));
       line.setAttribute('data-testid', 'account-succession-saved');
@@ -194,6 +236,7 @@
   // startPicker is "Replaces an earlier key…": choose, confirm, save.
   function startPicker(box, l, deps, tools) {
     var acc = deps.account || {};
+    var key = lower(l.pubkey);
     var start = button('Replaces an earlier key…', 'btn btn-secondary acct-succession-btn', 'account-succession-start');
     start.setAttribute('aria-expanded', 'false');
     var sheet = el('div', 'acct-succession-sheet');
@@ -204,8 +247,16 @@
     box.appendChild(start);
     box.appendChild(sheet);
     var chosen = null;
+    // step is what the sheet shows: null (closed), 'choose' or 'confirm';
+    // back is the confirmation's Back, disabled while Confirm saves.
+    var step = null;
+    var back = null;
+
+    function forget() { delete heldRows(deps)[key]; }
 
     function close() {
+      forget();
+      step = null;
       sheet.hidden = true;
       sheet.textContent = '';
       start.setAttribute('aria-expanded', 'false');
@@ -213,6 +264,8 @@
     }
 
     function choose() {
+      forget();
+      step = 'choose';
       sheet.textContent = '';
       var opts = candidates(acc, l.pubkey);
       var fs = el('fieldset', 'acct-fieldset');
@@ -223,6 +276,7 @@
         fs.appendChild(none);
       }
       var group = 'acct-suc-' + sheet.id;
+      var picked = null;
       opts.forEach(function (n) {
         var lab = el('label', 'acct-radio acct-succession-option');
         lab.setAttribute('data-testid', 'account-succession-option');
@@ -231,7 +285,7 @@
         r.type = 'radio';
         r.name = group;
         r.value = n.pubkey;
-        if (chosen && chosen.pubkey === n.pubkey) r.checked = true;
+        if (chosen && chosen.pubkey === n.pubkey) { r.checked = true; picked = r; }
         r.addEventListener('change', function () { chosen = n; next.disabled = false; });
         lab.appendChild(r);
         var text = el('span', 'acct-succession-option-text');
@@ -246,28 +300,42 @@
       var cancel = button('Cancel', 'btn btn-secondary', 'account-succession-cancel');
       cancel.addEventListener('click', close);
       var next = button('Next', 'btn btn-primary', 'account-succession-next');
-      next.disabled = !chosen || !opts.some(function (n) { return n.pubkey === chosen.pubkey; });
-      next.addEventListener('click', function () { if (chosen) confirm(); });
+      next.disabled = !picked;
+      next.addEventListener('click', function () { if (chosen) confirm(null); });
       row.appendChild(cancel);
       if (opts.length) row.appendChild(next);
       sheet.appendChild(row);
-      var first = sheet.querySelector('input');
-      (first || cancel).focus();
+      (picked || sheet.querySelector('input') || cancel).focus();
     }
 
-    function confirm() {
+    // confirm shows the confirmation for chosen; kept is a refusal held
+    // across the redraw ({text, kind, said}), else null.
+    function confirm(kept) {
+      step = 'confirm';
       sheet.textContent = '';
       var q = el('p', 'acct-succession-confirm', confirmText(l, chosen));
       q.setAttribute('data-testid', 'account-succession-confirm-text');
       sheet.appendChild(q);
       sheet.appendChild(el('p', 'acct-muted acct-hint', label(chosen, '') + ': ' + nodeDetail(chosen)));
       var row = el('div', 'acct-row acct-succession-actions');
-      var back = button('Back', 'btn btn-secondary', 'account-succession-back');
+      back = button('Back', 'btn btn-secondary', 'account-succession-back');
       back.addEventListener('click', choose);
       var ok = button('Confirm', 'btn btn-primary', 'account-succession-confirm');
+      // The outcome line under Confirm: a live region, so each text in it
+      // is heard once; it keeps its height while empty, so nothing moves.
+      var out = el('p', 'acct-status acct-succession-outcome');
+      out.setAttribute('data-testid', 'account-succession-outcome');
+      out.setAttribute('aria-live', 'polite');
+      function say(text, kind) {
+        out.textContent = text || '';
+        out.setAttribute('data-kind', kind || 'info');
+        if (text && out.isConnected && typeof out.scrollIntoView === 'function') out.scrollIntoView({ block: 'nearest' });
+      }
       ok.addEventListener('click', function () {
-        ok.disabled = back.disabled = true;
+        var thisBack = back;
+        ok.disabled = thisBack.disabled = true;
         var old = chosen;
+        forget();
         if (tools.keepFocus) tools.keepFocus('account-succession-remove');
         tools.queueWrite({
           waiting: 'Saving…',
@@ -275,16 +343,46 @@
           failed: 'This could not be saved'
         }, function () {
           return deps.call('POST', '/account/successions', { oldPubkey: old.pubkey, newPubkey: l.pubkey });
-        }, function () { ok.disabled = back.disabled = false; }, function (err) {
-          tools.status(err && err.status === 404 ? REFUSED : 'This could not be saved. Try again.', 'error');
+        }, function () { ok.disabled = thisBack.disabled = false; }, function (err) {
+          // The server refused it (or the request failed): no redraw.
+          var text = err && err.status === 404 ? REFUSED : 'This could not be saved. Try again.';
+          heldRows(deps)[key] = { chosen: old, text: text, kind: 'error', said: true };
           ok.focus();
+          say(text, 'error');
+        }, {
+          waiting: function (text) { say(text, 'info'); },
+          // The ingestor refused it after the 202: the page is drawn again
+          // at once, and the row's sheet reopens from held.
+          outcome: function (flash) {
+            heldRows(deps)[key] = { chosen: old, text: flash.text, kind: flash.kind, said: false };
+            if (tools.keepFocus) tools.keepFocus('account-succession-confirm');
+          }
         });
       });
       row.appendChild(back);
       row.appendChild(ok);
       sheet.appendChild(row);
-      ok.focus();
+      sheet.appendChild(out);
+      if (!kept) {
+        ok.focus();
+        return;
+      }
+      if (kept.said) say(kept.text, kept.kind);
+      else {
+        kept.said = true;
+        later(function () { if (out.isConnected) say(kept.text, kept.kind); });
+      }
     }
+
+    // Escape goes one step back: from the confirmation to the choice
+    // (not while Confirm saves), from the choice to closed.
+    sheet.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || !step || (step === 'confirm' && back && back.disabled)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (step === 'confirm') choose();
+      else close();
+    });
 
     start.addEventListener('click', function () {
       if (!sheet.hidden) { close(); return; }
@@ -292,6 +390,15 @@
       start.setAttribute('aria-expanded', 'true');
       choose();
     });
+
+    // A refusal before this redraw: open on the confirmation again.
+    var kept = heldRows(deps)[key];
+    if (kept && kept.chosen) {
+      chosen = kept.chosen;
+      sheet.hidden = false;
+      start.setAttribute('aria-expanded', 'true');
+      confirm(kept);
+    }
   }
 
   // mountOthers lists, under the owned rows, the records whose new node has
@@ -306,7 +413,7 @@
     recs.forEach(function (rec) {
       var li = el('li', 'acct-succession-item');
       li.setAttribute('data-testid', 'account-succession-other');
-      var text = label(rec.new, 'A later node') + ' replaces ' + label(rec.old, 'an earlier node') + '. Only you see this.';
+      var text = otherText(rec);
       li.appendChild(el('span', 'acct-succession-line', text));
       li.appendChild(removeButton(rec, deps, tools, text));
       ul.appendChild(li);
@@ -324,6 +431,7 @@
     savedText: savedText,
     replacedByText: replacedByText,
     confirmText: confirmText,
+    otherText: otherText,
     others: others,
     REFUSED: REFUSED,
     mount: mount,

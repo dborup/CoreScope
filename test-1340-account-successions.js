@@ -55,7 +55,7 @@ function load() {
   const document = fakeDom();
   const store = {};
   const ctx = {
-    console, Date, JSON, Math, Number, String, Array, Object, RegExp, Promise, encodeURIComponent, decodeURIComponent, isFinite,
+    console, Date, JSON, Math, Number, String, Array, Object, RegExp, Promise, encodeURIComponent, decodeURIComponent, isFinite, setTimeout,
     document,
     location: { hash: '#/account?tab=links' },
     navigator: {},
@@ -121,6 +121,7 @@ function page(env, acc, opts) {
   return p;
 }
 const flush = () => new Promise((r) => setImmediate(r));
+const tick = () => new Promise((r) => setTimeout(r, 5));
 function choose(radio) { radio.checked = true; radio.dispatch('change'); }
 
 console.log('\n=== #1340 my new node replaces my old one (account-successions.js) ===\n');
@@ -174,6 +175,18 @@ console.log('\n=== #1340 my new node replaces my old one (account-successions.js
   test('a node no longer stored says so; a nameless one shows the start of its key', () => {
     assert.strictEqual(S.savedText({ old: { pubkey: OLD, gone: true } }), 'Replaces ' + OLD.slice(0, 12) + '… (no longer stored). Only you see this.');
   });
+  // Review F5 (PR#2008): one full stop, and "(no longer stored)" everywhere.
+  test('no double full stop after the start of a key; "(no longer stored)" in every line', () => {
+    const K6 = K('6');
+    assert.strictEqual(S.otherText({ old: { pubkey: K6, gone: true }, new: {} }), 'A later node replaces ' + K6.slice(0, 12) + '… (no longer stored). Only you see this.');
+    assert.strictEqual(S.otherText({ old: { pubkey: K6 }, new: {} }), 'A later node replaces ' + K6.slice(0, 12) + '… Only you see this.');
+    assert.strictEqual(S.otherText({ old: node(OLD, 'Mast-Old'), new: { pubkey: K6, gone: true } }), K6.slice(0, 12) + '… (no longer stored) replaces Mast-Old. Only you see this.');
+    assert.strictEqual(S.replacedByText({ new: { pubkey: K6 } }), 'Replaced by ' + K6.slice(0, 12) + '… Only you see this.');
+    assert.strictEqual(S.replacedByText({ new: { pubkey: K6, gone: true } }), 'Replaced by ' + K6.slice(0, 12) + '… (no longer stored). Only you see this.');
+    assert.strictEqual(S.savedText({ old: { pubkey: K6 } }), 'Replaces ' + K6.slice(0, 12) + '… Only you see this.');
+    assert.strictEqual(S.confirmText({ name: 'Mast-New' }, { pubkey: K6 }), 'Mast-New replaces ' + K6.slice(0, 12) + '… Only you see this.');
+    for (const t of [S.otherText({ old: { pubkey: K6 }, new: {} }), S.replacedByText({ new: { pubkey: K6 } })]) assert.ok(!/…\./.test(t), t);
+  });
   test('the picker line: role, last heard, and "hidden, only you see it"', () => {
     assert.strictEqual(S.nodeDetail(node(HID, 'x', { hidden: true })), 'repeater · last heard ' + D + ' · hidden, only you see it');
     assert.strictEqual(S.nodeDetail({ role: 'room' }), 'room · never heard');
@@ -224,9 +237,12 @@ console.log('\n=== #1340 my new node replaces my old one (account-successions.js
   test('Confirm posts {oldPubkey, newPubkey} and says it worked only once applied', async () => {
     p.in(NEW, 'account-succession-confirm').click();
     assert.deepStrictEqual(JSON.parse(JSON.stringify(p.calls[p.calls.length - 1])), ['POST', '/account/successions', { oldPubkey: HID, newPubkey: NEW }]);
-    assert.strictEqual(p.status(), 'Saving…');
+    // Review F1 (PR#2008): "Saving…" is in the sheet, under Confirm, and
+    // only there.
+    assert.strictEqual(p.in(NEW, 'account-succession-outcome').textContent, 'Saving…');
+    assert.strictEqual(p.status(), '');
     await flush();
-    assert.strictEqual(p.status(), 'Saving…', 'not done before the ingestor applied it');
+    assert.strictEqual(p.in(NEW, 'account-succession-outcome').textContent, 'Saving…', 'not done before the ingestor applied it');
     p.acc = account({ successions: [{ id: 'r1', old: node(HID, '🚫 Mast-Older', { hidden: true }), new: node(NEW, 'Mast-New'), createdAt: DAY }] });
     p.applied();
     assert.match(p.status(), /^Saved\. Replaces 🚫 Mast-Older \(until .+\)\. Only you see this\.$/);
@@ -242,9 +258,15 @@ console.log('\n=== #1340 my new node replaces my old one (account-successions.js
     assert.strictEqual(start.getAttribute('aria-expanded'), 'false');
     assert.strictEqual(env.document.activeElement, start);
   });
-  test('a 404 says the one refusal text; an ingestor refusal says its reason', async () => {
+  // Review F1 and F2 (PR#2008): every refusal and failure is said once, in
+  // the sheet under Confirm, never in the section's line; the sheet stays
+  // open on the confirmation with the choice, also across the redraw.
+  const outcomeOf = (q) => q.in(NEW, 'account-succession-outcome');
+  const sayings = (q, re) => (q.host.textContent.match(new RegExp(re.source, 'gi')) || []).length;
+  test('a 404 says the one refusal text in the sheet, once, and keeps the confirmation', async () => {
+    const env = load();
     const q = page(env, account(), {
-      callResult: (m) => m === 'POST' && !q.second ? Promise.reject(Object.assign(new Error('Not found'), { status: 404 })) : Promise.resolve({ requestId: 'x' }),
+      callResult: (m) => m === 'POST' ? Promise.reject(Object.assign(new Error('Not found'), { status: 404 })) : Promise.resolve({ requestId: 'x' }),
     });
     q.open(NEW);
     q.in(NEW, 'account-succession-start').click();
@@ -252,13 +274,141 @@ console.log('\n=== #1340 my new node replaces my old one (account-successions.js
     q.in(NEW, 'account-succession-next').click();
     q.in(NEW, 'account-succession-confirm').click();
     await flush(); await flush();
-    assert.strictEqual(q.status(), 'This could not be saved. Both nodes must be linked to your account as verified.');
-    assert.ok(!q.in(NEW, 'account-succession-confirm').disabled, 'Confirm can be tapped again');
-    q.second = true;
+    const out = outcomeOf(q);
+    assert.strictEqual(out.textContent, 'This could not be saved. Both nodes must be linked to your account as verified.');
+    assert.strictEqual(out.getAttribute('aria-live'), 'polite');
+    assert.strictEqual(out.getAttribute('data-kind'), 'error');
+    assert.strictEqual(q.status(), '', 'not in the section\'s line too');
+    assert.strictEqual(sayings(q, /could not be saved/), 1);
+    const ok = q.in(NEW, 'account-succession-confirm');
+    assert.ok(!ok.disabled, 'Confirm can be tapped again');
+    assert.ok(!q.in(NEW, 'account-succession-back').disabled);
+    assert.ok(env.document.activeElement === ok, 'focus');
+    const row = q.in(NEW, 'account-succession-sheet').querySelector('.acct-succession-actions');
+    assert.ok(row.parentNode.children[row.parentNode.children.indexOf(row) + 1] === out, 'the line sits right under Confirm');
+    assert.strictEqual(q.in(NEW, 'account-succession-confirm-text').textContent, 'Mast-New replaces Mast-Old. Only you see this.');
+  });
+  test('any other failure says "Try again" in the sheet', async () => {
+    const env = load();
+    const q = page(env, account(), {
+      callResult: (m) => m === 'POST' ? Promise.reject(Object.assign(new Error('boom'), { status: 500 })) : Promise.resolve({ requestId: 'x' }),
+    });
+    q.open(NEW);
+    q.in(NEW, 'account-succession-start').click();
+    choose(q.in(NEW, 'account-succession-sheet').querySelectorAll('input')[0]);
+    q.in(NEW, 'account-succession-next').click();
+    q.in(NEW, 'account-succession-confirm').click();
+    await flush(); await flush();
+    assert.strictEqual(outcomeOf(q).textContent, 'This could not be saved. Try again.');
+    assert.strictEqual(q.status(), '');
+  });
+  test('an ingestor refusal says its reason once, and the sheet stays open with the choice after the redraw', async () => {
+    const env = load();
+    const q = page(env, account());
+    q.open(NEW);
+    q.in(NEW, 'account-succession-start').click();
+    choose(q.in(NEW, 'account-succession-sheet').querySelectorAll('input')[2]);
+    q.in(NEW, 'account-succession-next').click();
+    q.in(NEW, 'account-succession-confirm').click();
+    await flush();
+    const before = q.host;
+    q.refused('both nodes must be linked to your account as verified');
+    assert.ok(q.host !== before, 'the page was drawn again');
+    const sheet = q.in(NEW, 'account-succession-sheet');
+    assert.ok(sheet && !sheet.hidden, 'the sheet is open after the redraw');
+    assert.strictEqual(q.in(NEW, 'account-succession-start').getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(q.in(NEW, 'account-succession-confirm-text').textContent, 'Mast-New replaces 🚫 Mast-Older. Only you see this.');
+    assert.ok(env.document.activeElement === q.in(NEW, 'account-succession-confirm'), 'focus on Confirm', 'focus');
+    assert.strictEqual(outcomeOf(q).textContent, '', 'the live line gets its text after the redraw, so it is heard once');
+    await tick();
+    assert.strictEqual(outcomeOf(q).textContent, 'This could not be saved: both nodes must be linked to your account as verified.');
+    assert.strictEqual(q.status(), '');
+    assert.strictEqual(sayings(q, /could not be saved/i), 1, 'said once');
+    // Another redraw (any other write) keeps it, without a second announcement.
+    q.draw();
+    assert.strictEqual(outcomeOf(q).textContent, 'This could not be saved: both nodes must be linked to your account as verified.');
+    // Back shows the picker with the choice kept; a second refusal of another kind.
+    q.in(NEW, 'account-succession-back').click();
+    assert.ok(q.in(NEW, 'account-succession-sheet').querySelectorAll('input')[2].checked, 'the choice is kept');
+    assert.ok(env.document.activeElement === q.in(NEW, 'account-succession-sheet').querySelectorAll('input')[2], 'focus');
+    q.in(NEW, 'account-succession-next').click();
+    assert.strictEqual(outcomeOf(q).textContent, '', 'Back and Next start afresh');
     q.in(NEW, 'account-succession-confirm').click();
     await flush();
     q.refused('you have reached the limit of 50 replacements');
-    assert.strictEqual(q.status(), 'This could not be saved: you have reached the limit of 50 replacements.');
+    await tick();
+    assert.strictEqual(outcomeOf(q).textContent, 'This could not be saved: you have reached the limit of 50 replacements.');
+    // Cancel forgets it: the next draw shows the row closed.
+    q.in(NEW, 'account-succession-back').click();
+    q.in(NEW, 'account-succession-cancel').click();
+    q.draw();
+    assert.ok(q.in(NEW, 'account-succession-sheet').hidden);
+  });
+  test('a refusal is kept for this visit of the page only', async () => {
+    const env = load();
+    const q = page(env, account());
+    q.open(NEW);
+    q.in(NEW, 'account-succession-start').click();
+    choose(q.in(NEW, 'account-succession-sheet').querySelectorAll('input')[0]);
+    q.in(NEW, 'account-succession-next').click();
+    q.in(NEW, 'account-succession-confirm').click();
+    await flush();
+    q.refused('both nodes must be linked to your account as verified');
+    assert.ok(!q.in(NEW, 'account-succession-sheet').hidden);
+    q.view = {}; // a new visit
+    q.draw();
+    q.open(NEW);
+    assert.ok(q.in(NEW, 'account-succession-sheet').hidden);
+  });
+  test('saved after a refusal: the saved line, and the refusal is gone', async () => {
+    const env = load();
+    const q = page(env, account());
+    q.open(NEW);
+    q.in(NEW, 'account-succession-start').click();
+    choose(q.in(NEW, 'account-succession-sheet').querySelectorAll('input')[0]);
+    q.in(NEW, 'account-succession-next').click();
+    q.in(NEW, 'account-succession-confirm').click();
+    await flush();
+    q.refused('both nodes must be linked to your account as verified');
+    await tick();
+    q.in(NEW, 'account-succession-confirm').click();
+    await flush();
+    q.acc = account({ successions: [{ id: 'r1', old: node(OLD, 'Mast-Old'), new: node(NEW, 'Mast-New'), createdAt: DAY }] });
+    q.applied();
+    assert.match(q.status(), /^Saved\. Replaces Mast-Old/);
+    assert.ok(!q.in(NEW, 'account-succession-outcome'));
+    assert.strictEqual(sayings(q, /could not be saved/i), 0);
+  });
+  // Review F6 (PR#2008): Escape goes one step back and gives focus back.
+  test('Escape: from the confirmation to the choice, from the choice to closed; not while saving', async () => {
+    const env = load();
+    const q = page(env, account(), { callResult: (m) => m === 'POST' ? new Promise(() => {}) : Promise.resolve({ requestId: 'x' }) });
+    q.open(NEW);
+    const start = q.in(NEW, 'account-succession-start');
+    start.click();
+    const sheet = q.in(NEW, 'account-succession-sheet');
+    choose(sheet.querySelectorAll('input')[1]);
+    q.in(NEW, 'account-succession-next').click();
+    let e = env.document.activeElement.dispatch('keydown', { key: 'Escape' });
+    assert.ok(e.defaultPrevented);
+    const radios = sheet.querySelectorAll('input');
+    assert.ok(radios[1].checked, 'the choice is kept');
+    assert.ok(env.document.activeElement === radios[1], 'focus on the choice');
+    env.document.activeElement.dispatch('keydown', { key: 'Escape' });
+    assert.ok(sheet.hidden);
+    assert.strictEqual(start.getAttribute('aria-expanded'), 'false');
+    assert.ok(env.document.activeElement === start, 'focus back on the button');
+    // While Confirm saves, Escape does nothing.
+    start.click();
+    choose(sheet.querySelectorAll('input')[1]);
+    q.in(NEW, 'account-succession-next').click();
+    q.in(NEW, 'account-succession-confirm').click();
+    e = q.in(NEW, 'account-succession-confirm').dispatch('keydown', { key: 'Escape' });
+    assert.ok(!e.defaultPrevented);
+    assert.ok(q.in(NEW, 'account-succession-confirm-text'), 'still on the confirmation');
+    assert.strictEqual(q.in(NEW, 'account-succession-outcome').textContent, 'Saving…');
+    // Other keys are left alone.
+    assert.ok(!sheet.dispatch('keydown', { key: 'Enter' }).defaultPrevented);
   });
   test('with no other verified node the picker says how to get one', () => {
     const q = page(env, account({ successionCandidates: [node(NEW, 'Mast-New')] }));
