@@ -85,7 +85,7 @@ The figure counts the sender's own sending and each repeater the observers saw s
 
 [What does a message cost?](analytics.md#what-does-a-message-cost-tools) counts differently: the repeaters the server recognised in the paths, times the frame as an observer stored it, without the sender. On the project's test data the figure here is a median 1.16 times that page's count for the same message (1.03 to 1.92 times), and a message in which that page recognises no repeater still shows the sender's sending here.
 
-A new message's figure grows while its copies arrive, without the list jumping or an open explanation closing. Messages sent along a known route and messages the server cannot read (channels you added with your own key) show no figure.
+A new message's figure grows while its copies arrive, without the list jumping or an open explanation closing. Messages sent along a known route show no figure. Nor do messages on a channel you added with your own key: your browser reads them, the server cannot, so they show no figure when they arrive and none after you reload.
 
 ### Links to a channel
 

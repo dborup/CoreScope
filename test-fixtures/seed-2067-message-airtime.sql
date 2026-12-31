@@ -12,6 +12,13 @@
 -- before every other observation (May 2026), so no other suite's newest
 -- rows change; the dates are after the #2057 seed's first (10 May), so a
 -- channel's "since" date stays.
+--
+-- All-time totals DO move (PR 2068 F7): the made-up paths run through real
+-- fixture repeaters, so /api/stats (+3 transmissions), the neighbour graph
+-- (nodes 135 -> 142 at min_count=1), topology, DAGI link totals (163 -> 177),
+-- hop-depth medians and the RF aggregates differ from the unseeded fixture.
+-- A suite that reads an all-time total, not the newest rows, must not hard-code
+-- the unseeded number; the PR 2068 review ran 26 suites that read these on the seeded fixture, all pass.
 INSERT INTO transmissions(id,raw_hex,hash,first_seen,route_type,payload_type,payload_version,decoded_json,channel_hash,from_pubkey)
   VALUES (2067001,'15053404cc602a111b5904294e7398bde2072c51769bc0e50a2f54799ec3e80d32577ca1c6eb10355a7fa4c9ee13385d82a7ccf1163b6085aacff4193e6388add2f71c41668bb0d5fa1f44698eb3d8fd22476c91b6db00254a6f94b9de03284d7297bce1062b50759abfe4092e53789dc2e70c31567ba0c5ea0f34597ea3c8ed12375c81a6cbf0153a5f84a9cef3183d6287acd1f61b','d2ee3614dfc0ac80','2026-05-11T18:20:00Z',1,5,0,'{"type": "CHAN", "channel": "#test", "channelHash": 17, "channelHashHex": "11", "decryptionStatus": "decrypted", "sender": "PerMeshian😺", "text": "PerMeshian😺: im4:HcI@wX=*z3iw62;#AeAPBAY41dsL8LlBFs]diZJAC\"~7AeVAA"}','#test',NULL);
 INSERT INTO observations(transmission_id,observer_idx,direction,snr,rssi,score,path_json,timestamp,resolved_path) VALUES

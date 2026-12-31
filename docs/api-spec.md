@@ -6236,7 +6236,11 @@ heard live: a message's tally is built from its copies at its first live
 reception, then each reception adds its own path, so the count grows with
 each copy without a walk over all observations. Channels keeps the highest
 count it has seen; a copy without the fields hides the figure until the
-next fetch.
+next fetch. The server does not know which channels a reader added with
+their own key (it cannot decrypt them, but it sends the fields for the
+encrypted GRP_TXT all the same): Channels ignores the fields on a message its
+own browser decrypted, so such a message shows no figure, live or after a
+reload.
 
 ```jsonc
 {
