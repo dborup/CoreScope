@@ -1739,6 +1739,7 @@ img.brand-logo {
     cursor: pointer;
     font-weight: 500;
   }
+  .mpa-btn-icon[hidden], .mpa-btn-pill[hidden] { display: none; } /* #2038: the real button is not drawn yet */
   .mpa-toast {
     position: fixed;
     left: 50%;
@@ -10649,6 +10650,11 @@ a.node-badge { min-height: 24px; }
 .badges-why .node-badge-area { min-height: 44px; }
 .badges-message { margin: 12px 0; color: var(--text); }
 .badges-retry { min-height: 44px; }
+/* #2038: the shared "Try again" notice (retry-notice.js). */
+.retry-notice { margin: 12px 0; padding: 12px 0; }
+.retry-notice-text { margin: 0 0 8px; color: var(--text); overflow-wrap: anywhere; }
+.retry-notice-btn { min-height: 44px; min-width: 44px; }
+.retry-notice-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .badges-how { margin-top: 16px; font-size: 13px; }
 .badges-how > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--link-color); }
 .badges-how > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

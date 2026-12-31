@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+/* Issue #2038 point 1 — Live: the replay bar and the panel button work while
+ * /api/config/map is still held.
+ *
+ * init() used to await /api/config/map before it made the map and bound the
+ * replay bar, so Rewind, Pause, Live and Speed were drawn but did nothing, and
+ * on a phone the panel had no button to fold it. The request is held by the
+ * test, so every check runs while it is still open.
+ *
+ *   A. Config held: Pause/Play, Speed and Live work, and on a phone the
+ *      settings button folds and opens the panel; all still holds once the
+ *      answer is in.
+ *   B. A late answer centres an untouched map and is not stored as the
+ *      visitor's own view.
+ *   C. A visitor who moved the map keeps their view when the answer comes.
+ *   D. A prompt answer: the map starts at the configured view.
+ *
+ * Runs at 1280x800 (mouse) and at 375x560 (touch, real taps).
+ * Run: BASE_URL=http://localhost:18101 node test-issue-2038-live-controls-before-config-e2e.js
+ */
+'use strict';
+
+const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub();
+
+const BASE = process.env.BASE_URL || 'http://localhost:13581';
+const SELF = 'test-issue-2038-live-controls-before-config-e2e.js';
+const CFG = { center: [55.5, 10.5], zoom: 8 };
+
+let passes = 0, failures = 0;
+async function step(name, fn) {
+  try { await fn(); passes++; console.log('  PASS: ' + name); }
+  catch (e) { failures++; console.error('  FAIL: ' + name + ' — ' + e.message.split('\n')[0]); }
+}
+function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
+
+async function stubConfig(page, mode) {
+  const held = [];
+  let open = mode === 'pass';
+  const body = JSON.stringify(CFG);
+  await page.route((u) => new URL(u).pathname === '/api/config/map', (route) => {
+    if (open) return route.fulfill({ status: 200, contentType: 'application/json', body });
+    held.push(route);
+  });
+  return {
+    held,
+    async release() {
+      open = true;
+      for (const r of held.splice(0)) await r.fulfill({ status: 200, contentType: 'application/json', body }).catch(() => {});
+    },
+  };
+}
+
+async function press(page, touch, selector) {
+  const loc = page.locator(selector).first();
+  if (touch) await loc.tap(); else await loc.click();
+}
+
+async function open(browser, vp, mode) {
+  const touch = !!vp.hasTouch;
+  const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: touch, isMobile: touch });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('t2038-seeded')) return;
+    sessionStorage.setItem('t2038-seeded', '1');
+    localStorage.clear();
+  });
+  const gate = await stubConfig(page, mode);
+  await page.goto(`${BASE}/#/live`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#vcrPauseBtn');
+  return { ctx, page, gate, touch, errors };
+}
+
+const center = (page) => page.evaluate(() => {
+  const m = window._liveGetMap && window._liveGetMap();
+  if (!m) return null;
+  const c = m.getCenter();
+  return { lat: c.lat, lng: c.lng, zoom: m.getZoom() };
+});
+const near = (c, lat, lng, zoom) => c && Math.abs(c.lat - lat) < 0.05 && Math.abs(c.lng - lng) < 0.05 && c.zoom === zoom;
+const label = (page, id) => page.getAttribute('#' + id, 'aria-label');
+
+async function scenarioHeld(browser, vp) {
+  console.log(`\n── ${vp.name}: config held`);
+  const { ctx, page, gate, touch, errors } = await open(browser, vp, 'hold');
+  await step(`${vp.name} A: the map is drawn while the config is held`, async () => {
+    await page.waitForFunction(() => !!(window._liveGetMap && window._liveGetMap()), null, { timeout: 5000 });
+    assert(gate.held.length >= 1, 'config request should still be held');
+  });
+  await step(`${vp.name} A: Pause and Play work while the config is held`, async () => {
+    assert((await label(page, 'vcrPauseBtn')) === 'Pause', 'starts as Pause');
+    await press(page, touch, '#vcrPauseBtn');
+    await page.waitForFunction(() => document.getElementById('vcrPauseBtn').getAttribute('aria-label') === 'Play', null, { timeout: 3000 });
+    await press(page, touch, '#vcrLiveBtn');
+    await page.waitForFunction(() => document.getElementById('vcrPauseBtn').getAttribute('aria-label') === 'Pause', null, { timeout: 3000 });
+  });
+  await step(`${vp.name} A: Speed works while the config is held`, async () => {
+    const before = await page.textContent('#vcrSpeedBtn');
+    await press(page, touch, '#vcrSpeedBtn');
+    await page.waitForFunction((b) => document.getElementById('vcrSpeedBtn').textContent !== b, before, { timeout: 3000 });
+  });
+  await step(`${vp.name} A: Rewind works while the config is held`, async () => {
+    await press(page, touch, '#vcrRewindBtn');
+    await page.waitForFunction(() => !/LIVE/.test(document.getElementById('vcrMode').textContent), null, { timeout: 5000 });
+    await press(page, touch, '#vcrLiveBtn');
+  });
+  if (touch) {
+    await step(`${vp.name} A: the settings button folds and opens the panel while the config is held`, async () => {
+      await page.waitForSelector('#liveControlsToggle');
+      const exp = () => page.getAttribute('#liveControlsToggle', 'aria-expanded');
+      const start = await exp();
+      await press(page, touch, '#liveControlsToggle');
+      assert((await exp()) !== start, 'aria-expanded did not change after a tap');
+      await press(page, touch, '#liveControlsToggle');
+      assert((await exp()) === start, 'second tap did not return the panel');
+    });
+  }
+  await step(`${vp.name} B: the late answer centres an untouched map and is not stored as the visitor's view`, async () => {
+    await gate.release();
+    await page.waitForFunction((c) => {
+      const m = window._liveGetMap(); if (!m) return false;
+      const p = m.getCenter();
+      return Math.abs(p.lat - c[0]) < 0.05 && Math.abs(p.lng - c[1]) < 0.05;
+    }, CFG.center, { timeout: 5000 });
+    const c = await center(page);
+    assert(near(c, CFG.center[0], CFG.center[1], CFG.zoom), 'centre ' + JSON.stringify(c));
+    const saved = await page.evaluate(() => localStorage.getItem('live-map-view'));
+    assert(saved === null, 'the configured view must not be stored as the visitor\'s own: ' + saved);
+  });
+  await step(`${vp.name}: no page errors`, async () => { assert(!errors.length, errors.join(' | ')); });
+  await ctx.close();
+}
+
+async function scenarioMoved(browser, vp) {
+  console.log(`\n── ${vp.name}: visitor moves the map before the config answers`);
+  const { ctx, page, gate } = await open(browser, vp, 'hold');
+  await page.waitForFunction(() => !!(window._liveGetMap && window._liveGetMap()), null, { timeout: 5000 });
+  await step(`${vp.name} C: a late answer does not move a map the visitor moved`, async () => {
+    await page.evaluate(() => { const m = window._liveGetMap(); m.setView([m.getCenter().lat + 0.7, m.getCenter().lng - 0.9], m.getZoom(), { animate: false }); });
+    await page.waitForTimeout(300);
+    const before = await center(page);
+    await gate.release();
+    await page.waitForTimeout(800);
+    const after = await center(page);
+    assert(before && after && Math.abs(before.lat - after.lat) < 1e-6 && Math.abs(before.lng - after.lng) < 1e-6 && before.zoom === after.zoom,
+      `view moved ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
+  });
+  await ctx.close();
+}
+
+async function scenarioPrompt(browser, vp) {
+  console.log(`\n── ${vp.name}: config answered at once`);
+  const { ctx, page } = await open(browser, vp, 'pass');
+  await step(`${vp.name} D: the first view is the configured one`, async () => {
+    await page.waitForFunction(() => !!(window._liveGetMap && window._liveGetMap()), null, { timeout: 5000 });
+    const c = await center(page);
+    assert(near(c, CFG.center[0], CFG.center[1], CFG.zoom), 'centre ' + JSON.stringify(c));
+  });
+  await ctx.close();
+}
+
+(async () => {
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
+  } catch (err) {
+    if (process.env.CHROMIUM_REQUIRE === '1') { console.error(`${SELF}: FAIL — Chromium required but unavailable: ${err.message}`); process.exit(1); }
+    console.log(`${SELF}: SKIP (Chromium unavailable: ${err.message.split('\n')[0]})`);
+    process.exit(0);
+  }
+  console.log(`=== #2038 Live controls before the map config, against ${BASE} ===`);
+  const vps = [
+    { name: '1280x800', viewport: { width: 1280, height: 800 } },
+    { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true },
+  ];
+  try {
+    for (const vp of vps) { await scenarioHeld(browser, vp); await scenarioMoved(browser, vp); await scenarioPrompt(browser, vp); }
+  } catch (e) { failures++; console.error('  FAIL: ' + e.message.split('\n')[0]); }
+  finally { await browser.close(); }
+  console.log(`\n${SELF}: ${passes} passed, ${failures} failed`);
+  process.exit(failures ? 1 : 0);
+})();

@@ -2646,6 +2646,9 @@
   // Async initialization and search callbacks belong to one Live mount.
   // Invalidate them on exit, including when the user immediately returns.
   let liveGeneration = 0;
+  // #2038: how long init() waits for /api/config/map before it draws the map.
+  const MAP_CONFIG_WAIT_MS = 250;
+  let applyingLateCfg = false; // a late /api/config/map is setting the first view
   // #1903: the newest loadNodes() call; an older one that answers later
   // (a filter changed while it loaded) draws nothing.
   let loadNodesSeq = 0;
@@ -3047,11 +3050,18 @@
     // Fetch configurable map defaults (#115)
     let mapCenter = [37.45, -122.0];
     let mapZoom = 9;
-    try {
-      const mapCfg = await (await fetch('/api/config/map')).json();
-      if (Array.isArray(mapCfg.center) && mapCfg.center.length === 2) mapCenter = mapCfg.center;
-      if (typeof mapCfg.zoom === 'number') mapZoom = mapCfg.zoom;
-    } catch { }
+    // #2038: the replay bar, the panel button and everything after the map
+    // are drawn at once; they do not wait for a slow /api/config/map. A prompt
+    // answer sets the first view as before; one that takes longer than
+    // MAP_CONFIG_WAIT_MS is applied when it comes, to a map nobody has moved.
+    const readMapCfg = (cfg) => !cfg ? null : {
+      center: Array.isArray(cfg.center) && cfg.center.length === 2 ? cfg.center : null,
+      zoom: typeof cfg.zoom === 'number' ? cfg.zoom : null,
+    };
+    const mapCfgPromise = fetch('/api/config/map').then(r => r.json()).then(readMapCfg).catch(() => null);
+    const earlyCfg = await Promise.race([mapCfgPromise, new Promise(r => setTimeout(() => r(null), MAP_CONFIG_WAIT_MS))]);
+    if (earlyCfg && earlyCfg.center) mapCenter = earlyCfg.center;
+    if (earlyCfg && earlyCfg.zoom != null) mapZoom = earlyCfg.zoom;
 
     if (generation !== liveGeneration) return;
 
@@ -3064,6 +3074,9 @@
       mapCenter = [initVp.lat, initVp.lon];
       mapZoom = initVp.zoom;
     }
+    // A late config answer (#2038) may only set the view when no link and no
+    // saved view chose it.
+    const viewIsDefault = !initVp && !localStorage.getItem('live-map-view');
 
     map = L.map('liveMap', {
       zoomControl: false,
@@ -3073,6 +3086,16 @@
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
     observeMapContainer();
+    if (viewIsDefault && !earlyCfg) {
+      let viewMoved = false; // anything but the late answer moved the map
+      map.on('movestart', () => { if (!applyingLateCfg && !_fittingMap) viewMoved = true; });
+      mapCfgPromise.then(c => {
+        if (!c || generation !== liveGeneration || !map || outlineFitted || viewMoved || (!c.center && c.zoom == null)) return;
+        applyingLateCfg = true;
+        try { map.setView(c.center || map.getCenter(), c.zoom != null ? c.zoom : map.getZoom(), { animate: false }); }
+        finally { applyingLateCfg = false; }
+      });
+    }
     // #1273, #1280: on a short landscape screen the feed and the VCR bar
     // (data-map-yield) give way to a map popup they would cover, until the
     // popup closes; on a taller one nothing gives way, and the bar pads the
@@ -4442,7 +4465,7 @@
       // stays as it was before kiosk.
       if (kioskOn) return;
       // #1160: a container resize moved the centre, not the viewer.
-      if (_fittingMap) return;
+      if (_fittingMap || applyingLateCfg) return;
       const c = map.getCenter();
       localStorage.setItem('live-map-view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
     });

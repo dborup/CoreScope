@@ -54,6 +54,7 @@ run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
 run test-node-badges.js
 run test-badges-page.js
+run test-retry-notice-2038.js
 run test-firewall-badge-1817.js
 run test-tools-header-1845.js
 run test-node-top-card-1792.js

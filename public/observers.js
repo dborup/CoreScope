@@ -433,6 +433,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       });
       scoreObservers(skewData);
       render();
+      // #2038: the keyboard was on "Try again", which has just gone.
+      const obsHost = document.getElementById('obsContent');
+      if (obsHost && window.RetryNotice && window.RetryNotice.took(obsHost)) { obsHost.tabIndex = -1; obsHost.focus({ preventScroll: true }); }
       if (!configLanded) {
         // #1243 N2: painted before the client config; rescore with it
         // when it lands, unless a newer load or destroy() came first.
@@ -445,8 +448,14 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     } catch (e) {
       if (myId !== _loadObserversReqId) return; // discard stale error too
       setMeasuredCount(null);
-      document.getElementById('obsContent').innerHTML =
-        `<div class="text-muted" role="alert" aria-live="polite" style="padding:40px">Error loading observers: ${e.message}</div>`;
+      // #2038: plain words and "Try again" (not the error text); the next
+      // failed refresh leaves an unpressed button where it is.
+      const host = document.getElementById('obsContent');
+      const shown = host && host.querySelector('.retry-notice-btn');
+      if (host && !(shown && !shown.disabled)) {
+        if (window.RetryNotice) window.RetryNotice.show(host, 'The observers could not be loaded.', function () { loadObservers({ bust: true }); });
+        else host.textContent = 'The observers could not be loaded.';
+      }
     }
   }
 

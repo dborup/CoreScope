@@ -2935,6 +2935,8 @@
       this.textContent = bar.classList.contains('filters-expanded') ? 'Filters ▴' : 'Filters ▾';
       if (window.MobilePageActions) window.MobilePageActions.follow(); // #1920: the top-bar mirror follows
     });
+    // #2038: the real Filters and Pause buttons exist now; the top bar shows their mirrors.
+    if (window.MobilePageActions) window.MobilePageActions.follow();
 
     // --- Clear filters button ---
     const clearBtn = document.getElementById('clearFiltersBtn');

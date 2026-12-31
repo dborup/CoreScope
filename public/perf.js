@@ -336,9 +336,10 @@ function renderVersionCard(health) {
     await refresh();
   }
 
-  async function refresh() {
+  async function refresh(opts) {
     const el = document.getElementById('perfContent');
     if (!el) return;
+    const refreshBust = !!(opts && opts.bust); // "Try again" asks the server, not the HTTP cache (#2038)
     const generation = pageGeneration;
     const request = ++refreshGeneration;
     const range = wsHistoryRange;
@@ -346,7 +347,11 @@ function renderVersionCard(health) {
       // #1258: /api/health was awaited AFTER Promise.all, adding a full RTT
       // (~50-200ms) on every 5s refresh. Issue it in parallel with the rest.
       const [server, client, ioStats, sqliteStats, writeSources, health, wsHistory] = await Promise.all([
-        fetch('/api/perf').then(r => r.json()),
+        // #2038: a failed answer is a failed load, not a page of undefined fields.
+        fetch('/api/perf', refreshBust ? { cache: 'no-store' } : undefined).then(r => {
+          if (!r.ok) throw new Error('perf HTTP ' + r.status);
+          return r.json();
+        }),
         Promise.resolve(window.apiPerf ? window.apiPerf() : null),
         fetch('/api/perf/io').then(r => r.json()).catch(() => null),
         fetch('/api/perf/sqlite').then(r => r.json()).catch(() => null),
@@ -605,10 +610,20 @@ function renderVersionCard(health) {
         refresh();
       });
       document.getElementById('perfRefresh')?.addEventListener('click', refresh);
+      // #2038: the keyboard was on "Try again", which has just gone.
+      if (window.RetryNotice && window.RetryNotice.took(el)) { el.tabIndex = -1; el.focus({ preventScroll: true }); }
     } catch (err) {
       if (pageActive && generation === pageGeneration && request >= lastRendered) {
         lastRendered = request;
-        el.innerHTML = `<p style="color:var(--status-red)">Error: ${escapeHtml(err.message)}</p>`;
+        // #2038: plain words and a way to try again, never the script error.
+        const shown = el.querySelector('.retry-notice-btn');
+        if (shown && !shown.disabled) {
+          // already told: the next failed tick leaves the button where it is
+        } else if (window.RetryNotice) {
+          window.RetryNotice.show(el, 'The performance data could not be loaded.', function () { refresh({ bust: true }); });
+        } else {
+          el.textContent = 'The performance data could not be loaded.';
+        }
       }
     }
   }
