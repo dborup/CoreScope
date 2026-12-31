@@ -734,6 +734,15 @@ Returns a JSON array (not wrapped in an object):
 **Note:** This is a bare array, not `{ nodes: [...] }`. The rows carry no
 `can_relay`; the single-node endpoint does.
 
+**Caching (#2043):** one answer walks every observation of every
+transmission of its nodes, and the most recently seen nodes are the busy
+repeaters, so the server keeps the answer of each query (`limit`, `region`,
+area) for `cacheTTL.analyticsRF` (60 s by default), like the other analytics
+answers. Once older it is still served at once while one background refresh
+runs, so an answer can be up to that TTL plus one walk old. Only the first
+request of a query waits for the walk. Blacklisted and hidden nodes and
+observers are filtered on every request, after the cache.
+
 ---
 
 ## GET /api/nodes/network-status

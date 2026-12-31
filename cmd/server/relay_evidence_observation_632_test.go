@@ -38,8 +38,8 @@ func relayEvidenceFor632(t *testing.T, tx *StoreTx) relayEvidence632 {
 		got.lastHeard = *p
 	}
 	for _, row := range s.GetBulkHealth(10, "", "") {
-		if row["public_key"] == hbNode {
-			if p := row["stats"].(NodeHealthStats).LastHeard; p != nil {
+		if row.PublicKey == hbNode {
+			if p := row.Stats.LastHeard; p != nil {
 				got.bulkHeard = *p
 			}
 		}

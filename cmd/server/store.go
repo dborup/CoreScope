@@ -403,6 +403,11 @@ type PacketStore struct {
 	nodeCacheTime time.Time
 	nodeCacheGen  uint64 // cacheMu; invalidation must win over an in-flight SQL read
 	nodeCacheLoad singleflight.Group
+	// #2043: per-query bulk-health answers (BulkHealth). bulkHealthNodeHook
+	// is a test hook, nil in production: it runs after every node walk of a
+	// bulk-health answer, with s.mu released.
+	bulkHealth         *bulkHealthCache
+	bulkHealthNodeHook func()
 	// Per-store dedupe set for one-shot schema-degradation warnings. Field
 	// (not package-level) so each test gets a fresh state — see #1199 item 5.
 	schemaDegradationLogged sync.Map
@@ -1006,6 +1011,7 @@ func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]inte
 		byPayloadType: make(map[int][]*StoreTx),
 		rfCache:       make(map[string]*cachedResult),
 		topoCache:     make(map[string]*cachedResult),
+		bulkHealth:    newBulkHealthCache(nil),
 		hashCache:     make(map[string]*cachedResult),
 
 		collisionCache: make(map[string]*cachedResult),
@@ -11185,7 +11191,24 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 
 // --- Bulk Health (in-memory) ---
 
-func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string]interface{} {
+// bulkHealthNode is one nodes row a bulk-health answer covers.
+type bulkHealthNode struct {
+	pk, name, role string
+	lat, lon       interface{}
+}
+
+// GetBulkHealth walks the health rows of up to limit nodes, uncached. The
+// endpoint serves BulkHealth, its per-query cache (#2043).
+func (s *PacketStore) GetBulkHealth(limit int, region, area string) []BulkHealthEntry {
+	rows, _ := s.computeBulkHealth(limit, region, area)
+	return rows
+}
+
+// computeBulkHealth is GetBulkHealth that also reports whether the node rows
+// were read (false: the answer is empty because the read failed, and must
+// not be cached). Each node is walked under its own s.mu read section, so a
+// writer waits for one node at most, never for the whole answer (#2043).
+func (s *PacketStore) computeBulkHealth(limit int, region, area string) ([]BulkHealthEntry, bool) {
 	var areaNodes map[string]bool
 	if area != "" {
 		areaNodes = s.resolveAreaNodes(area)
@@ -11231,15 +11254,11 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 	}
 	rows, err := s.db.conn.Query("SELECT public_key, name, role, lat, lon FROM nodes ORDER BY last_seen DESC LIMIT ?", queryLimit)
 	if err != nil {
-		return []map[string]interface{}{}
+		return []BulkHealthEntry{}, false
 	}
 	defer rows.Close()
 
-	type dbNode struct {
-		pk, name, role string
-		lat, lon       interface{}
-	}
-	var nodes []dbNode
+	var nodes []bulkHealthNode
 	for rows.Next() {
 		var pk string
 		var name, role sql.NullString
@@ -11251,7 +11270,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 		if areaNodes != nil && !areaNodes[pk] {
 			continue
 		}
-		nodes = append(nodes, dbNode{
+		nodes = append(nodes, bulkHealthNode{
 			pk: pk, name: nullStrVal(name), role: nullStrVal(role),
 			lat: nullFloat(lat), lon: nullFloat(lon),
 		})
@@ -11262,8 +11281,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 	// Release the connection before the store-only aggregation, including
 	// when the early break above left rows open.
 	rows.Close()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	readOK := rows.Err() == nil
 	// Only cap to limit in the global (no-filter) case; area/region returns full filtered set
 	if regionNodeKeys != nil && areaNodes == nil && len(nodes) > limit {
 		nodes = nodes[:limit]
@@ -11271,51 +11289,64 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 
 	todayStart := time.Now().UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
 	lastKnown := s.LastKnownAdverts() // #848: one atomic load for every row
-	results := make([]map[string]interface{}, 0, len(nodes))
+	results := make([]BulkHealthEntry, 0, len(nodes))
 	relaySeen := make(map[int]struct{})    // request-local relay-evidence dedupe scratch
 	heard := newHeardByAccumulator("", pm) // reset per node, storage reused
 
 	for _, n := range nodes {
-		packets := s.byNode[n.pk]
-		activityKey := strings.ToLower(n.pk)
-		var packetsToday int
-		var lastHeard, lastAdvert string
-		heard.reset(n.pk)
-		totalObservations := 0
-
-		for _, pkt := range packets {
-			totalObservations += pkt.ObservationCount
-			if totalObservations == 0 {
-				totalObservations = 1
-			}
-			if pkt.FirstSeen > todayStart {
-				packetsToday++
-			}
-			updateOwnAdvertActivity(pkt, activityKey, &lastHeard, &lastAdvert)
-			heard.add(pkt)
+		s.mu.RLock()
+		results = append(results, s.bulkHealthRowLocked(n, todayStart, pm, lastKnown, heard, relaySeen))
+		s.mu.RUnlock()
+		if s.bulkHealthNodeHook != nil {
+			s.bulkHealthNodeHook()
 		}
-		s.updateIndexedRelayActivityLocked(activityKey, pm, &lastHeard, relaySeen)
-		advertSource := applyLastKnownAdvert(&lastHeard, &lastAdvert, lastKnown[n.pk].LastAdvert) // #848
-		direct, relay := heard.lists(nil)
-
-		results = append(results, map[string]interface{}{
-			"public_key": n.pk,
-			"name":       nilIfEmpty(n.name),
-			"role":       nilIfEmpty(n.role),
-			"lat":        n.lat,
-			"lon":        n.lon,
-			"stats": NodeHealthStats{
-				TotalTransmissions: len(packets), TotalObservations: totalObservations,
-				TotalPackets: len(packets), PacketsToday: packetsToday, AvgSnr: heard.avgSnr(),
-				LastHeard: timestampPointer(lastHeard), LastAdvert: timestampPointer(lastAdvert),
-				LastAdvertSource: advertSource,
-			},
-			"directObservers": direct,
-			"relayObservers":  relay,
-		})
 	}
+	return results, readOK
+}
 
-	return results
+// bulkHealthRowLocked is one node's bulk-health row: the walk of its byNode
+// transmissions (activity, stats and Heard By) and its indexed relay
+// activity. heard and relaySeen are the caller's reusable scratch. The
+// caller holds s.mu (read).
+func (s *PacketStore) bulkHealthRowLocked(n bulkHealthNode, todayStart string, pm *prefixMap,
+	lastKnown map[string]LastKnownAdvert, heard *heardByAccumulator, relaySeen map[int]struct{}) BulkHealthEntry {
+	packets := s.byNode[n.pk]
+	activityKey := strings.ToLower(n.pk)
+	var packetsToday int
+	var lastHeard, lastAdvert string
+	heard.reset(n.pk)
+	totalObservations := 0
+
+	for _, pkt := range packets {
+		totalObservations += pkt.ObservationCount
+		if totalObservations == 0 {
+			totalObservations = 1
+		}
+		if pkt.FirstSeen > todayStart {
+			packetsToday++
+		}
+		updateOwnAdvertActivity(pkt, activityKey, &lastHeard, &lastAdvert)
+		heard.add(pkt)
+	}
+	s.updateIndexedRelayActivityLocked(activityKey, pm, &lastHeard, relaySeen)
+	advertSource := applyLastKnownAdvert(&lastHeard, &lastAdvert, lastKnown[n.pk].LastAdvert) // #848
+	direct, relay := heard.lists(nil)
+
+	return BulkHealthEntry{
+		PublicKey: n.pk,
+		Name:      nilIfEmpty(n.name),
+		Role:      nilIfEmpty(n.role),
+		Lat:       n.lat,
+		Lon:       n.lon,
+		Stats: NodeHealthStats{
+			TotalTransmissions: len(packets), TotalObservations: totalObservations,
+			TotalPackets: len(packets), PacketsToday: packetsToday, AvgSnr: heard.avgSnr(),
+			LastHeard: timestampPointer(lastHeard), LastAdvert: timestampPointer(lastAdvert),
+			LastAdvertSource: advertSource,
+		},
+		DirectObservers: direct,
+		RelayObservers:  relay,
+	}
 }
 
 // --- Subpaths Analytics ---

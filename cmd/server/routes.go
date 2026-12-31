@@ -2940,33 +2940,30 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
 		area := s.lenientScope(r.URL.Query()) // #740 M2: unknown codes dropped, like an unknown area
-		results := s.store.GetBulkHealth(lim, region, area)
+		// #2043: served from the per-query cache. The rows are shared with
+		// every reader, so everything below builds new rows and lists.
+		cached := s.store.BulkHealth(lim, region, area)
 		// Filter blacklisted nodes + hidden-prefix nodes (#1181).
 		needsBlacklist := len(s.cfg.NodeBlacklist) > 0
 		needsHidden := len(s.cfg.HiddenNamePrefixes) > 0
-		if needsBlacklist || needsHidden {
-			filtered := make([]map[string]interface{}, 0, len(results))
-			for _, entry := range results {
-				if pk, ok := entry["public_key"].(string); ok && needsBlacklist && s.cfg.IsBlacklisted(pk) {
+		results := make([]BulkHealthEntry, 0, len(cached))
+		for _, entry := range cached {
+			if needsBlacklist && s.cfg.IsBlacklisted(entry.PublicKey) {
+				continue
+			}
+			if needsHidden {
+				name, _ := entry.Name.(string)
+				if s.cfg.IsNameHidden(name) {
 					continue
 				}
-				if needsHidden {
-					name, _ := entry["name"].(string)
-					if s.cfg.IsNameHidden(name) {
-						continue
-					}
-				}
-				filtered = append(filtered, entry)
 			}
-			results = filtered
+			results = append(results, entry)
 		}
 		// Hidden observer identities leave the Heard By lists (#76), with
 		// one identity lookup for every row.
 		var ids []string
 		for _, entry := range results {
-			direct, _ := entry["directObservers"].([]HeardDirectObserver)
-			relay, _ := entry["relayObservers"].([]HeardRelayObserver)
-			ids = heardByIDs(ids, direct, relay)
+			ids = heardByIDs(ids, entry.DirectObservers, entry.RelayObservers)
 		}
 		hidden, err := s.heardByHiddenFilter(r.Context(), ids)
 		if err != nil {
@@ -2974,8 +2971,8 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "observer visibility lookup failed")
 			return
 		}
-		for _, entry := range results {
-			applyVisibleHeardBy(entry, hidden)
+		for i := range results {
+			results[i] = results[i].visibleHeardBy(hidden)
 		}
 		writeJSON(w, results)
 		return
