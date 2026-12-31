@@ -243,6 +243,9 @@ func (s *PacketStore) applyContentHashUpdates(updates []hashUpdate, snapshots ..
 			delete(s.byHash, u.oldHash)
 		}
 		tx.Hash = u.newHash
+		if j := s.distJournal; j != nil {
+			j.rehashed, j.rehashedAny = true, true // #2033: the build copied the old hash
+		}
 		// The hash length is part of the charge (estimateStoreTxBytes).
 		s.trackedBytes += rechargeTx(tx)
 

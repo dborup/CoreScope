@@ -400,7 +400,7 @@ func TestGetBulkHealthRegionMatchesByTransmission_534(t *testing.T) {
 	keys := func(region string) []string {
 		var out []string
 		for _, r := range store.GetBulkHealth(50, region, "") {
-			out = append(out, r["public_key"].(string))
+			out = append(out, r.PublicKey)
 		}
 		sort.Strings(out)
 		return out
