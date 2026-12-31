@@ -2255,6 +2255,9 @@
         }
         bimodalWarning = '<div style="font-size:12px;color:var(--status-amber-text);margin-top:4px">' + summary + badList + '</div>';
       }
+      // #1960: the section a redraw kept shows this node's Evidence; open
+      // there, it is open again in the refilled card.
+      var evidenceWasOpen = !!container.querySelector('details[open]');
       container.innerHTML =
         '<h4 style="margin:0 0 6px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clock"/></svg> Clock Skew</h4>' +
         '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
@@ -2266,6 +2269,8 @@
         (sparkHtml ? '<div class="skew-sparkline-wrap" style="margin-top:8px">' + sparkHtml + '<div style="font-size:10px;color:var(--text-muted)">Skew over time (' + (cs.samples || []).length + ' samples)</div></div>' : '') +
         bimodalWarning +
         buildEvidencePanel(cs);
+      var evidence = evidenceWasOpen && container.querySelector('details');
+      if (evidence) evidence.open = true;
       handOff();
     } catch (e) {
       // Non-fatal — section stays hidden
@@ -2921,9 +2926,14 @@
         const applies = !!(window.NodeRequests && window.NodeRequests.applies(n));
         const kept = applies && previousRequests && previousRequests.dataset.node === n.public_key
           ? previousRequests : null;
+        // #1960: a redraw of the node the sheet shows keeps an open badge
+        // fold open (read before the body is replaced); another node's sheet
+        // starts closed.
+        const badgesOpen = so.dataset.node === n.public_key && badgesWereOpen(so);
+        so.dataset.node = n.public_key;
         redrawSlideOverBody(so, renderSlideOverBody(n), kept, (body) => {
           closeSheetOnLink(fillReplacementSlot(body, data));
-          fillRepeaterBadges(body, n, true);
+          fillRepeaterBadges(body, n, true, badgesOpen);
           // #1549: "Open full detail →" stays on the nodes page as SlideOver
           // sees it, so the sheet does not close on the route change and
           // would cover the full page. A plain click closes it first.

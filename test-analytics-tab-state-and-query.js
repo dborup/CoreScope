@@ -163,6 +163,7 @@ function pageEnv() {
   load('public/roles.js');
   try { load('public/app.js'); } catch (e) { /* DOM-only tail */ }
   ctx.registerPage = (name, obj) => { pages[name] = obj; };   // app.js defines its own
+  load('public/share-words.js');
   load('public/analytics.js');
   const page = pages.analytics;
 

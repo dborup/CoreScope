@@ -297,7 +297,98 @@
     return SPACE[bytes] - reservedCount(bytes) - blockedFree;
   }
 
-  function generate(bytes, blockedSet, rng) {
+  // #1959: how many repeaters hold each first byte, by the 1-byte rule of
+  // blocked(): in reach, or with no known position. Map(upper-case first
+  // byte -> count). Its keys are exactly blocked(classified, 1).
+  function firstByteShare(classified) {
+    var m = new Map();
+    function add(r) { var p = r.key.slice(0, 2); m.set(p, (m.get(p) || 0) + 1); }
+    classified.reach.forEach(add);
+    classified.unknown.forEach(add);
+    return m;
+  }
+
+  // No place: every repeater of the list counts, the same shape classify()
+  // returns, so the one rule serves with and without a place.
+  function allInReach(repeaters) {
+    return {
+      reach: (repeaters || []).map(function (n) {
+        return { node: n, key: String(n.public_key || '').toUpperCase(), km: null, hops: null,
+          byDistance: false, byNeighbours: false, self: false };
+      }),
+      far: [],
+      unknown: [],
+    };
+  }
+
+  // The usable first bytes (not 00/FF) as { level: [first bytes] }; level =
+  // how many repeaters hold it.
+  function firstByteLevels(share) {
+    var levels = new Map();
+    for (var i = 0; i < SPACE[1]; i++) {
+      var f = hex(i, 1);
+      if (isReserved(f)) continue;
+      var c = (share && share.get(f)) || 0;
+      if (!levels.has(c)) levels.set(c, []);
+      levels.get(c).push(f);
+    }
+    return levels;
+  }
+
+  // The fewest repeaters any usable first byte has: 0 = a free one exists.
+  function bestShare(share) {
+    var best = Infinity;
+    firstByteLevels(share).forEach(function (_f, c) { if (c < best) best = c; });
+    return best;
+  }
+
+  // May a shown prefix stay? Not blocked, not reserved and, for 2 and 3
+  // bytes, a first byte no more shared than the best there is (#1863).
+  function keepable(prefix, bytes, blockedSet, share) {
+    if (!prefix || prefix.length !== bytes * 2 || blockedSet.has(prefix) || isReserved(prefix)) return false;
+    if (bytes === 1 || !share) return true;
+    return ((share.get(prefix.slice(0, 2)) || 0) <= bestShare(share));
+  }
+
+  // 2 and 3 bytes with a first-byte rule: the least shared level of first
+  // bytes that still has a prefix not in blockedSet. Sampling first, then
+  // enumeration of that level. -> { prefix, shared, availableFirstFree } | null
+  function generateByFirstByte(bytes, blockedSet, rng, share) {
+    var levels = firstByteLevels(share);
+    var order = Array.from(levels.keys()).sort(function (a, b) { return a - b; });
+    var rest = SPACE[bytes] / SPACE[1];
+    for (var li = 0; li < order.length; li++) {
+      var list = levels.get(order[li]);
+      var i, j, p;
+      for (i = 0; i < SAMPLE_ATTEMPTS; i++) {
+        p = list[Math.floor(rng() * list.length)] + hex(Math.floor(rng() * rest), bytes - 1);
+        if (!blockedSet.has(p)) return { prefix: p, shared: order[li] };
+      }
+      for (i = 0; i < list.length; i++) {
+        for (j = 0; j < rest; j++) {
+          p = list[i] + hex(j, bytes - 1);
+          if (!blockedSet.has(p)) return { prefix: p, shared: order[li] };
+        }
+      }
+    }
+    return null;
+  }
+
+  // The usable prefixes of `bytes` bytes that are not blocked and whose
+  // first byte no repeater holds.
+  function availableFirstFree(bytes, blockedSet, share) {
+    var free = (firstByteLevels(share).get(0) || []).length;
+    var n = free * (SPACE[bytes] / SPACE[1]);
+    blockedSet.forEach(function (p) {
+      if (!isReserved(p) && !(share && share.get(p.slice(0, 2)))) n--;
+    });
+    return n;
+  }
+
+  // share (optional, 2 and 3 bytes): firstByteShare(); the prefix then has
+  // a free first byte when one exists, else the least shared (shared =
+  // the number of repeaters holding it, 0 = free).
+  function generate(bytes, blockedSet, rng, share) {
     var total = SPACE[bytes];
     var available = availableCount(bytes, blockedSet);
     if (available <= 0) return { prefix: null, available: 0 };
@@ -307,6 +398,10 @@
       var free = [];
       for (i = 0; i < total; i++) { p = hex(i, 1); if (ok(p)) free.push(p); }
       return { prefix: free[Math.floor(rng() * free.length)], available: available };
+    }
+    if (share) {
+      var g = generateByFirstByte(bytes, blockedSet, rng, share);
+      if (g) return { prefix: g.prefix, available: available, shared: g.shared, availableFirstFree: availableFirstFree(bytes, blockedSet, share) };
     }
     for (i = 0; i < SAMPLE_ATTEMPTS; i++) {
       p = hex(Math.floor(rng() * total), bytes);
@@ -372,6 +467,10 @@
     smallerReachHelps: smallerReachHelps,
     availableCount: availableCount,
     generate: generate,
+    firstByteShare: firstByteShare,
+    allInReach: allInReach,
+    bestShare: bestShare,
+    keepable: keepable,
     freeFirstBytes: freeFirstBytes,
     summary: summary,
   };

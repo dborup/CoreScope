@@ -219,8 +219,8 @@
     if (m.state === 'empty') { body.appendChild(h('p', 'air-an-empty', 'No packets in this time window.')); return; }
     if (m.state === 'norelay') { body.appendChild(h('p', 'air-an-empty', 'No packet in this time window was seen passing a repeater, so there is no relay airtime to share out.')); return; }
     var t = h('table', 'air-an-table air-an-what');
-    t.appendChild(caption('Share of relay airtime and of packets per kind of packet, with the airtime of one packet'));
-    headRow(t, [th('Kind of packet'), th('Share of airtime', 'air-an-bar-col'), th('Share of packets', 'air-an-num'), th('Airtime per packet', 'air-an-num')]);
+    t.appendChild(caption('Share ' + window.ShareWords.OF_AIRTIME + ' and ' + window.ShareWords.OF_PACKETS + ' per kind of packet, with the airtime of one packet'));
+    headRow(t, [th('Kind of packet'), th(window.ShareWords.headAirtime, 'air-an-bar-col'), th(window.ShareWords.headPackets, 'air-an-num'), th('Airtime per packet', 'air-an-num')]);
     var tbody = h('tbody');
     m.groups.forEach(function (g) {
       var tr = h('tr');
@@ -250,7 +250,7 @@
     body.appendChild(scroll);
     var legend = h('p', 'air-an-legend');
     legend.setAttribute('aria-hidden', 'true');
-    [['air-an-key', 'share of airtime'], ['air-an-key air-an-key-packets', 'share of packets']].forEach(function (k) {
+    [['air-an-key', window.ShareWords.OF_AIRTIME], ['air-an-key air-an-key-packets', window.ShareWords.OF_PACKETS]].forEach(function (k) {
       var item = h('span', 'air-an-legend-item');
       item.appendChild(h('span', k[0]));
       item.appendChild(document.createTextNode(k[1]));
