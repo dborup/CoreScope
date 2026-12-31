@@ -33,6 +33,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 async function gotoLive(page) {
   await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#liveHeader, .live-header', { timeout: 8000 });
+  // #1905: the controls toggle is a Leaflet control: it comes with the map,
+  // after /api/config/map has answered, so wait for it, not for a time.
+  await page.waitForSelector('[data-live-controls-toggle]', { state: 'attached', timeout: 15000 });
   await page.waitForTimeout(400);
 }
 
