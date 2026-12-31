@@ -2,13 +2,14 @@
  * #2069 — an area that comes from a link filters only the page the link
  * opens and is never saved; only a choice in the control is remembered.
  *
- * Unit tests for the real public/dagi-filter.js in a vm sandbox. `go(hash)` is the router: the hash changes, then the
+ * Unit tests for the real public/dagi-filter.js and public/region-filter.js
+ * in vm sandboxes. `go(hash)` is the router: the hash changes, then the
  * filter's syncFromUrl (app.js navigate()). One test per row of the PR's
  * table: a tap on a place, a shared link opened cold, a reload and
  * Back/Forward on the linked page, going on from the menu, a detail page and
  * Back, a change or a clear in the control, two tabs, a link to the saved
  * area, an unknown code, the control switched off; then kiosk and Digest
- * links as before.
+ * links as before, and the same rule for ?region=.
  *
  * Run: node test-issue-2069-link-area.js
  */
@@ -280,6 +281,143 @@ test('kiosk and Digest links work as before', async () => {
   s.go('#/packets');
   same(s.DF.getSelected(), AARHUS);
   same(s.writes, []);
+});
+
+/* ---------- ?region= ---------- */
+
+const REGIONS = { SJC: 'San Jose', SFO: 'San Francisco', OAK: 'Oakland', MRY: 'Monterey' };
+const RLS = 'meshcore-region-filter';
+function loadRegion(opts) {
+  opts = opts || {};
+  const store = opts.store || {};
+  if (opts.stored) store[RLS] = JSON.stringify(opts.stored);
+  const writes = [];
+  const session = {};
+  const ctx = {
+    document: { addEventListener() {}, removeEventListener() {} },
+    location: { hash: opts.hash || '' },
+    history: {
+      state: null,
+      replaceState(state, _t, url) { ctx.history.state = state == null ? null : JSON.parse(JSON.stringify(state)); if (url !== undefined) ctx.location.hash = url; },
+    },
+    URLSearchParams,
+    localStorage: {
+      getItem: (k) => (k in store ? store[k] : null),
+      setItem: (k, v) => { if (k === RLS) writes.push(['set', JSON.parse(v)]); store[k] = String(v); },
+      removeItem: (k) => { if (k === RLS) writes.push(['remove']); delete store[k]; },
+    },
+    sessionStorage: {
+      getItem: (k) => (k in session ? session[k] : null),
+      setItem: (k, v) => { session[k] = String(v); },
+      removeItem: (k) => { delete session[k]; },
+    },
+    fetch: async (u) => ({ json: async () => (/groups/.test(u) ? [] : REGIONS) }),
+    escapeHtml: (s) => String(s),
+    console, setTimeout, clearTimeout,
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(read('public/region-filter.js'), ctx);
+  vm.runInContext(read('public/url-state.js'), ctx);
+  const RF = ctx.RegionFilter;
+  const calls = [];
+  RF.onChange((sel) => calls.push(sel ? Array.from(sel) : null));
+  // A new history entry each time, as a link or a menu tap makes.
+  const go = (h) => { ctx.location.hash = h; ctx.history.state = null; return RF.syncFromUrl(h); };
+  const container = { innerHTML: '', style: {}, onclick: null, querySelector: () => null, contains: () => true };
+  const saved = () => (RLS in store ? JSON.parse(store[RLS]) : null);
+  return { RF, store, writes, calls, ctx, go, container, saved };
+}
+const click = (container, code) => container.onclick({ target: { closest: () => ({ dataset: { region: code } }) } });
+
+section('\n=== #2069 ?region=: the same rule ===');
+
+test('a region link over a saved region: the link filters, the saved one stays', () => {
+  const t = loadRegion({ stored: ['SFO'] });
+  assert.strictEqual(t.go('#/packets?region=SJC'), true);
+  same(t.RF.getSelected(), ['SJC']);
+  same(t.saved(), ['SFO']);
+  same(t.writes, []);
+});
+
+test('going on from the menu brings the saved region back, once announced', () => {
+  const t = loadRegion({ stored: ['SFO'] });
+  t.go('#/packets?region=SJC');
+  assert.strictEqual(t.go('#/live'), true);
+  same(t.RF.getSelected(), ['SFO']);
+  same(t.calls, [['SJC'], ['SFO']]);
+  const n = loadRegion();
+  n.go('#/packets?region=SJC');
+  n.go('#/live');
+  assert.strictEqual(n.RF.getSelected(), null);
+});
+
+test('?region=All over a saved region: all regions on that page, the saved one kept', () => {
+  const t = loadRegion({ stored: ['SFO'] });
+  t.go('#/nodes?region=All');
+  assert.strictEqual(t.RF.getSelected(), null);
+  same(t.saved(), ['SFO']);
+  t.go('#/live');
+  same(t.RF.getSelected(), ['SFO']);
+});
+
+test('a reload of the linked page keeps the link\'s region, still unsaved', () => {
+  const store = {};
+  loadRegion({ store, stored: ['SFO'] }).go('#/packets?region=SJC');
+  const t = loadRegion({ store });
+  t.go('#/packets?region=SJC');
+  same(t.RF.getSelected(), ['SJC']);
+  same(t.saved(), ['SFO']);
+});
+
+test('a link to the saved region changes nothing and is still there from the menu', () => {
+  const t = loadRegion({ stored: ['SJC'] });
+  assert.strictEqual(t.go('#/packets?region=SJC'), false);
+  t.go('#/live');
+  same(t.RF.getSelected(), ['SJC']);
+});
+
+test('a pick in the control on the linked page is a choice: saved and kept from the menu', async () => {
+  const t = loadRegion({ stored: ['SFO'] });
+  t.go('#/packets?region=SJC');
+  await t.RF.init(t.container);
+  click(t.container, 'OAK');
+  same(t.saved(), ['SJC', 'OAK']);
+  t.go('#/live');
+  same(t.RF.getSelected(), ['SJC', 'OAK']);
+});
+
+test('regions load while a link is shown: unknown link codes leave it, the saved region is not touched', async () => {
+  const t = loadRegion({ stored: ['SFO'] });
+  t.go('#/packets?region=SJC,XXX');
+  await t.RF.init(t.container);
+  same(t.RF.getSelected(), ['SJC']);
+  same(t.saved(), ['SFO']);
+  const u = loadRegion({ stored: ['SFO'] });
+  u.go('#/packets?region=XXX');
+  await u.RF.init(u.container);
+  assert.strictEqual(u.RF.getSelected(), null, 'only unknown codes: all regions on this page');
+  same(u.saved(), ['SFO']);
+  u.go('#/live');
+  same(u.RF.getSelected(), ['SFO']);
+});
+
+test('#556 kept: after a choice, Back to an older link\'s entry shows the saved choice, also over a newer link', async () => {
+  const t = loadRegion({ stored: ['SFO'] });
+  await t.RF.init(t.container);
+  t.go('#/nodes?region=SJC');
+  const older = JSON.parse(JSON.stringify(t.ctx.history.state));
+  t.go('#/channels');
+  click(t.container, 'OAK');
+  click(t.container, 'SFO');
+  same(t.saved(), ['OAK']);
+  t.go('#/packets?region=MRY');
+  same(t.RF.getSelected(), ['MRY'], 'a new link on a new entry still filters');
+  t.ctx.location.hash = '#/nodes?region=SJC';
+  t.ctx.history.state = older; // Back
+  assert.strictEqual(t.RF.syncFromUrl(t.ctx.location.hash), true);
+  same(t.RF.getSelected(), ['OAK']);
+  same(t.saved(), ['OAK']);
 });
 
 (async () => {
