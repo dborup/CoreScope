@@ -8779,8 +8779,7 @@ func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, gra
 		//   2. Lowercases candidate pubkeys at most once per call and
 		//      uses raw == comparisons against NeighborEdge.NodeA/NodeB
 		//      (which makeEdgeKey already lowercases).
-		//   3. Takes the graph RLock once per call (#2016: one edge
-		//      lookup per (ctx, cand) pair, see below).
+		//   3. Takes the graph RLock once per call (#2016: see below).
 		lowerCtx := contextPubkeys
 		needLower := false
 		for _, p := range contextPubkeys {
@@ -8817,15 +8816,14 @@ func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, gra
 		for i, pk := range candPKs {
 			candByPK[pk] = i
 		}
-		// #2016: look up the one edge per (context node, candidate) pair
-		// instead of reading every edge of every context node: the cost is
-		// context nodes × candidates, whatever the context nodes' degrees.
-		// Every unambiguous edge is stored under makeEdgeKey of its two
-		// ends, the key both ends' Neighbors lists hold it for, so each
-		// candidate sees the same edges in the same context order as
-		// before (same scores, same counts on a tie).
-		graph.eachEdgeBetween(lowerCtx, candPKs,
-			func(ci int) bool { return candByPK[candPKs[ci]] != ci },
+		// #2016: per context node, look up its edge to each candidate, or
+		// read its edges when they are few: the cost is bounded by context
+		// nodes × candidates, whatever the context nodes' degrees. Every
+		// unambiguous edge is stored under makeEdgeKey of its two ends, the
+		// key both ends' lists hold it for, so each candidate sees the same
+		// edges in the same context order either way (same scores, same
+		// counts on a tie).
+		graph.eachEdgeBetween(lowerCtx, candByPK,
 			func(ci int, e *NeighborEdge) {
 				s := e.Score(now) * e.Confidence()
 				if s > bestScores[ci] {

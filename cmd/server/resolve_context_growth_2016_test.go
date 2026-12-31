@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"math/rand"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -103,4 +106,73 @@ func TestResolveWithContextTier1ScoresAPubkeyOnce2016(t *testing.T) {
 	if got == nil || got.PublicKey != want || method != "neighbor_affinity" {
 		t.Fatalf("got %v via %q, want %s via neighbor_affinity", got, method, want)
 	}
+}
+
+// eachEdgeBetween reads a node's own edges when they are few and looks the
+// pairs up otherwise. Both ways must visit the unambiguous edges that
+// reading every list visits, for each target in the order of from.
+func TestEachEdgeBetweenEitherWay2016(t *testing.T) {
+	r := rand.New(rand.NewSource(2016))
+	var listed, lookedUp int
+	for round := 0; round < 200; round++ {
+		g := NewNeighborGraph()
+		n := 8 + r.Intn(30)
+		pk := func(i int) string { return fmt.Sprintf("%064x", i+1) }
+		density := r.Float64()
+		for a := 0; a < n; a++ {
+			for b := a + 1; b < n; b++ {
+				if r.Float64() > density {
+					continue
+				}
+				key := makeEdgeKey(pk(a), pk(b))
+				e := &NeighborEdge{NodeA: key.A, NodeB: key.B, Count: 1 + r.Intn(9), Ambiguous: r.Intn(6) == 0}
+				g.edges[key] = e
+				g.byNode[key.A] = append(g.byNode[key.A], e)
+				g.byNode[key.B] = append(g.byNode[key.B], e)
+			}
+		}
+		to := map[string]int{}
+		for j := 0; j < 1+r.Intn(6); j++ {
+			to[pk(r.Intn(n))] = j
+		}
+		var from []string
+		for _, i := range r.Perm(n)[:1+r.Intn(n)] {
+			from = append(from, pk(i))
+		}
+		got, want := map[int][]string{}, map[int][]string{}
+		g.eachEdgeBetween(from, to, func(j int, e *NeighborEdge) {
+			got[j] = append(got[j], fmt.Sprint(e.NodeA, e.NodeB, e.Count))
+		})
+		for _, a := range from {
+			if len(g.byNode[a]) <= edgeScanPerLookup*len(to) {
+				listed++
+			} else {
+				lookedUp++
+			}
+			for _, e := range g.byNode[a] {
+				b := e.NodeA
+				if b == a {
+					b = e.NodeB
+				}
+				if j, ok := to[b]; ok && !e.Ambiguous {
+					want[j] = append(want[j], fmt.Sprint(e.NodeA, e.NodeB, e.Count))
+				}
+			}
+		}
+		if g2, w2 := visitsByTarget(got), visitsByTarget(want); g2 != w2 {
+			t.Fatalf("round %d: visited\n%s\nwant\n%s", round, g2, w2)
+		}
+	}
+	if listed < 100 || lookedUp < 100 {
+		t.Fatalf("the graphs took the list way %d times and the lookup way %d times, want at least 100 of each", listed, lookedUp)
+	}
+}
+
+func visitsByTarget(m map[int][]string) string {
+	var out []string
+	for j, v := range m {
+		out = append(out, fmt.Sprintf("%d: %s", j, strings.Join(v, ", ")))
+	}
+	sort.Strings(out)
+	return strings.Join(out, "\n")
 }
