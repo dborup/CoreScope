@@ -169,7 +169,7 @@
     // A group with an unusable entry is not shown in part.
     if (!nodes.length || nodes.length !== list(p.nodes).length || !n || !total) return null;
     var count = n.toLocaleString('en-US') + ' of ' + total.toLocaleString('en-US') +
-      (nodes.length === 1 ? ' requests' : '') + ' (' + Math.round(100 * n / total) + '%)';
+      (nodes.length === 1 ? ' requests' : '') + ' (' + percent(100 * n / total) + ')';
     return { nodes: nodes, count: count, incomplete: p.incomplete === true };
   }
 

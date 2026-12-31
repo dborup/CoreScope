@@ -78,6 +78,14 @@ test('one node and a group, worded as on the issue', () => {
   assert.strictEqual(find(cell(ROW), e => e.textContent === 'probably ' && e.tagName).className, 'req-an-muted req-an-guess');
 });
 
+test('the share is never 100% while one request is missing (PR 2066 F2)', () => {
+  const at = (n, total) => cell({ ...ONE, requests: total, probableReceiver: { requests: n, nodes: ONE.probableReceiver.nodes } }).textContent;
+  assert.strictEqual(at(199, 200), 'probably Hilltop Relay · 199 of 200 requests (over 99%)');
+  assert.strictEqual(at(641, 643), 'probably Hilltop Relay · 641 of 643 requests (over 99%)');
+  assert.strictEqual(at(200, 200), 'probably Hilltop Relay · 200 of 200 requests (100%)');
+  assert.strictEqual(at(240, 1802), 'probably Hilltop Relay · 240 of 1,802 requests (13%)');
+});
+
 test('no entry, no usable node, a partly counted period: a dash', () => {
   for (const row of [{ ...ROW, probableReceiver: undefined }, { ...ROW, probableReceiver: null },
     { ...ROW, probableReceiver: { requests: 30, nodes: [{ pubkey: 'not-a-key', name: 'x' }] } },
