@@ -167,7 +167,8 @@ async function settle(page) {
       last = top;
     }
   });
-  await page.waitForTimeout(100);
+  // Two frames for the redraw the last scroll position asked for (#2017).
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
 // The height every undrawn row is counted as -- the top spacer holds exactly
@@ -540,7 +541,7 @@ async function focusRowAt(page, at) {
         await page.evaluate(() => { location.hash = '#/nodes'; });
         await page.waitForSelector('#pktLeft', { state: 'detached' });
         await page.setViewportSize({ width: 768, height: 900 });
-        await page.waitForTimeout(500);
+        await page.waitForFunction(() => window.innerWidth === 768, null, { timeout: 15000 });
         await page.evaluate(() => { location.hash = '#/packets?timeWindow=180'; });
         await page.waitForSelector('#pktBody tr[data-entry-idx]');
         await settle(page);
@@ -569,6 +570,7 @@ async function focusRowAt(page, at) {
             await jumpTo(page, jump);
             const top = await topPacket(page);
             for (let i = 0; i < sizes.length; i++) {
+              // Kept fixed: the gap between resizes is the thing under test (#2017).
               if (i && gap) await page.waitForTimeout(gap);
               await page.setViewportSize({ width: sizes[i].w, height: sizes[i].h });
             }
@@ -602,6 +604,7 @@ async function focusRowAt(page, at) {
         const remeasures = perf.remeasures, changed = perf.changed.length;
         for (let w = 1440; w >= 1040; w -= 8) {
           await page.setViewportSize({ width: w, height: 900 });
+          // Kept fixed: the pacing of a drag across widths is under test (#2017).
           await page.waitForTimeout(16);
         }
         await settle(page);
@@ -629,7 +632,7 @@ async function focusRowAt(page, at) {
         await page.click('#pktLeft thead');  // closes the menu
         await settle(page);
         await page.hover('#pktLeft tbody tr[data-entry-idx]');
-        for (let i = 0; i < 14; i++) { await page.mouse.wheel(0, 300); await page.waitForTimeout(50); }
+        for (let i = 0; i < 14; i++) { await page.mouse.wheel(0, 300); await page.waitForTimeout(50); } // Kept fixed: wheel pacing (#2017).
         await settle(page);
         const after = await rowHeights(page);
         assert(mainHeight(before) !== mainHeight(after),
@@ -804,6 +807,7 @@ async function focusRowAt(page, at) {
         await page.setViewportSize({ width: 1280, height: 900 });
         await settle(page);
         // The pill pass after a redraw replaces the pills up to 1 s later.
+        // Kept fixed: a 1 s timer with no observable state, and the focus must stay after it (#2017).
         await page.waitForTimeout(1300);
         const after = await rowHeights(page);
         assert(mainHeight(before) !== mainHeight(after), `precondition: the resize gives the rows another height (${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
@@ -824,7 +828,7 @@ async function focusRowAt(page, at) {
         const before = await rowHeights(page);
         await page.setViewportSize({ width: w, height: 900 });
         await settle(page);
-        await page.waitForTimeout(1300); // the pill pass, up to 1 s later
+        await page.waitForTimeout(1300); // the pill pass, up to 1 s later; kept fixed: a 1 s timer with no observable state (#2017)
         const after = await rowHeights(page);
         assert(mainHeight(before) !== mainHeight(after), `precondition: the resize to ${w} gives the rows another height (${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
       };
@@ -854,7 +858,7 @@ async function focusRowAt(page, at) {
         const box = await page.evaluate(() => { const r = document.activeElement.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
         await page.mouse.move(box.x, box.y);
         await page.mouse.move(box.x - 300, box.y + 2);
-        await page.waitForTimeout(400);
+        await page.waitForTimeout(400); // kept fixed: a pinned popover must stay open, a late close has to show (#2017)
         s = await popState(page);
         assert(s.pill && s.open, `pinned popover, after a resize and the pointer over the pill and away: ${JSON.stringify(s)}`);
         await page.keyboard.press('Enter');
@@ -875,7 +879,7 @@ async function focusRowAt(page, at) {
       const scrollABit = async () => {
         await page.evaluate(() => { document.getElementById('pktLeft').scrollTop += 90; });
         await settle(page);
-        await page.waitForTimeout(1300);
+        await page.waitForTimeout(1300); // kept fixed: the 1 s pill-pass timer has no observable state (#2017)
       };
       try {
         await jumpTo(page, 5000);
@@ -891,7 +895,7 @@ async function focusRowAt(page, at) {
         const scrolled = await page.evaluate(() => document.getElementById('pktLeft').scrollTop);
         for (let k = 0; k < 3; k++) await page.keyboard.press('ArrowDown');
         await settle(page);
-        await page.waitForTimeout(1300);
+        await page.waitForTimeout(1300); // kept fixed: the 1 s pill-pass timer has no observable state (#2017)
         s = await state();
         assert(await page.evaluate((y) => document.getElementById('pktLeft').scrollTop > y + 50, scrolled), 'precondition: ArrowDown on the pill scrolls the list');
         assert(s.pill && s.hash === target.hash && s.open && s.described, `open popover, after ArrowDown on the pill: ${JSON.stringify(s)}`);
@@ -912,7 +916,7 @@ async function focusRowAt(page, at) {
         const box = await page.evaluate(() => { const r = document.activeElement.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
         await page.mouse.move(box.x, box.y);
         await page.mouse.move(box.x - 300, box.y + 2);
-        await page.waitForTimeout(400);
+        await page.waitForTimeout(400); // kept fixed: a pinned popover must stay open, a late close has to show (#2017)
         s = await state();
         assert(s.pill && s.hash === target.hash && s.open && s.described, `pinned popover, after a scroll and the pointer over the pill and away: ${JSON.stringify(s)}`);
         await assertPopoverByPill(page, 'pinned popover, after a scroll');
@@ -962,7 +966,7 @@ async function focusRowAt(page, at) {
               await settle(page);
               // The pill pass runs after a render: scroll on to new rows.
               await jumpTo(page, 3600);
-              await page.waitForTimeout(1300); // the pill pass, up to 1 s later
+              await page.waitForTimeout(1300); // the pill pass, up to 1 s later; kept fixed: a 1 s timer with no observable state (#2017)
             }
             // A short landscape phone has little list to keep away from.
             await focusPillOnScreen(page, c.from.h < 500 ? 0 : 100);
@@ -974,9 +978,9 @@ async function focusRowAt(page, at) {
                 const r = pill.getBoundingClientRect();
                 return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
               });
-              await page.waitForTimeout(300); // the blurred pill's popover closes
+              await page.waitForTimeout(300); // the blurred pill's popover closes; kept fixed: product hide grace (#2017)
               await page.touchscreen.tap(box.x, box.y);
-              await page.waitForTimeout(300); // past the hide grace of an unpinned one
+              await page.waitForTimeout(300); // past the hide grace of an unpinned one; kept fixed (#2017)
             }
             const open = await popoverPlace(page);
             assert(open.pop && open.anchor, `precondition: the ${how} opened the popover (${JSON.stringify(open)})`);
@@ -1003,7 +1007,7 @@ async function focusRowAt(page, at) {
             });
             await page.setViewportSize({ width: c.to.w, height: c.to.h });
             await settle(page);
-            await page.waitForTimeout(1300); // the pill pass, up to 1 s later
+            await page.waitForTimeout(1300); // the pill pass, up to 1 s later; kept fixed: a 1 s timer with no observable state (#2017)
             const frames = await page.evaluate(() => { window.__1597.run = false; return window.__1597; });
             assert(frames.frames > 0, 'precondition: the resize fired and frames were sampled');
             const after = await popoverPlace(page);
@@ -1094,7 +1098,7 @@ async function focusRowAt(page, at) {
           }
           return { calls, rendered };
         });
-        await page.waitForTimeout(100); // the console messages of the last frames
+        await page.waitForTimeout(100); // the console messages of the last frames; kept fixed: a console message has no observable state (#2017)
         const remeasures = perf.remeasures - remeasuresBefore;
         console.log(`    ${r.rendered} renders of the rows, ${remeasures} re-measures, ${r.calls} calls of TableResponsive.apply()`);
         assert(r.rendered >= 20, `precondition: scrolling drew new rows (${r.rendered} renders)`);

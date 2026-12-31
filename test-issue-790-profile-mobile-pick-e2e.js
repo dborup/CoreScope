@@ -137,13 +137,51 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
     return { ctx, page, rec };
   }
 
+
+  /* #2017: steps wait for the state they assert, not for a fixed time.
+   * The panel is in the wanted state (phase, open, fold, body, chart) and
+   * its box has stopped moving, so a CSS transition is over. */
+  function panelWanted(want) {
+    const el = document.querySelector('[data-testid="tp-panel"]');
+    const shown = (e) => !!(e && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+    if (want.open !== undefined && !!(el && el.classList.contains('is-open')) !== want.open) return false;
+    if (want.phase !== undefined && !(el && el.getAttribute('data-phase') === want.phase)) return false;
+    if (want.fold !== undefined) { const f = document.querySelector('[data-testid="tp-fold"]'); if (!f || f.getAttribute('aria-expanded') !== want.fold) return false; }
+    if (want.body !== undefined && shown(document.querySelector('[data-testid="tp-body"]')) !== want.body) return false;
+    if (want.chart && !shown(document.querySelector('[data-testid="tp-chart"] svg.tp-svg'))) return false;
+    const r = el ? el.getBoundingClientRect() : null;
+    const sig = r ? [r.x, r.y, r.width, r.height].join() : 'none';
+    const st = window.__e2e790 = window.__e2e790 && window.__e2e790.id === want.id && window.__e2e790.sig === sig ? window.__e2e790 : { id: want.id, sig, since: performance.now() };
+    return performance.now() - st.since >= 150;
+  }
+  /* The picker is armed and its hint is shown (the panel opens at the first pick). */
+  const waitArmed = (page) => page.waitForFunction(() => {
+    const b = document.querySelector('[data-testid="map-profile-toggle"]'), h = document.querySelector('[data-testid="map-profile-hint"]');
+    return !!(b && b.getAttribute('aria-pressed') === 'true' && h && !h.hidden && h.getClientRects().length);
+  }, null, { timeout: 15000 });
+  let waitSeq = 0;
+  const waitPanel = (page, want) => page.waitForFunction(panelWanted, Object.assign({ id: ++waitSeq }, want), { timeout: 15000 });
+  /* For a step whose assertion afterwards reports the failure in words: a
+   * state that never comes ends the wait, then the assertion fails. */
+  const waitPanelOrAssert = (page, want) => waitPanel(page, want).catch(() => {});
+  /* The map has stopped moving and its tiles are drawn. */
+  const waitMapStill = (page) => page.waitForFunction(() => {
+    const m = window.__mc_map;
+    if (!m || !m._loaded || m._animatingZoom || (m._panAnim && m._panAnim._inProgress)) return false;
+    if (Array.from(document.querySelectorAll('#leaflet-map img.leaflet-tile')).some(i => !i.complete)) return false;
+    const r = document.querySelector('.leaflet-map-pane').getBoundingClientRect();
+    const sig = [r.x, r.y].join();
+    const st = window.__e2e790m = window.__e2e790m && window.__e2e790m.sig === sig ? window.__e2e790m : { sig, since: performance.now() };
+    return performance.now() - st.since >= 200;
+  }, null, { timeout: 15000 });
+
   async function gotoMap(page) {
     const v = PHONE_VIEW;
     await page.goto(`${BASE}/#/map?lat=${v.lat}&lon=${v.lon}&zoom=${v.zoom}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 15000 });
     await page.waitForSelector(TOGGLE, { timeout: 15000 });
-    await page.waitForTimeout(500);
+    await waitMapStill(page);
   }
 
   /* A spot on the visible map — not under the panel, a control, the hint
@@ -226,9 +264,12 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
     assert(v.phase === phase, where + ': phase ' + v.phase + ', want ' + phase);
   }
 
+  /* A tap on the map: the panel phase changes (A picked, B picked, a move done). */
+  const phaseOf = (page) => page.evaluate(() => { const el = document.querySelector('[data-testid="tp-panel"]'); return el && el.classList.contains('is-open') ? el.getAttribute('data-phase') : null; });
   async function tap(page, spot) {
+    const before = await phaseOf(page);
     await page.touchscreen.tap(spot.x, spot.y);
-    await page.waitForTimeout(700);
+    await page.waitForFunction(b => { const el = document.querySelector('[data-testid="tp-panel"]'); return (el && el.classList.contains('is-open') ? el.getAttribute('data-phase') : null) !== b; }, before, { timeout: 10000 }).catch(() => {});
   }
 
   /* The map pane's offset: it changes when the map is dragged. */
@@ -247,11 +288,11 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(from.x, from.y) });
     for (let i = 1; i <= 8; i++) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(from.x + dx * i / 8, from.y + dy * i / 8) });
-      await page.waitForTimeout(16);
+      await page.waitForTimeout(16); // #2017: kept: paces the touch moves like a finger (input timing)
     }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await cdp.detach();
-    await page.waitForTimeout(500);
+    await waitMapStill(page);
   }
 
   const VIEWPORTS = [
@@ -270,7 +311,7 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
 
     await step(vp.name + ': after A the panel is a compact bar and the map above it is free', async () => {
       await page.tap(TOGGLE);
-      await page.waitForTimeout(200);
+      await waitArmed(page);
       spotA = await freeSpot(page);
       assert(spotA, 'no free spot for A');
       await tap(page, spotA);
@@ -286,7 +327,7 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
       await tap(page, spotB);
       const t0 = Date.now();
       while (rec.profile.length === 0 && Date.now() - t0 < 5000) await page.waitForTimeout(100);
-      await page.waitForTimeout(400);
+      await waitPanelOrAssert(page, { phase: 'ready', body: true, chart: true });
       assert(rec.profile.length === 1, 'B issued ' + rec.profile.length + ' requests');
       const v = await panelView(page);
       assert(v.body && v.chart, 'the panel did not expand with the chart: ' + JSON.stringify({ body: v.body, chart: v.chart }));
@@ -303,14 +344,14 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
       const prof = new URLSearchParams((await panelView(page)).hash.split('?')[1]).get('profile').split(',');
       await page.locator('[data-testid="tp-move-a"]').scrollIntoViewIfNeeded();
       await page.tap('[data-testid="tp-move-a"]');
-      await page.waitForTimeout(250);
+      await waitPanelOrAssert(page, { phase: 'move-a' });
       assertCompact(await panelView(page), 'move-a', /^Pick the new position for A on the map\.$/, 'Move A');
       const spot = await freeSpot(page, { avoid: spotA });
       assert(spot, 'no map left to tap for the new A');
       await tap(page, spot);
       const t0 = Date.now();
       while (rec.profile.length === before && Date.now() - t0 < 5000) await page.waitForTimeout(100);
-      await page.waitForTimeout(400);
+      await waitPanelOrAssert(page, { phase: 'ready', body: true, chart: true });
       assert(rec.profile.length === before + 1, 'Move A issued ' + (rec.profile.length - before) + ' requests');
       const q = rec.profile[rec.profile.length - 1].searchParams;
       assert(q.get('a') !== prof.slice(0, 2).join(','), 'A did not move');
@@ -324,10 +365,10 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
       const hashBefore = (await panelView(page)).hash;
       await page.locator('[data-testid="tp-move-b"]').scrollIntoViewIfNeeded();
       await page.tap('[data-testid="tp-move-b"]');
-      await page.waitForTimeout(250);
+      await waitPanelOrAssert(page, { phase: 'move-b' });
       assertCompact(await panelView(page), 'move-b', /^Pick the new position for B on the map\.$/, 'Move B');
       await page.tap(CANCEL);
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(600); // #2017: kept: a negative check follows (Cancel must issue no request, a late one must still show)
       const v = await panelView(page);
       assert(rec.profile.length === before, 'Cancel issued a request');
       assert(v.hash === hashBefore, 'Cancel moved an end: ' + v.hash);
@@ -356,7 +397,7 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
       assert(names.fold === 'Path profile details' && names.toggles.length > 0 && names.toggles.indexOf(names.fold) < 0,
         'accessible names: ' + JSON.stringify(names));
       await page.tap('[data-testid="tp-fold"]');
-      await page.waitForTimeout(250);
+      await waitPanelOrAssert(page, { fold: 'false', body: false });
       v = await panelView(page);
       assert(v.fold && v.fold.expanded === 'false' && v.fold.glyph === '▴', 'folded toggle: ' + JSON.stringify(v.fold));
       assert(!v.body, 'the body is still shown when folded');
@@ -378,7 +419,7 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
       v = await panelView(page);
       assert(v.fold && v.fold.expanded === 'false', 'dragging the map unfolded the panel');
       await page.tap('[data-testid="tp-fold"]');
-      await page.waitForTimeout(250);
+      await page.waitForTimeout(250); // #2017: kept: fold/unfold must issue no request (checked below), a late one must still show
       v = await panelView(page);
       assert(v.fold && v.fold.expanded === 'true' && v.fold.glyph === '▾', 'unfolded toggle: ' + JSON.stringify(v.fold));
       assert(v.body && v.chart && v.phase === 'ready', 'unfold did not bring the chart back');
@@ -391,14 +432,14 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
 
     await step(vp.name + ': Cancel with only A resets the profile and stays on the Map', async () => {
       await page.tap('[data-testid="tp-close"]');
-      await page.waitForTimeout(300);
+      await waitPanel(page, { open: false });
       await page.tap(TOGGLE);
-      await page.waitForTimeout(200);
+      await waitArmed(page);
       const spot = await freeSpot(page);
       await tap(page, spot);
       assert((await panelView(page)).phase === 'pick-b', 'not picking B');
       await page.tap(CANCEL);
-      await page.waitForTimeout(400);
+      await waitPanelOrAssert(page, { open: false });
       const v = await panelView(page);
       assert(!v.open, 'the panel is still open after Cancel');
       assert(/^#\/map\?/.test(v.hash), 'Cancel left the Map page: ' + v.hash);
@@ -416,7 +457,7 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
     await gotoMap(page);
     await step(theme + ': axe is clean on the compact bar', async () => {
       await page.tap(TOGGLE);
-      await page.waitForTimeout(200);
+      await waitArmed(page);
       const a = await freeSpot(page);
       await tap(page, a);
       const { AxeBuilder } = require('@axe-core/playwright');
@@ -438,43 +479,43 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
     await gotoMap(page);
     await step('the #781 hover cursor still puts one dot on the map after compact → expanded', async () => {
       await page.click(TOGGLE);
-      await page.waitForTimeout(200);
+      await waitArmed(page);
       const a = await freeSpot(page);
       await page.mouse.click(a.x, a.y);
-      await page.waitForTimeout(500);
+      await waitPanelOrAssert(page, { phase: 'pick-b' });
       assert((await panelView(page)).phase === 'pick-b', 'not compact after A');
       const b = await freeSpot(page, { avoid: a });
       await page.mouse.click(b.x, b.y);
       await page.waitForSelector('[data-testid="tp-chart"] svg.tp-svg', { timeout: 5000 });
       await page.click('[data-testid="tp-move-b"]');
-      await page.waitForTimeout(200);
+      await waitPanelOrAssert(page, { phase: 'move-b' });
       assert((await panelView(page)).phase === 'move-b', 'not compact during Move B');
       await page.click(CANCEL);
-      await page.waitForTimeout(300);
+      await waitPanel(page, { phase: 'ready' });
       // Clicking Move B scrolled the panel body down to it; back to the chart.
       await page.locator('[data-testid="tp-chart"] .tp-plot svg').scrollIntoViewIfNeeded();
       const svg = await page.locator('[data-testid="tp-chart"] .tp-plot svg').boundingBox();
       assert(svg, 'no chart to hover');
       await page.mouse.move(svg.x + svg.width * 0.4, svg.y + svg.height / 2);
-      await page.waitForTimeout(150);
+      await page.waitForFunction(sel => document.querySelectorAll(sel).length >= 1, DOT, { timeout: 15000 }).catch(() => {});
       const dots = await page.locator(DOT).count();
       assert(dots === 1, 'dots on the map while hovering: ' + dots);
       assert(rec.consoleErrors.length === 0, 'console errors: ' + rec.consoleErrors.join(' | '));
     });
     await step('the #781 hover cursor still works after ▾ fold and ▴ unfold (F4)', async () => {
       await page.mouse.move(5, 5);
-      await page.waitForTimeout(150);
+      await page.waitForFunction(sel => document.querySelectorAll(sel).length === 0, DOT, { timeout: 15000 }).catch(() => {});
       assert(await page.locator(DOT).count() === 0, 'the dot stayed after mouse-leave');
       await page.click('[data-testid="tp-fold"]');
-      await page.waitForTimeout(200);
+      await waitPanelOrAssert(page, { fold: 'false', body: false });
       assert(!(await panelView(page)).body, 'not folded');
       await page.click('[data-testid="tp-fold"]');
-      await page.waitForTimeout(200);
+      await waitPanel(page, { fold: 'true', body: true, chart: true });
       await page.locator('[data-testid="tp-chart"] .tp-plot svg').scrollIntoViewIfNeeded();
       const svg = await page.locator('[data-testid="tp-chart"] .tp-plot svg').boundingBox();
       assert(svg && svg.width > 0, 'no chart to hover after unfold');
       await page.mouse.move(svg.x + svg.width * 0.6, svg.y + svg.height / 2);
-      await page.waitForTimeout(150);
+      await page.waitForFunction(sel => document.querySelectorAll(sel).length >= 1, DOT, { timeout: 15000 }).catch(() => {});
       const dots = await page.locator(DOT).count();
       assert(dots === 1, 'dots on the map while hovering after unfold: ' + dots);
       assert(rec.consoleErrors.length === 0, 'console errors: ' + rec.consoleErrors.join(' | '));
@@ -495,10 +536,10 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
     });
     await step('1280x800: the panel is the compact bar while B is picked, and during a Move (F3)', async () => {
       await page.click(TOGGLE);
-      await page.waitForTimeout(200);
+      await waitArmed(page);
       const a = await freeSpot(page);
       await page.mouse.click(a.x, a.y);
-      await page.waitForTimeout(500);
+      await waitPanelOrAssert(page, { phase: 'pick-b' });
       let v = await panelView(page);
       assert(v.phase === 'pick-b' && !v.body && v.cancel && v.status === 'Pick the second point on the map.',
         'not compact after A on desktop: ' + JSON.stringify({ phase: v.phase, body: v.body, status: v.status }));
@@ -507,11 +548,11 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
       await page.mouse.click(b.x, b.y);
       await page.waitForSelector('[data-testid="tp-chart"] svg.tp-svg', { timeout: 5000 });
       await page.click('[data-testid="tp-move-a"]');
-      await page.waitForTimeout(200);
+      await waitPanelOrAssert(page, { phase: 'move-a' });
       v = await panelView(page);
       assert(v.phase === 'move-a' && !v.body && v.panel.h <= 120, 'not compact during Move A on desktop: ' + JSON.stringify({ phase: v.phase, h: v.panel.h }));
       await page.click(CANCEL);
-      await page.waitForTimeout(200);
+      await waitPanelOrAssert(page, { phase: 'ready' });
       assert((await panelView(page)).phase === 'ready', 'not ready after Cancel');
     });
     for (const [side, how] of [['a', 'Escape'], ['a', 'Cancel'], ['b', 'Escape'], ['b', 'Cancel']]) {
@@ -519,12 +560,12 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
         const before = rec.profile.length;
         await page.focus('[data-testid="tp-move-' + side + '"]');
         await page.keyboard.press('Enter');
-        await page.waitForTimeout(200);
+        await waitPanelOrAssert(page, { phase: 'move-' + side });
         assert((await panelView(page)).phase === 'move-' + side, 'Enter did not start Move ' + side.toUpperCase());
         assert(await active() === 'tp-cancel', 'focus during the move: ' + await active());
         // On Cancel, a keyboard press (Enter) — the button has focus.
         await page.keyboard.press(how === 'Escape' ? 'Escape' : 'Enter');
-        await page.waitForTimeout(250);
+        await page.waitForTimeout(250); // #2017: kept: a negative check follows (Escape/Cancel must issue no request, a late one must still show)
         const v = await panelView(page);
         assert(v.open && v.phase === 'ready', how + ' did not end the move: ' + JSON.stringify({ open: v.open, phase: v.phase }));
         assert(await active() === 'tp-move-' + side, 'focus after ' + how + ': ' + await active());
@@ -533,7 +574,7 @@ const PHONE_VIEW = { lat: 37.5, lon: -122.85, zoom: 10 };
     }
     await step('1280x800: the folded head passes axe', async () => {
       await page.click('[data-testid="tp-fold"]');
-      await page.waitForTimeout(200);
+      await waitPanelOrAssert(page, { fold: 'false', body: false });
       const { AxeBuilder } = require('@axe-core/playwright');
       const res = await new AxeBuilder({ page }).include(PANEL)
         .withRules(['color-contrast', 'button-name', 'aria-allowed-attr', 'aria-valid-attr-value', 'nested-interactive', 'target-size'])

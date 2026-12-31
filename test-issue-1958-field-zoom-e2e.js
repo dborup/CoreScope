@@ -50,10 +50,45 @@ function readFields() {
 }
 function small(m) { return m.fields.filter(f => f.size < 16).map(f => f.name + ' ' + f.size + 'px'); }
 
+// #2017: a step waits for the page to be drawn, not for a fixed time. Drawn =
+// no image/fetch/xhr request pending or just finished, and the visible fields
+// (name, size, position) and the page width unchanged for QUIET ms. A late
+// redraw (boot theme refresh, a data fetch that adds a field) restarts it.
+const traffic = new WeakMap();
+function trackPending(page) {
+  const st = { pending: new Set(), last: Date.now() };
+  const done = r => { if (st.pending.delete(r)) st.last = Date.now(); };
+  page.on('request', r => { if (['fetch', 'xhr', 'image', 'script', 'stylesheet'].includes(r.resourceType())) { st.pending.add(r); st.last = Date.now(); } });
+  page.on('requestfinished', done);
+  page.on('requestfailed', done);
+  traffic.set(page, st);
+}
+let settleId = 0;
+async function settle(page, quietMs = 500, timeout = 20000) {
+  const st = traffic.get(page);
+  const id = ++settleId, start = Date.now();
+  for (;;) {
+    const left = timeout - (Date.now() - start);
+    if (left <= 0) throw new Error('page not settled after ' + timeout + ' ms (' + (st ? st.pending.size : '?') + ' requests pending)');
+    const h = await page.waitForFunction(({ id, quietMs, fn }) => {
+      const m = (0, eval)('(' + fn + ')')();
+      const sig = JSON.stringify([m.fields.map(f => [f.name, f.size, Math.round(f.left), Math.round(f.right)]), m.sw, m.iw]);
+      let s = window.__e2e1958;
+      if (!s || s.id !== id) s = window.__e2e1958 = { id, sig, since: performance.now() };
+      if (s.sig !== sig) { s.sig = sig; s.since = performance.now(); }
+      return document.readyState === 'complete' && performance.now() - s.since >= quietMs;
+    }, { id, quietMs, fn: readFields.toString() }, { polling: 50, timeout: left });
+    await h.dispose();
+    if (!st || (!st.pending.size && Date.now() - st.last >= quietMs)) return;
+    await page.waitForTimeout(50);
+  }
+}
+
 async function newCtx(browser, w, h, phone, dark) {
   const ctx = await browser.newContext(phone
     ? { viewport: { width: w, height: h }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }
     : { viewport: { width: w, height: h } });
+  ctx.on('page', trackPending);
   await ctx.addInitScript(t => { try { localStorage.setItem('meshcore-theme', t); } catch (_) {} }, dark ? 'dark' : 'light');
   return ctx;
 }
@@ -88,7 +123,7 @@ async function prefixTool(browser, w, h, dark) {
   await tab.scrollIntoViewIfNeeded();
   await tab.tap();
   await page.waitForSelector('#ptPlaceInput', { timeout: 20000 });
-  await page.waitForTimeout(1500); // the boot theme refresh redraws the tab once
+  await settle(page); // the boot theme refresh redraws the tab once (#2017)
   await step(tag + ': Prefix Tool fields are at least 16 px, none outside the screen', async () => {
     const m = await page.evaluate(readFields);
     for (const id of ['#ptPlaceInput', '#ptReachInput', '#ptPrefixInput', '#analyticsTimeWindow']) {
@@ -125,7 +160,7 @@ async function otherPages(browser, w, h) {
     const page = await ctx.newPage();
     await step(w + 'x' + h + ' touch #/' + r + ': fields >= 16 px, no sideways scroll', async () => {
       await page.goto(BASE + '/#/' + r, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(2000);
+      await settle(page);
       const m = await page.evaluate(readFields);
       assert(small(m).length === 0, 'under 16 px: ' + small(m).join(', '));
       const out = m.fields.filter(f => f.left < -0.5 || f.right > m.iw + 0.5);
@@ -164,9 +199,10 @@ async function openedPanels(browser) {
     let page = await ctx.newPage();
     await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#liveControlsToggle', { timeout: 20000 });
-    await page.waitForTimeout(1500);
+    await settle(page);
     await page.tap('#liveControlsToggle');
-    await page.waitForTimeout(400);
+    await page.waitForSelector('#liveHeardSelect', { state: 'visible', timeout: 15000 });
+    await settle(page, 300);
     await step(tag + 'Live options panel opened: fields >= 16 px', async () => {
       for (const id of ['#liveHeardSelect', '#liveNodeFilterInput', '#liveMineInput']) {
         assert(await page.locator(id).isVisible(), id + ' is not visible');
@@ -178,7 +214,7 @@ async function openedPanels(browser) {
     page = await ctx.newPage();
     await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#customizeToggle', { state: 'attached', timeout: 20000 });
-    await page.waitForTimeout(1500);
+    await settle(page);
     await page.evaluate(() => document.getElementById('customizeToggle').click());
     await page.waitForSelector('.cust-tab[data-tab]', { timeout: 10000 });
     const tabs = await page.$$eval('.cust-tab[data-tab]', els => els.map(e => e.dataset.tab));
@@ -186,7 +222,8 @@ async function openedPanels(browser) {
     for (const t of tabs) {
       await step(tag + 'customizer tab "' + t + '": fields >= 16 px', async () => {
         await page.evaluate(id => document.querySelector('.cust-tab[data-tab="' + id + '"]').click(), t);
-        await page.waitForTimeout(500);
+        await page.waitForSelector('.cust-tab.active[data-tab="' + t + '"]', { timeout: 15000 });
+        await settle(page, 300);
         await checks(page)();
       });
     }
@@ -196,14 +233,14 @@ async function openedPanels(browser) {
       page = await ctx.newPage();
       await page.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#packetFilterInput', { timeout: 20000 });
-      await page.waitForTimeout(1500);
+      await settle(page);
       await step(tag + 'Packets filter bar: #packetFilterInput visible and >= 16 px', async () => {
         assert(await page.locator('#packetFilterInput').isVisible(), '#packetFilterInput not visible');
         await checks(page)();
       });
       const tg = page.locator('#filterToggleBtn');
       if (await tg.isVisible()) {
-        await tg.tap(); await page.waitForTimeout(400);
+        await tg.tap(); await settle(page, 300);
         await step(tag + 'Packets filters toggled open: fields >= 16 px', checks(page));
       }
       await page.close();
@@ -214,7 +251,7 @@ async function openedPanels(browser) {
         assert(route, 'no ' + label + ' id from the API');
         const p = await ctx.newPage();
         await p.goto(BASE + '/' + route, { waitUntil: 'domcontentloaded' });
-        await p.waitForTimeout(3000);
+        await settle(p);
         await checks(p, label === 'node page')(); // a node page may show no field at all
         await p.close();
       });
@@ -240,7 +277,7 @@ async function desktop(browser) {
     const page = await ctx.newPage();
     await step('1280x800 mouse #/' + r + ': field sizes unchanged', async () => {
       await page.goto(BASE + '/#/' + r, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(2000);
+      await settle(page);
       const m = await page.evaluate(readFields);
       for (const [id, px] of Object.entries(DESKTOP[r])) {
         const f = m.fields.find(x => x.name.startsWith(id));
