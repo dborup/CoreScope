@@ -210,6 +210,9 @@ func main() {
 		log.Fatalf("[db] failed to open %s: %v", resolvedDB, err)
 	}
 	database.regionPlacement = cfg.RegionPlacementSettings()
+	if cfg.ChannelPicturesEnabled() {
+		database.channelPictures = newChannelPictureIndex() // #1986
+	}
 	if database.regionPlacement.Mode != regionModeHeard {
 		log.Printf("[config] regionPlacement: mode=%s maxHops=%d lifetime=%v persistSpan=%v",
 			database.regionPlacement.Mode, database.regionPlacement.Params.MaxHops,
@@ -870,6 +873,17 @@ func newHTTPRouter(srv *Server, hub *Hub, publicDir string) *mux.Router {
 // shape is immutable and safe to cache far into the future.
 var vendorVersionedAssetRe = regexp.MustCompile(`^/vendor/[^/]+/\d+\.\d+\.\d+(?:[-.][0-9A-Za-z]+)*/`)
 
+// vendorLicenseLinks names, per served path, the licences of a vendored
+// file whose bytes carry none of their own: esbuild drops the per-file
+// headers of MeshMonitor's decoder bundle (#1986). The Link rel="license"
+// header on the file itself points a reader of the served file to the
+// licence texts next to it, without changing the vendored bytes.
+var vendorLicenseLinks = map[string]string{
+	"/vendor/mcoimg-meshmonitor-46a0d4b/mcoimg-meshmonitor.global.js": `</vendor/mcoimg-meshmonitor-46a0d4b/LICENSE>; rel="license", ` +
+		`</vendor/mcoimg-meshmonitor-46a0d4b/LICENSE-meshcore-open>; rel="license", ` +
+		`</vendor/mcoimg-meshmonitor-46a0d4b/README.md>; rel="describedby"`,
+}
+
 // spaHandler serves static files, falling back to index.html for SPA routes.
 // It reads index.html once at creation time and replaces the __BUST__ placeholder
 // with a Unix timestamp so browsers fetch fresh JS/CSS after each server restart.
@@ -974,6 +988,9 @@ func spaHandlerDoc(root string, fs http.Handler, doc *indexDoc) http.Handler {
 		// else under vendor/ (pre-#442: jsqr.min.js, aes-ecb.js, ...) keeps
 		// the no-cache rule below -- its URL does not change when the file
 		// does, so its cache-busting relies on no-cache, not on the URL.
+		if link, ok := vendorLicenseLinks[r.URL.Path]; ok {
+			w.Header().Set("Link", link)
+		}
 		if vendorVersionedAssetRe.MatchString(r.URL.Path) {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else if filepath.Ext(path) == ".js" || filepath.Ext(path) == ".css" || filepath.Ext(path) == ".html" {

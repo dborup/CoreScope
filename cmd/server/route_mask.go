@@ -245,8 +245,17 @@ func (s *PacketStore) RefreshRouteMaskChanges() int {
 	rows.Close()
 	s.routeMaskChangeRowsRead.Add(n)
 
+	if len(masks) == 0 && s.routeMaskParkedLen.Load() == 0 {
+		// #2016: no new row, and nothing parked to apply or drop: the pass
+		// would change nothing. Taking s.mu for writing anyway made this
+		// tick a waiting writer behind any long read-locked pass, and every
+		// new reader queued behind it. Only this function parks (under
+		// routeMaskChangesMu, held here), so the count cannot read low.
+		return 0
+	}
 	settled := s.routeMaskLoadSettled.Load()
 	changed := 0
+	s.routeMaskMergeLocks.Add(1)
 	s.mu.Lock()
 	for txID, m := range masks {
 		if tx := s.byTxID[txID]; tx != nil {
@@ -272,6 +281,7 @@ func (s *PacketStore) RefreshRouteMaskChanges() int {
 			delete(s.routeMaskParked, txID)
 		}
 	}
+	s.routeMaskParkedLen.Store(int64(len(s.routeMaskParked)))
 	s.mu.Unlock()
 	// Advanced only after every row of the batch was applied or parked.
 	s.routeMaskChangesCursor = last
@@ -297,6 +307,7 @@ func (s *PacketStore) applyParkedRouteMask(tx *StoreTx) {
 	if m, ok := s.routeMaskParked[tx.ID]; ok {
 		mergeKnownRouteMask(tx, m)
 		delete(s.routeMaskParked, tx.ID)
+		s.routeMaskParkedLen.Store(int64(len(s.routeMaskParked)))
 	}
 }
 

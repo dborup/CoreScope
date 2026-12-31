@@ -231,6 +231,14 @@ const (
 	relayAirtimeAdvertMixed // #89: the same content hash was seen on flood and zero-hop routes
 )
 
+// relayAirtimeFastTypes and relayAirtimeFastRoutes bound relayAirtimeWalk's
+// fixed array: payload types 0-15 (4 bits of the header) and the four
+// advert route classes.
+const (
+	relayAirtimeFastTypes                          = 16
+	relayAirtimeFastRoutes relayAirtimeAdvertRoute = relayAirtimeAdvertMixed + 1
+)
+
 type relayAirtimeBucketKey struct {
 	payloadType int
 	advertRoute relayAirtimeAdvertRoute
@@ -472,25 +480,33 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 	}
 	if groups != nil {
 		groups.hidden = s.hiddenPredicateLocked()
+		groups.preset = w.preset
 	}
 	if len(s.packets) > 0 && s.packets[0] != nil {
 		w.oldest = s.packets[0].FirstSeen
 	}
 	seenHash := make(map[string]bool, len(s.packets))
+	// The rows' sums: a fixed array for the header's payload types and the
+	// advert route classes, so the loop does no map lookup per packet
+	// (#1992 review F1); any other type in the map. Folded into the map
+	// after the loop, so the answer is the same.
+	var fast [relayAirtimeFastTypes][relayAirtimeFastRoutes]relayAirtimeBucket
 	// All data holds every packet: no first_seen to parse (#1975 F12).
 	allData := window.IsZero()
 
-	for _, tx := range s.packets {
+	for i, tx := range s.packets {
+		if w.groups != nil && i%agTouchAhead == 0 {
+			// Start reading the bytes add will read of this packet and the
+			// next ones, all at once: the reads overlap one another and
+			// the lookups below instead of stalling add one by one (#1975
+			// F12; #1992 review F1).
+			w.groups.touchAhead(s.packets[i:min(i+agTouchAhead, len(s.packets))])
+		}
 		if tx == nil || tx.PayloadType == nil {
 			continue
 		}
 		if !allData && !window.Includes(tx.FirstSeen) {
 			continue
-		}
-		if w.groups != nil {
-			// Start reading its bytes now: the read runs under the lookups
-			// below instead of stalling add later (#1975 F12).
-			w.groups.touch(tx)
 		}
 		// Dedup per-hash: each distinct packet counted once. ACKs in the
 		// test fixture have unique hashes so this only collapses true
@@ -502,10 +518,15 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 			seenHash[tx.Hash] = true
 		}
 		key := relayAirtimeKey(tx)
-		b := w.buckets[key]
-		if b == nil {
-			b = &relayAirtimeBucket{}
-			w.buckets[key] = b
+		var b *relayAirtimeBucket
+		if uint(key.payloadType) < relayAirtimeFastTypes && key.advertRoute < relayAirtimeFastRoutes {
+			b = &fast[key.payloadType][key.advertRoute]
+		} else {
+			b = w.buckets[key]
+			if b == nil {
+				b = &relayAirtimeBucket{}
+				w.buckets[key] = b
+			}
 		}
 		b.count++
 		w.totalCount++
@@ -513,11 +534,20 @@ func (s *PacketStore) relayAirtimeWalk(window TimeWindow, groups *airtimeGroupsP
 		// payload bytes from RawHex (2 hex chars per byte). Score is
 		// LoRa Time-on-Air (nanoseconds) × distinct relays — see
 		// resolveLoRaPreset for the assumed PHY block (issue #1768).
-		score := int64(relayAirtime(len(tx.RawHex)/2, s.distinctRelayCount(tx), w.preset))
+		relays := s.distinctRelayCount(tx)
+		score := int64(relayAirtime(len(tx.RawHex)/2, relays, w.preset))
 		b.score += score
 		w.totalScore += score
 		if w.groups != nil {
-			w.groups.add(tx, score)
+			w.groups.add(tx, score, relays)
+		}
+	}
+	for pt := range fast {
+		for r := range fast[pt] {
+			if fast[pt][r].count > 0 {
+				sum := fast[pt][r]
+				w.buckets[relayAirtimeBucketKey{payloadType: pt, advertRoute: relayAirtimeAdvertRoute(r)}] = &sum
+			}
 		}
 	}
 	return w

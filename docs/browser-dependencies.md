@@ -54,7 +54,13 @@ than passing unchecked; add the rule together with the dependency.
   (`*.js` and `*.html`) and in the Go sources. None exists today. Load a new
   dependency with a static, pinned, vendored tag instead; if runtime injection
   is ever genuinely needed, extend the test to verify the injected URL and its
-  integrity in the same change.
+  integrity in the same change. One such loader exists: the Channels picture
+  decoder (#1986), which `public/channel-picture.js` loads on the first press
+  of **Show picture** only. It is listed in the test's `DYNAMIC_ALLOWED`,
+  which checks that its `VENDOR_FILE` is a same-origin file under
+  `public/vendor/`, that `VENDOR_INTEGRITY` is that file's sha384 and is set
+  on the tag with `crossOrigin = 'anonymous'`, and that the file holds no
+  other loader.
 - **Wrong but well-formed digests are caught by value.** A sha384 that is
   syntactically valid but computed over the wrong bytes would make the browser
   block the file. The tag-format rule cannot see that, so every vendored file

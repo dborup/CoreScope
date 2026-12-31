@@ -5,6 +5,12 @@
 # listed at the end, and the script exits 1 if any file failed.
 # Only files that run with plain `node` and no server belong here. E2E files
 # run in the Playwright step of .github/workflows/deploy.yml.
+#
+# Every file runs with scripts/unit-test-guard.js preloaded. A file whose
+# async test loop waits on a promise that never settles would otherwise exit
+# 0 by itself, with the test that hung and every test after it not run: the
+# guard makes it fail (#2001). A file's own exit code is kept.
+GUARD="$(pwd)/scripts/unit-test-guard.js"
 
 passed=0
 failed=0
@@ -13,7 +19,7 @@ failed_files=
 run() {
   echo ""
   echo "── $1"
-  if node "$1"; then
+  if node --require "$GUARD" "$1"; then
     passed=$((passed + 1))
   else
     failed=$((failed + 1))
@@ -29,6 +35,9 @@ echo "════════════════════════�
 echo ""
 echo "── Unit Tests ──"
 run test-packet-filter.js
+run test-channel-data-names.js
+run test-channel-picture.js
+run test-channels-picture-1986.js
 run test-node-relays.js
 run test-link-margin.js
 run test-observer-score-check.js
@@ -77,6 +86,7 @@ run test-issue-739-og-outline.js
 run test-nav-dynamic-link-lifecycle.js
 run test-nav-first-load-fit.js
 run test-nav-priority-scheduler.js
+run test-nav-fit-late-width-1982.js
 run test-nav-stats-throttle-491.js
 run test-geo-filter.js
 run test-fetch-all-nodes-pagination.js
@@ -104,6 +114,9 @@ run test-issue-1968-share-words.js
 run test-1765-request-name-share.js
 run test-1726-request-stats-off.js
 run test-1966-airtime-groups.js
+run test-1977-airtime-route.js
+run test-1977-message-cost.js
+run test-1977-airtime-hours.js
 run test-release-walk.js
 run test-1645-automatic-senders.js
 run test-recommended-adverts.js
@@ -391,6 +404,7 @@ run test-naive-banner-tone.js
 run test-issue-1473-reserved-prefixes.js
 run test-issue-1473-prefix-generator.js
 run test-issue-1789-prefix-place.js
+run test-issue-1959-first-byte.js
 run test-issue-1770-mobile-row-clamp.js
 run test-issue-1849-trace-hashbytes.js
 run test-issue-608-observation-route.js
@@ -415,6 +429,7 @@ run test-node-changes-tool.js
 run test-network-digest-tool.js
 run test-wire.js
 run test-wire-sound.js
+run test-real-stack-port-claim.js
 run test-position-gaps-tool.js
 run test-gps-sanity-tool.js
 run test-estimated-positions-config.js
@@ -693,6 +708,8 @@ run test-node-scout-update.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js
+# the guard test-all.sh starts every file with (#2001)
+run test-unit-test-guard.js
 run test-ci-parallel-gates.js
 run test-ci-shards.js
 run test-api-ready-helper.js
@@ -702,6 +719,9 @@ run test-ci-shard-rebalance.js
 run test-fixture-age-audit.js
 # No E2E seed gives two packets the same content: the server merges them at start (#1935)
 run test-seed-content-twins.js
+# No unit file gives an async test to a runner that does not wait (#2015)
+run test-check-async-tests-awaited.js
+run scripts/check-async-tests-awaited.js
 
 echo ""
 echo "═══════════════════════════════════════"

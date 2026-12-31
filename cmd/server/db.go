@@ -128,6 +128,12 @@ type DB struct {
 	// channelsPinFallbacks counts GetChannels queries that fell back to the
 	// unpinned SQL because channelHashIndex was not usable; the first is logged.
 	channelsPinFallbacks atomic.Int64
+	// channelPictures (#1986) lists GRP_DATA pictures in Channels; nil when
+	// channelPictures.enabled is false (and in tests that do not set it).
+	// See channel_picture_index.go.
+	channelPictures *channelPictureIndex
+	// channelPicturesErrs counts failed picture index reads; the first is logged.
+	channelPicturesErrs atomic.Int64
 	// Test seams (#109), nil in production. channelsMissHook runs after a
 	// cache miss, before the query is built; channelsQueryHook runs right
 	// before the query executes, once per real query. kind is "channels"
@@ -3798,7 +3804,7 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 	defer rows.Close()
 	it := db.channelsRows("channels", rows)
 
-	channels := make([]map[string]interface{}, 0)
+	var listRows []channelListRow
 	for it.Next() {
 		var chHash, lastActivity, oldest, sampleJSON sql.NullString
 		var msgCount int
@@ -3828,11 +3834,9 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 			}
 		}
 
-		channels = append(channels, map[string]interface{}{
-			"hash": channelName, "name": channelName,
-			"lastMessage": lastMessage, "lastSender": lastSender,
-			"messageCount": msgCount, "lastActivity": nullStr(lastActivity),
-			"oldestMessage": nullStr(oldest),
+		listRows = append(listRows, channelListRow{
+			name: channelName, lastMessage: lastMessage, lastSender: lastSender,
+			count: msgCount, lastActivity: nullStr(lastActivity), oldest: nullStr(oldest),
 		})
 	}
 	// A step that fails part-way ends the loop like the last row does; the
@@ -3840,8 +3844,122 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 	if err := it.Err(); err != nil {
 		return nil, err
 	}
+	if db.channelPictures != nil {
+		listRows = db.addChannelPictures(listRows, regionPlaceholder, args)
+	}
 
+	// Grown by append as on master: the cache tests rely on the same
+	// spare capacity (channels_cache_append_test.go).
+	channels := make([]map[string]interface{}, 0)
+	for _, r := range listRows {
+		channels = append(channels, map[string]interface{}{
+			"hash": r.name, "name": r.name,
+			"lastMessage": r.lastMessage, "lastSender": r.lastSender,
+			"messageCount": r.count, "lastActivity": r.lastActivity,
+			"oldestMessage": r.oldest,
+		})
+	}
 	return &channelListEntry{channels: channels}, nil
+}
+
+// channelListRow is one /api/channels entry of a readable channel while
+// the list is built. lastMessage, lastSender, lastActivity and oldest hold
+// a string or nil (JSON null), and name the value of nullStr: exactly the
+// values the list's map carries, so its JSON is unchanged (#1383).
+type channelListRow struct {
+	name                    interface{}
+	lastMessage, lastSender interface{}
+	count                   int
+	lastActivity, oldest    interface{}
+}
+
+// refreshChannelPictures brings the picture index up to date; false (the
+// first failure logged) means the caller lists text messages only.
+func (db *DB) refreshChannelPictures() bool {
+	if err := db.channelPictures.refresh(db.conn); err != nil {
+		if db.channelPicturesErrs.Add(1) == 1 {
+			log.Printf("[db] channel pictures: %v; listing text messages only", err)
+		}
+		return false
+	}
+	return true
+}
+
+// addChannelPictures (#1986) counts each channel's pictures into the
+// channel list: messageCount, lastActivity, oldestMessage and, when a
+// picture is the newest message, lastMessage ("im4:…") and lastSender. A
+// channel that has only pictures is added. With a region, only pictures
+// heard there count, as for text.
+func (db *DB) addChannelPictures(channels []channelListRow, regionPlaceholder string, regionArgs []interface{}) []channelListRow {
+	idx := db.channelPictures
+	if !db.refreshChannelPictures() {
+		return channels
+	}
+	var keep map[int64]bool
+	if regionPlaceholder != "" {
+		keep = map[int64]bool{}
+		q := `SELECT t.id FROM transmissions t
+			WHERE t.id IN (SELECT value FROM json_each(?` + strconv.Itoa(len(regionArgs)+1) + `))
+			AND ` + channelRegionSQL(db.isV3(), "t", regionPlaceholder)
+		args := append(regionArgs[:len(regionArgs):len(regionArgs)], idx.allIDs())
+		rows, err := db.conn.Query(q, args...)
+		if err != nil {
+			if db.channelPicturesErrs.Add(1) == 1 {
+				log.Printf("[db] channel pictures: %v; listing text messages only", err)
+			}
+			return channels
+		}
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				keep[id] = true
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return channels
+		}
+	}
+	sums := idx.summaries(keep)
+	if len(sums) == 0 {
+		return channels
+	}
+	str := func(v interface{}) string { s, _ := v.(string); return s }
+	pos := make(map[string]int, len(channels))
+	for i, c := range channels {
+		// A row stored before the ingestor's casing migration says "public";
+		// its pictures are indexed as "Public".
+		pos[normalizeChannelName(str(c.name))] = i
+	}
+	names := make([]string, 0, len(sums))
+	for ch := range sums {
+		names = append(names, ch)
+	}
+	sort.Strings(names) // a fixed order for channels with equal times
+	for _, ch := range names {
+		p := sums[ch]
+		i, ok := pos[ch]
+		if !ok {
+			channels = append(channels, channelListRow{
+				name: ch, lastMessage: p.lastText, lastSender: p.lastSender,
+				count: p.count, lastActivity: p.lastActivity, oldest: p.oldest,
+			})
+			continue
+		}
+		c := &channels[i]
+		c.count += p.count
+		if p.lastActivity > str(c.lastActivity) {
+			c.lastActivity, c.lastMessage, c.lastSender = p.lastActivity, p.lastText, p.lastSender
+		}
+		if old := str(c.oldest); old == "" || p.oldest < old {
+			c.oldest = p.oldest
+		}
+	}
+	sort.SliceStable(channels, func(a, b int) bool {
+		return str(channels[a].lastActivity) > str(channels[b].lastActivity)
+	})
+	return channels
 }
 
 // channelsMissFunc returns the channelsMissHook call for one lookup, or nil.
@@ -4034,6 +4152,17 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	return db.getVisibleChannelMessages(channelHash, limit, offset, r, nil)
 }
 
+// channelMessagesWithPicturesFrom is a channel's messages as a table t of
+// ids: its text messages (channel_hash = the 1st parameter, read from the
+// covering partial index idx_tx_channel_hash alone, as the text-only query
+// reads them) and its pictures (a JSON array of ids, the 2nd parameter,
+// each looked up by rowid, so a row removed since the index read is left
+// out).
+const channelMessagesWithPicturesFrom = `(
+		SELECT id FROM transmissions WHERE channel_hash = ? AND payload_type = 5
+		UNION ALL
+		SELECT id FROM transmissions WHERE id IN (SELECT value FROM json_each(?))) t`
+
 // getVisibleChannelMessages is GetChannelMessages for
 // /api/channels/{hash}/messages (#1023 M2): the ping-bot reply does not
 // name a hidden relay. Its hop is shown by its raw path prefix, as the
@@ -4079,10 +4208,24 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		}
 	}
 
+	// #1986: a channel's pictures (GRP_DATA, which has no channel_hash)
+	// join its text messages by id, so the count, the page order, the
+	// offset and the region filter treat a picture as one message.
+	txFrom, txWhere := `transmissions t`, `t.channel_hash = ? AND t.payload_type = 5`
+	whereArgs := []interface{}{channelHash}
+	pictures := false
+	if db.channelPictures != nil && db.refreshChannelPictures() {
+		if ids, n := db.channelPictures.ids(channelHash); n > 0 {
+			txFrom, txWhere = channelMessagesWithPicturesFrom, `1`
+			whereArgs = append(whereArgs, ids)
+			pictures = true
+		}
+	}
+
 	// 1) Total count (after region filter, before pagination).
-	countSQL := `SELECT COUNT(*) FROM transmissions t
-		WHERE t.channel_hash = ? AND t.payload_type = 5` + regionFilter
-	countArgs := []interface{}{channelHash}
+	countSQL := `SELECT COUNT(*) FROM ` + txFrom + `
+		WHERE ` + txWhere + regionFilter
+	countArgs := append([]interface{}{}, whereArgs...)
 	countArgs = append(countArgs, regionArgs...)
 	var total int
 	if err := db.conn.QueryRow(countSQL, countArgs...).Scan(&total); err != nil {
@@ -4110,19 +4253,11 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 	//    contract matches the in-memory path's tail-of-msgOrder convention.
 	pageSQL := `SELECT t.id,
 		COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
-		FROM transmissions t
-		WHERE t.channel_hash = ? AND t.payload_type = 5
+		FROM ` + txFrom + `
+		WHERE ` + txWhere + regionFilter + `
 		ORDER BY latest_obs_epoch DESC, t.id DESC
 		LIMIT ? OFFSET ?`
-	if len(regionCodes) > 0 {
-		pageSQL = `SELECT t.id,
-			COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
-			FROM transmissions t
-			WHERE t.channel_hash = ? AND t.payload_type = 5` + regionFilter + `
-			ORDER BY latest_obs_epoch DESC, t.id DESC
-			LIMIT ? OFFSET ?`
-	}
-	pageArgs := []interface{}{channelHash}
+	pageArgs := append([]interface{}{}, whereArgs...)
 	pageArgs = append(pageArgs, regionArgs...)
 	pageArgs = append(pageArgs, limit, offset)
 
@@ -4311,6 +4446,13 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 			if idx := strings.Index(text, ": "); idx > 0 && idx < 50 {
 				displaySender = text[:idx]
 				displayText = text[idx+2:]
+			}
+		}
+		// #1986: a picture's sender is the envelope's, and its text the one
+		// a picture sent as channel text carries ("im4:…").
+		if pictures && decoded["type"] == "GRP_DATA" {
+			if p, ok := channelPictureFromJSON(dj.String); ok {
+				sender, displaySender, displayText = p.Sender, p.Sender, p.Text
 			}
 		}
 		senderTs := decoded["sender_timestamp"]

@@ -214,17 +214,23 @@
     return 'Only ' + num(d.coverageHours) + ' of the last ' + hours + ' hours are fully counted, so these daily numbers are probably too low, and names are left out.';
   }
 
+  // Names may be shown only when the whole period is counted (#1548).
+  function canName(d) {
+    d = d || {};
+    var hours = num(d.windowDays) * 24;
+    return hours > 0 && num(d.coverageHours) >= hours;
+  }
+
   // Pure: the whole tab from the API answer and the view.
   function buildModel(d, view) {
     d = d || {};
     var hours = num(d.windowDays) * 24;
-    var full = hours > 0 && num(d.coverageHours) >= hours;
     // incomplete withholds names only where it happened, on the server,
     // as the node page does per receiver; a partial period withholds all.
-    var canName = full;
+    var canNameAll = canName(d);
     var table = d[view.table] || {};
     var rows = sortRows(table.rows, view.sort).map(function (r) {
-      return view.table === 'senders' ? senderRow(r, canName) : receiverRow(r, canName);
+      return view.table === 'senders' ? senderRow(r, canNameAll) : receiverRow(r, canNameAll);
     });
     var total = num(table.total);
     return {
@@ -507,6 +513,9 @@
     // #1805: Analytics › Airtime draws its ten busiest rows with these, so a
     // prefix, a name and a hidden node read the same on both tabs.
     senderCell: senderCell, receiverCell: receiverCell,
+    // #1977: Airtime's Who builds its rows from the airtime walk's counts
+    // with these, so a row reads as on this tab, under this tab's naming rule.
+    senderRow: senderRow, receiverRow: receiverRow, canName: canName,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -1911,6 +1911,11 @@ type ClientConfigResponse struct {
 	// Dagi and nodeBadges.enabled (missing: on). The node page and My Mesh
 	// ask nothing on false.
 	NodeBadges bool `json:"nodeBadges"`
+	// ChannelPictures is channelPictures.enabled (missing: on, #1986):
+	// Channels lists pictures and offers Show picture, loading the decoder
+	// on the first press. On false the page shows picture texts as text and
+	// never loads it.
+	ChannelPictures bool `json:"channelPictures"`
 	// DagiGapLinks is dagi.gapLinks (the same as /api/config/dagi's
 	// gapLinks), present only when Dagi is true and a link is set. The Home
 	// recruiting card (#1034 M3) decides from it whether to show, again

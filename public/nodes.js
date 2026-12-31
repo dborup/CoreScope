@@ -3153,8 +3153,7 @@
 
     mountNodeActions(panel.querySelector('.node-detail-actions'), n);
     if (data.telemetry === true) {
-      const tb = showTelemetryButton(panel.querySelector('.node-detail-role'), n.public_key);
-      if (tb) tb.style.marginLeft = '4px';
+      showTelemetryButton(panel.querySelector('.node-detail-role'), n.public_key);
     }
     bindCopyUrl(panel.querySelector('#panelCopyUrlBtn'), n);
 

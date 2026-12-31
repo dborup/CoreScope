@@ -3,7 +3,7 @@
 
 // --- Route/Payload name maps ---
 const ROUTE_TYPES = { 0: 'TRANSPORT_FLOOD', 1: 'FLOOD', 2: 'DIRECT', 3: 'TRANSPORT_DIRECT' };
-const PAYLOAD_TYPES = { 0: 'Request', 1: 'Response', 2: 'Direct Msg', 3: 'ACK', 4: 'Advert', 5: 'Channel Msg', 6: 'Group Data', 7: 'Anon Req', 8: 'Path', 9: 'Trace', 10: 'Multipart', 11: 'Control', 15: 'Raw Custom' };
+const PAYLOAD_TYPES = { 0: 'Request', 1: 'Response', 2: 'Direct Msg', 3: 'ACK', 4: 'Advert', 5: 'Channel Msg', 6: 'Channel Data', 7: 'Anon Req', 8: 'Path', 9: 'Trace', 10: 'Multipart', 11: 'Control', 15: 'Raw Custom' };
 const PAYLOAD_COLORS = { 0: 'req', 1: 'response', 2: 'txt-msg', 3: 'ack', 4: 'advert', 5: 'grp-txt', 6: 'grp-data', 7: 'anon-req', 8: 'path', 9: 'trace', 10: 'multipart', 11: 'control', 15: 'raw-custom' };
 
 function routeTypeName(n) { return ROUTE_TYPES[n] || 'UNKNOWN'; }
@@ -1638,6 +1638,7 @@ registerPage('tools-landing', {
           '<div class="tools-menu">' +
             '<a href="#/tools/new-nodes" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-rocket"/></svg> New Nodes</h3><p>Nodes seen on the mesh for the very first time, newest first, with their area.</p></a>' +
             '<a href="#/tools/node-changes" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-pulse"/></svg> Node Changes</h3><p>Audit log of role/name/position changes and nodes returning after being pruned for inactivity.</p></a>' +
+            '<a href="#/tools/message-cost" class="tools-card" data-testid="tools-message-cost-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chat-circle"/></svg> What does a message cost?</h3><p>The airtime one message uses, with no scope, a wide scope and a local one side by side, and the other things you send.</p></a>' +
             '<a href="#/tools/network-digest" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Network Digest</h3><p>Rolling-window summary of New Nodes and Node Changes activity -- what happened lately, at a glance.</p></a>' +
             '<a href="#/wire" class="tools-card" data-wire-card hidden><h3>MeshView Wire</h3><p>Live news about infrastructure nodes.</p></a>' +
           '</div>' +
@@ -1807,6 +1808,9 @@ function navigate() {
     } else if (routeParam === 'badges') {
       basePage = 'badges-tool';
       routeParam = null;
+    } else if (routeParam === 'message-cost') {
+      basePage = 'message-cost-tool';
+      routeParam = null;
     } else if (!routeParam) {
       // Default tools landing shows menu with both entries.
       basePage = 'tools-landing';
@@ -1819,7 +1823,7 @@ function navigate() {
 
   // Update nav active state
   document.querySelectorAll('.nav-link[data-route]').forEach(el => {
-    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'wire' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'node-owners-tool' || basePage === 'badges-tool' || basePage === 'tools-landing')));
+    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'wire' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'node-owners-tool' || basePage === 'badges-tool' || basePage === 'message-cost-tool' || basePage === 'tools-landing')));
   });
   // Update "More" button to show active state if a low-priority page is selected
   var moreBtn = document.getElementById('navMoreBtn');
@@ -2065,6 +2069,8 @@ window.addEventListener('DOMContentLoaded', () => {
   const navTop  = document.querySelector('.top-nav');
   const navLeft = document.querySelector('.nav-left');
   const navRightEl = document.querySelector('.nav-right');
+  const navBrand = document.querySelector('.nav-brand');
+  const navStatsEl = document.getElementById('navStats');
   const linksContainer = document.querySelector('.nav-links');
   // Belt-and-braces null guards (#1105 MINOR 4): the outer block measures
   // and mutates all of these; if any are missing the layout math throws
@@ -2167,6 +2173,11 @@ window.addEventListener('DOMContentLoaded', () => {
       // measurement, the overflow count and the menu rebuild — so every
       // stage of a single run agrees on the same set of links.
       const allLinks = currentLinks();
+      // #1982: the counter is shown again at the start of every run and
+      // hidden below only if the bar does not fit without it (see the floor
+      // after the fit loop). Shown, hidden and measured in the same task, so
+      // the browser never paints the try (a test fit, not a flicker).
+      if (navStatsEl) navStatsEl.classList.remove('sr-only');
       // Skip on mobile (<768px) — hamburger CSS owns that layout.
       if (window.innerWidth < 768) {
         allLinks.forEach(a => a.classList.remove('is-overflow'));
@@ -2218,7 +2229,6 @@ window.addEventListener('DOMContentLoaded', () => {
       // handler is rAF-debounced and runs *after* the layout flip, so
       // navRightEl.scrollWidth measured here reflects the post-flip
       // intrinsic width — not stale pre-flip width.
-      const navBrand   = document.querySelector('.nav-brand');
       // Sub-pixel tolerance for both the budget test and the containment
       // test. Widths here are fractional (e.g. 82.79px links, 22.8px gaps)
       // while clientWidth/scrollWidth are integers, so an exact comparison
@@ -2311,9 +2321,8 @@ window.addEventListener('DOMContentLoaded', () => {
       // overflowQueue and dropped Home/Packets/Map/Live/Nodes too —
       // leaving the user with just brand + "More ▾" + the active pill.
       // High-priority links are inline-pinned by contract; if the strip
-      // still doesn't fit at that point, that's a layout issue (e.g.
-      // shrink the active pill, drop nav-stats earlier) — never the
-      // measurer's call to delete primary navigation.
+      // still doesn't fit at that point, the counter gives way instead
+      // (#1982, below the loop) — never primary navigation.
       //
       // #1391: also break on .active — buildOverflowQueue already
       // excludes the active link from the queue, but the break is a
@@ -2329,6 +2338,19 @@ window.addEventListener('DOMContentLoaded', () => {
         overflowQueue[i].classList.add('is-overflow');
         i++;
       }
+      // #1982: only the links that must stay are left (the primary links and
+      // the active page) and the bar still does not fit: hide the counter.
+      // Measured at 1101-1250px with a six-digit counter and a 200px operator
+      // logo, the strip otherwise ran up to 57px under "More ▾" and the
+      // counter; the width at which that stops depends on the counter, the
+      // logo and the font, so the same fit decides, not a breakpoint.
+      // .sr-only rather than display:none: it leaves the box (the fit then
+      // reads .nav-right without it) but stays in the accessibility tree with
+      // the same text, so a screen reader has nothing new to announce when
+      // it returns. No loop: the width .nav-right gets here is what
+      // watchNavParts() records after the run, and every run decides afresh
+      // from the same widths, so the same bar gives the same answer.
+      if (navStatsEl && (!fits() || !contained())) navStatsEl.classList.add('sr-only');
       // #1139 Bug B: floor the More menu at >=2 items. The greedy
       // fits() loop above is happy to stop after pushing exactly ONE
       // link into overflow (commonly "🎵 Lab" at ~1600px viewports), // EMOJI-OK: comment referencing prior nav label
@@ -2392,7 +2414,68 @@ window.addEventListener('DOMContentLoaded', () => {
       requestAnimationFrame(function () {
         navPriorityPending = false;
         applyNavPriority();
+        watchNavParts();
       });
+    }
+
+    // #1982: every part whose width enters fits() is watched, not just
+    // .nav-right. The fit was right whenever it ran, but a part that changed
+    // width after the last run left the strip as it was until a resize.
+    // Measured at 1280px with an operator logo (branding.logoUrl): the last
+    // run came at 358ms with .nav-brand 0px wide (the <img> swapped in, its
+    // image not loaded), the image grew it to 144px at 2843ms, and Tools and
+    // Analytics stayed under "More ▾" and the counter. Other such widths: the
+    // links (a theme font), a late link, the bar itself (a scrollbar appearing
+    // fires no resize event), .nav-right (the counter, see below).
+    //
+    // No loop, although the fit changes widths itself (links leave the strip,
+    // More shows or hides): after each run watchNavParts() records every
+    // part's width as the run left it, and the observer schedules a run only
+    // for a width that differs from that record. The notifications the run
+    // caused therefore compare equal and schedule nothing; a run can follow
+    // only a width the run did not make. The scheduler keeps it to at most one
+    // run a frame however many parts change together.
+    //
+    // Cost: the observer only calls back when a box changes size, so the
+    // counter's text changing at the same width (the usual stats update) costs
+    // nothing here, and nothing at all runs per WebSocket packet. The record
+    // is one read per part (about 16) right after a run; it forces at most
+    // the one layout the browser makes before the next paint anyway (measured
+    // at 1280px: a run took 0.70-0.76ms before, 0.83-1.18ms with the record,
+    // inside the same frame). The parts are re-read each run, so a link roles.js adds
+    // later is watched and a removed one is unobserved; the set stays bounded
+    // by the links in the bar.
+    let navPartWidths = new Map();
+    let watchedNavParts = [];
+    // The width fits() reads for a part: the bar's box, else the intrinsic
+    // width (0 while display:none, as for a link in More or a hidden More).
+    function navPartWidth(el) {
+      if (el === navTop) return navTop.clientWidth;
+      return Math.max(el.getBoundingClientRect().width, el.scrollWidth);
+    }
+    const navPartsRO = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(function (entries) {
+        for (let k = 0; k < entries.length; k++) {
+          const el = entries[k].target;
+          if (navPartWidths.has(el) && navPartWidth(el) !== navPartWidths.get(el)) {
+            scheduleNavPriority();
+            return;
+          }
+        }
+      })
+      : null;
+    function watchNavParts() {
+      const parts = [navTop, navBrand, navMoreWrap, navRightEl].concat(currentLinks()).filter(Boolean);
+      if (navPartsRO) {
+        watchedNavParts.forEach(function (el) {
+          if (parts.indexOf(el) < 0 && navPartsRO.unobserve) navPartsRO.unobserve(el);
+        });
+        parts.forEach(function (el) {
+          if (watchedNavParts.indexOf(el) < 0) navPartsRO.observe(el);
+        });
+      }
+      watchedNavParts = parts;
+      navPartWidths = new Map(parts.map(function (el) { return [el, navPartWidth(el)]; }));
     }
 
     // Run once on load, again after fonts settle (label widths shift),
@@ -2401,6 +2484,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // callsites (updateNavStats) are coalesced automatically.
     navPriorityFn = scheduleNavPriority;
     applyNavPriority();
+    watchNavParts();
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(scheduleNavPriority);
     }
@@ -2418,22 +2502,9 @@ window.addEventListener('DOMContentLoaded', () => {
     // re-measured afterwards, so links stayed inline underneath "More ▾"
     // until the next resize. Observing .nav-right closes that window for any
     // late-filling right-hand content, not just the stats.
-    //
-    // Safe against feedback: .nav-right is flex-grow:0/flex-shrink:0, so
-    // collapsing links on the left cannot change its width (verified live —
-    // collapsing 3 links left scrollWidth at 467). The width guard below is
-    // a second belt: a run that does not change the observed width cannot
-    // schedule another run, so this cannot loop.
-    if (typeof ResizeObserver === 'function') {
-      var lastRightW = -1;
-      var ro = new ResizeObserver(function () {
-        var w = navRightEl.scrollWidth;
-        if (w === lastRightW) return;
-        lastRightW = w;
-        scheduleNavPriority();
-      });
-      ro.observe(navRightEl);
-    }
+    // .nav-right is one of the parts navPartsRO watches (#1982, above): its
+    // scrollWidth is what fits() reads, and a counter tick that keeps the
+    // width schedules nothing.
 
     // #1406: position the fixed dropdown relative to the More button on each open.
     // Required because .nav-more-menu is position:fixed (so it escapes

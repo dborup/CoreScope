@@ -68,8 +68,9 @@
 @media print {
   /* Scope the print to the report only — the SPA shell (nav/header/sidebar)
      must not bleed onto the page. */
-  body * { visibility:hidden; }
-  #nq-report, #nq-report * { visibility:visible; }
+  /* #2004: only on the Reach page; the sheet of any other page (Wire) was empty. */
+  body:has(#nq-report) * { visibility:hidden; }
+  body:has(#nq-report) #nq-report, body:has(#nq-report) #nq-report * { visibility:visible; }
   #nq-report { position:absolute; left:0; top:0; width:100%; }
   .nq-noprint { display:none !important; }
   .nq-map { width:var(--nq-print-width) !important; height:300px; }

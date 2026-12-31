@@ -3140,6 +3140,7 @@
     return { btn, setExpanded };
   }
     async function renderSubpaths(el) {
+    var live = _takeDrawTicket('subpaths');
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Analyzing route patterns…</div>';
     try {
       const rq = RegionFilter.regionQueryString();
@@ -3149,6 +3150,7 @@
       const twVal = twEl ? twEl.value : '';
       const tws = twVal ? '&window=' + encodeURIComponent(twVal) : '';
       const bulk = await api('/analytics/subpaths-bulk?groups=2-2:50,3-3:30,4-4:20,5-8:15' + rq + tws, { ttl: CLIENT_TTL.analyticsRF });
+      if (!live()) return;
       const [d2, d3, d4, d5] = bulk.results;
 
       function renderTable(data, title) {
@@ -3216,14 +3218,9 @@
           </div>
         </div>`;
 
-      // Click handler for rows
-      el.addEventListener('click', e => {
-        const tr = e.target.closest('tr[data-hops]');
-        if (!tr) return;
-        el.querySelectorAll('tr.subpath-selected').forEach(r => r.classList.remove('subpath-selected'));
-        tr.classList.add('subpath-selected');
-        loadSubpathDetail(tr.dataset.hops);
-      });
+      // Click handler for rows: one function, so a load that adds it again
+      // to the shared #analyticsContent adds nothing (#1918).
+      el.addEventListener('click', _subpathRowClick);
 
       // Jump nav — scroll within list panel
       el.querySelectorAll('.subpath-jump-nav a').forEach(a => {
@@ -3244,8 +3241,21 @@
       toggle.addEventListener('change', applyCollisionFilter);
       applyCollisionFilter();
     } catch (e) {
+      if (!live()) return;
       el.innerHTML = `<div class="text-muted">Error loading subpath data: ${e.message}</div>`;
     }
+  }
+
+  // The click handler of the Route Patterns rows. #analyticsContent is shared
+  // by every tab and every load of this one, so it is one function (adding
+  // the same listener twice adds it once) that acts only on this tab.
+  function _subpathRowClick(e) {
+    if (_currentTab !== 'subpaths') return;
+    const tr = e.target.closest && e.target.closest('tr[data-hops]');
+    if (!tr) return;
+    e.currentTarget.querySelectorAll('tr.subpath-selected').forEach(r => r.classList.remove('subpath-selected'));
+    tr.classList.add('subpath-selected');
+    loadSubpathDetail(tr.dataset.hops);
   }
 
   async function loadSubpathDetail(hopsStr) {
@@ -3384,13 +3394,10 @@
     return counts;
   }
 
-  // Bumped on every call and checked after the await below so a late
-  // response from a superseded filter/tab change can never overwrite a
-  // newer render (mirrors the _channelRenderGen / _distanceGen pattern
-  // already used elsewhere in this file).
-  let _nodesTabGen = 0;
+  // A late response from a superseded filter or a tab change never
+  // overwrites the newer render: the draw ticket (#1881, #1918).
   async function renderNodesTab(el) {
-    const myGen = ++_nodesTabGen;
+    const live = _takeDrawTicket('nodes');
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading node analytics…</div>';
     try {
       const rq = RegionFilter.regionQueryString() + _nodeScopeQs();
@@ -3402,7 +3409,7 @@
         api('/nodes/bulk-health?limit=50' + rq, { ttl: CLIENT_TTL.analyticsRF }),
         api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null)
       ]);
-      if (myGen !== _nodesTabGen) return; // superseded by a newer filter/tab change
+      if (!live()) return; // superseded by a newer filter/tab change
       const observerIdx = MyMeshObservers.index(observersResp);
       const nodes = nodesResp.nodes || nodesResp;
       const myKeys = new Set(MyNodes.keys());
@@ -3561,7 +3568,7 @@
           </table>
         </div>`;
     } catch (e) {
-      if (myGen !== _nodesTabGen) return;
+      if (!live()) return;
       el.innerHTML = `<div style="padding:40px;text-align:center;color:#ff6b6b">Failed to load node analytics: ${esc(e.message)}</div>`;
     }
   }
@@ -3607,6 +3614,7 @@
   async function renderMyRepeatersTab(el) {
     const haveFavs = () => (typeof getFavorites === 'function' ? getFavorites() : []);
     if (!haveFavs().length) { el.innerHTML = _mrEmptyState(); return; }
+    const live = _takeDrawTicket('my-repeaters');
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading your repeaters…</div>';
     try {
       const rq = RegionFilter.regionQueryString() + _nodeScopeQs();
@@ -3627,6 +3635,7 @@
         // #902: one cached bulk roster, for observer credit in statusOf().
         api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null),
       ]);
+      if (!live()) return;
       const observerIdx = MyMeshObservers.index(observersResp);
       const allNodes = nodesResp.nodes || nodesResp;
       const clockByPk = {};
@@ -3782,6 +3791,7 @@
       }
       paint();
     } catch (e) {
+      if (!live()) return;
       el.innerHTML = `<div style="padding:40px;text-align:center;color:var(--status-red)">Failed to load your repeaters: ${esc(e.message)}</div>`;
     }
   }
@@ -4067,15 +4077,14 @@
     ]);
   }
 
-  // Bumped per render; a superseded render drops its answer (#740 M3c F1).
-  let _repeaterMetricsGen = 0;
+  // A superseded render drops its answer, and its error (#740 M3c F1, #1918).
   async function renderRepeaterMetricsTab(el) {
-    const myGen = ++_repeaterMetricsGen;
+    const live = _takeDrawTicket('repeater-metrics');
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading repeater metrics…</div>';
     try {
       const [resp, obsResp] = await _loadBusiestSources();
       // A newer render (filter change, tab switch) owns the panel now.
-      if (myGen !== _repeaterMetricsGen || _currentTab !== 'repeater-metrics') return;
+      if (!live()) return;
       const nodes = resp.nodes || resp;
       const favs = new Set(typeof getFavorites === 'function' ? getFavorites() : []);
       const points = _toScatterPoints(nodes, favs);
@@ -4212,6 +4221,7 @@
       wireAxis(ySel, 'meshcore-repeater-scatter-y');
       draw();
     } catch (e) {
+      if (!live()) return;
       el.innerHTML = `<div style="padding:40px;text-align:center;color:var(--status-red)">Failed to load repeater metrics: ${esc(e.message)}</div>`;
     }
   }
@@ -4386,6 +4396,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
   let _ngState = null; // neighbor graph state
 
   async function renderNeighborGraphTab(el) {
+    const live = _takeDrawTicket('neighbor-graph');
     el.innerHTML = `
       <div class="analytics-card" id="ngCard">
         <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-graph"/></svg> Neighbor Graph</h3>
@@ -4437,9 +4448,15 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     try {
       graphData = await api(withQuery('/analytics/neighbor-graph', rqs + '&min_count=1&min_score=0'), { ttl: CLIENT_TTL.analyticsRF });
     } catch (e) {
+      if (!live()) return;
+      // The card is gone: a graph state left from an earlier load would be
+      // restarted by theme-refresh against a canvas that is not there (#1918).
+      if (_ngState && _ngState.animId) cancelAnimationFrame(_ngState.animId);
+      _ngState = null;
       el.innerHTML = `<div class="analytics-card"><p class="text-muted">Failed to load neighbor graph: ${esc(e.message)}</p></div>`;
       return;
     }
+    if (!live()) return;
 
     _ngState = createGraphState(graphData);
     // Render through the filter path so the first paint already respects the
@@ -4901,7 +4918,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
   }
 
   // --- Prefix Tool ---
-  let _prefixToolGen = 0; // as _repeaterMetricsGen
+  let _prefixToolGen = 0; // a per-render counter, as the draw ticket
   // redraw (renderTab): theme-refresh draws the open tool again; it keeps
   // the tool until the new answer is in, and the open Network Overview and
   // "colliding slices" panels (#1878).
@@ -5280,7 +5297,7 @@ ${placeCard}`;
     function nodeEntry(n, extra) {
       const name = esc(n.name || n.public_key.slice(0, 12));
       const role = n.role ? `<span class="text-muted" style="font-size:0.82em">${esc(n.role)}</span>` : '';
-      const hs = n.hash_size ? ` <span class="text-muted" style="font-size:0.78em;opacity:0.7">${n.hash_size}B hash</span>` : '';
+      const hs = n.hash_size ? ` <span class="text-muted" style="font-size:0.78em">${n.hash_size}B hash</span>` : '';
       const when = n.last_seen ? ` <span class="text-muted" style="font-size:0.8em">${(typeof formatAbsoluteTimestamp === 'function') ? formatAbsoluteTimestamp(n.last_seen) : new Date(n.last_seen).toLocaleDateString()}</span>` : '';
       return `<div style="padding:3px 0"><a href="#/nodes/${encodeURIComponent(n.public_key)}" class="analytics-link">${name}</a> ${role}${hs}${when}${extra || ''}</div>`;
     }
@@ -5294,6 +5311,7 @@ ${placeCard}`;
     const scopeWords = regionLabel ? `the ${totalNodes.toLocaleString()} repeaters in region ${esc(regionLabel)}`
       : rq ? `the ${totalNodes.toLocaleString()} repeaters the filters leave in` : `all ${totalNodes.toLocaleString()} repeaters`;
     let genKeep = null;      // a shown prefix to keep while still free
+    const netClassified = PP ? PP.allInReach(nodes) : null; // no place: every repeater of the list (#1959)
     let genPending = null;   // #1863: a result a redraw puts back once the place can be judged
 
     // The active place, classified, or null (no place: the tool as before).
@@ -5354,6 +5372,36 @@ ${placeCard}`;
         + placeGroup(h.far, 'Outside reach, nearest first', 'far', ctx)
         + placeGroup(h.unknown, ctx.position ? 'No position known: distance not judged'
           : 'Not judged: the picked node has no position, and these are not heard neighbours', 'unknown', ctx);
+    }
+
+    // #1959: the first byte of a 2- or 3-byte prefix, judged by the 1-byte
+    // rule (in reach, or no known position; no place: every repeater of the
+    // list). Packets with a 1-byte hash carry only that byte, so only they can
+    // mistake a repeater sharing it for the prefix's owner. '' for 1 byte.
+    // cls: classified (place) or netClassified; leastShared: no first byte is
+    // free, so this one is among the least shared.
+    function firstByteHtml(prefix, b, cls, ctx, exceptKey, leastShared) {
+      if (b < 2 || !PP) return '';
+      const fb = prefix.slice(0, 2);
+      const h = PP.holders(cls, fb, 1, exceptKey || null);
+      const v = PP.verdict(h);
+      const plural = (k, one, many) => (k === 1 ? one : many);
+      const caveat = 'Packets with 1-byte hashes carry only the first byte, so only they can mistake one of these repeaters for yours.';
+      const code = `<code class="mono">${fb}</code>`;
+      const where = ctx ? 'in reach of the place or with no known position' : 'in the list';
+      let line, list = '';
+      if (v.kind === 'free') {
+        line = `<span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> The first byte ${code} is free too: no repeater ${where} starts with it.</span>`;
+      } else if (v.kind === 'taken') {
+        const names = h.reach.slice(0, 3).map(r => esc(r.node.name || r.node.public_key.slice(0, 12))).join(', ');
+        line = `<span style="font-weight:600"><svg class="ph-icon" aria-hidden="true" style="color:var(--status-yellow)"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> The first byte ${code} is also used by ${v.count} ${plural(v.count, 'repeater', 'repeaters')} ${ctx ? 'in reach' : 'in the list'}${ctx ? ' (nearest: ' : ' (e.g. '}${names}).</span> ${leastShared ? 'No first byte is free here, so this one is among the least shared. ' : ''}${caveat}`;
+        list = ctx ? placeGroup(h.reach, 'Within reach', 'reach', ctx) + placeGroup(h.unknown, 'No position known: distance not judged', 'unknown', ctx)
+          : `<div style="font-size:0.85em;max-height:140px;overflow-y:auto">${h.reach.map(r => nodeEntry(r.node)).join('')}</div>`;
+      } else {
+        line = `<span style="font-weight:600"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> The first byte ${code}: ${v.count} ${plural(v.count, 'repeater', 'repeaters')} with no known distance ${plural(v.count, 'starts', 'start')} with it, not judged.</span> ${leastShared ? 'No first byte is free here, so this one is among the least shared. ' : ''}${caveat}`;
+        list = ctx ? placeGroup(h.unknown, 'No position known: distance not judged', 'unknown', ctx) : '';
+      }
+      return `<div data-pt-first-byte="${v.kind}" style="margin-top:8px;font-size:0.9em"><div>${line}</div>${list}</div>`;
     }
 
     function renderPlaceStatus() {
@@ -5545,6 +5593,7 @@ ${placeCard}`;
             ${total === 0
               ? '<div class="text-muted" style="font-size:0.85em">No existing nodes use this prefix.</div>'
               : placeHoldersHtml(h, ctx)}
+            ${firstByteHtml(prefix, b, ctx.classified, ctx, isFullKey ? input : null)}
           </div>`;
           return;
         }
@@ -5561,6 +5610,7 @@ ${placeCard}`;
             ${count === 0
               ? '<div class="text-muted" style="font-size:0.85em">No existing nodes use this prefix.</div>'
               : `<div style="font-size:0.85em;max-height:140px;overflow-y:auto">${colliders.map(nodeEntry).join('')}</div>`}
+            ${firstByteHtml(prefix, b, netClassified, null, isFullKey ? input : null)}
           </div>`;
       });
 
@@ -5580,7 +5630,6 @@ ${placeCard}`;
       if (!genResultEl) return;
       genResultEl.dataset.size = String(b);
       genResultEl.dataset.prefix = '';
-      const hexLen = b * 2;
       const totalSpace = spaceSizes[b];
       const ctx = activePlace();
       if (ctx) { doGeneratePlace(genResultEl, b, ctx); return; }
@@ -5589,56 +5638,23 @@ ${placeCard}`;
       // re-rolls identities whose pub_key[0] is 0x00 or 0xFF — a keygen
       // CONVENTION (not a protocol rejection). See firmware
       // examples/simple_repeater/main.cpp:83 (HEAD 8ede7641).
-      // Available = space - used - reserved.
-      const reservedTotal = (typeof PrefixReserved !== 'undefined' && PrefixReserved)
-        ? PrefixReserved.reservedCount(b)
-        : 0;
-      // Count reserved prefixes that are ALREADY used so we don't subtract them twice.
-      let reservedUsed = 0;
-      if (typeof PrefixReserved !== 'undefined' && PrefixReserved) {
-        for (const p of idx[b].keys()) {
-          if (PrefixReserved.isReservedPrefix(p)) reservedUsed++;
-        }
-      }
-      const available = totalSpace - idx[b].size - (reservedTotal - reservedUsed);
+      // #1959: 2 and 3 bytes also get a first byte no repeater uses, else the
+      // least shared; the rule is prefix-place.js's, as with a place.
+      if (!PP) return; // prefix-place.js is always loaded by index.html
+      const blockedSet = new Set(idx[b].keys());
+      const share = b > 1 ? PP.firstByteShare(netClassified) : null;
+      const available = PP.availableCount(b, blockedSet);
 
       if (available <= 0) {
         const next = b < 3 ? (b + 1) + '-byte' : 'a different size';
         genResultEl.innerHTML = `<p style="color:var(--status-red);margin:0">No collision-free ${b}-byte prefixes available. Try ${next}.</p>`;
         return;
       }
-
-      const isReserved = (p) =>
-        (typeof PrefixReserved !== 'undefined' && PrefixReserved)
-          ? PrefixReserved.isReservedPrefix(p)
-          : false;
-
-      let prefix;
       // A shown prefix that is still free stays (a redraw, #1863).
-      if (genKeep && genKeep.length === hexLen && !idx[b].has(genKeep) && !isReserved(genKeep)) {
-        prefix = genKeep;
-      } else if (b === 1) {
-        // Enumerate all 256 options, skipping used + reserved.
-        const free = [];
-        for (let i = 0; i < totalSpace; i++) {
-          const p = i.toString(16).toUpperCase().padStart(hexLen, '0');
-          if (!idx[b].has(p) && !isReserved(p)) free.push(p);
-        }
-        prefix = free[Math.floor(Math.random() * free.length)];
-      } else {
-        // Random sampling — with 2K used / 65K space, hit rate >96%.
-        let attempts = 0;
-        do {
-          prefix = Math.floor(Math.random() * totalSpace).toString(16).toUpperCase().padStart(hexLen, '0');
-        } while ((idx[b].has(prefix) || isReserved(prefix)) && ++attempts < 500);
-        // Fallback to enumeration if sampling kept hitting used/reserved prefixes.
-        if (idx[b].has(prefix) || isReserved(prefix)) {
-          for (let i = 0; i < totalSpace; i++) {
-            const p = i.toString(16).toUpperCase().padStart(hexLen, '0');
-            if (!idx[b].has(p) && !isReserved(p)) { prefix = p; break; }
-          }
-        }
-      }
+      const g = PP.keepable(genKeep, b, blockedSet, share)
+        ? { prefix: genKeep, shared: share ? (share.get(genKeep.slice(0, 2)) || 0) : 0 }
+        : PP.generate(b, blockedSet, Math.random, share);
+      const prefix = g.prefix;
 
       genResultEl.dataset.prefix = prefix;
       genResultEl.innerHTML = `
@@ -5648,6 +5664,7 @@ ${placeCard}`;
             <span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No existing nodes use this prefix</span>
           </div>
           <div class="text-muted" style="font-size:0.85em;margin-top:6px">${available.toLocaleString()} of ${totalSpace.toLocaleString()} ${b}-byte prefixes are available.</div>
+          ${firstByteHtml(prefix, b, netClassified, null, null, g.shared > 0)}
           <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <button id="ptRegenBtn" style="padding:5px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Try another</button>
             <a href="https://agessaman.github.io/meshcore-web-keygen/?prefix=${prefix}" target="_blank" rel="noopener noreferrer"
@@ -5665,9 +5682,12 @@ ${placeCard}`;
       // A shown prefix that is still free here stays (a place, reach or
       // neighbour-graph change does not re-roll it under the reader).
       const blockedSet = PP.blocked(ctx.classified, b);
-      const keep = genKeep && genKeep.length === b * 2 && !blockedSet.has(genKeep)
-        && !(window.PrefixReserved && PrefixReserved.isReservedPrefix(genKeep)) ? genKeep : null;
-      const g = keep ? { prefix: keep, available: PP.availableCount(b, blockedSet) } : PP.generate(b, blockedSet, Math.random);
+      // #1959: 2 and 3 bytes also get a first byte free of the same repeaters
+      // (else the least shared one).
+      const share = b > 1 ? PP.firstByteShare(ctx.classified) : null;
+      const keep = PP.keepable(genKeep, b, blockedSet, share) ? genKeep : null;
+      const g = keep ? { prefix: keep, available: PP.availableCount(b, blockedSet), shared: share ? (share.get(keep.slice(0, 2)) || 0) : 0 }
+        : PP.generate(b, blockedSet, Math.random, share);
       if (!g.prefix) {
         const next = b < 3 ? (b + 1) + '-byte' : 'a different size';
         // A smaller reach is offered only when it could free a prefix: never
@@ -5691,6 +5711,7 @@ ${placeCard}`;
           </div>
           <div class="text-muted" style="font-size:0.85em;margin-top:6px">${g.available.toLocaleString()} of ${(spaceSizes[b] - (window.PrefixReserved ? PrefixReserved.reservedCount(b) : 0)).toLocaleString()} usable ${b}-byte prefixes are free near here (first bytes 00 and FF are left out).</div>
           ${far}
+          ${firstByteHtml(g.prefix, b, ctx.classified, ctx, null, g.shared > 0)}
           <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <button id="ptRegenBtn" style="padding:5px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Try another</button>
             <a href="https://agessaman.github.io/meshcore-web-keygen/?prefix=${g.prefix}" target="_blank" rel="noopener noreferrer"
@@ -6516,10 +6537,12 @@ ${placeCard}`;
 
   // #690 — Clock Health fleet view (M3)
   async function renderClockHealthTab(el) {
+    const live = _takeDrawTicket('clock-health');
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading clock health data…</div>';
     try {
       const aqs = _nodeScopeQs();
       var data = await (await fetch('/api/nodes/clock-skew' + (aqs ? '?' + aqs.slice(1) : ''))).json();
+      if (!live()) return;
       if (!Array.isArray(data) || !data.length) {
         el.innerHTML = '<div class="text-center text-muted" style="padding:40px">No clock skew data available. Nodes need recent adverts for clock analysis.</div>';
         return;
@@ -6620,6 +6643,7 @@ ${placeCard}`;
 
       render();
     } catch (err) {
+      if (!live()) return;
       el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load clock health data: ' + esc(String(err)) + '</div>';
     }
   }
@@ -9186,9 +9210,8 @@ ${placeCard}`;
   // once per analytics cycle). Region and area filters apply; only the
   // newest request renders, so a slow answer for an old filter cannot
   // replace a newer one.
-  let _advertIntervalsGen = 0;
   async function renderAdvertIntervalsTab(el) {
-    const myGen = ++_advertIntervalsGen;
+    const live = _takeDrawTicket('advert-intervals');
     const bust = _aiBust;
     _aiBust = false;
     // A re-render (filter change, theme refresh, Refresh chart) keeps focus
@@ -9201,13 +9224,13 @@ ${placeCard}`;
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading advert intervals…</div>';
     try {
       const data = await api(withQuery('/analytics/advert-intervals', RegionFilter.regionQueryString() + _nodeScopeQs()), { ttl: CLIENT_TTL.analyticsRF, bust: bust });
-      if (myGen !== _advertIntervalsGen || _currentTab !== 'advert-intervals') return;
+      if (!live()) return;
       el.innerHTML = window.AdvertIntervalAnalytics.render(data);
       _aiChart = data;
       if (focusRow) _aiReturnFocus = focusRow;
       _aiRestore(focusPanel, bust ? null : prev);
     } catch (err) {
-      if (myGen !== _advertIntervalsGen) return;
+      if (!live()) return;
       el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load advert intervals: ' + esc(String(err.message || err)) + '</div>';
     }
   }
