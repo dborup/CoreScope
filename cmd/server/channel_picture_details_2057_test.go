@@ -84,6 +84,52 @@ func TestChannelPictureDetails2057_ObserverCount(t *testing.T) {
 	}
 }
 
+// Two observers count as two even when they share a name: the count goes
+// by the observer's key, and by its name only when it has no key.
+func TestChannelPictureDetails2057_ObserverCountByKeyNotName(t *testing.T) {
+	db, ids := picChDB(t, picDetRows())
+	// rowid 3: another station that calls itself "C", like obsC.
+	mustNoErr(t, execErr(db.conn, `INSERT INTO observers (id, name, iata) VALUES ('obsC2', 'C', 'CPH')`))
+	picDetObs(t, db, ids[0], 3, `["aa"]`, picChBase.Add(time.Minute))
+	msg := picDetMessages(t, db, "Public")["Ann|hello"]
+	if msg["repeats"] != 2 || msg["observerCount"] != 2 {
+		t.Fatalf("two keys, one name: repeats %v, observerCount %v; want 2 and 2", msg["repeats"], msg["observerCount"])
+	}
+}
+
+// An observation whose observer is not known (no observer row, or none at
+// all) makes the count unknown: observerCount is left out, never a count
+// that leaves that observation out. repeats still counts it.
+func TestChannelPictureDetails2057_NoObserverLeavesCountOut(t *testing.T) {
+	db, ids := picChDB(t, picDetRows())
+	db.channelPictures = newChannelPictureIndex()
+	// Ann's text: heard again by an observation without an observer.
+	mustNoErr(t, execErr(db.conn, `INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp, snr) VALUES (?, NULL, '["aa"]', ?, 5)`,
+		ids[0], picChBase.Add(time.Minute).Unix()))
+	// Bo's picture: its first observation names an observer row that does
+	// not exist; obsO heard it too.
+	mustNoErr(t, execErr(db.conn, `UPDATE observations SET observer_idx = 99 WHERE transmission_id = ?`, ids[1]))
+	picDetObs(t, db, ids[1], 2, `[]`, picChBase.Add(11*time.Minute))
+
+	m := picDetMessages(t, db, "Public")
+	for _, key := range []string{"Ann|hello", "Bo|" + picIM4Text} {
+		msg := m[key]
+		if msg == nil {
+			t.Fatalf("%s missing from %v", key, m)
+		}
+		if msg["repeats"] != 2 {
+			t.Errorf("%s repeats = %v, want 2", key, msg["repeats"])
+		}
+		if n, ok := msg["observerCount"]; ok {
+			t.Errorf("%s observerCount = %v, want it left out", key, n)
+		}
+	}
+	// Cy's picture, heard by obsC only, keeps its count.
+	if m["Cy|"+picIM4Text]["observerCount"] != 1 {
+		t.Errorf("Cy observerCount = %v, want 1", m["Cy|"+picIM4Text]["observerCount"])
+	}
+}
+
 func TestChannelPictureDetails2057_ObserverCountV2(t *testing.T) {
 	// The v2 schema names the observer in observations.observer_id.
 	db := pinTestDB(t, false, false)

@@ -20,7 +20,10 @@
  * colours · 41 bytes (IM4)" and the canvas's label gives size and colours;
  * the meta line says "6× heard by 5 observers"; text at least 12 px with AA
  * contrast, no sideways scroll; the link opens Tools › What does a message
- * cost?; a live picture gets the same lines; the two sendings of the
+ * cost?; a live picture gets the same lines (through the page's own
+ * WebSocket); a loaded picture heard again live says the plain "N× heard",
+ * never a count that may be wrong, and "Sent more than once" at once once
+ * the reception is more than an hour after the first; the two sendings of the
  * 106-byte picture are two messages, neither "sent more than once";
  * channelPictures off shows none of it.
  *
@@ -37,6 +40,7 @@ const H2 = '47388238f493696b';   // 2 colours, heard twice minutes apart
 const H8A = '2554317db26c2038';  // 8 colours, first packet
 const H8B = '8070bd70d918a21e';  // the same picture, a second packet
 const TEXT3 = 'im4:HcI@wX=*z3iw62;#AeAPBAY41dsL8LlBFs]diZJAC"~7AeVAA';
+const TEXT2 = 'im4:TaI@wXXXhH}Qt[#A5F*`4FAA';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -68,6 +72,10 @@ async function open(browser, v, opts) {
       await route.fulfill({ response: res, json: body });
     }));
   }
+  // opts.ws: the page's WebSocket, played by the test; nothing else arrives on it.
+  const sockets = [];
+  if (opts.ws) await ctx.routeWebSocket(/.*/, (ws) => { sockets.push(ws); });
+  const sendLive = (msgs) => { for (const m of msgs) sockets[sockets.length - 1].send(JSON.stringify(m)); };
   const page = await ctx.newPage();
   const errors = [], decoder = [], messageRequests = [];
   page.on('pageerror', (e) => errors.push(String(e.message)));
@@ -80,8 +88,20 @@ async function open(browser, v, opts) {
     const s = window._channelsGetStateForTest && window._channelsGetStateForTest();
     return s && s.messages.some((m) => m.packetHash === h);
   }, H3, { timeout: 20000 });
-  return { ctx, page, errors, decoder, messageRequests };
+  return { ctx, page, errors, decoder, messageRequests, sendLive };
 }
+
+// A reception of a #test text as the server broadcasts it (store.go): the
+// frame, the packet's first reception, and this reception's time.
+function wsPacket(hash, text, obs, at, firstSeen, frameBytes) {
+  const raw = '15' + '00' + '11' + 'ab'.repeat(frameBytes - 3);
+  return { type: 'packet', data: {
+    id: 2057900, hash, observer_id: obs, observer_name: obs, snr: 5, raw_hex: raw, first_seen: firstSeen,
+    packet: { observer_name: obs, observation_timestamp: at, raw_hex: raw },
+    decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { type: 'CHAN', channel: CH, text: text, path_len: 0 }, path: { hops: [] } },
+  } };
+}
+const dateTimeIn = (page, iso) => page.evaluate((t) => { const d = new Date(t); return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }, iso);
 
 // Real input: a tap on a phone, a click otherwise.
 async function press(page, v, sel) {
@@ -218,32 +238,59 @@ async function contrastOf(page, sel) {
     });
 
     await step(`${tag}: a live picture gets the same lines; heard again by another observer, the meta line counts both`, async () => {
-      const { ctx, page, errors, messageRequests } = await open(browser, v);
+      const { ctx, page, errors, messageRequests, sendLive } = await open(browser, v, { ws: true });
       try {
         const before = messageRequests.length;
         const now = new Date().toISOString();
-        const packet = (obs) => ({ type: 'packet', data: {
-          id: 2057901, hash: '2057e2e000000001', observer_id: obs, observer_name: obs, snr: 5, raw_hex: '15' + '00' + '11' + 'ab'.repeat(86),
-          first_seen: '2026-12-20T08:15:00Z',
-          packet: { observer_name: obs, observation_timestamp: now, raw_hex: '15' + '00' + '11' + 'ab'.repeat(86) },
-          decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { type: 'CHAN', channel: CH, text: 'Live Sender: ' + TEXT3, path_len: 0 }, path: { hops: [] } },
-        } });
-        await page.evaluate((ms) => window._channelsHandleWSBatchForTest(ms), [packet('obsLiveA'), packet('obsLiveB')]);
-        await page.waitForSelector(block('2057e2e000000001'), { timeout: 5000 });
-        const r = await page.$eval(block('2057e2e000000001'), (el) => {
-          const first = new Date('2026-12-20T08:15:00Z');
-          return {
-            text: el.innerText.replace(/\s+/g, ' ').trim(),
-            facts: Array.from(el.querySelectorAll('.ch-pic-facts')).map((f) => f.textContent.replace(/\s+/g, ' ').trim()),
-            meta: el.closest('.ch-msg').querySelector('.ch-msg-meta').textContent.replace(/\s+/g, ' ').trim(),
-            firstText: first.toLocaleDateString() + ' ' + first.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            at: window.ChannelPicture.airtimeText(window.MC_FRAME_AIRTIME_MS[89]),
-          };
-        });
+        sendLive(['obsLiveA', 'obsLiveB'].map((o) => wsPacket('2057e2e000000001', 'Live Sender: ' + TEXT3, o, now, '2026-12-20T08:15:00Z', 89)));
+        await page.waitForFunction((sel) => {
+          const el = document.querySelector(sel);
+          return el && /2× heard/.test(el.closest('.ch-msg').querySelector('.ch-msg-meta').textContent);
+        }, block('2057e2e000000001'), { timeout: 5000 });
+        const r = await page.$eval(block('2057e2e000000001'), (el) => ({
+          text: el.innerText.replace(/\s+/g, ' ').trim(),
+          facts: Array.from(el.querySelectorAll('.ch-pic-facts')).map((f) => f.textContent.replace(/\s+/g, ' ').trim()),
+          meta: el.closest('.ch-msg').querySelector('.ch-msg-meta').textContent.replace(/\s+/g, ' ').trim(),
+          at: window.ChannelPicture.airtimeText(window.MC_FRAME_AIRTIME_MS[89]),
+        }));
         assert(/41 bytes \(IM4\)/.test(r.text), r.text);
         assert(r.facts[0] === `On the air: 89 bytes, about ${r.at} each time it is sent on · What does it cost?`, JSON.stringify(r.facts));
-        assert(r.facts[1] === 'Sent more than once, first ' + r.firstText, JSON.stringify(r.facts));
+        assert(r.facts[1] === 'Sent more than once, first ' + await dateTimeIn(page, '2026-12-20T08:15:00Z'), JSON.stringify(r.facts));
         assert(/2× heard by 2 observers/.test(r.meta), r.meta);
+        assert(messageRequests.length === before, 'no request per message');
+        assert(errors.length === 0, errors.join('; '));
+      } finally { await ctx.close(); }
+    });
+
+    // The issue's case: a loaded picture heard again, as the very same
+    // packet, while the page is open. The list knows the server's count of
+    // observers but not their names, so the meta line says the plain "N×
+    // heard" rather than a count that may be wrong; a reception more than
+    // an hour after the first says "Sent more than once" at once.
+    await step(`${tag}: a loaded picture heard again live: no observer count that may be wrong, "Sent more than once" at once`, async () => {
+      const { ctx, page, errors, messageRequests, sendLive } = await open(browser, v, { ws: true });
+      try {
+        await page.waitForSelector(block(H2), { timeout: 10000 });
+        const read = (h) => page.$eval(block(h), (el) => ({
+          facts: Array.from(el.querySelectorAll('.ch-pic-facts')).map((f) => f.textContent.replace(/\s+/g, ' ').trim()),
+          meta: el.closest('.ch-msg').querySelector('.ch-msg-meta').textContent.replace(/\s+/g, ' ').trim(),
+        }));
+        const b2 = await read(H2), b3 = await read(H3);
+        assert(b2.facts.length === 1 && /2× heard by 2 observers/.test(b2.meta), 'loaded: ' + JSON.stringify(b2));
+        assert(/6× heard by 5 observers/.test(b3.meta), 'loaded: ' + b3.meta);
+        const before = messageRequests.length;
+        const now = new Date().toISOString();
+        sendLive([
+          wsPacket(H2, 'Picture Sender: ' + TEXT2, 'obsLate', now, '2026-05-11T10:00:00Z', 68),
+          wsPacket(H3, 'Picture Sender: ' + TEXT3, 'obsLiveX', now, '2026-05-10T09:00:00Z', 89),
+        ]);
+        await page.waitForFunction((sel) => document.querySelector(sel).querySelectorAll('.ch-pic-facts').length === 2, block(H2), { timeout: 5000 });
+        const a2 = await read(H2), a3 = await read(H3);
+        assert(a2.facts[1] === 'Sent more than once, first ' + await dateTimeIn(page, '2026-05-11T10:00:00Z'), JSON.stringify(a2.facts));
+        assert(/(^| · )3× heard( · |$)/.test(a2.meta) && !/heard by|observer/.test(a2.meta), a2.meta);
+        assert(/(^| · )7× heard( · |$)/.test(a3.meta) && !/heard by|observer/.test(a3.meta), a3.meta);
+        const heard = await page.$$eval('.ch-meta-heard', (els) => els.map((e) => e.textContent));
+        assert(!heard.some((t) => /^[37]× heard by/.test(t)), 'no count for the two: ' + heard);
         assert(messageRequests.length === before, 'no request per message');
         assert(errors.length === 0, errors.join('; '));
       } finally { await ctx.close(); }

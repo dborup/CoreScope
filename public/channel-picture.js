@@ -437,6 +437,34 @@
   }
 
   /**
+   * Whether a fill of an upright rectangle (the decoder fills a figure, then
+   * strokes the same path) covers the whole w x h picture together with its
+   * stroke: the stroke reaches half its width past the outline. The decoder
+   * draws through cell centres, so a fill alone stops half a cell short of
+   * an edge it is drawn on, unless the figure lies beyond it.
+   */
+  function coversPicture(fill, next, w, h) {
+    var p = fill.path;
+    if (!p || p.length !== 4) return false;
+    var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (var i = 0; i < 4; i++) {
+      x0 = Math.min(x0, p[i][0]); x1 = Math.max(x1, p[i][0]);
+      y0 = Math.min(y0, p[i][1]); y1 = Math.max(y1, p[i][1]);
+    }
+    if (!(x0 < x1 && y0 < y1)) return false;
+    for (var j = 0; j < 4; j++) {
+      var q = p[(j + 1) % 4];
+      if ((p[j][0] !== x0 && p[j][0] !== x1) || (p[j][1] !== y0 && p[j][1] !== y1)) return false;
+      if ((p[j][0] === q[0]) === (p[j][1] === q[1])) return false; // corner to corner along one side
+    }
+    var reach = 0;
+    if (next && next.op === 'stroke' && next.closed && next.path && next.path.length === 4 &&
+        next.path.every(function (q, n) { return q[0] === p[n][0] && q[1] === p[n][1]; }) &&
+        isFinite(next.lineWidth) && next.lineWidth > 0) reach = next.lineWidth / 2;
+    return x0 - reach <= 0 && y0 - reach <= 0 && x1 + reach >= w && y1 + reach >= h;
+  }
+
+  /**
    * The distinct colours an im4 picture shows, counted from the decoder's
    * own paint (M.paintMcoImageV4) on a context that records what is drawn
    * instead of drawing it, at one canvas pixel per picture pixel. A figure
@@ -445,22 +473,35 @@
    * letters are not colours of the picture, so a count read back from the
    * canvas would be too high. Rasters are counted pixel by pixel on a grid
    * of the picture's cells, and the background (or transparency, without
-   * one) counts while any cell still shows it. A figure is drawn on the
-   * cell centres, so it never hides the background entirely, and its
-   * colours count even where a later figure covers it.
+   * one) counts while any cell still shows it. Other figures are not
+   * painted on that grid: their colours count even where a later figure
+   * covers them, and they leave the background counted. One case is
+   * checked (coversPicture): a rectangle that, with its stroke, reaches
+   * every edge of the picture hides everything drawn before it, the
+   * background included.
    */
   function v4Colours(M, doc) {
     var w = doc.width, h = doc.height;
     var ops = [];
     var state = { fillStyle: '', strokeStyle: '', font: '10px sans-serif' };
-    var draw = function (kind) { return function () { ops.push({ op: kind, colour: kind === 'stroke' ? String(state.strokeStyle) : String(state.fillStyle) }); }; };
+    // The current path while it is made of straight lines only (null once
+    // it has a curve or a rect()), for coversPicture.
+    var path = [], closed = false;
+    var draw = function (kind) {
+      return function () {
+        ops.push({ op: kind, colour: kind === 'stroke' ? String(state.strokeStyle) : String(state.fillStyle), path: path && path.slice(), closed: closed, lineWidth: Number(ctx.lineWidth) });
+      };
+    };
     var fontPx = function () { var n = parseFloat(String(state.font)); return isFinite(n) && n > 0 ? n : 10; };
     var noop = function () {};
+    var point = function (x, y) { if (path) path.push([x, y]); };
+    var curve = function () { path = null; };
     var ctx = {
       canvas: { width: w, height: h },
       save: noop, restore: noop, setTransform: noop, translate: noop, scale: noop, clearRect: noop,
-      beginPath: noop, closePath: noop, rect: noop, clip: noop, moveTo: noop, lineTo: noop, arc: noop,
-      ellipse: noop, quadraticCurveTo: noop, bezierCurveTo: noop,
+      beginPath: function () { path = []; closed = false; }, closePath: function () { closed = true; },
+      rect: curve, clip: noop, moveTo: point, lineTo: point, arc: curve,
+      ellipse: curve, quadraticCurveTo: curve, bezierCurveTo: curve,
       fill: draw('fill'), stroke: draw('stroke'), fillRect: draw('fillRect'), fillText: draw('fillText'),
       strokeRect: draw('stroke'), strokeText: draw('stroke'),
       measureText: function (t) { return { width: String(t).length * fontPx() * 0.6, actualBoundingBoxAscent: fontPx() * 0.7 }; },
@@ -481,6 +522,10 @@
     var seen = new Set();
     for (var k = start; k < ops.length; k++) {
       var op = ops[k];
+      if (op.op === 'fill' && coversPicture(op, ops[k + 1], w, h)) {
+        seen.clear();
+        for (var c = 0; c < grid.length; c++) grid[c] = op.colour.toLowerCase();
+      }
       if (op.op !== 'image') { seen.add(op.colour.toLowerCase()); continue; }
       var src = op.src;
       if (!src || !src.rgba) continue;

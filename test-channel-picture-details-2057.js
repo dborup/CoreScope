@@ -98,6 +98,77 @@ function renderMessages(messages, opts) {
   return chMessagesEl.innerHTML;
 }
 
+// The channels page itself, started by its init(): live receptions go through
+// the socket handler init() registers (debouncedOnWS, called without the
+// debounce), as the page's WebSocket delivers them, not through a test hook.
+async function livePage(messages) {
+  const noop = () => {};
+  const els = {};
+  const el = (id) => els[id] || (els[id] = {
+    id, innerHTML: '', textContent: '', value: '', style: {}, dataset: {}, hidden: false,
+    scrollTop: 0, scrollHeight: 0, clientHeight: 0,
+    classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
+    addEventListener: noop, removeEventListener: noop, appendChild: noop, removeChild: noop,
+    setAttribute: noop, getAttribute: () => null, removeAttribute: noop, focus: noop,
+    querySelector: (sel) => (id === 'app' || sel === '.ch-header-text' ? el(id + ' ' + sel) : null), querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0, width: 0, height: 0 }),
+  });
+  let socket = null, page = null;
+  const win = {
+    addEventListener: noop, removeEventListener: noop, matchMedia: () => ({ matches: false, addListener: noop, addEventListener: noop }),
+    MC_CHANNEL_PICTURES: true, MC_FRAME_AIRTIME_MS: TABLE,
+  };
+  const ctx = {
+    window: win, console, Date, Math, JSON, Set, Map, Array, Object, Promise, Error, RegExp, Number, String, Uint8Array, Uint8ClampedArray,
+    setTimeout, clearTimeout, setInterval: () => 0, clearInterval: noop, URLSearchParams,
+    document: {
+      readyState: 'complete', createElement: () => el('created'), getElementById: el, head: el('head'), body: el('body'),
+      documentElement: el('html'), querySelector: () => null, querySelectorAll: () => [], addEventListener: noop, removeEventListener: noop,
+    },
+    history: { replaceState: noop, pushState: noop }, location: { hash: '', href: '', pathname: '/' }, navigator: { userAgent: 'node' },
+    MutationObserver: function () { this.observe = noop; this.disconnect = noop; },
+    // No stored channel keys: the live batch has nothing to decrypt.
+    ChannelDecrypt: { getStoredKeys: () => ({}), getLabels: () => ({}), getLabel: () => null },
+    getHashParams: () => new URLSearchParams(), localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+    RegionFilter: { init: noop, onChange: () => noop, offChange: noop, getRegionParam: () => '', getSelected: () => null },
+    api: (p) => Promise.resolve(p.indexOf('/observers') === 0 ? { observers: [] } : { channels: [], messages: [] }),
+    CLIENT_TTL: { observers: 120000, channels: 15000, channelMessages: 10000, nodeDetail: 10000 },
+    invalidateApiCache: noop, onWS: noop, offWS: noop, debounce: (fn) => fn,
+    debouncedOnWS: (fn) => { socket = fn; return fn; },
+    registerPage: (name, mod) => { if (name === 'channels') page = mod; },
+    truncate: (s, n) => (s.length > n ? s.slice(0, n) + '…' : s), formatHashHex: (h) => String(h), formatSecondsAgo: () => '1m', timeAgo: () => '1m ago',
+    channelDisplayName: (c) => c && c.name, escapeHtml, getSenderColor: () => '#123456', ROLE_EMOJI: {}, ROLE_LABELS: {},
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }), btoa: (s) => Buffer.from(String(s), 'binary').toString('base64'),
+  };
+  vm.createContext(ctx);
+  for (const f of ['public/channel-data.js', 'public/channel-picture.js', 'public/channels.js']) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, { filename: f });
+  const settle = () => new Promise((r) => setImmediate(r));
+  await page.init(el('app'));
+  await settle();
+  win._channelsSetStateForTest({ messages, selectedHash: '#test', channels: [{ hash: '#test', name: '#test', messageCount: messages.length }] });
+  win._channelsRenderMessagesForTest();
+  return {
+    win,
+    hear: async (msgs) => { socket(msgs); await settle(); await settle(); },
+    chunks: () => messageChunks(el('chMessages').innerHTML),
+  };
+}
+
+// The meta line of a rendered message, as text.
+function metaOf(chunk) {
+  const m = /<div class="ch-msg-meta[^"]*">([\s\S]*?)<\/div>/.exec(chunk);
+  return m ? m[1].replace(/<[^>]*>/g, '') : '';
+}
+
+// A reception of a #test text as the server broadcasts it (store.go).
+function wsPacket(hash, text, observer, at, firstSeen) {
+  return { type: 'packet', data: {
+    id: 1, hash, observer_id: observer, observer_name: observer, first_seen: firstSeen, raw_hex: '1500' + '11' + 'ab'.repeat(86),
+    packet: { observer_name: observer, observation_timestamp: at, raw_hex: '1500' + '11' + 'ab'.repeat(86) },
+    decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { type: 'CHAN', channel: '#test', text: 'Bo: ' + text, path_len: 0 }, path: { hops: [] } },
+  } };
+}
+
 // The rendered blocks of a list, one string per message (split at each message).
 function messageChunks(html) { return html.split('<div class="ch-msg ch-message">').slice(1); }
 
@@ -182,6 +253,37 @@ test('colours of a raster: the background counts only where it shows', () => {
   assert.strictEqual(CP.v4Colours(M, doc([holed], null)), 2, 'or the transparency');
   const small = { kind: 'raster', x: 4, y: 4, width: 2, height: 2, rgba: px(2, 2, () => red) };
   assert.strictEqual(CP.v4Colours(M, doc([small], null)), 2, 'a small raster leaves the transparency around it');
+});
+
+test('colours: a rectangle that reaches every edge with its stroke hides what is under it', () => {
+  const sb = pictureContext({ decoder: true });
+  const CP = sb.ChannelPicture, M = sb.MCOImgMeshMonitor;
+  // Cells 0..15: the outline runs through the edge cells' centres, and a
+  // stroke of width 1 reaches the picture's edge.
+  const full = (fill, stroke) => ({ kind: 'rect', first: pt(0, 0), second: pt(15, 15), third: pt(15, 0), style: style(fill, stroke) });
+  assert.strictEqual(CP.v4Colours(M, doc([full(1, 2)], 0)), 2, 'fill and stroke over the background: 2, not 3');
+  assert.strictEqual(CP.v4Colours(M, doc([full(1, 2)], null)), 2, 'and over transparency');
+  const line = { kind: 'line', start: pt(0, 0), end: pt(15, 15), style: style(null, 2) };
+  assert.strictEqual(CP.v4Colours(M, doc([line, full(1, 1)], 0)), 1, 'a line and the background under it are hidden');
+  assert.strictEqual(CP.v4Colours(M, doc([full(1, 1), line], 0)), 2, 'a line drawn after it shows');
+  const px = (w, h, f) => { const a = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < w * h; i++) a.set(f(i), i * 4); return a; };
+  const raster = (x, y, n, rgba) => ({ kind: 'raster', x, y, width: n, height: n, rgba: px(n, n, () => rgba) });
+  assert.strictEqual(CP.v4Colours(M, doc([raster(0, 0, 16, [255, 0, 0, 255]), full(1, 2)], 0)), 2, 'a raster under it is hidden');
+  assert.strictEqual(CP.v4Colours(M, doc([full(1, 2), raster(4, 4, 2, [255, 0, 0, 255])], 0)), 3, 'a raster on top of it shows');
+  // Not covering: a fill alone stops half a cell short of the edges, an
+  // outline alone leaves the inside, a rectangle a cell in leaves a border,
+  // and a rectangle drawn past the edges (coordinates may lie beyond them)
+  // covers without a stroke.
+  assert.strictEqual(CP.v4Colours(M, doc([full(1, null)], 0)), 2, 'fill alone: the background shows at the edges');
+  assert.strictEqual(CP.v4Colours(M, doc([full(null, 2)], 0)), 2, 'outline alone: the background shows inside');
+  assert.strictEqual(CP.v4Colours(M, doc([{ kind: 'rect', first: pt(1, 1), second: pt(14, 14), third: pt(14, 1), style: style(1, 2) }], 0)), 3, 'a cell in');
+  assert.strictEqual(CP.v4Colours(M, doc([{ kind: 'rect', first: pt(-1, -1), second: pt(16, 16), third: pt(16, -1), style: style(1, null) }], 0)), 1, 'past the edges');
+  // A closed path along the same corners covers like a rectangle; an open
+  // one leaves one side without a stroke, and a crossed one is no rectangle.
+  const pathOf = (closed, pts) => ({ kind: 'path', closed, points: pts, style: style(1, 2) });
+  assert.strictEqual(CP.v4Colours(M, doc([pathOf(true, [pt(0, 0), pt(15, 0), pt(15, 15), pt(0, 15)])], 0)), 2, 'closed path');
+  assert.strictEqual(CP.v4Colours(M, doc([pathOf(false, [pt(0, 0), pt(15, 0), pt(15, 15), pt(0, 15)])], 0)), 3, 'open path');
+  assert.strictEqual(CP.v4Colours(M, doc([pathOf(true, [pt(0, 0), pt(15, 15), pt(15, 0), pt(0, 15)])], 0)), 3, 'crossed path');
 });
 
 // ---- what it costs ------------------------------------------------------
@@ -325,6 +427,42 @@ test('a live picture compares the server\'s times only, never this page\'s clock
   ]));
   assert.ok(!a.includes('Sent more than once') && !b.includes('Sent more than once'), a + b);
   assert.ok(c.includes('Sent more than once'), c);
+});
+
+test('a loaded picture heard again live: the plain "N× heard", never a count that may be wrong', async () => {
+  // The list names one observer of a loaded message and counts the rest:
+  // whether a live reception comes from a new observer cannot be told.
+  const page = await livePage([
+    { sender: 'Bo', text: REAL.three, timestamp: '2026-12-31T12:00:00Z', first_seen: '2026-12-31T11:59:00Z', packetHash: 'h3', repeats: 3, observerCount: 3, observers: ['O1'], airBytes: 89 },
+    { sender: 'Bo', text: 'hello', timestamp: '2026-12-31T12:01:00Z', first_seen: '2026-12-31T12:01:00Z', packetHash: 'ht', repeats: 3, observerCount: 3, observers: ['O1'] },
+  ]);
+  assert.ok(page.chunks()[0].includes('3× heard by 3 observers'), 'loaded: the server\'s count');
+  await page.hear([wsPacket('h3', REAL.three, 'O9', '2026-12-31T12:05:00Z', '2026-12-31T11:59:00Z')]);
+  let [pic] = page.chunks();
+  assert.ok(/ · 4× heard · /.test(metaOf(pic)) && !/heard by|observer/.test(metaOf(pic)), 'a new name: ' + metaOf(pic));
+  await page.hear([wsPacket('h3', REAL.three, 'O1', '2026-12-31T12:06:00Z', '2026-12-31T11:59:00Z')]);
+  [pic] = page.chunks();
+  assert.ok(/ · 5× heard · /.test(metaOf(pic)) && !/heard by|observer/.test(metaOf(pic)), 'the one known name: ' + metaOf(pic));
+  // An ordinary message keeps its old meta line.
+  await page.hear([wsPacket('ht', 'hello', 'O9', '2026-12-31T12:07:00Z', '2026-12-31T12:01:00Z')]);
+  assert.ok(page.chunks()[1].includes('4× heard · 2 observers'), page.chunks()[1]);
+  // A message that came in live counts the observers this page saw.
+  await page.hear([wsPacket('hn', REAL.two, 'O1', '2026-12-31T12:08:00Z', '2026-12-31T12:08:00Z'), wsPacket('hn', REAL.two, 'O2', '2026-12-31T12:08:05Z', '2026-12-31T12:08:00Z')]);
+  assert.ok(page.chunks()[2].includes('2× heard by 2 observers'), page.chunks()[2]);
+});
+
+test('a loaded picture heard again over an hour after its first reception says "Sent more than once" at once', async () => {
+  const page = await livePage([
+    { sender: 'Bo', text: REAL.two, timestamp: '2026-12-31T10:04:00Z', first_seen: '2026-12-31T10:00:00Z', packetHash: 'h2', repeats: 2, observerCount: 2, observers: ['O1'], airBytes: 68 },
+  ]);
+  assert.ok(!page.chunks()[0].includes('Sent more than once'), 'four minutes apart');
+  await page.hear([wsPacket('h2', REAL.two, 'O3', '2026-12-31T11:00:00Z', '2026-12-31T10:00:00Z')]);
+  assert.ok(!page.chunks()[0].includes('Sent more than once'), 'exactly an hour later');
+  await page.hear([wsPacket('h2', REAL.two, 'O3', '2026-12-31T11:00:01Z', '2026-12-31T10:00:00Z')]);
+  const [pic] = page.chunks();
+  const first = new Date('2026-12-31T10:00:00Z');
+  assert.ok(pic.includes('Sent more than once, first ' + first.toLocaleDateString() + ' ' + first.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })), pic);
+  assert.ok(/ · 4× heard · /.test(metaOf(pic)), metaOf(pic));
 });
 
 test('channelPictures off: no picture lines, the text as before', () => {

@@ -2051,10 +2051,17 @@
             existing.repeats = (existing.repeats || 1) + 1;
             if (observer && existing.observers && existing.observers.indexOf(observer) === -1) {
               existing.observers.push(observer);
-              // #2057: a live message counts its own observers; a loaded
-              // one keeps the server's count (it names one observer only)
-              // until the next load.
+              // #2057: a live message counts its own observers.
               if (existing._liveObservers) existing.observerCount = existing.observers.length;
+            }
+            // #2057: a loaded message has the server's count of observers
+            // but not their names, so this reception may or may not come
+            // from a new one. Its count is no longer known: a picture's meta
+            // line says the plain "N× heard" until the next load brings the
+            // server's count back.
+            if (!existing._liveObservers) {
+              existing.observerCount = undefined;
+              existing._observersUnknown = true;
             }
             // #2057: heard again: a picture's "Sent more than once" reads it.
             if (picFacts && picFacts.lastHeard) existing.lastHeard = picFacts.lastHeard;
@@ -3157,8 +3164,10 @@
   // observers), kept on one line. Every other message, and a picture
   // without a count, keeps the old "236× heard · 2 observers": on a 360 px
   // phone the longer phrase adds a line to the meta line of some ordinary
-  // messages.
+  // messages. A loaded picture heard again live says the plain "N× heard":
+  // how many observers heard it is not known then (processWSBatch).
   function heardMeta(msg, picture) {
+    if (picture && msg._observersUnknown) return msg.repeats > 1 ? [`${Number(msg.repeats)}× heard`] : [];
     const n = msg.observerCount;
     if (picture && msg.repeats > 1 && typeof n === 'number' && isFinite(n) && n >= 1 && Math.floor(n) === n) {
       return [`<span class="ch-meta-heard">${Number(msg.repeats)}× heard by ${n} ${n === 1 ? 'observer' : 'observers'}</span>`];
