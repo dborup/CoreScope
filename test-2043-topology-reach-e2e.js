@@ -1,12 +1,14 @@
 /** #2043: Analytics › Topology, Per-Observer Reachability, against the local
- * server's own /api/analytics/topology. The default answer carries each
- * reach ring's first 8 nodes and its size as nodeCount; ?reach=all carries
- * every node. Checks, from the API: every ring has nodeCount, at most 8
- * nodes, and they are the first 8 of reach=all; the fixture has a ring that
- * is cut. In the browser, at 1280x800 and at 375x560 (touch, real taps):
- * the observer with a cut ring is chosen from the selector, every ring
- * shows its nodeCount, "+N more" counts from it, at most 8 nodes are drawn,
- * and the page does not scroll sideways. External requests are blocked.
+ * server's own /api/analytics/topology. The default (public) answer keeps
+ * every node of every reach ring and gives its size as nodeCount;
+ * ?reach=shown, which the page asks for, carries each ring's first 8 nodes
+ * (#2049 review F4). Checks, from the API: every ring has nodeCount in both
+ * forms, the default has every node, the short form the first 8; the
+ * fixture has a ring that is cut. In the browser, at 1280x800 and at
+ * 375x560 (touch, real taps): the page asks for reach=shown, the observer
+ * with a cut ring is chosen from the selector, every ring shows its
+ * nodeCount, "+N more" counts from it, at most 8 nodes are drawn, and the
+ * page does not scroll sideways. External requests are blocked.
  */
 'use strict';
 const assert = require('node:assert/strict');
@@ -29,19 +31,19 @@ async function getJSON(url) {
   let passed = 0;
   const step = async (name, fn) => { await fn(); passed++; console.log('  ✅ ' + name); };
 
-  const topo = await getJSON('/api/analytics/topology');
-  const full = await getJSON('/api/analytics/topology?reach=all');
+  const topo = await getJSON('/api/analytics/topology?reach=shown');
+  const full = await getJSON('/api/analytics/topology');
   let cutObs = null;
-  await step('API: every ring has nodeCount and at most its first 8 nodes', async () => {
+  await step('API: the default keeps every node; reach=shown has nodeCount and the first 8', async () => {
     assert.deepEqual(Object.keys(topo).sort(), Object.keys(full).sort(), 'same fields');
     for (const [id, obs] of Object.entries(full.perObserverReach)) {
       const d = topo.perObserverReach[id];
-      assert(d, 'observer ' + id + ' missing from the default answer');
+      assert(d, 'observer ' + id + ' missing from the reach=shown answer');
       obs.rings.forEach((ring, i) => {
         const dr = d.rings[i];
-        assert.equal(ring.nodeCount, ring.nodes.length, 'reach=all nodeCount');
-        assert.equal(dr.nodeCount, ring.nodes.length, 'default nodeCount is the ring size');
-        assert.deepEqual(dr.nodes, ring.nodes.slice(0, 8), 'default nodes are the first 8');
+        assert.equal(ring.nodeCount, ring.nodes.length, 'the default answer is whole');
+        assert.equal(dr.nodeCount, ring.nodes.length, 'reach=shown nodeCount is the ring size');
+        assert.deepEqual(dr.nodes, ring.nodes.slice(0, 8), 'reach=shown nodes are the first 8');
         if (ring.nodes.length > 8 && !cutObs && topo.observers.some(o => o.id === id)) cutObs = id;
       });
     }
@@ -59,6 +61,8 @@ async function getJSON(url) {
         const page = await ctx.newPage();
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
+        const topoUrls = [];
+        page.on('request', req => { if (new URL(req.url()).pathname === '/api/analytics/topology') topoUrls.push(req.url()); });
         await page.goto(BASE + '/#/analytics?tab=topology', { waitUntil: 'domcontentloaded' });
         await page.locator('#reachContent .reach-ring').first().waitFor({ timeout: 60000 });
         const btn = page.locator(`#obsSelector .tab-btn[data-obs="${cutObs}"]`);
@@ -88,6 +92,8 @@ async function getJSON(url) {
           await page.locator('#reachContent').scrollIntoViewIfNeeded();
           await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/2043-reach-${vp.width}x${vp.height}.png` });
         }
+        assert(topoUrls.length > 0 && topoUrls.every(u => new URL(u).searchParams.get('reach') === 'shown'),
+          'the page asks for reach=shown: ' + topoUrls.join(', '));
         assert.deepEqual(errors, [], 'page errors');
         await ctx.close();
       });

@@ -230,7 +230,7 @@ function pageEnv() {
       '/api/analytics/hash-sizes?region=SJC&area=north&window=7d',
       '/api/analytics/hash-collisions?region=SJC&area=north',
       '/api/analytics/rf?region=SJC&area=north&window=7d',
-      '/api/analytics/topology?region=SJC&area=north&window=7d',
+      '/api/analytics/topology?region=SJC&area=north&window=7d&reach=shown',
       '/api/analytics/channels?region=SJC&window=7d',
       '/api/analytics/relay-airtime-share?region=SJC&area=north&window=7d',
     ]) assert.ok(env.fetchLog.includes(want), 'missing ' + want + ' in ' + env.fetchLog.join(', '));
@@ -239,9 +239,11 @@ function pageEnv() {
   await test('the shared loads without filters have no query string', async () => {
     const env = pageEnv();
     await env.mount('#/analytics');
-    for (const ep of ['hash-sizes', 'hash-collisions', 'rf', 'topology', 'channels', 'relay-airtime-share']) {
+    for (const ep of ['hash-sizes', 'hash-collisions', 'rf', 'channels', 'relay-airtime-share']) {
       assert.ok(env.fetchLog.includes('/api/analytics/' + ep), 'missing plain /api/analytics/' + ep);
     }
+    // #2043: topology carries only the page's short form of the reach rings.
+    assert.ok(env.fetchLog.includes('/api/analytics/topology?reach=shown'), 'missing /api/analytics/topology?reach=shown');
   });
 
   await test('Hash Stats says which numbers the window does not change', async () => {

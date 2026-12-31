@@ -103,7 +103,7 @@ func TestBulkHealth2043_StaleServedAtOnceWithOneRefresh(t *testing.T) {
 		t.Fatalf("first answer %v", got)
 	}
 	clockMu.Lock()
-	clock = clock.Add(2 * time.Minute)
+	clock = clock.Add(90 * time.Second) // stale, under 2×TTL: served at once
 	clockMu.Unlock()
 	value.Store(2)
 
@@ -118,6 +118,12 @@ func TestBulkHealth2043_StaleServedAtOnceWithOneRefresh(t *testing.T) {
 		}()
 	}
 	wg.Wait() // every stale reader returned while the refresh is blocked
+	// The refresh runs in its own goroutine: wait for it to start before
+	// counting (the readers can return before it is scheduled).
+	for start := time.Now(); computes.Load() < 2 && time.Since(start) < 10*time.Second; {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // room for a wrong second refresh to show
 	if n := computes.Load(); n != 2 {
 		t.Errorf("%d computes, want 2 (one refresh for 8 stale readers)", n)
 	}
@@ -156,12 +162,12 @@ func TestBulkHealth2043_FailedComputeNotCached(t *testing.T) {
 		t.Fatalf("got %s, want 3", got)
 	}
 	ok = false
-	clock = clock.Add(2 * time.Minute)
+	clock = clock.Add(90 * time.Second)
 	c.get(key, time.Minute, compute) // stale: served, refresh fails in the background
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		c.mu.Lock()
-		busy := c.slots[key].refreshing
+		busy := c.slots[key].flight != nil
 		c.mu.Unlock()
 		if !busy {
 			break

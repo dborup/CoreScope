@@ -440,7 +440,7 @@ func TestPerf2043Endpoints(t *testing.T) {
 	}
 	sort.Strings(urls)
 	// The requests of issue #2043 as the pages make them.
-	urls = append([]string{"/api/nodes/bulk-health?limit=50"}, urls...)
+	urls = append([]string{"/api/nodes/bulk-health?limit=50", "/api/analytics/topology?reach=shown"}, urls...)
 
 	var md strings.Builder
 	fmt.Fprintf(&md, "Synthetic store: %d transmissions, %d observations (%.1f per transmission), %d nodes; built in %s, loaded in %s. Busiest node: %d transmissions in byNode.\n\n",

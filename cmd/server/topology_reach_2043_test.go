@@ -14,10 +14,11 @@ import (
 	"github.com/gorilla/mux"
 )
 
-// #2043: the default /api/analytics/topology answer carries each
-// per-observer reach ring only as far as the Analytics page draws it (the
-// first topologyReachRingNodes nodes) plus the ring's size, nodeCount; the
-// other fields are unchanged. ?reach=all returns every node.
+// #2043: every per-observer reach ring of /api/analytics/topology carries
+// nodeCount, its size. The default (public) answer keeps every node of a
+// ring; ?reach=shown, the page's form, carries a ring only as far as the
+// Analytics page draws it (the first topologyReachRingNodes nodes), and the
+// other fields are unchanged (#2049 review F4).
 
 type reach2043Ring struct {
 	Hops      int               `json:"hops"`
@@ -93,10 +94,10 @@ func reach2043Get(t *testing.T, router *mux.Router, url string) (map[string]json
 	return top, reach
 }
 
-func TestTopologyReach2043_DefaultCarriesShownNodesAndCount(t *testing.T) {
+func TestTopologyReach2043_ShownCarriesDrawnNodesAndCount(t *testing.T) {
 	_, router := reach2043Router(t, nil)
-	top, reach := reach2043Get(t, router, "/api/analytics/topology")
-	fullTop, full := reach2043Get(t, router, "/api/analytics/topology?reach=all")
+	top, reach := reach2043Get(t, router, "/api/analytics/topology?reach=shown")
+	fullTop, full := reach2043Get(t, router, "/api/analytics/topology")
 
 	keys := func(m map[string]json.RawMessage) []string {
 		var out []string
@@ -107,21 +108,21 @@ func TestTopologyReach2043_DefaultCarriesShownNodesAndCount(t *testing.T) {
 		return out
 	}
 	if !reflect.DeepEqual(keys(top), keys(fullTop)) {
-		t.Errorf("default fields %v, reach=all fields %v: the default must keep every field", keys(top), keys(fullTop))
+		t.Errorf("reach=shown fields %v, default fields %v: the short form must keep every field", keys(top), keys(fullTop))
 	}
 	for k := range fullTop {
 		if k != "perObserverReach" && string(top[k]) != string(fullTop[k]) {
-			t.Errorf("field %s differs between the default and reach=all", k)
+			t.Errorf("field %s differs between reach=shown and the default", k)
 		}
 	}
 	if len(reach) == 0 || len(reach) != len(full) {
-		t.Fatalf("observers: default %d, reach=all %d", len(reach), len(full))
+		t.Fatalf("observers: reach=shown %d, default %d", len(reach), len(full))
 	}
 	cut, kept, all := 0, 0, 0
 	for id, obs := range full {
 		d, ok := reach[id]
 		if !ok || d.ObserverName != obs.ObserverName || len(d.Rings) != len(obs.Rings) {
-			t.Fatalf("observer %s: default %+v does not match reach=all", id, d)
+			t.Fatalf("observer %s: reach=shown %+v does not match the default", id, d)
 		}
 		for i, ring := range obs.Rings {
 			dr := d.Rings[i]
@@ -129,10 +130,10 @@ func TestTopologyReach2043_DefaultCarriesShownNodesAndCount(t *testing.T) {
 				t.Fatalf("observer %s ring %d has no nodeCount", id, ring.Hops)
 			}
 			if *ring.NodeCount != len(ring.Nodes) {
-				t.Errorf("reach=all: nodeCount %d, %d nodes", *ring.NodeCount, len(ring.Nodes))
+				t.Errorf("default: nodeCount %d, %d nodes", *ring.NodeCount, len(ring.Nodes))
 			}
 			if *dr.NodeCount != len(ring.Nodes) || dr.Hops != ring.Hops {
-				t.Errorf("default ring %d: nodeCount %d, want %d", dr.Hops, *dr.NodeCount, len(ring.Nodes))
+				t.Errorf("reach=shown ring %d: nodeCount %d, want %d", dr.Hops, *dr.NodeCount, len(ring.Nodes))
 			}
 			want := ring.Nodes
 			if len(want) > topologyReachRingNodes {
@@ -140,7 +141,7 @@ func TestTopologyReach2043_DefaultCarriesShownNodesAndCount(t *testing.T) {
 				cut++
 			}
 			if !reflect.DeepEqual(dr.Nodes, want) {
-				t.Errorf("observer %s ring %d: the default nodes are not the first %d of reach=all", id, ring.Hops, topologyReachRingNodes)
+				t.Errorf("observer %s ring %d: the reach=shown nodes are not the first %d of the default", id, ring.Hops, topologyReachRingNodes)
 			}
 			kept += len(dr.Nodes)
 			all += len(ring.Nodes)
@@ -149,14 +150,52 @@ func TestTopologyReach2043_DefaultCarriesShownNodesAndCount(t *testing.T) {
 	if cut == 0 {
 		t.Fatalf("fixture: no ring has more than %d nodes, nothing is tested", topologyReachRingNodes)
 	}
-	t.Logf("%d rings cut; default carries %d of %d ring nodes", cut, kept, all)
+	t.Logf("%d rings cut; reach=shown carries %d of %d ring nodes", cut, kept, all)
 }
 
-// The store's shared result is never cut: a default request leaves the
-// cached rings whole for the next reach=all reader.
+// The default answer is the public one and stays whole: every ring holds
+// every node the store's result holds, and nodeCount is that many.
+func TestTopologyReach2043_DefaultKeepsEveryNode(t *testing.T) {
+	s, router := reach2043Router(t, nil)
+	_, reach := reach2043Get(t, router, "/api/analytics/topology")
+	b, err := json.Marshal(s.GetAnalyticsTopology("", "")["perObserverReach"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var store map[string]reach2043Observer
+	if err := json.Unmarshal(b, &store); err != nil {
+		t.Fatal(err)
+	}
+	if len(reach) == 0 || len(reach) != len(store) {
+		t.Fatalf("observers: answer %d, store %d", len(reach), len(store))
+	}
+	longest := 0
+	for id, obs := range store {
+		got := reach[id]
+		if got.ObserverName != obs.ObserverName || len(got.Rings) != len(obs.Rings) {
+			t.Fatalf("observer %s: answer %+v, store %+v", id, got, obs)
+		}
+		for i, ring := range obs.Rings {
+			gr := got.Rings[i]
+			if gr.Hops != ring.Hops || !reflect.DeepEqual(gr.Nodes, ring.Nodes) {
+				t.Errorf("observer %s ring %d: the default answer has %d nodes, the store %d", id, ring.Hops, len(gr.Nodes), len(ring.Nodes))
+			}
+			if gr.NodeCount == nil || *gr.NodeCount != len(ring.Nodes) {
+				t.Errorf("observer %s ring %d: nodeCount %v, want %d", id, ring.Hops, gr.NodeCount, len(ring.Nodes))
+			}
+			longest = max(longest, len(ring.Nodes))
+		}
+	}
+	if longest <= topologyReachRingNodes {
+		t.Fatalf("fixture: the longest ring has %d nodes, nothing is tested", longest)
+	}
+}
+
+// The store's shared result is never cut: a reach=shown request leaves the
+// cached rings whole for the next default reader.
 func TestTopologyReach2043_SharedResultUntouched(t *testing.T) {
 	s, router := reach2043Router(t, nil)
-	reach2043Get(t, router, "/api/analytics/topology")
+	reach2043Get(t, router, "/api/analytics/topology?reach=shown")
 	data := s.GetAnalyticsTopology("", "")
 	b, err := json.Marshal(data["perObserverReach"])
 	if err != nil {
@@ -182,22 +221,22 @@ func TestTopologyReach2043_SharedResultUntouched(t *testing.T) {
 	}
 }
 
-// Hidden nodes leave the rings before the cut: the default shows the first
+// Hidden nodes leave the rings before the cut: reach=shown shows the first
 // visible nodes, and nodeCount counts visible nodes only.
 func TestTopologyReach2043_HiddenBeforeCut(t *testing.T) {
 	cfg := &Config{Port: 3000, HiddenNamePrefixes: []string{"Node 1"}}
 	_, router := reach2043Router(t, cfg)
-	_, reach := reach2043Get(t, router, "/api/analytics/topology")
-	_, full := reach2043Get(t, router, "/api/analytics/topology?reach=all")
+	_, reach := reach2043Get(t, router, "/api/analytics/topology?reach=shown")
+	_, full := reach2043Get(t, router, "/api/analytics/topology")
 	for id, obs := range full {
 		for i, ring := range obs.Rings {
 			for _, n := range ring.Nodes {
 				if strings.Contains(string(n), `"name":"Node 1`) {
-					t.Fatalf("reach=all shows a hidden node: %s", n)
+					t.Fatalf("the default answer shows a hidden node: %s", n)
 				}
 			}
 			if dr := reach[id].Rings[i]; *dr.NodeCount != len(ring.Nodes) {
-				t.Errorf("default nodeCount %d, visible nodes %d", *dr.NodeCount, len(ring.Nodes))
+				t.Errorf("reach=shown nodeCount %d, visible nodes %d", *dr.NodeCount, len(ring.Nodes))
 			}
 		}
 	}

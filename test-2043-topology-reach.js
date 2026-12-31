@@ -1,9 +1,9 @@
 /**
- * #2043: the default /api/analytics/topology answer cuts each per-observer
- * reach ring to the 8 nodes the page draws and gives the ring's size as
- * nodeCount. renderPerObserverReach must take the size from nodeCount, and
- * still from nodes.length for an answer without it (?reach=all before the
- * change, a cached old answer).
+ * #2043: /api/analytics/topology?reach=shown, which the page asks for, cuts
+ * each per-observer reach ring to the 8 nodes the page draws and gives the
+ * ring's size as nodeCount (the default answer stays whole, with nodeCount
+ * too). renderPerObserverReach must take the size from nodeCount, and still
+ * from nodes.length for an answer without it (a cached old answer).
  *
  * Drives the real renderPerObserverReach from public/analytics.js.
  */
@@ -107,7 +107,7 @@ if (typeof render === 'function') {
     assert.ok(!html.includes('more'), html);
   });
 
-  test('a full ring (reach=all) whose nodeCount equals its nodes', () => {
+  test('a full ring (the default answer) whose nodeCount equals its nodes', () => {
     const html = render({ obs1: { observer_name: 'One', rings: [{ hops: 3, nodes: nodes(20), nodeCount: 20 }] } }, 'obs1');
     assert.ok(html.includes('20 nodes') && html.includes('+12 more'), html);
   });
