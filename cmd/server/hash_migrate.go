@@ -408,18 +408,20 @@ func (s *PacketStore) finishHashMerge(m *hashMerge, metadata pathNodeSnapshot) i
 			}
 		}
 	}
+	loserIDs := make(map[int]struct{}, len(m.losers))
 	for _, l := range m.losers {
 		delete(s.byTxID, l.ID)
 		// Observations moved or were credited above: this is the tx alone.
 		s.trackedBytes -= s.txChargedBytes(l)
 		s.untrackAdvertPubkey(l)
-		s.removeFromResolvedPubkeyIndex(l.ID)
+		loserIDs[l.ID] = struct{}{}
 		delete(s.pathHopResolved, l)
 		delete(s.fallbackByNode, l)
 		if l.PayloadType != nil {
 			affectedPayloadTypes[*l.PayloadType] = struct{}{}
 		}
 	}
+	s.removeTxsFromResolvedPubkeyIndex(loserIDs)
 	// The resolved relay keys of a duplicate in byPathHop are found through the
 	// hops of its observed paths, so it must still hold its observations here:
 	// they were moved, not detached. A duplicate that was itself a survivor
