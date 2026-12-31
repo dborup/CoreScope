@@ -756,3 +756,54 @@ const (
 	digestSectionsPerfRatio  = 1.0
 	digestSectionsPerfRounds = 4
 )
+
+// memberKey, the rule the membership sets and the inactive rows' placement
+// share: no key outside the layer, and no postnummer outside every kommune
+// (the land-clipped asset never has one, so this pins the rule itself).
+func TestDagiMemberKeyRule(t *testing.T) {
+	idx := dagiTestIndex(t)
+	at := idx.locate(56.1567, 10.2108) // Aarhus C
+	for l := DagiLayer(0); l < dagiLayerCount; l++ {
+		if key, ok := idx.memberKey(at, l); !ok || key != idx.layers[l].features[at[l]].key {
+			t.Errorf("%s: %q %v", l, key, ok)
+		}
+	}
+	noKommune := at
+	noKommune[DagiKommune] = -1
+	if key, ok := idx.memberKey(noKommune, DagiPostnummer); ok {
+		t.Errorf("postnummer without a kommune: %q", key)
+	}
+	if _, ok := idx.memberKey(noKommune, DagiLandsdel); !ok {
+		t.Error("landsdel needs no kommune")
+	}
+	if _, ok := idx.memberKey([dagiLayerCount]int32{-1, -1, -1, -1}, DagiLandsdel); ok {
+		t.Error("no feature, a key")
+	}
+}
+
+// Each role group has its own inactive read and cap: newer moved-away
+// phones do not crowd an older quiet repeater out, and the phones are still
+// counted (as far as their own cap reaches).
+func TestNetworkDigestInactiveCapPerRoleGroup(t *testing.T) {
+	old := digestInactiveReadCap
+	digestInactiveReadCap = 2
+	t.Cleanup(func() { digestInactiveReadCap = old })
+	w := newWorld1002(t, cfg1002(), func(t *testing.T, db *DB, now time.Time) {
+		ensureDigestTables(t, db)
+		for _, c := range []string{"role TEXT", "lat REAL", "lon REAL"} {
+			mustExec(t, db, `ALTER TABLE inactive_nodes ADD COLUMN `+c)
+		}
+		for i := 0; i < 3; i++ {
+			mustExec(t, db, `INSERT INTO inactive_nodes (public_key, name, role, lat, lon, last_seen) VALUES (?, ?, 'companion', 56.16, 10.20, ?)`,
+				pk1002(120+i), fmt.Sprintf("Old phone %d", i), now.Add(-2*24*time.Hour-time.Duration(i)*time.Minute).Format(time.RFC3339))
+		}
+		mustExec(t, db, `INSERT INTO inactive_nodes (public_key, name, role, lat, lon, last_seen) VALUES (?, 'Old rep', 'repeater', 56.16, 10.20, ?)`,
+			pk1002(130), now.Add(-8*24*time.Hour).Format(time.RFC3339))
+	})
+	for _, q := range []string{"", "?landsdel=" + dagiLandsdelOestjylland} {
+		g := w.digest(q).GoneQuiet
+		if got := quietNames(g); !reflect.DeepEqual(got, []string{"Old rep"}) || g.Repeaters != 1 || g.Companions != 2 || !g.InactiveCapped {
+			t.Errorf("%q: %v, %+v", q, got, g)
+		}
+	}
+}
