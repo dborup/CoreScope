@@ -647,9 +647,9 @@
     // with RF Health and Scopes, so a tab switch keeps the shown tab's own.
     // #1038 M3 — areas: the per-area table's level or area.
     'growth': ['role', 'range', 'scope', 'foreign', 'areas'],
-    // #1548 — the Requests tab's table and its order
-    // (public/analytics-requests.js URL_PARAMS).
-    'requests': ['rtable', 'rsort'],
+    // #1548 — the Requests tab's table and its order; #2063 — the receiver
+    // prefix a node page links to (public/analytics-requests.js URL_PARAMS).
+    'requests': ['rtable', 'rsort', 'rprefix'],
     // #1645 M2 — the Automatic senders tab's selected run and filter;
     // #1804 M2 — its list (view) and the sender row it opens (bot)
     // (public/analytics-automatic-senders.js URL_PARAMS).

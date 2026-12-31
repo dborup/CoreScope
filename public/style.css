@@ -4120,17 +4120,13 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .node-load-error-detail { color: var(--text-muted); margin-bottom: 16px; overflow-wrap: anywhere; }
 .node-load-error-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .node-full-card h4 { margin: 0 0 10px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .5px; }
-/* #1335: neutral request statistics; no severity styling. */
+/* #1335, #2063: why the requests to a node cannot be counted, and a link to
+ * Analytics › Requests; no severity styling. */
 .node-requests { overflow-wrap: anywhere; font-size: 13px; }
 .node-requests-header { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; justify-content: space-between; }
-.node-requests-header a { color: var(--link-color); }
+.node-requests a { color: var(--link-color); }
 .node-requests p { margin: 8px 0; }
-.node-requests-headline strong { font-size: 16px; }
-.node-requests-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; }
-.node-requests h5 { font-size: inherit; margin: 14px 0 4px; }
-.node-requests-list, .node-requests-shared { list-style: none; padding: 0; margin: 0; }
-.node-requests-list > li { padding: 8px 0; border-top: 1px solid var(--border); }
-.node-requests-list a, .node-requests-shared a { color: var(--link-color); }
+.node-requests-shared { list-style: none; padding: 0; margin: 0; }
 .node-requests-help { margin-top: 8px; border-top: 1px solid var(--border); }
 .node-requests-help summary { padding: 8px 0; cursor: pointer; }
 .slide-over-content .node-requests { margin: 14px 0 0; }
@@ -10343,8 +10339,22 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .req-an-list { list-style: none; margin: 0; padding: 0; }
 .req-an-list li + li { margin-top: 4px; }
 .req-an-pair { display: block; color: var(--text-muted); font-size: 12px; }
+/* #2063: the row a node page links to. */
+.req-an-table tr.req-an-hit td { background: var(--selected-bg); }
+.req-an-table tr.req-an-hit td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+/* #2064: the guess is italic with a dashed edge, so it does not read as a
+ * second list of nodes next to "Nodes with this prefix". On a phone the
+ * column is hidden (.req-an-wide) and the guess is a line of its own under
+ * its row (guessRow), across the whole table, so names do not break. */
+.req-an-table td[data-col="probable"], .req-an-guess-row td { font-style: italic; }
+.req-an-table td[data-col="probable"] { border-left: 2px dashed var(--border); }
+.req-an-table tr.req-an-guess-row { display: none; }
+.req-an-guess-row td { padding-top: 0; border-left: 3px dashed var(--border); overflow-wrap: break-word; }
+.req-an-table tr.req-an-hit + tr.req-an-guess-row td { background: var(--selected-bg); }
 @media (max-width: 640px) {
   .req-an-table .req-an-wide { display: none; }
+  .req-an-table tr.req-an-guess-row { display: table-row; }
+  .req-an-table tr.req-an-has-guess > td { border-bottom: 0; }
   .req-an-table th, .req-an-table td { padding: 6px 4px; }
   .req-an-table th[data-col="prefix"] { width: 76px; }
   .req-an-table th.req-an-num { width: 80px; }

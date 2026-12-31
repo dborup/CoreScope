@@ -3788,7 +3788,9 @@ apply.
         "nodes": [{ "pubkey": "<full key>", "name": "Hill", "role": "repeater" },
                   { "pubkey": "<full key>", "name": "🚫 Valley", "role": "repeater",
                     "nameHidden": true }],
-        "nodeCount": 2, "ambiguous": true }
+        "nodeCount": 2, "ambiguous": true,
+        "probableReceiver": { "requests": 600,
+          "nodes": [{ "pubkey": "<full key>", "name": "Hill", "role": "repeater" }] } }
     ]
   }
 }
@@ -3861,6 +3863,25 @@ apply.
 
   Visibility is checked on every request, so a change takes effect on the
   next one; the counters are cached for 30 s with the node page's.
+- **`probableReceiver`** (#2064, receiver rows only) is a guess from the
+  routes, apart from the counts. The last hop of a direct REQ names the
+  repeater next to its receiver (2- and 3-byte hops that name exactly one
+  repeater or room server, as kept for the node page's `receiver`). When
+  one, two or three keys with the receiver's byte are resolved neighbours
+  of that repeater, its requests point to them. `nodes` is the set (one to
+  three entries shaped like those in the row's `nodes`, by name, not limited
+  to the five listed there) that the most requests point to,
+  and `requests` how many of the row's requests that is: never the node's
+  own count, as every other request says nothing about its receiver. It is
+  left out below 20 requests or below 10% of the row's `requests`, and
+  when no hop points anywhere. A hop that names a blacklisted node says
+  nothing; so does a set with a
+  key that is not a listed, visible node (blacklisted, hidden here,
+  inactive, observer-only or without a node row): its requests point
+  nowhere, and the answer does not say why. `incomplete: true` means some
+  last hops did not fit the hourly cap, so `requests` may be too low.
+  Never in `/api/nodes/:pubkey/requests`. Ties: most requests, then the
+  lowest keys.
 - **`incomplete`** is true when a counter cap or a dropped transmission
   left a pair or login uncounted somewhere in the window: sender totals may
   then be too low, and names are withheld where it happened.
