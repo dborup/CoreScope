@@ -135,6 +135,9 @@
     // the same frame (theme-refresh comes 300 ms later).
     _brandHandler = function() { syncHeroBrand(container.querySelector('.home-hero')); };
     window.addEventListener('theme-changed', _brandHandler);
+    // #2044: the pipeline sends no theme-changed (so no theme-refresh) for a
+    // server answer that changes only the Home text; it sends this.
+    window.addEventListener('home-config-changed', _themeRefreshHandler);
   }
 
   // #1491: the chooser's first draw waits for /api/config/client, for at
@@ -531,7 +534,7 @@
     if (miniMap) { miniMap.remove(); miniMap = null; }
     const observersDialog = document.getElementById('homeObserversDialog');
     if (observersDialog?.open) observersDialog.close();
-    if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; }
+    if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); window.removeEventListener('home-config-changed', _themeRefreshHandler); _themeRefreshHandler = null; }
     if (_brandHandler) { window.removeEventListener('theme-changed', _brandHandler); _brandHandler = null; }
     if (_myNodesUnsub) { _myNodesUnsub(); _myNodesUnsub = null; }
     // #1303: drop the overview bound to this page's grid and any render

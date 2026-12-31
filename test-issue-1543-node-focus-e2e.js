@@ -32,6 +32,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { waitThemeSettled } = require('./tests/e2e-theme-settled');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const COLD_MS = 30000;
@@ -154,7 +155,7 @@ async function showAllAndCheck(page, { root, button, content }) {
 async function waitColdLoad(page) {
   // Every cold load sends one theme-refresh (#1390): let it pass first, so
   // the step's own event is the only redraw in flight.
-  await page.waitForFunction(() => window.__themeRefreshes >= 1, null, { timeout: 5000 }).catch(() => {});
+  await waitThemeSettled(page);
   await page.waitForTimeout(400);
 }
 

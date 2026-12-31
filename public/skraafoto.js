@@ -1092,12 +1092,16 @@
       var timer = null;
       function done() {
         global.removeEventListener('theme-changed', onTheme);
+        global.removeEventListener('customizer-init-done', onTheme);
         if (timer !== null) global.clearTimeout(timer);
         resolve();
       }
       // initDone is set right after the pipeline's theme-changed.
       function onTheme() { global.setTimeout(function () { if (c.initDone) done(); }, 0); }
       global.addEventListener('theme-changed', onTheme);
+      // The pipeline sends no theme-changed when the server's settings change
+      // nothing drawn (#2044); init() always sends this one.
+      global.addEventListener('customizer-init-done', onTheme);
       timer = global.setTimeout(done, CUSTOMIZER_WAIT_MS);
     });
   }

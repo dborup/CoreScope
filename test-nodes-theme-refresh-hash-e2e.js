@@ -21,6 +21,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { waitThemeSettled } = require('./tests/e2e-theme-settled');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -62,7 +63,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       null, { timeout: COLD_MS });
     // The page load's own theme-refresh first, so the cases below are the
     // only ones in flight.
-    await page.waitForFunction(() => window.__themeRefreshes >= 1, null, { timeout: 5000 }).catch(() => {});
+    await waitThemeSettled(page);
     await page.waitForTimeout(400);
     const [a, b] = await page.evaluate(() => Array.from(document.querySelectorAll('#nodesBody tr[data-key]'))
       .slice(0, 2).map((r) => r.getAttribute('data-key')));

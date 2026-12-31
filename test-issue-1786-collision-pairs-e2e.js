@@ -42,6 +42,7 @@
 'use strict';
 const { chromium } = require('playwright');
 const { openFromNav } = require('./tests/e2e-nav');
+const { waitThemeSettled } = require('./tests/e2e-theme-settled');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 
@@ -119,8 +120,8 @@ async function openHashIssues(page, vp) {
   const tab = page.locator('.tab-btn[data-tab="collisions"]');
   await tab.scrollIntoViewIfNeeded();
   await tap(vp, tab);
-  // The first theme-refresh redraws the list: read it after that.
-  await page.waitForFunction(() => window.__themeRefreshes > 0);
+  // The last theme-refresh of the cold start redraws the list: read it after that (#2044).
+  await waitThemeSettled(page);
   await page.waitForFunction(() => document.querySelector('#collisionList tbody tr .collision-pairs'));
   const one = page.locator('.hash-byte-btn[data-bytes="1"]');
   if ((await one.getAttribute('class')).indexOf('active') < 0) {

@@ -22,10 +22,12 @@
  *     keeps the list open and the keyboard focus on the button.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1587-collision-phone-e2e.js
+ *        (E2E_THEME_DELAY_MS=1500 holds /api/config/theme: a slow server, #2044)
  */
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
+const { waitThemeSettled } = require('./tests/e2e-theme-settled');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 
@@ -84,6 +86,9 @@ async function newPage(browser, vp, theme, opts) {
   const ctx = await browser.newContext(opts || vp.opts);
   const origin = new URL(BASE).origin;
   await ctx.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  // E2E_THEME_DELAY_MS: a slow server (#2044), the theme settings answer late.
+  const lateMs = Number(process.env.E2E_THEME_DELAY_MS) || 0;
+  if (lateMs) await ctx.route('**/api/config/theme*', async route => { await new Promise(r => setTimeout(r, lateMs)); await route.continue(); });
   const data = fixture();
   await ctx.route('**/api/analytics/hash-collisions*', route => route.fulfill({ json: data }));
   await ctx.addInitScript(t => {
@@ -100,8 +105,9 @@ async function newPage(browser, vp, theme, opts) {
 
 async function openCollisions(page, bytes) {
   await page.goto(BASE + '/#/analytics?tab=collisions&bytes=' + bytes, { waitUntil: 'domcontentloaded' });
-  // The boot theme refresh rebuilds the tab once; wait for it before tapping.
-  await page.waitForFunction(() => window.__themeRefreshes > 0);
+  // The theme refreshes rebuild the tab: the boot theme's, and on a slow
+  // server the one the server's settings bring (#2044). Wait for the last.
+  await waitThemeSettled(page);
   await page.waitForFunction(b => document.querySelector('.hash-byte-btn.active')?.dataset.bytes === String(b)
     && document.querySelector('#collisionList tbody tr'), bytes);
 }

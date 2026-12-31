@@ -1311,6 +1311,7 @@
   // server's map.dhm config itself stays server-only (#681 M6): this is a
   // viewer section, never `dhm`. Without the registry no value is accepted.
   var _lastDHM = null;
+  var _lastHome = null;
 
   function _dhmOverlays() {
     var D = window.MC_DHMOverlays;
@@ -1799,6 +1800,96 @@
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   }
 
+  /* #2044 — did the pipeline's run change anything a listener draws?
+   *
+   * Listeners of theme-changed (and of the theme-refresh it brings) read:
+   *   - resolved CSS variables (colours, heat, scope, telemetry, marker
+   *     stroke, node and type colours): compared by their resolved value, so
+   *     a server that sets a colour the stylesheet already has is no change;
+   *   - the dark flag and the colour-blind preset (Home's logo, theme-watch);
+   *   - window.ROLE_COLORS / TYPE_COLORS (charts, badges);
+   *   - the branding the pipeline applies to the page (site name, logo,
+   *     favicon, home link) and the timestamp settings as the page reads them;
+   *   - every other section of the effective config (kiosk, skraafoto,
+   *     moments, terrain, myMesh, ...): read as data by the page that owns it.
+   * Not compared: `home`, which only Home reads (home-config-changed).
+   * The first run always counts. */
+  var _drawnSig = null, _drawnVars = null;
+  var DRAWN_NOT_COMPARED = ['theme', 'themeDark', 'home', 'branding', 'timestamps', 'nodeColors', 'typeColors', 'markerStroke'];
+  function _normVar(v) { return String(v || '').trim().toLowerCase(); }
+  function _inlineVarNames(el) {
+    var names = [], st = el && el.style;
+    if (!st) return names;
+    for (var i = 0; i < st.length; i++) if (st[i].indexOf('--') === 0) names.push(st[i]);
+    return names;
+  }
+  /** Resolved value of each inline custom property of <html> and <body>,
+   *  keyed "html:--x" / "body:--x". A property that is new since the last run
+   *  has no earlier value on record: its stylesheet value is read with the
+   *  inline one taken off for a moment (one style pass for all of them). */
+  function _resolvedVars() {
+    var els = { html: document.documentElement, body: document.body };
+    var cs = { html: getComputedStyle(els.html), body: els.body ? getComputedStyle(els.body) : null };
+    var names = { html: _inlineVarNames(els.html), body: _inlineVarNames(els.body) };
+    var held = [];
+    if (_drawnVars) {
+      Object.keys(els).forEach(function (w) {
+        names[w].forEach(function (n) {
+          var k = w + ':' + n;
+          if (!(k in _drawnVars)) held.push({ w: w, n: n, k: k, v: els[w].style.getPropertyValue(n), p: els[w].style.getPropertyPriority(n) });
+        });
+      });
+      held.forEach(function (h) { els[h.w].style.removeProperty(h.n); });
+      held.forEach(function (h) { _drawnVars[h.k] = _normVar(cs[h.w].getPropertyValue(h.n)); });
+      held.forEach(function (h) { els[h.w].style.setProperty(h.n, h.v, h.p); });
+    }
+    var now = {};
+    Object.keys(els).forEach(function (w) {
+      names[w].forEach(function (n) { now[w + ':' + n] = _normVar(cs[w].getPropertyValue(n)); });
+    });
+    if (_drawnVars) {
+      // A property taken off since the last run falls back to the stylesheet's.
+      Object.keys(_drawnVars).forEach(function (k) {
+        if (k in now) return;
+        var w = k.slice(0, k.indexOf(':')), n = k.slice(k.indexOf(':') + 1);
+        if (cs[w]) now[k] = _normVar(cs[w].getPropertyValue(n));
+      });
+    }
+    return now;
+  }
+  function _drawnSignature(effectiveConfig) {
+    var rest = {};
+    Object.keys(effectiveConfig || {}).forEach(function (k) {
+      if (DRAWN_NOT_COMPARED.indexOf(k) >= 0) return;
+      var v = effectiveConfig[k];
+      if (v == null || (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0)) return;
+      rest[k] = v;
+    });
+    var br = Object.assign({}, effectiveConfig && effectiveConfig.branding);
+    br.siteName = br.siteName || 'CoreScope';
+    delete br.tagline; // no page draws it
+    function call(f) { try { return typeof window[f] === 'function' ? window[f]() : null; } catch (_e) { return null; } }
+    return JSON.stringify([
+      document.documentElement.getAttribute('data-theme'),
+      document.body && document.body.getAttribute('data-cb-preset'),
+      window.TYPE_COLORS || null, window.ROLE_COLORS || null,
+      br,
+      [call('getTimestampMode'), call('getTimestampTimezone'), call('getTimestampFormatPreset'), call('getTimestampCustomFormat')],
+      rest
+    ]);
+  }
+  function _drawnChanged(effectiveConfig) {
+    var vars = _resolvedVars();
+    var sig = _drawnSignature(effectiveConfig);
+    var changed = _drawnSig === null || sig !== _drawnSig;
+    if (!changed && _drawnVars) {
+      for (var k in vars) if (_drawnVars[k] !== vars[k]) { changed = true; break; }
+    }
+    _drawnSig = sig;
+    _drawnVars = vars;
+    return changed;
+  }
+
   function applyCSS(effectiveConfig, userOverrides) {
     var dark = isDarkMode();
     var themeSection = dark
@@ -2043,8 +2134,24 @@
     }
     _lastDHM = dhmNow;
 
-    // Dispatch theme-changed event (bare, no payload — matches existing behavior)
-    window.dispatchEvent(new CustomEvent('theme-changed'));
+    /* #2044 — the Home text (hero, checklist, footer links) is read by Home
+     * alone, which patches it in place: it has its own event, so a change
+     * there costs no other page a redraw. */
+    var homeNow = JSON.stringify(effectiveConfig.home || null);
+    if (_lastHome !== null && _lastHome !== homeNow) {
+      try {
+        window.dispatchEvent(new CustomEvent('home-config-changed'));
+      } catch (_e) { /* no CustomEvent: the next Home reads it anyway */ }
+    }
+    _lastHome = homeNow;
+
+    // Dispatch theme-changed (bare, no payload) only when something drawn
+    // moved: every page redraws on it (theme-refresh, 300 ms later), and a
+    // server whose settings change nothing on screen (#2044) must not cost
+    // the reader a second redraw, a lost tap and closed parts.
+    var drawn = true;
+    try { drawn = _drawnChanged(effectiveConfig); } catch (_e) { /* cannot tell: tell the pages */ }
+    if (drawn) window.dispatchEvent(new CustomEvent('theme-changed'));
   }
 
   /** Run the full pipeline: read → merge → atomic assign → applyCSS */
@@ -6436,6 +6543,9 @@
       _cleanPhantomOverrides();
       _runPipeline();
       _initDone = true;
+      // The pipeline's theme-changed is not sent when the server's settings
+      // change nothing drawn (#2044): this one always comes.
+      try { window.dispatchEvent(new CustomEvent('customizer-init-done')); } catch (_e) { /* no CustomEvent */ }
       // The panel may have opened before both configs arrived.
       var hint = _panelEl && _panelEl.querySelector('[data-cv2-exit-hint-section]');
       if (hint) {

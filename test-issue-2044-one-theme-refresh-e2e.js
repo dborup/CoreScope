@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+/**
+ * E2E (#2044): a slow server does not redraw a page a second time for the
+ * same theme, and a real change still redraws.
+ *
+ * /api/config/theme is held 1.5 s. The page is ready (and the boot theme's
+ * own refresh has passed) before the answer comes. Then, on Analytics,
+ * Nodes, Packets and Home at 375x560 (touch, real taps) and 1280x800:
+ *
+ *  1. The server's answer changes nothing drawn (an empty one; one that
+ *     restates the page's own accent and site name): no theme-changed and no
+ *     theme-refresh follow it, every element marked before it is the same
+ *     object after it, and what the reader opened (a node's pane or page) is still open. The Packets table follows
+ *     the live feed, so its rows are left out of the comparison.
+ *  2. A server theme that differs (another accent, another site name, and
+ *     the fixture server's own palette, which is not the stylesheet's):
+ *     the new colour and name are on the page, and the page redraws once.
+ *  3. A theme answer that adds only the Home text (no colour, no name):
+ *     Home still shows it, the other pages get no refresh.
+ *
+ * Usage: BASE_URL=http://localhost:13581 node test-issue-2044-one-theme-refresh-e2e.js
+ */
+'use strict';
+const assert = require('assert');
+const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub();
+const { tapWhenSettled } = require('./tests/e2e-tap');
+const { waitThemeSettled } = require('./tests/e2e-theme-settled');
+
+const BASE = process.env.BASE_URL || 'http://localhost:3000';
+const HOLD_MS = 1500;
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✅ ' + name); }
+  catch (e) { failed++; console.log('  ❌ ' + name + '\n     ' + String(e && e.stack || e).split('\n').slice(0, 10).join('\n     ')); }
+}
+
+const VIEWPORTS = [
+  { label: '375x560', opts: { viewport: { width: 375, height: 560 }, isMobile: true, hasTouch: true }, phone: true },
+  { label: '1280x800', opts: { viewport: { width: 1280, height: 800 } }, phone: false },
+];
+
+// Each page: where it is, what shows it is drawn, and what the reader opens.
+const PAGES = [
+  { name: 'Analytics', hash: '#/analytics', ready: '#analyticsContent .stats-grid, #analyticsContent table, #analyticsContent .analytics-card' },
+  { name: 'Nodes', hash: '#/nodes', ready: '#nodesTable tbody tr[data-key]',
+    open: { tap: '#nodesTable tbody tr[data-key]', shown: '.node-detail', shownPhone: '#nodeFullBody .node-full-card' } },
+  { name: 'Packets', hash: '#/packets', ready: '.data-table thead' },
+  { name: 'Home', hash: '#/home', ready: '.home-hero' },
+];
+
+async function themeAnswer(base, patch) {
+  const t = await (await fetch(base + '/api/config/theme')).json();
+  return patch ? patch(JSON.parse(JSON.stringify(t))) : t;
+}
+
+// Answers that change nothing drawn. The fixture server's own theme is not one
+// of them: its palette differs from the stylesheet's, and that redraws.
+const SAME = [
+  { name: 'an answer with no theme settings', answer: async () => ({}) },
+  { name: 'an answer that restates the page\'s accent and site name', answer: async (browser, vp) => {
+    const ctx = await browser.newContext(vp.opts);
+    try {
+      const page = await ctx.newPage();
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await waitThemeSettled(page);
+      const css = await page.evaluate(() => {
+        const cs = getComputedStyle(document.documentElement);
+        return { accent: cs.getPropertyValue('--accent').trim(), accentHover: cs.getPropertyValue('--accent-hover').trim() };
+      });
+      return { theme: css, branding: { siteName: 'CoreScope' } };
+    } finally { await ctx.close(); }
+  } },
+];
+
+async function newPage(browser, vp, answer) {
+  const ctx = await browser.newContext(vp.opts);
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  let answered = false;
+  await page.route('**/api/config/theme*', async (route) => {
+    await new Promise((r) => setTimeout(r, HOLD_MS));
+    answered = true;
+    if (answer) await route.fulfill({ json: answer }); else await route.continue();
+  });
+  await page.addInitScript(() => {
+    try { localStorage.setItem('meshcore-user-level', 'experienced'); localStorage.setItem('meshcore-time-window', '525600'); } catch (_) {}
+    window.__ev = [];
+    for (const n of ['theme-changed', 'theme-refresh']) window.addEventListener(n, () => window.__ev.push(n));
+  });
+  return { ctx, page, errors, answered: () => answered };
+}
+
+// Marks every element under #app but the rows of a table body (Packets'
+// rows follow the live feed, not the theme), so a redraw shows as detached marks.
+const markAll = (page) => page.evaluate(() => {
+  const all = Array.from(document.querySelectorAll('#app *')).filter((el) => !el.closest('tbody') || el.tagName === 'TBODY');
+  window.__marked = all;
+  return all.length;
+});
+const detachedCount = (page) => page.evaluate(() => window.__marked.filter((el) => !el.isConnected).length);
+
+const openSel = (pg, vp) => (vp.phone && pg.open.shownPhone) || pg.open.shown;
+
+async function readyPage(page, pg, vp) {
+  await page.goto(BASE + '/' + pg.hash, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(pg.ready.split(',')[0].trim() === '' ? 'body' : pg.ready);
+  // The boot theme's own refresh passes first (it is before the page is ready).
+  await page.waitForFunction(() => window.__ev.includes('theme-refresh'));
+  if (pg.open) {
+    if (vp.phone) await tapWhenSettled(page, pg.open.tap, { minHeight: 28 }); else await page.locator(pg.open.tap).first().click();
+    await page.waitForSelector(openSel(pg, vp));
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox', '--disable-gpu'] });
+  console.log('#2044 one theme refresh E2E against ' + BASE);
+  for (const vp of VIEWPORTS) {
+    for (const pg of PAGES) {
+      const tag = `${pg.name} @${vp.label}`;
+      for (const variant of SAME) {
+        await step(`${tag}: ${variant.name}: nothing redraws and what is open stays open`, async () => {
+          const answer = await variant.answer(browser, vp);
+          const { ctx, page, errors, answered } = await newPage(browser, vp, answer);
+          try {
+            await readyPage(page, pg, vp);
+            assert.strictEqual(answered(), false, 'set-up: the page was ready before the theme answer');
+            await markAll(page);
+            const before = await page.evaluate(() => window.__ev.length);
+            await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone);
+            await waitThemeSettled(page);
+            const after = await page.evaluate(() => window.__ev.slice());
+            assert.deepStrictEqual(after.slice(before), [], 'events after the answer: ' + after.slice(before).join(','));
+            assert.strictEqual(await detachedCount(page), 0, 'elements on screen were replaced');
+            if (pg.open) assert.ok(await page.locator(openSel(pg, vp)).first().isVisible(), 'the open part closed');
+            assert.deepStrictEqual(errors, []);
+          } finally { await ctx.close(); }
+        });
+      }
+      await step(`${tag}: a theme that differs shows its colour and name`, async () => {
+        const answer = await themeAnswer(BASE, (t) => { t.theme.accent = '#ff00aa'; t.branding.siteName = 'Differs 2044'; return t; });
+        const { ctx, page, errors } = await newPage(browser, vp, answer);
+        try {
+          await readyPage(page, pg, vp);
+          await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone);
+          await waitThemeSettled(page);
+          const got = await page.evaluate(() => ({
+            accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase(),
+            brand: document.title,
+            ev: window.__ev.filter((n) => n === 'theme-changed').length,
+          }));
+          assert.strictEqual(got.accent, '#ff00aa');
+          assert.ok(/Differs 2044/.test(got.brand), 'title: ' + got.brand);
+          assert.ok(got.ev >= 2, 'theme-changed came for the boot theme and for the answer: ' + got.ev);
+          assert.deepStrictEqual(errors, []);
+        } finally { await ctx.close(); }
+      });
+    }
+    await step(`Home @${vp.label}: only the Home text differs: Home shows it, Analytics gets no refresh`, async () => {
+      const answer = { home: { heroTitle: 'Hero 2044' } };
+      const home = await newPage(browser, vp, answer);
+      try {
+        await readyPage(home.page, PAGES[3], vp);
+        await home.page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone);
+        await waitThemeSettled(home.page);
+        await home.page.waitForFunction(() => /Hero 2044/.test(document.querySelector('.home-hero h1')?.textContent || ''));
+      } finally { await home.ctx.close(); }
+      const an = await newPage(browser, vp, answer);
+      try {
+        await readyPage(an.page, PAGES[0], vp);
+        await markAll(an.page);
+        const before = await an.page.evaluate(() => window.__ev.length);
+        await an.page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone);
+        await waitThemeSettled(an.page);
+        assert.deepStrictEqual((await an.page.evaluate(() => window.__ev.slice())).slice(before), []);
+        assert.strictEqual(await detachedCount(an.page), 0);
+      } finally { await an.ctx.close(); }
+    });
+  }
+  await browser.close();
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();
