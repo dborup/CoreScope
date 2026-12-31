@@ -256,6 +256,7 @@ run test-1617-account-rows.js
 run test-1340-account-successions.js
 run test-1762-account-page.js
 run test-1129-companions.js
+run test-companion-scout-account.js
 run test-1170-passkeys.js
 run test-1170-account-a11y.js
 run test-1114-m3-owners-admin.js

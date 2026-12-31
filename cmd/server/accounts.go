@@ -736,6 +736,12 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, budget, ok, err := s.companionForLogin(r.Context(), pk)
+	if err == nil && ok {
+		// A Scout's key never signs in (account/scout.go): the same 404.
+		var blocked bool
+		blocked, err = s.scoutSignInBlocked(r.Context(), pk, a.now().UnixMilli())
+		ok = !blocked
+	}
 	if err != nil {
 		log.Printf("[accounts] companion lookup failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read the node")
@@ -952,6 +958,15 @@ func (s *Server) handleAccountSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if status != account.StatusProven || !provenAt.Valid || aid == "" || iid == "" || nowMs-provenAt.Int64 > a.limits.RedeemWindow.Milliseconds() ||
 		spent.Valid || !provenGen.Valid || provenGen.Int64 != gen.Int64 || identityHidden(s.cfg, pk) {
+		refused()
+		return
+	}
+	// A key that became a Scout's since the code (account/scout.go).
+	if blocked, err := s.scoutSignInBlocked(r.Context(), pk, nowMs); err != nil {
+		log.Printf("[accounts] redeem %s Scout lookup failed: %v", capTag(body.RequestID), err)
+		writeError(w, http.StatusInternalServerError, "could not read the sign-in")
+		return
+	} else if blocked {
 		refused()
 		return
 	}

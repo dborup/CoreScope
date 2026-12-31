@@ -10,11 +10,11 @@
 // or the code in its name and a flood advert.
 //
 // Server contract (cmd/server/accounts_identities.go):
-//   GET    /api/account                              → identities: [{id, prefix, label, name, addedAt, lastLoginAt, current}], limits.maxIdentities
+//   GET    /api/account                              → identities: [{id, prefix, label, name, addedAt, lastLoginAt, current, scout}], limits.maxIdentities
 //   POST   /api/account/identities {pubkey}          → 202 {requestId, code, expiresAt, nameBudgetBytes, suggestedName}
 //   POST   /api/account/identities/add/challenge {pubkey} → {challengeId, challenge, expiresAt}
 //   POST   /api/account/identities/add/signed {challengeId, signature} → 202 {requestId}
-//          404 unknown/not a companion/blacklisted · 409 on this account already / at the cap · 429
+//          404 unknown/not a companion/blacklisted · 409 on this account already / at the cap / a Scout's key · 429
 //   GET    /api/account/identities/requests/{id}     → {status: queued|pending|added|expired|refused|error, refusal, error}
 //   POST   /api/account/identities/{id}/label {label} → 202 {requestId} (then GET /api/account/requests/{id})
 //   DELETE /api/account/identities/{id}               → 202 {requestId}: every session ends, this one at once · 409 the last one
@@ -44,6 +44,15 @@
   // lastSignInText is the line under a companion.
   function lastSignInText(id) {
     return id && id.lastLoginAt ? 'Last sign-in ' + dateText(id.lastLoginAt) : 'Not used to sign in yet';
+  }
+
+  // scoutWarning is the line under a companion whose key runs a Scout, or
+  // did recently (scout: true): a Scout's key cannot sign in, so the owner
+  // needs another way in before this browser's session ends. '' otherwise.
+  function scoutWarning(id) {
+    if (!id || !id.scout) return '';
+    return 'This companion runs as a Scout, or did recently. A Scout\'s key cannot sign in, ' +
+      'now or for some days after it stops. Add a passkey or another companion so you can sign in again later.';
   }
 
   // atCap: the account has its maximum of companions.
@@ -189,6 +198,8 @@
     var meta = lastSignInText(id);
     if (id.label && id.name && id.label !== id.name) meta = id.name + ' · ' + meta;
     li.appendChild(el('p', 'acct-muted acct-id-meta', meta));
+    var warn = scoutWarning(id);
+    if (warn) li.appendChild(el('p', 'acct-owner-warn', warn, { 'data-testid': 'account-companion-scout' }));
     var actions = el('div', 'acct-actions');
     var rename = button('btn-secondary', 'Rename', 'account-companion-rename');
     rename.setAttribute('aria-label', 'Rename ' + title(id));
@@ -401,6 +412,7 @@
     render: render,
     title: title,
     lastSignInText: lastSignInText,
+    scoutWarning: scoutWarning,
     atCap: atCap,
     statusLine: statusLine,
     refusalText: refusalText,

@@ -239,10 +239,12 @@ func nodeNameBudget(lat, lon sql.NullFloat64) int {
 	return account.UnknownBudget
 }
 
-// linkableNode reads a node a link code names. ok is false for an unknown
-// node, a node that is not a repeater or room, and a hidden one: one
-// identical 404 for all.
-func (s *Server) linkableNode(ctx context.Context, pk string) (AccountLinkNode, bool, error) {
+// linkableNode reads a node a link names. ok is false for an unknown node,
+// a node that cannot be linked (account.LinkableRole: a repeater or room,
+// or with scoutOK a companion that is a Scout now) and a hidden one: one
+// identical 404 for all. scoutOK is false for an admin-login link: a
+// companion has no admin login.
+func (s *Server) linkableNode(ctx context.Context, pk string, scoutOK bool) (AccountLinkNode, bool, error) {
 	n := AccountLinkNode{PubKey: pk}
 	if identityHidden(s.cfg, pk) {
 		return n, false, nil
@@ -256,7 +258,13 @@ func (s *Server) linkableNode(ctx context.Context, pk string) (AccountLinkNode, 
 	if err != nil {
 		return n, false, err
 	}
-	if r := strings.ToLower(role.String); r != "repeater" && r != "room" {
+	scout := false
+	if scoutOK && strings.EqualFold(role.String, "companion") {
+		if scout, err = s.scoutNow(ctx, pk); err != nil {
+			return n, false, err
+		}
+	}
+	if !account.LinkableRole(role.String, scout) {
 		return n, false, nil
 	}
 	hidden, err := s.hiddenIdentityNames(ctx, []string{pk})
@@ -342,7 +350,7 @@ func (s *Server) handleAccountLinkAdminLogin(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusBadRequest, "pubkey and an admin login's perms are required")
 			return false
 		}
-		_, ok, err := s.linkableNode(r.Context(), cmd.PubKey)
+		_, ok, err := s.linkableNode(r.Context(), cmd.PubKey, false)
 		if err == nil && ok {
 			var conflict string
 			if conflict, err = a.adminLoginConflict(r.Context(), cmd.AccountID, cmd.PubKey); err == nil && conflict != "" {
@@ -411,7 +419,7 @@ func (s *Server) handleAccountLinks(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		for _, pk := range keys {
-			n, ok, err := s.linkableNode(r.Context(), pk)
+			n, ok, err := s.linkableNode(r.Context(), pk, true)
 			if err == nil && ok {
 				var conflict string
 				if conflict, err = a.linkConflict(r.Context(), cmd.AccountID, pk); err == nil && conflict != "" {
