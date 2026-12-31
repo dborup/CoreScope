@@ -333,6 +333,17 @@ func TestSuccession1340_AnonymousAnswersUnchanged(t *testing.T) {
 	old, new, hidden := sucKey(1), sucKey(2), sucKey(3)
 	build := func(withRecord bool) (*acc1018Env, string) {
 		e, tok := linksEnv(t, nil)
+		// The two servers are seeded one after the other with times from the
+		// clock: drop the seeded nodes and pin the account's own, or the
+		// lists differ whenever a second passes between them.
+		for _, q := range []string{
+			`DELETE FROM nodes WHERE public_key IN ('aabbccdd11223344', 'eeff00112233aabb', '1122334455667788')`,
+			`UPDATE nodes SET last_seen = '2026-12-30T10:00:00Z', first_seen = '2026-11-01T10:00:00Z'`,
+		} {
+			if _, err := e.srv.db.conn.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, n := range []struct{ pk, name string }{{old, "Mast-Old"}, {new, "Mast-New"}, {hidden, "🚫 Hill-Old"}} {
 			if _, err := e.srv.db.conn.Exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count)
 				VALUES (?, ?, 'repeater', 56.1, 10.2, '2026-12-30T10:00:00Z', '2026-11-01T10:00:00Z', 3)`, n.pk, n.name); err != nil {
