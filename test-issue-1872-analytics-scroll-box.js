@@ -7,11 +7,11 @@
  * once, one frame after a tab render. A filter, sort, toggle, window switch
  * or 60 s refresh that redraws a table without renderTab lost the box, and a
  * wide table then widened the whole page on a phone (Hash Stats › Multi-Byte
- * Adopters: 480 px at 375).
+ * Adopters: 480 px at 375; since #2052 Nodes by hash size).
  *
- * 1. vm on the real roles.js and analytics.js: the Multi-Byte Adopters html
- *    (the same builder its filter and sort clicks use) has #mbAdoptersTable
- *    as the direct child of the box.
+ * 1. vm on the real roles.js and analytics.js: the Nodes by hash size frame
+ *    (which its filter, matrix and sort clicks keep) has #hashNodesTable and
+ *    its matrix #hashNodeMatrix as direct children of a box.
  * 2. The markup of every .analytics-table in analytics.js and
  *    advert-interval-analytics.js: the table is the direct child of an
  *    .analytics-table-scroll (or .table-fluid-wrap) box, unless it is on the
@@ -40,9 +40,9 @@ const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
 
 console.log('\n=== #1872 analytics tables carry their scroll box ===');
 
-test('Multi-Byte Adopters: #mbAdoptersTable is the direct child of .analytics-table-scroll', () => {
+test('Nodes by hash size (#2052, the adopters table before it): #hashNodesTable and #hashNodeMatrix are each the direct child of .analytics-table-scroll', () => {
   const ctx = {
-    window: {}, registerPage() {}, navigator: { languages: ['en'] }, Intl,
+    window: { safeCollator: () => new Intl.Collator('en') }, registerPage() {}, navigator: { languages: ['en'] }, Intl,
     document: { readyState: 'loading', addEventListener() {}, getElementById() { return null; } },
     fetch: () => new Promise(() => {}), console, URLSearchParams,
     setInterval() { return 0; }, clearInterval() {}, setTimeout() { return 0; }, clearTimeout() {},
@@ -50,16 +50,18 @@ test('Multi-Byte Adopters: #mbAdoptersTable is the direct child of .analytics-ta
   vm.createContext(ctx);
   vm.runInContext(read('public/roles.js'), ctx);
   vm.runInContext(read('public/analytics.js'), ctx);
-  const render = ctx.window._analyticsRenderMultiByteCapability;
-  assert.equal(typeof render, 'function');
-  const html = render([
-    { pubkey: 'aa11', name: 'Alpha', role: 'repeater', maxHashSize: 2, status: 'confirmed', lastSeen: null },
-    { pubkey: 'bb22', name: 'Bravo', role: 'companion', maxHashSize: 3, status: 'suspected', lastSeen: null },
-  ]);
-  assert.match(html, /<div class="analytics-table-scroll"><table class="analytics-table" id="mbAdoptersTable"/);
-  const open = html.indexOf('<div class="analytics-table-scroll"><table class="analytics-table" id="mbAdoptersTable"');
-  const close = html.indexOf('</table>', open);
-  assert.equal(html.slice(close, close + '</table></div>'.length), '</table></div>', 'the box closes right after the table');
+  const view = ctx.window._analyticsHashNodeView;
+  assert.equal(typeof (view && view.sectionHtml), 'function');
+  // The frame its filter, matrix and sort clicks keep: they redraw rows and
+  // counts inside it, never the boxes.
+  const html = view.sectionHtml({ hs: 'all', role: 'all', ev: 'all', sort: 'name', dir: 'asc' }, true);
+  for (const id of ['hashNodesTable', 'hashNodeMatrix']) {
+    const re = new RegExp('<div class="analytics-table-scroll"><table class="analytics-table[^"]*" id="' + id + '"');
+    assert.match(html, re);
+    const open = html.search(re);
+    const close = html.indexOf('</table>', open);
+    assert.equal(html.slice(close, close + '</table></div>'.length), '</table></div>', id + ': the box closes right after the table');
+  }
 });
 
 // Tables that only a tab render draws (renderTab wraps them), keyed by
@@ -121,11 +123,11 @@ for (const file of Object.keys(TAB_RENDER_ONLY)) {
   });
 }
 
-test('public/analytics.js: the tables redrawn after the first render are boxed (Roles, Areas, My Repeaters, Clock Health, Scopes, Foreign traffic, Wardriving, collisions, adopters)', () => {
+test('public/analytics.js: the tables redrawn after the first render are boxed (Roles, Areas, My Repeaters, Clock Health, Scopes, Foreign traffic, Wardriving, collisions, Nodes by hash size)', () => {
   const byKey = new Map();
   inventory(read('public/analytics.js')).forEach((t) => byKey.set(t.key, (byKey.get(t.key) || []).concat(t)));
   const want = [
-    '#mbAdoptersTable', '#my-repeaters-table', 'Link|Affinity|Packets|Avg SNR', '#clock-health-table', '#rolesTable',
+    '#hashNodesTable', '#hashNodeMatrix', '#my-repeaters-table', 'Link|Affinity|Packets|Avg SNR', '#clock-health-table', '#rolesTable',
     'Node|Role|Last Seen', 'Channel|Messages|Scoped|Unscoped|Unknown|Regions Used',
     'Repeater|# Regions|Regions', 'Repeater|Role|Relays (24h)|Last Seen',
     'Node|Role|Lat, Lon|First Seen|Last Seen',

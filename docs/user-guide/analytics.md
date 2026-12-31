@@ -141,20 +141,19 @@ The hop figures on this tab leave out packets with an impossible route (for exam
 
 Every node has an ID, and a packet's path names each hop by the first 1, 2 or 3 bytes of that ID (the hash size). This tab shows which sizes are in use.
 
-The time window applies to **Hash Size Distribution**, **Hash Size Over Time** and **Top Path Hops**, and to the **1-byte adverts** count of **Still on 1-byte**. **By Repeaters**, **Multi-Byte Hash Adopters** and the nodes listed in **Still on 1-byte** cover the retained history.
+The time window applies to **Hash Size Distribution**, **Hash Size Over Time** and **Top Path Hops**, and to the **Adverts** count of **Nodes by hash size**. **By Repeaters** and the nodes listed in **Nodes by hash size** (their hash size, evidence and last advert) cover the retained history.
 
-A node's hash size in **By Repeaters**, **Multi-Byte Hash Adopters** and **Still on 1-byte** is the one on its node badge: the size its newest advert declares. A zero-hop advert sent directly to a neighbour declares no size, so it does not count; a zero-hop flood advert does. A node whose size is unknown is in neither list.
+A node's hash size in **By Repeaters** and **Nodes by hash size** is the one on its node badge: the size its newest advert declares. A zero-hop advert sent directly to a neighbour declares no size, so it does not count; a zero-hop flood advert does. A node whose size is not known is listed as **Unknown**. Hidden and blacklisted nodes are left out everywhere on this tab, the **By Repeaters** counts included.
 
 - **Hash Size Distribution:** the packets with path hops, by hash size. 1 byte gives 256 possible IDs, 2 bytes 65,536 and 3 bytes 16,777,216.
 - **By Repeaters:** the same split, counting repeaters instead of packets.
 - **Hash Size Over Time:** how the mix changes.
-- **Multi-Byte Hash Adopters:** nodes that use 2- or 3-byte hashes.
-  - Filter buttons: **All**, **Confirmed** (seen advertising with a multi-byte hash), **Suspected** (its prefix appeared in a multi-byte path) and **Unknown** (no evidence yet).
-  - Columns: **Node**, **Role**, **Status**, **Hash Size**, **Adverts** and **Last Seen**. Click a header to sort.
-- **Still on 1-byte:** nodes whose own adverts carry a 1-byte hash. The node page recommends a 2- or 3-byte path hash; this list shows which nodes that concerns, for example when you plan a change across a mesh. The repeaters in it are the 1-byte figure of **By Repeaters**.
-  - Filter buttons: the same as for the adopters (**All**, **Confirmed**, **Suspected**, **Unknown**). **Suspected** here means the node's prefix appeared in a multi-byte path. The filter is kept in the link (`obf=`).
-  - Columns: **Node**, **Role**, **Multi-byte evidence**, **1-byte adverts** (the node's own adverts with a 1-byte hash in the time window) and **Last advert**. Most 1-byte adverts first. The first 10 rows are shown; **Show all** shows the rest. On a phone the **Role** column is left out and the role stands small under the name, so the other columns fit without a sideways swipe.
-  - Hidden and blacklisted nodes are left out, as in the adopters list.
+- **Nodes by hash size:** one row per node with an advert, for example to see which repeaters in a kommune still advertise with a 1-byte path hash. The node page recommends a 2- or 3-byte path hash; this list shows which nodes that concerns.
+  - The matrix on top counts the nodes by role (**Repeater**, **Companion**, **Room**, **Sensor**, and **Other** when a node has another role or none) and hash size (**1-byte**, **2-byte**, **3-byte**, **Unknown**). Tap or click a count to list those nodes. The counts follow the evidence filter, and say so.
+  - Filter buttons for **Hash size**, **Role** and **Multi-byte evidence**: **Confirmed** (seen advertising with a multi-byte hash), **Suspected** (its prefix appeared in a multi-byte path) and **Unknown** (no evidence yet). Evidence and hash size are separate: a 1-byte node can have suspected evidence. Each button shows how many rows it lists with the other filters as they are.
+  - Columns: **Node**, **Role**, **Hash size**, **Evidence**, **Kommune**, **Postnummer**, **Adverts** (the node's own adverts in the time window) and **Last advert**. Click a header to sort; Kommune sorts by name, Postnummer by number. The first 10 rows are shown; **Show all** shows the rest.
+  - The filters and the sort are kept in the link (`hs=`, `role=`, `ev=`, `hssort=`, `hsdir=`), next to the area selected with the Analytics area control (region, kommune, postnummer). Old links with `mbf=` or `obf=` still open.
+  - On a phone, **Role**, **Kommune**, **Postnummer** and **Last advert** are left out and stand small on a line under the name, so the other columns fit without a sideways swipe.
 - **Top Path Hops:** the hop prefixes that appear most in paths, with the node they belong to, if known.
 
 ## Hash Issues

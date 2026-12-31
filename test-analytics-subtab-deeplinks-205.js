@@ -247,7 +247,6 @@ function pageEnv(opts) {
     },
     activeScopesWindows: () => activeOf('data-win'),
     activeWardrivingWindows: () => activeOf('data-wdwin'),
-    activeMbFilters: () => activeOf('data-mb-filter'),
     clickSubtab: async (key) => {
       const bar = content().querySelector('#scopesSubtabs');
       assert.ok(bar, 'no #scopesSubtabs');
@@ -801,10 +800,10 @@ function pageEnv(opts) {
     });
   }
   await test('size and role combine with DAGI and window params', async () => {
-    const env = pageEnv(); await env.mount(HASH + '&kommune=0751&postnummer=8000&window=24h&hs=1&role=repeater');
+    const env = pageEnv(); await env.mount(HASH + '&kommune=0751&postnr=8000&window=24h&hs=1&role=repeater');
     assert.strictEqual(env.initError(), null);
     const p = query(env.hash());
-    assert.strictEqual(p.kommune, '0751'); assert.strictEqual(p.postnummer, '8000');
+    assert.strictEqual(p.kommune, '0751'); assert.strictEqual(p.postnr, '8000');
     assert.strictEqual(p.window, '24h'); assert.strictEqual(p.hs, '1'); assert.strictEqual(p.role, 'repeater');
   });
   await test('switching away drops all Hash Stats node state', async () => {

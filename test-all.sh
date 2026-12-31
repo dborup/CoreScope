@@ -452,6 +452,7 @@ run test-analytics-tab-state-and-query.js
 run test-analytics-subtab-deeplinks-205.js
 run test-hash-stats-sort-226.js
 run test-hash-stats-one-byte-1788.js
+run test-hash-stats-nodes-2052.js
 run test-analytics-sorting-236.js
 run test-channels-merge-1498-unit.js
 run test-issue-1518-home-url.js

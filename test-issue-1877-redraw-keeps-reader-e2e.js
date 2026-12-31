@@ -25,7 +25,8 @@
  *      transmission's bytes, path length 0x00): the byte table names no hop
  *      the bytes do not have, says in one sentence that the observation
  *      reported AA, and the summary's Path row still shows AA;
- *   6. #1877 Analytics > Hash Stats, "Still on 1-byte": "Show all N" opened
+ *   6. #1877 Analytics > Hash Stats, "Nodes by hash size" (#2052; "Still on
+ *      1-byte" before it): "Show all N" opened
  *      with a tap or a click stays open across a redraw of the tab
  *      (theme-refresh), with every row, the count and the focus on its
  *      button; a filter change afterwards, and leaving the tab and coming
@@ -245,17 +246,18 @@ async function holdChecks(browser, label, ctxOpts) {
   }
 }
 
-// Analytics > Hash Stats, "Still on 1-byte" (#1788): the real
-// /api/analytics/hash-sizes answer of the fixture (more than 10 rows).
-const OB = '#oneByteSection';
-const OB_BTN = OB + ' .one-byte-show-all';
+// Analytics > Hash Stats, "Nodes by hash size" (#2052, which replaced
+// #1788's "Still on 1-byte"): the real /api/analytics/hash-sizes answer of
+// the fixture (more than 10 rows).
+const OB = '#hashNodesSection';
+const OB_BTN = OB + ' #hashNodesShowAll';
 const readOneByte = (page) => page.evaluate((sel) => {
-  const btn = document.querySelector(sel + ' .one-byte-show-all');
+  const btn = document.querySelector(sel + ' #hashNodesShowAll');
   return {
     expanded: btn ? btn.getAttribute('aria-expanded') : null,
     text: btn ? btn.textContent.trim() : null,
-    rows: document.querySelectorAll(sel + ' #oneByteTable tbody:not([hidden]) tr').length,
-    count: (document.querySelector(sel + ' #oneByteCount') || {}).textContent || null,
+    rows: document.querySelectorAll(sel + ' #hashNodesTable tbody:not([hidden]) tr').length,
+    count: (document.querySelector(sel + ' #hashNodesCount') || {}).textContent || null,
     focused: !!btn && document.activeElement === btn,
   };
 }, OB);
@@ -267,7 +269,7 @@ async function redrawAnalytics(page) {
   }, OB);
   await page.waitForFunction((sel) => {
     const el = document.querySelector(sel);
-    return el && !el.hasAttribute('data-before-redraw') && el.querySelector('.one-byte-show-all');
+    return el && !el.hasAttribute('data-before-redraw') && el.querySelector('#hashNodesShowAll');
   }, OB);
 }
 
@@ -300,18 +302,18 @@ async function hashStatsChecks(browser, label, ctxOpts) {
       // Open (a redraw keeps it), then another filter: folded.
       if ((await readOneByte(page)).expanded !== 'true') await press(OB_BTN);
       const other = await page.evaluate((sel) => {
-        const b = Array.from(document.querySelectorAll(sel + ' [data-ob-filter]')).find((x) => x.dataset.obFilter !== 'all');
-        return b ? b.dataset.obFilter : null;
+        const b = Array.from(document.querySelectorAll(sel + ' [data-hash-filter="ev"]')).find((x) => x.dataset.value !== 'all');
+        return b ? b.dataset.value : null;
       }, OB);
       assert(other, 'set-up: a filter other than All');
-      await press(OB + ' [data-ob-filter="' + other + '"]');
-      await page.waitForFunction((o) => location.hash.includes('obf=' + o), other);
-      await press(OB + ' [data-ob-filter="all"]');
+      await press(OB + ' [data-hash-filter="ev"][data-value="' + other + '"]');
+      await page.waitForFunction((o) => location.hash.includes('ev=' + o), other);
+      await press(OB + ' [data-hash-filter="ev"][data-value="all"]');
       await page.waitForFunction((b) => { const x = document.querySelector(b); return x && x.getAttribute('aria-expanded') === 'false'; }, OB_BTN);
       await press(OB_BTN);
       await page.waitForFunction((b) => document.querySelector(b).getAttribute('aria-expanded') === 'true', OB_BTN);
       await press('.tab-btn[data-tab="collisions"]');
-      await page.waitForFunction(() => !document.querySelector('#oneByteSection'));
+      await page.waitForFunction(() => !document.querySelector('#hashNodesSection'));
       await press('.tab-btn[data-tab="hashsizes"]');
       await page.waitForSelector(OB_BTN);
       assert.equal((await readOneByte(page)).expanded, 'false', 'the list was open on coming back to the tab');

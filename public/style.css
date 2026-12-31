@@ -4772,29 +4772,52 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .collision-path-note { font-size: 0.75em; margin-top: 2px; }
 .collision-own-size { font-size: 9px; padding: 1px 4px; vertical-align: 1px; }
 .collision-more-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; font-size: 0.85em; }
-@media (pointer: coarse) {
-  .collision-show-all, #hashNodesShowAll { min-height: 48px; }
-}
-/* #2052 — one Hash Stats node table. The table scrolls within its card on a
- * phone, and the role sits below the name as in the former one-byte table. */
-.hash-node-matrix-scroll { overflow-x: auto; max-width: 100%; }
-.analytics-table-scroll .hash-node-matrix, .hash-node-matrix-scroll .hash-node-matrix { width: 560px; max-width: 100%; min-width: 320px; table-layout: fixed; margin: 8px 0 16px; }
-.hash-node-matrix th, .hash-node-matrix td { text-align: center; padding: 4px; }
-.hash-node-matrix th:first-child { text-align: left; width: 28%; }
-.hash-node-matrix-cell { min-width: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elev); color: var(--text); cursor: pointer; }
+/* #2052 — Hash Stats "Nodes by hash size". The matrix fits a 360 px phone:
+ * its columns size to their content, and the headers are a little smaller
+ * there than the other analytics headers. */
+.analytics-table-scroll .hash-node-matrix { width: auto; min-width: 0; margin: 8px 0 4px; }
+.hash-node-matrix th, .hash-node-matrix td { text-align: center; padding: 4px 6px; }
+.hash-node-matrix th:first-child { text-align: left; }
+.hash-node-matrix-cell { min-width: 48px; min-height: 44px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.hash-node-matrix-cell:hover { border-color: var(--link-color); }
 .hash-node-matrix-cell.active { border-color: var(--link-color); color: var(--link-color); font-weight: 700; }
+.hash-node-matrix-note { margin: 0 0 8px; font-size: 0.8em; }
 .hash-node-filter { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .hash-node-filter > span { min-width: 125px; }
 .hash-node-filter-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
 .analytics-table-scroll #hashNodesTable { min-width: 760px; }
 #hashNodesShowAll[hidden], #hashNodesEmpty[hidden], #hashNodesMore[hidden] { display: none !important; }
-.hash-node-role-inline { display: none; }
+#hashNodesEmpty { padding: 16px; }
+.hash-node-sub { display: none; }
+@media (pointer: coarse) {
+  .collision-show-all, #hashNodesShowAll, .hash-node-filter-buttons .tab-btn, .hash-node-matrix-cell { min-height: 48px; } /* #1788, #2052 */
+}
+/* On a phone, as the former "Still on 1-byte" table (#1788): Role, Kommune,
+ * Postnummer and Last advert are left out, and what they show stands small
+ * on a line under the name; the cells may wrap and a long name breaks
+ * anywhere, so Node, Hash size, Evidence and Adverts fit without a
+ * sideways swipe. */
 @media (max-width: 640px) {
-  #hashNodesTable .hash-node-role-col { display: none; }
-  #hashNodesTable .hash-node-role-inline { display: block; margin-top: 2px; font-size: 10px; }
-  #hashNodesTable .hash-node-name { min-width: 120px; overflow-wrap: anywhere; }
+  .analytics-table-scroll #hashNodesTable { min-width: 0; }
+  #hashNodesTable .hash-node-wide { display: none; }
+  #hashNodesTable .hash-node-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 2px; font-size: 11px; color: var(--text-muted); }
+  #hashNodesTable .hash-node-sub .badge { font-size: 10px; }
+  #hashNodesTable th, #hashNodesTable td { padding: 8px 3px; white-space: normal; }
+  #hashNodesTable th { font-size: 11px; }
+  #hashNodesTable th .sort-arrow { margin-left: 2px; }
+  #hashNodesTable .hash-node-evidence { font-size: 12px; }
+  /* The resizer's inline header widths were measured with every column
+   * shown; here the content sets the widths, and the name takes the rest. */
+  #hashNodesTable th { width: auto !important; }
+  #hashNodesTable th:not(:first-child), #hashNodesTable td:not(:first-child) { width: 1%; }
+  #hashNodesTable .hash-node-col-name { overflow-wrap: anywhere; }
+  #hashNodesTable .hash-node-col-hashSize .badge { white-space: nowrap; }
+  /* As #1265: the last header left on screen (Adverts) gets no handle,
+   * which would stick 4 px out of the table and make the box scroll. */
+  #hashNodesTable th:not(.hash-node-wide):not(:has(~ th:not(.hash-node-wide))) > .col-resize-handle { display: none; }
+  .hash-node-matrix th { font-size: 10px; padding: 4px 2px; }
+  .hash-node-matrix td { padding: 2px; }
   .hash-node-filter > span { min-width: 0; width: 100%; }
-  .hash-node-filter-buttons .tab-btn { min-height: 44px; }
 }
 /* #716 — "24h"/"1h" became "Relayed 24h"/"Relayed 1h" so the columns say
  * what they count without relying on the group header above them; tighter

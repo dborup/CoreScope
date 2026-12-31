@@ -7195,7 +7195,7 @@ console.log('\n=== analytics.js: unified Hash Stats nodes (#2052) ===');
   loadInCtx(ctx, 'public/app.js');
   try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) { /* IIFE side-effects ok */ }
   const view = ctx.window._analyticsHashNodeView;
-  test('Hash Stats node helpers are exposed', () => assert.ok(view && view.filter && view.matrix && view.sort));
+  test('Hash Stats node helpers are exposed', () => assert.ok(view && view.filter && view.counts && view.sort));
   const nodes = [
     { pubkey: 'a', name: 'R1', role: 'repeater', hashSize: 1, evidence: 'unknown', adverts: 2, kommune: { code: '0751', name: 'Aarhus' }, postnummer: { code: '8000', name: 'Aarhus C' } },
     { pubkey: 'b', name: 'R2', role: 'repeater', hashSize: 2, evidence: 'confirmed', adverts: 1, kommune: { code: '0101', name: 'København' }, postnummer: { code: '1050', name: 'København K' } },
@@ -7220,7 +7220,7 @@ console.log('\n=== analytics.js: unified Hash Stats nodes (#2052) ===');
   }
   test('Hash Stats combines all three filters', () => assert.deepStrictEqual(keys(view.filter(nodes, { hs: '2', role: 'repeater', ev: 'confirmed' })), ['b']));
   test('Hash Stats matrix keeps unknown separate', () => {
-    const m = view.matrix(nodes);
+    const m = view.counts(nodes, { hs: 'all', role: 'all', ev: 'all' }).matrix;
     assert.strictEqual(m.companion[0], 1); assert.strictEqual(m.sensor[0], 1);
     assert.strictEqual(m.repeater[1], 1); assert.strictEqual(m.repeater[2], 1); assert.strictEqual(m.repeater[3], 1);
   });

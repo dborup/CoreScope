@@ -1,4 +1,21 @@
-/* Hash Stats #2052: exercise the real analytics.js filter and sort helpers. */
+/* test-hash-stats-nodes-2052.js
+ *
+ * #2052 Hash Stats "Nodes by hash size", on the REAL analytics.js in a vm:
+ * - the size, role and evidence filters each narrow the rows, and they
+ *   intersect (evidence included: rows of the same size and role that differ
+ *   only in evidence);
+ * - an unknown size (0, or anything but 1–3) is its own size, not 1-byte;
+ *   a role outside the four, or none, is "other";
+ * - every count the page shows is the number of rows the table lists after
+ *   pressing that control, with the other filters as they are: each filter
+ *   button, and each matrix cell (which sets size and role and keeps the
+ *   evidence filter), for every combination of filters;
+ * - the matrix has an Other row and the role filter an Other button only
+ *   when a node has another role; the section's markup holds no node data;
+ * - 50 filter changes over 2,500 nodes stay fast.
+ * The sort contract is in test-hash-stats-sort-226.js, the page in a browser
+ * in test-issue-1788-one-byte-nodes-e2e.js.
+ */
 'use strict';
 
 const assert = require('assert/strict');
@@ -6,8 +23,11 @@ const fs = require('fs');
 const vm = require('vm');
 const { performance } = require('perf_hooks');
 
-let passed = 0;
-function test(name, fn) { fn(); passed++; console.log('  ✓ ' + name); }
+let passed = 0, failed = 0;
+function test(name, fn) {
+  try { fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.log('  ✗ ' + name + ': ' + (e && e.message || e)); }
+}
 const window = { safeCollator: () => new Intl.Collator('en'), addEventListener() {} };
 const ctx = { window, registerPage() {}, document: { addEventListener() {} }, console,
   Map, Set, URLSearchParams, Date, Number, String, Object, Array, Math, JSON, Intl,
@@ -15,37 +35,119 @@ const ctx = { window, registerPage() {}, document: { addEventListener() {} }, co
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync('public/analytics.js', 'utf8'), ctx);
 const view = window._analyticsHashNodeView;
-test('filter and matrix helpers are exposed', () => assert.equal(typeof view, 'object'));
 
+console.log('\n=== #2052 Nodes by hash size: filters and counts ===');
+test('the view helpers are exposed', () => {
+  assert.equal(typeof view, 'object');
+  for (const k of ['filter', 'counts', 'sort', 'nextSort', 'cellText', 'sectionHtml']) assert.equal(typeof view[k], 'function', k);
+});
+
+// Two 1-byte repeaters that differ only in evidence (a, f), unknown sizes
+// written three ways (d, h, i), a role outside the four (g) and none (i),
+// an evidence value the page does not know (h).
 const rows = [
-  { pubkey: 'a', name: 'Zulu', role: 'repeater', hashSize: 1, evidence: 'unknown', adverts: 3, lastAdvert: '2026-01-03T00:00:00Z', kommune: { code: '0751', name: 'Aarhus' }, postnummer: { code: '8000', name: 'Aarhus C' } },
-  { pubkey: 'b', name: 'Alpha', role: 'repeater', hashSize: 2, evidence: 'confirmed', adverts: 1, lastAdvert: '2026-01-01T00:00:00Z', kommune: { code: '0101', name: 'Copenhagen' }, postnummer: { code: '1050', name: 'København K' } },
-  { pubkey: 'c', name: 'Beta', role: 'companion', hashSize: 3, evidence: 'suspected', adverts: 0, lastAdvert: '', kommune: null, postnummer: null },
-  { pubkey: 'd', name: 'Room', role: 'room', hashSize: 0, evidence: 'unknown', adverts: 2, lastAdvert: '2026-01-02T00:00:00Z', kommune: null, postnummer: null },
-  { pubkey: 'e', name: 'Sensor', role: 'sensor', hashSize: 1, evidence: 'unknown', adverts: 4, lastAdvert: '2026-01-04T00:00:00Z', kommune: null, postnummer: null },
+  { pubkey: 'a', name: 'Zulu', role: 'repeater', hashSize: 1, evidence: 'unknown', adverts: 3 },
+  { pubkey: 'b', name: 'Alpha', role: 'Repeater', hashSize: 2, evidence: 'confirmed', adverts: 1 },
+  { pubkey: 'c', name: 'Beta', role: 'companion', hashSize: 3, evidence: 'suspected', adverts: 0 },
+  { pubkey: 'd', name: 'Kitchen', role: 'room', hashSize: 0, evidence: 'unknown', adverts: 2 },
+  { pubkey: 'e', name: 'Probe', role: 'sensor', hashSize: 1, evidence: 'unknown', adverts: 4 },
+  { pubkey: 'f', name: 'Yankee', role: 'repeater', hashSize: 1, evidence: 'suspected', adverts: 5 },
+  { pubkey: 'g', name: 'Gateway', role: 'gateway', hashSize: 2, evidence: 'confirmed', adverts: 1 },
+  { pubkey: 'h', name: 'Odd', role: 'repeater', hashSize: 7, evidence: 'maybe', adverts: 1 },
+  { pubkey: 'i', name: 'Nobody', role: '', evidence: 'suspected', adverts: 0 },
 ];
-const keys = (a) => Array.from(a, n => n.pubkey);
-test('size, role and evidence intersect', () => assert.deepEqual(keys(view.filter(rows, { hs: '1', role: 'repeater', ev: 'unknown' })), ['a']));
-test('unknown size is distinct from 1 byte', () => assert.deepEqual(keys(view.filter(rows, { hs: '0', role: 'all', ev: 'all' })), ['d']));
-test('all filters return the input rows', () => assert.deepEqual(keys(view.filter(rows, { hs: 'all', role: 'all', ev: 'all' })), keys(rows)));
-test('matrix counts size by role, including unknown', () => {
-  const m = view.matrix(rows);
-  assert.equal(m.repeater[1], 1); assert.equal(m.repeater[2], 1);
-  assert.equal(m.companion[3], 1); assert.equal(m.room[0], 1); assert.equal(m.sensor[1], 1);
+const keys = (a) => Array.from(a, (n) => n.pubkey).join('');
+const st = (hs, role, ev) => ({ hs, role, ev });
+
+test('all filters return every row in the API order', () => assert.equal(keys(view.filter(rows, st('all', 'all', 'all'))), 'abcdefghi'));
+for (const [hs, want] of [['1', 'aef'], ['2', 'bg'], ['3', 'c'], ['0', 'dhi']]) {
+  test('size ' + hs + ' lists ' + want, () => assert.equal(keys(view.filter(rows, st(hs, 'all', 'all'))), want));
+}
+for (const [role, want] of [['repeater', 'abfh'], ['companion', 'c'], ['room', 'd'], ['sensor', 'e'], ['other', 'gi']]) {
+  test('role ' + role + ' lists ' + want, () => assert.equal(keys(view.filter(rows, st('all', role, 'all'))), want));
+}
+for (const [ev, want] of [['confirmed', 'bg'], ['suspected', 'cfi'], ['unknown', 'adeh']]) {
+  test('evidence ' + ev + ' lists ' + want, () => assert.equal(keys(view.filter(rows, st('all', 'all', ev))), want));
+}
+test('size, role and evidence intersect: evidence splits two 1-byte repeaters', () => {
+  assert.equal(keys(view.filter(rows, st('1', 'repeater', 'all'))), 'af');
+  assert.equal(keys(view.filter(rows, st('1', 'repeater', 'unknown'))), 'a');
+  assert.equal(keys(view.filter(rows, st('1', 'repeater', 'suspected'))), 'f');
+  assert.equal(keys(view.filter(rows, st('1', 'repeater', 'confirmed'))), '');
 });
-test('text sort is stable and missing places sort last', () => assert.deepEqual(keys(view.sort(rows, 'kommune', 'asc')), ['a', 'b', 'c', 'd', 'e']));
-test('postnummer sorts by code', () => assert.deepEqual(keys(view.sort(rows, 'postnummer', 'desc')), ['a', 'b', 'c', 'd', 'e']));
-test('numeric and date sorts work', () => {
-  assert.deepEqual(keys(view.sort(rows, 'adverts', 'desc')), ['e', 'a', 'd', 'b', 'c']);
-  assert.deepEqual(keys(view.sort(rows, 'lastAdvert', 'asc')), ['b', 'd', 'a', 'e', 'c']);
+test('an unknown size is distinct from 1-byte, and an unknown evidence value is Unknown', () => {
+  assert.equal(keys(view.filter(rows, st('0', 'repeater', 'unknown'))), 'h');
+  assert.equal(view.cellText(rows[7], 'hashSize'), 'Unknown');
+  assert.equal(view.cellText(rows[7], 'evidence'), 'Unknown');
+  assert.equal(view.cellText(rows[0], 'hashSize'), '1-byte');
 });
-test('unknown sort column retains API order', () => assert.deepEqual(keys(view.sort(rows, '__proto__', 'asc')), keys(rows)));
-test('2,500-node filter changes stay bounded', () => {
+
+// Every state the URL can hold.
+const STATES = [];
+for (const hs of ['all', '1', '2', '3', '0']) for (const role of ['all', 'repeater', 'companion', 'room', 'sensor', 'other']) for (const ev of ['all', 'confirmed', 'suspected', 'unknown']) STATES.push(st(hs, role, ev));
+
+test('every filter button counts the rows its press lists, in all ' + STATES.length + ' filter states', () => {
+  for (const s of STATES) {
+    const c = view.counts(rows, s);
+    for (const [axis, values] of [['hs', ['all', '0', '1', '2', '3']], ['role', ['all', 'repeater', 'companion', 'room', 'sensor', 'other']], ['ev', ['all', 'confirmed', 'suspected', 'unknown']]]) {
+      for (const v of values) {
+        const pressed = Object.assign({}, s, { [axis]: v });
+        assert.equal(c[axis][v], view.filter(rows, pressed).length, JSON.stringify(s) + ' button ' + axis + '=' + v);
+      }
+    }
+  }
+});
+
+test('every matrix cell counts the rows its press lists (size and role set, evidence kept), in every filter state', () => {
+  for (const s of STATES) {
+    const c = view.counts(rows, s);
+    for (const role of ['repeater', 'companion', 'room', 'sensor', 'other']) {
+      for (const hs of ['0', '1', '2', '3']) {
+        assert.equal(c.matrix[role][hs], view.filter(rows, st(hs, role, s.ev)).length, JSON.stringify(s) + ' cell ' + role + '/' + hs);
+      }
+    }
+  }
+});
+
+test('the matrix counts under the evidence filter, and with All its cells add up to every row', () => {
+  const suspected = view.counts(rows, st('all', 'all', 'suspected')).matrix;
+  assert.equal(suspected.repeater[1], 1, 'only the suspected 1-byte repeater');
+  assert.equal(view.counts(rows, st('all', 'all', 'all')).matrix.repeater[1], 2);
+  const m = view.counts(rows, st('1', 'room', 'all')).matrix;
+  let sum = 0;
+  for (const role of Object.keys(m)) for (const hs of Object.keys(m[role])) sum += m[role][hs];
+  assert.equal(sum, rows.length, 'nodes outside the four roles are counted too (Other)');
+  assert.equal(m.other[0] + m.other[2], 2);
+});
+
+test('the matrix has an Other row and the role filter an Other button only when asked', () => {
+  const s = { hs: 'all', role: 'all', ev: 'all', sort: 'none', dir: 'asc' };
+  const without = view.sectionHtml(s, false), withOther = view.sectionHtml(s, true);
+  assert.ok(!/data-hash-role="other"/.test(without) && !/data-hash-filter="role" data-value="other"/.test(without));
+  assert.ok(/<th scope="row">Other<\/th>/.test(withOther));
+  assert.equal((withOther.match(/data-hash-role="other"/g) || []).length, 4, 'one Other cell per size');
+  assert.ok(/data-hash-filter="role" data-value="other"/.test(withOther));
+});
+
+test('the section frame is the same whatever the nodes: no node data in its markup', () => {
+  const html = view.sectionHtml({ hs: '1', role: 'repeater', ev: 'suspected', sort: 'name', dir: 'asc' }, true);
+  for (const r of rows) assert.ok(html.indexOf(r.name) < 0, r.name);
+  assert.ok(/data-hash-filter="ev" data-value="suspected" aria-pressed="true"/.test(html));
+  assert.ok(/ph-check-circle/.test(html) && /ph-warning/.test(html) && /ph-question/.test(html), 'evidence buttons lost their icons');
+});
+
+test('50 filter changes and counts over 2,500 nodes stay bounded', () => {
   const fleet = Array.from({ length: 2500 }, (_, i) => rows[i % rows.length]);
   const start = performance.now();
-  for (let i = 0; i < 50; i++) view.filter(fleet, { hs: String(i % 4), role: 'all', ev: 'all' });
+  for (let i = 0; i < 50; i++) {
+    const s = st(['all', '0', '1', '2', '3'][i % 5], 'all', ['all', 'suspected'][i % 2]);
+    view.filter(fleet, s);
+    view.counts(fleet, s);
+  }
   const ms = performance.now() - start;
-  assert.ok(ms < 250, `50 filters of 2,500 nodes took ${ms.toFixed(1)} ms`);
-  console.log(`  50 filters × 2,500 nodes: ${ms.toFixed(1)} ms`);
+  assert.ok(ms < 250, `50 filters + counts of 2,500 nodes took ${ms.toFixed(1)} ms`);
+  console.log(`    50 filters + counts × 2,500 nodes: ${ms.toFixed(1)} ms`);
 });
-console.log(`${passed} passed, 0 failed`);
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);
