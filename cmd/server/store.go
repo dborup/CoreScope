@@ -4251,7 +4251,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			if tx.PayloadType != nil && *tx.PayloadType == PayloadGRP_TXT {
 				pkt["observed_path_hash_sizes"] = tx.observedPathHashSizes()
 			}
-			s.setLiveRelayFields(pkt, tx, obs, cachedPM) // #2067
+			if f, ok := s.liveRelayFields(tx, obs, cachedPM); ok { // #2067
+				f.putInto(pkt)
+			}
 			// Same entry-point area resolution as the REST channel message
 			// list (annotateMessageAreas), applied live so a message
 			// appended via WebSocket shows "Area:" immediately instead of
@@ -4594,7 +4596,9 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 		if tx.PayloadType != nil && *tx.PayloadType == PayloadGRP_TXT {
 			pkt["observed_path_hash_sizes"] = tx.observedPathHashSizes()
 		}
-		s.setLiveRelayFields(pkt, tx, obs, pm) // #2067
+		if f, ok := s.liveRelayFields(tx, obs, pm); ok { // #2067
+			f.putInto(pkt)
+		}
 		// Same live entry-point area resolution as IngestNewFromDB above --
 		// see the comment there.
 		if entryPrefix := pathFirstHop(obs.PathJSON); entryPrefix != "" {

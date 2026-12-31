@@ -222,18 +222,32 @@ func isChannelMessageType(tx *StoreTx) bool {
 	return tx.PayloadType != nil && (*tx.PayloadType == PayloadGRP_TXT || *tx.PayloadType == PayloadGRP_DATA)
 }
 
-// setLiveRelayFields puts relay_hash_count and min_frame_bytes into a live
-// reception obs of a channel message sent by flood. The message's tally is
-// built once from its copies so far, then each reception adds its own path:
-// no walk over all observations per reception. pm is the ingest's node
-// snapshot. Must hold s.mu.
-func (s *PacketStore) setLiveRelayFields(pkt map[string]interface{}, tx *StoreTx, obs *StoreObs, pm *prefixMap) {
+// liveRelayFields is the figure a live reception of a channel message
+// carries: the count of different hop hashes (relay_hash_count) and the
+// frame without any path hash (min_frame_bytes).
+type liveRelayFields struct {
+	hashCount  int
+	frameBytes int
+}
+
+// putInto writes the two WebSocket fields into a broadcast packet.
+func (f liveRelayFields) putInto(pkt jsonObject) {
+	pkt["relay_hash_count"] = f.hashCount
+	pkt["min_frame_bytes"] = f.frameBytes
+}
+
+// liveRelayFields returns the fields of a live reception obs of a channel
+// message sent by flood, and false for any other packet. The message's
+// tally is built once from its copies so far, then each reception adds its
+// own path: no walk over all observations per reception. pm is the ingest's
+// node snapshot. Must hold s.mu.
+func (s *PacketStore) liveRelayFields(tx *StoreTx, obs *StoreObs, pm *prefixMap) (liveRelayFields, bool) {
 	if !isChannelMessageType(tx) {
-		return
+		return liveRelayFields{}, false
 	}
 	frame, width, ok := messageMinFrameBytes(tx.RawHex[:min(len(tx.RawHex), 12)], len(tx.RawHex)/2)
 	if !ok {
-		return
+		return liveRelayFields{}, false
 	}
 	t := s.hopTallies.get(tx.ID)
 	if t == nil || t.width != width {
@@ -245,6 +259,5 @@ func (s *PacketStore) setLiveRelayFields(pkt map[string]interface{}, tx *StoreTx
 	} else if obs != nil {
 		t.addPath(parsePathJSON(obs.PathJSON), observerTag(messageObserverKey(obs.ObserverID, obs.ObserverName)))
 	}
-	pkt["relay_hash_count"] = t.count(visibleRelayHashes(pm, s.hiddenHopPredicate()))
-	pkt["min_frame_bytes"] = frame
+	return liveRelayFields{t.count(visibleRelayHashes(pm, s.hiddenHopPredicate())), frame}, true
 }

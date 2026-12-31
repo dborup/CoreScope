@@ -105,9 +105,7 @@ func BenchmarkLiveRelayFields2067(b *testing.B) {
 	}{{"add", false}, {"build", true}} {
 		b.Run(c.name, func(b *testing.B) {
 			s.hopTallies = liveHopTallies{}
-			pkt := map[string]interface{}{}
-			s.setLiveRelayFields(pkt, tx, tx.Observations[0], pm)
-			if pkt["relay_hash_count"] == nil {
+			if _, ok := s.liveRelayFields(tx, tx.Observations[0], pm); !ok {
 				b.Fatal("no count")
 			}
 			b.ReportAllocs()
@@ -116,7 +114,7 @@ func BenchmarkLiveRelayFields2067(b *testing.B) {
 				if c.reset {
 					s.hopTallies = liveHopTallies{}
 				}
-				s.setLiveRelayFields(pkt, tx, tx.Observations[i%200], pm)
+				s.liveRelayFields(tx, tx.Observations[i%200], pm)
 			}
 		})
 	}

@@ -57,6 +57,10 @@ func TestMessageAirtime2067_MinFrameBytes(t *testing.T) {
 		{"transport direct", 3, 1, 2, 100, 0, 0, false},
 		{"reserved hash size", 1, 4, 1, 100, 0, 0, false},
 		{"path longer than the frame", 1, 1, 40, 30, 0, 0, false},
+		// The transport header's 4 code bytes count in the bound: with 2 hops
+		// the frame needs 6 + 2 bytes. 7 is truncated, 8 is just whole (PR 2068 F5).
+		{"truncated transport flood", 0, 1, 2, 7, 0, 0, false},
+		{"transport flood, header, codes, path byte and hops only", 0, 1, 2, 8, 6, 1, true},
 	} {
 		raw := maFrame(c.route, c.size, c.hops, c.frame)
 		got, w, ok := messageMinFrameBytes(raw[:min(12, len(raw))], c.frame)
