@@ -82,10 +82,37 @@ test('deep link: defaults and known values only', () => {
   // A column of the other table, or an unknown one, falls back.
   eq(AR.parseView({ rtable: 'senders', rsort: 'senders' }).sort, { column: 'requests', direction: 'desc' });
   eq(AR.parseView({ rtable: 'x', rsort: '<img>' }), { table: 'senders', sort: { column: 'requests', direction: 'desc' } });
-  eq(AR.viewParams(AR.parseView({})), { rtable: '', rsort: '' });
-  eq(AR.viewParams({ table: 'receivers', sort: { column: 'airtime', direction: 'desc' } }), { rtable: 'receivers', rsort: 'airtime' });
-  eq(AR.viewParams({ table: 'senders', sort: { column: 'prefix', direction: 'asc' } }), { rtable: '', rsort: 'prefix:asc' });
-  eq(AR.URL_PARAMS, ['rtable', 'rsort']);
+  eq(AR.viewParams(AR.parseView({})), { rtable: '', rsort: '', rprefix: '' });
+  eq(AR.viewParams({ table: 'receivers', sort: { column: 'airtime', direction: 'desc' } }), { rtable: 'receivers', rsort: 'airtime', rprefix: '' });
+  eq(AR.viewParams({ table: 'senders', sort: { column: 'prefix', direction: 'asc' } }), { rtable: '', rsort: 'prefix:asc', rprefix: '' });
+  eq(AR.URL_PARAMS, ['rtable', 'rsort', 'rprefix']);
+});
+
+// #2063: the node page links here at its prefix's row (rprefix), as it no
+// longer counts the requests itself.
+test('deep link to a prefix row in Asked the most', () => {
+  eq(AR.parseView({ rtable: 'receivers', rprefix: '14' }).prefix, '14');
+  eq(AR.parseView({ rtable: 'receivers', rprefix: 'AB' }).prefix, 'ab');
+  for (const rprefix of ['1', '123', '<i', 'zz', '', undefined]) eq(AR.parseView({ rtable: 'receivers', rprefix }).prefix || '', '', String(rprefix));
+  eq(AR.parseView({ rtable: 'senders', rprefix: '14' }).prefix || '', '', 'only the receivers table has a receiver prefix');
+  eq(AR.parseView({ rprefix: '14' }).prefix || '', '');
+  eq(AR.viewParams(AR.parseView({ rtable: 'receivers', rprefix: '14' })), { rtable: 'receivers', rsort: '', rprefix: '14' });
+  eq(AR.viewParams(AR.parseView({ rtable: 'receivers', rprefix: 'zz' })).rprefix, '', 'a bad value leaves the URL');
+  let m = AR.buildModel(DATA, AR.parseView({ rtable: 'receivers', rprefix: '14' }));
+  eq([m.hit, m.prefixNote], [true, '']);
+  m = AR.buildModel(DATA, AR.parseView({ rtable: 'receivers', rsort: 'prefix:asc', rprefix: '14' }));
+  eq([m.hit, m.rows.map(r => r.prefix)], [true, ['11', '13', '14']], 'a sort keeps the row marked');
+  // Every receiver prefix is listed: the prefix had no request.
+  m = AR.buildModel(DATA, AR.parseView({ rtable: 'receivers', rprefix: '88' }));
+  eq([m.hit, m.prefixNote], [false, 'No requests to prefix 88 were counted in the last 7 days.']);
+  // Only the busiest are listed.
+  const capped = Object.assign({}, DATA, { receivers: Object.assign({}, DATA.receivers, { total: 812 }) });
+  m = AR.buildModel(capped, AR.parseView({ rtable: 'receivers', rprefix: '88' }));
+  eq(m.prefixNote, 'Prefix 88 is not among the 3 busiest receiver prefixes.');
+  // No rows at all: the empty table already says so, once.
+  m = AR.buildModel(Object.assign({}, DATA, { receivers: { total: 0, rows: [] } }), AR.parseView({ rtable: 'receivers', rprefix: '88' }));
+  eq([m.hit, m.prefixNote], [false, '']);
+  eq(AR.buildModel(DATA, AR.parseView({ rtable: 'receivers' })).prefixNote, '');
 });
 
 test('a phone never sorts by a column it hides', () => {
@@ -95,7 +122,7 @@ test('a phone never sorts by a column it hides', () => {
   eq(AR.parseView({ rsort: 'flood' }, false).sort, { column: 'flood', direction: 'desc' });
   eq(AR.parseView({ rtable: 'receivers', rsort: 'prefix:asc' }, true).sort, { column: 'prefix', direction: 'asc' });
   // The fallback leaves the URL.
-  eq(AR.viewParams(AR.parseView({ rtable: 'receivers', rsort: 'senders' }, true)), { rtable: 'receivers', rsort: '' });
+  eq(AR.viewParams(AR.parseView({ rtable: 'receivers', rsort: 'senders' }, true)), { rtable: 'receivers', rsort: '', rprefix: '' });
 });
 
 test('error texts', () => {
@@ -204,7 +231,9 @@ test('neutral wording, no HTML from data, no hardcoded colour', () => {
   assert.ok(!/\babuse|worst|offender|spam/i.test(src), 'neutral wording');
   // F4: the node page lists ten senders, so this page can name more.
   assert.ok(!/only where the node page would give it/.test(src), 'no claim the node page would give every name');
-  assert.ok(/a name can appear here that no node page shows/.test(src), 'the intro says so');
+  // #2063: node pages list no senders any more, so the intro compares nothing with them.
+  assert.ok(!/no node page shows|ten busiest senders/.test(src), 'no comparison with node pages');
+  assert.ok(/It needs the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them\./.test(src), 'the intro gives the rule');
   assert.ok(/retry503: false/.test(src), 'no minute of 503 retries (F3)');
   const css = fs.readFileSync(path.join(__dirname, 'public', 'style.css'), 'utf8');
   const block = css.slice(css.indexOf('/* #1548'));

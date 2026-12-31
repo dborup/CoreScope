@@ -5,14 +5,17 @@
  *
  * A request names its sender and its receiver by one byte each, so every
  * row is a prefix, never a proven node. Names come from the server only,
- * under the node page's rule; the client never resolves a prefix itself.
+ * under the server's naming rule (#1335); the client never resolves a prefix
+ * itself. Node pages show no request counts (#2063) and link here.
  * The wording stays neutral: asking often can be fine.
  *
  * Deep link: #/analytics?tab=requests&rtable=receivers&rsort=senders:asc.
  * rtable picks the table (senders by default), rsort its order (requests,
- * most first, by default). Values are only compared with ===. A value that
- * does not apply, such as a column a phone hides, falls back to the
- * default and is taken out of the URL.
+ * most first, by default). rprefix (#2063, two hex characters, receivers
+ * only) marks that prefix's row, as a node page links here instead of
+ * counting; a prefix that is not listed gets one line. Values are only
+ * compared with ===. A value that does not apply, such as a column a phone
+ * hides, falls back to the default and is taken out of the URL.
  *
  * The DOM is built with createElement + textContent; no server value goes
  * into markup.
@@ -21,7 +24,7 @@
   'use strict';
 
   var PATH = '/analytics/requests';
-  var URL_PARAMS = ['rtable', 'rsort'];
+  var URL_PARAMS = ['rtable', 'rsort', 'rprefix'];
   var TABLES = {
     senders: {
       label: 'Who asks the most',
@@ -71,7 +74,8 @@
     var parsed = root.URLState && root.URLState.parseSort(params.rsort);
     var sort = { column: 'requests', direction: 'desc' };
     if (parsed && sortable(table, parsed.column, narrow)) sort = parsed;
-    return { table: table, sort: sort };
+    var prefix = table === 'receivers' && /^[0-9a-f]{2}$/i.test(params.rprefix || '') ? params.rprefix.toLowerCase() : '';
+    return { table: table, sort: sort, prefix: prefix || undefined };
   }
 
   // The hash parameters for a view; defaults are left out.
@@ -81,6 +85,7 @@
     return {
       rtable: view.table === 'receivers' ? 'receivers' : '',
       rsort: dflt || !root.URLState ? '' : root.URLState.serializeSort(s.column, s.direction),
+      rprefix: view.table === 'receivers' && view.prefix ? view.prefix : '',
     };
   }
 
@@ -233,14 +238,25 @@
       return view.table === 'senders' ? senderRow(r, canNameAll) : receiverRow(r, canNameAll);
     });
     var total = num(table.total);
+    var prefix = view.table === 'receivers' && view.prefix ? view.prefix : '';
+    var hit = !!prefix && rows.some(function (r) { return r.prefix.toLowerCase() === prefix; });
+    var period = hours === 24 ? 'the last 24 hours' : 'the last ' + num(d.windowDays) + ' days';
+    var prefixNote = '';
+    if (prefix && !hit && rows.length) {
+      prefixNote = rows.length < total
+        ? 'Prefix ' + prefixText(prefix) + ' is not among the ' + rows.length + ' busiest receiver prefixes.'
+        : 'No requests to prefix ' + prefixText(prefix) + ' were counted in ' + period + '.';
+    }
     return {
-      period: hours === 24 ? 'the last 24 hours' : 'the last ' + num(d.windowDays) + ' days',
+      period: period,
       coverage: coverageNote(d),
       incomplete: d.incomplete === true ? 'Some requests or logins could not be counted pair by pair, so totals per sender may be too low and some names may be left out.' : '',
       count: rows.length < total
         ? 'The ' + rows.length + ' busiest of ' + plural(total, TABLES[view.table].noun.replace(/es$/, ''), TABLES[view.table].noun) + '. Sorting reorders these rows.'
         : plural(total, TABLES[view.table].noun.replace(/es$/, ''), TABLES[view.table].noun) + '.',
       rows: rows,
+      hit: hit,
+      prefixNote: prefixNote,
     };
   }
 
@@ -382,6 +398,10 @@
     model.rows.forEach(function (row) {
       var tr = tbody.insertRow();
       tr.dataset.prefix = row.prefix;
+      if (view.prefix && view.table === 'receivers' && row.prefix.toLowerCase() === view.prefix) {
+        tr.classList.add('req-an-hit');
+        tr.setAttribute('aria-current', 'true');
+      }
       spec.columns.forEach(function (c) {
         var td = view.table === 'senders' ? senderCell(c.key, row) : receiverCell(c.key, row);
         if (c.num) td.classList.add('req-an-num');
@@ -442,7 +462,8 @@
       var period = buildModel(d, view).period;
       intro.appendChild(h('p', null, 'Nodes ask each other over the mesh for status, telemetry or neighbours. These tables count those requests in ' + period + ', from what the observers heard.'));
       intro.appendChild(h('p', null, 'A request carries only the first byte of each key, the prefix. A row is a prefix, not a proven node: several nodes can share one, and their requests are counted together. Asking often can be fine, for example for a status display.'));
-      intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It follows the node page\'s rule: the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them. A node page lists only its ten busiest senders, so a name can appear here that no node page shows.'));
+      // #2063: node pages show no senders any more, so no comparison with them.
+      intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It needs the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them.'));
       intro.appendChild(h('p', null, 'A node hidden elsewhere on this site by its name is still named here, as text without a link: these tables show who spends airtime asking other people\'s nodes, and a new name does not change that. A node the operator has blocked is never named.'));
       wrap.appendChild(intro);
       wrap.appendChild(h('p', 'req-an-note req-an-scope-notice', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here. It always counts ' + period + '.'));
@@ -456,7 +477,7 @@
         b.dataset.table = k;
         b.addEventListener('click', function () {
           if (view.table === k) return;
-          setView({ table: k, sort: { column: 'requests', direction: 'desc' } });
+          setView({ table: k, sort: { column: 'requests', direction: 'desc' }, prefix: undefined });
         });
         buttons[k] = b;
         switcher.appendChild(b);
@@ -471,12 +492,13 @@
       wrap.appendChild(slot);
       el.appendChild(wrap);
 
-      function draw(focusSort) {
+      function draw(focusSort, first) {
         var model = buildModel(d, view);
         Object.keys(buttons).forEach(function (k) { buttons[k].setAttribute('aria-pressed', String(view.table === k)); });
         notes.textContent = '';
         if (model.coverage) notes.appendChild(h('p', 'req-an-note req-an-coverage', model.coverage));
         if (model.incomplete) notes.appendChild(h('p', 'req-an-note req-an-incomplete', model.incomplete));
+        if (model.prefixNote) notes.appendChild(h('p', 'req-an-note req-an-prefix-note', model.prefixNote));
         count.textContent = model.count;
         slot.textContent = '';
         if (!model.rows.length) {
@@ -488,6 +510,10 @@
         if (focusSort) {
           var again = slot.querySelector('button[data-sort="' + focusSort + '"]');
           if (again) again.focus();
+        } else if (first) {
+          // A link to a prefix's row opens with that row in view.
+          var hitRow = slot.querySelector('tr.req-an-hit');
+          if (hitRow && hitRow.scrollIntoView) hitRow.scrollIntoView({ block: 'center' });
         }
       }
       function setView(patch, focusSort) {
@@ -498,7 +524,7 @@
         }
         draw(focusSort);
       }
-      draw();
+      draw(null, true);
     }, function (err) {
       if (!live()) return;
       el.textContent = '';

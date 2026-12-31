@@ -1,11 +1,13 @@
-/** #1769: Requests from the mesh on a node whose prefix is shared. The
- * routes split the prefix's requests; the big number must read as the
- * prefix's. Real taps from a cold start through the nodes list, with a
- * contract-shaped /requests answer, at 1280x800, 375x560 and 360x640 in
- * light and dark; nearly all unknown at 1280x800 and 375x560 leads with
- * the unknown part and fits; no evidence and an unshared prefix leave the
- * page as before; the real local endpoint's three counts add up. External requests
- * are blocked in Chromium.
+/** #1769, #2063: Requests from the mesh on a node whose prefix is shared.
+ * The endpoint still splits the prefix's requests by route, but the node
+ * page shows none of it (#2063): only that the requests to the node cannot
+ * be counted, the number of known nodes with the prefix and a link to
+ * Analytics › Requests. Real taps from a cold start through the nodes list,
+ * with a contract-shaped /requests answer, at 1280x800, 375x560 and 360x640
+ * in light and dark, the fold of other nodes tapped open; nearly all
+ * unknown, no evidence, no request and an unshared prefix read the same
+ * apart from the count; the real local endpoint's three counts add up.
+ * External requests are blocked in Chromium.
  */
 'use strict';
 const assert = require('node:assert/strict');
@@ -29,6 +31,13 @@ const noEvidence = { ...sample, receiver: { couldBeThisNode: 0, probablyOtherNod
 // About half of all real requests are heard only on their last leg.
 const mostlyUnknown = { ...sample, receiver: { couldBeThisNode: 1, probablyOtherNode: 0, unknown: 2499, incomplete: false } };
 const unshared = { ...sample, ambiguous: false, sharedPrefix: [], receiver: { couldBeThisNode: 2500, probablyOtherNode: 0, unknown: 0, incomplete: false } };
+const silent = { ...sample, requests: 0, requestsPerDay: 0, logins: 0, loginsPerDay: 0, responses: 0, responsesPerDay: 0, percentile: 0,
+  distinctRequesters: 0, requesters: [], receiver: { couldBeThisNode: 0, probablyOtherNode: 0, unknown: 0, incomplete: false } };
+const WHY = 'We cannot count the requests to this node. A request names its receiver only by the first two characters of the key';
+// The server lists only nodes with the asked node's first byte.
+const onPrefix = (answer, pk) => ({ ...answer, sharedPrefix: answer.sharedPrefix.map(p => ({ ...p, pubkey: pk.slice(0, 2) + p.pubkey.slice(2) })) });
+// No count, rate, share, comparison, sender or route word (#2063).
+const COUNTED = /Asked|a day|[\d,]+ requests? to prefix|in the last|Logins|Answers|flood|Airtime|more often|Who asks|Prefix AB|probably|could have been|route does not tell|at least|at most|How is this counted/;
 
 (async () => {
   const client = await request.newContext({ baseURL: BASE });
@@ -53,7 +62,7 @@ const unshared = { ...sample, ambiguous: false, sharedPrefix: [], receiver: { co
     await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/i, route => route.abort());
     await ctx.route(url => /^\/api\/nodes\/[^/]+\/requests$/.test(url.pathname), route => {
       calls.push(new URL(route.request().url()).pathname);
-      return real ? route.continue() : route.fulfill({ status: 200, json: answer });
+      return real ? route.continue() : route.fulfill({ status: 200, json: onPrefix(answer, new URL(route.request().url()).pathname.split('/')[3]) });
     });
     await ctx.addInitScript(theme => {
       localStorage.setItem('meshcore-theme', theme);
@@ -88,36 +97,47 @@ const unshared = { ...sample, ambiguous: false, sharedPrefix: [], receiver: { co
     }, repeater.public_key);
     await tap(page, `tr[data-key="${repeater.public_key}"] td:visible`);
     if (width >= 1024) await tap(page, '#nodesRight .node-detail-btn');
-    await page.locator(section + ' .node-requests-headline').waitFor();
+    await page.locator(section + ' .node-requests-text').waitFor();
   }
   const text = async page => (await page.locator(section).innerText()).replace(/\s+/g, ' ');
+  // Every digit in the section but the known-node count and the prefix
+  // fails; node names are left out (they come from the mesh).
+  async function onlyCertainDigits(page, allowed) {
+    const all = await page.locator(section).evaluate(e => {
+      const c = e.cloneNode(true);
+      c.querySelectorAll('bdi').forEach(b => b.remove());
+      return c.textContent.replace(/\s+/g, ' ');
+    });
+    let rest = all;
+    for (const a of allowed) rest = rest.split(a).join(' ');
+    assert(!/\d/.test(rest), 'a number that is not certain for this node: ' + all);
+  }
 
   try {
     const heights = { 1280: 800, 375: 560, 360: 640 };
+    const prefix = repeater.public_key.slice(0, 2).toUpperCase();
     for (const width of [1280, 375, 360]) {
       for (const theme of ['light', 'dark']) {
-        await check(`${width}x${heights[width]} ${theme}: the prefix's number and what the routes say`, async (page, calls) => {
+        await check(`${width}x${heights[width]} ${theme}: the known nodes and the link, nothing counted, the fold taps open`, async (page, calls) => {
           await coldRow(page, width);
           const root = page.locator(section);
           const contents = await text(page);
-          for (const t of ['2,500 requests to prefix 86 in the last 2 days (1,250 a day), shared by 16 known nodes.',
-            '2,000 probably went to another node. 300 could have been for this node. For 200 the route does not tell.',
-            'Prefix 86 is asked more often than the prefixes of 97% of the repeaters here.',
-            'The other numbers here are for the whole prefix.', 'Who asks prefix 86']) {
+          for (const t of [WHY + `, and 16 known nodes start with ${prefix}.`,
+            'See the requests to all of them together: Analytics › Requests', `Other known nodes that start with ${prefix}`]) {
             assert(contents.includes(t), 'missing ' + t + ' in ' + contents);
           }
-          assert(!/Asked [\d,.]+ times a day/.test(contents), 'the prefix count reads as this node\'s own: ' + contents);
-          assert(!/at least/i.test(contents), 'no lower bound is claimed: ' + contents);
+          assert(!COUNTED.test(contents), 'a count or a route guess: ' + contents);
+          await onlyCertainDigits(page, [prefix, '16 known nodes']);
           assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
-          // The split sits right under the number, before any list.
-          const order = await root.evaluate(e => {
-            const head = e.querySelector('.node-requests-headline');
-            return head.nextElementSibling && head.nextElementSibling.classList.contains('node-requests-receiver');
-          });
-          assert(order, 'the split does not follow the number');
+          assert.equal(await root.locator('a[href="#/analytics?tab=requests&rtable=receivers&rprefix=' + prefix.toLowerCase() + '"]').count(), 1);
+          // The other nodes are folded away until a tap.
+          const peer = root.getByRole('link', { name: 'Peer 15' });
+          assert(!(await peer.isVisible()), 'the fold is open from the start');
           await root.locator('summary').tap();
-          await root.getByText('never proof').last().waitFor({ state: 'visible' });
-          await root.getByText('the last of them is next to the receiver').waitFor({ state: 'visible' });
+          await peer.waitFor({ state: 'visible' });
+          assert.equal(await root.locator('.node-requests-shared li').count(), 15);
+          assert(!COUNTED.test(await text(page)), 'a count inside the fold');
+          await onlyCertainDigits(page, [prefix, '16 known nodes']);
           const sideways = await page.evaluate(() => [document.documentElement.scrollWidth - document.documentElement.clientWidth,
             document.getElementById('node-requests').scrollWidth - document.getElementById('node-requests').clientWidth]);
           assert.deepEqual(sideways, [0, 0], 'sideways scroll (page, section)');
@@ -127,33 +147,32 @@ const unshared = { ...sample, ambiguous: false, sharedPrefix: [], receiver: { co
           assert.deepEqual(calls, [`/api/nodes/${repeater.public_key}/requests`]);
           if (process.env.SCREENSHOT_DIR) {
             await root.evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
-            await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1769-${width}-${theme}.png`) });
+            await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `2063-${width}-${theme}.png`) });
           }
         }, { width, height: heights[width], theme });
       }
     }
-    for (const width of [1280, 375]) {
-      await check(`${width}x${heights[width]} nearly all unknown: the unknown part leads and fits`, async page => {
-        await page.goto(BASE + `/#/nodes/${repeater.public_key}?section=node-requests`);
-        const line = page.locator(section + ' .node-requests-receiver');
-        await line.waitFor();
-        assert.equal((await line.innerText()).replace(/\s+/g, ' ').trim(), 'For 2,499 the route does not tell. 1 could have been for this node.');
-        const box = await line.boundingBox();
-        assert(box && box.x >= 0 && box.x + box.width <= width, 'the split runs off the screen: ' + JSON.stringify(box));
-        const sideways = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        assert.equal(sideways, 0, 'sideways scroll');
-      }, { width, height: heights[width], answer: mostlyUnknown });
-    }
-    for (const [name, answer] of [['no evidence', noEvidence], ['a prefix that is not shared', unshared]]) {
-      await check(`${name}: the page is as before`, async page => {
-        await page.goto(BASE + `/#/nodes/${repeater.public_key}?section=node-requests`);
-        await page.locator(section + ' .node-requests-headline').waitFor();
-        const contents = await text(page);
-        assert(contents.includes('Asked 1,250 times a day (2,500 requests in the last 2 days)'), contents);
-        assert(contents.includes('Asked more often than 97% of the repeaters here.'), contents);
-        assert(!/requests to prefix|could have been for this node|probably went to another node|the route does not tell/.test(contents), contents);
-        assert.equal(await page.locator(section + ' .node-requests-receiver').count(), 0);
-      }, { answer });
+    // The route split, its absence or no request at all change nothing; an
+    // unshared prefix changes only the sentence about the other nodes.
+    const shared = WHY + `, and 16 known nodes start with ${prefix}.`;
+    for (const [name, answer, expected] of [['nearly all unknown', mostlyUnknown, shared], ['no evidence', noEvidence, shared],
+      ['no request counted', silent, shared],
+      ['a prefix that is not shared', unshared, WHY + `, here ${prefix}. No other known node starts with ${prefix}, but a node that is not known here can.`]]) {
+      for (const width of [1280, 375]) {
+        await check(`${width}x${heights[width]} ${name}: the same section, no number but the known nodes`, async page => {
+          await page.goto(BASE + `/#/nodes/${repeater.public_key}?section=node-requests`);
+          const line = page.locator(section + ' .node-requests-text');
+          await line.waitFor();
+          assert.equal((await line.innerText()).replace(/\s+/g, ' ').trim(), expected);
+          const contents = await text(page);
+          assert(!COUNTED.test(contents), contents);
+          await onlyCertainDigits(page, [prefix, '16 known nodes']);
+          const box = await line.boundingBox();
+          assert(box && box.x >= 0 && box.x + box.width <= width, 'the text runs off the screen: ' + JSON.stringify(box));
+          const sideways = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          assert.equal(sideways, 0, 'sideways scroll');
+        }, { width, height: heights[width], answer });
+      }
     }
     await check('the real local endpoint: the three counts add up to its requests', async page => {
       const res = await page.request.get(BASE + `/api/nodes/${repeater.public_key}/requests`);

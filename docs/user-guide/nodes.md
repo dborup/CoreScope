@@ -133,27 +133,13 @@ For repeaters and rooms, two optional cards can follow:
 
 ### Requests from the mesh
 
-On repeater, room server and sensor pages (and in the narrow-screen slide-over), this public section shows how often the node is asked for something over the mesh, such as its status, telemetry or neighbours. The first line gives the requests per day and the total for the period. Below it are the logins and similar requests and the answers per day, the share of requests sent by flood (across the whole mesh instead of along a known route) and the estimated airtime per day. A node with at least 10 requests a day is also compared with the visible repeaters: the line gives the percentage with fewer requests.
+On repeater, room server and sensor pages (and in the narrow-screen slide-over), this section explains why the page does not show how often the node is asked for something over the mesh, such as its status, telemetry or neighbours. A request names its receiver only by the first two characters of the key, the *prefix*, so the requests to one node cannot be told apart from the requests to every other node with the same prefix. The page therefore shows no request counts, rates, airtime or senders for the node, whether or not its prefix is shared.
 
-These are counts by the first two characters of a key, the *prefix*, not authenticated counts for individual nodes. If other nodes share the node's prefix, the section says so, and **How is this counted?** lists the visible ones. Airtime covers the observed requests and their relays with the configured LoRa preset, not every transmission on the mesh. Requests that no observer heard are not counted.
+The section says how many known nodes start with the node's prefix, for example "14 known nodes start with 88". The number counts only nodes this site lists. A node with the prefix that the site does not list can still be asked, so for a prefix that only this node has, the section says that no other known node starts with it. When the number is not certain, for example because the server did not answer, the section leaves it out. **Other known nodes that start with …** lists the others.
 
-When other nodes share the prefix and the routes say something about which of them was asked, the first line gives the prefix's count instead, for example "2,500 requests to prefix 86 in the last 2 days (1,250 a day), shared by 16 known nodes." The line under it splits those requests into three groups, the biggest first:
-
-- **Probably went to another node**: the request's route ends at a repeater that is a known neighbour of another node with the prefix and not of this one. This node is only ruled out once it was first heard at least a week ago and has at least 3 known neighbours, heard at least 20 times in all.
-- **Could have been for this node**: the route ends at a repeater that is a known neighbour of this node.
-- **The route does not tell**: everything else. That includes every request sent by flood or heard only on its last leg, which is often about half of them.
-
-A request sent along a known route carries the repeaters still ahead of it, so the last of them is next to the receiver. Each request is judged by its own route only, and a last repeater that could be more than one node does not count. The known neighbours are the links heard lately, so this is a best guess, never proof: a node that has moved can be judged wrong. The comparison then reads "Prefix 86 is asked more often than the prefixes of 97% of the repeaters here", and the other numbers in the section are for the whole prefix too.
-
-**Logins and similar** counts every anonymous request, because its kind is encrypted: a login that fails and a question for a repeater's regions, owner or clock look the same as a login that works. Such a request carries the sender's full key but only the receiver's prefix, so when several nodes share the prefix, which one it was meant for is not certain.
-
-If the server has not counted the whole period, a line says how many of its hours are fully counted, or that the server could not confirm it. An hour counts when the server loaded it at startup with a verified start, or starts after the server did (the hour it started in does not count). The daily numbers always divide by the full period, so they are probably too low until it is covered.
-
-**Who asks** lists up to ten sender prefixes, with the number of requests from each. Where a sender asks at least 100 times a day (the site can change this limit with `listRequestersFromPerDay`), the whole period is counted, and the prefix matches a login that came before its requests, the server adds a probable name and daily numbers; a known exit links to its observer page. The name is a best guess, never proof. When several logged-in nodes share a prefix, the visible ones are named and the count belongs to them together. A client that stays logged in can send requests without a login in the period, so many rows show only a prefix and a count. Names are left out while the period is only partly counted or the list may be incomplete.
+**Analytics › Requests** links to the [Requests](analytics.md#requests) tab of Analytics, opened at the **Asked the most** table with the node's prefix marked. Those counts are for the whole prefix, every node with it together.
 
 Use the **Link to section** link (or `#/nodes/<public key>?section=node-requests`) to share this section. The section is absent when the site's request statistics are disabled.
-
-To compare the whole mesh, use [Analytics › Requests](analytics.md#requests).
 
 ### Recent Adverts
 
