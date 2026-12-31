@@ -79,3 +79,14 @@ INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, s
 SELECT id, 1, 'rx', 4.0, -104, NULL,
        CASE WHEN substr(raw_hex, 3, 2) = '00' THEN '[]' ELSE '["' || upper(substr(raw_hex, 5, 4)) || '"]' END, last_seen
 FROM transmissions WHERE id BETWEEN 2064100 AND 2064579;
+
+-- One packet that is no request, older than the 7-day window: the server
+-- proves a period counted only back to its oldest loaded packet, and the
+-- suite deletes the fixture's own packets, so without this the period would
+-- start 72 hours ago and every name would be left out.
+INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen)
+VALUES (2064900, '0941c3d4' || '1122' || 'ffff0900' || 'e2e2064e2e2064e2e2064e20', 'e2e2064f0000ffff',
+        strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-171 hours'), 1, 2, 0, '{"type":"TXT_MSG","destHash":"11","srcHash":"22"}',
+        CAST(strftime('%s', 'now') AS INTEGER) - 171 * 3600);
+INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp)
+VALUES (2064900, 1, 'rx', 4.0, -104, NULL, '[]', CAST(strftime('%s', 'now') AS INTEGER) - 171 * 3600);
