@@ -35,7 +35,7 @@ All the details, including the code steps: [Your owner account → Signing in](o
 
 ## 2. Link your repeater or room server
 
-A link tells the site that you run the node. Only repeaters and room servers can be linked.
+A link tells the site that you run the node. Repeaters, room servers and Scouts can be linked. A Scout that runs on a companion is linked with the code only: set its name in the app and send a flood advert from there (see [Your owner account → Linking your nodes](owner-account.md#linking-your-nodes)).
 
 First add the node to **My nodes**: search for it on Home under **My Mesh**. Then open the account page at `#/account?tab=links`.
 

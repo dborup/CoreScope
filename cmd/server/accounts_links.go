@@ -62,10 +62,13 @@ type AccountLinkAdminLoginRequest struct {
 }
 
 // AccountLinkNode is one node of an issued link code: the name to set,
-// within that node's on-air budget (23 bytes with a position, 31 without).
+// within that node's on-air budget (23 bytes with a position, 31 without),
+// and its role as the nodes table stores it (a companion's name is set in
+// the app, a repeater's or room's by its CLI).
 type AccountLinkNode struct {
 	PubKey          string `json:"pubkey"`
 	Name            string `json:"name"`
+	Role            string `json:"role,omitempty"`
 	NameBudgetBytes int    `json:"nameBudgetBytes"`
 	SuggestedName   string `json:"suggestedName"`
 }
@@ -274,7 +277,7 @@ func (s *Server) linkableNode(ctx context.Context, pk string, scoutOK bool) (Acc
 	if identityHidden(s.cfg, pk, append(hidden[pk], name.String)...) {
 		return n, false, nil
 	}
-	n.Name, n.NameBudgetBytes = name.String, nodeNameBudget(lat, lon)
+	n.Name, n.Role, n.NameBudgetBytes = name.String, role.String, nodeNameBudget(lat, lon)
 	return n, true, nil
 }
 

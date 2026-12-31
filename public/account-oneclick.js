@@ -787,6 +787,17 @@
     });
   }
 
+  // verifiedCandidates: the nodes a verified one-click run can link, the
+  // repeaters and rooms linkable() lists. A companion Scout is linkable by
+  // a code, but it has no admin login to set its name through.
+  function verifiedCandidates(account, liveKeys) {
+    var AL = root.AccountLinks;
+    if (!AL) return [];
+    return AL.linkable(account.myNodes, account.links, liveKeys).filter(function (n) {
+      return ROLES[String(n.role || '').toLowerCase()];
+    });
+  }
+
   // ── The section on the account page ───────────────────────────────────
 
   function el(tag, cls, text) {
@@ -917,7 +928,7 @@
       host.appendChild(sec);
       return;
     }
-    var cands = d.verified ? AL().linkable(d.account.myNodes, d.account.links, d.myNodeKeys) : candidates(d.account, d.myNodeKeys);
+    var cands = d.verified ? verifiedCandidates(d.account, d.myNodeKeys) : candidates(d.account, d.myNodeKeys);
     if (!cands.length) {
       sec.appendChild(el('p', 'acct-muted', 'Add a repeater or room server you do not own yet to My nodes first, then link it here in one go.'));
       host.appendChild(sec);
@@ -1294,6 +1305,7 @@
     resultText: resultText,
     linkErrorText: linkErrorText,
     candidates: candidates,
+    verifiedCandidates: verifiedCandidates,
     support: support,
     linkModule: linkModule,
     openLink: openLink,

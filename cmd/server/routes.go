@@ -2811,6 +2811,18 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Telemetry = shown
 	}
+	// Companion Scouts: the node page offers the claim link and the owner
+	// count on a companion that is a Scout now (the link rule, account
+	// scout.go), after the same identity check. One read by the observers'
+	// primary key, only for a companion while the gateway schema is there;
+	// a failed read leaves the mark out.
+	if role, _ := node["role"].(string); advertRoutes && strings.EqualFold(role, "companion") {
+		if scout, err := s.scoutNow(r.Context(), pubkey); err != nil {
+			log.Printf("WARN scoutNow(%s): %v", pubkey, err)
+		} else if scout {
+			node["scout"] = true
+		}
+	}
 	var floodFromScan *int
 	if advertRoutes {
 		if res, err := s.nodeAdvertRoutes(pubkey, time.Now()); err == nil {

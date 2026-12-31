@@ -169,12 +169,15 @@ type AccountSessionResponse struct {
 	ExpiresAt      int64  `json:"expiresAt"`
 }
 
-// AccountNode is one entry of the synced My nodes list.
+// AccountNode is one entry of the synced My nodes list. Scout marks a
+// companion whose key is a Scout now (scoutNowAmong): the link page offers
+// it like a repeater.
 type AccountNode struct {
 	PubKey  string `json:"pubkey"`
 	Name    string `json:"name"`
 	Role    string `json:"role,omitempty"`
 	AddedAt int64  `json:"addedAt"`
+	Scout   bool   `json:"scout,omitempty"`
 }
 
 // AccountLimits are the limits the page shows and enforces early.
@@ -1138,6 +1141,9 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 			resp.MyNodes = append(resp.MyNodes, n)
 		}
 	}
+	if err := s.markScoutCompanions(ctx, resp.MyNodes); err != nil {
+		return resp, err
+	}
 	if err := s.readAccountPasskeys(ctx, sess.claims.AccountID, &resp); err != nil {
 		return resp, err
 	}
@@ -1151,6 +1157,28 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 		return resp, err
 	}
 	return resp, s.readLinks(ctx, sess, &resp)
+}
+
+// markScoutCompanions sets Scout on the companions of list whose key is a
+// Scout now: one read for the whole list, none without a companion.
+func (s *Server) markScoutCompanions(ctx context.Context, list []AccountNode) error {
+	var keys []string
+	for _, n := range list {
+		if strings.EqualFold(n.Role, "companion") {
+			keys = append(keys, n.PubKey)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	scouts, err := s.scoutNowAmong(ctx, keys)
+	if err != nil {
+		return err
+	}
+	for i := range list {
+		list[i].Scout = strings.EqualFold(list[i].Role, "companion") && scouts[strings.ToLower(list[i].PubKey)]
+	}
+	return nil
 }
 
 // readShowNamePublic is the account's opt-in to show its display name on

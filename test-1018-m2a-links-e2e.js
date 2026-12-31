@@ -458,7 +458,7 @@ function accountBody(rec) {
     const pickNames = async () => (await page.locator('.acct-pick-node').allTextContents()).map((s) => s.trim());
     await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="account-link-flow"]', { timeout: 15000 });
-    assert(/Add your repeaters and room servers to My Mesh first/.test(await page.locator('[data-testid="account-link-flow"]').textContent()), 'an empty account offers nothing');
+    assert(/Add your repeaters, room servers and Scouts to My Mesh first/.test(await page.locator('[data-testid="account-link-flow"]').textContent()), 'an empty account offers nothing');
     // One page load from here on: a reload would drop this mark.
     await page.evaluate(() => { window.__e2eOnePageLoad = true; });
 
