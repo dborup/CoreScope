@@ -13,9 +13,11 @@
  * value that fn() returns.
  *
  * A file is reported when BOTH hold:
- *   1. it defines a runner, `function NAME(..., fn) { ... }`, whose body never
- *      uses `await`, `.then` or `Promise`;
- *   2. it calls NAME('title', async ...) with an async callback.
+ *   1. it defines a runner, `function NAME(..., fn) { ... }`, or the same as
+ *      `const NAME = function (..., fn) {` or `const NAME = (..., fn) => {`,
+ *      whose body never uses `await`, `.then` or `Promise`;
+ *   2. it calls NAME(title, async ...) with an async callback written there.
+ * Not seen: a callback passed by name, and a runner without braces.
  * A file with only sync tests, a file that uses a runner from a module
  * (node:test, scripts/awaited-test-runner.js) and a runner that handles the
  * returned promise are all left alone.
@@ -29,8 +31,8 @@
 const fs = require('fs');
 const path = require('path');
 
-// Text with comments and string contents blanked, so braces inside them do
-// not confuse the body scan. Offsets stay the same.
+// Text with comments, string contents and regular expressions blanked, so
+// braces and quotes inside them do not confuse the scan. Offsets stay the same.
 function blank(src) {
   let out = '';
   for (let i = 0; i < src.length; i++) {
@@ -39,6 +41,11 @@ function blank(src) {
     if (c === '/' && n === '*') {
       while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { out += src[i] === '\n' ? '\n' : ' '; i++; }
       out += '  '; i++; continue;
+    }
+    // a slash that cannot be a division starts a regular expression
+    if (c === '/' && /(?:^|[(,=:[!&|?{};\n]|\breturn)$/.test(out.replace(/[ \t]+$/, '').slice(-7))) {
+      const re = /^\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\//.exec(src.slice(i, i + 2000));
+      if (re) { out += ' '.repeat(re[0].length); i += re[0].length - 1; continue; }
     }
     if (c === '"' || c === "'" || c === '`') {
       out += c; i++;
@@ -68,22 +75,23 @@ function bodyAt(text, open) {
 function findProblems(src) {
   const text = blank(src);
   const problems = [];
-  const def = /\b(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{/g;
+  const def = /\b(?:function\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\b\s*)?(?:function\b\s*[\w$]*)?)\s*\(([^)]*)\)\s*(?:=>\s*)?\{/g;
   let m;
   while ((m = def.exec(text))) {
-    const params = m[2].split(',').map((s) => s.trim()).filter(Boolean);
+    const name = m[1] || m[2];
+    const params = m[3].split(',').map((s) => s.trim()).filter(Boolean);
     if (params.length < 2) continue;                    // a runner takes (name, fn)
     const body = bodyAt(text, m.index + m[0].length - 1);
     const fnParam = params[1].replace(/=.*$/, '').trim();
     if (!new RegExp('\\b' + fnParam.replace(/\$/g, '\\$') + '\\s*\\(').test(body)) continue; // never calls fn
     if (/\bawait\b|\.then\b|\bPromise\b/.test(body)) continue; // handles the promise
-    // calls: NAME('title', async ...); the blanked text has no calls in
+    // calls: NAME(title, async ...); the blanked text has no calls in
     // comments or strings, and its title literals are all spaces
-    const call = new RegExp('(^|[^\\w$.])' + m[1].replace(/\$/g, '\\$') +
-      "\\(\\s*(?:'[^'\\n]*'|\"[^\"\\n]*\"|`[^`]*`)\\s*,\\s*async\\b", 'g');
+    const call = new RegExp('(^|[^\\w$.])' + name.replace(/\$/g, '\\$') +
+      "\\(\\s*(?:'[^'\\n]*'|\"[^\"\\n]*\"|`[^`]*`|[^,()'\"`]+)\\s*,\\s*async\\b", 'g');
     const c = call.exec(text);
     if (c) {
-      problems.push({ runner: m[1], line: text.slice(0, c.index + c[1].length).split('\n').length });
+      problems.push({ runner: name, line: text.slice(0, c.index + c[1].length).split('\n').length });
     }
   }
   return problems;

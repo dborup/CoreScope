@@ -59,6 +59,18 @@ test('a sync runner given an async test is reported, with its line', () => {
   assert.strictEqual(p[0].runner, 'test');
   assert.strictEqual(p[0].line, 6);
 });
+test('other shapes of the same fault are reported', () => {
+  const call = "test('first', async () => { await null; });";
+  const body = '{ try { fn(); passed++; } catch (e) { failed++; } }';
+  for (const [shape, src] of Object.entries({
+    'arrow runner': `const test = (name, fn) => ${body};\n${call}`,
+    'function expression': `const test = function (name, fn) ${body};\n${call}`,
+    'title in a variable': `function test(name, fn) ${body}\ntest(title, async () => { await null; });`,
+    'a regular expression with a quote before it': `const q = s.replace(/'/g, '');\nfunction test(name, fn) ${body}\n${call}`,
+    'a class with a slash and a quote before it': `if (/[/']/.test(s)) x();\nfunction test(name, fn) ${body}\n${call}`,
+  })) assert.strictEqual(findProblems(src).length, 1, shape);
+  assert.deepStrictEqual(findProblems(`const a = b / c, d = "e" / 2;\nconst test = async (name, fn) => { await fn(); };\n${call}`), []);
+});
 test('a runner that awaits fn() is left alone', () => assert.deepStrictEqual(findProblems(GOOD_AWAIT), []));
 test('a runner that .then()s fn() is left alone', () => assert.deepStrictEqual(findProblems(GOOD_THEN), []));
 test('sync tests whose title says "async", comments and strings are left alone', () => assert.deepStrictEqual(findProblems(GOOD_SYNC), []));
@@ -88,7 +100,7 @@ test('every unit file listed in test-all.sh passes the check', () => {
 });
 
 test('test-all.sh runs the check', () => {
-  assert.ok(/check-async-tests-awaited\.js/.test(fs.readFileSync(path.join(__dirname, 'test-all.sh'), 'utf8')));
+  assert.ok(/^\s*run\s+scripts\/check-async-tests-awaited\.js\s*$/m.test(fs.readFileSync(path.join(__dirname, 'test-all.sh'), 'utf8')));
 });
 
 test('the shared runner waits for an async test that fails late', async () => {
@@ -101,6 +113,19 @@ test('the shared runner waits for an async test that fails late', async () => {
   assert.strictEqual(code, 1);
   assert.deepStrictEqual([r.state.passed, r.state.failed], [2, 1]);
   assert.ok(lines.some((l) => l.includes('late failure: boom')));
+});
+
+test('the shared runner fails a test that never settles, once and by name', async () => {
+  const lines = [];
+  const r = createRunner((l) => lines.push(l), 50);
+  let end;
+  r.test('hangs', () => new Promise((resolve) => { end = resolve; }));
+  r.test('sync ok', () => {});
+  assert.strictEqual(await r.finish(), 1);
+  assert.ok(lines.some((l) => l.includes('hangs: did not end within 50 ms')), lines.join('|'));
+  end();
+  await null;
+  assert.deepStrictEqual([r.state.passed, r.state.failed], [1, 1]);
 });
 
 Promise.all(pending).then(() => {
