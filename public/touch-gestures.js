@@ -79,22 +79,12 @@
 
   function findRow(target) {
     if (!target || !target.closest) return null;
-    // #1889: the rows packets.js builds (data-hash / data-id). Node rows
-    // (data-key) and observer rows (data-observer-id) do not match.
-    var tr = target.closest('tr[data-hash], tr[data-id]');
-    if (!tr) return null;
-    var tbody = tr.closest('tbody');
-    if (!tbody) return null;
-    // Restrict to the three target tables. id="pktBody" for packets,
-    // and we treat any tbody inside .nodes-table / .observers-table as eligible.
-    if (tbody.id === 'pktBody') return tr;
-    var table = tbody.closest('table');
-    if (table && (table.id === 'nodesTable' || table.id === 'observersTable' ||
-                  table.classList.contains('nodes-table') ||
-                  table.classList.contains('observers-table'))) {
-      return tr;
-    }
-    return tr; // permissive — still skip leaflet via inLeaflet().
+    // #1889, #1934: only the rows packets.js builds, in the packets table
+    // (#pktBody): its group, child and flat rows (data-hash / data-id). Node
+    // rows (data-key), observer rows (data-observer-id) and a data-id row of
+    // any other table (an admin list) do not match.
+    var tr = target.closest('#pktBody tr[data-hash], #pktBody tr[data-id]');
+    return tr || null;
   }
 
   function findBottomNav(target) {

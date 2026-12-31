@@ -603,6 +603,11 @@ type PacketStore struct {
 	// one per candidate transmission.
 	confirmResolvedPathQueries atomic.Uint64
 
+	// resolvedIndexListReads counts the forward-index entries the index's
+	// writers read (#2002): tests pin that adding a transmission reads none
+	// and evicting a batch reads each affected list once. Guarded by s.mu.
+	resolvedIndexListReads int
+
 	// Persisted neighbor graph for hop resolution at ingest time.
 	// Accessed via atomic.Pointer because async rebuilds (path_inspect.go
 	// ensureNeighborGraph) and ingest-time readers race on the pointer
@@ -2418,7 +2423,7 @@ func pathFirstHop(pathJSON string) string {
 //     clear()s it on entry.
 //   - Safe to call once per observation: every index it feeds is
 //     idempotent per (transmission, pubkey) — byNode via nodeTxIDs,
-//     the resolved index via its forward-list check, byPathHop via
+//     the resolved index via the tx's own reverse record, byPathHop via
 //     pathHopResolved (#158).
 func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen map[string]bool) {
 	if len(pks) == 0 {
@@ -6511,10 +6516,10 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 		// Its byNode memberships go in the sweep below; the record of the
 		// path_json fallback relays goes here, after txChargedBytes read it.
 		delete(s.fallbackByNode, tx)
-
-		// Remove from resolved pubkey index
-		s.removeFromResolvedPubkeyIndex(tx.ID)
 	}
+	// Remove from the resolved pubkey index: each affected list once per
+	// batch (#2002).
+	s.removeTxsFromResolvedPubkeyIndex(evictedTxIDs)
 	// Remove from the path-hop index: raw AND resolved keys, all duplicates,
 	// in one pass per batch (#115). See evictFromPathHopIndex.
 	evictFromPathHopIndex(s.byPathHop, evictedTxSet)

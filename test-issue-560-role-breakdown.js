@@ -111,7 +111,8 @@ function makeAnalyticsSandbox() {
 
 const ctx = makeAnalyticsSandbox();
 const nodeRoleBreakdownCounts = ctx.window._analyticsNodeRoleBreakdownCounts;
-const renderNodesTab = ctx.window._analyticsRenderNodesTab;
+// The tab's draw ticket (#1918) draws only while Nodes is the open tab.
+const renderNodesTab = (el) => { ctx.window._analyticsSetCurrentTab('nodes'); return ctx.window._analyticsRenderNodesTab(el); };
 
 console.log('\n=== analytics.js: nodeRoleBreakdownCounts (unit) ===');
 
