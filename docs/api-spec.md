@@ -2969,7 +2969,9 @@ Messages for a specific channel.
       "snr":              number | null,
       "observedPathHashSizes": [number],    // sorted unique relayed path widths (1–3)
       "senderPathHashSize": number,         // 0 if unknown, otherwise header width (1–3)
-      "airBytes":         number            // #2057: picture messages only, the stored frame's length in bytes
+      "airBytes":         number,           // #2057: picture messages only, the stored frame's length in bytes
+      "relayHashCount":   number,           // #2067: different hop hashes in the paths of all its observations; flood only, with minFrameBytes
+      "minFrameBytes":    number            // #2067: the stored frame without any path hash, the shortest any of its sendings has
     }
   ],
   "total": number                           // total deduplicated messages
@@ -2995,11 +2997,37 @@ would add a line to their meta line on a 360 px phone).
 picture, or channel text with the shape of a picture text) while
 `channelPictures.enabled` is on: the length of the transmission's stored
 frame, the frame of its first stored observation, so its path is in it.
-Channels shows "On the air: N bytes, about S s each time it is sent on",
-with S from `/api/config/client` `frameAirtimeMs`. Pictures sent once and
+Channels shows it on the size line ("· N bytes on the air"); a picture
+without `relayHashCount` keeps the older line "On the air: N bytes, about S s
+each time it is sent on", with S from `/api/config/client`
+`frameAirtimeMs`. Pictures sent once and
 heard again much later as the very same packet keep `first_seen` (the first
 reception) apart from `timestamp` (the latest); Channels says "Sent more
 than once" when the two are more than an hour apart.
+
+`relayHashCount` and `minFrameBytes` (#2067) come together, on channel
+messages (GRP_TXT, GRP_DATA) sent by flood or transport flood, read in the
+same query (no query per message). `relayHashCount` is the number of
+different hop hashes in the `path_json` of every observation the message's
+row aggregates, resolved or not, of the hash width in the frame's path byte
+(hops of another width are skipped): a flood forwarder appends its own hash,
+and two different hashes of one width are two different repeaters, so it is
+a true minimum. A hash that only one observer saw (observers keyed by id,
+else name) and that matches no repeater or room of the node list a visitor
+may see (hidden identities count as no node, so the count never tells
+whether a hidden node has that prefix) is left out, as it may be a corrupted
+byte; a hash two observers saw counts whatever it matches. Without the
+store's node list only hashes two observers saw count. At most 1,024 hashes
+are kept per message. `minFrameBytes` is the stored frame's length without
+any path hash, the frame the sender sends and shorter than any repeater's.
+Channels shows "airtime at least S": (`relayHashCount` + 1, the sender) ×
+`frameAirtimeMs[minFrameBytes]`, each entry taken at the lower edge of its
+whole millisecond and rounded down. This is not the count of the Relay
+Airtime Share and `/api/analytics/airtime-costs`, which use the repeaters
+the ingestor resolved, the stored frame and no sender. Both are left out for
+a direct route (its path is the route still ahead, not who sent it on), a
+malformed frame and other types; the in-memory fallback (no database) does
+not send them.
 
 `senderPathHashSize` is read from the transmission's raw frame header, not
 inferred from its observations. A flood can encode this width even when no
@@ -5554,7 +5582,7 @@ The default environment loss (`coverage.environmentLossDb`) remains 25 dB.
     "maxMedianAnonGapSec":    null
   },
   "exitNodeHintSet":    boolean,         // whether config.json has a usable exitNodeHint section
-  "frameAirtimeMs":     [number],      // #2057; omitted while channelPictures is off: 256 whole milliseconds, entry n the time on air of one transmission of an n-byte frame (lora.TimeOnAir under analytics.loraPreset)
+  "frameAirtimeMs":     [number],      // #2057, always present since #2067: 256 whole milliseconds, entry n the time on air of one transmission of an n-byte frame (lora.TimeOnAir under analytics.loraPreset)
   "linkMargin": {                        // always present
     "sf":             8,                 // the spreading factor the link margin assumes (analytics.loraPreset.sf)
     "snrThresholdDb": -10                // the firmware's SNR threshold at sf, in dB; null for SF6
@@ -6190,6 +6218,7 @@ Broadcast on every new packet ingestion.
 | `data.observation_count`  |         | ✓          |        |             |
 | `data.path_json`          | ✓       |            |        |             |
 | `data.observed_path_hash_sizes` |       |            |        | ✓           |
+| `data.relay_hash_count`, `data.min_frame_bytes` (also in `data.packet`) | | |   | ✓           |
 | (any)                     |         |            | ✓ (*)  |             |
 
 (*) `app.js` passes all messages to registered `wsListeners` and uses them only for cache invalidation.
@@ -6198,6 +6227,20 @@ Broadcast on every new packet ingestion.
 
 Broadcast for GRP_TXT (channel message) packets only. Same `data` shape as `"packet"` type.
 `channels.js` listens for this type to update the channel message feed in real time.
+
+`relay_hash_count` and `min_frame_bytes` (#2067) are on `data` and
+`data.packet` of every broadcast of a GRP_TXT or GRP_DATA reception sent by
+flood, under the rules of the channel messages' `relayHashCount` and
+`minFrameBytes`. The server keeps the hop hashes of the last 1,024 messages
+heard live: a message's tally is built from its copies at its first live
+reception, then each reception adds its own path, so the count grows with
+each copy without a walk over all observations. Channels keeps the highest
+count it has seen; a copy without the fields hides the figure until the
+next fetch. The server does not know which channels a reader added with
+their own key (it cannot decrypt them, but it sends the fields for the
+encrypted GRP_TXT all the same): Channels ignores the fields on a message its
+own browser decrypted, so such a message shows no figure, live or after a
+reload.
 
 ```jsonc
 {

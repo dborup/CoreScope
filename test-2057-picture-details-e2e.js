@@ -13,14 +13,17 @@
  *                     picture sent as two packets.
  *
  * At 1280x800, 375x560 and 360x640 (real taps from a cold start on the
- * phones), light and dark: before a press the block says "41 bytes (IM4)",
- * "On the air: 89 bytes, about 0.7 s each time it is sent on · What does it
- * cost?" and "Sent more than once, first <date time>", and nothing is
+ * phones), light and dark: before a press the block says "41 bytes (IM4) ·
+ * 89 bytes on the air", "Airtime: at least N s in all, sent on by at least 2
+ * repeaters · What does it cost?" (#2067: its paths hold two hop hashes; a
+ * picture without the figure keeps "On the air: 89 bytes, about 0.7 s each
+ * time it is sent on")
+ * and "Sent more than once, first <date time>", and nothing is
  * decoded or loaded; after Show picture the bar says "16 × 16 pixels · 3
  * colours · 41 bytes (IM4)" and the canvas's label gives size and colours;
  * the meta line says "6× heard by 5 observers"; text at least 12 px with AA
- * contrast, no sideways scroll; the link opens Tools › What does a message
- * cost?; a live picture gets the same lines (through the page's own
+ * contrast, no sideways scroll; What does it cost? explains, and its link
+ * opens Tools › What does a message cost?; a live picture gets the same lines (through the page's own
  * WebSocket); a loaded picture heard again live says the plain "N× heard",
  * never a count that may be wrong, and "Sent more than once" at once once
  * the reception is more than an hour after the first; the two sendings of the
@@ -145,6 +148,9 @@ async function contrastOf(page, sel) {
         const r = await page.evaluate((hs) => {
           const table = window.MC_FRAME_AIRTIME_MS;
           const out = { table89: table && table[89], table68: table && table[68], at89: window.ChannelPicture.airtimeText(table[89]), at68: window.ChannelPicture.airtimeText(table[68]) };
+          // #2067: H3's paths hold 2 different hop hashes; its frame without them is 85 bytes.
+          const s3 = 3 * (table[85] - 0.5) / 1000;
+          out.h3 = s3 >= 10 ? Math.floor(s3) + ' s' : (Math.floor(s3 * 10) / 10).toFixed(1) + ' s';
           out.blocks = hs.map((h) => {
             const el = document.querySelector(`[data-ch-pic="${h}"]`);
             const msg = el && el.closest('.ch-msg');
@@ -152,7 +158,7 @@ async function contrastOf(page, sel) {
               text: el.innerText.replace(/\s+/g, ' ').trim(),
               facts: Array.from(el.querySelectorAll('.ch-pic-facts')).map((f) => f.textContent.replace(/\s+/g, ' ').trim()),
               meta: msg.querySelector('.ch-msg-meta').textContent.replace(/\s+/g, ' ').trim(),
-              link: el.querySelector('.ch-pic-facts a') && el.querySelector('.ch-pic-facts a').getAttribute('href'),
+              button: !!el.querySelector('.ch-pic-facts button.ch-airtime-btn[aria-controls]'),
             };
           });
           const first = new Date('2026-05-10T09:00:00Z');
@@ -161,9 +167,10 @@ async function contrastOf(page, sel) {
         }, [H3, H2, H8A, H8B]);
         const [b3, b2, b8a, b8b] = r.blocks;
         assert(r.table89 === 652 && r.at89 === '0.7 s', 'the default preset: 89 bytes take 652 ms: ' + JSON.stringify(r));
-        assert(/41 bytes \(IM4\)/.test(b3.text), b3.text);
-        assert(b3.facts[0] === `On the air: 89 bytes, about ${r.at89} each time it is sent on · What does it cost?`, JSON.stringify(b3.facts));
-        assert(b3.link === '#/tools/message-cost', 'link ' + b3.link);
+        const air = (n) => (v.width > 480 ? ` · ${n} bytes on the air` : ''); // #2067: where it fits
+        assert(b3.text.indexOf('41 bytes (IM4)' + air(89)) >= 0, b3.text);
+        assert(b3.facts[0] === `Airtime: at least ${r.h3} in all, sent on by at least 2 repeaters · What does it cost?`, JSON.stringify(b3.facts));
+        assert(b3.button, 'What does it cost? is a button');
         assert(b3.facts[1] === 'Sent more than once, first ' + r.firstText, JSON.stringify(b3.facts));
         assert(/6× heard by 5 observers/.test(b3.meta) && !/· 5 observers/.test(b3.meta), b3.meta);
         // The phrase stays on one line, also on a 360 px phone.
@@ -172,16 +179,16 @@ async function contrastOf(page, sel) {
           return { rects: h.getClientRects().length, nowrap: getComputedStyle(h).whiteSpace };
         });
         assert(heard.rects === 1 && heard.nowrap === 'nowrap', 'heard phrase on one line: ' + JSON.stringify(heard));
-        assert(/20 bytes \(IM4\)/.test(b2.text) && b2.facts.length === 1 && b2.facts[0].startsWith(`On the air: 68 bytes, about ${r.at68} `), 'minutes apart is not a second sending: ' + JSON.stringify(b2));
+        assert(b2.text.indexOf('20 bytes (IM4)' + air(68)) >= 0 && b2.facts.length === 1 && b2.facts[0].startsWith('Airtime: '), 'minutes apart is not a second sending: ' + JSON.stringify(b2));
         assert(/2× heard by 2 observers/.test(b2.meta), b2.meta);
         for (const b of [b8a, b8b]) {
-          assert(/106 bytes \(IM4\)/.test(b.text) && b.facts.length === 1 && /On the air: 150 bytes/.test(b.facts[0]), 'each sending on its own: ' + JSON.stringify(b));
+          assert(b.text.indexOf('106 bytes (IM4)' + air(150)) >= 0 && b.facts.length === 1 && /^Airtime: /.test(b.facts[0]), 'each sending on its own: ' + JSON.stringify(b));
         }
         assert(!/pixels|colour/.test(b3.text + b2.text), 'pixels and colours need the decoder');
         assert(await page.locator('#chMessages canvas').count() === 0, 'nothing drawn before a press');
         assert(decoder.length === 0, 'decoder loaded before a press: ' + decoder);
         // Readable: 12 px or more and AA contrast, in this theme.
-        for (const sel of [block(H3) + ' .ch-pic-facts', block(H3) + ' .ch-pic-facts a', block(H3) + ' .ch-pic-size']) {
+        for (const sel of [block(H3) + ' .ch-pic-facts', block(H3) + ' .ch-pic-facts .ch-airtime-btn', block(H3) + ' .ch-pic-size']) {
           const c = await contrastOf(page, sel);
           assert(c.size >= 12 && c.ratio >= 4.5, sel + ' ' + JSON.stringify(c));
         }
@@ -194,7 +201,7 @@ async function contrastOf(page, sel) {
     await step(`${tag}: Show picture: "16 × 16 pixels · N colours · bytes (IM4)" under it, the cost lines below, the label for screen readers`, async () => {
       const { ctx, page, errors } = await open(browser, v);
       try {
-        for (const [h, n, bytes] of [[H3, 3, 41], [H2, 2, 20], [H8A, 8, 106]]) {
+        for (const [h, n, bytes, frame] of [[H3, 3, 41, 89], [H2, 2, 20, 68], [H8A, 8, 106, 150]]) {
           await press(page, v, block(h) + ' [data-ch-pic-show]');
           await page.waitForSelector(block(h) + ' canvas', { timeout: 10000 });
           const r = await page.$eval(block(h), (el) => {
@@ -203,7 +210,7 @@ async function contrastOf(page, sel) {
             const facts = el.querySelector('.ch-pic-facts');
             const bubble = el.closest('.ch-msg-bubble').getBoundingClientRect();
             return {
-              bar: bar.textContent.replace(/\s+/g, ' ').trim(),
+              bar: (bar.querySelector('[data-ch-pic-hide]').textContent + bar.querySelector('.ch-pic-size').innerText).replace(/\s+/g, ' ').trim(),
               label: el.querySelector('canvas').getAttribute('aria-label'),
               barTop: bar.getBoundingClientRect().top, canvasBottom: cv.bottom,
               factsTop: facts ? facts.getBoundingClientRect().top : null, barBottom: bar.getBoundingClientRect().bottom,
@@ -211,7 +218,7 @@ async function contrastOf(page, sel) {
               barSize: parseFloat(getComputedStyle(bar.querySelector('.ch-pic-size')).fontSize),
             };
           });
-          assert(r.bar === `Hide16 × 16 pixels · ${n} colours · ${bytes} bytes (IM4)`, JSON.stringify(r));
+          assert(r.bar === `Hide16 × 16 pixels · ${n} colours · ${bytes} bytes (IM4)` + (v.width > 480 ? ` · ${frame} bytes on the air` : ''), JSON.stringify(r));
           assert(r.label === `Picture from Picture Sender, 16 × 16 pixels, ${n} colours, ${bytes} bytes`, r.label);
           assert(r.barTop >= r.canvasBottom - 0.5 && r.factsTop >= r.barBottom - 0.5, 'picture, then the bar, then the cost lines: ' + JSON.stringify(r));
           assert(r.inBubble && r.barSize >= 12, JSON.stringify(r));
@@ -228,10 +235,11 @@ async function contrastOf(page, sel) {
   for (const v of [VIEWS[0], VIEWS[1]]) {
     const tag = `${v.width}x${v.height}`;
 
-    await step(`${tag}: What does it cost? opens Tools › What does a message cost?`, async () => {
+    await step(`${tag}: What does it cost? explains; its link opens Tools › What does a message cost?`, async () => {
       const { ctx, page, errors } = await open(browser, v);
       try {
-        await press(page, v, block(H3) + ' .ch-pic-facts a');
+        await press(page, v, block(H3) + ' .ch-pic-facts .ch-airtime-btn');
+        await press(page, v, '#chAirtimeExplain a');
         await page.waitForFunction(() => location.hash === '#/tools/message-cost', null, { timeout: 5000 });
         assert(errors.length === 0, errors.join('; '));
       } finally { await ctx.close(); }
