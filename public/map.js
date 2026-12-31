@@ -422,6 +422,15 @@
       }
     }
     map = L.map('leaflet-map', { zoomControl: true }).setView(initCenter, initZoom);
+    // #2023: a visitor's move counts from the moment it starts, not when it
+    // ends: a held drag, a finger drag, a held arrow key, a wheel inside
+    // Leaflet's delay and a pinch all begin with one of these, and a late
+    // config view must never land on top of them. The controls panel is
+    // outside this container, so using it does not count.
+    const markMoved = () => { userHasMoved = true; };
+    map.on('movestart zoomstart', () => { if (!applyingLateCfg) userHasMoved = true; });
+    ['pointerdown', 'touchstart', 'wheel', 'keydown'].forEach(t =>
+      map.getContainer().addEventListener(t, markMoved, { capture: true, passive: true }));
     // #2023: the config answer that came after the first view was drawn.
     if (viewIsDefault && !earlyCfg) {
       mapCfgPromise.then(cfg => {

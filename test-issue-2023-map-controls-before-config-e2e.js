@@ -12,8 +12,12 @@
  *      answer is in.
  *   B. Untouched map: the configured centre and zoom are applied when the
  *      late answer comes, and are not stored as the visitor's own view.
- *   C. A visitor who moved the map keeps their view when the answer comes.
- *   D. A prompt answer: the map starts at the configured view, no jump.
+ *   C. A visitor who moves the map keeps their view when the answer comes, also
+ *      when the answer comes while the move is still going on: a finished drag,
+ *      a held mouse drag, a held finger drag, a pinch, a held arrow key and a
+ *      wheel inside Leaflet's delay. The test waits for Leaflet's own moveend.
+ *   D. A prompt answer: the very first view is the configured one, no jump.
+ *   E. A saved view and a ?lat=&lon=&zoom= link are not replaced by a late answer.
  *
  * Runs at 1280x800 and at 375x560 with touch.
  * Run: BASE_URL=http://localhost:13581 node test-issue-2023-map-controls-before-config-e2e.js
@@ -59,20 +63,39 @@ async function press(page, touch, selector) {
   if (touch) await loc.tap(); else await loc.click();
 }
 
-async function open(browser, vp, mode) {
+async function open(browser, vp, mode, opts = {}) {
   const touch = !!vp.hasTouch;
   const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.addInitScript(() => {
+  await page.addInitScript((storedView) => {
+    // Leaflet's setView is logged, so a test can tell the very first view.
+    let _L;
+    Object.defineProperty(window, 'L', {
+      configurable: true,
+      get() { return _L; },
+      set(v) {
+        _L = v;
+        if (v && v.Map && !v.Map.prototype.__t2023) {
+          const sv = v.Map.prototype.setView;
+          v.Map.prototype.setView = function (c, z, o) {
+            const cc = Array.isArray(c) ? c : [c.lat, c.lng];
+            (window.__t2023Views = window.__t2023Views || []).push({ lat: cc[0], lng: cc[1], zoom: z });
+            return sv.call(this, c, z, o);
+          };
+          v.Map.prototype.__t2023 = true;
+        }
+      },
+    });
     if (sessionStorage.getItem('t2023-seeded')) return;
     sessionStorage.setItem('t2023-seeded', '1');
     localStorage.clear();
-  });
+    if (storedView) localStorage.setItem('map-view', JSON.stringify(storedView));
+  }, opts.storedView || null);
   const gate = await stubConfig(page, mode);
-  await page.goto(`${BASE}/#/map`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${BASE}/${opts.hash || '#/map'}`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#mapControlsToggle');
   return { ctx, page, gate, touch, errors };
 }
@@ -142,34 +165,168 @@ async function scenarioHeld(browser, vp) {
   await ctx.close();
 }
 
+// The page is idle when five frames in a row come within 40 ms of each other.
+// A synthetic touch sent while the page is still drawing is not always
+// delivered to Leaflet; this waits for the real condition, not for a time.
+const pageIdle = (page) => page.waitForFunction(() => new Promise((res) => {
+  let last = performance.now(), calm = 0;
+  const tick = (t) => { calm = (t - last) < 40 ? calm + 1 : 0; last = t; if (calm >= 5) res(true); else requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+}), null, { timeout: 15000, polling: 'raf' });
+
+// Leaflet's own end of a move: armed before the gesture, awaited after it.
+const armMoveEnd = (page) => page.evaluate(() => {
+  window.__t2023Started = false;
+  window.__mc_map.once('movestart', () => { window.__t2023Started = true; });
+  window.__t2023MoveEnd = new Promise((res) => window.__mc_map.once('moveend', () => res(true)));
+});
+const awaitMoveEnd = (page) => page.evaluate(() => Promise.race([
+  window.__t2023MoveEnd,
+  new Promise((res) => setTimeout(() => res(false), 8000)),
+]));
+
+// DEFAULT_VIEW is what the page uses with no config answer: 37.6, -122.1 at 9.
+const farFromDefault = (c) => !c || Math.abs(c.lat - 37.6) > 3 || Math.abs(c.lng + 122.1) > 3;
+
+// Each gesture starts, lets the late answer through at the point it names,
+// and ends. expectZoom is the zoom the visitor's own gesture leaves (null: any).
+const touchSend = async (page, cdp, type, touchPoints) => {
+  await cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  await page.waitForTimeout(20); // one frame, so Leaflet sees each step
+};
+
+// A finger gesture must really be under way before the answer is let through
+// (Chromium's synthetic touch now and then does not start Leaflet's drag at
+// all, about 1 in 40). If it did not start, the case is run again on a fresh
+// page; it is never counted as passed without the held gesture.
+class NotHeld extends Error {}
+const requireHeld = async (page, what) => {
+  if (!(await page.evaluate(() => window.__t2023Started))) throw new NotHeld(`${what} did not start`);
+};
+
+function gestures(touch) {
+  const g = [
+    { name: 'a finished mouse drag', expectZoom: 9, run: async (page, gate, x, y) => {
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x - 80, y - 40, { steps: 6 }); await page.mouse.up();
+      await gate.release();
+    } },
+    { name: 'a mouse drag still held when the answer comes', expectZoom: 9, run: async (page, gate, x, y) => {
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x - 40, y - 20, { steps: 4 });
+      await gate.release();
+      await page.waitForTimeout(100); // the answer has been applied (or not) by now
+      await page.mouse.move(x - 90, y - 45, { steps: 4 }); await page.mouse.up();
+    } },
+    { name: 'a held arrow key', expectZoom: 9, run: async (page, gate) => {
+      await page.focus('#leaflet-map');
+      await page.keyboard.down('ArrowRight');
+      await gate.release();
+      await page.waitForTimeout(100);
+      await page.keyboard.up('ArrowRight');
+    } },
+    { name: 'an animated move the page makes itself (a node link, a popup)', expectZoom: 9, run: async (page, gate) => {
+      await page.evaluate(() => window.__mc_map.panBy([160, 80], { animate: true, duration: 0.6 }));
+      await gate.release(); // while the pan is still going: moveend is 600 ms away
+    } },
+    { name: 'a wheel inside Leaflet\'s delay', expectZoom: 10, run: async (page, gate, x, y) => {
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(0, -120);
+      await gate.release(); // well inside the 40 ms wheel debounce
+    } },
+  ];
+  if (touch) {
+    g.push(
+      { name: 'a finger drag still held when the answer comes', expectZoom: 9, run: async (page, gate, x, y, cdp) => {
+        const pt = (dx, dy) => [{ x: x + dx, y: y + dy, id: 0 }];
+        await touchSend(page, cdp, 'touchStart', pt(0, 0));
+        for (let i = 1; i <= 4; i++) await touchSend(page, cdp, 'touchMove', pt(-10 * i, -5 * i));
+        await requireHeld(page, 'the finger drag');
+        await gate.release();
+        await page.waitForTimeout(100);
+        for (let i = 5; i <= 8; i++) await touchSend(page, cdp, 'touchMove', pt(-10 * i, -5 * i));
+        await touchSend(page, cdp, 'touchEnd', []);
+      } },
+      { name: 'a pinch still held when the answer comes', expectZoom: null, run: async (page, gate, x, y, cdp) => {
+        const pts = (d) => [{ x: x - d, y, id: 0 }, { x: x + d, y, id: 1 }];
+        await touchSend(page, cdp, 'touchStart', pts(20));
+        for (let d = 30; d <= 60; d += 10) await touchSend(page, cdp, 'touchMove', pts(d));
+        await requireHeld(page, 'the pinch');
+        await gate.release();
+        await page.waitForTimeout(100);
+        for (let d = 70; d <= 100; d += 10) await touchSend(page, cdp, 'touchMove', pts(d));
+        await touchSend(page, cdp, 'touchEnd', []);
+      } },
+    );
+  }
+  return g;
+}
+
 async function scenarioMoved(browser, vp) {
-  console.log(`\n── ${vp.name}: visitor moves the map before the config answers`);
-  const { ctx, page, gate } = await open(browser, vp, 'hold');
-  await page.waitForFunction(() => !!window.__mc_map, null, { timeout: 5000 });
-  await step(`${vp.name} C: a late answer does not move a map the visitor moved`, async () => {
-    const box = await page.locator('#leaflet-map').boundingBox();
-    const x = box.x + box.width / 2, y = box.y + box.height / 2;
-    await page.mouse.move(x, y); await page.mouse.down();
-    await page.mouse.move(x - 80, y - 40, { steps: 6 }); await page.mouse.up();
-    await page.waitForTimeout(300);
-    const before = await center(page);
-    await gate.release();
-    await page.waitForTimeout(800);
-    const after = await center(page);
-    assert(before && after && Math.abs(before.lat - after.lat) < 1e-6 && Math.abs(before.lng - after.lng) < 1e-6 && before.zoom === after.zoom,
-      `view moved ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
-    assert(!near(after, CFG.center[0], CFG.center[1], CFG.zoom), 'view jumped to the configured one');
-  });
-  await ctx.close();
+  console.log(`\n── ${vp.name}: visitor moves the map around the time the config answers`);
+  for (const g of gestures(!!vp.hasTouch)) {
+    await step(`${vp.name} C: ${g.name}: the answer does not move the map`, async () => {
+      for (let attempt = 1; ; attempt++) {
+        const { ctx, page, gate } = await open(browser, vp, 'hold');
+        try {
+          await page.waitForFunction(() => !!window.__mc_map, null, { timeout: 5000 });
+          const cdp = await ctx.newCDPSession(page);
+          const box = await page.locator('#leaflet-map').boundingBox();
+          const x = box.x + box.width / 2, y = box.y + box.height / 2;
+          await pageIdle(page);
+          await armMoveEnd(page);
+          await g.run(page, gate, x, y, cdp);
+          const ended = await awaitMoveEnd(page);
+          assert(await page.evaluate(() => window.__t2023Started), 'the gesture never moved the map (test setup)');
+          assert(ended, 'the move never ended');
+          await gate.release(); // a gesture that did not release it
+          await page.waitForTimeout(150); // let a (wrong) late view show; the checks below do not depend on this
+          const after = await center(page);
+          assert(farFromDefault(after) === false, `the view left the visitor's place: ${JSON.stringify(after)}`);
+          assert(!near(after, CFG.center[0], CFG.center[1], CFG.zoom), 'view jumped to the configured one: ' + JSON.stringify(after));
+          if (g.expectZoom != null) assert(after.zoom === g.expectZoom, `zoom ${after.zoom}, want ${g.expectZoom}`);
+          return;
+        } catch (e) {
+          if (!(e instanceof NotHeld) || attempt >= 4) throw e;
+          console.log(`  (retry ${attempt}: ${e.message})`);
+        } finally {
+          await ctx.close();
+        }
+      }
+    });
+  }
+}
+
+async function scenarioKept(browser, vp) {
+  console.log(`\n── ${vp.name}: a saved view or a link, config held`);
+  const cases = [
+    { name: 'a saved view', opts: { storedView: { lat: 41.3, lng: -100.2, zoom: 7 } }, want: { lat: 41.3, lng: -100.2, zoom: 7 } },
+    { name: 'a ?lat=&lon=&zoom= link', opts: { hash: '#/map?lat=44.1&lon=-96.4&zoom=10' }, want: { lat: 44.1, lng: -96.4, zoom: 10 } },
+  ];
+  for (const c of cases) {
+    const { ctx, page, gate } = await open(browser, vp, 'hold', c.opts);
+    await step(`${vp.name} E: ${c.name} is not replaced by the late answer`, async () => {
+      await page.waitForFunction(() => !!window.__mc_map, null, { timeout: 5000 });
+      assert(near(await center(page), c.want.lat, c.want.lng, c.want.zoom), 'start view ' + JSON.stringify(await center(page)));
+      await gate.release();
+      await page.waitForTimeout(500); // the answer is applied at once when it is going to be
+      const after = await center(page);
+      assert(near(after, c.want.lat, c.want.lng, c.want.zoom), `view replaced: ${JSON.stringify(after)}`);
+    });
+    await ctx.close();
+  }
 }
 
 async function scenarioPrompt(browser, vp) {
   console.log(`\n── ${vp.name}: config answered at once`);
   const { ctx, page } = await open(browser, vp, 'pass');
-  await step(`${vp.name} D: the first view is the configured one`, async () => {
+  await step(`${vp.name} D: the very first view is the configured one`, async () => {
     await page.waitForFunction(() => !!window.__mc_map, null, { timeout: 5000 });
     const c = await center(page);
     assert(near(c, CFG.center[0], CFG.center[1], CFG.zoom), 'centre ' + JSON.stringify(c));
+    const first = await page.evaluate(() => (window.__t2023Views || [])[0]);
+    assert(first && near({ lat: first.lat, lng: first.lng, zoom: first.zoom }, CFG.center[0], CFG.center[1], CFG.zoom),
+      'the first view was ' + JSON.stringify(first) + ', the map jumped to the configured one afterwards');
   });
   await ctx.close();
 }
@@ -199,6 +356,7 @@ async function scenarioPrompt(browser, vp) {
     for (const vp of vps) {
       await scenarioHeld(browser, vp);
       await scenarioMoved(browser, vp);
+      await scenarioKept(browser, vp);
       await scenarioPrompt(browser, vp);
     }
   } catch (e) {
