@@ -7,7 +7,8 @@
  *   P3. Performance: a failed /api/perf says "could not be loaded" (no script
  *       error) with a 44 px "Try again"; a press asks once more (cache
  *       bypassed) and the page shows; the keyboard keeps its focus; a late
- *       failure never draws over another tab.
+ *       failure never draws over another tab. Only the server block says
+ *       so: the history and the overview that loaded are drawn (point 4).
  *   P4. Observers: a failed load says that once (not also "No MQTT sources
  *       reported yet" nor "Error loading observers") with "Try again".
  *
@@ -118,6 +119,19 @@ async function scenarioPerf(browser, vp) {
     const b = await retryBox(page, '#perfContent');
     assert(b && /could not be loaded/.test(b.notice) && b.text === 'Try again', JSON.stringify(b));
     assert(b.h >= 44 && b.w >= 44, 'target ' + b.w + 'x' + b.h);
+  });
+  await step(`${vp.name} P3: only the server block fails; the history and the overview that loaded are drawn`, async () => {
+    // /api/perf/ws-clients and /api/health answered: their parts must not
+    // wait on /api/perf, nor be replaced by its notice.
+    await page.waitForFunction(() => !/Loading history/.test(document.getElementById('wsHistoryContent').innerText), null, { timeout: 8000 });
+    const got = await page.evaluate(() => ({
+      history: document.getElementById('wsHistoryContent').innerText.trim(),
+      overview: document.getElementById('perfOverview').innerText.trim(),
+      historyNotice: !!document.querySelector('#wsHistoryContent .retry-notice, #perfOverview .retry-notice'),
+    }));
+    assert(/open now/.test(got.history), 'history: ' + got.history);
+    assert(/Uptime/i.test(got.overview) && !/undefined|NaN/.test(got.overview), 'overview: ' + JSON.stringify(got.overview));
+    assert(!got.historyNotice, 'the notice was drawn outside the server block');
   });
   await step(`${vp.name} P3: Try again asks again once, and a keyboard press keeps the focus on the next Try again`, async () => {
     await page.focus('#perfContent .retry-notice-btn');

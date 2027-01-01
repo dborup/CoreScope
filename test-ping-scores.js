@@ -41,7 +41,7 @@ test('escapes leaderboard entry name/pubkey before interpolating', () => {
 
 test('never writes the fetch-error message into the page (#2038: plain words and Try again)', () => {
   assert.ok(!/e\.message/.test(src));
-  assert.ok(/RetryNotice\.show\(container, 'The ping scores could not be loaded\.'/.test(src));
+  assert.ok(/RetryNotice\.showIn\(container\.querySelector\('\.ping-scores-failed'\), container, 'The ping scores could not be loaded\.'/.test(src));
 });
 
 console.log('\n=== ping-scores.js: functional smoke test ===');
@@ -98,6 +98,13 @@ function makeSandbox(apiImpl) {
     window: { RetryNotice: {
       // The real notice has its own tests (test-retry-notice-2038.js); here it only records its call.
       show: (host, text, onRetry) => { host.innerHTML = '<div class="retry-notice">' + text + '</div>'; ctx.window._retry = onRetry; },
+      // The fake element finds nothing, so the notice is drawn into the
+      // empty .ping-scores-failed box of the outer host's markup.
+      showIn: (host, outer, text, again) => {
+        ctx.window._showInOuter = outer;
+        outer.innerHTML = outer.innerHTML.replace('<div class="ping-scores-failed"></div>', '<div class="ping-scores-failed"><div class="retry-notice">' + text + '</div></div>');
+        ctx.window._retry = again;
+      },
       landed: () => false,
     }, PacketPathMap: {
       open: (h, options) => { ctx.window._openedHash = h; ctx.window._openedOptions = options; },
@@ -338,6 +345,10 @@ function makeSandbox(apiImpl) {
       assert.ok(container.innerHTML.includes('The ping scores could not be loaded.'), 'a failed fetch should say so in plain words, got: ' + container.innerHTML);
       assert.ok(!/network down|Failed to load/.test(container.innerHTML), 'no raw error: ' + container.innerHTML);
       assert.strictEqual(typeof ctx.window._retry, 'function', 'Try again must be offered');
+      // PR 2046 review F8/F7: inside the page's own wrapper, under its heading;
+      // the keyboard's place is handed to the container while it loads again.
+      assert.ok(/^<div class="ping-scores-page"><h2>[\s\S]*<\/h2><div class="ping-scores-failed"><div class="retry-notice">/.test(container.innerHTML), 'not inside .ping-scores-page: ' + container.innerHTML);
+      assert.strictEqual(ctx.window._showInOuter, container);
       passed++;
       console.log('  ✅ a failed fetch shows an error status without throwing');
     } catch (e) { failed++; console.log('  ❌ a failed fetch shows an error status without throwing: ' + e.message); }

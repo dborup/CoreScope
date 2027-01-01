@@ -869,13 +869,20 @@ if (typeof window !== 'undefined') {
     } catch (e) {
       if (myToken !== refRequestToken) return;
       refResult = null;
-      refError = (e.body && e.body.error) || 'The comparison could not be loaded.';
-      refFailed = !(e.body && e.body.error);
+      // #2038: only a refused request (400/422) shows the server's own
+      // words; anything else (a 500 with a JSON error too) is a failed load
+      // with "Try again", as in the Path Inspector.
+      var refused = (e.status === 400 || e.status === 422) && e.body && e.body.error;
+      refError = refused ? String(e.body.error) : 'The comparison could not be loaded.';
+      refFailed = !refused;
     } finally {
       if (myToken === refRequestToken) refLoading = false;
     }
     var refContent = document.getElementById('compareContent');
-    var tookFocus = !refError && refContent && window.RetryNotice && window.RetryNotice.took(refContent);
+    // #2038: a failed load leaves the flag for the next notice; anything else
+    // (the result, or the server's words for a refused request) reads it, so
+    // none is left on #compareContent.
+    var tookFocus = !(refError && refFailed) && refContent && window.RetryNotice && window.RetryNotice.took(refContent);
     renderRefContent();
     if (tookFocus) { refContent.tabIndex = -1; refContent.focus({ preventScroll: true }); }
   }

@@ -14,6 +14,11 @@
  *      visitor's own view.
  *   C. A visitor who moved the map keeps their view when the answer comes.
  *   D. A prompt answer: the map starts at the configured view.
+ *   F. Who chose the first view decides whether a late answer may move it:
+ *      a saved view and a link with its own view keep theirs; kiosk never
+ *      restores the saved view (#883), so kiosk takes the late answer even
+ *      with a saved view. (A plain start is B.) The stubbed config differs
+ *      from the built-in default, so a view that ignored it would show.
  *
  * Runs at 1280x800 (mouse) and at 375x560 (touch, real taps).
  * Run: BASE_URL=http://localhost:18101 node test-issue-2038-live-controls-before-config-e2e.js
@@ -56,21 +61,23 @@ async function press(page, touch, selector) {
   if (touch) await loc.tap(); else await loc.click();
 }
 
-async function open(browser, vp, mode) {
+async function open(browser, vp, mode, opts = {}) {
   const touch = !!vp.hasTouch;
   const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.addInitScript(() => {
+  await page.addInitScript((saved) => {
     if (sessionStorage.getItem('t2038-seeded')) return;
     sessionStorage.setItem('t2038-seeded', '1');
     localStorage.clear();
-  });
+    if (saved) localStorage.setItem('live-map-view', JSON.stringify(saved));
+  }, opts.saved || null);
   const gate = await stubConfig(page, mode);
-  await page.goto(`${BASE}/#/live`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#vcrPauseBtn');
+  await page.goto(`${BASE}/#/live${opts.query || ''}`, { waitUntil: 'domcontentloaded' });
+  // Kiosk hides the replay bar, so wait for it to exist, not to show.
+  await page.waitForSelector('#vcrPauseBtn', { state: 'attached' });
   return { ctx, page, gate, touch, errors };
 }
 
@@ -218,6 +225,39 @@ async function scenarioGesture(browser, vp) {
   }
 }
 
+const SAVED = { lat: 50.2, lng: 4.3, zoom: 6 };
+const LINK = { lat: 48, lng: 2, zoom: 5 };
+async function scenarioViews(browser, vp) {
+  console.log(`\n── ${vp.name}: who chose the first view, with a late config`);
+  const cases = [
+    ['a saved view keeps the saved view', { saved: SAVED }, SAVED],
+    ['a link with its own view keeps the link view', { saved: SAVED, query: `?lat=${LINK.lat}&lon=${LINK.lng}&zoom=${LINK.zoom}` }, LINK],
+    ['kiosk with a saved view takes the configured view', { saved: SAVED, query: '?kiosk=1' }, null],
+    ['kiosk without a saved view takes the configured view', { query: '?kiosk=1' }, null],
+  ];
+  for (const [name, opts, want] of cases) {
+    const { ctx, page, gate, errors } = await open(browser, vp, 'hold', opts);
+    await step(`${vp.name} F: ${name}`, async () => {
+      await page.waitForFunction(() => !!(window._liveGetMap && window._liveGetMap()), null, { timeout: 5000 });
+      await page.waitForTimeout(500);
+      assert(gate.held.length >= 1, 'config request should still be held');
+      await gate.release();
+      const exp = want || { lat: CFG.center[0], lng: CFG.center[1], zoom: CFG.zoom };
+      await page.waitForFunction((e) => {
+        const m = window._liveGetMap(); if (!m) return false;
+        const p = m.getCenter();
+        return Math.abs(p.lat - e.lat) < 0.05 && Math.abs(p.lng - e.lng) < 0.05 && m.getZoom() === e.zoom;
+      }, exp, { timeout: 3000 }).catch(() => {});
+      // Stays there: a late answer that moved it would land after the wait.
+      await page.waitForTimeout(700);
+      const c = await center(page);
+      assert(near(c, exp.lat, exp.lng, exp.zoom), `centre ${JSON.stringify(c)}, want ${JSON.stringify(exp)}`);
+      assert(!errors.length, errors.join(' | '));
+    });
+    await ctx.close();
+  }
+}
+
 async function scenarioPrompt(browser, vp) {
   console.log(`\n── ${vp.name}: config answered at once`);
   const { ctx, page } = await open(browser, vp, 'pass');
@@ -244,7 +284,7 @@ async function scenarioPrompt(browser, vp) {
     { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true },
   ];
   try {
-    for (const vp of vps) { await scenarioHeld(browser, vp); await scenarioMoved(browser, vp); await scenarioGesture(browser, vp); await scenarioPrompt(browser, vp); }
+    for (const vp of vps) { await scenarioHeld(browser, vp); await scenarioMoved(browser, vp); await scenarioGesture(browser, vp); await scenarioViews(browser, vp); await scenarioPrompt(browser, vp); }
   } catch (e) { failures++; console.error('  FAIL: ' + e.message.split('\n')[0]); }
   finally { await browser.close(); }
   console.log(`\n${SELF}: ${passes} passed, ${failures} failed`);

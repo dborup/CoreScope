@@ -17,7 +17,8 @@ function makeSandbox() {
     window: { addEventListener: () => {}, apiPerf: null, SOURCE_REPO_URL: 'https://github.com/dborup/CoreScope' },
     document: {
       getElementById: (id) => {
-        if (id === 'perfContent') return { set innerHTML(v) { capturedHtml = v; } };
+        // #2038: a failed render looks for a Try again already drawn.
+        if (id === 'perfContent') return { set innerHTML(v) { capturedHtml = v; }, querySelector: () => null };
         // The server overview row (with the Version card) renders here.
         if (id === 'perfOverview') return { set innerHTML(v) { overviewHtml = v; } };
         return null;
@@ -51,9 +52,10 @@ function loadPerf() {
 // Stub fetch to return controlled data
 function stubFetch(sb, perfData, healthData) {
   sb.ctx.fetch = (url) => {
-    if (url === '/api/perf') return Promise.resolve({ json: () => Promise.resolve(perfData) });
-    if (url === '/api/health') return Promise.resolve({ json: () => Promise.resolve(healthData) });
-    return Promise.resolve({ json: () => Promise.resolve({}) });
+    // #2038: perf.js reads r.ok, as a real Response has it.
+    if (url === '/api/perf') return Promise.resolve({ ok: true, json: () => Promise.resolve(perfData) });
+    if (url === '/api/health') return Promise.resolve({ ok: true, json: () => Promise.resolve(healthData) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
   };
 }
 

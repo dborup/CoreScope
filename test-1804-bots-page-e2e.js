@@ -373,7 +373,7 @@ const flat = s => s.replace(/\s+/g, ' ');
       await page.goto(BASE + '/#/analytics?tab=automatic-senders');
       await page.waitForSelector('.as-error');
       // #2038: the shared notice: the words, and a "Try again" button.
-      assert.equal(await page.locator('.as-error .retry-notice-text').innerText(), 'Could not load the list. Try again in a minute.');
+      assert.equal(await page.locator('.as-error').innerText(), 'The list could not be loaded.\n\nTry again');
       assert.equal(await page.locator('.as-error .retry-notice-btn').count(), 1);
     }, { status: 500 });
 

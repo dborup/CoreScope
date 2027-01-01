@@ -11,6 +11,13 @@
  * adds: a keyboard press keeps the focus in the page, and a failure that comes
  * after the visitor changed tab (or left the page) draws nothing.
  *
+ * Point 4: on the Map a failed observer list still shows the nodes and the
+ * notice names the observers. Compare in reference mode shows the server's
+ * own words only for a refused request (400); a 500 with a JSON error body
+ * is a failed load with "Try again". Path Inspector's 503 keeps "Service
+ * warming up". A keyboard retry never takes a focus the visitor has moved,
+ * and leaves no flag on #app (Ping Scores) or #compareContent.
+ *
  * Runs at 1280x800 (mouse) and 375x560 (touch, real taps), from a cold start.
  * Run: BASE_URL=http://localhost:17401 node test-issue-2038-try-again-pages-e2e.js
  */
@@ -34,14 +41,14 @@ const RAW = /API \d{3}|Failed to load|Error loading|Error:|undefined|Cannot |HTT
 // What fails. state.mode: 'fail' answers 500, 'hold' keeps the request,
 // 'ok' lets it through. A request matches when its path equals or starts
 // with one of `paths` (a trailing "/" or "*" means "starts with").
-async function stub(page, paths, mode) {
+async function stub(page, paths, mode, opts = {}) {
   const state = { mode, held: [], count: 0 };
   const match = (p) => paths.some((x) => (x.endsWith('*') ? p.startsWith(x.slice(0, -1)) : p === x));
   await page.route((u) => match(new URL(u).pathname), (route) => {
     state.count++;
     if (state.mode === 'ok') return route.continue();
     if (state.mode === 'hold') { state.held.push(route); return; }
-    return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' });
+    return route.fulfill({ status: opts.status || 500, contentType: 'application/json', body: opts.body || '{"error":"x"}' });
   });
   return state;
 }
@@ -77,8 +84,13 @@ const noticeIn = (page, scope) => page.evaluate((s) => {
 
 // The pages outside Analytics.
 const PAGES = [
-  { name: 'Map', hash: '#/map', paths: ['/api/nodes'], scope: '#mapLoadFailed', wait: '#mapLoadFailed .retry-notice-btn', says: /nodes on the map could not be loaded/,
+  { name: 'Map', hash: '#/map', paths: ['/api/nodes'], scope: '#mapLoadFailed', wait: '#mapLoadFailed .retry-notice-btn', says: /^The nodes on the map could not be loaded\.$/,
     ok: () => !document.querySelector('#mapLoadFailed') && document.getElementById('leaflet-map').getAttribute('data-loaded') === 'true' },
+  // Point 4: only the observers fail. The nodes that came in are drawn, and
+  // the notice names the observers, not the nodes.
+  { name: 'Map (observers)', hash: '#/map', paths: ['/api/observers'], scope: '#mapLoadFailed', wait: '#mapLoadFailed .retry-notice-btn', says: /^The observers on the map could not be loaded\.$/,
+    during: () => window._mapDrawnMarkers().length > 0,
+    ok: () => !document.querySelector('#mapLoadFailed') && document.getElementById('leaflet-map').getAttribute('data-loaded') === 'true' && window._mapDrawnMarkers().length > 0 },
   { name: 'New Nodes', hash: '#/tools/new-nodes', paths: ['/api/analytics/new-nodes'], scope: '#new-nodes-table-wrap', says: /new nodes could not be loaded/,
     ok: () => !document.querySelector('.retry-notice') && !!document.querySelector('#new-nodes-table-wrap table') },
   { name: 'Node Changes', hash: '#/tools/node-changes', paths: ['/api/analytics/node-changes'], scope: '#node-changes-table-wrap', says: /node changes could not be loaded/,
@@ -99,9 +111,46 @@ const PAGES = [
     ok: () => !document.querySelector('.retry-notice') && document.getElementById('alabSidebar').innerText.length > 5 },
   { name: 'Compare (packets)', hash: '#/compare?a={A}&b={B}', paths: ['/api/packets'], scope: '#compareContent', says: /packets could not be compared/,
     ok: () => !document.querySelector('.retry-notice') && document.getElementById('compareContent').innerText.length > 20 },
+  // The server's own 500 carries a JSON error (observer_comparison.go): it is
+  // a failed load, not words to show.
+  { name: 'Compare (reference)', hash: '#/compare?mode=ref&ref={A}', paths: ['/api/analytics/observer-comparison'], body: '{"error":"database is locked"}',
+    scope: '#compareContent', says: /^The comparison could not be loaded\.$/,
+    during: () => !/database is locked/.test(document.getElementById('app').innerText),
+    ok: () => !document.querySelector('.retry-notice') && !!document.querySelector('#compareContent table') },
   { name: 'Compare (observers)', hash: '#/compare', paths: ['/api/observers'], scope: '#compareControls', says: /observers could not be loaded/,
     ok: () => !document.querySelector('.retry-notice') && !!document.querySelector('#compareControls select') },
 ];
+
+// A refused reference comparison (400) keeps the server's own words and has
+// no Try again: asking again would be refused again.
+async function scenarioCompareRefused(browser, vp, ids) {
+  const { ctx, page, errors } = await open(browser, vp);
+  await stub(page, ['/api/analytics/observer-comparison'], 'fail', { status: 400, body: '{"error":"too many observers: 99 requested, 50 max"}' });
+  await page.goto(`${BASE}/#/compare?mode=ref&ref=${encodeURIComponent(ids[0])}`, { waitUntil: 'domcontentloaded' });
+  await step(`${vp.name} Compare (reference): a refused request (400) shows the server's words, with no Try again`, async () => {
+    await page.waitForFunction(() => /too many observers/.test(document.getElementById('compareContent').innerText), null, { timeout: 12000 });
+    const btn = await page.evaluate(() => document.querySelectorAll('#compareContent .retry-notice-btn').length);
+    assert(btn === 0, btn + ' Try again buttons');
+    assert(!errors.length, errors.join(' | '));
+  });
+  await ctx.close();
+}
+
+// Path Inspector: a 503 while the server warms up keeps its own words, with
+// "Try again".
+async function scenarioPathWarming(browser, vp) {
+  const { ctx, page, errors } = await open(browser, vp);
+  await stub(page, ['/api/paths/inspect'], 'fail', { status: 503, body: '{"error":"warming up"}' });
+  await page.goto(`${BASE}/#/tools/path-inspector?prefixes=2073`, { waitUntil: 'domcontentloaded' });
+  await step(`${vp.name} Path Inspector: a 503 says the service is warming up, with Try again`, async () => {
+    await page.waitForSelector('#path-inspector-results .retry-notice-btn', { timeout: 12000 });
+    const b = await noticeIn(page, '#path-inspector-results');
+    assert(b.text === 'Service warming up, retry in a few seconds.', 'text: ' + b.text);
+    assert(b.label === 'Try again', 'label ' + b.label);
+    assert(!errors.length, errors.join(' | '));
+  });
+  await ctx.close();
+}
 
 async function observerIds() {
   const r = await fetch(BASE + '/api/observers');
@@ -111,7 +160,7 @@ async function observerIds() {
 
 async function scenarioPage(browser, vp, spec, ids) {
   const { ctx, page, touch, errors } = await open(browser, vp);
-  const st = await stub(page, spec.paths, 'fail');
+  const st = await stub(page, spec.paths, 'fail', { body: spec.body });
   const hash = spec.hash.replace('{A}', encodeURIComponent(ids[0])).replace('{B}', encodeURIComponent(ids[1]));
   await page.goto(`${BASE}/${hash}`, { waitUntil: 'domcontentloaded' });
   const sel = (spec.wait || `${spec.scope} .retry-notice-btn`);
@@ -127,6 +176,7 @@ async function scenarioPage(browser, vp, spec, ids) {
     const pageText = await page.evaluate(() => document.getElementById('app').innerText);
     const old = /API \d{3}|Failed to load|Error loading|Error:/.exec(pageText);
     assert(!old, 'raw wording on the page: ' + (old && old[0]));
+    if (spec.during) assert(await page.evaluate(spec.during), 'what did load is not shown beside the notice');
   });
   await step(`${vp.name} ${spec.name}: one real press asks the server once more`, async () => {
     const before = st.count;
@@ -278,6 +328,82 @@ async function scenarioClock(browser, vp) {
   await ctx.close();
 }
 
+// F7 (PR 2046 review): a keyboard retry never takes focus the visitor has
+// moved, and leaves no flag behind on a host that outlives the page.
+const FLAG = '__retryNoticeFocus';
+async function keyboardPress(page, sel) {
+  await page.waitForSelector(sel + ':not([disabled])', { timeout: 12000 });
+  await page.focus(sel);
+  await page.keyboard.press('Enter');
+}
+async function scenarioFocus(browser, vp, ids) {
+  // Analytics: Try again by keyboard, then the visitor moves the focus to a
+  // tab button before the answer comes. The answer works: the focus stays.
+  {
+    const { ctx, page, errors } = await open(browser, vp);
+    const st = await stub(page, ['/api/nodes/clock-skew'], 'fail');
+    await page.goto(`${BASE}/#/analytics?tab=clock-health`, { waitUntil: 'domcontentloaded' });
+    await step(`${vp.name} Focus: a keyboard retry does not pull back a focus moved to a tab button`, async () => {
+      await page.waitForSelector('#analyticsContent .retry-notice-btn', { timeout: 12000 });
+      st.mode = 'hold';
+      await keyboardPress(page, '#analyticsContent .retry-notice-btn');
+      for (let i = 0; i < 80 && !st.held.length; i++) await page.waitForTimeout(100);
+      assert(st.held.length, 'the retry sent no request');
+      await page.focus('.tab-btn[data-tab="rf"]');
+      st.mode = 'ok';
+      for (const r of st.held.splice(0)) await r.continue().catch(() => {});
+      await page.waitForFunction(() => !document.querySelector('#analyticsContent .retry-notice') && !/Loading clock/.test(document.getElementById('analyticsContent').innerText), null, { timeout: 12000 });
+      await page.waitForTimeout(300);
+      const a = await page.evaluate(() => { const e = document.activeElement; return e && (e.getAttribute('data-tab') || e.id || e.tagName); });
+      assert(a === 'rf', 'the focus moved to ' + a);
+      assert(!errors.length, errors.join(' | '));
+    });
+    await ctx.close();
+  }
+  // Ping Scores: a keyboard retry, and the visitor leaves before the answer.
+  // Nothing is left on #app, which the next page reuses.
+  {
+    const { ctx, page } = await open(browser, vp);
+    const st = await stub(page, ['/api/ping-scores'], 'fail');
+    await page.goto(`${BASE}/#/ping-scores`, { waitUntil: 'domcontentloaded' });
+    await step(`${vp.name} Focus: a keyboard retry on Ping Scores leaves no flag on #app after the visitor left`, async () => {
+      await page.waitForSelector('#app .retry-notice-btn', { timeout: 12000 });
+      // F8: the failure sits inside the page's own wrapper, under its heading.
+      assert(await page.evaluate(() => !!document.querySelector('.ping-scores-page h2 + * .retry-notice')), 'the notice is not inside .ping-scores-page');
+      st.mode = 'hold';
+      await keyboardPress(page, '#app .retry-notice-btn');
+      for (let i = 0; i < 80 && !st.held.length; i++) await page.waitForTimeout(100);
+      assert(st.held.length, 'the retry sent no request');
+      await page.evaluate(() => { location.hash = '#/nodes'; });
+      await page.waitForFunction(() => /nodes/.test(location.hash) && !document.querySelector('.ping-scores-page'), null, { timeout: 8000 });
+      st.mode = 'fail';
+      for (const r of st.held.splice(0)) await r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' }).catch(() => {});
+      await page.waitForTimeout(800);
+      const left = await page.evaluate((f) => !!document.getElementById('app')[f], FLAG);
+      assert(!left, 'a focus flag was left on #app');
+    });
+    await ctx.close();
+  }
+  // Compare, reference mode: a keyboard retry that ends with the server's own
+  // words (a refused request) leaves no flag on #compareContent.
+  {
+    const { ctx, page } = await open(browser, vp);
+    const st = { status: 500 };
+    await page.route((u) => new URL(u).pathname === '/api/analytics/observer-comparison', (route) =>
+      route.fulfill({ status: st.status, contentType: 'application/json', body: st.status === 400 ? '{"error":"hours must be one of 1, 6, 24"}' : '{"error":"database is locked"}' }));
+    await page.goto(`${BASE}/#/compare?mode=ref&ref=${encodeURIComponent(ids[0])}`, { waitUntil: 'domcontentloaded' });
+    await step(`${vp.name} Focus: a Compare retry that ends with the server's words leaves no flag on #compareContent`, async () => {
+      await page.waitForSelector('#compareContent .retry-notice-btn', { timeout: 12000 });
+      st.status = 400;
+      await keyboardPress(page, '#compareContent .retry-notice-btn');
+      await page.waitForFunction(() => /hours must be one of/.test(document.getElementById('compareContent').innerText), null, { timeout: 8000 });
+      const left = await page.evaluate((f) => !!document.getElementById('compareContent')[f], FLAG);
+      assert(!left, 'a focus flag was left on #compareContent');
+    });
+    await ctx.close();
+  }
+}
+
 (async () => {
   let browser;
   try {
@@ -297,6 +423,9 @@ async function scenarioClock(browser, vp) {
     for (const vp of vps) {
       console.log(`\n── ${vp.name}: pages`);
       for (const spec of PAGES) await scenarioPage(browser, vp, spec, ids);
+      await scenarioCompareRefused(browser, vp, ids);
+      await scenarioPathWarming(browser, vp);
+      await scenarioFocus(browser, vp, ids);
       await scenarioTabs(browser, vp);
       await scenarioClock(browser, vp);
       await scenarioLate(browser, vp);

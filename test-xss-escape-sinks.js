@@ -1423,7 +1423,13 @@ test('#393 N6 perf.js error path: err.message is never written into the page (#2
   const catchBody = src.slice(src.indexOf('} catch (err) {', src.indexOf('async function refresh(')));
   const errorPath = catchBody.slice(0, catchBody.indexOf('\n  }\n'));
   assert.ok(!/err\.message/.test(errorPath), 'the error path of refresh() still reads err.message');
-  assert.ok(/RetryNotice\.show\(el, 'The performance data could not be loaded\.'/.test(errorPath), 'the error path no longer draws the shared notice');
+  // The notice is drawn by showPerfFailed(el, refresh), which is handed no error.
+  assert.ok(/showPerfFailed\(el, refresh\)/.test(errorPath), 'the error path no longer draws the shared notice');
+  const fnStart = src.indexOf('function showPerfFailed(el, refresh) {');
+  assert.ok(fnStart > 0, 'showPerfFailed(el, refresh) not found');
+  const fnBody = src.slice(fnStart, src.indexOf('\n  }\n', fnStart));
+  assert.ok(!/err/.test(fnBody.replace('showPerfFailed', '')), 'showPerfFailed reads an error');
+  assert.ok(/RetryNotice\.show\(el, 'The performance data could not be loaded\.'/.test(fnBody), 'showPerfFailed no longer draws the shared notice');
 });
 
 // =========================================================================

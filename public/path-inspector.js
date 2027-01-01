@@ -91,7 +91,7 @@
     })
       .then(function (r) {
         if (r.status === 400 || r.status === 422) return r.json().then(function (d) { var x = new Error((d && d.error) || 'Request failed'); x.rejected = true; throw x; });
-        if (!r.ok) throw new Error('inspect HTTP ' + r.status);
+        if (!r.ok) { var f = new Error('inspect HTTP ' + r.status); f.warming = r.status === 503; throw f; }
         return r.json();
       })
       .then(function (data) {
@@ -104,7 +104,7 @@
         // load that failed says so plainly and can be tried again.
         if (e && e.rejected) { resultsDiv.innerHTML = ''; errDiv.textContent = e.message; return; }
         errDiv.textContent = '';
-        window.RetryNotice.show(resultsDiv, 'The path candidates could not be loaded.', function () { submit(raw); });
+        window.RetryNotice.show(resultsDiv, e && e.warming ? 'Service warming up, retry in a few seconds.' : 'The path candidates could not be loaded.', function () { submit(raw); });
       });
   }
 

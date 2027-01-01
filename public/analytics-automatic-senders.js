@@ -645,8 +645,9 @@
   function errorText(err) {
     var status = err && err.status;
     if (status === 404) return 'The Bots tab is switched off on this server.';
-    if (status === 503) return 'The list is not ready yet. Try again in a minute.';
-    return 'Could not load the list. Try again in a minute.';
+    // #2038: these sit beside a "Try again" that works at once.
+    if (status === 503) return 'The list is not ready yet.';
+    return 'The list could not be loaded.';
   }
 
   // The Wardriving tab's link, keeping the chosen time window (window=).

@@ -10,6 +10,9 @@
  * keyboard was on the button, the next notice for the same host takes the
  * focus; when the load works instead, the caller asks RetryNotice.took(host)
  * and moves the focus to its content, so it never falls to the document.
+ * The focus is only taken while it is still free (on the document body, or
+ * inside host): a visitor who moved it elsewhere keeps it there. Reading
+ * the flag always clears it, so none is left behind for a later notice.
  *
  * Nothing is drawn into a host that has left the page, so a late answer
  * never paints over another tab's content.
@@ -18,6 +21,15 @@
   'use strict';
 
   var FOCUS_KEY = '__retryNoticeFocus';
+
+  // The visitor has not put the focus anywhere else since the press: it is
+  // on nothing (the pressed button went with the old content) or in host.
+  function focusFree(host, doc) {
+    doc = doc || host.ownerDocument || root.document;
+    var a = doc && doc.activeElement;
+    return !a || a === doc.body || a === doc.documentElement ||
+      (typeof host.contains === 'function' && host.contains(a));
+  }
 
   function build(doc, text, onRetry, host) {
     var box = doc.createElement('div');
@@ -49,15 +61,18 @@
     var built = build(doc, text, onRetry, host);
     if (typeof host.replaceChildren === 'function') host.replaceChildren(built.box);
     else { host.textContent = ''; host.appendChild(built.box); }
-    if (host[FOCUS_KEY]) { host[FOCUS_KEY] = false; built.btn.focus(); }
+    var want = !!host[FOCUS_KEY];
+    host[FOCUS_KEY] = false;
+    if (want && focusFree(host, doc)) built.btn.focus();
     return built.btn;
   }
 
-  /** True once if the keyboard was on "Try again" when it was pressed. */
+  /** True once if the keyboard was on "Try again" when it was pressed and
+   *  the focus has not been moved since. Always clears the flag. */
   function took(host) {
     if (!host || !host[FOCUS_KEY]) return false;
     host[FOCUS_KEY] = false;
-    return true;
+    return focusFree(host);
   }
 
   /** When the load works: if the keyboard was on "Try again" (now gone),

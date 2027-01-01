@@ -206,7 +206,6 @@
     return api('/ping-scores', { bust: bust }).then(function (data) {
       if (generation !== pageGeneration) return;
       render(container, data, invalidLink);
-      if (window.RetryNotice) window.RetryNotice.landed(container);
       if (!invalidLink && wantsMap && window.PacketPathMap) {
         if (!window.PacketPathMap.restore(param, mapOptions(param, record))) {
           query.delete('viewPath');
@@ -215,11 +214,12 @@
       }
     }).catch(function () {
       if (generation !== pageGeneration) return;
-      // #2038: plain words and "Try again" (the host is the page itself, so
-      // the keyboard's place can be handed back when the load works).
-      window.RetryNotice.show(container, 'The ping scores could not be loaded.', function () { load(container, param, true); });
-      var notice = container.querySelector('.retry-notice');
-      if (notice) notice.insertAdjacentHTML('beforebegin', heading);
+      // #2038: plain words and "Try again", inside the page's own wrapper.
+      // showIn hands the keyboard's place to the page while it loads again,
+      // and back to the next notice or onto the page when that is done, so
+      // no flag is left on the container (#app) for a later page.
+      container.innerHTML = '<div class="ping-scores-page">' + heading + '<div class="ping-scores-failed"></div></div>';
+      window.RetryNotice.showIn(container.querySelector('.ping-scores-failed'), container, 'The ping scores could not be loaded.', function () { return load(container, param, true); });
     });
   }
 })();

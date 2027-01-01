@@ -302,11 +302,14 @@ function renderVersionCard(health) {
   // The server overview row (requests, latency, uptime, slow queries, version).
   // It sits above the WebSocket history in its own container, so the history's
   // Period select stays outside the five-second #perfContent rebuild.
+  // server is null when /api/perf failed (#2038): its cards show a dash and
+  // the uptime and version from /api/health still show.
   function renderPerfOverview(server, health) {
+    server = server || {};
     return `<div style="display:flex;gap:16px;flex-wrap:wrap;margin:16px 0;">
-          <div class="perf-card"><div class="perf-num">${escapeHtml(server.totalRequests)}</div><div class="perf-label">Total Requests</div></div>
-          <div class="perf-card"><div class="perf-num">${escapeHtml(server.avgMs)}ms</div><div class="perf-label">Avg Response</div></div>
-          <div class="perf-card"><div class="perf-num">${escapeHtml(health ? health.uptimeHuman : Math.round(server.uptime / 60) + 'm')}</div><div class="perf-label">Uptime</div></div>
+          <div class="perf-card"><div class="perf-num">${escapeHtml(server.totalRequests ?? '—')}</div><div class="perf-label">Total Requests</div></div>
+          <div class="perf-card"><div class="perf-num">${escapeHtml(server.avgMs !== undefined ? server.avgMs + 'ms' : '—')}</div><div class="perf-label">Avg Response</div></div>
+          <div class="perf-card"><div class="perf-num">${escapeHtml(health ? health.uptimeHuman : (server.uptime ? Math.round(server.uptime / 60) + 'm' : '—'))}</div><div class="perf-label">Uptime</div></div>
           <div class="perf-card"><div class="perf-num">${escapeHtml(server.slowQueryCount ?? '—')}</div><div class="perf-label">Slow (&gt;100ms)</div></div>
           ${renderVersionCard(health)}
         </div>`;
@@ -347,11 +350,13 @@ function renderVersionCard(health) {
       // #1258: /api/health was awaited AFTER Promise.all, adding a full RTT
       // (~50-200ms) on every 5s refresh. Issue it in parallel with the rest.
       const [server, client, ioStats, sqliteStats, writeSources, health, wsHistory] = await Promise.all([
-        // #2038: a failed answer is a failed load, not a page of undefined fields.
+        // #2038: a failed answer is a failed load, not a page of undefined
+        // fields. It fails on its own (null): the history and the overview
+        // from the other answers are still drawn.
         fetch('/api/perf', refreshBust ? { cache: 'no-store' } : undefined).then(r => {
           if (!r.ok) throw new Error('perf HTTP ' + r.status);
           return r.json();
-        }),
+        }).catch(() => null),
         Promise.resolve(window.apiPerf ? window.apiPerf() : null),
         fetch('/api/perf/io').then(r => r.json()).catch(() => null),
         fetch('/api/perf/sqlite').then(r => r.json()).catch(() => null),
@@ -374,6 +379,8 @@ function renderVersionCard(health) {
         '<p class="text-muted">History is temporarily unavailable. Retrying on the next refresh.</p>';
       const overviewEl = document.getElementById('perfOverview');
       if (overviewEl) overviewEl.innerHTML = renderPerfOverview(server, health);
+      // #2038: only the server block, which needs /api/perf, says it failed.
+      if (!server) { showPerfFailed(el, refresh); return; }
 
       let html = '';
 
@@ -564,7 +571,7 @@ function renderVersionCard(health) {
       // #1258: header claimed "sorted by total time" but JSON map order is
       // undefined and the frontend was not sorting. Slow endpoints could
       // appear anywhere in the table, defeating the section's whole purpose.
-      const eps = Object.entries(server.endpoints).sort((a, b) => {
+      const eps = Object.entries(server.endpoints || {}).sort((a, b) => {
         const ta = (a[1].count || 0) * (a[1].avgMs || 0);
         const tb = (b[1].count || 0) * (b[1].avgMs || 0);
         return tb - ta;
@@ -592,7 +599,7 @@ function renderVersionCard(health) {
       }
 
       // Slow queries
-      if (server.slowQueries.length) {
+      if (server.slowQueries && server.slowQueries.length) {
         html += '<h3>Recent Slow Queries (&gt;100ms)</h3>';
         html += '<div style="overflow-x:auto"><table class="perf-table"><thead><tr><th scope="col">Time</th><th scope="col">Path</th><th scope="col">Duration</th><th scope="col">Status</th></tr></thead><tbody>';
         for (const q of server.slowQueries.slice().reverse()) {
@@ -615,16 +622,20 @@ function renderVersionCard(health) {
     } catch (err) {
       if (pageActive && generation === pageGeneration && request >= lastRendered) {
         lastRendered = request;
-        // #2038: plain words and a way to try again, never the script error.
-        const shown = el.querySelector('.retry-notice-btn');
-        if (shown && !shown.disabled) {
-          // already told: the next failed tick leaves the button where it is
-        } else if (window.RetryNotice) {
-          window.RetryNotice.show(el, 'The performance data could not be loaded.', function () { refresh({ bust: true }); });
-        } else {
-          el.textContent = 'The performance data could not be loaded.';
-        }
+        showPerfFailed(el, refresh);
       }
+    }
+  }
+
+  // #2038: plain words and a way to try again, never the script error.
+  function showPerfFailed(el, refresh) {
+    const shown = el.querySelector('.retry-notice-btn');
+    if (shown && !shown.disabled) {
+      // already told: the next failed tick leaves the button where it is
+    } else if (window.RetryNotice) {
+      window.RetryNotice.show(el, 'The performance data could not be loaded.', function () { refresh({ bust: true }); });
+    } else {
+      el.textContent = 'The performance data could not be loaded.';
     }
   }
 

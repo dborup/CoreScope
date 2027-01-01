@@ -2176,10 +2176,11 @@
   }
 
   // #2038: a failed /api/nodes or /api/observers says so (the map stays, the
-  // notice sits over it) and offers "Try again", which drops the cached
-  // answers and loads again. Drawn only while this mount's map is open.
+  // notice sits over it), naming what failed, and offers "Try again", which
+  // drops the cached answers and loads again. Drawn only while this mount's
+  // map is open.
   function loadFailedHost() { return document.getElementById('mapLoadFailed'); }
-  function showLoadFailed() {
+  function showLoadFailed(text) {
     const wrap = document.getElementById('map-wrap');
     if (!wrap || !map) return;
     let host = loadFailedHost();
@@ -2189,7 +2190,7 @@
       host.className = 'map-load-failed';
       wrap.appendChild(host);
     }
-    window.RetryNotice.show(host, 'The nodes on the map could not be loaded.', function () {
+    window.RetryNotice.show(host, text, function () {
       invalidateApiCache('/nodes');
       invalidateApiCache('/observers');
       loadNodes();
@@ -2231,11 +2232,14 @@
       const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${scopeQs}`, { ttl: CLIENT_TTL.nodeList });
       if (!current()) return stale();
 
-      // Load observers for jump buttons + map markers (scoped, #1217)
-      const obsData = await api('/observers' + (scopeQs ? '?' + scopeQs.slice(1) : ''), { ttl: CLIENT_TTL.observers });
+      // Load observers for jump buttons + map markers (scoped, #1217).
+      // #2038: a failed observer list does not hide the nodes that came in.
+      let observersFailed = false;
+      const obsData = await api('/observers' + (scopeQs ? '?' + scopeQs.slice(1) : ''), { ttl: CLIENT_TTL.observers })
+        .catch((e) => { console.error('Map observers load error:', e); observersFailed = true; return null; });
       if (!current()) return stale();
       nodes = data.nodes || [];
-      observers = obsData.observers || [];
+      observers = (obsData && obsData.observers) || [];
       if (linkObserverId && !linkObserver) {
         linkObserver = await findLinkObserver(linkObserverId, observers);
         if (!current()) return stale();
@@ -2248,7 +2252,8 @@
       buildConfiguredScopeOptions();
 
       renderMarkers();
-      hideLoadFailed();
+      if (observersFailed) showLoadFailed('The observers on the map could not be loaded.');
+      else hideLoadFailed();
 
       // Keep the Important Links overlay in sync on a full node reload:
       // re-fetch the neighbor-graph edges (not just re-render the stale
@@ -2314,7 +2319,7 @@
     } catch (e) {
       if (!current()) return stale();
       console.error('Map load error:', e);
-      showLoadFailed();
+      showLoadFailed('The nodes on the map could not be loaded.');
     } finally {
       // Always signal data-loaded — even on error — so E2E tests can proceed.
       // Otherwise an api() failure leaves the test waiting forever. Only the

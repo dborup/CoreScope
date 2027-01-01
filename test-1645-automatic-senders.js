@@ -932,7 +932,7 @@ test('#1804 render: replyBots off, an older server and a failed request each sho
   eq(old.el.byClass('as-row').length, 4);
   const el = mount();
   await AS.render(el, () => Promise.reject(new Error('net')), () => true, { enabled: () => Promise.resolve(true), getHash: () => '', setHash() {}, refreshMs: 0 });
-  assert.ok(/Could not load the list/.test(texts(el)), texts(el));
+  assert.ok(/The list could not be loaded\./.test(texts(el)), texts(el));
 });
 testSerial('#1804 refresh: rows that did not change keep their element; only the changed row is rebuilt', async () => {
   const st = await renderReply(REPLY, '#/analytics?tab=automatic-senders&bot=HarbourBot');

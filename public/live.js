@@ -3228,8 +3228,9 @@
       mapZoom = initVp.zoom;
     }
     // A late config answer (#2038) may only set the view when no link and no
-    // saved view chose it.
-    const viewIsDefault = !initVp && !localStorage.getItem('live-map-view');
+    // saved view chose it. Kiosk never restores the saved view (#883), so
+    // there a saved view does not stop the late answer.
+    const viewIsDefault = !initVp && (kioskOn || !localStorage.getItem('live-map-view'));
 
     map = L.map('liveMap', {
       zoomControl: false,
