@@ -878,25 +878,54 @@
         td.appendChild(channelNameNode(c));
         td.appendChild(txt(' ' + pctText(c.shareOfChannel, 1)));
       });
-      if (picks.more) {
-        td.appendChild(txt(', '));
-        var more = h('button', 'as-more-channels', '+' + picks.more + ' more');
-        more.type = 'button';
-        more.setAttribute('aria-expanded', String(isOpen));
-        // Its visible text first, so it is not a second button with the row's
-        // own name and voice control finds it.
-        more.setAttribute('aria-label', '+' + picks.more + ' more ' + (picks.more === 1 ? 'channel' : 'channels') + ': ' + toggleLabel(row, isOpen));
-        more.addEventListener('click', function () { onToggle(row, isOpen); });
-        td.appendChild(more);
-      }
+      if (picks.more) moreButton(td, picks.more, row, isOpen, onToggle);
       return;
     }
-    var e = row.head;
-    if (e.channelName) td.appendChild(bdi(capName(e.channelName)));
-    else td.appendChild(h('span', 'as-code', channelText(e)));
-    var hop = h('span', 'as-sub as-hop', e.heardDirectly === true || !e.firstHop ? '' : 'first repeater ');
-    hopNodes(e).forEach(function (n) { hop.appendChild(n); });
-    td.appendChild(hop);
+    // A row of runs only: the distinct channels of its groups, newest first
+    // (#2099). One channel: its name and the first repeater of the newest
+    // run, as before. More: up to two names and "+N more", and no first
+    // repeater, as it would belong to only one of them.
+    var chans = groupChannels(row.groups.length ? row.groups : [{ head: row.head }]);
+    if (chans.length === 1) {
+      var e = row.head;
+      td.appendChild(channelHeadNode(e));
+      var hop = h('span', 'as-sub as-hop', e.heardDirectly === true || !e.firstHop ? '' : 'first repeater ');
+      hopNodes(e).forEach(function (n) { hop.appendChild(n); });
+      td.appendChild(hop);
+      return;
+    }
+    chans.slice(0, 2).forEach(function (c, i) {
+      if (i) td.appendChild(txt(', '));
+      td.appendChild(channelHeadNode(c));
+    });
+    if (chans.length > 2) moreButton(td, chans.length - 2, row, isOpen, onToggle);
+  }
+
+  // The newest run of each distinct channel among the groups, in group order.
+  function groupChannels(groups) {
+    var seen = {}, out = [];
+    groups.forEach(function (g) {
+      var k = str(g.head.channelHash).toUpperCase() || channelText(g.head);
+      if (!has(seen, k)) { seen[k] = true; out.push(g.head); }
+    });
+    return out;
+  }
+
+  function channelHeadNode(e) {
+    return e.channelName ? bdi(capName(e.channelName)) : h('span', 'as-code', channelText(e));
+  }
+
+  // ", +N more": opens the row, as the row's own More button does.
+  function moreButton(td, n, row, isOpen, onToggle) {
+    td.appendChild(txt(', '));
+    var more = h('button', 'as-more-channels', '+' + n + ' more');
+    more.type = 'button';
+    more.setAttribute('aria-expanded', String(isOpen));
+    // Its visible text first, so it is not a second button with the row's
+    // own name and voice control finds it.
+    more.setAttribute('aria-label', '+' + n + ' more ' + (n === 1 ? 'channel' : 'channels') + ': ' + toggleLabel(row, isOpen));
+    more.addEventListener('click', function () { onToggle(row, isOpen); });
+    td.appendChild(more);
   }
 
   // The More button's name: the name capped like the cell, isolated

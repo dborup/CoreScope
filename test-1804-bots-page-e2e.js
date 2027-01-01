@@ -669,6 +669,62 @@ const flat = s => s.replace(/\s+/g, ' ');
       }, { width, height, theme, answer: gone });
     }
 
+    // #2099: a steady sender whose messages are gone, with runs on two
+    // channels (11 messages on #pulse and 12 on #tick), counts both (23) and
+    // now names both; its first repeater belongs to one of them, so it is not
+    // shown. One group looks as before. Three channels: two and "+1 more".
+    const twin = Object.assign({}, gone, {
+      entries: [
+        entry({ id: ID(61), groupId: ID(61), channelHash: '12', channelName: '#pulse', firstHop: '49321F', periodSec: 299, messages: 11, since: T(160), lastSeen: T(159), stoppedAt: T(158), senders: [{ name: 'Twin Sender', messages: 2 }] }),
+        entry({ id: ID(62), groupId: ID(62), channelHash: '34', channelName: '#tick', firstHop: 'AB12', periodSec: 600, messages: 12, since: T(150), lastSeen: T(149), stoppedAt: T(148), senders: [{ name: 'Twin Sender', messages: 2 }] }),
+        entry({ id: ID(63), groupId: ID(63), channelHash: '12', channelName: '#pulse', firstHop: '49321F', periodSec: 299, messages: 10, since: T(140), lastSeen: T(139), stoppedAt: T(138), senders: [{ name: 'Solo Sender', messages: 2 }] }),
+        entry({ id: ID(64), groupId: ID(64), channelHash: '12', channelName: '#pulse', firstHop: '49321F', periodSec: 299, messages: 9, since: T(130), lastSeen: T(129), stoppedAt: T(128), senders: [{ name: 'Trio Sender', messages: 2 }] }),
+        entry({ id: ID(65), groupId: ID(65), channelHash: '34', channelName: '#tick', firstHop: 'AB12', periodSec: 600, messages: 8, since: T(120), lastSeen: T(119), stoppedAt: T(118), senders: [{ name: 'Trio Sender', messages: 2 }] }),
+        entry({ id: ID(66), groupId: ID(66), channelHash: '56', channelName: '#beat', firstHop: 'CD34', periodSec: 900, messages: 7, since: T(110), lastSeen: T(109), stoppedAt: T(108), senders: [{ name: 'Trio Sender', messages: 2 }] }),
+      ],
+      senders: [
+        sender({ name: 'Twin Sender', messages: 0, airtimeMs: 0, relayAirtimeMs: 0, channels: [], lastSeen: '', samplePackets: [], steadyEntryIds: [ID(61), ID(62)] }),
+        sender({ name: 'Solo Sender', messages: 0, airtimeMs: 0, relayAirtimeMs: 0, channels: [], lastSeen: '', samplePackets: [], steadyEntryIds: [ID(63)] }),
+        sender({ name: 'Trio Sender', messages: 0, airtimeMs: 0, relayAirtimeMs: 0, channels: [], lastSeen: '', samplePackets: [], steadyEntryIds: [ID(64), ID(65), ID(66)] }),
+      ],
+    });
+    for (const [width, height] of [[1280, 800], [375, 560]]) {
+      await check(`${width}x${height} #2099: a steady sender on two channels names both, and the first repeater only for one channel`, async (page) => {
+        await openAnalytics(page);
+        await page.waitForSelector('#analyticsTabs [data-tab="automatic-senders"]:not([hidden])');
+        await tap(page, '#analyticsTabs [data-tab="automatic-senders"]');
+        await page.waitForSelector('tr.as-row[data-key="n|Twin Sender"]');
+        const cell = key => page.locator(`tr.as-row[data-key="${key}"] .as-channel`).evaluate(td => ({
+          text: td.textContent.replace(/\s+/g, ' ').trim(),
+          names: [...td.querySelectorAll('bdi')].map(b => b.textContent),
+          more: [...td.querySelectorAll('button.as-more-channels')].map(b => [b.textContent, b.getAttribute('aria-label')]),
+          hop: !!td.querySelector('.as-hop') && td.querySelector('.as-hop').textContent.trim() !== '',
+          inside: td.scrollWidth <= td.clientWidth + 1,
+        }));
+        const two = await cell('n|Twin Sender');
+        assert.deepEqual(two.names, ['#tick', '#pulse'], 'both channels, the newest first');
+        assert.equal(two.hop, false, 'no first repeater for two channels');
+        assert.doesNotMatch(two.text, /49321F|AB12|first repeater/);
+        assert.deepEqual(two.more, []);
+        assert.equal(two.inside, true, 'the cell holds its content');
+        const msgs = await page.locator('tr.as-row[data-key="n|Twin Sender"] .as-msgs').evaluate(td => [...td.childNodes].map(n => n.textContent.trim()).filter(Boolean));
+        assert.deepEqual(msgs, ['23', 'in 2 runs'], 'the count of both');
+        // One group: as before.
+        const solo = await cell('n|Solo Sender');
+        assert.equal(solo.text, '#pulsefirst repeater 49321F');
+        // Three channels: two names and "+1 more", which is a button for the row.
+        const trio = await cell('n|Trio Sender');
+        assert.deepEqual(trio.names, ['#beat', '#tick']);
+        assert.deepEqual(trio.more, [['+1 more', '+1 more channel: Show details of \u2068Trio Sender\u2069']]);
+        assert.equal(trio.hop, false);
+        await tap(page, 'tr.as-row[data-key="n|Twin Sender"] .as-toggle');
+        await page.waitForSelector('.as-detail[data-key="n|Twin Sender"]');
+        const det = await page.locator('.as-detail[data-key="n|Twin Sender"]').innerText();
+        assert.ok(/#pulse/.test(det) && /#tick/.test(det) && /49321F/.test(det) && /AB12/.test(det), 'the detail names each channel with its first repeater');
+        await noSidewaysScroll(page);
+      }, { width, height, theme: 'light', answer: twin });
+    }
+
     await check('500 rows draw under 50 ms; a refresh rebuilds only the row that changed', async (page, st) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders');
       await page.waitForSelector('.as-table');
