@@ -204,13 +204,9 @@
     if (!Array.isArray(currentMsgs)) currentMsgs = [];
     var currentEvidenceByHash = new Map();
     var currentSenderByHash = new Map();
-    var currentAirtimeByHash = new Map(); // #2067
     for (var c = 0; c < currentMsgs.length; c++) {
       var current = currentMsgs[c];
       if (!current || !current.packetHash) continue;
-      if (typeof current.relayHashCount === 'number' && typeof current.minFrameBytes === 'number') {
-        currentAirtimeByHash.set(current.packetHash, { relayHashCount: current.relayHashCount, minFrameBytes: current.minFrameBytes });
-      }
       currentEvidenceByHash.set(
         current.packetHash,
         unionObservedPathHashSizes(currentEvidenceByHash.get(current.packetHash), current));
@@ -242,19 +238,9 @@
           observedPathHashSizes: unionObservedPathHashSizes(currentEvidenceByHash.get(h), restEvidenceByHash.get(h)),
           senderPathHashSize: currentSenderByHash.get(h),
         } : null);
-      // #2067, #2092: the page's figure and this response's may come from
-      // either order (a live reception after the response was read, or a
-      // figure the server has corrected since): the lower of the two, so
-      // "at least" never shows a number that is too high. A response
-      // without a figure has none.
-      var liveAir = h ? currentAirtimeByHash.get(h) : undefined;
-      var restItemNow = mergedRest[i];
-      if (liveAir && typeof restItemNow.relayHashCount === 'number' && typeof restItemNow.minFrameBytes === 'number' &&
-          (liveAir.relayHashCount < restItemNow.relayHashCount || liveAir.minFrameBytes < restItemNow.minFrameBytes)) {
-        if (restItemNow === restMsgs[i]) mergedRest[i] = restItemNow = Object.assign({}, restMsgs[i]);
-        restItemNow.relayHashCount = Math.min(liveAir.relayHashCount, restItemNow.relayHashCount);
-        restItemNow.minFrameBytes = Math.min(liveAir.minFrameBytes, restItemNow.minFrameBytes);
-      }
+      // #2067, #2092: the airtime figure (relayHashCount, minFrameBytes) is
+      // the response's as it stands, the server's one consistent answer,
+      // also when it has none; a live reception sets it after (grow).
     }
     var now = Date.now();
     var survivors = [];
@@ -3184,7 +3170,7 @@
       var mergedMessages = mergeWsAppendedIntoRest(messages, newMsgs);
       var _getEvidenceSignature = function (arr) {
         return arr.map(function (m) {
-          return String((m && m.packetHash) || '') + ':' + normalizeObservedPathHashSizes(m).join(',') + ':' + String(m && m.relayHashCount); // #2067
+          return String((m && m.packetHash) || '') + ':' + normalizeObservedPathHashSizes(m).join(',') + ':' + String(m && m.relayHashCount) + ':' + String(m && m.minFrameBytes); // #2067
         }).join('|');
       };
       if (mergedMessages.length === messages.length &&
