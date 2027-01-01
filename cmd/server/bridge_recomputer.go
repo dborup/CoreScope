@@ -57,6 +57,7 @@ func (s *PacketStore) StartBridgeScoreRecomputer(interval time.Duration) func() 
 		return func() {}
 	}
 	bridgeRecompStarted = true
+	recordEvery(&s.bridgeEvery, interval) // #2111: the Main hub badge's schedule
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	bridgeRecompStartedMu.Unlock()
@@ -128,8 +129,16 @@ func recomputeBridgeScoresSafe(s *PacketStore) {
 	// #1855: nor scores over a graph built from part of it (a database
 	// without neighbor_edges builds it after the first chunk).
 	if loaded && !graph.isPartial() {
-		s.bridgeScoreFull.Store(&scores)
+		s.bridgeScoreFull.Store(&bridgeScoreSet{scores: scores, at: now})
 	}
+}
+
+// bridgeScoreSet is one bridge pass's scores, over a graph built from the
+// whole startup load (bridgeScoreFull), and when that pass started: the
+// Main hub badge's age (#2111, badgeFresh against bridgeEvery).
+type bridgeScoreSet struct {
+	scores map[string]float64
+	at     time.Time
 }
 
 // bridgeEdgesFromGraph snapshots the NeighborGraph into a flat slice

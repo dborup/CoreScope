@@ -470,7 +470,7 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
   });
 
   await t('#1948 status: anything that is not an answer is not pending', () => {
-    [null, undefined, 'x', 5, []].forEach((x) => same(B.status(x), { kinds: [], starting: false }));
+    [null, undefined, 'x', 5, []].forEach((x) => same(B.status(x), { kinds: [], starting: false, expired: [] }));
   });
 
   await t('#1948 pendingNote: the issue\'s words, one kind named, a long wait promises nothing', () => {
@@ -507,6 +507,61 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     same(s.kinds, ['firewall']);
     assert.strictEqual(B.pendingNote(s, 0), 'Firewall is still being counted. The badges that are ready are shown.');
     assert.strictEqual(B.pendingNote(s, B.LONG_MS), 'Firewall is still being counted. This is taking longer than usual. The badges that are ready are shown.');
+  });
+
+  await t('#2111 status: a kind the server could not count recently is pending and named, never "starting"', () => {
+    // The answer once the traffic walk is older than its limit: no
+    // trafficBuiltAt, links and busiest in expired, another kind's badge.
+    const hub = [{ pubkey: 'a'.repeat(64), badges: [{ kind: 'hub', area: { name: 'Odense' } }] }];
+    let s = B.status(answer(Object.assign(without('trafficBuiltAt'), { expired: ['links', 'busiest'], nodes: hub })));
+    same(s.kinds, ['links', 'busiest']);
+    same(s.expired, ['links', 'busiest']);
+    assert.strictEqual(s.starting, false);
+    // No badge and no traffic stamp left: still no restart.
+    s = B.status(answer({ linksBuiltAt: T, areasAt: T, firewallAt: T, expired: ['links', 'busiest'] }));
+    assert.strictEqual(s.starting, false);
+    same(s.kinds, ['links', 'busiest']);
+    // Main hub expired by its bridge pass, which has no stamp: pending from expired alone.
+    s = B.status(answer(Object.assign({}, ALLAT, { expired: ['hub'] })));
+    same(s.kinds, ['hub']);
+    same(s.expired, ['hub']);
+    // The #2093 state as the server now sends it.
+    s = B.status(answer(Object.assign(without('firewallAt'), { expired: ['firewall'] })));
+    same([s.kinds, s.expired], [['firewall'], ['firewall']]);
+    // Server order whatever the order sent; anything else is ignored.
+    same(B.status(answer(Object.assign({}, ALLAT, { expired: ['depends', 'links'] }))).expired, ['links', 'depends']);
+    same(B.status(answer(Object.assign({}, ALLAT, { expired: ['nope', 5, null] }))), { kinds: [], starting: false, expired: [] });
+    same(B.status(answer(Object.assign({}, ALLAT, { expired: 'links' }))), { kinds: [], starting: false, expired: [] });
+  });
+
+  await t('#2111 pendingNote: "could not count" for the expired kinds, beside the ones still being counted', () => {
+    const st = (kinds, expired) => ({ kinds, starting: false, expired });
+    const long = B.LONG_MS;
+    assert.strictEqual(B.pendingNote(st(['links', 'busiest'], ['links', 'busiest']), 0),
+      'The server could not count Links and Key relay recently. The badges that are ready are shown.');
+    // No promise of time for a kind that failed, however long the wait.
+    assert.strictEqual(B.pendingNote(st(['firewall'], ['firewall']), long), 'The server could not count Firewall recently. The badges that are ready are shown.');
+    assert.strictEqual(B.pendingNote(st(['hub'], ['hub']), 0, 'empty'), 'The server could not count Main hub recently. No repeater holds a badge of the other kinds right now.');
+    assert.strictEqual(B.pendingNote(st(['hub'], ['hub']), 0, 'kind'), 'The server could not count Main hub recently. Its badges come back when a count succeeds.');
+    assert.strictEqual(B.pendingNote(st(['hub', 'busiest'], ['hub', 'busiest']), 0, 'kind'), 'The server could not count Main hub and Key relay recently. Their badges come back when a count succeeds.');
+    // Both at once: the expired kinds first, then the ones still being counted.
+    assert.strictEqual(B.pendingNote(st(['links', 'busiest', 'firewall'], ['firewall']), 0),
+      'The server could not count Firewall recently. Links and Key relay are still being counted. The badges that are ready are shown.');
+    assert.strictEqual(B.pendingNote(st(['depends', 'firewall'], ['depends']), long),
+      'The server could not count Depend on it recently. Firewall is still being counted. This is taking longer than usual. The badges that are ready are shown.');
+    // Every kind gone and nobody holds a badge: no "other kinds" to speak of.
+    assert.strictEqual(B.pendingNote(st(B.KINDS.slice(), B.KINDS.slice()), 0, 'empty'),
+      'The server could not count Links, Main hub, Key relay, Depend on it and Firewall recently. Their badges come back when a count succeeds.');
+    // Without expired, the #1948 words stay.
+    assert.strictEqual(B.pendingNote({ kinds: ['firewall'], starting: false }, 0), 'Firewall is still being counted. The badges that are ready are shown.');
+  });
+
+  await t('#2111 pendingFor: one kind of a status, with its expired state (the Badges page filter)', () => {
+    const s = { kinds: ['links', 'busiest', 'firewall'], starting: false, expired: ['links', 'busiest'] };
+    same(B.pendingFor(s, 'links'), { kinds: ['links'], starting: false, expired: ['links'] });
+    same(B.pendingFor(s, 'firewall'), { kinds: ['firewall'], starting: false, expired: [] });
+    same(B.pendingFor({ kinds: ['hub'], starting: true }, 'hub'), { kinds: ['hub'], starting: false, expired: [] });
+    assert.strictEqual(B.pendingNote(B.pendingFor(s, 'busiest'), 0, 'kind'), 'The server could not count Key relay recently. Its badges come back when a count succeeds.');
   });
 
   await t('#1948 the answer: pending is read from the last good answer, and asked again after a minute', async () => {

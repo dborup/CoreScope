@@ -126,7 +126,7 @@ package main
 // with every N known, for expect; per event a walk of the edge's few depth
 // cells), no allocation per observation (TestFirewallPassBound1817). The
 // previous snapshot is served until the next one is published, or until
-// it is firewallMaxAge old (firewallKey: one clock read and two
+// it is firewallMaxAge old (badgeKey: one clock read and two
 // comparisons per request, no lock). Memory:
 // per node a few words, per repeater it ever counts nine short histograms,
 // per neighbour edge four scalars, per edge into a repeater with far
@@ -150,20 +150,20 @@ const (
 	firewallInterval = time.Hour
 	// firewallMaxAge (#2093): a snapshot this old or older counts as no
 	// snapshot, on the node badges API and the share card alike
-	// (firewallKey), so failed or not-ready passes cannot keep an old
+	// (badgeKey), so failed or not-ready passes cannot keep an old
 	// badge up. The schedule (runAreaTrafficLoop): once a pass was built,
 	// the next try starts firewallInterval after the last one ended,
 	// built, failed or not ready alike (the 10 s retry applies only before
 	// the first built pass). builtAt is a pass's start, so a normal
 	// snapshot is served until the next pass ends: its own length plus the
-	// interval plus the next pass's length. firewallGrace covers those two
+	// interval plus the next pass's length. badgeGrace covers those two
 	// lengths: a pass over 2 million observations takes about 1 s
 	// (BenchmarkFirewallPass2M1817), so two passes of up to 7 minutes each
 	// never make a badge blink. One failed or not-ready pass puts the next
 	// try an interval later still (about 2 h): the badge is gone from
-	// 75 minutes until a pass succeeds.
-	firewallGrace  = 15 * time.Minute
-	firewallMaxAge = firewallInterval + firewallGrace
+	// 75 minutes until a pass succeeds. The rule is every badge's
+	// (badgeFresh, #2111).
+	firewallMaxAge = firewallInterval + badgeGrace
 	// fwMaxPos caps a position; deeper hops count at fwMaxPos.
 	fwMaxPos = 64
 	// fwMaxEdges bounds the neighbour pairs one pass tracks (the live
@@ -1333,23 +1333,10 @@ func firewallNextSnapshot(prev *firewallSnapshot, st *firewallStats, rules firew
 }
 
 // firewallFresh reports whether snap may still be served at now (#2093):
-// from its builtAt up to, not including, firewallMaxAge later. A snapshot
-// dated after now (a wall clock that jumped back, only possible without a
-// monotonic reading) cannot be judged and counts as expired. One clock
-// read by the caller and two comparisons; no lock.
+// badgeFresh on the pass's fixed hour, so from its builtAt up to, not
+// including, firewallMaxAge later.
 func firewallFresh(snap *firewallSnapshot, now time.Time) bool {
-	age := now.Sub(snap.builtAt)
-	return age >= 0 && age < firewallMaxAge
-}
-
-// firewallClock is the pass's and the freshness check's clock: time.Now,
-// whose reading carries the monotonic clock, so builtAt and a request's
-// now are compared on it and a change of the wall clock moves no age.
-func (s *Server) firewallClock() time.Time {
-	if s.firewallNow != nil {
-		return s.firewallNow()
-	}
-	return time.Now()
+	return badgeFresh(snap.builtAt, now, firewallInterval)
 }
 
 // kept is how many holders only the keep limit holds.
@@ -1381,7 +1368,7 @@ func (s *Server) recomputeFirewall() (try areaTrafficTry) {
 	default:
 		return areaTrafficNotReady
 	}
-	start, t0 := s.firewallClock(), time.Now() // t0: the log's durations
+	start, t0 := s.badgeClock(), time.Now() // t0: the log's durations
 	in, ok := s.firewallInputAt(rules, start)
 	if !ok {
 		return areaTrafficNotReady

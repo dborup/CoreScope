@@ -53,7 +53,9 @@ package main
 // never answered from an older result. The holders live in memory, at
 // most one per kommune each; after a restart Key relay and Main hub are
 // missing until the first full pass after the startup load (Main hub: the
-// first bridge pass after it over a graph from the whole load).
+// first bridge pass after it over a graph from the whole load). A pass
+// that keeps failing loses its kinds' badges once its last result is older
+// than its interval plus badgeGrace (#2111, badge_freshness.go).
 //
 // Cost: one build per input change: O(pairs) over region and landsdel,
 // O(V) cutOffCount calls over the main network (the cut structure is
@@ -111,8 +113,13 @@ type NodeBadgesResponse struct {
 	// FirewallAt is when the pass behind firewall ran (#1817); absent
 	// before it, with it off, and once that pass started firewallMaxAge
 	// (75 minutes) ago or more with no newer one (#2093).
-	FirewallAt string         `json:"firewallAt,omitempty"`
-	Rules      NodeBadgeRules `json:"rules"`
+	FirewallAt string `json:"firewallAt,omitempty"`
+	// Expired names the kinds, in display order, whose pass has not
+	// succeeded for longer than its limit (#2111, badgeFresh): their
+	// badges are left out, and so is that pass's time stamp above, until a
+	// pass succeeds. Absent when none is.
+	Expired []string       `json:"expired,omitempty"`
+	Rules   NodeBadgeRules `json:"rules"`
 	// Nodes are the repeaters with at least one badge, by pubkey.
 	Nodes []NodeBadgeEntry `json:"nodes"`
 }
@@ -250,6 +257,9 @@ type nodeBadgeInput struct {
 	firewall      *firewallSnapshot
 	firewallRules *firewallRules
 	dagi          *dagiMembershipSnapshot
+	// expired: the passes whose result is too old to serve (#2111); the
+	// kinds resting on one get no badge.
+	expired badgePasses
 }
 
 // currentName is pk's name now, else fallback (the name a build saw).
@@ -278,18 +288,28 @@ func buildNodeBadges(in nodeBadgeInput) NodeBadgesResponse {
 		Nodes: []NodeBadgeEntry{},
 	}
 	var all []keyedBadge
+	// #2111: a pass too old to serve gives no badge and no time stamp, as
+	// before its first result; expired names the kinds it cost.
+	walk, graph, areas := !in.expired.has(badgeWalk), !in.expired.has(badgeGraph), !in.expired.has(badgeAreas)
+	resp.Expired = in.expired.kinds()
 	if in.links != nil {
-		resp.LinksBuiltAt = in.links.layers[DagiRegion].resp.BuiltAt
-		if in.links.traffic != nil && in.links.traffic.idx == in.links.dagi.idx {
+		if walk && in.links.traffic != nil && in.links.traffic.idx == in.links.dagi.idx {
 			resp.TrafficBuiltAt = in.links.traffic.builtAt.UTC().Format(time.RFC3339)
 			all = append(all, linkBadges(in)...)
 		}
-		all = append(all, dependBadges(in)...)
+		if graph {
+			resp.LinksBuiltAt = in.links.layers[DagiRegion].resp.BuiltAt
+			all = append(all, dependBadges(in)...)
+		}
 	}
-	if in.areas != nil {
+	if in.areas != nil && areas {
 		resp.AreasAt = in.areas.generatedAt.UTC().Format(time.RFC3339)
-		all = append(all, hubBadges(in)...)
-		all = append(all, busiestBadges(in)...)
+		if !in.expired.has(badgeScores) {
+			all = append(all, hubBadges(in)...)
+		}
+		if walk {
+			all = append(all, busiestBadges(in)...)
+		}
 	}
 	if r := in.firewallRules; r != nil {
 		resp.Rules.Firewall = &NodeBadgeFirewallRules{MaxHop: r.MaxHop, MinOffered: r.MinOffered, MinExpect: r.MinExpect, MinExpectKeep: r.MinExpectKeep, MinNear: r.MinNear,
@@ -685,17 +705,19 @@ type nodeBadgesCache struct {
 	links  *areaLinksSnapshot
 	areas  *dagiAreaStats
 	dagi   *dagiMembershipSnapshot
-	scores *map[string]float64
+	scores *bridgeScoreSet
 	fw     *firewallSnapshot // #1817
 	fwOn   bool
-	gen    visibilityGen
-	epoch  uint64
-	json   []byte
-	labels map[string][]string // #1780 M2, same ordered badges as json
+	// expired: the passes too old to serve at the key's time (#2111).
+	expired badgePasses
+	gen     visibilityGen
+	epoch   uint64
+	json    []byte
+	labels  map[string][]string // #1780 M2, same ordered badges as json
 }
 
 func (c *nodeBadgesCache) same(o *nodeBadgesCache) bool {
-	return c != nil && c.links == o.links && c.areas == o.areas && c.dagi == o.dagi && c.scores == o.scores && c.fw == o.fw && c.fwOn == o.fwOn && c.gen == o.gen && c.epoch == o.epoch
+	return c != nil && c.links == o.links && c.areas == o.areas && c.dagi == o.dagi && c.scores == o.scores && c.fw == o.fw && c.fwOn == o.fwOn && c.expired == o.expired && c.gen == o.gen && c.epoch == o.epoch
 }
 
 // nodeBadgesJSON is the current answer; nil with DAGI off. The links come
@@ -712,7 +734,6 @@ func (s *Server) nodeBadgesJSON() []byte {
 	key.areas = s.store.GetDagiAreaStats()
 	key.dagi = s.store.dagiSnapshot()
 	key.scores = s.store.bridgeScoreFull.Load() // #1780: never scores from part of the startup load
-	s.firewallKey(key)
 	idx := s.dagiIndex()
 	if key.links != nil && key.links.dagi.idx != idx {
 		key.links = nil
@@ -720,22 +741,8 @@ func (s *Server) nodeBadgesJSON() []byte {
 	if key.areas != nil && key.areas.idx != idx {
 		key.areas = nil
 	}
+	s.badgeKey(key)
 	return s.badgeAnswer(key, hidden).json
-}
-
-// firewallKey sets key's firewall inputs (#1817): whether the pass is on
-// and, if so, its last snapshot while it is fresh (firewallFresh, #2093;
-// an expired one is none, as before the first pass). The page and the
-// share card both key by them, so neither replaces the other's answer,
-// and a warm answer built from a snapshot that has since expired no
-// longer matches the key.
-func (s *Server) firewallKey(key *nodeBadgesCache) {
-	_, key.fwOn = s.cfg.FirewallRules()
-	if key.fwOn {
-		if snap := s.firewallSnap.Load(); snap != nil && firewallFresh(snap, s.firewallClock()) {
-			key.fw = snap
-		}
-	}
 }
 
 // badgeHides is the badges' hidden rule: the blacklist, hidden names and
@@ -758,7 +765,7 @@ func (s *Server) badgeAnswer(key *nodeBadgesCache, hidden *hiddenPredicate) *nod
 		return c
 	}
 	cfg := s.cfg
-	in := nodeBadgeInput{links: key.links, areas: key.areas, hidden: badgeHides(cfg, hidden)}
+	in := nodeBadgeInput{links: key.links, areas: key.areas, hidden: badgeHides(cfg, hidden), expired: key.expired}
 	nodes, _ := s.store.getCachedNodesAndPM()
 	in.nodes = dagiNodesByKey(nodes)
 	if rules, on := cfg.FirewallRules(); on && key.fwOn {
@@ -773,7 +780,7 @@ func (s *Server) badgeAnswer(key *nodeBadgesCache, hidden *hiddenPredicate) *nod
 	// skipped: a holder that fell out of the keep band and came back
 	// between two requests keeps the badge.
 	if key.dagi != nil && key.dagi.idx == idx && key.scores != nil {
-		s.hubHolders = stepHubHolders(s.hubHolders, hubCandidates(nodes, key.dagi, *key.scores))
+		s.hubHolders = stepHubHolders(s.hubHolders, hubCandidates(nodes, key.dagi, key.scores.scores))
 		in.hubs = s.hubHolders
 	}
 	answer := buildNodeBadges(in)

@@ -187,7 +187,7 @@ func TestFirewallShareCardLabel1817(t *testing.T) {
 	snap := &firewallSnapshot{builtAt: time.Now()}
 	srv.firewallSnap.Store(snap)
 	k := &nodeBadgesCache{}
-	srv.firewallKey(k)
+	srv.badgeKey(k)
 	if !k.fwOn || k.fw != snap {
 		t.Errorf("key %+v", k)
 	}

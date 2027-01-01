@@ -616,7 +616,7 @@ func TestNodeBadgesEndpointMatchesAreas(t *testing.T) {
 	for i := 0; i < 70; i++ {
 		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
 	}
-	w.store.bridgeScoreFull.Store(&map[string]float64{pk(n1002AarC): 0.4, pk(n1002AarN): 0.1})
+	w.store.bridgeScoreFull.Store(&bridgeScoreSet{scores: map[string]float64{pk(n1002AarC): 0.4, pk(n1002AarN): 0.1}})
 
 	resp := nbGet(t, w)
 	got := nbBadges(resp, pk(n1002AarC))
