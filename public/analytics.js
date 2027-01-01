@@ -1974,7 +1974,7 @@
             const maxRepeaters = Math.max(dr[1] || 0, dr[2] || 0, dr[3] || 0, 1);
             const colors = { 1: '#ef4444', 2: '#22c55e', 3: '#3b82f6' };
             return `<h4 style="margin:16px 0 4px">By Repeaters</h4>
-              <p class="text-muted">${totalRepeaters.toLocaleString()} unique repeaters across the retained history</p>
+              <p class="text-muted">${hashRepeaterSummary(dr)}</p>
               <div class="hash-bars">
                 ${[1, 2, 3].map(size => {
                   const count = dr[size] || 0;
@@ -2052,6 +2052,19 @@
   function hashNodeSize(r) { var n = Number(r && r.hashSize); return n === 1 || n === 2 || n === 3 ? String(n) : '0'; }
   function hashNodeRole(r) { var role = String((r && r.role) || '').toLowerCase(); return HASH_NODE_ROLES.indexOf(role) >= 0 ? role : 'other'; }
   function hashNodeEvidence(r) { var ev = r && r.evidence; return Object.prototype.hasOwnProperty.call(HASH_NODE_EV_INFO, ev) ? ev : 'unknown'; }
+
+  // The By Repeaters heading: the repeaters with a known hash size out of all
+  // the repeaters. distributionByRepeaters holds the unknown ones under "0".
+  function hashRepeaterSummary(dr) {
+    var known = (Number(dr && dr[1]) || 0) + (Number(dr && dr[2]) || 0) + (Number(dr && dr[3]) || 0);
+    var total = known + (Number(dr && dr[0]) || 0);
+    var span = ' a known hash size across the retained history';
+    if (!total) return 'No repeaters across the retained history';
+    var noun = total === 1 ? 'repeater' : 'repeaters';
+    if (!known) return 'None of ' + total.toLocaleString() + ' ' + noun + ' has' + span;
+    if (known === total && total > 1) return 'All ' + total.toLocaleString() + ' repeaters have' + span;
+    return known.toLocaleString() + ' of ' + total.toLocaleString() + ' ' + noun + (known === 1 ? ' has' : ' have') + span;
+  }
 
   function filterHashNodes(rows, state) {
     return rows.filter(function (r) {
@@ -4379,7 +4392,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderHashSizes = renderHashSizes;
     window._analyticsHashNodeView = {
       filter: filterHashNodes, counts: hashNodeCounts, sort: sortHashNodes, nextSort: nextHashNodeSort,
-      cellText: hashNodeCellText, columns: HASH_NODE_COLUMNS, sectionHtml: hashNodeSectionHtml,
+      repeaterSummary: hashRepeaterSummary, cellText: hashNodeCellText, columns: HASH_NODE_COLUMNS, sectionHtml: hashNodeSectionHtml,
     };
     window._analyticsHashNodeListKeep = hashNodeListKeep;
     window._analyticsHashStatCardsHtml = hashStatCardsHtml;

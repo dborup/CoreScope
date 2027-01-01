@@ -136,6 +136,48 @@ test('the section frame is the same whatever the nodes: no node data in its mark
   assert.ok(/ph-check-circle/.test(html) && /ph-warning/.test(html) && /ph-question/.test(html), 'evidence buttons lost their icons');
 });
 
+// The By Repeaters heading says what is counted: the repeaters with a known
+// hash size out of all the repeaters (distributionByRepeaters holds the
+// unknown ones under "0").
+const hashRole = (r) => String(r.role || '').toLowerCase();
+const headingOf = (dr) => view.repeaterSummary(dr);
+test('the By Repeaters heading: singular, plural, none known, all known, none at all', () => {
+  assert.equal(typeof view.repeaterSummary, 'function');
+  assert.equal(headingOf({ 0: 1, 1: 1, 2: 0, 3: 0 }), '1 of 2 repeaters has a known hash size across the retained history');
+  assert.equal(headingOf({ 0: 0, 1: 1, 2: 0, 3: 0 }), '1 of 1 repeater has a known hash size across the retained history');
+  assert.equal(headingOf({ 0: 1, 1: 1, 2: 1, 3: 0 }), '2 of 3 repeaters have a known hash size across the retained history');
+  assert.equal(headingOf({ 0: 2, 1: 0, 2: 0, 3: 0 }), 'None of 2 repeaters has a known hash size across the retained history');
+  assert.equal(headingOf({ 0: 1, 1: 0, 2: 0, 3: 0 }), 'None of 1 repeater has a known hash size across the retained history');
+  assert.equal(headingOf({ 0: 0, 1: 2, 2: 1, 3: 1 }), 'All 4 repeaters have a known hash size across the retained history');
+  assert.equal(headingOf({ 1: 3 }), 'All 3 repeaters have a known hash size across the retained history');
+  assert.equal(headingOf({ 1: 1 }), '1 of 1 repeater has a known hash size across the retained history');
+  assert.equal(headingOf({ 0: 0, 1: 0, 2: 0, 3: 0 }), 'No repeaters across the retained history');
+  assert.equal(headingOf({ 1: 1200, 0: 34 }), '1,200 of 1,234 repeaters have a known hash size across the retained history');
+});
+
+test('the heading agrees with the matrix repeater row and the repeater filter button under every filter state', () => {
+  // the page sends distributionByRepeaters counting exactly the repeater rows per hashSize
+  const dr = { 0: 0, 1: 0, 2: 0, 3: 0 };
+  for (const r of rows) if (hashRole(r) === 'repeater') dr[Number(r.hashSize) >= 1 && Number(r.hashSize) <= 3 ? Number(r.hashSize) : 0]++;
+  const known = dr[1] + dr[2] + dr[3], all = known + dr[0];
+  const text = headingOf(dr);
+  assert.ok(text.indexOf(known + ' of ' + all + ' repeaters have') === 0, text);
+  const c = view.counts(rows, st('all', 'all', 'all'));
+  const m = c.matrix.repeater;
+  assert.equal(m[1] + m[2] + m[3], known, 'matrix known');
+  assert.equal(m[0] + m[1] + m[2] + m[3], all, 'matrix all');
+  assert.equal(c.role.repeater, all, 'repeater button');
+  // the heading does not move with the filters; the repeater button and the matrix row
+  // are the same numbers once evidence is All, whatever size and role are pressed
+  for (const hs of ['all', '0', '1', '2', '3']) for (const role of ['all', 'repeater', 'companion', 'room', 'sensor', 'other']) {
+    const cc = view.counts(rows, st(hs, role, 'all'));
+    assert.equal(cc.matrix.repeater[0] + cc.matrix.repeater[1] + cc.matrix.repeater[2] + cc.matrix.repeater[3], all, hs + '/' + role);
+    assert.equal(cc.matrix.repeater[1] + cc.matrix.repeater[2] + cc.matrix.repeater[3], known, hs + '/' + role);
+  }
+  // Other-role rows are not repeaters and stay out of the heading
+  assert.equal(c.matrix.other[2] + c.matrix.other[0], 2);
+});
+
 test('50 filter changes and counts over 2,500 nodes stay bounded', () => {
   const fleet = Array.from({ length: 2500 }, (_, i) => rows[i % rows.length]);
   const start = performance.now();
