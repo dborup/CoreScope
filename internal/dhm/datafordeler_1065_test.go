@@ -263,14 +263,15 @@ func TestWCS1065_FailuresNeverCarryTheKey(t *testing.T) {
 	// net/http's *url.Error holds the URL with the key; the client
 	// reduces it to its category.
 	t.Run("transport", func(t *testing.T) {
-		srv := httptest.NewServer(http.NotFoundHandler())
-		base := srv.URL + "/"
-		srv.Close()
+		wcs := newUpstream(t, dropConn)
 		logs := &logSink{}
-		c := wcsClient1065(t, base, "http://127.0.0.1:1/", "http://127.0.0.1:1/", logs)
+		c := wcsClient1065(t, wcs.srv.URL+"/", "http://127.0.0.1:1/", "http://127.0.0.1:1/", logs)
 		_, err := NewWCSSource(c).FetchRaster(context.Background(), raster1065)
 		if FailureReason(err) != "transport" {
 			t.Fatalf("err %v", err)
+		}
+		if n := wcs.hits.Load(); n != 1 {
+			t.Fatalf("%d requests reached the server, want 1", n)
 		}
 		c.LogFailure("terrain raster", err)
 		assertNoKey1065(t, err.Error()+"\n"+logs.String())
