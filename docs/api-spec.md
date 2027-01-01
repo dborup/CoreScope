@@ -2073,27 +2073,42 @@ Which repeaters count:
   read since failed. Nothing is cached meanwhile; the next good read
   answers at once. A database without `inactive_nodes` has an empty
   archive and answers as usual. With `inactiveDays` 0 no archive is read.
-- A key the last good archive read saw in the node list that is in
-  neither list now (it moved to the archive after that read) blocks its
-  prefixes like a repeater without a position (`not_judged`), unnamed,
-  until the next good read names it.
-- A row whose coordinate (or other metadata) cannot be read keeps its key
-  and role. A repeater then counts without a position: `not_judged`,
-  listed with `why` `no_position`, as a repeater with no position does;
-  another role does not count. A row whose role cannot be read (a value
-  that is not text) blocks its prefixes like a repeater without a
-  position (`not_judged`) but is never listed, named or placed. A NULL
-  coordinate is no position, as before.
+- The archive read is one statement over both tables, so it also keeps
+  each node-list row as it was then. A key that read saw in the node list
+  that is in neither list now moved to the archive after it, and the
+  ingestor moves a row as it is: until the next good read the key counts
+  as that row archived (within `inactiveDays`), named, placed and hidden
+  or not exactly as it was. An archive row of that key in that read is
+  older than the move (a node that came back keeps its old row) and is not
+  used. The same holds for a key the node list has not caught up with yet
+  (the node list is a 30 s snapshot of its own). A key that read has no
+  row for (one added while every read since failed) is handled like a
+  hidden repeater until the next good read: nothing is known of it.
+- A row that cannot be read as typed (a coordinate stored as text, for
+  example) is read again as stored and keeps its key, name and role. A
+  repeater then counts without a position: `not_judged`, listed with
+  `why` `no_position`, as a repeater with no position does; another role
+  does not count. When such a row's role is not text either (a number in
+  a column without a type), it blocks its prefixes like a repeater
+  without a position (`not_judged`) and is counted, but is never listed,
+  named or placed. A row that reads as typed has a role that is text, so
+  a number there (the schema's `TEXT` column stores one as text) is a
+  role other than `repeater` and does not count. When such a row's name
+  cannot be read (not text, or nothing of the row can be read again), it
+  is handled like a hidden repeater: whether it is hidden is not known.
+  A NULL coordinate is no position, as before.
 - **Hidden and blacklisted repeaters** (`nodeBlacklist`,
   `observerBlacklist`, `hiddenNamePrefixes`) block their prefixes **at every
   place alike**, answered `not_judged`. They are never counted, listed,
   named or placed, their position is never used, and a hidden node never
   joins two repeaters in the two-hop rule. So the answer for their prefix
   is the same at every point: asking many points maps nothing. It does
-  show that a hidden repeater holds the prefix: `not_judged` with empty
+  show that a hidden repeater may hold the prefix: `not_judged` with empty
   holder lists comes only from a hidden holder, a row whose role cannot be
-  read or a key that moved since the last archive read (above). `near=` a
-  hidden or blacklisted key answers exactly like an unknown key.
+  read or whose name cannot be read, a key the last archive read has no
+  row for (above), or a reserved first byte (`00`/`FF`, with
+  `reserved: true`). `near=` a hidden or blacklisted key answers exactly
+  like an unknown key.
 - A repeater the node list leaves out by `geo_filter` (outside the site's
   area) counts and blocks by distance like any other, but is never listed,
   named, placed or used for `nearest_same_km`, and is not a `near=` place.

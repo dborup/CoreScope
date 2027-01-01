@@ -153,8 +153,8 @@ func TestPrefixArchiveTooOld1808(t *testing.T) {
 }
 
 // Keys active at the last good read that are now in neither list (they
-// moved to the archive while every refresh failed) still block, unnamed,
-// until the next good read names them.
+// moved to the archive while every refresh failed) are answered from
+// their nodes row at that read: the ingestor moves a row as it is.
 func TestPrefixArchiveMovedSinceRead1808(t *testing.T) {
 	k := key1808("3C01", "1")
 	rows := append(baseRows1808(), row1808{pk: k, name: "moving", role: "repeater", lat: 56.05, lon: 10.0, seen: time.Now().Add(-6 * 24 * time.Hour)})
@@ -169,18 +169,10 @@ func TestPrefixArchiveMovedSinceRead1808(t *testing.T) {
 	mustExec1808(t, e, "INSERT INTO inactive_nodes_gone (public_key,name,role,lat,lon,last_seen) SELECT public_key,name,role,lat,lon,last_seen FROM nodes WHERE public_key=?", k)
 	mustExec1808(t, e, "DELETE FROM nodes WHERE public_key=?", k)
 	e.srv.store.InvalidateNodeCache()
-	var r PrefixCheckResponse
-	decodeStrict1808(t, e.get(t, u).Body.Bytes(), &r)
-	res := r.Results[0]
-	if res.Status != "not_judged" || len(res.InReach)+len(res.Outside)+len(res.NotJudged) != 0 {
-		t.Fatalf("moved since the last read: %+v, want not_judged, nobody named", res)
-	}
+	wantTakenBy1808(t, e, "moved since the last read", u, "moving")
 	mustExec1808(t, e, "ALTER TABLE inactive_nodes_gone RENAME TO inactive_nodes")
 	archiveRefresh1808(t, e)
-	decodeStrict1808(t, e.get(t, u).Body.Bytes(), &r)
-	if res := r.Results[0]; res.Status != "taken" || len(res.InReach) != 1 || res.InReach[0].Name != "moving" {
-		t.Fatalf("after the good read: %+v, want taken by the archived row", res)
-	}
+	wantTakenBy1808(t, e, "after the good read", u, "moving")
 }
 
 // inactiveDays 0 needs no archive; a legacy database without the table is

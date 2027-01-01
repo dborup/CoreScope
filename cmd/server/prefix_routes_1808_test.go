@@ -41,6 +41,13 @@ func pubRow1808(s prefixSource) row1808 {
 // with, when edges is not nil, a published default neighbour graph.
 func newEnv1808(t testing.TB, cfg *Config, rows []row1808, edges []GraphEdge) *env1808 {
 	t.Helper()
+	return newEnvPrep1808(t, cfg, rows, edges, nil)
+}
+
+// newEnvPrep1808 is newEnv1808 with prep, when not nil, run on the
+// database after the rows are in and before the store first reads it.
+func newEnvPrep1808(t testing.TB, cfg *Config, rows []row1808, edges []GraphEdge, prep func(*DB)) *env1808 {
+	t.Helper()
 	db := setupTestDB(t)
 	if _, err := db.conn.Exec(`CREATE TABLE IF NOT EXISTS inactive_nodes (public_key TEXT PRIMARY KEY, name TEXT, role TEXT,
 		lat REAL, lon REAL, last_seen TEXT, first_seen TEXT, advert_count INTEGER DEFAULT 0, foreign_advert INTEGER DEFAULT 0)`); err != nil {
@@ -55,6 +62,9 @@ func newEnv1808(t testing.TB, cfg *Config, rows []row1808, edges []GraphEdge) *e
 			r.pk, r.name, r.role, r.lat, r.lon, r.seen.UTC().Format(time.RFC3339)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if prep != nil {
+		prep(db)
 	}
 	if cfg == nil {
 		cfg = &Config{Port: 3000}

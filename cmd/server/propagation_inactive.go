@@ -74,15 +74,22 @@ type propInactiveSnapshot struct {
 	// reads it (#1808); nodes keeps their key alone, as the propagation
 	// code has always seen them.
 	unread []unreadNode
+	// active, activeUnread: the nodes rows of the same read (readable, and
+	// with metadata that failed to scan). Only the prefix API reads them
+	// (#1808): a key that moved to the archive after the read moved as its
+	// row was then.
+	active       []nodeInfo
+	activeUnread []unreadNode
 }
 
 // unreadNode is a nodes or inactive_nodes row whose metadata failed to
 // scan (a coordinate stored as text, for example), with the name, role
 // and last-seen time that can still be read as stored. RoleOK false: the
 // role cannot be read either (not text or NULL, or the row not at all).
+// NameOK false: nor can the name, so whether it is hidden is not known.
 type unreadNode struct {
 	PublicKey, Name, Role string
-	RoleOK                bool
+	RoleOK, NameOK        bool
 	LastSeen              time.Time
 }
 
@@ -96,7 +103,7 @@ func readUnreadNode(rows *sql.Rows, ncols int, pk string, name, role, seen int) 
 	if !ok {
 		return u
 	}
-	u.Name, _ = storedText(vals[name])
+	u.Name, u.NameOK = storedText(vals[name])
 	u.Role, u.RoleOK = storedText(vals[role])
 	if seen >= 0 {
 		if t, ok := storedText(vals[seen]); ok {
@@ -229,12 +236,14 @@ func (s *PacketStore) propVetoReactivated(prev *propInactiveSnapshot) *propInact
 
 func (s *PacketStore) readPropInactive() (*propInactiveSnapshot, error) {
 	snapshot := &propInactiveSnapshot{readAt: time.Now(), activeKeys: make(map[string]struct{})}
-	// The normal active roster may refresh earlier. Capture just its keys
+	// The normal active roster may refresh earlier. Capture its keys
 	// alongside the retained rows so moving a key between tables cannot
-	// erase a known collision in the gap between the two refreshes.
+	// erase a known collision in the gap between the two refreshes. The
+	// propagation code reads only the keys (activeKeys); the prefix API
+	// also the rows (active, activeUnread).
 	rows, err := s.db.conn.Query(`SELECT public_key, 0, name, role, lat, lon, last_seen
 		FROM inactive_nodes WHERE public_key IS NOT NULL
-		UNION ALL SELECT public_key, 1, NULL, NULL, NULL, NULL, NULL
+		UNION ALL SELECT public_key, 1, name, role, lat, lon, last_seen
 		FROM nodes WHERE public_key IS NOT NULL`)
 	if err != nil {
 		return nil, err
@@ -247,17 +256,25 @@ func (s *PacketStore) readPropInactive() (*propInactiveSnapshot, error) {
 		var lat, lon sql.NullFloat64
 		// Even a malformed coordinate must leave the key in the collision set.
 		if err := rows.Scan(&n.PublicKey, &active, &name, &role, &lat, &lon, &seen); err == nil {
-			if active {
-				snapshot.activeKeys[strings.ToLower(n.PublicKey)] = struct{}{}
-				continue
-			}
 			n.Name, n.Role, n.LastSeen = name.String, role.String, parseNodeTimestamp(seen.String)
 			n.Lat, n.Lon = lat.Float64, lon.Float64
 			n.HasGPS = lat.Valid && lon.Valid && isValidNodePosition(n.Lat, n.Lon)
-		} else if n.PublicKey != "" && !active {
-			// The key alone in nodes, as before; what else can be read of
-			// the row for the prefix API (#1808).
-			snapshot.unread = append(snapshot.unread, readUnreadNode(rows, 7, n.PublicKey, 2, 3, 6))
+			if active {
+				snapshot.activeKeys[strings.ToLower(n.PublicKey)] = struct{}{}
+				snapshot.active = append(snapshot.active, n)
+				continue
+			}
+		} else if n.PublicKey != "" {
+			// What else can be read of the row, for the prefix API (#1808).
+			// An active key still vetoes; an archived one is in nodes with
+			// its key alone, as before.
+			u := readUnreadNode(rows, 7, n.PublicKey, 2, 3, 6)
+			if active {
+				snapshot.activeKeys[strings.ToLower(n.PublicKey)] = struct{}{}
+				snapshot.activeUnread = append(snapshot.activeUnread, u)
+				continue
+			}
+			snapshot.unread = append(snapshot.unread, u)
 		}
 		if n.PublicKey != "" {
 			snapshot.nodes = append(snapshot.nodes, n)

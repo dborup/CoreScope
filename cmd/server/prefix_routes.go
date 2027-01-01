@@ -359,9 +359,17 @@ func (s *Server) prefixIndexNow() (*prefixIndex, uint64, bool) {
 // the node list's geo_filter. A row whose metadata failed to scan (unread:
 // the node snapshot's; the archive's own) keeps its key and role without
 // a position, so a repeater blocks as not judged; a role that cannot be
-// read blocks as not judged too, but is never named or placed. So does a
-// key the last good archive read saw active that is now in neither list:
-// it moved to the archive after that read.
+// read blocks as not judged too, but is never named or placed. A row whose
+// name cannot be read is hidden: it cannot be shown not to be a hidden
+// repeater, so it blocks at every place and is never counted.
+//
+// A key the last good archive read saw in nodes that is in neither list
+// now moved to the archive after that read, as its nodes row was then: it
+// counts as that row archived (within inactiveDays). Its archive row in
+// that read, if any, predates the move (a node that came back keeps its
+// old row) and is not used. A key that read has no row for (a veto key a
+// failed refresh added) is hidden until the next good read: nothing is
+// known of it.
 func (s *Server) prefixIndexInput(nodes []nodeInfo, unread []unreadNode, key prefixIndexKey) prefixIndexInput {
 	hidden := s.hiddenIdentities()
 	gf := s.getGeoFilter()
@@ -402,7 +410,7 @@ func (s *Server) prefixIndexInput(nodes []nodeInfo, unread []unreadNode, key pre
 			return
 		}
 		src := prefixSource{Key: k, Listed: u.RoleOK,
-			Hidden: hidden.hidesNode(&nodeInfo{PublicKey: u.PublicKey, Name: u.Name, Role: u.Role})}
+			Hidden: !u.NameOK || hidden.hidesNode(&nodeInfo{PublicKey: u.PublicKey, Name: u.Name, Role: u.Role})}
 		if u.RoleOK {
 			src.Name = u.Name
 		}
@@ -433,26 +441,42 @@ func (s *Server) prefixIndexInput(nodes []nodeInfo, unread []unreadNode, key pre
 	for i := range key.inactive.nodes {
 		n := &key.inactive.nodes[i]
 		k := strings.ToLower(n.PublicKey)
+		if _, act := key.inactive.activeKeys[k]; act {
+			// Active at the read: this row is older than that (below).
+			continue
+		}
 		switch u := unreadArc[k]; {
 		case u != nil && inDays(u.LastSeen):
 			addUnread(u)
 		case u == nil && inDays(n.LastSeen):
 			add(n)
-		default:
-			// Archived longer ago than inactiveDays: it does not count,
-			// and it did not move since the read (below).
-			seen[k] = true
 		}
 	}
-	var moved []string
+	// Active at the read and in neither list now: moved since the read, as
+	// its row at the read. In nodes order, so the index is stable.
+	for i := range key.inactive.active {
+		if n := &key.inactive.active[i]; inDays(n.LastSeen) {
+			add(n)
+		} else {
+			seen[strings.ToLower(n.PublicKey)] = true
+		}
+	}
+	for i := range key.inactive.activeUnread {
+		if u := &key.inactive.activeUnread[i]; inDays(u.LastSeen) {
+			addUnread(u)
+		} else {
+			seen[strings.ToLower(u.PublicKey)] = true
+		}
+	}
+	var unknown []string
 	for k := range key.inactive.activeKeys {
 		if !seen[k] {
-			moved = append(moved, k)
+			unknown = append(unknown, k)
 		}
 	}
-	sort.Strings(moved) // a stable index whatever the map's order
-	for _, k := range moved {
-		addUnread(&unreadNode{PublicKey: k})
+	sort.Strings(unknown) // a stable index whatever the map's order
+	for _, k := range unknown {
+		addUnread(&unreadNode{PublicKey: k}) // nothing known: hidden
 	}
 	return in
 }
