@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* #1817 — E2E: the Firewall badge ("Keeps far floods out") on the node
+/* #1817 — E2E: the Firewall badge on the node
  * page, My Mesh and Tools › Badges with its Firewall filter and area filter.
  *
  * GET /api/analytics/node-badges is answered by a hand-made fixture in the
@@ -10,7 +10,7 @@
  *
  * Each size from a cold start: 375x560 and 360x640 with real taps (touch),
  * 1280x800 with the mouse:
- *   1. the node page of A: the pill "Keeps far floods out" after depends,
+ *   1. the node page of A: the pill "Firewall" after depends,
  *      its sentence with the numbers (one tap away on a phone), its link to
  *      Odense on the Areas (DAGI) tab; no sideways scroll;
  *   2. My Mesh with C: the line's pill, a tap opens the sentence "no
@@ -28,7 +28,7 @@
 'use strict';
 const assert = require('assert');
 // The firewall badge's Areas link in the open fold, by the badge's name.
-const FW_LINK = '.node-full-card [data-node-badges] .node-badges-item:has(.node-badge-name:text-is("Keeps far floods out")) a.node-badge-area';
+const FW_LINK = '.node-full-card [data-node-badges] .node-badges-item:has(.node-badge-name:text-is("Firewall")) a.node-badge-area';
 const path = require('path');
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub();
@@ -42,8 +42,8 @@ const AARHUS = { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus
 const RULES = { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinPassedOn: 50, leadPercent: 10, leadPasses: 2,
   hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3 };
 const FW_RULES = { maxHop: 4, minOffered: 10, minExpect: 10, minExpectKeep: 8, minNear: 30, minScopedFar: 5, minScoped: 30, days: 7 };
-const UP_SENTENCE = 'Seen passing on unscoped floods only up to hop 3 in the last 7 days: 1,760 near ones, and none of 4,906 from further out that neighbours passed on near it. It still passed on 667 scoped floods from that far. This is observed behaviour, not its settings.';
-const NONE_SENTENCE = 'Seen passing on no unscoped flood in the last 7 days, though neighbours passed on 4,906 near it. It passed on 667 scoped floods. This is observed behaviour, not its settings.';
+const UP_SENTENCE = 'Passes on messages without a region only from nearby (up to 3 hops). Seen in the last 7 days: 1,760 near ones, and none of 4,906 from further out that neighbours passed on near it. It still passed on 667 messages with a region from that far. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
+const NONE_SENTENCE = 'No messages without a region seen passed on. In the last 7 days neighbours passed on 4,906 near it, and it passed on 667 messages with a region. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
 
 function fixture(keys, fwOn) {
   const [a, b, c] = keys;
@@ -123,14 +123,14 @@ async function step(name, fn) {
   for (const size of sizes) {
     const tag = size.name + (size.touch ? ' (taps)' : ' (mouse)');
 
-    await step(tag + ': the node page shows Keeps far floods out with its numbers and its link to Odense', async () => {
+    await step(tag + ': the node page shows Firewall with its numbers and its link to Odense', async () => {
       const { ctx, page, errors, badgeReqs, tap } = await newCtx(size);
       const slot = '.node-full-card [data-node-badges]:not([hidden])';
       try {
         await page.goto(BASE + '/#/nodes/' + A, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector(slot + ' .node-badge[data-kind="firewall"]', { timeout: 15000 });
         assert.deepStrictEqual(await page.$$eval(slot + ' .node-badge', (p) => p.map((x) => x.dataset.kind)), ['depends', 'firewall']);
-        assert.strictEqual(await page.$eval(slot + ' .node-badge[data-kind="firewall"] .node-badge-label', (l) => l.textContent), 'Keeps far floods out');
+        assert.strictEqual(await page.$eval(slot + ' .node-badge[data-kind="firewall"] .node-badge-label', (l) => l.textContent), 'Firewall');
         assert.ok(await noSideways(page), 'no sideways scroll');
         await shot(page, 'firewall-node-page-' + size.name);
         if (size.touch) {
@@ -236,7 +236,7 @@ async function step(name, fn) {
         await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
         if (size.touch) await tapWhenSettled(page, card + ' .mm-compact-toggle');
         await page.waitForSelector(card + ' .mnc-badges:not([hidden]) summary', { timeout: 20000 });
-        assert.strictEqual(await page.$eval(sum + ' .node-badge-label', (l) => l.textContent), 'Keeps far floods out');
+        assert.strictEqual(await page.$eval(sum + ' .node-badge-label', (l) => l.textContent), 'Firewall');
         await tap(sum, { minHeight: 24 });
         await page.waitForFunction((s) => document.querySelector(s).parentElement.open, sum, { timeout: 5000 });
         assert.ok((await page.evaluate(() => location.hash)).startsWith('#/home'), 'the tap opens the line, not the node');

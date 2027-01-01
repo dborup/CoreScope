@@ -10,6 +10,7 @@
   let selectedHash = null;
   let messages = [];
   let wsHandler = null;
+  let airtimeExplainer = null; // #2067: the airtime explanation (message-airtime.js)
   // #428 — refs for document/window listeners that must be removed in
   // destroy(); see the note at their bind sites in init().
   let _chAddModalEscHandler = null;
@@ -203,9 +204,11 @@
     if (!Array.isArray(currentMsgs)) currentMsgs = [];
     var currentEvidenceByHash = new Map();
     var currentSenderByHash = new Map();
+    var currentRelaysByHash = new Map(); // #2067
     for (var c = 0; c < currentMsgs.length; c++) {
       var current = currentMsgs[c];
       if (!current || !current.packetHash) continue;
+      if (typeof current.relayHashCount === 'number') currentRelaysByHash.set(current.packetHash, current.relayHashCount);
       currentEvidenceByHash.set(
         current.packetHash,
         unionObservedPathHashSizes(currentEvidenceByHash.get(current.packetHash), current));
@@ -237,6 +240,13 @@
           observedPathHashSizes: unionObservedPathHashSizes(currentEvidenceByHash.get(h), restEvidenceByHash.get(h)),
           senderPathHashSize: currentSenderByHash.get(h),
         } : null);
+      // #2067: a live reception may have counted more repeaters than this
+      // response (read before it): the airtime never goes down.
+      var liveRelays = h ? currentRelaysByHash.get(h) : undefined;
+      if (liveRelays !== undefined && typeof mergedRest[i].relayHashCount === 'number' && liveRelays > mergedRest[i].relayHashCount) {
+        if (mergedRest[i] === restMsgs[i]) mergedRest[i] = Object.assign({}, restMsgs[i]);
+        mergedRest[i].relayHashCount = liveRelays;
+      }
     }
     var now = Date.now();
     var survivors = [];
@@ -1708,6 +1718,7 @@
         // Mobile slide-back: return to the channel list view.
         selectedHash = null;
         messages = [];
+        if (window.ChannelPicture) window.ChannelPicture.reset(); // #1986
         history.replaceState(null, '', channelsUrl('#/channels'));
         document.querySelector('.ch-layout')?.classList.remove('ch-detail-open');
         var headerT = document.querySelector('#chHeader .ch-header-text');
@@ -1921,6 +1932,14 @@
     });
 
     msgEl.addEventListener('click', handleNodeTap);
+    // #1986: Show picture / Hide / Show original text (channel-picture.js).
+    if (window.ChannelPicture) window.ChannelPicture.attach(msgEl);
+    // #2067: "airtime at least …" and "What does it cost?" explain the figure.
+    if (window.MessageAirtime) {
+      airtimeExplainer = new window.MessageAirtime.Explainer(msgEl, function (hash) {
+        return messages.find(function (m) { return m.packetHash === hash; }) || null;
+      }, { following: function () { return autoScroll; }, toBottom: scrollToBottom });
+    }
     msgEl.addEventListener('click', function (e) {
       const el = e.target.closest('[data-view-path]');
       if (el && window.PacketPathMap) window.PacketPathMap.open(el.dataset.viewPath);
@@ -1973,12 +1992,15 @@
 
     function processWSBatch(msgs, selectedRegions) {
       var dominated = msgs.filter(function (m) {
-        return m.type === 'message' || (m.type === 'packet' && m.data?.decoded?.header?.payloadTypeName === 'GRP_TXT');
+        // m._channelPicture: a GRP_DATA picture that channel-picture.js
+        // rewrote into a channel message (#1986, handleWSBatch).
+        return m.type === 'message' || (m.type === 'packet' && (m.data?.decoded?.header?.payloadTypeName === 'GRP_TXT' || m._channelPicture === true));
       });
       if (!dominated.length) return;
 
       var channelListDirty = false;
-      var messagesDirty = false;
+      var messagesDirty = false; // a new message: the list is drawn again
+      var changedMessages = new Set(); // #2067: only changed, updated in place
       var seenHashes = new Set();
 
       for (var i = 0; i < dominated.length; i++) {
@@ -2034,17 +2056,32 @@
         // resolveEntryPointArea, see store.go) -- already computed at
         // broadcast time, just read it here.
         var area = m.data?.area || m.data?.packet?.area || null;
+        // #2067: the store's repeater count after this reception, and the
+        // shortest relayed frame (message-airtime.js).
+        // A message this browser decrypted with the reader's own key (a channel
+        // added with a key) shows none: the server broadcasts the fields for any
+        // channel message, but it cannot read these, and a reload shows none
+        // (PR 2068 F4).
+        var airLive = window.MessageAirtime && !payload.decryptedLocally ? window.MessageAirtime.liveFields(m.data) : null;
+
+        // #2057: a picture's frame length and reception times, for the lines
+        // under it (only while pictures are on and the text is a picture).
+        var picFacts = window.ChannelPicture && window.ChannelPicture.enabled() && window.ChannelPicture.detect(displayText)
+          ? window.ChannelPicture.factsFromWS(m.data) : null;
 
         // Update channel list entry — only once per unique packet hash
         var isFirstObservation = pktHash && !seenHashes.has(pktHash + ':' + channelKey);
         if (pktHash) seenHashes.add(pktHash + ':' + channelKey);
 
+        // #1986: a picture text (at most 512 characters) is kept whole, so the
+        // list preview can apply the message's strict rule to it.
+        var lastText = window.ChannelPicture && window.ChannelPicture.previewLabel(displayText) ? displayText : truncate(displayText, 100);
         var ch = channels.find(function (c) { return c.hash === channelKey; });
         if (ch) {
           if (isFirstObservation) ch.messageCount = (ch.messageCount || 0) + 1;
           ch.lastActivityMs = Date.now();
           ch.lastSender = sender;
-          ch.lastMessage = truncate(displayText, 100);
+          ch.lastMessage = lastText;
           ch._wsSeq = ++wsActivitySeq; // #152: see mergeClientChannelState()
           channelListDirty = true;
         } else if (isFirstObservation && !hiddenChannelNames.has(channelKey)) {
@@ -2055,7 +2092,7 @@
             messageCount: 1,
             lastActivityMs: Date.now(),
             lastSender: sender,
-            lastMessage: truncate(displayText, 100),
+            lastMessage: lastText,
             _wsSeq: ++wsActivitySeq,
           });
           channelListDirty = true;
@@ -2070,16 +2107,32 @@
             existing.repeats = (existing.repeats || 1) + 1;
             if (observer && existing.observers && existing.observers.indexOf(observer) === -1) {
               existing.observers.push(observer);
+              // #2057: a live message counts its own observers.
+              if (existing._liveObservers) existing.observerCount = existing.observers.length;
             }
+            // #2057: a loaded message has the server's count of observers
+            // but not their names, so this reception may or may not come
+            // from a new one. Its count is no longer known: a picture's meta
+            // line says the plain "N× heard" until the next load brings the
+            // server's count back.
+            if (!existing._liveObservers) {
+              existing.observerCount = undefined;
+              existing._observersUnknown = true;
+            }
+            // #2057: heard again: a picture's "Sent more than once" reads it.
+            if (picFacts && picFacts.lastHeard) existing.lastHeard = picFacts.lastHeard;
             existing.observedPathHashSizes = unionObservedPathHashSizes(existing, observedPathHashSizes);
+            // #2067: the airtime grows to the store's count.
+            if (window.MessageAirtime) window.MessageAirtime.grow(existing, airLive);
             // #1498 round-1 finding #2: a WS-arriving observer update on a
             // REST-loaded message must be stamped so the next REST tick
             // doesn't stomp it. Without this, the new observer disappears.
             existing._fromWS = true;
             existing._wsAt = Date.now();
+            changedMessages.add(existing);
           } else {
             var wsHops = payload.path_len || 0;
-            messages.push({
+            var liveMsg = {
               sender: sender,
               text: displayText,
               timestamp: ts,
@@ -2102,9 +2155,24 @@
               // live messages that landed during the in-flight fetch.
               _fromWS: true,
               _wsAt: Date.now(),
-            });
+              // #2057: its observers are the ones this page saw.
+              observerCount: observer ? 1 : undefined,
+              _liveObservers: true,
+            };
+            // #2057: a live picture gets the lines a loaded one gets.
+            if (picFacts) {
+              liveMsg.airBytes = picFacts.airBytes;
+              liveMsg.first_seen = picFacts.firstSeen;
+              liveMsg.lastHeard = picFacts.lastHeard;
+            }
+            // #2067: its airtime, from this first reception on.
+            if (airLive) {
+              liveMsg.relayHashCount = airLive.relayHashCount;
+              liveMsg.minFrameBytes = airLive.minFrameBytes;
+            }
+            messages.push(liveMsg);
+            messagesDirty = true;
           }
-          messagesDirty = true;
         }
       }
 
@@ -2112,6 +2180,9 @@
         channels.sort(function (a, b) { return (b.lastActivityMs || 0) - (a.lastActivityMs || 0); });
         renderChannelList();
       }
+      // #2067: receptions of messages already shown change them in place: no
+      // redraw, no scroll, no "New message received".
+      if (!messagesDirty && changedMessages.size) patchMessages(changedMessages);
       if (messagesDirty) {
         renderMessages();
         // Update header count
@@ -2130,8 +2201,15 @@
       }
     }
 
-    function handleWSBatch(msgs) {
-      var selectedRegions = getSelectedRegionsSnapshot();
+    // Every live batch goes through here: the page's own socket handler
+    // (wsHandler, with the regions as they were when the batch came) and the
+    // tests. #2058: the socket handler used to skip it, so a channel-data
+    // picture showed only after a reload.
+    function handleWSBatch(msgs, regions) {
+      var selectedRegions = regions === undefined ? getSelectedRegionsSnapshot() : regions;
+      // #1986: a channel-data picture counts as one message of its channel,
+      // like the text message the server lists for it.
+      if (window.ChannelPicture) msgs = window.ChannelPicture.rewriteWSBatch(msgs);
       processWSBatch(msgs, selectedRegions);
     }
 
@@ -2209,7 +2287,7 @@
             bumped = true;
           }
         }
-        processWSBatch(msgs, selectedRegions);
+        handleWSBatch(msgs, selectedRegions);
         if (bumped) renderChannelList();
       });
     });
@@ -2250,6 +2328,9 @@
   var timeAgoTimer = null;
 
   function destroy() {
+    if (window.ChannelPicture) window.ChannelPicture.reset(); // #1986
+    if (airtimeExplainer) airtimeExplainer.destroy(); // #2067
+    airtimeExplainer = null;
     if (window.ChannelProposals) window.ChannelProposals.unmount();
     // #1326 M4: the fetched suggestions stay for the page session.
     _suggestGen++;
@@ -2456,7 +2537,8 @@
     // server-known activity, not actually-decrypted messages.
     let preview;
     if (ch.lastSender && ch.lastMessage) {
-      preview = `${ch.lastSender}: ${truncate(ch.lastMessage, 28)}`;
+      const picLabel = window.ChannelPicture && window.ChannelPicture.previewLabel(ch.lastMessage); // #1986
+      preview = `${ch.lastSender}: ${picLabel || truncate(ch.lastMessage, 28)}`;
     } else if (isEncrypted && !isUserAdded) {
       preview = `0x${formatHashHex(ch.hash)}`;
     } else if (typeof ch.messageCount === 'number' && ch.messageCount > 0) {
@@ -2537,7 +2619,8 @@
       : '';
     let preview = '';
     if (ch.lastSender && ch.lastMessage) {
-      preview = ch.lastSender + ': ' + ch.lastMessage;
+      const picLabel = window.ChannelPicture && window.ChannelPicture.previewLabel(ch.lastMessage); // #1986
+      preview = ch.lastSender + ': ' + (picLabel || ch.lastMessage);
     } else if (isEncrypted && !isUserAdded) {
       preview = '0x' + formatHashHex(ch.hash);
     } else if (typeof ch.messageCount === 'number' && ch.messageCount > 0) {
@@ -2937,6 +3020,8 @@
     // new channel's view via mergeWsAppendedIntoRest(). Messages don't
     // carry channel context, so the merge can't distinguish them itself.
     messages = [];
+    // #1986: another channel forgets the pictures the reader opened.
+    if (selectedHash !== hash && window.ChannelPicture) window.ChannelPicture.reset();
     selectedHash = hash;
     // Clear unread badge on the channel we're about to view (#1029).
     var __selCh = channels.find(function (c) { return c.hash === hash; });
@@ -3129,7 +3214,7 @@
       var mergedMessages = mergeWsAppendedIntoRest(messages, newMsgs);
       var _getEvidenceSignature = function (arr) {
         return arr.map(function (m) {
-          return String((m && m.packetHash) || '') + ':' + normalizeObservedPathHashSizes(m).join(',');
+          return String((m && m.packetHash) || '') + ':' + normalizeObservedPathHashSizes(m).join(',') + ':' + String(m && m.relayHashCount); // #2067
         }).join('|');
       };
       if (mergedMessages.length === messages.length &&
@@ -3149,13 +3234,101 @@
     } catch {}
   }
 
+  // #2057: on a picture message, "236× heard by 81 observers" from the
+  // server's distinct observerCount (or a live message's own list of
+  // observers), kept on one line. Every other message, and a picture
+  // without a count, keeps the old "236× heard · 2 observers": on a 360 px
+  // phone the longer phrase adds a line to the meta line of some ordinary
+  // messages. A loaded picture heard again live says the plain "N× heard":
+  // how many observers heard it is not known then (processWSBatch).
+  function heardMeta(msg, picture) {
+    if (picture && msg._observersUnknown) return msg.repeats > 1 ? [`${Number(msg.repeats)}× heard`] : [];
+    const n = msg.observerCount;
+    if (picture && msg.repeats > 1 && typeof n === 'number' && isFinite(n) && n >= 1 && Math.floor(n) === n) {
+      return [`<span class="ch-meta-heard">${Number(msg.repeats)}× heard by ${n} ${n === 1 ? 'observer' : 'observers'}</span>`];
+    }
+    const out = [];
+    if (msg.repeats > 1) out.push(`${msg.repeats}× heard`);
+    if (msg.observers?.length > 1) out.push(`${msg.observers.length} observers`);
+    return out;
+  }
+
+  // #2057: what channel-picture.js needs for the lines under a picture: the
+  // frame's length, the first reception and the latest one.
+  function pictureFacts(msg) {
+    return { airBytes: msg.airBytes, firstSeen: msg.first_seen, lastHeard: latestHeard(msg), airtime: airtimeFigure(msg) };
+  }
+  // #2067: a message's "airtime at least" (message-airtime.js), or null.
+  function airtimeFigure(msg) {
+    return window.MessageAirtime ? window.MessageAirtime.figure(msg) : null;
+  }
+  // The latest reception by the server's clock: a loaded message's
+  // timestamp, or a later live reception of it. A message that came in live
+  // has only this page's clock in its timestamp, which first_seen (the
+  // server's) must not be compared with.
+  function latestHeard(msg) {
+    const b = msg.lastHeard || null;
+    if (msg._liveObservers) return b;
+    const a = msg.timestamp;
+    if (!b) return a;
+    if (!a) return b;
+    return Date.parse(b) > Date.parse(a) ? b : a;
+  }
+
+  // A message's meta line (its inner HTML): drawn with the list, and again
+  // in place when a live reception changes it (#2067, patchMessages).
+  function metaLineHtml(msg, picture) {
+    const tsDate = msg.timestamp ? new Date(msg.timestamp) : null;
+    const time = tsDate ? tsDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const date = tsDate ? tsDate.toLocaleDateString() : '';
+
+    const meta = [];
+    meta.push(date + ' ' + time);
+    meta.push(...heardMeta(msg, picture));
+    if (msg.hops > 0) meta.push(`${msg.hops} hops`);
+    // #2067: what it cost on the air, at least; a picture says it under
+    // the picture instead.
+    const air = picture ? null : airtimeFigure(msg);
+    if (air) meta.push(window.MessageAirtime.metaHtml(air));
+    if (msg.snr !== null && msg.snr !== undefined) meta.push(`SNR ${msg.snr}`);
+    // Scope only applies to TRANSPORT_FLOOD(0)/TRANSPORT_DIRECT(3) routes.
+    // Plain FLOOD(1)/DIRECT(2) never carry a scope — show nothing for those.
+    // A transport-eligible message with an empty scope means the region
+    // couldn't be determined (no configured region matched, or an
+    // HMAC collision made the match ambiguous) — show it as unknown
+    // rather than silently omitting the tag.
+    const isTransportRoute = msg.routeType === 0 || msg.routeType === 3;
+    if (msg.scope) meta.push(`scope: ${escapeHtml(msg.scope)}`);
+    else if (isTransportRoute) meta.push('scope: unknown');
+    else if (typeof renderNoScope === 'function') {
+      // #480: no scope on a plain FLOOD (decided from the route type, not the name).
+      const noScopeHtml = renderNoScope(msg.routeType);
+      if (noScopeHtml) meta.push(noScopeHtml);
+    }
+    // msg.area (set server-side from the message's own path[0]
+    // entry-point repeater, not from the scope string) is where the
+    // SENDER physically was — distinct from the scope-linked area
+    // above, since e.g. a sender in Aarhus can still send with the
+    // broad #dk scope. Only present when path[0] resolved unambiguously
+    // (unique_prefix) to a positioned node; omitted otherwise, not
+    // guessed.
+    if (msg.area) meta.push(`area: ${escapeHtml(msg.area)}`);
+    const pathHashBadgeHtml = renderSenderPathHashBadge(msg);
+    return `${pathHashBadgeHtml}${pathHashBadgeHtml && meta.length ? ' · ' : ''}${meta.join(' · ')}${msg.packetHash ? ` · <a href="#/packets/${escapeHtml(msg.packetHash)}" class="ch-analyze-link">View packet →</a> · <button type="button" class="ch-analyze-link" data-view-path="${escapeHtml(msg.packetHash)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit">View path →</button>` : ''}`;
+  }
+
   function renderMessages() {
     const msgEl = document.getElementById('chMessages');
     if (!msgEl) return;
     if (messages.length === 0) { msgEl.innerHTML = '<div class="ch-empty">No messages in this channel yet</div>'; return; }
+    // #1986: a picture text gets a Show picture button instead of its text
+    // (channel-picture.js); off, it stays plain text.
+    const CP = window.ChannelPicture && window.ChannelPicture.enabled() ? window.ChannelPicture : null;
+    if (CP) CP.beginRender();
 
-    msgEl.innerHTML = messages.map(msg => {
+    msgEl.innerHTML = messages.map((msg, msgIdx) => {
       const sender = msg.sender || 'Unknown';
+      const picture = CP ? CP.detect(msg.text) : null;
       const senderColor = getSenderColor(sender);
       const senderLetter = sender.replace(/[^\w]/g, '').charAt(0).toUpperCase() || '?';
 
@@ -3174,39 +3347,6 @@
           escapeHtml(replyTarget) + '</span> ' + displayText;
       }
 
-      const tsDate = msg.timestamp ? new Date(msg.timestamp) : null;
-      const time = tsDate ? tsDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-      const date = tsDate ? tsDate.toLocaleDateString() : '';
-
-      const meta = [];
-      meta.push(date + ' ' + time);
-      if (msg.repeats > 1) meta.push(`${msg.repeats}× heard`);
-      if (msg.observers?.length > 1) meta.push(`${msg.observers.length} observers`);
-      if (msg.hops > 0) meta.push(`${msg.hops} hops`);
-      if (msg.snr !== null && msg.snr !== undefined) meta.push(`SNR ${msg.snr}`);
-      // Scope only applies to TRANSPORT_FLOOD(0)/TRANSPORT_DIRECT(3) routes.
-      // Plain FLOOD(1)/DIRECT(2) never carry a scope — show nothing for those.
-      // A transport-eligible message with an empty scope means the region
-      // couldn't be determined (no configured region matched, or an
-      // HMAC collision made the match ambiguous) — show it as unknown
-      // rather than silently omitting the tag.
-      const isTransportRoute = msg.routeType === 0 || msg.routeType === 3;
-      if (msg.scope) meta.push(`scope: ${escapeHtml(msg.scope)}`);
-      else if (isTransportRoute) meta.push('scope: unknown');
-      else if (typeof renderNoScope === 'function') {
-        // #480: no scope on a plain FLOOD (decided from the route type, not the name).
-        const noScopeHtml = renderNoScope(msg.routeType);
-        if (noScopeHtml) meta.push(noScopeHtml);
-      }
-      // msg.area (set server-side from the message's own path[0]
-      // entry-point repeater, not from the scope string) is where the
-      // SENDER physically was — distinct from the scope-linked area
-      // above, since e.g. a sender in Aarhus can still send with the
-      // broad #dk scope. Only present when path[0] resolved unambiguously
-      // (unique_prefix) to a positioned node; omitted otherwise, not
-      // guessed.
-      if (msg.area) meta.push(`area: ${escapeHtml(msg.area)}`);
-      const pathHashBadgeHtml = renderSenderPathHashBadge(msg);
 
       const safeId = btoa(encodeURIComponent(sender));
 
@@ -3242,13 +3382,39 @@
       // names so existing tests/themes don't regress.
       return `<div class="ch-msg ch-message">
         <div class="ch-avatar ch-tappable" style="background:${senderColor}" tabindex="0" role="button" data-node="${safeId}">${senderLetter}</div>
-        <div class="ch-msg-content ch-message-content">
+        <div class="ch-msg-content ch-message-content"${msg.packetHash ? ` data-msg-hash="${escapeHtml(msg.packetHash)}"` : ''}>
           <div class="ch-msg-sender ch-message-sender ch-sender-link ch-tappable" style="color:${senderColor}" tabindex="0" role="button" data-node="${safeId}">${escapeHtml(sender)}</div>
-          <div class="ch-msg-bubble ch-message-bubble" dir="auto">${displayText}</div>
-          <div class="ch-msg-meta ch-message-meta">${pathHashBadgeHtml}${pathHashBadgeHtml && meta.length ? ' · ' : ''}${meta.join(' · ')}${msg.packetHash ? ` · <a href="#/packets/${escapeHtml(msg.packetHash)}" class="ch-analyze-link">View packet →</a> · <button type="button" class="ch-analyze-link" data-view-path="${escapeHtml(msg.packetHash)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit">View path →</button>` : ''}</div>
+          <div class="ch-msg-bubble ch-message-bubble${picture ? ' ch-msg-picture' : ''}" dir="auto">${picture ? CP.blockHtml(picture, String(msg.packetHash || msg.packetId || 'i' + msgIdx), msg.sender || '', pictureFacts(msg)) : displayText}</div>
+          <div class="ch-msg-meta ch-message-meta">${metaLineHtml(msg, picture)}</div>
         </div>
       </div>${botReplyHtml}`;
     }).join('');
+    if (CP) CP.restore(msgEl);
+    if (airtimeExplainer) airtimeExplainer.restore(); // #2067
+  }
+
+  // #2067: messages a live reception changed (more receptions, a grown
+  // airtime), updated where they are: the meta line and a picture's lines,
+  // nothing else, so the list keeps its scroll and what the reader opened.
+  function patchMessages(changed) {
+    const msgEl = document.getElementById('chMessages');
+    if (!msgEl) return;
+    const CP = window.ChannelPicture && window.ChannelPicture.enabled() ? window.ChannelPicture : null;
+    const byHash = new Map();
+    msgEl.querySelectorAll('.ch-msg-content[data-msg-hash]').forEach(function (el) { byHash.set(el.getAttribute('data-msg-hash'), el); });
+    changed.forEach(function (msg) {
+      const el = byHash.get(msg.packetHash);
+      if (!el) return;
+      const picture = CP ? CP.detect(msg.text) : null;
+      const patch = function () {
+        const metaEl = el.querySelector(':scope > .ch-msg-meta');
+        if (metaEl) metaEl.innerHTML = metaLineHtml(msg, picture);
+        const block = picture ? el.querySelector('.ch-pic[data-ch-pic]') : null;
+        if (block) CP.updateFacts(block, pictureFacts(msg));
+      };
+      // The airtime buttons are redrawn with their line: the focus goes back to the one that had it.
+      if (airtimeExplainer) { airtimeExplainer.keepFocus(el, patch); airtimeExplainer.refresh(msg.packetHash); } else patch();
+    });
   }
 
   function scrollToBottom() {

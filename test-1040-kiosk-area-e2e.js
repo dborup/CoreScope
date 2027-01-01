@@ -509,9 +509,37 @@ async function openM2(browser, BASE, errors, o) {
     m.momentsSeeded++;
     route.fulfill({ json: { moments: m2History(await page.evaluate(() => Date.now()).catch(() => Date.now())) } });
   });
+  // The page counts the bulk answers it has read. A step that runs the clock
+  // past a poll waits for them first: an answer still on its way when the
+  // clock jumps would be shared by the next poll (api()'s in-flight entry) or
+  // cached with the later time, and that poll would make no request (#2015).
+  await page.addInitScript(() => {
+    const json = Response.prototype.json, fetch = window.fetch;
+    const own = new WeakSet(); // the test's own overview() read is not the page's
+    window.__bulkAnswers = 0;
+    window.fetch = function (input, init) {
+      const p = fetch.apply(this, arguments);
+      const h = init && init.headers;
+      return h && h['x-e2e-own'] ? p.then((r) => { own.add(r); return r; }) : p;
+    };
+    Response.prototype.json = function () {
+      const read = json.call(this);
+      if (!own.has(this) && /\/api\/(nodes\/network-status|analytics\/(areas|dagi-area))(\?|$)/.test(this.url)) {
+        read.then(() => { window.__bulkAnswers++; }, () => {});
+      }
+      return read;
+    };
+  });
   m.send = (frame) => m.sockets[m.sockets.length - 1].send(JSON.stringify(frame));
   m.now = () => page.evaluate(() => Date.now());
   m.bulk = () => m.reads.status + m.reads.dagi + m.reads.areas;
+  m.answersIn = async () => {
+    const deadline = Date.now() + 10000;
+    while (await page.evaluate(() => window.__bulkAnswers) < m.bulk()) {
+      if (Date.now() > deadline) throw new Error('bulk answers read: ' + (await page.evaluate(() => window.__bulkAnswers)) + ' of ' + m.bulk());
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
   // Runs the page clock in 50 s slices with a heartbeat before each, so the
   // app never reopens a silent socket (a reopen reads the numbers too).
   m.run = async (ms) => {
@@ -528,6 +556,7 @@ async function openM2(browser, BASE, errors, o) {
   m.ov = await overview(page);
   // The first reads and the first 2 s tick.
   for (let i = 0; i < 40; i++) {
+    await m.answersIn();
     await page.clock.runFor(500);
     const v = await texts(page, '.live-kiosk-tile-area');
     if (v[0] === m.ov.area) break;
@@ -642,6 +671,7 @@ async function m2Steps(browser, BASE, errors) {
     await step('M2: request budget: 2 bulk reads per 60 s (network-status + dagi-area, no analytics/areas)', async () => {
       const per = [], r0 = Object.assign({}, m.reads);
       for (let i = 0; i < 3; i++) {
+        await m.answersIn();
         const b = m.bulk();
         await m.run(MIN);
         per.push(m.bulk() - b);

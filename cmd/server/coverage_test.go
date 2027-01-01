@@ -2192,11 +2192,8 @@ func TestStoreGetBulkHealthWithStore(t *testing.T) {
 	}
 	// Check that results have expected structure
 	for _, r := range results {
-		if _, ok := r["public_key"]; !ok {
+		if r.PublicKey == "" {
 			t.Error("expected public_key field")
-		}
-		if _, ok := r["stats"]; !ok {
-			t.Error("expected stats field")
 		}
 	}
 

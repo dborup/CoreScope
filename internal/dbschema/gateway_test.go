@@ -302,16 +302,17 @@ func TestGatewaySchemaAddsNewerColumns(t *testing.T) {
 
 // A database migrated before updates through MeshView has the observer
 // columns up to downlink_cli and the log table; the next start adds
-// downlink_update (contract §6) last and keeps the stored state.
+// downlink_update (contract §6) and keeps the stored state.
 func TestGatewaySchemaAddsUpdateToAnOlderMigration(t *testing.T) {
 	db := minimalDB(t)
-	for _, col := range GatewayObserverColumns[:len(GatewayObserverColumns)-1] {
+	n := len(GatewayObserverColumns)
+	if GatewayObserverColumns[n-2] != "downlink_update" || GatewayObserverColumns[n-1] != "downlink_seen_at" {
+		t.Fatalf("the last observer columns are %v, want downlink_update then downlink_seen_at", GatewayObserverColumns[n-2:])
+	}
+	for _, col := range GatewayObserverColumns[:n-2] {
 		if _, err := db.Exec(`ALTER TABLE observers ADD COLUMN ` + col + ` ` + gatewayObserverColumnTypes[col]); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if last := GatewayObserverColumns[len(GatewayObserverColumns)-1]; last != "downlink_update" {
-		t.Fatalf("the last observer column is %q, want downlink_update", last)
 	}
 	if _, err := db.Exec(`INSERT INTO observers (id, downlink_state, downlink_source, downlink_cli) VALUES ('X', 'on', 'gw', 1)`); err != nil {
 		t.Fatal(err)
@@ -332,5 +333,76 @@ func TestGatewaySchemaAddsUpdateToAnOlderMigration(t *testing.T) {
 	}
 	if gatewayObserverColumnTypes["downlink_update"] != "INTEGER" {
 		t.Errorf("downlink_update type %q", gatewayObserverColumnTypes["downlink_update"])
+	}
+}
+
+// A database migrated before companion Scouts has the observer columns up
+// to downlink_update; the next start adds downlink_seen_at last, empty, and
+// keeps the stored state, so the sign-in rule falls back to downlink_at.
+func TestGatewaySchemaAddsSeenAtToAnOlderMigration(t *testing.T) {
+	db := minimalDB(t)
+	for _, col := range GatewayObserverColumns[:len(GatewayObserverColumns)-1] {
+		if _, err := db.Exec(`ALTER TABLE observers ADD COLUMN ` + col + ` ` + gatewayObserverColumnTypes[col]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO observers (id, downlink_state, downlink_at, downlink_source) VALUES ('X', 'on', 1700000000, 'gw')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureGateway(db); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	var at int64
+	var seen *int64
+	if err := db.QueryRow(`SELECT downlink_state, downlink_at, downlink_seen_at FROM observers WHERE id = 'X'`).Scan(&state, &at, &seen); err != nil {
+		t.Fatal(err)
+	}
+	if state != "on" || at != 1700000000 || seen != nil {
+		t.Fatalf("state %q at %d seen %v after the migration", state, at, seen)
+	}
+	if gatewayObserverColumnTypes["downlink_seen_at"] != "INTEGER" {
+		t.Errorf("downlink_seen_at type %q", gatewayObserverColumnTypes["downlink_seen_at"])
+	}
+}
+
+// A database from the quick fix on top of v0.2.14.1 has downlink_seen_at
+// right after downlink_cli and no downlink_update: that version came before
+// updates through MeshView. The next start adds downlink_update and keeps
+// every stored value, the sign-in period's time included.
+func TestGatewaySchemaAddsUpdateAfterSeenAt(t *testing.T) {
+	db := minimalDB(t)
+	for _, col := range GatewayObserverColumns {
+		if col == "downlink_update" {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE observers ADD COLUMN ` + col + ` ` + gatewayObserverColumnTypes[col]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if has, err := TableHasColumn(db, "observers", "downlink_update"); err != nil || has {
+		t.Fatalf("the starting database has downlink_update (%v)", err)
+	}
+	if _, err := db.Exec(`INSERT INTO observers (id, downlink_state, downlink_at, downlink_source, downlink_cli, downlink_seen_at)
+		VALUES ('X', 'on', 1700000000, 'gw', 1, 1700000100)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // the second start changes nothing
+		if err := EnsureGateway(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if has, err := TableHasColumn(db, "observers", "downlink_update"); err != nil || !has {
+		t.Fatalf("downlink_update not added (%v)", err)
+	}
+	var state, source string
+	var at, cli, seen int64
+	var update *int64
+	if err := db.QueryRow(`SELECT downlink_state, downlink_at, downlink_source, downlink_cli, downlink_seen_at, downlink_update
+		FROM observers WHERE id = 'X'`).Scan(&state, &at, &source, &cli, &seen, &update); err != nil {
+		t.Fatal(err)
+	}
+	if state != "on" || at != 1700000000 || source != "gw" || cli != 1 || seen != 1700000100 || update != nil {
+		t.Fatalf("state %q at %d source %q cli %d seen %d update %v after the migration", state, at, source, cli, seen, update)
 	}
 }

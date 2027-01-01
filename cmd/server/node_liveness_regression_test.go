@@ -63,7 +63,7 @@ func TestNodeHealth_LastAdvertIsOwnAdvertNotTraffic(t *testing.T) {
 				t.Fatalf("lastHeard must use certain activity while analytics counts stay intact: %+v", body.Stats)
 			}
 			bulk := store.GetBulkHealth(10, "", "")
-			if len(bulk) != 1 || !reflect.DeepEqual(health["stats"].(NodeHealthStats).LastHeard, bulk[0]["stats"].(NodeHealthStats).LastHeard) || !reflect.DeepEqual(health["stats"].(NodeHealthStats).LastAdvert, bulk[0]["stats"].(NodeHealthStats).LastAdvert) {
+			if len(bulk) != 1 || !reflect.DeepEqual(health["stats"].(NodeHealthStats).LastHeard, bulk[0].Stats.LastHeard) || !reflect.DeepEqual(health["stats"].(NodeHealthStats).LastAdvert, bulk[0].Stats.LastAdvert) {
 				t.Fatalf("single/bulk health timestamp mismatch: %v", bulk)
 			}
 		})
@@ -224,8 +224,8 @@ func snapshotNodeActivity(t *testing.T, store *PacketStore, key string) activity
 	}
 	snap.health = health["stats"].(NodeHealthStats)
 	for _, row := range store.GetBulkHealth(100, "", "") {
-		if row["public_key"] == key {
-			snap.bulkHealth, snap.bulkPresent = row["stats"].(NodeHealthStats), true
+		if row.PublicKey == key {
+			snap.bulkHealth, snap.bulkPresent = row.Stats, true
 		}
 	}
 	if !snap.bulkPresent {

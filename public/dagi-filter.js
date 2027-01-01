@@ -7,8 +7,9 @@
  * {param, code} pair, where `param` is the layer's API filter param
  * (kommune, landsdel, dkregion, postnr).
  *
- * State: a link's param wins over the saved choice (localStorage
- * `meshcore-dagi-filter`). A code is sent to the server only after it has
+ * State: a link's param is the selection on the page it opens, and only
+ * there (#2069): it is never saved. Only a pick or a clear in the control
+ * is saved (localStorage `meshcore-dagi-filter`). A code is sent to the server only after it has
  * been checked against /api/config/dagi: queryString() stays '' until then,
  * and ready() resolves once the check is done. An unknown code is dropped
  * from the selection, the storage and the URL, silently, as an unknown area
@@ -42,12 +43,14 @@
   var _listeners = [];
   var _container = null;
   var _ui = null;        // the rendered control (see render())
-  // #1040 M1 and #1781: a kiosk ('kiosk') or link-only route ('link') takes
-  // its area from the link (none without a DAGI param). Nothing is saved;
-  // leaving restores the saved choice unless the destination explicitly
-  // picks another area. On a link-only route the visitor's own pick in the
-  // control ends it: that pick is saved as anywhere else, and LINK_PARAM
-  // leaves the URL so a reload keeps it.
+  // #1040 M1, #1781 and #2069: a kiosk ('kiosk') or a link-only route
+  // ('link') takes its area from the link. Nothing is saved; a page whose
+  // link names no area restores the saved choice. 'link' is any link whose
+  // area is not the saved one (a tap on a place, a shared link, Home's
+  // onward links) and a Digest share link (areaMode=link, which owns "no
+  // area" too). The visitor's own pick or clear in the control ends it: that
+  // is saved as anywhere else, and LINK_PARAM leaves the URL. A kiosk stays
+  // a kiosk.
   var _linkOnly = false;
   var LINK_PARAM = 'areaMode';
   var _opts = null;      // init()'s opts, to draw the control again (#740 M3d)
@@ -532,17 +535,21 @@
     return load().then(function () {});
   }
 
-  /** #531-style: a link's DAGI param is the selection, saved like a pick.
+  /** #2069: a link's DAGI param is the selection on the page it opens and
+   *  is never saved (link-only, 'link'), unless it names the saved choice
+   *  (nothing to keep apart then). A hash with no DAGI param restores the
+   *  saved choice after a link; otherwise it keeps the selection. So the
+   *  menu's plain links (#/live) bring the reader's own choice back, and a
+   *  reload or Back on the linked page shows the link's area again.
    *  The router calls this before the new page's init(). Several params:
-   *  the most specific wins and the rest leave the URL. No DAGI param keeps
-   *  the saved choice. keep (optional) names a param the page owns (Home's
-   *  ?postnr=, #1039 M1): it is neither applied nor saved, and stays in the
-   *  URL. Returns whether the selection changed.
+   *  the most specific wins and the rest leave the URL. keep (optional)
+   *  names a param the page owns (Home's ?postnr=, #1039 M1): it is neither
+   *  applied nor saved, and stays in the URL. Returns whether the selection
+   *  changed.
    *  A kiosk hash (#1040 M1) or a router's linkOnly option (#1781) owns its
-   *  area (or none) and never saves it. Leaving restores the saved choice
-   *  unless the destination explicitly picks an area. A hash that already states the selection alone
-   *  is not rewritten; any other has its DAGI pairs replaced in place, so
-   *  tour=, tour=A,B and every= stay as written. */
+   *  area, or none. A hash that already states the selection alone is not
+   *  rewritten; any other has its DAGI pairs replaced in place, so tour=,
+   *  tour=A,B and every= stay as written. */
   function syncFromUrl(hash, keep, options) {
     var before = _sel;
     _keep = keep; // the customizer's change event (gate) leaves it too (#1236 F1)
@@ -554,7 +561,8 @@
       src = window.URLState.updateHashParams(drop, String(hash || ''));
     }
     var u = parseUrl(src);
-    var linkOnly = u.kiosk ? 'kiosk' : (options && options.linkOnly ? 'link' : false);
+    var linkOnly = u.kiosk ? 'kiosk'
+      : (options && options.linkOnly) || (u.sel && !sameSel(u.sel, loadFromStorage())) ? 'link' : false;
     // #740 M3d: with the control off a link's DAGI params are stripped and
     // ignored (owner decision 6); nothing is applied or saved.
     if (_off) {
@@ -593,9 +601,9 @@
 
   /** #740 M3d: follow showControl. Off: the selection is dropped (the saved
    *  choice is kept), the control taken down and the DAGI params leave the
-   *  URL. On again: the saved choice (none in kiosk) is the selection,
-   *  checked as at load, and the control drawn where init() put it. The
-   *  caller announces the change. keep: syncFromUrl's. */
+   *  URL. On again: the saved choice (none in kiosk or on a Digest link)
+   *  is the selection, checked as at load, and the control drawn where
+   *  init() put it. The caller announces the change. keep: syncFromUrl's. */
   function gate(keep) {
     var off = !settings().showControl;
     if (off === _off) return;
@@ -608,9 +616,20 @@
       putInUrl(keep);
       return;
     }
+    // #2069: a plain link's area left the URL with the control (putInUrl),
+    // so the page has no link area left: the saved choice is back. A Digest
+    // link keeps LINK_PARAM in its URL and still owns its area (none now).
+    if (_linkOnly === 'link' && !linkParamInHash()) _linkOnly = false;
     _sel = _linkOnly ? null : loadFromStorage();
     if (_config) validate(keep);
     if (_container && _config) render(_container, _opts);
+  }
+
+  /** #1781: the current hash has areaMode=link (a Digest share link). */
+  function linkParamInHash() {
+    var h = String((window.location && window.location.hash) || '');
+    var q = h.indexOf('?');
+    return q >= 0 && h.slice(q + 1).split('&').indexOf(LINK_PARAM + '=link') >= 0;
   }
 
   /** The customizer's change event: follow showControl at once. The
@@ -704,13 +723,17 @@
   }
 
   /** The one path a pick or a clear takes: saved, in the URL, rendered and
-   *  announced once. The same selection again changes nothing. On a
-   *  link-only route (#1781) the pick is the visitor's own: the route stops
-   *  owning the area, so it is saved and LINK_PARAM leaves the URL. A kiosk
-   *  stays a kiosk. */
+   *  announced once. On a link-only route (#1781, #2069) the pick is the
+   *  visitor's own: the route stops owning the area, so it is saved and
+   *  LINK_PARAM leaves the URL; a pick of the area the link already shows
+   *  is saved too, with nothing to announce. Elsewhere the same selection
+   *  again changes nothing. A kiosk stays a kiosk. */
   function applySelection(next) {
-    if (sameSel(_sel, next)) return false;
     var released = _linkOnly === 'link';
+    if (sameSel(_sel, next)) {
+      if (released) { _linkOnly = false; saveToStorage(); writeUrl(LINK_PARAM); }
+      return false;
+    }
     if (released) _linkOnly = false;
     _sel = next;
     _valid = !!next;
@@ -729,6 +752,13 @@
     var next = cleanSel(sel);
     if (_off || !next || !_config || !findEntry(next)) return false;
     return applySelection(next);
+  }
+
+  /** #2069: clear the selection from outside the control (Live's area
+   *  chip), the same path as the control's clear: a choice, so it is saved.
+   *  Returns whether the selection changed. */
+  function clear() {
+    return _off ? false : applySelection(null);
   }
 
   // labelFor()'s maps, {param: {code: label}}. The config is fetched once
@@ -1361,6 +1391,7 @@
     normalize: normalize,
     compareNames: compareNames,
     select: select,
+    clear: clear,
     controlShown: controlShown,
     labelFor: labelFor,
     gapLinks: gapLinks,
