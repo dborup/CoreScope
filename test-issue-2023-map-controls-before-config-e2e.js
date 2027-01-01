@@ -345,6 +345,17 @@ async function scenarioKept(browser, vp) {
   }
 }
 
+// A resize ends with Leaflet's own moveend, 200 ms after the last size
+// change (debounceMoveend), and the page may refit first with one of its
+// own. Settled: at least one moveend, then none for 400 ms.
+const armResize = (page) => page.evaluate(() => {
+  window.__t2023Resize = { n: 0, at: 0 };
+  window.__mc_map.on('moveend', () => { window.__t2023Resize.n++; window.__t2023Resize.at = performance.now(); });
+});
+const resizeSettled = (page) => page.waitForFunction(() => {
+  const r = window.__t2023Resize; return r.n > 0 && performance.now() - r.at > 400;
+}, null, { timeout: 8000 }).then(() => true, () => false);
+
 // F: a phone turned on its side while the config is held. The resize makes
 // Leaflet fire move and moveend, but nobody moved the map: the built-in view
 // must not be stored as the visitor's own, the late answer must still centre
@@ -358,10 +369,9 @@ async function scenarioResized(browser) {
   await step('F: a resize is neither stored nor counted as the visitor\'s move', async () => {
     await page.waitForFunction(() => !!window.__mc_map, null, { timeout: 5000 });
     await pageIdle(page);
-    await armMoveEnd(page);
+    await armResize(page);
     await page.setViewportSize({ width: 560, height: 375 });
-    assert(await awaitMoveEnd(page), 'the resize never made Leaflet end a move (test setup)');
-    await pageIdle(page);
+    assert(await resizeSettled(page), 'the resize never made Leaflet end a move (test setup)');
     assert((await stored()) === null, 'the built-in view was stored after a resize: ' + (await stored()));
     await gate.release();
     await page.waitForFunction((c) => {
@@ -372,10 +382,9 @@ async function scenarioResized(browser) {
     assert(near(c, CFG.center[0], CFG.center[1], CFG.zoom), 'the late answer did not centre the map: ' + JSON.stringify(c));
     assert((await stored()) === null, 'a view was stored: ' + (await stored()));
     // Turned back after the answer: the configured view is not stored either.
-    await armMoveEnd(page);
+    await armResize(page);
     await page.setViewportSize(vp.viewport);
-    assert(await awaitMoveEnd(page), 'the second resize never made Leaflet end a move (test setup)');
-    await pageIdle(page);
+    assert(await resizeSettled(page), 'the second resize never made Leaflet end a move (test setup)');
     assert((await stored()) === null, 'the configured view was stored after turning back: ' + (await stored()));
     const back = await center(page);
     assert(near(back, CFG.center[0], CFG.center[1], CFG.zoom), 'turning back moved the map: ' + JSON.stringify(back));
