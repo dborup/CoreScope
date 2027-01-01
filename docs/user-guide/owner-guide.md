@@ -420,9 +420,11 @@ On sites whose operator has turned on the gateway (`gateway.enabled`, off by def
 
 ### Where to keep the admin passkey
 
-The admin console works out your admin keys from a secret that your admin passkey gives it, its PRF result. Not every passkey store gives one. When a store gives none, the console says "This passkey cannot make admin keys: it gives no PRF result", asks the browser to forget that passkey and keeps nothing.
+The admin console works out your admin keys from a secret that your admin passkey gives it, its PRF result. Not every passkey store gives one. When a store gives none, the console says "This passkey cannot make admin keys: it gives no PRF result" and keeps nothing. For a passkey it has just made, it also asks the browser to forget it, but not every store listens. If the refused passkey was saved anyway, delete it there: it is named "MeshView admin console · made" and the day. Otherwise it is offered again at the next unlock and refused again.
 
-**Bitwarden** cannot keep the admin passkey yet: its passkeys give no PRF result (see [Bitwarden's feature request](https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)). If Bitwarden offers to save the admin passkey, close its window or choose your browser or device instead, and tap **Make an admin passkey** again.
+Delete only a passkey that was refused when you made it. If an admin passkey that already works elsewhere is refused when you unlock, the browser or device you use now gives no PRF result: keep the passkey, and unlock from a browser or device where it works.
+
+**Bitwarden** cannot keep the admin passkey yet: its passkeys give no PRF result (see [the open request on Bitwarden's forum](https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)). If Bitwarden offers to save the admin passkey, close its window or choose your browser or device instead, and tap **Make an admin passkey** again. If Bitwarden saved the refused one, delete it there first.
 
 Tried with the admin console:
 

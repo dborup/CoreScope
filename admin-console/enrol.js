@@ -88,9 +88,12 @@
     cancelled: 'The passkey prompt was closed. Try again when you are ready.',
     // Its first sentence is what the user guide quotes (owner-guide.md,
     // "Where to keep the admin passkey"); only stores tried are named.
-    no_prf: 'This passkey cannot make admin keys: it gives no PRF result. Bitwarden\'s passkeys give none yet. Try again ' +
-      'with another passkey store, such as Apple Passwords: if Bitwarden\'s window opens, close it or choose your browser ' +
-      'or device instead.',
+    // Shown for a passkey just made and for one asked to unlock, so it
+    // never says to delete the passkey: at unlock that could be the one
+    // that holds the keys, used from a browser that gives no PRF result.
+    no_prf: 'This passkey cannot make admin keys: it gives no PRF result. Use a passkey store that gives one, such as Apple ' +
+      'Passwords; the user guide lists the stores tried. Bitwarden\'s passkeys give none yet: if its window opens, close it ' +
+      'or choose your browser or device instead, and try again.',
     bad_passkey_input: 'The passkey gave no usable result. Try again.',
     wrong_passkey: 'Another passkey answered. Try again with the one you just made.',
     prf_mismatch: 'The new admin passkey gave a different key when asked again, so the console does not use it. Try again, or ' +

@@ -466,9 +466,9 @@ test('locked, with keys the account reported for the node: said, and "Make" fold
 
 // The refusal of a passkey with no PRF result, as the console words it.
 // Its first sentence is what the guide quotes, so a user can find it there.
-const NO_PRF_TEXT = 'This passkey cannot make admin keys: it gives no PRF result. Bitwarden\'s passkeys give none yet. ' +
-  'Try again with another passkey store, such as Apple Passwords: if Bitwarden\'s window opens, close it or choose your ' +
-  'browser or device instead.';
+const NO_PRF_TEXT = 'This passkey cannot make admin keys: it gives no PRF result. Use a passkey store that gives one, such ' +
+  'as Apple Passwords; the user guide lists the stores tried. Bitwarden\'s passkeys give none yet: if its window opens, ' +
+  'close it or choose your browser or device instead, and try again.';
 const NO_PRF_QUOTE = 'This passkey cannot make admin keys: it gives no PRF result';
 
 test('no_prf names Bitwarden, says how to choose another store and to try again, and names only a store that was tried', () => {
@@ -476,6 +476,8 @@ test('no_prf names Bitwarden, says how to choose another store and to try again,
   assert.strictEqual(t, NO_PRF_TEXT);
   assert.ok(t.startsWith(NO_PRF_QUOTE + '. '), 'the words the guide quotes come first');
   assert.ok(!/supports PRF|password manager or security key/.test(t), 'no "a store that supports PRF" left to guess');
+  assert.ok(/^[^.]+\.[^.]*Use a passkey store that gives one/.test(t), 'the general way out comes before Bitwarden, for any store');
+  assert.ok(!/delete|remove/i.test(t), 'never says to delete: at unlock it may be the passkey that holds the keys');
 });
 
 test('before the tap, the setup card says Bitwarden cannot keep the admin passkey yet, and where to save it instead', () => {
@@ -511,6 +513,10 @@ test('the guide\'s section: its anchor, the refusal as the console says it, Bitw
   assert.deepStrictEqual(rows.map((r) => [r[0], r[2]]),
     [['Apple Passwords (iCloud Keychain)', 'Works'], ['Bitwarden', 'No PRF result: refused']]);
   assert.match(sec, /have not been tried with the console yet\./, 'untried stores are marked so');
+  assert.match(sec, /If the refused passkey was saved anyway, delete it there: it is named "MeshView admin console · made"/,
+    'says to delete a refused new passkey, by the name the console gives it');
+  assert.match(sec, /Delete only a passkey that was refused when you made it\./, 'and never one refused at unlock');
+  assert.ok(sec.includes('[the open request on Bitwarden\'s forum]('), 'a user\'s request, not Bitwarden\'s own');
 });
 
 test('"How does this work?" promises only what holds: no private key and nothing about the passkey kept or sent; public keys reported', () => {
