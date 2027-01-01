@@ -1511,8 +1511,9 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 
 // loadChunkWhere is loadChunk for any transmissions filter: it loads the
 // transmissions matching where (with qArgs) and merges them as loadChunk
-// does. label names the chunk in the log. The caller must not select a
-// transmission that is already in memory.
+// does. label names the chunk in the log. A transmission the store already
+// holds (the poller can take a row the fill has yet to read, #2050) is not
+// merged again: the chunk's copy only adds the observations the store lacks.
 func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label string) error {
 	filterClause := "\n\t\t\tWHERE " + where
 
@@ -1787,6 +1788,11 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 		s.loadChunkScannedHook()
 	}
 	const mergeBatchSize = 500
+	// #2050: chunk transmissions the store already held when their batch
+	// was merged, with what the scan counted for them. Nil while none.
+	var dupTx map[*StoreTx]bool
+	var dupObs int
+	var dupBytes int64
 
 	for batchStart := 0; batchStart < len(localPackets); batchStart += mergeBatchSize {
 		batchEnd := batchStart + mergeBatchSize
@@ -1817,20 +1823,32 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 		// addResolvedPubkeysToPathHopIndex. Allocated once per batch and
 		// reused across txs (clear()d on each call inside the helper).
 		hopsSeen := make(map[string]bool)
+		// #2050: a transmission of this batch the store already holds is
+		// left out of every index below; its observations go to the stored
+		// copy at the end of the batch.
+		var batchDup map[*StoreTx]*StoreTx // chunk copy → stored copy
+		for _, tx := range batch {
+			if live := s.byTxID[tx.ID]; live != nil && live != tx {
+				if batchDup == nil {
+					batchDup = make(map[*StoreTx]*StoreTx)
+				}
+				batchDup[tx] = live
+			}
+		}
 		newObsIDs := make(map[int]bool, len(batchObsIDs))
-		for k := range batchObsIDs {
-			if s.byObsID[k] == nil {
+		for k, o := range batchObsIDs {
+			if s.byObsID[k] == nil && (batchDup == nil || batchDup[batchTxIDs[o.TransmissionID]] == nil) {
 				newObsIDs[k] = true
 			}
 		}
 		for k, v := range batchHashes {
-			if s.byHash[k] == nil {
+			if s.byHash[k] == nil && batchDup[v] == nil {
 				s.byHash[k] = v
 			}
 		}
 		var propNew []*StoreTx // #1111 M1
 		for k, v := range batchTxIDs {
-			if s.byTxID[k] == nil {
+			if s.byTxID[k] == nil && batchDup[v] == nil {
 				s.byTxID[k] = v
 				s.hiddenCoverGen++ // #1023: an older transmission the hidden set does not cover
 				s.applyParkedRouteMask(v)
@@ -1861,6 +1879,9 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 			s.propIngestTxsLocked(pm.propNodes(nodes), propNew)
 		}
 		for _, tx := range batch {
+			if batchDup[tx] != nil {
+				continue
+			}
 			s.indexByNode(tx)
 			if tx.PayloadType != nil {
 				pt := *tx.PayloadType
@@ -1882,8 +1903,38 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				s.addFallbackRelay(tx, pk)
 			}
 		}
+		if batchDup != nil {
+			if dupTx == nil {
+				dupTx = make(map[*StoreTx]bool)
+			}
+			var propMoved []propObsRef // #1111 M1
+			for dup, live := range batchDup {
+				dupTx[dup] = true
+				dupObs += len(dup.Observations)
+				dupBytes += loadedCopyCharge(dup)
+				for _, o := range s.attachLoadedCopyLocked(live, dup, localResolvedPKsByTx[dup.ID], localByNodePKsByTx[dup.ID], hopsSeen) {
+					propMoved = append(propMoved, propObsRef{live, o})
+				}
+			}
+			if len(propMoved) > 0 && s.prop != nil {
+				nodes, pm := s.cachedNodesAndPM()
+				s.propIngestObsLocked(pm.propNodes(nodes), propMoved)
+			}
+		}
 		s.mu.Unlock()
 		runtime.Gosched()
+	}
+	if dupTx != nil {
+		kept := make([]*StoreTx, 0, len(localPackets)-len(dupTx))
+		for _, tx := range localPackets {
+			if !dupTx[tx] {
+				kept = append(kept, tx)
+			}
+		}
+		log.Printf("[store] background chunk %s: %d transmissions already in memory (ingested during the load), merged once (#2050)", label, len(dupTx))
+		localPackets = kept
+		localTotalObs -= dupObs
+		localTrackedBytes -= dupBytes
 	}
 
 	// Final atomic step: now that every tx in localPackets is fully
