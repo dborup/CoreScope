@@ -2164,6 +2164,7 @@
     nodes = [];
     selectedKey = null;
     _loadNodesReqId++; // #2109: a load still in flight must not write into a left page
+    _nodesLeftOwed = false;
   }
 
   let _themeRefreshHandler = null;
@@ -2175,6 +2176,13 @@
   // newer load of the same selection pays no extra request: api() hands it
   // the older call's in-flight or cached pages.
   let _loadNodesReqId = 0;
+  // PR#2116 review F1: a full load (the mount, a region, area, DAGI, tab,
+  // search or filter change) ends with renderLeft(), which builds the tab
+  // bar, the filters and the table; a socket refresh only refills the rows.
+  // A full load that a refresh supersedes owes its renderLeft() to the load
+  // that takes its place: on a cold page it is the only one that builds the
+  // table, and after a tab click the only one that marks the new tab.
+  let _nodesLeftOwed = false;
 
   let _allNodes = null; // cached full node list
   // #740 M3a: the query _allNodes was fetched under (nodesQueryKey). The
@@ -2370,6 +2378,7 @@
   async function loadNodes(refreshOnly, opts) {
     const myId = ++_loadNodesReqId;
     const live = () => myId === _loadNodesReqId;
+    if (!refreshOnly) _nodesLeftOwed = true;
     try {
       // A list cached under another selection (a link opened in this tab) is
       // stale; one still current is kept.
@@ -2507,14 +2516,17 @@
       renderCounts();
       renderDagiNotice();
       updateExportBtn();
-      if (refreshOnly) {
-        renderRows();
-      } else {
+      if (_nodesLeftOwed || !document.getElementById('nodesBody')) {
         renderLeft();
+      } else {
+        renderRows();
       }
     } catch (e) {
       if (!live()) return;
       console.error('Failed to load nodes:', e);
+      // The error line goes into the table, so a load that fails before any
+      // table was built (a cold page) builds it first (PR#2116 review F1).
+      if (!document.getElementById('nodesBody')) renderLeft();
       const tbody = document.getElementById('nodesBody');
       if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding:24px;color:var(--error,#ef4444)"><div role="alert" aria-live="polite">Failed to load nodes. Please try again.</div></td></tr>';
     } finally {
@@ -2577,6 +2589,7 @@
   function renderLeft() {
     const el = document.getElementById('nodesLeft');
     if (!el) return;
+    _nodesLeftOwed = false;
 
     el.innerHTML = `
       <div class="nodes-tabs-bar">

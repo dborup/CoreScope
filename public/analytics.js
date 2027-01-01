@@ -5895,6 +5895,18 @@ ${placeCard}`;
   let _rfGridLive = () => false;
   let _rfDetailReqId = 0;
 
+  // PR#2116 review F2: the detail panel back to its empty state. A newest
+  // grid load that draws without the chosen observer (not in its list, an
+  // empty list or a failure) calls it, so a panel whose own request was
+  // dropped never stays on "Loading detail…". It also retires any detail
+  // request still in flight. The choice itself (state and URL) is kept.
+  function rfDetailEmpty(container) {
+    if (!container) return;
+    ++_rfDetailReqId;
+    container.classList.add('rf-panel-empty');
+    container.innerHTML = '<span>Select an observer to view details</span>';
+  }
+
   function rfHealthTimeRangeToParams(range, customFrom, customTo) {
     const now = new Date();
     let since, until;
@@ -6012,6 +6024,7 @@ ${placeCard}`;
 
       if (!filteredObservers.length) {
         grid.innerHTML = '<div class="text-muted" style="padding:20px">No RF metrics data available yet. Metrics are collected from observer status messages every ~5 minutes.</div>';
+        rfDetailEmpty(detail);
         return;
       }
 
@@ -6073,16 +6086,18 @@ ${placeCard}`;
       }
 
       // Auto-expand selected observer from URL
-      if (_rfHealthState.selectedObserver) {
-        const selectedCell = grid.querySelector(`[data-observer="${_rfHealthState.selectedObserver}"]`);
-        if (selectedCell) {
-          selectedCell.classList.add('rf-cell-selected');
-          loadRFHealthDetail(_rfHealthState.selectedObserver, detail);
-        }
+      const selectedCell = _rfHealthState.selectedObserver &&
+        grid.querySelector(`[data-observer="${_rfHealthState.selectedObserver}"]`);
+      if (selectedCell) {
+        selectedCell.classList.add('rf-cell-selected');
+        loadRFHealthDetail(_rfHealthState.selectedObserver, detail);
+      } else {
+        rfDetailEmpty(detail);
       }
     } catch (e) {
       if (!live()) return;
       grid.innerHTML = `<div class="text-muted" style="padding:20px">Failed to load RF health data: ${esc(e.message)}</div>`;
+      rfDetailEmpty(detail);
     }
   }
 
@@ -6191,8 +6206,7 @@ ${placeCard}`;
 
       // Close button
       container.querySelector('.rf-detail-close').addEventListener('click', () => {
-        container.classList.add('rf-panel-empty');
-        container.innerHTML = '<span>Select an observer to view details</span>';
+        rfDetailEmpty(container);
         _rfHealthState.selectedObserver = null;
         rfHealthUpdateHash();
         document.querySelectorAll('.rf-cell').forEach(c => c.classList.remove('rf-cell-selected'));

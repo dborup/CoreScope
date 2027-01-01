@@ -15,7 +15,10 @@
  *      and a favourite that the list left out is still fetched and shown;
  *   7-10. each await of loadNodes (the DAGI check, a list page, the clock
  *      skew, the client config, a favourite) holds the old load while a
- *      newer one runs: it then sends nothing and writes nothing.
+ *      newer one runs: it then sends nothing and writes nothing;
+ *   11. (PR#2116 review F1) a full load (here a region change) that an
+ *      advert's refresh supersedes hands its renderLeft() on: the refresh
+ *      redraws the whole pane, not only the rows.
  *
  * NODES_JS=<path> runs it against another copy (e.g. master's) for the red
  * run. Usage: node test-issue-2109-nodes-late-answers.js
@@ -74,6 +77,7 @@ function makeEnv(opts) {
   }
   const store = {};
   const calls = []; // { path, resolve, reject }
+  let wsFn = null; // the page's advert handler (debouncedOnWS without the delay)
   let region = '';
   let regionHandler = null;
   // A held DagiFilter.ready() / MeshConfigReady when the case asks for one.
@@ -104,7 +108,7 @@ function makeEnv(opts) {
     payloadTypeName: () => 'Advert', payloadTypeColor: () => 'advert',
     debounce: (fn) => fn, initTabBar() {}, getFavorites: () => [], favStar: () => '', bindFavStars() {},
     makeColumnsResizable() {}, invalidateApiCache() {},
-    debouncedOnWS: (fn) => fn, onWS() {}, offWS() {},
+    debouncedOnWS: (fn) => { wsFn = fn; return fn; }, onWS() {}, offWS() {},
     CLIENT_TTL: { nodeList: 90000, nodeDetail: 240000, nodeHealth: 240000 },
     RegionFilter: {
       init() {}, offChange() { regionHandler = null; }, getRegionParam: () => region,
@@ -146,6 +150,10 @@ function makeEnv(opts) {
     init() { pageMod.init(el('page')); },
     destroy() { pageMod.destroy(); },
     setRegion(r) { region = r; if (regionHandler) regionHandler(); },
+    // One ADVERT over the socket, as the page's debounced handler gets it.
+    advert(pubKey) {
+      wsFn([{ type: 'packet', data: { packet: { payload_type: 4 }, decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { pubKey, name: 'Adv' } } } }]);
+    },
     // The list requests (/nodes?...) made so far.
     listCalls: () => calls.filter((c) => /^\/nodes\?/.test(c.path)),
     shown: () => el('nodesLeft').innerHTML + el('nodesBody').innerHTML,
@@ -377,6 +385,39 @@ async function settle(env, byKey, holdSkew) { await flush(); answerSide(env, byK
     oldFav.resolve(fav);
     await settle(env);
     assert.ok(!env.wrote('AllOld'), 'the old list is never drawn');
+  });
+
+  await test('11. a region change that an advert\'s refresh supersedes still ends with the whole pane drawn (PR#2116 review F1)', async () => {
+    const env = makeEnv();
+    env.init();
+    await settle(env);
+    env.listCalls()[0].resolve(page(nodeList('First', 2)));
+    await settle(env);
+    assert.ok(env.shown().indexOf('First-1') >= 0, 'the first list is drawn');
+    env.setRegion('SFO'); // a full load: it would end with renderLeft()
+    await settle(env);
+    const sfo = env.listCalls()[1];
+    assert.ok(sfo && /region=SFO/.test(sfo.path), 'the region change asks for SFO');
+    env.advert('ab'.repeat(32)); // the list is not cached: a refresh that fetches
+    await settle(env);
+    const refresh = env.listCalls()[2];
+    assert.ok(refresh && /region=SFO/.test(refresh.path), 'the refresh asks for SFO too');
+    const before = env.writes.length;
+    refresh.resolve(page(nodeList('Fresh', 3)));
+    sfo.resolve(page(nodeList('Overtaken', 3)));
+    await settle(env);
+    const lefts = env.writes.slice(before).filter((w) => w.indexOf('nodesLeft:') === 0);
+    assert.strictEqual(lefts.length, 1, 'the refresh redraws the pane (tab bar, filters, table) once: ' + lefts.length);
+    assert.ok(lefts[0].indexOf('nodes-tabs-bar') >= 0, 'with its tab bar');
+    assert.ok(env.shown().indexOf('Fresh-2') >= 0, 'the refresh\'s rows are drawn');
+    assert.ok(!env.wrote('Overtaken'), 'the superseded load draws nothing');
+    // A later refresh owes nothing: it refills the rows only.
+    env.advert(nodeList('Fresh', 1)[0].public_key);
+    await settle(env);
+    const after = env.writes.length;
+    env.advert(nodeList('Fresh', 1)[0].public_key);
+    await settle(env);
+    assert.strictEqual(env.writes.slice(after).filter((w) => w.indexOf('nodesLeft:') === 0).length, 0, 'an ordinary refresh does not rebuild the pane');
   });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');

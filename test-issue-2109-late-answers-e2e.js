@@ -23,6 +23,11 @@
  *     R7 the panel's late answer after 7d was picked, while 7d's grid is
  *        still loading (no newer panel has opened yet);
  *     R8 cell A, then cell B: A's late panel answer is not drawn over B's;
+ *     R9 (PR#2116 review F2) cell A, then 7d while A's panel is loading:
+ *        A's answer is dropped, and when 7d's grid lists only B, lists
+ *        nobody or fails, the panel goes back to "Select an observer"
+ *        instead of "Loading detail…" for ever; when 7d lists A, the
+ *        panel opens again for 7d;
  *   Nodes, /api/nodes (the list) held; answers are the real ones with a
  *   marker in front of every name:
  *     N1 a region pill (SFO) while "all regions" is in flight;
@@ -30,7 +35,14 @@
  *     N3 all -> SFO -> all: the second "all" asks nothing new (it joins
  *        the first request) and SFO's answer is not drawn;
  *     N4 leaving for Packets and coming back by a link to SFO while "all"
- *        is in flight.
+ *        is in flight;
+ *     N5 (PR#2116 review F1) a cold page: an ADVERT through the page's real
+ *        WebSocket (routed, still connected to the server) while the first
+ *        list page is held. The refresh it starts supersedes the first load,
+ *        which was the only one to build the table: the refresh builds it
+ *        (tabs, rows), or shows its error line when it fails;
+ *     N6 (F1) a role tab clicked while a favourite's fetch is held, then an
+ *        ADVERT's refresh supersedes the tab's load: the new tab is marked.
  * Each case also counts the requests: one per choice, none extra.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-2109-late-answers-e2e.js
@@ -179,8 +191,13 @@ const LIST = '#nodesLeft';
   });
   console.log(`\n=== #2109 a late answer never replaces a later choice, against ${BASE} ===\n`);
 
-  async function newPage(vp) {
+  async function newPage(vp, opts) {
     const ctx = await browser.newContext(vp.opts);
+    // opts.ws: the page's WebSocket goes through a route that stays
+    // connected to the server; advert(msg) sends one more message to the page.
+    const sockets = [];
+    if (opts && opts.ws) await ctx.routeWebSocket(/.*/, (ws) => { ws.connectToServer(); sockets.push(ws); });
+    if (opts && opts.init) await ctx.addInitScript(opts.init.fn, opts.init.arg);
     // The boot theme-refresh (after the customizer's init) redraws the open
     // view and, on RF Health, loads it again; see bootRefreshed().
     await ctx.addInitScript(() => {
@@ -193,7 +210,18 @@ const LIST = '#nodesLeft';
     page.setDefaultTimeout(10000);
     const errors = [];
     page.on('pageerror', (e) => errors.push(String(e)));
-    return { ctx, page, errors };
+    const advert = async (pubKey, name) => {
+      const deadline = Date.now() + COLD_MS;
+      while (!sockets.length) {
+        if (Date.now() > deadline) throw new Error('the page opened no WebSocket');
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      sockets[sockets.length - 1].send(JSON.stringify({ type: 'packet', data: {
+        packet: { payload_type: 4, timestamp: new Date().toISOString() },
+        decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { pubKey, name } },
+      } }));
+    };
+    return { ctx, page, errors, advert };
   }
 
   try {
@@ -395,6 +423,61 @@ const LIST = '#nodesLeft';
         await ctx.close();
       });
 
+      // PR#2116 review F2. Each variant: how 7d's grid answers.
+      const R9 = [
+        { name: '7d lists only B', answer: (r) => r.answer({ duty_cycle_warn_pct: 10, observers: summary('Seven').observers.filter((o) => o.observer_id === OBS2) }), gridText: 'Seven-two' },
+        { name: '7d lists nobody', answer: (r) => r.answer({ duty_cycle_warn_pct: 10, observers: [] }), gridText: 'No RF metrics' },
+        { name: '7d fails', answer: (r) => r.fail(500), gridText: 'Failed to load RF health data' },
+        { name: '7d lists A again', answer: (r) => r.answer(summary('Seven')), gridText: 'Seven-obs', reopens: true },
+      ];
+      for (const v of R9) {
+        await step(`${vp.name} R9: RF Health detail panel — cell A, then 7d while A's panel loads; ${v.name}: ${v.reopens ? 'the panel opens again for 7d' : 'the panel goes back to its empty state'}`, async () => {
+          const { ctx, page, errors } = await newPage(vp);
+          const sum = await hold(page, isSummary);
+          const det = await hold(page, isDetail);
+          await page.goto(`${BASE}/#/analytics?tab=rf-health`, { timeout: COLD_MS });
+          const s0 = await sum.nth(0);
+          await bootRefreshed(page);
+          await s0.answer(summary('Grid'));
+          await waitText(page, GRID, 'Grid-two');
+          await press(page, `.rf-cell[data-observer="${OBS}"]`, T);
+          const dA = await det.find(detailOf(OBS), 'A\'s detail');
+          await waitText(page, DETAIL, 'Loading detail');
+          await press(page, rangeBtn('7d'), T);
+          const s7 = await sum.nth(1);
+          assert(s7.url.searchParams.get('window') === '7d', 'the button asks for 7d: ' + s7.url.search);
+          const w = await watch(page, DETAIL, ['CellA24h']);
+          await dA.answer(detail('CellA24h')); // 24h's panel: dropped
+          await dA.done; await settle(page);
+          await v.answer(s7);
+          await s7.done;
+          await waitText(page, GRID, v.gridText);
+          if (v.reopens) {
+            const d7 = await det.nth(1);
+            assert(detailOf(OBS)(d7.url), 'the panel asks for A again: ' + d7.url.pathname);
+            await d7.answer(detail('CellA7d'));
+            await waitText(page, DETAIL, 'CellA7d-detail');
+          }
+          await settle(page);
+          const seen = await w.stop();
+          assert(seen.length === 0, '24h\'s panel was drawn under 7d');
+          const text = await textOf(page, DETAIL);
+          assert(text.indexOf('Loading detail') < 0, 'the panel still says "Loading detail…"');
+          if (!v.reopens) {
+            assert(text.indexOf('Select an observer to view details') >= 0, 'the panel is back to its empty state: ' + text.slice(0, 80));
+            assert(det.reqs.length === 1, 'no new detail request: ' + det.reqs.length);
+          } else {
+            assert(det.reqs.length === 2, 'one new detail request, for 7d: ' + det.reqs.length);
+          }
+          // The choice stays: 7d, and A named in the URL.
+          const hash = await page.evaluate(() => location.hash);
+          assert(/range=7d/.test(hash) && hash.indexOf('observer=' + OBS) >= 0, 'the URL keeps 7d and A: ' + hash);
+          assert(await page.locator(rangeBtn('7d') + '.active').count() === 1, 'the 7d button stays active');
+          assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+          await ctx.close();
+        });
+      }
+
       await step(`${vp.name} N1: Nodes region SFO while "all regions" is in flight`, async () => {
         const { ctx, page, errors } = await newPage(vp);
         const list = await hold(page, isNodeList);
@@ -481,6 +564,85 @@ const LIST = '#nodesLeft';
         await all.done; await settle(page);
         const seen = await w.stop();
         assert(seen.length === 0, 'the left page\'s list was drawn into the new one');
+        assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+        await ctx.close();
+      });
+
+      // PR#2116 review F1. The advert's refresh comes after the page's
+      // 5 s debounce (debouncedOnWS), so each case waits for its request.
+      for (const refreshFails of [false, true]) {
+        await step(`${vp.name} N5: Nodes cold page — an ADVERT while the first list page is held; the refresh ${refreshFails ? 'fails: its error line is shown' : 'builds the table'}`, async () => {
+          const { ctx, page, errors, advert } = await newPage(vp, { ws: true });
+          const list = await hold(page, isNodeList);
+          await page.goto(`${BASE}/#/nodes`, { timeout: COLD_MS });
+          const first = await list.nth(0);
+          await bootRefreshed(page);
+          await advert('ab'.repeat(32), 'Advert2116');
+          const refresh = await list.nth(1); // the advert's refresh, after the debounce
+          assert(list.reqs.length === 2, 'the advert asks once: ' + list.reqs.length);
+          const w = await watch(page, LIST, ['OldTag']);
+          if (refreshFails) {
+            await refresh.fail(500);
+            await refresh.done;
+            await waitText(page, '#nodesBody', 'Failed to load nodes');
+            await first.pass(tagNames('OldTag')); // the superseded first load
+            await first.done;
+          } else {
+            await first.pass(tagNames('OldTag')); // the superseded first load answers first
+            await first.done; await settle(page);
+            await refresh.pass(tagNames('FreshTag'));
+            await waitText(page, LIST, 'FreshTag');
+          }
+          await settle(page);
+          const seen = await w.stop();
+          assert(seen.length === 0, 'the superseded first load drew its list');
+          assert(await page.locator('#nodeTabs .node-tab.active[data-tab="all"]').count() === 1, 'the role tabs are built, "All" marked');
+          const rows = await page.locator('#nodesBody tr').count();
+          if (refreshFails) {
+            assert((await textOf(page, '#nodesBody')).indexOf('Failed to load nodes') >= 0, 'the error line stays');
+            assert(rows === 1, 'only the error row: ' + rows);
+          } else {
+            assert(rows > 10, 'the rows are drawn: ' + rows);
+            assert(await page.locator('#nodesBody tr:visible').count() > 0, 'a row is visible');
+          }
+          assert(await page.getAttribute('#nodesLeft', 'data-loaded') === 'true', 'the loaded state is set');
+          assert(list.reqs.length === 2, 'no extra request: ' + list.reqs.length);
+          assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+          await ctx.close();
+        });
+      }
+
+      await step(`${vp.name} N6: Nodes — a role tab, then an ADVERT's refresh while the tab's favourite fetch is held: the new tab is marked`, async () => {
+        const FAV = 'fe'.repeat(32); // a claimed node the list does not have
+        const { ctx, page, errors, advert } = await newPage(vp, {
+          ws: true,
+          init: { fn: (pk) => { try { localStorage.setItem('meshcore-my-nodes', JSON.stringify([{ pubkey: pk, name: 'Fav2116' }])); } catch (e) { /* private mode */ } }, arg: FAV },
+        });
+        const favs = await hold(page, (u) => u.pathname === '/api/nodes/' + FAV);
+        await page.goto(`${BASE}/#/nodes`, { timeout: COLD_MS });
+        // The first load's favourite fetch fails (api() keeps no failure),
+        // so the tab's load asks again, and that request is held.
+        await (await favs.nth(0)).fail(404);
+        await page.waitForSelector('#nodesBody tr', { timeout: COLD_MS });
+        await bootRefreshed(page);
+        await settle(page);
+        await press(page, '.node-tab[data-tab="repeater"]', T);
+        const favTab = await favs.nth(1);
+        // An advert for a listed node: updated in place, the refresh asks
+        // for no list and joins the held favourite fetch.
+        const known = await page.evaluate(() => window._nodesGetAllNodes()[0].public_key);
+        await advert(known, 'Known2116');
+        // The refresh starts when the advert's 5 s debounce runs; it asks
+        // for nothing new, so there is no request to wait for.
+        await page.waitForTimeout(6500);
+        await favTab.fail(404);
+        await favTab.done; await settle(page);
+        assert(await page.locator('.node-tab.active').count() === 1, 'one tab is marked');
+        assert(await page.locator('.node-tab.active[data-tab="repeater"]').count() === 1,
+          'Repeaters is marked: ' + await page.evaluate(() => [...document.querySelectorAll('.node-tab.active')].map((b) => b.dataset.tab).join()));
+        const roles = await page.evaluate(() => [...new Set(window._nodesGetAllNodes().filter((n) => document.querySelector('#nodesBody tr[data-key="' + n.public_key + '"]')).map((n) => n.role))]);
+        assert(roles.length === 0 || (roles.length === 1 && roles[0] === 'repeater'), 'only repeaters listed: ' + roles.join());
+        assert(favs.reqs.length === 2, 'the refresh joined the held favourite fetch: ' + favs.reqs.length);
         assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
         await ctx.close();
       });
