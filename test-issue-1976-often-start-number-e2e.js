@@ -55,6 +55,10 @@ for (let i = 0; i < N_LINKS; i++) {
   EDGES.push({ source: pk(i), target: pk(i + 1), weight: 30 - (rank % 25), score, bidirectional: true, avg_snr: 5.5, ambiguous: false });
 }
 
+// #2081: the same chain with every link often heard, as with a whole
+// country in view on real data.
+const ONE_BAND_EDGES = EDGES.map((e) => Object.assign({}, e, { score: 0.6 + (e.score % 0.35) }));
+
 const VIEWPORTS = [
   { tag: '1280x800', viewport: { width: 1280, height: 800 }, touch: false },
   { tag: '375x560', viewport: { width: 375, height: 560 }, touch: true },
@@ -67,7 +71,7 @@ async function step(name, fn) {
   catch (e) { failed++; console.error('  ❌ ' + name + ': ' + (e && e.stack || e)); }
 }
 
-async function newPage(browser, vp, theme, seed) {
+async function newPage(browser, vp, theme, seed, edges = EDGES) {
   const context = await browser.newContext({ viewport: vp.viewport, hasTouch: vp.touch, isMobile: vp.touch, serviceWorkers: 'block' });
   await context.addInitScript(([t, extra]) => {
     if (!sessionStorage.getItem('e2e-1976-seeded')) {
@@ -87,7 +91,7 @@ async function newPage(browser, vp, theme, seed) {
   });
   await context.route((u) => new URL(String(u)).pathname === '/api/observers', (r) => r.fulfill({ json: { observers: [] } }));
   await context.route((u) => new URL(String(u)).pathname === '/api/analytics/neighbor-graph',
-    (r) => r.fulfill({ json: { nodes: [], edges: EDGES, stats: {} } }));
+    (r) => r.fulfill({ json: { nodes: [], edges, stats: {} } }));
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
   page._errors = [];
@@ -215,6 +219,55 @@ async function shot(page, file) {
         await page.context().close();
       });
     }
+
+    for (const theme of ['light', 'dark']) {
+      await step(`${vp.tag} ${theme} #2081: every link drawn often heard says so under the legend; three bands and Importance do not`, async () => {
+        const page = await newPage(browser, vp, theme, {}, ONE_BAND_EDGES);
+        await page.goto(BASE + '/' + HASH + '&links=often');
+        await loaded(page);
+        await waitForLinks(page, 200, 'often');
+        const d = await drawn(page);
+        assert.deepEqual([d.often, d.sometimes, d.rarely], [200, 0, 0], 'the pick does not change: ' + JSON.stringify(d));
+        await openControls(page, vp);
+        const line = page.locator('#mcTopRoutesOneBand');
+        await line.scrollIntoViewIfNeeded();
+        assert.equal(await line.isVisible(), true, 'the line is shown');
+        assert.equal(await line.textContent(), 'All 200 links shown are often heard. Zoom in to see links heard less often.');
+        // Under the legend, inside the panel, nothing cut off or sideways.
+        const box = await page.evaluate(() => {
+          const l = document.getElementById('mcTopRoutesOneBand').getBoundingClientRect();
+          const g = document.getElementById('mcTopRoutesLegend').getBoundingClientRect();
+          const p = document.getElementById('mapControls').getBoundingClientRect();
+          const el = document.getElementById('mcTopRoutesOneBand');
+          return { below: l.top >= g.bottom - 0.5, inside: l.left >= p.left - 0.5 && l.right <= p.right + 0.5, clipped: el.scrollWidth > el.clientWidth + 1,
+            sideways: document.scrollingElement.scrollWidth - document.documentElement.clientWidth };
+        });
+        assert.deepEqual(box, { below: true, inside: true, clipped: false, sideways: 0 });
+        await shot(page, `2081-one-band-${vp.tag}-${theme}.png`);
+        // The slider moved by the keyboard: the count follows.
+        await page.focus('#mcTopRoutesN');
+        for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft'); // 200 -> 170
+        await waitForLinks(page, 170, 'often');
+        await page.waitForFunction(() => document.getElementById('mcTopRoutesOneBand').textContent.startsWith('All 170 links'));
+        // Importance: no line.
+        await pressColour(page, vp, 'importance');
+        await waitForLinks(page, 170, 'importance');
+        assert.equal(await line.isVisible(), false, 'no line under Importance');
+        assert.deepEqual(page._errors, []);
+        await page.context().close();
+      });
+    }
+
+    await step(`${vp.tag} #2081: links in all three bands: no one-band line`, async () => {
+      const page = await newPage(browser, vp, 'light');
+      await page.goto(BASE + '/' + HASH + '&links=often');
+      await loaded(page);
+      await waitForLinks(page, 200, 'often');
+      await openControls(page, vp);
+      assert.equal(await page.locator('#mcTopRoutesOneBand').isVisible(), false);
+      assert.equal(await page.locator('#mcTopRoutesOneBand').textContent(), '');
+      await page.context().close();
+    });
 
     await step(`${vp.tag}: a cold links=importance draws 50, slider 50`, async () => {
       const page = await newPage(browser, vp, 'light');

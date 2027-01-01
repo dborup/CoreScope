@@ -346,6 +346,7 @@
                 <button type="button" class="btn" data-colour="often" aria-pressed="false">How often</button>
               </div>
               <ul id="mcTopRoutesLegend" class="mc-imp-legend" aria-label="How often and how recently heard" title="How often and how recently heard" hidden>${topRoutesLegendHtml()}</ul>
+              <p id="mcTopRoutesOneBand" class="mc-imp-oneband" hidden></p>
               <div id="mcTopRoutesHint" style="display:none;font-size:11px;color:var(--text-muted);margin-top:4px">No links to show in this map view — endpoints may lack GPS, or the chosen axis has no scores yet.</div>
             </div>
           </fieldset>
@@ -4580,6 +4581,22 @@
     return LINK_OFTEN_BANDS[LINK_OFTEN_BANDS.length - 1];
   }
 
+  // #2081: the line under the legend when every link drawn is in one band.
+  // Picked by importance, the links with a whole country in view are all
+  // often heard; zooming in shows weaker ones only while the slider's number
+  // is reached (otherwise every link in view is drawn already). '' when the
+  // links drawn are in more than one band, or none is drawn.
+  const ONE_BAND_WORDS = { often: 'often heard', sometimes: 'sometimes heard', rarely: 'rarely heard' };
+  function topRoutesOneBandText(top, topN) {
+    if (!top || !top.length) return '';
+    const band = linkOftenBand(top[0].edge.score);
+    for (let i = 1; i < top.length; i++) if (linkOftenBand(top[i].edge.score) !== band) return '';
+    const words = ONE_BAND_WORDS[band.id];
+    let text = top.length === 1 ? 'The one link shown is ' + words + '.' : 'All ' + top.length + ' links shown are ' + words + '.';
+    if (band.id === 'often' && top.length >= topN) text += ' Zoom in to see links heard less often.';
+    return text;
+  }
+
   function topRoutesColourOf(v) {
     return TOP_ROUTES_COLOURS.indexOf(v) !== -1 ? v : 'importance';
   }
@@ -4694,6 +4711,10 @@
     if (topRoutesLayer) { map.removeLayer(topRoutesLayer); topRoutesLayer = null; }
     topRoutesPopupLine = null;
     topRoutesRedrawHeld = false;
+    // #2081: the one-band line goes with the links it describes; a redraw
+    // sets it again.
+    const oneBand = document.getElementById('mcTopRoutesOneBand');
+    if (oneBand) { oneBand.textContent = ''; oneBand.hidden = true; }
   }
 
   // Re-read --accent on a theme change and redraw Importance, which is
@@ -4807,6 +4828,12 @@
     // view, no geo-located endpoints, or the chosen axis has no scores yet).
     const hint = document.getElementById('mcTopRoutesHint');
     if (hint) hint.style.display = top.length ? 'none' : '';
+    const oneBand = document.getElementById('mcTopRoutesOneBand');
+    if (oneBand) {
+      const text = topRoutesColour === 'often' ? topRoutesOneBandText(top, topN) : '';
+      if (oneBand.textContent !== text) oneBand.textContent = text;
+      oneBand.hidden = !text;
+    }
     topRoutesLayer = L.layerGroup();
     if (top.length) {
       const nameByPk = {};
@@ -5042,6 +5069,8 @@
       // #1886 "Colour by: How often".
       LINK_OFTEN_BANDS: LINK_OFTEN_BANDS, linkOftenBand: linkOftenBand,
       topRoutesLegendHtml: topRoutesLegendHtml, setTopRoutesColour: setTopRoutesColour,
+      // #2081: the one-band line under the legend.
+      topRoutesOneBandText: topRoutesOneBandText,
       onTopRoutesThemeRefresh: onTopRoutesThemeRefresh,
       // #1976: the start number follows the colour until the reader picks one.
       syncTopRoutesStartN: syncTopRoutesStartN, TOP_ROUTES_START_N: TOP_ROUTES_START_N,
