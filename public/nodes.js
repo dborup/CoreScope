@@ -576,18 +576,6 @@
     return '<a href="#/packets/' + encodeURIComponent(hash) + '" class="ch-analyze-link">View example packet →</a>';
   }
 
-  // #1824: Areas publishes both counts from one 24-hour traffic walk.
-  // Every passed-on packet is included in the relayed total. #1852: the
-  // numbers are measurements and stay with the badges off; only the
-  // sentence about the "Key relay" badge goes then.
-  function renderAreaRelay(n) {
-    const a = n.area_relay_24h;
-    if (n.role !== 'repeater' || !a || !Number.isSafeInteger(a.relayed) || !Number.isSafeInteger(a.passedOn)) return '';
-    const packets = a.relayed === 1 ? 'packet' : 'packets';
-    const badge = window.MC_NODE_BADGES === false ? '' : ' The “Key relay” badge counts only these packets and excludes one-byte paths.';
-    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}.${badge} We only see routes that reach an observer, so the real number can be higher.</p>`;
-  }
-
   function renderRelayActivity(n) {
     let html = n.last_relayed ? renderNodeTimestampHtml(n.last_relayed) + ' ' : '';
     html += n.last_relayed && n.relay_active
@@ -1676,7 +1664,7 @@
         <table class="node-stats-table" id="node-stats">
           <tr><td>Status</td><td><span title="${si.statusTooltip}">${statusLabel}</span> <span style="font-size:11px;color:var(--text-muted);margin-left:4px">${statusExplanation}</span></td></tr>
           <tr><td>Last Heard (advert)</td><td>${renderNodeTimestampHtml(lastHeard)}</td></tr>
-          ${(n.role === 'repeater' || n.role === 'room') ? `<tr><td title="Confirmed observed flood-path relay hops; ambiguous hashes and intended direct routes are excluded.">Last Relayed</td><td>${renderRelayActivity(n)}${renderAreaRelay(n)}</td></tr>` : ''}
+          ${(n.role === 'repeater' || n.role === 'room') ? `<tr><td title="Confirmed observed flood-path relay hops; ambiguous hashes and intended direct routes are excluded.">Last Relayed</td><td>${renderRelayActivity(n)}</td></tr>` : ''}
           ${renderTrafficShare(n, true)}
           ${(n.role === 'repeater' || n.role === 'room') && n.bridge_score != null ? (() => {
             // Bridge axis (issue #672 axis 2 of 4): normalized betweenness
@@ -3086,7 +3074,7 @@
           <h4>Overview</h4>
           <dl class="detail-meta">
             <dt>Last Heard (advert)</dt><dd>${renderNodeTimestampHtml(lastHeard)}</dd>
-            ${(n.role === 'repeater' || n.role === 'room') ? `<dt>Last Relayed</dt><dd>${renderRelayActivity(n)}${renderAreaRelay(n)}</dd>` : ''}
+            ${(n.role === 'repeater' || n.role === 'room') ? `<dt>Last Relayed</dt><dd>${renderRelayActivity(n)}</dd>` : ''}
             ${renderTrafficShare(n, false)}
             <dt>First Seen</dt><dd>${renderNodeTimestampHtml(n.first_seen)}</dd>
             <dt>${renderPacketCountLabel('nodePacketCountHelp', { fallback: !(stats.totalTransmissions || stats.totalPackets), showSeen: false })}</dt><dd>${totalPackets}</dd>
@@ -3338,7 +3326,6 @@
   window._nodesReopenCandidateLists = reopenCandidateLists;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
   window._nodesRenderNodePlace = renderNodePlace;
-  window._nodesRenderAreaRelay = renderAreaRelay;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };

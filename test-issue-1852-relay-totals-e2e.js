@@ -1,16 +1,17 @@
 #!/usr/bin/env node
-/* #1852 point 1 — E2E: the node page's relay numbers stay when the node
- * badges are off.
+/* #2072 (was #1852 point 1) — E2E: the long paragraph under Last Relayed
+ * is gone; the short line stays.
  *
  * The client config is answered with nodeBadges false (or true), and the
  * node detail of a real fixture repeater with area_relay_24h added, as the
- * server sends it since #1852 whatever nodeBadges says. Everything else is
- * the real server. At 1280x800 (mouse) and 375x560 (touch), light and
- * dark, from a cold start on the node page:
- *   - badges off: "Relayed 4,882 packets … passing on 812." shows in the
- *     Last Relayed row, without the sentence about the "Key relay" badge,
- *     and no badge request is made;
- *   - badges on: the same numbers with the badge sentence;
+ * server still sends it. Everything else is the real server. At 1280x800
+ * (mouse) and 375x560 (touch), light and dark, with the badges on and off,
+ * on the full node page and (from 1024 px) in the side pane:
+ *   - the Last Relayed row shows the short line, ending "excluding adverts)",
+ *     and nothing of the old paragraph ("Relayed 4,882 packets … including
+ *     adverts", "Another repeater was seen passing on", "Key relay" badge
+ *     sentence, "We only see routes"); no .node-area-relay element;
+ *   - badges off: no badge request is made;
  *   - no sideways page scroll, no page error.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1852-relay-totals-e2e.js
@@ -69,35 +70,46 @@ async function step(name, fn) {
       json.node.area_relay_24h = { relayed: 4882, passedOn: 812 };
       await route.fulfill({ response, json });
     });
-    await page.goto(BASE + '/#/nodes/' + KEY, { waitUntil: 'domcontentloaded' });
-    const text = await page.locator('#node-stats .node-area-relay').textContent({ timeout: 15000 });
+    await page.goto(BASE + o.hash(KEY), { waitUntil: 'domcontentloaded' });
+    const cell = page.locator(o.cell);
+    await cell.waitFor({ timeout: 15000 });
+    const text = await cell.textContent();
+    const oldEls = await page.locator('.node-area-relay').count();
     const sideways = await page.evaluate(() => document.scrollingElement.scrollWidth - window.innerWidth);
     await ctx.close();
-    return { text, sideways, errors, badgeReqs };
+    return { text, oldEls, sideways, errors, badgeReqs };
   }
 
   const sizes = [
     { name: '1280x800', viewport: { width: 1280, height: 800 } },
     { name: '375x560', viewport: { width: 375, height: 560 }, touch: true },
   ];
+  // The full page has a table row, the side pane (from 1024 px) a dl.
+  const views = [
+    { name: 'full page', hash: (k) => '#/nodes/' + k, cell: 'td:has-text("Last Relayed") + td' },
+    { name: 'side pane', hash: (k) => '#/nodes?node=' + k, cell: 'dt:has-text("Last Relayed") + dd', minWidth: 1024 },
+  ];
+  const GONE = /Relayed [\d,]+ packets?|including adverts|Another repeater|passing on|Key relay|badge|We only see routes|real number can be higher/;
+  const check = (r, badges) => {
+    assert.ok(/, excluding adverts\)/.test(r.text), 'the short line lost ", excluding adverts)": ' + r.text);
+    assert.ok(/\d+ relays\/hr, \d+ relays\/24h/.test(r.text), 'the short line lost its counts: ' + r.text);
+    assert.ok(!GONE.test(r.text), 'the long paragraph is still there: ' + r.text);
+    assert.strictEqual(r.oldEls, 0, '.node-area-relay is still in the page');
+    if (!badges) assert.strictEqual(r.badgeReqs.length, 0, 'a badge request with the badges off');
+    assert.ok(r.sideways <= 1, 'sideways scroll ' + r.sideways + ' px');
+    assert.deepStrictEqual(r.errors, []);
+  };
   for (const size of sizes) {
-    for (const theme of ['light', 'dark']) {
-      const tag = size.name + ' ' + theme;
-      await step(tag + ': badges off, the relay numbers stay without the badge sentence', async () => {
-        const r = await open({ viewport: size.viewport, touch: size.touch, theme, badges: false });
-        assert.ok(r.text.includes('Relayed 4,882 packets in the last 24 hours'), r.text);
-        assert.ok(r.text.includes('Another repeater was seen passing on 812.'), r.text);
-        assert.ok(!/Key relay|badge/.test(r.text), 'badge sentence with the badges off: ' + r.text);
-        assert.strictEqual(r.badgeReqs.length, 0, 'a badge request with the badges off');
-        assert.ok(r.sideways <= 1, 'sideways scroll ' + r.sideways + ' px');
-        assert.deepStrictEqual(r.errors, []);
-      });
-      await step(tag + ': badges on, the same numbers with the badge sentence', async () => {
-        const r = await open({ viewport: size.viewport, touch: size.touch, theme, badges: true });
-        assert.ok(r.text.includes('passing on 812. The “Key relay” badge counts only these packets'), r.text);
-        assert.ok(r.sideways <= 1, 'sideways scroll ' + r.sideways + ' px');
-        assert.deepStrictEqual(r.errors, []);
-      });
+    for (const view of views) {
+      if (view.minWidth && size.viewport.width < view.minWidth) continue;
+      for (const theme of ['light', 'dark']) {
+        for (const badges of [false, true]) {
+          const tag = size.name + ' ' + theme + ' ' + view.name + ' badges ' + (badges ? 'on' : 'off');
+          await step(tag + ': Last Relayed keeps the short line, the paragraph is gone', async () => {
+            check(await open({ viewport: size.viewport, touch: size.touch, theme, badges, hash: view.hash, cell: view.cell }), badges);
+          });
+        }
+      }
     }
   }
 
