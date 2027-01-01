@@ -91,6 +91,21 @@ func TestScoutChoiceDecide(t *testing.T) {
 		{"no verified owner", func() ScoutChoice { c := another(""); c.ScoutOwned = false; return c }(), EntryRefused, ReasonObserverNotOwned},
 		{"the gateway closed", func() ScoutChoice { c := another(""); c.Closed = true; return c }(), EntryRefused, ReasonGatewayClosed},
 		{"hidden Scout", func() ScoutChoice { c := another(""); c.Hidden = true; return c }(), EntryRefused, ReasonObserverUnavailable},
+		// The same answer with or without an owner: a hidden Scout never
+		// tells whether an account linked it.
+		{"hidden Scout, no owner", func() ScoutChoice { c := another(""); c.Hidden = true; c.ScoutOwned = false; return c }(), EntryRefused, ReasonObserverUnavailable},
+		{"hidden Scout, no owner, approved before", func() ScoutChoice {
+			c := another(GrantApproved)
+			c.Hidden = true
+			c.ScoutOwned = false
+			return c
+		}(), EntryRefused, ReasonObserverUnavailable},
+		{"hidden Scout, declined a second short of 30 days", func() ScoutChoice {
+			c := another(GrantDeclined)
+			c.Hidden = true
+			c.DecidedAt = now - 30*day + 1
+			return c
+		}(), EntryRefused, ReasonObserverUnavailable},
 		{"hidden Scout, approved: the rule lets it run", func() ScoutChoice { c := another(GrantApproved); c.Hidden = true; return c }(), EntryRuns, ""},
 		{"one under the limit", func() ScoutChoice { c := another(""); c.OpenRequests = MaxOpenGrantRequests - 1; return c }(), EntryRequest, ""},
 		{"at the limit", func() ScoutChoice { c := another(""); c.OpenRequests = MaxOpenGrantRequests; return c }(), EntryRefused, ReasonRequestLimit},

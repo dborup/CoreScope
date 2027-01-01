@@ -123,16 +123,22 @@ func (t *telemetryRunner) applyGrant(ctx context.Context, req gateway.TelemetryR
 	return gateway.QueueResult{Status: telemetryStatusOK}
 }
 
+// sqlPruneScoutRequests deletes the requested pairs that no longer wait
+// (gateway.SQLGrantWaits).
+var sqlPruneScoutRequests = `DELETE FROM gateway_scout_grants WHERE state = 'requested' AND NOT ` +
+	gateway.SQLGrantWaits("gateway_scout_grants")
+
 // pruneScoutRequests is the one cleanup of the grants, run with the
 // telemetry retention whether telemetry is on or off: it deletes requested
-// pairs no telemetry row points at any more (the row opted out, moved, or
-// went with its owner's link, where the apply that moved it did not take
-// the request along). It never deletes a decided pair, a Scout's with no
-// verified owner included: those stand still by the rule until the Scout
-// has an owner again.
+// pairs that wait on nobody any more. Either no telemetry row points at
+// the pair (the row opted out, moved, or went with its owner's link, where
+// the apply that moved it did not take the request along), or the row's
+// own account owns the Scout now (it linked the Scout, or a Scout owner
+// took the repeater over), so the row runs as its own. It never deletes a
+// decided pair, a Scout's with no verified owner included: those stand
+// still by the rule until the Scout has an owner again.
 func pruneScoutRequests(ctx context.Context, db *sql.DB) {
-	res, err := db.ExecContext(ctx, `DELETE FROM gateway_scout_grants WHERE state = 'requested' AND NOT EXISTS (
-		SELECT 1 FROM gateway_telemetry_nodes t WHERE t.pubkey = gateway_scout_grants.target AND t.observer = gateway_scout_grants.observer)`)
+	res, err := db.ExecContext(ctx, sqlPruneScoutRequests)
 	if err != nil {
 		log.Printf("[telemetry] pruning Scout requests failed: %v", err)
 		return

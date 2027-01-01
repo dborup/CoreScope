@@ -244,6 +244,52 @@ func TestGatewayScoutGrantsList(t *testing.T) {
 	}
 }
 
+// A request stops waiting once the row's own account owns the Scout: the
+// asker linked it, or one of the Scout's owners took the repeater over and
+// picked it. The row runs as own, and the owners' list leaves the pair
+// out until the cleanup deletes it.
+func TestGatewayScoutGrantsOwnRowNoLongerWaits(t *testing.T) {
+	listed := func(e *grantEnv) bool {
+		t.Helper()
+		_, got, body := e.grantsOf(e.tok, "")
+		if len(got.Scouts) != 1 {
+			t.Fatalf("the Scouts: %s", body)
+		}
+		for _, g := range got.Scouts[0].Grants {
+			if g.Target == e.asked {
+				return true
+			}
+		}
+		return false
+	}
+	t.Run("the asker linked the Scout", func(t *testing.T) {
+		e := newGrantEnv(t)
+		if !listed(e) {
+			t.Fatal("the request is not listed before")
+		}
+		e.linkFixture(lnkID(31), accOtherAID, strings.ToLower(gwTestObserver), account.TierVerified, e.now)
+		if listed(e) {
+			t.Fatal("a request of the Scout's own owner is listed")
+		}
+	})
+	t.Run("a Scout owner took the repeater over", func(t *testing.T) {
+		e := newGrantEnv(t)
+		if _, err := e.srv.db.conn.Exec(`UPDATE gateway_telemetry_nodes SET account_id = ? WHERE pubkey = ?`, accAID, e.asked); err != nil {
+			t.Fatal(err)
+		}
+		if listed(e) {
+			t.Fatal("a request of the Scout's own owner is listed")
+		}
+	})
+	t.Run("a self-reported link is no owner", func(t *testing.T) {
+		e := newGrantEnv(t)
+		e.linkFixture(lnkID(31), accOtherAID, strings.ToLower(gwTestObserver), account.TierSelfReported, e.now)
+		if !listed(e) {
+			t.Fatal("a request still waiting is not listed")
+		}
+	})
+}
+
 // "Given before", with two owners: A approves, A goes, and B sees the
 // approval as given before; once B approves it, it is not. An approval
 // whose account was deleted (decided_by empty) is given before too. The
@@ -347,6 +393,15 @@ func TestGatewayScoutGrantsLinkNotice(t *testing.T) {
 	w := e.req("GET", "/api/account/links/requests/"+batch, "", withCookie(bTok))
 	if strings.Contains(w.Body.String(), "grantsBefore") {
 		t.Fatalf("a count of 0 is sent: %s", w.Body)
+	}
+	// The count cannot be read: the link still reads as linked, with no
+	// count, rather than a failure.
+	e.seedGrant(e.approved, gateway.GrantApproved, 500, 100, accAID)
+	if _, err := e.srv.db.conn.Exec(`ALTER TABLE gateway_scout_grants RENAME TO gateway_scout_grants_gone`); err != nil {
+		t.Fatal(err)
+	}
+	if nodes := read(); nodes[0].Status != "linked" || nodes[0].GrantsBefore != 0 {
+		t.Fatalf("with the count unreadable: %+v", nodes)
 	}
 }
 

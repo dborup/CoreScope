@@ -169,16 +169,20 @@ type ScoutChoice struct {
 // owner, sharing is on, the Scout is not hidden, and neither the 30 days
 // after a decline or a stop nor the account's open requests stand in the
 // way; a pair already requested is the same request, whatever the count.
-// Everything else is refused with the table's reason.
+// Everything else is refused with the table's reason. A hidden Scout is
+// judged before its owner, so it answers observer_unavailable whether or
+// not an account linked it.
 func (c ScoutChoice) Decide() (Entry, string) {
 	runs, reason := c.Runs()
 	switch {
 	case runs:
 		return EntryRuns, ""
-	case c.Auto, c.Closed, !c.Sharing, !c.ScoutOwned:
+	case c.Auto, c.Closed, !c.Sharing:
 		return EntryRefused, reason
 	case c.Hidden:
 		return EntryRefused, ReasonObserverUnavailable
+	case !c.ScoutOwned:
+		return EntryRefused, reason
 	}
 	switch c.Grant {
 	case GrantRequested:
@@ -194,20 +198,40 @@ func (c ScoutChoice) Decide() (Entry, string) {
 	return EntryRequest, ""
 }
 
+// SQLVerifiedOwner holds when the account (an SQL expression) has an
+// active verified link to the node of the Scout observer (an SQL
+// expression, either case): one lookup by idx_links_one_active.
+func SQLVerifiedOwner(account, observer string) string {
+	return `EXISTS (SELECT 1 FROM account_node_links l WHERE l.account_id = ` + account + ` AND l.pubkey = lower(` + observer + `)
+		AND l.status = 'active' AND l.tier = 'verified')`
+}
+
+// SQLGrantWaits holds for a pair g (requested) that still waits on the
+// Scout's owners: a telemetry row points at it (its primary key), and
+// that row's account does not own the Scout (a row of an owner runs as
+// its own, by the rule's second line). The cleanup deletes the requested
+// pairs it does not hold for; the owners' list leaves them out.
+func SQLGrantWaits(g string) string {
+	return `EXISTS (SELECT 1 FROM gateway_telemetry_nodes t WHERE t.pubkey = ` + g + `.target AND t.observer = ` + g + `.observer
+		AND NOT ` + SQLVerifiedOwner("t.account_id", "t.observer") + `)`
+}
+
 // SQLScoutChoice reads the rule's stored inputs for account ?1 picking the
 // Scout ?2 (64 hex, upper case, as rows keep it) for the repeater ?3 (lower
 // case): whether the account owns the Scout's node, whether anyone does
 // (both active verified links, by idx_links_one_active and
 // idx_links_node_active), the pair's state and last decision (its primary
-// key), and the account's other rows whose pair is requested (a scan of
-// the telemetry rows, one per opted-in repeater).
-const SQLScoutChoice = `SELECT
-	EXISTS (SELECT 1 FROM account_node_links WHERE account_id = ?1 AND pubkey = lower(?2) AND status = 'active' AND tier = 'verified'),
+// key), and the account's other rows whose pair is requested and still
+// waits (through a Scout the account does not own). The count scans the
+// grants or the telemetry rows, as the planner picks (one row per pair
+// asked, or per opted-in repeater: hundreds at most).
+var SQLScoutChoice = `SELECT
+	` + SQLVerifiedOwner("?1", "?2") + `,
 	EXISTS (SELECT 1 FROM account_node_links WHERE pubkey = lower(?2) AND status = 'active' AND tier = 'verified'),
 	COALESCE((SELECT state FROM gateway_scout_grants WHERE observer = ?2 AND target = ?3), ''),
 	COALESCE((SELECT decided_at FROM gateway_scout_grants WHERE observer = ?2 AND target = ?3), 0),
 	(SELECT COUNT(*) FROM gateway_telemetry_nodes t JOIN gateway_scout_grants g ON g.observer = t.observer AND g.target = t.pubkey
-		WHERE t.account_id = ?1 AND t.pubkey != ?3 AND g.state = 'requested')`
+		WHERE t.account_id = ?1 AND t.pubkey != ?3 AND g.state = 'requested' AND NOT ` + SQLVerifiedOwner("?1", "t.observer") + `)`
 
 // ReadScoutChoice reads the stored inputs of account's pick of observer
 // (upper case) for target (lower case) in one statement: Owns, ScoutOwned,
@@ -224,8 +248,7 @@ func ReadScoutChoice(ctx context.Context, q RowQuerier, account, observer, targe
 // verified owner of its Scout gave: decided_by is empty (its account was
 // deleted) or has no active verified link to the Scout's node now. One
 // lookup by idx_links_one_active. The account itself is never shown.
-const SQLGrantGivenBefore = `(g.state = 'approved' AND (g.decided_by IS NULL OR NOT EXISTS (SELECT 1 FROM account_node_links l
-	WHERE l.account_id = g.decided_by AND l.pubkey = lower(g.observer) AND l.status = 'active' AND l.tier = 'verified')))`
+var SQLGrantGivenBefore = `(g.state = 'approved' AND (g.decided_by IS NULL OR NOT ` + SQLVerifiedOwner("g.decided_by", "g.observer") + `))`
 
 // SQLGrantHidesRow is the public filter for the telemetry row named row
 // (its pubkey, observer and account_id): it holds for a row that never
@@ -237,8 +260,7 @@ const SQLGrantGivenBefore = `(g.state = 'approved' AND (g.decided_by IS NULL OR 
 func SQLGrantHidesRow(row string) string {
 	return `EXISTS (SELECT 1 FROM gateway_scout_grants g WHERE g.observer = ` + row + `.observer AND g.target = ` + row + `.pubkey
 		AND g.state IN ('requested', 'declined') AND g.approved_at IS NULL
-		AND NOT EXISTS (SELECT 1 FROM account_node_links l WHERE l.account_id = ` + row + `.account_id
-			AND l.pubkey = lower(` + row + `.observer) AND l.status = 'active' AND l.tier = 'verified'))`
+		AND NOT ` + SQLVerifiedOwner(row+".account_id", row+".observer") + `)`
 }
 
 // GrantDecision is the state a Scout owner's decision action gives a pair

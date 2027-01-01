@@ -512,16 +512,17 @@ func (s *Server) handleAccountLinkStatus(w http.ResponseWriter, r *http.Request)
 		rows.Close()
 	}
 	// A node linked now that is a Scout with approvals from before its
-	// owners of today: how many, for the page's notice.
+	// owners of today: how many, for the page's notice. The notice is
+	// optional: a count that cannot be read is left out, and the link
+	// still reads as done.
 	for i := range resp.Nodes {
 		if resp.Nodes[i].Status != "linked" {
 			continue
 		}
 		n, err := s.scoutGrantsBefore(r.Context(), resp.Nodes[i].PubKey)
 		if err != nil {
-			log.Printf("[accounts] link status %s: reading the Scout's grants failed: %v", capTag(id), err)
-			writeError(w, http.StatusInternalServerError, "could not read the request status")
-			return
+			log.Printf("[accounts] link status %s: reading the Scout's grants failed, no notice: %v", capTag(id), err)
+			continue
 		}
 		resp.Nodes[i].GrantsBefore = n
 	}

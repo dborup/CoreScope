@@ -278,10 +278,11 @@ func (s *Server) scoutGrantsBefore(ctx context.Context, pk string) (int, error) 
 
 // sqlScoutGrants reads grants with their Scout's name (its observers row,
 // by the key in either case as sqlGatewayTelemetryVia does), the
-// repeater's name and whether an approval was given before; a request no
-// telemetry row waits on any more (the ingestor's cleanup drops it within
-// the hour) is left out. The condition goes between the two halves.
-const (
+// repeater's name and whether an approval was given before; a request
+// that waits on nobody any more (gateway.SQLGrantWaits: no row points at
+// it, or the row's account owns the Scout; the ingestor's cleanup drops it
+// within the hour) is left out. The condition goes between the two halves.
+var (
 	sqlScoutGrantsHead = `SELECT g.observer,
 		COALESCE((SELECT o.name FROM observers o WHERE o.id IN (g.observer, lower(g.observer)) ORDER BY o.last_seen DESC LIMIT 1), ''),
 		g.target, COALESCE(n.name, ''), g.state, g.requested_at, g.decided_at, ` + gateway.SQLGrantGivenBefore + `
@@ -289,7 +290,7 @@ const (
 	LEFT JOIN nodes n ON n.public_key = g.target
 	WHERE `
 	sqlScoutGrantsTail = `
-		AND (g.state != 'requested' OR EXISTS (SELECT 1 FROM gateway_telemetry_nodes t WHERE t.pubkey = g.target AND t.observer = g.observer))
+		AND (g.state != 'requested' OR ` + gateway.SQLGrantWaits("g") + `)
 	ORDER BY g.observer, CASE g.state WHEN 'requested' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, COALESCE(n.name, '') COLLATE NOCASE, g.target
 	LIMIT ?`
 )

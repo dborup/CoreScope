@@ -202,6 +202,12 @@ func TestScoutGrantPickRefused(t *testing.T) {
 		{"a Scout in observerBlacklist", func(r *telRig) {
 			r.runner.blacklisted = func(id string) bool { return strings.EqualFold(id, gwObserver) }
 		}, gateway.ReasonObserverUnavailable},
+		// The same answer as with an owner: a hidden Scout never tells
+		// whether an account linked it.
+		{"a hidden Scout with no verified owner", func(r *telRig) {
+			r.unlinkNode(gwScoutOwner, strings.ToLower(gwObserver))
+			r.runner.hidden = func(pk string, _ ...string) bool { return strings.EqualFold(pk, gwObserver) }
+		}, gateway.ReasonObserverUnavailable},
 		{"declined a second short of 30 days", func(r *telRig) {
 			r.setGrant(gwObserver, r.repHex, gateway.GrantDeclined, now-30*day+1, nil, gwScoutOwner)
 		}, gateway.ReasonNotApproved},
@@ -555,6 +561,69 @@ func TestScoutGrantCleanup(t *testing.T) {
 	if n := r.count(`SELECT COUNT(*) FROM gateway_scout_grants`); n != 6 {
 		t.Fatalf("%d pairs left, want the 6 decided", n)
 	}
+}
+
+// A request stops waiting once the row's own account owns the Scout: it
+// no longer counts in the account's open requests, and the cleanup
+// deletes it. Both ways: the asker links the Scout, or a Scout owner
+// takes the repeater over and picks the same Scout (the row runs as own).
+func TestScoutGrantOwnRowNoLongerWaits(t *testing.T) {
+	t.Run("the asker links the Scout", func(t *testing.T) {
+		r := newShareRig(t)
+		r.linkNode(gwScoutOwner, strings.ToLower(gwScout2))
+		r.scoutOn(gwScout2)
+		r.openRequests(gateway.MaxOpenGrantRequests - 1) // through gwScout2
+		if res := r.optIn(true, gwObserver); res.Reason != gateway.ReasonAwaitingApproval {
+			t.Fatalf("the 20th request: %+v", res)
+		}
+		pk := r.addRepeaterOf(gwAccount, 0x56)
+		if res := r.optIn(true, gwObserver, func(q *gateway.TelemetryRequest) { q.Target = pk }); res.Reason != gateway.ReasonRequestLimit {
+			t.Fatalf("the 21st before: %+v", res)
+		}
+		// The account links gwScout2: its 19 rows there run as own, and
+		// their requests wait on nobody.
+		r.linkNode(gwAccount, strings.ToLower(gwScout2))
+		if runs, _ := rule(t, r.store.db, gwAccount, gwScout2, fmt.Sprintf("%064x", 0xe000)); !runs {
+			t.Fatal("a row through the account's own Scout does not run")
+		}
+		if res := r.optIn(true, gwObserver, func(q *gateway.TelemetryRequest) { q.Target = pk }); res.Reason != gateway.ReasonAwaitingApproval {
+			t.Fatalf("the 21st once the 19 are own: %+v", res)
+		}
+		pruneTelemetry(context.Background(), r.store, r.tr.queue, nil, r.clock, 30*24*time.Hour)
+		if n := r.count(`SELECT COUNT(*) FROM gateway_scout_grants WHERE observer = ?`, gwScout2); n != 0 {
+			t.Fatalf("%d requests to the account's own Scout kept", n)
+		}
+		if n := r.count(`SELECT COUNT(*) FROM gateway_scout_grants WHERE observer = ? AND state = 'requested'`, gwObserver); n != 2 {
+			t.Fatalf("%d requests to another's Scout kept, want 2", n)
+		}
+	})
+	t.Run("a Scout owner takes the repeater over", func(t *testing.T) {
+		r := newShareRig(t)
+		r.optIn(true, gwObserver)
+		r.unlinkNode(gwAccount, r.repHex)
+		r.linkNode(gwScoutOwner, r.repHex)
+		res := r.optIn(true, gwObserver, func(q *gateway.TelemetryRequest) { q.AccountID = gwScoutOwner })
+		if res.Status != telemetryStatusOK || res.Reason != "" {
+			t.Fatalf("the Scout owner's pick of its own Scout: %+v", res)
+		}
+		pruneTelemetry(context.Background(), r.store, r.tr.queue, nil, r.clock, 30*24*time.Hour)
+		if r.rowObserver() != gwObserver {
+			t.Fatalf("the row is through %q", r.rowObserver())
+		}
+		if _, ok := r.grant(gwObserver, r.repHex); ok {
+			t.Fatal("the request outlived its asker becoming the Scout's owner")
+		}
+	})
+	t.Run("a self-reported link is no owner", func(t *testing.T) {
+		r := newShareRig(t)
+		r.optIn(true, gwObserver)
+		r.exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at)
+			VALUES ('link-self', ?, ?, 'self_reported', 'admin_login', 'active', NULL, 1)`, gwAccount, strings.ToLower(gwObserver))
+		pruneTelemetry(context.Background(), r.store, r.tr.queue, nil, r.clock, 30*24*time.Hour)
+		if g, ok := r.grant(gwObserver, r.repHex); !ok || g.state != gateway.GrantRequested {
+			t.Fatal("a request still waiting went")
+		}
+	})
 }
 
 // The cleanup runs while telemetry is off too: the retention loop calls it.
