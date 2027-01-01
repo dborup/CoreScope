@@ -242,7 +242,8 @@ func iptr2110(v int) *int         { return &v }
 // stored in time order as the ingestor writes them, with everything the
 // old queries had to get right: fractional readings whose running sum
 // depends on rounding, readings that tie on the maximum, NULL readings and
-// NULL batteries (also on the newest row), observers that appear late,
+// NULL batteries (also on the newest row), an observer with no reading at
+// all (no maximum: it sorts last), observers that appear late,
 // drop out for hours or are missing from the observers table, and samples
 // older than every window.
 func mixedMetrics2110(now time.Time) ([][3]string, []metricsSample2110) {
@@ -274,8 +275,8 @@ func mixedMetrics2110(now time.Time) ([][3]string, []metricsSample2110) {
 			}
 			s := metricsSample2110{obs: id, at: at, tx: iptr2110(k * 3), rx: iptr2110(k * (i + 1))}
 			switch {
-			case rng.Intn(40) == 0:
-				// NULL reading
+			case i == 22, rng.Intn(40) == 0:
+				// NULL reading; observer 22 never has one, so no maximum
 			case i%2 == 0: // whole dBm: many ties on the maximum
 				s.nf = fptr2110(float64(-118 + rng.Intn(12)))
 			default: // fractional, as some firmware reports
@@ -372,15 +373,15 @@ func TestMetricsSummarySeriesBounded2110(t *testing.T) {
 func TestMetricsSummarySeriesKeepsPeaks2110(t *testing.T) {
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	var rows []metricsSample2110
-	// 30 days, one bucket is 30d/70 ≈ 10.3 h. A spike and a dip inside the
-	// first bucket of "peaky", the dip after the spike.
+	// 30 days, one bucket is 30d/140 ≈ 5.1 h (61 samples). A spike and a
+	// dip inside the first bucket of "peaky", the dip after the spike.
 	base := now.Add(-30 * 24 * time.Hour)
-	for k := 0; k < 100; k++ {
+	for k := 0; k < 50; k++ {
 		nf := -110.0
 		switch k {
-		case 20:
+		case 10:
 			nf = -71.5 // spike
-		case 60:
+		case 40:
 			nf = -126.25 // dip
 		}
 		rows = append(rows, metricsSample2110{obs: "peaky", at: base.Add(time.Duration(k) * 5 * time.Minute), nf: fptr2110(nf)})
@@ -392,6 +393,11 @@ func TestMetricsSummarySeriesKeepsPeaks2110(t *testing.T) {
 		metricsSample2110{obs: "flat", at: now.Add(-90 * time.Minute)}) // NULL reading
 	// "single": one reading; still one point, so the page still hides it.
 	rows = append(rows, metricsSample2110{obs: "single", at: now.Add(-time.Hour), nf: fptr2110(-99)})
+	// "rise": a new low, then a new high, in the last bucket: low first.
+	rows = append(rows,
+		metricsSample2110{obs: "rise", at: now.Add(-50 * time.Minute), nf: fptr2110(-110)},
+		metricsSample2110{obs: "rise", at: now.Add(-40 * time.Minute), nf: fptr2110(-120)},
+		metricsSample2110{obs: "rise", at: now.Add(-30 * time.Minute), nf: fptr2110(-80)})
 	db := buildMetricsDB2110(t, filepath.Join(t.TempDir(), "m.db"), nil, rows)
 	got, err := db.GetMetricsSummary(now.Add(-30*24*time.Hour).Format(time.RFC3339), now)
 	if err != nil {
@@ -412,6 +418,33 @@ func TestMetricsSummarySeriesKeepsPeaks2110(t *testing.T) {
 	}
 	if g := fmt.Sprint(byID["single"]); g != "[-99]" {
 		t.Errorf("single series %s, want [-99]", g)
+	}
+	if g := fmt.Sprint(byID["rise"]); g != "[-120 -80]" {
+		t.Errorf("rise series %s, want [-120 -80]", g)
+	}
+}
+
+// TestMetricsSummarySeriesBucketEdge2110: a reading exactly on a bucket
+// boundary starts the next bucket, as WHERE timestamp >= ? starts the
+// window. Over 140 h a bucket is exactly one hour.
+func TestMetricsSummarySeriesBucketEdge2110(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	since := now.Add(-time.Duration(metricsSeriesBuckets) * time.Hour)
+	rows := []metricsSample2110{
+		{obs: "edge", at: since.Add(50 * time.Minute), nf: fptr2110(-90)},
+		{obs: "edge", at: since.Add(55 * time.Minute), nf: fptr2110(-110)},
+		{obs: "edge", at: since.Add(time.Hour), nf: fptr2110(-100)}, // bucket 1
+	}
+	db := buildMetricsDB2110(t, filepath.Join(t.TempDir(), "m.db"), nil, rows)
+	got, err := db.GetMetricsSummary(since.Format(time.RFC3339), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d rows, want 1", len(got))
+	}
+	if g := fmt.Sprint(nonNull2110(got[0].Sparkline)); g != "[-90 -110 -100]" {
+		t.Errorf("edge series %s, want [-90 -110 -100]", g)
 	}
 }
 

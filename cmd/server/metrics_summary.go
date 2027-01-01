@@ -30,9 +30,12 @@ import (
 
 // metricsSeriesBuckets is the number of time buckets in the series. The
 // only reader is the RF Health grid (public/analytics.js, rfNFSparkline),
-// which draws it as a 140 px line: two points per bucket fill it. The
-// observer detail panel reads /api/observers/{id}/metrics, not this.
-const metricsSeriesBuckets = 70
+// which draws it as a 140 px line: one bucket per pixel column, and a
+// column shows at most its low and its high. The old full series drew the
+// same per-column range (dozens of samples per pixel), so the scale and
+// the peaks stay where they were. The observer detail panel reads
+// /api/observers/{id}/metrics, not this.
+const metricsSeriesBuckets = 140
 
 // metricsSummaryScanSQL is the one read of the window. ORDER BY timestamp
 // keeps the planner on the timestamp index (a range, no sort, table rows in
