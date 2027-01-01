@@ -1,8 +1,8 @@
 package main
 
 // #1817 — the Firewall badge: a repeater seen keeping far-away unscoped
-// flood traffic out of its area. Label "Keeps far floods out"; the Badges
-// page's filter is "Firewall". It is observed behaviour, whatever the
+// flood traffic out of its area. Its name is "Firewall" everywhere (#2082): the
+// badge, the share card, the Badges page's filter and the guide. It is observed behaviour, whatever the
 // reason (a setting, the terrain, reception): never a prize and never a
 // fault, so the Badges page does not count it as an award (like "Depend on
 // it").

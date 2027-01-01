@@ -5,7 +5,9 @@ package main
 // holders, the switch, the rules, the cache key and the scheduled pass.
 
 import (
+	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -175,7 +177,7 @@ func TestFirewallScheduledPass1817(t *testing.T) {
 // The share card says the label of node-badges.js, for both texts.
 func TestFirewallShareCardLabel1817(t *testing.T) {
 	got := cardBadgeLabels([]NodeBadge{{Kind: nodeBadgeDepends, CutOff: 3}, {Kind: nodeBadgeFirewall, Variant: firewallUpToHop, Hop: 3}, {Kind: nodeBadgeFirewall, Variant: firewallNoUnscoped}})
-	want := []string{"3 repeaters depend on it", "Keeps far floods out", "Keeps far floods out"}
+	want := []string{"3 repeaters depend on it", "Firewall", "Firewall"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("labels %v, want %v", got, want)
 	}
@@ -187,5 +189,21 @@ func TestFirewallShareCardLabel1817(t *testing.T) {
 	srv.firewallKey(k)
 	if !k.fwOn || k.fw != snap {
 		t.Errorf("key %+v", k)
+	}
+}
+
+// #2082: the card's label is the one name in public/node-badges.js NAMES
+// (no second copy of the text may drift from it).
+func TestFirewallCardLabelIsNamesFirewall2082(t *testing.T) {
+	src, err := os.ReadFile("../../public/node-badges.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`NAMES = \{[^}]*firewall: '([^']+)'`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("NAMES.firewall not found in node-badges.js")
+	}
+	if got := cardBadgeLabels([]NodeBadge{{Kind: nodeBadgeFirewall}}); len(got) != 1 || got[0] != string(m[1]) {
+		t.Errorf("card label %v, NAMES.firewall %q", got, m[1])
 	}
 }

@@ -35,7 +35,7 @@ All the details, including the code steps: [Your owner account → Signing in](o
 
 ## 2. Link your repeater or room server
 
-A link tells the site that you run the node. Only repeaters and room servers can be linked.
+A link tells the site that you run the node. Repeaters, room servers and Scouts that run on a repeater, room server or companion can be linked. A Scout that runs on a companion is linked with the code only: set its name in the app and send a flood advert from there (see [Your owner account → Linking your nodes](owner-account.md#linking-your-nodes)).
 
 First add the node to **My nodes**: search for it on Home under **My Mesh**. Then open the account page at `#/account?tab=links`.
 
@@ -59,7 +59,7 @@ Nothing on the node changes. Your browser logs in through your companion, and lo
 
 ### Self-reported or verified
 
-A link made in one click is an owner by **admin login (self-reported)**. The site cannot check the login itself, so:
+The plain **Link over Bluetooth / USB** makes you an owner by **admin login (self-reported)**. (Where the operator has turned on one-click verification, **Link and verify over Bluetooth / USB** makes you a verified owner instead. See [Your owner account](owner-account.md#link-and-verify-over-bluetooth-or-usb).) The site cannot check the login itself, so:
 
 - the node's row on your account page has the badge **Admin login**, and other owners see you as **Admin login (self-reported)**;
 - the public "N verified owners" count leaves you out;
@@ -417,6 +417,20 @@ On sites whose operator has turned on the gateway (`gateway.enabled`, off by def
 - **Admin console** (only when the operator set it up): **Open the admin console** opens it in this tab, on its own address, signed in with your account. There you work out your admin key from your admin passkey, check who is admin on the repeater, send it commands (when the operator allows them) and remove keys. On the account page, a node's **Admin keys and access list** shows what your admin console reported: **Your admin keys** and the **Last access list**.
 - Remote access needs a secure (https) connection and a current browser.
 - A site admin may ping any repeater and read its guest status; the section then says so, and each send is logged as a site admin's.
+
+### Where to keep the admin passkey
+
+The admin console works out your admin keys from a secret that your admin passkey gives it, its PRF result. Not every passkey store gives one. When a store gives none, the console says "This passkey cannot make admin keys: it gives no PRF result" and keeps nothing. For a passkey it has just made, it also asks the browser to forget it, but not every store listens. If the refused passkey was saved anyway, it is offered again at the next unlock and refused again. You can delete it there: it is named "MeshView admin console · made" and the day. Delete it only when no other passkey has that name; if two were made the same day, leave both.
+
+Delete only a passkey that was refused when you made it. If an admin passkey that already works elsewhere is refused when you unlock, the browser or device you use now gives no PRF result: keep the passkey, and unlock from a browser or device where it works.
+
+**Bitwarden** does not support the admin passkey yet: its passkeys give no PRF result (see [the open request on Bitwarden's forum](https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)).
+
+Other stores may work. If one gives no PRF result, the console says so at once and keeps nothing.
+
+The console checks only the result it gets, so a store that adds PRF later works without a change on the site.
+
+Signing in to MeshView, linking your nodes and the rest of the site do not use the admin passkey and need no PRF result.
 
 ### Background telemetry
 

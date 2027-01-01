@@ -63,9 +63,9 @@ const SIZES = [
 // socket closes at once). reconnectMs sets the client config's
 // wsReconnectMs, so no new socket comes during a check.
 // lines: the events /api/wire answers with; fail: it answers 500.
-async function open(browser, viewport, scheme, { socket = 'open', reconnectMs, lines = events, fail = false } = {}) {
+async function open(browser, viewport, scheme, { socket = 'open', reconnectMs, lines = events, fail = false, locale = 'en-US' } = {}) {
   const phone = viewport.width < 700;
-  const context = await browser.newContext({ viewport, colorScheme: scheme, isMobile: phone, hasTouch: phone, reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' });
+  const context = await browser.newContext({ viewport, colorScheme: scheme, isMobile: phone, hasTouch: phone, reducedMotion: 'reduce', locale, timezoneId: 'UTC' });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -496,6 +496,9 @@ const WALL_PROPS = ['color', 'backgroundColor', 'colorScheme', 'fontFamily', 'fo
 // is the last line under the mouse.
 const WALL_PARTS = ['.wire-page', '.wire-head h2', '.wire-pulse', '.wire-pulse::before', '.wire-scroll', '.wire-list', '.wire-line', '.wire-line time', '.wire-row:not(.wire-big) .wire-kind', '.wire-big .wire-kind', '.wire-message', '.wire-credit', '.wire-exit',
   '.wire-actions .wire-button', '.wire-line:hover'];
+// #2081: one value differs from the page before #1908 on purpose: .wire-list
+// is a grid (display: grid) whose columns every line takes as a subgrid, so
+// the wall's kind and message are one straight column at any date.
 const WALL = require('./test-fixtures/wire-wall-1908.json');
 
 async function wallStyles(browser, scheme) {
@@ -539,6 +542,47 @@ async function wallStyles(browser, scheme) {
   } finally { await context.close(); }
 }
 
+// 8. #2081 point 4: the kind and the message are one straight column, in
+// the page and in wall display, whatever the date and the clock. The walk
+// of v0.2.15 saw them move 7 px where "Dec 31, 10:10:52 PM" was followed by
+// "Jan 1, 12:59:12 AM": each line was its own grid with a max-content time.
+// Days with one and two digits, hours before and after 10 and noon, in a
+// 12-hour (en-US) and two 24-hour locales (en-GB, da-DK).
+const DAY_LINES = [
+  [2026, 11, 31, 9, 1, 56], [2026, 11, 31, 11, 43, 23], [2026, 11, 31, 22, 10, 52],
+  [2027, 0, 1, 0, 59, 12], [2027, 0, 1, 2, 23, 6], [2027, 0, 1, 9, 39, 45], [2027, 0, 1, 12, 5, 1],
+].map(([y, mo, d, h, mi, s], i) => ({
+  id: 'd' + i, kind: i % 3 === 1 ? 'back' : 'new', big: i === 2, at: new Date(Date.UTC(y, mo, d, h, mi, s)).toISOString(),
+  publicKey: key(i), name: 'Node ' + i, awayDays: i % 3 === 1 ? 12 : undefined,
+}));
+
+async function straightColumn(browser, viewport, scheme, locale, wallDisplay) {
+  const label = `${viewport.width}x${viewport.height} ${scheme} ${locale}${wallDisplay ? ' wall display' : ''}`;
+  await check('one straight column at ' + label, async () => {
+    const { context, page, errors } = await open(browser, viewport, scheme, { lines: DAY_LINES, locale });
+    try {
+      await page.goto(BASE + '/#/wire' + (wallDisplay ? '?wall=1' : ''), { waitUntil: 'domcontentloaded' });
+      await until(page, 'the lines', n => document.querySelectorAll('.wire-line').length >= n, DAY_LINES.length);
+      if (wallDisplay) await page.waitForFunction(() => document.querySelector('.wire-page.wire-wall'));
+      await transitionsDone(page);
+      const rows = await page.evaluate(() => [...document.querySelectorAll('.wire-line')].map(l => ({
+        time: l.querySelector('time').textContent,
+        kind: Math.round(l.querySelector('.wire-kind').getBoundingClientRect().left * 10) / 10,
+        message: Math.round(l.querySelector('.wire-message').getBoundingClientRect().left * 10) / 10,
+      })));
+      // The times really differ in length: one- and two-digit days.
+      assert.ok(new Set(rows.map(r => r.time.length)).size > 1, 'times of one length only: ' + rows.map(r => r.time).join(' | '));
+      for (const part of ['kind', 'message']) {
+        const xs = new Set(rows.map(r => r[part]));
+        assert.equal(xs.size, 1, part + ' starts at ' + rows.map(r => r.time + ' → ' + r[part]).join(', '));
+      }
+      const wide = await page.evaluate(() => document.scrollingElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(wide <= 0, 'sideways scroll of ' + wide + ' px');
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
 async function wall(browser) {
   const light = await wallStyles(browser, 'light');
   const dark = await wallStyles(browser, 'dark');
@@ -573,6 +617,12 @@ async function wall(browser) {
       await focusWhenLinesGo(browser, { width: 1280, height: 800 }, scheme);
     }
     await customTheme(browser);
+    for (const viewport of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) {
+      for (const wallDisplay of [false, true]) {
+        for (const locale of ['en-US', 'en-GB', 'da-DK']) await straightColumn(browser, viewport, 'light', locale, wallDisplay);
+        await straightColumn(browser, viewport, 'dark', 'en-US', wallDisplay);
+      }
+    }
     if (failures.length) throw new Error(failures.length + ' checks failed:\n' + failures.join('\n'));
     console.log('MeshView Wire design tests passed (375x560, 390x844, 768x1024, 1280x800, wall 1920x1080; light and dark)');
   } finally { await browser.close(); }
