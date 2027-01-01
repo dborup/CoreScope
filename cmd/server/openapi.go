@@ -68,6 +68,9 @@ const (
 	ownerPhotoWrites = " Same-origin JSON only (403); charged to accounts.writesPerHour and accounts.writesPerHourPerAccount (429 with Retry-After). Returns 202 {requestId}: poll GET /api/antenna-claims/requests/{requestId}, which answers queued, then error with the reason, or 404 once applied; the ingestor checks the link, the session and the photo again. The public /station follows within its 30 s snapshot."
 )
 
+// prefixAPIRouteRules is what both /api/prefix/* routes share (#1808).
+const prefixAPIRouteRules = "Repeaters count by the Prefix Tool's place rule (#1789, #1807): a repeater is in reach when it is within reach km of the place (great-circle distance), within two hops of the picked node in the published neighbour graph (near= only; ambiguous edges never count) or the picked node itself; one with no known distance that is not heard is not judged, and its prefixes are never called free. Every repeater counts, whatever the region filter or geo_filter: archived repeaters last seen within prefixApi.inactiveDays (default 30) too. Hidden and blacklisted repeaters block their prefixes at every place alike (answered not_judged) and are never counted, listed, named or placed; a repeater the node list leaves out by geo_filter counts and blocks by distance but is never listed or placed either. First bytes 00 and FF are never suggested and never free (firmware keygen convention, #1473). There is no field for a private key: a near, key, prefix or keep value longer than 64 characters is refused (400 private_key_refused), and the access log writes /api/prefix/* without its query string. v is 1; fields are only ever added within v1, so ignore fields you do not know. Errors are {error, code}. Limits: prefixApi.perMinute per client address (default 60; not enforced behind an untrusted local proxy) and prefixApi.globalPerMinute for all callers together (default 1200); 429 with Retry-After. Served from memory: no packet scan and no database query per request; the classification of a place is cached (1024 places). Another site's browser can read it only through corsAllowedOrigins."
+
 func routeDescriptions() map[string]routeMeta {
 	return map[string]routeMeta{
 		// Config
@@ -361,6 +364,41 @@ func routeDescriptions() map[string]routeMeta {
 			}},
 		"GET /api/packets/{id}":       {Summary: "Get packet detail", Description: "Each observation carries snr, rssi and score: the firmware's packet score, 0-1000, null when the observer's software sent none or sends a constant one (client_version starting with meshcore-dev/meshcore-ha, which reports 1000 for every packet; its snr and rssi are kept) (#1397; POST /api/packets/observations carries it too).", Tag: "packets"},
 		"GET /api/packets/timestamps": {Summary: "Get packet timestamp ranges", Tag: "packets"},
+		"GET /api/prefix/suggest": {Summary: "Suggest a free repeater key prefix near a place (#1808)", Description: "Free prefixes for a new repeater at a place: summary counts and up to count suggestions, drawn at random among the free prefixes of bytes bytes (nothing is reserved; two callers get different picks). For 2 and 3 bytes the first byte is one the fewest repeaters in reach or not judged hold: free when there is one (first_byte_free true, #1959). keep is returned first while it may stay (free, and its first byte no more shared than the best). Cache-Control: no-store. " + prefixAPIRouteRules, Tag: "nodes", Response: schemaRef("PrefixSuggestResponse"),
+			QueryParams: []paramMeta{
+				{Name: "at", Description: "A point: <lat>,<lon> in decimal degrees, rounded to 3 decimals (about 100 m) before any use. Exactly one of at, postnr, kommune or near.", Type: "string"},
+				{Name: "postnr", Description: "A postnummer (4 digits): its DAGI label point; a street postcode uses its group's. 400 place_kind_unsupported with DAGI off.", Type: "string"},
+				{Name: "kommune", Description: "A kommunekode (4 digits, e.g. 0751): its DAGI label point.", Type: "string"},
+				{Name: "near", Description: "A repeater's 64-hex public key: distance from its position, plus its heard neighbours within two hops. A hidden, blacklisted or unknown key is 404 node_unknown alike.", Type: "string"},
+				{Name: "reach", Description: "Reach in whole km, 1 to the site limit (maxHopDist x 111.32 km, rule.reach_max_km); absent: prefixApi.defaultReachKm (50), never above the site limit.", Type: "string"},
+				{Name: "bytes", Description: "Prefix size: 1, 2 (default) or 3 bytes.", Type: "integer", Enum: []string{"1", "2", "3"}},
+				{Name: "count", Description: "How many suggestions, 0 to prefixApi.maxCount (10); default 5. 0 gives the summary only.", Type: "integer"},
+				{Name: "keep", Description: "A shown prefix (hex) to return first while it may still stay.", Type: "string"},
+			},
+			Errors: []routeError{
+				{Status: "400", Description: "code place_missing, place_ambiguous, bad_point (also 0,0), bad_place, bad_node, bad_reach, bad_bytes, bad_count, bad_prefix, private_key_refused (a value longer than a public key) or place_kind_unsupported (postnr or kommune with DAGI off).", Schema: openAPIRef("PrefixApiError")},
+				{Status: "404", Description: "code place_unknown (no such postnr or kommune), node_unknown (no such repeater; a hidden or blacklisted key answers exactly the same) or disabled (prefixApi.enabled false).", Schema: openAPIRef("PrefixApiError")},
+				{Status: "429", Description: "code rate_limited: prefixApi.perMinute for this address or prefixApi.globalPerMinute for all callers used up.", Schema: openAPIRef("PrefixApiError"),
+					Headers: map[string]openAPIHeader{"Retry-After": {Description: "Seconds to wait before retrying.", Schema: &openAPISchema{Type: "integer"}}}},
+				{Status: "503", Description: "code not_ready: the node list is not loaded yet.", Schema: openAPIRef("PrefixApiError")},
+			}},
+		"GET /api/prefix/check": {Summary: "Check a repeater key prefix or public key near a place (#1808)", Description: "Is this prefix, or the prefixes of this public key, free at the place? One result per size: status free, taken (a repeater in reach holds it) or not_judged (held only by a repeater with no known distance or a hidden one, or a reserved first byte: choose another); the holders in reach, outside (at most 20, nearest first; outside_total counts all) and not judged; nearest_same_km, the nearest listed holder at any distance; first_byte_free for 2 and 3 bytes. key= answers 1, 2 and 3 bytes and leaves that key out of its own holders (a hidden key is not left out, so the answer does not tell whether a key is hidden). Cache-Control: public, max-age=60. " + prefixAPIRouteRules, Tag: "nodes", Response: schemaRef("PrefixCheckResponse"),
+			QueryParams: []paramMeta{
+				{Name: "at", Description: "A point: <lat>,<lon> in decimal degrees, rounded to 3 decimals (about 100 m) before any use. Exactly one of at, postnr, kommune or near.", Type: "string"},
+				{Name: "postnr", Description: "A postnummer (4 digits): its DAGI label point; a street postcode uses its group's. 400 place_kind_unsupported with DAGI off.", Type: "string"},
+				{Name: "kommune", Description: "A kommunekode (4 digits, e.g. 0751): its DAGI label point.", Type: "string"},
+				{Name: "near", Description: "A repeater's 64-hex public key: distance from its position, plus its heard neighbours within two hops. A hidden, blacklisted or unknown key is 404 node_unknown alike.", Type: "string"},
+				{Name: "reach", Description: "Reach in whole km, 1 to the site limit (maxHopDist x 111.32 km, rule.reach_max_km); absent: prefixApi.defaultReachKm (50), never above the site limit.", Type: "string"},
+				{Name: "prefix", Description: "2, 4 or 6 hex digits. Exactly one of prefix or key.", Type: "string"},
+				{Name: "key", Description: "A 64-hex public key (never a private key).", Type: "string"},
+			},
+			Errors: []routeError{
+				{Status: "400", Description: "code place_missing, place_ambiguous, bad_point (also 0,0), bad_place, bad_node, bad_reach, bad_bytes, bad_count, bad_prefix, private_key_refused (a value longer than a public key) or place_kind_unsupported (postnr or kommune with DAGI off).", Schema: openAPIRef("PrefixApiError")},
+				{Status: "404", Description: "code place_unknown (no such postnr or kommune), node_unknown (no such repeater; a hidden or blacklisted key answers exactly the same) or disabled (prefixApi.enabled false).", Schema: openAPIRef("PrefixApiError")},
+				{Status: "429", Description: "code rate_limited: prefixApi.perMinute for this address or prefixApi.globalPerMinute for all callers used up.", Schema: openAPIRef("PrefixApiError"),
+					Headers: map[string]openAPIHeader{"Retry-After": {Description: "Seconds to wait before retrying.", Schema: &openAPISchema{Type: "integer"}}}},
+				{Status: "503", Description: "code not_ready: the node list is not loaded yet.", Schema: openAPIRef("PrefixApiError")},
+			}},
 		"POST /api/packets/observations": {Summary: "Get observations for several packets", Description: "Returns the stored observations for up to 200 content hashes in one call: {\"hashes\": [...]} in, {\"results\": {\"<hash>\": [...]}} out. More than 200 hashes is 400. The request body is capped at 65536 bytes before it is parsed (#334) — a larger body is 413 regardless of its shape or of whether it declares a Content-Length, and the byte cap leaves roughly 17x headroom over a full 200-hash request, so the 200-hash limit is what a client actually meets first.", Tag: "packets",
 			Errors: []routeError{
 				{Status: "413", Description: "Request body over 65536 bytes (#334). Enforced before parsing, on bytes received, so it also applies to a chunked request with no Content-Length."},
@@ -858,6 +896,98 @@ func (e routeError) response() openAPIResponse {
 		Description: e.Description,
 		Headers:     e.Headers,
 		Content:     map[string]openAPIMediaType{"application/json": {Schema: schema}},
+	}
+}
+
+// prefixAPISchemas documents the v1 Prefix API structs (#1808,
+// prefix_routes.go); TestPrefixOpenAPISchemasMatchStructs1808 keeps the
+// properties and the JSON tags in step.
+func prefixAPISchemas() map[string]*openAPISchema {
+	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
+	num := func(desc string) *openAPISchema { return &openAPISchema{Type: "integer", Description: desc} }
+	km := func(desc string) *openAPISchema { return &openAPISchema{Type: "number", Nullable: true, Description: desc} }
+	flag := func(desc string) *openAPISchema { return &openAPISchema{Type: "boolean", Description: desc} }
+	list := func(ref, desc string) *openAPISchema {
+		return &openAPISchema{Type: "array", Description: desc, Items: openAPIRef(ref)}
+	}
+	obj := func(desc string, props map[string]*openAPISchema) *openAPISchema {
+		return &openAPISchema{Type: "object", Description: desc, Properties: props}
+	}
+	return map[string]*openAPISchema{
+		"PrefixApiError": obj("The Prefix API error body: ApiError plus a stable code.", map[string]*openAPISchema{
+			"error": str("Human-readable reason; never echoes what was sent."),
+			"code":  str("place_missing, place_ambiguous, bad_point, bad_place, bad_node, bad_reach, bad_bytes, bad_count, bad_prefix, private_key_refused, place_kind_unsupported, place_unknown, node_unknown, disabled, rate_limited or not_ready."),
+		}),
+		"PrefixPlace": obj("The place the answer is for.", map[string]*openAPISchema{
+			"kind": {Type: "string", Enum: []string{"point", "postnr", "kommune", "node"}},
+			"code": str("postnr (a street postcode: its group's) or kommune code; absent otherwise."),
+			"name": str("DAGI name, or the picked repeater's name; absent for a point."),
+			"lat":  km("Latitude measured from, 3 decimals; null for a picked repeater without a position."),
+			"lon":  km("Longitude measured from, 3 decimals; null as lat."),
+		}),
+		"PrefixRule": obj("The rule applied.", map[string]*openAPISchema{
+			"reach_km":      num("Reach in km."),
+			"reach_max_km":  num("The site limit: maxHopDist x 111.32 km, rounded."),
+			"neighbours":    flag("Heard neighbours within two hops counted (near= with a published neighbour graph)."),
+			"inactive_days": num("Archived repeaters last seen this recently count (prefixApi.inactiveDays)."),
+		}),
+		"PrefixCounts": obj("Repeaters at this place; hidden and blacklisted ones are never counted.", map[string]*openAPISchema{
+			"in_reach":   num("In reach."),
+			"outside":    num("Known distance, beyond reach."),
+			"not_judged": num("No known distance, not heard."),
+		}),
+		"PrefixFirstBytes": obj("First bytes (1-byte prefixes) at this place.", map[string]*openAPISchema{
+			"free_here":            num("Usable first bytes no repeater in reach or not judged (hidden ones included) holds."),
+			"held_only_not_judged": num("Usable first bytes no repeater in reach holds but one not judged does: free_here + this is the count by distance and neighbours alone."),
+			"free_network":         num("Usable first bytes no repeater anywhere holds."),
+			"usable":               num("254: 256 minus 00 and FF."),
+		}),
+		"PrefixFree": obj("Free prefixes of the asked size at this place.", map[string]*openAPISchema{
+			"bytes":  num("Prefix size."),
+			"free":   num("Usable prefixes neither taken nor not judged here."),
+			"usable": num("256^bytes minus those with first byte 00 or FF."),
+		}),
+		"PrefixHolder": obj("A listed repeater holding the prefix.", map[string]*openAPISchema{
+			"public_key": str("64-hex public key."),
+			"name":       str("Its name."),
+			"km":         km("Distance from the place, 1 decimal; null when not known."),
+			"hops":       num("1 or 2: heard within that many hops of the picked repeater; absent otherwise."),
+			"why":        {Type: "string", Enum: []string{"distance", "neighbours", "distance+neighbours", "picked", "outside", "no_position"}, Description: "Why it is in its group."},
+		}),
+		"PrefixSuggestion": obj("A free prefix.", map[string]*openAPISchema{
+			"prefix":          str("Upper-case hex."),
+			"first_byte_free": flag("No repeater in reach or not judged holds its first byte (always true for 1 byte)."),
+			"nearest_same_km": km("The nearest listed repeater with the same prefix, at any distance; null for none."),
+			"outside":         list("PrefixHolder", "Those holders, at most 5, nearest first; absent when none."),
+		}),
+		"PrefixSuggestResponse": obj("GET /api/prefix/suggest (v1).", map[string]*openAPISchema{
+			"v":           num("1."),
+			"place":       openAPIRef("PrefixPlace"),
+			"rule":        openAPIRef("PrefixRule"),
+			"counts":      openAPIRef("PrefixCounts"),
+			"first_bytes": openAPIRef("PrefixFirstBytes"),
+			"free":        openAPIRef("PrefixFree"),
+			"suggestions": list("PrefixSuggestion", "At most count, in random order; keep first when it may stay; [] when none."),
+		}),
+		"PrefixCheckResult": obj("The verdict for one prefix size.", map[string]*openAPISchema{
+			"bytes":           num("Prefix size."),
+			"prefix":          str("Upper-case hex."),
+			"status":          {Type: "string", Enum: []string{"free", "taken", "not_judged"}, Description: "taken: a repeater in reach holds it; not_judged: only a repeater with no known distance or a hidden one does, or the first byte is reserved; free otherwise."},
+			"reserved":        flag("First byte 00 or FF: never free."),
+			"first_byte_free": flag("No repeater in reach or not judged holds the first byte (for 1 byte: status is free)."),
+			"nearest_same_km": km("The nearest listed holder at any distance; null for none."),
+			"in_reach":        list("PrefixHolder", "Holders in reach, nearest first."),
+			"outside":         list("PrefixHolder", "Holders beyond reach, at most 20, nearest first."),
+			"outside_total":   num("All listed holders beyond reach."),
+			"not_judged":      list("PrefixHolder", "Listed holders with no known distance (hidden ones are never listed)."),
+		}),
+		"PrefixCheckResponse": obj("GET /api/prefix/check (v1).", map[string]*openAPISchema{
+			"v":       num("1."),
+			"place":   openAPIRef("PrefixPlace"),
+			"rule":    openAPIRef("PrefixRule"),
+			"counts":  openAPIRef("PrefixCounts"),
+			"results": list("PrefixCheckResult", "One for prefix=; three (1, 2 and 3 bytes) for key=."),
+		}),
 	}
 }
 
@@ -2477,6 +2607,9 @@ func componentSchemas() map[string]interface{} {
 		schemas[name] = schema
 	}
 	for name, schema := range myMeshSummarySchemas() {
+		schemas[name] = schema
+	}
+	for name, schema := range prefixAPISchemas() {
 		schemas[name] = schema
 	}
 	return schemas

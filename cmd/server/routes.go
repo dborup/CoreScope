@@ -181,6 +181,8 @@ type Server struct {
 	// heritage is the #723 M2 click-for-info query; nil unless
 	// map.heritage is enabled.
 	heritage *heritageQuery
+	// prefix is the #1808 Prefix API: its limits, index and answer cache.
+	prefix *prefixAPI
 	// skraafoto is the #737 oblique photo search and preview; nil unless
 	// map.skraafoto is enabled and map.dhm has a token.
 	skraafoto *skraafotoProxy
@@ -379,6 +381,7 @@ func NewServer(db *DB, cfg *Config, hub *Hub) *Server {
 	s.initDigestCards()
 	s.heritage = newHeritageQueryFromConfig(cfg)
 	s.skraafoto = newSkraafotoProxyFromConfig(cfg)
+	s.prefix = newPrefixAPI(cfg)
 	return s
 }
 
@@ -649,6 +652,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/rx-leaderboard", s.handleRxLeaderboard).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}", s.handleNodeDetail).Methods("GET")
 	r.HandleFunc("/api/nodes", s.handleNodes).Methods("GET")
+	// #1808: which repeater key prefix is free near a place (prefix_routes.go).
+	r.HandleFunc("/api/prefix/suggest", s.handlePrefixSuggest).Methods("GET")
+	r.HandleFunc("/api/prefix/check", s.handlePrefixCheck).Methods("GET")
 
 	// Analytics endpoints
 	r.HandleFunc("/api/analytics/roles", s.handleAnalyticsRoles).Methods("GET")
