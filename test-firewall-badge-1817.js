@@ -181,6 +181,8 @@ t('the user guide names the badge, its two texts and its filter', () => {
   // #2082: one name, no second one.
   assert.doesNotMatch(guide, /Keeps far floods out|far floods/);
   assert.doesNotMatch(fs.readFileSync(path.join(__dirname, 'config.example.json'), 'utf8'), /Keeps far floods out/);
+  // The Tools page's card for the Badges page used the old description.
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, 'public/app.js'), 'utf8'), /far floods/i);
 });
 
 t('a tip beside every pill says the first sentence, as text (#2082)', () => {
