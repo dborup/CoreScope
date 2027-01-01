@@ -349,14 +349,21 @@ test('a passkey made whose PRF needs one more tap: the screen says to unlock to 
 
 test('a refused or closed passkey prompt says why, keeps the screen locked, and the buttons work again', async () => {
   for (const [code, text] of [['cancelled', 'The passkey prompt was closed. Try again when you are ready.'],
-    ['no_prf', 'This passkey cannot make admin keys: it gives no PRF result. Use a password manager or security key that supports PRF.'],
+    ['no_prf', NO_PRF_TEXT],
     ['unsupported', 'This browser cannot make the admin passkey.'], ['failed', 'The passkey did not work. Try again.'],
     ['something new', 'Something went wrong. Try again.']]) {
     const t = await mountWith({ passkey: { registerError: code, unlockError: code } });
+    // The refusal sits under both cards: after a tap it is brought into
+    // view, once it shows and says why.
+    const scrolled = [];
+    const err = t.el('console-key-error');
+    err.scrollIntoView = (o) => scrolled.push([err.hidden, err.textContent, o]);
     for (const form of ['console-setup', 'console-unlock']) {
+      scrolled.length = 0;
       await submit(t, form);
       assert.strictEqual(t.el('console-key-error').textContent, text, code + ' from ' + form);
       assert.strictEqual(t.el('console-key-error').hidden, false);
+      assert.deepStrictEqual(scrolled, [[false, text, { block: 'nearest' }]], code + ' from ' + form + ': brought into view');
       assert.strictEqual(t.el('console-admin').getAttribute('data-keys'), 'locked');
       assert.strictEqual(t.el('console-unlock-go').disabled, false, 'enabled again after a failure');
       assert.strictEqual(t.el('console-setup-go').disabled, false);
@@ -462,6 +469,63 @@ test('locked, with keys the account reported for the node: said, and "Make" fold
   assert.strictEqual(f.el('console-setup-hint').hidden, true);
   assert.strictEqual(f.el('console-setup-more').open, true);
   assert.strictEqual(f.el('console-key-note').textContent, '', 'a failed read for a hint says nothing');
+});
+
+// The refusal of a passkey with no PRF result, as the console words it.
+// Its first sentence is what the guide quotes, so a user can find it there.
+const NO_PRF_TEXT = 'This passkey cannot make admin keys: it gives no PRF result. Bitwarden does not support this yet. ' +
+  'If this admin passkey works on another device, unlock there instead.';
+// The texts name the one store known to fail and recommend none.
+const OTHER_STORES = /Apple|iCloud|Google|Windows Hello|1Password/i;
+const NO_PRF_QUOTE = 'This passkey cannot make admin keys: it gives no PRF result';
+
+test('no_prf says that Bitwarden does not support it, and recommends no store by name', () => {
+  const t = EN.errorText({ code: 'no_prf' });
+  assert.strictEqual(t, NO_PRF_TEXT);
+  assert.ok(t.startsWith(NO_PRF_QUOTE + '. '), 'the words the guide quotes come first');
+  assert.ok(!/supports PRF|password manager or security key/.test(t), 'no "a store that supports PRF" left to guess');
+  assert.ok(!OTHER_STORES.test(t), 'recommends no store by name');
+  assert.ok(!/delete|remove/i.test(t), 'never says to delete: at unlock it may be the passkey that holds the keys');
+  assert.ok(t.endsWith('If this admin passkey works on another device, unlock there instead.'),
+    'at unlock: unlock where it works, not make a new passkey with another key');
+});
+
+test('before the tap, the setup card says that Bitwarden does not support the admin passkey yet', () => {
+  const html = require('fs').readFileSync(require('path').join(__dirname, 'admin-console/index.html'), 'utf8');
+  const setup = /<form id="console-setup"[\s\S]*?<\/form>/.exec(html)[0];
+  const line = /<p id="console-setup-store"([^>]*)>([^<]*)<\/p>/.exec(setup);
+  assert.ok(line, 'the line is in the card that makes the passkey');
+  assert.ok(setup.indexOf('id="console-setup-store"') < setup.indexOf('id="console-setup-go"'), 'above the button');
+  assert.ok(!/\shidden\b/.test(line[1]), 'shown whenever the card is');
+  assert.match(line[1], /data-testid="console-setup-store"/);
+  assert.strictEqual(line[2], 'Bitwarden does not support the admin passkey yet.');
+});
+
+test('the guide\'s section: its anchor, the refusal as the console says it, Bitwarden\'s request, no store recommended, and the rest of the site', () => {
+  const md = require('fs').readFileSync(require('path').join(__dirname, 'docs/user-guide/owner-guide.md'), 'utf8');
+  const m = /\n### Where to keep the admin passkey\n([\s\S]*?)\n#{2,3} /.exec(md);
+  assert.ok(m, 'the heading gives the anchor #where-to-keep-the-admin-passkey');
+  const sec = m[1];
+  assert.ok(sec.includes('"' + NO_PRF_QUOTE + '"'), 'quotes the refusal as the console words it');
+  assert.ok(sec.includes('(https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)'),
+    'links Bitwarden\'s feature request');
+  // Only what holds: the rest of the site needs no PRF result (not "works
+  // with Bitwarden", which was not tried).
+  assert.ok(sec.includes('\nSigning in to MeshView, linking your nodes and the rest of the site do not use the admin passkey ' +
+    'and need no PRF result.\n'), 'the rest of the site, as a whole sentence');
+  assert.ok(!/Bitwarden works/.test(sec), 'claims nothing about Bitwarden that was not tried');
+  assert.ok(sec.includes('**Bitwarden** does not support the admin passkey yet: '), 'as the card says it');
+  assert.ok(sec.includes('\nOther stores may work. If one gives no PRF result, the console says so at once and keeps nothing.\n'),
+    'any other store: try it, the console says at once');
+  assert.ok(!OTHER_STORES.test(sec), 'recommends no store by name');
+  assert.ok(sec.includes('You can delete it there: it is named "MeshView admin console · made" and the day. Delete it only ' +
+    'when no other passkey has that name; if two were made the same day, leave both.'),
+    'a refused new passkey, by the name the console gives it, and never one that shares its name');
+  // The sentence that keeps people's admin keys: pinned whole.
+  assert.ok(sec.includes('Delete only a passkey that was refused when you made it. If an admin passkey that already works ' +
+    'elsewhere is refused when you unlock, the browser or device you use now gives no PRF result: keep the passkey, and unlock ' +
+    'from a browser or device where it works.'), 'never delete one refused at unlock: keep it and unlock where it works');
+  assert.ok(sec.includes('[the open request on Bitwarden\'s forum]('), 'a user\'s request, not Bitwarden\'s own');
 });
 
 test('"How does this work?" promises only what holds: no private key and nothing about the passkey kept or sent; public keys reported', () => {
