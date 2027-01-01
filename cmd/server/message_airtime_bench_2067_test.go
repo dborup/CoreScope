@@ -12,10 +12,13 @@ import (
 func maBenchKey(n int) string { return fmt.Sprintf("%04x%060d", (n*397+11)%65536, n) }
 
 // maBenchPath is copy k of message i: 6 two-byte hops out of 150 repeaters.
-func maBenchPath(i, k int) []string {
+func maBenchPath(i, k int) []string { return maBenchPathW(i, k, 2) }
+
+// maBenchPathW is maBenchPath with hashes of width bytes.
+func maBenchPathW(i, k, width int) []string {
 	hops := make([]string, 6)
 	for h := range hops {
-		hops[h] = strings.ToUpper(maBenchKey((i*7 + k*3 + h*11) % 150)[:4])
+		hops[h] = strings.ToUpper(maBenchKey((i*7 + k*3 + h*11) % 150)[:2*width])
 	}
 	return hops
 }
@@ -28,7 +31,7 @@ func maBenchPath(i, k int) []string {
 //
 //	go test -run '^$' -bench BenchmarkChannelMessages2067 -benchmem -count 6 .
 func BenchmarkChannelMessages2067(b *testing.B) {
-	maBenchChannelList(b, false)
+	maBenchChannelList(b, maBenchList{messages: 200, copies: 40, observers: 8, width: 2})
 }
 
 // #2092: the same read on a current database, whose observations keep
@@ -37,12 +40,29 @@ func BenchmarkChannelMessages2067(b *testing.B) {
 //
 //	go test -run '^$' -bench BenchmarkChannelMessages2092 -benchmem -count 6 .
 func BenchmarkChannelMessages2092(b *testing.B) {
-	maBenchChannelList(b, true)
+	maBenchChannelList(b, maBenchList{route: true, messages: 200, copies: 40, observers: 8, width: 2})
 }
 
-// maBenchChannelList builds the busy channel, with the route columns when
-// route is set, and times the message list over it.
-func maBenchChannelList(b *testing.B, route bool) {
+// #2092 (PR 2094 review F4): the cost per row on one message with many
+// copies: a single message heard 600 times by 40 observers, 6 three-byte
+// hops each, on a current database.
+//
+//	go test -run '^$' -bench BenchmarkChannelMessages2092OneBusy -benchmem -count 8 .
+func BenchmarkChannelMessages2092OneBusy(b *testing.B) {
+	maBenchChannelList(b, maBenchList{route: true, messages: 1, copies: 600, observers: 40, width: 3})
+}
+
+// maBenchList is a benchmark channel: messages each heard copies times by
+// observers, every path 6 hops of width bytes out of 150 repeaters, with the
+// route columns of a current database when route is set.
+type maBenchList struct {
+	route                              bool
+	messages, copies, observers, width int
+}
+
+// maBenchChannelList builds the channel and times the message list over it.
+func maBenchChannelList(b *testing.B, c maBenchList) {
+	route := c.route
 	db := pinTestDB(b, true, false)
 	cols := []string{"snr REAL", "rssi REAL", "direction TEXT", "resolved_path TEXT"}
 	if route {
@@ -59,7 +79,7 @@ func maBenchChannelList(b *testing.B, route bool) {
 		}
 	}
 	db.hasResolvedPathFlag.forceTrue()
-	for i := 1; i <= 8; i++ {
+	for i := 1; i <= c.observers; i++ {
 		if _, err := db.conn.Exec(`INSERT INTO observers (id, name, iata) VALUES (?, ?, 'CPH')`, fmt.Sprintf("obs%d", i), fmt.Sprintf("O%d", i)); err != nil {
 			b.Fatal(err)
 		}
@@ -69,12 +89,14 @@ func maBenchChannelList(b *testing.B, route bool) {
 		nodes[n] = nodeInfo{PublicKey: maBenchKey(n), Name: fmt.Sprint("R", n), Role: "repeater"}
 	}
 	known := visibleRelayHashes(buildPrefixMap(nodes), nil)
-	frame := "1546" + strings.Repeat("ab", 120) // flood, 6 two-byte hops, 122 bytes
+	// Flood, 6 hops of width bytes, 108 bytes of payload: 122 bytes with
+	// two-byte hops.
+	frame := fmt.Sprintf("15%02x", (c.width-1)<<6|6) + strings.Repeat("ab", 6*c.width+108)
 	var obsFrame interface{}
 	if route {
 		obsFrame = frame
 	}
-	for i := 0; i < 200; i++ {
+	for i := 0; i < c.messages; i++ {
 		at := picChBase.Add(time.Duration(i) * time.Minute)
 		res, err := db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, channel_hash)
 			VALUES (?, ?, ?, 1, 5, ?, 'Public')`, frame, fmt.Sprintf("bench%04d", i), at.Format(time.RFC3339),
@@ -88,8 +110,8 @@ func maBenchChannelList(b *testing.B, route bool) {
 				b.Fatal(err)
 			}
 		}
-		for k := 0; k < 40; k++ {
-			hops, keys := maBenchPath(i, k), make([]string, 6)
+		for k := 0; k < c.copies; k++ {
+			hops, keys := maBenchPathW(i, k, c.width), make([]string, 6)
 			for h := range hops {
 				keys[h] = `"` + maBenchKey((i*7+k*3+h*11)%150) + `"`
 				hops[h] = `"` + hops[h] + `"`
@@ -97,10 +119,10 @@ func maBenchChannelList(b *testing.B, route bool) {
 			var err error
 			if route {
 				_, err = db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp, snr, resolved_path, raw_hex) VALUES (?, ?, ?, ?, 5, ?, ?)`,
-					id, k%8+1, "["+strings.Join(hops, ",")+"]", at.Unix()+int64(k), "["+strings.Join(keys, ",")+"]", obsFrame)
+					id, k%c.observers+1, "["+strings.Join(hops, ",")+"]", at.Unix()+int64(k), "["+strings.Join(keys, ",")+"]", obsFrame)
 			} else {
 				_, err = db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp, snr, resolved_path) VALUES (?, ?, ?, ?, 5, ?)`,
-					id, k%8+1, "["+strings.Join(hops, ",")+"]", at.Unix()+int64(k), "["+strings.Join(keys, ",")+"]")
+					id, k%c.observers+1, "["+strings.Join(hops, ",")+"]", at.Unix()+int64(k), "["+strings.Join(keys, ",")+"]")
 			}
 			if err != nil {
 				b.Fatal(err)
@@ -108,7 +130,7 @@ func maBenchChannelList(b *testing.B, route bool) {
 		}
 	}
 	msgs, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil, known)
-	if err != nil || len(msgs) != 200 {
+	if err != nil || len(msgs) != c.messages {
 		b.Fatalf("got %d messages, %v", len(msgs), err)
 	}
 	if _, ok := msgs[0]["relayHashCount"]; !ok {

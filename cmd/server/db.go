@@ -4398,14 +4398,18 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 	}
 	pendingPings := make(map[int]*pendingPing)
 
+	// #2092: the two route columns are scanned into variables that live
+	// across rows (each Scan overwrites them), so they cost no allocation
+	// per row.
+	var obsHead sql.NullString
+	var routeMask sql.NullInt64
 	for rows.Next() {
 		var pktID, txID int
 		var pktHash, dj, fs, rawHexHead, obsID, obsName, direction, pathJSON, resolvedPathJSON sql.NullString
 		var snr, rssi sql.NullFloat64
 		var obsTs sql.NullInt64
 		var routeType, rawHexLen sql.NullInt64
-		var scopeName, obsHead sql.NullString
-		var routeMask sql.NullInt64
+		var scopeName sql.NullString
 		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &rawHexLen, &obsID, &obsName, &snr, &rssi, &direction, &pathJSON, &obsTs, &routeType}
 		if db.hasScopeName() {
 			scanArgs = append(scanArgs, &scopeName)
