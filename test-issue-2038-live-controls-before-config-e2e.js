@@ -19,6 +19,10 @@
  *      restores the saved view (#883), so kiosk takes the late answer even
  *      with a saved view. (A plain start is B.) The stubbed config differs
  *      from the built-in default, so a view that ignored it would show.
+ *   R. A phone turned on its side (375x560 -> 560x375) while the config is
+ *      held: the resize is not stored as the visitor's view, the late answer
+ *      centres the map, turning back stores nothing, the next visit opens at
+ *      the configured view, and a real drag is still stored.
  *
  * Runs at 1280x800 (mouse) and at 375x560 (touch, real taps).
  * Run: BASE_URL=http://localhost:18101 node test-issue-2038-live-controls-before-config-e2e.js
@@ -170,6 +174,92 @@ const freeMapPoint = (page) => page.evaluate(() => {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 });
 
+// The page is idle when five frames in a row come within 40 ms of each other.
+const pageIdle = (page) => page.waitForFunction(() => new Promise((res) => {
+  let last = performance.now(), calm = 0;
+  const tick = (t) => { calm = (t - last) < 40 ? calm + 1 : 0; last = t; if (calm >= 5) res(true); else requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+}), null, { timeout: 15000, polling: 'raf' });
+// Leaflet's own end of a move: armed before, awaited after (false after 8 s).
+const armMoveEnd = (page) => page.evaluate(() => {
+  window.__t2038MoveEnd = new Promise((res) => window._liveGetMap().once('moveend', () => res(true)));
+});
+const awaitMoveEnd = (page) => page.evaluate(() => Promise.race([
+  window.__t2038MoveEnd, new Promise((res) => setTimeout(() => res(false), 8000)),
+]));
+
+// A resize ends with Leaflet's own moveend, 200 ms after the last size
+// change (debounceMoveend), and the page may refit first with one of its
+// own. Settled: at least one moveend, then none for 400 ms.
+const armResize = (page) => page.evaluate(() => {
+  window.__t2038Resize = { n: 0, at: 0 };
+  window._liveGetMap().on('moveend', () => { window.__t2038Resize.n++; window.__t2038Resize.at = performance.now(); });
+});
+const resizeSettled = (page) => page.waitForFunction(() => {
+  const r = window.__t2038Resize; return r.n > 0 && performance.now() - r.at > 400;
+}, null, { timeout: 8000 }).then(() => true, () => false);
+
+// R: a phone turned on its side while the config is held. The resize makes
+// Leaflet fire moveend, but nobody moved the map: the built-in view is not
+// stored as live-map-view, the late answer centres the map, turning back
+// stores nothing, the next visit opens at the configured view, and a real
+// drag is still stored (the same rule as the Map, #2023).
+async function scenarioResized(browser) {
+  const vp = { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true };
+  console.log(`\n── ${vp.name} -> 560x375: resized while the config is held`);
+  const { ctx, page, gate, errors } = await open(browser, vp, 'hold');
+  const stored = () => page.evaluate(() => localStorage.getItem('live-map-view'));
+  const mapReady = () => page.waitForFunction(() => !!(window._liveGetMap && window._liveGetMap()), null, { timeout: 5000 });
+  await step('R: a resize is neither stored nor counted as the visitor\'s move', async () => {
+    await mapReady();
+    await pageIdle(page);
+    await armResize(page);
+    await page.setViewportSize({ width: 560, height: 375 });
+    assert(await resizeSettled(page), 'the resize never made Leaflet end a move (test setup)');
+    assert((await stored()) === null, 'the built-in view was stored after a resize: ' + (await stored()));
+    await gate.release();
+    await page.waitForFunction((c) => {
+      const p = window._liveGetMap().getCenter();
+      return Math.abs(p.lat - c[0]) < 0.05 && Math.abs(p.lng - c[1]) < 0.05;
+    }, CFG.center, { timeout: 5000 }).catch(() => {});
+    const c = await center(page);
+    assert(near(c, CFG.center[0], CFG.center[1], CFG.zoom), 'the late answer did not centre the map: ' + JSON.stringify(c));
+    assert((await stored()) === null, 'a view was stored: ' + (await stored()));
+    await armResize(page);
+    await page.setViewportSize(vp.viewport);
+    assert(await resizeSettled(page), 'the second resize never made Leaflet end a move (test setup)');
+    assert((await stored()) === null, 'the configured view was stored after turning back: ' + (await stored()));
+    const back = await center(page);
+    assert(near(back, CFG.center[0], CFG.center[1], CFG.zoom), 'turning back moved the map: ' + JSON.stringify(back));
+  });
+  await step('R: the next visit opens at the configured view', async () => {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await mapReady();
+    await pageIdle(page);
+    const c = await center(page);
+    assert(near(c, CFG.center[0], CFG.center[1], CFG.zoom), 'the next visit opened at ' + JSON.stringify(c));
+    assert((await stored()) === null, 'a view was stored: ' + (await stored()));
+  });
+  await step('R: a real drag after the resize is still stored', async () => {
+    const pt = await freeMapPoint(page);
+    await armMoveEnd(page);
+    await page.mouse.move(pt.x, pt.y); await page.mouse.down();
+    await page.mouse.move(pt.x - 80, pt.y - 40, { steps: 6 }); await page.mouse.up();
+    assert(await awaitMoveEnd(page), 'the drag never ended');
+    await page.waitForFunction(() => {
+      const s = JSON.parse(localStorage.getItem('live-map-view') || 'null'); const p = window._liveGetMap().getCenter();
+      return s && Math.abs(s.lat - p.lat) < 1e-6 && Math.abs(s.lng - p.lng) < 1e-6;
+    }, null, { timeout: 5000 }).catch(() => {});
+    const s = JSON.parse((await stored()) || 'null');
+    const c = await center(page);
+    assert(s && c && Math.abs(s.lat - c.lat) < 1e-6 && Math.abs(s.lng - c.lng) < 1e-6 && s.zoom === c.zoom,
+      `stored ${JSON.stringify(s)}, shown ${JSON.stringify(c)}`);
+    assert(!near(c, CFG.center[0], CFG.center[1], CFG.zoom), 'the drag did not move the map: ' + JSON.stringify(c));
+  });
+  await step('R: no page errors', async () => { assert(!errors.length, errors.join(' | ')); });
+  await ctx.close();
+}
+
 // A gesture that is under way when the late answer comes must not be moved
 // out from under the visitor: before the map reports any move, a held mouse
 // button, a finger, a held arrow key, the wheel and a pinch are all "moved".
@@ -285,6 +375,7 @@ async function scenarioPrompt(browser, vp) {
   ];
   try {
     for (const vp of vps) { await scenarioHeld(browser, vp); await scenarioMoved(browser, vp); await scenarioGesture(browser, vp); await scenarioViews(browser, vp); await scenarioPrompt(browser, vp); }
+    await scenarioResized(browser);
   } catch (e) { failures++; console.error('  FAIL: ' + e.message.split('\n')[0]); }
   finally { await browser.close(); }
   console.log(`\n${SELF}: ${passes} passed, ${failures} failed`);

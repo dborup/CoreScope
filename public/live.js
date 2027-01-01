@@ -898,8 +898,9 @@
   // view was shown 26 px south and the viewer's first pan saved that,
   // drifting 26 px on every visit; and a height-only window resize while
   // on Live left the saved view 60 px (half of 120 px) behind the shown
-  // one. A width change was saved by trackResize's debounced moveend, so
-  // only height changes hit this. A 0x0 box (hidden by CSS) is skipped:
+  // one. trackResize's debounced moveend of a width change is not saved
+  // either: a resize alone moves nobody's map (trackViewMoves, #2038). A
+  // 0x0 box (hidden by CSS) is skipped:
   // leaflet.heat cannot draw a 0-wide canvas, and the observer refits
   // when the box returns.
   let _fittingMap = false;
@@ -4528,10 +4529,13 @@
         try { const v = JSON.parse(savedView); map.setView([v.lat, v.lng], v.zoom, { animate: false }); } catch {}
       }
     }
+    const viewMoved = trackViewMoves(map);
     map.on('moveend', () => {
       // Leaflet's remove() leaves invalidateSize's debounced moveend timer
       // armed, so this can run after destroy() has nulled the map.
       if (!map) return;
+      // #2038: a resize alone (a phone turned on its side) moved nobody's map.
+      if (!viewMoved()) return;
       // #883: the tour moves the map every step; the viewer's saved view
       // stays as it was before kiosk.
       if (kioskOn) return;
