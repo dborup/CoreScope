@@ -3735,35 +3735,43 @@ func channelsSQL(v3 bool, regionPlaceholder string, pinned bool) string {
 	if pinned {
 		hint = " INDEXED BY " + channelHashIndex
 	}
+	// #2101: the sample subquery picks the newest message by first_seen and
+	// then id, and returns its id; the outer query reads its decoded_json by
+	// rowid, so the channel list and the page (ties by the higher id) name
+	// the same last message. One correlated subquery per channel, as before.
 	if regionPlaceholder == "" {
-		return fmt.Sprintf(`SELECT channel_hash,
+		return fmt.Sprintf(`SELECT channel_hash, msg_count, last_activity, oldest,
+				(SELECT decoded_json FROM transmissions WHERE id = sample_id), sample_id
+			FROM (SELECT channel_hash,
 				COUNT(*) AS msg_count,
 				MAX(first_seen) AS last_activity,
 				MIN(first_seen) AS oldest,
-				(SELECT t2.decoded_json FROM transmissions t2%[1]s
+				(SELECT t2.id FROM transmissions t2%[1]s
 				 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
-				 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
+				 ORDER BY t2.first_seen DESC, t2.id DESC LIMIT 1) AS sample_id
 			FROM transmissions t%[1]s
 			WHERE payload_type = 5
 			AND channel_hash IS NOT NULL
 			AND channel_hash NOT LIKE 'enc_%%'
-			GROUP BY channel_hash
+			GROUP BY channel_hash)
 			ORDER BY last_activity DESC`, hint)
 	}
-	return fmt.Sprintf(`SELECT t.channel_hash,
+	return fmt.Sprintf(`SELECT channel_hash, msg_count, last_activity, oldest,
+			(SELECT decoded_json FROM transmissions WHERE id = sample_id), sample_id
+		FROM (SELECT t.channel_hash AS channel_hash,
 			COUNT(*) AS msg_count,
 			MAX(t.first_seen) AS last_activity,
 			MIN(t.first_seen) AS oldest,
-			(SELECT t2.decoded_json FROM transmissions t2%[1]s
+			(SELECT t2.id FROM transmissions t2%[1]s
 			 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
 			 AND %[3]s
-			 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
+			 ORDER BY t2.first_seen DESC, t2.id DESC LIMIT 1) AS sample_id
 		FROM transmissions t%[1]s
 		WHERE t.payload_type = 5
 		AND t.channel_hash IS NOT NULL
 		AND t.channel_hash NOT LIKE 'enc_%%'
 		AND %[2]s
-		GROUP BY t.channel_hash
+		GROUP BY t.channel_hash)
 		ORDER BY last_activity DESC`, hint, channelRegionSQL(v3, "t", regionPlaceholder), channelRegionSQL(v3, "t2", regionPlaceholder))
 }
 
@@ -3825,7 +3833,8 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 	for it.Next() {
 		var chHash, lastActivity, oldest, sampleJSON sql.NullString
 		var msgCount int
-		if err := it.Scan(&chHash, &msgCount, &lastActivity, &oldest, &sampleJSON); err != nil {
+		var sampleID sql.NullInt64
+		if err := it.Scan(&chHash, &msgCount, &lastActivity, &oldest, &sampleJSON, &sampleID); err != nil {
 			continue
 		}
 		channelName := nullStr(chHash)
@@ -3854,6 +3863,7 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 		listRows = append(listRows, channelListRow{
 			name: channelName, lastMessage: lastMessage, lastSender: lastSender,
 			count: msgCount, lastActivity: nullStr(lastActivity), oldest: nullStr(oldest),
+			lastID: sampleID.Int64,
 		})
 	}
 	// A step that fails part-way ends the loop like the last row does; the
@@ -3888,6 +3898,7 @@ type channelListRow struct {
 	lastMessage, lastSender interface{}
 	count                   int
 	lastActivity, oldest    interface{}
+	lastID                  int64 // the id of the newest message (#2101)
 }
 
 // refreshChannelPictures brings the picture index up to date; false (the
@@ -3961,13 +3972,15 @@ func (db *DB) addChannelPictures(channels []channelListRow, regionPlaceholder st
 			channels = append(channels, channelListRow{
 				name: ch, lastMessage: p.lastText, lastSender: p.lastSender,
 				count: p.count, lastActivity: p.lastActivity, oldest: p.oldest,
+				lastID: p.lastID,
 			})
 			continue
 		}
 		c := &channels[i]
 		c.count += p.count
-		if p.lastActivity > str(c.lastActivity) {
-			c.lastActivity, c.lastMessage, c.lastSender = p.lastActivity, p.lastText, p.lastSender
+		// On equal times the higher id, as the page orders them (#2101).
+		if cur := str(c.lastActivity); p.lastActivity > cur || (p.lastActivity == cur && p.lastID > c.lastID) {
+			c.lastActivity, c.lastMessage, c.lastSender, c.lastID = p.lastActivity, p.lastText, p.lastSender, p.lastID
 		}
 		if old := str(c.oldest); old == "" || p.oldest < old {
 			c.oldest = p.oldest

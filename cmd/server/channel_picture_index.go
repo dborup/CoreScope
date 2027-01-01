@@ -12,7 +12,9 @@ package main
 //     new rows is read, and never the whole table;
 //   - every channelPictureRebuildEvery it is read again from the start, so
 //     rows retention removed, or a decoded_json written again, drop out;
-//   - it holds at most channelPictureIndexMax pictures, the newest, and at
+//   - it holds at most channelPictureIndexMax pictures, the newest by
+//     first_seen and then id (#2101; a late arrival with an older time does
+//     not push out a newer picture; the read cursor stays on the id), and at
 //     most channelPictureChannelMax of one channel, so a channel flooded
 //     with pictures cannot push out the pictures of the others while fewer
 //     than channelPictureIndexMax/channelPictureChannelMax channels are
@@ -27,7 +29,7 @@ package main
 import (
 	"database/sql"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,31 +147,109 @@ func (idx *channelPictureIndex) refresh(conn *sql.DB) error {
 	return nil
 }
 
-// newestRefs is the last n of refs (ascending id) in a slice of their own,
-// so the dropped ones are not kept alive by its backing array.
-func newestRefs(refs []channelPictureRef, n int) []channelPictureRef {
-	return append([]channelPictureRef(nil), refs[len(refs)-n:]...)
+// picKey orders pictures: first_seen, then id.
+type picKey struct {
+	firstSeen string
+	id        int64
 }
 
-// trimLocked keeps the newest max pictures.
-func (idx *channelPictureIndex) trimLocked() {
-	type entry struct {
-		ch string
-		r  channelPictureRef
+func (a picKey) less(b picKey) bool {
+	return a.firstSeen < b.firstSeen || (a.firstSeen == b.firstSeen && a.id < b.id)
+}
+
+func compareKeys(a, b picKey) int {
+	switch {
+	case a.less(b):
+		return -1
+	case b.less(a):
+		return 1
 	}
-	all := make([]entry, 0, idx.n)
-	for ch, refs := range idx.byChannel {
-		for _, r := range refs {
-			all = append(all, entry{ch, r})
+	return 0
+}
+
+func (r channelPictureRef) key() picKey { return picKey{r.firstSeen, r.id} }
+
+// smallKeyCut is how many to drop at most for the single pass selection;
+// more are found by sorting the keys.
+const smallKeyCut = 32
+
+// cutoffKey is the k-th smallest of keys (k >= 1, k <= len(keys)); the k
+// smallest are those not greater than it. Keys are unique (an id is), so
+// dropping "not greater than the cutoff" drops exactly k. A small k, the
+// ordinary insert into a full index, costs one pass with a compare per key;
+// a large one sorts.
+func cutoffKey(keys []picKey, k int) picKey {
+	if k > smallKeyCut {
+		s := slices.Clone(keys)
+		slices.SortFunc(s, compareKeys)
+		return s[k-1]
+	}
+	small := make([]picKey, 0, k) // the k smallest so far, ascending
+	for _, key := range keys {
+		if len(small) == k && !key.less(small[k-1]) {
+			continue
+		}
+		i, _ := slices.BinarySearchFunc(small, key, compareKeys)
+		if len(small) == k {
+			small = small[:k-1]
+		}
+		small = slices.Insert(small, i, key)
+	}
+	return small[k-1]
+}
+
+// newestRefs is the n newest of refs by first_seen and then id, in the order
+// they were in (ascending id), in a slice of their own so the dropped ones
+// are not kept alive by its backing array.
+func newestRefs(refs []channelPictureRef, n int) []channelPictureRef {
+	drop := len(refs) - n
+	if drop <= 0 {
+		return append([]channelPictureRef(nil), refs...)
+	}
+	keys := make([]picKey, len(refs))
+	for i, r := range refs {
+		keys[i] = r.key()
+	}
+	cut := cutoffKey(keys, drop)
+	out := make([]channelPictureRef, 0, n)
+	for _, r := range refs {
+		if cut.less(r.key()) {
+			out = append(out, r)
 		}
 	}
-	sort.Slice(all, func(a, b int) bool { return all[a].r.id < all[b].r.id })
-	all = all[len(all)-idx.max:]
-	idx.byChannel = map[string][]channelPictureRef{}
-	for _, e := range all {
-		idx.byChannel[e.ch] = append(idx.byChannel[e.ch], e.r)
+	return out
+}
+
+// trimLocked keeps the newest max pictures, by first_seen and then id.
+func (idx *channelPictureIndex) trimLocked() {
+	drop := idx.n - idx.max
+	if drop <= 0 {
+		return
 	}
-	idx.n = len(all)
+	keys := make([]picKey, 0, idx.n)
+	for _, refs := range idx.byChannel {
+		for _, r := range refs {
+			keys = append(keys, r.key())
+		}
+	}
+	cut := cutoffKey(keys, drop)
+	n := 0
+	for ch, refs := range idx.byChannel {
+		kept := refs[:0]
+		for _, r := range refs {
+			if cut.less(r.key()) {
+				kept = append(kept, r)
+			}
+		}
+		n += len(kept)
+		if len(kept) == 0 {
+			delete(idx.byChannel, ch)
+			continue
+		}
+		clear(refs[len(kept):]) // do not keep the dropped strings alive
+		idx.byChannel[ch] = kept
+	}
+	idx.n = n
 }
 
 // ids returns a channel's picture ids as a JSON array for json_each, and
@@ -203,6 +283,7 @@ type channelPictureSummary struct {
 	oldest       string
 	lastSender   string
 	lastText     string
+	lastID       int64 // the id of that message (#2101)
 }
 
 // summaries counts each channel's pictures; keep, when not nil, says which
@@ -220,10 +301,10 @@ func (idx *channelPictureIndex) summaries(keep map[int64]bool) map[string]channe
 			if s.count == 0 || r.firstSeen < s.oldest {
 				s.oldest = r.firstSeen
 			}
-			// The newest by first_seen; on a tie the higher id, as the text
-			// query's ORDER BY first_seen DESC picks one of them.
-			if s.count == 0 || r.firstSeen >= s.lastActivity {
-				s.lastActivity, s.lastSender, s.lastText = r.firstSeen, r.sender, r.text
+			// The newest by first_seen; on a tie the higher id, as the
+			// page does (#2101).
+			if s.count == 0 || r.firstSeen > s.lastActivity || (r.firstSeen == s.lastActivity && r.id > s.lastID) {
+				s.lastActivity, s.lastSender, s.lastText, s.lastID = r.firstSeen, r.sender, r.text, r.id
 			}
 			s.count++
 		}
