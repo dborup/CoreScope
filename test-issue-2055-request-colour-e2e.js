@@ -18,7 +18,10 @@
 const { chromium } = require('playwright');
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const PICK = '#0b5d1e';
-const PACKETS = BASE + '/#/packets?filter=' + encodeURIComponent('type == REQ');
+// The packets page with one Request packet, whatever the fixture's age: a
+// hash link ignores the time window (the page's 15 minutes would lose the
+// fixture's packets once it is older than that). Set from the API below.
+let PACKETS = null;
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -97,6 +100,12 @@ async function loadPackets(page) {
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
   });
   console.log(`\n=== #2055 Request colour E2E against ${BASE} ===`);
+
+  // type=0 is REQ; the API applies no time window unless one is asked for.
+  const req = await (await fetch(BASE + '/api/packets?type=0&limit=1')).json();
+  const reqHash = req.packets && req.packets[0] && req.packets[0].hash;
+  if (!reqHash) throw new Error('the fixture has no Request packet: ' + JSON.stringify(req).slice(0, 200));
+  PACKETS = BASE + '/#/packets?hash=' + encodeURIComponent(reqHash);
 
   const theme = await (await fetch(BASE + '/api/config/theme')).json();
   const serverReq = String(theme.typeColors.REQ).toLowerCase();
