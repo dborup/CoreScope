@@ -215,7 +215,7 @@ func TestBotsHookCarriesTheRepeaterCount1804(t *testing.T) {
 	tx := asTx("hook-1", rbCh, 60, rbDecoded(rbChName, "Echo-A", "pong"))
 	tx.ID = 7
 	store := newRelayAirtimeShareTestStore([]*StoreTx{tx})
-	if store.asRelays(tx) != 0 {
+	if store.asRelays(tx).n != 0 {
 		t.Fatal("the feature is off: no count")
 	}
 	store.autoSenders = asBenchOn(16)
@@ -231,7 +231,7 @@ func TestBotsHookCarriesTheRepeaterCount1804(t *testing.T) {
 	pt := PayloadADVERT
 	adv.PayloadType, adv.ID = &pt, 8
 	store.addToResolvedPubkeyIndex(8, []string{"r1"})
-	if store.asRelays(adv) != 0 {
+	if store.asRelays(adv).n != 0 {
 		t.Fatal("another payload type: no count")
 	}
 	for _, r := range store.asRebuildRecords() {

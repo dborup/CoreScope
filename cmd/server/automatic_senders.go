@@ -94,8 +94,12 @@ type asTxFacts struct {
 	frameLen uint16
 	word     string
 	words    uint8
+	// relaysFlood: relays is the flood copies' figure (relayFigure, #2106).
+	// It takes the padding byte after words.
+	relaysFlood bool
 	// relays (#1804 M3) is the transmission's distinct repeaters
-	// (distinctRelayCount) as of its newest copy the worker has seen
+	// (distinctRelayCount): the highest (relaysFlood, relays) of the copies
+	// the worker has seen (asRaiseRelays)
 	relays uint16
 }
 
@@ -111,9 +115,11 @@ type asRecord struct {
 	route   anomaly.RouteClass
 	hopW    uint8
 	hop     [anomaly.MaxHopWidth]byte
-	// relays is the transmission's distinct repeaters once this
-	// observation was indexed (#1804 M3; asRelays), at most 65535
-	relays uint16
+	// relaysFlood and relays are the transmission's relayFigure once this
+	// observation was indexed (#1804 M3, #2106; asRelays), relays at most
+	// 65535. relaysFlood takes the padding byte after hop: still 40 bytes.
+	relaysFlood bool
+	relays      uint16
 }
 
 type automaticSenders struct {
@@ -158,7 +164,7 @@ func newAutomaticSenders(cfg *Config) *automaticSenders {
 // observe is the ingest hook: the caller holds s.mu and has just appended
 // obs to tx and indexed its repeaters. relays is s.asRelays(tx). O(1): a
 // payload-type test, a few field reads and one append under a short mutex.
-func (a *automaticSenders) observe(tx *StoreTx, obs *StoreObs, relays int) {
+func (a *automaticSenders) observe(tx *StoreTx, obs *StoreObs, relays asRelayFig) {
 	if a == nil || !a.armed.Load() {
 		return
 	}
@@ -166,7 +172,7 @@ func (a *automaticSenders) observe(tx *StoreTx, obs *StoreObs, relays int) {
 	if !ok {
 		return
 	}
-	r.relays = asRelayCount(relays)
+	r.relays, r.relaysFlood = asRelayCount(relays.n), relays.floodOnly
 	a.qmu.Lock()
 	if len(a.queue) >= a.cfg.Limits.Queue {
 		a.qmu.Unlock()
@@ -213,16 +219,40 @@ func asRecordOf(tx *StoreTx, obs *StoreObs, fx *asTxFacts) (asRecord, bool) {
 
 func asRelayCount(n int) uint16 { return uint16(min(max(n, 0), 0xffff)) }
 
-// asRelays is the hook's repeater count for tx (#1804 M3): its distinct
+// asRelayFig is the hook's repeater figure for one copy: relayFigure.
+type asRelayFig struct {
+	n         int
+	floodOnly bool
+}
+
+// asRelays is the hook's repeater figure for tx (#1804 M3): its distinct
 // repeaters so far, read where Relay Airtime Share reads them
-// (distinctRelayCount, one map read), for a GRP_TXT while the worker is
-// armed; 0 otherwise. The caller holds s.mu, after indexing the
-// observation's resolved path.
-func (s *PacketStore) asRelays(tx *StoreTx) int {
+// (relayFigure, the map reads of distinctRelayCount), for a GRP_TXT while
+// the worker is armed; zero otherwise. The caller holds s.mu, after indexing
+// the observation's resolved path.
+func (s *PacketStore) asRelays(tx *StoreTx) asRelayFig {
 	if a := s.autoSenders; a == nil || !a.armed.Load() || tx.PayloadType == nil || *tx.PayloadType != PayloadGRP_TXT {
-		return 0
+		return asRelayFig{}
 	}
-	return s.distinctRelayCount(tx)
+	n, flood := s.relayFigure(tx)
+	return asRelayFig{n, flood}
+}
+
+// asRaiseRelays keeps the higher of fx's repeater figure and a copy's:
+// (floodOnly, n) in that order. A figure that a flood copy decided replaces
+// one that counted direct copies' hops still to go, even a higher one
+// (#2106); within one kind the count only grows. So the result does not
+// depend on the order the worker sees the copies in.
+func asRaiseRelays(fx *asTxFacts, n uint16, floodOnly bool) {
+	if floodOnly != fx.relaysFlood {
+		if floodOnly {
+			fx.relays, fx.relaysFlood = n, true
+		}
+		return
+	}
+	if n > fx.relays {
+		fx.relays = n
+	}
 }
 
 // asRouteClass maps a firmware route type (Packet.h ROUTE_TYPE_*).
@@ -732,8 +762,8 @@ func (w *asWorker) feed(r *asRecord, arrival int64) {
 		// repeater count (#1804 M3)
 		fx = w.replies.held[r.fx.hash]
 	}
-	if fx != nil && r.relays > fx.relays {
-		fx.relays = r.relays
+	if fx != nil {
+		asRaiseRelays(fx, r.relays, r.relaysFlood)
 	}
 	w.observe(res.Events)
 }
@@ -1233,10 +1263,11 @@ func (s *PacketStore) asRebuildRecords() []asRecord {
 				continue
 			}
 			// every copy is indexed already: the final count (#1804 M3)
-			fx.relays = asRelayCount(s.distinctRelayCount(tx))
+			n, flood := s.relayFigure(tx)
+			fx.relays, fx.relaysFlood = asRelayCount(n), flood
 			for _, o := range tx.Observations {
 				if r, ok := asRecordOf(tx, o, fx); ok {
-					r.relays = fx.relays
+					r.relays, r.relaysFlood = fx.relays, fx.relaysFlood
 					out = append(out, r)
 				}
 			}

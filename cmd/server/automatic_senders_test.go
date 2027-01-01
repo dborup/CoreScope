@@ -249,7 +249,7 @@ func TestAutomaticSendersIgnoresOtherPayloadTypes1645(t *testing.T) {
 	a := &automaticSenders{cfg: defaultAutomaticSendersConfig(), wake: make(chan struct{}, 1)}
 	a.cfg.Limits.Queue = 8
 	a.armed.Store(true)
-	a.observe(tx, o, 0)
+	a.observe(tx, o, asRelayFig{})
 	if len(a.queue) != 0 {
 		t.Fatal("a non-GRP_TXT observation was queued")
 	}

@@ -626,6 +626,13 @@ type PacketStore struct {
 	lruMu                         sync.RWMutex                 // guards apiResolvedPathLRU + lruOrder
 	lruClock                      func() time.Time             // test hook standing in for time.Now in lruNow; nil = time.Since(lruEpoch), monotonic
 
+	// nonFloodRelays holds, per transmission, the hashes in
+	// resolvedPubkeyReverse that only a copy not received by flood named
+	// (#2106, relay_count_route.go). Only transmissions that had such a hash
+	// have an entry; eviction and the content-hash merge remove it with the
+	// reverse record.
+	nonFloodRelays map[int]nonFloodRelays
+
 	// confirmResolvedPathQueries counts SQL round-trips made by
 	// confirmResolvedPathContains. Each one scans the tx's observation rows,
 	// so tests use it to pin that /paths and /hop_analytics no longer issue
@@ -1376,7 +1383,7 @@ func (s *PacketStore) Load() error {
 			}
 
 			// Decode-window: feed the relay-hop indexes, don't store on struct.
-			s.indexObservationRelayHops(tx, decodePersistedRelayPath(nullStrVal(resolvedPathStr)), obsPJ, obsIDStr, relayPM, hopsSeen, &coldLoadAmbiguousHopsSkipped)
+			s.indexObservationRelayHops(tx, obs, decodePersistedRelayPath(nullStrVal(resolvedPathStr)), obsPJ, obsIDStr, relayPM, hopsSeen, &coldLoadAmbiguousHopsSkipped)
 
 			tx.mergeObservedPathHashSize(obsPJ)
 			s.trackedBytes += tx.addObservation(obs, knownObserver)
@@ -2312,7 +2319,7 @@ func fallbackRelayBytes(n int) int64 {
 // excluded (their dedup maps included, see obsIndexBytes). Must be called with
 // s.mu held.
 func (s *PacketStore) txChargedBytes(tx *StoreTx) int64 {
-	return int64(tx.chargedBytes) + resolvedRelayBytes(len(s.pathHopResolved[tx])) + fallbackRelayBytes(len(s.fallbackByNode[tx])) + obsIndexBytes(tx)
+	return int64(tx.chargedBytes) + resolvedRelayBytes(len(s.pathHopResolved[tx])) + fallbackRelayBytes(len(s.fallbackByNode[tx])) + s.nonFloodRelayCharge(tx.ID) + obsIndexBytes(tx)
 }
 
 // pathLen returns the number of hops in a JSON-encoded path array (0 for an
@@ -2533,10 +2540,13 @@ func decodePersistedRelayPath(resolvedPath string) persistedRelayPath {
 // traffic share counted live transmissions for more relays than loaded
 // ones and its sum rose with uptime (#158 follow-up).
 //
-// persisted is the decoded resolved_path (decodePersistedRelayPath), taken
-// outside the lock by the live paths. skipped counts ambiguous cold-load
+// obs is the observation, not yet in tx.Observations: its route decides
+// whether its hops count as relays (noteRelayRoute, #2106). persisted is the
+// decoded resolved_path (decodePersistedRelayPath), taken outside the lock
+// by the live paths. skipped counts ambiguous cold-load
 // hops (may be nil). Must hold s.mu.
-func (s *PacketStore) indexObservationRelayHops(tx *StoreTx, persisted persistedRelayPath, pathJSON, observerID string, relayPM *prefixMap, hopsSeen map[string]bool, skipped *int) {
+func (s *PacketStore) indexObservationRelayHops(tx *StoreTx, obs *StoreObs, persisted persistedRelayPath, pathJSON, observerID string, relayPM *prefixMap, hopsSeen map[string]bool, skipped *int) {
+	s.noteRelayRoute(tx, obs, persisted.pubkeys) // #2106, before the hops are indexed
 	if persisted.present {
 		s.indexResolvedPathHops(tx, persisted.pubkeys, hopsSeen)
 		return
@@ -4114,7 +4124,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			// Relay-hop indexes: same input as Load (#158 follow-up).
 			// Decode-window discipline: decode once, feed consumers, never
 			// store on struct.
-			s.indexObservationRelayHops(tx, r.resolvedPath, r.pathJSON, r.strs.observerID, cachedPM, hopsSeen, nil)
+			s.indexObservationRelayHops(tx, obs, r.resolvedPath, r.pathJSON, r.strs.observerID, cachedPM, hopsSeen, nil)
 			// The live broadcast still shows the server's own resolution.
 			var rpForBroadcast []*string
 			if r.pathJSON != "" && r.pathJSON != "[]" && cachedPM != nil {
@@ -4524,7 +4534,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 
 		// Relay-hop indexes: same input as Load (#158 follow-up).
 		// Decode-window discipline: decode, feed consumers, don't store on struct.
-		s.indexObservationRelayHops(tx, r.resolvedPath, r.pathJSON, r.strs.observerID, pm, hopsSeen, nil)
+		s.indexObservationRelayHops(tx, obs, r.resolvedPath, r.pathJSON, r.strs.observerID, pm, hopsSeen, nil)
 		// The live broadcast still shows the server's own resolution (review item #2).
 		var obsResolvedPath []*string
 		if r.pathJSON != "" && r.pathJSON != "[]" && pm != nil {
@@ -6488,6 +6498,12 @@ const (
 	// entry saves (TestResolvedRelayChargeTracksHeap_534 keeps it in line).
 	perResolvedRelayBytes  = 65  // byPathHop slot + pathHopResolved hash (both with append growth) + byNode slot, nodeTxIDs entry and resolved-pubkey index entry
 	perResolvedRecordBytes = 140 // pathHopResolved map entry: key, slice header, bucket share, first backing array
+	// nonFloodRelays (#2106): a map slot of an int key and a 32-byte value
+	// (slice header, bool) with the map's share of control bytes and empty
+	// slots, and the hash array; measured 79 B per record plus 8 B per hash
+	// (TestRelayCount2106_ChargeTracksHeap).
+	perNonFloodRecordBytes = 80
+	perNonFloodRelayBytes  = 8
 
 	// path_json fallback relays (#202), charged per distinct relay a tx is
 	// indexed under by addFallbackRelay. Not measured on its own: derived from
