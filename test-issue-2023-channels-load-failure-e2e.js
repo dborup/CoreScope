@@ -8,7 +8,8 @@
  *   A. /api/channels answers 500: the list says "Failed to load channels" with
  *      a Try again button of at least 44 px, and never "No channels found".
  *   B. Try again while the server still fails: the line stays and (keyboard
- *      focus) the button has the focus again.
+ *      focus) the button has the focus again. A silent load that fails then
+ *      leaves that working button as it is (same element, focus kept).
  *   C. Try again once the server answers: the channels are listed, the line is gone.
  *   D. Two fast taps on Try again send one request; the button waits disabled
  *      (same words as Packets).
@@ -116,6 +117,24 @@ async function scenario(browser, vp) {
     assert(/Failed to load channels/.test(s.line || '') && s.retry, 'line or button gone: ' + JSON.stringify(s));
     if (!touch) assert(s.focusOnRetry, 'focus is not on Try again: ' + JSON.stringify(s));
   });
+
+  if (!touch) {
+    await step(`${vp.name} B: a silent load that fails leaves a working Try again as it is (same button, focus kept)`, async () => {
+      await page.focus('#chLoadFailure [data-ch-retry]');
+      await page.evaluate(() => { window.__t2023Btn = document.querySelector('#chLoadFailure [data-ch-retry]'); });
+      const before = t.asked;
+      // The show-encrypted toggle reloads the list silently (#1454).
+      await page.evaluate(() => window.dispatchEvent(new Event('mc-channels-show-encrypted-changed')));
+      for (let i = 0; i < 100 && t.asked === before; i++) await page.waitForTimeout(20);
+      assert(t.asked > before, 'the silent load asked nothing (test setup)');
+      await page.waitForTimeout(300); // its failure has been handled by now
+      const s = await page.evaluate(() => {
+        const b = document.querySelector('#chLoadFailure [data-ch-retry]');
+        return { same: b === window.__t2023Btn, focused: document.activeElement === b, disabled: !!(b && b.disabled) };
+      });
+      assert(s.same && s.focused && !s.disabled, 'the button was redrawn or lost the focus: ' + JSON.stringify(s));
+    });
+  }
 
   await step(`${vp.name} D: two fast taps on Try again send one request; the button waits disabled`, async () => {
     let release; t.gate = new Promise((r) => { release = r; });

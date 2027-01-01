@@ -2438,8 +2438,10 @@
         renderChannelList();
       }
       // The newest request ended, a silent one too (a region picked while
-      // Try again waited): a notice that is shown gets a working button.
-      if (channelsLoadFailed) renderLoadFailure();
+      // Try again waited): a notice that is shown gets a working button. A
+      // button that already works is left as it is (focus, no new alert).
+      var shownRetry = document.querySelector('#chLoadFailure [data-ch-retry]');
+      if (channelsLoadFailed && !(shownRetry && !shownRetry.disabled)) renderLoadFailure();
     }
   }
 
