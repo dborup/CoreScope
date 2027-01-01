@@ -866,10 +866,18 @@ func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinc
 	if len(tokens) == 0 {
 		return nil, reachScanSelection{}, nil // defensive: an empty LIKE chain would render `AND ()` (SQL error)
 	}
+	// #2114: a window the packet store covers selects its rows there.
+	if rows, sel, ok := s.reachRowsFromMemory(ctx, tokens, sinceEpoch); ok {
+		return rows, sel, nil
+	}
+	reachDBScans.Add(1)
 	v3 := s.db.isV3()
 	rows, truncated, err := s.scanReachRowsOnce(ctx, tokens, sinceEpoch, v3, false, nil)
 	if err != nil || !truncated || !v3 {
-		return rows, reachScanSelection{truncated: truncated}, err
+		if err != nil {
+			return nil, reachScanSelection{}, err
+		}
+		return sortedPathRows(rows), reachScanSelection{truncated: truncated}, nil
 	}
 	// The first query has closed its Rows. Release its path references and
 	// reuse the capped slice for the retry, without an extra retained result
@@ -879,10 +887,13 @@ func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinc
 	if err != nil {
 		return nil, reachScanSelection{}, err
 	}
-	return rows, reachScanSelection{truncated: truncated, newestFirst: truncated}, nil
+	return sortedPathRows(rows), reachScanSelection{truncated: truncated, newestFirst: truncated}, nil
 }
 
-func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, sinceEpoch int64, v3, newestFirst bool, out []pathRow) ([]pathRow, bool, error) {
+// scanReachRowsOnce runs one bounded scan. Rows carry their observation id:
+// scanReachRows hands them to attribution in id order, as the memory
+// selection does (#2114), so both add the SNRs in the same order.
+func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, sinceEpoch int64, v3, newestFirst bool, out []reachIDRow) ([]reachIDRow, bool, error) {
 	likes := make([]string, 0, len(tokens))
 	args := []interface{}{sinceEpoch}
 	// Sort tokens so the generated SQL text is byte-stable across requests
@@ -903,7 +914,7 @@ func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, 
 	}
 	// #1371: the SNR as measured (observation_signal.go), in SQL so the
 	// scan reads one signal column.
-	q := `SELECT LOWER(COALESCE(` + observerID + `,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.payload_type,0), o.path_json, ` + measuredSNRSQL("o.") + `
+	q := `SELECT o.id, LOWER(COALESCE(` + observerID + `,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.payload_type,0), o.path_json, ` + measuredSNRSQL("o.") + `
 	      FROM observations o
 	      JOIN transmissions t ON t.id = o.transmission_id
 	      ` + observerJoin + `
@@ -925,7 +936,7 @@ func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, 
 	// Modest preallocation: most nodes return far fewer than the cap, so seed a
 	// reasonable capacity rather than reserving reachScanRowLimit up front.
 	if out == nil {
-		out = make([]pathRow, 0, 2048)
+		out = make([]reachIDRow, 0, 2048)
 	}
 	var skipped int // malformed/empty rows discarded — surfaced below so ingest bugs aren't silent
 	truncated := false
@@ -936,10 +947,11 @@ func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, 
 			truncated = true
 			break
 		}
+		var id int
 		var oid, fpk, pj string
 		var pt int
 		var snr sql.NullFloat64
-		if err := rows.Scan(&oid, &fpk, &pt, &pj, &snr); err != nil {
+		if err := rows.Scan(&id, &oid, &fpk, &pt, &pj, &snr); err != nil {
 			skipped++
 			continue
 		}
@@ -948,7 +960,7 @@ func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, 
 			skipped++
 			continue
 		}
-		pr := pathRow{observerPK: oid, fromPubkey: fpk, payloadType: pt, path: path}
+		pr := reachIDRow{id: id, pathRow: pathRow{observerPK: oid, fromPubkey: fpk, payloadType: pt, path: path}}
 		if snr.Valid {
 			pr.snr = snr.Float64
 			pr.snrValid = true

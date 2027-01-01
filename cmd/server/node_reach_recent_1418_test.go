@@ -48,7 +48,8 @@ func TestNodeReachNewestWindow(t *testing.T) {
 	if err != nil || !selection.truncated || !selection.newestFirst || len(rows) != 2 {
 		t.Fatalf("capped scan: rows=%+v selection=%+v err=%v", rows, selection, err)
 	}
-	if got := []string{rows[0].observerPK, rows[1].observerPK}; !slices.Equal(got, []string{pk64("4000"), pk64("3000")}) {
+	// Rows come back in observation id order (#2114), whatever the scan order.
+	if got := []string{rows[0].observerPK, rows[1].observerPK}; !slices.Equal(got, []string{pk64("3000"), pk64("4000")}) {
 		t.Fatalf("newest matches (higher id breaks tie): got %v", got)
 	}
 	// Exercise real endpoint aggregation with and without the cap. The
@@ -282,13 +283,15 @@ func TestScanReachRows_RetryUsesNewSnapshot(t *testing.T) {
 		return tx.Commit()
 	}
 	rows, selection, err := (&Server{db: db}).scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
-	if err != nil || len(c.queries) != 2 || selection.truncated || selection.newestFirst || len(rows) != 2 || rows[0].snr != -19 || rows[1].snr != -7 {
+	if err != nil || len(c.queries) != 2 || selection.truncated || selection.newestFirst || len(rows) != 2 || rows[0].snr != -7 || rows[1].snr != -19 {
 		t.Fatalf("retry must return only the second snapshot (including its now-false truncation): rows=%+v selection=%+v scans=%d err=%v", rows, selection, len(c.queries), err)
 	}
 }
 
 // A retry shorter than the first scan leaves no discarded row behind its
-// length: the shared array would keep that row's path alive.
+// length: the shared array would keep that row's path alive. Since #2114 the
+// result is a fresh id-ordered copy, so the scan's array is not returned at
+// all; the retry still reuses and clears it.
 func TestScanReachRows_ShorterRetryKeepsNoOldRows(t *testing.T) {
 	defer func(orig int) { reachScanRowLimit = orig }(reachScanRowLimit)
 	reachScanRowLimit = 2
@@ -298,8 +301,8 @@ func TestScanReachRows_ShorterRetryKeepsNoOldRows(t *testing.T) {
 		return err
 	}
 	rows, _, err := (&Server{db: db}).scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
-	if err != nil || len(c.queries) != 2 || len(rows) != 1 || cap(rows) < 2 {
-		t.Fatalf("rows=%d cap=%d scans=%d err=%v, want 1 row in an array of at least 2", len(rows), cap(rows), len(c.queries), err)
+	if err != nil || len(c.queries) != 2 || len(rows) != 1 {
+		t.Fatalf("rows=%d scans=%d err=%v, want 1 row", len(rows), len(c.queries), err)
 	}
 	for i, r := range rows[len(rows):cap(rows)] {
 		if !reflect.ValueOf(r).IsZero() {

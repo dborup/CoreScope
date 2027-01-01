@@ -770,6 +770,11 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 
 			dup, knownObserver := tx.lookupObservation(obsIDStr, obsPJ)
 			if dup {
+				// The poller may have loaded this row first (byObsID);
+				// any other is a row the database keeps (#2114).
+				if _, loaded := s.byObsID[oid]; !loaded {
+					s.noteReachDropped(oid, nullStrVal(obsTimestamp), obsPJ, 0)
+				}
 				continue
 			}
 
