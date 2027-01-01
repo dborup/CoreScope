@@ -92,8 +92,9 @@
     // never says to delete the passkey: at unlock that could be the one
     // that holds the keys, used from a browser that gives no PRF result.
     no_prf: 'This passkey cannot make admin keys: it gives no PRF result. Use a passkey store that gives one, such as Apple ' +
-      'Passwords; the user guide lists the stores tried. Bitwarden\'s passkeys give none yet: if its window opens, close it ' +
-      'or choose your browser or device instead, and try again.',
+      'Passwords; "Where to keep the admin passkey" in the user guide lists the stores tried. Bitwarden\'s passkeys give ' +
+      'none yet: if its window opens, close it or choose your browser or device instead, and try again. If this admin ' +
+      'passkey works on another device, unlock there instead.',
     bad_passkey_input: 'The passkey gave no usable result. Try again.',
     wrong_passkey: 'Another passkey answered. Try again with the one you just made.',
     prf_mismatch: 'The new admin passkey gave a different key when asked again, so the console does not use it. Try again, or ' +
@@ -244,6 +245,12 @@
     function text(id, t) { var e = $(id); if (e) e.textContent = t; }
     function setKeys(state) { var r = $('console-admin'); if (r) r.setAttribute('data-keys', state); }
     function error(t) { text('console-key-error', t || ''); show('console-key-error', !!t); }
+    // The key error sits under both cards, below the fold on a phone:
+    // bring it into view after the tap that caused it.
+    function errorInView() {
+      var e = $('console-key-error');
+      if (e && typeof e.scrollIntoView === 'function') e.scrollIntoView({ block: 'nearest' });
+    }
     function busy(on, t) {
       st.busy = on;
       ['console-setup-go', 'console-unlock-go', 'console-create', 'console-lock'].forEach(function (id) {
@@ -556,6 +563,7 @@
       } catch (e) {
         busy(false, '');
         error(errorText(e));
+        errorInView();
         return;
       }
       busy(false, '');

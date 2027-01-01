@@ -420,11 +420,11 @@ On sites whose operator has turned on the gateway (`gateway.enabled`, off by def
 
 ### Where to keep the admin passkey
 
-The admin console works out your admin keys from a secret that your admin passkey gives it, its PRF result. Not every passkey store gives one. When a store gives none, the console says "This passkey cannot make admin keys: it gives no PRF result" and keeps nothing. For a passkey it has just made, it also asks the browser to forget it, but not every store listens. If the refused passkey was saved anyway, delete it there: it is named "MeshView admin console · made" and the day. Otherwise it is offered again at the next unlock and refused again.
+The admin console works out your admin keys from a secret that your admin passkey gives it, its PRF result. Not every passkey store gives one. When a store gives none, the console says "This passkey cannot make admin keys: it gives no PRF result" and keeps nothing. For a passkey it has just made, it also asks the browser to forget it, but not every store listens. If the refused passkey was saved anyway, it is offered again at the next unlock and refused again. You can delete it there: it is named "MeshView admin console · made" and the day. Delete it only when no other passkey has that name; if two were made the same day, leave both.
 
 Delete only a passkey that was refused when you made it. If an admin passkey that already works elsewhere is refused when you unlock, the browser or device you use now gives no PRF result: keep the passkey, and unlock from a browser or device where it works.
 
-**Bitwarden** cannot keep the admin passkey yet: its passkeys give no PRF result (see [the open request on Bitwarden's forum](https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)). If Bitwarden offers to save the admin passkey, close its window or choose your browser or device instead, and tap **Make an admin passkey** again. If Bitwarden saved the refused one, delete it there first.
+**Bitwarden**'s passkeys cannot make admin keys yet: they give no PRF result (see [the open request on Bitwarden's forum](https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)). If Bitwarden offers to save the admin passkey, close its window or choose your browser or device instead, and tap **Make an admin passkey** again. If Bitwarden saved the refused one, delete it there first, as long as no other passkey has the same name.
 
 Tried with the admin console:
 
@@ -437,7 +437,7 @@ Other stores, such as Google Password Manager, Windows Hello, 1Password or a sec
 
 The console checks only the result it gets, so a store that adds PRF later works without a change on the site.
 
-Signing in to MeshView, linking your nodes and the rest of the site do not use the admin passkey, so Bitwarden works for them as before.
+Signing in to MeshView, linking your nodes and the rest of the site do not use the admin passkey and need no PRF result.
 
 ### Background telemetry
 
