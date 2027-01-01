@@ -20,7 +20,10 @@
  *     S5 leaving for Packets and coming back by a link to 24h;
  *     S6 the 60 s refresh (page.clock) still in flight when 7d is picked;
  *     S7 24h picked while 7d waits on the area names (/api/config/areas);
- *     S8 24h picked while 7d waits on the node list (it joins 7d's request).
+ *     S8 24h picked while 7d waits on the node list (it joins 7d's request);
+ *     S9 (PR#2119 review) 24h picked while 7d waits on the area names: 24h
+ *        waits for the same answer and draws the region codes with their
+ *        area names (it used to draw them without, and 7d no longer draws).
  *   Live, the node panel (a map marker), /api/nodes/<key>[/paths] held:
  *     L1 node A, then node B: A's "Paths Through" answer arrives last;
  *     L2 the same, A's paths request failing; and A's node request failing;
@@ -39,7 +42,12 @@
  *     C6 window changed: the old answer arrives last, then as a failure;
  *     C7 reference cleared while a request is in flight (its answer is not
  *        kept for the next reference either);
- *     C8 X -> Y -> X: Y's answer arrives last.
+ *     C8 X -> Y -> X: Y's answer arrives last;
+ *     C10 (PR#2119 review) a one-observer list and a stale ref= link: the
+ *        only observer is picked while the stale request is in flight: its
+ *        "no other observers" line is shown, not "Comparing observers…";
+ *     C11 (PR#2119 review) the mode toggle to "two observers" while a
+ *        reference request is in flight: its spinner does not stay.
  * Each case also counts the requests: one per choice, none extra.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-2112-late-answers-e2e.js
@@ -454,11 +462,19 @@ const refEdit = (tag) => (json) => { json.reference = Object.assign({}, json.ref
         await s7.pass(statsEdit('7d'));
         const a7 = await areas.nth(boot); // Scopes' area names, held
         await press(page, winBtn('24h'), T);
-        await answerScopes(stats, hop, 1, 0, '24h');
-        await waitText(page, HOP, MARK['24h'] + ' samples');
+        // 24h's stats answer; since PR#2119 review, 24h waits for the same
+        // area names before it draws (S9).
+        const s24 = await stats.nth(1);
+        assert(s24.url.searchParams.get('window') === '24h', 'stats request #2 is for 24h: ' + s24.url.search);
+        await s24.pass(statsEdit('24h'));
+        await s24.done; await settle(page);
         const w = await watch(page, SCOPES_ALL, [String(MARK['7d'])]);
         await a7.answer([]);
         await a7.done;
+        const h24 = await hop.nth(0);
+        assert(h24.url.searchParams.get('window') === '24h', 'the only hop-depth request is 24h\'s: ' + h24.url.search);
+        await h24.answer(hopBody('24h'));
+        await waitText(page, HOP, MARK['24h'] + ' samples');
         const h7 = await hop.maybe(1);
         if (h7) await h7.answer(hopBody('7d'));
         await settle(page);
@@ -501,6 +517,56 @@ const refEdit = (tag) => (json) => { json.reference = Object.assign({}, json.ref
       });
 
       // ── Live ──
+      await step(`${vp.name} S9: Scopes — 24h picked while 7d waits on the area names: 24h draws the region codes with their names`, async () => {
+        const { ctx, page, errors } = await newPage(vp);
+        const stats = await hold(page, isStats), hop = await hold(page, isHop), areas = await hold(page, isAreas);
+        const withRegions = (w) => (json) => {
+          statsEdit(w)(json);
+          json.configuredRegions = 2; json.usedRegions = ['#fyn']; json.unusedRegions = ['#sj'];
+          return json;
+        };
+        const AREAS = [{ key: 'fyn', label: 'Funen2119', regionScopes: ['fyn'] }];
+        await page.goto(`${BASE}/#/analytics?tab=scopes&swin=7d`, { timeout: COLD_MS });
+        const s7 = await stats.nth(0);
+        await bootRefreshed(page);
+        await settle(page);
+        const boot = areas.reqs.length; // the area filter's own fetch
+        for (const r of areas.reqs) await r.pass();
+        await s7.pass(withRegions('7d'));
+        const a7 = await areas.nth(boot); // Scopes' area names, held
+        await press(page, winBtn('24h'), T);
+        const s24 = await stats.nth(1);
+        assert(s24.url.searchParams.get('window') === '24h', 'the button asks for 24h: ' + s24.url.search);
+        await s24.pass(withRegions('24h'));
+        await s24.done; await settle(page);
+        const w = await watch(page, SCOPES_ALL, [String(MARK['7d'])]);
+        // A 24h load that does not wait for the area names (the bug) asks
+        // for its hop-depth now and finishes drawing before they come.
+        let h24 = await hop.maybe(0, 2000);
+        if (h24) {
+          await h24.answer(hopBody('24h'));
+          await waitText(page, HOP, MARK['24h'] + ' samples');
+        }
+        await a7.answer(AREAS);
+        await a7.done;
+        if (!h24) {
+          h24 = await hop.nth(0);
+          await h24.answer(hopBody('24h'));
+        }
+        assert(h24.url.searchParams.get('window') === '24h', 'the hop-depth request is 24h\'s: ' + h24.url.search);
+        await waitText(page, HOP, MARK['24h'] + ' samples');
+        await settle(page);
+        assert((await textOf(page, '#scopes-utilization')).indexOf('Funen2119') >= 0,
+          'the region codes are drawn without their area names: ' + (await textOf(page, '#scopes-utilization')).replace(/\s+/g, ' ').slice(0, 120));
+        await settle(page);
+        const seen = await w.stop();
+        assert(seen.length === 0, "7d's answer was drawn under 24h");
+        assert(areas.reqs.length === boot + 1, 'one area-names request for Scopes: ' + (areas.reqs.length - boot));
+        assert(hop.reqs.length === 1, 'no hop-depth request for 7d: ' + hop.reqs.length);
+        assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+        await ctx.close();
+      });
+
       await step(`${vp.name} L1: Live node A, then node B — A's late "Paths Through" is not drawn in B's panel`, async () => {
         const { ctx, page, errors } = await newPage(vp);
         const paths = await hold(page, isPaths);
@@ -828,6 +894,50 @@ const refEdit = (tag) => (json) => { json.reference = Object.assign({}, json.ref
         await rY.done; await settle(page);
         const seen = await w.stop();
         assert(seen.length === 0, "Y's late answer was drawn under X");
+        await ctx.close();
+      });
+
+      await step(`${vp.name} C10: Compare reference — the only observer picked while a stale link's request is in flight: its "no other observers" line shows`, async () => {
+        const { ctx, page, errors } = await newPage(vp);
+        const solo = obsResp.observers.find((o) => o.id === X);
+        await page.route((url) => url.pathname === '/api/observers', (r) => r.fulfill({ json: Object.assign({}, obsResp, { observers: [solo] }) }));
+        const ref = await hold(page, isRef);
+        // A shared link names Y, which this instance no longer lists.
+        await page.goto(`${BASE}/#/compare?mode=ref&ref=${encodeURIComponent(Y)}`, { timeout: COLD_MS });
+        const rY = await ref.nth(0);
+        assert(rY.url.searchParams.get('ref') === Y, 'the link asks for Y');
+        await bootRefreshed(page);
+        await choose(page, '#compareRefObs', X);
+        await waitText(page, CONTENT, 'No other observers are available');
+        const w = await watch(page, CONTENT, ['RefTagY', 'Comparing observers']);
+        await rY.pass(refEdit('RefTagY'));
+        await rY.done; await settle(page);
+        const seen = await w.stop();
+        assert(seen.length === 0, 'the panel showed ' + seen.join(', ') + ' after X was picked');
+        assert((await textOf(page, CONTENT)).indexOf('No other observers are available') >= 0, 'the line stays');
+        assert(ref.reqs.length === 1, 'nothing to ask for X: ' + ref.reqs.length);
+        assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+        await ctx.close();
+      });
+
+      await step(`${vp.name} C11: Compare — the mode toggle to two observers while a reference request is in flight: its spinner does not stay`, async () => {
+        const { ctx, page, errors } = await newPage(vp);
+        const ref = await hold(page, isRef);
+        const pk = await hold(page, isPackets);
+        await page.goto(`${BASE}/#/compare?mode=ref&ref=${encodeURIComponent(X)}`, { timeout: COLD_MS });
+        const rX = await ref.nth(0);
+        await bootRefreshed(page);
+        await waitText(page, CONTENT, 'Comparing observers');
+        await press(page, '[data-mode-btn="pair"]', T);
+        await page.waitForSelector('#compareObsA');
+        const w = await watch(page, CONTENT, ['RefTagX', 'Comparing observers']);
+        await rX.pass(refEdit('RefTagX'));
+        await rX.done; await settle(page);
+        const seen = await w.stop();
+        assert(seen.length === 0, 'the two-observer view showed ' + seen.join(', '));
+        assert((await textOf(page, CONTENT)).trim() === '', 'empty until two observers are picked: ' + (await textOf(page, CONTENT)).slice(0, 60));
+        assert(pk.reqs.length === 0, 'no comparison without a pair: ' + pk.reqs.length);
+        assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
         await ctx.close();
       });
     }

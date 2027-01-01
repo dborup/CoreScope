@@ -7102,18 +7102,26 @@ ${placeCard}`;
     // across every region-code section below rather than re-fetched per
     // render.
     var regionAreaLabels = null;
-    async function loadRegionAreaLabels() {
-      if (regionAreaLabels) return regionAreaLabels;
-      regionAreaLabels = {};
-      try {
-        var areas = await api('/config/areas', { ttl: CLIENT_TTL.nodeDetail });
-        (areas || []).forEach(function(a) {
-          (a.regionScopes || []).forEach(function(rs) {
-            regionAreaLabels[rs.toLowerCase()] = a.label;
+    // PR#2119 review: the fetch itself is shared, so a newer load that
+    // starts while an older one waits for the area names waits for the same
+    // answer. It used to find the still-empty object and draw without the
+    // names, and the older load, the only one that waited, no longer draws.
+    var regionAreaLabelsLoad = null;
+    function loadRegionAreaLabels() {
+      if (!regionAreaLabelsLoad) regionAreaLabelsLoad = (async function () {
+        var labels = {};
+        try {
+          var areas = await api('/config/areas', { ttl: CLIENT_TTL.nodeDetail });
+          (areas || []).forEach(function(a) {
+            (a.regionScopes || []).forEach(function(rs) {
+              labels[rs.toLowerCase()] = a.label;
+            });
           });
-        });
-      } catch (e) { /* leave empty -- region codes render unlabeled */ }
-      return regionAreaLabels;
+        } catch (e) { /* leave empty -- region codes render unlabeled */ }
+        regionAreaLabels = labels;
+        return labels;
+      })();
+      return regionAreaLabelsLoad;
     }
     // A configured hashRegions name is always "#"-prefixed (see
     // internal/regions.Normalize); AreaEntry.RegionScopes entries are

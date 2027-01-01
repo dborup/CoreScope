@@ -333,6 +333,13 @@ if (typeof window !== 'undefined') {
     } else {
       renderControls();
       if (isComparisonReady()) runComparison();
+      else {
+        // PR#2119 review: the switch retired the reference request, whose
+        // spinner or table would otherwise stay under "Two observers". Empty,
+        // as init() leaves it until two observers are picked.
+        var content = document.getElementById('compareContent');
+        if (content) content.innerHTML = '';
+      }
     }
   }
 
@@ -840,6 +847,10 @@ if (typeof window !== 'undefined') {
     if (others.ids.length === 0) {
       refResult = null;
       refError = 'No other observers are available to compare against this reference.';
+      // PR#2119 review: an older request this call retired no longer clears
+      // refLoading in its finally, and renderRefContent() shows the spinner
+      // before the error.
+      refLoading = false;
       renderRefContent();
       return;
     }
