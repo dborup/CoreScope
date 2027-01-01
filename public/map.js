@@ -604,8 +604,10 @@
     }
 
     // Save position on move. A profile link's fit is the link's view, not
-    // the viewer's, so it is not saved (#765).
+    // the viewer's, so it is not saved (#765). Nor is a resize (#2023).
+    const viewMoved = trackViewMoves(map);
     map.on('moveend', () => {
+      if (!viewMoved()) return; // a resize alone: nobody moved the map (#2023)
       if (applyingLateCfg) return; // the operator's view, not the visitor's (#2023)
       const c = map.getCenter();
       if (!profileFitting) localStorage.setItem('map-view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));

@@ -18,6 +18,10 @@
  *      wheel inside Leaflet's delay. The test waits for Leaflet's own moveend.
  *   D. A prompt answer: the very first view is the configured one, no jump.
  *   E. A saved view and a ?lat=&lon=&zoom= link are not replaced by a late answer.
+ *   F. A phone turned on its side (375x560 -> 560x375) while the config is
+ *      held: the resize is neither stored nor the visitor's move, the late
+ *      answer centres the map, turning back stores nothing, the next visit
+ *      opens at the configured view, and a real drag is still stored.
  *
  * Runs at 1280x800 and at 375x560 with touch.
  * Run: BASE_URL=http://localhost:13581 node test-issue-2023-map-controls-before-config-e2e.js
@@ -229,7 +233,10 @@ function gestures(touch) {
       await page.evaluate(() => window.__mc_map.panBy([160, 80], { animate: true, duration: 0.6 }));
       await gate.release(); // while the pan is still going: moveend is 600 ms away
     } },
-    { name: 'a wheel inside Leaflet\'s delay', expectZoom: 10, run: async (page, gate, x, y) => {
+    // One wheel notch is one zoom level in Chromium on Windows and two on
+    // Linux and macOS (Leaflet scales the wheel delta per platform), so the
+    // zoom it leaves is measured on a map with no late answer (wheelZoomStep).
+    { name: 'a wheel inside Leaflet\'s delay', expectZoom: 'wheel', run: async (page, gate, x, y) => {
       await page.mouse.move(x, y);
       await page.mouse.wheel(0, -120);
       await gate.release(); // well inside the 40 ms wheel debounce
@@ -262,8 +269,28 @@ function gestures(touch) {
   return g;
 }
 
+// How many zoom levels one wheel notch adds here, on a map whose config
+// answered at once (nothing late can move it).
+async function wheelZoomStep(browser, vp) {
+  const { ctx, page } = await open(browser, vp, 'pass');
+  try {
+    await page.waitForFunction(() => !!window.__mc_map, null, { timeout: 5000 });
+    await pageIdle(page);
+    const box = await page.locator('#leaflet-map').boundingBox();
+    const before = (await center(page)).zoom;
+    await armMoveEnd(page);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, -120);
+    assert(await awaitMoveEnd(page), 'the wheel never zoomed (test setup)');
+    const step = (await center(page)).zoom - before;
+    assert(step >= 1, 'one wheel notch zoomed ' + step + ' levels (test setup)');
+    return step;
+  } finally { await ctx.close(); }
+}
+
 async function scenarioMoved(browser, vp) {
   console.log(`\n── ${vp.name}: visitor moves the map around the time the config answers`);
+  const wheelStep = await wheelZoomStep(browser, vp);
   for (const g of gestures(!!vp.hasTouch)) {
     await step(`${vp.name} C: ${g.name}: the answer does not move the map`, async () => {
       for (let attempt = 1; ; attempt++) {
@@ -284,7 +311,8 @@ async function scenarioMoved(browser, vp) {
           const after = await center(page);
           assert(farFromDefault(after) === false, `the view left the visitor's place: ${JSON.stringify(after)}`);
           assert(!near(after, CFG.center[0], CFG.center[1], CFG.zoom), 'view jumped to the configured one: ' + JSON.stringify(after));
-          if (g.expectZoom != null) assert(after.zoom === g.expectZoom, `zoom ${after.zoom}, want ${g.expectZoom}`);
+          const want = g.expectZoom === 'wheel' ? 9 + wheelStep : g.expectZoom;
+          if (want != null) assert(after.zoom === want, `zoom ${after.zoom}, want ${want}`);
           return;
         } catch (e) {
           if (!(e instanceof NotHeld) || attempt >= 4) throw e;
@@ -315,6 +343,71 @@ async function scenarioKept(browser, vp) {
     });
     await ctx.close();
   }
+}
+
+// F: a phone turned on its side while the config is held. The resize makes
+// Leaflet fire move and moveend, but nobody moved the map: the built-in view
+// must not be stored as the visitor's own, the late answer must still centre
+// the map, and the next visit must open at the configured view. A real drag
+// afterwards is still stored.
+async function scenarioResized(browser) {
+  const vp = { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true };
+  console.log(`\n── ${vp.name} -> 560x375: resized while the config is held`);
+  const { ctx, page, gate, errors } = await open(browser, vp, 'hold');
+  const stored = () => page.evaluate(() => localStorage.getItem('map-view'));
+  await step('F: a resize is neither stored nor counted as the visitor\'s move', async () => {
+    await page.waitForFunction(() => !!window.__mc_map, null, { timeout: 5000 });
+    await pageIdle(page);
+    await armMoveEnd(page);
+    await page.setViewportSize({ width: 560, height: 375 });
+    assert(await awaitMoveEnd(page), 'the resize never made Leaflet end a move (test setup)');
+    await pageIdle(page);
+    assert((await stored()) === null, 'the built-in view was stored after a resize: ' + (await stored()));
+    await gate.release();
+    await page.waitForFunction((c) => {
+      const p = window.__mc_map.getCenter();
+      return Math.abs(p.lat - c[0]) < 0.05 && Math.abs(p.lng - c[1]) < 0.05;
+    }, CFG.center, { timeout: 5000 }).catch(() => {});
+    const c = await center(page);
+    assert(near(c, CFG.center[0], CFG.center[1], CFG.zoom), 'the late answer did not centre the map: ' + JSON.stringify(c));
+    assert((await stored()) === null, 'a view was stored: ' + (await stored()));
+    // Turned back after the answer: the configured view is not stored either.
+    await armMoveEnd(page);
+    await page.setViewportSize(vp.viewport);
+    assert(await awaitMoveEnd(page), 'the second resize never made Leaflet end a move (test setup)');
+    await pageIdle(page);
+    assert((await stored()) === null, 'the configured view was stored after turning back: ' + (await stored()));
+    const back = await center(page);
+    assert(near(back, CFG.center[0], CFG.center[1], CFG.zoom), 'turning back moved the map: ' + JSON.stringify(back));
+  });
+  await step('F: the next visit opens at the configured view', async () => {
+    await page.evaluate(() => { window.__t2023Views = []; });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => !!window.__mc_map, null, { timeout: 5000 });
+    const first = await page.evaluate(() => (window.__t2023Views || [])[0]);
+    assert(first && near(first, CFG.center[0], CFG.center[1], CFG.zoom), 'the next visit opened at ' + JSON.stringify(first));
+    assert((await stored()) === null, 'a view was stored: ' + (await stored()));
+  });
+  await step('F: a real drag after the resize is still stored', async () => {
+    await pageIdle(page);
+    const box = await page.locator('#leaflet-map').boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await armMoveEnd(page);
+    await page.mouse.move(x, y); await page.mouse.down();
+    await page.mouse.move(x - 80, y - 40, { steps: 6 }); await page.mouse.up();
+    assert(await awaitMoveEnd(page), 'the drag never ended');
+    await page.waitForFunction(() => {
+      const s = JSON.parse(localStorage.getItem('map-view') || 'null'); const p = window.__mc_map.getCenter();
+      return s && Math.abs(s.lat - p.lat) < 1e-6 && Math.abs(s.lng - p.lng) < 1e-6;
+    }, null, { timeout: 5000 }).catch(() => {});
+    const s = JSON.parse((await stored()) || 'null');
+    const c = await center(page);
+    assert(s && c && Math.abs(s.lat - c.lat) < 1e-6 && Math.abs(s.lng - c.lng) < 1e-6 && s.zoom === c.zoom,
+      `stored ${JSON.stringify(s)}, shown ${JSON.stringify(c)}`);
+    assert(!near(c, CFG.center[0], CFG.center[1], CFG.zoom), 'the drag did not move the map: ' + JSON.stringify(c));
+  });
+  await step('F: no page errors', async () => { assert(!errors.length, errors.join(' | ')); });
+  await ctx.close();
 }
 
 async function scenarioPrompt(browser, vp) {
@@ -359,6 +452,7 @@ async function scenarioPrompt(browser, vp) {
       await scenarioKept(browser, vp);
       await scenarioPrompt(browser, vp);
     }
+    await scenarioResized(browser);
   } catch (e) {
     failures++;
     console.error('  FAIL: ' + e.message.split('\n')[0]);

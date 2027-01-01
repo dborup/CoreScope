@@ -605,6 +605,24 @@ function parseViewportHash(hashOrSearch, opts) {
 }
 if (typeof window !== 'undefined') { window.parseViewportHash = parseViewportHash; }
 
+// trackViewMoves — #2023. Leaflet's invalidateSize (a window resize, a phone
+// turned on its side, a container refit) keeps the centre and the zoom but
+// still fires moveend. Nobody moved the map then, so that view is neither
+// saved nor the visitor's. Returns viewMoved(), to be called once at the top
+// of every moveend: true when the zoom changed or the centre moved two pixels
+// or more since the last moveend. A resize alone shifts it by at most one
+// pixel on each axis: half where setView put the map on whole pixels, half
+// in the resize. A drag starts at three pixels, a key pans eighty.
+function trackViewMoves(map) {
+  var last = { c: map.getCenter(), z: map.getZoom() };
+  return function viewMoved() {
+    var was = last;
+    last = { c: map.getCenter(), z: map.getZoom() };
+    return last.z !== was.z || map.project(last.c, last.z).distanceTo(map.project(was.c, last.z)) >= 2;
+  };
+}
+if (typeof window !== 'undefined') { window.trackViewMoves = trackViewMoves; }
+
 // shouldEmbedRoute — issue #1369. Returns true when the SPA should render in
 // "embed" mode (chrome suppressed: no top-nav, no bottom-nav, no side drawer,
 // content full-bleed). Triggered by ?embed=1 in the hash query string.
