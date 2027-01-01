@@ -10264,6 +10264,16 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 	for _, e := range mbEntries {
 		mbIdx[e.PublicKey] = e
 	}
+	// The unified table reuses the same evidence classification and index
+	// as the existing capability list, with no second scan or query.
+	if nodes, ok := result["nodes"].([]HashSizeNode); ok {
+		for i := range nodes {
+			if entry, found := mbIdx[nodes[i].Pubkey]; found {
+				nodes[i].Evidence = entry.Status
+				nodes[i].EvidenceSource = entry.Evidence
+			}
+		}
+	}
 	s.cacheMu.Lock()
 	s.mbCapSnapshot = mbEntries
 	s.mbCapIndex = mbIdx
@@ -10289,6 +10299,9 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 
 	obsIATA := s.observerIATAs()
 	allNodes, pm := s.getCachedNodesAndPM()
+	// Read one immutable membership snapshot before taking the packet lock.
+	// Place is an O(1) cached lookup, with no geometry or SQL per node.
+	dagi := s.dagiSnapshot()
 	// #1788: each node's hash size is its badge's (badgeHashSize). Read
 	// before s.mu: GetNodeHashSizeInfo takes s.mu itself (15 s cache).
 	hashInfo, lastKnown := s.GetNodeHashSizeInfo(), s.LastKnownAdverts()
@@ -10319,6 +10332,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 	type advertNode struct {
 		name, role, lastSeen string
 		packets              int // adverts over the retained history
+		windowAdverts        int // own adverts in the selected window (#2052)
 		oneBytePackets       int // 1-byte declaring adverts in the window (#1788)
 	}
 	byNode := map[string]*advertNode{}
@@ -10390,6 +10404,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		if areaNodes != nil && advertParsed && !areaNodes[advertPK] {
 			continue
 		}
+		inWindow := !hasWindow || window.Includes(tx.FirstSeen)
 
 		// Track originator from advert packets (including zero-hop adverts,
 		// keyed by pubKey so same-name nodes don't merge).
@@ -10409,6 +10424,9 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 				byNode[pk] = n
 			}
 			n.packets++
+			if inWindow {
+				n.windowAdverts++
+			}
 			// The newest advert by time (#1807): ingest can be out of
 			// order, so the last one in the store need not be the newest.
 			if tx.FirstSeen > n.lastSeen {
@@ -10421,7 +10439,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 			// (sendFlood's setPathHashSizeAndCount). Same rule as
 			// advertDeclaredHashSize.
 			isUndeclaredZeroHop := (routeType == RouteDirect || routeType == RouteTransportDirect) && actualPathByte == 0x00
-			if hashSize == 1 && !isUndeclaredZeroHop && (!hasWindow || window.Includes(tx.FirstSeen)) {
+			if hashSize == 1 && !isUndeclaredZeroHop && inWindow {
 				n.oneBytePackets++
 			}
 		}
@@ -10429,7 +10447,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		// Node evidence above spans the retained history. Only count
 		// packets with relay hops inside the selected window below.
 		hops := txGetParsedPath(tx)
-		if len(hops) == 0 || (hasWindow && !window.Includes(tx.FirstSeen)) {
+		if len(hops) == 0 || !inWindow {
 			continue
 		}
 		total++
@@ -10513,6 +10531,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 	// badge on its node page. 0 (unknown) is in none of the lists.
 	multiByteNodes := make([]map[string]interface{}, 0)
 	oneByteNodes := make([]OneByteNode, 0)
+	nodes := make([]HashSizeNode, 0, len(byNode))
 	distributionByRepeaters := map[string]int{"1": 0, "2": 0, "3": 0}
 	for pk, n := range byNode {
 		// #804: when a region filter is active, prefer the repeater's HOME
@@ -10525,6 +10544,16 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 			}
 		}
 		hs := badgeHashSize(hashInfo[pk], lastKnown[pk].HashSize)
+		row := HashSizeNode{
+			Pubkey: pk, Name: n.name, Role: n.role, HashSize: hs,
+			Evidence: "unknown", Adverts: n.windowAdverts, LastAdvert: n.lastSeen,
+		}
+		if dagi != nil {
+			if place, found := dagi.Place(pk); found {
+				row.Kommune, row.Postnummer = place.Kommune, place.Postnummer
+			}
+		}
+		nodes = append(nodes, row)
 		// Distribution by repeaters: count unique REPEATER nodes per hash size
 		if strings.Contains(strings.ToLower(n.role), "repeater") {
 			distributionByRepeaters[strconv.Itoa(hs)]++
@@ -10559,6 +10588,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		}
 		return oneByteNodes[i].Pubkey < oneByteNodes[j].Pubkey
 	})
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Pubkey < nodes[j].Pubkey })
 
 	return map[string]interface{}{
 		"total":                   total,
@@ -10568,6 +10598,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		"topHops":                 topHops,
 		"multiByteNodes":          multiByteNodes,
 		"oneByteNodes":            oneByteNodes,
+		"nodes":                   nodes,
 		"attributionMethod":       attributionMethod,
 	}
 }

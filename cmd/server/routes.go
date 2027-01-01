@@ -3845,6 +3845,7 @@ func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request
 		"topHops":                 []HashSizeHop{},
 		"multiByteNodes":          []MultiByteNode{},
 		"oneByteNodes":            []OneByteNode{},
+		"nodes":                   []HashSizeNode{},
 	})
 }
 

@@ -18,7 +18,10 @@ package main
 //   - a hidden node's own node-page sections answer 404 like its detail.
 //
 // Counts and histograms keep their meaning over all traffic, as the packet
-// counts do (owner decision 3) and Route Patterns do (#410).
+// counts do (owner decision 3) and Route Patterns do (#410). A count of
+// identities is not traffic: hash sizes' distributionByRepeaters counts
+// repeater nodes, so it leaves the hidden ones out like the node list it is
+// built from (#2052).
 //
 // Results the store caches and shares (recomputer snapshots, TTL caches)
 // are never written: they are filtered when served, copy-on-write, so a
@@ -31,7 +34,11 @@ package main
 // reads the fleet clock-skew snapshot.) Results computed per request are
 // filtered inside the loop that builds them.
 
-import "math"
+import (
+	"math"
+	"strconv"
+	"strings"
+)
 
 // hiddenIdentities is the predicate of a request's aggregate views: M1's
 // row predicate (name-aware, so a cached result that still carries a
@@ -176,7 +183,8 @@ func hidesHashSizeNode(p *hiddenPredicate, m *jsonObject) bool {
 }
 
 // visibleHashSizes returns the hash-size analytics with hidden nodes left
-// out of multiByteNodes, oneByteNodes and multiByteCapability and unnamed in topHops (a top hop keeps its raw
+// out of nodes, multiByteNodes, oneByteNodes, multiByteCapability and the
+// distributionByRepeaters counts and unnamed in topHops (a top hop keeps its raw
 // prefix and counts, like a hop that matches no node); data itself when
 // nothing is hidden.
 func visibleHashSizes(p *hiddenPredicate, data jsonObject) jsonObject {
@@ -212,6 +220,14 @@ func visibleHashSizes(p *hiddenPredicate, data jsonObject) jsonObject {
 			out = withField(out, "oneByteNodes", kept)
 		}
 	}
+	if nodes, ok := data["nodes"].([]HashSizeNode); ok {
+		if kept := visibleOf(p, nodes, hidesHashSizeRow); len(kept) != len(nodes) {
+			out = withField(out, "nodes", kept)
+			if dr, ok := data["distributionByRepeaters"].(map[string]int); ok {
+				out["distributionByRepeaters"] = visibleRepeaterCounts(p, dr, nodes)
+			}
+		}
+	}
 	// The capability list is also the ingestor's handoff snapshot, so it
 	// is filtered here, never where it is computed.
 	if caps, ok := data["multiByteCapability"].([]MultiByteCapEntry); ok {
@@ -220,6 +236,33 @@ func visibleHashSizes(p *hiddenPredicate, data jsonObject) jsonObject {
 		}
 	}
 	return out
+}
+
+// visibleRepeaterCounts is distributionByRepeaters without the hidden
+// repeaters (#2052). nodes holds one row per node that figure counts, with
+// the same role and size, so the hidden repeater rows are taken off their
+// size. The "0" key, which only exists when an unknown-size repeater does,
+// goes when none of them is visible: the answer is then the one the store
+// would give if the hidden nodes did not exist. dr is the shared cached map
+// and is copied, never changed.
+func visibleRepeaterCounts(p *hiddenPredicate, dr map[string]int, nodes []HashSizeNode) map[string]int {
+	out := make(map[string]int, len(dr))
+	for k, v := range dr {
+		out[k] = v
+	}
+	for i := range nodes {
+		if strings.Contains(strings.ToLower(nodes[i].Role), "repeater") && hidesHashSizeRow(p, &nodes[i]) {
+			out[strconv.Itoa(nodes[i].HashSize)]--
+		}
+	}
+	if out["0"] <= 0 {
+		delete(out, "0")
+	}
+	return out
+}
+
+func hidesHashSizeRow(p *hiddenPredicate, n *HashSizeNode) bool {
+	return p.hidesIdentity(n.Pubkey, n.Name)
 }
 
 func hidesOneByteNode(p *hiddenPredicate, n *OneByteNode) bool {
