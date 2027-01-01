@@ -63,8 +63,13 @@ type GatewayRoute struct {
 	Observer     string `json:"observer"` // its id as the observer list spells it
 	ObserverName string `json:"observerName"`
 	IATA         string `json:"iata,omitempty"`
-	LeftMs       int64  `json:"leftMs"`
-	CLI          bool   `json:"cli"`
+	// LeftMs and CLI are the observer's airtime left and whether it takes
+	// CLI commands, as GET /api/gateway/observers gives them: on the
+	// account's own observers and the site admin's list. Left out on a
+	// route through another owner's Scout (access granted or ask), whose
+	// state is its owners' own.
+	LeftMs *int64 `json:"leftMs,omitempty"`
+	CLI    *bool  `json:"cli,omitempty"`
 	// SiteAdmin: through an observer offered only as a site admin (as
 	// GatewayObserver's); left out otherwise.
 	SiteAdmin bool `json:"siteAdmin,omitempty"`
@@ -243,8 +248,13 @@ func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target st
 		if hop != nil {
 			hops = append(hops, *hop)
 		}
-		out = append(out, GatewayRoute{Observer: o.ID, ObserverName: o.Name, IATA: o.IATA, LeftMs: o.LeftMs, CLI: o.CLI,
-			SiteAdmin: scouts.onlyAsAdmin(o.ID), Access: a, Snr: snr, Hops: hops})
+		r := GatewayRoute{Observer: o.ID, ObserverName: o.Name, IATA: o.IATA,
+			SiteAdmin: scouts.onlyAsAdmin(o.ID), Access: a, Snr: snr, Hops: hops}
+		if !foreignAccess(a) {
+			left, cli := o.LeftMs, o.CLI
+			r.LeftMs, r.CLI = &left, &cli
+		}
+		out = append(out, r)
 		return nil
 	}
 	for _, d := range s.store.DirectObservers(target) {
@@ -277,6 +287,10 @@ func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target st
 	return capRoutes(out), nil
 }
 
+// foreignAccess reports whether a route's access is through another owner's
+// Scout: granted or ask.
+func foreignAccess(a string) bool { return a == gwAccessGranted || a == gwAccessAsk }
+
 // capRoutes keeps at most gwRouteMax of the sorted routes, in their order.
 // A route through another owner's Scout (access granted or ask) gets only
 // the places the account's own routes leave: the own ones count first.
@@ -285,10 +299,9 @@ func capRoutes(out []GatewayRoute) []GatewayRoute {
 	if len(out) <= gwRouteMax {
 		return out
 	}
-	foreign := func(r GatewayRoute) bool { return r.Access == gwAccessGranted || r.Access == gwAccessAsk }
 	own := 0
 	for _, r := range out {
-		if !foreign(r) {
+		if !foreignAccess(r.Access) {
 			own++
 		}
 	}
@@ -296,7 +309,7 @@ func capRoutes(out []GatewayRoute) []GatewayRoute {
 	ownLeft := gwRouteMax
 	kept := out[:0] // filtered in place: kept never passes the one read
 	for _, r := range out {
-		if foreign(r) {
+		if foreignAccess(r.Access) {
 			if room == 0 {
 				continue
 			}
@@ -493,11 +506,20 @@ func sortRoutes(rs []GatewayRoute) {
 		if c := cmpSnr(a.Snr, b.Snr); c != 0 {
 			return c > 0
 		}
-		if a.LeftMs != b.LeftMs {
-			return a.LeftMs > b.LeftMs
+		if la, lb := routeLeftMs(a), routeLeftMs(b); la != lb {
+			return la > lb
 		}
 		return a.Observer < b.Observer
 	})
+}
+
+// routeLeftMs is a route's airtime left for the order, -1 where it is left
+// out (another owner's Scout).
+func routeLeftMs(r GatewayRoute) int64 {
+	if r.LeftMs == nil {
+		return -1
+	}
+	return *r.LeftMs
 }
 
 // routeOffered reports whether observer through hop (a chain as the queue

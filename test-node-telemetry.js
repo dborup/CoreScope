@@ -673,12 +673,45 @@ eq(plain(NT.routeOptions([{ observer: OBS, observerName: 'rabbit', snr: 5, hops:
   ], 'asking says so before the button, and while it runs that it stands still until the owner answers');
   eq(plain([NT.routeAction(own, false), NT.routeAction(granted, true), NT.routeAction(null, false)]),
     [{ label: 'Turn on', note: '' }, { label: 'Use this route', note: '' }, { label: 'Turn on', note: '' }], 'an own or approved route: no note');
+  eq(plain([NT.routeAction(ask, true, true), NT.routeAction(ask, false, true), NT.routeAction(granted, true, true)]), [
+    { label: 'Ask the Scout’s owner', note: 'Telemetry stays on this Scout and stands still until the Scout’s owners answer. If they decline, pick a route again yourself.' },
+    { label: 'Ask the Scout’s owner', note: 'MeshView asks the Scout’s owner first: telemetry through their Scout starts once they approve.' },
+    { label: 'Use this route', note: '' },
+  ], 'asking again on the route it runs on: it stays there and stands still until they answer');
+
+  // The default pick: the running route, the own direct one through the
+  // observer picked above, then own before another owner's approved Scout,
+  // and asking only when nothing else is offered.
+  const OWN_HOP = { observer: OBS, observerName: 'rabbit', snr: 2, hops: [{ prefix: '4949', pubkey: MK, name: 'Kunsthall' }], access: 'own' };
+  const keys = (l) => (l ? l.key : null);
+  const mixed = NT.telemetryRoutes([GRANTED_R, ASK_R, OWN_HOP], ago);
+  eq([keys(NT.defaultRoute(mixed, '', '')), keys(NT.defaultRoute(mixed, OBS, ''))], [OBS + '|4949', OBS + '|4949'],
+    'an own route through a hop before another owner’s approved Scout that comes first in the server’s order');
+  const withDirect = NT.telemetryRoutes([GRANTED_R, OWN_HOP, OWN_R], ago);
+  eq([keys(NT.defaultRoute(withDirect, OBS.toLowerCase(), '')), keys(NT.defaultRoute(withDirect, 'C9'.repeat(32), ''))], [OBS + '|', OBS + '|4949'],
+    'the own direct route through the observer picked above first; another observer picked above: the first own route');
+  eq(keys(NT.defaultRoute(withDirect, OBS, NT.routeKeyOf({ observer: GRANTED_R.observer, hop: '' }))), GRANTED_R.observer + '|', 'while on: the route it runs on');
+  eq([keys(NT.defaultRoute(NT.telemetryRoutes([ASK_R, GRANTED_R], ago), '', '')), keys(NT.defaultRoute(NT.telemetryRoutes([ASK_R], ago), '', ''))],
+    [GRANTED_R.observer + '|', ASK_R.observer + '|'], 'no own route: the approved Scout; only a Scout to ask: that one');
+  eq([NT.defaultRoute([], '', ''), NT.defaultRoute(null, '', '')], [null, null], 'none offered: none');
+  eq([NT.routeKeyOf({ observer: 'c1', hop: 'ABCD' }), NT.routeKeyOf({ observer: 'C1' })], ['C1|abcd', 'C1|'], 'a route’s key: the observer upper-cased, the hops lower-cased');
 }
 
 // The paused line, one per reason of the shared rule.
 eq(['awaiting_approval', 'not_approved', 'scout_closed', 'sharing_off', 'shared_limit', 'observer_unavailable', 'request_limit', 'observer_not_owned']
   .map((r) => NT.pauseText(r).split(':')[0]),
 ['Waiting', 'Standing still', 'Standing still', 'Standing still', 'Standing still', 'Standing still', 'Waiting', 'Paused'], 'a line for each reason');
+// observer_not_owned is true for a Scout with no verified owner now (an
+// approval from before counts again once someone links it) and for one
+// nobody was asked through (the account's own before): it promises neither
+// an approval nor that one was asked, and says how to ask.
+{
+  const t = NT.pauseText('observer_not_owned');
+  assert(/^Paused: your account does not own this observer, and no approval from a verified owner of it counts for this repeater now/.test(t) &&
+    /once you link the observer again, or once a verified owner of it approves this repeater/.test(t) &&
+    /an approval given earlier counts again when someone links the Scout/.test(t) && /To ask its owners, use Ask the Scout’s owner\.$/.test(t) &&
+    !/has approved|has not approved|no owner of it has/.test(t), 'observer_not_owned: true with an approval from before and with no request');
+}
 assert(/declined telemetry for this repeater/.test(NT.pauseText('not_approved')) && /stopped telemetry for this repeater/.test(NT.pauseText('scout_closed')) &&
   /none of its requests/.test(NT.pauseText('shared_limit')) && /asked the Scout’s owner/.test(NT.pauseText('awaiting_approval')), 'each line says why');
 eq([NT.pauseText(''), NT.pauseText(null), NT.pauseText('<b>x</b>')],

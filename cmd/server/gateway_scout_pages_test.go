@@ -210,6 +210,43 @@ func TestGatewayRoutesAccess_TheDefaultCallIsUnchanged(t *testing.T) {
 	}
 }
 
+// Another owner's Scout carries no airtime left and no CLI flag: the
+// observer list gives those only for the account's own observers and the
+// site admin's list, and the picker uses neither. The own route keeps both,
+// and the default call, the site admin's too, is as before.
+func TestGatewayRoutesAccess_OtherOwnersScoutsKeepTheirState(t *testing.T) {
+	e := newAccessEnv(t)
+	e.seedGrant(e.rep, gateway.GrantApproved, 100, 100, accAID)
+	stated := func(routes []GatewayRoute) map[string]bool {
+		out := map[string]bool{}
+		for _, r := range routes {
+			if (r.LeftMs == nil) != (r.CLI == nil) {
+				t.Fatalf("one of leftMs and cli: %+v", r)
+			}
+			out[strings.ToUpper(r.Observer)] = r.LeftMs != nil
+		}
+		return out
+	}
+	routes := e.telemetryAs(e.otherTok, e.rep)
+	if got, want := accessOf(routes), map[string]string{gwTestObserver: "granted", strings.Repeat("C1", 32): "ask", strings.Repeat("D2", 32): "own"}; !sameAccess(got, want) {
+		t.Fatalf("access %v, want %v", got, want)
+	}
+	if got := stated(routes); got[gwTestObserver] || got[strings.Repeat("C1", 32)] || !got[strings.Repeat("D2", 32)] {
+		t.Fatalf("leftMs and cli by observer: %v", got)
+	}
+	w := e.req("GET", "/api/gateway/routes/"+e.rep+"?for=telemetry", "", withCookie(e.otherTok))
+	if n := strings.Count(w.Body.String(), `"leftMs":`); n != 1 || strings.Count(w.Body.String(), `"cli":`) != 1 {
+		t.Fatalf("leftMs %d times: %s", n, w.Body.String())
+	}
+	if got := stated(e.routesAs(e.otherTok, e.rep)); len(got) != 1 || !got[strings.Repeat("D2", 32)] {
+		t.Fatalf("the default call: %v", got)
+	}
+	e.g.cfg.SiteAdminAccounts = []string{accOtherAID}
+	if got := stated(e.routesAs(e.otherTok, e.rep)); len(got) != 3 || !got[gwTestObserver] || !got[strings.Repeat("C1", 32)] || !got[strings.Repeat("D2", 32)] {
+		t.Fatalf("a site admin's default call: %v", got)
+	}
+}
+
 // Own routes count first toward the cap of 40: more than 40 routes through
 // other owners' Scouts, all stronger, never push the one weak own route out.
 func TestGatewayRoutesAccess_OwnRoutesKeptUnderTheCap(t *testing.T) {

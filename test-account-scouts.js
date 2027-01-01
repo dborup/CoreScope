@@ -125,6 +125,17 @@ eq(AS.refusalText(400, { reason: '<b>' }), 'CoreScope refused it (HTTP 400, <b>)
 eq(AS.refusalText(0, { reason: 'odd' }), 'CoreScope refused it (odd).', 'an unknown refusal by the ingestor');
 eq([AS.scoutKey(A), AS.scoutKey('x'), AS.scoutKey(null)], [A.toUpperCase(), '', ''], 'keys');
 
+console.log('-- what an action says once applied --');
+eq([AS.doneText('approve', 10), AS.doneText('approve', 25), AS.doneText('decline', 0), AS.doneText('stop', 0), AS.doneText('odd', 10)], [
+  'Approved. MeshView asks it through this Scout from its next turn.',
+  'Approved. MeshView asks it through this Scout from its next turn.',
+  'Declined. Its owner sees that you declined.',
+  'Stopped. MeshView no longer asks it through this Scout.',
+  '',
+], 'with a share above 0 an approval runs from the next turn; decline and stop are the same at any share');
+eq(AS.doneText('approve', 0), 'Approved. It stands still while others’ repeaters may use none of this Scout’s requests; it starts once you raise the share above 0.',
+  'at a share of 0 an approval stands still, and says how it starts');
+
 console.log('-- the deep link --');
 eq(AS.scoutAddress('#/account', A.toUpperCase()), '#/account?scout=' + A.toUpperCase(), 'a row opened: its key in the address');
 eq(AS.scoutAddress('#/account?tab=links&scout=' + B, A), '#/account?tab=links&scout=' + A, 'another row: replaced, the rest kept');

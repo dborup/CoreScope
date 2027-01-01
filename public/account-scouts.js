@@ -173,6 +173,15 @@
     decline: { label: 'Decline', pending: 'Declining…', done: 'Declined. Its owner sees that you declined.' },
     stop: { label: 'Stop', pending: 'Stopping…', done: 'Stopped. MeshView no longer asks it through this Scout.' },
   };
+  var APPROVED_AT_ZERO = 'Approved. It stands still while others’ repeaters may use none of this Scout’s requests; it starts once you raise the share above 0.';
+
+  // doneText: what an action says once applied. An approval while the
+  // share for others is 0 (inForce) stands still.
+  function doneText(act, inForce) {
+    var words = ACTION_WORDS[act];
+    if (!words) return '';
+    return act === 'approve' && inForce === 0 ? APPROVED_AT_ZERO : words.done;
+  }
 
   // summaryOf: the closed row's state and what needs an answer there.
   function summaryOf(r) {
@@ -460,7 +469,7 @@
         var b = button(words.label, act === 'approve' ? 'btn btn-primary' : 'btn btn-secondary', 'account-scout-' + act);
         b.disabled = view.busy;
         b.addEventListener('click', function () {
-          send(r.key, '/api/gateway/scout-grants', { observer: r.key, target: item.target, action: act }, words.pending, words.done);
+          send(r.key, '/api/gateway/scout-grants', { observer: r.key, target: item.target, action: act }, words.pending, doneText(act, r.inForce));
         });
         row.appendChild(b);
       });
@@ -541,6 +550,7 @@
     defaultLine: defaultLine,
     shareValue: shareValue,
     stateText: stateText,
+    doneText: doneText,
     actionsFor: actionsFor,
     summaryOf: summaryOf,
     beforeLine: beforeLine,

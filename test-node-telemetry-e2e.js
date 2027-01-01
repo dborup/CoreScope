@@ -1024,8 +1024,9 @@ function publicView(st) {
   // owner's block says paused, why and what to do, right under the state,
   // lists no next requests, and still offers Turn off; the public line says
   // how often and no next request (the server sends none while paused).
-  const PAUSED_OBSERVER = 'Paused: your account does not own this observer, and no owner of it has approved this repeater, so MeshView does not ask it ' +
-    'for now. It starts again by itself once you link that observer again, or its owner approves.';
+  const PAUSED_OBSERVER = 'Paused: your account does not own this observer, and no approval from a verified owner of it counts for this repeater now, ' +
+    'so MeshView does not ask it. It starts again by itself once you link the observer again, or once a verified owner of it approves this ' +
+    'repeater; an approval given earlier counts again when someone links the Scout. To ask its owners, use Ask the Scout’s owner.';
   await step('an owner who no longer owns the Scout, telemetry on: paused and why, no next requests, and Turn off', async () => {
     const nowS = Math.floor(Date.now() / 1000);
     const sched = { turnMinutes: 60, sensorsHours: 3, dailyHours: 24, backoffAfter: 3, backoffHours: 6, observerPerHour: 20, spacingSeconds: 3, tickSeconds: 30,

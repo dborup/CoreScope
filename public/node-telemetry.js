@@ -49,7 +49,8 @@
  *        lastOkAt, hops, intervalMinutes, backedOff, lastTryAt, nextAt}],
  *        schedule, lastHour} (the Scout's list), 404 while off
  *   GET  /api/gateway/routes/{pubkey}?for=telemetry → {target, routes:
- *        [{observer, observerName, iata, leftMs, cli, snr, hops: [{prefix,
+ *        [{observer, observerName, iata, leftMs, cli (not on another
+ *        owner's Scout), snr, hops: [{prefix,
  *        pubkey, name, evidence, snr, evidenceAt}], access}]}, direct
  *        routes first, the account's own before other owners' Scouts (the
  *        verified owner's only, 404 while the gateway is off or closed to
@@ -183,8 +184,12 @@
     observer_unavailable: 'Standing still: the Scout no longer offers remote access here, so MeshView does not ask this repeater through it. Pick another route.',
     request_limit: 'Waiting: your account already waits for Scouts’ owners to answer for 20 repeaters, the most at once, so this one stands still. ' +
       'Pick another route, or wait for an answer.',
-    observer_not_owned: 'Paused: your account does not own this observer, and no owner of it has approved this repeater, so MeshView does not ask it ' +
-      'for now. It starts again by itself once you link that observer again, or its owner approves.',
+    // True for a Scout with no verified owner now (an approval from before
+    // counts again once someone links it) and for one nobody was asked
+    // through (a Scout the account owned before).
+    observer_not_owned: 'Paused: your account does not own this observer, and no approval from a verified owner of it counts for this repeater now, ' +
+      'so MeshView does not ask it. It starts again by itself once you link the observer again, or once a verified owner of it approves this ' +
+      'repeater; an approval given earlier counts again when someone links the Scout. To ask its owners, use Ask the Scout’s owner.',
   };
 
   // The paused line for reason, '' for none.
@@ -770,12 +775,33 @@
   // What the block's button does with route picked, and the note said just
   // before it: asking another owner's Scout says it waits for them, and
   // while telemetry runs that it stands still meanwhile (the row moves to
-  // the Scout at once). on: telemetry is on. { label, note }.
+  // the Scout at once). on: telemetry is on; same: the route is the one it
+  // runs on (asking again for a row the rule holds still). { label, note }.
   var ASK_NOTE_OFF = 'MeshView asks the Scout’s owner first: telemetry through their Scout starts once they approve.';
   var ASK_NOTE_ON = 'Asking moves telemetry to this Scout, and it stands still until the Scout’s owners answer. If they decline, pick a route again yourself.';
-  function routeAction(route, on) {
-    if (route && route.access === 'ask') return { label: 'Ask the Scout’s owner', note: on ? ASK_NOTE_ON : ASK_NOTE_OFF };
+  var ASK_NOTE_SAME = 'Telemetry stays on this Scout and stands still until the Scout’s owners answer. If they decline, pick a route again yourself.';
+  function routeAction(route, on, same) {
+    if (route && route.access === 'ask') return { label: 'Ask the Scout’s owner', note: !on ? ASK_NOTE_OFF : same ? ASK_NOTE_SAME : ASK_NOTE_ON };
     return { label: on ? 'Use this route' : 'Turn on', note: '' };
+  }
+
+  // A route's observer and hops, to compare with the one telemetry runs on.
+  function routeKeyOf(r) { return String(r.observer).toUpperCase() + '|' + String(r.hop || '').toLowerCase(); }
+
+  // defaultRoute: the route picked while the owner picked none, from
+  // telemetryRoutes' options: the one telemetry runs on (running, a
+  // routeKeyOf), else the direct own route through the observer picked
+  // above (want), else the first own route, then the first another owner
+  // approved, in the server's order. A Scout to ask only when nothing else
+  // is offered, so the default never asks. null for none.
+  function defaultRoute(list, want, running) {
+    if (!Array.isArray(list) || !list.length) return null;
+    var w = String(want || '').toUpperCase();
+    function first(f) { return list.filter(function (r) { return r && f(r); })[0]; }
+    return (running ? first(function (r) { return routeKeyOf(r) === running; }) : null) ||
+      (w ? first(function (r) { return !r.hop && r.access === 'own' && String(r.observer).toUpperCase() === w; }) : null) ||
+      first(function (r) { return r.access === 'own'; }) ||
+      first(function (r) { return r.access === 'granted'; }) || list[0];
   }
 
   // The Scout of an answer's via, as the first line names it: { label, id }.
@@ -1335,8 +1361,10 @@
   //   ctx.closed         gateway.allowCompanions leaves the account out: only
   //                      telemetry that is on, paused, with Turn off
   //   ctx.noOwn          the account has no Scout of its own that offers
-  //                      remote access: nothing to turn on, so only telemetry
-  //                      that is on, with its state and Turn off
+  //                      remote access: no own route, and nothing to turn on
+  //                      unless another owner's Scout is offered, so
+  //                      otherwise only telemetry that is on, with its state
+  //                      and Turn off
   //   ctx.note           optional: {text, kind} said at once (a refusal
   //                      kept over a redraw)
   //   ctx.onObserverNotOwned(note)  optional: a change was refused because
@@ -1375,24 +1403,15 @@
     function alive() { return view.alive && host.isConnected; }
     function sleep(ms) { return new Promise(function (r) { view.timer = setTimeout(r, ms); }); }
 
-    // The route picked, or the one picked by default: the direct route
-    // through the observer picked above (or the best), else the first.
+    // The route picked, or the one picked by default (defaultRoute).
     // null while the routes are not known, or none is offered.
-    // Another owner's Scout is picked by default only when nothing else is
-    // offered, so the default never asks; while on, the route it runs on.
     function picked() {
       if (view.route === OWN) return ownPicked();
       var list = view.routes;
       if (!list || !list.length) return null;
-      var want = String(ctx.observer() || '').toUpperCase();
       var running = view.state && view.state.enabled === true ? runningKey(view.state) : '';
-      return list.filter(function (r) { return r.key === view.route; })[0] ||
-        list.filter(function (r) { return running && routeKeyOf(r) === running; })[0] ||
-        list.filter(function (r) { return !r.hop && r.access === 'own' && r.observer.toUpperCase() === want; })[0] ||
-        list.filter(function (r) { return r.access !== 'ask'; })[0] || list[0];
+      return list.filter(function (r) { return r.key === view.route; })[0] || defaultRoute(list, ctx.observer(), running);
     }
-    // A route's observer and hops, to compare with the one it runs on.
-    function routeKeyOf(r) { return String(r.observer).toUpperCase() + '|' + String(r.hop || '').toLowerCase(); }
     function runningKey(state) {
       return String(state.observer || '').toUpperCase() + '|' + hopsChain(hopsOf(state.via && state.via.hops) || []).toLowerCase();
     }
@@ -1427,8 +1446,10 @@
       view.own.setDisabled(view.busy);
       return view.own.el;
     }
-    // Whether this page can offer an own route: both modules loaded.
-    function ownOffered() { return !!(root.OwnRoute && root.OwnRoutePicker); }
+    // Whether this page can offer an own route: both modules loaded, and a
+    // Scout of the account's own to start it at (not noOwn, where only
+    // other owners' Scouts are offered).
+    function ownOffered() { return !noOwn && !!(root.OwnRoute && root.OwnRoutePicker); }
 
     // Turn on as the route picked allows, without drawing the block again:
     // the own-route picker keeps its focus while the owner builds the route.
@@ -1663,11 +1684,16 @@
 
     // The note before the button and the button's words for the route
     // picked (routeAction); the change button is off for the route it runs
-    // on. The note is there only when it says something.
+    // on, unless that is another owner's Scout to ask and the rule holds
+    // the row still for another reason than a request waiting (a Scout
+    // the account owned before, or one whose owner left): then it asks.
+    // The note is there only when it says something.
     function action() {
       var on = !!view.state && view.state.enabled === true;
       var route = picked();
-      var act = routeAction(route, on);
+      var same = on && !!route && !route.own && routeKeyOf(route) === runningKey(view.state);
+      var reask = same && route.access === 'ask' && !!view.state.paused && view.state.paused !== 'awaiting_approval';
+      var act = routeAction(route, on, same);
       if (view.askSlot && view.askSlot.isConnected) {
         view.askSlot.textContent = '';
         if (act.note) {
@@ -1679,7 +1705,7 @@
       var b = on ? view.change : view.toggle;
       if (b && b.isConnected) {
         b.textContent = act.label;
-        if (on) b.disabled = view.busy || !route || !!route.own || routeKeyOf(route) === runningKey(view.state);
+        if (on) b.disabled = view.busy || !route || !!route.own || (same && !reask);
       }
     }
 
@@ -2190,6 +2216,8 @@
     sharedRoutes: sharedRoutes,
     routeGroups: routeGroups,
     routeAction: routeAction,
+    defaultRoute: defaultRoute,
+    routeKeyOf: routeKeyOf,
     pauseText: pauseText,
     ASKED: ASKED,
     airtimeText: airtimeText,

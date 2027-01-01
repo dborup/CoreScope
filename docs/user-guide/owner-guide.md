@@ -432,7 +432,7 @@ The readings then show in the [Telemetry](nodes.md#telemetry) section of the nod
 
 When the operator allows it (`gateway.telemetry.sharedScouts`, on by default), the route list can also offer Scouts that other accounts own. Only telemetry goes through them: **Ping**, **Guest status** and the admin console still use only your own observers.
 
-- A Scout whose owners already approved your repeater shows as *approved by its owner*; pick it and tap **Use this route** as usual.
+- A Scout whose owners already approved your repeater shows as *approved by its owner*; pick it and tap **Turn on**, or **Use this route** while telemetry runs.
 - Any other Scout shows as *ask its owner*. Tap **Ask the Scout's owner**. Your repeater then stands still until one of the Scout's owners answers; if telemetry was running, it stops until then. If they decline, or later stop it, pick another route yourself. You can ask the same Scout again 30 days after a decline or a stop, and you can have at most 20 repeaters waiting at once.
 - The Scout's owners see your repeater's name and key, never your account. You see the Scout's name, key and state, never its owners' accounts.
 - When a request cannot be taken, the section says why. If the Scout has no owner, nothing is stored.
@@ -445,7 +445,7 @@ If you own a Scout, your account page (`#/account`) lists, at each Scout you own
 
 - **Waiting for your answer:** the repeaters whose owners asked to use the Scout, with **Approve** and **Decline**.
 - **Decided:** the repeaters you or another owner approved, declined or stopped, with **Stop** or **Approve**. Each shows how often the site asked it through your Scout in the last 24 hours, the airtime that took and when the last one was.
-- **Others may use:** how many of the Scout's 20 requests an hour others' repeaters may use together. The site's default is shown beside it (10 unless the operator changed it). You can set anything from 0 up to the whole hour, or **Use the default**. Your own repeaters always go first. At 0 others' repeaters stand still, and the approvals stay for when you raise it again.
+- **Others may use:** how many of the Scout's requests an hour (20 unless the operator changed it) others' repeaters may use together. The site's default is shown beside it (10 unless the operator changed it). You can set anything from 0 up to the whole hour, or **Use the default**. Your own repeaters always go first. At 0 others' repeaters stand still, and the approvals stay for when you raise it again.
 
 Approvals belong to the Scout, not to your account. If you link a Scout that was approved for repeaters before, the link says how many, and they show as given before: stop any you do not want. The Scout's own page shows everyone how much airtime the site used through it in the last 24 hours.
 
