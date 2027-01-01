@@ -48,6 +48,11 @@ func TestBulkHealth2120_KeyIsTheWalkedQuery(t *testing.T) {
 	if a, b := s.bulkHealthKeyFor(10, 200, "sjc, pdx", ""), s.bulkHealthKeyFor(49, 200, "SJC,PDX", ""); a != b {
 		t.Errorf("same codes, different keys: %+v %+v", a, b)
 	}
+	for _, same := range []string{"PDX,SJC", "sjc,pdx,sjc", "PDX, all ,SJC,PDX"} {
+		if a, b := s.bulkHealthKeyFor(10, 200, "SJC,PDX", ""), s.bulkHealthKeyFor(10, 200, same, ""); a != b {
+			t.Errorf("%q: same set of codes, different keys: %+v %+v", same, a, b)
+		}
+	}
 	if a, b := s.bulkHealthKeyFor(10, 200, "SJC", ""), s.bulkHealthKeyFor(10, 200, "PDX", ""); a == b {
 		t.Errorf("different codes share a key: %+v", a)
 	}

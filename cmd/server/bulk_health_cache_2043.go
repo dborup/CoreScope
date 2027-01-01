@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -287,7 +288,9 @@ func (c *bulkHealthCache) evictOldestLocked(keep *bulkHealthSlot) bool {
 // "sjc" and "SJC") share one key; the limit is the walk's
 // (bulkHealthWalkLimit), so a handful of keys covers every limit (#2120).
 func (s *PacketStore) bulkHealthKeyFor(limit, maxLimit int, region, area string) bulkHealthKey {
-	region = strings.Join(normalizeRegionCodes(region), ",")
+	codes := normalizeRegionCodes(region) // a fresh slice; the filter is a set, so order and repeats do not matter
+	slices.Sort(codes)
+	region = strings.Join(slices.Compact(codes), ",")
 	if area != "" && s.resolveAreaNodes(area) != nil {
 		return bulkHealthKey{region: region, area: area}
 	}
