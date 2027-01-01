@@ -344,6 +344,41 @@
     return t;
   }
 
+  /** #2082 N1/N2: where the tip stands when its host is entered or
+   *  focused (it is only shown on a computer, style.css). host is the pill
+   *  (fold, My Mesh line) or the row (Badges page). The tip is placed
+   *  under the host's left edge (the pill the pointer is on, not the left
+   *  edge of the whole line) and pulled back inside the window; on the
+   *  Badges page it goes above the row when it would cover that card's
+   *  "Why?". Reads layout only on that event, never in a render. */
+  function placeTip(host, tip) {
+    var w = host.ownerDocument.defaultView || root;
+    var parent = tip.offsetParent;
+    if (!parent) return;
+    tip.classList.remove('is-above');
+    var pr = parent.getBoundingClientRect();
+    var hr = host.getBoundingClientRect();
+    var tw = tip.offsetWidth;
+    var room = (w.innerWidth || 0) - 8;
+    var x = Math.min(hr.left, room - tw);
+    x = Math.max(x, 8);
+    tip.style.left = Math.round(x - pr.left) + 'px';
+    var card = host.closest ? host.closest('.badges-card') : null;
+    var why = card && card.querySelector('.badges-why');
+    if (why) {
+      var tb = tip.getBoundingClientRect(), wb = why.getBoundingClientRect();
+      if (tb.bottom > wb.top && tb.top < wb.bottom) tip.classList.add('is-above');
+    }
+  }
+  /** Wire host to show tip at the right place (#2082). */
+  function wireTip(host, tip) {
+    if (!host || typeof host.addEventListener !== 'function') return tip;
+    var go = function () { placeTip(host, tip); };
+    host.addEventListener('mouseenter', go);
+    host.addEventListener('focusin', go);
+    return tip;
+  }
+
   /** The wide node page: each badge as its pill (a link) and its sentence
    *  below; null without badges. */
   function listEl(doc, badges) {
@@ -385,7 +420,7 @@
     if (!badges || !badges.length) return null;
     var d = el(doc, 'details', 'node-badges-fold');
     var s = el(doc, 'summary', 'node-badges-summary');
-    badges.forEach(function (b) { s.appendChild(pill(doc, b, false)); s.appendChild(tipEl(doc, b)); });
+    badges.forEach(function (b) { var p = pill(doc, b, false); s.appendChild(p); s.appendChild(wireTip(p, tipEl(doc, b))); });
     var more = icon(doc, 'ph-caret-down');
     more.setAttribute('class', 'ph-icon node-badges-caret');
     s.appendChild(more);
@@ -432,7 +467,7 @@
     var d = el(doc, 'details', 'node-badges-line');
     var s = el(doc, 'summary', 'node-badges-summary');
     var c = compact(badges);
-    c.shown.forEach(function (b, i) { s.appendChild(pill(doc, b, false, i ? 'node-badge-2nd' : '')); s.appendChild(tipEl(doc, b)); });
+    c.shown.forEach(function (b, i) { var p = pill(doc, b, false, i ? 'node-badge-2nd' : ''); s.appendChild(p); s.appendChild(wireTip(p, tipEl(doc, b))); });
     if (c.more) s.appendChild(el(doc, 'span', 'node-badge-more node-badge-more-wide', '+' + c.more));
     if (badges.length > 1) s.appendChild(el(doc, 'span', 'node-badge-more node-badge-more-narrow', '+' + (badges.length - 1)));
     d.appendChild(s);
@@ -544,7 +579,7 @@
 
   root.NodeBadges = {
     API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS, KINDS: KINDS, NAMES: NAMES,
-    index: index, label: label, lead: lead, tipEl: tipEl, sentence: sentence, short: short, href: href, noUnscoped: noUnscoped, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
+    index: index, label: label, lead: lead, tipEl: tipEl, wireTip: wireTip, sentence: sentence, short: short, href: href, noUnscoped: noUnscoped, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
     listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, icon: icon, load: load, retry: retry, state: state, rules: rules, pending: pendingStatus, status: countStatus, pendingNote: pendingNote, PENDING_KEEP_MS: PENDING_KEEP_MS, LONG_MS: LONG_MS,
     peek: peek, fill: fill, reset: reset, setClock: setClock
   };

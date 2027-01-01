@@ -146,6 +146,22 @@ async function step(name, fn) {
         assert.strictEqual(st.text, LEAD.firewall);
         assert.ok(st.clear);
         await shot(page, 'tip-fold-' + theme + '-700x800');
+        // N2: on another pill the tip stands under that pill, not at the line's left edge, and inside the window.
+        // the pill furthest from the line's left edge (they wrap, so not always the last one)
+        const kindFar = await page.$$eval(slot + ' .node-badges-fold > summary .node-badge', (ps) => ps.reduce((m, p) => (p.getBoundingClientRect().left > m.l ? { l: p.getBoundingClientRect().left, k: p.getAttribute('data-kind') } : m), { l: -1, k: '' }).k);
+        const last = slot + ' .node-badges-fold > summary .node-badge[data-kind="' + kindFar + '"]';
+        await page.hover(last);
+        const at = await page.evaluate((s) => {
+          const h = document.querySelector(s), t = h.nextElementSibling, hb = h.getBoundingClientRect(), tb = t.getBoundingClientRect();
+          return { shown: getComputedStyle(t).display !== 'none', dx: Math.abs(tb.left - hb.left), inside: tb.left >= 0 && tb.right <= window.innerWidth, right: tb.right, text: t.textContent };
+        }, last);
+        assert.strictEqual(at.shown, true);
+        assert.strictEqual(at.text, LEAD[kindFar] || LEAD.firewall);
+        assert.ok(at.inside, 'inside the window');
+        const first = await page.$eval(slot + ' .node-badges-fold > summary .node-badge', (p) => p.getBoundingClientRect().left);
+        const lastLeft = await page.$eval(last, (p) => p.getBoundingClientRect().left);
+        assert.ok(lastLeft - first > 40, 'the hovered pill is not the first one: ' + (lastLeft - first));
+        assert.ok(at.dx <= 2 || at.right >= 690, 'under the pill the pointer is on (or pulled back from the window edge): dx=' + at.dx);
         await page.click(slot + ' .node-badges-fold > summary', { position: { x: 3, y: 3 } });
         await page.waitForFunction(() => document.querySelector('.node-full-card [data-node-badges] .node-badges-fold').open, null, { timeout: 5000 });
         await page.hover(fw);
@@ -197,6 +213,16 @@ async function step(name, fn) {
           assert.deepStrictEqual(tip, { shown: true, text: LEAD[kind] }, kind);
           if (kind === 'firewall') await shot(page, 'tip-badges-page-' + theme + '-1280x800');
         }
+        // N1: the tip never covers this card's "Why?" (last row: it goes above).
+        for (const kind of ['links', 'firewall']) {
+          const row = card + ' .badges-row[data-kind="' + kind + '"]';
+          await page.hover(row);
+          const ov = await page.evaluate((a) => {
+            const t = document.querySelector(a.row + ' .node-badge-tip').getBoundingClientRect(), w = document.querySelector(a.card + ' .badges-why > summary').getBoundingClientRect();
+            return t.bottom > w.top && t.top < w.bottom && t.right > w.left && t.left < w.right;
+          }, { row, card });
+          assert.strictEqual(ov, false, kind + ' tip does not cover Why?');
+        }
         await page.click(card + ' .badges-why > summary');
         await page.waitForFunction((c) => document.querySelector(c + ' .badges-why').open, card, { timeout: 3000 });
         await page.hover(card + ' .badges-row[data-kind="firewall"]');
@@ -211,13 +237,21 @@ async function step(name, fn) {
       try {
         await page.goto(BASE + '/#/nodes/' + A, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector(slot + ' .node-badge[data-kind="firewall"]', { timeout: 15000 });
+        const shown = () => page.$$eval('.node-badge-tip', (t) => t.filter((x) => getComputedStyle(x).display !== 'none').length);
+        assert.ok(await page.$$eval('.node-badge-tip', (t) => t.length) >= 5, 'the tips exist (closed fold)');
+        assert.strictEqual(await shown(), 0, 'no tip before the tap, fold closed');
         await tapWhenSettled(page, slot + ' .node-badges-fold > summary', { minHeight: 24 });
         await page.waitForFunction(() => document.querySelector('.node-full-card [data-node-badges] .node-badges-fold').open, null, { timeout: 5000 });
-        assert.strictEqual(await page.$$eval('.node-badge-tip', (t) => t.filter((x) => getComputedStyle(x).display !== 'none').length), 0, 'no tip on touch');
+        assert.strictEqual(await shown(), 0, 'no tip on touch');
         const whys = await page.$$eval(slot + ' .node-badge-why', (w) => w.map((x) => x.textContent));
         assert.ok(whys[4].startsWith(LEAD.firewall + '.'), whys[4]);
         assert.ok(/not a prize and not a fault\.$/.test(whys[4]));
         assert.ok(await noSideways(page));
+        // N3: a second tap closes the fold again; the tapped pill is "hovered" on touch, and with the fold
+        // closed nothing but the (hover: hover) and (pointer: fine) guard keeps its tip hidden.
+        await tapWhenSettled(page, slot + ' .node-badges-fold > summary .node-badge[data-kind="firewall"]', { minHeight: 20 });
+        await page.waitForFunction(() => !document.querySelector('.node-full-card [data-node-badges] .node-badges-fold').open, null, { timeout: 5000 });
+        assert.strictEqual(await shown(), 0, 'no tip after the tap, fold closed again');
         await shot(page, 'tip-node-page-open-' + theme + '-375x560');
         assert.deepStrictEqual(errors, []);
       } finally { await ctx.close(); }

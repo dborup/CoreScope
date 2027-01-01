@@ -10656,6 +10656,8 @@ a.node-badge { min-height: 24px; }
   a.node-badge:focus-visible + .node-badge-tip,
   .badges-row:hover > .node-badge-tip,
   summary:focus-visible > .node-badge:first-child + .node-badge-tip { display: block; }
+  /* On the Badges page, above its row when below would cover "Why?". */
+  .node-badge-tip.is-above { top: auto; bottom: 100%; margin: 0 0 4px; }
   /* Not while the sentences are open (an opened fold or line, a card's Why?). */
   details[open] > summary .node-badge-tip,
   .badges-card:has(.badges-why[open]) .node-badge-tip { display: none !important; }
