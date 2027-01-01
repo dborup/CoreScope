@@ -20,11 +20,10 @@ import (
 // refused with the rule's reason. The gateway-closed line was checked
 // before, for every on (accountClosed), so it is not read again here.
 func (t *telemetryRunner) scoutEntry(ctx context.Context, req gateway.TelemetryRequest, now time.Time) (gateway.Entry, string, error) {
-	c, err := gateway.ReadScoutChoice(ctx, t.store.db, req.AccountID, req.Observer, req.Target)
+	c, err := t.gw.scoutRead().Choice(ctx, t.store.db, req.AccountID, req.Observer, req.Target)
 	if err != nil {
 		return gateway.EntryRefused, "", err
 	}
-	c.Sharing = t.gw.cfg.TelemetrySharedScouts()
 	c.Auto = req.Auto != nil
 	c.Now = now.Unix()
 	if !c.Owns {
@@ -34,6 +33,12 @@ func (t *telemetryRunner) scoutEntry(ctx context.Context, req gateway.TelemetryR
 	}
 	entry, reason := c.Decide()
 	return entry, reason, nil
+}
+
+// scoutRead is the shared rule's reader: the ingestor migrates the grants
+// and the Scouts' settings, so it reads both.
+func (g *gatewayRunner) scoutRead() gateway.ScoutRead {
+	return g.cfg.ScoutRead(true, true)
 }
 
 // scoutHidden reports whether the public pages hide the Scout observer:
@@ -127,6 +132,39 @@ func (t *telemetryRunner) applyGrant(ctx context.Context, req gateway.TelemetryR
 // (gateway.SQLGrantWaits).
 var sqlPruneScoutRequests = `DELETE FROM gateway_scout_grants WHERE state = 'requested' AND NOT ` +
 	gateway.SQLGrantWaits("gateway_scout_grants")
+
+// sqlScoutSetting stores a Scout's value for others' share; NULL goes back
+// to the default (gateway.telemetry.sharedPerHour). One row per Scout, no
+// account: with two owners the last write wins.
+const sqlScoutSetting = `INSERT INTO gateway_scout_settings (observer, shared_per_hour, updated_at) VALUES (?, ?, ?)
+	ON CONFLICT(observer) DO UPDATE SET shared_per_hour = excluded.shared_per_hour, updated_at = excluded.updated_at`
+
+// applySetting applies a Scout owner's value for others' share of the
+// Scout's hourly budget. Checked again here, as the server did: any
+// verified owner of the Scout, a value from 0 to the Scout's hourly limit
+// in force (gateway.telemetry.observerPerHour), or none for the default.
+// 0 makes the approved rows through the Scout stand still (shared_limit);
+// the grants themselves stay as decided.
+func (t *telemetryRunner) applySetting(ctx context.Context, req gateway.TelemetryRequest, now time.Time) gateway.QueueResult {
+	refuse := func(reason string) gateway.QueueResult {
+		return gateway.QueueResult{Status: gateway.StatusRefused, Reason: reason}
+	}
+	if owns, err := t.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
+		return refuse(gateway.ReasonObserverNotOwned)
+	}
+	var v interface{}
+	if p := req.Setting.SharedPerHour; p != nil {
+		if *p < 0 || *p > t.gw.cfg.TelemetryLimits().ObserverPerHour {
+			return refuse(reasonBadRequest)
+		}
+		v = *p
+	}
+	if _, err := t.store.db.ExecContext(ctx, sqlScoutSetting, req.Observer, v, now.Unix()); err != nil {
+		log.Printf("[telemetry] a Scout's share setting failed: %v", err)
+		return refuse(reasonBadRequest)
+	}
+	return gateway.QueueResult{Status: telemetryStatusOK}
+}
 
 // pruneScoutRequests is the one cleanup of the grants, run with the
 // telemetry retention whether telemetry is on or off: it deletes requested

@@ -393,6 +393,7 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 | `telemetry.switchHours` | `24` | With the owner's automatic switch on, the least time between two moves to another route. 1 to 168. |
 | `telemetry.adminCanHide` | `false` | Lets the admin hide a repeater's graphs from its public node page (**Tools › Node Owners › Telemetry**). Its verified owners still see them. |
 | `telemetry.sharedScouts` | `true` | Lets a repeater's owner ask for telemetry through a Scout another account owns. The repeater is asked through it only once a verified owner of that Scout approves it, and any of them can stop it again. `false` closes every Scout to all but its own owners. |
+| `telemetry.sharedPerHour` | `10` | How many of a Scout's `observerPerHour` requests an hour other owners' approved repeaters may use together, answers by flood, PATHs and the daily asks included. The Scout's own owners' repeaters go first. Each Scout's owners can set their own value (0 up to `observerPerHour`, or back to this default); the smaller of that value, or this default, and `observerPerHour` is used. 0 to 600. |
 
 **Scout updates** (`gateway.updates`) are off unless `gateway.updates.enabled` is `true` and the gateway is on. The site's operator (**Tools › Node Owners › Scout updates**, with the API key) or a site admin (on the Scout's node page) can then ask one Scout at a time to update its firmware. The Scout installs what its own `ota update` would: CoreScope names no build, channel or address. CoreScope logs each request and shows what became of it.
 

@@ -118,12 +118,12 @@ func (r *telRig) rowObserver() string {
 // observer for target, with sharing on.
 func rule(t *testing.T, db *sql.DB, aid, observer, target string) (bool, string) {
 	t.Helper()
-	c, err := gateway.ReadScoutChoice(context.Background(), db, aid, observer, target)
+	a, err := gateway.ScoutRead{Grants: true, Settings: true, Sharing: true, Limits: (*gateway.Config)(nil).TelemetryLimits()}.
+		Access(context.Background(), db, aid, observer, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Sharing = true
-	return c.Runs()
+	return a.Runs()
 }
 
 // An owner's pick of another owner's Scout is stored and waits as a

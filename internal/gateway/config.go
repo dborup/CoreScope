@@ -240,6 +240,12 @@ type TelemetryConfig struct {
 	// approves the repeater (scout_grants.go). On unless false; false
 	// closes every Scout to everyone but its own owners.
 	SharedScouts *bool `json:"sharedScouts,omitempty"`
+	// SharedPerHour is how many of a Scout's observerPerHour the
+	// repeaters of accounts that do not own it may use, unless the Scout's
+	// owners set their own value: 0 to MaxTelemetrySharedPerHour, default
+	// DefaultTelemetrySharedPerHour. Either is capped at observerPerHour
+	// when read (TelemetryLimits.SharedLimit).
+	SharedPerHour *int `json:"sharedPerHour,omitempty"`
 }
 
 // Defaults (contract §9).
@@ -275,6 +281,16 @@ const (
 	DefaultTelemetryBackoffAfter    = 3
 	DefaultTelemetryBackoffHours    = 6
 	DefaultTelemetrySwitchHours     = 24
+)
+
+// Others' share of a Scout's observerPerHour (TelemetryLimits.SharedLimit).
+const (
+	// DefaultTelemetrySharedPerHour is the share when neither the Scout's
+	// owners nor the operator set one.
+	DefaultTelemetrySharedPerHour = 10
+	// MaxTelemetrySharedPerHour bounds sharedPerHour and a Scout's own
+	// value, as observerPerHour is bounded.
+	MaxTelemetrySharedPerHour = 600
 )
 
 // TelemetryAnswerOver says whether the answer window of a request sent at
@@ -418,6 +434,21 @@ type TelemetryLimits struct {
 	// SwitchInterval is the least time between two automatic switches of
 	// one repeater's route.
 	SwitchInterval time.Duration
+	// SharedPerHour is others' share of a Scout's ObserverPerHour when
+	// the Scout has no value of its own (SharedLimit).
+	SharedPerHour int
+}
+
+// SharedLimit is how many of a Scout's ObserverPerHour the rows of
+// accounts that do not own it may use in an hour: the Scout's own stored
+// value (stored < 0 for none), else SharedPerHour, capped at
+// ObserverPerHour, as config can change after a value is stored.
+func (l TelemetryLimits) SharedLimit(stored int) int {
+	v := stored
+	if v < 0 {
+		v = l.SharedPerHour
+	}
+	return min(max(v, 0), l.ObserverPerHour)
 }
 
 // TelemetryLimits resolves telemetry's budget and back-off. The back-off
@@ -433,6 +464,10 @@ func (c *Config) TelemetryLimits() TelemetryLimits {
 		BackoffAfter:    bounded(v.BackoffAfter, 100, DefaultTelemetryBackoffAfter),
 		BackoffInterval: time.Duration(bounded(v.BackoffHours, 168, DefaultTelemetryBackoffHours)) * time.Hour,
 		SwitchInterval:  time.Duration(bounded(v.SwitchHours, 168, DefaultTelemetrySwitchHours)) * time.Hour,
+		SharedPerHour:   DefaultTelemetrySharedPerHour,
+	}
+	if v.SharedPerHour != nil {
+		l.SharedPerHour = within(*v.SharedPerHour, 0, MaxTelemetrySharedPerHour, DefaultTelemetrySharedPerHour)
 	}
 	if every := c.TelemetryInterval(); l.BackoffInterval < every {
 		l.BackoffInterval = every

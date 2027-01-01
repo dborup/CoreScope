@@ -400,19 +400,29 @@ func TestGatewayTelemetryObserver_QueryPlan(t *testing.T) {
 		e.seedReading(pk, now-60, "voltage", 1, 3.7)
 		keys = append(keys, pk)
 	}
+	q := sqlGatewayTelemetryObserverRepeaters(gateway.ScoutRead{Grants: true, Settings: true})
 	for _, table := range []string{"gateway_telemetry_readings", "gateway_telemetry_daily", "gateway_telemetry_series"} {
-		if strings.Contains(sqlGatewayTelemetryObserverRepeaters, table) {
+		if strings.Contains(q, table) {
 			t.Fatalf("the statement names %s", table)
 		}
 	}
-	plan := explainPlan(t, e.srv.db.conn, sqlGatewayTelemetryObserverRepeaters, gwTestObserver)
+	plan := explainPlan(t, e.srv.db.conn, q, gwTestObserver)
 	all := strings.Join(plan, "\n")
 	t.Logf("EXPLAIN QUERY PLAN:\n%s", all)
 	// Every step is one of these: a scan of the opt-in rows (t, one row per
 	// opted-in repeater; observer has no index), the hide and the name each
-	// by primary key, and the sort. Nothing else is read, so no readings.
+	// by primary key, the sort, and the shared rule's inputs and the
+	// grants' filter each by a key (the links' two indexes, the pair's and
+	// the Scout's settings' primary keys). Nothing else is read, so no
+	// readings.
 	allowed := []string{"SCAN t", "CORRELATED SCALAR SUBQUERY", "SEARCH gateway_telemetry_hidden USING COVERING INDEX sqlite_autoindex_gateway_telemetry_hidden_1 (pubkey=?)",
-		"SEARCH n USING INDEX sqlite_autoindex_nodes_1 (public_key=?)", "USE TEMP B-TREE FOR ORDER BY"}
+		"SEARCH n USING INDEX sqlite_autoindex_nodes_1 (public_key=?)", "USE TEMP B-TREE FOR ORDER BY",
+		"SEARCH l USING INDEX idx_links_one_active (account_id=? AND pubkey=?)",
+		"SEARCH account_node_links USING INDEX idx_links_node_active (pubkey=?)",
+		"SEARCH gateway_scout_grants USING INDEX sqlite_autoindex_gateway_scout_grants_1 (observer=? AND target=?)",
+		"SEARCH g USING INDEX sqlite_autoindex_gateway_scout_grants_1 (observer=? AND target=?)",
+		"SEARCH g USING COVERING INDEX sqlite_autoindex_gateway_scout_grants_1 (observer=? AND target=?)",
+		"SEARCH gateway_scout_settings USING INDEX sqlite_autoindex_gateway_scout_settings_1 (observer=?)"}
 	seen := map[string]bool{}
 	for _, line := range plan {
 		ok := false

@@ -27,6 +27,9 @@ func TestScoutAccessCheckOrder(t *testing.T) {
 		{"sharing off, before the Scout's owner", ScoutAccess{Sharing: false, ScoutOwned: false, Grant: GrantApproved}, false, ReasonSharingOff},
 		{"no verified owner, before the pair", ScoutAccess{Sharing: true, ScoutOwned: false, Grant: GrantApproved}, false, ReasonObserverNotOwned},
 		{"approved", ScoutAccess{Sharing: true, ScoutOwned: true, Grant: GrantApproved}, true, ""},
+		{"approved, the Scout's share for others 0", ScoutAccess{Sharing: true, ScoutOwned: true, Grant: GrantApproved, SharedClosed: true}, false, ReasonSharedLimit},
+		{"the row's account owns the Scout, its share 0 or not", ScoutAccess{Owns: true, Sharing: true, ScoutOwned: true, SharedClosed: true}, true, ""},
+		{"requested, the share 0: still waiting", ScoutAccess{Sharing: true, ScoutOwned: true, Grant: GrantRequested, SharedClosed: true}, false, ReasonAwaitingApproval},
 		{"requested", ScoutAccess{Sharing: true, ScoutOwned: true, Grant: GrantRequested}, false, ReasonAwaitingApproval},
 		{"declined", ScoutAccess{Sharing: true, ScoutOwned: true, Grant: GrantDeclined}, false, ReasonNotApproved},
 		{"stopped", ScoutAccess{Sharing: true, ScoutOwned: true, Grant: GrantStopped}, false, ReasonScoutClosed},
@@ -45,14 +48,15 @@ func TestScoutAccessCheckOrder(t *testing.T) {
 }
 
 // Nothing a site admin has enters the rule: access comes only from
-// ownership and approval. Its inputs are exactly these five.
+// ownership, approval and the Scout's share. Its inputs are exactly these
+// six.
 func TestScoutAccessHasNoSiteAdminInput(t *testing.T) {
 	typ := reflect.TypeOf(ScoutAccess{})
 	var names []string
 	for i := 0; i < typ.NumField(); i++ {
 		names = append(names, typ.Field(i).Name)
 	}
-	if got := strings.Join(names, " "); got != "Closed Owns Sharing ScoutOwned Grant" {
+	if got := strings.Join(names, " "); got != "Closed Owns Sharing ScoutOwned Grant SharedClosed" {
 		t.Fatalf("ScoutAccess reads %s", got)
 	}
 }
@@ -106,6 +110,10 @@ func TestScoutChoiceDecide(t *testing.T) {
 			c.DecidedAt = now - 30*day + 1
 			return c
 		}(), EntryRefused, ReasonObserverUnavailable},
+		// The share at 0: the pick of an approved pair is stored and stands
+		// still; a new request is still taken.
+		{"approved, the share 0", func() ScoutChoice { c := another(GrantApproved); c.SharedClosed = true; return c }(), EntryRuns, ReasonSharedLimit},
+		{"no pair, the share 0: a request", func() ScoutChoice { c := another(""); c.SharedClosed = true; return c }(), EntryRequest, ""},
 		{"hidden Scout, approved: the rule lets it run", func() ScoutChoice { c := another(GrantApproved); c.Hidden = true; return c }(), EntryRuns, ""},
 		{"one under the limit", func() ScoutChoice { c := another(""); c.OpenRequests = MaxOpenGrantRequests - 1; return c }(), EntryRequest, ""},
 		{"at the limit", func() ScoutChoice { c := another(""); c.OpenRequests = MaxOpenGrantRequests; return c }(), EntryRefused, ReasonRequestLimit},
@@ -160,6 +168,101 @@ func TestScoutChoiceAutoNeverRequests(t *testing.T) {
 	ch.Auto = true
 	if entry, _ := ch.Decide(); entry != EntryRuns {
 		t.Errorf("auto, approved: %v", entry)
+	}
+	// A route that would stand still is no route to switch to.
+	ch.SharedClosed = true
+	if entry, reason := ch.Decide(); entry != EntryRefused || reason != ReasonSharedLimit {
+		t.Errorf("auto, approved, the share 0: %v %q", entry, reason)
+	}
+}
+
+// Others' share of a Scout's hourly budget: the Scout's own value, else
+// gateway.telemetry.sharedPerHour (default 10, 0 allowed); either is
+// capped at observerPerHour when read, as config can change after a value
+// is stored.
+func TestTelemetrySharedLimit(t *testing.T) {
+	n := func(v int) *int { return &v }
+	for _, c := range []struct {
+		name   string
+		tel    *TelemetryConfig
+		stored int
+		want   int
+	}{
+		{"the default", nil, -1, 10},
+		{"an own value", nil, 4, 4},
+		{"an own 0", nil, 0, 0},
+		{"an own value at the hourly limit", nil, 20, 20},
+		{"an own value above the default: no ceiling", nil, 15, 15},
+		{"an own value over a lowered hourly limit", &TelemetryConfig{ObserverPerHour: 8}, 15, 8},
+		{"the default over a lowered hourly limit", &TelemetryConfig{ObserverPerHour: 8}, -1, 8},
+		{"a configured default", &TelemetryConfig{SharedPerHour: n(3)}, -1, 3},
+		{"a configured default of 0", &TelemetryConfig{SharedPerHour: n(0)}, -1, 0},
+		{"a configured default over the hourly limit", &TelemetryConfig{SharedPerHour: n(50)}, -1, 20},
+		{"an own value beats the configured default", &TelemetryConfig{SharedPerHour: n(0)}, 5, 5},
+		{"a configured default out of range", &TelemetryConfig{SharedPerHour: n(-1)}, -1, 10},
+		{"a configured default over the maximum", &TelemetryConfig{SharedPerHour: n(601)}, -1, 10},
+	} {
+		l := (&Config{Telemetry: c.tel}).TelemetryLimits()
+		if got := l.SharedLimit(c.stored); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+	if l := (*Config)(nil).TelemetryLimits(); l.SharedPerHour != DefaultTelemetrySharedPerHour || DefaultTelemetrySharedPerHour != 10 {
+		t.Fatalf("the default: %d", l.SharedPerHour)
+	}
+}
+
+// A Scout owner's value for others' share goes through the same queue:
+// its own shape, with no repeater, and a value from 0 to the maximum or
+// none (back to the default). The hourly limit in force is checked by the
+// server and the ingestor, which know it.
+func TestTelemetryRequestSettingValidate(t *testing.T) {
+	n := func(v int) *int { return &v }
+	valid := func() TelemetryRequest {
+		return TelemetryRequest{RequestID: "5d1f0c2b9a8e47f3b6c4d2e1f0a9b8c7", CreatedAt: 1796385600000, AccountID: "acct1",
+			Observer: obsKey, Setting: &ScoutSetting{SharedPerHour: n(5)}}
+	}
+	for name, mutate := range map[string]func(*TelemetryRequest){
+		"a value":             func(r *TelemetryRequest) {},
+		"0":                   func(r *TelemetryRequest) { r.Setting.SharedPerHour = n(0) },
+		"the maximum":         func(r *TelemetryRequest) { r.Setting.SharedPerHour = n(MaxTelemetrySharedPerHour) },
+		"back to the default": func(r *TelemetryRequest) { r.Setting.SharedPerHour = nil },
+	} {
+		r := valid()
+		mutate(&r)
+		if err := r.Validate(); err != nil {
+			t.Errorf("%s refused: %v", name, err)
+		}
+	}
+	yes, no := true, false
+	for name, mutate := range map[string]func(*TelemetryRequest){
+		"negative":           func(r *TelemetryRequest) { r.Setting.SharedPerHour = n(-1) },
+		"over the maximum":   func(r *TelemetryRequest) { r.Setting.SharedPerHour = n(MaxTelemetrySharedPerHour + 1) },
+		"no account":         func(r *TelemetryRequest) { r.AccountID = "" },
+		"no Scout":           func(r *TelemetryRequest) { r.Observer = "" },
+		"lower-case Scout":   func(r *TelemetryRequest) { r.Observer = strings.ToLower(r.Observer) },
+		"with a repeater":    func(r *TelemetryRequest) { r.Target = targetKey },
+		"with a decision":    func(r *TelemetryRequest) { r.Grant = GrantApprove },
+		"with on":            func(r *TelemetryRequest) { r.On = true },
+		"with a hop":         func(r *TelemetryRequest) { r.Hop = "abcd" },
+		"with hide":          func(r *TelemetryRequest) { r.Hide = &yes },
+		"with own":           func(r *TelemetryRequest) { r.Own = true },
+		"with the switch":    func(r *TelemetryRequest) { r.AutoSwitch = &no },
+		"with an auto route": func(r *TelemetryRequest) { r.Auto = &TelemetrySwitch{FromObserver: obsKey} },
+		"no id":              func(r *TelemetryRequest) { r.RequestID = "" },
+		"no time":            func(r *TelemetryRequest) { r.CreatedAt = 0 },
+	} {
+		r := valid()
+		mutate(&r)
+		if r.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Without the setting, a request still needs its repeater.
+	r := valid()
+	r.Setting = nil
+	if r.Validate() == nil {
+		t.Error("no setting and no repeater: accepted")
 	}
 }
 

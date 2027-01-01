@@ -63,6 +63,9 @@ const (
 	// ReasonGrantChanged: the pair is gone, or its state no longer fits
 	// the decision (another owner decided first).
 	ReasonGrantChanged = "grant_changed"
+	// ReasonSharedLimit: the pair is approved, but the Scout's share of its
+	// hourly budget for others is 0 (TelemetryLimits.SharedLimit).
+	ReasonSharedLimit = "shared_limit"
 )
 
 // The limits of asking, constants rather than settings. One request per
@@ -92,6 +95,9 @@ type ScoutAccess struct {
 	ScoutOwned bool
 	// Grant is the pair's state, "" when it has none.
 	Grant string
+	// SharedClosed: the Scout's share of its hourly budget for others is
+	// 0 (TelemetryLimits.SharedLimit of its own value or the default).
+	SharedClosed bool
 }
 
 // Runs applies the check-order table: whether the row may be asked, and
@@ -101,6 +107,8 @@ type ScoutAccess struct {
 //	the row's account owns the Scout          yes
 //	sharing off                               no   sharing_off
 //	the Scout has no verified owner           no   observer_not_owned
+//	the pair is approved, the Scout's share
+//	for others 0                              no   shared_limit
 //	the pair is approved                      yes
 //	the pair is requested                     no   awaiting_approval
 //	the pair is declined                      no   not_approved
@@ -119,6 +127,9 @@ func (a ScoutAccess) Runs() (bool, string) {
 	}
 	switch a.Grant {
 	case GrantApproved:
+		if a.SharedClosed {
+			return false, ReasonSharedLimit
+		}
 		return true, ""
 	case GrantRequested:
 		return false, ReasonAwaitingApproval
@@ -171,7 +182,10 @@ type ScoutChoice struct {
 // way; a pair already requested is the same request, whatever the count.
 // Everything else is refused with the table's reason. A hidden Scout is
 // judged before its owner, so it answers observer_unavailable whether or
-// not an account linked it.
+// not an account linked it. An approved pair whose Scout's share for
+// others is 0 is stored as one that runs, and stands still with the
+// reason shared_limit until the Scout's owners raise it; the automatic
+// switch never takes such a route.
 func (c ScoutChoice) Decide() (Entry, string) {
 	runs, reason := c.Runs()
 	switch {
@@ -185,6 +199,8 @@ func (c ScoutChoice) Decide() (Entry, string) {
 		return EntryRefused, reason
 	}
 	switch c.Grant {
+	case GrantApproved: // only the share at 0 leaves an approval here
+		return EntryRuns, reason
 	case GrantRequested:
 		return EntryRequest, ""
 	case GrantDeclined, GrantStopped:
@@ -216,33 +232,114 @@ func SQLGrantWaits(g string) string {
 		AND NOT ` + SQLVerifiedOwner("t.account_id", "t.observer") + `)`
 }
 
-// SQLScoutChoice reads the rule's stored inputs for account ?1 picking the
-// Scout ?2 (64 hex, upper case, as rows keep it) for the repeater ?3 (lower
-// case): whether the account owns the Scout's node, whether anyone does
-// (both active verified links, by idx_links_one_active and
-// idx_links_node_active), the pair's state and last decision (its primary
-// key), and the account's other rows whose pair is requested and still
-// waits (through a Scout the account does not own). The count scans the
-// grants or the telemetry rows, as the planner picks (one row per pair
-// asked, or per opted-in repeater: hundreds at most).
-var SQLScoutChoice = `SELECT
-	` + SQLVerifiedOwner("?1", "?2") + `,
-	EXISTS (SELECT 1 FROM account_node_links WHERE pubkey = lower(?2) AND status = 'active' AND tier = 'verified'),
-	COALESCE((SELECT state FROM gateway_scout_grants WHERE observer = ?2 AND target = ?3), ''),
-	COALESCE((SELECT decided_at FROM gateway_scout_grants WHERE observer = ?2 AND target = ?3), 0),
-	(SELECT COUNT(*) FROM gateway_telemetry_nodes t JOIN gateway_scout_grants g ON g.observer = t.observer AND g.target = t.pubkey
-		WHERE t.account_id = ?1 AND t.pubkey != ?3 AND g.state = 'requested' AND NOT ` + SQLVerifiedOwner("?1", "t.observer") + `)`
+// ScoutRead is how every place reads the rule's stored inputs for a row:
+// the tables it may read, sharing, and the limits that turn a Scout's own
+// value into its share for others. The ingestor migrates both tables; the
+// server reads each behind its probe flag, so on a database the ingestor
+// has not migrated a row has no pair and a Scout no value of its own.
+type ScoutRead struct {
+	// Grants: gateway_scout_grants may be read.
+	Grants bool
+	// Settings: gateway_scout_settings may be read.
+	Settings bool
+	// Sharing is gateway.telemetry.sharedScouts.
+	Sharing bool
+	// Limits gives a Scout's share (TelemetryLimits.SharedLimit).
+	Limits TelemetryLimits
+}
 
-// ReadScoutChoice reads the stored inputs of account's pick of observer
-// (upper case) for target (lower case) in one statement: Owns, ScoutOwned,
-// Grant, DecidedAt and OpenRequests. The caller sets the rest (Closed,
-// Sharing, Hidden, Auto, Now).
-func ReadScoutChoice(ctx context.Context, q RowQuerier, account, observer, target string) (ScoutChoice, error) {
+// ScoutRead is the reader with c's sharing and limits, reading the tables
+// the caller may read.
+func (c *Config) ScoutRead(grants, settings bool) ScoutRead {
+	return ScoutRead{Grants: grants, Settings: settings, Sharing: c.TelemetrySharedScouts(), Limits: c.TelemetryLimits()}
+}
+
+// SQLCols is the four stored inputs of the row of account through the
+// Scout observer for target, as SQL expressions (observer upper case, as
+// rows keep it; target lower case): whether account owns the Scout's node
+// and whether anyone does (active verified links, by idx_links_one_active
+// and idx_links_node_active), the pair's state (empty for none; its primary
+// key) and the Scout's own value for others' share (-1 for none; its
+// primary key). Finish makes a ScoutAccess of them.
+func (r ScoutRead) SQLCols(account, observer, target string) string {
+	grant, stored := `''`, `-1`
+	if r.Grants {
+		grant = `COALESCE((SELECT state FROM gateway_scout_grants WHERE observer = ` + observer + ` AND target = ` + target + `), '')`
+	}
+	if r.Settings {
+		stored = `COALESCE((SELECT shared_per_hour FROM gateway_scout_settings WHERE observer = ` + observer + `), -1)`
+	}
+	return SQLVerifiedOwner(account, observer) + `,
+	EXISTS (SELECT 1 FROM account_node_links WHERE pubkey = lower(` + observer + `) AND status = 'active' AND tier = 'verified'),
+	` + grant + `,
+	` + stored
+}
+
+// Finish is the rule's access for the four columns SQLCols read; Closed
+// (gateway.allowCompanions, per account) is left to the caller.
+func (r ScoutRead) Finish(owns, scoutOwned bool, grant string, stored int) ScoutAccess {
+	return ScoutAccess{Owns: owns, Sharing: r.Sharing, ScoutOwned: scoutOwned, Grant: grant,
+		SharedClosed: r.Limits.SharedLimit(stored) == 0}
+}
+
+// Access reads the rule's access for account's row through observer for
+// target in one statement (Closed left to the caller).
+func (r ScoutRead) Access(ctx context.Context, q RowQuerier, account, observer, target string) (ScoutAccess, error) {
+	var owns, scoutOwned bool
+	var grant string
+	var stored int
+	err := q.QueryRowContext(ctx, `SELECT `+r.SQLCols("?1", "?2", "?3"), account, observer, target).
+		Scan(&owns, &scoutOwned, &grant, &stored)
+	return r.Finish(owns, scoutOwned, grant, stored), err
+}
+
+// SQLChoice reads an owner's pick of the Scout ?2 (upper case) for the
+// repeater ?3 (lower case) by account ?1: SQLCols, then the pair's last
+// decision (its primary key) and the account's other rows whose pair is
+// requested and still waits (through a Scout the account does not own).
+// The count scans the grants or the telemetry rows, as the planner picks
+// (one row per pair asked, or per opted-in repeater: hundreds at most).
+func (r ScoutRead) SQLChoice() string {
+	decided, open := `0`, `0`
+	if r.Grants {
+		decided = `COALESCE((SELECT decided_at FROM gateway_scout_grants WHERE observer = ?2 AND target = ?3), 0)`
+		open = `(SELECT COUNT(*) FROM gateway_telemetry_nodes t JOIN gateway_scout_grants g ON g.observer = t.observer AND g.target = t.pubkey
+		WHERE t.account_id = ?1 AND t.pubkey != ?3 AND g.state = 'requested' AND NOT ` + SQLVerifiedOwner("?1", "t.observer") + `)`
+	}
+	return `SELECT ` + r.SQLCols("?1", "?2", "?3") + `,
+	` + decided + `,
+	` + open
+}
+
+// Choice reads the stored inputs of account's pick of observer (upper
+// case) for target (lower case) in one statement. The caller sets the rest
+// (Closed, Hidden, Auto, Now).
+func (r ScoutRead) Choice(ctx context.Context, q RowQuerier, account, observer, target string) (ScoutChoice, error) {
+	var owns, scoutOwned bool
+	var grant string
+	var stored int
 	var c ScoutChoice
-	err := q.QueryRowContext(ctx, SQLScoutChoice, account, observer, target).
-		Scan(&c.Owns, &c.ScoutOwned, &c.Grant, &c.DecidedAt, &c.OpenRequests)
+	err := q.QueryRowContext(ctx, r.SQLChoice(), account, observer, target).
+		Scan(&owns, &scoutOwned, &grant, &stored, &c.DecidedAt, &c.OpenRequests)
+	c.ScoutAccess = r.Finish(owns, scoutOwned, grant, stored)
 	return c, err
 }
+
+// StoredShare is the Scout observer's (upper case) own value for others'
+// share, -1 for none (or when the settings may not be read).
+func (r ScoutRead) StoredShare(ctx context.Context, q RowQuerier, observer string) (int, error) {
+	if !r.Settings {
+		return -1, nil
+	}
+	var v int
+	err := q.QueryRowContext(ctx, SQLStoredShare, observer).Scan(&v)
+	return v, err
+}
+
+// SQLStoredShare is a Scout's own value for others' share, -1 for none or
+// NULL (the default); by the settings' primary key. One argument: the
+// observer, upper case.
+const SQLStoredShare = `SELECT COALESCE((SELECT shared_per_hour FROM gateway_scout_settings WHERE observer = ?), -1)`
 
 // SQLGrantGivenBefore holds for an approved grant g that no current
 // verified owner of its Scout gave: decided_by is empty (its account was

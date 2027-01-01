@@ -109,6 +109,7 @@ type DB struct {
 	hasGatewayUpdateFlag           schemaFlag    // observers.downlink_update + gateway_log.started_at, outcome + idx_gateway_log_update -- read via hasGatewayUpdate()
 	hasGatewaySeenFlag             schemaFlag    // observers.downlink_seen_at (companion Scouts) -- read via hasGatewaySeen()
 	hasGatewayGrantsFlag           schemaFlag    // gateway_scout_grants (telemetry through another owner's Scout) -- read via hasGatewayGrants()
+	hasGatewaySharedFlag           schemaFlag    // gateway_scout_settings + the shared marks (others' share of a Scout) -- read via hasGatewayShared()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -306,6 +307,14 @@ func (db *DB) hasGatewaySeen() bool { return db.hasGatewaySeenFlag.get() }
 // given before. Same contract as the other flags.
 func (db *DB) hasGatewayGrants() bool { return db.hasGatewayGrantsFlag.get() }
 
+// hasGatewayShared reports whether gateway_scout_settings exists, with the
+// shared marks on gateway_log and gateway_telemetry_floods: each Scout's
+// own value for others' share of its hourly budget, and what others used.
+// The ingestor adds them after the grants (the table last), so
+// hasGatewayGrants does not imply them; without them every Scout has the
+// default. Same contract as the other flags.
+func (db *DB) hasGatewayShared() bool { return db.hasGatewaySharedFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -371,7 +380,7 @@ func (db *DB) healSchemaFlags() {
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
 		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag, &db.hasGatewayFlag,
 		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag, &db.hasGatewaySeenFlag,
-		&db.hasGatewayGrantsFlag,
+		&db.hasGatewayGrantsFlag, &db.hasGatewaySharedFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -431,7 +440,8 @@ func (db *DB) detectSchema() {
 	// observers.last_neighbors_total (#633), observers.role_seen_at (#1247),
 	// and the gateway's six steps: the downlink schema, background
 	// telemetry, the CLI column, the update migration, the time of the
-	// last downlink status (companion Scouts) and the Scouts' grants.
+	// last downlink status (companion Scouts), the Scouts' grants and
+	// others' share of a Scout.
 	const (
 		probeDeclaredRegions = 1 << iota
 		probeApprovedBy
@@ -444,6 +454,7 @@ func (db *DB) detectSchema() {
 		probeGatewayUpdate
 		probeGatewaySeen
 		probeGatewayGrants
+		probeGatewayShared
 	)
 	var found int
 	if db.conn.QueryRow(`SELECT
@@ -465,7 +476,10 @@ func (db *DB) detectSchema() {
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'outcome')
 			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256
 		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_seen_at') * 512
-		+ EXISTS(SELECT 1 FROM pragma_table_info('gateway_scout_grants') WHERE name = 'approved_at') * 1024`).Scan(&found) == nil {
+		+ EXISTS(SELECT 1 FROM pragma_table_info('gateway_scout_grants') WHERE name = 'approved_at') * 1024
+		+ (EXISTS(SELECT 1 FROM pragma_table_info('gateway_scout_settings') WHERE name = 'shared_per_hour')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'shared')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_telemetry_floods') WHERE name = 'shared')) * 2048`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -514,6 +528,11 @@ func (db *DB) detectSchema() {
 		// The Scouts' grants: the table, made whole in one statement.
 		if found&probeGatewayGrants != 0 {
 			db.hasGatewayGrantsFlag.forceTrue()
+		}
+		// Others' share of a Scout: the settings table (made last) and
+		// the two shared marks.
+		if found&probeGatewayShared != 0 {
+			db.hasGatewaySharedFlag.forceTrue()
 		}
 	}
 

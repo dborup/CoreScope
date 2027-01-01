@@ -473,7 +473,7 @@ func TestGatewayScoutGrantsPublicFilter(t *testing.T) {
 // owner's link by idx_links_one_active, once per row: no scan of either.
 func TestGatewayScoutGrantsPublicFilter_QueryPlan(t *testing.T) {
 	e := newGrantEnv(t)
-	plan := explainPlan(t, e.srv.db.conn, sqlGatewayTelemetryObserverRepeatersGranted, gwTestObserver)
+	plan := explainPlan(t, e.srv.db.conn, sqlGatewayTelemetryObserverRepeaters(gateway.ScoutRead{Grants: true, Settings: true}), gwTestObserver)
 	all := strings.Join(plan, "\n")
 	t.Logf("EXPLAIN QUERY PLAN:\n%s", all)
 	if !strings.Contains(all, "SEARCH g USING INDEX sqlite_autoindex_gateway_scout_grants_1 (observer=? AND target=?)") &&
@@ -505,11 +505,16 @@ func TestGatewayScoutGrantsProbeFlag(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// As Apply: the account tables before the gateway's.
+			if err := dbschema.EnsureAccounts(rw); err != nil {
+				t.Fatal(err)
+			}
 			if err := dbschema.EnsureGateway(rw); err != nil {
 				t.Fatal(err)
 			}
 			if !grants {
-				if _, err := rw.Exec(`DROP TABLE gateway_scout_grants`); err != nil {
+				// The ingestor makes the settings after the grants.
+				if _, err := rw.Exec(`DROP TABLE gateway_scout_grants; DROP TABLE gateway_scout_settings`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -524,7 +529,7 @@ func TestGatewayScoutGrantsProbeFlag(t *testing.T) {
 	if !old.hasGatewayTelemetry() || old.hasGatewayGrants() {
 		t.Fatalf("telemetry %v, grants %v", old.hasGatewayTelemetry(), old.hasGatewayGrants())
 	}
-	if rows, err := old.GatewayTelemetryObserverRepeaters(ctx, gwTestObserver); err != nil || len(rows) != 1 {
+	if rows, err := old.GatewayTelemetryObserverRepeaters(ctx, gwTestObserver, gateway.ScoutRead{}); err != nil || len(rows) != 1 {
 		t.Fatalf("the Scout list on an old database: %d rows, %v", len(rows), err)
 	}
 	if hidden, err := old.telemetryRowHiddenPublicly(ctx, pk789("2")); err != nil || hidden {
@@ -544,8 +549,8 @@ func TestGatewayScoutGrantsProbeFlag(t *testing.T) {
 	}
 }
 
-// The rule's one read (gateway.SQLScoutChoice, which the ingestor's apply
-// runs now and A2's other places will) and the Scout owner's list: the
+// The rule's one read (gateway.ScoutRead.SQLChoice, which the ingestor's
+// apply and the server's set handler run) and the Scout owner's list: the
 // links and the pairs each by index. The one scan allowed is the rule's
 // count of the account's open requests: of the grants or of the telemetry
 // rows (the planner's pick; one row per pair, and per opted-in repeater),
@@ -557,7 +562,7 @@ func TestGatewayScoutGrantsReadsQueryPlan(t *testing.T) {
 		args  []interface{}
 		scans int
 	}{
-		"the rule": {gateway.SQLScoutChoice, []interface{}{accOtherAID, gwTestObserver, e.asked}, 1},
+		"the rule": {gateway.ScoutRead{Grants: true, Settings: true}.SQLChoice(), []interface{}{accOtherAID, gwTestObserver, e.asked}, 1},
 		"the list": {sqlScoutGrantsHead + `g.observer IN (SELECT upper(l.pubkey) FROM account_node_links l
 		WHERE l.account_id = ? AND l.status = 'active' AND l.tier = 'verified')` + sqlScoutGrantsTail, []interface{}{accAID, gwScoutGrantsMax}, 0},
 	} {

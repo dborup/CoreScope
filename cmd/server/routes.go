@@ -760,6 +760,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// through it: the list, and each decision.
 	r.HandleFunc("/api/gateway/scout-grants", s.handleGatewayScoutGrants).Methods("GET")
 	r.HandleFunc("/api/gateway/scout-grants", s.handleGatewayScoutGrantDecide).Methods("POST")
+	r.HandleFunc("/api/gateway/scout-settings", s.handleGatewayScoutSettings).Methods("GET")
+	r.HandleFunc("/api/gateway/scout-settings", s.handleGatewayScoutSettingSet).Methods("POST")
 	// The Scout's list: before the {pubkey} routes; a
 	// 64-hex key is never "observer", and each route refuses anything else.
 	r.HandleFunc("/api/gateway/telemetry/observer/{key}", s.handleGatewayTelemetryObserver).Methods("GET")

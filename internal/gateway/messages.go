@@ -231,6 +231,19 @@ type TelemetryRequest struct {
 	// (GrantApprove, GrantDecline or GrantStop; scout_grants.go), on
 	// AccountID's behalf: no On, Hop, Hide, Own, AutoSwitch or Auto.
 	Grant string `json:"grant,omitempty"`
+	// Setting makes the request a verified owner of the Scout Observer
+	// setting its value for others' share of its hourly budget, on
+	// AccountID's behalf: no Target, On, Hop, Hide, Own, AutoSwitch, Auto
+	// or Grant.
+	Setting *ScoutSetting `json:"setting,omitempty"`
+}
+
+// ScoutSetting is a Scout owner's value for others' share:
+// SharedPerHour from 0 to MaxTelemetrySharedPerHour, or nil for the
+// default (gateway.telemetry.sharedPerHour). The hourly limit in force
+// bounds it further; the server and the ingestor check that.
+type ScoutSetting struct {
+	SharedPerHour *int `json:"sharedPerHour"`
 }
 
 // TelemetrySwitch is an automatic switch's route switched from, as the
@@ -262,6 +275,9 @@ func validRoute(s string) bool {
 
 // Validate checks the request's shape.
 func (r TelemetryRequest) Validate() error {
+	if r.Setting != nil {
+		return r.validateSetting()
+	}
 	switch {
 	case !ValidCommandID(r.RequestID),
 		r.CreatedAt <= 0,
@@ -283,6 +299,22 @@ func (r TelemetryRequest) Validate() error {
 	case r.AccountID == "",
 		r.On && (!isHex(r.Observer, 64) || r.Observer != strings.ToUpper(r.Observer)),
 		!r.On && r.Observer != "":
+		return errBadRequest
+	}
+	return nil
+}
+
+// validateSetting checks a Scout owner's value for others' share: the
+// Scout, the account, and a value in range or none, with nothing else.
+func (r TelemetryRequest) validateSetting() error {
+	v := r.Setting.SharedPerHour
+	switch {
+	case !ValidCommandID(r.RequestID),
+		r.CreatedAt <= 0,
+		r.AccountID == "",
+		!isHex(r.Observer, 64) || r.Observer != strings.ToUpper(r.Observer),
+		v != nil && (*v < 0 || *v > MaxTelemetrySharedPerHour),
+		r.Target != "", r.On, r.Hop != "", r.Hide != nil, r.Own, r.AutoSwitch != nil, r.Auto != nil, r.Grant != "":
 		return errBadRequest
 	}
 	return nil

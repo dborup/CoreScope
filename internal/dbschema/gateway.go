@@ -365,7 +365,10 @@ func ensureGatewayTelemetrySchema(rw *sql.DB, logf Logger) error {
 		ON gateway_telemetry_neighbours (prefix)`); err != nil {
 		return fmt.Errorf("gateway telemetry schema: %w", err)
 	}
-	return ensureGatewayScoutGrantsSchema(rw)
+	if err := ensureGatewayScoutGrantsSchema(rw); err != nil {
+		return err
+	}
+	return ensureGatewayScoutSharingSchema(rw, logf)
 }
 
 // ensureGatewayScoutGrantsSchema makes gateway_scout_grants: a Scout's
@@ -392,6 +395,34 @@ func ensureGatewayScoutGrantsSchema(rw *sql.DB) error {
 			PRIMARY KEY (observer, target)
 		)`); err != nil {
 		return fmt.Errorf("gateway scout grants schema: %w", err)
+	}
+	return nil
+}
+
+// ensureGatewayScoutSharingSchema adds others' share of a Scout's hourly
+// budget: the marks on what a row of an account that did not own the
+// Scout used (gateway_log.shared and gateway_telemetry_floods.shared, 1 or
+// NULL, as site_admin is), a partial index on the approved pairs' target
+// (the Scouts an automatic switch may take), then gateway_scout_settings,
+// a Scout owner's own value (NULL for gateway.telemetry.sharedPerHour; no
+// account, so nothing to clear when one is deleted). The server's probe
+// looks for the table and the marks, the table last.
+func ensureGatewayScoutSharingSchema(rw *sql.DB, logf Logger) error {
+	if err := addColumnIfMissing(rw, "gateway_log", "shared", "INTEGER", logf); err != nil {
+		return fmt.Errorf("gateway scout sharing schema: %w", err)
+	}
+	if err := addColumnIfMissing(rw, "gateway_telemetry_floods", "shared", "INTEGER", logf); err != nil {
+		return fmt.Errorf("gateway scout sharing schema: %w", err)
+	}
+	if _, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_gateway_scout_grants_approved ON gateway_scout_grants (target) WHERE state = 'approved'`); err != nil {
+		return fmt.Errorf("gateway scout sharing schema: %w", err)
+	}
+	if _, err := rw.Exec(`CREATE TABLE IF NOT EXISTS gateway_scout_settings (
+			observer TEXT NOT NULL PRIMARY KEY CHECK (observer = upper(observer)),
+			shared_per_hour INTEGER CHECK (shared_per_hour IS NULL OR shared_per_hour >= 0),
+			updated_at INTEGER NOT NULL
+		)`); err != nil {
+		return fmt.Errorf("gateway scout sharing schema: %w", err)
 	}
 	return nil
 }
