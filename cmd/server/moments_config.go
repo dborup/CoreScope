@@ -11,8 +11,8 @@ import (
 type MomentsConfig struct {
 	Enabled bool `json:"enabled"`
 	// BackOnlineHours: a repeater silent at least this long is back online
-	// when heard again. Default 24 (2 × the firmware's 12 h flood-advert
-	// default), range 1-720.
+	// when heard again. Default 96 (just over two of the firmware's 47 h
+	// flood-advert intervals), range 1-720.
 	BackOnlineHours float64 `json:"backOnlineHours,omitempty"`
 	// RecordWindowHours: the rolling window for "longest direct link".
 	// Default 24, range 1-168.
