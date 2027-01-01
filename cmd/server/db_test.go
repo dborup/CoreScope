@@ -2578,6 +2578,7 @@ func TestHealSchemaFlagsStopsOnceAllTrue(t *testing.T) {
 	db.hasGatewayFlag.forceTrue()
 	db.hasGatewayTelemetryFlag.forceTrue()
 	db.hasGatewayCliFlag.forceTrue()
+	db.hasGatewaySeenFlag.forceTrue()
 	db.schemaHealerStop = make(chan struct{})
 
 	done := make(chan struct{})

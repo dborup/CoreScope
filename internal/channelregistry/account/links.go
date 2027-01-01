@@ -9,12 +9,15 @@ package account
 // puts it in each node's name and sends an advert from each; the ingestor
 // proves a node when a new, signature-valid advert of that node, newer than
 // the last one applied for it (#1050), carries the code in the on-air part
-// of its name. Only a repeater or room advert links (a companion is an
-// identity, not a node to own; owner decision 2026-11-29 question 15 adds
-// rooms). The CLI commands that set the name and send the advert are
-// `set name` (firmware src/helpers/CommonCLI.cpp:523-530, refusing the
-// characters isValidName lists at :22-28) and `advert`, a flood advert
-// (:195-198).
+// of its name. A repeater or room advert links (owner decision 2026-11-29
+// question 15 adds rooms), and a companion's advert when the companion is a
+// Scout (scout.go, owner decision 2026-12-31); a plain companion is an
+// identity, not a node to own. The CLI commands that set the name and send
+// the advert are `set name` (firmware src/helpers/CommonCLI.cpp:523-530,
+// refusing the characters isValidName lists at :22-28) and `advert`, a
+// flood advert (:195-198). A companion Scout sends its flood advert from
+// its app connection (examples/companion_radio/MyMesh.cpp,
+// CMD_SEND_SELF_ADVERT with 1); the proof does not read the route type.
 //
 // Co-owners (owner decision 2026-11-29, replacing decision 5): a node has
 // at most MaxOwnersPerNode active links of either tier. A new proof adds an

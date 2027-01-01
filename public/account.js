@@ -1358,12 +1358,25 @@
     var AL = root.AccountLinks;
     var ns = AL ? AL.noticeSummary(acc) : { text: '', attention: '' };
     return {
-      signin: { text: signin, attention: o.companionCode ? 'Code waiting' : '' },
+      signin: { text: signin, attention: o.companionCode ? 'Code waiting' : scoutAttention(acc, o) },
       name: { text: name, attention: '' },
       favorites: { text: favOn ? 'On, ' + (o.favCount || 0) : 'Off', attention: o.favOffer ? o.favOffer + ' to add' : '' },
       notices: { text: ns.text, attention: ns.attention },
       security: { text: '', attention: '' }
     };
+  }
+
+  // scoutAttention is the closed Sign-in row's mark for a companion whose
+  // key is a Scout's (identities[].scout: it cannot sign in): 'Add a way in'
+  // when no other companion and no usable passkey (passkeys on) is left, so
+  // the next sign-in would fail; 'Scout key' while another way is there;
+  // '' without one.
+  function scoutAttention(acc, o) {
+    var ids = acc.identities || [];
+    var scouts = ids.filter(function (id) { return id && id.scout; }).length;
+    if (!scouts) return '';
+    var passkey = !!o.passkeys && (acc.passkeys || []).length > 0;
+    return scouts === ids.length && !passkey ? 'Add a way in' : 'Scout key';
   }
 
   // tabAddress is the page's address with ?tab= (and &node=) set, the
@@ -1759,6 +1772,7 @@
     root.AccountIdentities.render(host, {
       call: call,
       account: state.account,
+      passkeys: !!(state.config && state.config.passkeys),
       flash: flash,
       refresh: function (outcome) {
         v.idFlash = outcome || null;

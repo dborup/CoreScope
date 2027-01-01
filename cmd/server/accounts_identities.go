@@ -52,6 +52,10 @@ type AccountIdentity struct {
 	AddedAt     int64  `json:"addedAt"`
 	LastLoginAt *int64 `json:"lastLoginAt,omitempty"` // absent until it signs in
 	Current     bool   `json:"current"`               // this session signed in with it
+	// Scout: the companion's key is a Scout's, or was within
+	// ScoutSignInBlockDays (channelregistry/account scout.go). It cannot
+	// sign in; a session it made goes on.
+	Scout bool `json:"scout,omitempty"`
 }
 
 // AccountIdentityAddRequest is POST /api/account/identities and
@@ -102,7 +106,8 @@ const (
 
 // readIdentities lists the session's account's companions, oldest first:
 // one query by the (account_id, added_at) index, at most HardMaxIdentities
-// rows, joined to their advert names.
+// rows, joined to their advert names, and one by the observers' primary
+// key for which of them are Scouts (scoutSignInBlockedAmong).
 func (s *Server) readIdentities(ctx context.Context, sess accountSession) ([]AccountIdentity, error) {
 	rows, err := s.accountsSvc().db.QueryContext(ctx, `SELECT i.identity_id, i.pubkey, COALESCE(i.label, ''), COALESCE(n.name, ''),
 		i.added_at, i.last_login_at FROM account_identities i LEFT JOIN nodes n ON n.public_key = i.pubkey
@@ -112,6 +117,7 @@ func (s *Server) readIdentities(ctx context.Context, sess accountSession) ([]Acc
 	}
 	defer rows.Close()
 	out := []AccountIdentity{}
+	pks := []string{}
 	for rows.Next() {
 		var id AccountIdentity
 		var pk string
@@ -123,8 +129,20 @@ func (s *Server) readIdentities(ctx context.Context, sess accountSession) ([]Acc
 		id.LastLoginAt = nullInt64Ptr(last)
 		id.Current = id.ID == sess.identityID
 		out = append(out, id)
+		pks = append(pks, pk)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // before the next read: the pool may hold one connection
+	scouts, err := s.scoutSignInBlockedAmong(ctx, pks, s.accountsSvc().now().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	for i, pk := range pks {
+		out[i].Scout = scouts[strings.ToLower(pk)]
+	}
+	return out, nil
 }
 
 // identityRoom answers 409 and returns false when pk is on the session's
@@ -200,7 +218,7 @@ func (s *Server) handleAccountIdentityAdd(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "Not found")
 			return false
 		}
-		if !s.identityRoom(w, r, cmd.AccountID, pk) {
+		if !s.identityRoom(w, r, cmd.AccountID, pk) || s.scoutAddRefused(w, r, pk) {
 			return false
 		}
 		code, err := antennaclaim.NewCode()
@@ -236,7 +254,7 @@ func (s *Server) handleAccountIdentityChallenge(w http.ResponseWriter, r *http.R
 		return
 	}
 	pk, ok := decodeCompanionKey(w, r)
-	if !ok || !s.knownCompanion(w, r, pk) || !s.identityRoom(w, r, sess.claims.AccountID, pk) {
+	if !ok || !s.knownCompanion(w, r, pk) || !s.identityRoom(w, r, sess.claims.AccountID, pk) || s.scoutAddRefused(w, r, pk) {
 		return
 	}
 	aid := sess.claims.AccountID
@@ -290,7 +308,7 @@ func (s *Server) handleAccountIdentitySigned(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusUnauthorized, errAddSignatureRefused)
 		return
 	}
-	if !s.knownCompanion(w, r, c.pubkey) { // blacklisted since the challenge
+	if !s.knownCompanion(w, r, c.pubkey) || s.scoutAddRefused(w, r, c.pubkey) { // blacklisted, or a Scout's, since the challenge
 		return
 	}
 	cmd := account.Command{RequestID: channelregistry.NewID(), Op: account.OpIdentityAddSigned, AccountID: sess.claims.AccountID,

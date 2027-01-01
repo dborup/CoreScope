@@ -9,12 +9,16 @@ import (
 // last reported downlink object (docs/specs/gateway-downlink.md §6), the
 // time it reported it, and the MQTT source it came through. The server
 // reads them only behind its self-healing hasGateway flag, which probes
-// downlink_source. downlink_cli (phase 2) comes last: a database migrated
-// before it gets it after the log table, so a server that reads it must
-// probe for it itself.
+// downlink_source. downlink_cli (phase 2) and then downlink_seen_at come
+// last: a database migrated before them gets them after the log table, so a
+// server that reads one must probe for it itself. downlink_seen_at is the
+// time of the last status that carried the object; unlike downlink_at, a
+// status without it never clears it, so a Scout's key stays blocked from
+// signing in for its period (channelregistry/account scout.go) after the
+// downlink is turned off.
 var GatewayObserverColumns = []string{
 	"downlink_v", "downlink_state", "downlink_budget_ms", "downlink_left_ms", "downlink_at", "downlink_source",
-	"downlink_cli",
+	"downlink_cli", "downlink_seen_at",
 }
 
 var gatewayObserverColumnTypes = map[string]string{
@@ -25,6 +29,7 @@ var gatewayObserverColumnTypes = map[string]string{
 	"downlink_at":        "INTEGER",
 	"downlink_source":    "TEXT",
 	"downlink_cli":       "INTEGER",
+	"downlink_seen_at":   "INTEGER",
 }
 
 // ObserverIDNocaseIndex is the index on observers(id COLLATE NOCASE). The

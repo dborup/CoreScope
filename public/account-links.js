@@ -1,8 +1,8 @@
 /* === CoreScope — account-links.js (#1018 M2a) === */
 'use strict';
 
-// Node links on the account page: link repeaters and room servers you
-// control with one code (the manual proof: the code in each node's name and
+// Node links on the account page: link repeaters, room servers and Scouts
+// you control with one code (the manual proof: the code in each node's name and
 // an advert from each), one compact row per owned node with its anonymous
 // co-owners (#1617: a disclosure; "Link a node" sits in the heading), leaving, the public opt-in (owner list and node page count,
 // #1114 M2), objections to
@@ -10,8 +10,8 @@
 // count.
 //
 // Server contract (cmd/server/accounts_links.go):
-//   POST   /api/account/links {pubkeys}            → 202 {requestId, code, expiresAt, nodes:[{pubkey, name, nameBudgetBytes, suggestedName}]}
-//                                                     404 unknown/hidden/not a repeater or room · 409 at the cap / already an owner · 429
+//   POST   /api/account/links {pubkeys}            → 202 {requestId, code, expiresAt, nodes:[{pubkey, name, role, nameBudgetBytes, suggestedName}]}
+//                                                     404 unknown/hidden/not a repeater, room or companion Scout · 409 at the cap / already an owner · 429
 //   GET    /api/account/links/requests/{id}        → {status: queued|pending|error, error, expiresAt, nodes:[{pubkey, status: pending|linked|expired|refused, refusal}]}
 //   DELETE /api/account/links/{pubkey}             → 202 {requestId} (leave; never budget-blocked)
 //   POST   /api/account/links/{pubkey}/visibility  {showPublic, consent} → 202 {requestId}
@@ -25,7 +25,8 @@
 //   before it re-reads the account and says it worked (review PR#1062 F2).
 //   GET    /api/nodes/{pubkey}/owners              → {verifiedOwners}  (public)
 // GET /api/account carries links (each with coOwners), notices and
-// unreadNotices.
+// unreadNotices; myNodes[].scout marks a companion whose key is a Scout now,
+// which a code links like a repeater (channelregistry/account scout.go).
 //
 // Node names and every other server string reach the page through
 // textContent or a non-URL attribute only. The pending link (request id,
@@ -76,11 +77,24 @@
     return !!(l && (l.tier === 'verified' || l.tier === 'self_reported'));
   }
 
-  // linkable is the account's My nodes that can be linked: repeaters and
-  // rooms it does not verifiably own yet. myNodes is the server's list (it
-  // has the roles); liveKeys, when given, is MyNodes' list as it is now, so
-  // a node removed on this page goes at once, before the server's list
-  // follows (review PR#1062 F4).
+  // canLink: a repeater or room, or a companion the server marks a Scout.
+  function canLink(n) {
+    var role = String(n.role || '').toLowerCase();
+    return !!LINK_ROLES[role] || (role === 'companion' && n.scout === true);
+  }
+
+  // roleText is a node's role in the picker: a companion Scout is named a
+  // Scout.
+  function roleText(n) {
+    var role = String(n && n.role || '');
+    return role.toLowerCase() === 'companion' && n.scout === true ? 'Scout (companion)' : role;
+  }
+
+  // linkable is the account's My nodes that can be linked: repeaters, rooms
+  // and companion Scouts it does not verifiably own yet. myNodes is the
+  // server's list (it has the roles and the Scout mark); liveKeys, when
+  // given, is MyNodes' list as it is now, so a node removed on this page
+  // goes at once, before the server's list follows (review PR#1062 F4).
   function linkable(myNodes, links, liveKeys) {
     var owned = {};
     (links || []).forEach(function (l) { if (l && l.tier === 'verified') owned[l.pubkey] = true; });
@@ -90,7 +104,7 @@
       liveKeys.forEach(function (k) { live[String(k).toLowerCase()] = true; });
     }
     return (Array.isArray(myNodes) ? myNodes : []).filter(function (n) {
-      return n && typeof n.pubkey === 'string' && LINK_ROLES[String(n.role || '').toLowerCase()] && !owned[n.pubkey] &&
+      return n && typeof n.pubkey === 'string' && canLink(n) && !owned[n.pubkey] &&
         (!live || live[n.pubkey.toLowerCase()]);
     });
   }
@@ -119,7 +133,7 @@
 
   function issueError(err) {
     var st = err && err.status;
-    if (st === 404) return 'One of these is not a repeater or room server heard here. Send an advert from it, then try again.';
+    if (st === 404) return 'One of these is not a repeater, room server or Scout heard here. Send an advert from it, then try again.';
     if (st === 409) return err.message || 'One of these nodes cannot get another owner right now.';
     if (st === 429) return 'Too many link codes right now. Try again later.';
     if (st === 503) return 'Linking is not available right now. Try again in a few minutes.';
@@ -131,6 +145,26 @@
   // The owner runs them on the node (USB, or remote admin in the app).
   function cliLines(node) {
     return ['set name ' + node.suggestedName, 'advert'];
+  }
+
+  // byApp: a companion (a Scout) gets its name from the app it is connected
+  // to, and its flood advert from there too, not from the repeater CLI. The
+  // app takes any name up to its 31 bytes (firmware companion_radio
+  // CMD_SET_ADVERT_NAME), so the CLI's character rule does not apply.
+  function byApp(node) { return String(node && node.role || '').toLowerCase() === 'companion'; }
+
+  // codeNote is the code view's instruction for the nodes of one code.
+  var CODE_AFTER = 'Once it says Linked, give it its old name back and, a few seconds later, send one more advert. The code works for 24 hours.';
+  function codeNote(nodes) {
+    var list = Array.isArray(nodes) ? nodes : [];
+    var app = list.filter(byApp).length;
+    if (app && app === list.length) {
+      return 'For each companion Scout: in the app you connect to it with, set its name to the one below, then send a flood advert from the app. ' + CODE_AFTER;
+    }
+    if (app) {
+      return 'For a repeater or room server: run its two commands on it (over USB, or in the MeshCore app’s remote admin). For a companion Scout: in the app you connect to it with, set its name to the one shown, then send a flood advert from the app. ' + CODE_AFTER;
+    }
+    return 'For each node: run these two commands on it (over USB, or in the MeshCore app’s remote admin). ' + CODE_AFTER;
   }
 
   // cliNameProblem: the repeater CLI's `set name` refuses these characters
@@ -277,6 +311,19 @@
     }
   }
 
+  // commandRow is a text to set or run, with its own Copy button.
+  function commandRow(host, cmd, testid) {
+    var r = el('div', 'acct-name-row');
+    var c = el('code', 'acct-name', cmd);
+    c.setAttribute('data-testid', testid);
+    r.appendChild(c);
+    var b = button('Copy', 'btn btn-secondary acct-copy');
+    b.setAttribute('aria-label', 'Copy: ' + cmd);
+    b.addEventListener('click', function () { copyText(cmd, b); });
+    r.appendChild(b);
+    host.appendChild(r);
+  }
+
   function readPending() {
     try { return JSON.parse(root.sessionStorage.getItem(PENDING_KEY)); } catch (e) { return null; }
   }
@@ -384,7 +431,7 @@
     var panel = el('div', 'acct-link-panel');
     panel.id = 'acct-link-panel';
     panel.setAttribute('data-testid', 'account-link-panel');
-    panel.appendChild(el('p', 'acct-note', 'Prove that you control a repeater or room server: put a code in its name and send an advert. Nobody else can see that you own it unless you choose to show it.'));
+    panel.appendChild(el('p', 'acct-note', 'Prove that you control a repeater, room server or Scout: put a code in its name and send an advert. Nobody else can see that you own it unless you choose to show it.'));
     // One-click linking (account-oneclick.js, #1018 M2b) sits next to the
     // manual flow; it shows nothing without the companion transport.
     if (root.AccountOneClick) {
@@ -515,6 +562,11 @@
   // editStationHref is the node page's owner section with Edit open
   // (#1306 M2: &edit=1); the key is encoded, so no markup and no scheme
   // can reach the hash link.
+  // stationEditable: station data (the node page's station section) is for
+  // a repeater or room; an owned companion Scout has none. A link whose
+  // node row is gone (no role) keeps the action, as before.
+  function stationEditable(l) { return !!l && String(l.role || '').toLowerCase() !== 'companion'; }
+
   function editStationHref(pubkey) {
     return '#/nodes/' + encodeURIComponent(String(pubkey)) + '?section=node-antenna&edit=1';
   }
@@ -585,13 +637,15 @@
     // #1018 M2d: the owner edits the station data on the node page, with
     // no code and no advert; Edit opens there at once (#1306 M2).
     // editStationHref encodes the key: the link is always #/nodes/….
-    var href = editStationHref(l.pubkey);
-    var edit = el('a', 'acct-owner-action acct-edit-station', null);
-    edit.setAttribute('href', href);
-    edit.setAttribute('data-testid', 'account-edit-station');
-    edit.appendChild(el('span', 'acct-owner-action-label', 'Edit station data'));
-    edit.appendChild(icon('ph-pencil-simple', 'acct-owner-action-end'));
-    action(edit);
+    if (stationEditable(l)) {
+      var href = editStationHref(l.pubkey);
+      var edit = el('a', 'acct-owner-action acct-edit-station', null);
+      edit.setAttribute('href', href);
+      edit.setAttribute('data-testid', 'account-edit-station');
+      edit.appendChild(el('span', 'acct-owner-action-label', 'Edit station data'));
+      edit.appendChild(icon('ph-pencil-simple', 'acct-owner-action-end'));
+      action(edit);
+    }
     if (visibilityOffered(l)) action(visibilityControl(l, deps, line));
     // #1762: the owned node's place in My Mesh, said and changed here (the
     // "You follow" list leaves owned nodes out).
@@ -823,7 +877,7 @@
       // A My nodes change the server has not applied yet: the list follows
       // once it has (account.js re-reads the account then).
       flow.appendChild(el('p', 'acct-muted', deps.myNodesSyncing ? 'Saving your My Mesh list…'
-        : 'Add your repeaters and room servers to My Mesh first (search on Home → My Mesh), then link them here.'));
+        : 'Add your repeaters, room servers and Scouts to My Mesh first (search on Home → My Mesh), then link them here.'));
       return;
     }
     var want = hashParam('node');
@@ -839,7 +893,7 @@
       box.setAttribute('data-testid', 'account-link-pick');
       lab.appendChild(box);
       lab.appendChild(document.createTextNode(' ' + (n.name || String(n.pubkey).slice(0, 12))));
-      lab.appendChild(el('span', 'acct-muted', ' ' + n.role));
+      lab.appendChild(el('span', 'acct-muted', ' ' + roleText(n)));
       fs.appendChild(lab);
     });
     form.appendChild(fs);
@@ -882,8 +936,10 @@
     var code = el('p', 'acct-code', p.code);
     code.setAttribute('data-testid', 'account-link-code-value');
     box.appendChild(code);
-    box.appendChild(el('p', 'acct-note', 'For each node: run these two commands on it (over USB, or in the MeshCore app’s remote admin). Once it says Linked, give it its old name back and, a few seconds later, send one more advert. The code works for 24 hours.'));
-    box.appendChild(el('p', 'acct-note', 'Still using the factory admin password “password”? Anyone in radio range can then take control of the node: change it with the command password <new>.'));
+    box.appendChild(el('p', 'acct-note', codeNote(p.nodes)));
+    if (p.nodes.some(function (n) { return !byApp(n); })) {
+      box.appendChild(el('p', 'acct-note', 'Still using the factory admin password “password”? Anyone in radio range can then take control of the node: change it with the command password <new>.'));
+    }
     var rows = el('ol', 'acct-link-rows');
     var chips = {};
     // #1762: the nodes this page has seen linked; each one newly linked
@@ -895,20 +951,17 @@
       li.setAttribute('data-testid', 'account-link-row');
       li.setAttribute('data-pubkey', n.pubkey);
       li.appendChild(el('strong', 'acct-link-node', n.name || String(n.pubkey).slice(0, 12)));
-      if (cliNameProblem(n.suggestedName)) {
-        li.appendChild(el('p', 'acct-owner-warn', 'The node’s CLI refuses names with [ ] \\ : , ? or *: set a shorter name without them that keeps the code as its own word.'));
+      if (byApp(n)) {
+        li.appendChild(el('p', 'acct-muted', 'Companion Scout: set this name in the app, then send a flood advert.'));
+        commandRow(li, n.suggestedName, 'account-link-name');
+      } else {
+        if (cliNameProblem(n.suggestedName)) {
+          li.appendChild(el('p', 'acct-owner-warn', 'The node’s CLI refuses names with [ ] \\ : , ? or *: set a shorter name without them that keeps the code as its own word.'));
+        }
+        cliLines(n).forEach(function (cmd) {
+          commandRow(li, cmd, 'account-link-cmd');
+        });
       }
-      cliLines(n).forEach(function (cmd) {
-        var r = el('div', 'acct-name-row');
-        var c = el('code', 'acct-name', cmd);
-        c.setAttribute('data-testid', 'account-link-cmd');
-        r.appendChild(c);
-        var b = button('Copy', 'btn btn-secondary acct-copy');
-        b.setAttribute('aria-label', 'Copy: ' + cmd);
-        b.addEventListener('click', function () { copyText(cmd, b); });
-        r.appendChild(b);
-        li.appendChild(r);
-      });
       var ch = el('span', 'acct-chip');
       ch.setAttribute('data-testid', 'account-link-chip');
       var c0 = chip('queued');
@@ -1093,9 +1146,13 @@
     writeOutcome: writeOutcome,
     issueError: issueError,
     cliLines: cliLines,
+    byApp: byApp,
+    codeNote: codeNote,
+    roleText: roleText,
     cliNameProblem: cliNameProblem,
     rosterSummary: rosterSummary,
     editStationHref: editStationHref,
+    stationEditable: stationEditable,
     noticeText: noticeText,
     objectionValid: objectionValid,
     pendingUsable: pendingUsable,

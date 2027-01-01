@@ -1623,7 +1623,8 @@
           ${renderHashPrefix(n, true)}
         </table>
 
-        ${(n.role === 'repeater' || n.role === 'room') ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
+        ${(window.OwnerBadge ? window.OwnerBadge.ownable(n) : (n.role === 'repeater' || n.role === 'room')) ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div>' : ''}
+        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card" id="node-antenna" hidden></div>' : ''}
         ${n.role === 'repeater' ? '<div class="node-full-card" id="node-telemetry" hidden></div><div class="node-full-card" id="node-remote" hidden></div>' : ''}
 
         <div class="node-full-card" id="node-packets">
