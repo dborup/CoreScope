@@ -190,13 +190,10 @@ type Server struct {
 	wardrivingStatsCache    map[string]*WardrivingStatsResponse
 	wardrivingStatsCachedAt map[string]time.Time
 
-	// Cached /api/analytics/hop-depth response — per-window, recomputed at
-	// most once every 30s (same reasoning as scopeStatsCache: this walks
-	// every resolved relay path in the window, expensive enough to be
-	// worth a short TTL cache rather than recomputing on every page view).
-	hopDepthMu       sync.Mutex
-	hopDepthCache    map[string]*HopDepthAnalyticsResponse
-	hopDepthCachedAt map[string]time.Time
+	// /api/analytics/hop-depth: background pass over the 7-day window,
+	// serving all three windows (#2113). Created on first use.
+	hopDepthMu  sync.Mutex
+	hopDepthSvc *hopDepthService
 
 	// Router reference for OpenAPI spec generation
 	router *mux.Router
@@ -5642,13 +5639,12 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-// handleHopDepthAnalytics serves GetHopDepthAnalytics (see its doc comment)
-// for the Scopes tab's scoped-vs-unscoped containment comparison and the
-// Foreign Traffic tab's per-repeater unscoped hop-depth enrichment. Same
-// per-window 30s-cache shape as handleScopeStats.
+// handleHopDepthAnalytics serves the Scopes tab's scoped-vs-unscoped
+// containment comparison and the Foreign Traffic tab's per-repeater unscoped
+// hop-depth enrichment from the background snapshot (computeHopDepthSnapshot,
+// #2113). A request never reads the window itself; before the first pass
+// has finished it waits for that pass.
 func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request) {
-	const hopDepthTTL = 30 * time.Second
-
 	window := r.URL.Query().Get("window")
 	if window == "" {
 		window = "24h"
@@ -5658,33 +5654,15 @@ func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	s.hopDepthMu.Lock()
-	if s.hopDepthCache != nil {
-		if cached, ok := s.hopDepthCache[window]; ok && time.Since(s.hopDepthCachedAt[window]) < hopDepthTTL {
-			s.hopDepthMu.Unlock()
-			// #1023 M3: the cache holds every repeater; filter a copy.
-			writeJSON(w, visibleHopDepth(s.hiddenIdentities(), cached))
-			return
-		}
-	}
-	s.hopDepthMu.Unlock()
-
-	resp, err := s.db.GetHopDepthAnalytics(window)
+	svc := s.startHopDepthRecomputer()
+	setAnalyticsSnapshotHeaders(w, svc.recomputer()) // #492, before the read
+	snap, err := svc.snapshot(r.Context())
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-
-	s.hopDepthMu.Lock()
-	if s.hopDepthCache == nil {
-		s.hopDepthCache = make(map[string]*HopDepthAnalyticsResponse)
-		s.hopDepthCachedAt = make(map[string]time.Time)
-	}
-	s.hopDepthCache[window] = resp
-	s.hopDepthCachedAt[window] = time.Now()
-	s.hopDepthMu.Unlock()
-
-	writeJSON(w, visibleHopDepth(s.hiddenIdentities(), resp))
+	// #1023 M3: the snapshot holds every repeater; filter a copy.
+	writeJSON(w, visibleHopDepth(s.hiddenIdentities(), snap.byWindow[window]))
 }
 
 // handleWardrivingStats serves activity/entry-point/coverage analytics for
