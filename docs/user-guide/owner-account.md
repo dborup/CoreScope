@@ -1,6 +1,6 @@
 # Your owner account
 
-Sign in with your companion radio, and your **My Mesh** list follows you to every phone and computer. You can also link the repeaters and room servers you run to your account. There is no password and no e-mail: your companion is your account.
+Sign in with your companion radio, and your **My Mesh** list follows you to every phone and computer. You can also link the repeaters, room servers and Scouts you run to your account. There is no password and no e-mail: your companion is your account.
 
 New here? [The owner guide](owner-guide.md) walks the whole path in five steps: sign in, link your node, enter its station data, add a photo, and see where it shows up.
 
@@ -60,6 +60,7 @@ Then give your companion its old name back. The name with the code is public for
 - The advert is signed by your companion's private key, and the signature covers the name. Only your companion (or someone holding it) can send the code.
 - The code is new for every sign-in, works once and is tied to the companion you chose. Someone who sees it on the air cannot use it: the session goes only to the browser that asked for the code.
 - A repeater, room server or sensor can never sign in, whatever its name says.
+- A companion that runs as a Scout, or did in the last 7 days, cannot sign in and cannot be added as one of your account's companions (you can still link it as a node, see [Linking your nodes](#linking-your-nodes)): a Scout's key sits on a device that is on a network, so it is not taken as a sign-in key. A session that is already open goes on. The closed **Sign-in** row then says **Add a way in** when that key is your only way to sign in, or **Scout key** while you have another, and the open row marks that companion. Sign in with another companion instead, or with a passkey if the operator has switched passkeys on.
 - With Bluetooth or USB, your companion signs the site's challenge with the same key. The challenge starts with a fixed prefix, names this site, works once and only for 2 minutes, so a signature can never be reused here or on another site, nor taken for an advert. Only a companion that already proved itself on air can sign in this way.
 
 ## Your companions
@@ -117,15 +118,17 @@ What happens to the two lists:
 
 ## Linking your nodes
 
-Signed in, you can prove that you control a repeater or room server and link it to your account (**You own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
+Signed in, you can prove that you control a repeater, room server or Scout and link it to your account (**You own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
 
-1. Add the node to **My nodes** first (search on Home → My Mesh). Only repeaters and room servers can be linked; a companion is an identity, not a node to own.
+1. Add the node to **My nodes** first (search on Home → My Mesh). Repeaters, room servers and Scouts that run on a repeater, room server or companion can be linked. A companion is an identity, not a node to own, unless it runs as a Scout: then the list names it **Scout (companion)**.
 2. **Link a node.** Tap **Link a node** next to the heading, tick one or more nodes and tap **Get one code**. One code covers up to 20 nodes (the operator may set another limit).
 3. **For each node**, run the two commands the page shows on the node itself, over USB or with remote admin in the MeshCore app:
    - `set name <the suggested name>`: your node's name with the code appended. The page counts the bytes: a node that shares its position has 23 bytes for its name on air, one that does not has 31. The node refuses names with `[ ] \ : , ? *`.
    - `advert`: a flood advert.
+
+   A Scout that runs on a companion has no such commands: set the suggested name in the app you connect to it with (the page shows it with a **Copy** button), then send a **Flood** advert from the app. The same byte count applies; the app takes any characters.
 4. **Waiting.** Each node gets its own chip: *Waiting for its advert*, then *Linked* once an observer heard the advert with the code. The code works for 24 hours. Only a new advert counts, and only one that is newer than the last advert heard from the node, so a late copy of an old advert never links anything.
-5. **Give each node its old name back** with `set name`, and a few seconds later send one more `advert`. Until then other sites keep showing the name with the code.
+5. **Give each node its old name back** with `set name` (a companion Scout: in the app), and a few seconds later send one more advert. Until then other sites keep showing the name with the code.
 
 Still using the factory admin password `password`? Anyone in radio range can then log in to your node and link it too. Change it with the node's `password <new>` command.
 
@@ -158,7 +161,7 @@ A link made this way is an **owner by admin login (self-reported)**, not a verif
 - your node's row has the badge **Admin login** (other owners see **Admin login (self-reported)**), and the public "N verified owners" count leaves it out;
 - a verified owner who was there before you may object to it, like to any new co-owner;
 - when the node has the maximum number of owners, a new verified owner takes the place of the newest self-reported one;
-- to become a verified owner, use the steps by hand above: your self-reported link then becomes a verified one;
+- to become a verified owner, use the steps by hand above, or **Link and verify over Bluetooth or USB** where the operator has turned it on: your self-reported link then becomes a verified one;
 - it never stands in a verified owner's way: self-reported links do not count towards the node's new verified owners per day;
 - if you leave a node (or your link to it ends), you can link it again this way the next day, not at once. The steps by hand still work.
 
@@ -181,6 +184,22 @@ A node can have up to 5 owners (the operator may set another limit), for a club 
 - **No owner can remove another.** You can leave a node yourself at any time (open its row, tap **Leave this node** and tap again to confirm); only the site's administrator can remove someone else.
 - **Object.** If you were an owner before someone joined and do not know them, tap **Object** next to them within 30 days, choose a reason and, if you like, add a note. The note is only shown to the administrator, who decides: the co-owner is removed or kept, and you get a notice either way.
 - A node that already has the maximum number of owners takes no new one; a code for it is refused. A node can also gain at most 3 new owners in 24 hours.
+
+### A new node replaces an old one
+
+You got new hardware, so the new node has a new key. You can record that the new node takes over from the old one.
+
+1. Open the account page at `#/account?tab=links`. Open the row of the **new** node.
+2. Tap **Replaces an earlier key…**.
+3. Choose the old node in the list ("Which key did … replace?"). Only your other **verified** nodes are listed. Tap **Next**.
+4. Read the sentence on the page. Tap **Confirm**, or **Back** to change your choice.
+
+The new node's row then says "Replaces <old name> (until <date>). Only you see this." The old node's row says "Replaced by <new name>." Tap **Remove** to take the record away. A record whose new node has no row on the page is listed under **Other replacements you recorded**.
+
+- Both nodes must be linked to your account as verified. Otherwise the page says "This could not be saved. Both nodes must be linked to your account as verified."
+- A node can replace one node and be replaced by one. A record cannot close a loop.
+- Nobody else sees the record, and no numbers are merged.
+- An account keeps up to 50 records. The operator can change this with `accounts.maxSuccessions` (1 to 200, see [Configuration](configuration.md)).
 
 ### Station data for your nodes
 
