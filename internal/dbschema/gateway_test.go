@@ -365,3 +365,44 @@ func TestGatewaySchemaAddsSeenAtToAnOlderMigration(t *testing.T) {
 		t.Errorf("downlink_seen_at type %q", gatewayObserverColumnTypes["downlink_seen_at"])
 	}
 }
+
+// A database from the quick fix on top of v0.2.14.1 has downlink_seen_at
+// right after downlink_cli and no downlink_update: that version came before
+// updates through MeshView. The next start adds downlink_update and keeps
+// every stored value, the sign-in period's time included.
+func TestGatewaySchemaAddsUpdateAfterSeenAt(t *testing.T) {
+	db := minimalDB(t)
+	for _, col := range GatewayObserverColumns {
+		if col == "downlink_update" {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE observers ADD COLUMN ` + col + ` ` + gatewayObserverColumnTypes[col]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if has, err := TableHasColumn(db, "observers", "downlink_update"); err != nil || has {
+		t.Fatalf("the starting database has downlink_update (%v)", err)
+	}
+	if _, err := db.Exec(`INSERT INTO observers (id, downlink_state, downlink_at, downlink_source, downlink_cli, downlink_seen_at)
+		VALUES ('X', 'on', 1700000000, 'gw', 1, 1700000100)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // the second start changes nothing
+		if err := EnsureGateway(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if has, err := TableHasColumn(db, "observers", "downlink_update"); err != nil || !has {
+		t.Fatalf("downlink_update not added (%v)", err)
+	}
+	var state, source string
+	var at, cli, seen int64
+	var update *int64
+	if err := db.QueryRow(`SELECT downlink_state, downlink_at, downlink_source, downlink_cli, downlink_seen_at, downlink_update
+		FROM observers WHERE id = 'X'`).Scan(&state, &at, &source, &cli, &seen, &update); err != nil {
+		t.Fatal(err)
+	}
+	if state != "on" || at != 1700000000 || source != "gw" || cli != 1 || seen != 1700000100 || update != nil {
+		t.Fatalf("state %q at %d source %q cli %d seen %d update %v after the migration", state, at, source, cli, seen, update)
+	}
+}
