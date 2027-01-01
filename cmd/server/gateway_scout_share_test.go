@@ -119,6 +119,16 @@ func TestGatewayScoutShareRuleOnTheServer(t *testing.T) {
 		{"approved", func(e *grantEnv, pk string) {
 			e.seedGrant(pk, gateway.GrantApproved, 100, 100, accAID)
 		}, want{http.StatusAccepted, "runs", "", "", true, true, true}},
+		// The owner's own pick of an approved Scout stands; only a switch
+		// does not take a Scout the public pages hide.
+		{"approved, the Scout hidden by the identity rule", func(e *grantEnv, pk string) {
+			e.seedGrant(pk, gateway.GrantApproved, 100, 100, accAID)
+			e.srv.cfg.SetNodeBlacklist([]string{gwTestObserver})
+		}, want{http.StatusAccepted, "runs", "", "", true, true, false}},
+		{"approved, the Scout on the observer blacklist", func(e *grantEnv, pk string) {
+			e.seedGrant(pk, gateway.GrantApproved, 100, 100, accAID)
+			e.g.blacklisted = func(id string) bool { return strings.EqualFold(id, gwTestObserver) }
+		}, want{http.StatusConflict, "", gwReasonObserver, "", true, true, false}},
 		{"requested", func(e *grantEnv, pk string) {
 			e.seedGrant(pk, gateway.GrantRequested, nil, nil, nil)
 		}, want{http.StatusAccepted, "request", "", gateway.ReasonAwaitingApproval, false, false, false}},

@@ -105,6 +105,8 @@ func (s *Server) switchScouts(ctx context.Context, row telemetrySwitchRow, now t
 		if err != nil {
 			return nil, err
 		}
+		// With Auto the rule refuses a Scout the public pages hide, even
+		// for an approved pair.
 		c.Auto, c.Now = true, now.Unix()
 		if c.Hidden, err = s.scoutHidden(ctx, o); err != nil {
 			return nil, err

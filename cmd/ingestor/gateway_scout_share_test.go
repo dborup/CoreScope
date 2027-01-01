@@ -523,7 +523,8 @@ func TestScoutShareSetting(t *testing.T) {
 
 // loadNodes with 500 rows, half through another owner's approved Scout:
 // the rule is read per row by its keys, in the query that already runs
-// each round. A bound with room for a slow machine; the time is logged.
+// each round. The query-plan test carries the shape; the time is logged,
+// and the bound only catches a real regression on a loaded runner.
 func TestScoutShareLoadNodesTiming(t *testing.T) {
 	r := newShareRig(t)
 	for i, made := 0, 0; made < 500; i++ {
@@ -564,7 +565,7 @@ func TestScoutShareLoadNodesTiming(t *testing.T) {
 	if n != 500 {
 		t.Fatalf("%d rows loaded", n)
 	}
-	if per > 250*time.Millisecond {
+	if per > 2*time.Second {
 		t.Fatalf("loadNodes with 500 rows took %v", per)
 	}
 }

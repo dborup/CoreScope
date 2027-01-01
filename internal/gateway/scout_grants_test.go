@@ -176,6 +176,25 @@ func TestScoutChoiceAutoNeverRequests(t *testing.T) {
 	}
 }
 
+// The automatic switch never takes another owner's Scout the public pages
+// hide, even for an approved pair; the account's own hidden Scout, and the
+// owner's own pick of an approved pair through a hidden Scout, still run.
+func TestScoutChoiceAutoSkipsHiddenScouts(t *testing.T) {
+	ch := another(GrantApproved)
+	ch.Auto, ch.Hidden = true, true
+	if entry, reason := ch.Decide(); entry != EntryRefused || reason != ReasonObserverUnavailable {
+		t.Errorf("auto, hidden, approved, not own: %v %q", entry, reason)
+	}
+	own := ScoutChoice{ScoutAccess: ScoutAccess{Owns: true, Sharing: true, ScoutOwned: true}, Auto: true, Hidden: true, Now: 1_800_000_000}
+	if entry, reason := own.Decide(); entry != EntryRuns || reason != "" {
+		t.Errorf("auto, hidden, own: %v %q", entry, reason)
+	}
+	ch.Auto = false
+	if entry, reason := ch.Decide(); entry != EntryRuns || reason != "" {
+		t.Errorf("a pick, hidden, approved: %v %q", entry, reason)
+	}
+}
+
 // Others' share of a Scout's hourly budget: the Scout's own value, else
 // gateway.telemetry.sharedPerHour (default 10, 0 allowed); either is
 // capped at observerPerHour when read, as config can change after a value

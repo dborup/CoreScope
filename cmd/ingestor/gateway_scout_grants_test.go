@@ -348,6 +348,13 @@ func TestScoutGrantAutoSwitchNeverAsks(t *testing.T) {
 		}
 	}
 	r.setGrant(gwObserver, r.repHex, gateway.GrantApproved, 1, 1, gwScoutOwner)
+	// Hidden between the server's check and the apply: still refused.
+	was := r.runner.hidden
+	r.runner.hidden = func(pk string, _ ...string) bool { return strings.EqualFold(pk, gwObserver) }
+	if res := r.optIn(true, gwObserver, switchTo("", gwScout2, "")); res.Status != gateway.StatusRefused || res.Reason != gateway.ReasonObserverUnavailable || r.rowObserver() != gwScout2 {
+		t.Fatalf("to an approved Scout the public pages hide: %+v through %s", res, r.rowObserver())
+	}
+	r.runner.hidden = was
 	if res := r.optIn(true, gwObserver, switchTo("", gwScout2, "")); res.Status != telemetryStatusOK || r.rowObserver() != gwObserver {
 		t.Fatalf("to an approved Scout: %+v through %s", res, r.rowObserver())
 	}

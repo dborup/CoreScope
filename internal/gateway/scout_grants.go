@@ -185,10 +185,15 @@ type ScoutChoice struct {
 // not an account linked it. An approved pair whose Scout's share for
 // others is 0 is stored as one that runs, and stands still with the
 // reason shared_limit until the Scout's owners raise it; the automatic
-// switch never takes such a route.
+// switch never takes such a route. Nor does it take another owner's Scout
+// the public pages hide, approved or not (observer_unavailable), so the
+// repeater's public page never names it; the owner's own pick of an
+// approved pair through it still runs.
 func (c ScoutChoice) Decide() (Entry, string) {
 	runs, reason := c.Runs()
 	switch {
+	case runs && c.Auto && c.Hidden && !c.Owns:
+		return EntryRefused, ReasonObserverUnavailable
 	case runs:
 		return EntryRuns, ""
 	case c.Auto, c.Closed, !c.Sharing:
