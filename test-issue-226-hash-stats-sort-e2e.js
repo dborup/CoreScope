@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * E2E (#226): the Hash Stats node table sorts by the clicked column, in both
- * directions, keeps the sort across a filter click and a reload, and
- * deep-links it. Since #2052 the table is "Nodes by hash size" (?hssort=,
+ * directions, keeps the sort across a filter click and a reload, keeps the
+ * filters across a header click, and deep-links it. Since #2052 the table is "Nodes by hash size" (?hssort=,
  * ?hsdir=); it replaced the multi-byte adopters table (?mbsort=, ?mbdir=)
  * this suite was written for.
  *
@@ -222,6 +222,28 @@ async function clickHeader(page, col) {
     assertOrdered(await readTable(page), 'lastAdvert', 'desc', lastAdvertByPk, collator);
     const active = await page.evaluate(() => Array.from(document.querySelectorAll('#hashNodeFilters [data-hash-filter="ev"].active')).map((b) => b.dataset.value));
     assert(JSON.stringify(active) === '["confirmed"]', 'active filter ' + JSON.stringify(active));
+  });
+
+  // The other way round (on master the adopters table pinned it): a header
+  // click re-sorts the rows that are listed, it does not list them all again
+  // nor leave the URL saying one thing while the rows show another.
+  await step('a header click keeps all three filters: the rows, the pressed buttons and the URL', async () => {
+    const want = nodes.filter((n) => n.hashSize === 2 && n.role === 'repeater' && n.evidence === 'confirmed');
+    assert(want.length > 10 && want.length < nodes.length, 'the fixture must give a filter result of 11 to ' + (nodes.length - 1) + ' rows, got ' + want.length);
+    await coldLoad(page, '#/analytics?tab=hashsizes&hs=2&role=repeater&ev=confirmed');
+    for (const [col, dir] of [['adverts', 'desc'], ['adverts', 'asc'], ['name', 'asc']]) {
+      await clickHeader(page, col);
+      await showAll(page);
+      const t = await readTable(page);
+      assert(t.rows.length === want.length, col + ' ' + dir + ': ' + t.rows.length + ' rows listed, ' + want.length + ' match the filters');
+      assert(JSON.stringify(t.rows.map((r) => r.pubkey).sort()) === JSON.stringify(want.map((n) => n.pubkey).sort()), col + ' ' + dir + ': not the filtered nodes');
+      assertOrdered(t, col, dir, lastAdvertByPk, collator);
+      const pressed = await page.evaluate(() => Array.from(document.querySelectorAll('#hashNodeFilters [data-hash-filter].active')).map((b) => b.dataset.hashFilter + '=' + b.dataset.value).sort());
+      assert(JSON.stringify(pressed) === '["ev=confirmed","hs=2","role=repeater"]', col + ' ' + dir + ': pressed ' + JSON.stringify(pressed));
+      const keys = await hashKeys(page);
+      assert(keys.split('&').includes('hs=2') && keys.split('&').includes('role=repeater') && keys.split('&').includes('ev=confirmed'), col + ' ' + dir + ': URL lost a filter: ' + await hash(page));
+      assert(keys.split('&').includes('hssort=' + col), col + ' ' + dir + ': URL has no hssort=' + col + ': ' + await hash(page));
+    }
   });
 
   await step('cold load of #/analytics?tab=hashsizes&hssort=name&hsdir=desc opens sorted, URL unchanged', async () => {

@@ -773,7 +773,15 @@ function pageEnv(opts) {
       await test('hssort=' + col + '&hsdir=' + dir + ' is restored', async () => {
         const env = pageEnv(); await env.mount(HASH + '&hssort=' + col + '&hsdir=' + dir);
         assert.strictEqual(env.initError(), null);
-        assert.ok(env.content().includes('data-hash-sort="' + col + '"'));
+        // The restored sort shows on the header: this one column is marked
+        // with the direction, every other column is not sorted.
+        const headers = Array.from(env.content().matchAll(/<th[^>]*data-hash-sort="([^"]*)"[^>]*>/g), (m) => ({ col: m[1], tag: m[0] }));
+        assert.strictEqual(headers.length, 8, 'the eight columns have a header');
+        for (const h of headers) {
+          const aria = (/aria-sort="([^"]*)"/.exec(h.tag) || [])[1];
+          assert.strictEqual(aria, h.col === col ? (dir === 'asc' ? 'ascending' : 'descending') : 'none', 'aria-sort of ' + h.col);
+          assert.strictEqual(/sort-active/.test(h.tag), h.col === col, 'sort-active of ' + h.col);
+        }
         assert.strictEqual(query(env.hash()).hssort, col);
         assert.strictEqual(query(env.hash()).hsdir, dir === 'asc' ? undefined : 'desc');
       });

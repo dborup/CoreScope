@@ -307,6 +307,46 @@ async function coldLoad(page, path) {
     assert(pageErrors.length === before, 'page errors: ' + pageErrors.slice(before).join(' | '));
   });
 
+  // A deep-linked sort does not only land in the URL and on the header: the
+  // rows come out in that order (the unit test checks the headers only, its
+  // fake DOM builds no rows). Read in the page, with the page's own collator.
+  await step('?hssort=&hsdir= deep links list the rows in that order and mark that header only', async () => {
+    const apiNodes = (await (await page.request.get(BASE + '/api/analytics/hash-sizes')).json()).nodes || [];
+    const byAdverts = apiNodes.map((n) => n.adverts);
+    assert(apiNodes.length > 10 && new Set(byAdverts).size >= 3, 'the fixture needs more than 10 nodes with differing adverts');
+    assert(JSON.stringify(byAdverts) !== JSON.stringify(byAdverts.slice().sort((a, b) => a - b)) &&
+           JSON.stringify(byAdverts) !== JSON.stringify(byAdverts.slice().sort((a, b) => b - a)), 'the server order is already sorted by adverts; the check proves nothing');
+    for (const [col, dir] of [['adverts', 'desc'], ['adverts', 'asc'], ['name', 'asc'], ['name', 'desc']]) {
+      const url = '#/analytics?tab=hashsizes&hssort=' + col + (dir === 'desc' ? '&hsdir=desc' : '');
+      await coldLoad(page, url);
+      await page.waitForSelector('#hashNodesTable tbody tr');
+      const btn = page.locator('#hashNodesShowAll');
+      if (await btn.isVisible() && (await btn.getAttribute('aria-expanded')) === 'false') {
+        await btn.click();
+        await page.waitForFunction(() => document.querySelector('#hashNodesShowAll').getAttribute('aria-expanded') === 'true');
+      }
+      const got = await page.evaluate(([c, d]) => {
+        const t = document.getElementById('hashNodesTable');
+        const collator = new Intl.Collator(navigator.languages, { sensitivity: 'base' });
+        const marked = Array.from(t.querySelectorAll('thead th')).filter((th) => th.getAttribute('aria-sort') !== 'none').map((th) => th.dataset.hashSort + ':' + th.getAttribute('aria-sort'));
+        const vals = Array.from(t.querySelectorAll('tbody:not([hidden]) tr')).map((tr) => {
+          const cell = tr.querySelector('td.hash-node-col-' + c);
+          return c === 'name' ? cell.querySelector('strong').textContent : parseInt(cell.textContent.replace(/[,.\s]/g, ''), 10);
+        });
+        let outOfOrder = -1;
+        for (let i = 1; i < vals.length && outOfOrder < 0; i++) {
+          const cmp = c === 'name' ? collator.compare(vals[i - 1], vals[i]) : vals[i - 1] - vals[i];
+          if (d === 'asc' ? cmp > 0 : cmp < 0) outOfOrder = i;
+        }
+        return { marked, n: vals.length, outOfOrder, vals: vals.slice(0, 6) };
+      }, [col, dir]);
+      assert(JSON.stringify(got.marked) === JSON.stringify([col + ':' + (dir === 'asc' ? 'ascending' : 'descending')]), url + ': aria-sort ' + JSON.stringify(got.marked));
+      assert(got.n === apiNodes.length, url + ': ' + got.n + ' rows, ' + apiNodes.length + ' nodes');
+      assert(got.outOfOrder < 0, url + ': row ' + got.outOfOrder + ' is out of ' + dir + ' order: ' + JSON.stringify(got.vals));
+      assert(await hash(page) === url, url + ': URL became ' + await hash(page));
+    }
+  });
+
   await step('an old ?mbf= link opens on All and drops the key without a page error', async () => {
     const before = pageErrors.length;
     await coldLoad(page, '#/analytics?tab=hashsizes&mbf=confirmed');
