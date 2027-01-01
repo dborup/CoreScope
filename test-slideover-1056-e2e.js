@@ -481,9 +481,11 @@ const PAGES = [
       assert(after.inPanel && after.focused === before.focused,
         'requests answer dropped the focus: ' + JSON.stringify({ before, after }));
       assert(after.last !== before.last, 'requests answer should add a control after the last: ' + JSON.stringify({ before, after }));
+      // #2063: the answer adds the link to Analytics › Requests and, after
+      // it, the fold of the other known nodes; Tab goes to the first.
       await page.keyboard.press('Tab');
       const next = await page.evaluate(PANEL_FOCUS_STATE, null);
-      assert(next.inPanel && next.focusedIsLast,
+      assert(next.inPanel && !next.focusedIsFirst && next.focused !== before.focused && /Analytics › Requests/.test(next.focused),
         'Tab should go to the control the answer added: ' + JSON.stringify({ before, after, next }));
     });
 
@@ -539,10 +541,11 @@ const PAGES = [
       const before = await page.evaluate((sel) => {
         const p = document.querySelector('.slide-over-panel');
         const a = document.querySelector(sel);
-        // Open the requests help so the sheet is tall enough to scroll the
-        // link out of view.
-        const help = document.querySelector('.slide-over-content .node-requests details');
-        if (help) help.open = true;
+        // The sheet must be tall enough to scroll the link out of view. The
+        // requests section is short since #2063: a min-height stands in for
+        // the content it had (it is the same node across the redraw).
+        const requests = document.querySelector('.slide-over-content .node-requests');
+        if (requests) requests.style.minHeight = '600px';
         a.focus();
         p.scrollTop = p.scrollHeight;
         const pr = p.getBoundingClientRect(), ar = a.getBoundingClientRect();

@@ -135,7 +135,7 @@ const flat = s => s.replace(/\s+/g, ' ');
           const text = flat(await root.innerText());
           for (const t of ['Requests over the mesh', 'A row is a prefix, not a proven node', 'Asking often can be fine', 'the time window above do not apply here',
             'The 3 busiest of 60 sender prefixes', 'probably One sided', 'for 1 of the 3 receiver prefixes it asks, 840 of 1,050 requests',
-            'a name can appear here that no node page shows',
+            'It needs the whole period counted',
             'shared, possibly Probable exit (known exit) or Other candidate', hostileName]) {
             assert(text.includes(t), 'missing ' + t + ' in ' + text);
           }

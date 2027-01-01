@@ -2228,6 +2228,106 @@
     startReplay();
   }
 
+  // ── Live header / controls toggles (#1178, #1179) ──────────────────────
+  // At narrow viewports (≤768px) the header collapses to a single
+  // toggle button revealing the stats body, and the controls collapse
+  // to a single toggle button revealing the toggles list. CSS gates
+  // visibility of the toggle buttons; JS only flips classes and the
+  // hidden attribute. At wide viewports the bodies are always shown.
+  function wireLiveCollapseToggles() {
+    var pairs = [
+      {
+        rootId: 'liveHeader', togId: 'liveHeaderToggle', bodyId: 'liveHeaderBody',
+        showLabel: 'Show live stats', hideLabel: 'Hide live stats'
+      },
+      {
+        rootId: 'liveControls', togId: 'liveControlsToggle', bodyId: 'liveControlsBody',
+        showLabel: 'Show live controls', hideLabel: 'Hide live controls'
+      },
+    ];
+    var narrowMql = window.matchMedia('(max-width: 768px)');
+    function setExpanded(p, expanded) {
+      var root = document.getElementById(p.rootId);
+      var tog = document.getElementById(p.togId);
+      var body = document.getElementById(p.bodyId);
+      if (!root || !tog || !body) return;
+      if (expanded) {
+        root.classList.add('is-expanded'); root.classList.remove('is-collapsed');
+        body.removeAttribute('hidden');
+        tog.setAttribute('aria-expanded', 'true');
+        tog.setAttribute('aria-label', p.hideLabel);
+      } else {
+        root.classList.add('is-collapsed'); root.classList.remove('is-expanded');
+        body.setAttribute('hidden', '');
+        tog.setAttribute('aria-expanded', 'false');
+        tog.setAttribute('aria-label', p.showLabel);
+      }
+    }
+    function applyForViewport() {
+      for (var i = 0; i < pairs.length; i++) {
+        var p = pairs[i];
+        var root = document.getElementById(p.rootId);
+        if (!root) continue;
+        
+        if (p.rootId === 'liveControls') {
+          // #1532 - liveControls is an accordion on all viewports,
+          // persisting state across reloads via localStorage.
+          if (!root.classList.contains('is-expanded') && !root.classList.contains('is-collapsed')) {
+            var startExpanded = false;
+            try {
+              if (localStorage.getItem('live-controls-expanded') === 'true') {
+                startExpanded = true;
+              }
+            } catch (_) { /* private browsing */ }
+            setExpanded(p, startExpanded);
+          }
+        } else {
+          // liveHeader is collapsible on narrow screens, permanently open on wide
+          if (narrowMql.matches) {
+            if (!root.classList.contains('is-expanded')) setExpanded(p, false);
+          } else {
+            var body = document.getElementById(p.bodyId);
+            var tog = document.getElementById(p.togId);
+            if (body) body.removeAttribute('hidden');
+            root.classList.remove('is-collapsed'); 
+            root.classList.remove('is-expanded');
+            if (tog) tog.setAttribute('aria-expanded', 'true');
+          }
+        }
+      }
+    }
+    pairs.forEach(function (p) {
+      var tog = document.getElementById(p.togId);
+      if (!tog || tog._liveCollapseWired) return; // #1905: runs twice, see below
+      tog._liveCollapseWired = true;
+      tog.addEventListener('click', function () {
+        var root = document.getElementById(p.rootId);
+        var nowExpanded = !(root && root.classList.contains('is-expanded'));
+        setExpanded(p, nowExpanded);
+        // #1532 — persist controls pin state across reloads.
+        if (p.rootId === 'liveControls') {
+          try { localStorage.setItem('live-controls-expanded', nowExpanded ? 'true' : 'false'); }
+          catch (_) { /* private browsing */ }
+        }
+      });
+    });
+    applyForViewport();
+    // #880 — a follow folds the panel on phones; not persisted, so a
+    // pinned-open panel comes back on the next visit.
+    var controlsPair = pairs.find(function(p) { return p.rootId === 'liveControls'; });
+    collapseLiveControls = function() { setExpanded(controlsPair, false); };
+    initControlsFitTracker(); // #667
+    // #1180 — one 'change' handler at a time. MQL is process-global per
+    // query string, so per-init binds accumulated; #883 M3: bound per mount
+    // and dropped in destroy(), because a once-per-page binding kept the
+    // first mount's closure, and with it that mount's whole page, alive.
+    unbindNarrowMql();
+    if (narrowMql.addEventListener) narrowMql.addEventListener('change', applyForViewport);
+    else if (narrowMql.addListener) narrowMql.addListener(applyForViewport);
+    _liveNarrowMql = { mql: narrowMql, fn: applyForViewport };
+    try { window.__liveMQLBindCount = (window.__liveMQLBindCount || 0) + 1; } catch (_) { /* sealed window */ }
+  }
+
   /**
    * Restore and wire the persisted Live view toggles (#125).
    *
@@ -2748,6 +2848,38 @@
   // the map to it, and so does a link that names the area (once, #740 owner
   // decision 2026-12-10) unless it has its own view (lat/lon/zoom, a
   // followed packet); in kiosk the link's area is fitted by the kiosk.
+  // #2069: the area chip under the header says which Danish area filters
+  // the page (the controls panel is collapsed most of the time), in the
+  // control's words ("Postnr: 2765 Smørum"); its clear is the control's,
+  // a choice, so it is saved. Shown only once the config knows the code.
+  function renderLiveAreaChip() {
+    const chip = document.getElementById('liveAreaChip');
+    if (!chip) return;
+    const on = !!(window.DagiFilter && DagiFilter.selectedEntry());
+    const label = document.getElementById('liveAreaChipLabel');
+    const text = on ? DagiFilter.triggerLabel() : '';
+    if (label && label.textContent !== text) label.textContent = text;
+    if (chip.hidden === on) chip.hidden = !on;
+  }
+  function initLiveAreaChip(generation) {
+    const btn = document.getElementById('liveAreaChipClear');
+    if (!btn || !window.DagiFilter) return;
+    btn.addEventListener('click', function () {
+      if (!DagiFilter.clear()) return;
+      // The chip is gone: focus goes to the controls, where the area is
+      // picked; in fullscreen (no controls toggle) to the header bar.
+      const toggle = document.getElementById('liveControlsToggle');
+      const header = document.getElementById('liveHeader');
+      if (toggle && toggle.getClientRects().length) { toggle.focus(); return; }
+      if (header) { header.setAttribute('tabindex', '-1'); header.focus({ preventScroll: true }); }
+    });
+    // Once the config has checked the selection; later changes come
+    // through initLiveDagi's change handler.
+    DagiFilter.enabled().then(function () {
+      if (generation === liveGeneration) renderLiveAreaChip();
+    });
+  }
+
   function initLiveDagi(generation) {
     linkSlot = outlineFitted = false;
     if (!window.DagiFilter) return;
@@ -2779,6 +2911,7 @@
       });
     }
     dagiChangeHandler = DagiFilter.onChange(function () {
+      renderLiveAreaChip();
       syncLiveMemberScopes();
       renderLiveScopeNotice();
       revealLiveScopeAfterPick();
@@ -2950,6 +3083,14 @@
             </div>
           </div>
         </div>
+          <!-- #2069: the Danish area in force (a link's or the saved one), with
+               the control's own words and its clear; hung under the header
+               like the member-loading chip, hidden while the controls (with
+               the control itself) are open, and in kiosk with the header. -->
+          <div id="liveAreaChip" class="live-area-chip" role="group" aria-label="Danish area filter" hidden>
+            <span id="liveAreaChipLabel" class="live-area-chip-label"></span>
+            <button type="button" id="liveAreaChipClear" class="live-area-chip-clear" aria-label="Clear the Danish area filter" title="Clear the Danish area filter"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
+          </div>
           <div id="liveMemberLoading" class="live-member-loading" role="status" hidden></div>
         </div><!-- /#liveHeader -->
         <div class="live-overlay live-feed" id="liveFeed" data-map-yield>
@@ -3046,6 +3187,18 @@
     wireLiveControls();
     // #1111 M3: hung under the header, so it follows it (fullscreen, phone).
     if (window.PropagationBadge) liftedBadge = PropagationBadge.mount(document.getElementById('liveHeader'), { variant: 'live' });
+
+    // #1905: the header toggle, the panel corners and the narrow-screen
+    // listener are bound here too, before the first await, not after the
+    // map defaults answer: a slow /api/config/map left the page showing
+    // buttons that did nothing (the same fault as #1903 for the nodes).
+    // The settings toggle is a Leaflet control and only exists with the
+    // map, so it is wired by the second call, where it used to be.
+    // Initialize panel corner positions (#608 M0); the drag manager, bound
+    // later, restores dragged positions on top of these.
+    initPanelPositions();
+
+    wireLiveCollapseToggles();
 
     // Fetch configurable map defaults (#115)
     let mapCenter = [37.45, -122.0];
@@ -3429,6 +3582,7 @@
       loadNodes();
     });
     initLiveDagi(generation);
+    initLiveAreaChip(generation);
     wireAreaRule();
     // #1903: the node list loads while the controls are bound and their
     // saved state applied, so they work from the first paint. It starts
@@ -3827,104 +3981,10 @@
     const legendEl = document.getElementById('liveLegend');
     const legendToggleBtn = document.getElementById('legendToggleBtn');
 
-    // ── Live header / controls toggles (#1178, #1179) ──────────────────────
-    // At narrow viewports (≤768px) the header collapses to a single
-    // toggle button revealing the stats body, and the controls collapse
-    // to a single toggle button revealing the toggles list. CSS gates
-    // visibility of the toggle buttons; JS only flips classes and the
-    // hidden attribute. At wide viewports the bodies are always shown.
-    (function wireLiveCollapseToggles() {
-      var pairs = [
-        {
-          rootId: 'liveHeader', togId: 'liveHeaderToggle', bodyId: 'liveHeaderBody',
-          showLabel: 'Show live stats', hideLabel: 'Hide live stats'
-        },
-        {
-          rootId: 'liveControls', togId: 'liveControlsToggle', bodyId: 'liveControlsBody',
-          showLabel: 'Show live controls', hideLabel: 'Hide live controls'
-        },
-      ];
-      var narrowMql = window.matchMedia('(max-width: 768px)');
-      function setExpanded(p, expanded) {
-        var root = document.getElementById(p.rootId);
-        var tog = document.getElementById(p.togId);
-        var body = document.getElementById(p.bodyId);
-        if (!root || !tog || !body) return;
-        if (expanded) {
-          root.classList.add('is-expanded'); root.classList.remove('is-collapsed');
-          body.removeAttribute('hidden');
-          tog.setAttribute('aria-expanded', 'true');
-          tog.setAttribute('aria-label', p.hideLabel);
-        } else {
-          root.classList.add('is-collapsed'); root.classList.remove('is-expanded');
-          body.setAttribute('hidden', '');
-          tog.setAttribute('aria-expanded', 'false');
-          tog.setAttribute('aria-label', p.showLabel);
-        }
-      }
-      function applyForViewport() {
-        for (var i = 0; i < pairs.length; i++) {
-          var p = pairs[i];
-          var root = document.getElementById(p.rootId);
-          if (!root) continue;
-          
-          if (p.rootId === 'liveControls') {
-            // #1532 - liveControls is an accordion on all viewports,
-            // persisting state across reloads via localStorage.
-            if (!root.classList.contains('is-expanded') && !root.classList.contains('is-collapsed')) {
-              var startExpanded = false;
-              try {
-                if (localStorage.getItem('live-controls-expanded') === 'true') {
-                  startExpanded = true;
-                }
-              } catch (_) { /* private browsing */ }
-              setExpanded(p, startExpanded);
-            }
-          } else {
-            // liveHeader is collapsible on narrow screens, permanently open on wide
-            if (narrowMql.matches) {
-              if (!root.classList.contains('is-expanded')) setExpanded(p, false);
-            } else {
-              var body = document.getElementById(p.bodyId);
-              var tog = document.getElementById(p.togId);
-              if (body) body.removeAttribute('hidden');
-              root.classList.remove('is-collapsed'); 
-              root.classList.remove('is-expanded');
-              if (tog) tog.setAttribute('aria-expanded', 'true');
-            }
-          }
-        }
-      }
-      pairs.forEach(function (p) {
-        var tog = document.getElementById(p.togId);
-        if (!tog) return;
-        tog.addEventListener('click', function () {
-          var root = document.getElementById(p.rootId);
-          var nowExpanded = !(root && root.classList.contains('is-expanded'));
-          setExpanded(p, nowExpanded);
-          // #1532 — persist controls pin state across reloads.
-          if (p.rootId === 'liveControls') {
-            try { localStorage.setItem('live-controls-expanded', nowExpanded ? 'true' : 'false'); }
-            catch (_) { /* private browsing */ }
-          }
-        });
-      });
-      applyForViewport();
-      // #880 — a follow folds the panel on phones; not persisted, so a
-      // pinned-open panel comes back on the next visit.
-      var controlsPair = pairs.find(function(p) { return p.rootId === 'liveControls'; });
-      collapseLiveControls = function() { setExpanded(controlsPair, false); };
-      initControlsFitTracker(); // #667
-      // #1180 — one 'change' handler at a time. MQL is process-global per
-      // query string, so per-init binds accumulated; #883 M3: bound per mount
-      // and dropped in destroy(), because a once-per-page binding kept the
-      // first mount's closure, and with it that mount's whole page, alive.
-      unbindNarrowMql();
-      if (narrowMql.addEventListener) narrowMql.addEventListener('change', applyForViewport);
-      else if (narrowMql.addListener) narrowMql.addListener(applyForViewport);
-      _liveNarrowMql = { mql: narrowMql, fn: applyForViewport };
-      try { window.__liveMQLBindCount = (window.__liveMQLBindCount || 0) + 1; } catch (_) { /* sealed window */ }
-    })();
+    // The settings toggle exists now (the map's controls): wire it, and
+    // apply its saved state. Idempotent: the header's is not bound twice.
+    wireLiveCollapseToggles();
+
     // ───────────────────────────────────────────────────────────────────────
 
     // ── #1532 — Live fullscreen toggle ─────────────────────────────────────
@@ -4021,9 +4081,6 @@
     }
 
     // Populate role legend from shared roles.js
-    // Initialize panel corner positions (#608 M0)
-    initPanelPositions();
-
     // Initialize DragManager for free-form panel dragging (#608 M1)
     if (window.DragManager) {
       var dragMgr = new DragManager();

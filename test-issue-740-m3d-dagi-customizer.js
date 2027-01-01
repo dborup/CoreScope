@@ -366,7 +366,8 @@ test('showControl off: a saved choice is not applied at load, and comes back whe
 });
 
 test('turning showControl off live: the control goes, the selection is dropped (not forgotten) and announced', async () => {
-  const s = load({ hash: '#/nodes?kommune=0751' });
+  // #2069: a link alone is never saved, so the saved choice is the reader's own.
+  const s = load({ stored: { param: 'kommune', code: '0751' }, hash: '#/nodes?kommune=0751' });
   s.DF.syncFromUrl(s.location.hash);
   const box = await mount(s);
   const seen = [];

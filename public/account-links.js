@@ -445,6 +445,23 @@
     } else {
       listHost.appendChild(el('p', 'acct-muted', 'No linked nodes yet.'));
     }
+    // #1340: records whose new node has no row here (left, hidden).
+    if (root.AccountSuccessions) {
+      var rowKeys = {};
+      links.forEach(function (l) { rowKeys[String(l.pubkey).toLowerCase()] = true; });
+      root.AccountSuccessions.mountOthers(listHost, deps, rowKeys, writeTools(deps, line, null));
+    }
+  }
+
+  // writeTools hands a row's write helpers to account-successions.js:
+  // queueWrite (own: see queueWrite) and the status line of this section,
+  // and keepFocus for the row of pubkey (none for the list under the rows).
+  function writeTools(deps, line, pubkey) {
+    return {
+      queueWrite: function (texts, send, restore, onFail, own) { queueWrite(deps, line, texts, send, restore, onFail, own); },
+      status: function (text, kind) { status(line, text, kind); },
+      keepFocus: pubkey ? function (testid) { keepFocus(pubkey, testid); } : null
+    };
   }
 
   // redrawRows draws only the owned rows and their count again, from a
@@ -503,14 +520,18 @@
   // the 202's {requestId}), then re-reads the account and shows the outcome:
   // texts.done when it was applied, texts.failed with the ingestor's reason
   // when it was refused. restore re-enables the control, for when the
-  // re-read fails and the page is not drawn again.
-  function afterWrite(res, deps, line, texts, restore) {
+  // re-read fails and the page is not drawn again. With own (queueWrite),
+  // an outcome that is not success goes to own.outcome only.
+  function afterWrite(res, deps, line, texts, restore, own) {
     deps.waitApplied(res && res.requestId, function (st) {
       var o = writeOutcome(st);
       var flash = o.ok ? { text: texts.done || '', kind: 'success' }
         : o.unknown ? { text: 'Not confirmed yet: the server has not applied it. Reload the page in a moment.', kind: 'warn' }
         : { text: texts.failed + (o.error ? ': ' + o.error + '.' : '.'), kind: 'error' };
-      status(line, flash.text, flash.kind);
+      if (own && !o.ok) {
+        own.outcome(flash);
+        flash = null;
+      } else status(line, flash.text, flash.kind);
       if (restore) restore();
       deps.refresh(flash);
     });
@@ -519,9 +540,16 @@
   // queueWrite shows texts.waiting at the tap, not when the 202 arrives
   // (review PR#1062 N6), then sends the write (send() → the 202) and waits
   // for it with afterWrite. A send that fails calls restore and onFail(err).
-  function queueWrite(deps, line, texts, send, restore, onFail) {
-    status(line, texts.waiting, 'info');
-    send().then(function (res) { afterWrite(res, deps, line, texts, restore); }, function (err) {
+  // own (optional, #1340 review F1) is for a control that shows its outcome
+  // next to itself, where a phone shows it: own.waiting(text) takes
+  // texts.waiting, own.outcome(flash) a refusal after the 202, and the
+  // section's line is only cleared, so a screen reader hears each once.
+  function queueWrite(deps, line, texts, send, restore, onFail, own) {
+    if (own) {
+      status(line, '', 'info');
+      own.waiting(texts.waiting);
+    } else status(line, texts.waiting, 'info');
+    send().then(function (res) { afterWrite(res, deps, line, texts, restore, own); }, function (err) {
       if (restore) restore();
       onFail(err);
     });
@@ -586,6 +614,14 @@
       var flag = el('p', 'acct-owner-warn', 'Shown under the old label: only the owner count. Open the row to change it.');
       flag.setAttribute('data-testid', 'account-owner-legacy-flag');
       li.appendChild(flag);
+    }
+    // #1340: the closed row says which earlier key this node replaces.
+    var S = root.AccountSuccessions;
+    var replaces = S && S.forNew(deps.account, l.pubkey);
+    if (replaces) {
+      var rep = el('p', 'acct-owner-hint', 'Replaces ' + S.label(replaces.old, 'an earlier node'));
+      rep.setAttribute('data-testid', 'account-succession-closed');
+      li.appendChild(rep);
     }
 
     var panel = el('div', 'acct-owner-panel');
@@ -668,6 +704,8 @@
     leave.addEventListener('blur', cancelLeave);
     action(leave).className = 'acct-owner-action-item acct-owner-leave-item';
     panel.appendChild(actions);
+    // #1340: "my new node replaces my old one" (account-successions.js).
+    if (S) S.mount(panel, l, deps, writeTools(deps, line, l.pubkey));
 
     panel.appendChild(el('p', 'acct-muted acct-owner-meta', linkedHow(l)));
     panel.appendChild(el('p', 'acct-muted acct-owner-meta', rosterSummary(l.coOwners)));

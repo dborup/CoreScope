@@ -1,131 +1,218 @@
 'use strict';
+/* #2063: "Requests from the mesh" on a node page shows only what is certain
+ * for that node. A request names its receiver by the first byte of the key,
+ * so the section says that the requests to this node cannot be counted,
+ * how many known nodes start with the same two characters, and links to
+ * Analytics › Requests, which counts the prefix. No count, rate, airtime,
+ * comparison, sender or route guess, shared prefix or not.
+ * The real public/node-requests.js in a vm context. */
 const assert = require('node:assert/strict');
-const { applies, formatStats } = require('./public/node-requests');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const SRC = fs.readFileSync(path.join(__dirname, 'public', 'node-requests.js'), 'utf8');
+const ctx = { Intl, console, window: {} };
+vm.createContext(ctx);
+vm.runInContext(SRC, ctx, { filename: 'node-requests.js' });
+const NR = ctx.window.NodeRequests;
 
 const key = (prefix, suffix) => prefix + suffix.padStart(62, '0');
-const named = (prefix, suffix, name, knownExit = false) => ({
-  pubkey: key(prefix, suffix), name, knownExit, matchedBy: 'login-prefix',
+const self = key('88', 'f');
+const peer = (suffix, name, role = 'repeater') => ({ pubkey: key('88', suffix), name, role });
+const peers = n => Array.from({ length: n }, (_, i) => peer(String(i + 1), 'Peer ' + String.fromCharCode(65 + i)));
+// Every field the endpoint still sends, with numbers a reader must never
+// see on the node page.
+const answer = over => Object.assign({
+  prefix: '88', windowDays: 7, coverageHours: 168,
+  requests: 5055, requestsPerDay: 722.1, logins: 217, loginsPerDay: 31,
+  responses: 3000, responsesPerDay: 428.6, floodShare: 0.3, relays: 900,
+  airtimeMsPerDay: 660000, percentile: 99, distinctRequesters: 12,
+  ambiguous: true, sharedPrefix: peers(13), incomplete: false,
+  requesters: [{ prefix: 'ab', requests: 3000, requestsPerDay: 428.6, name: 'Asker', pubkey: key('ab', '1'), matchedBy: 'login-prefix' }],
+  receiver: { couldBeThisNode: 2, probablyOtherNode: 3801, unknown: 1252, incomplete: false },
+}, over);
+const WHY = 'We cannot count the requests to this node. A request names its receiver only by the first two characters of the key';
+const ANALYTICS = '#/analytics?tab=requests&rtable=receivers&rprefix=88';
+
+// Every text of the view in one string, the names of nodes left out (they
+// come from the mesh and may hold digits of their own).
+function words(v) {
+  return [v.text, v.linkLead, v.linkText, v.othersHeading].join(' | ');
+}
+// The only digits the section may hold: the known-node count and the prefix.
+function onlyCertainDigits(v, prefix, known) {
+  let rest = words(v).split(prefix).join(' ');
+  if (known != null) rest = rest.replace(new RegExp('\\b' + known + '\\b'), ' ');
+  assert.doesNotMatch(rest, /\d/, 'a number that is not certain for this node: ' + words(v));
+}
+
+let passed = 0;
+function test(name, fn) { fn(); passed++; console.log('  ok ' + name); }
+
+test('which nodes have the section', () => {
+  for (const role of ['repeater', 'room', 'room_server', 'sensor']) assert(NR.applies({ role }));
+  for (const role of ['companion', 'unknown', '', null]) assert(!NR.applies({ role }));
+  assert(!NR.applies(null));
 });
-const stats = {
-  prefix: '11', windowDays: 7, coverageHours: 168,
-  requests: 840, requestsPerDay: 120, logins: 14, loginsPerDay: 2,
-  responses: 700, responsesPerDay: 100, floodShare: 0.25, relays: 60,
-  airtimeMsPerDay: 42000, percentile: 80, distinctRequesters: 3,
-  ambiguous: true, sharedPrefix: [{ pubkey: key('11', '2'), name: 'Other node', role: 'room' }],
-  incomplete: false,
-  requesters: [
-    { prefix: 'ab', requests: 700, requestsPerDay: 100, floodShare: 0.3,
-      airtimeMsPerDay: 36000, ...named('ab', '1', 'A <node>', true) },
-    { prefix: 'cd', requests: 133 },
-    { prefix: 'ef', requests: 7, requestsPerDay: 1, floodShare: 0,
-      airtimeMsPerDay: 500, sharedPrefix: true,
-      candidates: [named('ef', '2', 'B'), named('ef', '3', 'C', true)] },
-  ],
-};
 
-for (const role of ['repeater', 'room', 'room_server', 'sensor']) assert(applies({ role }));
-for (const role of ['companion', 'unknown', '', null]) assert(!applies({ role }));
-assert(!applies(null));
+test('a shared prefix: the reason and the number of known nodes, nothing counted', () => {
+  const v = NR.formatSection(self, answer());
+  assert.equal(v.text, WHY + ', and 14 known nodes start with 88.');
+  assert.equal(v.linkLead, 'See the requests to all of them together: ');
+  assert.equal(v.linkText, 'Analytics › Requests');
+  assert.equal(v.href, ANALYTICS);
+  assert.equal(v.othersHeading, 'Other known nodes that start with 88');
+  assert.deepEqual(v.others.map(o => [o.name, o.href]), peers(13).map(p => [p.name, '#/nodes/' + p.pubkey]));
+  onlyCertainDigits(v, '88', 14);
+});
 
-const names = row => row.identities.map(i => i.name);
-const v = formatStats(stats);
-assert.equal(v.headline, 'Asked 120 times a day');
-assert.equal(v.total, '(840 requests in the last 7 days)');
-assert.deepEqual(v.facts, ['Logins and similar: 2 a day', 'Answers: 100 a day', 'Sent by flood: 25%', 'Airtime: about 42\u00a0s a day']);
-assert.equal(v.coverage, '', 'full coverage has nothing to report');
-assert.equal(v.comparison, 'Asked more often than 80% of the repeaters here.');
-assert.equal(v.sharedNote, 'Other nodes share the prefix 11, so the numbers may include them.');
-assert.deepEqual(v.shared.map(i => [i.name, i.href]), [['Other node', '#/nodes/' + key('11', '2')]]);
-assert.equal(v.heading, 'Who asks');
-assert.equal(v.incompleteNote, '');
-assert.match(v.help.join(' '), /here 11\b/);
-assert.match(v.help.join(' '), /best guess, never proof/);
-// #1540: an ANON_REQ is not always a login, and its receiver is one byte.
-assert.match(v.help.join(' '), /only the prefix of the receiver, so which node it was meant for is not certain when several share the prefix/);
-assert.match(v.help.join(' '), /A login that fails and a question for the regions, owner or clock look the same from outside, so they are counted too\./);
-assert.equal(v.help.length, 3, 'no new paragraph');
+test('two known nodes', () => {
+  const v = NR.formatSection(self, answer({ sharedPrefix: peers(1) }));
+  assert.equal(v.text, WHY + ', and 2 known nodes start with 88.');
+  assert.equal(v.linkLead, 'See the requests to all of them together: ');
+  onlyCertainDigits(v, '88', 2);
+});
 
-// A named row, a row known only by prefix, and a prefix shared by two.
-const [one, anonymous, shared] = v.requesters;
-assert.deepEqual([one.prefix, one.lead, names(one)], ['Prefix AB', 'probably', ['A <node>']]);
-assert.equal(one.identities[0].href, '#/observers/' + key('ab', '1').toUpperCase());
-assert(one.identities[0].knownExit);
-assert.equal(one.details, '700 requests · 100 a day · 30% by flood · about 36\u00a0s of airtime a day');
-assert.deepEqual([anonymous.prefix, anonymous.lead, anonymous.details, names(anonymous)], ['Prefix CD', '', '133 requests', []]);
-assert.deepEqual([shared.prefix, shared.lead, names(shared)], ['Prefix EF', 'shared, possibly', ['B', 'C']]);
-assert.equal(shared.identities[0].href, '#/nodes/' + key('ef', '2'));
-assert.equal(shared.details, '7 requests for the whole prefix · 1 a day · 0% by flood · about 0.5\u00a0s of airtime a day');
+// A node hidden by its name, a blocked one, an inactive one or an
+// observer-only key makes the server answer ambiguous without listing it:
+// the text never depends on ambiguous, so it cannot hint at them.
+test('the only known node: true even if an unknown node shares the prefix', () => {
+  for (const ambiguous of [false, true]) {
+    const v = NR.formatSection(self, answer({ ambiguous, sharedPrefix: [] }));
+    assert.equal(v.text, WHY + ', here 88. No other known node starts with 88, but a node that is not known here can.');
+    assert.equal(v.linkLead, 'See the requests to prefix 88: ');
+    assert.equal(v.href, ANALYTICS);
+    assert.deepEqual([...v.others], []);
+    assert.equal(v.othersHeading, '');
+    onlyCertainDigits(v, '88', null);
+  }
+  assert.equal(JSON.stringify(NR.formatSection(self, answer({ ambiguous: true, sharedPrefix: [] }))),
+    JSON.stringify(NR.formatSection(self, answer({ ambiguous: false, sharedPrefix: [] }))), 'ambiguous leaves no trace');
+});
 
-// Coverage: the reader learns which way the numbers are wrong, and no name
-// is guessed from an incomplete count.
-const partial = formatStats({ ...stats, coverageHours: 23 });
-assert.equal(partial.coverage, 'Only 23 of the last 168 hours are fully counted, so these daily numbers are probably too low.');
-assert(partial.requesters.every(r => !r.identities.length && r.lead !== 'probably'));
-assert.equal(partial.requesters[2].lead, 'shared by several nodes');
-assert.match(formatStats({ ...stats, coverageHours: 1 }).coverage, /^Only 1 of the last 168 hours is fully counted/);
-for (const coverageHours of [0, undefined, null]) {
-  assert.equal(formatStats({ ...stats, coverageHours }).coverage,
-    'The server could not confirm how much of the last 7 days it has counted. The numbers may be too low.');
+test('the count is left out when it is not certain', () => {
+  const uncertain = WHY + ', here 88, and other nodes can start with 88 too.';
+  const bad = [
+    null, undefined, {}, answer({ sharedPrefix: undefined }), answer({ sharedPrefix: 'x' }),
+    answer({ sharedPrefix: [{ pubkey: 'javascript:alert(1)', name: 'X' }] }),
+    answer({ sharedPrefix: [peer('1', 'A'), { pubkey: key('77', '1'), name: 'Other prefix' }] }),
+    answer({ sharedPrefix: [peer('1', 'A'), peer('1', 'A again')] }),
+    answer({ sharedPrefix: [{ pubkey: self, name: 'Itself' }] }),
+  ];
+  for (const stats of bad) {
+    const v = NR.formatSection(self, stats);
+    assert.equal(v.text, uncertain, JSON.stringify(stats && stats.sharedPrefix));
+    assert.equal(v.linkLead, 'See the requests to prefix 88: ');
+    assert.equal(v.href, ANALYTICS);
+    assert.deepEqual([...v.others], []);
+    onlyCertainDigits(v, '88', null);
+  }
+});
+
+test('the prefix comes from the node\'s own key, also with a leading zero or letters', () => {
+  assert.match(NR.formatSection(key('03', '1'), answer({ prefix: 'ff', sharedPrefix: [] })).text, /here 03\. No other known node starts with 03,/);
+  const v = NR.formatSection(key('ab', '1').toUpperCase(), answer({ sharedPrefix: [{ pubkey: key('ab', '2'), name: 'B' }] }));
+  assert.equal(v.text, WHY + ', and 2 known nodes start with AB.');
+  assert.equal(v.href, '#/analytics?tab=requests&rtable=receivers&rprefix=ab');
+});
+
+test('a lower-case key still says its prefix in capitals, in every sentence and in the link (PR 2065 F1)', () => {
+  const low = key('ab', '1');
+  assert.equal(low, low.toLowerCase());
+  const alone = NR.formatSection(low, answer({ sharedPrefix: [] }));
+  assert.equal(alone.text, WHY + ', here AB. No other known node starts with AB, but a node that is not known here can.');
+  assert.equal(alone.linkLead, 'See the requests to prefix AB: ');
+  assert.equal(alone.href, '#/analytics?tab=requests&rtable=receivers&rprefix=ab');
+  const unknown = NR.formatSection(low, null);
+  assert.equal(unknown.text, WHY + ', here AB, and other nodes can start with AB too.');
+  const several = NR.formatSection(low, answer({ sharedPrefix: [{ pubkey: key('ab', '2'), name: 'B' }, { pubkey: key('ab', '3'), name: 'C' }] }));
+  assert.equal(several.text, WHY + ', and 3 known nodes start with AB.');
+  assert.equal(several.othersHeading, 'Other known nodes that start with AB');
+  for (const v of [alone, unknown, several]) assert.doesNotMatch(words(v), /\bab\b/, 'a lower-case prefix in the words: ' + words(v));
+});
+
+test('no count, rate, airtime, comparison, sender or route guess, whatever the answer holds', () => {
+  for (const over of [{}, { ambiguous: false, sharedPrefix: [] }, { requests: 0, requestsPerDay: 0, receiver: null },
+    { coverageHours: 3, incomplete: true }, { requests: 7, requestsPerDay: 1, sharedPrefix: peers(2) }]) {
+    const v = NR.formatSection(self, answer(over));
+    const all = words(v);
+    assert.doesNotMatch(all, /a day|airtime|asked|more often|who asks|login|answers|flood|at most|probably|could have been|route|too low|counted\b/i, all);
+    assert.doesNotMatch(all, /Asker/);
+    const others = over.sharedPrefix || peers(13);
+    onlyCertainDigits(v, '88', others.length ? others.length + 1 : null);
+  }
+});
+
+test('names stay data: a link per known node, never a link from a non-key', () => {
+  const v = NR.formatSection(self, answer({ sharedPrefix: [peer('1', '<img src=x onerror=alert(1)>'), peer('2', '')] }));
+  assert.deepEqual(v.others.map(o => o.name), ['<img src=x onerror=alert(1)>', key('88', '2')]);
+  assert.doesNotMatch(SRC, /innerHTML|insertAdjacentHTML|outerHTML/);
+});
+
+// Analytics › Requests and Airtime use these; they stay.
+test('the shared number helpers stay', () => {
+  assert.equal(NR.rounded(0.04), 'under 0.1');
+  assert.equal(NR.rounded(722.14), '722');
+  assert.equal(NR.percent(99.5), 'over 99%');
+  assert.equal(NR.airtime(660000), 'about 11 min');
+});
+
+test('the code that only served the counts is gone', () => {
+  for (const gone of ['formatStats', 'receiverSplit', 'formatRequester', 'formatCoverage', 'COMPARE_FROM_PER_DAY', 'ROUTE_HELP', 'Who asks', 'How is this counted?']) {
+    assert(!SRC.includes(gone), gone + ' is still in node-requests.js');
+  }
+});
+
+// The fold of the other known nodes, built into a minimal DOM (PR 2065 F3):
+// a name with a right-to-left override stays inside <bdi>, so it cannot turn
+// the words around it, and it is text, never markup.
+async function foldTest() {
+  const tree = tag => {
+    const e = {
+      tagName: tag.toUpperCase(), children: [], className: '', id: '', href: '', hidden: false, dataset: {}, attrs: {},
+      append(...xs) { for (const x of xs) e.children.push(typeof x === 'string' ? { text: x } : x); },
+      replaceChildren(...xs) { e.children = []; e.append(...xs); },
+      setAttribute(k, v) { e.attrs[k] = String(v); },
+      contains() { return false; },
+      closest() { return null; },
+      set textContent(t) { e.children = [{ text: String(t) }]; },
+      get textContent() { return e.children.map(c => 'text' in c ? c.text : c.textContent).join(''); },
+    };
+    return e;
+  };
+  const doc = { createElement: tree, activeElement: null };
+  const dom = { Intl, console, document: doc, window: {} };
+  vm.createContext(dom);
+  vm.runInContext(SRC, dom, { filename: 'node-requests.js' });
+  const RLO = '\u202E';
+  const evil = RLO + 'Hill Top';
+  const section = dom.window.NodeRequests.create({ public_key: self, role: 'repeater' },
+    () => Promise.resolve(answer({ sharedPrefix: [peer('1', evil), peer('2', 'Plain Peer')] })));
+  await new Promise(resolve => setImmediate(resolve));
+  const all = (e, pred, out = []) => { if (pred(e)) out.push(e); (e.children || []).forEach(c => all(c, pred, out)); return out; };
+  const fold = all(section, e => e.tagName === 'DETAILS')[0];
+  assert(fold, 'the fold is drawn');
+  const items = all(fold, e => e.tagName === 'LI');
+  assert.equal(items.length, 2);
+  for (const li of items) {
+    const a = li.children[0];
+    assert.equal(a.tagName, 'A');
+    assert.equal(a.children.length, 1, 'the link holds the name and nothing else');
+    assert.equal(a.children[0].tagName, 'BDI');
+  }
+  assert.equal(items[0].children[0].children[0].textContent, evil);
+  // The override is nowhere outside a <bdi>.
+  const outside = (e, inBdi = false, hits = []) => {
+    if ('text' in e) { if (!inBdi && e.text.includes(RLO)) hits.push(e.text); return hits; }
+    (e.children || []).forEach(c => outside(c, inBdi || e.tagName === 'BDI', hits));
+    return hits;
+  };
+  assert.deepEqual(outside(section), []);
+  assert(section.textContent.includes(RLO), 'the name is shown');
 }
-assert.match(formatStats({ ...stats, requests: 0, coverageHours: 23 }).coverage, /so some requests may be missing\.$/);
-assert.equal(formatStats({ ...stats, windowDays: 1, coverageHours: 24 }).total, '(840 requests in the last 24 hours)');
-const noWindow = formatStats({ ...stats, windowDays: undefined });
-assert.equal(noWindow.total, '(840 requests in the period)');
-assert.match(noWindow.coverage, /how much of the period/);
-assert(noWindow.requesters.every(r => !r.identities.length));
 
-const capped = formatStats({ ...stats, incomplete: true, sharedPrefix: [] });
-assert.equal(capped.incompleteNote, 'This list may be incomplete, so names are left out.');
-assert(capped.sharedNote, 'ambiguous without visible matches');
-assert.equal(capped.shared.length, 0);
-assert(capped.requesters.every(r => !r.identities.length));
-assert.equal(formatStats({ ...stats, distinctRequesters: 23 }).heading, 'Who asks (top 3 of 23 prefixes)');
-
-// No requests: no comparison, no flood share or airtime of nothing.
-const zero = formatStats({ ...stats, ambiguous: false, sharedPrefix: [], requests: 0,
-  requestsPerDay: 0, loginsPerDay: 0, responsesPerDay: 0, floodShare: 0,
-  airtimeMsPerDay: 0, percentile: 0, distinctRequesters: 0, requesters: [] });
-assert.deepEqual([zero.headline, zero.total], ['No requests counted', 'in the last 7 days']);
-assert.deepEqual(zero.facts, ['Logins and similar: 0 a day', 'Answers: 0 a day']);
-assert.deepEqual([zero.comparison, zero.sharedNote, zero.heading], ['', '', '']);
-assert.deepEqual(zero.requesters, []);
-
-// The comparison needs real traffic: 2.29 requests a day beat 99% of the
-// repeaters on a mesh where most are never asked.
-assert.equal(formatStats({ ...stats, requests: 16, requestsPerDay: 2.2857, percentile: 99.44 }).comparison, '');
-assert.equal(formatStats({ ...stats, requestsPerDay: 9.94 }).comparison, '');
-assert.match(formatStats({ ...stats, requestsPerDay: 9.96 }).comparison, /80%/, 'shown as 10 a day, so compared');
-assert.match(formatStats({ ...stats, requestsPerDay: 10 }).comparison, /80%/);
-assert.equal(formatStats({ ...stats, percentile: 0.4 }).comparison, '');
-assert.deepEqual([1, 79.6, 99.44, 99.96, 100].map(percentile => formatStats({ ...stats, percentile }).comparison.slice('Asked more often than '.length)),
-  ['1% of the repeaters here.', '79% of the repeaters here.', '99% of the repeaters here.', '99% of the repeaters here.', '100% of the repeaters here.']);
-
-// Rounding and grammar.
-const perDay = requestsPerDay => formatStats({ ...stats, requestsPerDay }).headline;
-assert.deepEqual([0.04, 0.5, 1, 2.2857, 9.99, 12.6, 571428571.43].map(perDay),
-  ['Asked under 0.1 times a day', 'Asked 0.5 times a day', 'Asked once a day', 'Asked 2.3 times a day',
-    'Asked 10 times a day', 'Asked 13 times a day', 'Asked 571,428,571 times a day']);
-assert.equal(perDay(null), 'Number of requests unknown');
-assert.equal(formatStats({ ...stats, requests: 1 }).total, '(1 request in the last 7 days)');
-const fact = (extra, i) => formatStats({ ...stats, ...extra }).facts[i];
-assert.deepEqual([0, 0.004, 0.25, 0.9941, 1].map(floodShare => fact({ floodShare }, 2).slice(15)),
-  ['0%', 'under 1%', '25%', 'over 99%', '100%']);
-assert.deepEqual([40, 888.83, 119000, 180000, 1500000].map(airtimeMsPerDay => fact({ airtimeMsPerDay }, 3)),
-  ['Airtime: under 0.1\u00a0s a day', 'Airtime: about 0.9\u00a0s a day', 'Airtime: about 119\u00a0s a day',
-    'Airtime: about 3\u00a0min a day', 'Airtime: about 25\u00a0min a day']);
-for (const airtimeMsPerDay of [undefined, 0]) {
-  assert.deepEqual(formatStats({ ...stats, floodShare: null, airtimeMsPerDay }).facts, ['Logins and similar: 2 a day', 'Answers: 100 a day']);
-}
-
-const bad = formatStats({ ...stats, requesters: [
-  { prefix: 'ab', requests: 8, name: 'script name', pubkey: 'javascript:alert(1)', knownExit: true, matchedBy: 'login-prefix' },
-  { prefix: 'cd', requests: 1, ...named('cd', '1', 'Invisible guess'), matchedBy: 'other' },
-  { prefix: 'ef', requests: 2, sharedPrefix: true, candidates: [named('ef', '2', 'Only visible')] },
-] });
-assert.deepEqual(bad.requesters.map(names), [[], [], ['Only visible']]);
-assert.deepEqual(bad.requesters.map(r => r.lead), ['', '', 'shared, possibly']);
-assert.equal(bad.requesters[1].details, '1 request');
-const leadingZero = formatStats({ ...stats, prefix: '03', requesters: [{ prefix: '02', requests: 2 }] });
-assert.match(leadingZero.sharedNote, /prefix 03,/);
-assert.equal(leadingZero.requesters[0].prefix, 'Prefix 02');
-console.log('node requests formatter: all assertions passed');
+foldTest().then(() => {
+  passed++; console.log('  ok a name with a right-to-left override stays inside <bdi> in the fold');
+  console.log(`\n${passed} passed`);
+}, e => { console.error(e); process.exit(1); });

@@ -10,6 +10,9 @@
  *    or a browser (E2E files belong in the Playwright step of deploy.yml).
  * 3. Registry: every root test-*.js runs in test-all.sh or deploy.yml, or is
  *    listed in KNOWN_UNREGISTERED with a reason. New files cannot go unrun.
+ * 4. A file that hangs on a promise that never settles, and so exits 0 by
+ *    itself, is counted as failed (#2001; test-unit-test-guard.js tests the
+ *    guard itself).
  */
 'use strict';
 
@@ -50,12 +53,16 @@ const FIXTURES = {
   'fail-b.js': "console.log('fail-b ran'); process.exit(3);\n",
   'throw-c.js': "throw new Error('boom');\n",
   'pass-d.js': "console.log('pass-d ran');\n",
+  // exits 0 by itself: Node runs out of work while the loop still waits
+  'hang-f.js': "(async () => { await new Promise(() => {}); console.log('hang-f done'); })();\n",
 };
 
 function runSuite(shell, files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-all-'));
   try {
     for (const [name, body] of Object.entries(FIXTURES)) fs.writeFileSync(path.join(dir, name), body);
+    fs.mkdirSync(path.join(dir, 'scripts'));
+    fs.copyFileSync(path.join(ROOT, 'scripts', 'unit-test-guard.js'), path.join(dir, 'scripts', 'unit-test-guard.js'));
     fs.writeFileSync(path.join(dir, 'test-all.sh'), scriptWith(files));
     const r = spawnSync(shell, ['test-all.sh'], { cwd: dir, encoding: 'utf8' });
     return { status: r.status, out: r.stdout + r.stderr };
@@ -90,6 +97,14 @@ for (const { path: sh } of shells) {
     assert(r.out.includes('2 passed, 3 failed (5 files)'), 'summary counts missing:\n' + r.out);
     assert.deepStrictEqual(failedList(r.out), ['fail-b.js', 'throw-c.js', 'missing-e.js']);
     assert(!r.out.includes('All tests passed'), 'must not claim success');
+  });
+
+  test(`${sh}: a file that hangs on a promise that never settles fails, though it exits 0 by itself (#2001)`, () => {
+    const r = runSuite(sh, ['pass-a.js', 'hang-f.js', 'pass-d.js']);
+    assert.notStrictEqual(r.status, 0, 'exit status must be non-zero, got ' + r.status + '\n' + r.out);
+    assert(!r.out.includes('hang-f done'), 'the fixture must hang:\n' + r.out);
+    assert(r.out.includes('2 passed, 1 failed (3 files)'), 'summary counts missing:\n' + r.out);
+    assert.deepStrictEqual(failedList(r.out), ['hang-f.js']);
   });
 
   test(`${sh}: all green exits 0 with no failure list`, () => {

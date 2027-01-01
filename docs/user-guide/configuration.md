@@ -309,6 +309,7 @@ A value outside its range falls back to its default.
 | `loginCodeMinutes` | `15` | A sign-in code's lifetime. At most 60. |
 | `maxMyNodes` | `200` | Nodes on one account's list. At most 1000. |
 | `maxFavorites` | `200` | Favorites one account can keep (#342), counted only for an account that turned on **Keep my favorites on my account**. At most 1000. |
+| `maxSuccessions` | `50` | Records "this new node replaces my old one" one account can keep (#1340). Only the account sees them. At most 200. |
 | `loginsPerHour` | `120` | Global sliding window on new sign-ins. This is the limit that holds in the shipped Docker setup, where per-client limits cannot tell clients apart. |
 | `loginsPerMinutePerIP` | `2` | Per-client limit on new sign-ins. Only enforced when `webSocket.trustedProxies` names your reverse proxy. |
 | `writesPerHour` | `600` | Global sliding window on account changes (the list and the display name). Sign out everywhere and delete account are never counted, so an owner can always end a stolen session. |
@@ -739,11 +740,11 @@ Server settings for the **Exit node** label on observers; the values shown are t
 
 ## Repeater request statistics
 
-`repeaterRequestStats` feeds **Requests from the mesh** on the node page of a repeater, room server or sensor, and the **Requests** tab of Analytics. It counts the requests nodes send each other over the mesh. A request carries only the first byte of the sender's and the receiver's key, so each row is a prefix, not a proven node.
+`repeaterRequestStats` feeds the **Requests** tab of Analytics, and turns **Requests from the mesh** on the node page of a repeater, room server or sensor on or off. It counts the requests nodes send each other over the mesh. A request carries only the first byte of the sender's and the receiver's key, so each row is a prefix, not a proven node. For that reason the node page shows no counts: it says how many known nodes share the node's prefix and links to the tab.
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `enabled` | `true` | Counts requests and serves them. With `false` the two lists are not served. |
+| `enabled` | `true` | Counts requests and serves them. With `false` the Requests tab and the node page section are not shown. |
 | `windowDays` | `7` | Days counted, 1 to 14. |
 | `listRequestersFromPerDay` | `100` | A sender prefix shows a node name only when it sends at least this many requests a day and has logged in to the receiver; otherwise only the prefix and count show. `0` or more. |
 | `nameMinSharePercent` | `50` | Analytics › Requests puts a name on a sender row only when the receivers that give it account for at least this share, even if every request without a retained pair at a receiver that heard the sender prefix came from that prefix. Exactly at the limit is included. A whole number from 0 to 100; `0` drops this condition. Below the limit each of the five receivers in **Asks most** shows its own name. Node pages are not affected. |

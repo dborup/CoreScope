@@ -30,7 +30,8 @@
  *      and the hash loses postnr; 1200 is the København K group (the
  *      request asks for 1050, the hash keeps 1200); the Share chip copies
  *      /p?postnr=8000; the Map chip lands on #/map?postnr=8000 with the
- *      filter applied; no sideways scroll; every control is at least 44x44.
+ *      filter applied, not saved (#2069); no sideways scroll; every control
+ *      is at least 44x44.
  *   3. Hidden nodes never leak: the 8000 card counts 1 of 1 repeaters and 2
  *      nodes' roles, and neither the page nor the area answer names or keys
  *      the hidden repeaters.
@@ -341,8 +342,8 @@ async function main() {
       await page.waitForFunction(() => location.hash.indexOf('#/map') === 0);
       assert.equal((await hashParams(page)).postnr, '8000');
       await page.waitForFunction(() => window.DagiFilter.getSelected() && window.DagiFilter.getSelected().code === '8000');
-      assert.equal(await page.evaluate(() => localStorage.getItem('meshcore-dagi-filter')), JSON.stringify({ param: 'postnr', code: '8000' }),
-        'an onward link applies the filter, as every area link does');
+      assert.equal(await page.evaluate(() => localStorage.getItem('meshcore-dagi-filter')), null,
+        'an onward link filters the page it opens and, as every area link (#2069), is not saved');
       await ctx.close();
     });
 
@@ -426,14 +427,14 @@ async function main() {
       await ctx.close();
     });
 
-    await step('nit 3: #/home?postnr=8000&kommune=0751 applies and saves the kommune, keeps the lookup', async () => {
+    await step('nit 3: #/home?postnr=8000&kommune=0751 applies the kommune (#2069: not saved), keeps the lookup', async () => {
       const ctx = await context(browser, BASE, DESKTOP, { level: 'experienced' });
       const page = await ctx.newPage();
       track(page);
       await page.goto('/#/home?postnr=8000&kommune=0751');
       await waitCard(page, '8000 Aarhus C');
       await page.waitForFunction(() => { const s = window.DagiFilter.getSelected(); return s && s.param === 'kommune' && s.code === '0751'; });
-      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('meshcore-dagi-filter'))), { param: 'kommune', code: '0751' });
+      assert.equal(await page.evaluate(() => localStorage.getItem('meshcore-dagi-filter')), null);
       assert.equal((await hashParams(page)).postnr, '8000', 'the lookup stays in the hash');
       await ctx.close();
     });

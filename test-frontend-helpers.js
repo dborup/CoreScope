@@ -2049,6 +2049,57 @@ console.log('\n=== nodes.js: isAdvertMessage ===');
     assert.strictEqual(ctx._nodesPaneHash('a b/c'), '#/nodes?node=a%20b%2Fc');
   });
 
+  // PR#2070 review F1/F2 (#2069): the list's own URL, the full page opened
+  // from it, and the list a node page goes back to.
+  const DAGI_PARAMS = ['postnr', 'kommune', 'landsdel', 'dkregion'];
+  function withDagi(param, fn) {
+    const stub = { PARAMS: DAGI_PARAMS.slice(), hashParam: () => param };
+    ctx.DagiFilter = ctx.window.DagiFilter = stub;
+    try { fn(); } finally { delete ctx.DagiFilter; delete ctx.window.DagiFilter; }
+  }
+
+  test('listHash / nodePageHash: the list\'s params, plain with none', () => {
+    assert.strictEqual(ctx._nodesListHash(), '#/nodes');
+    assert.strictEqual(ctx._nodesNodePageHash(key), '#/nodes/' + key);
+    assert.strictEqual(ctx._nodesNodePageHash('a b/c'), '#/nodes/a%20b%2Fc');
+    withDagi('postnr=2765', () => {
+      assert.strictEqual(ctx._nodesListHash(), '#/nodes?postnr=2765');
+      assert.strictEqual(ctx._nodesNodePageHash(key), '#/nodes/' + key + '?postnr=2765');
+      assert.strictEqual(ctx._nodesPaneHash(key), '#/nodes?postnr=2765&node=' + key, 'the pane URL holds the same list params');
+    });
+  });
+
+  test('listHashFrom: a node page from the list goes back to that list', () => {
+    withDagi('', () => {
+      const from = ctx._nodesListHashFrom;
+      assert.strictEqual(from('#/nodes/' + key + '?postnr=2765'), '#/nodes?postnr=2765');
+      assert.strictEqual(from('#/nodes/' + key + '?tab=repeater&search=a%20b&sort=name%3Aasc&kommune=0751'),
+        '#/nodes?tab=repeater&search=a%20b&sort=name%3Aasc&kommune=0751', 'tab, search, sort and the area, as written');
+      for (const p of DAGI_PARAMS) assert.strictEqual(from('#/nodes/' + key + '?' + p + '=1'), '#/nodes?' + p + '=1', p);
+    });
+  });
+
+  test('listHashFrom: the page\'s own params stay behind; none gives plain #/nodes', () => {
+    withDagi('', () => {
+      const from = ctx._nodesListHashFrom;
+      assert.strictEqual(from('#/nodes/' + key), '#/nodes', 'a node page opened from elsewhere');
+      assert.strictEqual(from('#/nodes/' + key + '?section=node-neighbors&adverts=flood&neighbors=all&route=x'), '#/nodes');
+      assert.strictEqual(from('#/nodes/' + key + '?section=x&postnr=2765&neighbors=all'), '#/nodes?postnr=2765');
+      assert.strictEqual(from('#/nodes?postnr=2765&node=' + key + '&neighbors=all'), '#/nodes?postnr=2765', 'a pane URL');
+      assert.strictEqual(from('#/nodes/' + key + '?%E0=1&postnr=2765'), '#/nodes?postnr=2765', 'a malformed key is dropped');
+      assert.strictEqual(from(''), '#/nodes');
+      assert.strictEqual(from(null), '#/nodes');
+    });
+    assert.strictEqual(ctx._nodesListHashFrom('#/nodes/' + key + '?tab=room&postnr=2765'), '#/nodes?tab=room',
+      'without dagi-filter.js only tab, search and sort are list params');
+  });
+
+  test('listHashFrom(nodePageHash) is the list\'s own URL', () => {
+    withDagi('kommune=0751', () => {
+      assert.strictEqual(ctx._nodesListHashFrom(ctx._nodesNodePageHash(key)), ctx._nodesListHash());
+    });
+  });
+
   // #1033 E: the node status row when estimated positions are off.
   test('estimate policy row: visitors read "Position unknown" only without a fix', () => {
     const policy = ctx._nodesRenderEstimatePolicy;

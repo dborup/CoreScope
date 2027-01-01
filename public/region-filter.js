@@ -10,6 +10,10 @@
   var _container = null;
   var _loaded = false;
   var _urlBeforeLoad = false; // #531: the selection came from a link before regions loaded
+  // #2069: the selection is a link's ?region= (not the saved one): it filters
+  // the page the link opened and is never saved. A page whose link has no
+  // region restores the saved selection; a choice in the control ends it.
+  var _linked = false;
 
   function loadFromStorage() {
     try {
@@ -77,7 +81,7 @@
       // If stored selection has codes no longer valid, clean up
       if (_selected) {
         _selected = knownCodes(Array.from(_selected));
-        saveToStorage();
+        if (!_linked) saveToStorage();
         // #531: a link's codes are checked here on a fresh load, after pages
         // may already have fetched with them. A dropped code matches no
         // observer (the region list holds every observer's IATA), so only a
@@ -216,30 +220,49 @@
     try { window.history.replaceState(window.history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
   }
 
+  /** The saved selection, its unknown codes dropped once regions load. */
+  function savedSelection() {
+    var s = loadFromStorage();
+    return s && _loaded ? knownCodes(Array.from(s)) : s;
+  }
+
+  /** #2069: after a link's selection, the saved one again. Returns whether
+   *  the selection changed (listeners told once). */
+  function restoreSaved() {
+    _linked = false;
+    var next = savedSelection();
+    if (sameSelection(_selected, next)) return false;
+    _selected = next;
+    notify();
+    return true;
+  }
+
   /**
-   * #531: make a link's ?region= the selection, saved like a click. The
-   * router calls this after the old page's destroy() and before the new
+   * #531, #2069: make a link's ?region= the selection on the page it opens,
+   * never saved (a link that names the saved selection changes nothing).
+   * The router calls this after the old page's destroy() and before the new
    * page's init(), so the new page's first region-dependent fetch (Live's
-   * early node fetch included) already carries it. No parameter, or one with
-   * no code, leaves the saved selection; "All" selects all regions. Once
-   * regions are loaded unknown codes are dropped, and none left means all
-   * regions; before that, fetchRegions() drops them. Listeners hear a genuine
-   * change once. Returns whether the selection changed.
+   * early node fetch included) already carries it. No parameter, or one
+   * with no code, keeps the selection, or after a link restores the saved
+   * one (the menu's plain links); "All" selects all regions. Once regions
+   * are loaded unknown codes are dropped, and none left means all regions;
+   * before that, fetchRegions() drops them. Listeners hear a genuine change
+   * once. Returns whether the selection changed.
    * #556: an entry whose link was applied before a later choice in the
    * control keeps that choice on Back/Forward or reload. A new entry (a
    * link, a first load) has no record, so its link still wins.
    */
   function syncFromUrl(hash) {
     var codes = parseUrlRegions(hash);
-    if (!codes) return false;
     var st = historyState();
-    if (st && typeof st[LINK_STATE_KEY] === 'number' && st[LINK_STATE_KEY] < _choices) return false;
+    var chosenSince = st && typeof st[LINK_STATE_KEY] === 'number' && st[LINK_STATE_KEY] < _choices;
+    if (!codes || chosenSince) return _linked ? restoreSaved() : false;
     markLinkApplied();
     var next = codes.length === 0 ? null : _loaded ? knownCodes(codes) : new Set(codes);
     _urlBeforeLoad = !_loaded;
+    _linked = !sameSelection(next, savedSelection());
     if (sameSelection(_selected, next)) return false;
     _selected = next;
-    saveToStorage();
     notify();
     return true;
   }
@@ -263,9 +286,12 @@
     noteChoice();
     return holdMenuDuring(container, function () {
       if (sameSelection(_selected, next)) {
+        // #2069: a pick of what a link already shows is a choice: saved.
+        if (_linked) { _linked = false; saveToStorage(); }
         refresh(container);
         return false;
       }
+      _linked = false;
       _selected = next;
       saveToStorage();
       refresh(container);
@@ -690,6 +716,7 @@
   /** Override selected regions (e.g. from URL param). Persists to localStorage and re-renders. */
   function setSelected(codesArray) {
     _selected = (codesArray && codesArray.length > 0) ? new Set(codesArray) : null;
+    _linked = false;
     noteChoice();
     saveToStorage();
     if (_container) render(_container);

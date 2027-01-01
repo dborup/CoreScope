@@ -91,7 +91,7 @@ test('a picture message: one Show picture button with its size, no picture befor
   const html = render(true);
   assert.strictEqual((html.match(/data-ch-pic-show/g) || []).length, 2, 'h2 and the markup-shaped h4; not h3 (im:)');
   assert.ok(html.includes('data-ch-pic="h2"'));
-  assert.ok(html.includes('27 bytes · im4'));
+  assert.ok(html.includes('27 bytes (IM4)'));
   assert.ok(html.includes('ch-msg-picture'));
   assert.ok(!/<canvas|<img/.test(html), 'nothing drawn');
   // The text is kept only as the hidden original.

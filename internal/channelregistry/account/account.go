@@ -229,7 +229,12 @@ type Command struct {
 	AccessList string `json:"accessList,omitempty"` // OpAccessListReport: the entries in wire form, hex
 	// #342 M2: the "Keep my favorites on my account" switch (OpSyncSet).
 	SyncFavorites *bool `json:"syncFavorites,omitempty"`
-	CreatedAt     int64 `json:"createdAt"`
+	// #1340 successions: OpSuccessionAdd says OldPubKey was replaced by
+	// PubKey; OpSuccessionRemove names the record by SuccessionID, never
+	// by a key.
+	OldPubKey    string `json:"oldPubkey,omitempty"`
+	SuccessionID string `json:"successionId,omitempty"`
+	CreatedAt    int64  `json:"createdAt"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -269,6 +274,8 @@ const (
 	fKeyStatus
 	fAccessList
 	fSyncFavorites
+	fOldPubKey
+	fSuccessionID
 )
 
 func (c Command) fields() cmdField {
@@ -308,6 +315,8 @@ func (c Command) fields() cmdField {
 	set(c.KeyStatus != "", fKeyStatus)
 	set(c.AccessList != "", fAccessList)
 	set(c.SyncFavorites != nil, fSyncFavorites)
+	set(c.OldPubKey != "", fOldPubKey)
+	set(c.SuccessionID != "", fSuccessionID)
 	return f
 }
 
@@ -346,6 +355,8 @@ var opFields = map[string]cmdField{
 	OpFavoriteRemove:       fPubKey,
 	OpFavoritesAdd:         fPubKeys,
 	OpSyncSet:              fSyncFavorites,
+	OpSuccessionAdd:        fPubKey | fOldPubKey,
+	OpSuccessionRemove:     fSuccessionID,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -377,6 +388,10 @@ func (c Command) Validate() error {
 		ok = validFavoriteKeys(c.PubKeys)
 	case OpSyncSet:
 		ok = c.SyncFavorites != nil
+	case OpSuccessionAdd:
+		ok = validSuccessionAdd(c)
+	case OpSuccessionRemove:
+		ok = ValidAccountID(c.SuccessionID)
 	case OpProfileSet:
 		// #1186: opting in to show the name needs a name.
 		ok = c.DisplayName != nil && (*c.DisplayName == "" || ValidDisplayName(*c.DisplayName)) &&
@@ -525,6 +540,8 @@ type Config struct {
 	MaxIdentities int `json:"maxIdentities,omitempty"`
 	// Favorites on one account (#342 M2).
 	MaxFavorites int `json:"maxFavorites,omitempty"`
+	// Successions on one account (#1340): "my new node replaces my old one".
+	MaxSuccessions int `json:"maxSuccessions,omitempty"`
 	// CompanionSignIn (#1170 M2): signing in with the companion's signature
 	// over Bluetooth/USB. Off by default; read from the exact key
 	// accounts.companionSignIn.enabled only (ApplyGates).
@@ -641,6 +658,8 @@ type Limits struct {
 	MaxIdentities int
 	// Favorites on one account (#342 M2).
 	MaxFavorites int
+	// Successions on one account (#1340).
+	MaxSuccessions int
 	// Gateway phase 2 admin keys kept per account and node. Not
 	// an accounts setting: the ingestor sets it from gateway.adminKeysMax.
 	AdminKeysMax int
@@ -684,6 +703,7 @@ func (c *Config) Limits() Limits {
 	l.Probation = probationLimit(in.ProbationHours)
 	l.MaxIdentities = bounded(in.MaxIdentities, HardMaxIdentities, DefaultMaxIdentities)
 	l.MaxFavorites = bounded(in.MaxFavorites, HardMaxFavorites, DefaultMaxFavorites)
+	l.MaxSuccessions = bounded(in.MaxSuccessions, HardMaxSuccessions, DefaultMaxSuccessions)
 	return l
 }
 

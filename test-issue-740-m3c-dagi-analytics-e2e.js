@@ -81,6 +81,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   async function cold(viewport, touch, theme) {
     const ctx = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch });
     await ctx.addInitScript(([t, fav]) => {
+      // The steps below look requests up in the resource list. It keeps 250 by
+      // default and drops the rest in silence; a page here makes that many (#2024).
+      performance.setResourceTimingBufferSize(5000);
       try {
         localStorage.setItem('meshcore-theme', t);
         if (fav) localStorage.setItem('meshcore-favorites', JSON.stringify([fav]));
@@ -310,8 +313,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.waitForFunction(() => /[?&]window=7d(&|$)/.test(location.hash));
     const h = await page.evaluate(() => location.hash);
     assert(/[?&]tab=topology(&|$)/.test(h) && /[?&]kommune=0751(&|$)/.test(h), 'hash: ' + h);
-    await page.waitForFunction(() => performance.getEntriesByType('resource').some((e) => /\/api\/analytics\/topology\?kommune=0751&window=7d$/.test(e.name)));
-    assert(reqs.some((u) => /\/api\/analytics\/topology\?kommune=0751&window=7d$/.test(u)), reqs.join(' '));
+    await page.waitForFunction(() => performance.getEntriesByType('resource').some((e) => /\/api\/analytics\/topology\?kommune=0751&window=7d&reach=shown$/.test(e.name)));
+    assert(reqs.some((u) => /\/api\/analytics\/topology\?kommune=0751&window=7d&reach=shown$/.test(u)), reqs.join(' '));
     await ctx.close();
   });
 

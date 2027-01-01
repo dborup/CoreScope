@@ -584,6 +584,27 @@ function readStorage(page) {
         return r.fulfill({ json: { total: 400, active: 318, degraded: 2, silent: 80, roleCounts: {} } }); });
       await m.ctx.route(/\/api\/analytics\/areas(\?|$)/, (r) => { m.areaStats++; return r.fulfill({ json: { density: DENSITY } }); });
       if (o.moments !== false) await momentsOn(m.ctx, HISTORY);
+      // The page counts the bulk answers it has read. A step that runs the
+      // clock past a poll waits for them first: an answer still on its way
+      // when the clock jumps would be shared by the next poll (api()'s
+      // in-flight entry) or cached with the later time, and that poll would
+      // make no request.
+      await m.ctx.addInitScript(() => {
+        const json = Response.prototype.json;
+        window.__bulkAnswers = 0;
+        Response.prototype.json = function () {
+          const read = json.call(this);
+          if (/\/api\/(nodes\/network-status|analytics\/areas)(\?|$)/.test(this.url)) read.then(() => { window.__bulkAnswers++; }, () => {});
+          return read;
+        };
+      });
+      m.answersIn = async () => {
+        const deadline = Date.now() + 10000;
+        while (await m.page.evaluate(() => window.__bulkAnswers) < m.bulk()) {
+          if (Date.now() > deadline) throw new Error('bulk answers read: ' + (await m.page.evaluate(() => window.__bulkAnswers)) + ' of ' + m.bulk());
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      };
       m.texts = (sel) => m.page.evaluate((sel) => [...document.querySelectorAll(sel)].map((e) => e.textContent), sel);
       m.bulk = () => m.status + m.areaStats;
       m.now = () => m.page.evaluate(() => Date.now());
@@ -669,6 +690,7 @@ function readStorage(page) {
         const per = [];
         const sockets = m.sockets.length;
         for (let i = 0; i < 3; i++) {
+          await m.answersIn();
           const b = m.bulk();
           // A silent socket is reopened after 75 s, and a reopen reads too
           // (next step); the heartbeat keeps this to the 60 s poll.
@@ -686,10 +708,12 @@ function readStorage(page) {
       // Plan §4.3: a socket reopen reads the numbers once (the last read is
       // more than 30 s old here), and the 60 s poll counts from that read.
       await step('M3: a socket reopen reads the numbers once; the next poll is 60 s after it', async () => {
+        await m.answersIn();
         m.send({ type: 'heartbeat' });
         const b0 = m.bulk();                   // run to just after a poll …
         for (let i = 0; i < 62 && m.bulk() === b0; i++) { await p.clock.runFor(1000); await p.waitForTimeout(20); }
         assert(m.bulk() > b0, 'no poll within 61 s');
+        await m.answersIn();
         m.send({ type: 'heartbeat' });
         await p.clock.runFor(40000);           // … so the last read is 40 s old
         const sockets = m.sockets.length, b = m.bulk();

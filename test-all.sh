@@ -5,6 +5,12 @@
 # listed at the end, and the script exits 1 if any file failed.
 # Only files that run with plain `node` and no server belong here. E2E files
 # run in the Playwright step of .github/workflows/deploy.yml.
+#
+# Every file runs with scripts/unit-test-guard.js preloaded. A file whose
+# async test loop waits on a promise that never settles would otherwise exit
+# 0 by itself, with the test that hung and every test after it not run: the
+# guard makes it fail (#2001). A file's own exit code is kept.
+GUARD="$(pwd)/scripts/unit-test-guard.js"
 
 passed=0
 failed=0
@@ -13,7 +19,7 @@ failed_files=
 run() {
   echo ""
   echo "── $1"
-  if node "$1"; then
+  if node --require "$GUARD" "$1"; then
     passed=$((passed + 1))
   else
     failed=$((failed + 1))
@@ -32,6 +38,8 @@ run test-packet-filter.js
 run test-channel-data-names.js
 run test-channel-picture.js
 run test-channels-picture-1986.js
+run test-channel-picture-details-2057.js
+run test-2067-message-airtime.js
 run test-node-relays.js
 run test-link-margin.js
 run test-observer-score-check.js
@@ -102,8 +110,8 @@ run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
-run test-1769-request-receiver.js
 run test-1548-requests-analytics.js
+run test-2064-probable-receiver.js
 run test-1805-airtime-tab.js
 run test-issue-1968-share-words.js
 run test-1765-request-name-share.js
@@ -170,6 +178,7 @@ run test-issue-560-role-breakdown.js
 run test-analytics-table-ids-unique.js
 run test-issue-1872-analytics-scroll-box.js
 run test-analytics-relay-airtime-dumbbell.js
+run test-2043-topology-reach.js
 run test-analytics-1849.js
 run test-live-vcr-mode-contrast.js
 run test-observers-headings.js
@@ -244,6 +253,8 @@ run test-1018-companion-link.js
 run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
 run test-1617-account-rows.js
+# #1340: an owner records that a new node replaces an old one
+run test-1340-account-successions.js
 run test-1762-account-page.js
 run test-1129-companions.js
 run test-1170-passkeys.js
@@ -424,6 +435,7 @@ run test-node-changes-tool.js
 run test-network-digest-tool.js
 run test-wire.js
 run test-wire-sound.js
+run test-real-stack-port-claim.js
 run test-position-gaps-tool.js
 run test-gps-sanity-tool.js
 run test-estimated-positions-config.js
@@ -461,6 +473,7 @@ run test-scope-member-filter.js
 run test-1055-live-dagi.js
 run test-1055-m3-area-rule.js
 run test-dagi-filter.js
+run test-issue-2069-link-area.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
 run test-issue-1326-kommune-search.js
@@ -702,6 +715,8 @@ run test-node-scout-update.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js
+# the guard test-all.sh starts every file with (#2001)
+run test-unit-test-guard.js
 run test-ci-parallel-gates.js
 run test-ci-shards.js
 run test-api-ready-helper.js
@@ -711,6 +726,9 @@ run test-ci-shard-rebalance.js
 run test-fixture-age-audit.js
 # No E2E seed gives two packets the same content: the server merges them at start (#1935)
 run test-seed-content-twins.js
+# No unit file gives an async test to a runner that does not wait (#2015)
+run test-check-async-tests-awaited.js
+run scripts/check-async-tests-awaited.js
 
 echo ""
 echo "═══════════════════════════════════════"

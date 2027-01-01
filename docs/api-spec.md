@@ -734,6 +734,37 @@ Returns a JSON array (not wrapped in an object):
 **Note:** This is a bare array, not `{ nodes: [...] }`. The rows carry no
 `can_relay`; the single-node endpoint does.
 
+**Caching (#2043):** one answer walks every observation of every
+transmission of its nodes, and the most recently seen nodes are the busy
+repeaters, so the server keeps the answer of each query (`limit`, `region`,
+area) for `cacheTTL.analyticsRF` (60 s by default), like the other analytics
+answers. An area answer holds the area's whole filtered set and ignores
+`limit`, so it is kept once for every `limit`; an unknown area is the
+unfiltered query and shares its answer.
+
+- **How old an answer can be:** younger than the TTL it is served as is.
+  Between one and two TTLs old it is still served at once while one
+  background walk refreshes it. Two TTLs old or older it counts as a miss:
+  the request waits for a walk (or for the refresh already running). So no
+  answer is served more than two TTLs plus one walk after it was computed
+  (with the default, 120 s plus one walk). Only a request that finds no
+  usable answer waits, and concurrent requests of one query share its walk.
+- **Who is shown is decided on every request, after the cache:** each row's
+  node is looked up in `nodes` again (one query per 499 rows), so a node
+  that renamed itself to a hidden name prefix (or whose own observer row
+  did), was blacklisted, or left `nodes` is gone from the very next answer,
+  and a node that shows itself again is back under its current name; `name`,
+  `role`, `lat` and `lon` are the current ones. The rule is the one the
+  other aggregate answers use (both blacklists, `hiddenNamePrefixes`, hidden
+  identities). Hidden observers leave the Heard By lists on every request
+  too.
+- **Bounds:** at most 32 queries and at most 16 MiB in all are kept, as
+  estimated per row: 320 B for the node, plus 128 B per observer in its
+  direct Heard By list and 48 B per observer in its relay list. So a row is
+  between 320 B and 320 B + 176 B × observers (about 10.9 KB with 60
+  observers). An answer larger than the budget is served but not kept. At
+  most 2 walks run at once; the others wait for a turn.
+
 ---
 
 ## GET /api/nodes/network-status
@@ -2932,11 +2963,15 @@ Messages for a specific channel.
       "packetId":         number,
       "packetHash":       string,
       "repeats":          number,           // dedup count
+      "observerCount":    number,           // #2057: distinct observers among those observations; omitted when one has no observer
       "observers":        [string],         // observer names
       "hops":             number,
       "snr":              number | null,
       "observedPathHashSizes": [number],    // sorted unique relayed path widths (1–3)
-      "senderPathHashSize": number          // 0 if unknown, otherwise header width (1–3)
+      "senderPathHashSize": number,         // 0 if unknown, otherwise header width (1–3)
+      "airBytes":         number,           // #2057: picture messages only, the stored frame's length in bytes
+      "relayHashCount":   number,           // #2067: different hop hashes in the paths of all its observations; flood only, with minFrameBytes
+      "minFrameBytes":    number            // #2067: the stored frame without any path hash, the shortest any of its sendings has
     }
   ],
   "total": number                           // total deduplicated messages
@@ -2949,6 +2984,50 @@ zero-hop copies provide no hash-size evidence and do not add a value. More than
 one value means different widths were observed for the same deduplicated
 message; the field describes those observations, not the sender's permanent
 configuration.
+
+`observerCount` (#2057) counts the distinct observers (by key, else by name)
+among the observations `repeats` counts, read in the same pass; like
+`repeats` it counts a hidden or blacklisted observer's observations too. It
+is left out when an observation has no observer, and the in-memory fallback
+(no database) does not send it. Channels shows "N× heard by M observers"
+on a picture message; other messages keep "N× heard" (the longer phrase
+would add a line to their meta line on a 360 px phone).
+
+`airBytes` (#2057) is sent only on a picture message (a channel-data
+picture, or channel text with the shape of a picture text) while
+`channelPictures.enabled` is on: the length of the transmission's stored
+frame, the frame of its first stored observation, so its path is in it.
+Channels shows it on the size line ("· N bytes on the air"); a picture
+without `relayHashCount` keeps the older line "On the air: N bytes, about S s
+each time it is sent on", with S from `/api/config/client`
+`frameAirtimeMs`. Pictures sent once and
+heard again much later as the very same packet keep `first_seen` (the first
+reception) apart from `timestamp` (the latest); Channels says "Sent more
+than once" when the two are more than an hour apart.
+
+`relayHashCount` and `minFrameBytes` (#2067) come together, on channel
+messages (GRP_TXT, GRP_DATA) sent by flood or transport flood, read in the
+same query (no query per message). `relayHashCount` is the number of
+different hop hashes in the `path_json` of every observation the message's
+row aggregates, resolved or not, of the hash width in the frame's path byte
+(hops of another width are skipped): a flood forwarder appends its own hash,
+and two different hashes of one width are two different repeaters, so it is
+a true minimum. A hash that only one observer saw (observers keyed by id,
+else name) and that matches no repeater or room of the node list a visitor
+may see (hidden identities count as no node, so the count never tells
+whether a hidden node has that prefix) is left out, as it may be a corrupted
+byte; a hash two observers saw counts whatever it matches. Without the
+store's node list only hashes two observers saw count. At most 1,024 hashes
+are kept per message. `minFrameBytes` is the stored frame's length without
+any path hash, the frame the sender sends and shorter than any repeater's.
+Channels shows "airtime at least S": (`relayHashCount` + 1, the sender) ×
+`frameAirtimeMs[minFrameBytes]`, each entry taken at the lower edge of its
+whole millisecond and rounded down. This is not the count of the Relay
+Airtime Share and `/api/analytics/airtime-costs`, which use the repeaters
+the ingestor resolved, the stored frame and no sender. Both are left out for
+a direct route (its path is the route still ahead, not who sent it on), a
+malformed frame and other types; the in-memory fallback (no database) does
+not send them.
 
 `senderPathHashSize` is read from the transmission's raw frame header, not
 inferred from its observations. A flood can encode this width even when no
@@ -3184,6 +3263,7 @@ Network topology analytics.
 |----------|--------|---------|-------------------------------------|
 | `region` | string | —       | Comma-separated IATA codes          |
 | `area`   | string | —       | Area key — only hops that resolve to nodes inside the area are counted in repeater/pair frequency tables |
+| `reach`  | string | —       | `shown`: each `perObserverReach` ring's first 8 nodes only, the ones the Analytics page draws. Omitted: every node (#2043) |
 
 ### Response `200`
 
@@ -3227,7 +3307,8 @@ Network topology analytics.
       "rings": [
         {
           "hops": number,
-          "nodes": [
+          "nodeCount": number,   // the ring's size (#2043)
+          "nodes": [             // every node; the 8 most heard with reach=shown (#2043)
             {
               "hop":       string,
               "name":      string | null,
@@ -3267,6 +3348,15 @@ Network topology analytics.
   ]
 }
 ```
+
+**Reach rings (#2043):** `perObserverReach` names, for every observer, every
+hop prefix it heard at each distance, so on a mesh of thousands of nodes it
+was most of a multi-megabyte answer. Every ring has `nodeCount`, its size,
+and by default every node. The Analytics page draws only a ring's first 8
+nodes (its most heard: nodes are sorted by `count`, then `hop`) and its
+size, so it asks for `?reach=shown`, where each ring's `nodes` holds those 8
+and `nodeCount` stays the ring's full size. Hidden nodes leave a ring before
+it is cut, and `nodeCount` counts visible nodes only.
 
 ---
 
@@ -3698,7 +3788,9 @@ apply.
         "nodes": [{ "pubkey": "<full key>", "name": "Hill", "role": "repeater" },
                   { "pubkey": "<full key>", "name": "🚫 Valley", "role": "repeater",
                     "nameHidden": true }],
-        "nodeCount": 2, "ambiguous": true }
+        "nodeCount": 2, "ambiguous": true,
+        "probableReceiver": { "requests": 600,
+          "nodes": [{ "pubkey": "<full key>", "name": "Hill", "role": "repeater" }] } }
     ]
   }
 }
@@ -3771,6 +3863,25 @@ apply.
 
   Visibility is checked on every request, so a change takes effect on the
   next one; the counters are cached for 30 s with the node page's.
+- **`probableReceiver`** (#2064, receiver rows only) is a guess from the
+  routes, apart from the counts. The last hop of a direct REQ names the
+  repeater next to its receiver (2- and 3-byte hops that name exactly one
+  repeater or room server, as kept for the node page's `receiver`). When
+  one, two or three keys with the receiver's byte are resolved neighbours
+  of that repeater, its requests point to them. `nodes` is the set (one to
+  three entries shaped like those in the row's `nodes`, by name, not limited
+  to the five listed there) that the most requests point to,
+  and `requests` how many of the row's requests that is: never the node's
+  own count, as every other request says nothing about its receiver. It is
+  left out below 20 requests or below 10% of the row's `requests`, and
+  when no hop points anywhere. A hop that names a blacklisted node says
+  nothing; so does a set with a
+  key that is not a listed, visible node (blacklisted, hidden here,
+  inactive, observer-only or without a node row): its requests point
+  nowhere, and the answer does not say why. `incomplete: true` means some
+  last hops did not fit the hourly cap, so `requests` may be too low.
+  Never in `/api/nodes/:pubkey/requests`. Ties: most requests, then the
+  lowest keys.
 - **`incomplete`** is true when a counter cap or a dropped transmission
   left a pair or login uncounted somewhere in the window: sender totals may
   then be too low, and names are withheld where it happened.
@@ -5471,6 +5582,7 @@ The default environment loss (`coverage.environmentLossDb`) remains 25 dB.
     "maxMedianAnonGapSec":    null
   },
   "exitNodeHintSet":    boolean,         // whether config.json has a usable exitNodeHint section
+  "frameAirtimeMs":     [number],      // #2057, always present since #2067: 256 whole milliseconds, entry n the time on air of one transmission of an n-byte frame (lora.TimeOnAir under analytics.loraPreset)
   "linkMargin": {                        // always present
     "sf":             8,                 // the spreading factor the link margin assumes (analytics.loraPreset.sf)
     "snrThresholdDb": -10                // the firmware's SNR threshold at sf, in dB; null for SF6
@@ -5721,6 +5833,51 @@ When a turn-off is done, `GET /api/account/requests/:requestId` answers
 `{ "status": "done", "favoritesDeleted": [pubkey] }` to a session of that
 account: the favorites it deleted, hidden nodes left out, so the browser can
 keep them.
+
+### POST /api/account/successions
+
+Record that a new node of the account replaces an old one (#1340). Only when
+the account holds an active verified link to both keys and neither is
+blacklisted; every other case (unknown, another account's, linked only
+self-reported, blacklisted) answers the same `404`. Private to the account:
+nothing is shown publicly and no numbers are merged.
+
+```jsonc
+// Request
+{ "oldPubkey": string, "newPubkey": string }   // two different keys, else 400
+// Response 202
+{ "requestId": string }   // poll GET /api/account/requests/:requestId
+```
+
+The ingestor checks the links and both blacklists again, in the add's
+transaction, and refuses (as an `error` status) a link that no longer holds,
+a key blacklisted since, a key that already has a replacement recorded, a
+loop, and anything past `accounts.maxSuccessions` (50). Counted against the
+account write windows (`429`).
+
+### DELETE /api/account/successions/:id
+
+Remove one of the account's own records (`404` for any other id). Answers
+`202 { "requestId": string }`. Never counted against the write windows.
+
+`GET /api/account` lists them:
+
+```jsonc
+"successions": [                 // oldest first; [] when none
+  { "id": string,
+    "old": node, "new": node,     // "old" was replaced by "new"
+    "createdAt": number }         // Unix ms
+],
+"successionCandidates": [node],  // the account's verified links: what may be chosen as "old"
+// node: { "pubkey", "name", "role", "lastSeen", "hidden", "gone" }
+//   hidden: the node hides itself by its name; named here only while the
+//           account holds a verified link to it
+//   gone:   no longer stored
+//   {} (no key, no name): a side that may not be named (blacklisted, or
+//           hidden and no longer linked; a key no longer stored counts as
+//           hidden when the account's own My nodes entry for it has a
+//           hidden name)
+```
 
 ### GET /api/account/nodes/:pubkey/admin-keys
 
@@ -6061,6 +6218,7 @@ Broadcast on every new packet ingestion.
 | `data.observation_count`  |         | ✓          |        |             |
 | `data.path_json`          | ✓       |            |        |             |
 | `data.observed_path_hash_sizes` |       |            |        | ✓           |
+| `data.relay_hash_count`, `data.min_frame_bytes` (also in `data.packet`) | | |   | ✓           |
 | (any)                     |         |            | ✓ (*)  |             |
 
 (*) `app.js` passes all messages to registered `wsListeners` and uses them only for cache invalidation.
@@ -6069,6 +6227,20 @@ Broadcast on every new packet ingestion.
 
 Broadcast for GRP_TXT (channel message) packets only. Same `data` shape as `"packet"` type.
 `channels.js` listens for this type to update the channel message feed in real time.
+
+`relay_hash_count` and `min_frame_bytes` (#2067) are on `data` and
+`data.packet` of every broadcast of a GRP_TXT or GRP_DATA reception sent by
+flood, under the rules of the channel messages' `relayHashCount` and
+`minFrameBytes`. The server keeps the hop hashes of the last 1,024 messages
+heard live: a message's tally is built from its copies at its first live
+reception, then each reception adds its own path, so the count grows with
+each copy without a walk over all observations. Channels keeps the highest
+count it has seen; a copy without the fields hides the figure until the
+next fetch. The server does not know which channels a reader added with
+their own key (it cannot decrypt them, but it sends the fields for the
+encrypted GRP_TXT all the same): Channels ignores the fields on a message its
+own browser decrypted, so such a message shows no figure, live or after a
+reload.
 
 ```jsonc
 {

@@ -2785,7 +2785,55 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   border: 1px solid var(--text-muted);
   border-radius: 2px;
 }
-.ch-pic-bar { display: flex; align-items: center; gap: 8px; }
+.ch-pic-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+/* #2057: what a picture costs on the air, and whether it was sent again. */
+.ch-pic-facts { flex-basis: 100%; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.ch-pic-facts a { color: var(--link-color); }
+.ch-meta-heard { white-space: nowrap; }
+/* #2067: "airtime at least 189 s" in the meta line and "What does it cost?"
+ * under a picture: buttons in the words of the line, a dotted underline
+ * says they explain. On touch a ::before 44 px tall is the target: the line
+ * keeps its height (a 44 px box would push its lines apart), and the links
+ * of the line are positioned too, so they stay on top of the overhang. */
+.ch-airtime-btn {
+  display: inline-block;
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ch-pic-airtime .ch-airtime-btn { color: var(--link-color); }
+.ch-airtime-btn[aria-expanded="true"] { text-decoration-style: solid; }
+.ch-airtime-btn:focus-visible { outline: 2px solid var(--link-color); outline-offset: 2px; border-radius: 2px; }
+@media (pointer: coarse) {
+  .ch-airtime-btn::before { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; height: 44px; transform: translateY(-50%); }
+  .ch-msg-meta .ch-analyze-link { position: relative; }
+}
+.ch-airtime-explain {
+  max-width: 36em;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.ch-airtime-explain p { margin: 0 0 6px; }
+.ch-airtime-explain p:last-child { margin-bottom: 0; }
+.ch-airtime-explain a { color: var(--link-color); }
+.ch-pic-lines { flex-basis: 100%; }
+/* .ch-pic-air ("· 150 bytes on the air") is left out on a phone: see the
+ * #2067 rule after the packets page's mobile block (that block must stay
+ * the first max-width: 480px block, test-issue-1415-packets-layout.js). */
 @media (max-width: 768px) {
   .ch-pic-btn { --chip-inset: 6px; min-height: 44px; min-width: 44px; justify-content: center; }
 }
@@ -4073,17 +4121,13 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .node-load-error-detail { color: var(--text-muted); margin-bottom: 16px; overflow-wrap: anywhere; }
 .node-load-error-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .node-full-card h4 { margin: 0 0 10px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .5px; }
-/* #1335: neutral request statistics; no severity styling. */
+/* #1335, #2063: why the requests to a node cannot be counted, and a link to
+ * Analytics › Requests; no severity styling. */
 .node-requests { overflow-wrap: anywhere; font-size: 13px; }
 .node-requests-header { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; justify-content: space-between; }
-.node-requests-header a { color: var(--link-color); }
+.node-requests a { color: var(--link-color); }
 .node-requests p { margin: 8px 0; }
-.node-requests-headline strong { font-size: 16px; }
-.node-requests-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; }
-.node-requests h5 { font-size: inherit; margin: 14px 0 4px; }
-.node-requests-list, .node-requests-shared { list-style: none; padding: 0; margin: 0; }
-.node-requests-list > li { padding: 8px 0; border-top: 1px solid var(--border); }
-.node-requests-list a, .node-requests-shared a { color: var(--link-color); }
+.node-requests-shared { list-style: none; padding: 0; margin: 0; }
 .node-requests-help { margin-top: 8px; border-top: 1px solid var(--border); }
 .node-requests-help summary { padding: 8px 0; cursor: pointer; }
 .slide-over-content .node-requests { margin: 14px 0 0; }
@@ -4594,6 +4638,11 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
    * possible, badges + summary share a line. */
   .detail-title { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 15px; }
   .detail-srcdst { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
+}
+/* #2067: under a picture, the frame's bytes after its size do not fit on a
+ * phone's size line; the airtime line under it still says what it cost. */
+@media (max-width: 480px) {
+  .ch-pic-air { display: none; }
 }
 
 /* #1458 P0-B — raw-bytes disclosure styling (applies everywhere). */
@@ -10291,8 +10340,22 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .req-an-list { list-style: none; margin: 0; padding: 0; }
 .req-an-list li + li { margin-top: 4px; }
 .req-an-pair { display: block; color: var(--text-muted); font-size: 12px; }
+/* #2063: the row a node page links to. */
+.req-an-table tr.req-an-hit td { background: var(--selected-bg); }
+.req-an-table tr.req-an-hit td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+/* #2064: the guess is italic with a dashed edge, so it does not read as a
+ * second list of nodes next to "Nodes with this prefix". On a phone the
+ * column is hidden (.req-an-wide) and the guess is a line of its own under
+ * its row (guessRow), across the whole table, so names do not break. */
+.req-an-table td[data-col="probable"], .req-an-guess-row td { font-style: italic; }
+.req-an-table td[data-col="probable"] { border-left: 2px dashed var(--border); }
+.req-an-table tr.req-an-guess-row { display: none; }
+.req-an-guess-row td { padding-top: 0; border-left: 3px dashed var(--border); overflow-wrap: break-word; }
+.req-an-table tr.req-an-hit + tr.req-an-guess-row td { background: var(--selected-bg); }
 @media (max-width: 640px) {
   .req-an-table .req-an-wide { display: none; }
+  .req-an-table tr.req-an-guess-row { display: table-row; }
+  .req-an-table tr.req-an-has-guess > td { border-bottom: 0; }
   .req-an-table th, .req-an-table td { padding: 6px 4px; }
   .req-an-table th[data-col="prefix"] { width: 76px; }
   .req-an-table th.req-an-num { width: 80px; }
@@ -10367,7 +10430,9 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mc-other-label { min-width: 0; overflow-wrap: anywhere; }
 .mc-other-secs { flex: none; font-variant-numeric: tabular-nums; text-align: right; }
 .mc-bar { height: 6px; margin-top: 4px; border-radius: 3px; background: var(--border); overflow: hidden; }
-.mc-bar-fill { display: block; height: 100%; background: var(--accent); }
+.mc-bar-fill { display: block; height: 100%; min-width: 4px; background: var(--accent); }
+.mc-picture-title { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.mc-picture-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .mc-other-note { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; }
 .mc-message { color: var(--text-muted); }
 .mc-foot { margin-top: 20px; color: var(--text-muted); font-size: 13px; }
