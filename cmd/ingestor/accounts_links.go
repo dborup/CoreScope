@@ -6,7 +6,8 @@ package main
 // administrator's decisions. The rules shared with the server are in
 // internal/channelregistry/account (links.go).
 //
-// Proof: the M1 sign-in rule, for repeater and room adverts. A link code is
+// Proof: the M1 sign-in rule, for repeater and room adverts and a companion
+// Scout's (account/scout.go). A link code is
 // proven by an advert of the node that is new, has a verified signature, is
 // newer than the last advert applied for that node (#1050: the node write
 // decided to apply it, so a late copy of an older advert never proves), and
@@ -36,7 +37,7 @@ var (
 	errTooManyAcctLinks   = errors.New("your account already has the maximum number of link codes waiting")
 	errTooManyNodeLinks   = errors.New("this node already has the maximum number of link codes waiting")
 	errTooManyLinkedNodes = errors.New("your account has reached its maximum number of linked nodes")
-	errNotLinkable        = errors.New("only a repeater or room server that has been heard here can be linked")
+	errNotLinkable        = errors.New("only a repeater, a room server or a companion Scout that has been heard here can be linked")
 	errAlreadyOwner       = errors.New("you are already a verified owner of this node")
 	errNodeFull           = errors.New("this node already has the maximum number of owners")
 	errNodeRate           = errors.New("this node has had too many new owners today, please try again tomorrow")
@@ -73,12 +74,15 @@ func (pl pendingLink) pendingExpiresAt() int64 { return pl.expiresAt }
 // observeLinkAdvert is the node-link ingest hook, called for every advert
 // after the node write. applied is the #1050 decision for this advert (new,
 // and newer than the last one applied for the node) and that it was stored.
-// Cost on the hot path: a nil check, the advert's type and, for a repeater
-// or room advert, one O(1) map lookup and a scan of that node's few codes
-// (at most MaxPendingLinksPerNode) over at most 32 bytes.
+// Cost on the hot path: a nil check, the advert's type and, for a repeater,
+// room or companion advert, one O(1) map lookup and a scan of that node's
+// few codes (at most MaxPendingLinksPerNode) over at most 32 bytes. A
+// companion's code exists only for a Scout (linkable), so nearly every
+// companion advert is a miss that allocates nothing; a match reads the
+// observer row once, in the proof's transaction.
 func (r *accountRunner) observeLinkAdvert(p *Payload, hash string, applied bool) {
 	if r == nil || !applied || p == nil || p.SignatureValid == nil || !*p.SignatureValid || p.Flags == nil ||
-		!(p.Flags.Repeater || p.Flags.Room) {
+		!(p.Flags.Repeater || p.Flags.Room || p.Flags.Chat) {
 		return
 	}
 	pubkey := strings.ToLower(p.PubKey)
@@ -90,7 +94,13 @@ func (r *accountRunner) observeLinkAdvert(p *Payload, hash string, applied bool)
 	if !ok {
 		return
 	}
-	outcome, err := r.store.proveLink(context.Background(), pl.id, pubkey, hash, r.limits, nowMs)
+	outcome, err := r.store.proveLink(context.Background(), pl.id, pubkey, hash, p.Flags.Chat, r.limits, nowMs)
+	if errors.Is(err, errNotLinkable) { // a companion advert of a key that is not a Scout now: the code waits
+		r.mu.Lock()
+		r.links.put(pubkey, pl)
+		r.mu.Unlock()
+		return
+	}
 	if err != nil {
 		r.mu.Lock()
 		r.links.put(pubkey, pl)
@@ -108,8 +118,11 @@ func (r *accountRunner) observeLinkAdvert(p *Payload, hash string, applied bool)
 // link of another account at it), the per-node daily limit, the upgrade of
 // the account's own self-reported link, and the notices. A proof that
 // cannot add the owner is still used up, with its refusal recorded.
-// Returns "" when the code was no longer pending.
-func (s *Store) proveLink(ctx context.Context, proofID, pubkey, hash string, l account.Limits, nowMs int64) (string, error) {
+// Returns "" when the code was no longer pending. companion is a companion's
+// advert: its node must be a Scout now, or errNotLinkable leaves the code
+// pending (a Scout that went quiet between the code and its advert links
+// with its next advert once it reports again).
+func (s *Store) proveLink(ctx context.Context, proofID, pubkey, hash string, companion bool, l account.Limits, nowMs int64) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -126,6 +139,15 @@ func (s *Store) proveLink(ctx context.Context, proofID, pubkey, hash string, l a
 	}
 	if stored != pubkey { // the map and the table disagree: never cross keys
 		return "", nil
+	}
+	if companion {
+		scout, err := scoutNow(ctx, tx, pubkey)
+		if err != nil {
+			return "", err
+		}
+		if !scout {
+			return "", errNotLinkable
+		}
 	}
 	finish := func(refusal string) (string, error) {
 		if _, err := tx.ExecContext(ctx, `UPDATE account_proofs SET status = 'proven', proven_at = ?, proof_hash = ?, refusal = ?
@@ -366,17 +388,27 @@ func (s *Store) insertLinks(ctx context.Context, cmd account.Command, l account.
 }
 
 // linkable checks one node of a link command: a repeater or room heard
-// here, with a free pending slot, not already the account's verified node,
-// and with room for an owner (or a self-reported link of another account to
-// give way at the cap).
+// here, or a companion that is a Scout now (account.LinkableRole), with a
+// free pending slot, not already the account's verified node, and with room
+// for an owner (or a self-reported link of another account to give way at
+// the cap).
 func linkable(ctx context.Context, tx *sql.Tx, aid, pk string, l account.Limits, nowMs int64) error {
 	var role sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT role FROM nodes WHERE public_key = ?`, pk).Scan(&role)
-	if err == sql.ErrNoRows || (err == nil && role.String != "repeater" && role.String != "room") {
+	if err == sql.ErrNoRows {
 		return errNotLinkable
 	}
 	if err != nil {
 		return err
+	}
+	scout := false
+	if strings.EqualFold(role.String, "companion") {
+		if scout, err = scoutNow(ctx, tx, pk); err != nil {
+			return err
+		}
+	}
+	if !account.LinkableRole(role.String, scout) {
+		return errNotLinkable
 	}
 	var waiting int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_proofs WHERE pubkey = ? AND kind = 'link' AND status = 'pending' AND expires_at >= ?`,
@@ -420,7 +452,9 @@ func linkAdminLogin(ctx context.Context, tx *sql.Tx, cmd account.Command, l acco
 	aid, pk := cmd.AccountID, cmd.PubKey
 	var role sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT role FROM nodes WHERE public_key = ?`, pk).Scan(&role)
-	if err == sql.ErrNoRows || (err == nil && role.String != "repeater" && role.String != "room") {
+	// A companion has no admin login, so a companion Scout is not linked
+	// this way (account/scout.go): scout false.
+	if err == sql.ErrNoRows || (err == nil && !account.LinkableRole(role.String, false)) {
 		return errNotLinkable
 	}
 	if err != nil {
@@ -656,8 +690,9 @@ func (s *Store) applyAdminLink(ctx context.Context, cmd account.Command, nowMs i
 	return tx.Commit()
 }
 
-// adminRemoveLink ends an active link (ended_by admin), upholds its open
-// objections and tells the owner, the objectors and the other owners.
+// adminRemoveLink ends an active link (ended_by admin), deletes the owner's
+// successions naming the node (#1340), upholds its open objections and
+// tells the owner, the objectors and the other owners.
 func adminRemoveLink(ctx context.Context, tx *sql.Tx, linkID string, nowMs int64) error {
 	var owner, pk string
 	err := tx.QueryRowContext(ctx, `SELECT account_id, pubkey FROM account_node_links WHERE link_id = ? AND status = 'active'`, linkID).Scan(&owner, &pk)
@@ -669,6 +704,11 @@ func adminRemoveLink(ctx context.Context, tx *sql.Tx, linkID string, nowMs int64
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE account_node_links SET status = 'removed', ended_at = ?, ended_by = 'admin' WHERE link_id = ?`,
 		nowMs, linkID); err != nil {
+		return err
+	}
+	// #1340 owner decision 5: the owner's records naming the node go with
+	// the administrator's removal (leaving keeps them).
+	if err := deleteSuccessionsOf(ctx, tx, owner, pk); err != nil {
 		return err
 	}
 	if err := addNotice(ctx, tx, notice{account: owner, kind: account.NoticeLinkRemovedByAdmin, pubkey: pk, linkID: linkID}, nowMs); err != nil {

@@ -162,6 +162,81 @@ const drawn = (m) => m.getTopRoutesLayerForTesting()._layers.length;
     assert.strictEqual(elements.mcTopRoutesN.value, '200');
     assert.strictEqual(drawn(m), 400);
   });
+  // #2081 point 1: with the whole country in view the 200 links picked by
+  // importance are all "Often heard" (seen on real data in the v0.2.15
+  // walk), so a line under the legend says so instead of three colours
+  // with one drawn. The pick does not change.
+  await test('#2081: the one-band line\'s words', () => {
+    const { m } = setup();
+    const at = (score) => ({ edge: { score } });
+    const many = (n, score) => Array.from({ length: n }, () => at(score));
+    assert.strictEqual(m.topRoutesOneBandText(many(200, 0.9), 200), 'All 200 links shown are often heard. Zoom in to see links heard less often.');
+    // Fewer than the slider allows: every link in view is drawn, zooming in shows no weaker one.
+    assert.strictEqual(m.topRoutesOneBandText(many(12, 0.9), 200), 'All 12 links shown are often heard.');
+    assert.strictEqual(m.topRoutesOneBandText(many(1, 0.9), 50), 'The one link shown is often heard.');
+    assert.strictEqual(m.topRoutesOneBandText(many(50, 0.4), 50), 'All 50 links shown are sometimes heard.');
+    assert.strictEqual(m.topRoutesOneBandText(many(50, 0.1), 50), 'All 50 links shown are rarely heard.');
+    // Nearly all in one band (at least 95 %) looks the same to a visitor: the
+    // phone's 199 of 200 in the v0.2.15 walk. 94 % is not nearly all.
+    const mix = (n, inBand, band, other) => many(inBand, band).concat(many(n - inBand, other));
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 199, 0.9, 0.5), 200), 'Nearly all of the 200 links shown are often heard. Zoom in to see links heard less often.');
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 190, 0.9, 0.1), 200), 'Nearly all of the 200 links shown are often heard. Zoom in to see links heard less often.', '95 %');
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 188, 0.9, 0.5), 200), '', '94 %');
+    assert.strictEqual(m.topRoutesOneBandText(mix(60, 57, 0.9, 0.5), 60), 'Nearly all of the 60 links shown are often heard. Zoom in to see links heard less often.', 'exactly 95 % of 60');
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 200, 0.9, 0.5), 200), 'All 200 links shown are often heard. Zoom in to see links heard less often.', '200 of 200');
+    // The zoom advice keeps its rule: only while the slider's number is reached.
+    assert.strictEqual(m.topRoutesOneBandText(mix(100, 96, 0.9, 0.5), 200), 'Nearly all of the 100 links shown are often heard.');
+    assert.strictEqual(m.topRoutesOneBandText(mix(100, 97, 0.4, 0.9), 100), 'Nearly all of the 100 links shown are sometimes heard.');
+    // The band that is nearly all can be any of the three, in any order.
+    assert.strictEqual(m.topRoutesOneBandText(many(1, 0.5).concat(many(99, 0.1)), 100), 'Nearly all of the 100 links shown are rarely heard.');
+    // Under 95 %, or nothing drawn: no line.
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 150, 0.9, 0.5), 200), '');
+    assert.strictEqual(m.topRoutesOneBandText([], 200), '');
+  });
+  await test('#2081: the line follows the drawn links and the colouring; the pick does not change', async () => {
+    const elements = makeFakeElements();
+    elements.mcTopRoutesN.value = '50';
+    elements.mcTopRoutesNVal = { textContent: '50' };
+    elements.mcTopRoutesOneBand = { textContent: '', hidden: true, style: {} };
+    let edges = EDGES.map((e) => Object.assign({}, e, { score: 0.6 + (e.score * 0.39) })); // every link often heard
+    const ctx = makeSandbox(() => Promise.resolve({ edges }), elements);
+    const mm = ctx.window.__meshcoreMapInternals;
+    mm.setMapForTesting(FAKE_MAP);
+    mm.setNodesForTesting(NODES);
+    await mm.loadTopRoutes();
+    const line = elements.mcTopRoutesOneBand;
+    assert.strictEqual(line.hidden, true, 'Importance: no line');
+    mm.setTopRoutesColour('often');
+    assert.strictEqual(drawn(mm), 400, '200 links drawn, as before');
+    assert.deepEqual([line.hidden, line.textContent], [false, 'All 200 links shown are often heard. Zoom in to see links heard less often.']);
+    mm.setTopRoutesColour('importance');
+    assert.strictEqual(line.hidden, true, 'back to Importance: no line');
+    // The same view with links in all three bands: no line.
+    edges = EDGES;
+    mm.setTopRoutesColour('often');
+    mm.invalidateTopRoutesRequests();
+    await mm.loadTopRoutes();
+    assert.strictEqual(line.hidden, true, 'three bands drawn: no line');
+  });
+  await test('#2081: a load that fails clears the line with the links', async () => {
+    const elements = makeFakeElements();
+    elements.mcTopRoutesN.value = '200';
+    elements.mcTopRoutesNVal = { textContent: '200' };
+    elements.mcTopRoutesOneBand = { textContent: '', hidden: true, style: {} };
+    let fail = false;
+    const edges = EDGES.map((e) => Object.assign({}, e, { score: 0.6 + (e.score * 0.39) }));
+    const ctx = makeSandbox(() => (fail ? Promise.reject(new Error('down')) : Promise.resolve({ edges })), elements);
+    const mm = ctx.window.__meshcoreMapInternals;
+    mm.setMapForTesting(FAKE_MAP);
+    mm.setNodesForTesting(NODES);
+    mm.setTopRoutesColour('often');
+    await mm.loadTopRoutes();
+    const line = elements.mcTopRoutesOneBand;
+    assert.strictEqual(line.hidden, false, 'shown after a good load');
+    fail = true;
+    await mm.loadTopRoutes();
+    assert.deepEqual([line.hidden, line.textContent], [true, ''], 'no line about links that are not drawn');
+  });
   await test('the slider handler and the stored number mark the number as chosen (source)', () => {
     assert.ok(/nSlider\.addEventListener\('input'[\s\S]{0,300}topRoutesNChosen = true/.test(src), 'input handler');
     assert.ok(/topRoutesNChosen = !!savedN/.test(src), 'stored number');

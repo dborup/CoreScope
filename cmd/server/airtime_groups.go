@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/packetpath"
 )
 
@@ -39,14 +40,22 @@ import (
 // asks; its answers and logins count with it. A node is the first 8 bytes
 // of the key in an ADVERT's frame. Hidden identities (plan §3, D2): their
 // spreading adverts always count as within, and they are in neither node
-// count; a pair that touches a hidden key's first byte is in no pair count
-// and its airtime stays in fetch. The hidden keys are the identities
+// count. Pairs are counted whoever holds their bytes: a pair is two bytes,
+// never a name, and the senders and receivers list the same pairs, so no
+// difference between two figures of one answer depends on whether a byte
+// belongs to a hidden identity (#1977, PR#1990 review F1; the Requests tab
+// counts its prefixes the same way). The hidden keys are the identities
 // themselves (the hidden snapshot's keys and the config's blacklists),
 // never the transmission predicate, which is nil while no hidden identity
 // has an ADVERT or ANON_REQ in the store (#1975 review F1). A sender the
 // predicate hides that the snapshot does not cover yet (an advert of any
 // route with a new hidden name) is hidden in the whole answer, its adverts
 // counted earlier in the same pass included (#1975 review R1).
+//
+// #1977: fetching is also split by route (fetchFlood), to the whole mesh or
+// along a known route, in the same add: a route_mask test or one header
+// nibble, and three adds into a two-entry array. The senders and receivers
+// by airtime are summed from the pairs after the lock (askers), O(pairs).
 //
 // Averages run over the time that holds data: the UTC hours of the window
 // with at least one packet counted (coveredHours, one bit per hour of each
@@ -66,7 +75,8 @@ import (
 // spreading advert its 8 key bytes and one count in its day's slice; for
 // GRP_TXT one search in its stored JSON and one pass over the rest of it
 // (BenchmarkRelayAirtimeShareGroups7d1966). The walk starts reading those
-// bytes before its own lookups (touch).
+// bytes before its own lookups, agTouchAhead packets at a time (touch,
+// touchAhead).
 //
 // Memory, bounded: a 256 KiB array (pair to number), per pair 14 bytes
 // (pair, REQs, airtime) plus 8 bytes for each of the newest
@@ -81,9 +91,11 @@ import (
 // seen that day. A pass with a transmission predicate (only while the
 // hidden snapshot does not cover every packet) also keeps 8 bytes per node
 // and day for the airtime counted beyond (dayBeyond), up to the highest
-// node beyond that day: at most 2,000 x 90 x 8 B = 1.4 MB. The pass and
-// its hidden keys are built before the read lock; the thresholds and the
-// day list are applied after it is released.
+// node beyond that day: at most 2,000 x 90 x 8 B = 1.4 MB. The hours of
+// the day (#1977) keep 24 x 5 x 8 B = 960 B per day with packets, so days
+// apart can be left out after the walk: 90 days are 86 KB. The pass and
+// its hidden keys are built before the read lock; the thresholds, the days
+// apart and the day list are applied after it is released.
 
 const (
 	airtimeGroupsAskOftenDefault = 48
@@ -95,6 +107,20 @@ const (
 	// airtimeGroupsMaxDays is how many days (the newest that hold packets)
 	// the answer lists.
 	airtimeGroupsMaxDays = 31
+	// airtimeGroupsApartPct: a stretch of days apart from the newest one
+	// whose days together hold under this share (%) of the busiest day's
+	// airtime is apart (agApartDays): days a few packets with old times
+	// make, not data the server holds (#1977).
+	airtimeGroupsApartPct = 1
+	// airtimeGroupsAheadGrace: a UTC day that starts more than this after
+	// the server's clock is ahead (agApartDays), and apart: a packet dated
+	// tomorrow comes from a clock that is off, not from data the server
+	// holds (#1992 review F4). The ingestor keeps times up to 14 hours ahead
+	// (resolveRxTime), so without the rule such a packet adds a day to its
+	// hour. The grace is the ingestor's own tolerance for an observer's
+	// clock (naiveTolerance, 15 minutes): from 23:45 UTC the next day's
+	// first packets are real packets around midnight, and stay.
+	airtimeGroupsAheadGrace = 15 * time.Minute
 	// airtimeGroupsWardriving is the wardriving channel, as /api/wardriving
 	// names it (routes.go handleWardrivingStats).
 	airtimeGroupsWardriving = "#wardriving"
@@ -111,13 +137,18 @@ type airtimeGroupsSettings struct {
 	enabled        bool
 	askOftenPerDay int
 	advertsPerDay  int
+	// askers: the request statistics are on (repeaterRequestStats.enabled),
+	// so the answer lists the first bytes that ask and are asked, as the
+	// Requests tab does; off, it lists none (#1977, PR#1990 review F4).
+	askers bool
 }
 
 // resolveAirtimeGroupsConfig returns the effective settings. Unset values
 // take the defaults silently; a value out of 1..1440 takes the default and
 // warn (when not nil) logs it.
 func resolveAirtimeGroupsConfig(c *Config, warn func(string, ...interface{})) airtimeGroupsSettings {
-	out := airtimeGroupsSettings{enabled: true, askOftenPerDay: airtimeGroupsAskOftenDefault, advertsPerDay: airtimeGroupsAdvertsDefault}
+	out := airtimeGroupsSettings{enabled: true, askOftenPerDay: airtimeGroupsAskOftenDefault, advertsPerDay: airtimeGroupsAdvertsDefault,
+		askers: c.repeaterRequestStatsConfig().Enabled}
 	if c == nil || c.Analytics == nil || c.Analytics.AirtimeGroups == nil {
 		return out
 	}
@@ -175,11 +206,39 @@ type AirtimeGroups struct {
 	Totals    []int64  `json:"totals"`
 	// Days are the days that hold packets, the newest airtimeGroupsMaxDays
 	// of them, oldest first; DaysLeftOut counts the older ones left out.
-	Days        []AirtimeGroupDay  `json:"days"`
-	DaysLeftOut int                `json:"daysLeftOut"`
-	Fetch       AirtimeFetchPairs  `json:"fetch"`
-	Adverts     AirtimeAdvertNodes `json:"adverts"`
+	Days        []AirtimeGroupDay `json:"days"`
+	DaysLeftOut int               `json:"daysLeftOut"`
+	// ApartPct is airtimeGroupsApartPct, for the page's words on days
+	// apart (AirtimeGroupDay.Apart).
+	ApartPct int                `json:"apartPct"`
+	Fetch    AirtimeFetchPairs  `json:"fetch"`
+	Adverts  AirtimeAdvertNodes `json:"adverts"`
+	// Costs: what one message costs, by kind and scope (#1977,
+	// airtime_costs.go).
+	Costs *AirtimeCosts `json:"costs"`
+	// Hours: the airtime per UTC hour of the day and main group (#1977).
+	Hours *AirtimeHours `json:"hours"`
 }
+
+// AirtimeHours is the airtime per UTC hour of the day (#1977). Scores[h]
+// are nanoseconds in Keys order, the main groups of the tiles: fetch
+// (fetch_often and fetch), adverts (adverts_beyond and adverts), readable,
+// unknown and rest (wardriving, paths and other). Days[h] counts the UTC
+// days that hold a scored packet in hour h, so Scores[h][k] / Days[h] is
+// the group's airtime in that hour on a day with data. Days apart
+// (agApartDays) are in neither: a stray packet would add a day to its hour
+// and make it read too low. Nor is an hour the span covers only in part
+// (#1992 review F7). A packet whose first_seen has no readable date and
+// hour is in no hour.
+type AirtimeHours struct {
+	Keys   []string  `json:"keys"`
+	Scores [][]int64 `json:"scores"`
+	Days   []int     `json:"days"`
+}
+
+// agHourKeys are AirtimeHours' keys; agHourGroup maps a group to one.
+var agHourKeys = []string{"fetch", "adverts", "readable", "unknown", "rest"}
+var agHourGroup = [agKeyCount]uint8{agFetchOften: 0, agFetch: 0, agAdvertsBeyond: 1, agAdverts: 1, agReadable: 2, agWardriving: 4, agUnknown: 3, agPaths: 4, agOther: 4}
 
 // AirtimeGroupDay is one UTC day. Partial: the window, or the packets the
 // server holds, start or end within the day.
@@ -188,6 +247,13 @@ type AirtimeGroupDay struct {
 	Partial bool    `json:"partial"`
 	Total   int64   `json:"total"`
 	Scores  []int64 `json:"scores"`
+	// Apart: a stray day by agApartDays (#1977). The days chart, the
+	// period of What does a message cost? and the hours leave it out; its
+	// airtime stays in the totals.
+	Apart bool `json:"apart"`
+	// Ahead: apart because it is after today by the server's clock
+	// (airtimeGroupsAheadGrace, #1992 review F4).
+	Ahead bool `json:"ahead"`
 }
 
 // AirtimeFetchPairs counts the pairs seen fetching; PerDay is the
@@ -196,7 +262,40 @@ type AirtimeFetchPairs struct {
 	Pairs      int `json:"pairs"`
 	OftenPairs int `json:"oftenPairs"`
 	PerDay     int `json:"perDay"`
+	// #1977: fetching by how it was sent, to the whole mesh (Flood) or
+	// along a known route (Direct). The two hold every fetching packet:
+	// their packets add up to the REQ, RESPONSE and ANON_REQ counted, their
+	// scores to fetch_often + fetch.
+	Flood  AirtimeRoutePart `json:"flood"`
+	Direct AirtimeRoutePart `json:"direct"`
+	// #1977: the first bytes that ask (Senders) and are asked (Receivers)
+	// with the most airtime, at most airtimeAskersMax of each, by the
+	// groups' rule: a pair's requests, the answers to them and its logins.
+	// Only bytes with requests, as the Requests tab lists them; empty when
+	// the request statistics are switched off.
+	Senders   []AirtimeAsker `json:"senders"`
+	Receivers []AirtimeAsker `json:"receivers"`
 }
+
+// AirtimeRoutePart is one way of sending fetching packets. ToANs is the
+// time on air of one transmission of the part's average frame, so a page
+// can estimate what a packet costs over repeaters it did not see.
+type AirtimeRoutePart struct {
+	Packets int   `json:"packets"`
+	Score   int64 `json:"score"`
+	ToANs   int64 `json:"toaNs"`
+}
+
+// AirtimeAsker is one first byte of a key: its REQs and the airtime of
+// every fetching packet of its pairs, in the time window.
+type AirtimeAsker struct {
+	Prefix   string `json:"prefix"`
+	Requests int    `json:"requests"`
+	Score    int64  `json:"score"`
+}
+
+// airtimeAskersMax is how many senders and receivers the answer lists.
+const airtimeAskersMax = 10
 
 // AirtimeAdvertNodes counts the nodes that sent adverts that spread;
 // PerDay is how many a UTC day count as within.
@@ -462,8 +561,46 @@ type airtimeGroupsPass struct {
 	dayBeyond   [][]int64
 	noDayBeyond []int64
 
+	// #1977: fetching by route, 0 flood and 1 direct (fetchFlood).
+	route [2]agRouteSum
+	// preset is the walk's, for the route parts' time on air.
+	preset lora.Preset
+	// costs: what one message costs (#1977, airtime_costs.go).
+	costs costsPass
+	// dayHourSums: day → airtime per UTC hour and main group (#1977), so
+	// days apart can be left out of the hours after the walk.
+	dayHourSums [][24][5]int64
+	// dayTotals: day → the airtime of every scored packet that day, the
+	// size of a day for the days apart (#1992 review F5): fetching by a
+	// pair reaches p.days only on kept days, and a packet without a
+	// readable hour is in no hour sum.
+	dayTotals []int64
+
 	first, last string // the smallest and largest first_seen scored
 	sink        byte   // touch's reads
+}
+
+// agRouteSum sums one route's fetching packets.
+type agRouteSum struct {
+	packets      int
+	score, bytes int64
+}
+
+// fetchFlood: a fetching packet sent to the whole mesh (routes 0 and 1),
+// not along a known route (2 and 3). Every route observed for its hash
+// decides when known (route_mask, #89): seen both ways counts as flood, as
+// the request statistics count it. Otherwise the stored frame's header,
+// then the stored route type; a packet with neither counts as flood.
+func fetchFlood(tx *StoreTx) bool {
+	if m := int64(tx.routeMask); tx.routeMaskKnown && m&packetpath.RouteMaskAll != 0 {
+		return m&packetpath.RouteMaskFlood != 0
+	}
+	if len(tx.RawHex) >= 2 {
+		if v := hexNibble[tx.RawHex[1]]; v < 16 {
+			return v&3 < RouteDirect
+		}
+	}
+	return tx.RouteType == nil || *tx.RouteType == RouteFlood || *tx.RouteType == RouteTransportFlood
 }
 
 // newAirtimeGroupsPass starts a pass. snap is the hidden snapshot (nil
@@ -491,6 +628,7 @@ func newAirtimeGroupsPass(cfg airtimeGroupsSettings, snap *hiddenIdentitySnapsho
 	for k := range keys {
 		p.hideKey(k)
 	}
+	p.costs.init(conf)
 	return p
 }
 
@@ -503,8 +641,8 @@ func (s *PacketStore) startAirtimeGroupsPass(cfg airtimeGroupsSettings) *airtime
 	return newAirtimeGroupsPass(cfg, s.hiddenSnap.Load(), s.config)
 }
 
-// hideKey marks a hidden key (lower-case hex): its first byte leaves the
-// pair counts, its first 8 bytes the node counts.
+// hideKey marks a hidden key (lower-case hex): its first 8 bytes leave the
+// node counts (hiddenBytes is the quick test before the node lookup).
 func (p *airtimeGroupsPass) hideKey(k string) {
 	b, ok := hexByteAt(k, 0)
 	if !ok {
@@ -549,6 +687,8 @@ func (p *airtimeGroupsPass) newDay(d string) int32 {
 	p.dates = append(p.dates, d)
 	p.days = append(p.days, [agKeyCount]int64{})
 	p.dayHours = append(p.dayHours, 0)
+	p.dayHourSums = append(p.dayHourSums, [24][5]int64{})
+	p.dayTotals = append(p.dayTotals, 0)
 	p.dayNodes = append(p.dayNodes, nil)
 	p.dayBeyond = append(p.dayBeyond, nil)
 	p.dayPairs = append(p.dayPairs, nil)
@@ -603,13 +743,15 @@ func (p *airtimeGroupsPass) put(g airtimeGroupKey, day int32, score int64) {
 	}
 }
 
-// touch reads the first byte add will read of tx: its frame for fetching
-// and adverts, its stored JSON for GRP_TXT. The walk calls it before its
-// own map lookups, so the memory read, which costs more than the work,
-// runs under them instead of after them (#1975 F12). sink keeps the read.
+// touch reads the first byte add will read of tx: its frame for fetching,
+// adverts and TXT_MSG (whether a private message went by flood, #1977),
+// its stored JSON and its frame for GRP_TXT (a readable message's scope,
+// #1977). The walk calls it ahead of add (touchAhead), so the memory
+// reads, which cost more than the work, run under other work instead of
+// stalling add (#1975 F12; #1992 review F1). sink keeps the reads.
 func (p *airtimeGroupsPass) touch(tx *StoreTx) {
 	switch *tx.PayloadType {
-	case PayloadREQ, PayloadRESPONSE, PayloadANON_REQ, PayloadADVERT:
+	case PayloadREQ, PayloadRESPONSE, PayloadANON_REQ, PayloadADVERT, PayloadTXT_MSG:
 		if tx.RawHex != "" {
 			p.sink ^= tx.RawHex[0]
 		}
@@ -617,11 +759,33 @@ func (p *airtimeGroupsPass) touch(tx *StoreTx) {
 		if tx.DecodedJSON != "" {
 			p.sink ^= tx.DecodedJSON[0]
 		}
+		if tx.RawHex != "" {
+			p.sink ^= tx.RawHex[0]
+		}
 	}
 }
 
-// add puts one scored packet into its group.
-func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
+// agTouchAhead is how many packets touchAhead reads ahead of the walk.
+const agTouchAhead = 16
+
+// touchAhead touches the next packets of the walk (touch) one after
+// another, with no work between them, so their memory reads are under way
+// together rather than one per packet; a packet outside the window is read
+// for nothing. The walk calls it every agTouchAhead packets.
+//
+// Kept on purpose: on x86 it pays, and the servers are x86. On an Apple M4
+// it costs about 3 % and helps nothing, so a run there looks slower with it.
+func (p *airtimeGroupsPass) touchAhead(txs []*StoreTx) {
+	for _, tx := range txs {
+		if tx != nil && tx.PayloadType != nil {
+			p.touch(tx)
+		}
+	}
+}
+
+// add puts one scored packet into its group; relays are its repeaters
+// (distinctRelayCount), for what one message costs.
+func (p *airtimeGroupsPass) add(tx *StoreTx, score int64, relays int) {
 	fs := tx.FirstSeen
 	if fs != "" && (p.first == "" || fs < p.first) { // "" is no time (#1975 P6)
 		p.first = fs
@@ -630,27 +794,44 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
 		p.last = fs
 	}
 	day := p.day(fs)
+	g := airtimeGroupOf(tx)
 	if day >= 0 {
+		p.dayTotals[day] += score
 		if h, ok := agHour(fs); ok {
 			p.dayHours[day] |= 1 << h
+			p.dayHourSums[day][h][agHourGroup[g]] += score
 		}
 	}
-	g := airtimeGroupOf(tx)
 	if p.hidden != nil {
 		p.hideSender(tx)
 	}
 	switch g {
 	case agFetch:
+		r := &p.route[1]
+		if fetchFlood(tx) {
+			r = &p.route[0]
+			p.costs.fetchFlood.add(relays, score)
+		}
+		r.packets++
+		r.score += score
+		r.bytes += int64(len(tx.RawHex) >> 1)
 		if pair, ok := fetchPair(tx); ok {
 			p.addPair(pair, *tx.PayloadType == PayloadREQ, day, score)
 			return
 		}
 	case agAdverts:
+		p.costs.advert.add(relays, score)
 		if num, over := p.beyond(tx, day); over {
 			g = agAdvertsBeyond
 			if p.hidden != nil {
 				p.noteBeyond(num, day, score)
 			}
+		}
+	case agReadable:
+		p.costs.channel(tx, relays, score)
+	case agUnknown:
+		if *tx.PayloadType == PayloadTXT_MSG && len(tx.RawHex) >= 2 && hexNibble[tx.RawHex[1]]&3 < RouteDirect {
+			p.costs.private.add(relays, score)
 		}
 	}
 	p.put(g, day, score)
@@ -659,8 +840,8 @@ func (p *airtimeGroupsPass) add(tx *StoreTx, score int64) {
 // hideSender: an ADVERT (any route, zero-hop too) or ANON_REQ the
 // transmission predicate hides marks its sender's first byte and node, so
 // a sender hidden after the snapshot was built (a new hidden name, a key
-// blacklisted while the pass runs) leaves the pair and node counts at
-// once (#1975 review R1). The snapshot's own senders are marked already.
+// blacklisted while the pass runs) leaves the node counts at once (#1975
+// review R1). The snapshot's own senders are marked already.
 func (p *airtimeGroupsPass) hideSender(tx *StoreTx) {
 	at := 0
 	switch *tx.PayloadType {
@@ -780,7 +961,8 @@ func agParse(ts string) (time.Time, bool) {
 // span is the time the pass covers: from the window's start when the store
 // holds packets that old (oldest is its first packet), else from the first
 // packet scored; to the window's end, else now, and never before the last
-// packet scored.
+// packet scored up to airtimeGroupsAheadGrace after now (a packet further
+// ahead is on a day apart, #1992 review F4).
 func (p *airtimeGroupsPass) span(window TimeWindow, oldest string, now time.Time) (start, end time.Time, ok bool) {
 	first, ok1 := agParse(p.first)
 	last, ok2 := agParse(p.last)
@@ -797,7 +979,9 @@ func (p *airtimeGroupsPass) span(window TimeWindow, oldest string, now time.Time
 	if until, ok := agParse(window.Until); ok && window.Until != "" {
 		end = until
 	}
-	if end.Before(last) {
+	// A last packet further ahead of the clock than the grace is not data
+	// the server holds yet (#1992 review F4): it does not move the end.
+	if !last.After(now.UTC().Add(airtimeGroupsAheadGrace)) && end.Before(last) {
 		end = last
 	}
 	return start, end, true
@@ -842,10 +1026,7 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 	// Often: reqs / (coveredHours / 24) >= perDay, in whole numbers.
 	hours := int64(out.CoveredHours)
 	often := make([]bool, len(p.pairOf))
-	for num, pair := range p.pairOf {
-		if p.hiddenBytes[pair>>8] || p.hiddenBytes[pair&0xFF] {
-			continue
-		}
+	for num := range p.pairOf {
 		out.Fetch.Pairs++
 		if !short && int64(p.pairReqs[num])*24 >= int64(p.cfg.askOftenPerDay)*hours {
 			often[num] = true
@@ -884,12 +1065,22 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 		p.totals[agAdvertsBeyond] = 0
 		out.Adverts.NodesBeyond = 0
 	}
-	out.Totals = append([]int64(nil), p.totals[:]...)
+	out.Fetch.Flood, out.Fetch.Direct = p.routePart(0), p.routePart(1)
+	if p.cfg.askers {
+		out.Fetch.Senders, out.Fetch.Receivers = p.askers()
+	} else {
+		out.Fetch.Senders, out.Fetch.Receivers = []AirtimeAsker{}, []AirtimeAsker{}
+	}
+	out.Costs = p.costs.result(out.Fetch.Direct, p.preset)
+	apart, ahead := agApartDays(p.dates, p.dayTotals, airtimeGroupsApartPct, now.UTC().Add(airtimeGroupsAheadGrace))
 	start, end, spanOK := p.span(window, oldest, now)
+	out.Hours = p.hoursResult(apart, start, end, spanOK)
+	out.ApartPct = airtimeGroupsApartPct
+	out.Totals = append([]int64(nil), p.totals[:]...)
 	if short {
 		out.ShortSpan = spanOK && end.Sub(start) < 24*time.Hour
 	} else {
-		out.Days, out.DaysLeftOut = p.dayList(start, end)
+		out.Days, out.DaysLeftOut = p.dayList(start, end, apart, ahead)
 	}
 	switch {
 	case !loaded:
@@ -900,10 +1091,67 @@ func (p *airtimeGroupsPass) result(window TimeWindow, oldest string, total int64
 	return out
 }
 
+// routePart is route r's packets and airtime, and the time on air of its
+// average frame (rounded to whole bytes).
+func (p *airtimeGroupsPass) routePart(r int) AirtimeRoutePart {
+	sum := p.route[r]
+	out := AirtimeRoutePart{Packets: sum.packets, Score: sum.score}
+	if sum.packets > 0 {
+		n := int64(sum.packets)
+		out.ToANs = int64(lora.TimeOnAir(int((sum.bytes+n/2)/n), p.preset))
+	}
+	return out
+}
+
+// askers sums the pairs by the byte that asks and by the byte asked, after
+// the walk: two 256-entry arrays each, O(pairs). Bytes are listed as the
+// request statistics list them: only a byte with requests (one that only
+// logs in or only answers is in no row, PR#1990 review F2), and a byte
+// shared with a hidden identity included: a row is a byte, never a name,
+// and leaving it out would mark the byte. Pairs whose frame could not be
+// read are in no row.
+func (p *airtimeGroupsPass) askers() (senders, receivers []AirtimeAsker) {
+	var reqs [2][256]int
+	var score [2][256]int64
+	for num, pair := range p.pairOf {
+		for side, b := range [2]byte{byte(pair >> 8), byte(pair)} {
+			reqs[side][b] += int(p.pairReqs[num])
+			score[side][b] += p.pairSum[num]
+		}
+	}
+	top := func(side int) []AirtimeAsker {
+		out := make([]AirtimeAsker, 0, 16)
+		for b := 0; b < 256; b++ {
+			if reqs[side][b] > 0 {
+				out = append(out, AirtimeAsker{Prefix: hexPrefixByte(byte(b)), Requests: reqs[side][b], Score: score[side][b]})
+			}
+		}
+		sort.Slice(out, func(i, j int) bool {
+			a, c := out[i], out[j]
+			if a.Score != c.Score {
+				return a.Score > c.Score
+			}
+			if a.Requests != c.Requests {
+				return a.Requests > c.Requests
+			}
+			return a.Prefix < c.Prefix
+		})
+		return out[:min(len(out), airtimeAskersMax)]
+	}
+	return top(0), top(1)
+}
+
+// hexPrefixByte is a byte as two lower-case hex digits.
+func hexPrefixByte(b byte) string {
+	const digits = "0123456789abcdef"
+	return string([]byte{digits[b>>4], digits[b&15]})
+}
+
 // dayList is the days that hold packets, oldest first, at most the newest
 // airtimeGroupsMaxDays; left is how many older ones are left out. A day is
-// partial when the span [start, end) does not cover all of it.
-func (p *airtimeGroupsPass) dayList(start, end time.Time) (out []AirtimeGroupDay, left int) {
+// partial when the span [start, end) does not cover all of it; apart[idx]
+// and ahead[idx] mark the days apart and those of them ahead of the clock.
+func (p *airtimeGroupsPass) dayList(start, end time.Time, apart, ahead []bool) (out []AirtimeGroupDay, left int) {
 	dates := append([]string(nil), p.dates...)
 	sort.Strings(dates)
 	if n := len(dates) - airtimeGroupsMaxDays; n > 0 {
@@ -912,7 +1160,7 @@ func (p *airtimeGroupsPass) dayList(start, end time.Time) (out []AirtimeGroupDay
 	out = make([]AirtimeGroupDay, 0, len(dates))
 	for _, date := range dates {
 		idx := p.dateIdx[date]
-		day := AirtimeGroupDay{Date: date, Scores: append([]int64(nil), p.days[idx][:]...)}
+		day := AirtimeGroupDay{Date: date, Scores: append([]int64(nil), p.days[idx][:]...), Apart: apart[idx], Ahead: ahead[idx]}
 		if d, err := time.Parse("2006-01-02", date); err == nil {
 			day.Partial = d.Before(start) || d.Add(24*time.Hour).After(end)
 		}
@@ -922,4 +1170,91 @@ func (p *airtimeGroupsPass) dayList(start, end time.Time) (out []AirtimeGroupDay
 		out = append(out, day)
 	}
 	return out, left
+}
+
+// hoursResult is the hours field: the sums, and the days per hour from the
+// days' hour bits, over the days not apart and the hours wholly inside the
+// span [start, end) when it is known (spanOK). An edge hour the span covers
+// only in part (the hour that holds now, the window's first hour) is in
+// neither the sums nor the days: counted as a day, it would read too low
+// (#1992 review F7). O(days x 24).
+func (p *airtimeGroupsPass) hoursResult(apart []bool, start, end time.Time, spanOK bool) *AirtimeHours {
+	var sums [24][5]int64
+	out := &AirtimeHours{Keys: agHourKeys, Scores: make([][]int64, 24), Days: make([]int, 24)}
+	for day, bits := range p.dayHours {
+		if apart[day] {
+			continue
+		}
+		d0, err := time.Parse("2006-01-02", p.dates[day])
+		edges := spanOK && err == nil
+		for h := 0; h < 24; h++ {
+			if edges {
+				if hs := d0.Add(time.Duration(h) * time.Hour); hs.Before(start) || hs.Add(time.Hour).After(end) {
+					continue
+				}
+			}
+			if bits&(1<<h) != 0 {
+				out.Days[h]++
+			}
+			for k, v := range p.dayHourSums[day][h] {
+				sums[h][k] += v
+			}
+		}
+	}
+	for h := range sums {
+		out.Scores[h] = append([]int64(nil), sums[h][:]...)
+	}
+	return out
+}
+
+// agApartDays is the one rule for stray days (#1977), for the days chart,
+// the period of What does a message cost? and the hours of the day. dates
+// (YYYY-MM-DD, any order) and totals (their airtime: every scored packet
+// of the day, #1992 review F5) run in parallel. A day that starts after
+// latest (now plus airtimeGroupsAheadGrace) is ahead of the server's
+// clock, and apart (#1992 review F4); the rest fall into stretches of
+// consecutive UTC days. A stretch apart from the newest one (a day without
+// packets between them) is apart when its days together hold under pct %
+// of the busiest day's airtime: a few packets with old times make such
+// days. The newest stretch always stays; with no airtime at all only days
+// ahead are apart. ahead marks the days apart for being ahead.
+// O(days log days).
+func agApartDays(dates []string, totals []int64, pct int64, latest time.Time) (apart, ahead []bool) {
+	apart = make([]bool, len(dates))
+	ahead = make([]bool, len(dates))
+	order := make([]int, 0, len(dates))
+	var top int64
+	for i, d := range dates {
+		if t, err := time.Parse("2006-01-02", d); err == nil && t.After(latest) {
+			apart[i], ahead[i] = true, true
+			continue
+		}
+		order = append(order, i)
+		top = max(top, totals[i])
+	}
+	if top <= 0 {
+		return apart, ahead
+	}
+	sort.Slice(order, func(a, b int) bool { return dates[order[a]] < dates[order[b]] })
+	var stretch []int
+	var sum int64
+	var prev time.Time
+	flush := func() {
+		if sum*100 < top*pct {
+			for _, i := range stretch {
+				apart[i] = true
+			}
+		}
+		stretch, sum = stretch[:0], 0
+	}
+	for _, i := range order {
+		t, err := time.Parse("2006-01-02", dates[i])
+		if len(stretch) > 0 && (err != nil || t.Sub(prev) != 24*time.Hour) {
+			flush()
+		}
+		stretch = append(stretch, i)
+		sum += totals[i]
+		prev = t
+	}
+	return apart, ahead // the newest stretch stays: never flushed
 }

@@ -26,6 +26,7 @@ var serverKeys = []string{
 	"branding",
 	"cacheInvalidateMs",
 	"cacheTTL",
+	"channelPictures",
 	"channelProposals",
 	"clientRegions",
 	"clientRxCoverage",

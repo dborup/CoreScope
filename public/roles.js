@@ -1082,6 +1082,14 @@
     // #1326 M4 — whether /api/known-channels has meshguide suggestions; absent
     // unless meshguideChatsPath is set, and Channels then stays as before.
     window.MC_CHANNEL_SUGGESTIONS = cfg.channelSuggestions === true;
+    // #1986 — Channels pictures (channelPictures.enabled, on by default);
+    // false or an older server: picture texts stay plain text and the
+    // decoder (public/channel-picture.js) is never loaded.
+    window.MC_CHANNEL_PICTURES = cfg.channelPictures === true;
+    // #2057 — the time on air of one transmission of an n-byte frame, in ms
+    // (lora.TimeOnAir under analytics.loraPreset); absent while pictures are
+    // off. A picture's "On the air" line reads its airtime from it.
+    window.MC_FRAME_AIRTIME_MS = Array.isArray(cfg.frameAirtimeMs) ? cfg.frameAirtimeMs : null;
     // #1034 M3 — dagi.gapLinks for the Home recruiting card; absent unless
     // DAGI is on and a link is set (checked again by the card).
     window.MC_DAGI_GAP_LINKS = cfg.dagiGapLinks || null;

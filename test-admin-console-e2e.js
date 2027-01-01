@@ -58,6 +58,10 @@
  *      key screen's command turns to 0, nothing on air); locking the keys
  *      clears the box and keeps the request. The keys come from an admin
  *      passkey made and unlocked by taps, in a virtual authenticator.
+ *  11. a passkey store with no PRF result (a virtual authenticator without
+ *      PRF, as Bitwarden's passkeys): the line above "Make an admin passkey"
+ *      on screen with the button, and the refusal of make and of unlock
+ *      wholly on screen after the tap, at 375x560, 360x640 and 1280x800.
  *
  * The ingestor runs first, on a fake broker, because it migrates the fixture's
  * schema; the server then only reads. The test companion's account is seeded
@@ -131,17 +135,24 @@ function pageApi(page) {
 }
 
 // A virtual authenticator for one tab (CDP WebAuthn): a platform one with
-// user verification, resident keys and PRF, answering at once.
-async function addAuthenticator(page) {
+// user verification, resident keys and PRF, answering at once. { prf:
+// false } plays a store that gives no PRF result, as Bitwarden's passkeys.
+async function addAuthenticator(page, o) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('WebAuthn.enable');
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
     protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
-    isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+    isUserVerified: true, automaticPresenceSimulation: true, hasPrf: !(o && o.prf === false) } });
   return {
     credentials: async () => (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials,
     // A passkey the owner lost: gone from the authenticator.
     remove: (credentialId) => cdp.send('WebAuthn.removeCredential', { authenticatorId, credentialId }),
+    // A passkey already kept in this store for the site (rpId).
+    add: (rpId) => cdp.send('WebAuthn.addCredential', { authenticatorId, credential: {
+      credentialId: crypto.randomBytes(16).toString('base64'), isResidentCredential: true, rpId,
+      privateKey: crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey
+        .export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+      userHandle: Buffer.from('e2e-no-prf').toString('base64'), signCount: 0 } }),
   };
 }
 
@@ -2342,6 +2353,71 @@ async function main() {
       await ctx.close();
     });
 
+    await step('a passkey store with no PRF result (as Bitwarden today): the line above the button, and the refusal of make and of unlock in view, at 375x560, 360x640 and 1280x800', async () => {
+      const noPrf = require('./admin-console/enrol.js').errorText({ code: 'no_prf' });
+      for (const v of [{ w: 375, h: 560 }, { w: 360, h: 640 }, { w: 1280, h: 800 }]) {
+        const phone = v.w < 500;
+        const c = await browser.newContext({ viewport: { width: v.w, height: v.h }, hasTouch: phone, isMobile: phone });
+        const main = await c.newPage();
+        watch(main);
+        await main.goto(base + '/api/account/config');
+        await signInSigned(pageApi(main), owner);
+        const con = await c.newPage();
+        watch(con);
+        const auth = await addAuthenticator(con, { prf: false });
+        await submitHandover(con, valley);
+        assert.strictEqual(await ready(con), 'ready');
+        const T = (id) => con.locator('[data-testid="' + id + '"]');
+        const press = (l) => (phone ? l.tap() : l.click());
+        await T('console-setup-more').waitFor({ state: 'visible' });
+        if (!(await T('console-setup-more').evaluate((d) => d.open))) await press(T('console-setup-more').locator('summary'));
+        await T('console-setup-store').waitFor({ state: 'visible' });
+        assert.match(await T('console-setup-store').textContent(), /^Bitwarden does not support the admin passkey yet\.$/);
+        // Wholly on screen: across and down, as the page stands (the test
+        // scrolls nothing before it looks). Layout is in fractions of a
+        // pixel: a box scrolled to the bottom edge can end 0.4 px past it.
+        const inView = (id) => con.evaluate((i) => {
+          const r = document.getElementById(i).getBoundingClientRect();
+          return r.width > 0 && r.left >= 0 && r.right <= document.documentElement.clientWidth &&
+            r.top >= -1 && r.bottom <= window.innerHeight + 1;
+        }, id);
+        await T('console-setup-go').scrollIntoViewIfNeeded();
+        assert.strictEqual(await inView('console-setup-store'), true, 'the line is on screen with the button at ' + v.w + 'x' + v.h);
+        if (SHOTS_DIR) await con.screenshot({ path: path.join(SHOTS_DIR, `console-${v.w}x${v.h}-setup-store.png`) });
+        await press(T('console-setup-go'));
+        await con.waitForFunction(() => !document.getElementById('console-key-error').hidden, null, { timeout: 30000 });
+        assert.strictEqual(await T('console-key-error').textContent(), noPrf);
+        await con.waitForFunction(() => {
+          const r = document.getElementById('console-key-error').getBoundingClientRect();
+          return r.top >= -1 && r.bottom <= window.innerHeight + 1;
+        }, null, { timeout: 5000 }).catch(() => {});
+        assert.strictEqual(await inView('console-key-error'), true, 'the refusal of make is on screen at ' + v.w + 'x' + v.h);
+        assert.strictEqual(await con.getAttribute('#console-admin', 'data-keys'), 'locked', 'nothing unlocked');
+        assert.strictEqual(await T('console-setup-go').isDisabled(), false, 'the button works again, to try another store');
+        const sideways = await con.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+        assert.strictEqual(sideways, false, 'sideways scroll at ' + v.w);
+        if (SHOTS_DIR) await con.screenshot({ path: path.join(SHOTS_DIR, `console-${v.w}x${v.h}-no-prf.png`) });
+        // Unlock with a passkey this store keeps: the same refusal, under
+        // both cards. The console asked the store to forget the refused one
+        // (Chrome's does); one it keeps anyway, as Bitwarden may, is put
+        // straight into the store.
+        await auth.add(await con.evaluate(() => location.hostname));
+        await con.evaluate(() => window.scrollTo(0, 0));
+        await press(T('console-unlock-go'));
+        await con.waitForFunction((t) => {
+          const e = document.getElementById('console-key-error');
+          return !e.hidden && e.textContent === t;
+        }, noPrf, { timeout: 30000 });
+        await con.waitForFunction(() => {
+          const r = document.getElementById('console-key-error').getBoundingClientRect();
+          return r.top >= -1 && r.bottom <= window.innerHeight + 1;
+        }, null, { timeout: 5000 }).catch(() => {});
+        assert.strictEqual(await inView('console-key-error'), true, 'the refusal of unlock is on screen at ' + v.w + 'x' + v.h);
+        assert.strictEqual(await con.getAttribute('#console-admin', 'data-keys'), 'locked', 'nothing unlocked');
+        if (SHOTS_DIR) await con.screenshot({ path: path.join(SHOTS_DIR, `console-${v.w}x${v.h}-no-prf-unlock.png`) });
+        await c.close();
+      }
+    });
     await step('375x560 light and dark, and 1280x800: the mark is visible and nothing scrolls sideways', async () => {
       for (const v of [{ w: 375, h: 560, scheme: 'light' }, { w: 375, h: 560, scheme: 'dark' }, { w: 1280, h: 800, scheme: 'light' }]) {
         const c = await browser.newContext({ viewport: { width: v.w, height: v.h }, colorScheme: v.scheme, hasTouch: v.w < 500, isMobile: v.w < 500 });

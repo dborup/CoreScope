@@ -210,6 +210,16 @@ An administrator can also revoke a previously approved channel (see [Channels](c
 
 Leave it empty and nothing is read and nothing runs. Restart the server after changing it.
 
+### Channel pictures
+
+`channelPictures` shows small pictures in Channels: the im3 and im4 formats (MCOimg) that MeshCore Open sends.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `true` | Lists pictures sent as channel data (GRP_DATA, data type 0x0120) as messages of their channel, with their sender and time, older pictures in the database included, and shows a picture sent as channel text (`im3:` / `im4:`) the same way. |
+
+Only channels the server can read are listed. Nothing is drawn until a reader presses **Show picture**; the decoder loads on that first press, from this server, and makes no request anywhere. An older picture format (`im:`) or a newer revision shows **Unsupported picture format**, with the original text one press away. Hidden and blacklisted senders follow the rules for text messages. With `enabled` false, Channels behaves as before: no channel-data picture is listed, a picture text is plain text and the decoder is never loaded. Packets and Live still name the packet **Picture**. Restart the server after changing it.
+
 ## Owner antenna heights
 
 `antennaClaims` lets a node's owner set its antenna height for path profiles. The owner gets a 6-character code on the node page, puts it into the node's advert name and sends an advert; the advert's signature proves control of the node. Owners follow [Setting your node's antenna height](antenna-height-claims.md). The server and the ingestor read the same block; changing it requires a restart of both.
@@ -299,6 +309,7 @@ A value outside its range falls back to its default.
 | `loginCodeMinutes` | `15` | A sign-in code's lifetime. At most 60. |
 | `maxMyNodes` | `200` | Nodes on one account's list. At most 1000. |
 | `maxFavorites` | `200` | Favorites one account can keep (#342), counted only for an account that turned on **Keep my favorites on my account**. At most 1000. |
+| `maxSuccessions` | `50` | Records "this new node replaces my old one" one account can keep (#1340). Only the account sees them. At most 200. |
 | `loginsPerHour` | `120` | Global sliding window on new sign-ins. This is the limit that holds in the shipped Docker setup, where per-client limits cannot tell clients apart. |
 | `loginsPerMinutePerIP` | `2` | Per-client limit on new sign-ins. Only enforced when `webSocket.trustedProxies` names your reverse proxy. |
 | `writesPerHour` | `600` | Global sliding window on account changes (the list and the display name). Sign out everywhere and delete account are never counted, so an owner can always end a stolen session. |
@@ -729,11 +740,11 @@ Server settings for the **Exit node** label on observers; the values shown are t
 
 ## Repeater request statistics
 
-`repeaterRequestStats` feeds **Requests from the mesh** on the node page of a repeater, room server or sensor, and the **Requests** tab of Analytics. It counts the requests nodes send each other over the mesh. A request carries only the first byte of the sender's and the receiver's key, so each row is a prefix, not a proven node.
+`repeaterRequestStats` feeds the **Requests** tab of Analytics, and turns **Requests from the mesh** on the node page of a repeater, room server or sensor on or off. It counts the requests nodes send each other over the mesh. A request carries only the first byte of the sender's and the receiver's key, so each row is a prefix, not a proven node. For that reason the node page shows no counts: it says how many known nodes share the node's prefix and links to the tab.
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `enabled` | `true` | Counts requests and serves them. With `false` the two lists are not served. |
+| `enabled` | `true` | Counts requests and serves them. With `false` the Requests tab and the node page section are not shown. |
 | `windowDays` | `7` | Days counted, 1 to 14. |
 | `listRequestersFromPerDay` | `100` | A sender prefix shows a node name only when it sends at least this many requests a day and has logged in to the receiver; otherwise only the prefix and count show. `0` or more. |
 | `nameMinSharePercent` | `50` | Analytics › Requests puts a name on a sender row only when the receivers that give it account for at least this share, even if every request without a retained pair at a receiver that heard the sender prefix came from that prefix. Exactly at the limit is included. A whole number from 0 to 100; `0` drops this condition. Below the limit each of the five receivers in **Asks most** shows its own name. Node pages are not affected. |
@@ -807,6 +818,41 @@ meshguide has two concepts, and a new area gets both. A `regions.json` polygon i
 Areas in `KNOWN_GAPS` (`DK_VJ`, `DK_SJ`, `CPH`, `SE_SKA`) are left alone and reported each run. Their meshguide counterpart (`dk-sdk`, `dk-kbh`, `se12`) is still added as its own new area, since it is a real meshguide region that is just not confirmed to be the same place; the two may overlap on the map. A new area whose key (the upper-cased scope, e.g. `DK_VJ` for `dk-vj`) is already taken is skipped with a warning, never merged. meshguide polygons with fewer than 3 distinct points or lat/lon out of range are rejected with a warning; an existing area then keeps its own geometry.
 
 Each write run locks `config.json` (a second, overlapping run exits non-zero), writes a `.bak-<UTC timestamp with microseconds>` backup with the config's own permissions (a 0600 config gives a 0600 backup), and rewrites the config in place (same inode, so a bind-mounted file keeps working) from a fully serialised copy, putting the original back if the write fails. A failed fetch or wrong-shaped JSON exits non-zero without touching the config. Backups are not pruned. The server must be restarted afterwards. `--self-test` runs built-in checks without network.
+
+## Repeater badges
+
+`nodeBadges` shows the repeater badges: **Links**, **Main hub**, **Key relay**, **Depend on it** and **Firewall**. It also shows the [Tools › Badges](nodes.md#all-badges-tools--badges) page. The badges are on by default. They need `dagi.enabled`. `"nodeBadges": { "enabled": false }` turns them all off. Restart the server after a change.
+
+`nodeBadges.firewall` is the **Firewall** badge. It is on by default. It is counted once an hour over the last `days` days. A value that is missing or out of range keeps its default.
+
+| Field | Default | Range | Description |
+|-------|---------|-------|-------------|
+| `enabled` | `true` | | `false` turns the count and this badge off. |
+| `days` | `7` | 1 to 30 | Days counted. |
+| `maxHop` | `4` | 1 to 63 | The badge says "Only up to hop N" for an N of at most this. |
+| `minOffered` | `10` | at least 1 | Unscoped floods that its neighbours passed on from hop N on. |
+| `minExpect` | `10` | at least 1 | How many of those it should have passed on, to get the badge. |
+| `minExpectKeep` | `8` | at least 1, at most `minExpect` | A repeater that has the badge keeps it down to this. |
+| `minNear` | `30` | at least 1 | Unscoped floods it passed on from nearby. |
+| `minScopedFar` | `5` | at least 1 | Scoped floods from hop N on, needed to count a neighbour. |
+| `minScoped` | `30` | at least 1 | Scoped floods it passed on, for the text "No unscoped flood seen". |
+| `minEdge` | `3` | at least 1 | Packets in which a repeater was heard right before it, to count as its neighbour. |
+
+The count needs 23 whole hours of packets in the server's memory. A new database gets no badge for about a day. With `packetStore.retentionHours` under 23, nobody gets it.
+
+## Share previews
+
+`share.digest.enabled` is `false` by default. Turn it on to share a Network Digest as a link with a preview card (`/p?digest=…`). Set `branding.publicBaseUrl` as well, so that the card carries the site's address. A link for an area needs `dagi.enabled`. Restart the server after a change. See [Share previews](../share-previews.md#network-digest-links).
+
+## Airtime groups
+
+`analytics.airtimeGroups` sets the groups on [Analytics › Airtime](analytics.md#airtime), under **Where the airtime goes**.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `true` | `false` turns the groups off. |
+| `askOftenPerDay` | `48` | A pair of nodes that asks at least this many times a day asks often. 1 to 1440. |
+| `advertsPerDay` | `2` | Adverts beyond this many a day count as adverts that spread. 1 to 1440. |
 
 ## Home page
 

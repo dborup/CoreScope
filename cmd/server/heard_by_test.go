@@ -294,7 +294,7 @@ func TestHeardBy_RelayObserversFromAllObservations_76(t *testing.T) {
 	}
 	bulk := s.GetBulkHealth(10, "", "")
 	for _, row := range bulk {
-		if row["public_key"] == hbNode {
+		if row.PublicKey == hbNode {
 			if b := hbDecode(t, row); !reflect.DeepEqual(hbIDs(b.Relay), hbIDs(h.Relay)) {
 				t.Fatalf("bulk relay %v != node relay %v", hbIDs(b.Relay), hbIDs(h.Relay))
 			}
@@ -348,7 +348,7 @@ func TestHeardBy_SignalOnlyFromDirectReceptions_76(t *testing.T) {
 		t.Fatalf("stats.avgSnr = %v without a direct reception", *h2.Stats.AvgSnr)
 	}
 	for _, row := range s2.GetBulkHealth(10, "", "") {
-		if row["public_key"] == hbNode && hbDecode(t, row).Stats.AvgSnr != nil {
+		if row.PublicKey == hbNode && hbDecode(t, row).Stats.AvgSnr != nil {
 			t.Fatal("bulk stats.avgSnr set without a direct reception")
 		}
 	}
@@ -364,7 +364,7 @@ func TestHeardBy_BulkMatchesNodeHealth_76(t *testing.T) {
 	h := hbDecode(t, health)
 	found := false
 	for _, row := range s.GetBulkHealth(10, "", "") {
-		if row["public_key"] != hbNode {
+		if row.PublicKey != hbNode {
 			continue
 		}
 		found = true

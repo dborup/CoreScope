@@ -32,6 +32,7 @@ var newSettings1738 = []string{
 	"automaticSenders",
 	"packetsSqlFallback",
 	"meshguideChatsPath",
+	"channelPictures", // #1986
 }
 
 func loadExampleConfig1738(t *testing.T) map[string]interface{} {

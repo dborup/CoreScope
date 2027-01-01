@@ -190,7 +190,10 @@ func TestBulkHealthObserverRowsTieOrder_321(t *testing.T) {
 			if len(rows) != 1 {
 				t.Fatalf("expected 1 bulk-health row, got %d", len(rows))
 			}
-			return heardByOrder(t, rows[0][field])
+			if field == "directObservers" {
+				return heardByOrder(t, rows[0].DirectObservers)
+			}
+			return heardByOrder(t, rows[0].RelayObservers)
 		})
 	}
 }

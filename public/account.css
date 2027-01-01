@@ -205,6 +205,31 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 .acct-adminkeys-rows li[data-flag="yes"] { color: var(--status-amber-text); font-weight: 600; }
 .acct-adminkeys-sum { font-size: 13px; margin: 4px 0; }
 .acct-adminkeys-error { color: var(--danger); }
+/* #1340 — "my new node replaces my old one" in the owner row
+ * (account-successions.js): a line, a 44 px button, and a short picker. */
+.acct-succession { margin: 8px 0; font-size: 14px; }
+.acct-succession-line { margin: 4px 0; overflow-wrap: anywhere; }
+.acct-succession-btn { min-height: 44px; }
+.acct-succession-sheet { margin: 8px 0; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-1); }
+.acct-succession-option { align-items: flex-start; padding: 6px 0; }
+.acct-succession-option input { margin-top: 2px; }
+.acct-succession-option-text { display: flex; flex-direction: column; min-width: 0; }
+.acct-succession-option-name { font-weight: 600; overflow-wrap: anywhere; }
+.acct-succession-option-detail { font-size: 13px; overflow-wrap: anywhere; }
+.acct-succession-confirm { font-weight: 600; margin: 0 0 4px; overflow-wrap: anywhere; }
+.acct-succession-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.acct-succession-actions .btn { min-height: 44px; }
+/* Review F1 (PR#2008): the outcome of Confirm, under it, scrolled into view
+ * clear of the fixed bars. */
+.acct-succession-outcome {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 64px;
+  scroll-margin-bottom: calc(12px + var(--bottom-nav-reserve, 0px));
+}
+.acct-succession-list { list-style: none; margin: 4px 0; padding: 0; }
+.acct-succession-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.acct-succession-item .acct-succession-line { flex: 1 1 200px; }
 .acct-coowner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; padding: 4px 0; }
 .acct-coowner-label { font-weight: 600; }
 .acct-check, .acct-radio { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; }
