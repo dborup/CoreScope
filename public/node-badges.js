@@ -333,7 +333,8 @@
 
   /** #2082: the badge's first sentence as a tip that follows its pill and
    *  shows on a computer when the pointer rests on the pill or the
-   *  keyboard focus is on it (style.css, hover + fine pointer only; never
+   *  keyboard focus is on it, where the sentence is not in view (not in
+   *  the wide node page's list, which shows it under each badge) (style.css, hover + fine pointer only; never
    *  on touch). Text only (textContent); hidden from a screen reader,
    *  which reads the whole sentence behind the tap or in the list. */
   function tipEl(doc, b) {
@@ -352,7 +353,6 @@
     badges.forEach(function (b) {
       var li = el(doc, 'li', 'node-badges-item');
       li.appendChild(pill(doc, b, true));
-      li.appendChild(tipEl(doc, b));
       li.appendChild(el(doc, 'div', 'node-badge-why', sentence(b)));
       ul.appendChild(li);
     });

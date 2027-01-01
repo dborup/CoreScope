@@ -186,13 +186,15 @@ t('the user guide names the badge, its two texts and its filter', () => {
   assert.doesNotMatch(fs.readFileSync(path.join(__dirname, 'public/app.js'), 'utf8'), /far floods/i);
 });
 
-t('a tip beside every pill says the first sentence, as text (#2082)', () => {
+t('a tip beside each pill of a fold or line says the first sentence, as text; none in the list (#2082)', () => {
   const doc = makeDoc();
   const hostile = Object.assign({}, up, { area: Object.assign({}, ODENSE, { name: '<img src=x onerror=alert(1)>' }) });
   const five = [{ kind: 'links', area: ODENSE, other: { name: 'X' }, share: 0.5, packets: 120, hours: 168 }, { kind: 'hub', area: hostile.area, score: 0.2 },
     { kind: 'busiest', area: ODENSE, passedOn: 70 }, { kind: 'depends', area: ODENSE, cutOff: 4 }, hostile];
-  // My Mesh's line draws two pills and "+N"; the others draw all five.
-  [[B.listEl(doc, five), 5], [B.foldEl(doc, five), 5], [B.lineEl(doc, five), 2]].forEach(([root, n]) => {
+  // The wide node page's list shows the sentence under each badge: no tip.
+  assert.strictEqual(B.listEl(doc, five).find('node-badge-tip').length, 0, 'no tip in the list');
+  // My Mesh's line draws two pills and "+N"; the fold draws all five.
+  [[B.foldEl(doc, five), 5], [B.lineEl(doc, five), 2]].forEach(([root, n]) => {
     const tips = root.find('node-badge-tip');
     assert.strictEqual(tips.length, n, 'a tip per drawn pill');
     tips.forEach((tip, i) => {

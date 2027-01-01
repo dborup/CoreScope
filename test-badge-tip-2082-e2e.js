@@ -6,12 +6,13 @@
  * (links, hub, busiest, depends, firewall), C holds Firewall "no
  * unscoped flood seen". Everything else is the real server.
  *
- *   1280x800 (mouse): on the node page and on Tools › Badges the tip shows
- *     when the pointer rests on a badge (all five kinds), it sits below the
- *     badge and never covers it, it says the first sentence as text, and it
- *     goes when the pointer leaves; the keyboard focus on a badge's link
- *     shows it too; on My Mesh the focus on the line shows the first
- *     badge's. The name is Firewall on all three pages.
+ *   1280x800 (mouse): the wide node page has no tip (its sentence stands
+ *     under each badge); on Tools › Badges the tip shows when the pointer
+ *     rests on a row (all five kinds) but not while Why? is open; on My Mesh
+ *     hover and the line's focus show it. 700x800 (mouse): the closed fold
+ *     shows it, an open one does not. The tip sits below the badge and
+ *     never covers it, says the first sentence as text, and goes with the
+ *     pointer. The name is Firewall on all three pages.
  *   375x560 (touch): the tip never shows (a tap opens the whole text: the
  *     fold's first sentence is the same one); no sideways scroll.
  *
@@ -111,32 +112,44 @@ async function step(name, fn) {
   const desk = { viewport: { width: 1280, height: 800 } };
   const phone = { viewport: { width: 375, height: 560 }, touch: true };
   for (const theme of ['light', 'dark']) {
-    await step('1280x800 ' + theme + ': node page: a tip on hover for all five badges, below the badge, as text; it goes with the pointer', async () => {
+    await step('1280x800 ' + theme + ': node page: the sentence stands under each badge, so there is no tip', async () => {
       const { ctx, page, errors } = await newCtx(Object.assign({ theme }, desk));
       const slot = '.node-full-card [data-node-badges]:not([hidden])';
       try {
         await page.goto(BASE + '/#/nodes/' + A, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector(slot + ' .node-badge[data-kind="firewall"]', { timeout: 15000 });
         assert.strictEqual(await page.$eval(slot + ' .node-badge[data-kind="firewall"] .node-badge-label', (l) => l.textContent), 'Firewall');
-        for (const kind of ['links', 'hub', 'busiest', 'depends', 'firewall']) {
-          const sel = slot + ' .node-badge[data-kind="' + kind + '"]';
-          assert.strictEqual((await tipState(page, sel)).shown, false, kind + ' hidden at rest');
-          await page.hover(sel);
-          const st = await tipState(page, sel);
-          assert.strictEqual(st.shown, true, kind + ' shown on hover');
-          assert.strictEqual(st.text, LEAD[kind]);
-          assert.ok(st.clear, kind + ' tip does not cover its badge');
-          if (kind === 'firewall') await shot(page, 'tip-node-page-' + theme + '-1280x800');
-        }
-        await page.mouse.move(5, 5);
-        assert.strictEqual((await tipState(page, slot + ' .node-badge[data-kind="firewall"]')).shown, false, 'gone with the pointer');
-        // Keyboard: a link's focus shows its tip.
+        assert.strictEqual(await page.$$eval('.node-badge-tip', (t) => t.length), 0, 'no tip element');
+        await page.hover(slot + ' .node-badge[data-kind="firewall"]');
         await page.keyboard.press('Shift');
         await page.focus(slot + ' a.node-badge[data-kind="firewall"]');
-        await page.keyboard.press('Shift');
-        assert.strictEqual((await tipState(page, slot + ' a.node-badge[data-kind="firewall"]')).shown, true, 'shown on keyboard focus');
-        assert.strictEqual(await page.$$eval('.node-badge-tip[role="tooltip"][aria-hidden="true"]', (t) => t.length), 5);
+        assert.strictEqual(await page.$$eval('.node-badge-tip', (t) => t.length), 0, 'no tip on hover or focus');
+        const why = await page.$$eval(slot + ' .node-badge-why', (w) => w.map((x) => x.textContent));
+        assert.ok(why[4].startsWith(LEAD.firewall + '.'), 'the sentence is in view');
+        assert.ok(await page.$eval(slot + ' .node-badge-why', (w) => w.getBoundingClientRect().height > 0));
+        await shot(page, 'tip-node-page-' + theme + '-1280x800');
         assert.ok(await noSideways(page));
+        assert.deepStrictEqual(errors, []);
+      } finally { await ctx.close(); }
+    });
+
+    await step('700x800 ' + theme + ' (mouse): the closed fold shows the tip on hover for the badge; an open fold does not', async () => {
+      const { ctx, page, errors } = await newCtx(Object.assign({ theme }, { viewport: { width: 700, height: 800 } }));
+      const slot = '.node-full-card [data-node-badges]:not([hidden])';
+      const fw = slot + ' .node-badges-fold > summary .node-badge[data-kind="firewall"]';
+      try {
+        await page.goto(BASE + '/#/nodes/' + A, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(fw, { timeout: 15000 });
+        await page.hover(fw);
+        const st = await tipState(page, fw);
+        assert.strictEqual(st.shown, true);
+        assert.strictEqual(st.text, LEAD.firewall);
+        assert.ok(st.clear);
+        await shot(page, 'tip-fold-' + theme + '-700x800');
+        await page.click(slot + ' .node-badges-fold > summary', { position: { x: 3, y: 3 } });
+        await page.waitForFunction(() => document.querySelector('.node-full-card [data-node-badges] .node-badges-fold').open, null, { timeout: 5000 });
+        await page.hover(fw);
+        assert.strictEqual((await tipState(page, fw)).shown, false, 'not while the sentences are open');
         assert.deepStrictEqual(errors, []);
       } finally { await ctx.close(); }
     });
@@ -166,18 +179,28 @@ async function step(name, fn) {
       } finally { await ctx.close(); }
     });
 
-    await step('1280x800 ' + theme + ': Tools › Badges ?kind=firewall: the name, and the tip on a row\'s hover', async () => {
+    await step('1280x800 ' + theme + ': Tools › Badges: the name, the tip on a row\'s hover for all five kinds, none while Why? is open', async () => {
       const { ctx, page, errors } = await newCtx(Object.assign({ theme }, desk));
       try {
         await page.goto(BASE + '/#/tools/badges?kind=firewall', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('.badges-card', { timeout: 20000 });
         assert.strictEqual(await page.$eval('.badges-filter[data-kind="firewall"] .badges-filter-name', (n) => n.textContent), 'Firewall');
-        const row = '.badges-card[data-pubkey="' + C + '"] .badges-row[data-kind="firewall"]';
-        assert.strictEqual(await page.$eval(row + ' .badges-row-label', (l) => l.textContent), 'Firewall');
-        await page.hover(row);
-        const tip = await page.$eval(row + ' .node-badge-tip', (t) => ({ shown: getComputedStyle(t).display !== 'none', text: t.textContent }));
-        assert.deepStrictEqual(tip, { shown: true, text: LEAD.firewallNone });
-        await shot(page, 'tip-badges-page-' + theme + '-1280x800');
+        await page.goto(BASE + '/#/tools/badges', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('.badges-card[data-pubkey="' + A + '"]', { timeout: 20000 });
+        const card = '.badges-card[data-pubkey="' + A + '"]';
+        assert.strictEqual(await page.$eval(card + ' .badges-row[data-kind="firewall"] .badges-row-label', (l) => l.textContent), 'Firewall');
+        for (const kind of ['links', 'hub', 'busiest', 'depends', 'firewall']) {
+          const row = card + ' .badges-row[data-kind="' + kind + '"]';
+          assert.strictEqual(await page.$eval(row + ' .node-badge-tip', (t) => getComputedStyle(t).display), 'none', kind + ' hidden at rest');
+          await page.hover(row);
+          const tip = await page.$eval(row + ' .node-badge-tip', (t) => ({ shown: getComputedStyle(t).display !== 'none', text: t.textContent }));
+          assert.deepStrictEqual(tip, { shown: true, text: LEAD[kind] }, kind);
+          if (kind === 'firewall') await shot(page, 'tip-badges-page-' + theme + '-1280x800');
+        }
+        await page.click(card + ' .badges-why > summary');
+        await page.waitForFunction((c) => document.querySelector(c + ' .badges-why').open, card, { timeout: 3000 });
+        await page.hover(card + ' .badges-row[data-kind="firewall"]');
+        assert.strictEqual(await page.$eval(card + ' .badges-row[data-kind="firewall"] .node-badge-tip', (t) => getComputedStyle(t).display), 'none', 'not while Why? is open');
         assert.deepStrictEqual(errors, []);
       } finally { await ctx.close(); }
     });

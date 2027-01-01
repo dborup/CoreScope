@@ -10640,7 +10640,8 @@ a.node-badge { min-height: 24px; }
 .node-badge-why { font-size: 12px; color: var(--text-muted); margin: 2px 0 0 2px; overflow-wrap: anywhere; }
 /* #2082: the first sentence as a tip on hover and keyboard focus, on a
    computer only (a tap opens the whole text). It sits below its pill, never
-   over it. The list's li, and the summary of a fold or line, hold it. */
+   over it. It is not in the wide node page's list, where the sentence
+   stands under each badge. */
 .node-badge-tip { display: none; }
 @media (hover: hover) and (pointer: fine) {
   .node-badges-item, .node-badges-fold > summary, .node-badges-line > summary, .badges-row:hover { position: relative; }
@@ -10655,6 +10656,9 @@ a.node-badge { min-height: 24px; }
   a.node-badge:focus-visible + .node-badge-tip,
   .badges-row:hover > .node-badge-tip,
   summary:focus-visible > .node-badge:first-child + .node-badge-tip { display: block; }
+  /* Not while the sentences are open (an opened fold or line, a card's Why?). */
+  details[open] > summary .node-badge-tip,
+  .badges-card:has(.badges-why[open]) .node-badge-tip { display: none !important; }
 }
 /* My Mesh: one line; the full list opens with a tap. When the second pill
    would be cut, one whole pill and "+N" (node-badges.js fitLine sets
