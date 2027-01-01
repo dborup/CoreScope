@@ -626,12 +626,12 @@ type PacketStore struct {
 	lruMu                         sync.RWMutex                 // guards apiResolvedPathLRU + lruOrder
 	lruClock                      func() time.Time             // test hook standing in for time.Now in lruNow; nil = time.Since(lruEpoch), monotonic
 
-	// nonFloodRelays holds, per transmission, the hashes in
-	// resolvedPubkeyReverse that only a copy not received by flood named
-	// (#2106, relay_count_route.go). Only transmissions that had such a hash
-	// have an entry; eviction and the content-hash merge remove it with the
-	// reverse record.
-	nonFloodRelays map[int]nonFloodRelays
+	// nonFloodRelays holds, per transmission heard both by flood and by a
+	// non-flood route that named a repeater, the hashes in
+	// resolvedPubkeyReverse that only non-flood copies named (#2106,
+	// relay_count_route.go). Eviction and the content-hash merge remove an
+	// entry with the reverse record.
+	nonFloodRelays map[int][]uint64
 
 	// confirmResolvedPathQueries counts SQL round-trips made by
 	// confirmResolvedPathContains. Each one scans the tx's observation rows,
@@ -1603,6 +1603,9 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 	// NOT enter the resolved_path/path-hop indexes (see the per-row comment).
 	localByNodePKsByTx := make(map[int][]string)
 	localByNodeSeenByTx := make(map[int]map[string]bool)
+	// #2106: what each transmission's copies name, by route kind, for its
+	// relay record (the per-copy rule of noteRelayRoute, folded at merge).
+	localRelayRoutes := make(map[int]relayRouteTally)
 	var localTotalObs int
 	var localTrackedBytes int64
 	var localMaxTxID int
@@ -1724,10 +1727,11 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 			// transmissions silently miss byNode entries for every relay
 			// they were heard via — Load() does the equivalent inline.
 			rpStr := nullStrVal(resolvedPathStr)
+			var rpPKs []string
 			if rpStr != "" {
 				rp := unmarshalResolvedPath(rpStr)
-				pks := extractResolvedPubkeys(rp)
-				accumulateDedup(localResolvedPKsByTx, localResolvedSeenByTx, txID, pks)
+				rpPKs = extractResolvedPubkeys(rp)
+				accumulateDedup(localResolvedPKsByTx, localResolvedSeenByTx, txID, rpPKs)
 			} else if relayPM != nil && obsPJ != "" && obsPJ != "[]" {
 				// resolved_path not persisted — reconstruct relay hops from
 				// path_json so the older retention window keeps relay-node
@@ -1741,6 +1745,11 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				rp := resolvePathForObsColdLoad(obsPJ, obsIDStr, tx, relayPM, &coldLoadAmbiguousHopsSkipped)
 				pks := extractResolvedPubkeys(rp)
 				accumulateDedup(localByNodePKsByTx, localByNodeSeenByTx, txID, pks)
+			}
+			if s.useResolvedPathIndex { // #2106: a copy with no resolved path still shows its route
+				t := localRelayRoutes[txID]
+				t.add(isFloodObservation(obs, tx), rpPKs)
+				localRelayRoutes[txID] = t
 			}
 		}
 	}
@@ -1882,6 +1891,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 			if pks := localResolvedPKsByTx[tx.ID]; len(pks) > 0 {
 				s.indexResolvedPathHops(tx, pks, hopsSeen)
 			}
+			s.setRelayRecord(tx.ID, localRelayRoutes[tx.ID]) // #2106, as noteRelayRoute per copy
 			// path_json fallback (resolved_path NULL): byNode ONLY, so relay
 			// nodes keep their analytics history across a restart without
 			// polluting the resolved_path/path-hop indexes (#1352).
@@ -6498,11 +6508,11 @@ const (
 	// entry saves (TestResolvedRelayChargeTracksHeap_534 keeps it in line).
 	perResolvedRelayBytes  = 65  // byPathHop slot + pathHopResolved hash (both with append growth) + byNode slot, nodeTxIDs entry and resolved-pubkey index entry
 	perResolvedRecordBytes = 140 // pathHopResolved map entry: key, slice header, bucket share, first backing array
-	// nonFloodRelays (#2106): a map slot of an int key and a 32-byte value
-	// (slice header, bool) with the map's share of control bytes and empty
-	// slots, and the hash array; measured 79 B per record plus 8 B per hash
+	// nonFloodRelays (#2106): a map slot of an int key and a slice header
+	// with the map's share of control bytes and empty slots, and the hash
+	// array; measured 66 B per record plus 8 B per hash
 	// (TestRelayCount2106_ChargeTracksHeap).
-	perNonFloodRecordBytes = 80
+	perNonFloodRecordBytes = 66
 	perNonFloodRelayBytes  = 8
 
 	// path_json fallback relays (#202), charged per distinct relay a tx is

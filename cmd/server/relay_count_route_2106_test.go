@@ -97,14 +97,34 @@ func r2106InsertObs(t *testing.T, conn *sql.DB, id, txID int, c r2106Copy, at ti
 
 func r2106Open(t *testing.T, path string) *PacketStore {
 	t.Helper()
+	return r2106OpenWith(t, path, nil, (*PacketStore).Load)
+}
+
+// r2106OpenWith opens the database with cfg and loads it with load.
+func r2106OpenWith(t *testing.T, path string, cfg *PacketStoreConfig, load func(*PacketStore) error) *PacketStore {
+	t.Helper()
 	db, err := OpenDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.conn.Close() })
-	s := NewPacketStore(db, nil)
-	if err := s.Load(); err != nil {
+	s := NewPacketStore(db, cfg)
+	if err := load(s); err != nil {
 		t.Fatal(err)
+	}
+	return s
+}
+
+// r2106Background opens the database with a one-hour hot window, so Load
+// leaves a message two days old to the background fill loader.
+func r2106Background(t *testing.T, path string) *PacketStore {
+	t.Helper()
+	s := r2106OpenWith(t, path, &PacketStoreConfig{RetentionHours: 72, HotStartupHours: 1}, (*PacketStore).Load)
+	s.mu.RLock()
+	n := len(s.packets)
+	s.mu.RUnlock()
+	if n != 0 {
+		t.Fatalf("the hot load took %d transmissions, want 0", n)
 	}
 	return s
 }
@@ -114,7 +134,13 @@ func r2106Open(t *testing.T, path string) *PacketStore {
 //   - load: every row written, then Load (a restart);
 //   - poll: Load on an empty database, then one IngestNewFromDB with all copies;
 //   - live: Load on an empty database, the row with its first copy through
-//     IngestNewFromDB, each later copy through IngestNewObservations.
+//     IngestNewFromDB, each later copy through IngestNewObservations;
+//   - chunked: every row written, then LoadChunked (scanAndMergeChunk);
+//   - background: a message two days old, every row written, a one-hour hot
+//     Load, then the background fill loader (loadChunk, loadChunkWhere);
+//   - reheard: the same, loaded by the loader of re-heard transmissions;
+//   - background+live: the first copy through the background fill loader,
+//     each later copy through IngestNewObservations.
 func r2106Build(t *testing.T, how string, copies []r2106Copy) (*PacketStore, *StoreTx) {
 	return r2106BuildWith(t, how, copies, nil)
 }
@@ -125,8 +151,57 @@ func r2106BuildWith(t *testing.T, how string, copies []r2106Copy, prepare func(*
 	t.Helper()
 	path, conn := r2106DB(t)
 	at := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	if strings.HasPrefix(how, "background") || how == "reheard" {
+		at = time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	}
+	writeAll := func() {
+		r2106InsertTx(t, conn, 1, copies[0], at)
+		for i, c := range copies {
+			r2106InsertObs(t, conn, i+1, 1, c, at.Add(time.Duration(i)*time.Second))
+		}
+	}
+	fill := func(s *PacketStore) {
+		if err := s.loadChunk(time.Now().UTC().Add(-72*time.Hour), time.Now().UTC().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var s *PacketStore
 	switch how {
+	case "chunked":
+		writeAll()
+		s = r2106OpenWith(t, path, nil, func(s *PacketStore) error { return s.LoadChunked(1) })
+		if prepare != nil {
+			prepare(s)
+		}
+	case "background":
+		writeAll()
+		s = r2106Background(t, path)
+		fill(s)
+		if prepare != nil {
+			prepare(s)
+		}
+	case "reheard":
+		writeAll()
+		s = r2106Background(t, path)
+		s.mu.Lock()
+		s.maxTxID = 1 // as if a newer transmission had been loaded hot
+		s.mu.Unlock()
+		s.loadReheardTransmissions(0)
+		if prepare != nil {
+			prepare(s)
+		}
+	case "background+live":
+		r2106InsertTx(t, conn, 1, copies[0], at)
+		r2106InsertObs(t, conn, 1, 1, copies[0], at)
+		s = r2106Background(t, path)
+		fill(s)
+		if prepare != nil {
+			prepare(s)
+		}
+		for i, c := range copies[1:] {
+			r2106InsertObs(t, conn, i+2, 1, c, at.Add(time.Duration(i+1)*time.Second))
+			s.IngestNewObservations(i+1, 500)
+		}
 	case "load":
 		r2106InsertTx(t, conn, 1, copies[0], at)
 		for i, c := range copies {
@@ -197,13 +272,20 @@ func r2106Read(t *testing.T, s *PacketStore, tx *StoreTx) r2106Figures {
 		t.Fatal("AirtimeAndRelayCountForTransmission: not ok")
 	}
 	f.viewPth = relays
-	_, recent, hashes := s.copyAreaTrafficTxs(time.Now().Add(-time.Hour))
+	first, err := time.Parse(time.RFC3339, tx.FirstSeen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, recent, hashes := s.copyAreaTrafficTxs(first.Add(-time.Hour))
 	if recent != 0 || len(hashes) != 1 {
 		t.Fatalf("copyAreaTrafficTxs: recent %d, %d relay lists, want 0 and 1", recent, len(hashes))
 	}
 	f.traffic = len(hashes[0])
 	return f
 }
+
+// r2106Builds are every way a message reaches the store (r2106BuildWith).
+var r2106Builds = []string{"load", "poll", "live", "chunked", "background", "reheard", "background+live"}
 
 func r2106Reverse(c []r2106Copy) []r2106Copy {
 	out := make([]r2106Copy, len(c))
@@ -216,26 +298,32 @@ func r2106Reverse(c []r2106Copy) []r2106Copy {
 func TestRelayCount2106_RelaysOfFloodCopiesOnly(t *testing.T) {
 	flood := func(h ...string) r2106Copy { return r2106Copy{RouteFlood, h} }
 	direct := func(h ...string) r2106Copy { return r2106Copy{RouteDirect, h} }
+	// records is how many relay records the store holds afterwards: only a
+	// message with a flood copy and a non-flood copy that names a repeater
+	// holds one.
 	cases := []struct {
-		name         string
-		copies       []r2106Copy
-		want, member int
+		name                  string
+		copies                []r2106Copy
+		want, member, records int
 	}{
 		// The issue's example: flood through AA, direct with BB, CC to go.
-		{"mixed", []r2106Copy{flood(r2106AA), direct(r2106BB, r2106CC)}, 1, 3},
+		{"mixed", []r2106Copy{flood(r2106AA), direct(r2106BB, r2106CC)}, 1, 3, 1},
 		// A direct copy that names a flood repeater too adds only BB.
-		{"mixed overlap", []r2106Copy{flood(r2106AA), direct(r2106AA, r2106BB)}, 1, 2},
+		{"mixed overlap", []r2106Copy{flood(r2106AA), direct(r2106AA, r2106BB)}, 1, 2, 1},
 		// A zero-hop flood copy names no repeater; the direct hops still to go do not count.
-		{"zero-hop flood", []r2106Copy{flood(), direct(r2106BB, r2106CC)}, 0, 2},
+		{"zero-hop flood", []r2106Copy{flood(), direct(r2106BB, r2106CC)}, 0, 2, 1},
+		// A direct copy that names no repeater changes nothing.
+		{"direct names none", []r2106Copy{flood(r2106AA), direct()}, 1, 1, 0},
 		// Transport routes: TRANSPORT_FLOOD is flood, TRANSPORT_DIRECT is direct.
-		{"transport", []r2106Copy{{RouteTransportFlood, []string{r2106AA}}, {RouteTransportDirect, []string{r2106BB, r2106CC}}}, 1, 3},
+		{"transport", []r2106Copy{{RouteTransportFlood, []string{r2106AA}}, {RouteTransportDirect, []string{r2106BB, r2106CC}}}, 1, 3, 1},
 		// Two flood copies and a direct one: the flood copies' union.
-		{"two flood", []r2106Copy{flood(r2106AA), direct(r2106CC, r2106DD), flood(r2106AA, r2106BB)}, 2, 4},
-		// Without a flood copy the figure is today's: every named hop.
-		{"direct only", []r2106Copy{direct(r2106BB, r2106CC), direct(r2106BB, r2106DD)}, 3, 3},
-		{"flood only", []r2106Copy{flood(r2106AA), flood(r2106AA, r2106BB)}, 2, 2},
-		// Flood copies that later name every hop a direct copy named: all count.
-		{"flood covers direct", []r2106Copy{direct(r2106AA, r2106BB), flood(r2106AA), flood(r2106BB)}, 2, 2},
+		{"two flood", []r2106Copy{flood(r2106AA), direct(r2106CC, r2106DD), flood(r2106AA, r2106BB)}, 2, 4, 1},
+		// Without a flood copy the figure is today's: every named hop, and no record.
+		{"direct only", []r2106Copy{direct(r2106BB, r2106CC), direct(r2106BB, r2106DD)}, 3, 3, 0},
+		{"flood only", []r2106Copy{flood(r2106AA), flood(r2106AA, r2106BB)}, 2, 2, 0},
+		// Flood copies that later name every hop a direct copy named: all
+		// count. The record stays, empty (the bots worker relies on it).
+		{"flood covers direct", []r2106Copy{direct(r2106AA, r2106BB), flood(r2106AA), flood(r2106BB)}, 2, 2, 1},
 	}
 	for _, tc := range cases {
 		for _, order := range []string{"stored first", "reversed"} {
@@ -243,7 +331,7 @@ func TestRelayCount2106_RelaysOfFloodCopiesOnly(t *testing.T) {
 			if order == "reversed" {
 				copies = r2106Reverse(copies)
 			}
-			for _, how := range []string{"load", "poll", "live"} {
+			for _, how := range r2106Builds {
 				name := tc.name + "/" + order + "/" + how
 				t.Run(name, func(t *testing.T) {
 					s, tx := r2106Build(t, how, copies)
@@ -251,6 +339,12 @@ func TestRelayCount2106_RelaysOfFloodCopiesOnly(t *testing.T) {
 					want := r2106Figures{tc.want, tc.want, tc.want, tc.want, tc.member}
 					if got != want {
 						t.Errorf("figures %+v, want %+v", got, want)
+					}
+					s.mu.RLock()
+					records := len(s.nonFloodRelays)
+					s.mu.RUnlock()
+					if records != tc.records {
+						t.Errorf("%d relay records, want %d", records, tc.records)
 					}
 					acct113Check(t, s, name)
 				})
@@ -283,8 +377,9 @@ func TestRelayCount2106_EvictionLeavesNoRecord(t *testing.T) {
 	}
 }
 
-// Only transmissions with a repeater that a non-flood copy alone names hold
-// a record: a flood-only message adds none.
+// Only a message heard by flood and by a non-flood copy that names a
+// repeater holds a record: a flood-only message adds none (the matrix of
+// TestRelayCount2106_RelaysOfFloodCopiesOnly checks every case and build).
 func TestRelayCount2106_FloodOnlyHoldsNoRecord(t *testing.T) {
 	s, _ := r2106Build(t, "live", []r2106Copy{{RouteFlood, []string{r2106AA}}, {RouteFlood, []string{r2106AA, r2106BB}}})
 	s.mu.RLock()
@@ -301,13 +396,15 @@ func TestRelayCount2106_ChargeTracksHeap(t *testing.T) {
 	if os.Getenv("CORESCOPE_2106_CHARGE_CHILD") == "1" {
 		const n = 40000
 		direct := &StoreObs{wireRoute: RouteDirect + 1}
+		flood := &StoreObs{wireRoute: RouteFlood + 1}
 		pks := make([]string, 8)
 		for i := range pks {
 			pks[i] = acct113PK(i + 1)
 		}
 		txs := make([]*StoreTx, n) // outside the measurement
 		for i := range txs {
-			txs[i] = &StoreTx{ID: i + 1}
+			// Heard by flood first: only a message heard both ways holds a record.
+			txs[i] = &StoreTx{ID: i + 1, Observations: []*StoreObs{flood}}
 		}
 		run := func(perTx int) int64 {
 			s, h := heapOf(func() *PacketStore {
