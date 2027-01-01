@@ -227,6 +227,10 @@ async function run() {
   await page.setContent(html, { waitUntil: 'load' });
   if (page.evaluate) {
     await page.evaluate(() => document.fonts && document.fonts.ready ? document.fonts.ready : null);
+    // The gesture hint slides in (a transform animation): measured while it
+    // runs, its button read 47.9999 px (#2118 made that race show up).
+    await page.evaluate(() => Promise.all(document.getAnimations()
+      .filter((a) => a.effect && a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished)));
   }
 
   let failures = 0;
