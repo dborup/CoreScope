@@ -905,7 +905,9 @@ func (e routeError) response() openAPIResponse {
 func prefixAPISchemas() map[string]*openAPISchema {
 	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
 	num := func(desc string) *openAPISchema { return &openAPISchema{Type: "integer", Description: desc} }
-	km := func(desc string) *openAPISchema { return &openAPISchema{Type: "number", Nullable: true, Description: desc} }
+	km := func(desc string) *openAPISchema {
+		return &openAPISchema{Type: "number", Nullable: true, Description: desc}
+	}
 	flag := func(desc string) *openAPISchema { return &openAPISchema{Type: "boolean", Description: desc} }
 	list := func(ref, desc string) *openAPISchema {
 		return &openAPISchema{Type: "array", Description: desc, Items: openAPIRef(ref)}
