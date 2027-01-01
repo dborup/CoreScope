@@ -696,3 +696,45 @@ func TestPrefixOpenAPISchemasMatchStructs1808(t *testing.T) {
 		}
 	}
 }
+
+// near= measures from the picked repeater's position as the node list has
+// it, as the Prefix Tool does (analytics.js activePlace, Number(n.lat));
+// only the echoed place.lat/lon is rounded to 3 decimals (PR#2079 review
+// F1). The rounded point 55.676,12.568 lies ~45 m south-west of the node,
+// enough to move these two repeaters across a 10 km reach.
+func TestPrefixNearMeasuresFromRawPosition1808(t *testing.T) {
+	picked := key1808("C0", "1")
+	in := key1808("D1", "1")  // 9.958 km from the node, 10.002 km from the rounded point
+	out := key1808("E1", "1") // 10.002 km from the node, 9.958 km from the rounded point
+	rows := []row1808{
+		{pk: picked, name: "picked", role: "repeater", lat: 55.6764, lon: 12.5684, seen: time.Now()},
+		{pk: in, name: "north", role: "repeater", lat: 55.76595, lon: 12.5690, seen: time.Now()},
+		{pk: out, name: "south", role: "repeater", lat: 55.58645, lon: 12.5678, seen: time.Now()},
+	}
+	e := newEnv1808(t, nil, rows, nil)
+	var r PrefixCheckResponse
+	decodeStrict1808(t, e.get(t, "/api/prefix/check?prefix=D1&reach=10&near="+picked).Body.Bytes(), &r)
+	if *r.Place.Lat != 55.676 || *r.Place.Lon != 12.568 {
+		t.Fatalf("echoed place not rounded to 3 decimals: %v,%v", *r.Place.Lat, *r.Place.Lon)
+	}
+	if res := r.Results[0]; res.Status != "taken" || len(res.InReach) != 1 || res.InReach[0].PublicKey != in || *res.InReach[0].Km != 10.0 {
+		t.Fatalf("D1 at 9.958 km from the node, reach 10: %+v", res)
+	}
+	decodeStrict1808(t, e.get(t, "/api/prefix/check?prefix=E1&reach=10&near="+picked).Body.Bytes(), &r)
+	if res := r.Results[0]; res.Status != "free" || res.OutsideTotal != 1 || res.Outside[0].PublicKey != out {
+		t.Fatalf("E1 at 10.002 km from the node, reach 10: %+v", res)
+	}
+	if r.Counts != (PrefixCounts{InReach: 2, Outside: 1}) {
+		t.Fatalf("counts %+v", r.Counts)
+	}
+	// keep= follows the same rule: the colliding D1 is never kept, E1 is.
+	var s PrefixSuggestResponse
+	decodeStrict1808(t, e.get(t, "/api/prefix/suggest?bytes=1&count=1&reach=10&keep=D1&near="+picked).Body.Bytes(), &s)
+	if len(s.Suggestions) != 1 || s.Suggestions[0].Prefix == "D1" {
+		t.Fatalf("a taken D1 kept: %+v", s.Suggestions)
+	}
+	decodeStrict1808(t, e.get(t, "/api/prefix/suggest?bytes=1&count=1&reach=10&keep=E1&near="+picked).Body.Bytes(), &s)
+	if len(s.Suggestions) != 1 || s.Suggestions[0].Prefix != "E1" {
+		t.Fatalf("a free E1 not kept: %+v", s.Suggestions)
+	}
+}

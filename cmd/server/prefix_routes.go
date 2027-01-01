@@ -508,9 +508,14 @@ func (s *Server) parsePrefixParams(q url.Values, check bool) (prefixParams, *pre
 // rule's query.
 func (s *Server) resolvePrefixPlace(pp prefixParams, ix *prefixIndex) (PrefixPlace, prefixQuery, *prefixErr) {
 	q := prefixQuery{reachKm: float64(pp.reachKm), self: -1}
+	// pt measures from lat,lon as given and echoes them rounded to 3
+	// decimals. A point (at=) and a DAGI label are rounded before they get
+	// here, so only near= is measured from more than it echoes: the Prefix
+	// Tool measures from the picked node's own position, unrounded
+	// (analytics.js activePlace), and so does this.
 	pt := func(lat, lon float64) (*float64, *float64) {
-		lat, lon = round3(lat), round3(lon)
 		q.pos = &[2]float64{lat, lon}
+		lat, lon = round3(lat), round3(lon)
 		return &lat, &lon
 	}
 	var pl PrefixPlace
@@ -534,7 +539,8 @@ func (s *Server) resolvePrefixPlace(pp prefixParams, ix *prefixIndex) (PrefixPla
 		if !ok {
 			return pl, q, &prefixErr{http.StatusNotFound, "place_unknown", "no such " + pp.kind}
 		}
-		pl.Lat, pl.Lon = pt(lat, lon)
+		// Measured from the echoed point, so at=<that point> answers the same.
+		pl.Lat, pl.Lon = pt(round3(lat), round3(lon))
 	case "node":
 		i, ok := ix.byKey[pp.node]
 		if !ok {

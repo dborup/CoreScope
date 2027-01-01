@@ -2085,7 +2085,7 @@ Both endpoints take exactly one place and an optional reach:
 | `at`      | string | —       | `<lat>,<lon>` in decimal degrees, rounded to 3 decimals (about 100 m) before any use, cache key or answer. `0,0` and out-of-range points are refused. |
 | `postnr`  | string | —       | A postnummer (4 digits): its DAGI label point, a point inside it. A street postcode uses its group's (the answer's `place.code` is the group key). |
 | `kommune` | string | —       | A kommunekode (4 digits, e.g. `0751`): its DAGI label point. |
-| `near`    | string | —       | A repeater's 64-hex public key: distance from its position, plus its heard neighbours within two hops. |
+| `near`    | string | —       | A repeater's 64-hex public key: distance from its position as the node list has it (not rounded, as in the Prefix Tool), plus its heard neighbours within two hops. Only the echoed `place.lat`/`lon` is rounded to 3 decimals. |
 | `reach`   | number | 50      | Whole km, 1 to the site limit (`maxHopDist` × 111.32 km, rounded; `rule.reach_max_km`). Absent: `prefixApi.defaultReachKm`, never above the site limit. |
 
 `/api/prefix/suggest` also takes:
@@ -2112,8 +2112,9 @@ Unknown parameters are ignored.
   "v": 1,
   "place": { "kind": "point", "lat": 55.719, "lon": 12.518 },
     // kind: point | postnr | kommune | node; code (postnr, kommune) and name
-    // (postnr, kommune, node) when there is one; lat/lon null for a picked
-    // repeater without a position
+    // (postnr, kommune, node) when there is one; lat/lon rounded to 3
+    // decimals (near= measures from the unrounded position), null for a
+    // picked repeater without a position
   "rule": { "reach_km": 50, "reach_max_km": 200, "neighbours": false, "inactive_days": 30 },
     // neighbours: heard neighbours counted (near= with a published graph)
   "counts": { "in_reach": 503, "outside": 1346, "not_judged": 151 },
