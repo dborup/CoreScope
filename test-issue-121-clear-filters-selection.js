@@ -131,6 +131,8 @@ function mount(state, filters) {
     selectedObservationId: null,
     // #1232 M3: Clear Filters also resets "My packets" (no picker here).
     minePicker: null,
+    // #2117: no phone sheet with its own entry here (Clear writes the URL itself).
+    sheetHistory: null,
     filters,
     observers: [{ id: 'obsA', name: 'Alpha' }, { id: 'obsB', name: 'Bravo' }, { id: 'obsC', name: 'Charlie' }],
     SHORT_BY_ID: { 0: 'REQ', 4: 'ADVERT', 5: 'GRP_TXT', 9: 'TRACE' },

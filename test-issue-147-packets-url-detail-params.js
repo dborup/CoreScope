@@ -112,6 +112,8 @@ function makeSandbox(startHash, opts) {
     'var selectedObservationId = null; var __detailClosed = 0; function closeDetailPanel() { __detailClosed++; }\n' +
     // #1232 M3: Clear Filters also resets "My packets" (no picker here).
     'var minePicker = null;\n' +
+    // #2117: no phone sheet with its own entry here (Clear writes the URL itself).
+    'var sheetHistory = null;\n' +
     URL_FUNCS + '\nfunction __clearFilters() {' + CLEAR_BODY + '}',
     ctx, { filename: 'packets.js (#147 extract)' });
   return {

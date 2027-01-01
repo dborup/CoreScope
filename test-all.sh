@@ -106,6 +106,7 @@ run test-issue-1976-often-start-number.js
 run test-issue-1886-link-colours.js
 run test-issue-807-hash-size-unknown.js
 run test-url-state.js
+run test-sheet-history.js
 run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
