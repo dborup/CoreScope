@@ -45,13 +45,14 @@ func TestBulkHealth2043_RepeatWithinTTLWalksNoNode(t *testing.T) {
 	s, _ := heardByBenchStore(t, 20, 400, 6)
 	walks, _ := bulkHealthWalkCounter(t, s)
 
+	// limit=10 is answered from a walk of 50 (#2120): all 20 nodes.
 	first := s.BulkHealth(10, "", "")
 	if len(first) != 10 {
 		t.Fatalf("first answer has %d rows, want 10", len(first))
 	}
 	second := s.BulkHealth(10, "", "")
-	if got := walks.Load(); got != 10 {
-		t.Errorf("two requests walked %d nodes, want 10 (the second must be served from the cache)", got)
+	if got := walks.Load(); got != 20 {
+		t.Errorf("two requests walked %d nodes, want 20 (the second must be served from the cache)", got)
 	}
 	if !reflect.DeepEqual(first, second) {
 		t.Error("the cached answer differs from the first one")
@@ -59,10 +60,10 @@ func TestBulkHealth2043_RepeatWithinTTLWalksNoNode(t *testing.T) {
 	if fresh := s.GetBulkHealth(10, "", ""); !reflect.DeepEqual(first, fresh) {
 		t.Error("the cached answer differs from an uncached walk")
 	}
-	// Another query is its own entry.
-	s.BulkHealth(5, "", "")
-	if got := walks.Load(); got != 10+10+5 {
-		t.Errorf("after limit=5: %d node walks, want %d", got, 25)
+	// A query another walk answers is its own entry.
+	s.BulkHealth(60, "", "")
+	if got := walks.Load(); got != 20+10+20 {
+		t.Errorf("after limit=60: %d node walks, want %d", got, 50)
 	}
 }
 
