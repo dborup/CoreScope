@@ -5886,6 +5886,14 @@ ${placeCard}`;
   // ===================== RF HEALTH =====================
 
   let _rfHealthState = { range: '24h', selectedObserver: null, customFrom: '', customTo: '' };
+  // #2109: a range button, Apply, a region change and the first load each
+  // take a draw ticket (#1881, _takeDrawTicket), so only the newest grid
+  // load draws, and only while RF Health is open. The detail panel draws
+  // only while its own request is the newest one and the grid load that
+  // drew its cell still holds the newest ticket: a newer range, another
+  // tab or leaving the page (destroy) makes an older panel draw nothing.
+  let _rfGridLive = () => false;
+  let _rfDetailReqId = 0;
 
   function rfHealthTimeRangeToParams(range, customFrom, customTo) {
     const now = new Date();
@@ -5986,12 +5994,14 @@ ${placeCard}`;
   async function loadRFHealthData(el) {
     const grid = document.getElementById('rfHealthGrid');
     const detail = document.getElementById('rfHealthDetail');
+    const live = _rfGridLive = _takeDrawTicket('rf-health');
 
     try {
       // Compute window string for summary endpoint
       const windowMap = { '1h':'1h', '3h':'3h', '6h':'6h', '12h':'12h', '24h':'24h', '3d':'3d', '7d':'7d', '30d':'30d' };
       const window = windowMap[_rfHealthState.range] || '24h';
       const summaryData = await api('/observers/metrics/summary?window=' + window + (RegionFilter.regionQueryString() || ''));
+      if (!live()) return;
       const observers = summaryData.observers || [];
 
       // Filter to observers with sufficient sparkline data (≥2 non-null noise_floor values)
@@ -6071,6 +6081,7 @@ ${placeCard}`;
         }
       }
     } catch (e) {
+      if (!live()) return;
       grid.innerHTML = `<div class="text-muted" style="padding:20px">Failed to load RF health data: ${esc(e.message)}</div>`;
     }
   }
@@ -6116,6 +6127,9 @@ ${placeCard}`;
   }
 
   async function loadRFHealthDetail(observerId, container) {
+    const myId = ++_rfDetailReqId;
+    const gridLive = _rfGridLive;
+    const live = () => myId === _rfDetailReqId && gridLive();
     container.classList.remove('rf-panel-empty');
     container.innerHTML = '<div class="text-muted" style="padding:10px">Loading detail…</div>';
 
@@ -6127,6 +6141,7 @@ ${placeCard}`;
 
     try {
       const data = await api(`/observers/${observerId}/metrics?since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}&resolution=${resolution}`);
+      if (!live()) return;
       const metrics = data.metrics || [];
       const reboots = (data.reboots || []).map(r => new Date(r).getTime());
       const name = data.observer_name || observerId.substring(0, 8);
@@ -6220,6 +6235,7 @@ ${placeCard}`;
         }
       }
     } catch (e) {
+      if (!live()) return;
       container.innerHTML = `<div class="text-muted" style="padding:10px">Failed to load detail: ${esc(e.message)}</div>`;
     }
   }
