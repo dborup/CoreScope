@@ -255,6 +255,7 @@
     text.appendChild(el(doc, 'strong', 'badges-row-label', b.kind === 'depends' ? NAMES.depends : NB.label(b)));
     text.appendChild(el(doc, 'span', 'badges-row-num', NB.short(b)));
     li.appendChild(text);
+    li.appendChild(NB.tipEl(doc, b)); // #2082: the first sentence on hover (a computer), text only
     return li;
   }
 
