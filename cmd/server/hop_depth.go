@@ -9,40 +9,28 @@ import (
 	"log"
 	"sort"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 // Issue #2113: /api/analytics/hop-depth (Analytics › Scopes, "Flood
-// containment") used to read every resolved relay path of the window on the
-// request, once per window, and JSON-decode each of them: 40 s for 7 days on
-// a busy instance, repeated by the first visitor after every 30 s cache
-// expiry.
+// containment") read and JSON-decoded every resolved relay path of the window
+// on each request: 40 s for 7 days on a busy instance.
 //
-// Now one background pass reads the 7-day window once and answers all three
-// windows (1h, 24h, 7d) from it; a request only loads that snapshot. The
-// numbers are the ones the per-request query gave:
+// 1h still runs on the request (it reads one hour) behind a 30 s cache. 24h
+// and 7d each come from a pass of their own, run only on demand: a request
+// gets the window's latest pass at once and, when that pass is
+// hopDepthMaxAge old, starts the next one in the background. Nothing runs
+// while nobody asks; only a window that has no pass yet makes its first
+// askers wait.
 //
-//   - the relay-path read is the same join with the same WHERE, so SQLite
-//     walks the rows in the same order and "longest path wins, first one on a
-//     tie" picks the same observation per transmission;
-//   - a transmission is in a window when its first_seen compares greater than
-//     that window's cut-off, the same TEXT comparison the query made;
-//   - the time bucket of a transmission is the same strftime expression,
-//     evaluated once per transmission instead of once per observation;
-//   - a path's entry count comes from a strict byte scan; anything the scan
-//     does not accept is decoded with encoding/json as before, so a corrupt
-//     or unusual value counts exactly as it did.
-//
-// The snapshot is recomputed on the analytics interval
-// (analytics.defaultIntervalSeconds, default 5 min) and honours
-// analytics.pauseWhenIdle, like the other background analytics. The pass
-// reads SQLite only: it does not depend on how much of the window the packet
-// store holds in memory, and it never writes.
+// The numbers are master's: the relay-path read is the same join and WHERE
+// (so the same row order and "longest path wins, first on a tie"), window
+// membership is the same TEXT comparison of first_seen, buckets are the same
+// strftime expressions (once per transmission), and a path's length comes
+// from a strict byte scan with encoding/json as the fallback.
 
-// hopDepthWindows lists the windows the endpoint serves, with the cut-off
-// and the time-bucket expression of each (5-minute, 1-hour and 6-hour
-// buckets, the bucketing GetScopeStats uses).
+// hopDepthWindows lists the windows with the cut-off and time bucket of each
+// (5-minute, 1-hour and 6-hour buckets, as GetScopeStats).
 var hopDepthWindows = []struct {
 	name   string
 	span   time.Duration
@@ -53,21 +41,21 @@ var hopDepthWindows = []struct {
 	{"7d", 7 * 24 * time.Hour, `strftime('%Y-%m-%dT', first_seen) || printf('%02d', (CAST(strftime('%H', first_seen) AS INTEGER) / 6) * 6) || ':00:00Z'`},
 }
 
-const hopDepthWindowCount = 3
+// Indexes into hopDepthWindows.
+const (
+	hopDepth1h = iota
+	hopDepth24h
+	hopDepth7d
+	hopDepthWindowCount
+)
 
-// hopDepthSnapshot is one background pass: the answer for every window.
-type hopDepthSnapshot struct {
-	byWindow map[string]*HopDepthAnalyticsResponse
-}
-
-// hopDepthTx is what the pass keeps per transmission of the 7-day window.
+// hopDepthTx is what a pass keeps per transmission of the window.
 type hopDepthTx struct {
-	firstSeen string
-	buckets   [hopDepthWindowCount]sql.NullString
-	seen      bool // at least one non-empty relay path was read
-	rt, pt    sql.NullInt64
-	bestLen   int
-	bestRaw   []byte // the longest path, kept only where its hops are needed
+	bucket  sql.NullString
+	seen    bool // at least one non-empty relay path was read
+	rt, pt  sql.NullInt64
+	bestLen int
+	bestRaw []byte // the longest path, kept only where its hops are needed
 }
 
 // needsHops reports whether the relay pubkeys of this transmission feed
@@ -77,85 +65,52 @@ func (t *hopDepthTx) needsHops() bool {
 		!(t.pt.Valid && int(t.pt.Int64) == payloadTypeAdvert)
 }
 
-// computeHopDepthSnapshot runs one pass at now.
-func computeHopDepthSnapshot(ctx context.Context, db *DB, now time.Time) (*hopDepthSnapshot, error) {
-	var since [hopDepthWindowCount]string
-	for i, w := range hopDepthWindows {
-		since[i] = now.Add(-w.span).UTC().Format(time.RFC3339)
-	}
-	widest := since[hopDepthWindowCount-1]
-
-	txs, err := readHopDepthTxs(ctx, db, widest)
+// computeHopDepth answers window w at now.
+func computeHopDepth(ctx context.Context, db *DB, now time.Time, w int) (*HopDepthAnalyticsResponse, error) {
+	win := hopDepthWindows[w]
+	txs, err := readHopDepthTxs(ctx, db, now.Add(-win.span).UTC().Format(time.RFC3339), win.bucket)
 	if err != nil {
 		return nil, err
 	}
-
-	aggs := make([]*hopDepthAgg, hopDepthWindowCount)
-	for i := range aggs {
-		aggs[i] = newHopDepthAgg()
-	}
-	pubkeySet := make(map[string]struct{})
+	agg := newHopDepthAgg()
 	var hops []*string
 	for _, tx := range txs {
-		if !tx.seen || !tx.rt.Valid {
+		if !tx.seen || !tx.bucket.Valid || !tx.rt.Valid {
 			continue
 		}
 		rt := int(tx.rt.Int64)
 		if rt != routeTypeFlood && rt != RouteTransportFlood {
 			continue
 		}
-		scoped := rt == RouteTransportFlood
 		hops = hops[:0]
 		if tx.needsHops() {
 			hops = decodeResolvedPathEntries(tx.bestRaw, hops)
 		}
-		for w := range hopDepthWindows {
-			if !(tx.firstSeen > since[w]) || !tx.buckets[w].Valid {
-				continue
-			}
-			aggs[w].add(tx.buckets[w].String, scoped, tx.bestLen, hops)
-		}
-		for _, pk := range hops {
-			if pk != nil && *pk != "" {
-				pubkeySet[*pk] = struct{}{}
-			}
-		}
+		agg.add(tx.bucket.String, rt == RouteTransportFlood, tx.bestLen, hops)
 	}
-
-	pubkeys := make([]string, 0, len(pubkeySet))
-	for pk := range pubkeySet {
+	pubkeys := make([]string, 0, len(agg.repeaters))
+	for pk := range agg.repeaters {
 		pubkeys = append(pubkeys, pk)
 	}
 	names, roles := db.namesAndRolesForPubkeys(pubkeys)
-
-	snap := &hopDepthSnapshot{byWindow: make(map[string]*HopDepthAnalyticsResponse, hopDepthWindowCount)}
-	for w, win := range hopDepthWindows {
-		snap.byWindow[win.name] = aggs[w].response(win.name, names, roles)
-	}
-	return snap, nil
+	return agg.response(win.name, names, roles), nil
 }
 
 // readHopDepthTxs reads, in one read transaction, the transmissions whose
-// first_seen is after since and the longest resolved relay path of each.
-func readHopDepthTxs(ctx context.Context, db *DB, since string) (map[int]*hopDepthTx, error) {
+// first_seen is after since, each with its time bucket and longest resolved
+// relay path.
+func readHopDepthTxs(ctx context.Context, db *DB, since, bucketExpr string) (map[int]*hopDepthTx, error) {
 	tx, err := db.conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("hop depth: begin: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // read-only
 
-	// Per transmission: first_seen and the three bucket labels, in SQL so a
-	// value strftime cannot parse still yields NULL (and is skipped) as
-	// before.
-	q := `SELECT id, first_seen`
-	for _, w := range hopDepthWindows {
-		q += `, ` + w.bucket
-	}
-	// Only FLOOD and TRANSPORT_FLOOD count; a value that is not one of the
-	// two integers is skipped below as before, so leaving it out here
-	// changes nothing and keeps the map to the transmissions that count.
-	q += ` FROM transmissions WHERE first_seen > ? AND route_type IN (0, 1)`
-	rows, err := tx.QueryContext(ctx, q, since)
+	// The bucket in SQL, so a first_seen strftime cannot parse is NULL (and
+	// skipped) as before. Only FLOOD and TRANSPORT_FLOOD count; any other
+	// route_type is skipped later anyway.
+	rows, err := tx.QueryContext(ctx, `SELECT id, `+bucketExpr+`
+		FROM transmissions WHERE first_seen > ? AND route_type IN (0, 1)`, since)
 	if err != nil {
 		return nil, fmt.Errorf("hop depth transmissions query: %w", err)
 	}
@@ -163,12 +118,9 @@ func readHopDepthTxs(ctx context.Context, db *DB, since string) (map[int]*hopDep
 	for rows.Next() {
 		var id int
 		t := &hopDepthTx{}
-		var fs sql.NullString
-		if err := rows.Scan(&id, &fs, &t.buckets[0], &t.buckets[1], &t.buckets[2]); err != nil || !fs.Valid {
-			continue
+		if rows.Scan(&id, &t.bucket) == nil {
+			txs[id] = t
 		}
-		t.firstSeen = fs.String
-		txs[id] = t
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -188,12 +140,17 @@ func readHopDepthTxs(ctx context.Context, db *DB, since string) (map[int]*hopDep
 		return nil, fmt.Errorf("hop depth analytics query: %w", err)
 	}
 	defer rows.Close()
-	var scratch []*string
+	// Scan targets are reused across rows: declared in the loop they would
+	// escape and cost one allocation each per row.
+	var (
+		scratch []*string
+		id      int
+		rt, pt  sql.NullInt64
+		rp      sql.RawBytes
+	)
+	dest := []interface{}{&id, &rt, &pt, &rp}
 	for rows.Next() {
-		var id int
-		var rt, pt sql.NullInt64
-		var rp sql.RawBytes
-		if err := rows.Scan(&id, &rt, &pt, &rp); err != nil {
+		if err := rows.Scan(dest...); err != nil {
 			continue
 		}
 		t := txs[id]
@@ -469,30 +426,37 @@ func (a *hopDepthAgg) response(window string, names, roles map[string]string) *H
 	}
 }
 
-// hopDepthService owns the background recomputer of the endpoint. main
-// starts it once the startup load is done; a request that comes first (or a
-// test server, which has no main) starts it itself.
-type hopDepthService struct {
-	ready chan struct{} // closed after the first pass, successful or not
-	// ctx is cancelled by stop, so a pass in flight ends before the
-	// database closes.
-	ctx    context.Context
-	cancel context.CancelFunc
-	// compute is the pass; a test may replace it before the start.
-	compute func(ctx context.Context) (*hopDepthSnapshot, error)
+// hopDepthMaxAge: a 24h/7d request older than this starts the next pass.
+// A candidate for the customizer later (AGENTS.md rule 8).
+const hopDepthMaxAge = 30 * time.Minute
 
-	// latest is the newest successful snapshot, stored before ready
-	// closes (the recomputer stores its copy only after the pass returns).
-	latest atomic.Pointer[hopDepthSnapshot]
+// hopDepth1hTTL is master's cache of the on-request 1h answer.
+const hopDepth1hTTL = 30 * time.Second
 
-	mu       sync.Mutex
-	recomp   *analyticsRecomputer // nil until started
-	stopped  bool
-	firstErr error // the error of the latest pass, nil when it succeeded
+var errHopDepthStopped = errors.New("hop depth analytics stopped")
+
+// hopDepthWindowState is the latest answer of one window.
+type hopDepthWindowState struct {
+	resp    *HopDepthAnalyticsResponse // nil before the first pass
+	at      time.Time                  // when that pass started
+	running chan struct{}              // closed when the pass in flight ends; nil if none
+	lastErr error                      // error of the latest pass
 }
 
-// errHopDepthStopped answers a request that arrives during shutdown.
-var errHopDepthStopped = errors.New("hop depth analytics stopped")
+// hopDepthService holds the latest answer per window. 1h is computed on the
+// request and kept hopDepth1hTTL; 24h and 7d are kept until a request finds
+// them hopDepthMaxAge old, which starts a background pass for that window.
+type hopDepthService struct {
+	// compute answers one window; tests replace it, and now.
+	compute func(ctx context.Context, w int) (*HopDepthAnalyticsResponse, error)
+	now     func() time.Time
+	ctx     context.Context // cancelled by stop
+	cancel  context.CancelFunc
+
+	mu      sync.Mutex
+	win     [hopDepthWindowCount]hopDepthWindowState
+	stopped bool
+}
 
 // hopDepth returns the server's service, creating it on first use.
 func (s *Server) hopDepth() *hopDepthService {
@@ -502,101 +466,114 @@ func (s *Server) hopDepth() *hopDepthService {
 		db := s.db
 		ctx, cancel := context.WithCancel(context.Background())
 		s.hopDepthSvc = &hopDepthService{
-			ready:  make(chan struct{}),
+			compute: func(ctx context.Context, w int) (*HopDepthAnalyticsResponse, error) {
+				return computeHopDepth(ctx, db, time.Now(), w)
+			},
+			now:    time.Now,
 			ctx:    ctx,
 			cancel: cancel,
-			compute: func(ctx context.Context) (*hopDepthSnapshot, error) {
-				return computeHopDepthSnapshot(ctx, db, time.Now())
-			},
 		}
 	}
 	return s.hopDepthSvc
 }
 
-// startHopDepthRecomputer starts the background pass once; later calls, and
-// calls after stopHopDepthRecomputer, do nothing. The first pass runs on the
-// recomputer's goroutine, not the caller's.
-func (s *Server) startHopDepthRecomputer() *hopDepthService {
-	svc := s.hopDepth()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	if svc.recomp != nil || svc.stopped {
-		return svc
-	}
-	var readyOnce sync.Once
-	rc := newAnalyticsRecomputer("hop-depth", s.cfg.AnalyticsDefaultRecomputeInterval(), func() interface{} {
-		snap, err := svc.compute(svc.ctx)
-		if err != nil {
-			log.Printf("[analytics-recompute] hop-depth: %v", err)
-		}
-		if err == nil {
-			svc.latest.Store(snap)
-		}
-		svc.mu.Lock()
-		svc.firstErr = err
-		svc.mu.Unlock()
-		readyOnce.Do(func() { close(svc.ready) })
-		if err != nil {
-			return nil // keep the previous snapshot
-		}
-		return snap
-	})
-	rc.pauseWhenIdle = s.cfg.AnalyticsPauseWhenIdle()
-	svc.recomp = rc
-	go rc.Start()
-	return svc
-}
-
-// stopHopDepthRecomputer stops the background pass for good: it cancels a
-// pass in flight and waits for the goroutine, if one was started.
-func (s *Server) stopHopDepthRecomputer() {
+// stopHopDepth cancels the passes in flight, waits for them, and refuses new
+// ones.
+func (s *Server) stopHopDepth() {
 	svc := s.hopDepth()
 	svc.mu.Lock()
 	svc.stopped = true
-	rc := svc.recomp
+	var running []chan struct{}
+	for i := range svc.win {
+		if c := svc.win[i].running; c != nil {
+			running = append(running, c)
+		}
+	}
 	svc.mu.Unlock()
 	svc.cancel()
-	if rc != nil {
-		rc.Stop()
+	for _, c := range running {
+		<-c
 	}
 }
 
-// recomputer returns the recomputer, nil before the start or after stop
-// without one.
-func (svc *hopDepthService) recomputer() *analyticsRecomputer {
+// startPassLocked starts a pass of window w unless one is running. Caller
+// holds mu.
+func (svc *hopDepthService) startPassLocked(w int) chan struct{} {
+	st := &svc.win[w]
+	if st.running != nil {
+		return st.running
+	}
+	done := make(chan struct{})
+	st.running = done
+	started := svc.now()
+	go func() {
+		resp, err := svc.compute(svc.ctx, w)
+		if err != nil {
+			log.Printf("[hop-depth] %s pass failed: %v", hopDepthWindows[w].name, err)
+		}
+		svc.mu.Lock()
+		st.lastErr = err
+		if err == nil {
+			st.resp, st.at = resp, started
+		}
+		st.running = nil
+		svc.mu.Unlock()
+		close(done)
+	}()
+	return done
+}
+
+// answer returns window w's latest answer and when its pass started.
+//   - 1h: computed on the request unless the cached one is under 30 s old.
+//   - 24h/7d: the latest pass at once; one hopDepthMaxAge old also starts
+//     the next pass in the background. Only with no pass yet does the
+//     request wait (for a pass shared by every request that waits).
+func (svc *hopDepthService) answer(ctx context.Context, w int) (*HopDepthAnalyticsResponse, time.Time, error) {
+	svc.mu.Lock()
+	st := &svc.win[w]
+	if svc.stopped {
+		svc.mu.Unlock()
+		return nil, time.Time{}, errHopDepthStopped
+	}
+	if w == hopDepth1h {
+		if st.resp != nil && svc.now().Sub(st.at) < hopDepth1hTTL {
+			resp, at := st.resp, st.at
+			svc.mu.Unlock()
+			return resp, at, nil
+		}
+		svc.mu.Unlock()
+		at := svc.now()
+		resp, err := svc.compute(ctx, w)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		svc.mu.Lock()
+		st.resp, st.at = resp, at
+		svc.mu.Unlock()
+		return resp, at, nil
+	}
+	if st.resp != nil {
+		resp, at := st.resp, st.at
+		if svc.now().Sub(at) >= hopDepthMaxAge {
+			svc.startPassLocked(w)
+		}
+		svc.mu.Unlock()
+		return resp, at, nil
+	}
+	done := svc.startPassLocked(w)
+	svc.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return nil, time.Time{}, ctx.Err()
+	}
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
-	return svc.recomp
-}
-
-// snapshot returns the latest snapshot, waiting for the first pass (shared
-// by every waiting request) when there is none yet.
-func (svc *hopDepthService) snapshot(ctx context.Context) (*hopDepthSnapshot, error) {
-	svc.mu.Lock()
-	rc := svc.recomp
-	svc.mu.Unlock()
-	if rc == nil {
-		return nil, errHopDepthStopped
+	if st.resp == nil {
+		if st.lastErr != nil {
+			return nil, time.Time{}, st.lastErr
+		}
+		return nil, time.Time{}, errHopDepthStopped
 	}
-	rc.Load() // counts the read for pauseWhenIdle
-	if snap := svc.latest.Load(); snap != nil {
-		return snap, nil
-	}
-	select {
-	case <-svc.ready:
-	case <-svc.ctx.Done():
-		return nil, errHopDepthStopped
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	if snap := svc.latest.Load(); snap != nil {
-		return snap, nil
-	}
-	svc.mu.Lock()
-	err := svc.firstErr
-	svc.mu.Unlock()
-	if err == nil {
-		err = errors.New("hop depth analytics not available")
-	}
-	return nil, err
+	return st.resp, st.at, nil
 }

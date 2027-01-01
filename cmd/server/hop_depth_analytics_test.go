@@ -229,7 +229,7 @@ func TestHandleHopDepthAnalytics_InvalidWindow(t *testing.T) {
 	cfg := &Config{Port: 3000}
 	hub := NewHub()
 	srv := NewServer(db, cfg, hub)
-	t.Cleanup(srv.stopHopDepthRecomputer)
+	t.Cleanup(srv.stopHopDepth)
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 
@@ -246,7 +246,7 @@ func TestHandleHopDepthAnalytics_DefaultWindow(t *testing.T) {
 	cfg := &Config{Port: 3000}
 	hub := NewHub()
 	srv := NewServer(db, cfg, hub)
-	t.Cleanup(srv.stopHopDepthRecomputer)
+	t.Cleanup(srv.stopHopDepth)
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 

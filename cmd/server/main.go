@@ -483,15 +483,6 @@ func main() {
 	defer stopAnalyticsRecomp()
 	log.Printf("[analytics-recompute] background recompute enabled (default=%s, pauseWhenIdle=%v)", cfg.AnalyticsDefaultRecomputeInterval(), cfg.AnalyticsPauseWhenIdle())
 
-	// #2113: /api/analytics/hop-depth's background pass reads SQLite only.
-	// Started once the startup load is done, so its first 7-day read does
-	// not compete with the load; a request before that starts it itself.
-	go func() {
-		<-store.StartupLoadDone()
-		srv.startHopDepthRecomputer()
-	}()
-	defer srv.stopHopDepthRecomputer()
-
 	// #1481 P0-1: background recomputer for the default-shape
 	// /api/analytics/neighbor-graph response (5 min cadence). Reads
 	// hit an atomic pointer; the rebuild path no longer runs on the
@@ -706,8 +697,8 @@ func main() {
 		if stopAnalyticsRecomp != nil {
 			stopAnalyticsRecomp()
 		}
-		// The hop-depth pass (#2113) reads SQLite too: cancel it now.
-		srv.stopHopDepthRecomputer()
+		// A hop-depth pass in flight (#2113) reads SQLite too: cancel it.
+		srv.stopHopDepth()
 		// 1d. Stop the region index warmer (#618) for the same reason: it
 		// cancels a scan in flight and returns once the goroutine has.
 		stopRegionIndex()

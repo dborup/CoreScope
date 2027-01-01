@@ -120,7 +120,7 @@ func hidSetupWith(t *testing.T, mode, nodeName string, seed func(db *DB)) *hidFi
 	f.router = mux.NewRouter()
 	f.srv.RegisterRoutes(f.router)
 	t.Cleanup(func() { db.Close() })
-	t.Cleanup(f.srv.stopHopDepthRecomputer) // #2113: before the DB closes
+	t.Cleanup(f.srv.stopHopDepth) // #2113: before the DB closes
 	return f
 }
 

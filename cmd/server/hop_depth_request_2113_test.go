@@ -13,9 +13,6 @@ import (
 	"github.com/gorilla/mux"
 )
 
-// Issue #2113. This file uses only what master already had, so it runs
-// unchanged against master (where it fails) and against the fix.
-
 // hopDepthSchema2113 is the production shape of the tables the hop-depth
 // read touches, with the ingestor's indexes, including the dedup index the
 // relay-path join walks.
@@ -56,10 +53,11 @@ func newHopDepthFileDB2113(t testing.TB, schema string) *DB {
 	return &DB{conn: conn}
 }
 
-// TestHopDepthRequestDoesNotReadWindow2113: once the endpoint has answered,
-// a request for any window must not read the relay paths again. The test
-// takes the observations table away after the first answer; a request that
-// still queried the window would fail.
+// TestHopDepthRequestDoesNotReadWindow2113: once 24h and 7d have answered,
+// a request for them must not read the relay paths again, not even an hour
+// later. The test takes the observations table away after the first answers
+// and moves the clock an hour on; a request that still queried the window
+// would fail. 1h is read on the request (30 s cache), as on master.
 func TestHopDepthRequestDoesNotReadWindow2113(t *testing.T) {
 	db := newHopDepthFileDB2113(t, "")
 	rep := "aa00112233445566778899aabbccddeeff00112233445566778899aabbccddee"
@@ -77,9 +75,9 @@ func TestHopDepthRequestDoesNotReadWindow2113(t *testing.T) {
 	}
 
 	srv := NewServer(db, &Config{Port: 3000}, NewHub())
-	if st, ok := interface{}(srv).(interface{ stopHopDepthRecomputer() }); ok {
-		t.Cleanup(st.stopHopDepthRecomputer)
-	}
+	t.Cleanup(srv.stopHopDepth)
+	var offset time.Duration
+	srv.hopDepth().now = func() time.Time { return time.Now().Add(offset) }
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 	get := func(window string) (int, HopDepthAnalyticsResponse, string) {
@@ -95,20 +93,26 @@ func TestHopDepthRequestDoesNotReadWindow2113(t *testing.T) {
 		return w.Code, resp, strings.TrimSpace(w.Body.String())
 	}
 
-	if code, _, body := get("24h"); code != http.StatusOK {
-		t.Fatalf("24h before: %d %s", code, body)
+	for _, window := range []string{"24h", "7d", "1h"} {
+		if code, _, body := get(window); code != http.StatusOK {
+			t.Fatalf("%s before: %d %s", window, code, body)
+		}
 	}
 	mustExec(`ALTER TABLE observations RENAME TO observations_gone_2113`)
+	offset = time.Hour // master's 30 s cache is long gone
 
-	want := map[string]int{"1h": 1, "24h": 2, "7d": 3} // unscoped relays counted for rep
-	for _, window := range []string{"1h", "7d", "24h"} {
+	want := map[string]int{"24h": 2, "7d": 3} // unscoped relays counted for rep
+	for _, window := range []string{"7d", "24h"} {
 		code, resp, body := get(window)
 		if code != http.StatusOK {
-			t.Errorf("%s after the first answer: HTTP %d %s — the request read the window again", window, code, body)
+			t.Errorf("%s an hour after the first answer: HTTP %d %s — the request read the window", window, code, body)
 			continue
 		}
 		if resp.Window != window || len(resp.UnscopedByRepeater) != 1 || resp.UnscopedByRepeater[0].Count != want[window] {
 			t.Errorf("%s: %+v, want window %s with rep counted %d times", window, resp, window, want[window])
 		}
+	}
+	if code, _, _ := get("1h"); code != http.StatusInternalServerError {
+		t.Errorf("1h after 30 s: HTTP %d, want it read on the request (and fail here)", code)
 	}
 }

@@ -39,7 +39,7 @@ func setupTestServer(t *testing.T) (*Server, *mux.Router) {
 	srv.store = store
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
-	t.Cleanup(srv.stopHopDepthRecomputer) // #2113: before the DB closes
+	t.Cleanup(srv.stopHopDepth) // #2113: before the DB closes
 	return srv, router
 }
 

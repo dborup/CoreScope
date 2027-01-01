@@ -19,14 +19,14 @@ import (
 	"github.com/gorilla/mux"
 )
 
-// hopDepthWindowFor runs one background pass now and returns one window's
-// answer.
+// hopDepthWindowFor answers one window now.
 func hopDepthWindowFor(db *DB, window string) (*HopDepthAnalyticsResponse, error) {
-	snap, err := computeHopDepthSnapshot(context.Background(), db, time.Now())
-	if err != nil {
-		return nil, err
+	for w, win := range hopDepthWindows {
+		if win.name == window {
+			return computeHopDepth(context.Background(), db, time.Now(), w)
+		}
 	}
-	return snap.byWindow[window], nil
+	return nil, fmt.Errorf("no window %q", window)
 }
 
 // normalizeHopDepth2113 orders UnscopedByRepeater by count (busiest first),
@@ -186,17 +186,18 @@ func TestHopDepthSnapshotMatchesMaster2113(t *testing.T) {
 			db := newHopDepthFileDB2113(t, tc.schema)
 			now := time.Now().Truncate(time.Second)
 			seedHopDepth2113(t, db, now, 1500, tc.seed)
-			snap, err := computeHopDepthSnapshot(context.Background(), db, now)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, w := range []string{"1h", "24h", "7d"} {
+			for i, win := range hopDepthWindows {
+				w := win.name
+				got, err := computeHopDepth(context.Background(), db, now, i)
+				if err != nil {
+					t.Fatal(err)
+				}
 				want, err := masterHopDepthOracle2113(db, w, now)
 				if err != nil {
 					t.Fatal(err)
 				}
 				wantJSON, _ := json.Marshal(normalizeHopDepth2113(want))
-				gotJSON, _ := json.Marshal(snap.byWindow[w])
+				gotJSON, _ := json.Marshal(got)
 				if string(wantJSON) != string(gotJSON) {
 					t.Errorf("%s differs from master:\nmaster %s\nnew    %s", w, wantJSON, gotJSON)
 				}
@@ -209,14 +210,14 @@ func TestHopDepthSnapshotMatchesMaster2113(t *testing.T) {
 }
 
 // TestHopDepthCancelledPass2113: a cancelled pass returns an error, never a
-// partial snapshot (the recomputer then keeps the snapshot before it).
+// partial snapshot (the service then keeps the pass before it).
 func TestHopDepthCancelledPass2113(t *testing.T) {
 	db := newHopDepthFileDB2113(t, "")
 	seedHopDepth2113(t, db, time.Now(), 200, 4)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if snap, err := computeHopDepthSnapshot(ctx, db, time.Now()); err == nil || snap != nil {
-		t.Fatalf("cancelled pass: snapshot %v err %v, want nil and an error", snap, err)
+	if resp, err := computeHopDepth(ctx, db, time.Now(), hopDepth7d); err == nil || resp != nil {
+		t.Fatalf("cancelled pass: answer %v err %v, want nil and an error", resp, err)
 	}
 }
 
@@ -334,150 +335,198 @@ func TestHopDepthHist2113(t *testing.T) {
 	}
 }
 
-// hopDepthTestServer2113 is a server whose pass is compute.
-func hopDepthTestServer2113(t *testing.T, cfg *Config, compute func(ctx context.Context) (*hopDepthSnapshot, error)) (*Server, *mux.Router) {
+// hopDepthClock2113 is a settable clock.
+type hopDepthClock2113 struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *hopDepthClock2113) now() time.Time      { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *hopDepthClock2113) add(d time.Duration) { c.mu.Lock(); c.t = c.t.Add(d); c.mu.Unlock() }
+
+// hopDepthTestServer2113 is a server whose passes are compute, on clock.
+func hopDepthTestServer2113(t *testing.T, compute func(ctx context.Context, w int) (*HopDepthAnalyticsResponse, error)) (*Server, *mux.Router, *hopDepthClock2113) {
 	t.Helper()
-	db := newHopDepthFileDB2113(t, "")
-	if cfg == nil {
-		cfg = &Config{Port: 3000}
-	}
-	srv := NewServer(db, cfg, NewHub())
-	if compute != nil {
-		srv.hopDepth().compute = compute
-	}
-	t.Cleanup(srv.stopHopDepthRecomputer)
+	srv := NewServer(newHopDepthFileDB2113(t, ""), &Config{Port: 3000}, NewHub())
+	clock := &hopDepthClock2113{t: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)}
+	svc := srv.hopDepth()
+	svc.compute, svc.now = compute, clock.now
+	t.Cleanup(srv.stopHopDepth)
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
-	return srv, router
+	return srv, router, clock
 }
 
-func fakeHopDepthSnapshot2113(tag string) *hopDepthSnapshot {
-	s := &hopDepthSnapshot{byWindow: map[string]*HopDepthAnalyticsResponse{}}
-	for _, w := range []string{"1h", "24h", "7d"} {
-		s.byWindow[w] = &HopDepthAnalyticsResponse{
-			Window:             w,
-			ScopedHopDepth:     []HopDepthBucket{},
-			UnscopedHopDepth:   []HopDepthBucket{},
-			UnscopedByRepeater: []RepeaterUnscopedHopDepth{{PublicKey: tag, Name: tag, Count: 1}},
-			TimeSeries:         []HopDepthTimePoint{},
-		}
+func fakeHopDepth2113(tag string, w int) *HopDepthAnalyticsResponse {
+	return &HopDepthAnalyticsResponse{
+		Window:             hopDepthWindows[w].name,
+		ScopedHopDepth:     []HopDepthBucket{},
+		UnscopedHopDepth:   []HopDepthBucket{},
+		UnscopedByRepeater: []RepeaterUnscopedHopDepth{{PublicKey: tag, Name: tag, Count: 1}},
+		TimeSeries:         []HopDepthTimePoint{},
 	}
-	return s
 }
 
-func hopDepthGet2113(router *mux.Router, window string) (int, HopDepthAnalyticsResponse, string) {
-	req := httptest.NewRequest("GET", "/api/analytics/hop-depth?window="+window, nil)
+func hopDepthGet2113(router *mux.Router, window string) (*httptest.ResponseRecorder, HopDepthAnalyticsResponse) {
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/hop-depth?window="+window, nil))
 	var resp HopDepthAnalyticsResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
-	return w.Code, resp, w.Body.String()
+	return w, resp
 }
 
-// TestHopDepthOnePassServesAllRequests2113: requests that arrive before the
-// first pass wait for it together, and no request runs a pass of its own.
-func TestHopDepthOnePassServesAllRequests2113(t *testing.T) {
-	var runs atomic.Int32
+// tag returns the repeater tag of a fake answer, or the body on failure.
+func hopDepthTag2113(w *httptest.ResponseRecorder, resp HopDepthAnalyticsResponse) string {
+	if w.Code != http.StatusOK || len(resp.UnscopedByRepeater) == 0 {
+		return fmt.Sprintf("HTTP %d %s", w.Code, w.Body.String())
+	}
+	return resp.UnscopedByRepeater[0].PublicKey
+}
+
+// TestHopDepthFirstAskWaitsOnce2113: requests for a window with no pass yet
+// wait for one shared pass of that window; later requests within
+// hopDepthMaxAge run none.
+func TestHopDepthFirstAskWaitsOnce2113(t *testing.T) {
+	var runs [hopDepthWindowCount]atomic.Int32
 	release := make(chan struct{})
-	_, router := hopDepthTestServer2113(t, nil, func(ctx context.Context) (*hopDepthSnapshot, error) {
-		runs.Add(1)
+	_, router, _ := hopDepthTestServer2113(t, func(ctx context.Context, w int) (*HopDepthAnalyticsResponse, error) {
+		runs[w].Add(1)
 		<-release
-		return fakeHopDepthSnapshot2113("one"), nil
+		return fakeHopDepth2113("one", w), nil
 	})
 	var wg sync.WaitGroup
-	codes := make([]int, 12)
-	for i := range codes {
+	got := make([]string, 12)
+	for i := range got {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			codes[i], _, _ = hopDepthGet2113(router, []string{"1h", "24h", "7d"}[i%3])
+			got[i] = hopDepthTag2113(hopDepthGet2113(router, []string{"24h", "7d", ""}[i%3]))
 		}(i)
 	}
 	time.Sleep(50 * time.Millisecond)
 	close(release)
 	wg.Wait()
-	for i, c := range codes {
-		if c != http.StatusOK {
-			t.Errorf("waiting request %d: HTTP %d", i, c)
-		}
-	}
 	for i := 0; i < 30; i++ {
-		w := []string{"1h", "24h", "7d", ""}[i%4]
-		code, resp, body := hopDepthGet2113(router, w)
-		if w == "" {
-			w = "24h"
-		}
-		if code != http.StatusOK || resp.Window != w || resp.UnscopedByRepeater[0].PublicKey != "one" {
-			t.Fatalf("window %q: HTTP %d %s", w, code, body)
+		got = append(got, hopDepthTag2113(hopDepthGet2113(router, []string{"24h", "7d"}[i%2])))
+	}
+	for i, g := range got {
+		if g != "one" {
+			t.Fatalf("request %d: %s", i, g)
 		}
 	}
-	if n := runs.Load(); n != 1 {
-		t.Errorf("passes = %d after 42 requests, want 1", n)
+	if a, b, c := runs[hopDepth1h].Load(), runs[hopDepth24h].Load(), runs[hopDepth7d].Load(); a != 0 || b != 1 || c != 1 {
+		t.Errorf("passes 1h/24h/7d = %d/%d/%d after 42 requests, want 0/1/1", a, b, c)
 	}
 }
 
-// TestHopDepthFollowsAnalyticsConfig2113: the pass uses the analytics
-// interval and pauseWhenIdle, and no key of its own.
-func TestHopDepthFollowsAnalyticsConfig2113(t *testing.T) {
-	cfg := &Config{Port: 3000, Analytics: &AnalyticsConfig{DefaultIntervalSeconds: 7, PauseWhenIdle: true}}
-	srv, _ := hopDepthTestServer2113(t, cfg, func(ctx context.Context) (*hopDepthSnapshot, error) {
-		return fakeHopDepthSnapshot2113("cfg"), nil
+// TestHopDepthStaleServedWhileRefreshing2113: time alone runs nothing; the
+// first request once the pass is hopDepthMaxAge old gets it at once, marked
+// stale with its age, and starts exactly one new pass.
+func TestHopDepthStaleServedWhileRefreshing2113(t *testing.T) {
+	var runs atomic.Int32
+	gate := make(chan struct{}, 10)
+	gate <- struct{}{} // the first pass may finish at once
+	_, router, clock := hopDepthTestServer2113(t, func(ctx context.Context, w int) (*HopDepthAnalyticsResponse, error) {
+		k := runs.Add(1)
+		<-gate
+		return fakeHopDepth2113(fmt.Sprintf("pass%d", k), w), nil
 	})
-	svc := srv.startHopDepthRecomputer()
-	if svc.recomp.interval != 7*time.Second || !svc.recomp.pauseWhenIdle {
-		t.Errorf("interval %v pauseWhenIdle %v, want 7s true", svc.recomp.interval, svc.recomp.pauseWhenIdle)
+	if g := hopDepthTag2113(hopDepthGet2113(router, "7d")); g != "pass1" {
+		t.Fatalf("first request: %s", g)
 	}
-	// #492: with pauseWhenIdle a response says how old its snapshot is.
-	_, router := hopDepthTestServer2113(t, cfg, func(ctx context.Context) (*hopDepthSnapshot, error) {
-		return fakeHopDepthSnapshot2113("hdr"), nil
+	clock.add(hopDepthMaxAge - time.Second)
+	w, resp := hopDepthGet2113(router, "7d")
+	if hopDepthTag2113(w, resp) != "pass1" || w.Header().Get(analyticsSnapshotHeader) != "current" ||
+		w.Header().Get(analyticsSnapshotAgeHeader) != "1799" || runs.Load() != 1 {
+		t.Fatalf("before max age: %s %v, passes %d", hopDepthTag2113(w, resp), w.Header(), runs.Load())
+	}
+	clock.add(8 * time.Hour) // a quiet night: nothing runs
+	if runs.Load() != 1 {
+		t.Fatalf("passes while nobody asked: %d", runs.Load())
+	}
+	w, resp = hopDepthGet2113(router, "7d") // answered while pass 2 is blocked
+	if hopDepthTag2113(w, resp) != "pass1" || w.Header().Get(analyticsSnapshotHeader) != "stale" ||
+		w.Header().Get(analyticsSnapshotAgeHeader) != fmt.Sprint(int((hopDepthMaxAge-time.Second+8*time.Hour)/time.Second)) {
+		t.Fatalf("after a quiet night: %s %v", hopDepthTag2113(w, resp), w.Header())
+	}
+	hopDepthGet2113(router, "7d") // pass 2 still running: no third
+	for runs.Load() != 2 {
+		time.Sleep(time.Millisecond)
+	}
+	gate <- struct{}{}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		w, resp = hopDepthGet2113(router, "7d")
+		if hopDepthTag2113(w, resp) == "pass2" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if hopDepthTag2113(w, resp) != "pass2" || w.Header().Get(analyticsSnapshotHeader) != "current" || runs.Load() != 2 {
+		t.Fatalf("after the refresh: %s %v, passes %d", hopDepthTag2113(w, resp), w.Header(), runs.Load())
+	}
+}
+
+// TestHopDepthHourOnRequest2113: 1h reads only the last hour, on the
+// request, behind master's 30 s cache, and never starts the wide pass.
+func TestHopDepthHourOnRequest2113(t *testing.T) {
+	var runs atomic.Int32
+	_, router, clock := hopDepthTestServer2113(t, func(ctx context.Context, w int) (*HopDepthAnalyticsResponse, error) {
+		k := runs.Add(1)
+		if w != hopDepth1h {
+			t.Errorf("1h computed window %d", w)
+		}
+		return fakeHopDepth2113(fmt.Sprintf("h%d", k), w), nil
 	})
-	hopDepthGet2113(router, "24h") // waits for the first pass
-	req := httptest.NewRequest("GET", "/api/analytics/hop-depth?window=24h", nil)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-	if w.Header().Get(analyticsSnapshotHeader) != "current" || w.Header().Get(analyticsSnapshotAgeHeader) == "" {
-		t.Errorf("pauseWhenIdle: headers %v, want %s: current and an age", w.Header(), analyticsSnapshotHeader)
+	w, resp := hopDepthGet2113(router, "1h")
+	if hopDepthTag2113(w, resp) != "h1" || resp.Window != "1h" || w.Header().Get(analyticsSnapshotHeader) != "" {
+		t.Fatalf("1h: %s %v", hopDepthTag2113(w, resp), w.Header())
 	}
-	srv2, router2 := hopDepthTestServer2113(t, nil, func(ctx context.Context) (*hopDepthSnapshot, error) {
-		return fakeHopDepthSnapshot2113("nohdr"), nil
-	})
-	hopDepthGet2113(router2, "24h")
-	w = httptest.NewRecorder()
-	router2.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/hop-depth?window=24h", nil))
-	if w.Header().Get(analyticsSnapshotHeader) != "" {
-		t.Errorf("pauseWhenIdle off: %s set", analyticsSnapshotHeader)
+	clock.add(hopDepth1hTTL - time.Second)
+	if g := hopDepthTag2113(hopDepthGet2113(router, "1h")); g != "h1" {
+		t.Errorf("within 30 s: %s, want the cached h1", g)
 	}
-	if rc := srv2.startHopDepthRecomputer().recomp; rc.interval != 5*time.Minute || rc.pauseWhenIdle {
-		t.Errorf("defaults: interval %v pauseWhenIdle %v, want 5m false", rc.interval, rc.pauseWhenIdle)
+	clock.add(time.Second)
+	if g := hopDepthTag2113(hopDepthGet2113(router, "1h")); g != "h2" {
+		t.Errorf("after 30 s: %s, want a new h2", g)
 	}
 }
 
 // TestHopDepthErrorAndRecovery2113: a failed first pass answers 500 with its
-// error; the next successful pass is served; a failed later pass keeps the
-// snapshot before it.
+// error and the next request tries again; a failed later pass keeps the
+// pass before it.
 func TestHopDepthErrorAndRecovery2113(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
 	var n atomic.Int32
-	srv, router := hopDepthTestServer2113(t, nil, func(ctx context.Context) (*hopDepthSnapshot, error) {
+	srv, router, clock := hopDepthTestServer2113(t, func(ctx context.Context, w int) (*HopDepthAnalyticsResponse, error) {
 		k := n.Add(1)
 		if fail.Load() {
 			return nil, errors.New("disk on fire")
 		}
-		return fakeHopDepthSnapshot2113(fmt.Sprintf("pass%d", k)), nil
+		return fakeHopDepth2113(fmt.Sprintf("pass%d", k), w), nil
 	})
-	if code, _, body := hopDepthGet2113(router, "7d"); code != http.StatusInternalServerError || !strings.Contains(body, "disk on fire") {
-		t.Fatalf("failed first pass: HTTP %d %s", code, body)
+	if w, _ := hopDepthGet2113(router, "7d"); w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "disk on fire") {
+		t.Fatalf("failed first pass: HTTP %d %s", w.Code, w.Body.String())
 	}
 	fail.Store(false)
-	srv.hopDepth().recomp.RecomputeNow()
-	if code, resp, body := hopDepthGet2113(router, "7d"); code != http.StatusOK || resp.UnscopedByRepeater[0].PublicKey != "pass2" {
-		t.Fatalf("after recovery: HTTP %d %s", code, body)
+	if g := hopDepthTag2113(hopDepthGet2113(router, "7d")); g != "pass2" {
+		t.Fatalf("after recovery: %s", g)
 	}
 	fail.Store(true)
-	srv.hopDepth().recomp.RecomputeNow()
-	if code, resp, body := hopDepthGet2113(router, "1h"); code != http.StatusOK || resp.UnscopedByRepeater[0].PublicKey != "pass2" {
-		t.Fatalf("failed later pass must keep the snapshot: HTTP %d %s", code, body)
+	clock.add(hopDepthMaxAge)
+	hopDepthGet2113(router, "7d") // starts pass 3, which fails
+	for {
+		srv.hopDepth().mu.Lock()
+		done := srv.hopDepth().win[hopDepth7d].running == nil && n.Load() == 3
+		srv.hopDepth().mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if g := hopDepthTag2113(hopDepthGet2113(router, "7d")); g != "pass2" {
+		t.Fatalf("a failed later pass must keep pass 2: %s", g)
 	}
 }
 
@@ -485,22 +534,18 @@ func TestHopDepthErrorAndRecovery2113(t *testing.T) {
 // waiting request; nothing starts after stop.
 func TestHopDepthStop2113(t *testing.T) {
 	started := make(chan struct{})
-	srv, router := hopDepthTestServer2113(t, nil, func(ctx context.Context) (*hopDepthSnapshot, error) {
+	srv, router, _ := hopDepthTestServer2113(t, func(ctx context.Context, w int) (*HopDepthAnalyticsResponse, error) {
 		close(started)
 		<-ctx.Done()
 		return nil, ctx.Err()
 	})
 	done := make(chan int)
 	go func() {
-		code, _, _ := hopDepthGet2113(router, "24h")
-		done <- code
+		w, _ := hopDepthGet2113(router, "24h")
+		done <- w.Code
 	}()
 	<-started
-	t0 := time.Now()
-	srv.stopHopDepthRecomputer()
-	if d := time.Since(t0); d > 2*time.Second {
-		t.Errorf("stop took %v; the pass in flight was not cancelled", d)
-	}
+	srv.stopHopDepth()
 	select {
 	case code := <-done:
 		if code != http.StatusInternalServerError {
@@ -509,41 +554,8 @@ func TestHopDepthStop2113(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("request still waiting after stop")
 	}
-	srv.stopHopDepthRecomputer() // idempotent
-
-	srv2, router2 := hopDepthTestServer2113(t, nil, func(ctx context.Context) (*hopDepthSnapshot, error) {
-		t.Error("a pass ran after stop")
-		return nil, nil
-	})
-	srv2.stopHopDepthRecomputer()
-	if code, _, _ := hopDepthGet2113(router2, "1h"); code != http.StatusInternalServerError {
-		t.Errorf("request after stop: HTTP %d, want 500", code)
+	srv.stopHopDepth() // idempotent
+	if w, _ := hopDepthGet2113(router, "7d"); w.Code != http.StatusInternalServerError {
+		t.Errorf("request after stop: HTTP %d, want 500", w.Code)
 	}
-	if srv2.startHopDepthRecomputer().recomp != nil {
-		t.Error("start after stop created a recomputer")
-	}
-}
-
-// BenchmarkHopDepth2113 compares master's three per-request reads with one
-// background pass, on 20,000 transmissions.
-func BenchmarkHopDepth2113(b *testing.B) {
-	db := newHopDepthFileDB2113(b, "")
-	now := time.Now().Truncate(time.Second)
-	seedHopDepth2113(b, db, now, 20000, 9)
-	b.Run("master-3-windows", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			for _, w := range []string{"1h", "24h", "7d"} {
-				if _, err := masterHopDepthOracle2113(db, w, now); err != nil {
-					b.Fatal(err)
-				}
-			}
-		}
-	})
-	b.Run("one-pass", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			if _, err := computeHopDepthSnapshot(context.Background(), db, now); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
 }

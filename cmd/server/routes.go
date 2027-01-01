@@ -190,8 +190,7 @@ type Server struct {
 	wardrivingStatsCache    map[string]*WardrivingStatsResponse
 	wardrivingStatsCachedAt map[string]time.Time
 
-	// /api/analytics/hop-depth: background pass over the 7-day window,
-	// serving all three windows (#2113). Created on first use.
+	// /api/analytics/hop-depth passes and caches (#2113), created on first use.
 	hopDepthMu  sync.Mutex
 	hopDepthSvc *hopDepthService
 
@@ -5641,9 +5640,8 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 
 // handleHopDepthAnalytics serves the Scopes tab's scoped-vs-unscoped
 // containment comparison and the Foreign Traffic tab's per-repeater unscoped
-// hop-depth enrichment from the background snapshot (computeHopDepthSnapshot,
-// #2113). A request never reads the window itself; before the first pass
-// has finished it waits for that pass.
+// hop-depth enrichment (see hop_depth.go, #2113). 24h and 7d come from
+// their latest pass; X-Analytics-Snapshot(-Age-Seconds) say how old it is.
 func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request) {
 	window := r.URL.Query().Get("window")
 	if window == "" {
@@ -5653,16 +5651,30 @@ func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "window must be 1h, 24h, or 7d")
 		return
 	}
-
-	svc := s.startHopDepthRecomputer()
-	setAnalyticsSnapshotHeaders(w, svc.recomputer()) // #492, before the read
-	snap, err := svc.snapshot(r.Context())
+	idx := hopDepth24h
+	switch window {
+	case "1h":
+		idx = hopDepth1h
+	case "7d":
+		idx = hopDepth7d
+	}
+	svc := s.hopDepth()
+	resp, at, err := svc.answer(r.Context(), idx)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	// #1023 M3: the snapshot holds every repeater; filter a copy.
-	writeJSON(w, visibleHopDepth(s.hiddenIdentities(), snap.byWindow[window]))
+	if idx != hopDepth1h {
+		age := svc.now().Sub(at)
+		state := "current"
+		if age >= hopDepthMaxAge {
+			state = "stale" // a new pass is running
+		}
+		w.Header().Set(analyticsSnapshotHeader, state)
+		w.Header().Set(analyticsSnapshotAgeHeader, strconv.FormatInt(int64(age/time.Second), 10))
+	}
+	// #1023 M3: the cached answer holds every repeater; filter a copy.
+	writeJSON(w, visibleHopDepth(s.hiddenIdentities(), resp))
 }
 
 // handleWardrivingStats serves activity/entry-point/coverage analytics for
