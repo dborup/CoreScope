@@ -17,6 +17,9 @@
  *   G. A live message during the failure is listed beside the failure line, which
  *      keeps its button; the line is not inside the listbox.
  *   H. Try again once the server answers: line gone, own channel still listed.
+ *   I. Try again is waiting, a region is picked and its request fails, and the
+ *      older answer comes last: it is ignored, Try again works again (the
+ *      focus stays where the visitor put it), and one press loads once.
  *
  * Runs at 1280x800 and at 375x560 with touch.
  * Run: BASE_URL=http://localhost:13581 node test-issue-2023-channels-load-failure-e2e.js
@@ -52,10 +55,16 @@ async function open(browser, vp, ownKeys) {
     localStorage.clear();
     if (keys) localStorage.setItem('corescope_channel_keys', keys);
   }, ownKeys || null);
-  const t = { failing: true, asked: 0, gate: null };
+  const t = { failing: true, asked: 0, gate: null, holdNext: null };
   await page.route((u) => new URL(u).pathname === '/api/channels', async (route) => {
     t.asked++;
     if (t.gate) await t.gate; // a request the test holds, so the busy state can be looked at
+    if (t.holdNext) { // only this one request is held; it answers as release(ok) says
+      const held = t.holdNext; t.holdNext = null;
+      const ok = await held.answer;
+      if (!ok) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"held-fail"}' });
+      return route.continue();
+    }
     if (t.failing) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"held-fail"}' });
     return route.continue();
   });
@@ -133,6 +142,59 @@ async function scenario(browser, vp) {
   await ctx.close();
 }
 
+// I: the list failed; Try again is pressed and its answer is held; a region
+// is picked, and the region's own (silent) request fails; the held, older
+// answer comes last and is ignored. The newest request has ended, so the
+// notice must have a working Try again again, and one press must load.
+async function pickRegion(page, touch, code) {
+  const act = (loc) => (touch ? loc.tap() : loc.click());
+  const pill = page.locator(`#chRegionFilter button[data-region="${code}"]`);
+  if (await pill.count() && await pill.first().isVisible()) return act(pill.first());
+  await act(page.locator('#chRegionFilter .region-dropdown-trigger'));
+  await act(page.locator(`#chRegionFilter input[data-region="${code}"]`));
+}
+
+async function scenarioRegionAfterRetry(browser, vp) {
+  console.log(`\n── ${vp.name}: a region picked while Try again waits`);
+  const { ctx, page, touch, t, state, press } = await open(browser, vp);
+  const isList = (r) => new URL(r.url()).pathname === '/api/channels';
+  await step(`${vp.name} I: the region's failed request gives Try again back; the older answer is still ignored`, async () => {
+    await page.waitForSelector('#chLoadFailure [data-ch-retry]');
+    await page.waitForSelector('#chRegionFilter [data-region="SJC"]', { state: 'attached' });
+    let answer; t.holdNext = { answer: new Promise((r) => { answer = r; }) };
+    const asked = t.asked;
+    await press();
+    for (let i = 0; i < 100 && t.asked === asked; i++) await page.waitForTimeout(20);
+    assert(t.asked > asked, 'Try again asked nothing');
+    assert((await state()).disabled, 'Try again is not waiting: ' + JSON.stringify(await state()));
+    const regionAnswer = page.waitForResponse((r) => isList(r) && new URL(r.url()).searchParams.get('region') === 'SJC');
+    await pickRegion(page, touch, 'SJC');
+    await regionAnswer; // 500: the server still fails
+    // The visitor moves on (the pill bar is redrawn after a pick, so a pill
+    // keeps no focus): Try again must not take the focus from there.
+    if (!touch) await page.focus('[aria-label="Add channel"]');
+    const oldAnswer = page.waitForResponse((r) => isList(r) && !new URL(r.url()).searchParams.get('region'));
+    t.failing = false; // the held (older) request now succeeds
+    answer(true);
+    await oldAnswer;
+    await page.waitForFunction(() => { const b = document.querySelector('#chLoadFailure [data-ch-retry]'); return b && !b.disabled; }, null, { timeout: 3000 }).catch(() => {});
+    const s = await state();
+    assert(/Failed to load channels/.test(s.line || '') && s.retry, 'the older answer replaced the failure: ' + JSON.stringify(s));
+    assert(!s.disabled, 'Try again stays disabled after every request ended: ' + JSON.stringify(s));
+    if (!touch) assert(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Add channel'),
+      'Try again took the focus the visitor had moved: ' + JSON.stringify(s));
+  });
+  await step(`${vp.name} I: one press of Try again then loads the region's channels once`, async () => {
+    const before = t.asked;
+    await press();
+    await page.waitForFunction(() => !document.querySelector('#chLoadFailure [data-ch-retry]'));
+    await page.waitForTimeout(300); // a second request would have been sent by now
+    assert(t.asked - before === 1, `${t.asked - before} requests for one press`);
+    assert(!(await state()).line, 'the failure line is still there');
+  });
+  await ctx.close();
+}
+
 async function scenarioOwn(browser, vp) {
   console.log(`\n── ${vp.name}: an own channel in this browser`);
   const { ctx, page, sockets, t, state, press } = await open(browser, vp, KEYS);
@@ -192,6 +254,8 @@ async function scenarioOwn(browser, vp) {
     await scenario(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
     await scenarioOwn(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
     await scenarioOwn(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
+    await scenarioRegionAfterRetry(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
+    await scenarioRegionAfterRetry(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
   } catch (e) {
     failures++;
     console.error('  FAIL: ' + e.message.split('\n')[0]);

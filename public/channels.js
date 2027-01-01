@@ -1854,8 +1854,10 @@
       if (!btn || btn.disabled) return;
       btn.disabled = true;
       loadChannels(false, { bust: true }).then(function () {
+        // Only while the focus is free: a visitor who moved it keeps it.
         var again = loadFailureEl.querySelector('[data-ch-retry]');
-        if (again) again.focus();
+        var active = document.activeElement;
+        if (again && (!active || active === document.body || loadFailureEl.contains(active))) again.focus();
       });
     });
     chListEl.addEventListener('click', (e) => {
@@ -2352,9 +2354,11 @@
       if (requestId !== channelsRequestId) return latestChannelsLoad;
       if (!silent) {
         channelsLoadFailed = true;
-        renderLoadFailure();
         renderChannelList();
       }
+      // The newest request ended, a silent one too (a region picked while
+      // Try again waited): a notice that is shown gets a working button.
+      if (channelsLoadFailed) renderLoadFailure();
     }
   }
 
