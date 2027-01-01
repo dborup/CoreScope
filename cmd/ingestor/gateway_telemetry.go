@@ -1265,6 +1265,9 @@ func (t *telemetryRunner) apply(ctx context.Context, data []byte) gateway.QueueR
 	if req.Hide != nil {
 		return t.applyVisibility(ctx, req.Target, *req.Hide, now)
 	}
+	if req.Grant != "" {
+		return t.applyGrant(ctx, req, now)
+	}
 	// The account may have lost access since the server took the request
 	// (gateway.allowCompanions). Turning off still passes, as on the server,
 	// and so does the owner's choice set to false; set to true it makes the
@@ -1291,14 +1294,7 @@ func (t *telemetryRunner) apply(ctx context.Context, data []byte) gateway.QueueR
 		return gateway.QueueResult{Status: telemetryStatusOK}
 	}
 	if !req.On {
-		res, err := t.store.db.ExecContext(ctx, `DELETE FROM gateway_telemetry_nodes WHERE pubkey = ?`, req.Target)
-		if err != nil {
-			return refuse(reasonBadRequest)
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return refuse(reasonTelemetryNoNode)
-		}
-		return gateway.QueueResult{Status: telemetryStatusOK}
+		return t.applyOff(ctx, req.Target)
 	}
 	var role sql.NullString
 	if err := t.store.db.QueryRowContext(ctx, `SELECT role FROM nodes WHERE public_key = ?`, req.Target).Scan(&role); err != nil ||
@@ -1313,11 +1309,19 @@ func (t *telemetryRunner) apply(ctx context.Context, data []byte) gateway.QueueR
 	if strings.EqualFold(req.Target[:2], hex.EncodeToString(t.id.PubKey[:1])) {
 		return refuse(reasonSameHash)
 	}
-	// Only through an observer whose node the account owns, as every
-	// command (§9), and that link may have ended since the server's check;
-	// a switch too. Turning off, above, needs no such link.
-	if owns, err := t.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
+	// Through an observer whose node the account owns, as every command
+	// (§9), or another owner's Scout whose verified owner approved the
+	// repeater; an owner's pick of such a Scout otherwise asks its owners
+	// (the row is stored and waits), a switch never does. Links and grants
+	// may have changed since the server's check. Turning off, above, needs
+	// neither.
+	entry, reason, err := t.scoutEntry(ctx, req, now)
+	if err != nil {
+		log.Printf("[telemetry] reading the Scout's grant for %.8s failed: %v", req.Target, err)
 		return refuse(gateway.ReasonObserverNotOwned)
+	}
+	if entry == gateway.EntryRefused {
+		return refuse(reason)
 	}
 	if t.gw.blacklisted != nil && t.gw.blacklisted(req.Observer) {
 		return refuse(reasonObserver)
@@ -1365,7 +1369,18 @@ func (t *telemetryRunner) apply(ctx context.Context, data []byte) gateway.QueueR
 	auto := req.AutoSwitch != nil && *req.AutoSwitch
 	ownObserver := sql.NullString{String: req.Observer, Valid: req.Own}
 	ownHops := sql.NullString{String: req.Hop, Valid: req.Own && req.Hop != ""}
-	if _, err := t.store.db.ExecContext(ctx, `INSERT INTO gateway_telemetry_nodes (pubkey, account_id, observer, hop, path_due, enabled_at, last_try_at, last_ok_at, auto_switch,
+	// The row, the request its pick makes and the one it leaves, in one
+	// transaction.
+	tx, err := t.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return refuse(reasonBadRequest)
+	}
+	defer tx.Rollback()
+	from, err := rowObserverTx(ctx, tx, req.Target)
+	if err != nil {
+		return refuse(reasonBadRequest)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO gateway_telemetry_nodes (pubkey, account_id, observer, hop, path_due, enabled_at, last_try_at, last_ok_at, auto_switch,
 			own_observer, own_hops)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(pubkey) DO UPDATE SET account_id = excluded.account_id, observer = excluded.observer,
@@ -1375,6 +1390,48 @@ func (t *telemetryRunner) apply(ctx context.Context, data []byte) gateway.QueueR
 			auto_switch = excluded.auto_switch, switched_from_observer = NULL, switched_from_hop = NULL,
 			own_observer = excluded.own_observer, own_hops = excluded.own_hops`,
 		req.Target, req.AccountID, req.Observer, hop, hop.Valid, now.Unix(), lastTry, lastOK, auto, ownObserver, ownHops); err != nil {
+		return refuse(reasonBadRequest)
+	}
+	if err := dropRequestTx(ctx, tx, from, req.Observer, req.Target); err != nil {
+		return refuse(reasonBadRequest)
+	}
+	if entry == gateway.EntryRequest {
+		if _, err := tx.ExecContext(ctx, sqlAskScout, req.Observer, req.Target, now.Unix()); err != nil {
+			return refuse(reasonBadRequest)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return refuse(reasonBadRequest)
+	}
+	if entry == gateway.EntryRequest {
+		// Stored, and waiting for the Scout's owners.
+		return gateway.QueueResult{Status: telemetryStatusOK, Reason: gateway.ReasonAwaitingApproval}
+	}
+	return gateway.QueueResult{Status: telemetryStatusOK}
+}
+
+// applyOff turns the repeater's telemetry off: its row goes, and the
+// request it made to a Scout with it, in one transaction.
+func (t *telemetryRunner) applyOff(ctx context.Context, target string) gateway.QueueResult {
+	refuse := func(reason string) gateway.QueueResult {
+		return gateway.QueueResult{Status: gateway.StatusRefused, Reason: reason}
+	}
+	tx, err := t.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return refuse(reasonBadRequest)
+	}
+	defer tx.Rollback()
+	from, err := rowObserverTx(ctx, tx, target)
+	if err != nil {
+		return refuse(reasonBadRequest)
+	}
+	if from == "" {
+		return refuse(reasonTelemetryNoNode)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM gateway_telemetry_nodes WHERE pubkey = ?`, target); err != nil {
+		return refuse(reasonBadRequest)
+	}
+	if err := dropRequestTx(ctx, tx, from, "", target); err != nil || tx.Commit() != nil {
 		return refuse(reasonBadRequest)
 	}
 	return gateway.QueueResult{Status: telemetryStatusOK}
@@ -1423,7 +1480,12 @@ func (t *telemetryRunner) applySwitch(ctx context.Context, req gateway.Telemetry
 	// above, so it holds against a change between the read and here: an
 	// answer that reset the count, the switch turned off, another switch or
 	// another route.
-	res, err := t.store.db.ExecContext(ctx, `UPDATE gateway_telemetry_nodes SET
+	tx, err := t.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return refuse(reasonBadRequest)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE gateway_telemetry_nodes SET
 			switched_from_observer = observer, switched_from_hop = hop, switched_at = ?,
 			path_due = CASE WHEN COALESCE(hop, '') != COALESCE(?, '') THEN 1 ELSE path_due END,
 			path_ok = CASE WHEN COALESCE(hop, '') != COALESCE(?, '') THEN 0 ELSE path_ok END,
@@ -1436,7 +1498,13 @@ func (t *telemetryRunner) applySwitch(ctx context.Context, req gateway.Telemetry
 		return refuse(reasonBadRequest)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		// The one connection is the transaction's until it ends.
+		tx.Rollback()
 		return refuse(t.switchRefusal(ctx, req.Target, account, observer, hop))
+	}
+	// The route left takes its request along, as an owner's move does.
+	if err := dropRequestTx(ctx, tx, observer, req.Observer, req.Target); err != nil || tx.Commit() != nil {
+		return refuse(reasonBadRequest)
 	}
 	return gateway.QueueResult{Status: telemetryStatusOK}
 }
@@ -1476,8 +1544,9 @@ func (t *telemetryRunner) applyVisibility(ctx context.Context, target string, hi
 }
 
 // pruneTelemetry drops readings past the retention (in slices, with their
-// day rows and the series left empty; pruneTelemetryReadings) and stale
-// result files of the opt-in queue. ids is the running telemetry's series
+// day rows and the series left empty; pruneTelemetryReadings), the rows
+// whose owner's link ended with the Scout requests no row waits on any
+// more (pruneScoutRequests), and stale result files of the opt-in queue. ids is the running telemetry's series
 // ids, nil while it is off.
 func pruneTelemetry(ctx context.Context, store *Store, q *channelregistry.Queue, ids *telemetrySeriesIDs, now time.Time, retention time.Duration) {
 	if res, err := pruneTelemetryReadings(ctx, store.db, ids, now.Add(-retention).Unix()); err != nil {
@@ -1497,6 +1566,8 @@ func pruneTelemetry(ctx context.Context, store *Store, q *channelregistry.Queue,
 	} else if k, _ := res.RowsAffected(); k > 0 {
 		log.Printf("[telemetry] %d repeater(s) stopped: the owner's link ended", k)
 	}
+	// A request goes with its row too (pruneScoutRequests).
+	pruneScoutRequests(ctx, store.db)
 	// A repeater's neighbours go with it: opted out, or its link ended. The
 	// server shows them only while it is opted in, so this is tidying.
 	if _, err := store.db.ExecContext(ctx, `DELETE FROM gateway_telemetry_neighbours

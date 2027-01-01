@@ -1,0 +1,258 @@
+package gateway
+
+// Background telemetry through another owner's Scout. A repeater's owner
+// may pick a Scout someone else owns; the pick is stored and waits as a
+// request, one per (Scout, repeater) pair in gateway_scout_grants, until a
+// verified owner of the Scout approves, declines or later stops it. Only
+// telemetry's own requests are opened: every other command still goes
+// only through an observer whose node the account owns (§9).
+//
+// ScoutAccess.Runs is the one rule for whether a row may be asked;
+// ScoutChoice.Decide is what the two entries (the server's set handler and
+// the ingestor's apply) make of an owner's pick. Access comes only from
+// ownership and approval, never from a site admin's list.
+
+import (
+	"context"
+	"time"
+)
+
+// A pair's states (gateway_scout_grants.state).
+const (
+	GrantRequested = "requested"
+	GrantApproved  = "approved"
+	GrantDeclined  = "declined"
+	GrantStopped   = "stopped"
+)
+
+// The decisions a verified owner of the Scout may queue
+// (TelemetryRequest.Grant).
+const (
+	GrantApprove = "approve"
+	GrantDecline = "decline"
+	GrantStop    = "stop"
+)
+
+// ValidGrantAction reports whether a is one of the three decisions.
+func ValidGrantAction(a string) bool {
+	return a == GrantApprove || a == GrantDecline || a == GrantStop
+}
+
+// Why a row through a Scout is not asked, or an owner's pick or a Scout
+// owner's decision is refused. ReasonObserverNotOwned (messages.go) is
+// also the rule's reason for a Scout with no verified owner and for a pair
+// with no grant.
+const (
+	// ReasonGatewayClosed: gateway.allowCompanions leaves the row's account
+	// out, or that could not be read.
+	ReasonGatewayClosed = "gateway_closed"
+	// ReasonSharingOff: gateway.telemetry.sharedScouts is false.
+	ReasonSharingOff = "sharing_off"
+	// ReasonAwaitingApproval: the pair is requested.
+	ReasonAwaitingApproval = "awaiting_approval"
+	// ReasonNotApproved: the pair is declined.
+	ReasonNotApproved = "not_approved"
+	// ReasonScoutClosed: the pair is stopped.
+	ReasonScoutClosed = "scout_closed"
+	// ReasonRequestLimit: the account already has MaxOpenGrantRequests
+	// rows whose pair is requested.
+	ReasonRequestLimit = "request_limit"
+	// ReasonObserverUnavailable: the observer does not offer downlink now,
+	// or (for a request) the public pages hide it.
+	ReasonObserverUnavailable = "observer_unavailable"
+	// ReasonGrantChanged: the pair is gone, or its state no longer fits
+	// the decision (another owner decided first).
+	ReasonGrantChanged = "grant_changed"
+)
+
+// The limits of asking, constants rather than settings. One request per
+// pair comes from the table's key (and one telemetry row per repeater).
+const (
+	// GrantAskAgainAfter is how long after a decline or a stop the
+	// repeater's owner may ask the same Scout again. A Scout owner may
+	// approve at any time.
+	GrantAskAgainAfter = 30 * 24 * time.Hour
+	// MaxOpenGrantRequests bounds an account's open requests, counted as
+	// its telemetry rows whose pair is requested.
+	MaxOpenGrantRequests = 20
+)
+
+// ScoutAccess is what the rule reads about one telemetry row and the Scout
+// it is asked through.
+type ScoutAccess struct {
+	// Closed: gateway.allowCompanions leaves the row's account out.
+	Closed bool
+	// Owns: the row's account has an active verified link to the Scout's
+	// node.
+	Owns bool
+	// Sharing: gateway.telemetry.sharedScouts.
+	Sharing bool
+	// ScoutOwned: any account has an active verified link to the Scout's
+	// node.
+	ScoutOwned bool
+	// Grant is the pair's state, "" when it has none.
+	Grant string
+}
+
+// Runs applies the check-order table: whether the row may be asked, and
+// why not. The first line that fits decides:
+//
+//	the gateway closed to the row's account   no   gateway_closed
+//	the row's account owns the Scout          yes
+//	sharing off                               no   sharing_off
+//	the Scout has no verified owner           no   observer_not_owned
+//	the pair is approved                      yes
+//	the pair is requested                     no   awaiting_approval
+//	the pair is declined                      no   not_approved
+//	the pair is stopped                       no   scout_closed
+//	no pair                                   no   observer_not_owned
+func (a ScoutAccess) Runs() (bool, string) {
+	switch {
+	case a.Closed:
+		return false, ReasonGatewayClosed
+	case a.Owns:
+		return true, ""
+	case !a.Sharing:
+		return false, ReasonSharingOff
+	case !a.ScoutOwned:
+		return false, ReasonObserverNotOwned
+	}
+	switch a.Grant {
+	case GrantApproved:
+		return true, ""
+	case GrantRequested:
+		return false, ReasonAwaitingApproval
+	case GrantDeclined:
+		return false, ReasonNotApproved
+	case GrantStopped:
+		return false, ReasonScoutClosed
+	}
+	return false, ReasonObserverNotOwned
+}
+
+// Entry is what an owner's pick of a Scout becomes.
+type Entry int
+
+const (
+	// EntryRefused: nothing is stored; the reason says why.
+	EntryRefused Entry = iota
+	// EntryRuns: the row is stored and asked.
+	EntryRuns
+	// EntryRequest: the row is stored and waits for the Scout's owner;
+	// the pair is requested.
+	EntryRequest
+)
+
+// ScoutChoice is an owner's pick of a Scout for a repeater, as the set
+// handler and apply see it: the rule's inputs and what bounds a new
+// request.
+type ScoutChoice struct {
+	ScoutAccess
+	// Hidden: the public pages hide the Scout (observer blacklist, node
+	// blacklist, hidden names). Such a Scout is never asked for.
+	Hidden bool
+	// DecidedAt is when the pair was last decided (Unix s), for the 30 days
+	// after a decline or a stop.
+	DecidedAt int64
+	// OpenRequests is the account's other telemetry rows whose pair is
+	// requested.
+	OpenRequests int
+	// Auto marks the server's automatic switch of route: it only ever
+	// runs, never asks.
+	Auto bool
+	// Now is the time of the pick (Unix s).
+	Now int64
+}
+
+// Decide gives runs when the rule lets the row be asked. Otherwise it
+// asks the Scout's owner when the Scout is another's with a verified
+// owner, sharing is on, the Scout is not hidden, and neither the 30 days
+// after a decline or a stop nor the account's open requests stand in the
+// way; a pair already requested is the same request, whatever the count.
+// Everything else is refused with the table's reason.
+func (c ScoutChoice) Decide() (Entry, string) {
+	runs, reason := c.Runs()
+	switch {
+	case runs:
+		return EntryRuns, ""
+	case c.Auto, c.Closed, !c.Sharing, !c.ScoutOwned:
+		return EntryRefused, reason
+	case c.Hidden:
+		return EntryRefused, ReasonObserverUnavailable
+	}
+	switch c.Grant {
+	case GrantRequested:
+		return EntryRequest, ""
+	case GrantDeclined, GrantStopped:
+		if c.Now-c.DecidedAt < int64(GrantAskAgainAfter/time.Second) {
+			return EntryRefused, reason
+		}
+	}
+	if c.OpenRequests >= MaxOpenGrantRequests {
+		return EntryRefused, ReasonRequestLimit
+	}
+	return EntryRequest, ""
+}
+
+// SQLScoutChoice reads the rule's stored inputs for account ?1 picking the
+// Scout ?2 (64 hex, upper case, as rows keep it) for the repeater ?3 (lower
+// case): whether the account owns the Scout's node, whether anyone does
+// (both active verified links, by idx_links_one_active and
+// idx_links_node_active), the pair's state and last decision (its primary
+// key), and the account's other rows whose pair is requested (a scan of
+// the telemetry rows, one per opted-in repeater).
+const SQLScoutChoice = `SELECT
+	EXISTS (SELECT 1 FROM account_node_links WHERE account_id = ?1 AND pubkey = lower(?2) AND status = 'active' AND tier = 'verified'),
+	EXISTS (SELECT 1 FROM account_node_links WHERE pubkey = lower(?2) AND status = 'active' AND tier = 'verified'),
+	COALESCE((SELECT state FROM gateway_scout_grants WHERE observer = ?2 AND target = ?3), ''),
+	COALESCE((SELECT decided_at FROM gateway_scout_grants WHERE observer = ?2 AND target = ?3), 0),
+	(SELECT COUNT(*) FROM gateway_telemetry_nodes t JOIN gateway_scout_grants g ON g.observer = t.observer AND g.target = t.pubkey
+		WHERE t.account_id = ?1 AND t.pubkey != ?3 AND g.state = 'requested')`
+
+// ReadScoutChoice reads the stored inputs of account's pick of observer
+// (upper case) for target (lower case) in one statement: Owns, ScoutOwned,
+// Grant, DecidedAt and OpenRequests. The caller sets the rest (Closed,
+// Sharing, Hidden, Auto, Now).
+func ReadScoutChoice(ctx context.Context, q RowQuerier, account, observer, target string) (ScoutChoice, error) {
+	var c ScoutChoice
+	err := q.QueryRowContext(ctx, SQLScoutChoice, account, observer, target).
+		Scan(&c.Owns, &c.ScoutOwned, &c.Grant, &c.DecidedAt, &c.OpenRequests)
+	return c, err
+}
+
+// SQLGrantGivenBefore holds for an approved grant g that no current
+// verified owner of its Scout gave: decided_by is empty (its account was
+// deleted) or has no active verified link to the Scout's node now. One
+// lookup by idx_links_one_active. The account itself is never shown.
+const SQLGrantGivenBefore = `(g.state = 'approved' AND (g.decided_by IS NULL OR NOT EXISTS (SELECT 1 FROM account_node_links l
+	WHERE l.account_id = g.decided_by AND l.pubkey = lower(g.observer) AND l.status = 'active' AND l.tier = 'verified')))`
+
+// SQLGrantHidesRow is the public filter for the telemetry row named row
+// (its pubkey, observer and account_id): it holds for a row that never
+// was allowed through its Scout: the pair is requested or declined, with
+// no approval before (approved_at empty), and the row's account does not
+// own the Scout. A Scout's public list and a node page's via leave such a
+// row out; every other row stands, stopped ones and today's paused ones
+// too. One primary-key lookup, and one by idx_links_one_active.
+func SQLGrantHidesRow(row string) string {
+	return `EXISTS (SELECT 1 FROM gateway_scout_grants g WHERE g.observer = ` + row + `.observer AND g.target = ` + row + `.pubkey
+		AND g.state IN ('requested', 'declined') AND g.approved_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM account_node_links l WHERE l.account_id = ` + row + `.account_id
+			AND l.pubkey = lower(` + row + `.observer) AND l.status = 'active' AND l.tier = 'verified'))`
+}
+
+// GrantDecision is the state a Scout owner's decision action gives a pair
+// in state from, and whether it fits that state at all: approve from any
+// (approving an approved pair makes it the approver's), decline only what
+// is requested, stop only what is approved. No pair (from "") fits none.
+func GrantDecision(action, from string) (to string, ok bool) {
+	switch {
+	case action == GrantApprove && (from == GrantRequested || from == GrantApproved || from == GrantDeclined || from == GrantStopped):
+		return GrantApproved, true
+	case action == GrantDecline && from == GrantRequested:
+		return GrantDeclined, true
+	case action == GrantStop && from == GrantApproved:
+		return GrantStopped, true
+	}
+	return "", false
+}

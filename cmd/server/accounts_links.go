@@ -83,10 +83,16 @@ type AccountLinkIssuedResponse struct {
 
 // AccountLinkStatusNode is one node's state: pending, linked, expired or
 // refused (Refusal says why: cap or rate).
+//
+// GrantsBefore, on a linked node that is a Scout, is how many approvals
+// for telemetry through it were given before (by no current owner), for
+// the notice that the Scout's radio time is already shared; omitted at 0
+// and while background telemetry is off.
 type AccountLinkStatusNode struct {
-	PubKey  string `json:"pubkey"`
-	Status  string `json:"status"`
-	Refusal string `json:"refusal,omitempty"`
+	PubKey       string `json:"pubkey"`
+	Status       string `json:"status"`
+	Refusal      string `json:"refusal,omitempty"`
+	GrantsBefore int    `json:"grantsBefore,omitempty"`
 }
 
 // AccountLinkStatusResponse is GET /api/account/links/requests/{id}: queued
@@ -503,6 +509,21 @@ func (s *Server) handleAccountLinkStatus(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusInternalServerError, "could not read the request status")
 			return
 		}
+		rows.Close()
+	}
+	// A node linked now that is a Scout with approvals from before its
+	// owners of today: how many, for the page's notice.
+	for i := range resp.Nodes {
+		if resp.Nodes[i].Status != "linked" {
+			continue
+		}
+		n, err := s.scoutGrantsBefore(r.Context(), resp.Nodes[i].PubKey)
+		if err != nil {
+			log.Printf("[accounts] link status %s: reading the Scout's grants failed: %v", capTag(id), err)
+			writeError(w, http.StatusInternalServerError, "could not read the request status")
+			return
+		}
+		resp.Nodes[i].GrantsBefore = n
 	}
 	if len(resp.Nodes) > 0 {
 		resp.Status = account.StatusPending

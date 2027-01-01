@@ -108,6 +108,7 @@ type DB struct {
 	hasGatewayCliFlag              schemaFlag    // observers.downlink_cli -- read via hasGatewayCli()
 	hasGatewayUpdateFlag           schemaFlag    // observers.downlink_update + gateway_log.started_at, outcome + idx_gateway_log_update -- read via hasGatewayUpdate()
 	hasGatewaySeenFlag             schemaFlag    // observers.downlink_seen_at (companion Scouts) -- read via hasGatewaySeen()
+	hasGatewayGrantsFlag           schemaFlag    // gateway_scout_grants (telemetry through another owner's Scout) -- read via hasGatewayGrants()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -297,6 +298,14 @@ func (db *DB) hasGatewayUpdate() bool { return db.hasGatewayUpdateFlag.get() }
 // Same contract as the other flags.
 func (db *DB) hasGatewaySeen() bool { return db.hasGatewaySeenFlag.get() }
 
+// hasGatewayGrants reports whether gateway_scout_grants exists: a Scout's
+// answers to the owners who asked for telemetry through it, with the
+// first approval (approved_at) the public filter reads. The ingestor makes
+// it after the telemetry tables, so hasGatewayTelemetry does not imply
+// it; without it no pair exists, nothing is filtered and nothing was
+// given before. Same contract as the other flags.
+func (db *DB) hasGatewayGrants() bool { return db.hasGatewayGrantsFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -362,6 +371,7 @@ func (db *DB) healSchemaFlags() {
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
 		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag, &db.hasGatewayFlag,
 		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag, &db.hasGatewaySeenFlag,
+		&db.hasGatewayGrantsFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -419,9 +429,9 @@ func (db *DB) detectSchema() {
 	// database — a missing table is an empty pragma_table_info, not an
 	// error), the observer_metrics table (#1196),
 	// observers.last_neighbors_total (#633), observers.role_seen_at (#1247),
-	// and the gateway's five steps: the downlink schema, background
-	// telemetry, the CLI column, the update migration and the time of the
-	// last downlink status (companion Scouts).
+	// and the gateway's six steps: the downlink schema, background
+	// telemetry, the CLI column, the update migration, the time of the
+	// last downlink status (companion Scouts) and the Scouts' grants.
 	const (
 		probeDeclaredRegions = 1 << iota
 		probeApprovedBy
@@ -433,6 +443,7 @@ func (db *DB) detectSchema() {
 		probeGatewayCli
 		probeGatewayUpdate
 		probeGatewaySeen
+		probeGatewayGrants
 	)
 	var found int
 	if db.conn.QueryRow(`SELECT
@@ -453,7 +464,8 @@ func (db *DB) detectSchema() {
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'started_at')
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'outcome')
 			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256
-		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_seen_at') * 512`).Scan(&found) == nil {
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_seen_at') * 512
+		+ EXISTS(SELECT 1 FROM pragma_table_info('gateway_scout_grants') WHERE name = 'approved_at') * 1024`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -498,6 +510,10 @@ func (db *DB) detectSchema() {
 		// after the state is cleared.
 		if found&probeGatewaySeen != 0 {
 			db.hasGatewaySeenFlag.forceTrue()
+		}
+		// The Scouts' grants: the table, made whole in one statement.
+		if found&probeGatewayGrants != 0 {
+			db.hasGatewayGrantsFlag.forceTrue()
 		}
 	}
 

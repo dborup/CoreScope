@@ -226,6 +226,11 @@ type TelemetryRequest struct {
 	// Auto marks a switch of route the server's job made, not
 	// the owner's choice: Observer and Hop are the route switched to.
 	Auto *TelemetrySwitch `json:"auto,omitempty"`
+	// Grant makes the request a verified owner of the Scout Observer
+	// deciding on telemetry for the repeater Target through it
+	// (GrantApprove, GrantDecline or GrantStop; scout_grants.go), on
+	// AccountID's behalf: no On, Hop, Hide, Own, AutoSwitch or Auto.
+	Grant string `json:"grant,omitempty"`
 }
 
 // TelemetrySwitch is an automatic switch's route switched from, as the
@@ -266,6 +271,11 @@ func (r TelemetryRequest) Validate() error {
 		r.AutoSwitch != nil && r.Hide != nil,
 		r.Auto != nil && !r.Auto.valid(r):
 		return errBadRequest
+	case r.Grant != "":
+		if !ValidGrantAction(r.Grant) || r.AccountID == "" || !isHex(r.Observer, 64) || r.Observer != strings.ToUpper(r.Observer) ||
+			r.On || r.Hide != nil || r.Own || r.AutoSwitch != nil || r.Auto != nil {
+			return errBadRequest
+		}
 	case r.Hide != nil:
 		if r.AccountID != "" || r.Observer != "" || r.On {
 			return errBadRequest

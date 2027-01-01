@@ -9,7 +9,10 @@ package main
 // Who is listed is the node page's rule (telemetryShownPublicly) from the
 // other side, done in bulk: a repeater opted in now through this observer
 // (gateway_telemetry_nodes.observer), not hidden by the admin
-// (sqlTelemetryAdminHiddenOf) and not identityHidden. An opted-out repeater
+// (sqlTelemetryAdminHiddenOf), not identityHidden, and allowed through the
+// observer at some time: a row waiting on a request to another owner's
+// Scout, or declined with no approval before, is not listed
+// (gateway.SQLGrantHidesRow). An opted-out repeater
 // has no opt-in row, so it is not listed: the Scout no longer asks it,
 // though its readings stay public on its own page. Nothing is said
 // about the repeaters left out, by name or by number; only the
@@ -104,13 +107,23 @@ type scoutRow struct {
 // when that answer's request went through this observer (last_ok_observer,
 // stored as the row's observer is), so a time on the list means the
 // repeater heard this observer, directly or through a hop.
-var sqlGatewayTelemetryObserverRepeaters = `SELECT t.pubkey, COALESCE(n.name, ''),
+var (
+	sqlGatewayTelemetryObserverRepeatersWhere = `SELECT t.pubkey, COALESCE(n.name, ''),
 		CASE WHEN t.last_ok_observer = t.observer THEN t.last_ok_at END, t.hop,
 		t.awaiting, t.misses, t.last_try_at, t.account_id
 	FROM gateway_telemetry_nodes t
 	LEFT JOIN nodes n ON n.public_key = t.pubkey
-	WHERE t.observer = ?1 AND NOT ` + sqlTelemetryAdminHiddenOf("t.pubkey") + `
+	WHERE t.observer = ?1 AND NOT ` + sqlTelemetryAdminHiddenOf("t.pubkey")
+	sqlGatewayTelemetryObserverRepeatersOrder = `
 	ORDER BY COALESCE(n.name, '') COLLATE NOCASE, t.pubkey`
+	sqlGatewayTelemetryObserverRepeaters = sqlGatewayTelemetryObserverRepeatersWhere + sqlGatewayTelemetryObserverRepeatersOrder
+	// sqlGatewayTelemetryObserverRepeatersGranted is the same with the
+	// public filter of the Scouts' grants (gateway.SQLGrantHidesRow): a row
+	// never allowed through its Scout is left out. Read once the grants are
+	// migrated (hasGatewayGrants).
+	sqlGatewayTelemetryObserverRepeatersGranted = sqlGatewayTelemetryObserverRepeatersWhere +
+		` AND NOT ` + gateway.SQLGrantHidesRow("t") + sqlGatewayTelemetryObserverRepeatersOrder
+)
 
 // handleGatewayTelemetryObserver serves GET
 // /api/gateway/telemetry/observer/{key}.
@@ -226,7 +239,11 @@ func (db *DB) GatewayTelemetryObserverRepeaters(ctx context.Context, key string)
 	if !db.hasGatewayTelemetry() {
 		return nil, nil
 	}
-	rows, err := db.conn.QueryContext(ctx, sqlGatewayTelemetryObserverRepeaters, key)
+	q := sqlGatewayTelemetryObserverRepeaters
+	if db.hasGatewayGrants() {
+		q = sqlGatewayTelemetryObserverRepeatersGranted
+	}
+	rows, err := db.conn.QueryContext(ctx, q, key)
 	if err != nil {
 		return nil, err
 	}

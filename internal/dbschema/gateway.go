@@ -365,6 +365,34 @@ func ensureGatewayTelemetrySchema(rw *sql.DB, logf Logger) error {
 		ON gateway_telemetry_neighbours (prefix)`); err != nil {
 		return fmt.Errorf("gateway telemetry schema: %w", err)
 	}
+	return ensureGatewayScoutGrantsSchema(rw)
+}
+
+// ensureGatewayScoutGrantsSchema makes gateway_scout_grants: a Scout's
+// answer for one repeater whose owner asked for telemetry through it, one
+// row per (Scout, repeater) pair. observer is the Scout in upper case and
+// target the repeater in lower case, as gateway_telemetry_nodes keeps
+// them. state is requested (asked, not decided), approved, declined or
+// stopped (approved, then stopped). requested_at is when it was last
+// asked, decided_at the last decision and approved_at the first approval
+// (all Unix s; approved_at stays through a later stop or decline, for the
+// public filter). decided_by is the account that decided, for the record
+// only: it is never shown, has no foreign key, and deleting the account
+// empties it while the grant stays. The ingestor writes it; the server
+// reads it behind a probe flag.
+func ensureGatewayScoutGrantsSchema(rw *sql.DB) error {
+	if _, err := rw.Exec(`CREATE TABLE IF NOT EXISTS gateway_scout_grants (
+			observer TEXT NOT NULL CHECK (observer = upper(observer)),
+			target TEXT NOT NULL CHECK (target = lower(target)),
+			state TEXT NOT NULL CHECK (state IN ('requested', 'approved', 'declined', 'stopped')),
+			requested_at INTEGER NOT NULL,
+			decided_at INTEGER,
+			approved_at INTEGER,
+			decided_by TEXT,
+			PRIMARY KEY (observer, target)
+		)`); err != nil {
+		return fmt.Errorf("gateway scout grants schema: %w", err)
+	}
 	return nil
 }
 

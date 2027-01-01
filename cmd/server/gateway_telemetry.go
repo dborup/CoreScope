@@ -49,6 +49,9 @@ type gatewayTelemetryService struct {
 	gw      *gatewayService // the gate, the clock, the config and the observer rules
 	queue   *channelregistry.Queue
 	limit   *ipRateLimiter // per account
+	// grantLimit bounds a Scout owner's decisions, per account
+	// (gateway_scout_grants.go).
+	grantLimit *ipRateLimiter
 	// switchCursor is where the switch job's next pass reads on from.
 	switchCursor telemetrySwitchCursor
 }
@@ -78,6 +81,8 @@ func newGatewayTelemetryService(g *gatewayService, q *channelregistry.Queue) *ga
 	}
 	t.limit = newKeyedBurstLimiter(gwTelemetryPerHour, time.Hour, gwTelemetryBurst)
 	t.limit.now = func() time.Time { return g.now() }
+	t.grantLimit = newKeyedBurstLimiter(gwGrantPerHour, time.Hour, gwGrantBurst)
+	t.grantLimit.now = func() time.Time { return g.now() }
 	return t
 }
 
@@ -707,6 +712,17 @@ func (t *gatewayTelemetryService) public(ctx context.Context, s *Server, pk stri
 	}
 	if out.Via, err = s.db.telemetryVia(ctx, st, enabled); err != nil {
 		return out, err
+	}
+	// A row never allowed through its Scout names no observer to the
+	// public: it waits on a request, or was declined (the grants' filter).
+	if out.Via != nil {
+		hidden, err := s.db.telemetryRowHiddenPublicly(ctx, pk)
+		if err != nil {
+			return out, err
+		}
+		if hidden {
+			out.Via = nil
+		}
 	}
 	s.hideHops(out.Via)
 	if out.Firmware, out.Neighbours, err = s.telemetryDaily(ctx, pk, st); err != nil {

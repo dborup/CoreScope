@@ -235,6 +235,11 @@ type TelemetryConfig struct {
 	// BackoffAfter unanswered requests, for a repeater whose owner turned
 	// it on.
 	SwitchHours int `json:"switchHours,omitempty"`
+	// SharedScouts lets a repeater's owner ask for telemetry through a
+	// Scout another account owns, once a verified owner of that Scout
+	// approves the repeater (scout_grants.go). On unless false; false
+	// closes every Scout to everyone but its own owners.
+	SharedScouts *bool `json:"sharedScouts,omitempty"`
 }
 
 // Defaults (contract §9).
@@ -396,6 +401,12 @@ func (c *Config) telemetryRetentionDays() int {
 // graphs (gateway.telemetry.adminCanHide). Safe on nil.
 func (c *Config) TelemetryAdminCanHide() bool {
 	return c != nil && c.Telemetry != nil && c.Telemetry.AdminCanHide
+}
+
+// TelemetrySharedScouts reports gateway.telemetry.sharedScouts, true
+// unless set to false. Safe on nil.
+func (c *Config) TelemetrySharedScouts() bool {
+	return c == nil || c.Telemetry == nil || c.Telemetry.SharedScouts == nil || *c.Telemetry.SharedScouts
 }
 
 // TelemetryLimits are background telemetry's own resolved limits.
