@@ -81,7 +81,13 @@ package main
 // firewallMinHours) no repeater holds it; the badge says those hours
 // (#1925 F4). The snapshot
 // is replaced once an hour, so a neighbour hidden since the last pass can
-// still count for up to an hour (#1925 F5).
+// still count until the next pass ends, about an hour (#1925 F5). A
+// snapshot is served for less than firewallMaxAge (75 minutes) from its
+// pass's start (#2093): when no later pass succeeded by then, both the
+// node badges API and the share card have no Firewall badge and no
+// firewallAt, as before the first pass, until one does. The next pass
+// still takes that snapshot's holders as the pass before (the keep
+// limit), as after any other pass: only a restart asks MinExpect again.
 //
 // expect (fwExpect; PR #1897 reviews F1 and N1) is how many of the
 // unscoped offers would be expected among its forwards if it treated them
@@ -117,7 +123,9 @@ package main
 // outside every lock: O(observations × hops), three passes (the third,
 // with every N known, for expect; per event a walk of the edge's few depth
 // cells), no allocation per observation (TestFirewallPassBound1817). The
-// previous snapshot is served until the next one is published. Memory:
+// previous snapshot is served until the next one is published, or until
+// it is firewallMaxAge old (firewallKey: one clock read and two
+// comparisons per request, no lock). Memory:
 // per node a few words, per repeater it ever counts nine short histograms,
 // per neighbour edge four scalars, per edge into a repeater with far
 // unscoped offers one cell per depth it saw (fwCells: at most 32 each, at
@@ -138,6 +146,22 @@ import (
 
 const (
 	firewallInterval = time.Hour
+	// firewallMaxAge (#2093): a snapshot this old or older counts as no
+	// snapshot, on the node badges API and the share card alike
+	// (firewallKey), so failed or not-ready passes cannot keep an old
+	// badge up. The schedule (runAreaTrafficLoop): once a pass was built,
+	// the next try starts firewallInterval after the last one ended,
+	// built, failed or not ready alike (the 10 s retry applies only before
+	// the first built pass). builtAt is a pass's start, so a normal
+	// snapshot is served until the next pass ends: its own length plus the
+	// interval plus the next pass's length. firewallGrace covers those two
+	// lengths: a pass over 2 million observations takes about 1 s
+	// (BenchmarkFirewallPass2M1817), so two passes of up to 7 minutes each
+	// never make a badge blink. One failed or not-ready pass puts the next
+	// try an interval later still (about 2 h): the badge is gone from
+	// 75 minutes until a pass succeeds.
+	firewallGrace  = 15 * time.Minute
+	firewallMaxAge = firewallInterval + firewallGrace
 	// fwMaxPos caps a position; deeper hops count at fwMaxPos.
 	fwMaxPos = 64
 	// fwMaxEdges bounds the neighbour pairs one pass tracks (the live
@@ -1305,6 +1329,26 @@ func firewallNextSnapshot(prev *firewallSnapshot, st *firewallStats, rules firew
 	return snap
 }
 
+// firewallFresh reports whether snap may still be served at now (#2093):
+// from its builtAt up to, not including, firewallMaxAge later. A snapshot
+// dated after now (a wall clock that jumped back, only possible without a
+// monotonic reading) cannot be judged and counts as expired. One clock
+// read by the caller and two comparisons; no lock.
+func firewallFresh(snap *firewallSnapshot, now time.Time) bool {
+	age := now.Sub(snap.builtAt)
+	return age >= 0 && age < firewallMaxAge
+}
+
+// firewallClock is the pass's and the freshness check's clock: time.Now,
+// whose reading carries the monotonic clock, so builtAt and a request's
+// now are compared on it and a change of the wall clock moves no age.
+func (s *Server) firewallClock() time.Time {
+	if s.firewallNow != nil {
+		return s.firewallNow()
+	}
+	return time.Now()
+}
+
 // kept is how many holders only the keep limit holds.
 func (s *firewallSnapshot) kept() int {
 	n := 0
@@ -1334,12 +1378,12 @@ func (s *Server) recomputeFirewall() (try areaTrafficTry) {
 	default:
 		return areaTrafficNotReady
 	}
-	start := time.Now()
+	start, t0 := s.firewallClock(), time.Now() // t0: the log's durations
 	in, ok := s.firewallInputAt(rules, start)
 	if !ok {
 		return areaTrafficNotReady
 	}
-	locked := time.Since(start)
+	locked := time.Since(t0)
 	st := buildFirewallStats(in)
 	hours, reason := s.store.firewallHours(rules.Days, start)
 	if hours < firewallMinHours {
@@ -1348,7 +1392,7 @@ func (s *Server) recomputeFirewall() (try areaTrafficTry) {
 	snap := firewallNextSnapshot(s.firewallSnap.Load(), st, rules, start, hours)
 	s.firewallSnap.Store(snap)
 	log.Printf("[firewall] pass ok in %v (headers %v): %d transmissions, %d repeaters counted, %d hours held, %d holders (%d kept, %d edges saturated)",
-		time.Since(start).Round(time.Millisecond), locked.Round(time.Millisecond), len(in.txs), len(st.byPK), hours, len(snap.holders), snap.kept(), st.saturated)
+		time.Since(t0).Round(time.Millisecond), locked.Round(time.Millisecond), len(in.txs), len(st.byPK), hours, len(snap.holders), snap.kept(), st.saturated)
 	return areaTrafficBuilt
 }
 

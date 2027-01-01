@@ -128,6 +128,9 @@ type Server struct {
 	hubHolders     map[string]hubHolder // the hub per kommune code, at most one each
 	// #1817: the last Firewall badge pass (firewall_badge.go); nil before it.
 	firewallSnap atomic.Pointer[firewallSnapshot]
+	// firewallNow is the Firewall pass's and its freshness check's clock
+	// (#2093); nil: time.Now. A test hook.
+	firewallNow func() time.Time
 
 	// #2073 node-detail advert route breakdown, per pubkey
 	// (node_advert_routes_cache.go).

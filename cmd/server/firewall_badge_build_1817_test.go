@@ -181,9 +181,10 @@ func TestFirewallShareCardLabel1817(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("labels %v, want %v", got, want)
 	}
-	// The page and the card key the answer by the same firewall inputs.
+	// The page and the card key the answer by the same firewall inputs
+	// (a fresh snapshot: an expired one is none, #2093).
 	srv := &Server{cfg: &Config{}}
-	snap := &firewallSnapshot{}
+	snap := &firewallSnapshot{builtAt: time.Now()}
 	srv.firewallSnap.Store(snap)
 	k := &nodeBadgesCache{}
 	srv.firewallKey(k)
