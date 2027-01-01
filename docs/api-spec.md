@@ -2029,9 +2029,11 @@ nothing is stored or reserved.
 **There is no field for a private key.** Send a place and, to check, a
 prefix or a **public** key. A `near`, `key`, `prefix` or `keep` value
 longer than 64 characters (a MeshCore private key is 128 hex digits) is
-refused with `private_key_refused`, and the access log writes
-`/api/prefix/*` without its query string, so no point and nothing pasted
-is stored next to the caller's address.
+refused with `private_key_refused`, and the access log writes only the
+route of an `/api/prefix/*` request (`/api/prefix/suggest`,
+`/api/prefix/check`, or `/api/prefix/REDACTED` for any other path under
+it), without the query string, so no point and nothing pasted is stored
+next to the caller's address.
 
 ### The rule
 
