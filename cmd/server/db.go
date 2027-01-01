@@ -4317,10 +4317,21 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 	if db.hasResolvedPath() {
 		resolvedPathCol = ", o.resolved_path"
 	}
+	// #2092: each copy's route, for "airtime at least": the header byte of
+	// its own frame (observations.raw_hex, #881) and the transmission's
+	// route mask (#89), both optional like the columns above. A database
+	// without them classifies every copy by the transmission's route type.
+	routeCols := ""
+	if db.hasObsRawHex() {
+		routeCols += ", substr(o.raw_hex, 1, 2)"
+	}
+	if db.hasRouteMask() {
+		routeCols += ", t.route_mask"
+	}
 	var obsSQL string
 	if db.isV3() {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12), length(t.raw_hex),
-				obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + `
+				obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + routeCols + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
@@ -4328,7 +4339,7 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 			ORDER BY o.id ASC`
 	} else {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12), length(t.raw_hex),
-				o.observer_id, o.observer_name, o.snr, o.rssi, o.direction, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + `
+				o.observer_id, o.observer_name, o.snr, o.rssi, o.direction, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + routeCols + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			WHERE t.id IN (` + strings.Join(idPlaceholders, ",") + `)
@@ -4352,12 +4363,13 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		// out.
 		Observers       map[string]struct{}
 		ObserverUnknown bool
-		// Hops (#2067) are the different hop hashes of every observation's
-		// path, with the observers that saw them; MinFrame is its frame
-		// without any path hash. Hops is nil when there is no figure (not
-		// flood, a frame that does not read).
-		Hops     *hopTally
-		MinFrame int
+		// Hops (#2067) is the flood evidence of the message's copies: the
+		// different hop hashes of the flood copies' paths, with the
+		// observers that saw them (#2092); BareFrame is its frame without
+		// path and transport codes. Hops is nil when the stored frame does
+		// not read.
+		Hops      *hopTally
+		BareFrame int
 	}
 	msgMap := make(map[int]*msg, len(pageIDs))
 
@@ -4392,13 +4404,20 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		var snr, rssi sql.NullFloat64
 		var obsTs sql.NullInt64
 		var routeType, rawHexLen sql.NullInt64
-		var scopeName sql.NullString
+		var scopeName, obsHead sql.NullString
+		var routeMask sql.NullInt64
 		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &rawHexLen, &obsID, &obsName, &snr, &rssi, &direction, &pathJSON, &obsTs, &routeType}
 		if db.hasScopeName() {
 			scanArgs = append(scanArgs, &scopeName)
 		}
 		if db.hasResolvedPath() {
 			scanArgs = append(scanArgs, &resolvedPathJSON)
+		}
+		if db.hasObsRawHex() {
+			scanArgs = append(scanArgs, &obsHead)
+		}
+		if db.hasRouteMask() {
+			scanArgs = append(scanArgs, &routeMask)
 		}
 		if err := rows.Scan(scanArgs...); err != nil {
 			return nil, 0, err
@@ -4445,8 +4464,8 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		pathHashSizeMask := observedPathHashSizeMask(nullStrVal(pathJSON))
 		if existing, ok := msgMap[txID]; ok {
 			existing.Repeats++
-			if existing.Hops != nil { // #2067
-				existing.Hops.addPath(pathHops, observerTag(observerKey))
+			if existing.Hops != nil { // #2067, #2092
+				existing.Hops.addCopy(wireRouteFromRawHex(obsHead.String), pathHops, observerTag(observerKey))
 			}
 			if observerKey == "" {
 				existing.ObserverUnknown = true
@@ -4549,13 +4568,13 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		} else {
 			m.Observers[observerKey] = struct{}{}
 		}
-		// #2067: the hop hashes and the frame without a path, for "airtime
-		// at least …".
+		// #2067: the flood copies' hop hashes and the frame without a path,
+		// for "airtime at least …"; each copy by its own route (#2092).
 		if rawHexLen.Valid {
-			if n, w, ok := messageMinFrameBytes(rawHexHead.String, int(rawHexLen.Int64/2)); ok {
-				m.MinFrame = n
-				m.Hops = newHopTally(w)
-				m.Hops.addPath(pathHops, observerTag(observerKey))
+			if n, ok := messageBareFrameBytes(rawHexHead.String, int(rawHexLen.Int64/2)); ok {
+				m.BareFrame = n
+				m.Hops = newHopTally(txRouteFromColumns(routeType, routeMask))
+				m.Hops.addCopy(wireRouteFromRawHex(obsHead.String), pathHops, observerTag(observerKey))
 			}
 		}
 		// #2057: a picture's frame length, for "On the air: N bytes"; the
@@ -4754,8 +4773,10 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 			m.Data["observerCount"] = len(m.Observers) // #2057
 		}
 		if m.Hops != nil { // #2067
-			m.Data["relayHashCount"] = m.Hops.count(known)
-			m.Data["minFrameBytes"] = m.MinFrame
+			if count, frame, ok := m.Hops.figure(m.BareFrame, known); ok {
+				m.Data["relayHashCount"] = count
+				m.Data["minFrameBytes"] = frame
+			}
 		}
 		// Issue #1366: emit LatestSeen (max obs timestamp) as the rendered
 		// `timestamp` field. `first_seen` stays alongside for debug.

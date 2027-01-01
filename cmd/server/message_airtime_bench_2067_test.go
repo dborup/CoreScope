@@ -28,8 +28,32 @@ func maBenchPath(i, k int) []string {
 //
 //	go test -run '^$' -bench BenchmarkChannelMessages2067 -benchmem -count 6 .
 func BenchmarkChannelMessages2067(b *testing.B) {
+	maBenchChannelList(b, false)
+}
+
+// #2092: the same read on a current database, whose observations keep
+// their own frame (observations.raw_hex, #881) and whose transmissions their
+// route mask (#89): the read classifies each copy by them.
+//
+//	go test -run '^$' -bench BenchmarkChannelMessages2092 -benchmem -count 6 .
+func BenchmarkChannelMessages2092(b *testing.B) {
+	maBenchChannelList(b, true)
+}
+
+// maBenchChannelList builds the busy channel, with the route columns when
+// route is set, and times the message list over it.
+func maBenchChannelList(b *testing.B, route bool) {
 	db := pinTestDB(b, true, false)
-	for _, col := range []string{"snr REAL", "rssi REAL", "direction TEXT", "resolved_path TEXT"} {
+	cols := []string{"snr REAL", "rssi REAL", "direction TEXT", "resolved_path TEXT"}
+	if route {
+		cols = append(cols, "raw_hex TEXT")
+		if _, err := db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN route_mask INTEGER`); err != nil {
+			b.Fatal(err)
+		}
+		db.hasObsRawHexFlag.forceTrue()
+		db.hasRouteMaskFlag.forceTrue()
+	}
+	for _, col := range cols {
 		if _, err := db.conn.Exec(`ALTER TABLE observations ADD COLUMN ` + col); err != nil {
 			b.Fatal(err)
 		}
@@ -46,6 +70,10 @@ func BenchmarkChannelMessages2067(b *testing.B) {
 	}
 	known := visibleRelayHashes(buildPrefixMap(nodes), nil)
 	frame := "1546" + strings.Repeat("ab", 120) // flood, 6 two-byte hops, 122 bytes
+	var obsFrame interface{}
+	if route {
+		obsFrame = frame
+	}
 	for i := 0; i < 200; i++ {
 		at := picChBase.Add(time.Duration(i) * time.Minute)
 		res, err := db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, channel_hash)
@@ -55,14 +83,26 @@ func BenchmarkChannelMessages2067(b *testing.B) {
 			b.Fatal(err)
 		}
 		id, _ := res.LastInsertId()
+		if route {
+			if _, err := db.conn.Exec(`UPDATE transmissions SET route_mask = 2 WHERE id = ?`, id); err != nil {
+				b.Fatal(err)
+			}
+		}
 		for k := 0; k < 40; k++ {
 			hops, keys := maBenchPath(i, k), make([]string, 6)
 			for h := range hops {
 				keys[h] = `"` + maBenchKey((i*7+k*3+h*11)%150) + `"`
 				hops[h] = `"` + hops[h] + `"`
 			}
-			if _, err := db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp, snr, resolved_path) VALUES (?, ?, ?, ?, 5, ?)`,
-				id, k%8+1, "["+strings.Join(hops, ",")+"]", at.Unix()+int64(k), "["+strings.Join(keys, ",")+"]"); err != nil {
+			var err error
+			if route {
+				_, err = db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp, snr, resolved_path, raw_hex) VALUES (?, ?, ?, ?, 5, ?, ?)`,
+					id, k%8+1, "["+strings.Join(hops, ",")+"]", at.Unix()+int64(k), "["+strings.Join(keys, ",")+"]", obsFrame)
+			} else {
+				_, err = db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp, snr, resolved_path) VALUES (?, ?, ?, ?, 5, ?)`,
+					id, k%8+1, "["+strings.Join(hops, ",")+"]", at.Unix()+int64(k), "["+strings.Join(keys, ",")+"]")
+			}
+			if err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -70,6 +110,9 @@ func BenchmarkChannelMessages2067(b *testing.B) {
 	msgs, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil, known)
 	if err != nil || len(msgs) != 200 {
 		b.Fatalf("got %d messages, %v", len(msgs), err)
+	}
+	if _, ok := msgs[0]["relayHashCount"]; !ok {
+		b.Fatal("no figure")
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -94,9 +137,11 @@ func BenchmarkLiveRelayFields2067(b *testing.B) {
 	}
 	pm := buildPrefixMap(nodes)
 	grp := PayloadGRP_TXT
-	tx := &StoreTx{ID: 1, RawHex: "1546" + strings.Repeat("ab", 120), PayloadType: &grp}
+	flood := RouteFlood
+	tx := &StoreTx{ID: 1, RawHex: "1546" + strings.Repeat("ab", 120), PayloadType: &grp, RouteType: &flood, routeMask: 2, routeMaskKnown: true}
 	for k := 0; k < 200; k++ {
-		tx.Observations = append(tx.Observations, &StoreObs{ID: k + 1, ObserverID: fmt.Sprint("obs", k%40), PathJSON: `["` + strings.Join(maBenchPath(1, k), `","`) + `"]`})
+		// #2092: every copy with its own flood frame, as a current database stores it.
+		tx.Observations = append(tx.Observations, &StoreObs{ID: k + 1, ObserverID: fmt.Sprint("obs", k%40), PathJSON: `["` + strings.Join(maBenchPath(1, k), `","`) + `"]`, wireRoute: RouteFlood + 1})
 	}
 	s := &PacketStore{}
 	for _, c := range []struct {

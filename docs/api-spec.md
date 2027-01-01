@@ -2970,8 +2970,8 @@ Messages for a specific channel.
       "observedPathHashSizes": [number],    // sorted unique relayed path widths (1–3)
       "senderPathHashSize": number,         // 0 if unknown, otherwise header width (1–3)
       "airBytes":         number,           // #2057: picture messages only, the stored frame's length in bytes
-      "relayHashCount":   number,           // #2067: different hop hashes in the paths of all its observations; flood only, with minFrameBytes
-      "minFrameBytes":    number            // #2067: the stored frame without any path hash, the shortest any of its sendings has
+      "relayHashCount":   number,           // #2067: different hop hashes in the paths of its flood observations (#2092); with minFrameBytes, only with a flood observation
+      "minFrameBytes":    number            // #2067: the frame without any path hash, the shortest any of its sendings has
     }
   ],
   "total": number                           // total deduplicated messages
@@ -3006,28 +3006,42 @@ reception) apart from `timestamp` (the latest); Channels says "Sent more
 than once" when the two are more than an hour apart.
 
 `relayHashCount` and `minFrameBytes` (#2067) come together, on channel
-messages (GRP_TXT, GRP_DATA) sent by flood or transport flood, read in the
-same query (no query per message). `relayHashCount` is the number of
-different hop hashes in the `path_json` of every observation the message's
-row aggregates, resolved or not, of the hash width in the frame's path byte
-(hops of another width are skipped): a flood forwarder appends its own hash,
-and two different hashes of one width are two different repeaters, so it is
-a true minimum. A hash that only one observer saw (observers keyed by id,
+messages (GRP_TXT, GRP_DATA) with at least one observation received by flood
+or transport flood, read in the same query (no query per message). Each
+observation is classified on its own (#2092), by the rule of Heard By: the
+route in its own frame header (`observations.raw_hex`); without one, a
+transmission whose `route_mask` holds both flood and direct routes is
+unknown, which is no evidence of a forward; otherwise the transmission's
+`route_type`. A database without those columns classifies every observation
+by `route_type`. One content hash can be heard both ways: only the flood
+observations count, as a direct path lists the hops still to go.
+`relayHashCount` is the number of different hop hashes in the `path_json` of
+the flood observations the message's row aggregates, resolved or not, of one
+hash width: the width most of those hashes have (at a tie, the one that
+counts fewer; hops of another width are skipped), so a direct copy stored
+first does not decide it. A flood forwarder appends its own hash, and two
+different hashes of one width are two different repeaters, so it is a true
+minimum. A hash that only one observer saw (observers keyed by id,
 else name) and that matches no repeater or room of the node list a visitor
 may see (hidden identities count as no node, so the count never tells
 whether a hidden node has that prefix) is left out, as it may be a corrupted
 byte; a hash two observers saw counts whatever it matches. Without the
 store's node list only hashes two observers saw count. At most 1,024 hashes
-are kept per message. `minFrameBytes` is the stored frame's length without
-any path hash, the frame the sender sends and shorter than any repeater's.
+are kept per message. `minFrameBytes` is the frame's length without any
+path hash, the frame the sender sends and shorter than any repeater's: the
+stored frame (the first observation's, of either route) without its path and
+transport codes, plus the 4 transport-code bytes only when no flood
+observation may have been sent without them (every one is TRANSPORT_FLOOD).
+Neither field depends on which copy arrived first.
 Channels shows "airtime at least S": (`relayHashCount` + 1, the sender) ×
 `frameAirtimeMs[minFrameBytes]`, each entry taken at the lower edge of its
 whole millisecond and rounded down. This is not the count of the Relay
 Airtime Share and `/api/analytics/airtime-costs`, which use the repeaters
-the ingestor resolved, the stored frame and no sender. Both are left out for
-a direct route (its path is the route still ahead, not who sent it on), a
-malformed frame and other types; the in-memory fallback (no database) does
-not send them.
+the ingestor resolved, the stored frame and no sender, and which still counts
+the repeaters in a direct observation's path. Both are left out without a
+flood observation (a direct path is the route still ahead, not who sent it
+on), for a malformed frame and other types; the in-memory fallback (no
+database) does not send them.
 
 `senderPathHashSize` is read from the transmission's raw frame header, not
 inferred from its observations. A flood can encode this width even when no
@@ -6229,14 +6243,16 @@ Broadcast for GRP_TXT (channel message) packets only. Same `data` shape as `"pac
 `channels.js` listens for this type to update the channel message feed in real time.
 
 `relay_hash_count` and `min_frame_bytes` (#2067) are on `data` and
-`data.packet` of every broadcast of a GRP_TXT or GRP_DATA reception sent by
-flood, under the rules of the channel messages' `relayHashCount` and
-`minFrameBytes`. The server keeps the hop hashes of the last 1,024 messages
-heard live: a message's tally is built from its copies at its first live
-reception, then each reception adds its own path, so the count grows with
-each copy without a walk over all observations. Channels keeps the highest
-count it has seen; a copy without the fields hides the figure until the
-next fetch. The server does not know which channels a reader added with
+`data.packet` of every broadcast of a reception of a GRP_TXT or GRP_DATA
+message with a flood observation so far, under the rules of the channel
+messages' `relayHashCount` and `minFrameBytes`: the same figure for the same
+observations, in either arrival order (#2092). The server keeps the hop
+hashes of the last 1,024 messages heard live: a message's tally is built
+from its copies at its first live reception, then each reception adds its
+own copy, without a walk over all observations; when the transmission's
+route state (`route_type`, `route_mask`) has changed since, the tally is
+built again, so the figure can go down. Channels keeps the highest count it
+has seen; a copy without the fields hides the figure until the next fetch. The server does not know which channels a reader added with
 their own key (it cannot decrypt them, but it sends the fields for the
 encrypted GRP_TXT all the same): Channels ignores the fields on a message its
 own browser decrypted, so such a message shows no figure, live or after a
