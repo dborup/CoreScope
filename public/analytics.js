@@ -375,6 +375,12 @@
     const activeBtn = urlTabBtn || tabBtns.find(b => b.dataset.tab === 'overview');
     tabBtns.forEach(b => b.classList.remove('active'));
     if (activeBtn) activeBtn.classList.add('active');
+    // #2118: the phone tab bar scrolls sideways; centre a linked tab in it.
+    // The computer bar wraps and does not scroll, so nothing moves there.
+    // Neither the bar nor a tab is positioned: they share an offsetParent.
+    if (activeBtn && analyticsTabs.scrollWidth > analyticsTabs.clientWidth) {
+      analyticsTabs.scrollLeft = activeBtn.offsetLeft - analyticsTabs.offsetLeft - (analyticsTabs.clientWidth - activeBtn.offsetWidth) / 2;
+    }
     // #749 — restore time window from URL.
     const urlWindow = _ap.get('window');
     if (urlWindow) {
@@ -9484,7 +9490,7 @@ ${placeCard}`;
             '<td style="text-align:right">' + r.nodeCount + '</td>' +
             '<td style="text-align:right">' + pct + '%</td>' +
             '<td style="min-width:140px">' +
-              '<div style="background:var(--color-surface-2,#eee);height:10px;border-radius:5px;overflow:hidden">' +
+              '<div style="background:var(--border);height:10px;border-radius:5px;overflow:hidden">' +
                 '<div style="background:var(--color-accent,#06c);width:' + barW + '%;height:100%"></div>' +
               '</div>' +
             '</td>' +

@@ -1695,6 +1695,11 @@ registerPage('tools-landing', {
 
 let currentPage = null;
 let routeFocusFrame = null;
+// #2118: was the keyboard used last? The route focus below shows its frame
+// only then; Chromium also showed it on a page just opened from a link.
+let routeFocusByKeyboard = false;
+window.addEventListener('keydown', function (e) { if (!e.metaKey && !e.ctrlKey && !e.altKey) routeFocusByKeyboard = true; }, true);
+window.addEventListener('pointerdown', function () { routeFocusByKeyboard = false; }, true);
 
 function closeNav() {
   document.querySelector('.nav-links')?.classList.remove('open');
@@ -1910,8 +1915,11 @@ function navigate() {
       if (active && active !== document.body && active !== previousFocus) return;
       // A page can name its landing heading (Home's chooser, #1491).
       var heading = app.querySelector('[data-route-focus]') || app.querySelector('h1, h2, h3, [role="heading"]');
-      if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
-      else { app.setAttribute('tabindex', '-1'); app.focus({ preventScroll: true }); }
+      var target = heading || app;
+      target.setAttribute('tabindex', '-1');
+      target.classList.toggle('route-focus-quiet', !routeFocusByKeyboard);
+      target.addEventListener('blur', function () { target.classList.remove('route-focus-quiet'); }, { once: true });
+      target.focus({ preventScroll: true });
     });
   } else {
     app.innerHTML = `<div style="padding:40px;text-align:center;color:var(--text-muted)"><h2>${escapeHtml(route)}</h2><p>Page not yet implemented.</p></div>`;

@@ -49,6 +49,8 @@ const DEFAULT_MIN = 48;
 //                     back button is .ch-back, listed below
 //   .feed-show-btn, .legend-toggle-btn  live.css hides both at <=640px
 //                     (display:none !important), the width this harness has
+//   .node-count-pill  a count, not a control: nothing happens on a tap, so it
+//                     keeps its pill size (#2118)
 const BUTTON_SELECTORS = [
   ['.btn',                   'button', 'btn'],
   ['.btn-icon',              'button', 'btn-icon'],
@@ -84,7 +86,6 @@ const BUTTON_SELECTORS = [
   ['.region-pill',           'button', 'region-pill'],
   ['.region-dropdown-trigger','button', 'region-dropdown-trigger'],
   ['.multi-select-trigger',  'button', 'multi-select-trigger'],
-  ['.node-count-pill',       'span',   'node-count-pill'],
   ['.analytics-time-range button', 'button', '', '<div class="analytics-time-range">{}</div>'],
   ['.leaflet-control-zoom a','a',      '', '<div class="leaflet-bar leaflet-control leaflet-control-zoom">{}</div>'],
   ['.live-leaflet-toggle a', 'a',      '', '<div class="leaflet-bar leaflet-control live-leaflet-toggle">{}</div>'],
