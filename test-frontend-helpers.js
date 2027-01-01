@@ -9305,7 +9305,9 @@ console.log('\n=== app.js: trackViewMoves (#2023) ===');
   function fakeMap(x, y, z) {
     const m = { c: { x, y }, z };
     const pt = (px, py) => ({ x: px, y: py, distanceTo: (o) => Math.hypot(px - o.x, py - o.y) });
+    m.on = {};
     return Object.assign(m, {
+      once: (ev, fn) => { m.on[ev] = fn; },
       getCenter: () => ({ x: m.c.x, y: m.c.y }),
       getZoom: () => m.z,
       project: (c, zz) => pt(c.x * 2 ** zz, c.y * 2 ** zz),
@@ -9330,6 +9332,14 @@ console.log('\n=== app.js: trackViewMoves (#2023) ===');
     assert.strictEqual(moved(), true, 'zoom changed');
     m.c = { x: m.c.x + 1.5 / 16, y: m.c.y };
     assert.strictEqual(moved(), false, '1.5 px since the last moveend');
+  });
+
+  test('trackViewMoves: after the map is removed a moveend is no move and the map is not read', () => {
+    const m = fakeMap(100, 100, 3);
+    const moved = ctx.trackViewMoves(m);
+    m.on.unload();
+    m.getCenter = () => { throw new Error('read a removed map'); };
+    assert.strictEqual(moved(), false);
   });
 }
 
