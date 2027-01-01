@@ -10133,6 +10133,8 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mc-imp-legend { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; color: var(--text); }
 .mc-imp-legend li { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .mc-imp-legend svg { flex: none; overflow: visible; }
+/* #2081: says so when every link drawn is in one band (a country in view). */
+.mc-imp-oneband { margin: 4px 0 0; font-size: 12px; line-height: 1.35; color: var(--text-muted); }
 
 /* #1038 M2 growth */
 /* The Analytics Growth tab (public/analytics-growth.js). Lines, bars and
