@@ -4363,19 +4363,20 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   15 minutes), the neighbour graph (`linksBuiltAt`, rebuilt every
   5 minutes, or `neighborGraph.cacheRecomputeIntervalSeconds` rounded up
   to a whole rebuild), the DAGI pass (`areasAt`, the analytics recompute
-  interval), the bridge pass behind `hub` (no field; the analytics
-  recompute interval) and the Firewall pass (`firewallAt`, 75 minutes
-  as above). An older result, or one dated after the server's clock,
+  interval) and the Firewall pass (`firewallAt`, 75 minutes as above).
+  The ages are measured on the server's monotonic clock, so a step of
+  its wall clock moves none. An older result, or one dated after the server's clock,
   counts as none: the kinds resting on it have no badge, the pass's
   field is absent and `expired` names the kinds, until a pass succeeds.
   `links` rests on the traffic walk, `depends` on the graph, `hub` on
-  the DAGI pass and the bridge pass, `busiest` on the DAGI pass and the
+  the DAGI pass (the bridge scores it reads are not judged on their
+  own: a hung bridge pass alone is not seen), `busiest` on the DAGI pass and the
   traffic walk (it ranks on the walk's counts), `firewall` on its own
   pass. The other kinds keep their badges. The share card follows the
   same answer: it leaves out the labels and is drawn again. With
-  `analytics.pauseWhenIdle` on, a DAGI pass nobody asked for may be
-  older than its limit: the first request after a long idle time has no
-  `hub` and `busiest` until the pass it wakes has run.
+  `analytics.pauseWhenIdle` on, a DAGI pass that skipped its refresh
+  because nobody asked for it is not judged until the pass the next
+  request wakes has run; only if that pass fails does the limit apply.
 
 ## GET /api/analytics/automatic-senders
 

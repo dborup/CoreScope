@@ -304,9 +304,7 @@ func buildNodeBadges(in nodeBadgeInput) NodeBadgesResponse {
 	}
 	if in.areas != nil && areas {
 		resp.AreasAt = in.areas.generatedAt.UTC().Format(time.RFC3339)
-		if !in.expired.has(badgeScores) {
-			all = append(all, hubBadges(in)...)
-		}
+		all = append(all, hubBadges(in)...)
 		if walk {
 			all = append(all, busiestBadges(in)...)
 		}
@@ -705,7 +703,7 @@ type nodeBadgesCache struct {
 	links  *areaLinksSnapshot
 	areas  *dagiAreaStats
 	dagi   *dagiMembershipSnapshot
-	scores *bridgeScoreSet
+	scores *map[string]float64
 	fw     *firewallSnapshot // #1817
 	fwOn   bool
 	// expired: the passes too old to serve at the key's time (#2111).
@@ -780,7 +778,7 @@ func (s *Server) badgeAnswer(key *nodeBadgesCache, hidden *hiddenPredicate) *nod
 	// skipped: a holder that fell out of the keep band and came back
 	// between two requests keeps the badge.
 	if key.dagi != nil && key.dagi.idx == idx && key.scores != nil {
-		s.hubHolders = stepHubHolders(s.hubHolders, hubCandidates(nodes, key.dagi, key.scores.scores))
+		s.hubHolders = stepHubHolders(s.hubHolders, hubCandidates(nodes, key.dagi, *key.scores))
 		in.hubs = s.hubHolders
 	}
 	answer := buildNodeBadges(in)

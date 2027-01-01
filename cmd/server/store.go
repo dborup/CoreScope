@@ -876,12 +876,9 @@ type PacketStore struct {
 	// #1780: whether RunStartupLoad began (startupLoaded), and the last
 	// bridge score map whose pass started after the startup load, over a
 	// graph that is not partial (#1855: built from all of the load). The
-	// Main hub badge reads only that one, with its pass's start (#2111).
+	// Main hub badge reads only that one.
 	startupLoadStarted atomic.Bool
-	bridgeScoreFull    atomic.Pointer[bridgeScoreSet]
-	// bridgeEvery is the bridge recomputer's interval once it runs (#2111:
-	// the Main hub badge's age limit, badgeFresh); 0 before.
-	bridgeEvery atomic.Int64
+	bridgeScoreFull    atomic.Pointer[map[string]float64]
 	// #1966: an invalid analytics.airtimeGroups value is logged once.
 	airtimeGroupsWarnOnce sync.Once
 }

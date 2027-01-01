@@ -58,9 +58,8 @@ func TestBadgeKindPasses2111(t *testing.T) {
 		{badgeWalk, []string{"links", "busiest"}},
 		{badgeGraph, []string{"depends"}},
 		{badgeAreas, []string{"hub", "busiest"}},
-		{badgeScores, []string{"hub"}},
 		{badgeFirewall, []string{"firewall"}},
-		{badgeWalk | badgeGraph | badgeAreas | badgeScores | badgeFirewall, []string{"links", "hub", "busiest", "depends", "firewall"}},
+		{badgeWalk | badgeGraph | badgeAreas | badgeFirewall, []string{"links", "hub", "busiest", "depends", "firewall"}},
 	} {
 		if got := c.e.kinds(); !slices.Equal(got, c.want) {
 			t.Errorf("%05b: %v, want %v", c.e, got, c.want)
@@ -81,18 +80,12 @@ func TestBadgeScheduleRecorded2111(t *testing.T) {
 	if got := time.Duration(srv.graphEvery.Load()); got != 6*time.Minute { // every 4th 90 s tick
 		t.Errorf("graph period %v, want 6m", got)
 	}
-	resetBridgeRecomputerForTest()
-	stopBridge := srv.store.StartBridgeScoreRecomputer(3 * time.Minute)
-	defer func() { stopBridge(); resetBridgeRecomputerForTest() }()
-	if got := time.Duration(srv.store.bridgeEvery.Load()); got != 3*time.Minute {
-		t.Errorf("bridge interval %v", got)
-	}
 
 	// Not recorded: a published result is served whatever its age.
 	idle, _ := newDagiServer(t, dagiSeedConfig(), "memory")
 	old := time.Now().Add(-48 * time.Hour)
 	idle.areaTrafficSnap.Store(&areaTrafficSnapshot{builtAt: old})
-	key := &nodeBadgesCache{links: &areaLinksSnapshot{graphAt: old}, scores: &bridgeScoreSet{at: old}}
+	key := &nodeBadgesCache{links: &areaLinksSnapshot{graphAt: old}, areas: &dagiAreaStats{generatedAt: old.UTC(), startedAt: old}}
 	if e := idle.badgeExpired(key, time.Now()); e != 0 {
 		t.Errorf("no loop: expired %05b", e)
 	}
@@ -137,7 +130,7 @@ func newBF2111(t *testing.T) *bf2111 {
 	for i := 0; i < 70; i++ { // Key relay
 		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
 	}
-	b.publishScores(now) // Main hub
+	b.publishScores() // Main hub
 	b.publishFirewall(now)
 	w.passRelays()
 	stop := w.store.StartAnalyticsRecomputers(time.Hour)
@@ -145,7 +138,6 @@ func newBF2111(t *testing.T) *bf2111 {
 	b.rc = w.store.recomputer(&w.store.recompDagiAreas)
 	recordEvery(&w.srv.trafficEvery, areaTrafficInterval)
 	recordEvery(&w.srv.graphEvery, 5*time.Minute)
-	recordEvery(&w.store.bridgeEvery, 5*time.Minute)
 	return b
 }
 
@@ -163,8 +155,10 @@ func (b *bf2111) publishWalk(at time.Time) {
 	b.w.srv.areaLinks()
 }
 
-func (b *bf2111) publishScores(at time.Time) {
-	b.w.store.bridgeScoreFull.Store(&bridgeScoreSet{scores: map[string]float64{b.pk: 0.4, strings.ToLower(pk1002(n1002AarN)): 0.1}, at: at})
+// publishScores publishes full bridge scores; they carry no time stamp:
+// Main hub is judged on the DAGI pass (a hung bridge pass alone is not seen).
+func (b *bf2111) publishScores() {
+	b.w.store.bridgeScoreFull.Store(&map[string]float64{b.pk: 0.4, strings.ToLower(pk1002(n1002AarN)): 0.1})
 }
 
 func (b *bf2111) publishFirewall(at time.Time) {
@@ -172,14 +166,15 @@ func (b *bf2111) publishFirewall(at time.Time) {
 }
 
 // areasAt re-dates the DAGI area pass's published result (the recomputer
-// is idle between its hourly ticks).
+// is idle between its hourly ticks): its start, with at's monotonic
+// reading, and the wall stamp the answer shows.
 func (b *bf2111) areasAt(t *testing.T, at time.Time) {
 	t.Helper()
 	st, _ := b.rc.Load().(*dagiAreaStats)
 	if st == nil {
 		t.Fatal("no area pass")
 	}
-	st.generatedAt = at
+	st.startedAt, st.generatedAt = at, at.UTC()
 }
 
 // cardKind is the kind of a card label (cardBadgeLabels).
@@ -279,20 +274,6 @@ func TestBadgeExpiryPerKind2111(t *testing.T) {
 					t.Fatal("a failed area pass published")
 				}
 			}},
-		{"bridge pass", "", []string{"hub"},
-			func(*bf2111) time.Duration { return 5 * time.Minute },
-			func(_ *testing.T, b *bf2111, at time.Time) { b.publishScores(at) },
-			func(t *testing.T, b *bf2111) {
-				// The real pass without a graph publishes no full scores.
-				before := b.w.store.bridgeScoreFull.Load()
-				g := b.w.store.graph.Load()
-				b.w.store.graph.Store(nil)
-				recomputeBridgeScoresSafe(b.w.store)
-				b.w.store.graph.Store(g)
-				if b.w.store.bridgeScoreFull.Load() != before {
-					t.Fatal("a failed bridge pass published")
-				}
-			}},
 		{"Firewall pass", "firewall", []string{"firewall"},
 			func(*bf2111) time.Duration { return firewallInterval },
 			func(_ *testing.T, b *bf2111, at time.Time) { b.publishFirewall(at) },
@@ -377,13 +358,13 @@ func TestBadgeExpiryTogether2111(t *testing.T) {
 	b := newBF2111(t)
 	old := time.Now().Add(-24 * time.Hour)
 	b.publishGraph(old)
-	b.publishScores(old)
+	b.areasAt(t, old)
 	page, card, _, resp := b.state(t)
-	if want := "links,busiest,firewall"; page != want || card != want {
-		t.Fatalf("graph and scores old: page %q card %q, want %q", page, card, want)
+	if want := "links,firewall"; page != want || card != want {
+		t.Fatalf("graph and DAGI pass old: page %q card %q, want %q", page, card, want)
 	}
-	if !slices.Equal(resp.Expired, []string{"hub", "depends"}) || resp.AreasAt == "" || resp.LinksBuiltAt != "" {
-		t.Errorf("expired %v areasAt %q linksBuiltAt %q", resp.Expired, resp.AreasAt, resp.LinksBuiltAt)
+	if !slices.Equal(resp.Expired, []string{"hub", "busiest", "depends"}) || resp.AreasAt != "" || resp.LinksBuiltAt != "" || resp.TrafficBuiltAt == "" {
+		t.Errorf("expired %v areasAt %q linksBuiltAt %q trafficBuiltAt %q", resp.Expired, resp.AreasAt, resp.LinksBuiltAt, resp.TrafficBuiltAt)
 	}
 	b.publishWalk(old)
 	b.publishFirewall(old)
@@ -395,29 +376,80 @@ func TestBadgeExpiryTogether2111(t *testing.T) {
 	}
 }
 
-// The real bridge pass stamps its scores with its start, so after the
-// Main hub expired the next pass over the whole load brings it back.
-func TestBadgeBridgePassRecovers2111(t *testing.T) {
+// A DAGI recomputer that paused with analytics.pauseWhenIdle (#492) skipped
+// its refresh; it did not fail. Its snapshot may be older than the limit
+// when the first request after a quiet spell wakes it, and that answer
+// must not say the server could not count Main hub and Key relay.
+func TestBadgePausedAreaPassNotExpired2111(t *testing.T) {
 	b := newBF2111(t)
-	b.publishScores(time.Now().Add(-24 * time.Hour))
-	if page, _, _, _ := b.state(t); page != without([]string{"hub"}) {
-		t.Fatalf("expired: %q", page)
+	rc := b.rc
+	// The pass the first read wakes waits until released, then fails:
+	// the answer in between is built while that pass runs. Set before the
+	// read, whose wake-up orders them before the loop reads them.
+	release := make(chan struct{})
+	woke := make(chan string, 4)
+	rc.computePass = func(bool) interface{} { <-release; return nil }
+	rc.onLoopEvent = func(ev string) { woke <- ev }
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	rc.pauseWhenIdle = true
+	rc.lastPassOK.Store(true)
+	rc.settled.Store(true)
+	rc.paused.Store(true)
+	rc.missedRefresh.Store(true) // as pauseTick sets it on a skipped tick
+	b.areasAt(t, time.Now().Add(-rc.interval-badgeGrace-time.Minute))
+	var resp NodeBadgesResponse
+	dagiGetJSON(t, b.w.router, "/api/analytics/node-badges", &resp)
+	if page := nbKinds(nbBadges(resp, b.pk)); page != bfAll2111 || len(resp.Expired) != 0 || resp.AreasAt == "" {
+		t.Fatalf("a paused, healthy area pass: page %q expired %v areasAt %q", page, resp.Expired, resp.AreasAt)
 	}
-	// A star around Aarhus C in the store's graph: it lies on every route.
-	var edges []*NeighborEdge
-	for _, n := range []int{n1002AarN, n1002AarStale, n1002AarDead} {
-		edges = append(edges, &NeighborEdge{NodeA: b.pk, NodeB: strings.ToLower(pk1002(n)), Count: 50, LastSeen: time.Now(), Observers: map[string]bool{"o1": true, "o2": true}})
+
+	// The pass the read woke failed: the age limit applies again.
+	close(release)
+	select {
+	case ev := <-woke:
+		if ev != "kick-run" {
+			t.Fatalf("loop event %q, want kick-run", ev)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read woke no pass")
 	}
-	b.w.store.graph.Store(alSeedGraph(edges...))
-	b.w.store.startupLoadStarted.Store(true)
-	b.w.store.signalStartupLoadDone()
-	before := time.Now()
-	recomputeBridgeScoresSafe(b.w.store)
-	set := b.w.store.bridgeScoreFull.Load()
-	if set == nil || set.at.Before(before) || set.at.After(time.Now()) {
-		t.Fatalf("scores %+v, want stamped with the pass's start (after %v)", set, before)
+	dagiGetJSON(t, b.w.router, "/api/analytics/node-badges", &resp)
+	if !slices.Equal(resp.Expired, []string{"hub", "busiest"}) {
+		t.Errorf("after a failed wake-up pass: expired %v, want [hub busiest]", resp.Expired)
 	}
-	if page, card, pending, _ := b.state(t); page != bfAll2111 || card != bfAll2111 || pending {
-		t.Fatalf("after a good pass: page %q card %q pending %v", page, card, pending)
+}
+
+// A step of the wall clock moves no age: the DAGI pass is judged on its
+// start with the monotonic reading, as the walk, the graph and the
+// Firewall pass are. A test cannot step the wall clock; a step changes
+// the difference of two wall readings while the monotonic one keeps
+// counting, which is what moving the pass's wall stamp (generatedAt, the
+// areasAt the answer shows) does here, forward past the limit and back
+// to after now.
+func TestBadgeAreaPassWallClockStep2111(t *testing.T) {
+	b := newBF2111(t)
+	b.w.store.dagiAreaNow = nil // production: time.Now, with its monotonic reading
+	b.rc.runPass(false)
+	st, _ := b.rc.Load().(*dagiAreaStats)
+	if st == nil {
+		t.Fatal("no area pass")
+	}
+	if !strings.Contains(st.startedAt.String(), " m=") {
+		t.Fatalf("the pass's start %v has no monotonic reading", st.startedAt)
+	}
+	wall := st.generatedAt
+	for _, step := range []time.Duration{24 * time.Hour, -time.Hour} {
+		st.generatedAt = wall.Add(-step)
+		var resp NodeBadgesResponse
+		dagiGetJSON(t, b.w.router, "/api/analytics/node-badges", &resp)
+		if page := nbKinds(nbBadges(resp, b.pk)); page != bfAll2111 || len(resp.Expired) != 0 {
+			t.Errorf("wall clock stepped %v: page %q expired %v", step, page, resp.Expired)
+		}
 	}
 }
