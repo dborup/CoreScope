@@ -69,13 +69,16 @@ func (r hashSizes2097) status(pk string) string {
 	return ""
 }
 
-func (r hashSizes2097) adopter(pk string) bool {
+func (r hashSizes2097) adopter(pk string) bool { return r.row(pk) != nil }
+
+// row is pk's multiByteNodes row, nil when it is none.
+func (r hashSizes2097) row(pk string) map[string]interface{} {
 	for _, n := range r.MultiByteNodes {
 		if n["pubkey"] == pk {
-			return true
+			return n
 		}
 	}
-	return false
+	return nil
 }
 
 // shared2097 is everything another reader sees: the index, node detail for
@@ -266,6 +269,9 @@ func TestHashSizesScopedReusesRecomputerCapability2097(t *testing.T) {
 	if !scoped.adopter(pk2097Late) {
 		t.Errorf("kommune=0461 adopters miss Odense's fresh advert")
 	}
+	if st := scoped.status(pk2097Late); st != "confirmed" {
+		t.Errorf("kommune=0461 serves its adopter Odense as %q, want confirmed (review F1)", st)
+	}
 	if e, _ := s.GetMultibyteCapFor(pk2097Late); e == nil || e.Status != "unknown" {
 		t.Errorf("a scoped request moved Odense in the shared index: %+v", e)
 	}
@@ -297,10 +303,8 @@ func TestHashSizesScopedFirstRequest2097(t *testing.T) {
 			if e, _ := srv.store.GetMultibyteCapFor(pk2097Old); e == nil || e.Status != "confirmed" {
 				t.Errorf("shared index Kbh K %+v, want confirmed", e)
 			}
-			if _, err := os.Stat(mbcapqueue.SnapshotPath(srv.store.db.path)); err == nil {
-				if st := snapshotStatus2097(t, srv, pk2097Old); st != "confirmed" {
-					t.Errorf("snapshot file Kbh K %q, want confirmed", st)
-				}
+			if st := snapshotStatus2097(t, srv, pk2097Old); st != "confirmed" {
+				t.Errorf("snapshot file Kbh K %q, want confirmed", st)
 			}
 		})
 	}
@@ -358,5 +362,139 @@ func BenchmarkHashSizesScopedRequest2097(b *testing.B) {
 				_ = s.computeAnalyticsHashSizesWithCapability(c.region, "", c.w)
 			}
 		})
+	}
+}
+
+// TestHashSizesScopedAnswerConfirmsOwnAdopters2097 (review F1): a scoped
+// answer borrows the last global pass's capability list, but it must not
+// list a node as a 2-byte adopter in multiByteNodes and call it anything
+// but confirmed in its own multiByteCapability. After a fresh 2-byte advert
+// and before the next global pass, every scope serves the node as confirmed
+// by the rule of computeMultiByteCapability (an adopter with hash size >= 2
+// is confirmed, evidence advert), also a node the global list does not hold
+// yet. The recomputer's list and the shared index stay as they were.
+func TestHashSizesScopedAnswerConfirmsOwnAdopters2097(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	srv, router := newServer2097(t, now)
+	s := srv.store
+	get := func(path string, out interface{}) { t.Helper(); dagiGetJSON(t, router, path, out) }
+
+	rc := newAnalyticsRecomputer("hash-sizes", time.Hour, func() interface{} {
+		return s.computeAnalyticsHashSizesWithCapability("", "", TimeWindow{})
+	})
+	s.analyticsRecomputerMu.Lock()
+	s.recompHashSizes = rc
+	s.analyticsRecomputerMu.Unlock()
+	rc.Start()
+	t.Cleanup(rc.Stop)
+
+	snapCaps := func() []MultiByteCapEntry {
+		return rc.Peek().(map[string]interface{})["multiByteCapability"].([]MultiByteCapEntry)
+	}
+	pkOld := pkDagi("1") // Aarhus C: in the global list, unknown (its seed advert declares no size)
+	pkNew := pkDagi("d") // Aarhus Havn: no node row at the global pass, so not in its list
+	shared := snapCaps()
+	sharedCopy := append([]MultiByteCapEntry(nil), shared...)
+	var inList bool
+	for _, e := range shared {
+		if e.PublicKey == pkNew {
+			inList = true
+		}
+		if e.PublicKey == pkOld && e.Status != "unknown" {
+			t.Fatalf("fixture: Aarhus C in the global list: %+v, want unknown", e)
+		}
+	}
+	if inList {
+		t.Fatal("fixture: Aarhus Havn is in the global list already")
+	}
+	var unscoped hashSizes2097 // the global list as served (hidden nodes left out)
+	get("/api/analytics/hash-sizes", &unscoped)
+
+	// Fresh 2-byte adverts, heard by the AAR observer, after the global
+	// pass: Aarhus C, and Aarhus Havn, a new node inside the AARC box and
+	// kommune 0751.
+	if _, err := s.db.conn.Exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen) VALUES (?, 'Aarhus Havn', 'repeater', 56.155, 10.21, ?, ?)`,
+		pkNew, now.Add(-time.Minute).Format(time.RFC3339), now.Add(-time.Minute).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range []struct{ pk, name string }{{pkOld, "Aarhus C"}, {pkNew, "Aarhus Havn"}} {
+		dagiSeedFrame(t, s.db, 300+i, "1141F0F000", `["F0F0"]`,
+			fmt.Sprintf(`{"type":"ADVERT","pubKey":%q,"name":%q}`, n.pk, n.name), PayloadADVERT, n.pk, 1, now.Add(-time.Minute))
+	}
+	if _, n := s.IngestNewFromDB(0, 1000); n == 0 {
+		t.Fatal("fresh adverts not ingested")
+	}
+	s.invalidateCachesFor(cacheInvalidation{eviction: true})
+	s.hashSizeInfoMu.Lock()
+	s.hashSizeInfoCache = nil
+	s.hashSizeInfoMu.Unlock()
+
+	// The kommune scope reads the DAGI membership of the node snapshot,
+	// which holds the new node only after its next refresh.
+	for _, c := range []struct {
+		q       string
+		withNew bool
+	}{{"kommune=0751", false}, {"region=AAR", true}, {"area=AARC", true}, {"window=24h", true}} {
+		q := c.q
+		var got hashSizes2097
+		get("/api/analytics/hash-sizes?"+q, &got)
+		if !got.adopter(pkOld) || got.adopter(pkNew) != c.withNew {
+			t.Errorf("%s: adopters Aarhus C %v (want true), Aarhus Havn %v (want %v)", q, got.adopter(pkOld), got.adopter(pkNew), c.withNew)
+		}
+		// Every adopter of the answer is confirmed in the same answer.
+		for _, n := range got.MultiByteNodes {
+			pk, _ := n["pubkey"].(string)
+			if st := got.status(pk); st != "confirmed" {
+				t.Errorf("%s: adopter %.8s served as %q, want confirmed", q, pk, st)
+			}
+		}
+		for _, e := range got.MultiByteCapability {
+			if (e.PublicKey == pkOld || e.PublicKey == pkNew) && (e.Evidence != "advert" || e.MaxHashSize != 2) {
+				t.Errorf("%s: %.8s served %+v, want evidence advert, maxHashSize 2", q, e.PublicKey, e)
+			}
+			if e.PublicKey == pkNew && (e.Name != "Aarhus Havn" || e.Role != got.row(pkNew)["role"]) {
+				t.Errorf("%s: the new node served %+v, want the name and role of its multiByteNodes row %v", q, e, got.row(pkNew))
+			}
+		}
+		// In the order of computeMultiByteCapability: confirmed, suspected, unknown.
+		rank := map[string]int{"confirmed": 0, "suspected": 1, "unknown": 2}
+		for i := 1; i < len(got.MultiByteCapability); i++ {
+			if a, b := got.MultiByteCapability[i-1], got.MultiByteCapability[i]; rank[a.Status] > rank[b.Status] {
+				t.Errorf("%s: capability entry %d (%s) after %d (%s), want confirmed first", q, i, b.Status, i-1, a.Status)
+				break
+			}
+		}
+		want := len(unscoped.MultiByteCapability)
+		if c.withNew {
+			want++
+		}
+		if len(got.MultiByteCapability) != want {
+			t.Errorf("%s: %d capability entries, want %d: the global list's %d, plus the new node when it is an adopter", q, len(got.MultiByteCapability), want, len(unscoped.MultiByteCapability))
+		}
+	}
+
+	// The shared list, the index and node detail are untouched.
+	if now := snapCaps(); len(now) != len(sharedCopy) || &now[0] != &shared[0] {
+		t.Errorf("the recomputer's list was replaced")
+	}
+	for i := range sharedCopy {
+		if shared[i] != sharedCopy[i] {
+			t.Errorf("the recomputer's list was modified at %d: %+v → %+v", i, sharedCopy[i], shared[i])
+		}
+	}
+	if e, _ := s.GetMultibyteCapFor(pkOld); e == nil || e.Status != "unknown" {
+		t.Errorf("a scoped request moved Aarhus C in the shared index: %+v", e)
+	}
+	if e, ok := s.GetMultibyteCapFor(pkNew); ok {
+		t.Errorf("a scoped request added Aarhus Havn to the shared index: %+v", e)
+	}
+	if st := nodeDetailStatus2097(get, pkOld); st != "unknown" {
+		t.Errorf("node detail Aarhus C %q after scoped requests, want unknown until the global pass", st)
+	}
+	rc.RecomputeNow()
+	for _, pk := range []string{pkOld, pkNew} {
+		if e, _ := s.GetMultibyteCapFor(pk); e == nil || e.Status != "confirmed" {
+			t.Errorf("the global pass did not confirm %.8s in the index: %+v", pk, e)
+		}
 	}
 }
