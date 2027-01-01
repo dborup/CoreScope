@@ -1,11 +1,11 @@
-/* Issue #1852 point 1: the node page's relay numbers ("Relayed N packets
- * … Another repeater was seen passing on M") are measurements, not badges.
- * This test loads the real public/app.js and public/nodes.js in a vm
- * sandbox and checks renderAreaRelay:
- *   - with the badges on, the numbers and the "Key relay" sentence show;
- *   - with the badges off (window.MC_NODE_BADGES === false) the numbers
- *     still show, without a sentence about a badge the page no longer has;
- *   - nothing for a non-repeater or without the server's totals.
+/* Issue #2072 (was #1852 point 1): the long paragraph under Last Relayed
+ * ("Relayed N packets … Another repeater was seen passing on M …") is gone
+ * from the node page and the side pane. The numbers stay in the API
+ * (area_relay_24h) and on Analytics > Areas. This test loads the real
+ * public/app.js and public/nodes.js in a vm sandbox and checks that the
+ * renderer and its test hook are gone and that the page code no longer
+ * carries the paragraph. The short line (renderRelayActivity) is checked
+ * in the browser by test-issue-1852-relay-totals-e2e.js.
  */
 'use strict';
 const vm = require('vm');
@@ -60,47 +60,32 @@ function loadInCtx(ctx, file) {
   vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
   for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
 }
-function load(badges) {
-  const ctx = makeSandbox();
-  loadInCtx(ctx, __dirname + '/public/app.js');
-  loadInCtx(ctx, __dirname + '/public/nodes.js');
-  assert.strictEqual(typeof ctx.window._nodesRenderAreaRelay, 'function', 'window._nodesRenderAreaRelay is not exported');
-  if (badges !== undefined) ctx.window.MC_NODE_BADGES = badges;
-  return ctx.window._nodesRenderAreaRelay;
-}
 
-const REP = { role: 'repeater', area_relay_24h: { relayed: 4882, passedOn: 812 } };
+const ctx = makeSandbox();
+loadInCtx(ctx, __dirname + '/public/app.js');
+loadInCtx(ctx, __dirname + '/public/nodes.js');
+const src = fs.readFileSync(__dirname + '/public/nodes.js', 'utf8');
 
-console.log('\n=== issue #1852: relay numbers without the badges ===');
+console.log('\n=== issue #2072: no long paragraph under Last Relayed ===');
 
-test('badges on: the numbers and the Key relay sentence', () => {
-  const html = load(true)(REP);
-  assert.ok(html.includes('Relayed 4,882 packets in the last 24 hours'), html);
-  assert.ok(html.includes('passing on 812.'), html);
-  assert.ok(html.includes('“Key relay” badge'), html);
+test('nodes.js loads and still exports its other test hooks', () => {
+  assert.strictEqual(typeof ctx.window._nodesRenderNodePlace, 'function');
 });
 
-test('badges off: the numbers stay, the badge sentence goes', () => {
-  const html = load(false)(REP);
-  assert.ok(html.includes('Relayed 4,882 packets in the last 24 hours'), html);
-  assert.ok(html.includes('passing on 812.'), html);
-  assert.ok(!/Key relay|badge/.test(html), 'badge sentence with the badges off: ' + html);
-  assert.ok(html.includes('We only see routes that reach an observer'), html);
+test('the paragraph renderer and its test hook are gone', () => {
+  assert.strictEqual(ctx.window._nodesRenderAreaRelay, undefined);
+  assert.ok(!/renderAreaRelay/.test(src), 'renderAreaRelay is still in nodes.js');
 });
 
-test('before the client config is read the sentence shows as before', () => {
-  assert.ok(load()(REP).includes('“Key relay” badge'));
+test('the paragraph text and its class are gone from nodes.js', () => {
+  assert.ok(!/node-area-relay/.test(src), 'class node-area-relay');
+  assert.ok(!/Another repeater was seen passing on/.test(src), 'passing-on sentence');
+  assert.ok(!/in the last 24 hours, including adverts/.test(src), 'relayed sentence');
+  assert.ok(!/We only see routes that reach an observer/.test(src), 'observer sentence');
 });
 
-test('nothing for a non-repeater or without totals', () => {
-  const r = load(false);
-  assert.strictEqual(r({ role: 'room', area_relay_24h: REP.area_relay_24h }), '');
-  assert.strictEqual(r({ role: 'repeater' }), '');
-  assert.strictEqual(r({ role: 'repeater', area_relay_24h: { relayed: 1.5, passedOn: 0 } }), '');
-});
-
-test('one packet is singular', () => {
-  assert.ok(load(false)({ role: 'repeater', area_relay_24h: { relayed: 1, passedOn: 0 } }).includes('Relayed 1 packet in'));
+test('the short line keeps its wording, including ", excluding adverts"', () => {
+  assert.ok(src.includes("relays/hr, ${n.relay_count_24h || 0} relays/24h${n.area_relay_24h ? ', excluding adverts' : ''})"));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
