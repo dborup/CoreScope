@@ -738,3 +738,44 @@ func TestPrefixNearMeasuresFromRawPosition1808(t *testing.T) {
 		t.Fatalf("a free E1 not kept: %+v", s.Suggestions)
 	}
 }
+
+// An unclean /api/prefix/ path is refused, not redirected (PR#2079 review
+// F3): mux answers //api/prefix/check?key=… with a 301 whose Location
+// carries the query, private key and all, before the handler can refuse
+// it. Other routes keep mux's redirect.
+func TestPrefixUncleanPathRefused1808(t *testing.T) {
+	e := newEnv1808(t, nil, baseRows1808(), nil)
+	h := wrapHTTPHandler(e.cfg, e.srv.store, e.router, nil)
+	long := strings.Repeat("ab", 64)
+	for _, u := range []string{
+		"//api/prefix/check?key=" + long,
+		"/api/./prefix/check?at=56,10&key=" + long,
+		"/api/prefix/../prefix/check?at=56,10&key=" + long,
+		"/api//prefix/suggest?at=56.0004,10.0004",
+		"/api/Prefix/./check?key=" + long,
+		"/x/../api/prefix/suggest?at=56,10",
+	} {
+		req := httptest.NewRequest("GET", u, nil)
+		req.RemoteAddr = "203.0.113.7:4000"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var body PrefixAPIError
+		decodeStrict1808(t, w.Body.Bytes(), &body)
+		if w.Code != 400 || body.Code != "bad_path" || w.Header().Get("Location") != "" {
+			t.Errorf("%s: %d %+v Location %q", u, w.Code, body, w.Header().Get("Location"))
+		}
+		if strings.Contains(w.Body.String(), long[:16]) || strings.Contains(w.Body.String(), "56") {
+			t.Errorf("%s: the answer echoes the input: %s", u, w.Body.String())
+		}
+	}
+	// Clean paths are served; other unclean paths keep mux's redirect.
+	if w := e.get(t, "/api/prefix/check?at=56,10&prefix=AA"); w.Code != 200 {
+		t.Fatalf("clean path: %d", w.Code)
+	}
+	req := httptest.NewRequest("GET", "//api/nodes?search=x", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != "/api/nodes?search=x" {
+		t.Fatalf("other routes: %d %q", w.Code, w.Header().Get("Location"))
+	}
+}

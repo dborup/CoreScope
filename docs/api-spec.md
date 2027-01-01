@@ -2166,10 +2166,16 @@ what was sent.
 
 | Status | `code` |
 |--------|--------|
-| 400 | `place_missing`, `place_ambiguous`, `bad_point`, `bad_place`, `bad_node`, `bad_reach`, `bad_bytes`, `bad_count`, `bad_prefix`, `private_key_refused`, `place_kind_unsupported` (postnr or kommune with DAGI off) |
+| 400 | `place_missing`, `place_ambiguous`, `bad_point`, `bad_place`, `bad_node`, `bad_reach`, `bad_bytes`, `bad_count`, `bad_prefix`, `private_key_refused`, `place_kind_unsupported` (postnr or kommune with DAGI off), `bad_path` (see below) |
 | 404 | `place_unknown` (no such postnr or kommune), `node_unknown` (no such repeater; hidden and blacklisted keys answer exactly the same), `disabled` (`prefixApi.enabled: false`) |
 | 429 | `rate_limited`, with `Retry-After` |
 | 503 | `not_ready`: the node list is not loaded yet |
+
+An unclean path that the router would clean to one under `/api/prefix`
+(`//api/prefix/check`, `/api/./prefix/…`, `/api/prefix/../prefix/…`) is
+answered `400 bad_path`, not redirected: the router's usual `301` repeats
+the query in `Location`, and the query may hold something that must not
+travel again. Send the clean path.
 
 ### Limits, caching and cost
 

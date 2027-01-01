@@ -17,6 +17,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -246,6 +247,24 @@ func newPrefixAPI(cfg *Config) *prefixAPI {
 		cache:        newPrefixLRU(prefixCacheMax, prefixCacheMaxBytes),
 		kommuneLabel: map[int32][2]float64{},
 	}
+}
+
+// refuseUncleanPrefixPath answers 400 bad_path to a request whose path
+// mux would clean to one under /api/prefix (//api/prefix/…, /api/./prefix/…,
+// /api/prefix/../prefix/…). mux answers those with a 301 whose Location
+// repeats the query, a pasted private key included, before the handler can
+// refuse it (PR#2079 review F3). Every other path goes to next untouched,
+// redirects included; a clean path costs one scan and no allocation.
+func refuseUncleanPrefixPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := r.URL.Path; p != "" && p[0] == '/' && !isCleanPath(p) {
+			if c := path.Clean(p); len(c) >= len(prefixAPIPath) && strings.EqualFold(c[:len(prefixAPIPath)], prefixAPIPath) {
+				writePrefixError(w, http.StatusBadRequest, "bad_path", "send the clean path: /api/prefix/suggest or /api/prefix/check")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func writePrefixError(w http.ResponseWriter, status int, code, msg string) {

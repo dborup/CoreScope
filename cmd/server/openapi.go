@@ -376,7 +376,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "keep", Description: "A shown prefix (hex) to return first while it may still stay.", Type: "string"},
 			},
 			Errors: []routeError{
-				{Status: "400", Description: "code place_missing, place_ambiguous, bad_point (also 0,0), bad_place, bad_node, bad_reach, bad_bytes, bad_count, bad_prefix, private_key_refused (a value longer than a public key) or place_kind_unsupported (postnr or kommune with DAGI off).", Schema: openAPIRef("PrefixApiError")},
+				{Status: "400", Description: "code place_missing, place_ambiguous, bad_point (also 0,0), bad_place, bad_node, bad_reach, bad_bytes, bad_count, bad_prefix, private_key_refused (a value longer than a public key), bad_path (an unclean path such as //api/prefix/check: refused, never redirected) or place_kind_unsupported (postnr or kommune with DAGI off).", Schema: openAPIRef("PrefixApiError")},
 				{Status: "404", Description: "code place_unknown (no such postnr or kommune), node_unknown (no such repeater; a hidden or blacklisted key answers exactly the same) or disabled (prefixApi.enabled false).", Schema: openAPIRef("PrefixApiError")},
 				{Status: "429", Description: "code rate_limited: prefixApi.perMinute for this address or prefixApi.globalPerMinute for all callers used up.", Schema: openAPIRef("PrefixApiError"),
 					Headers: map[string]openAPIHeader{"Retry-After": {Description: "Seconds to wait before retrying.", Schema: &openAPISchema{Type: "integer"}}}},
@@ -393,7 +393,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "key", Description: "A 64-hex public key (never a private key).", Type: "string"},
 			},
 			Errors: []routeError{
-				{Status: "400", Description: "code place_missing, place_ambiguous, bad_point (also 0,0), bad_place, bad_node, bad_reach, bad_bytes, bad_count, bad_prefix, private_key_refused (a value longer than a public key) or place_kind_unsupported (postnr or kommune with DAGI off).", Schema: openAPIRef("PrefixApiError")},
+				{Status: "400", Description: "code place_missing, place_ambiguous, bad_point (also 0,0), bad_place, bad_node, bad_reach, bad_bytes, bad_count, bad_prefix, private_key_refused (a value longer than a public key), bad_path (an unclean path such as //api/prefix/check: refused, never redirected) or place_kind_unsupported (postnr or kommune with DAGI off).", Schema: openAPIRef("PrefixApiError")},
 				{Status: "404", Description: "code place_unknown (no such postnr or kommune), node_unknown (no such repeater; a hidden or blacklisted key answers exactly the same) or disabled (prefixApi.enabled false).", Schema: openAPIRef("PrefixApiError")},
 				{Status: "429", Description: "code rate_limited: prefixApi.perMinute for this address or prefixApi.globalPerMinute for all callers used up.", Schema: openAPIRef("PrefixApiError"),
 					Headers: map[string]openAPIHeader{"Retry-After": {Description: "Seconds to wait before retrying.", Schema: &openAPISchema{Type: "integer"}}}},
@@ -916,7 +916,7 @@ func prefixAPISchemas() map[string]*openAPISchema {
 	return map[string]*openAPISchema{
 		"PrefixApiError": obj("The Prefix API error body: ApiError plus a stable code.", map[string]*openAPISchema{
 			"error": str("Human-readable reason; never echoes what was sent."),
-			"code":  str("place_missing, place_ambiguous, bad_point, bad_place, bad_node, bad_reach, bad_bytes, bad_count, bad_prefix, private_key_refused, place_kind_unsupported, place_unknown, node_unknown, disabled, rate_limited or not_ready."),
+			"code":  str("place_missing, place_ambiguous, bad_point, bad_place, bad_node, bad_reach, bad_bytes, bad_count, bad_prefix, private_key_refused, place_kind_unsupported, bad_path, place_unknown, node_unknown, disabled, rate_limited or not_ready."),
 		}),
 		"PrefixPlace": obj("The place the answer is for.", map[string]*openAPISchema{
 			"kind": {Type: "string", Enum: []string{"point", "postnr", "kommune", "node"}},
