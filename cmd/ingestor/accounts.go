@@ -219,7 +219,8 @@ func (r *accountRunner) restore(pubkey string, pl pendingLogin) {
 
 // proveLogin records the proof of a pending sign-in and creates the account
 // of the companion, or refreshes its last sign-in. Returns false when the
-// sign-in was no longer pending or had expired.
+// sign-in was no longer pending or had expired, or when its key is blocked
+// as a Scout's (the code then expires).
 func (s *Store) proveLogin(ctx context.Context, id, pubkey, hash string, nowMs int64) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -237,6 +238,20 @@ func (s *Store) proveLogin(ctx context.Context, id, pubkey, hash string, nowMs i
 	}
 	if stored != pubkey { // the map and the table disagree: never cross keys
 		return false, nil
+	}
+	// A key that became a Scout's since the code (the server refuses one
+	// before a code) is not signed in: the code expires, as a code add's
+	// does (proveIdentity), so no account is made with it as its only
+	// companion. The redeem would refuse it too.
+	scout, err := scoutSince(ctx, tx, pubkey, account.ScoutSignInCutoff(nowMs))
+	if err != nil {
+		return false, err
+	}
+	if scout {
+		if _, err := tx.ExecContext(ctx, `UPDATE account_proofs SET status = 'expired' WHERE request_id = ? AND status = 'pending'`, id); err != nil {
+			return false, err
+		}
+		return false, tx.Commit()
 	}
 	aid, gen, err := signInAccount(ctx, tx, pubkey, nowMs)
 	if err != nil {

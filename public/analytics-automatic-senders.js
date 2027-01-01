@@ -221,13 +221,19 @@
     return rows;
   }
 
+  // A sender listed only for its steady rhythm whose messages are no longer
+  // stored (its own count 0) counts the messages of its runs, as a row
+  // without a sender name does, not "0" beside "Posts every 5 min" (#2081).
+  // Any other sender keeps its own count, of the messages still stored.
   function makeRow(key, sender, groups) {
-    var row = { key: key, sender: sender, answers: sender ? sender.answers : null, groups: groups, running: false, runningRuns: 0,
-      messages: sender ? sender.messages : 0, lastSeen: sender ? sender.lastSeen : '' };
+    var byRuns = !sender || (!sender.answers && groups.length > 0 && sender.messages === 0);
+    var row = { key: key, sender: sender, answers: sender ? sender.answers : null, groups: groups, running: false, runningRuns: 0, runs: 0,
+      byRuns: byRuns, messages: byRuns ? 0 : sender.messages, lastSeen: sender ? sender.lastSeen : '' };
     groups.forEach(function (g) {
       if (g.running) row.running = true;
       row.runningRuns += g.runningRuns;
-      if (!sender) row.messages += g.messages;
+      row.runs += g.runs.length;
+      if (byRuns) row.messages += g.messages;
       if (ms(g.head.lastSeen) > ms(row.lastSeen)) row.lastSeen = str(g.head.lastSeen);
     });
     // A steady sender row: the newest of its runs leads, as in a group.
@@ -858,7 +864,9 @@
   }
 
   function channelCell(td, row, isOpen, onToggle) {
-    if (row.sender) {
+    // A steady sender with no stored message shows its run's channel, as a
+    // row without a sender name does (#2081).
+    if (row.sender && !(row.byRuns && !row.sender.channels.length)) {
       var picks = channelPicks(row.sender.channels);
       if (!picks.shown.length) { td.appendChild(h('span', 'as-muted', '—')); return; }
       if (picks.shown.length === 1) {
@@ -912,7 +920,7 @@
     cell(tr, 'Median answer', 'as-num as-median' + (row.answers ? '' : ' as-na')).textContent = row.answers ? secText(row.answers.medianSec) : '—';
     var m = cell(tr, 'Messages', 'as-num as-msgs');
     m.textContent = fmtNum(row.messages);
-    if (!row.sender && row.groups[0].runs.length > 1) m.appendChild(h('span', 'as-sub', 'in ' + plural(row.groups[0].runs.length, 'run', 'runs')));
+    if (row.byRuns && row.runs > 1) m.appendChild(h('span', 'as-sub', 'in ' + plural(row.runs, 'run', 'runs')));
     channelCell(cell(tr, 'Channels', 'as-channel'), row, isOpen, onToggle);
     var ac = cell(tr, airtimeLabel(ctx.repeats), 'as-num as-air' + (row.sender ? '' : ' as-na'));
     if (row.sender) {
@@ -1023,7 +1031,9 @@
       }
     }
     section('Messages');
-    out.push(h('p', 'as-facts', plural(row.messages, 'message', 'messages') + ' ' + ctx.period +
+    // The sender's own count for the period, beside its charts: a row that
+    // counts its runs (#2081) still says 0 here when none is stored.
+    out.push(h('p', 'as-facts', plural(row.sender.messages, 'message', 'messages') + ' ' + ctx.period +
       ' · ' + senderAirtime(s, ctx.repeats).facts + (s.lastSeen ? ' · last heard ' + fmt(s.lastSeen) : '')));
     if (s.perDay.length) {
       out.push(chartIn(charts, 'day', { cls: 'as-chart-day', title: 'Messages per day (UTC)', axisName: 'Day', labels: s.perDay.map(function (x) { return dayLabel(x.date); }),
