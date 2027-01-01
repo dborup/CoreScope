@@ -423,10 +423,31 @@ On sites whose operator has turned on the gateway (`gateway.enabled`, off by def
 When the operator has also turned on telemetry, **Background telemetry** at the end of **Remote access** lets the site ask your repeater for its readings on its own: its status (battery, noise floor, airtime, packets) about every hour, its sensors every few hours, and once a day its firmware version, its clock and the repeaters it hears directly.
 
 1. Give the site's key read access on the repeater: run the command the section shows on the repeater (`setperm <key> 1`).
-2. Pick the **Route**. Only routes through your own observers are offered; if you stop owning that observer, collecting pauses until you link it again. Tick the box under it if the site may switch to the best other route when this one stops answering; it does not switch back by itself, and **Go back** returns to your route.
+2. Pick the **Route**. Routes through your own observers come first; if you stop owning that observer, collecting pauses until you link it again. Routes through other owners' Scouts can be offered too (see below). Tick the box under it if the site may switch to the best other route when this one stops answering; it does not switch back by itself, and **Go back** returns to your route.
 3. Tap **Turn on**. The first request goes out within a minute. **Turn off** stops it.
 
 The readings then show in the [Telemetry](nodes.md#telemetry) section of the node page for everyone, unless the administrator hid the graphs or the site hides the repeater: then only you see them, and the section says so. An observer's page lists the repeaters it is asked through, with its load in the last hour. When the operator allows it, the site's administrator can hide a repeater's graphs from the public under **Tools › Node Owners › Telemetry** (**Hide the graphs**); its verified owners still see them.
+
+### Telemetry through another owner's Scout
+
+When the operator allows it (`gateway.telemetry.sharedScouts`, on by default), the route list can also offer Scouts that other accounts own. Only telemetry goes through them: **Ping**, **Guest status** and the admin console still use only your own observers.
+
+- A Scout whose owners already approved your repeater shows as *approved by its owner*; pick it and tap **Use this route** as usual.
+- Any other Scout shows as *ask its owner*. Tap **Ask the Scout's owner**. Your repeater then stands still until one of the Scout's owners answers; if telemetry was running, it stops until then. If they decline, or later stop it, pick another route yourself. You can ask the same Scout again 30 days after a decline or a stop, and you can have at most 20 repeaters waiting at once.
+- The Scout's owners see your repeater's name and key, never your account. You see the Scout's name, key and state, never its owners' accounts.
+- When a request cannot be taken, the section says why. If the Scout has no owner, nothing is stored.
+
+While your repeater waits or stands still, the section says why on its own line, and it shows no next time.
+
+### When others ask to use your Scout
+
+If you own a Scout, your account page (`#/account`) lists, at each Scout you own:
+
+- **Waiting for your answer:** the repeaters whose owners asked to use the Scout, with **Approve** and **Decline**.
+- **Decided:** the repeaters you or another owner approved, declined or stopped, with **Stop** or **Approve**. Each shows how often the site asked it through your Scout in the last 24 hours, the airtime that took and when the last one was.
+- **Others may use:** how many of the Scout's 20 requests an hour others' repeaters may use together. The site's default is shown beside it (10 unless the operator changed it). You can set anything from 0 up to the whole hour, or **Use the default**. Your own repeaters always go first. At 0 others' repeaters stand still, and the approvals stay for when you raise it again.
+
+Approvals belong to the Scout, not to your account. If you link a Scout that was approved for repeaters before, the link says how many, and they show as given before: stop any you do not want. The Scout's own page shows everyone how much airtime the site used through it in the last 24 hours.
 
 ## Who sees what
 
