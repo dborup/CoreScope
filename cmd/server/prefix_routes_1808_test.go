@@ -268,6 +268,12 @@ func TestPrefixErrors1808(t *testing.T) {
 		{"/api/prefix/check?at=56,10&prefix=" + strings.Repeat("a", 65), 400, "private_key_refused"},
 		{"/api/prefix/suggest?near=" + long, 400, "private_key_refused"},
 		{"/api/prefix/suggest?at=56,10&keep=" + long, 400, "private_key_refused"},
+		// A repeated parameter is refused when any of its values is too
+		// long, not only the first (PR#2079 review F5).
+		{"/api/prefix/check?at=56,10&key=" + key1808("AB", "") + "&key=" + long, 400, "private_key_refused"},
+		{"/api/prefix/check?at=56,10&prefix=AB&prefix=" + long, 400, "private_key_refused"},
+		{"/api/prefix/suggest?near=" + key1808("AB", "") + "&near=" + long, 400, "private_key_refused"},
+		{"/api/prefix/suggest?at=56,10&keep=AB&keep=" + long, 400, "private_key_refused"},
 		{"/api/prefix/suggest?near=abcd", 400, "bad_node"},
 		{"/api/prefix/suggest?postnr=80001", 400, "bad_place"},
 		{"/api/prefix/suggest?postnr=0001", 404, "place_unknown"},
@@ -537,9 +543,20 @@ func TestPrefixRateLimits1808(t *testing.T) {
 	if w := e2.getFrom(t, u, "127.0.0.1:1"); w.Code != 429 {
 		t.Fatalf("local past the global budget: %d", w.Code)
 	}
-	// A refusal by the global budget gives the address its charge back.
+	// A refusal by the global budget gives the address its charge back
+	// (PR#2079 review F6): once the global budget has room again, the
+	// refused address still has all 3 of its own.
 	if e.srv.prefix.perIP.rejected.Load() != 1 {
 		t.Fatalf("per-address refusals %d", e.srv.prefix.perIP.rejected.Load())
+	}
+	e.srv.prefix.global = newKeyedRateLimiter(100, time.Minute)
+	for i := 0; i < 3; i++ {
+		if w := e.getFrom(t, u, "203.0.113.4:1"); w.Code != 200 {
+			t.Fatalf("refused address, request %d after the global refusal: %d (charge not refunded)", i, w.Code)
+		}
+	}
+	if w := e.getFrom(t, u, "203.0.113.4:1"); w.Code != 429 {
+		t.Fatalf("refused address past its own budget: %d", w.Code)
 	}
 }
 
@@ -777,5 +794,49 @@ func TestPrefixUncleanPathRefused1808(t *testing.T) {
 	h.ServeHTTP(w, req)
 	if w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != "/api/nodes?search=x" {
 		t.Fatalf("other routes: %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
+
+// geo_filter reaches the index through the route (PR#2079 review F4): a
+// repeater the node list leaves out by geo_filter blocks its prefix by
+// distance but is never named, placed or a near= place; with
+// geoFilterExemptNodeList the node list shows it, and so does the answer.
+func TestPrefixGeoFilterWiring1808(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	home := key1808("AB", "1")
+	abroad := key1808("6B11", "8")
+	rows := []row1808{
+		{pk: home, name: "home", role: "repeater", lat: 56.5, lon: 10.0, seen: time.Now()},
+		{pk: abroad, name: "abroad", role: "repeater", lat: 57.2, lon: 10.0, seen: time.Now()},
+	}
+	gf := &GeoFilterConfig{LatMin: f(55), LatMax: f(57), LonMin: f(9), LonMax: f(11)}
+	e := newEnv1808(t, &Config{Port: 3000, GeoFilter: gf}, rows, nil)
+	var r PrefixCheckResponse
+	decodeStrict1808(t, e.get(t, "/api/prefix/check?prefix=6B11&at=57.0,10.0&reach=60").Body.Bytes(), &r)
+	if res := r.Results[0]; res.Status != "taken" || len(res.InReach) != 0 || res.NearestSameKm != nil {
+		t.Fatalf("outside geo_filter, in reach: %+v", res)
+	}
+	if r.Counts.InReach != 2 {
+		t.Fatalf("counts %+v", r.Counts)
+	}
+	decodeStrict1808(t, e.get(t, "/api/prefix/check?prefix=6B11&at=56.0,10.0&reach=10").Body.Bytes(), &r)
+	if res := r.Results[0]; res.Status != "free" || res.OutsideTotal != 0 || len(res.Outside) != 0 || res.NearestSameKm != nil {
+		t.Fatalf("outside geo_filter, beyond reach: %+v", res)
+	}
+	if w := e.get(t, "/api/prefix/suggest?near="+abroad); w.Code != 404 || !strings.Contains(w.Body.String(), `"node_unknown"`) {
+		t.Fatalf("near= outside geo_filter: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(e.get(t, "/api/prefix/check?key="+abroad+"&at=57.0,10.0").Body.String(), "abroad") {
+		t.Fatal("a repeater outside geo_filter is named")
+	}
+
+	// geoFilterExemptNodeList: the node list shows it, so the answer does.
+	e2 := newEnv1808(t, &Config{Port: 3000, GeoFilter: gf, GeoFilterExemptNodeList: true}, rows, nil)
+	decodeStrict1808(t, e2.get(t, "/api/prefix/check?prefix=6B11&at=57.0,10.0&reach=60").Body.Bytes(), &r)
+	if res := r.Results[0]; res.Status != "taken" || len(res.InReach) != 1 || res.InReach[0].Name != "abroad" {
+		t.Fatalf("exempt node list: %+v", res)
+	}
+	if w := e2.get(t, "/api/prefix/suggest?near="+abroad); w.Code != 200 {
+		t.Fatalf("near= with an exempt node list: %d", w.Code)
 	}
 }
