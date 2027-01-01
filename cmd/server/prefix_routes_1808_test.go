@@ -162,7 +162,9 @@ func TestPrefixCheckShape1808(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
-	if cc := w.Header().Get("Cache-Control"); cc != "public, max-age=60" {
+	// private: a shared cache must not serve an answer that names a
+	// repeater after it was hidden (PR#2079 review F8).
+	if cc := w.Header().Get("Cache-Control"); cc != "private, max-age=60" {
 		t.Fatalf("check Cache-Control %q", cc)
 	}
 	var r PrefixCheckResponse

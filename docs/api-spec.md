@@ -2157,7 +2157,9 @@ Unknown parameters are ignored.
 
 A holder's `why` is `distance`, `neighbours`, `distance+neighbours`,
 `picked`, `outside` or `no_position`; `hops` (1 or 2) is present when it
-was heard. Lists are `[]`, never null. `Cache-Control: public, max-age=60`.
+was heard. Lists are `[]`, never null. `Cache-Control: private, max-age=60`:
+the caller may keep an answer for a minute, a shared cache may not, so no
+proxy keeps naming a repeater after it is hidden.
 
 ### Errors
 

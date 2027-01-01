@@ -685,7 +685,9 @@ func (s *Server) servePrefix(w http.ResponseWriter, r *http.Request, check bool)
 		} else {
 			resp.Results = []PrefixCheckResult{ix.check(q, pp.prefix, len(pp.prefix)/2, "")}
 		}
-		w.Header().Set("Cache-Control", "public, max-age=60")
+		// private: a shared cache would keep naming a repeater for up to a
+		// minute after it is hidden; the caller's own cache may keep it.
+		w.Header().Set("Cache-Control", "private, max-age=60")
 		writeJSON(w, resp)
 		return
 	}
