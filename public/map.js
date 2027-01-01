@@ -50,6 +50,10 @@
   // can never apply its result or touch the checkbox (#1771 review fix).
   let topRoutesGeneration = 0;
   let userHasMoved = false;
+  let applyingLateCfg = false; // #2023: a late /api/config/map is setting the first view
+  // #2023: how long init() waits for /api/config/map before it draws the map
+  // and binds the controls without it.
+  const MAP_CONFIG_WAIT_MS = 250;
   let controlsCollapsed = false;
   // #123: lifecycle token. Bumped by every init() and destroy(), so work a
   // mount started (a response, a timer) can tell it is stale and do nothing.
@@ -379,15 +383,30 @@
     // Init Leaflet — restore saved position or use configurable defaults (#115)
     let defaultCenter = [37.6, -122.1];
     let defaultZoom = 9;
-    try {
-      const mapCfg = await (await fetch('/api/config/map')).json();
-      if (Array.isArray(mapCfg.center) && mapCfg.center.length === 2) defaultCenter = mapCfg.center;
-      if (typeof mapCfg.zoom === 'number') defaultZoom = mapCfg.zoom;
-    } catch {}
-    // #123: the page was left (or left and re-entered) during the fetch.
+    // #2023: the map and its controls do not wait for a slow /api/config/map.
+    // A prompt answer sets the first view as before; one that takes longer
+    // than MAP_CONFIG_WAIT_MS is applied when it comes, but only to a map
+    // nobody has moved (see applyLateMapConfig below).
+    userHasMoved = false;
+    const mapCfgPromise = fetch('/api/config/map').then(r => r.json()).catch(() => null);
+    const readMapCfg = (cfg) => {
+      if (!cfg) return null;
+      return {
+        center: Array.isArray(cfg.center) && cfg.center.length === 2 ? cfg.center : null,
+        zoom: typeof cfg.zoom === 'number' ? cfg.zoom : null,
+      };
+    };
+    const earlyCfg = readMapCfg(await Promise.race([
+      mapCfgPromise,
+      new Promise(r => setTimeout(() => r(null), MAP_CONFIG_WAIT_MS)),
+    ]));
+    if (earlyCfg && earlyCfg.center) defaultCenter = earlyCfg.center;
+    if (earlyCfg && earlyCfg.zoom != null) defaultZoom = earlyCfg.zoom;
+    // #123: the page was left (or left and re-entered) during the wait.
     if (!alive()) return;
     let initCenter = defaultCenter;
     let initZoom = defaultZoom;
+    let viewIsDefault = true; // no link and no saved view chose it
     // Check URL query params first (from packet detail links). #1709: shared
     // parseViewportHash helper validates lat/lon together + clamps zoom.
     const urlParams = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -396,13 +415,33 @@
     if (vp) {
       initCenter = [vp.lat, vp.lon];
       initZoom = vp.zoom;
+      viewIsDefault = false;
     } else {
       const savedView = localStorage.getItem('map-view');
       if (savedView) {
-        try { const v = JSON.parse(savedView); initCenter = [v.lat, v.lng]; initZoom = v.zoom; } catch {}
+        try { const v = JSON.parse(savedView); initCenter = [v.lat, v.lng]; initZoom = v.zoom; viewIsDefault = false; } catch {}
       }
     }
     map = L.map('leaflet-map', { zoomControl: true }).setView(initCenter, initZoom);
+    // #2023: a visitor's move counts from the moment it starts, not when it
+    // ends: a held drag, a finger drag, a held arrow key, a wheel inside
+    // Leaflet's delay and a pinch all begin with one of these, and a late
+    // config view must never land on top of them. The controls panel is
+    // outside this container, so using it does not count.
+    const markMoved = () => { userHasMoved = true; };
+    map.on('movestart zoomstart', () => { if (!applyingLateCfg) userHasMoved = true; });
+    ['pointerdown', 'touchstart', 'wheel', 'keydown'].forEach(t =>
+      map.getContainer().addEventListener(t, markMoved, { capture: true, passive: true }));
+    // #2023: the config answer that came after the first view was drawn.
+    if (viewIsDefault && !earlyCfg) {
+      mapCfgPromise.then(cfg => {
+        const c = readMapCfg(cfg);
+        if (!c || !alive() || !map || userHasMoved || (!c.center && c.zoom == null)) return;
+        applyingLateCfg = true;
+        try { map.setView(c.center || map.getCenter(), c.zoom != null ? c.zoom : map.getZoom(), { animate: false }); }
+        finally { applyingLateCfg = false; }
+      });
+    }
     // #959: the node popup's Terrain profile and Predicted reach, on open.
     map.on('popupopen', onNodePopupOpen);
     map.on('popupopen popupclose', onPopupSheet);
@@ -566,8 +605,11 @@
     }
 
     // Save position on move. A profile link's fit is the link's view, not
-    // the viewer's, so it is not saved (#765).
+    // the viewer's, so it is not saved (#765). Nor is a resize (#2023).
+    const viewMoved = trackViewMoves(map);
     map.on('moveend', () => {
+      if (!viewMoved()) return; // a resize alone: nobody moved the map (#2023)
+      if (applyingLateCfg) return; // the operator's view, not the visitor's (#2023)
       const c = map.getCenter();
       if (!profileFitting) localStorage.setItem('map-view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
       userHasMoved = true;
