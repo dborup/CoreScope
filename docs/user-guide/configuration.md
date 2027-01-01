@@ -823,9 +823,9 @@ Each write run locks `config.json` (a second, overlapping run exits non-zero), w
 
 ## Repeater badges
 
-`nodeBadges` shows the repeater badges: **Links**, **Main hub**, **Key relay**, **Depend on it** and **Keeps far floods out**. It also shows the [Tools › Badges](nodes.md#all-badges-tools--badges) page. The badges are on by default. They need `dagi.enabled`. `"nodeBadges": { "enabled": false }` turns them all off. Restart the server after a change.
+`nodeBadges` shows the repeater badges: **Links**, **Main hub**, **Key relay**, **Depend on it** and **Firewall**. It also shows the [Tools › Badges](nodes.md#all-badges-tools--badges) page. The badges are on by default. They need `dagi.enabled`. `"nodeBadges": { "enabled": false }` turns them all off. Restart the server after a change.
 
-`nodeBadges.firewall` is the **Keeps far floods out** badge. It is on by default. It is counted once an hour over the last `days` days. A value that is missing or out of range keeps its default.
+`nodeBadges.firewall` is the **Firewall** badge. It is on by default. It is counted once an hour over the last `days` days. A value that is missing or out of range keeps its default.
 
 | Field | Default | Range | Description |
 |-------|---------|-------|-------------|

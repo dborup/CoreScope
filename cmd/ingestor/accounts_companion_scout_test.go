@@ -270,12 +270,25 @@ func TestCompanionScoutSignIn_ScoutKeyIsNotAdded(t *testing.T) {
 // companion. A plain companion's sign-in is proven as before.
 func TestCompanionScoutSignIn_ScoutSinceTheCodeMakesNoAccount(t *testing.T) {
 	r := newAccountRig(t, nil)
+	// Another key's pending sign-in, and a second code for the same key:
+	// only the code the advert carries expires.
+	r.use(4)
+	other := nextID()
+	r.login(other, loginCode)
+	r.use(1)
+	second := nextID()
+	r.login(second, "4JR8ZC")
 	id := nextID()
 	r.login(id, loginCode)
 	setScoutDownlink(t, r.store, r.pk, false, r.clock)
 	r.typedAdvert(advChat, "Anna "+loginCode, false)
 	if st, aid := r.proof(id); st != account.StatusExpired || aid != "" {
 		t.Fatalf("sign-in of a key that became a Scout's: %s on %q, want expired", st, aid)
+	}
+	for _, p := range []struct{ name, id string }{{"another key's sign-in", other}, {"the same key's other code", second}} {
+		if st, _ := r.proof(p.id); st != account.StatusPending {
+			t.Fatalf("%s: %s, want pending", p.name, st)
+		}
 	}
 	if n := r.count(`SELECT COUNT(*) FROM accounts`); n != 0 {
 		t.Fatalf("%d accounts made", n)
@@ -285,6 +298,28 @@ func TestCompanionScoutSignIn_ScoutSinceTheCodeMakesNoAccount(t *testing.T) {
 	}
 	r.use(3)
 	r.signIn(nextID())
+}
+
+// A key whose downlink was turned off after its code (the state cleared,
+// the last status within the period) still cannot sign in: the proof reads
+// the period, not the state now, so no account is made.
+func TestCompanionScoutSignIn_TurnedOffSinceTheCodeStillExpires(t *testing.T) {
+	r := newAccountRig(t, nil)
+	id := nextID()
+	r.login(id, loginCode)
+	setScoutDownlink(t, r.store, r.pk, true, r.clock)
+	clearScoutDownlink(t, r.store, strings.ToUpper(r.pk))
+	var state any
+	if err := r.store.db.QueryRow(`SELECT downlink_state FROM observers WHERE id = ?`, strings.ToUpper(r.pk)).Scan(&state); err != nil || state != nil {
+		t.Fatalf("state %v (err %v) after the clear, want none", state, err)
+	}
+	r.typedAdvert(advChat, "Anna "+loginCode, false)
+	if st, aid := r.proof(id); st != account.StatusExpired || aid != "" {
+		t.Fatalf("sign-in of a key whose downlink was turned off: %s on %q, want expired", st, aid)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM accounts`); n != 0 {
+		t.Fatalf("%d accounts made", n)
+	}
 }
 
 // An ingestor older than downlink_seen_at, run again after a newer one

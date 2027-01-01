@@ -334,7 +334,7 @@ func TestIndependentShare(t *testing.T) {
 		t.Fatal("holder missing")
 	}
 	path := nodeCardPath(pk, "old")
-	if e.get(path).Code != 200 || strings.Join(e.input(t, pk).Badges, ",") != "Keeps far floods out" {
+	if e.get(path).Code != 200 || strings.Join(e.input(t, pk).Badges, ",") != "Firewall" {
 		t.Fatal("no label")
 	}
 	w.srv.cfg.SetNodeBlacklist([]string{pk})

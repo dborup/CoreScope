@@ -418,6 +418,20 @@ On sites whose operator has turned on the gateway (`gateway.enabled`, off by def
 - Remote access needs a secure (https) connection and a current browser.
 - A site admin may ping any repeater and read its guest status; the section then says so, and each send is logged as a site admin's.
 
+### Where to keep the admin passkey
+
+The admin console works out your admin keys from a secret that your admin passkey gives it, its PRF result. Not every passkey store gives one. When a store gives none, the console says "This passkey cannot make admin keys: it gives no PRF result" and keeps nothing. For a passkey it has just made, it also asks the browser to forget it, but not every store listens. If the refused passkey was saved anyway, it is offered again at the next unlock and refused again. You can delete it there: it is named "MeshView admin console · made" and the day. Delete it only when no other passkey has that name; if two were made the same day, leave both.
+
+Delete only a passkey that was refused when you made it. If an admin passkey that already works elsewhere is refused when you unlock, the browser or device you use now gives no PRF result: keep the passkey, and unlock from a browser or device where it works.
+
+**Bitwarden** does not support the admin passkey yet: its passkeys give no PRF result (see [the open request on Bitwarden's forum](https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)).
+
+Other stores may work. If one gives no PRF result, the console says so at once and keeps nothing.
+
+The console checks only the result it gets, so a store that adds PRF later works without a change on the site.
+
+Signing in to MeshView, linking your nodes and the rest of the site do not use the admin passkey and need no PRF result.
+
 ### Background telemetry
 
 When the operator has also turned on telemetry, **Background telemetry** at the end of **Remote access** lets the site ask your repeater for its readings on its own: its status (battery, noise floor, airtime, packets) about every hour, its sensors every few hours, and once a day its firmware version, its clock and the repeaters it hears directly.

@@ -9,8 +9,8 @@
  * two regioner or landsdele), hub (highest bridge score in its kommune),
  * busiest (most packets passed on by another repeater, in its kommune),
  * depends (others have their only known link through it), firewall (#1817:
- * seen keeping far unscoped floods out, "Keeps far floods out", filter
- * "Firewall"). Wording (#1780): "Key relay" for busiest (#1829) and "known
+ * seen keeping far unscoped floods out, "Firewall" everywhere, #2082).
+ * Wording (#1780): "Key relay" for busiest (#1829) and "known
  * link" for depends. Draw depends like the others, neither green nor red.
  * Firewall says "seen passing on", never "has a filter", and "neighbours
  * passed on N near it", never "offered it" (what is measured, PR #1897
@@ -150,7 +150,7 @@
         var n = Number(b.cutOff) || 0;
         return n + (n === 1 ? ' repeater depends' : ' repeaters depend') + ' on it';
       }
-      case 'firewall': return 'Keeps far floods out';
+      case 'firewall': return NAMES.firewall;
     }
     return '';
   }
@@ -167,46 +167,63 @@
     return 'in the last ' + h + ' hour' + (h === 1 ? '' : 's');
   }
 
-  /** The badge's explanation: one plain sentence with the number behind
-   *  it (two for links on several pairs, Key relay and depends). */
-  function sentence(b) {
+  var NOT_A_PRIZE = ' Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.';
+
+  /** The badge's explanation as its first sentence (lead, without the
+   *  full stop, in plain words: what was seen, #2082) and the rest (with
+   *  its leading space, or ''). sentence() is lead + '.' + rest. */
+  function parts(b) {
     switch (b && b.kind) {
       case 'links': {
-        var s = 'Carries ' + pct(b.share) + ' of the traffic heard between ' + nameOf(b.area) + ' and ' + nameOf(b.other) +
-          ' (' + num(b.packets) + ' packets crossed ' + period(b.hours) + ').';
+        var rest = '';
         var also = Array.isArray(b.also) ? b.also : [];
         if (also.length) {
-          s += ' Also carries the most traffic between ' + also.map(function (p) {
+          rest = ' Also carries the most traffic between ' + also.map(function (p) {
             return nameOf(p.area) + ' and ' + nameOf(p.other) + ' (' + pct(p.share) + ')';
           }).join(', ') + '.';
         }
-        return s;
+        return { lead: 'Carries ' + pct(b.share) + ' of the traffic heard between ' + nameOf(b.area) + ' and ' + nameOf(b.other) +
+          ' (' + num(b.packets) + ' packets crossed ' + period(b.hours) + ')', rest: rest };
       }
       case 'hub':
         // The node page shows the bridge score as a percent (review F5).
-        return 'More of the mesh’s shortest routes go through this repeater than through any other in ' + nameOf(b.area) +
-          ' (bridge score ' + ((Number(b.score) || 0) * 100).toFixed(1) + '%).';
+        return { lead: 'More of the mesh’s shortest routes go through this repeater than through any other in ' + nameOf(b.area) +
+          ' (bridge score ' + ((Number(b.score) || 0) * 100).toFixed(1) + '%)', rest: '' };
       case 'busiest':
-        return 'Other repeaters passed on ' + num(b.passedOn) + ' packets from this one in the last 24 hours. ' +
-          'The badge goes to the leader in ' + nameOf(b.area) + ' and stays with it while the counts are close.';
+        return { lead: 'Other repeaters passed on ' + num(b.passedOn) + ' packets from this one in the last 24 hours',
+          rest: ' The badge goes to the leader in ' + nameOf(b.area) + ' and stays with it while the counts are close.' };
       case 'depends': {
         var n = Number(b.cutOff) || 0;
-        return n + ' repeater' + (n === 1 ? ' has its' : 's have their') + ' only known link to the rest of the mesh through this one. A second path would help.';
+        return { lead: n + ' repeater' + (n === 1 ? ' has its' : 's have their') + ' only known link to the rest of the mesh through this one',
+          rest: ' A second path would help.' };
       }
       case 'firewall': {
         var when = period(b.hours);
-        var after = ' This is observed behaviour, not its settings.';
         if (noUnscoped(b)) {
-          return 'Seen passing on no unscoped flood ' + when + ', though neighbours passed on ' + num(b.offered) +
-            ' near it. It passed on ' + num(b.scoped) + ' scoped floods.' + after;
+          return { lead: 'No messages without a region seen passed on',
+            rest: ' ' + when.charAt(0).toUpperCase() + when.slice(1) + ' neighbours passed on ' + num(b.offered) +
+              ' near it, and it passed on ' + num(b.scoped) + ' messages with a region.' + NOT_A_PRIZE };
         }
         // #1925: with at least minScoped scoped floods a few near ones do.
-        return 'Seen passing on unscoped floods only up to hop ' + num(b.hop) + ' ' + when + ': ' + num(b.near) +
-          (Number(b.near) === 1 ? ' near one' : ' near ones') + ', and none of ' + num(b.offered) + ' from further out that neighbours passed on near it. It still passed on ' +
-          num(b.scoped) + ' scoped floods from that far.' + after;
+        var hop = Number(b.hop) || 0;
+        return { lead: 'Passes on messages without a region only from nearby (up to ' + num(hop) + ' hop' + (hop === 1 ? '' : 's') + ')',
+          rest: ' Seen ' + when + ': ' + num(b.near) + (Number(b.near) === 1 ? ' near one' : ' near ones') +
+            ', and none of ' + num(b.offered) + ' from further out that neighbours passed on near it. It still passed on ' +
+            num(b.scoped) + ' messages with a region from that far.' + NOT_A_PRIZE };
       }
     }
-    return '';
+    return { lead: '', rest: '' };
+  }
+
+  /** The badge's first sentence, without its full stop: what the tip
+   *  beside the pill says (#2082). */
+  function lead(b) { return parts(b).lead; }
+
+  /** The badge's explanation: one plain sentence with the number behind
+   *  it (two for links on several pairs, Key relay and depends). */
+  function sentence(b) {
+    var p = parts(b);
+    return p.lead ? p.lead + '.' + p.rest : '';
   }
 
   /** #1834: the badge's number in one short line, for the compact cards of
@@ -314,6 +331,54 @@
     return p;
   }
 
+  /** #2082: the badge's first sentence as a tip that follows its pill and
+   *  shows on a computer when the pointer rests on the pill or the
+   *  keyboard focus is on it, where the sentence is not in view (not in
+   *  the wide node page's list, which shows it under each badge) (style.css, hover + fine pointer only; never
+   *  on touch). Text only (textContent); hidden from a screen reader,
+   *  which reads the whole sentence behind the tap or in the list. */
+  function tipEl(doc, b) {
+    var t = el(doc, 'span', 'node-badge-tip', lead(b));
+    t.setAttribute('role', 'tooltip');
+    t.setAttribute('aria-hidden', 'true');
+    return t;
+  }
+
+  /** #2082 N1/N2: where the tip stands when its host is entered or
+   *  focused (it is only shown on a computer, style.css). host is the pill
+   *  (fold, My Mesh line) or the row (Badges page). The tip is placed
+   *  under the host's left edge (the pill the pointer is on, not the left
+   *  edge of the whole line) and pulled back inside the window; on the
+   *  Badges page it goes above the row when it would cover that card's
+   *  "Why?". Reads layout only on that event, never in a render. */
+  function placeTip(host, tip) {
+    var w = host.ownerDocument.defaultView || root;
+    var parent = tip.offsetParent;
+    if (!parent) return;
+    tip.classList.remove('is-above');
+    var pr = parent.getBoundingClientRect();
+    var hr = host.getBoundingClientRect();
+    var tw = tip.offsetWidth;
+    var room = (w.innerWidth || 0) - 8;
+    var x = Math.min(hr.left, room - tw);
+    x = Math.max(x, 8);
+    tip.style.left = Math.round(x - pr.left) + 'px';
+    var card = host.closest ? host.closest('.badges-card') : null;
+    var why = card && card.querySelector('.badges-why');
+    if (why) {
+      var tb = tip.getBoundingClientRect(), wb = why.getBoundingClientRect();
+      if (tb.bottom > wb.top && tb.top < wb.bottom) tip.classList.add('is-above');
+    }
+  }
+  /** Wire host to show tip at the right place (#2082). */
+  function wireTip(host, tip) {
+    if (!host || typeof host.addEventListener !== 'function') return tip;
+    var go = function () { placeTip(host, tip); };
+    host.addEventListener('mouseenter', go);
+    host.addEventListener('focusin', go);
+    return tip;
+  }
+
   /** The wide node page: each badge as its pill (a link) and its sentence
    *  below; null without badges. */
   function listEl(doc, badges) {
@@ -355,7 +420,7 @@
     if (!badges || !badges.length) return null;
     var d = el(doc, 'details', 'node-badges-fold');
     var s = el(doc, 'summary', 'node-badges-summary');
-    badges.forEach(function (b) { s.appendChild(pill(doc, b, false)); });
+    badges.forEach(function (b) { var p = pill(doc, b, false); s.appendChild(p); s.appendChild(wireTip(p, tipEl(doc, b))); });
     var more = icon(doc, 'ph-caret-down');
     more.setAttribute('class', 'ph-icon node-badges-caret');
     s.appendChild(more);
@@ -402,7 +467,7 @@
     var d = el(doc, 'details', 'node-badges-line');
     var s = el(doc, 'summary', 'node-badges-summary');
     var c = compact(badges);
-    c.shown.forEach(function (b, i) { s.appendChild(pill(doc, b, false, i ? 'node-badge-2nd' : '')); });
+    c.shown.forEach(function (b, i) { var p = pill(doc, b, false, i ? 'node-badge-2nd' : ''); s.appendChild(p); s.appendChild(wireTip(p, tipEl(doc, b))); });
     if (c.more) s.appendChild(el(doc, 'span', 'node-badge-more node-badge-more-wide', '+' + c.more));
     if (badges.length > 1) s.appendChild(el(doc, 'span', 'node-badge-more node-badge-more-narrow', '+' + (badges.length - 1)));
     d.appendChild(s);
@@ -514,7 +579,7 @@
 
   root.NodeBadges = {
     API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS, KINDS: KINDS, NAMES: NAMES,
-    index: index, label: label, sentence: sentence, short: short, href: href, noUnscoped: noUnscoped, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
+    index: index, label: label, lead: lead, tipEl: tipEl, wireTip: wireTip, sentence: sentence, short: short, href: href, noUnscoped: noUnscoped, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
     listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, icon: icon, load: load, retry: retry, state: state, rules: rules, pending: pendingStatus, status: countStatus, pendingNote: pendingNote, PENDING_KEEP_MS: PENDING_KEEP_MS, LONG_MS: LONG_MS,
     peek: peek, fill: fill, reset: reset, setClock: setClock
   };
