@@ -74,7 +74,11 @@ func scoutPubkeys(l GatewayTelemetryObserverRepeaters) []string {
 // emptyScoutBody is the answer for an unknown key, and for one with nothing
 // to show and no request through it in the last hour: never null, never
 // a count of repeaters.
-const emptyScoutBody = `{"repeaters":[],"schedule":` + defaultScheduleJSON + `,"lastHour":0}` + "\n"
+const emptyScoutBody = `{"repeaters":[],"schedule":` + defaultScheduleJSON + `,"lastHour":0,` + noAirtimeJSON + `}` + "\n"
+
+// noAirtimeJSON is MeshView's airtime through an observer it sent nothing
+// through in the last 24 h, with no airtime of its own to compare.
+const noAirtimeJSON = `"airtime":{"dayMs":0,"share":null}`
 
 // Only the repeaters opted in through this observer, by name, each with its
 // key, its name and its last answer (null before the first); nothing of
@@ -189,7 +193,7 @@ func TestGatewayTelemetryObserver_LeavesOutWithoutACount(t *testing.T) {
 			w, got := e.scoutList(gwTestObserver)
 			last := now - 60
 			want := `{"repeaters":[{"pubkey":"` + valley + `","name":"Valley","lastOkAt":` + jsonInt(last) + `,"hops":[],"intervalMinutes":60,"backedOff":false,"lastTryAt":` +
-				jsonInt(now-60) + `,"nextAt":` + jsonInt(now+3540) + `}],"schedule":` + defaultScheduleJSON + `,"lastHour":0}` + "\n"
+				jsonInt(now-60) + `,"nextAt":` + jsonInt(now+3540) + `}],"schedule":` + defaultScheduleJSON + `,"lastHour":0,` + noAirtimeJSON + `}` + "\n"
 			if w.Code != http.StatusOK || w.Body.String() != want || len(got.Repeaters) != 1 {
 				t.Fatalf("after: %d %s", w.Code, w.Body)
 			}

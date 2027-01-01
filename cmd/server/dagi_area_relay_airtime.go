@@ -251,8 +251,8 @@ func (db *DB) reportedTxAirtime(ids []string, now time.Time) (map[string]reporte
 		if !ok {
 			continue
 		}
-		if pct, span := airtimeShare(p, now); pct != nil {
-			out[k] = reportedAirtime{pct: *pct, hours: math.Round(span.Hours()*100) / 100}
+		if pct, stretch := airtimeShare(p, now); pct != nil {
+			out[k] = reportedAirtime{pct: *pct, hours: math.Round(stretch.Span().Hours()*100) / 100}
 		}
 	}
 	return out, nil

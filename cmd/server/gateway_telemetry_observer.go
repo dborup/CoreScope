@@ -58,11 +58,14 @@ const gwScoutListMax = 200
 // the telemetry requests sent through the observer in the last hour, as
 // the runner's budget counts them against ObserverPerHour: all of them,
 // the repeaters the list leaves out included, since a Scout's airtime is
-// public.
+// public. Airtime is MeshView's transmissions through the observer over
+// the last 24 h and their share of its own airtime (GatewayScoutAirtime),
+// null before the gateway's tables.
 type GatewayTelemetryObserverRepeaters struct {
 	Repeaters []GatewayTelemetryObserverRepeater `json:"repeaters"`
 	Schedule  GatewayTelemetrySchedule           `json:"schedule"`
 	LastHour  int                                `json:"lastHour"`
+	Airtime   *GatewayScoutAirtime               `json:"airtime"`
 }
 
 // GatewayTelemetryObserverRepeater is one of them: its key (lower-case hex,
@@ -160,7 +163,11 @@ func (s *Server) telemetryScoutList(ctx context.Context, key string) (GatewayTel
 	svc := s.gatewayTelemetrySvc()
 	out := GatewayTelemetryObserverRepeaters{Repeaters: []GatewayTelemetryObserverRepeater{}, Schedule: svc.schedule()}
 	var err error
-	if out.LastHour, err = s.db.GatewayTelemetrySpend(ctx, key, svc.gw.now().Add(-time.Hour).Unix()); err != nil {
+	now := svc.gw.now()
+	if out.LastHour, err = s.db.GatewayTelemetrySpend(ctx, key, now.Add(-time.Hour).Unix()); err != nil {
+		return out, err
+	}
+	if out.Airtime, err = s.db.scoutAirtime(ctx, key, now); err != nil {
 		return out, err
 	}
 	rows, err := s.db.GatewayTelemetryObserverRepeaters(ctx, key, s.scoutRead())

@@ -41,6 +41,11 @@ const (
 	gwEvidenceGraph    = "neighbour_graph"
 	gwRouteMaxHops     = 24 // candidates for M checked per call
 	gwRouteMax         = 40 // routes answered
+	// gwRoutesForTelemetry is the routes call's for= of the node page's
+	// background telemetry picker: the account's own routes and other
+	// owners' Scouts, each with its access. Without it the call is as Ping,
+	// Guest status and the console read it.
+	gwRoutesForTelemetry = "telemetry"
 )
 
 // GatewayRoutesResponse is GET /api/gateway/routes/{pubkey}.
@@ -63,6 +68,12 @@ type GatewayRoute struct {
 	// SiteAdmin: through an observer offered only as a site admin (as
 	// GatewayObserver's); left out otherwise.
 	SiteAdmin bool `json:"siteAdmin,omitempty"`
+	// Access is what background telemetry may do through the observer for
+	// the account, by ownership and approval only, never a site admin's
+	// list: own (its own Scout), granted (the Scout's owners approved the
+	// repeater) or ask (a pick asks them). Set on every route of the
+	// telemetry mode (?for=telemetry), and on no other answer.
+	Access string `json:"access,omitempty"`
 	// Snr is the observer's mean SNR of the target's own transmissions on a
 	// direct route, of M's on a route through M; nil when none was measured.
 	Snr  *float64          `json:"snr"`
@@ -131,6 +142,10 @@ func (s *Server) handleConsoleGatewayRoutes(w http.ResponseWriter, r *http.Reque
 }
 
 // gatewayRoutesFor answers the routes call for key on either listener.
+// With ?for=telemetry (the main site's only) it is the telemetry picker's:
+// for the repeater's own verified owner alone, through its own Scouts and
+// the other owners' Scouts it is granted or may ask, with no site admin's
+// list at all.
 func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, key, via string) {
 	aid := sess.claims.AccountID
 	if s.gatewayClosed(w, r, g, aid) {
@@ -141,13 +156,19 @@ func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gat
 		writeError(w, http.StatusBadRequest, "the node must be a 64-character public key")
 		return
 	}
+	mode := r.URL.Query().Get("for")
+	telemetry := mode == gwRoutesForTelemetry && via == ""
+	if mode != "" && !telemetry {
+		writeError(w, http.StatusBadRequest, "for must be telemetry, on the main site")
+		return
+	}
 	ctx := r.Context()
 	owns, err := s.accountsSvc().ownsNode(ctx, aid, target, true)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not check the node link")
 		return
 	}
-	if !owns && !g.siteAdmin(aid, via) {
+	if !owns && (telemetry || !g.siteAdmin(aid, via)) {
 		writeGatewayRefusal(w, http.StatusForbidden, gwReasonNotOwner, "only a verified owner of the node sees its routes")
 		return
 	}
@@ -156,7 +177,14 @@ func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gat
 		writeError(w, http.StatusInternalServerError, "could not read your links")
 		return
 	}
-	routes, err := s.gatewayRoutes(ctx, g, target, scouts, g.now())
+	now := g.now()
+	if telemetry {
+		// By ownership and approval only: the account's own Scouts and the
+		// access to other owners' (§9), never a site admin's list.
+		scouts.all = false
+		scouts.shared = s.scoutTelemetryAccess(ctx, aid, target, now)
+	}
+	routes, err := s.gatewayRoutes(ctx, g, target, scouts, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not work out the routes")
 		return
@@ -165,9 +193,14 @@ func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gat
 }
 
 // gatewayRoutes is the routes to target (64 lowercase hex), never nil,
-// through the observers of owned only (keys in lower case: the account's
-// own Scouts, ownedNodes), filtered before the cap so that routes through
-// other observers never crowd an own one out.
+// through the observers scouts has (keys in lower case: the account's own
+// Scouts, ownedNodes, or every one for a site admin) and, with
+// scouts.shared (the telemetry mode), the other owners' Scouts it gives an
+// access, every route then marked with its access. Routes through any
+// other observer are left out before the cap, so they never crowd out one
+// the account may use; in the cap a route through another owner's Scout
+// only fills what the own routes leave (capRoutes), so it never pushes an
+// own one out either. The access is read once per observer with a route.
 func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target string, scouts gatewayScouts, now time.Time) ([]GatewayRoute, error) {
 	out := []GatewayRoute{}
 	list, err := s.db.GatewayObservers(ctx, now.Add(-g.limits.ObserverFresh).Unix())
@@ -176,24 +209,49 @@ func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target st
 	}
 	usable := map[string]GatewayObserver{}
 	for _, o := range list {
-		if scouts.has(o.ID) && g.usable(o, now) {
+		if (scouts.has(o.ID) || scouts.shared != nil) && g.usable(o, now) {
 			usable[strings.ToUpper(o.ID)] = o
 		}
 	}
 	if len(usable) == 0 || s.store == nil {
 		return out, nil
 	}
-	route := func(o GatewayObserver, snr *float64, hop *GatewayRouteHop) GatewayRoute {
+	access := map[string]string{}
+	accessOf := func(o GatewayObserver) (string, error) {
+		key := strings.ToUpper(o.ID)
+		if a, ok := access[key]; ok || scouts.shared == nil {
+			return a, nil
+		}
+		a := ""
+		if scouts.own[strings.ToLower(o.ID)] {
+			a = gwAccessOwn
+		} else if k := gateway.NormalizeKey(o.ID); k != "" {
+			var err error
+			if a, err = scouts.shared(k); err != nil {
+				return "", err
+			}
+		}
+		access[key] = a
+		return a, nil
+	}
+	add := func(o GatewayObserver, snr *float64, hop *GatewayRouteHop) error {
+		a, err := accessOf(o)
+		if err != nil || (a == "" && !scouts.has(o.ID)) {
+			return err
+		}
 		hops := []GatewayRouteHop{}
 		if hop != nil {
 			hops = append(hops, *hop)
 		}
-		return GatewayRoute{Observer: o.ID, ObserverName: o.Name, IATA: o.IATA, LeftMs: o.LeftMs, CLI: o.CLI,
-			SiteAdmin: scouts.onlyAsAdmin(o.ID), Snr: snr, Hops: hops}
+		out = append(out, GatewayRoute{Observer: o.ID, ObserverName: o.Name, IATA: o.IATA, LeftMs: o.LeftMs, CLI: o.CLI,
+			SiteAdmin: scouts.onlyAsAdmin(o.ID), Access: a, Snr: snr, Hops: hops})
+		return nil
 	}
 	for _, d := range s.store.DirectObservers(target) {
 		if o, ok := usable[strings.ToUpper(d.ObserverID)]; ok {
-			out = append(out, route(o, d.AvgSnr, nil))
+			if err := add(o, d.AvgSnr, nil); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// The checks of M read nodes.multibyte_sup and the telemetry rows. At
@@ -208,16 +266,50 @@ func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target st
 			for _, d := range s.store.DirectObservers(h.Pubkey) {
 				o, ok := usable[strings.ToUpper(d.ObserverID)]
 				if ok && gateway.HopClear(h.Prefix, target, o.ID) {
-					out = append(out, route(o, d.AvgSnr, h))
+					if err := add(o, d.AvgSnr, h); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
 	}
 	sortRoutes(out)
-	if len(out) > gwRouteMax {
-		out = out[:gwRouteMax]
+	return capRoutes(out), nil
+}
+
+// capRoutes keeps at most gwRouteMax of the sorted routes, in their order.
+// A route through another owner's Scout (access granted or ask) gets only
+// the places the account's own routes leave: the own ones count first.
+// Without such routes it is the first gwRouteMax.
+func capRoutes(out []GatewayRoute) []GatewayRoute {
+	if len(out) <= gwRouteMax {
+		return out
 	}
-	return out, nil
+	foreign := func(r GatewayRoute) bool { return r.Access == gwAccessGranted || r.Access == gwAccessAsk }
+	own := 0
+	for _, r := range out {
+		if !foreign(r) {
+			own++
+		}
+	}
+	room := max(gwRouteMax-own, 0) // the places left for other owners' Scouts
+	ownLeft := gwRouteMax
+	kept := out[:0] // filtered in place: kept never passes the one read
+	for _, r := range out {
+		if foreign(r) {
+			if room == 0 {
+				continue
+			}
+			room--
+		} else {
+			if ownLeft == 0 {
+				continue
+			}
+			ownLeft--
+		}
+		kept = append(kept, r)
+	}
+	return kept
 }
 
 // targetEvidence is the nodes other than target with evidence of hearing

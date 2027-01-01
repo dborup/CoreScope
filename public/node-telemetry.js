@@ -29,8 +29,9 @@
  *     whether the readings are public.
  *     To turn it on the owner picks a route: an observer that
  *     hears the repeater directly, or one that hears a repeater in between
- *     (M), from GET /api/gateway/routes/{pubkey}. Without that answer (a
- *     server from before it) it turns on through the observer picked above.
+ *     (M), from GET /api/gateway/routes/{pubkey}?for=telemetry. Without
+ *     that answer (a server from before it) it turns on through the
+ *     observer picked above.
  *   scoutList, scoutSection: the observer page's Telemetry section
  *     (observer-detail.js): the repeaters the
  *     observer is asked through now whose readings are public, each linked
@@ -47,11 +48,12 @@
  *   GET  /api/gateway/telemetry/observer/{key} → {repeaters: [{pubkey, name,
  *        lastOkAt, hops, intervalMinutes, backedOff, lastTryAt, nextAt}],
  *        schedule, lastHour} (the Scout's list), 404 while off
- *   GET  /api/gateway/routes/{pubkey} → {target, routes: [{observer,
- *        observerName, iata, leftMs, cli, snr, hop: null | {prefix, pubkey,
- *        name, evidence, snr, evidenceAt}}]}, direct routes first (the
- *        verified owner's only, 404 while the gateway is off or
- *        closed to the account)
+ *   GET  /api/gateway/routes/{pubkey}?for=telemetry → {target, routes:
+ *        [{observer, observerName, iata, leftMs, cli, snr, hops: [{prefix,
+ *        pubkey, name, evidence, snr, evidenceAt}], access}]}, direct
+ *        routes first, the account's own before other owners' Scouts (the
+ *        verified owner's only, 404 while the gateway is off or closed to
+ *        the account)
  *   POST /api/gateway/telemetry {target, observer, on, hop?} → 202 {id}
  *        4xx {error, reason} · 429 and 503 with Retry-After
  *   The ingestor applies a request within a few seconds; ?request=<id> then
@@ -127,9 +129,10 @@
   // with the admin console's overview (mesh-session.js, loaded before this
   // file.
   var MS = root.MeshSession || {};
-  // Telemetry goes only through the account's own Scouts: a site admin is
-  // offered others' for Ping and Guest status only, marked siteAdmin
-  // (MeshSession.ownOnly). Without MeshSession nothing is offered.
+  // The own route goes only through the account's own Scouts: a site admin
+  // is offered others' for Ping and Guest status only, marked siteAdmin
+  // (MeshSession.ownOnly). Without MeshSession nothing is offered. The
+  // routes go by their access instead (routeOptions, telemetryRoutes).
   function ownOnly(list) { return typeof MS.ownOnly === 'function' ? MS.ownOnly(list) : []; }
   // The hops call's answer with only the account's own observers.
   function ownHops(r) {
@@ -149,21 +152,46 @@
     not_enabled: 'It was not on.',
     bad_request: 'CoreScope could not read the request.',
     gateway_closed: 'This site no longer lets your account turn background telemetry on.',
-    observer_not_owned: 'Background telemetry goes only through an observer on a node your account owns. Pick one of your own observers.',
+    observer_not_owned: 'No verified owner holds that Scout now, so MeshView cannot send through it. Pick one of your own observers, or another Scout.',
     hop_invalid: 'That route through a repeater in between is not offered for this repeater now. Pick another, or reload the page.',
+    sharing_off: 'This site does not let repeaters use another owner’s Scout. Pick one of your own observers.',
+    not_approved: 'The Scout’s owner declined this repeater within the last 30 days. Pick another route.',
+    scout_closed: 'The Scout’s owner stopped telemetry for this repeater within the last 30 days. Pick another route.',
+    request_limit: 'Your account already waits for Scouts’ owners to answer for 20 repeaters, the most at once. Wait for an answer, or pick another route.',
   };
+
+  // Said once a pick through another owner's Scout was taken as a request.
+  var ASKED = 'Asked. MeshView asks this repeater through that Scout once its owner approves.';
 
   // The owner's block on a site whose gateway.allowCompanions leaves the
   // account out, while telemetry it turned on before is still on.
   var PAUSED = 'Paused: this site no longer lets your account use remote access, so MeshView does not ask this repeater for now. ' +
     'It starts again by itself if your account gets access back. Turn it off to stop it for good.';
 
-  // The owner's block while the state says paused: observer_not_owned:
-  // the account no longer owns the node of the observer the repeater is
-  // asked through, and MeshView sends only through the account's own.
-  var PAUSED_OBSERVER = 'Paused: MeshView sends only through an observer on a node your account owns, and your account no longer owns this one, ' +
-    'so MeshView does not ask this repeater for now. It starts again by itself once you link that observer again. ' +
-    'To use another, turn it off and turn it on through one of your own observers.';
+  // The owner's block while the state says paused: why MeshView does not
+  // ask the repeater through the observer it is on, one line per reason of
+  // the shared rule. It starts again by itself when the reason goes.
+  var PAUSE_TEXTS = {
+    awaiting_approval: 'Waiting: MeshView asked the Scout’s owner to let this repeater use their Scout, and asks it through the Scout once they approve. ' +
+      'Until then it stands still. Pick another route to use it meanwhile.',
+    not_approved: 'Standing still: the Scout’s owner declined telemetry for this repeater through their Scout, so MeshView does not ask it. Pick another route.',
+    scout_closed: 'Standing still: the Scout’s owner stopped telemetry for this repeater through their Scout, so MeshView does not ask it. Pick another route.',
+    sharing_off: 'Standing still: this site no longer lets repeaters use another owner’s Scout, so MeshView does not ask this repeater through it. ' +
+      'Pick one of your own observers.',
+    shared_limit: 'Standing still: the Scout’s owner lets others’ repeaters use none of its requests an hour now, so MeshView does not ask this repeater ' +
+      'through it. It starts again by itself if they raise it.',
+    observer_unavailable: 'Standing still: the Scout no longer offers remote access here, so MeshView does not ask this repeater through it. Pick another route.',
+    request_limit: 'Waiting: your account already waits for Scouts’ owners to answer for 20 repeaters, the most at once, so this one stands still. ' +
+      'Pick another route, or wait for an answer.',
+    observer_not_owned: 'Paused: your account does not own this observer, and no owner of it has approved this repeater, so MeshView does not ask it ' +
+      'for now. It starts again by itself once you link that observer again, or its owner approves.',
+  };
+
+  // The paused line for reason, '' for none.
+  function pauseText(reason) {
+    if (!reason || typeof reason !== 'string') return '';
+    return PAUSE_TEXTS[reason] || 'Paused: MeshView does not ask this repeater through this observer for now (' + reason + ').';
+  }
 
   function reasonText(reason) {
     return REASONS[reason] || 'CoreScope refused it' + (reason ? ' (' + reason + ').' : '.');
@@ -660,14 +688,29 @@
   var OWN_DETAIL = 'Pick the observer and the repeaters in between below, in order from the observer. MeshView asks along that route ' +
     'until you change it.';
 
+  // What background telemetry may do through a route's observer
+  // (GatewayRoute.access): own, granted (its owner approved the repeater)
+  // or ask (a pick asks its owner); '' for none. A server from before
+  // sends none: a route then is the account's own unless a site admin is
+  // offered it as such.
+  function routeAccess(r) {
+    if (r.access === 'own' || r.access === 'granted' || r.access === 'ask') return r.access;
+    return r.access == null && r.siteAdmin !== true ? 'own' : '';
+  }
+  var ACCESS_LABEL = { granted: ' · approved by its owner', ask: ' · ask its owner' };
+
   // The routes of GET /api/gateway/routes/{pubkey} the owner can pick, in
-  // the server's order (direct first): { key, observer, hop, label, detail }.
-  // key is unique per route (the select's value), observer the id to post,
-  // hop the hops' prefixes run together to post ('' for a direct route),
-  // label the option's text and detail the sentence under the picker: who
-  // hears whom (the observer the first hop), and the evidence (the last hop
-  // and this repeater). A route without an observer id, or whose hops are
-  // not a list of hops (hopsOf), is left out. ago(secs) → "5m ago".
+  // the server's order (direct first): { key, observer, hop, label, detail,
+  // access }. key is unique per route (the select's value), observer the id
+  // to post, hop the hops' prefixes run together to post ('' for a direct
+  // route), label the option's text and detail the sentence under the
+  // picker: who hears whom (the observer the first hop), and the evidence
+  // (the last hop and this repeater); access is routeAccess's, and the
+  // label says granted and ask. A route without an observer id, or whose
+  // hops are not a list of hops (hopsOf), is left out. ago(secs) → "5m
+  // ago". Remote access reads the details of every route (its own
+  // observers'); the telemetry block offers those with an access
+  // (telemetryRoutes).
   function routeOptions(list, ago) {
     var seen = {};
     return (Array.isArray(list) ? list : []).map(function (r) {
@@ -681,8 +724,10 @@
       var name = (typeof r.observerName === 'string' && r.observerName) || r.observer.slice(0, 8);
       if (typeof r.iata === 'string' && r.iata) name += ' (' + r.iata + ')';
       var heard = snrText(r.snr);
+      var access = routeAccess(r);
+      var tag = ACCESS_LABEL[access] || '';
       if (!hops.length) {
-        return { key: key, observer: r.observer, hop: '', label: name + ' · directly',
+        return { key: key, observer: r.observer, hop: '', label: name + ' · directly' + tag, access: access,
           detail: name + ' hears this repeater directly' + (heard ? ' at SNR ' + heard : '') + '.' };
       }
       var last = hops[hops.length - 1];
@@ -697,8 +742,40 @@
       }
       // The words the admin console's picker uses too.
       var via = hops.map(function (h) { return h.label === h.prefix ? h.prefix : h.label + ' (' + h.prefix + ')'; }).join(' → ');
-      return { key: key, observer: r.observer, hop: chain, label: name + ' · via ' + via, detail: detail };
+      return { key: key, observer: r.observer, hop: chain, label: name + ' · via ' + via + tag, access: access, detail: detail };
     }).filter(Boolean);
+  }
+
+  // The routes the telemetry block offers: routeOptions with an access.
+  function telemetryRoutes(list, ago) {
+    return routeOptions(list, ago).filter(function (o) { return !!o.access; });
+  }
+
+  // Whether options hold another owner's Scout (granted or ask).
+  function sharedRoutes(options) {
+    return (Array.isArray(options) ? options : []).some(function (o) { return o && (o.access === 'granted' || o.access === 'ask'); });
+  }
+
+  // The groups of the picker, in order: [{ label, options }], one with no
+  // label while every route is the account's own.
+  var ACCESS_GROUPS = [['own', 'Your observers'], ['granted', 'Approved by their owners'], ['ask', 'Ask the Scout’s owner']];
+  function routeGroups(options) {
+    var list = Array.isArray(options) ? options : [];
+    if (!sharedRoutes(list)) return [{ label: '', options: list }];
+    return ACCESS_GROUPS.map(function (g) {
+      return { label: g[1], options: list.filter(function (o) { return o.access === g[0]; }) };
+    }).filter(function (g) { return g.options.length; });
+  }
+
+  // What the block's button does with route picked, and the note said just
+  // before it: asking another owner's Scout says it waits for them, and
+  // while telemetry runs that it stands still meanwhile (the row moves to
+  // the Scout at once). on: telemetry is on. { label, note }.
+  var ASK_NOTE_OFF = 'MeshView asks the Scout’s owner first: telemetry through their Scout starts once they approve.';
+  var ASK_NOTE_ON = 'Asking moves telemetry to this Scout, and it stands still until the Scout’s owners answer. If they decline, pick a route again yourself.';
+  function routeAction(route, on) {
+    if (route && route.access === 'ask') return { label: 'Ask the Scout’s owner', note: on ? ASK_NOTE_ON : ASK_NOTE_OFF };
+    return { label: on ? 'Use this route' : 'Turn on', note: '' };
   }
 
   // The Scout of an answer's via, as the first line names it: { label, id }.
@@ -1267,16 +1344,17 @@
   //                      {text, kind} as said
   //   ctx.onShown()      optional: called once, when the block first shows
   //   ctx.routes()       optional: → a Promise of the routes call's answer
-  //                      ({status, body}) the page already asked, so the
-  //                      block asks it no second time
+  //                      in its telemetry mode ({status, body}) the page
+  //                      already asked, so the block asks it no second time
   //   ctx.map            optional: the own route picker's map
   //                      OwnRouteMap.forNode), the node page's
   //   ctx.enabled()      optional: → Promise<bool>, whether the server
   //                      collects telemetry (the shared gate by default);
   //                      nothing is asked when it does not
   // The routes to pick from come from one GET
-  // /api/gateway/routes/{pubkey} as the block opens (not on a closed
-  // account), or from ctx.routes(); without them it turns on through
+  // /api/gateway/routes/{pubkey}?for=telemetry as the block opens (not on
+  // a closed account), or from ctx.routes() (Remote access asks it
+  // alongside its own); without them it turns on through
   // ctx.observer(). The owner's automatic switch of route
   // goes with Turn on, and while on it changes alone ({target,
   // autoSwitch}), so it can change while the route is not offered; after a
@@ -1284,7 +1362,7 @@
   // Returns { destroy }.
   function mount(host, ctx) {
     var view = { alive: true, timer: null, busy: false, state: null, note: '', kind: '', shown: false, routes: null, route: '', auto: false,
-      own: null, toggle: null };
+      own: null, toggle: null, change: null, askSlot: null };
     // A note handed over from the block this one replaces (its refusal).
     if (ctx.note && typeof ctx.note.text === 'string') {
       view.note = ctx.note.text;
@@ -1300,16 +1378,34 @@
     // The route picked, or the one picked by default: the direct route
     // through the observer picked above (or the best), else the first.
     // null while the routes are not known, or none is offered.
+    // Another owner's Scout is picked by default only when nothing else is
+    // offered, so the default never asks; while on, the route it runs on.
     function picked() {
       if (view.route === OWN) return ownPicked();
       var list = view.routes;
       if (!list || !list.length) return null;
       var want = String(ctx.observer() || '').toUpperCase();
+      var running = view.state && view.state.enabled === true ? runningKey(view.state) : '';
       return list.filter(function (r) { return r.key === view.route; })[0] ||
-        list.filter(function (r) { return !r.hop && r.observer.toUpperCase() === want; })[0] || list[0];
+        list.filter(function (r) { return running && routeKeyOf(r) === running; })[0] ||
+        list.filter(function (r) { return !r.hop && r.access === 'own' && r.observer.toUpperCase() === want; })[0] ||
+        list.filter(function (r) { return r.access !== 'ask'; })[0] || list[0];
+    }
+    // A route's observer and hops, to compare with the one it runs on.
+    function routeKeyOf(r) { return String(r.observer).toUpperCase() + '|' + String(r.hop || '').toLowerCase(); }
+    function runningKey(state) {
+      return String(state.observer || '').toUpperCase() + '|' + hopsChain(hopsOf(state.via && state.via.hops) || []).toLowerCase();
     }
     // Whether there is a way to turn on through.
     function hasWay() { return view.routes ? !!picked() : !!ctx.observer(); }
+    // Whether the routes offer another owner's Scout.
+    function sharedOffered() { return sharedRoutes(view.routes); }
+    // While on, a route may be picked again (Change route) when another
+    // owner's Scout is offered, or the rule holds it still: the owner can
+    // move it without turning it off.
+    function changeOffered(state) {
+      return state.enabled === true && !closed && !!view.routes && view.routes.length > 0 && (sharedOffered() || !!state.paused);
+    }
 
     // The owner's own route, when the picker has one the
     // server takes: { key, own, observer, hop, detail }. The picker loads
@@ -1402,8 +1498,9 @@
       var p = el('p', 'nr-hint', lines.join(' '));
       p.setAttribute('data-testid', 'node-telemetry-state');
       host.appendChild(p);
-      if (state.paused === 'observer_not_owned') {
-        var paused = el('p', 'nr-hint nr-airtime', PAUSED_OBSERVER);
+      var why = pauseText(state.paused);
+      if (why) {
+        var paused = el('p', 'nr-hint nr-airtime', why);
         paused.setAttribute('data-testid', 'node-telemetry-paused');
         host.appendChild(paused);
       }
@@ -1416,13 +1513,14 @@
       }
       switchedNote(state);
       // Paused, it sends nothing, so a switch of route never comes; with no
-      // Scout of its own there is no route to switch to.
-      if (!noOwn && state.paused !== 'observer_not_owned') {
+      // Scout of its own, nor one approved, there is no route to switch to.
+      if ((!noOwn || sharedOffered()) && !state.paused) {
         host.appendChild(autoSwitchBox(state.autoSwitch === true, function (v) {
           send({ target: String(ctx.pubkey).toLowerCase(), autoSwitch: v }, 'Saving…',
             v ? 'It switches route by itself now.' : 'It keeps this route now.');
         }));
       }
+      if (changeOffered(state)) host.appendChild(routePicker(true));
       publicNote(state);
     }
 
@@ -1484,13 +1582,17 @@
     }
 
     // The route picker: its options, the picked one selected, and a line
-    // under it saying who hears whom.
-    function routePicker() {
+    // under it saying who hears whom. With another owner's Scout offered,
+    // the options are grouped by what a pick does (routeGroups). change:
+    // telemetry is on, and the picker moves it (no own route here), with
+    // its own button after the note a pick of another's Scout says.
+    function routePicker(change) {
       var box = el('div', 'nt-route');
       // The label holds the select, so it is as big to tap as the select.
       var row = el('label', 'nr-row');
       var select = el('select', 'input nr-select');
       select.setAttribute('data-testid', 'node-telemetry-route');
+      if (change && view.route === OWN) view.route = '';
       var cur = view.route === OWN ? null : picked();
       // What the picker shows is what goes: the default is kept from here.
       if (cur) view.route = cur.key;
@@ -1500,13 +1602,21 @@
         none.value = '';
         select.appendChild(none);
       }
-      view.routes.forEach(function (r) {
-        var o = el('option', null, r.label);
-        o.value = r.key;
-        if (cur && r.key === cur.key) o.selected = true;
-        select.appendChild(o);
+      routeGroups(view.routes).forEach(function (g) {
+        var parent = select;
+        if (g.label) {
+          parent = el('optgroup');
+          parent.label = g.label;
+          select.appendChild(parent);
+        }
+        g.options.forEach(function (r) {
+          var o = el('option', null, r.label);
+          o.value = r.key;
+          if (cur && r.key === cur.key) o.selected = true;
+          parent.appendChild(o);
+        });
       });
-      if (ownOffered()) {
+      if (!change && ownOffered()) {
         // Last: the owner's own route through repeaters they pick.
         var own = el('option', null, 'Own route…');
         own.value = OWN;
@@ -1514,13 +1624,31 @@
         select.appendChild(own);
       }
       select.disabled = view.busy;
-      row.appendChild(el('span', 'nr-label', 'Route'));
+      row.appendChild(el('span', 'nr-label', change ? 'Change route' : 'Route'));
       row.appendChild(select);
       box.appendChild(row);
       var detail = el('p', 'nr-hint', view.route === OWN ? OWN_DETAIL : cur ? cur.detail : '');
       detail.setAttribute('data-testid', 'node-telemetry-route-detail');
       box.appendChild(detail);
       if (view.route === OWN) box.appendChild(ownPicker());
+      if (change) {
+        view.askSlot = el('div');
+        box.appendChild(view.askSlot);
+        var crow = el('div', 'nr-row');
+        var cb = el('button', 'btn btn-secondary nr-btn', '');
+        cb.type = 'button';
+        cb.setAttribute('data-testid', 'node-telemetry-change');
+        cb.addEventListener('click', function () {
+          var route = picked();
+          if (!route || route.own) return;
+          var body = { target: String(ctx.pubkey).toLowerCase(), on: true, observer: route.observer, autoSwitch: view.state.autoSwitch === true };
+          if (route.hop) body.hop = route.hop;
+          send(body, route.access === 'ask' ? 'Asking…' : 'Switching…', 'On.');
+        });
+        view.change = cb;
+        crow.appendChild(cb);
+        box.appendChild(crow);
+      }
       select.addEventListener('change', function () {
         var was = view.route === OWN;
         view.route = select.value;
@@ -1528,8 +1656,31 @@
         if (was || view.route === OWN) { if (alive()) render(); return; }
         var now = picked();
         detail.textContent = now ? now.detail : '';
+        action();
       });
       return box;
+    }
+
+    // The note before the button and the button's words for the route
+    // picked (routeAction); the change button is off for the route it runs
+    // on. The note is there only when it says something.
+    function action() {
+      var on = !!view.state && view.state.enabled === true;
+      var route = picked();
+      var act = routeAction(route, on);
+      if (view.askSlot && view.askSlot.isConnected) {
+        view.askSlot.textContent = '';
+        if (act.note) {
+          var p = el('p', 'nr-hint nt-ask-note', act.note);
+          p.setAttribute('data-testid', 'node-telemetry-ask-note');
+          view.askSlot.appendChild(p);
+        }
+      }
+      var b = on ? view.change : view.toggle;
+      if (b && b.isConnected) {
+        b.textContent = act.label;
+        if (on) b.disabled = view.busy || !route || !!route.own || routeKeyOf(route) === runningKey(view.state);
+      }
     }
 
     function render() {
@@ -1537,9 +1688,12 @@
       var on = state.enabled === true;
       host.textContent = '';
       // Nothing to turn on: closed to this account (gateway.allowCompanions),
-      // or no Scout of its own (ctx.noOwn). Only telemetry it has on, with
-      // its Turn off; once off, only the answer.
-      var shut = closed || noOwn;
+      // or no Scout of its own (ctx.noOwn) and none of another owner's
+      // offered. Only telemetry it has on, with its Turn off; once off,
+      // only the answer.
+      var shut = closed || (noOwn && !sharedOffered());
+      view.askSlot = null;
+      view.change = null;
       if (shut && !on && !view.note) {
         host.hidden = true;
         return;
@@ -1552,7 +1706,11 @@
           paused.setAttribute('data-testid', 'node-telemetry-paused');
           host.appendChild(paused);
         }
-      } else if (on || !noOwn) intro(state, on);
+      } else if (on || !shut) intro(state, on);
+      if (!shut && !on) {
+        view.askSlot = el('div');
+        host.appendChild(view.askSlot);
+      }
       if (!shut || on) {
         var row = el('div', 'nr-row');
         var btn = el('button', 'btn btn-secondary nr-btn', on ? 'Turn off' : 'Turn on');
@@ -1565,6 +1723,7 @@
         row.appendChild(btn);
         host.appendChild(row);
       }
+      action();
       var msg = el('p', 'nr-status', view.note);
       msg.setAttribute('role', 'status');
       msg.setAttribute('aria-live', 'polite');
@@ -1615,7 +1774,8 @@
         if (r.status !== 202 || !r.body || typeof r.body.id !== 'string') {
           return done(refusalText(r.status, r.body, r.retryAfter), 'error', null, r.body && r.body.reason);
         }
-        return poll(r.body.id, 0, applied, done);
+        // A pick of another owner's Scout may be a request to its owner.
+        return poll(r.body.id, 0, r.body.entry === 'request' ? ASKED : applied, done);
       }).catch(function () {
         if (alive()) done('Could not reach CoreScope.', 'error');
       });
@@ -1648,9 +1808,9 @@
       // view.routes null (the observer picked above).
       // A closed account asks none.
       var asked = closed ? null : typeof ctx.routes === 'function' ? Promise.resolve(ctx.routes())
-        : api('GET', '/api/gateway/routes/' + encodeURIComponent(String(ctx.pubkey).toLowerCase()));
+        : api('GET', '/api/gateway/routes/' + encodeURIComponent(String(ctx.pubkey).toLowerCase()) + '?for=telemetry');
       var routes = closed ? Promise.resolve(null) : asked.then(function (r) {
-        return r.status === 200 && r.body && Array.isArray(r.body.routes) ? routeOptions(ownOnly(r.body.routes), ago) : null;
+        return r.status === 200 && r.body && Array.isArray(r.body.routes) ? telemetryRoutes(r.body.routes, ago) : null;
       }, function () { return null; });
       return Promise.all([api('GET', url), routes]).then(function (got) {
         var r = got[0];
@@ -1859,24 +2019,68 @@
     };
   }
 
-  // The section for the answer's repeaters, or null when there is no row to
-  // show (the page then shows no section), with the observer's load
-  // against its limits from info ({schedule, lastHour}, the answer; none
-  // without it; info.now Unix seconds, now by default). Built with
-  // createElement; the names and times through textContent, each link by
-  // the href property.
+  // Milliseconds of airtime in words: tenths of a second under 10 s, whole
+  // seconds under a minute, then minutes and seconds.
+  function airtimeText(ms) {
+    var v = typeof ms === 'number' && isFinite(ms) && ms > 0 ? ms : 0;
+    if (!v) return '0 s';
+    var secs = v / 1000;
+    if (secs < 9.95) return Math.round(secs * 10) / 10 + ' s';
+    var total = Math.round(secs);
+    if (total < 60) return total + ' s';
+    return Math.floor(total / 60) + ' min' + (total % 60 ? ' ' + (total % 60) + ' s' : '');
+  }
+
+  // A percentage as the airtime lines say it: one decimal, "under 0.1"
+  // for a small one that is not 0.
+  function pctText(v) {
+    if (v > 0 && v < 0.05) return 'under 0.1 %';
+    return Math.round(v * 10) / 10 + ' %';
+  }
+
+  // MeshView's airtime through the observer (the answer's airtime): the
+  // last 24 h, then its share of the observer's own airtime over the
+  // stretch the observer reported it for (from its last restart, at most
+  // 24 h), or that the share is unknown. [] without an answer to read.
+  function airtimeLines(a) {
+    if (!a || typeof a !== 'object' || !wholeNum(a.dayMs, 0)) return [];
+    var out = ['MeshView’s transmissions through this observer: ' + airtimeText(a.dayMs) + ' of airtime in the last 24 h.'];
+    var s = a.share;
+    if (s && typeof s === 'object' && typeof s.pct === 'number' && isFinite(s.pct) && isTime(s.from) && isTime(s.to) && s.to > s.from) {
+      out.push(pctText(s.pct) + ' of the observer’s own airtime over the last ' + clockSpan(s.to - s.from) + '.');
+    } else {
+      out.push('Share of the observer’s own airtime: unknown.');
+    }
+    return out;
+  }
+
+  // The section for the answer's repeaters and MeshView's airtime through
+  // the observer, or null when there is neither a row to show nor airtime
+  // in the last 24 h (the page then shows no section), with the
+  // observer's load against its limits from info ({schedule, lastHour,
+  // airtime}, the answer; none without it; info.now Unix seconds, now by
+  // default). Built with createElement; the names and times through
+  // textContent, each link by the href property.
   function scoutSection(list, ago, info) {
     info = info && typeof info === 'object' ? info : {};
     var nowSecs = isTime(info.now) ? info.now : Math.floor(Date.now() / 1000);
     var rows = (Array.isArray(list) ? list : []).map(function (r) { return scoutRow(r, ago, nowSecs); }).filter(Boolean);
-    if (!rows.length) return null;
+    var air = airtimeLines(info.airtime);
+    if (!rows.length && !(air.length && info.airtime.dayMs > 0)) return null;
     var box = el('div', 'node-full-card nt-scout');
     box.setAttribute('data-testid', 'observer-telemetry');
     var h = el('h4');
     h.appendChild(icon('ph-chart-line'));
     h.appendChild(document.createTextNode(' Telemetry'));
     box.appendChild(h);
-    box.appendChild(el('p', 'nr-hint text-muted', 'MeshView asks these repeaters for their readings through this observer, at their owners’ request.'));
+    if (rows.length) box.appendChild(el('p', 'nr-hint text-muted', 'MeshView asks these repeaters for their readings through this observer, at their owners’ request.'));
+    if (air.length) {
+      var al = el('ul', 'nt-scout-airtime');
+      al.setAttribute('data-testid', 'observer-telemetry-airtime');
+      air.forEach(function (t) { al.appendChild(el('li', 'nr-hint', t)); });
+      box.appendChild(al);
+    }
+    if (!rows.length) return box;
     var limits = limitsText(info.schedule, info.lastHour);
     if (limits) {
       var lp = el('p', 'nr-hint text-muted', limits);
@@ -1907,9 +2111,9 @@
   // Asks the Scout's list of an observer id (its page's id, in any case;
   // the server takes the key in any case) once, only while the gate is on
   // (opts.enabled() → Promise<bool>, the shared gate by default) and only
-  // for a 64-hex id. Resolves to {repeaters ([] for none), schedule and
-  // lastHour (null from a server from before them)}, or null when it was
-  // not asked or did not answer 200.
+  // for a 64-hex id. Resolves to {repeaters ([] for none), schedule,
+  // lastHour and airtime (null from a server from before them)}, or null
+  // when it was not asked or did not answer 200.
   function scoutList(id, opts) {
     var on = opts && typeof opts.enabled === 'function' ? opts.enabled : enabled;
     if (typeof id !== 'string' || !/^[0-9a-fA-F]{64}$/.test(id)) return Promise.resolve(null);
@@ -1918,8 +2122,9 @@
     }).then(function (r) {
       if (!r || r.status !== 200 || !r.body || !Array.isArray(r.body.repeaters)) return null;
       var s = r.body.schedule;
+      var a = r.body.airtime;
       return { repeaters: r.body.repeaters, schedule: s && typeof s === 'object' ? s : null,
-        lastHour: wholeNum(r.body.lastHour, 0) ? r.body.lastHour : null };
+        lastHour: wholeNum(r.body.lastHour, 0) ? r.body.lastHour : null, airtime: a && typeof a === 'object' ? a : null };
     }).catch(function () { return null; });
   }
 
@@ -1979,5 +2184,15 @@
     hopsOf: hopsOf,
     hopsLabel: hopsLabel,
     routeOptions: routeOptions,
+    // Telemetry through another owner's Scout.
+    routeAccess: routeAccess,
+    telemetryRoutes: telemetryRoutes,
+    sharedRoutes: sharedRoutes,
+    routeGroups: routeGroups,
+    routeAction: routeAction,
+    pauseText: pauseText,
+    ASKED: ASKED,
+    airtimeText: airtimeText,
+    airtimeLines: airtimeLines,
   };
 })(typeof window !== 'undefined' ? window : this);

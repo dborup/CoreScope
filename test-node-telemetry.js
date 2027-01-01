@@ -619,12 +619,12 @@ const ROUTES = [
   { observer: 'C1'.repeat(32), observerName: '', snr: null, hops: [{ prefix: 'b392', pubkey: '', name: 'Graph only', evidence: 'neighbour_graph', snr: null, evidenceAt: null }] },
 ];
 eq(plain(NT.routeOptions(ROUTES, ago)), [
-  { key: OBS + '|', observer: OBS, hop: '', label: 'rabbit (AAR) · directly', detail: 'rabbit (AAR) hears this repeater directly at SNR 4.0 dB.' },
-  { key: OBS + '|4949', observer: OBS, hop: '4949', label: 'rabbit (AAR) · via Kunsthall (4949)',
+  { key: OBS + '|', observer: OBS, hop: '', label: 'rabbit (AAR) · directly', access: 'own', detail: 'rabbit (AAR) hears this repeater directly at SNR 4.0 dB.' },
+  { key: OBS + '|4949', observer: OBS, hop: '4949', label: 'rabbit (AAR) · via Kunsthall (4949)', access: 'own',
     detail: 'rabbit (AAR) hears Kunsthall at SNR 8.3 dB. A neighbour list has Kunsthall and this repeater hearing each other at SNR 12.8 dB, AGO(1796380000).' },
-  { key: 'C1'.repeat(32) + '|e547', observer: 'C1'.repeat(32), hop: 'e547', label: 'C1C1C1C1 · via e547',
+  { key: 'C1'.repeat(32) + '|e547', observer: 'C1'.repeat(32), hop: 'e547', label: 'C1C1C1C1 · via e547', access: 'own',
     detail: 'C1C1C1C1 hears e547. The neighbour graph links e547 and this repeater (mean SNR -9.5 dB, AGO(1796300000)).' },
-  { key: 'C1'.repeat(32) + '|b392', observer: 'C1'.repeat(32), hop: 'b392', label: 'C1C1C1C1 · via Graph only (b392)',
+  { key: 'C1'.repeat(32) + '|b392', observer: 'C1'.repeat(32), hop: 'b392', label: 'C1C1C1C1 · via Graph only (b392)', access: 'own',
     detail: 'C1C1C1C1 hears Graph only. The neighbour graph links Graph only and this repeater.' },
 ], 'the routes in the server’s order: label and detail, direct and through a hop, each kind of evidence');
 eq(plain(NT.routeOptions([null, {}, { observer: '' }, { observer: OBS, hops: [{ prefix: 'XYZW' }] }, { observer: OBS, hops: 'x' }, ROUTES[0], ROUTES[0]], ago)).map((r) => r.key),
@@ -639,9 +639,72 @@ eq(NT.routeOptions([{ observer: OBS, observerName: HOSTILE, hops: [{ prefix: '49
 // observer hears the first, the evidence is the last one's.
 eq(plain(NT.routeOptions([{ observer: OBS, observerName: 'rabbit', snr: 5, hops: [{ prefix: '4949', pubkey: MK, name: 'Kunsthall' },
   { prefix: 'e547', pubkey: '', name: '', evidence: 'neighbour_list', snr: 2, evidenceAt: 1796380000 }] }], ago)),
-  [{ key: OBS + '|4949e547', observer: OBS, hop: '4949e547', label: 'rabbit · via Kunsthall (4949) → e547',
+  [{ key: OBS + '|4949e547', observer: OBS, hop: '4949e547', label: 'rabbit · via Kunsthall (4949) → e547', access: 'own',
     detail: 'rabbit hears Kunsthall at SNR 5.0 dB. A neighbour list has e547 and this repeater hearing each other at SNR 2.0 dB, AGO(1796380000).' }],
   'a chain of two');
+
+// Telemetry through another owner's Scout: each route's access, the routes
+// the block offers, the picker's groups and what its button does.
+{
+  const OWN_R = { observer: OBS, observerName: 'rabbit', snr: 4, hops: [], access: 'own' };
+  const GRANTED_R = { observer: 'C1'.repeat(32), observerName: 'Bench', snr: 9, hops: [], access: 'granted' };
+  const ASK_R = { observer: 'C2'.repeat(32), observerName: 'Valley', snr: 12, hops: [], access: 'ask' };
+  const ADMIN_R = { observer: 'C3'.repeat(32), observerName: 'Admin only', snr: 1, hops: [], siteAdmin: true };
+  eq([OWN_R, GRANTED_R, ASK_R, ADMIN_R, { observer: OBS, hops: [] }, { observer: OBS, hops: [], access: 'odd' },
+    Object.assign({}, ASK_R, { siteAdmin: true })].map((r) => NT.routeAccess(r)),
+  ['own', 'granted', 'ask', '', 'own', '', 'ask'],
+  'access by the answer; none from a server from before it is the account’s own unless offered as a site admin; an unknown one none');
+  eq(plain(NT.routeOptions([GRANTED_R, ASK_R], ago)).map((o) => [o.label, o.access]),
+    [['Bench · directly · approved by its owner', 'granted'], ['Valley · directly · ask its owner', 'ask']], 'the label says approved and ask');
+  eq(plain(NT.routeOptions([ADMIN_R], ago)).map((o) => o.access), [''], 'Remote access still reads a site admin’s route (its detail)');
+  eq(plain(NT.telemetryRoutes([ADMIN_R, OWN_R, ASK_R, GRANTED_R], ago)).map((o) => o.access), ['own', 'ask', 'granted'],
+    'the block offers the routes with an access, in the server’s order: never one only a site admin’s list gives');
+  eq([NT.sharedRoutes(NT.telemetryRoutes([OWN_R], ago)), NT.sharedRoutes(NT.telemetryRoutes([OWN_R, ASK_R], ago)), NT.sharedRoutes(null)],
+    [false, true, false], 'another owner’s Scout offered or not');
+  const opts = NT.telemetryRoutes([ASK_R, OWN_R, GRANTED_R], ago);
+  eq(plain(NT.routeGroups(opts)).map((g) => [g.label, g.options.map((o) => o.access)]),
+    [['Your observers', ['own']], ['Approved by their owners', ['granted']], ['Ask the Scout’s owner', ['ask']]], 'grouped by what a pick does');
+  eq(plain(NT.routeGroups(NT.telemetryRoutes([OWN_R], ago))).map((g) => [g.label, g.options.length]), [['', 1]], 'only own: no groups');
+  eq(plain(NT.routeGroups(NT.telemetryRoutes([ASK_R], ago))).map((g) => g.label), ['Ask the Scout’s owner'], 'an empty group is left out');
+  const ask = opts[0], own = opts[1], granted = opts[2];
+  eq(plain([NT.routeAction(ask, false), NT.routeAction(ask, true)]), [
+    { label: 'Ask the Scout’s owner', note: 'MeshView asks the Scout’s owner first: telemetry through their Scout starts once they approve.' },
+    { label: 'Ask the Scout’s owner', note: 'Asking moves telemetry to this Scout, and it stands still until the Scout’s owners answer. If they decline, pick a route again yourself.' },
+  ], 'asking says so before the button, and while it runs that it stands still until the owner answers');
+  eq(plain([NT.routeAction(own, false), NT.routeAction(granted, true), NT.routeAction(null, false)]),
+    [{ label: 'Turn on', note: '' }, { label: 'Use this route', note: '' }, { label: 'Turn on', note: '' }], 'an own or approved route: no note');
+}
+
+// The paused line, one per reason of the shared rule.
+eq(['awaiting_approval', 'not_approved', 'scout_closed', 'sharing_off', 'shared_limit', 'observer_unavailable', 'request_limit', 'observer_not_owned']
+  .map((r) => NT.pauseText(r).split(':')[0]),
+['Waiting', 'Standing still', 'Standing still', 'Standing still', 'Standing still', 'Standing still', 'Waiting', 'Paused'], 'a line for each reason');
+assert(/declined telemetry for this repeater/.test(NT.pauseText('not_approved')) && /stopped telemetry for this repeater/.test(NT.pauseText('scout_closed')) &&
+  /none of its requests/.test(NT.pauseText('shared_limit')) && /asked the Scout’s owner/.test(NT.pauseText('awaiting_approval')), 'each line says why');
+eq([NT.pauseText(''), NT.pauseText(null), NT.pauseText('<b>x</b>')],
+  ['', '', 'Paused: MeshView does not ask this repeater through this observer for now (<b>x</b>).'], 'none: no line; an unknown reason named as text');
+eq(['sharing_off', 'not_approved', 'scout_closed', 'request_limit', 'observer_not_owned'].map((r) => NT.refusalText(403, { reason: r })), [
+  'This site does not let repeaters use another owner’s Scout. Pick one of your own observers.',
+  'The Scout’s owner declined this repeater within the last 30 days. Pick another route.',
+  'The Scout’s owner stopped telemetry for this repeater within the last 30 days. Pick another route.',
+  'Your account already waits for Scouts’ owners to answer for 20 repeaters, the most at once. Wait for an answer, or pick another route.',
+  'No verified owner holds that Scout now, so MeshView cannot send through it. Pick one of your own observers, or another Scout.',
+], 'the refusals of a pick through another owner’s Scout');
+eq(NT.ASKED, 'Asked. MeshView asks this repeater through that Scout once its owner approves.', 'a pick taken as a request');
+
+// MeshView's airtime through an observer, on its page.
+eq([0, 440, 800, 1250, 9949, 9960, 12400, 59600, 125000, 120000, -5, null, 'x'].map((v) => NT.airtimeText(v)),
+  ['0 s', '0.4 s', '0.8 s', '1.3 s', '9.9 s', '10 s', '12 s', '1 min', '2 min 5 s', '2 min', '0 s', '0 s', '0 s'], 'airtime in words');
+eq(NT.airtimeLines({ dayMs: 12400, share: { pct: 4.25, from: 1796388000, to: 1796400000, meshviewMs: 5100, scoutMs: 120000 } }), [
+  'MeshView’s transmissions through this observer: 12 s of airtime in the last 24 h.',
+  '4.3 % of the observer’s own airtime over the last 3 h 20 min.',
+], 'the day, then the share over the stretch, its length in words');
+eq(NT.airtimeLines({ dayMs: 800, share: null })[1], 'Share of the observer’s own airtime: unknown.', 'no stretch: unknown');
+eq(NT.airtimeLines({ dayMs: 800, share: { pct: 0.01, from: 1796388000, to: 1796400000 } })[1], 'under 0.1 % of the observer’s own airtime over the last 3 h 20 min.',
+  'a small share that is not 0');
+eq(NT.airtimeLines({ dayMs: 0, share: { pct: 0, from: 1796398000, to: 1796400000 } })[1], '0 % of the observer’s own airtime over the last 33 min.', 'none sent: 0 %');
+eq(NT.airtimeLines({ dayMs: 5, share: { pct: 1, from: 1796400000, to: 1796400000 } })[1], 'Share of the observer’s own airtime: unknown.', 'an empty stretch: unknown');
+eq([NT.airtimeLines(null), NT.airtimeLines({}), NT.airtimeLines({ dayMs: -1 }), NT.airtimeLines({ dayMs: 'x' })], [[], [], [], []], 'nothing to read: no lines');
 
 function scoutDoc() {
   const d = fakeDoc();
@@ -726,6 +789,20 @@ eq([withSched.children.length, wfirst.textContent, wlimits.tagName, wlimits.clas
 eq(wul.children[0].children.map((c) => c.tagName + '.' + c.className + ' ' + c.textContent),
   ['A.nt-scout-name Hilltop', 'SPAN.nt-scout-often Asked every 6 hours: no answer lately, last AGO(1796392800), next AGO(1796414400)', 'SPAN.nt-scout-when Last reading AGO(1796385000)'],
   'a row with how often: the name, how often, then the time');
+{
+  const AIR = { dayMs: 12400, share: { pct: 4.25, from: 1796388000, to: 1796400000, meshviewMs: 5100, scoutMs: 120000 } };
+  const both = NT.scoutSection(LIST, ago, { schedule: SCHED, lastHour: 7, airtime: AIR });
+  eq(both.children.map((c) => c.tagName + (c.getAttribute('data-testid') ? '#' + c.getAttribute('data-testid') : '')),
+    ['H4', 'P', 'UL#observer-telemetry-airtime', 'P#observer-telemetry-limits', 'UL'], 'with MeshView’s airtime: after the first line, before the load');
+  eq(both.children[2].children.map((li) => li.textContent), NT.airtimeLines(AIR), 'its lines');
+  const alone = NT.scoutSection([], ago, { schedule: SCHED, lastHour: 0, airtime: { dayMs: 800, share: null } });
+  eq(alone.children.map((c) => c.tagName + (c.getAttribute('data-testid') ? '#' + c.getAttribute('data-testid') : '')),
+    ['H4', 'UL#observer-telemetry-airtime'], 'no repeater listed but airtime in the 24 h: the section with the airtime alone');
+  eq([NT.scoutSection([], ago, { airtime: { dayMs: 0, share: null } }), NT.scoutSection([], ago, { airtime: null })], [null, null],
+    'no repeater and no airtime: no section');
+  eq(NT.scoutSection(LIST, ago, { airtime: { dayMs: 0, share: null } }).children[2].children[0].textContent,
+    'MeshView’s transmissions through this observer: 0 s of airtime in the last 24 h.', 'with repeaters the airtime always shows, 0 too');
+}
 eq([NT.scoutSection(LIST, ago, { schedule: { observerPerHour: 20 }, lastHour: 3 }).children.length, NT.scoutSection(LIST, ago, null).children.length], [3, 3],
   'limits it cannot read, or none: no line');
 eq([NT.scoutSection([], ago), NT.scoutSection(null, ago), NT.scoutSection({ repeaters: LIST }, ago), NT.scoutSection([{ pubkey: 'x' }], ago)],
@@ -743,7 +820,7 @@ delete ctx.document;
     return Promise.resolve({ status: answer.status, headers: { get: () => null }, json: () => Promise.resolve(answer.body) });
   };
   const OBS_LOW = 'b0'.repeat(32);
-  eq(plain(await NT.scoutList(OBS_LOW, { enabled: () => Promise.resolve(true) })), { repeaters: LIST, schedule: null, lastHour: null },
+  eq(plain(await NT.scoutList(OBS_LOW, { enabled: () => Promise.resolve(true) })), { repeaters: LIST, schedule: null, lastHour: null, airtime: null },
     'gate on: the answer’s repeaters, and no schedule or load from a server from before them');
   eq(asked, [['/api/gateway/telemetry/observer/' + OBS_LOW, 'GET', 'same-origin']], 'one GET, the id as the page has it (lower case kept)');
   asked.length = 0;
@@ -765,11 +842,13 @@ delete ctx.document;
     eq(await NT.scoutList(OBS_LOW), null, 'an answer ' + status + ' ' + JSON.stringify(body) + ': null, no section');
   }
   answer = { status: 200, body: { repeaters: [] } };
-  eq(plain(await NT.scoutList(OBS_LOW)), { repeaters: [], schedule: null, lastHour: null }, 'an empty list: [] (and no section)');
+  eq(plain(await NT.scoutList(OBS_LOW)), { repeaters: [], schedule: null, lastHour: null, airtime: null }, 'an empty list: [] (and no section)');
   answer = { status: 200, body: { repeaters: LIST, schedule: SCHED, lastHour: 7 } };
-  eq(plain(await NT.scoutList(OBS_LOW)), { repeaters: LIST, schedule: SCHED, lastHour: 7 }, 'with the schedule and the load: both');
+  eq(plain(await NT.scoutList(OBS_LOW)), { repeaters: LIST, schedule: SCHED, lastHour: 7, airtime: null }, 'with the schedule and the load: both');
+  answer = { status: 200, body: { repeaters: [], schedule: SCHED, lastHour: 0, airtime: { dayMs: 800, share: null } } };
+  eq(plain(await NT.scoutList(OBS_LOW)).airtime, { dayMs: 800, share: null }, 'MeshView’s airtime passed on');
   answer = { status: 200, body: { repeaters: LIST, schedule: 'x', lastHour: '7' } };
-  eq(plain(await NT.scoutList(OBS_LOW)), { repeaters: LIST, schedule: null, lastHour: null }, 'a schedule not an object, a count not a number: none');
+  eq(plain(await NT.scoutList(OBS_LOW)), { repeaters: LIST, schedule: null, lastHour: null, airtime: null }, 'a schedule not an object, a count not a number: none');
   W.fetch = () => Promise.reject(new Error('offline'));
   eq(await NT.scoutList(OBS_LOW), null, 'a failed request: null, never a rejection');
 
@@ -799,7 +878,7 @@ delete ctx.document;
   gated.host.isConnected = false; // gone from the page (destroy needs timers this sandbox lacks)
   const on = owner();
   await ticks();
-  eq(ownerAsked.slice().sort(), ['/api/gateway/routes/' + PK, '/api/gateway/telemetry/' + PK], 'on: the routes and the state, once each');
+  eq(ownerAsked.slice().sort(), ['/api/gateway/routes/' + PK + '?for=telemetry', '/api/gateway/telemetry/' + PK], 'on: the telemetry mode’s routes and the state, once each');
   eq(on.host.hidden, true, 'a 404 keeps the block hidden');
   on.host.isConnected = false; // gone from the page (destroy needs timers this sandbox lacks)
   delete W.fetch;

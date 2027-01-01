@@ -470,3 +470,25 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 .acct-restore .acct-name { white-space: pre-wrap; min-width: 0; overflow-wrap: anywhere; }
 .acct-verified .btn { white-space: normal; min-height: 44px; max-width: 100%; }
 .acct-drained { white-space: pre-wrap; padding-left: 20px; }
+
+/* Telemetry through the account's Scouts (account-scouts.js): one row per
+ * Scout in the look of the settings rows, the share for others with its
+ * field, and the repeaters that ask, with what each may be answered. */
+.acct-scouts { margin-top: 16px; }
+.acct-scouts .acct-set:first-of-type { border-top: 1px solid var(--border); }
+.acct-scout-share-line { font-size: 14px; margin: 8px 0 4px; }
+.acct-scout-share-form { flex-wrap: wrap; }
+.acct-scout-share-form .acct-scout-share-input { flex: 0 0 88px; width: 88px; min-height: 44px; box-sizing: border-box; }
+.acct-scout-share-label { font-size: 14px; }
+.acct-scout-default { font-size: 13px; margin: 4px 0 8px; }
+.acct-scout .btn { min-height: 44px; }
+.acct-scout-default-btn { padding-left: 0; padding-right: 0; }
+.acct-scout-list .acct-h4 { font-size: 14px; margin: 12px 0 4px; }
+.acct-scout-rows { list-style: none; margin: 0; padding: 0; }
+.acct-scout-rep { padding: 8px 0; border-top: 1px solid var(--border); }
+.acct-scout-rep-name { display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; color: var(--link-color); overflow-wrap: anywhere; font-weight: 600; }
+/* The state under the name, whole, not wrapped after it. */
+.acct-scout-rep-state { display: block; font-size: 13px; }
+.acct-scout-use { font-size: 13px; margin: 2px 0; overflow-wrap: anywhere; }
+.acct-link-scout-note { margin: 6px 0 0; }
+.acct-link-scout-note a { color: var(--link-color); }

@@ -76,6 +76,12 @@
 .nt-scout-hop { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; font-size: 12px; color: var(--text-muted); }
 .nt-scout-hop a.nt-scout-hop-name { display: inline-flex; align-items: center; min-height: 44px; color: var(--link-color); overflow-wrap: anywhere; }
 .nt-scout-hop span.nt-scout-hop-name { overflow-wrap: anywhere; }
+/* MeshView's airtime through the observer, in the Scout's section: always
+ * shown there, with its share of the observer's own airtime. */
+.nt-scout-airtime { list-style: none; margin: 0 0 8px; padding: 0; }
+.nt-scout-airtime li { margin: 2px 0; }
+/* Before a pick of another owner's Scout: that it waits for them. */
+.nt-ask-note { margin-bottom: 4px; }
 /* The Telemetry view's plots (node-telemetry-view.js). */
 .nt-svg { display: block; max-width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
 .nt-svg:focus { outline: none; }

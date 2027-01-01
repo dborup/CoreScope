@@ -79,14 +79,18 @@ type GatewayScoutGrants struct {
 // (requested, approved, declined or stopped), when it was last asked and
 // last decided (Unix seconds; decidedAt null before the first decision),
 // and, for an approval, whether it was given before: by an account that
-// is no current verified owner of the Scout, or was deleted.
+// is no current verified owner of the Scout, or was deleted. Use is the
+// repeater's use of the Scout over the last 24 h (GatewayScoutUse), null
+// when it sent nothing through it then, or before the shared marks'
+// migration.
 type GatewayScoutGrant struct {
-	Target      string `json:"target"`
-	Name        string `json:"name"`
-	State       string `json:"state"`
-	RequestedAt int64  `json:"requestedAt"`
-	DecidedAt   *int64 `json:"decidedAt"`
-	GivenBefore bool   `json:"givenBefore"`
+	Target      string           `json:"target"`
+	Name        string           `json:"name"`
+	State       string           `json:"state"`
+	RequestedAt int64            `json:"requestedAt"`
+	DecidedAt   *int64           `json:"decidedAt"`
+	GivenBefore bool             `json:"givenBefore"`
+	Use         *GatewayScoutUse `json:"use"`
 }
 
 // scoutGrantRow is a grant as read, with its Scout.
@@ -124,6 +128,21 @@ func (s *Server) handleGatewayScoutGrants(w http.ResponseWriter, r *http.Request
 		log.Printf("[gateway] reading a Scout owner's grants failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read the grants")
 		return
+	}
+	if len(resp.Scouts) > 0 {
+		since := t.gw.now().Add(-gwScoutUseWindow).Unix()
+		use, err := s.db.scoutUse(ctx, sess.claims.AccountID, since)
+		if err != nil {
+			log.Printf("[gateway] reading the use of a Scout owner's Scouts failed: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not read the grants")
+			return
+		}
+		for i := range resp.Scouts {
+			sc := &resp.Scouts[i]
+			for j := range sc.Grants {
+				sc.Grants[j].Use = use[strings.ToUpper(sc.Observer)][strings.ToLower(sc.Grants[j].Target)]
+			}
+		}
 	}
 	if reqID != "" {
 		st, err := t.requestStatus(reqID)
