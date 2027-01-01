@@ -11,9 +11,14 @@
 //                  owner signed in to the node as admin; MeshView has not
 //                  checked this itself"
 //   (absent)       no badge; the node page offers "Is this your node? Claim it"
+//                  on a node that can be owned (ownable): a repeater, a room,
+//                  or a companion the server marks a Scout (node detail
+//                  scout; channelregistry/account scout.go)
 // The badge is about owning the node, not about the person. A click goes to
 // the node page's owner/antenna section (?section=node-antenna; a second
-// tap scrolls again, see DeepLinkScroll.retap). The compact
+// tap scrolls again, see DeepLinkScroll.retap). On a companion the node page
+// badge is not a link: a companion has no station section, and its owner
+// count shows only when an owner chose to show it. The compact
 // form (icon only, with an accessible label) is for the Nodes list and the
 // map popup. The owner name (ownerName, node detail only) is given under the
 // #1114 owner-list consent: the owner's display name when they opted in to
@@ -102,10 +107,15 @@
 
   function cls(n) { return tier(n) === VERIFIED ? 'owner-badge-verified' : 'owner-badge-self'; }
 
-  // header is the node page badge: a link to the owner section. '' without
-  // an active link.
+  // header is the node page badge: a link to the owner section, or on a
+  // companion the badge alone (it has no station section). '' without an
+  // active link.
   function header(n) {
     if (!tier(n)) return '';
+    if (isCompanion(n)) {
+      return '<span class="owner-badge owner-badge-static ' + cls(n) + '" title="' + esc(tooltip(n)) + '"' +
+        ' data-owner-tier="' + tier(n) + '" data-testid="owner-badge">' + svg(n) + '<span>' + esc(label(n)) + '</span></span>';
+    }
     return '<a class="owner-badge ' + cls(n) + '" href="' + sectionHref(n) + '" title="' + esc(tooltip(n)) + '"' +
       ' data-owner-tier="' + tier(n) + '" data-section-link data-testid="owner-badge">' + svg(n) + '<span>' + esc(label(n)) + '</span></a>';
   }
@@ -123,9 +133,20 @@
     return c ? '<span class="owner-contact" data-testid="owner-contact">Contact: ' + esc(c) + '</span>' : '';
   }
 
-  // claimLink is offered on a repeater or room with no active link.
+  function isCompanion(n) { return String(n && n.role || '').toLowerCase() === 'companion'; }
+
+  // ownable: a node an account can own, so the node page has its owner
+  // count: a repeater or room, or a companion while it is a Scout or once it
+  // has an owner (only a Scout can be linked; it stays owned after).
+  function ownable(n) {
+    if (!n) return false;
+    if (CLAIM_ROLES[n.role]) return true;
+    return isCompanion(n) && (n.scout === true || !!tier(n));
+  }
+
+  // claimLink is offered on an ownable node with no active link.
   function claimLink(n) {
-    if (!n || tier(n) || !CLAIM_ROLES[n.role]) return '';
+    if (!n || tier(n) || !ownable(n)) return '';
     return '<a class="owner-claim" href="' + claimHref(n) + '" data-testid="owner-claim">Is this your node? Claim it</a>';
   }
 
@@ -183,6 +204,7 @@
     ownerName: ownerName,
     ownerContact: ownerContact,
     claimLink: claimLink,
+    ownable: ownable,
     compact: compact,
     upgradeHint: upgradeHint,
     iconId: iconId,

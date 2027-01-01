@@ -48,10 +48,12 @@ var (
 	errLastIdentity        = errors.New("this is the account's only companion. Delete the account instead")
 	errTooManyIdentityAdds = errors.New("your account has the maximum number of companions waiting to be added")
 	errIdentityBlacklisted = errors.New("this companion cannot be added")
+	errIdentityScout       = errors.New(account.IdentityRefusalText(account.RefusalScout))
 )
 
 func isIdentityOutcome(err error) bool {
-	for _, e := range []error{errIdentityTaken, errIdentityMine, errTooManyIdentities, errIdentityNotFound, errLastIdentity, errTooManyIdentityAdds, errIdentityBlacklisted} {
+	for _, e := range []error{errIdentityTaken, errIdentityMine, errTooManyIdentities, errIdentityNotFound, errLastIdentity, errTooManyIdentityAdds, errIdentityBlacklisted,
+		errIdentityScout} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -167,7 +169,9 @@ func (s *Store) insertIdentityAdd(ctx context.Context, cmd account.Command, l ac
 // a refused proof is used up with its refusal recorded, for the account's
 // status poll. A companion blacklisted since the code was issued is not
 // added: the code expires, as the server shows a blacklisted key as an
-// unknown node. Returns false when the code was no longer pending.
+// unknown node. So does one whose key became a Scout's since (the server
+// refuses a Scout's key before a code; account_proofs.refusal's CHECK has
+// no "scout"). Returns false when the code was no longer pending.
 func (r *accountRunner) proveIdentity(ctx context.Context, id, pubkey, hash string, nowMs int64) (bool, error) {
 	tx, err := r.store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -186,7 +190,11 @@ func (r *accountRunner) proveIdentity(ctx context.Context, id, pubkey, hash stri
 	if stored != pubkey { // the map and the table disagree: never cross keys
 		return false, nil
 	}
-	if r.isBlacklisted(pubkey) {
+	scout, err := scoutSince(ctx, tx, pubkey, account.ScoutSignInCutoff(nowMs))
+	if err != nil {
+		return false, err
+	}
+	if scout || r.isBlacklisted(pubkey) {
 		if _, err := tx.ExecContext(ctx, `UPDATE account_proofs SET status = 'expired' WHERE request_id = ? AND status = 'pending'`, id); err != nil {
 			return false, err
 		}
@@ -206,8 +214,10 @@ func (r *accountRunner) proveIdentity(ctx context.Context, id, pubkey, hash stri
 // insertSignedIdentity adds the companion that signed an add-companion
 // challenge (Validate checked the signature already): the challenge must
 // not have expired nor added a companion before (its nonce is kept as the
-// row's code), the account's generation must be the command's, and the key
-// must not be in nodeBlacklist (blacklisted; nil means none). A refusal
+// row's code), the account's generation must be the command's, the key
+// must not be in nodeBlacklist (blacklisted; nil means none), and it must
+// not be a Scout's or have been within ScoutSignInBlockDays (account/
+// scout.go: a Scout's key never signs in). A refusal
 // answers the command with its text and stores nothing. A replayed command
 // is answered with the stored status.
 func (s *Store) insertSignedIdentity(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64,
@@ -237,6 +247,11 @@ func (s *Store) insertSignedIdentity(ctx context.Context, cmd account.Command, l
 	}
 	if err := checkGen(ctx, tx, cmd); err != nil {
 		return "", err
+	}
+	if scout, err := scoutSince(ctx, tx, cmd.PubKey, account.ScoutSignInCutoff(nowMs)); err != nil {
+		return "", err
+	} else if scout {
+		return "", errIdentityScout
 	}
 	var used int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_proofs WHERE pubkey = ? AND kind = 'identity' AND code = ?`,

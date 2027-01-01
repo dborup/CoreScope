@@ -35,7 +35,7 @@ All the details, including the code steps: [Your owner account → Signing in](o
 
 ## 2. Link your repeater or room server
 
-A link tells the site that you run the node. Only repeaters and room servers can be linked.
+A link tells the site that you run the node. Repeaters, room servers and Scouts that run on a repeater, room server or companion can be linked. A Scout that runs on a companion is linked with the code only: set its name in the app and send a flood advert from there (see [Your owner account → Linking your nodes](owner-account.md#linking-your-nodes)).
 
 First add the node to **My nodes**: search for it on Home under **My Mesh**. Then open the account page at `#/account?tab=links`.
 
@@ -59,7 +59,7 @@ Nothing on the node changes. Your browser logs in through your companion, and lo
 
 ### Self-reported or verified
 
-A link made in one click is an owner by **admin login (self-reported)**. The site cannot check the login itself, so:
+The plain **Link over Bluetooth / USB** makes you an owner by **admin login (self-reported)**. (Where the operator has turned on one-click verification, **Link and verify over Bluetooth / USB** makes you a verified owner instead. See [Your owner account](owner-account.md#link-and-verify-over-bluetooth-or-usb).) The site cannot check the login itself, so:
 
 - the node's row on your account page has the badge **Admin login**, and other owners see you as **Admin login (self-reported)**;
 - the public "N verified owners" count leaves you out;

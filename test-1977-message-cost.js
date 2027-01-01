@@ -154,7 +154,7 @@ test('channel: the summary is worked out from the figures, with the advice', () 
   const m = MC.model(answer(), view());
   eq(summary(m), 'One message to #dk costs as much airtime as about ten to #dk-horsens.');
   assert.strictEqual(m.advice, 'Use the smallest scope that reaches the people you write to.');
-  eq(['about one', 'about two', 'about ten', 'about 15', 'about 95', 'about 120'].join(), [0.6, 2.4, 10.4, 13, 96, 123].map(MC.timesText).join());
+  eq(['about one', 'about two', 'about ten', 'about 13', 'about 96', 'about 120'].join(), [0.6, 2.4, 10.4, 13, 96, 123].map(MC.timesText).join());
   const close = MC.model(answer({ scopes: [Object.assign({ kind: 'named', name: '#a' }, cost(60, [5, 9, 9], 10)), Object.assign({ kind: 'named', name: '#b' }, cost(60, [5, 8, 9], 8))] }), view());
   eq(summary(close), 'One message to #a costs about as much airtime as one to #b.');
 });
@@ -432,7 +432,7 @@ test('region: none unless it lies clearly between (1.5 times the local one, two 
     Object.assign({ kind: 'named', name: '#c-town' }, cost(300, [7, 9, 11], 8.4)),
   ] }), view());
   eq(m.cards.map((c) => [c.key, c.role]), [['#c', 'the widest scope here'], ['none', 'as far as repeaters allow'], ['#c-town', 'a local area']]);
-  eq(summary(m), 'One message to #c costs as much airtime as about ten to #c-town.');
+  eq(summary(m), 'One message to #c costs as much airtime as about 12 to #c-town.');
 });
 
 // ---- 10. the period and the days chart without stray days ----
@@ -646,6 +646,37 @@ test('Fetch data: the card counts requests and answers', async () => {
   eq((await render(none, '#/tools/message-cost?send=fetch')).find('mc-card-line')[0].textContent, 'our observers saw no repeater pass it on, from 661 requests and answers');
   // A channel message card still says messages.
   eq((await render(d)).find('mc-card-line')[0].textContent.endsWith('messages'), true);
+});
+
+// #2081 point 3: the words agree with the two numbers above them. For every
+// ratio from 1.0 to 60 the factor the summary says is within half a unit of
+// the ratio of the medians, and within one of the ratio of the two seconds
+// the cards show. The walk of v0.2.15 saw 102 s and 8.4 s (12.1 times)
+// read as "about ten".
+test('#2081: the summary\'s factor agrees with the cards for ratios 1.0 to 60', () => {
+  const WORD = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+  const said = (text) => {
+    if (/costs about as much airtime as one to/.test(text)) return 1;
+    if (/costs about one and a half times the airtime of one to/.test(text)) return 1.5;
+    const m = /costs as much airtime as about ([a-z]+|[\d,]+) to/.exec(text);
+    assert.ok(m, 'no factor in: ' + text);
+    return WORD[m[1]] != null ? WORD[m[1]] : Number(m[1].replace(/,/g, ''));
+  };
+  const shown = (card) => Number(/^([\d.,]+) s$/.exec(card.secondsText)[1].replace(/,/g, ''));
+  const check = (wideSecs, localSecs) => {
+    const m = MC.model(answer({ scopes: [named('#a', 100, [20, 30, 40], wideSecs), named('#a-b', 80, [5, 9, 9], localSecs)] }), view('channel', '#a-b'));
+    const text = summary(m);
+    const r = wideSecs / localSecs;
+    const n = said(text);
+    const cards = { wide: m.cards.find((c) => c.key === '#a'), local: m.cards.find((c) => c.key === '#a-b') };
+    const onCards = shown(cards.wide) / shown(cards.local);
+    assert.ok(Math.abs(n - r) <= 0.5 + 1e-9, `ratio ${r.toFixed(3)}: "${text}" says ${n}`);
+    assert.ok(Math.abs(n - onCards) <= 1, `cards ${cards.wide.secondsText} and ${cards.local.secondsText} (${onCards.toFixed(2)} times): "${text}" says ${n}`);
+  };
+  for (let t = 100; t <= 6000; t += 5) check(t / 10, 10); // 1.0 to 60 times, in steps of 0.05
+  check(101.5, 8.4); // the walk's #dk and #dk-horsens
+  eq(summary(MC.model(answer({ scopes: [named('#dk', 4372, [29, 137, 186], 101.5), named('#dk-horsens', 548, [7, 9, 11], 8.4)] }), view('channel', '#dk-horsens'))),
+    'One message to #dk costs as much airtime as about 12 to #dk-horsens.');
 });
 
 (async () => {

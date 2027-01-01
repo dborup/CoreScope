@@ -134,10 +134,12 @@
     return { wide: wide, region: region, local: local };
   }
 
-  // "about ten", "about 25": how many times one costs the other, rounded
-  // to a whole number up to 10, to 5 up to 100, then to 10.
+  // "about ten", "about 12": how many times one costs the other, rounded
+  // to a whole number up to 100, then to 10 (at most 5% off). The reader
+  // divides the two cards' seconds, so the words stay within half a unit of
+  // that below 100 (#2081: 12.1 times read as "about ten" with fives).
   function timesText(r) {
-    var n = r < 10.5 ? Math.round(r) : r < 100 ? Math.round(r / 5) * 5 : Math.round(r / 10) * 10;
+    var n = r < 99.5 ? Math.round(r) : Math.round(r / 10) * 10;
     return 'about ' + (n <= 10 ? words(n) : count(n));
   }
 
