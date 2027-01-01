@@ -2066,7 +2066,24 @@ Which repeaters count:
   filter or the area scope: the radio does not care about either.
 - Archived repeaters (`inactive_nodes`) last seen within
   `prefixApi.inactiveDays` (default 30) days. One silent for a week may be
-  switched off and come back.
+  switched off and come back. Without a usable read of the archive both
+  endpoints answer `503 not_ready` rather than leave those repeaters out:
+  before the first read succeeds after a start, and once the last good
+  read is `retention.nodeDays` (default 7) days old or older because every
+  read since failed. Nothing is cached meanwhile; the next good read
+  answers at once. A database without `inactive_nodes` has an empty
+  archive and answers as usual. With `inactiveDays` 0 no archive is read.
+- A key the last good archive read saw in the node list that is in
+  neither list now (it moved to the archive after that read) blocks its
+  prefixes like a repeater without a position (`not_judged`), unnamed,
+  until the next good read names it.
+- A row whose coordinate (or other metadata) cannot be read keeps its key
+  and role. A repeater then counts without a position: `not_judged`,
+  listed with `why` `no_position`, as a repeater with no position does;
+  another role does not count. A row whose role cannot be read (a value
+  that is not text) blocks its prefixes like a repeater without a
+  position (`not_judged`) but is never listed, named or placed. A NULL
+  coordinate is no position, as before.
 - **Hidden and blacklisted repeaters** (`nodeBlacklist`,
   `observerBlacklist`, `hiddenNamePrefixes`) block their prefixes **at every
   place alike**, answered `not_judged`. They are never counted, listed,
@@ -2074,8 +2091,9 @@ Which repeaters count:
   joins two repeaters in the two-hop rule. So the answer for their prefix
   is the same at every point: asking many points maps nothing. It does
   show that a hidden repeater holds the prefix: `not_judged` with empty
-  holder lists comes only from a hidden holder. `near=` a hidden or
-  blacklisted key answers exactly like an unknown key.
+  holder lists comes only from a hidden holder, a row whose role cannot be
+  read or a key that moved since the last archive read (above). `near=` a
+  hidden or blacklisted key answers exactly like an unknown key.
 - A repeater the node list leaves out by `geo_filter` (outside the site's
   area) counts and blocks by distance like any other, but is never listed,
   named, placed or used for `nearest_same_km`, and is not a `near=` place.
@@ -2173,7 +2191,7 @@ what was sent.
 | 400 | `place_missing`, `place_ambiguous`, `bad_point`, `bad_place`, `bad_node`, `bad_reach`, `bad_bytes`, `bad_count`, `bad_prefix`, `private_key_refused`, `place_kind_unsupported` (postnr or kommune with DAGI off), `bad_path` (see below) |
 | 404 | `place_unknown` (no such postnr or kommune), `node_unknown` (no such repeater; hidden and blacklisted keys answer exactly the same), `disabled` (`prefixApi.enabled: false`) |
 | 429 | `rate_limited`, with `Retry-After` |
-| 503 | `not_ready`: the node list is not loaded yet |
+| 503 | `not_ready`: the node list is not loaded yet, or, with `prefixApi.inactiveDays` above 0, there is no usable read of the archive of inactive nodes (see "Which repeaters count" above) |
 
 An unclean path that the router would clean to one under `/api/prefix`
 (`//api/prefix/check`, `/api/./prefix/…`, `/api/prefix/../prefix/…`) is

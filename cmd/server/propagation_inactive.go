@@ -17,6 +17,15 @@ func (pm *prefixMap) propNodes(nodes []nodeInfo) []nodeInfo {
 	return nodes
 }
 
+// unreadRows is the node snapshot's rows whose metadata failed to scan,
+// with what could still be read of them (the prefix API, #1808).
+func (pm *prefixMap) unreadRows() []unreadNode {
+	if pm == nil {
+		return nil
+	}
+	return pm.unread
+}
+
 // In the propagation index an inactive key always vetoes a prefix
 // collision. Only a recent relay with an advertised position can supply an
 // endpoint (#1226).
@@ -60,6 +69,65 @@ type propInactiveSnapshot struct {
 	readAt     time.Time
 	nodes      []nodeInfo
 	activeKeys map[string]struct{} // original collision vetoes plus any newer active keys
+	// unread: the archived rows whose metadata failed to scan, with what
+	// could still be read of them (readUnreadNode). Only the prefix API
+	// reads it (#1808); nodes keeps their key alone, as the propagation
+	// code has always seen them.
+	unread []unreadNode
+}
+
+// unreadNode is a nodes or inactive_nodes row whose metadata failed to
+// scan (a coordinate stored as text, for example), with the name, role
+// and last-seen time that can still be read as stored. RoleOK false: the
+// role cannot be read either (not text or NULL, or the row not at all).
+type unreadNode struct {
+	PublicKey, Name, Role string
+	RoleOK                bool
+	LastSeen              time.Time
+}
+
+// readUnreadNode reads rows' current row again after a typed scan failed,
+// each of its ncols columns as stored (a scan into any never fails on a
+// value), and takes the name, role and last-seen columns (seen < 0: none)
+// from it. pk is the key the failed scan read.
+func readUnreadNode(rows *sql.Rows, ncols int, pk string, name, role, seen int) unreadNode {
+	u := unreadNode{PublicKey: pk}
+	vals, ok := scanStored(rows, ncols)
+	if !ok {
+		return u
+	}
+	u.Name, _ = storedText(vals[name])
+	u.Role, u.RoleOK = storedText(vals[role])
+	if seen >= 0 {
+		if t, ok := storedText(vals[seen]); ok {
+			u.LastSeen = parseNodeTimestamp(t)
+		}
+	}
+	return u
+}
+
+// scanStored is the current row, each column as the driver gives it.
+func scanStored(rows *sql.Rows, ncols int) ([]any, bool) {
+	vals := make([]any, ncols)
+	ptrs := make([]any, ncols)
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	return vals, rows.Scan(ptrs...) == nil
+}
+
+// storedText is a stored text value; NULL reads as "". Any other value
+// (a number in a column without a type) cannot be read as text.
+func storedText(v any) (string, bool) {
+	switch x := v.(type) {
+	case nil:
+		return "", true
+	case string:
+		return x, true
+	case []byte:
+		return string(x), true
+	}
+	return "", false
 }
 
 func propInactiveEligible(n *nodeInfo, now time.Time) bool {
@@ -186,6 +254,10 @@ func (s *PacketStore) readPropInactive() (*propInactiveSnapshot, error) {
 			n.Name, n.Role, n.LastSeen = name.String, role.String, parseNodeTimestamp(seen.String)
 			n.Lat, n.Lon = lat.Float64, lon.Float64
 			n.HasGPS = lat.Valid && lon.Valid && isValidNodePosition(n.Lat, n.Lon)
+		} else if n.PublicKey != "" && !active {
+			// The key alone in nodes, as before; what else can be read of
+			// the row for the prefix API (#1808).
+			snapshot.unread = append(snapshot.unread, readUnreadNode(rows, 7, n.PublicKey, 2, 3, 6))
 		}
 		if n.PublicKey != "" {
 			snapshot.nodes = append(snapshot.nodes, n)

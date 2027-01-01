@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -298,13 +299,18 @@ func (p *prefixAPI) allow(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // prefixIndexNow is the index over the current node snapshot, rebuilt
-// when an input moved; ok=false while there is no complete snapshot.
+// when an input moved; ok=false while there is no complete snapshot: no
+// node list, or with inactiveDays on no usable archive snapshot (a failed
+// read with none before it, or the last good one nodeDays old or older:
+// propInactiveUsable, checked here on every request and before the cache,
+// since the pointer stays while nothing refreshes). A legacy database
+// without inactive_nodes has an empty snapshot, which is usable.
 func (s *Server) prefixIndexNow() (*prefixIndex, uint64, bool) {
 	p := s.prefix
 	if s.store == nil {
 		return nil, 0, false
 	}
-	nodes, _, ok := s.store.getCachedNodesAndPMOK()
+	nodes, pm, ok := s.store.getCachedNodesAndPMOK()
 	if !ok {
 		return nil, 0, false
 	}
@@ -315,6 +321,9 @@ func (s *Server) prefixIndexNow() (*prefixIndex, uint64, bool) {
 	}
 	if s.store.prop != nil {
 		key.inactive = s.store.prop.inactive.Load()
+	}
+	if p.cfg.InactiveDays > 0 && !s.store.propInactiveUsable(key.inactive) {
+		return nil, 0, false
 	}
 	s.cfgMu.RLock()
 	key.geo = s.cfg.GeoFilter
@@ -328,7 +337,7 @@ func (s *Server) prefixIndexNow() (*prefixIndex, uint64, bool) {
 	p.mu.Unlock()
 	// Built outside the lock: two requests may both build one (O(n), well
 	// under a millisecond at 2,000 repeaters).
-	ix := buildPrefixIndex(s.prefixIndexInput(nodes, key))
+	ix := buildPrefixIndex(s.prefixIndexInput(nodes, pm.unreadRows(), key))
 	if cur, _, _ := s.store.getCachedNodesAndPMOK(); len(cur) != key.nNodes || (len(cur) > 0 && &cur[0] != key.nodes) {
 		// The snapshot moved during the build: answer this request from
 		// its index, uncached (gen 0), and never store it over a newer one.
@@ -347,8 +356,13 @@ func (s *Server) prefixIndexNow() (*prefixIndex, uint64, bool) {
 // prefixIndexInput collects the repeaters the rule counts: the node
 // snapshot's and the archived ones seen within inactiveDays, each hidden
 // or not by the request predicate of aggregate views, and listed or not by
-// the node list's geo_filter.
-func (s *Server) prefixIndexInput(nodes []nodeInfo, key prefixIndexKey) prefixIndexInput {
+// the node list's geo_filter. A row whose metadata failed to scan (unread:
+// the node snapshot's; the archive's own) keeps its key and role without
+// a position, so a repeater blocks as not judged; a role that cannot be
+// read blocks as not judged too, but is never named or placed. So does a
+// key the last good archive read saw active that is now in neither list:
+// it moved to the archive after that read.
+func (s *Server) prefixIndexInput(nodes []nodeInfo, unread []unreadNode, key prefixIndexKey) prefixIndexInput {
 	hidden := s.hiddenIdentities()
 	gf := s.getGeoFilter()
 	applyGeo := gf != nil && !s.cfg.GeoFilterExemptNodeList
@@ -378,19 +392,67 @@ func (s *Server) prefixIndexInput(nodes []nodeInfo, key prefixIndexKey) prefixIn
 		}
 		in.Repeaters = append(in.Repeaters, src)
 	}
+	addUnread := func(u *unreadNode) {
+		k := strings.ToLower(u.PublicKey)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		if u.RoleOK && u.Role != "repeater" {
+			return
+		}
+		src := prefixSource{Key: k, Listed: u.RoleOK,
+			Hidden: hidden.hidesNode(&nodeInfo{PublicKey: u.PublicKey, Name: u.Name, Role: u.Role})}
+		if u.RoleOK {
+			src.Name = u.Name
+		}
+		in.Repeaters = append(in.Repeaters, src)
+	}
 	for i := range nodes {
 		add(&nodes[i])
 	}
-	if key.inactive != nil {
-		days := s.prefix.cfg.InactiveDays
-		now := time.Now()
-		for i := range key.inactive.nodes {
-			n := &key.inactive.nodes[i]
-			// An unknown last-seen time does not yield its prefix (#1811).
-			if days > 0 && (n.LastSeen.IsZero() || now.Sub(n.LastSeen) <= time.Duration(days)*24*time.Hour) {
-				add(n)
-			}
+	for i := range unread {
+		addUnread(&unread[i])
+	}
+	days := s.prefix.cfg.InactiveDays
+	if days <= 0 || key.inactive == nil {
+		return in
+	}
+	inDays := func(seen time.Time) bool {
+		// An unknown last-seen time does not yield its prefix (#1811).
+		return seen.IsZero() || time.Since(seen) <= time.Duration(days)*24*time.Hour
+	}
+	var unreadArc map[string]*unreadNode
+	if len(key.inactive.unread) > 0 {
+		unreadArc = make(map[string]*unreadNode, len(key.inactive.unread))
+		for i := range key.inactive.unread {
+			u := &key.inactive.unread[i]
+			unreadArc[strings.ToLower(u.PublicKey)] = u
 		}
+	}
+	for i := range key.inactive.nodes {
+		n := &key.inactive.nodes[i]
+		k := strings.ToLower(n.PublicKey)
+		switch u := unreadArc[k]; {
+		case u != nil && inDays(u.LastSeen):
+			addUnread(u)
+		case u == nil && inDays(n.LastSeen):
+			add(n)
+		default:
+			// Archived longer ago than inactiveDays: it does not count,
+			// and it did not move since the read (below).
+			seen[k] = true
+		}
+	}
+	var moved []string
+	for k := range key.inactive.activeKeys {
+		if !seen[k] {
+			moved = append(moved, k)
+		}
+	}
+	sort.Strings(moved) // a stable index whatever the map's order
+	for _, k := range moved {
+		addUnread(&unreadNode{PublicKey: k})
 	}
 	return in
 }
