@@ -52,6 +52,12 @@ func LinkableRole(role string, scout bool) bool {
 // their topics spell them; IN keeps the primary key's index).
 const ScoutNowSQL = `SELECT EXISTS(SELECT 1 FROM observers WHERE id IN (?, ?) AND downlink_state IS NOT NULL)`
 
+// ScoutShownSQL is ScoutNowSQL for an answer without a session (the node
+// page's mark): a Scout whose state is off is left out, as every signed-in
+// user's observer list leaves it out (docs/specs/gateway-downlink.md). Same
+// args.
+const ScoutShownSQL = `SELECT EXISTS(SELECT 1 FROM observers WHERE id IN (?, ?) AND downlink_state IS NOT NULL AND downlink_state <> 'off')`
+
 // ScoutSinceSQL answers whether a key's observer reported a downlink state
 // at or after a Unix second: 1 or 0. Args: the key upper-case, lower-case,
 // then ScoutSignInCutoff.
@@ -61,11 +67,14 @@ func ScoutSinceSQL(withSeen bool) string {
 
 // ScoutSeenColumn is the time of an observer's last downlink status, the
 // value ScoutSinceSQL compares with the cutoff. downlink_seen_at is never
-// cleared; withSeen false is for a database that does not have it yet,
-// where only the current state's time counts.
+// cleared, but an ingestor older than the column moves only downlink_at
+// (after a rollback), so the later of the two counts; either may be NULL,
+// and SQLite's MAX of a NULL is NULL, hence the zeros. withSeen false is
+// for a database that does not have the column yet, where only the current
+// state's time counts.
 func ScoutSeenColumn(withSeen bool) string {
 	if withSeen {
-		return "COALESCE(downlink_seen_at, downlink_at)"
+		return "MAX(COALESCE(downlink_seen_at, 0), COALESCE(downlink_at, 0))"
 	}
 	return "downlink_at"
 }

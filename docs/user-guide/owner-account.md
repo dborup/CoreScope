@@ -60,7 +60,7 @@ Then give your companion its old name back. The name with the code is public for
 - The advert is signed by your companion's private key, and the signature covers the name. Only your companion (or someone holding it) can send the code.
 - The code is new for every sign-in, works once and is tied to the companion you chose. Someone who sees it on the air cannot use it: the session goes only to the browser that asked for the code.
 - A repeater, room server or sensor can never sign in, whatever its name says.
-- A companion that runs as a Scout, or did in the last 7 days, cannot sign in and cannot be added as one of your account's companions (you can still link it as a node, see [Linking your nodes](#linking-your-nodes)): a Scout's key sits on a device that is on a network, so it is not taken as a sign-in key. A session that is already open goes on, and **Sign-in** marks that companion. Sign in with a passkey or another companion instead.
+- A companion that runs as a Scout, or did in the last 7 days, cannot sign in and cannot be added as one of your account's companions (you can still link it as a node, see [Linking your nodes](#linking-your-nodes)): a Scout's key sits on a device that is on a network, so it is not taken as a sign-in key. A session that is already open goes on. The closed **Sign-in** row then says **Add a way in** when that key is your only way to sign in, or **Scout key** while you have another, and the open row marks that companion. Sign in with another companion instead, or with a passkey if the operator has switched passkeys on.
 - With Bluetooth or USB, your companion signs the site's challenge with the same key. The challenge starts with a fixed prefix, names this site, works once and only for 2 minutes, so a signature can never be reused here or on another site, nor taken for an advert. Only a companion that already proved itself on air can sign in this way.
 
 ## Your companions
@@ -120,7 +120,7 @@ What happens to the two lists:
 
 Signed in, you can prove that you control a repeater, room server or Scout and link it to your account (**You own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
 
-1. Add the node to **My nodes** first (search on Home → My Mesh). Repeaters, room servers and Scouts can be linked. A companion is an identity, not a node to own, unless it runs as a Scout: then the list names it **Scout (companion)**.
+1. Add the node to **My nodes** first (search on Home → My Mesh). Repeaters, room servers and Scouts that run on a repeater, room server or companion can be linked. A companion is an identity, not a node to own, unless it runs as a Scout: then the list names it **Scout (companion)**.
 2. **Link a node.** Tap **Link a node** next to the heading, tick one or more nodes and tap **Get one code**. One code covers up to 20 nodes (the operator may set another limit).
 3. **For each node**, run the two commands the page shows on the node itself, over USB or with remote admin in the MeshCore app:
    - `set name <the suggested name>`: your node's name with the code appended. The page counts the bytes: a node that shares its position has 23 bytes for its name on air, one that does not has 31. The node refuses names with `[ ] \ : , ? *`.

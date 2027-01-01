@@ -149,9 +149,34 @@ func TestCompanionScoutPages_NodeDetailMarksAScout(t *testing.T) {
 			t.Fatalf("%s… marked", pk[:4])
 		}
 	}
+	// The mark is an answer without a session: a Scout whose owner turned
+	// downlink off is left out, as every signed-in observer list leaves it
+	// out. Its owner's account page still offers it (myNodes scout).
+	e.scoutRow(scout, true, "off", e.now, e.now)
+	if _, ok := e.nodeDetailScout(scout, true)["scout"]; ok {
+		t.Fatal("marked with state off")
+	}
 	// A Scout that went quiet (no state now) is a plain companion again.
 	e.scoutRow(scout, true, "", time.Time{}, e.now)
 	if _, ok := e.nodeDetailScout(scout, true)["scout"]; ok {
 		t.Fatal("marked without a downlink state now")
+	}
+}
+
+// A companion Scout hidden only through its observer's name (a hidden-name
+// prefix on the observer row, not on the node) gets no mark: the mark sits
+// behind the node page's identity check, which reads observer names too.
+func TestCompanionScoutPages_NodeDetailSkipsAnObserverHiddenScout(t *testing.T) {
+	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
+	e.srv.cfg.HiddenNamePrefixes = []string{"🚫"}
+	e.scoutSchema()
+	pk := pk789("1")
+	e.addNode(pk, "Pocket", "companion", false)
+	if _, err := e.srv.db.conn.Exec(`INSERT INTO observers (id, name, downlink_state, downlink_at, downlink_source, downlink_seen_at)
+		VALUES (?, '🚫 Pocket', 'ready', ?, 'meshview', ?)`, strings.ToUpper(pk), e.now.Unix(), e.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.nodeDetailScout(pk, true)["scout"]; ok {
+		t.Fatal("a companion Scout hidden by its observer's name is marked")
 	}
 }

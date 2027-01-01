@@ -48,7 +48,10 @@ func TestScoutSQL(t *testing.T) {
 	if ScoutNowSQL != `SELECT EXISTS(SELECT 1 FROM observers WHERE id IN (?, ?) AND downlink_state IS NOT NULL)` {
 		t.Fatalf("ScoutNowSQL %q", ScoutNowSQL)
 	}
-	if got := ScoutSinceSQL(true); got != `SELECT EXISTS(SELECT 1 FROM observers WHERE id IN (?, ?) AND COALESCE(downlink_seen_at, downlink_at) >= ?)` {
+	if ScoutShownSQL != `SELECT EXISTS(SELECT 1 FROM observers WHERE id IN (?, ?) AND downlink_state IS NOT NULL AND downlink_state <> 'off')` {
+		t.Fatalf("ScoutShownSQL %q", ScoutShownSQL)
+	}
+	if got := ScoutSinceSQL(true); got != `SELECT EXISTS(SELECT 1 FROM observers WHERE id IN (?, ?) AND MAX(COALESCE(downlink_seen_at, 0), COALESCE(downlink_at, 0)) >= ?)` {
 		t.Fatalf("ScoutSinceSQL(true) %q", got)
 	}
 	if got := ScoutSinceSQL(false); got != `SELECT EXISTS(SELECT 1 FROM observers WHERE id IN (?, ?) AND downlink_at >= ?)` {

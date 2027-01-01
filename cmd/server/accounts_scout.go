@@ -19,11 +19,22 @@ import (
 // scoutNow reports whether pk's observer reports a downlink state now: the
 // link rule's Scout.
 func (s *Server) scoutNow(ctx context.Context, pk string) (bool, error) {
+	return s.scoutBy(ctx, account.ScoutNowSQL, pk)
+}
+
+// scoutShown is scoutNow for the node page's mark, an answer without a
+// session: a Scout whose state is off is left out.
+func (s *Server) scoutShown(ctx context.Context, pk string) (bool, error) {
+	return s.scoutBy(ctx, account.ScoutShownSQL, pk)
+}
+
+// scoutBy answers query (ScoutNowSQL or ScoutShownSQL) for pk.
+func (s *Server) scoutBy(ctx context.Context, query, pk string) (bool, error) {
 	if s.db == nil || !s.db.hasGateway() {
 		return false, nil
 	}
 	var yes bool
-	err := s.db.conn.QueryRowContext(ctx, account.ScoutNowSQL, strings.ToUpper(pk), strings.ToLower(pk)).Scan(&yes)
+	err := s.db.conn.QueryRowContext(ctx, query, strings.ToUpper(pk), strings.ToLower(pk)).Scan(&yes)
 	return yes, err
 }
 
@@ -87,8 +98,10 @@ func (s *Server) scoutsAmong(ctx context.Context, pks []string, cond string, con
 
 // scoutAddRefused answers 409 with the Scout refusal (or a 500) and returns
 // true when pk is blocked from signing in. It answers any signed-in
-// account, before a proof; whether a key reports a downlink state is
-// public on the observers list already, so the reason adds nothing to it.
+// account, before a proof, so the reason tells that account that the key
+// runs as a Scout or did within ScoutSignInBlockDays. No answer without a
+// session says that; the node page's mark says only that a companion is a
+// Scout now with its state other than off (scoutShown).
 func (s *Server) scoutAddRefused(w http.ResponseWriter, r *http.Request, pk string) bool {
 	blocked, err := s.scoutSignInBlocked(r.Context(), pk, s.accountsSvc().now().UnixMilli())
 	if err != nil {

@@ -24,7 +24,10 @@
  *      it" when node detail marks it a Scout, with the owner count element
  *      and no station section; owned, its badge is not a link; without the
  *      mark it offers nothing;
- *   5. controls at least 44 px, nothing scrolls sideways, no page errors.
+ *   5. when the account's only companion is a Scout's (identities[].scout)
+ *      the closed Sign-in row says "Add a way in", and the open row warns
+ *      without passkey advice (passkeys are off here);
+ *   6. controls at least 44 px, nothing scrolls sideways, no page errors.
  *
  * Usage:
  *   BASE_URL=http://localhost:13700 node test-companion-scout-pages-e2e.js
@@ -63,7 +66,7 @@ function link(pubkey, name, role, id) {
 function accountBody(rec) {
   return {
     identityPrefix: ID_PK.slice(0, 8), identityName: 'Anna T-Echo', signedInAt: Date.now(),
-    identities: [{ id: 'i1', prefix: ID_PK.slice(0, 8), label: 'Anna T-Echo', name: 'Anna T-Echo', addedAt: 1, current: true }],
+    identities: [Object.assign({ id: 'i1', prefix: ID_PK.slice(0, 8), label: 'Anna T-Echo', name: 'Anna T-Echo', addedAt: 1, current: true }, rec.idScout ? { scout: true } : {})],
     myNodes: [
       { pubkey: RIDGE, name: 'Ridge', role: 'repeater', addedAt: 1 },
       { pubkey: POCKET, name: 'Pocket Scout', role: 'companion', addedAt: 2, scout: true },
@@ -105,7 +108,7 @@ function accountBody(rec) {
         }
       } catch (_) {}
     }, theme);
-    const rec = { posts: [], polls: 0, linked: false, scoutNode: '', ownerTier: '' };
+    const rec = { posts: [], polls: 0, linked: false, scoutNode: '', ownerTier: '', idScout: false };
     const json = (r, status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     await ctx.route((u) => {
       const p = new URL(u).pathname;
@@ -253,6 +256,21 @@ function accountBody(rec) {
       assert(await page.locator('[data-testid="owner-claim"]').count() === 0, 'a claim link on a plain companion');
       assert(await page.locator('#node-owners').count() === 0, 'an owner count element on a plain companion');
       assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    });
+
+    await step(`${label}: the account's only companion is a Scout's: the closed Sign-in row says so`, async () => {
+      rec.idScout = true;
+      await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
+      const attn = '[data-testid="account-row-signin-attention"]';
+      await page.waitForSelector(attn, { timeout: 15000 });
+      assert((await page.textContent(attn)).trim() === 'Add a way in', 'attention: ' + await page.textContent(attn));
+      await tap('[data-testid="account-row-signin-toggle"]');
+      await page.waitForSelector('[data-testid="account-companion-scout"]', { timeout: 10000 });
+      const warn = await page.textContent('[data-testid="account-companion-scout"]');
+      assert(/cannot sign in/.test(warn) && /another companion/.test(warn) && !/passkey/i.test(warn), 'warning: ' + warn);
+      await noSideScroll(page);
+      assert(!errors.length, 'page errors: ' + errors.join(' | '));
+      rec.idScout = false;
     });
 
     await ctx.close();

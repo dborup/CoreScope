@@ -48,11 +48,13 @@
 
   // scoutWarning is the line under a companion whose key runs a Scout, or
   // did recently (scout: true): a Scout's key cannot sign in, so the owner
-  // needs another way in before this browser's session ends. '' otherwise.
-  function scoutWarning(id) {
+  // needs another way in before this browser's session ends. passkeys: the
+  // site has passkeys on, so a passkey is one of the ways. '' otherwise.
+  function scoutWarning(id, passkeys) {
     if (!id || !id.scout) return '';
     return 'This companion runs as a Scout, or did recently. A Scout\'s key cannot sign in, ' +
-      'now or for some days after it stops. Add a passkey or another companion so you can sign in again later.';
+      'now or for some days after it stops. Add ' + (passkeys ? 'a passkey or ' : '') +
+      'another companion so you can sign in again later.';
   }
 
   // atCap: the account has its maximum of companions.
@@ -198,7 +200,7 @@
     var meta = lastSignInText(id);
     if (id.label && id.name && id.label !== id.name) meta = id.name + ' · ' + meta;
     li.appendChild(el('p', 'acct-muted acct-id-meta', meta));
-    var warn = scoutWarning(id);
+    var warn = scoutWarning(id, !!deps.passkeys);
     if (warn) li.appendChild(el('p', 'acct-owner-warn', warn, { 'data-testid': 'account-companion-scout' }));
     var actions = el('div', 'acct-actions');
     var rename = button('btn-secondary', 'Rename', 'account-companion-rename');

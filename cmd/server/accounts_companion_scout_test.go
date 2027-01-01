@@ -131,6 +131,12 @@ func TestCompanionScout_CodeSignIn(t *testing.T) {
 	if c := login(scout); c != http.StatusNotFound {
 		t.Fatalf("within the period after the downlink went off: %d", c)
 	}
+	// The last status exactly the period ago (the test clock is a whole
+	// second): still blocked.
+	e.scoutRow(scout, true, "", time.Time{}, e.now.Add(-account.ScoutSignInBlockDays*24*time.Hour))
+	if c := login(scout); c != http.StatusNotFound {
+		t.Fatalf("at the exact second the period ends: %d", c)
+	}
 	// The last status longer ago than the period: it may sign in.
 	e.scoutRow(scout, true, "", time.Time{}, e.now.Add(-account.ScoutSignInBlockDays*24*time.Hour-time.Second))
 	if c := login(scout); c != http.StatusAccepted {
@@ -167,6 +173,40 @@ func TestCompanionScout_CodeSignInWithoutSeenColumn(t *testing.T) {
 	}
 	if c := e.req("POST", "/api/account/login", `{"pubkey":"`+scout+`"}`).Code; c != http.StatusNotFound {
 		t.Fatalf("a Scout's key: %d", c)
+	}
+}
+
+// An ingestor older than downlink_seen_at, run again after a newer one
+// made the column (a rollback), moves only downlink_at: the later of the
+// two times counts, so a key whose state is fresh is blocked however old
+// its downlink_seen_at is, at sign-in, at an add and on the account page.
+func TestCompanionScout_FreshStateBeatsAStaleSeen(t *testing.T) {
+	e := newAcc1018Env(t, accountAdminKey, accountsOn(func(c *account.Config) { c.LoginsPerMinutePerIP = 1000 }))
+	e.svc.companionSignIn = true
+	e.scoutSchema()
+	scout := pk789("b")
+	e.addNode(scout, "Pocket", "companion", false)
+	e.scoutRow(scout, true, "ready", e.now, e.now.Add(-30*24*time.Hour))
+	if c := e.req("POST", "/api/account/login", `{"pubkey":"`+scout+`"}`).Code; c != http.StatusNotFound {
+		t.Fatalf("code sign-in: %d", c)
+	}
+	tok := e.signedIn(pk789("a"))
+	if w := e.req("POST", "/api/account/identities", `{"pubkey":"`+scout+`"}`, withCookie(tok)); w.Code != http.StatusConflict {
+		t.Fatalf("add by code: %d %s", w.Code, w.Body)
+	}
+	// The account page, for a companion already on the account (it makes
+	// its own node row).
+	onPage := pk789("c")
+	e.scoutRow(onPage, false, "ready", e.now, e.now.Add(-30*24*time.Hour))
+	e.addCompanion1129(accAID, iid1129b, onPage, "Desk", e.now.UnixMilli()+1)
+	_, acc, body := e.account1129(tok)
+	if len(acc.Identities) != 2 {
+		t.Fatalf("identities %+v", acc.Identities)
+	}
+	for _, id := range acc.Identities {
+		if id.Scout != (id.Prefix == onPage[:8]) {
+			t.Fatalf("identity %s… scout %v: %s", id.Prefix, id.Scout, body)
+		}
 	}
 }
 
@@ -207,8 +247,7 @@ func TestCompanionScout_SignedSignIn(t *testing.T) {
 }
 
 // Adding a Scout's key as a companion is refused before a code or a
-// challenge, with its reason (public on the observers list already);
-// after the period it is issued.
+// challenge, with its reason; after the period it is issued.
 func TestCompanionScout_AddRefused(t *testing.T) {
 	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
 	e.svc.companionSignIn = true

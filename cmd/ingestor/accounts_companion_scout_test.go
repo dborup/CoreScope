@@ -264,6 +264,51 @@ func TestCompanionScoutSignIn_ScoutKeyIsNotAdded(t *testing.T) {
 	}
 }
 
+// A sign-in whose key became a Scout's after its code (the server refuses
+// a Scout's key before one) is not proven at the advert: the code expires,
+// as a code add's does, so no account is made with that key as its only
+// companion. A plain companion's sign-in is proven as before.
+func TestCompanionScoutSignIn_ScoutSinceTheCodeMakesNoAccount(t *testing.T) {
+	r := newAccountRig(t, nil)
+	id := nextID()
+	r.login(id, loginCode)
+	setScoutDownlink(t, r.store, r.pk, false, r.clock)
+	r.typedAdvert(advChat, "Anna "+loginCode, false)
+	if st, aid := r.proof(id); st != account.StatusExpired || aid != "" {
+		t.Fatalf("sign-in of a key that became a Scout's: %s on %q, want expired", st, aid)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM accounts`); n != 0 {
+		t.Fatalf("%d accounts made", n)
+	}
+	if r.identityOf(r.pk) != "" {
+		t.Fatal("the key is a companion")
+	}
+	r.use(3)
+	r.signIn(nextID())
+}
+
+// An ingestor older than downlink_seen_at, run again after a newer one
+// made the column (a rollback), moves only downlink_at: the later of the
+// two times counts, so a key whose state is fresh is not added however old
+// its downlink_seen_at is.
+func TestCompanionScoutSignIn_FreshStateBeatsAStaleSeen(t *testing.T) {
+	r := newAccountRig(t, nil)
+	aid := r.signIn(nextID())
+	r.use(2)
+	pk2 := r.pk
+	setScoutDownlink(t, r.store, pk2, true, r.clock)
+	if _, err := r.store.db.Exec(`UPDATE observers SET downlink_seen_at = ? WHERE id = ?`,
+		r.clock.Add(-30*24*time.Hour).Unix(), strings.ToUpper(pk2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, res := r.addSigned(aid, 1); res.Status != account.RequestError || res.Error != errIdentityScout.Error() {
+		t.Fatalf("signed add of a key with a fresh state and a stale downlink_seen_at: %+v", res)
+	}
+	if r.identityOf(pk2) != "" {
+		t.Fatal("the key was added")
+	}
+}
+
 // The time of the last downlink status survives the clear (a status
 // without the object), so turning the downlink off does not end the
 // period; a new status moves it.
