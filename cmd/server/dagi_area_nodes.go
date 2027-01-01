@@ -11,6 +11,11 @@ package main
 // nodeListHidden) is in no member set, and a hidden observer identity never
 // sets observed, so a list shows no more than its count implies.
 //
+// #2115: a member renamed to a hidden name since the pass, or blacklisted
+// since, is left out when the list is served (areaMembersHiddenNow), and
+// Total with it: the list follows the node list at once, the card's count
+// at the next pass.
+//
 // Perf: computed per request, only on a click, from the published pass
 // (GetDagiAreaStats: one atomic load while it is current). The pass keeps
 // the members sorted by name, so a list is one walk over the area's
@@ -21,7 +26,9 @@ package main
 // Customizer later (AGENTS.md rule 8): dagiAreaListCap.
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -219,8 +226,9 @@ type DagiAreaListCard struct {
 // areaNodes is kind k's list for the area key of layer l; ok false when the
 // key is no slot. cardAt is the generatedAt of the client's card ("": not
 // sent): another pass than this one makes the list stale, with this pass's
-// card.
-func (st *dagiAreaStats) areaNodes(l DagiLayer, key string, k int, cardAt string) (DagiAreaNodesResponse, bool) {
+// card. A member hidden reports true for is in neither the rows nor Total
+// (nil: none).
+func (st *dagiAreaStats) areaNodes(l DagiLayer, key string, k int, cardAt string, hidden func(*dagiAreaMember) bool) (DagiAreaNodesResponse, bool) {
 	si, ok := st.table.slotOf[l][key]
 	if !ok {
 		return DagiAreaNodesResponse{}, false
@@ -232,7 +240,7 @@ func (st *dagiAreaStats) areaNodes(l DagiLayer, key string, k int, cardAt string
 		Limit: limit, Rows: []DagiAreaNodeRow{}}
 	for _, i := range st.bySlot[si] {
 		m := &st.members[i]
-		if !kind.has(m) {
+		if !kind.has(m) || (hidden != nil && hidden(m)) {
 			continue
 		}
 		resp.Total++
@@ -293,10 +301,61 @@ func (s *Server) handleAnalyticsDagiAreaNodes(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusNotFound, "DAGI is off")
 		return
 	}
-	resp, ok := st.areaNodes(l, key, k, q.Get("generatedAt"))
+	hidden, err := s.areaMembersHiddenNow(r.Context(), st, l, key, k)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "identity names unavailable")
+		return
+	}
+	resp, ok := st.areaNodes(l, key, k, q.Get("generatedAt"), hidden)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "unknown key")
 		return
 	}
 	writeJSON(w, resp)
+}
+
+// areaMembersHiddenNow is which members of kind k's list in the area are
+// hidden now (#2115), by the rule the pass picked them with, over the names
+// it read and their current names: the node list's (nodeListHidden, the
+// stored node name) for every kind but the observers, the observer
+// identity's (identityHidden with its node and observer names, as
+// observerNode) for those. An observation name the pass saw was checked
+// then, and a prefix change makes a new pass, so it needs no new check. One bulk lookup over the list's keys, none
+// without a hidden-name prefix; the blacklists need none.
+func (s *Server) areaMembersHiddenNow(ctx context.Context, st *dagiAreaStats, l DagiLayer, key string, k int) (func(*dagiAreaMember) bool, error) {
+	cfg := s.cfg
+	var current map[string][]string
+	if si, ok := st.table.slotOf[l][key]; ok && len(cfg.EnforcedHiddenNamePrefixes()) > 0 {
+		kind := &dagiAreaKinds[k]
+		var keys []string
+		for _, i := range st.bySlot[si] {
+			if m := &st.members[i]; kind.has(m) {
+				keys = append(keys, m.pk)
+			}
+		}
+		if len(keys) > 0 {
+			lookup := currentNodeNamesSQL
+			if k == dagiKindObservers {
+				lookup = hiddenNamesSQL
+			}
+			var err error
+			if current, err = s.lookupHiddenIdentityNamesWith(ctx, keys, lookup); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if k == dagiKindObservers {
+		return func(m *dagiAreaMember) bool { return identityHiddenNow(cfg, current, m.pk, m.name) }, nil
+	}
+	return func(m *dagiAreaMember) bool {
+		if nodeListHidden(cfg, m.pk, m.name) {
+			return true
+		}
+		for _, name := range current[strings.ToLower(m.pk)] {
+			if cfg.IsNameHidden(name) {
+				return true
+			}
+		}
+		return false
+	}, nil
 }
