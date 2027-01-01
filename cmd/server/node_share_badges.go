@@ -34,6 +34,10 @@ func (s *Server) cardBadges(pk string) ([]string, bool) {
 	return answer.labels[strings.ToLower(pk)], pending
 }
 
+// nodeBadgeFirewallLabel is public/node-badges.js NAMES.firewall (#2082;
+// TestFirewallCardLabelIsNamesFirewall2082 keeps the two equal).
+const nodeBadgeFirewallLabel = "Firewall"
+
 // Mirror public/node-badges.js label. The source supplies the order.
 func cardBadgeLabels(badges []NodeBadge) []string {
 	short := func(s string) string { return strings.TrimPrefix(strings.TrimPrefix(s, "Region "), "Landsdel ") }
@@ -55,7 +59,7 @@ func cardBadgeLabels(badges []NodeBadge) []string {
 			}
 			labels = append(labels, strconv.Itoa(b.CutOff)+noun)
 		case nodeBadgeFirewall:
-			labels = append(labels, "Keeps far floods out")
+			labels = append(labels, nodeBadgeFirewallLabel)
 		}
 	}
 	return labels

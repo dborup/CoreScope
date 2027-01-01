@@ -4238,8 +4238,7 @@ numbers are theirs: the traffic of
 cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
 (`depends`, the layer-free `cutOff`), the `passedOn` ranking from
 `/api/analytics/dagi-area` (`busiest`, shown as **Key relay**) and the bridge score of
-`/api/nodes` (`hub`). `firewall` (#1817, shown as **Keeps far floods
-out**, filter **Firewall**) comes from an hourly pass over the store's
+`/api/nodes` (`hub`). `firewall` (#1817, shown as **Firewall**, also the filter) comes from an hourly pass over the store's
 last 7 days. Hidden and blacklisted repeaters never get a badge.
 404 with DAGI off or `nodeBadges.enabled` false.
 

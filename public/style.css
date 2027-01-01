@@ -10133,6 +10133,8 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mc-imp-legend { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; color: var(--text); }
 .mc-imp-legend li { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .mc-imp-legend svg { flex: none; overflow: visible; }
+/* #2081: says so when every link drawn is in one band (a country in view). */
+.mc-imp-oneband { margin: 4px 0 0; font-size: 12px; line-height: 1.35; color: var(--text-muted); }
 
 /* #1038 M2 growth */
 /* The Analytics Growth tab (public/analytics-growth.js). Lines, bars and
@@ -10638,6 +10640,30 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 a.node-badge:hover, a.node-badge:focus-visible { border-color: var(--accent); text-decoration: underline; }
 a.node-badge { min-height: 24px; }
 .node-badge-why { font-size: 12px; color: var(--text-muted); margin: 2px 0 0 2px; overflow-wrap: anywhere; }
+/* #2082: the first sentence as a tip on hover and keyboard focus, on a
+   computer only (a tap opens the whole text). It sits below its pill, never
+   over it. It is not in the wide node page's list, where the sentence
+   stands under each badge. */
+.node-badge-tip { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .node-badges-item, .node-badges-fold > summary, .node-badges-line > summary, .badges-row:hover { position: relative; }
+  .node-badge-tip {
+    position: absolute; left: 0; top: 100%; margin-top: 4px; z-index: var(--z-tooltip, 400);
+    width: max-content; max-width: min(320px, calc(100vw - 24px)); padding: 6px 8px; border-radius: 6px;
+    font-size: 12px; font-weight: 400; line-height: 1.4; white-space: normal; overflow-wrap: anywhere;
+    color: var(--text); background: var(--surface-1); border: 1px solid var(--border);
+    box-shadow: 0 2px 8px var(--shadow); pointer-events: none;
+  }
+  .node-badge:hover + .node-badge-tip,
+  a.node-badge:focus-visible + .node-badge-tip,
+  .badges-row:hover > .node-badge-tip,
+  summary:focus-visible > .node-badge:first-child + .node-badge-tip { display: block; }
+  /* On the Badges page, above its row when below would cover "Why?". */
+  .node-badge-tip.is-above { top: auto; bottom: 100%; margin: 0 0 4px; }
+  /* Not while the sentences are open (an opened fold or line, a card's Why?). */
+  details[open] > summary .node-badge-tip,
+  .badges-card:has(.badges-why[open]) .node-badge-tip { display: none !important; }
+}
 /* My Mesh: one line; the full list opens with a tap. When the second pill
    would be cut, one whole pill and "+N" (node-badges.js fitLine sets
    is-one). */

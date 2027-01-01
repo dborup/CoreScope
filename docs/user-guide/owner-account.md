@@ -1,6 +1,6 @@
 # Your owner account
 
-Sign in with your companion radio, and your **My Mesh** list follows you to every phone and computer. You can also link the repeaters, room servers and Scouts you run to your account. There is no password and no e-mail: your companion is your account.
+Sign in with your companion radio, and your **My Mesh** list follows you to every phone and computer. You can also link the repeaters, room servers and Scouts (on a repeater, room server or companion) you run to your account. There is no password and no e-mail: your companion is your account.
 
 New here? [The owner guide](owner-guide.md) walks the whole path in five steps: sign in, link your node, enter its station data, add a photo, and see where it shows up.
 
@@ -118,7 +118,7 @@ What happens to the two lists:
 
 ## Linking your nodes
 
-Signed in, you can prove that you control a repeater, room server or Scout and link it to your account (**You own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
+Signed in, you can prove that you control a repeater, room server or Scout (on a repeater, room server or companion) and link it to your account (**You own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
 
 1. Add the node to **My nodes** first (search on Home → My Mesh). Repeaters, room servers and Scouts that run on a repeater, room server or companion can be linked. A companion is an identity, not a node to own, unless it runs as a Scout: then the list names it **Scout (companion)**.
 2. **Link a node.** Tap **Link a node** next to the heading, tick one or more nodes and tap **Get one code**. One code covers up to 20 nodes (the operator may set another limit).
