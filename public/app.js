@@ -613,9 +613,14 @@ if (typeof window !== 'undefined') { window.parseViewportHash = parseViewportHas
 // or more since the last moveend. A resize alone shifts it by at most one
 // pixel on each axis: half where setView put the map on whole pixels, half
 // in the resize. A drag starts at three pixels, a key pans eighty.
+// Leaflet's remove() leaves the resize's moveend timer armed: once the map
+// is removed (unload), that moveend is not a move and the map is not read.
 function trackViewMoves(map) {
   var last = { c: map.getCenter(), z: map.getZoom() };
+  var removed = false;
+  map.once('unload', function () { removed = true; });
   return function viewMoved() {
+    if (removed) return false;
     var was = last;
     last = { c: map.getCenter(), z: map.getZoom() };
     return last.z !== was.z || map.project(last.c, last.z).distanceTo(map.project(was.c, last.z)) >= 2;

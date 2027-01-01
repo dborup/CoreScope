@@ -22,6 +22,9 @@
  *      held: the resize is neither stored nor the visitor's move, the late
  *      answer centres the map, turning back stores nothing, the next visit
  *      opens at the configured view, and a real drag is still stored.
+ *   G. The page left right after a resize, and opened again at once: the
+ *      moveend Leaflet still fires for the removed map throws nothing and
+ *      stores nothing.
  *
  * Runs at 1280x800 and at 375x560 with touch.
  * Run: BASE_URL=http://localhost:13581 node test-issue-2023-map-controls-before-config-e2e.js
@@ -419,6 +422,31 @@ async function scenarioResized(browser) {
   await ctx.close();
 }
 
+// G: the page is left right after a resize, with and without coming straight
+// back. Leaflet's remove() leaves the resize's moveend timer armed; that late
+// moveend must neither throw nor store a view (for the old or the new map).
+async function scenarioLeftAfterResize(browser) {
+  const vp = { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true };
+  for (const back of [false, true]) {
+    const { ctx, page, errors } = await open(browser, vp, 'pass');
+    await step(`G: left right after a resize${back ? ' and opened again at once' : ''}: no page error, nothing stored`, async () => {
+      await page.waitForFunction(() => !!window.__mc_map, null, { timeout: 5000 });
+      await pageIdle(page);
+      // Leaflet fires resize when it takes the new size; its moveend is 200 ms away.
+      await page.evaluate(() => { window.__t2023Sized = false; window.__t2023Old = window.__mc_map; window.__mc_map.once('resize', () => { window.__t2023Sized = true; }); });
+      await page.setViewportSize({ width: 560, height: 375 });
+      await page.waitForFunction(() => window.__t2023Sized, null, { timeout: 5000 });
+      await page.evaluate((b) => { location.hash = '#/packets'; if (b) location.hash = '#/map'; }, back);
+      if (back) await page.waitForFunction(() => window.__mc_map && window.__mc_map !== window.__t2023Old, null, { timeout: 5000 });
+      await page.waitForTimeout(600); // the armed moveend (200 ms) has fired by now
+      assert(!errors.length, errors.join(' | '));
+      const s = await page.evaluate(() => localStorage.getItem('map-view'));
+      assert(s === null, 'a view was stored: ' + s);
+    });
+    await ctx.close();
+  }
+}
+
 async function scenarioPrompt(browser, vp) {
   console.log(`\n── ${vp.name}: config answered at once`);
   const { ctx, page } = await open(browser, vp, 'pass');
@@ -462,6 +490,7 @@ async function scenarioPrompt(browser, vp) {
       await scenarioPrompt(browser, vp);
     }
     await scenarioResized(browser);
+    await scenarioLeftAfterResize(browser);
   } catch (e) {
     failures++;
     console.error('  FAIL: ' + e.message.split('\n')[0]);
