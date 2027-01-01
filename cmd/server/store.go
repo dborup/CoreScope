@@ -10320,6 +10320,9 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		name, role, lastSeen string
 		packets              int // adverts over the retained history
 		oneBytePackets       int // 1-byte declaring adverts in the window (#1788)
+		// The advert name holds (#2098): its time and store ID.
+		nameAt string
+		nameID int
 	}
 	byNode := map[string]*advertNode{}
 	uniqueHops := map[string]map[string]interface{}{}
@@ -10395,20 +10398,20 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		// keyed by pubKey so same-name nodes don't merge).
 		if advertParsed {
 			pk := advertPK
-			name := advertName
-			if name == "" {
-				if len(pk) >= 8 {
-					name = pk[:8]
-				} else {
-					name = pk
-				}
-			}
 			n := byNode[pk]
 			if n == nil {
-				n = &advertNode{name: name, role: nodeRoleByPK[pk]} // role empty if unknown
+				n = &advertNode{role: nodeRoleByPK[pk]} // role empty if unknown
 				byNode[pk] = n
 			}
 			n.packets++
+			// #2098: the newest non-empty name by the advert's time, not
+			// the first the loop meets (ingest can be out of order, #1807).
+			// Equal times: the higher store ID, the order the hidden-identity
+			// snapshot takes as newest. Without any, the key's first 8.
+			if advertName != "" && (n.name == "" || tx.FirstSeen > n.nameAt ||
+				(tx.FirstSeen == n.nameAt && tx.ID > n.nameID)) {
+				n.name, n.nameAt, n.nameID = advertName, tx.FirstSeen, tx.ID
+			}
 			// The newest advert by time (#1807): ingest can be out of
 			// order, so the last one in the store need not be the newest.
 			if tx.FirstSeen > n.lastSeen {
@@ -10515,6 +10518,12 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 	oneByteNodes := make([]OneByteNode, 0)
 	distributionByRepeaters := map[string]int{"1": 0, "2": 0, "3": 0}
 	for pk, n := range byNode {
+		if n.name == "" { // no advert with a name
+			n.name = pk
+			if len(pk) >= 8 {
+				n.name = pk[:8]
+			}
+		}
 		// #804: when a region filter is active, prefer the repeater's HOME
 		// region over the observer that happened to relay it. Falls back to
 		// the (already-applied) observer-region filter when the node's home
