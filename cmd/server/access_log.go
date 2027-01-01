@@ -38,6 +38,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -648,7 +649,7 @@ func (l *accessLogger) wrap(next http.Handler) http.Handler {
 		if hdrKey != "" {
 			e.hdrIP = lastHeader(r.Header[hdrKey])
 		}
-		e.method, e.host, e.uri, e.proto = r.Method, r.Host, r.RequestURI, r.Proto
+		e.method, e.host, e.uri, e.proto = r.Method, r.Host, accessLogURI(r), r.Proto
 		e.ua = firstHeader(r.Header["User-Agent"])
 		e.referer = firstHeader(r.Header["Referer"])
 		e.ws = strings.EqualFold(firstHeader(r.Header["Upgrade"]), "websocket")
@@ -661,6 +662,21 @@ func (l *accessLogger) wrap(next http.Handler) http.Handler {
 		}
 		l.record(e)
 	})
+}
+
+// accessLogURI is the request URI the line keeps: as sent, except that
+// /api/prefix/* (#1808) loses its query string, so neither a caller's
+// point nor anything pasted (a key) is stored next to its address.
+// The path is cleaned first: this log runs before the router, which
+// redirects //api/prefix/... and /api/./prefix/... to the clean path.
+func accessLogURI(r *http.Request) string {
+	const pfx = "/api/prefix/"
+	if p := path.Clean("/" + r.URL.Path); len(p) >= len(pfx)-1 && strings.EqualFold((p + "/")[:len(pfx)], pfx) {
+		if i := strings.IndexByte(r.RequestURI, '?'); i >= 0 {
+			return r.RequestURI[:i]
+		}
+	}
+	return r.RequestURI
 }
 
 func firstHeader(v []string) string {
