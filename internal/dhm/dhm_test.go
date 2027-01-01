@@ -57,6 +57,17 @@ func newUpstream(t *testing.T, h http.HandlerFunc) *upstream {
 	return u
 }
 
+// dropConn closes the connection without an answer: a transport failure.
+// The server keeps its port. A closed server's port is free again, and the
+// next test server can get it and answer in its place.
+func dropConn(w http.ResponseWriter, _ *http.Request) {
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		panic(err)
+	}
+	conn.Close()
+}
+
 type logSink struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
