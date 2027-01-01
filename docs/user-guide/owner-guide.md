@@ -424,16 +424,9 @@ The admin console works out your admin keys from a secret that your admin passke
 
 Delete only a passkey that was refused when you made it. If an admin passkey that already works elsewhere is refused when you unlock, the browser or device you use now gives no PRF result: keep the passkey, and unlock from a browser or device where it works.
 
-**Bitwarden**'s passkeys cannot make admin keys yet: they give no PRF result (see [the open request on Bitwarden's forum](https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)). If Bitwarden offers to save the admin passkey, close its window or choose your browser or device instead, and tap **Make an admin passkey** again. If Bitwarden saved the refused one, delete it there first, as long as no other passkey has the same name.
+**Bitwarden** does not support the admin passkey yet: its passkeys give no PRF result (see [the open request on Bitwarden's forum](https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)).
 
-Tried with the admin console:
-
-| Store | How it was tried | Result |
-|---|---|---|
-| Apple Passwords (iCloud Keychain) | An admin passkey in use on a live site | Works |
-| Bitwarden | A new admin passkey on a live site, 1 January 2027 | No PRF result: refused |
-
-Other stores, such as Google Password Manager, Windows Hello, 1Password or a security key, have not been tried with the console yet. They may work: if one gives no PRF result, the console says so at once and keeps nothing.
+Other stores may work. If one gives no PRF result, the console says so at once and keeps nothing.
 
 The console checks only the result it gets, so a store that adds PRF later works without a change on the site.
 

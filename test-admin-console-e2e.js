@@ -2372,7 +2372,7 @@ async function main() {
         await T('console-setup-more').waitFor({ state: 'visible' });
         if (!(await T('console-setup-more').evaluate((d) => d.open))) await press(T('console-setup-more').locator('summary'));
         await T('console-setup-store').waitFor({ state: 'visible' });
-        assert.match(await T('console-setup-store').textContent(), /^Bitwarden's passkeys cannot make admin keys yet: they give no PRF result\. /);
+        assert.match(await T('console-setup-store').textContent(), /^Bitwarden does not support the admin passkey yet\.$/);
         // Wholly on screen: across and down, as the page stands (the test
         // scrolls nothing before it looks). Layout is in fractions of a
         // pixel: a box scrolled to the bottom edge can end 0.4 px past it.

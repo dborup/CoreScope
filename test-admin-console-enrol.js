@@ -473,25 +473,24 @@ test('locked, with keys the account reported for the node: said, and "Make" fold
 
 // The refusal of a passkey with no PRF result, as the console words it.
 // Its first sentence is what the guide quotes, so a user can find it there.
-const NO_PRF_TEXT = 'This passkey cannot make admin keys: it gives no PRF result. Use a passkey store that gives one, such ' +
-  'as Apple Passwords; "Where to keep the admin passkey" in the user guide lists the stores tried. Bitwarden\'s passkeys ' +
-  'give none yet: if its window opens, close it or choose your browser or device instead, and try again. If this admin ' +
-  'passkey works on another device, unlock there instead.';
+const NO_PRF_TEXT = 'This passkey cannot make admin keys: it gives no PRF result. Bitwarden does not support this yet. ' +
+  'If this admin passkey works on another device, unlock there instead.';
+// The texts name the one store known to fail and recommend none.
+const OTHER_STORES = /Apple|iCloud|Google|Windows Hello|1Password/i;
 const NO_PRF_QUOTE = 'This passkey cannot make admin keys: it gives no PRF result';
 
-test('no_prf names Bitwarden, says how to choose another store and to try again, and names only a store that was tried', () => {
+test('no_prf says that Bitwarden does not support it, and recommends no store by name', () => {
   const t = EN.errorText({ code: 'no_prf' });
   assert.strictEqual(t, NO_PRF_TEXT);
   assert.ok(t.startsWith(NO_PRF_QUOTE + '. '), 'the words the guide quotes come first');
   assert.ok(!/supports PRF|password manager or security key/.test(t), 'no "a store that supports PRF" left to guess');
-  assert.ok(/^[^.]+\.[^.]*Use a passkey store that gives one/.test(t), 'the general way out comes before Bitwarden, for any store');
+  assert.ok(!OTHER_STORES.test(t), 'recommends no store by name');
   assert.ok(!/delete|remove/i.test(t), 'never says to delete: at unlock it may be the passkey that holds the keys');
-  assert.ok(t.includes('"Where to keep the admin passkey" in the user guide'), 'names the guide section: the console has no link to it');
   assert.ok(t.endsWith('If this admin passkey works on another device, unlock there instead.'),
     'at unlock: unlock where it works, not make a new passkey with another key');
 });
 
-test('before the tap, the setup card says Bitwarden\'s passkeys cannot make admin keys yet, and where to save it instead', () => {
+test('before the tap, the setup card says that Bitwarden does not support the admin passkey yet', () => {
   const html = require('fs').readFileSync(require('path').join(__dirname, 'admin-console/index.html'), 'utf8');
   const setup = /<form id="console-setup"[\s\S]*?<\/form>/.exec(html)[0];
   const line = /<p id="console-setup-store"([^>]*)>([^<]*)<\/p>/.exec(setup);
@@ -499,11 +498,10 @@ test('before the tap, the setup card says Bitwarden\'s passkeys cannot make admi
   assert.ok(setup.indexOf('id="console-setup-store"') < setup.indexOf('id="console-setup-go"'), 'above the button');
   assert.ok(!/\shidden\b/.test(line[1]), 'shown whenever the card is');
   assert.match(line[1], /data-testid="console-setup-store"/);
-  assert.strictEqual(line[2], 'Bitwarden\'s passkeys cannot make admin keys yet: they give no PRF result. Apple Passwords can. ' +
-    'If Bitwarden offers to save this passkey, close its window or choose your browser or device instead.');
+  assert.strictEqual(line[2], 'Bitwarden does not support the admin passkey yet.');
 });
 
-test('the guide\'s section: its anchor, the refusal as the console says it, Bitwarden\'s request, how each store was tried, untried ones marked, and the rest of the site', () => {
+test('the guide\'s section: its anchor, the refusal as the console says it, Bitwarden\'s request, no store recommended, and the rest of the site', () => {
   const md = require('fs').readFileSync(require('path').join(__dirname, 'docs/user-guide/owner-guide.md'), 'utf8');
   const m = /\n### Where to keep the admin passkey\n([\s\S]*?)\n#{2,3} /.exec(md);
   assert.ok(m, 'the heading gives the anchor #where-to-keep-the-admin-passkey');
@@ -516,23 +514,13 @@ test('the guide\'s section: its anchor, the refusal as the console says it, Bitw
   assert.ok(sec.includes('\nSigning in to MeshView, linking your nodes and the rest of the site do not use the admin passkey ' +
     'and need no PRF result.\n'), 'the rest of the site, as a whole sentence');
   assert.ok(!/Bitwarden works/.test(sec), 'claims nothing about Bitwarden that was not tried');
-  assert.match(sec, /\*\*Bitwarden\*\*'s passkeys cannot make admin keys yet: they give no PRF result/, 'as the card says it');
-  const rows = sec.split('\n').filter((l) => /^\|/.test(l)).slice(2)
-    .map((l) => l.split('|').slice(1, -1).map((c) => c.trim()));
-  assert.ok(rows.length >= 1, 'a table of the stores tried');
-  rows.forEach((r) => {
-    assert.strictEqual(r.length, 3, 'store, how it was tried, result: ' + r.join(' | '));
-    r.forEach((c) => assert.ok(c && !/^_+|__/.test(c), 'no empty or placeholder cell: ' + r.join(' | ')));
-  });
-  // Only stores tried with the console are in the table (the texts name
-  // no other): Apple Passwords works, Bitwarden is refused.
-  assert.deepStrictEqual(rows.map((r) => [r[0], r[2]]),
-    [['Apple Passwords (iCloud Keychain)', 'Works'], ['Bitwarden', 'No PRF result: refused']]);
-  assert.match(sec, /have not been tried with the console yet\./, 'untried stores are marked so');
+  assert.ok(sec.includes('**Bitwarden** does not support the admin passkey yet: '), 'as the card says it');
+  assert.ok(sec.includes('\nOther stores may work. If one gives no PRF result, the console says so at once and keeps nothing.\n'),
+    'any other store: try it, the console says at once');
+  assert.ok(!OTHER_STORES.test(sec), 'recommends no store by name');
   assert.ok(sec.includes('You can delete it there: it is named "MeshView admin console · made" and the day. Delete it only ' +
     'when no other passkey has that name; if two were made the same day, leave both.'),
     'a refused new passkey, by the name the console gives it, and never one that shares its name');
-  assert.ok(sec.includes('delete it there first, as long as no other passkey has the same name.'), 'and the same in Bitwarden\'s paragraph');
   // The sentence that keeps people's admin keys: pinned whole.
   assert.ok(sec.includes('Delete only a passkey that was refused when you made it. If an admin passkey that already works ' +
     'elsewhere is refused when you unlock, the browser or device you use now gives no PRF result: keep the passkey, and unlock ' +
