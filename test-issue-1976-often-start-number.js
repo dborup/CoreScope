@@ -176,8 +176,21 @@ const drawn = (m) => m.getTopRoutesLayerForTesting()._layers.length;
     assert.strictEqual(m.topRoutesOneBandText(many(1, 0.9), 50), 'The one link shown is often heard.');
     assert.strictEqual(m.topRoutesOneBandText(many(50, 0.4), 50), 'All 50 links shown are sometimes heard.');
     assert.strictEqual(m.topRoutesOneBandText(many(50, 0.1), 50), 'All 50 links shown are rarely heard.');
-    // More than one band, or nothing drawn: no line.
-    assert.strictEqual(m.topRoutesOneBandText(many(199, 0.9).concat([at(0.5)]), 200), '');
+    // Nearly all in one band (at least 95 %) looks the same to a visitor: the
+    // phone's 199 of 200 in the v0.2.15 walk. 94 % is not nearly all.
+    const mix = (n, inBand, band, other) => many(inBand, band).concat(many(n - inBand, other));
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 199, 0.9, 0.5), 200), 'Nearly all of the 200 links shown are often heard. Zoom in to see links heard less often.');
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 190, 0.9, 0.1), 200), 'Nearly all of the 200 links shown are often heard. Zoom in to see links heard less often.', '95 %');
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 188, 0.9, 0.5), 200), '', '94 %');
+    assert.strictEqual(m.topRoutesOneBandText(mix(60, 57, 0.9, 0.5), 60), 'Nearly all of the 60 links shown are often heard. Zoom in to see links heard less often.', 'exactly 95 % of 60');
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 200, 0.9, 0.5), 200), 'All 200 links shown are often heard. Zoom in to see links heard less often.', '200 of 200');
+    // The zoom advice keeps its rule: only while the slider's number is reached.
+    assert.strictEqual(m.topRoutesOneBandText(mix(100, 96, 0.9, 0.5), 200), 'Nearly all of the 100 links shown are often heard.');
+    assert.strictEqual(m.topRoutesOneBandText(mix(100, 97, 0.4, 0.9), 100), 'Nearly all of the 100 links shown are sometimes heard.');
+    // The band that is nearly all can be any of the three, in any order.
+    assert.strictEqual(m.topRoutesOneBandText(many(1, 0.5).concat(many(99, 0.1)), 100), 'Nearly all of the 100 links shown are rarely heard.');
+    // Under 95 %, or nothing drawn: no line.
+    assert.strictEqual(m.topRoutesOneBandText(mix(200, 150, 0.9, 0.5), 200), '');
     assert.strictEqual(m.topRoutesOneBandText([], 200), '');
   });
   await test('#2081: the line follows the drawn links and the colouring; the pick does not change', async () => {

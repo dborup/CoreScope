@@ -59,6 +59,10 @@ for (let i = 0; i < N_LINKS; i++) {
 // country in view on real data.
 const ONE_BAND_EDGES = EDGES.map((e) => Object.assign({}, e, { score: 0.6 + (e.score % 0.35) }));
 
+// #2081: 200 links, 199 often heard and 1 sometimes, as the phone showed
+// with a whole country in view: nearly all in one band.
+const NEARLY_EDGES = ONE_BAND_EDGES.slice(0, 200).map((e, i) => (i === 57 ? Object.assign({}, e, { score: 0.45 }) : e));
+
 const VIEWPORTS = [
   { tag: '1280x800', viewport: { width: 1280, height: 800 }, touch: false },
   { tag: '375x560', viewport: { width: 375, height: 560 }, touch: true },
@@ -256,6 +260,34 @@ async function shot(page, file) {
         assert.deepEqual(page._errors, []);
         await page.context().close();
       });
+    }
+
+    if (vp.touch) {
+      for (const theme of ['light', 'dark']) {
+        await step(`${vp.tag} ${theme} #2081: 199 of 200 links often heard says "Nearly all" under the legend`, async () => {
+          const page = await newPage(browser, vp, theme, {}, NEARLY_EDGES);
+          await page.goto(BASE + '/' + HASH + '&links=often');
+          await loaded(page);
+          await waitForLinks(page, 200, 'often');
+          const d = await drawn(page);
+          assert.deepEqual([d.often, d.sometimes, d.rarely], [199, 1, 0], 'the pick does not change: ' + JSON.stringify(d));
+          await openControls(page, vp);
+          const line = page.locator('#mcTopRoutesOneBand');
+          await line.scrollIntoViewIfNeeded();
+          assert.equal(await line.isVisible(), true, 'the line is shown');
+          assert.equal(await line.textContent(), 'Nearly all of the 200 links shown are often heard. Zoom in to see links heard less often.');
+          const box = await page.evaluate(() => {
+            const el = document.getElementById('mcTopRoutesOneBand');
+            const l = el.getBoundingClientRect(), p = document.getElementById('mapControls').getBoundingClientRect();
+            return { inside: l.left >= p.left - 0.5 && l.right <= p.right + 0.5, clipped: el.scrollWidth > el.clientWidth + 1,
+              sideways: document.scrollingElement.scrollWidth - document.documentElement.clientWidth };
+          });
+          assert.deepEqual(box, { inside: true, clipped: false, sideways: 0 });
+          await shot(page, `2081-nearly-${vp.tag}-${theme}.png`);
+          assert.deepEqual(page._errors, []);
+          await page.context().close();
+        });
+      }
     }
 
     await step(`${vp.tag} #2081: links in all three bands: no one-band line`, async () => {

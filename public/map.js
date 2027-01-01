@@ -4581,19 +4581,25 @@
     return LINK_OFTEN_BANDS[LINK_OFTEN_BANDS.length - 1];
   }
 
-  // #2081: the line under the legend when every link drawn is in one band.
-  // Picked by importance, the links with a whole country in view are all
-  // often heard; zooming in shows weaker ones only while the slider's number
-  // is reached (otherwise every link in view is drawn already). '' when the
-  // links drawn are in more than one band, or none is drawn.
+  // #2081: the line under the legend when every link drawn, or nearly every
+  // one (at least 95 %: the phone's 199 of 200 looks the same), is in one
+  // band. Picked by importance, the links with a whole country in view are
+  // all or nearly all often heard; zooming in shows weaker ones only while
+  // the slider's number is reached (otherwise every link in view is drawn
+  // already). '' when no band holds 95 % of the links drawn, or none is drawn.
   const ONE_BAND_WORDS = { often: 'often heard', sometimes: 'sometimes heard', rarely: 'rarely heard' };
+  const ONE_BAND_NEARLY_PCT = 95;
   function topRoutesOneBandText(top, topN) {
     if (!top || !top.length) return '';
-    const band = linkOftenBand(top[0].edge.score);
-    for (let i = 1; i < top.length; i++) if (linkOftenBand(top[i].edge.score) !== band) return '';
-    const words = ONE_BAND_WORDS[band.id];
-    let text = top.length === 1 ? 'The one link shown is ' + words + '.' : 'All ' + top.length + ' links shown are ' + words + '.';
-    if (band.id === 'often' && top.length >= topN) text += ' Zoom in to see links heard less often.';
+    const count = {};
+    top.forEach(t => { const id = linkOftenBand(t.edge.score).id; count[id] = (count[id] || 0) + 1; });
+    const id = Object.keys(count).sort((a, b) => count[b] - count[a])[0];
+    const n = top.length, all = count[id] === n;
+    if (!all && count[id] * 100 < ONE_BAND_NEARLY_PCT * n) return ''; // in whole numbers, so exactly 95 % counts
+    const words = ONE_BAND_WORDS[id];
+    let text = all ? (n === 1 ? 'The one link shown is ' + words + '.' : 'All ' + n + ' links shown are ' + words + '.')
+      : 'Nearly all of the ' + n + ' links shown are ' + words + '.';
+    if (id === 'often' && n >= topN) text += ' Zoom in to see links heard less often.';
     return text;
   }
 
