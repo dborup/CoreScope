@@ -10643,7 +10643,7 @@ a.node-badge { min-height: 24px; }
    over it. The list's li, and the summary of a fold or line, hold it. */
 .node-badge-tip { display: none; }
 @media (hover: hover) and (pointer: fine) {
-  .node-badges-item, .node-badges-fold > summary, .node-badges-line > summary, .badges-row { position: relative; }
+  .node-badges-item, .node-badges-fold > summary, .node-badges-line > summary, .badges-row:hover { position: relative; }
   .node-badge-tip {
     position: absolute; left: 0; top: 100%; margin-top: 4px; z-index: var(--z-tooltip, 400);
     width: max-content; max-width: min(320px, calc(100vw - 24px)); padding: 6px 8px; border-radius: 6px;
