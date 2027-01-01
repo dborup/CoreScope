@@ -86,8 +86,11 @@
     too_many_keys: 'This browser keeps as many nodes as it can.',
     no_identity: 'No admin key could be worked out for this node.',
     cancelled: 'The passkey prompt was closed. Try again when you are ready.',
-    no_prf: 'This passkey cannot make admin keys: it gives no PRF result. Use a password manager or security key that ' +
-      'supports PRF.',
+    // Its first sentence is what the user guide quotes (owner-guide.md,
+    // "Where to keep the admin passkey"); only stores tried are named.
+    no_prf: 'This passkey cannot make admin keys: it gives no PRF result. Bitwarden\'s passkeys give none yet. Try again ' +
+      'with another passkey store, such as Apple Passwords: if Bitwarden\'s window opens, close it or choose your browser ' +
+      'or device instead.',
     bad_passkey_input: 'The passkey gave no usable result. Try again.',
     wrong_passkey: 'Another passkey answered. Try again with the one you just made.',
     prf_mismatch: 'The new admin passkey gave a different key when asked again, so the console does not use it. Try again, or ' +

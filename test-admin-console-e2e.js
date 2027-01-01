@@ -58,6 +58,9 @@
  *      key screen's command turns to 0, nothing on air); locking the keys
  *      clears the box and keeps the request. The keys come from an admin
  *      passkey made and unlocked by taps, in a virtual authenticator.
+ *  11. a passkey store with no PRF result (a virtual authenticator without
+ *      PRF, as Bitwarden's passkeys): the line above "Make an admin passkey"
+ *      and the refusal, both in view at 375x560 and 1280x800.
  *
  * The ingestor runs first, on a fake broker, because it migrates the fixture's
  * schema; the server then only reads. The test companion's account is seeded
@@ -131,13 +134,14 @@ function pageApi(page) {
 }
 
 // A virtual authenticator for one tab (CDP WebAuthn): a platform one with
-// user verification, resident keys and PRF, answering at once.
-async function addAuthenticator(page) {
+// user verification, resident keys and PRF, answering at once. { prf:
+// false } plays a store that gives no PRF result, as Bitwarden's passkeys.
+async function addAuthenticator(page, o) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('WebAuthn.enable');
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
     protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
-    isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+    isUserVerified: true, automaticPresenceSimulation: true, hasPrf: !(o && o.prf === false) } });
   return {
     credentials: async () => (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials,
     // A passkey the owner lost: gone from the authenticator.
@@ -2342,6 +2346,50 @@ async function main() {
       await ctx.close();
     });
 
+    await step('a passkey store with no PRF result (as Bitwarden today): the line above the button, and the refusal, at 375x560 and 1280x800', async () => {
+      const noPrf = require('./admin-console/enrol.js').errorText({ code: 'no_prf' });
+      for (const v of [{ w: 375, h: 560 }, { w: 1280, h: 800 }]) {
+        const phone = v.w < 500;
+        const c = await browser.newContext({ viewport: { width: v.w, height: v.h }, hasTouch: phone, isMobile: phone });
+        const main = await c.newPage();
+        watch(main);
+        await main.goto(base + '/api/account/config');
+        await signInSigned(pageApi(main), owner);
+        const con = await c.newPage();
+        watch(con);
+        await addAuthenticator(con, { prf: false });
+        await submitHandover(con, valley);
+        assert.strictEqual(await ready(con), 'ready');
+        const T = (id) => con.locator('[data-testid="' + id + '"]');
+        const press = (l) => (phone ? l.tap() : l.click());
+        await T('console-setup-more').waitFor({ state: 'visible' });
+        if (!(await T('console-setup-more').evaluate((d) => d.open))) await press(T('console-setup-more').locator('summary'));
+        await T('console-setup-store').waitFor({ state: 'visible' });
+        assert.match(await T('console-setup-store').textContent(), /^Bitwarden cannot keep this passkey yet: it gives no PRF result\. /);
+        const inView = (id) => con.evaluate((i) => {
+          const r = document.getElementById(i).getBoundingClientRect();
+          return r.width > 0 && r.left >= 0 && r.right <= document.documentElement.clientWidth;
+        }, id);
+        assert.strictEqual(await inView('console-setup-store'), true, 'the line fits at ' + v.w);
+        if (SHOTS_DIR) {
+          await T('console-setup-store').scrollIntoViewIfNeeded();
+          await con.screenshot({ path: path.join(SHOTS_DIR, `console-${v.w}x${v.h}-setup-store.png`) });
+        }
+        await press(T('console-setup-go'));
+        await con.waitForFunction(() => !document.getElementById('console-key-error').hidden, null, { timeout: 30000 });
+        assert.strictEqual(await T('console-key-error').textContent(), noPrf);
+        assert.strictEqual(await inView('console-key-error'), true, 'the refusal fits at ' + v.w);
+        assert.strictEqual(await con.getAttribute('#console-admin', 'data-keys'), 'locked', 'nothing unlocked');
+        assert.strictEqual(await T('console-setup-go').isDisabled(), false, 'the button works again, to try another store');
+        const sideways = await con.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+        assert.strictEqual(sideways, false, 'sideways scroll at ' + v.w);
+        if (SHOTS_DIR) {
+          await T('console-key-error').scrollIntoViewIfNeeded();
+          await con.screenshot({ path: path.join(SHOTS_DIR, `console-${v.w}x${v.h}-no-prf.png`) });
+        }
+        await c.close();
+      }
+    });
     await step('375x560 light and dark, and 1280x800: the mark is visible and nothing scrolls sideways', async () => {
       for (const v of [{ w: 375, h: 560, scheme: 'light' }, { w: 375, h: 560, scheme: 'dark' }, { w: 1280, h: 800, scheme: 'light' }]) {
         const c = await browser.newContext({ viewport: { width: v.w, height: v.h }, colorScheme: v.scheme, hasTouch: v.w < 500, isMobile: v.w < 500 });

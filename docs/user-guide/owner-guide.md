@@ -418,6 +418,25 @@ On sites whose operator has turned on the gateway (`gateway.enabled`, off by def
 - Remote access needs a secure (https) connection and a current browser.
 - A site admin may ping any repeater and read its guest status; the section then says so, and each send is logged as a site admin's.
 
+### Where to keep the admin passkey
+
+The admin console works out your admin keys from a secret that your admin passkey gives it, its PRF result. Not every passkey store gives one. When a store gives none, the console says "This passkey cannot make admin keys: it gives no PRF result", asks the browser to forget that passkey and keeps nothing.
+
+**Bitwarden** cannot keep the admin passkey yet: its passkeys give no PRF result (see [Bitwarden's feature request](https://community.bitwarden.com/t/support-for-storing-prf-capable-passkeys-in-bitwarden-vault/82239)). If Bitwarden offers to save the admin passkey, close its window or choose your browser or device instead, and tap **Make an admin passkey** again.
+
+Tried with the admin console:
+
+| Store | How it was tried | Result |
+|---|---|---|
+| Apple Passwords (iCloud Keychain) | An admin passkey in use on a live site | Works |
+| Bitwarden | A new admin passkey on a live site, 1 January 2027 | No PRF result: refused |
+
+Other stores, such as Google Password Manager, Windows Hello, 1Password or a security key, have not been tried with the console yet. They may work: if one gives no PRF result, the console says so at once and keeps nothing.
+
+The console checks only the result it gets, so a store that adds PRF later works without a change on the site.
+
+Signing in to MeshView, linking your nodes and the rest of the site do not use the admin passkey, so Bitwarden works for them as before.
+
 ### Background telemetry
 
 When the operator has also turned on telemetry, **Background telemetry** at the end of **Remote access** lets the site ask your repeater for its readings on its own: its status (battery, noise floor, airtime, packets) about every hour, its sensors every few hours, and once a day its firmware version, its clock and the repeaters it hears directly.
