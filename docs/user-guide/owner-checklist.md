@@ -22,7 +22,7 @@ You need: a companion radio, a repeater or room server you run (with a real admi
 - [ ] Add the repeater to **My nodes** from the search on Home.
 - [ ] **Link via Bluetooth** (one click): choose the node, type its admin password, tap **Link over Bluetooth**. The page shows the three steps and **Linked**. *(Tested OK with real hardware.)*
 - [ ] **Link via USB** (one click): the same with **Link over USB** and a USB companion. *(Not yet tested with real hardware: check this one carefully.)*
-- [ ] On a site where `accounts.oneClickVerified.enabled` is on: **Link and verify over Bluetooth** (or USB). The row shows **Verified owner**, and the node has its old name back afterwards.
+- [ ] On a site where `accounts.oneClickVerified.enabled` is on: **Link and verify over Bluetooth** (or USB). The row shows **Verified owner**, and the node has its old name back when the run ends (if not, use **Restore now**).
 - [ ] A blank password, and the factory password `password`, are refused before anything is sent.
 - [ ] A wrong password ends with "No answer", and nothing is linked.
 - [ ] The node's row has the badge **Admin login**; opened, it has **Edit station data** and says the login was reported by your companion (self-reported).

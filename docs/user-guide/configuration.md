@@ -842,7 +842,7 @@ The count needs 23 whole hours of packets in the server's memory. A new database
 
 ## Share previews
 
-`share.digest.enabled` is `false` by default. Turn it on to share a Network Digest as a link with a preview card (`/p?digest=…`). Set `branding.publicBaseUrl` as well. A link for an area needs `dagi.enabled`. Restart the server after a change. See [Share previews](../share-previews.md#network-digest-links).
+`share.digest.enabled` is `false` by default. Turn it on to share a Network Digest as a link with a preview card (`/p?digest=…`). Set `branding.publicBaseUrl` as well, so that the card carries the site's address. A link for an area needs `dagi.enabled`. Restart the server after a change. See [Share previews](../share-previews.md#network-digest-links).
 
 ## Airtime groups
 

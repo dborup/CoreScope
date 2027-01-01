@@ -96,7 +96,7 @@ On a phone, the bottom bar has **Home**, **Packets**, **Live**, **Map** and **Ch
 | [Live](live.md) | Watch packets flow in real time with map animations |
 | [Analytics](analytics.md) | Charts and tables about the radio, the network, routes and areas |
 | [Channels](channels.md) | Read channel messages |
-| Tools | Small pages for one job each: new nodes, node changes, [MeshView Wire](#meshview-wire), what a message costs, Network Digest, path and trace tools, Ping Scores and [Badges](nodes.md#all-badges-tools--badges). Some show only when the operator has turned them on. |
+| Tools | Small pages for one job each: new nodes, node changes, [MeshView Wire](#meshview-wire), what a message costs, Network Digest, path and trace tools, Ping Scores, [Badges](nodes.md#all-badges-tools--badges) and more. Some show only when the operator has turned them on. |
 
 To change colours, timestamps, distance units and more in your browser, see [Customization](customization.md).
 
