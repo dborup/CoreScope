@@ -61,7 +61,7 @@ func BenchmarkBackgroundChunkMerge_2050(b *testing.B) {
 			b.Fatal(err)
 		}
 		store.mu.Lock()
-		store.hopTallies.put(dupID, newHopTally(1))
+		store.hopTallies.put(dupID, &hopTally{})
 		store.mu.Unlock()
 		b.StartTimer()
 		if err := store.loadChunkWhere("t.first_seen >= ? AND t.first_seen < ?", []interface{}{from, to}, "bench"); err != nil {

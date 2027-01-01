@@ -75,14 +75,14 @@ func BenchmarkOutOfOrderInsertUnderLock_2050(b *testing.B) {
 func BenchmarkHopTallyDrop_2050(b *testing.B) {
 	var l liveHopTallies
 	for id := 1; id <= liveHopTalliesMax; id++ {
-		l.put(id, newHopTally(1))
+		l.put(id, &hopTally{})
 	}
 	b.Run("absent", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			l.drop(-7)
 		}
 	})
-	t := newHopTally(1)
+	t := &hopTally{}
 	b.Run("present", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			l.drop(liveHopTalliesMax / 2)

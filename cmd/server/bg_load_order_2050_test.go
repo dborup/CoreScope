@@ -161,7 +161,7 @@ func TestBackgroundFill_MovedObservationCountsInLiveTally_2050(t *testing.T) {
 	if c, _ := maBroadcastInts(t, bs[0]); c != 1 {
 		t.Fatalf("setup: first live count %v", c)
 	}
-	other := newHopTally(1)
+	other := &hopTally{}
 	store.mu.Lock()
 	store.hopTallies.put(int(id)+1000, other)
 	store.mu.Unlock()
@@ -207,7 +207,7 @@ func TestBackgroundFill_MovedObservationCountsInLiveTally_2050(t *testing.T) {
 func TestLiveHopTallies_DropKeepsBoundAndNewerTally_2050(t *testing.T) {
 	var l liveHopTallies
 	for id := 1; id <= liveHopTalliesMax; id++ {
-		l.put(id, newHopTally(1))
+		l.put(id, &hopTally{})
 	}
 	l.drop(2) // slot 1; slot 0 is the next to be overwritten
 	l.drop(2) // twice: no effect
@@ -215,17 +215,17 @@ func TestLiveHopTallies_DropKeepsBoundAndNewerTally_2050(t *testing.T) {
 	if l.get(2) != nil {
 		t.Fatal("drop kept the tally")
 	}
-	fresh := newHopTally(1)
-	l.put(2, fresh)                            // takes slot 0 (id 1 goes)
-	l.put(liveHopTalliesMax+1, newHopTally(1)) // takes slot 1, the one id 2 held
+	fresh := &hopTally{}
+	l.put(2, fresh)                         // takes slot 0 (id 1 goes)
+	l.put(liveHopTalliesMax+1, &hopTally{}) // takes slot 1, the one id 2 held
 	if l.get(2) != fresh {
 		t.Error("the old slot of the dropped tally removed the re-added one")
 	}
 	for id := liveHopTalliesMax + 2; id < 3*liveHopTalliesMax; id++ {
-		l.put(id, newHopTally(1))
+		l.put(id, &hopTally{})
 		if id%7 == 0 {
 			l.drop(id - 3)
-			l.put(id-3, newHopTally(1))
+			l.put(id-3, &hopTally{})
 		}
 		if len(l.byTx) > liveHopTalliesMax || len(l.order) > liveHopTalliesMax {
 			t.Fatalf("after id %d: %d tallies, %d slots, bound %d", id, len(l.byTx), len(l.order), liveHopTalliesMax)
