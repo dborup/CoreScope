@@ -187,6 +187,7 @@ type AccountLimits struct {
 	MaxIdentities    int `json:"maxIdentities"`         // #1129: companions per account
 	MaxPasskeys      int `json:"maxPasskeys,omitempty"` // #1170: absent while passkeys are off
 	MaxFavorites     int `json:"maxFavorites"`          // #342 M2: favorites kept on the account
+	MaxSuccessions   int `json:"maxSuccessions"`        // #1340: "my new node replaces my old one" records
 }
 
 // AccountResponse is GET /api/account, for the account itself only. It has
@@ -212,6 +213,10 @@ type AccountResponse struct {
 	Links         []AccountLink   `json:"links"`
 	Notices       []AccountNotice `json:"notices"`
 	UnreadNotices int             `json:"unreadNotices"`
+	// Successions (#1340): the account's own "O was replaced by N"
+	// records, and the nodes it may name as O (its verified links).
+	Successions          []AccountSuccession     `json:"successions"`
+	SuccessionCandidates []AccountSuccessionNode `json:"successionCandidates"`
 	// Passkeys (#1170 M1), oldest first; absent while passkeys are off.
 	Passkeys []AccountPasskey `json:"passkeys,omitempty"`
 	// GatewayClosed: the gateway is on, but gateway.allowCompanions closes
@@ -1063,7 +1068,8 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 // readAccount is two indexed reads: the account's companions (#1129, at most
 // maxIdentities rows) with their names, and the account's list (at most
 // maxMyNodes rows, by primary key) joined to the nodes it names; then the
-// passkeys, the display-name opt-in (#1186) and the links. Hidden
+// passkeys, the display-name opt-in (#1186), the successions (#1340) and
+// the links. Hidden
 // nodes (#743) are left out of the list, never written; one batched name
 // lookup for the whole list.
 func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountResponse, error) {
@@ -1076,7 +1082,7 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 		Limits: AccountLimits{MaxMyNodes: a.limits.MaxMyNodes, MaxOwnersPerNode: a.limits.MaxOwnersPerNode,
 			MaxNodesPerCode: a.limits.MaxNodesPerCode, MaxLinkedNodes: a.limits.MaxLinkedNodes,
 			ObjectionDays: int(a.limits.ObjectionWindow / (24 * time.Hour)), MaxIdentities: a.limits.MaxIdentities,
-			MaxFavorites: a.limits.MaxFavorites},
+			MaxFavorites: a.limits.MaxFavorites, MaxSuccessions: a.limits.MaxSuccessions},
 	}
 	ids, err := s.readIdentities(ctx, sess)
 	if err != nil {
@@ -1124,6 +1130,9 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 		return resp, err
 	}
 	if err := s.readAccountFavorites(ctx, sess.claims.AccountID, &resp); err != nil {
+		return resp, err
+	}
+	if err := s.readSuccessions(ctx, sess.claims.AccountID, &resp); err != nil {
 		return resp, err
 	}
 	return resp, s.readLinks(ctx, sess, &resp)
@@ -1252,7 +1261,7 @@ func (a *accountService) revocationCap() int { return 2 * a.limits.MaxQueuedRequ
 // held over the queue file checks so two at once cannot both queue;
 // revocations are rare.
 func (a *accountService) queueRevocation(w http.ResponseWriter, cmd account.Command) (string, bool) {
-	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10) + "|" + cmd.PubKey + "|" + cmd.IdentityID + "|" + cmd.CredentialID
+	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10) + "|" + cmd.PubKey + "|" + cmd.IdentityID + "|" + cmd.CredentialID + "|" + cmd.SuccessionID
 	a.claimMu.Lock()
 	defer a.claimMu.Unlock()
 	if id, ok := a.revocations[key]; ok {

@@ -9,9 +9,10 @@
  * width (451 px for Multi-Byte Adopters on the fixture) then set the page
  * width: 480 at 375 and at 360, the figure #1788's "no sideways page scroll"
  * step failed with on CI. The tables now carry the box in their own markup.
+ * Since #2052 the Hash Stats table checked here is Nodes by hash size.
  *
  * At 1280x800 (mouse) and 375x560 (touch, real taps):
- * - Hash Stats › Multi-Byte Adopters: the page is no wider than the viewport
+ * - Hash Stats › Nodes by hash size: the page is no wider than the viewport
  *   and the table sits in its box after load, after a filter tap, after a
  *   sort tap, and during and after a redraw (a theme-refresh, read in the
  *   same task as the redraw, before renderTab's frame). After the sort tap
@@ -84,7 +85,7 @@ async function openTab(page, tab, readySel) {
   await page.waitForTimeout(300);
 }
 
-const advertsColumn = (page) => page.$$eval('#mbAdoptersTable tbody tr', (trs) => trs.map((tr) => Number(tr.children[4].textContent.trim())));
+const advertsColumn = (page) => page.$$eval('#hashNodesTable tbody:not([hidden]) tr', (trs) => trs.map((tr) => Number(tr.querySelector('td.hash-node-col-adverts').textContent.trim().replace(/[,.\s]/g, ''))));
 
 async function checkView(browser, label, ctxOpts) {
   const { ctx, page, errors } = await newPage(browser, ctxOpts);
@@ -94,26 +95,27 @@ async function checkView(browser, label, ctxOpts) {
   // controls is not what this suite checks.
   const press = (sel) => (touch ? tapWhenSettled(page, sel, { minHeight: 1 }) : page.click(sel));
   try {
-    await step(label + ': Hash Stats loaded — page width, adopters table in its box', async () => {
-      await openTab(page, 'hashsizes', '#mbAdoptersTable tbody tr');
+    await step(label + ': Hash Stats loaded — page width, node table in its box', async () => {
+      await openTab(page, 'hashsizes', '#hashNodesTable tbody tr');
       await assertFit(page, width, 'after load', 2);
     });
 
-    await step(label + ': after a filter tap the adopters table stays in its box', async () => {
-      // The filter with the most rows other than All, so a table is drawn.
-      const filter = await page.$$eval('[data-mb-filter]:not([data-mb-filter="all"])', (bs) => bs
-        .map((b) => ({ f: b.dataset.mbFilter, n: Number((b.textContent.match(/\((\d+)\)/) || [])[1] || 0) }))
+    await step(label + ': after a filter tap the node table stays in its box', async () => {
+      // The evidence filter with the most rows other than All, so rows are drawn.
+      const EV = '[data-hash-filter="ev"]';
+      const filter = await page.$$eval(EV + ':not([data-value="all"])', (bs) => bs
+        .map((b) => ({ f: b.dataset.value, n: Number((b.textContent.match(/\((\d+)\)/) || [])[1] || 0) }))
         .sort((a, b) => b.n - a.n)[0].f);
-      await press('[data-mb-filter="' + filter + '"]');
-      await page.waitForFunction((f) => document.querySelector('[data-mb-filter="' + f + '"]').classList.contains('active'), filter);
-      await page.waitForSelector('#mbAdoptersTable tbody tr');
+      await press(EV + '[data-value="' + filter + '"]');
+      await page.waitForFunction(([sel, f]) => document.querySelector(sel + '[data-value="' + f + '"]').classList.contains('active'), [EV, filter]);
+      await page.waitForSelector('#hashNodesTable tbody tr');
       await assertFit(page, width, 'after a filter tap', 2);
-      await press('[data-mb-filter="all"]');
-      await page.waitForFunction(() => document.querySelector('[data-mb-filter="all"]').classList.contains('active'));
+      await press(EV + '[data-value="all"]');
+      await page.waitForFunction((sel) => document.querySelector(sel + '[data-value="all"]').classList.contains('active'), EV);
     });
 
     await step(label + ': after a sort tap — box, focus on the header, descending Adverts; Enter flips it and keeps the focus', async () => {
-      const th = '#mbAdoptersTable th[data-sort="packets"]';
+      const th = '#hashNodesTable th[data-hash-sort="adverts"]';
       await press(th);
       await page.waitForFunction((s) => document.querySelector(s).getAttribute('aria-sort') === 'descending', th);
       await assertFit(page, width, 'after a sort tap', 2);
@@ -132,10 +134,10 @@ async function checkView(browser, label, ctxOpts) {
       // Read in the same task as the redraw: renderTab's frame has not run.
       const during = await page.evaluate(() => {
         window.dispatchEvent(new CustomEvent('theme-refresh'));
-        const t = document.getElementById('mbAdoptersTable');
+        const t = document.getElementById('hashNodesTable');
         return { sw: document.documentElement.scrollWidth, boxed: !!(t && t.parentElement.classList.contains('analytics-table-scroll')) };
       });
-      assert.equal(during.boxed, true, 'adopters table in its box during the redraw');
+      assert.equal(during.boxed, true, 'node table in its box during the redraw');
       assert.ok(during.sw <= width + 1, 'page scrollWidth during the redraw ' + during.sw + ' > ' + width);
       await page.waitForTimeout(300);
       await assertFit(page, width, 'after the redraw', 2);

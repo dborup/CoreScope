@@ -609,6 +609,13 @@
   var HASHSTATS_MB_DIR = { param: 'mbdir', allowed: ['asc', 'desc'], dflt: 'asc' };
   // #1788 — the "Still on 1-byte" list's evidence filter, URL only like mbf=.
   var HASHSTATS_OB_FILTER = { param: 'obf', allowed: ['all', 'confirmed', 'suspected', 'unknown'], dflt: 'all' };
+  // #2052 — Nodes by hash size: filters and sort, URL only like mbf=. A
+  // role other than the four (or none) is 'other'; hs=0 is an unknown size.
+  var HASH_NODE_SIZE = { param: 'hs', allowed: ['all', '0', '1', '2', '3'], dflt: 'all' };
+  var HASH_NODE_ROLE = { param: 'role', allowed: ['all', 'repeater', 'companion', 'room', 'sensor', 'other'], dflt: 'all' };
+  var HASH_NODE_EVIDENCE = { param: 'ev', allowed: ['all', 'confirmed', 'suspected', 'unknown'], dflt: 'all' };
+  var HASH_NODE_SORT = { param: 'hssort', allowed: ['none', 'name', 'role', 'hashSize', 'evidence', 'kommune', 'postnummer', 'adverts', 'lastAdvert'], dflt: 'none' };
+  var HASH_NODE_DIR = { param: 'hsdir', allowed: ['asc', 'desc'], dflt: 'asc' };
   // Repeater Metrics' Busiest Repeaters table: sort window, whether
   // repeaters that are also observers are listed, and the row limit. URL
   // only, like mbf=.
@@ -625,7 +632,8 @@
   var TAB_URL_PARAMS = {
     'rf-health': ['range', 'observer', 'from', 'to'],
     collisions: ['section'],
-    hashsizes: [HASHSTATS_MB_FILTER.param, HASHSTATS_MB_SORT.param, HASHSTATS_MB_DIR.param, HASHSTATS_OB_FILTER.param],
+    hashsizes: [HASHSTATS_MB_FILTER.param, HASHSTATS_MB_SORT.param, HASHSTATS_MB_DIR.param, HASHSTATS_OB_FILTER.param,
+      HASH_NODE_SIZE.param, HASH_NODE_ROLE.param, HASH_NODE_EVIDENCE.param, HASH_NODE_SORT.param, HASH_NODE_DIR.param],
     // #1764 — htype, hwin: the Hygiene view's message type and period
     // (public/analytics-message-hash-scope.js URL_PARAMS).
     scopes: [SCOPES_SUBTAB.param, SCOPES_WINDOW.param, 'saq', 'sap', 'sav', 'scope', 'slf', 'sls', 'htype', 'hwin'],
@@ -1924,22 +1932,23 @@
     return html + '</div>';
   }
 
-  // ===================== HASH SIZES (original) =====================
+  // ===================== HASH SIZES =====================
   function renderHashSizes(el, data) {
-    // ?mbf= (#208), ?mbsort= and ?mbdir= (#226), ?obf= (#1788)
-    const [mbFilter, mbSortCol, mbSortDir, obFilter] = restoreViewParams([HASHSTATS_MB_FILTER, HASHSTATS_MB_SORT, HASHSTATS_MB_DIR, HASHSTATS_OB_FILTER]);
-    const mbSort = { col: mbSortCol, dir: mbSortCol === HASHSTATS_MB_SORT.dflt ? HASHSTATS_MB_DIR.dflt : mbSortDir };
-    if (mbSort.dir !== mbSortDir) setViewParam(HASHSTATS_MB_DIR, mbSort.dir);   // no direction without a column
+    const [hs, role, ev, sortCol, sortDir] = restoreViewParams([
+      HASH_NODE_SIZE, HASH_NODE_ROLE, HASH_NODE_EVIDENCE, HASH_NODE_SORT, HASH_NODE_DIR,
+    ]);
+    // Old links remain safe: their obsolete keys are discarded while the
+    // selected DAGI area and global time window remain in the hash.
+    _writeViewParams([HASHSTATS_MB_FILTER, HASHSTATS_MB_SORT, HASHSTATS_MB_DIR, HASHSTATS_OB_FILTER], ['all', 'none', 'asc', 'all']);
+    const nodeState = { hs: hs, role: role, ev: ev, sort: sortCol, dir: sortCol === 'none' ? 'asc' : sortDir };
+    if (nodeState.dir !== sortDir) setViewParam(HASH_NODE_DIR, nodeState.dir);
     const d = data.distribution;
     const total = data.total;
     const pct = (n) => total ? (n / total * 100).toFixed(1) : '0';
     const maxCount = Math.max(d[1] || 0, d[2] || 0, d[3] || 0, 1);
-    // #1788: a server without the field shows no 1-byte list.
-    const oneByte = Array.isArray(data.oneByteNodes) ? oneByteNodesView(data.oneByteNodes, data.multiByteCapability || [], obFilter) : null;
-    // #1877: a redraw keeps an open "Still on 1-byte" list (and so the page
-    // height); anchoring off for it, as on Hash Issues (#1587).
-    const obKeep = oneByteListKeep(el);
-    if (obKeep) pauseScrollAnchoring();
+    const nodeRows = Array.isArray(data.nodes) ? data.nodes : [];
+    const nodeKeep = hashNodeListKeep(el);
+    if (nodeKeep) pauseScrollAnchoring();
 
     el.innerHTML = `
       <div class="analytics-row">
@@ -1965,7 +1974,7 @@
             const maxRepeaters = Math.max(dr[1] || 0, dr[2] || 0, dr[3] || 0, 1);
             const colors = { 1: '#ef4444', 2: '#22c55e', 3: '#3b82f6' };
             return `<h4 style="margin:16px 0 4px">By Repeaters</h4>
-              <p class="text-muted">${totalRepeaters.toLocaleString()} unique repeaters across the retained history</p>
+              <p class="text-muted">${hashRepeaterSummary(dr)}</p>
               <div class="hash-bars">
                 ${[1, 2, 3].map(size => {
                   const count = dr[size] || 0;
@@ -1985,8 +1994,7 @@
         </div>
       </div>
 
-      ${renderMultiByteAdopters(data.multiByteNodes, data.multiByteCapability || [], mbFilter, mbSort)}
-      ${oneByte ? oneByte.html : ''}
+      ${hashNodeSectionHtml(nodeState, nodeRows.some(function (r) { return hashNodeRole(r) === 'other'; }) || nodeState.role === 'other')}
 
       <div class="analytics-row">
         <div class="analytics-card flex-1">
@@ -2008,314 +2016,354 @@
         </div>
       </div>
     `;
-    if (oneByte) oneByte.wire(el, obKeep);
+    wireHashNodeSection(el, nodeRows, nodeState, nodeKeep);
   }
 
-  // #1788 — "Still on 1-byte": the nodes whose own adverts show a 1-byte path
-  // hash by the node badge's rule (the server's oneByteNodes), for whoever
-  // plans a move to larger path hashes. The filter is the adopters list's
-  // multi-byte evidence (multiByteCapability). The first ONE_BYTE_PREVIEW
-  // rows are shown; the rest are built on the first "Show all" and then only
-  // shown or hidden, so the button keeps focus. Returns { html, wire(root) }:
-  // wire runs once the html is in the page.
-  var ONE_BYTE_PREVIEW = 10;
-  var ONE_BYTE_EVIDENCE = {
-    confirmed: { label: 'Confirmed', icon: 'ph-check-circle', color: 'var(--success)' },
-    suspected: { label: 'Suspected', icon: 'ph-warning', color: 'var(--warning)' },
-    unknown: { label: 'Unknown', icon: 'ph-question', color: 'var(--text-muted)' },
+  // #2052 — Nodes by hash size. The API has already applied region, area,
+  // DAGI and hidden-node scope; everything below works on its one bounded
+  // node list on the client: one O(n) pass per filter change, no request.
+  var HASH_NODE_ROLES = ['repeater', 'companion', 'room', 'sensor'];
+  var HASH_NODE_SIZES = ['1', '2', '3', '0'];
+  var HASH_NODE_SIZE_LABEL = { 0: 'Unknown', 1: '1-byte', 2: '2-byte', 3: '3-byte' };
+  // As the former adopter and one-byte lists (#1788): theme colours and icons.
+  var HASH_NODE_EV_INFO = {
+    confirmed: { label: 'Confirmed', sprite: '/icons/phosphor-sprite.svg#ph-check-circle', color: 'var(--success)' },
+    suspected: { label: 'Suspected', sprite: '/icons/phosphor-sprite.svg#ph-warning', color: 'var(--warning)' },
+    unknown: { label: 'Unknown', sprite: '/icons/phosphor-sprite.svg#ph-question', color: 'var(--text-muted)' },
   };
-  function oneByteNodesView(nodes, caps, filter) {
-    var capByPubkey = {};
-    (caps || []).forEach(function (c) { if (c && c.pubkey) capByPubkey[c.pubkey] = c; });
-    var rows = (nodes || []).map(function (n) {
-      var cap = capByPubkey[n.pubkey];
-      return {
-        pubkey: String(n.pubkey || ''), name: String(n.name || ''), role: String(n.role || ''),
-        count: Number(n.oneBytePackets) || 0, lastAdvert: n.lastAdvert || '',
-        status: cap && ONE_BYTE_EVIDENCE.hasOwnProperty(cap.status) ? cap.status : 'unknown',
-      };
-    });
-    var counts = { all: rows.length, confirmed: 0, suspected: 0, unknown: 0 };
-    rows.forEach(function (r) { counts[r.status]++; });
-    var current = HASHSTATS_OB_FILTER.allowed.indexOf(filter) >= 0 ? filter : HASHSTATS_OB_FILTER.dflt;
+  var HASH_NODE_EV_WEIGHT = { confirmed: 0, suspected: 1, unknown: 2 };
+  // wide: a column a phone leaves out; its value is on the line under the
+  // name there (.hash-node-sub). text: sorted as text, and starts ascending.
+  var HASH_NODE_COLUMNS = [
+    { key: 'name', label: 'Node', text: true },
+    { key: 'role', label: 'Role', text: true, wide: true },
+    { key: 'hashSize', label: 'Hash size' },
+    { key: 'evidence', label: 'Evidence', text: true },
+    { key: 'kommune', label: 'Kommune', text: true, wide: true },
+    { key: 'postnummer', label: 'Postnummer', wide: true },
+    { key: 'adverts', label: 'Adverts' },
+    { key: 'lastAdvert', label: 'Last advert', wide: true },
+  ];
+  var HASH_NODE_PREVIEW = 10;
 
-    function evidenceHtml(status) {
-      var e = ONE_BYTE_EVIDENCE[status];
-      return '<span style="color:' + e.color + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + e.icon + '"/></svg> ' + e.label + '</span>';
-    }
-    function rowHtml(r) {
-      var roleColor = (window.ROLE_COLORS || {})[r.role];
-      var roleStyle = roleColor && window.aaBadgeStyle ? ' style="' + window.aaBadgeStyle(roleColor) + '"' : '';
-      var role = esc(r.role || 'unknown');
-      // On a phone the Role column is left out and the role stands small
-      // under the name (style.css, #oneByteTable); the copy is aria-hidden
-      // so a screen reader reads the role once, from the column.
-      return '<tr class="clickable-row" data-action="navigate" data-value="#/nodes/' + encodeURIComponent(r.pubkey) + '" tabindex="0" role="row">' +
-        '<td class="one-byte-name"><strong>' + esc(r.name || r.pubkey.slice(0, 8)) + '</strong>' +
-          '<span class="badge one-byte-role-inline"' + roleStyle + ' aria-hidden="true">' + role + '</span></td>' +
-        '<td class="one-byte-role-col"><span class="badge"' + roleStyle + '>' + role + '</span></td>' +
-        '<td>' + evidenceHtml(r.status) + '</td>' +
-        '<td>' + r.count.toLocaleString() + '</td>' +
-        '<td>' + (r.lastAdvert ? timeAgo(r.lastAdvert) : '—') + '</td>' +
-      '</tr>';
-    }
-    function shown() {
-      return current === 'all' ? rows : rows.filter(function (r) { return r.status === current; });
-    }
-    function tableHtml() {
-      var list = shown();
-      if (!list.length) return '<div class="text-muted" style="padding:16px">No nodes match this filter.</div>';
-      var rest = list.length > ONE_BYTE_PREVIEW;
-      // The scroll wrapper renderTab adds after a render is part of the
-      // markup here, so a filter click's redraw keeps it.
-      return '<div class="analytics-table-scroll"><table class="analytics-table" id="oneByteTable" style="margin-top:12px">' +
-          '<thead><tr><th scope="col">Node</th><th scope="col" class="one-byte-role-col">Role</th><th scope="col">Multi-byte evidence</th>' +
-          '<th scope="col">1-byte adverts</th><th scope="col">Last advert</th></tr></thead>' +
-          '<tbody>' + list.slice(0, ONE_BYTE_PREVIEW).map(rowHtml).join('') + '</tbody>' +
-          (rest ? '<tbody id="oneByteMore" hidden></tbody>' : '') +
-        '</table></div>' +
-        (rest ? '<div class="collision-more-bar"><span class="text-muted" id="oneByteCount">' + ONE_BYTE_PREVIEW + ' of ' + list.length.toLocaleString() + '</span>' +
-          '<button type="button" class="btn-secondary one-byte-show-all" aria-expanded="false" aria-controls="oneByteMore">Show all ' + list.length.toLocaleString() + '</button></div>' : '');
-    }
-    function btnHtml(f) {
-      var e = ONE_BYTE_EVIDENCE[f];
-      return '<button type="button" class="tab-btn' + (f === current ? ' active' : '') + '" data-ob-filter="' + f + '" aria-pressed="' + (f === current) + '">' +
-        (e ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + e.icon + '"/></svg> ' + e.label : 'All') + ' (' + counts[f] + ')</button>';
-    }
+  // The value a row has on each filter axis. A role other than the four
+  // (or none) is 'other', a size other than 1–3 is '0' (unknown), and an
+  // evidence value the page does not know is 'unknown'.
+  function hashNodeSize(r) { var n = Number(r && r.hashSize); return n === 1 || n === 2 || n === 3 ? String(n) : '0'; }
+  function hashNodeRole(r) { var role = String((r && r.role) || '').toLowerCase(); return HASH_NODE_ROLES.indexOf(role) >= 0 ? role : 'other'; }
+  function hashNodeEvidence(r) { var ev = r && r.evidence; return Object.prototype.hasOwnProperty.call(HASH_NODE_EV_INFO, ev) ? ev : 'unknown'; }
 
-    var body = rows.length
-      ? '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:8px" id="oneByteFilters">' + HASHSTATS_OB_FILTER.allowed.map(btnHtml).join('') + '</div>' +
-        '<div id="oneByteTableWrap">' + tableHtml() + '</div>'
-      : '<div class="text-muted" style="padding:16px">No node is known to send with a 1-byte path hash.</div>';
-    var html = '<div class="analytics-row"><div class="analytics-card flex-1" id="oneByteSection">' +
-      '<h3 style="margin:0">Still on 1-byte</h3>' +
-      '<p class="text-muted" style="margin:4px 0 0;font-size:0.8em">Nodes whose own adverts carry a 1-byte path hash, the width shown on their node badge. ' +
-      'The node page recommends a 2- or 3-byte path hash; this list shows which nodes that recommendation concerns, for example when planning a change across a mesh. ' +
-      'A node whose width is unknown is not listed. <strong>Multi-byte evidence</strong> is the same as in the adopters list above. ' +
-      '<strong>1-byte adverts</strong> counts the node\'s own adverts in the selected time window.</p>' +
-      body + '</div></div>';
-
-    // The rest rows of the current filter are built on the first expand.
-    // Returns the wired "Show all" control ({ btn, setExpanded }), or null.
-    function wireShowAll(section) {
-      var btn = section.querySelector('.one-byte-show-all');
-      var more = section.querySelector('#oneByteMore');
-      var count = section.querySelector('#oneByteCount');
-      if (!btn || !more || !count) return null;
-      var list = shown();
-      function setExpanded(expand) {
-        if (expand && !more.childElementCount) more.innerHTML = list.slice(ONE_BYTE_PREVIEW).map(rowHtml).join('');
-        more.hidden = !expand;
-        btn.setAttribute('aria-expanded', String(expand));
-        btn.textContent = expand ? 'Show fewer' : 'Show all ' + list.length.toLocaleString();
-        count.textContent = (expand ? list.length.toLocaleString() : ONE_BYTE_PREVIEW) + ' of ' + list.length.toLocaleString();
-      }
-      btn.addEventListener('click', function () {
-        var expand = btn.getAttribute('aria-expanded') !== 'true';
-        setExpanded(expand);
-        if (!expand && btn.scrollIntoView) btn.scrollIntoView({ block: 'nearest' });
-      });
-      return { btn: btn, setExpanded: setExpanded };
-    }
-    // keep (oneByteListKeep): a redraw of the tab with the same filter
-    // opens the list again and puts the focus back on its button (#1877).
-    // A filter click (below) and another tab start folded, as before.
-    function wire(root, keep) {
-      var section = root.querySelector('#oneByteSection');
-      if (!section) return;
-      var showAll = wireShowAll(section);
-      if (showAll && keep && keep.filter === current) {
-        if (keep.expanded) showAll.setExpanded(true);
-        if (keep.focused) showAll.btn.focus({ preventScroll: true });
-      }
-      var filters = section.querySelector('#oneByteFilters');
-      if (!filters) return;
-      filters.addEventListener('click', function (e) {
-        var btn = e.target.closest('[data-ob-filter]');
-        if (!btn || btn.dataset.obFilter === current) return;
-        current = btn.dataset.obFilter;
-        filters.querySelectorAll('[data-ob-filter]').forEach(function (b) {
-          var on = b.dataset.obFilter === current;
-          b.classList.toggle('active', on);
-          b.setAttribute('aria-pressed', String(on));
-        });
-        section.querySelector('#oneByteTableWrap').innerHTML = tableHtml();
-        wireShowAll(section);
-        setViewParam(HASHSTATS_OB_FILTER, current);
-      });
-    }
-    return { html: html, wire: wire };
+  // The By Repeaters heading: the repeaters with a known hash size out of all
+  // the repeaters. distributionByRepeaters holds the unknown ones under "0".
+  function hashRepeaterSummary(dr) {
+    var known = (Number(dr && dr[1]) || 0) + (Number(dr && dr[2]) || 0) + (Number(dr && dr[3]) || 0);
+    var total = known + (Number(dr && dr[0]) || 0);
+    var span = ' a known hash size across the retained history';
+    if (!total) return 'No repeaters across the retained history';
+    var noun = total === 1 ? 'repeater' : 'repeaters';
+    if (!known) return 'None of ' + total.toLocaleString() + ' ' + noun + ' has' + span;
+    if (known === total && total > 1) return 'All ' + total.toLocaleString() + ' repeaters have' + span;
+    return known.toLocaleString() + ' of ' + total.toLocaleString() + ' ' + noun + (known === 1 ? ' has' : ' have') + span;
   }
 
-  // #226 — the value an adopter row sorts by in a column: a lower-case string
-  // for Node and Role, a number otherwise. Last Seen is the timestamp (NaN when
-  // missing or unparseable), not the "5m ago" text the cell shows.
-  var MB_STATUS_WEIGHT = { confirmed: 0, suspected: 1, unknown: 2 };
-  function mbAdopterSortValue(r, col) {
+  function filterHashNodes(rows, state) {
+    return rows.filter(function (r) {
+      return (state.hs === 'all' || hashNodeSize(r) === state.hs) &&
+        (state.role === 'all' || hashNodeRole(r) === state.role) &&
+        (state.ev === 'all' || hashNodeEvidence(r) === state.ev);
+    });
+  }
+
+  // Every count the section shows, in one pass. Each count is the number of
+  // rows the table lists after pressing that control with the other filters
+  // as they are: a filter button counts its own axis under the other two
+  // filters, and a matrix cell (which sets size and role) counts under the
+  // evidence filter. So the matrix, the buttons and the rows always agree.
+  function hashNodeCounts(rows, state) {
+    var c = {
+      hs: { all: 0, 0: 0, 1: 0, 2: 0, 3: 0 },
+      role: { all: 0, repeater: 0, companion: 0, room: 0, sensor: 0, other: 0 },
+      ev: { all: 0, confirmed: 0, suspected: 0, unknown: 0 },
+      matrix: {},
+    };
+    HASH_NODE_ROLES.concat('other').forEach(function (role) { c.matrix[role] = { 0: 0, 1: 0, 2: 0, 3: 0 }; });
+    rows.forEach(function (r) {
+      var size = hashNodeSize(r), role = hashNodeRole(r), ev = hashNodeEvidence(r);
+      var sizeOk = state.hs === 'all' || size === state.hs;
+      var roleOk = state.role === 'all' || role === state.role;
+      var evOk = state.ev === 'all' || ev === state.ev;
+      if (roleOk && evOk) { c.hs.all++; c.hs[size]++; }
+      if (sizeOk && evOk) { c.role.all++; c.role[role]++; }
+      if (sizeOk && roleOk) { c.ev.all++; c.ev[ev]++; }
+      if (evOk) c.matrix[role][size]++;
+    });
+    return c;
+  }
+
+  // What a row's cell shows in each column: the table's cells and the
+  // phone's line under the name use it, and the sort follows the same text.
+  function hashNodeCellText(r, col) {
     switch (col) {
-      case 'name': return String(r.name || '').toLowerCase();
-      case 'role': return String(r.role || 'unknown').toLowerCase();
-      case 'status': return Object.prototype.hasOwnProperty.call(MB_STATUS_WEIGHT, r.status) ? MB_STATUS_WEIGHT[r.status] : MB_STATUS_WEIGHT.unknown;
-      case 'hashSize': return r.hashSize;
-      case 'packets': return r.packets;
-      case 'lastSeen': return r.lastSeen ? Date.parse(r.lastSeen) : NaN;
+      case 'name': return String(r.name || '') || String(r.pubkey || '').slice(0, 8);
+      case 'role': return String(r.role || '') || 'unknown';
+      case 'hashSize': return HASH_NODE_SIZE_LABEL[hashNodeSize(r)];
+      case 'evidence': return HASH_NODE_EV_INFO[hashNodeEvidence(r)].label;
+      case 'kommune': return r.kommune && r.kommune.name ? String(r.kommune.name) : '—';
+      case 'postnummer': return r.postnummer && r.postnummer.code ? (String(r.postnummer.code) + ' ' + String(r.postnummer.name || '')).trim() : '—';
+      case 'adverts': return (Number(r.adverts) || 0).toLocaleString();
+      case 'lastAdvert': return r.lastAdvert ? (typeof timeAgo === 'function' ? timeAgo(r.lastAdvert) : String(r.lastAdvert)) : '—';
     }
-    return 0;
+    return '';
   }
 
-  // The rows in sort order; without a known column, as given. A missing value
-  // (NaN) is last in both directions, and ties keep the given order.
-  function sortMbAdopterRows(rows, sort) {
-    var col = sort && sort.col;
-    if (col === HASHSTATS_MB_SORT.dflt || HASHSTATS_MB_SORT.allowed.indexOf(col) < 0) return rows;
-    return sortAnalyticsRows(rows, function(r) { return mbAdopterSortValue(r, col); }, col === 'name' || col === 'role' ? 'text' : 'number', sort.dir);
+  // The value a row sorts by: what its cell shows first (Kommune its name,
+  // Postnummer its code as a number, so 800 comes before 1050), the
+  // timestamp for Last advert, the evidence's strength. null is a missing
+  // value, last in both directions: no place, no advert, an unknown size.
+  function hashNodeSortValue(r, col) {
+    switch (col) {
+      case 'name': case 'role': return hashNodeCellText(r, col).toLowerCase();
+      case 'hashSize': return Number(hashNodeSize(r)) || null;
+      case 'evidence': return HASH_NODE_EV_WEIGHT[hashNodeEvidence(r)];
+      case 'kommune': return r.kommune && r.kommune.name ? String(r.kommune.name).toLowerCase() : null;
+      case 'postnummer': var code = r.postnummer && r.postnummer.code; return code != null && String(code) !== '' && Number.isFinite(Number(code)) ? Number(code) : null;
+      case 'adverts': return Number(r.adverts) || 0;
+      case 'lastAdvert': var t = r.lastAdvert ? Date.parse(r.lastAdvert) : NaN; return Number.isFinite(t) ? t : null;
+    }
+    return null;
+  }
+  function hashNodeColumn(col) {
+    for (var i = 0; i < HASH_NODE_COLUMNS.length; i++) if (HASH_NODE_COLUMNS[i].key === col) return HASH_NODE_COLUMNS[i];
+    return null;
+  }
+  // The rows in sort order; without a known column, in the API's order. Ties
+  // keep the API's order.
+  function sortHashNodes(rows, col, dir) {
+    var c = col === 'none' ? null : hashNodeColumn(col);
+    if (!c) return rows;
+    return sortAnalyticsRows(rows, function (r) { return hashNodeSortValue(r, col); }, c.key === 'evidence' || !c.text ? 'number' : 'text', dir);
+  }
+  // #226: the sorted header flips its direction; another header starts
+  // ascending for text (and evidence, strongest first) and descending for
+  // numbers and times.
+  function nextHashNodeSort(sort, col) {
+    var c = hashNodeColumn(col);
+    return nextAnalyticsSort(sort, col, c && c.text ? 'text' : 'number');
   }
 
-  // Clicking the sorted column flips its direction; another column starts
-  // text ascending and numeric/time descending.
-  function nextMbSort(sort, col) {
-    return nextAnalyticsSort(sort, col, col === 'name' || col === 'role' || col === 'status' ? 'text' : 'number');
+  // An evidence icon; sprite is one of HASH_NODE_EV_INFO's constant URLs.
+  function hashNodeIcon(sprite) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'ph-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    var use = document.createElementNS(ns, 'use');
+    use.setAttribute('href', sprite);
+    svg.appendChild(use);
+    return svg;
+  }
+  function hashNodeIconHtml(sprite) {
+    return '<svg class="ph-icon" aria-hidden="true"><use href="' + sprite + '"/></svg>';
+  }
+  function hashNodeTitle(value) { return value.charAt(0).toUpperCase() + value.slice(1); }
+
+  // The section's frame. Counts, pressed states and rows are filled in by
+  // wireHashNodeSection; only constants go into this markup.
+  function hashNodeSectionHtml(state, hasOther) {
+    var roles = HASH_NODE_ROLES.concat(hasOther ? ['other'] : []);
+    function buttons(values, key, label) {
+      return '<div class="hash-node-filter" role="group" aria-label="' + label + '"><span class="text-muted">' + label + '</span><div class="hash-node-filter-buttons">' + values.map(function (value) {
+        var active = state[key] === value;
+        var ev = key === 'ev' && HASH_NODE_EV_INFO[value];
+        var name = value === 'all' ? 'All' : key === 'hs' ? HASH_NODE_SIZE_LABEL[value] : ev ? hashNodeIconHtml(ev.sprite) + ' ' + ev.label : hashNodeTitle(value);
+        return '<button type="button" class="tab-btn' + (active ? ' active' : '') + '" data-hash-filter="' + key + '" data-value="' + value + '" aria-pressed="' + active + '">' +
+          name + ' <span class="hash-node-count"></span></button>';
+      }).join('') + '</div></div>';
+    }
+    var matrixHtml = '<div class="analytics-table-scroll"><table class="analytics-table hash-node-matrix" id="hashNodeMatrix" data-resizable="skip"><thead><tr><th scope="col">Role</th>' +
+      HASH_NODE_SIZES.map(function (size) { return '<th scope="col">' + HASH_NODE_SIZE_LABEL[size] + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      roles.map(function (role) {
+        return '<tr><th scope="row">' + hashNodeTitle(role) + '</th>' + HASH_NODE_SIZES.map(function (size) {
+          return '<td><button type="button" class="hash-node-matrix-cell" data-hash-size="' + size + '" data-hash-role="' + role + '" aria-pressed="false"></button></td>';
+        }).join('') + '</tr>';
+      }).join('') + '</tbody></table></div>';
+    return '<div class="analytics-row"><section class="analytics-card flex-1" id="hashNodesSection">' +
+      '<h3>Nodes by hash size</h3>' +
+      '<p class="text-muted hash-node-intro">One row per node with an advert in the retained history. Hash size is the width on the node\'s badge; it, the evidence and <strong>Last advert</strong> span the retained history. ' +
+      '<strong>Adverts</strong> counts the node\'s own adverts in the selected time window. ' +
+      '<strong>Confirmed</strong> = seen advertising with a multi-byte hash. <strong>Suspected</strong> = its prefix appeared in a multi-byte path. <strong>Unknown</strong> = no multi-byte evidence yet. ' +
+      'Evidence and hash size are separate: a 1-byte node can have suspected evidence. Use the Analytics area control above to select a DAGI area.</p>' +
+      matrixHtml + '<p class="text-muted hash-node-matrix-note" id="hashNodeMatrixNote"></p><div id="hashNodeFilters">' +
+      buttons(['all'].concat(HASH_NODE_SIZES), 'hs', 'Hash size') +
+      buttons(['all'].concat(roles), 'role', 'Role') +
+      buttons(['all', 'confirmed', 'suspected', 'unknown'], 'ev', 'Multi-byte evidence') +
+      '</div><div class="analytics-table-scroll"><table class="analytics-table" id="hashNodesTable"><thead><tr>' +
+      HASH_NODE_COLUMNS.map(function (c) { return '<th scope="col" class="sortable hash-node-col-' + c.key + (c.wide ? ' hash-node-wide' : '') + (state.sort === c.key ? ' sort-active' : '') + '" data-hash-sort="' + c.key + '"' + analyticsSortAttrs(c.key, state.sort, state.dir) + '>' + c.label + channelSortArrow(c.key, state.sort, state.dir) + '</th>'; }).join('') +
+      '</tr></thead><tbody id="hashNodesPreview"></tbody><tbody id="hashNodesMore" hidden></tbody></table></div>' +
+      '<div class="collision-more-bar"><span class="text-muted" id="hashNodesCount"></span><button type="button" class="btn-secondary" id="hashNodesShowAll" aria-expanded="false" aria-controls="hashNodesMore">Show all</button></div>' +
+      '<div class="text-muted" id="hashNodesEmpty" hidden>No nodes match these filters.</div>' +
+      '</section></div>';
   }
 
-  // filter: the initially selected filter (All when missing or unknown).
-  // sort: the initial { col, dir } (the server's order when missing or unknown).
-  function renderMultiByteAdopters(nodes, caps, filter, sort) {
-    var initialFilter = HASHSTATS_MB_FILTER.allowed.indexOf(filter) >= 0 ? filter : HASHSTATS_MB_FILTER.dflt;
-    var initialSort = sort && HASHSTATS_MB_SORT.allowed.indexOf(sort.col) >= 0
-      ? { col: sort.col, dir: sort.dir === 'desc' ? 'desc' : 'asc' }
-      : { col: HASHSTATS_MB_SORT.dflt, dir: HASHSTATS_MB_DIR.dflt };
-    var mbBtnClass = function (f) { return f === initialFilter ? 'tab-btn active' : 'tab-btn'; };
-    // Merge capability status into adopter nodes
-    var capByPubkey = {};
-    (caps || []).forEach(function(c) { capByPubkey[c.pubkey] = c; });
+  // #1877: as the other folded lists, the tab is drawn again on
+  // theme-refresh. What "Show all" had before the redraw: the view it
+  // listed (the hash: filters, sort, area, window), whether it was open and
+  // whether it had the focus. Null on another tab.
+  function hashNodeListKeep(root) {
+    var btn = root.querySelector('#hashNodesShowAll');
+    if (!btn) return null;
+    var section = root.querySelector('#hashNodesSection');
+    return { key: section && section.dataset && section.dataset.viewHash, expanded: btn.getAttribute('aria-expanded') === 'true', focused: document.activeElement === btn };
+  }
 
-    var statusIcon = { confirmed: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg>', suspected: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>', unknown: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg>' };
-    var statusLabel = { confirmed: 'Confirmed', suspected: 'Suspected', unknown: 'Unknown' };
-    var statusColor = { confirmed: 'var(--success, #22c55e)', suspected: 'var(--warning, #eab308)', unknown: 'var(--text-muted, #888)' };
-
-    // Build merged rows: each adopter node gets a capability status
-    var rows = (nodes || []).map(function(n) {
-      var cap = capByPubkey[n.pubkey] || {};
-      return {
-        name: n.name, pubkey: n.pubkey || '', role: n.role || '',
-        hashSize: n.hashSize, packets: n.packets, lastSeen: n.lastSeen,
-        status: cap.status || 'unknown', evidence: cap.evidence || ''
-      };
+  // A row, built with textContent only (names and places are node data).
+  // The Node cell carries, for a phone, a line with what the wide columns
+  // show: role, kommune, postnummer and last advert.
+  function hashNodeRow(r) {
+    var tr = document.createElement('tr');
+    tr.className = 'clickable-row';
+    tr.tabIndex = 0;
+    tr.dataset.action = 'navigate';
+    tr.dataset.value = '#/nodes/' + encodeURIComponent(String(r.pubkey || ''));
+    function cell(col) {
+      var td = document.createElement('td');
+      var c = hashNodeColumn(col);
+      td.className = 'hash-node-col-' + col + (c.wide ? ' hash-node-wide' : '');
+      tr.appendChild(td);
+      return td;
+    }
+    function span(className, text) {
+      var s = document.createElement('span');
+      if (className) s.className = className;
+      s.textContent = text;
+      return s;
+    }
+    function roleBadge() {
+      var b = span('badge', hashNodeCellText(r, 'role'));
+      var color = (window.ROLE_COLORS || {})[String(r.role || '').toLowerCase()];
+      if (color && window.aaBadgeStyle) b.style.cssText = window.aaBadgeStyle(color);
+      return b;
+    }
+    var name = cell('name');
+    var strong = document.createElement('strong');
+    strong.textContent = hashNodeCellText(r, 'name');
+    name.appendChild(strong);
+    var sub = document.createElement('div');
+    sub.className = 'hash-node-sub';
+    sub.appendChild(roleBadge());
+    ['kommune', 'postnummer'].forEach(function (col) {
+      var text = hashNodeCellText(r, col);
+      if (text !== '—') sub.appendChild(span('hash-node-sub-' + col, text));
     });
+    sub.appendChild(span('hash-node-sub-lastAdvert', 'Last advert ' + hashNodeCellText(r, 'lastAdvert')));
+    name.appendChild(sub);
+    cell('role').appendChild(roleBadge());
+    var size = hashNodeSize(r);
+    cell('hashSize').appendChild(span(size === '0' ? 'text-muted' : 'badge badge-hash-' + size, hashNodeCellText(r, 'hashSize')));
+    var ev = HASH_NODE_EV_INFO[hashNodeEvidence(r)];
+    var evSpan = span('hash-node-evidence', '');
+    evSpan.style.color = ev.color;
+    evSpan.appendChild(hashNodeIcon(ev.sprite));
+    evSpan.appendChild(document.createTextNode(' ' + ev.label));
+    cell('evidence').appendChild(evSpan);
+    ['kommune', 'postnummer', 'adverts', 'lastAdvert'].forEach(function (col) { cell(col).textContent = hashNodeCellText(r, col); });
+    return tr;
+  }
 
-    // Count statuses
-    var counts = { confirmed: 0, suspected: 0, unknown: 0 };
-    rows.forEach(function(r) { counts[r.status] = (counts[r.status] || 0) + 1; });
-
-    var sortCols = [
-      { key: 'name', label: 'Node' }, { key: 'role', label: 'Role' }, { key: 'status', label: 'Status' },
-      { key: 'hashSize', label: 'Hash Size' }, { key: 'packets', label: 'Adverts' }, { key: 'lastSeen', label: 'Last Seen' },
-    ];
-    // The keys are the fixed ones above, never a value from the URL.
-    function theadHtml(sort) {
-      return '<thead><tr>' + sortCols.map(function (c) {
-        var active = c.key === sort.col;
-        return '<th scope="col" class="sortable' + (active ? ' sort-active' : '') + '" data-sort="' + c.key + '"' +
-          analyticsSortAttrs(c.key, sort.col, sort.dir) + '>' +
-          c.label + channelSortArrow(c.key, sort.col, sort.dir) + '</th>';
-      }).join('') + '</tr></thead>';
+  function wireHashNodeSection(root, rows, state, keep) {
+    var section = root.querySelector('#hashNodesSection');
+    if (!section) return;
+    var preview = section.querySelector('#hashNodesPreview');
+    var more = section.querySelector('#hashNodesMore');
+    var count = section.querySelector('#hashNodesCount');
+    var showAll = section.querySelector('#hashNodesShowAll');
+    var empty = section.querySelector('#hashNodesEmpty');
+    var note = section.querySelector('#hashNodeMatrixNote');
+    if (!preview || !more || !count || !showAll || !empty || !preview.replaceChildren || !document.createDocumentFragment) return;
+    var shown = [], expanded = false;
+    function appendRows(tbody, list) {
+      var fragment = document.createDocumentFragment();
+      list.forEach(function (r) { fragment.appendChild(hashNodeRow(r)); });
+      tbody.appendChild(fragment);
     }
-
-    function buildTableContent(rows, filter, sort) {
-      var filtered = sortMbAdopterRows(filter === 'all' ? rows : rows.filter(function(r) { return r.status === filter; }), sort);
-      // #1872: the scroll wrapper is part of the markup, so a filter or sort
-      // click's redraw keeps the table inside it (as #oneByteTable).
-      return (filtered.length ? '<div class="analytics-table-scroll"><table class="analytics-table" id="mbAdoptersTable" style="margin-top:12px">' +
-          theadHtml(sort) +
-          '<tbody>' +
-            filtered.map(function(r) {
-              var roleColor = (window.ROLE_COLORS || {})[r.role] || '#6b7280';
-              return '<tr class="clickable-row" data-action="navigate" data-value="#/nodes/' + encodeURIComponent(r.pubkey) + '" tabindex="0" role="row">' +
-                '<td><strong>' + esc(r.name) + '</strong></td>' +
-                '<td><span class="badge" style="' + (window.aaBadgeStyle ? window.aaBadgeStyle(roleColor) : 'background:' + roleColor + ';color:#fff') + '">' + esc(r.role || 'unknown') + '</span></td>' +
-                '<td><span style="color:' + (statusColor[r.status] || statusColor.unknown) + '">' +
-                  (statusIcon[r.status] || '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg>') + ' ' + (statusLabel[r.status] || 'Unknown') + '</span></td>' +
-                '<td><span class="badge badge-hash-' + r.hashSize + '">' + r.hashSize + '-byte</span></td>' +
-                '<td>' + r.packets + '</td>' +
-                '<td>' + (r.lastSeen ? timeAgo(r.lastSeen) : '—') + '</td>' +
-              '</tr>';
-            }).join('') +
-          '</tbody>' +
-        '</table></div>' : '<div class="text-muted" style="padding:16px">No adopters match this filter.</div>');
-    }
-
-    if (!rows.length) return '<div class="analytics-row"><div class="analytics-card flex-1">' +
-      '<h3>Multi-Byte Hash Adopters</h3>' +
-      '<div class="text-muted" style="padding:16px">No multi-byte adopters found</div></div></div>';
-
-    var html = '<div class="analytics-row"><div class="analytics-card flex-1" id="mbAdoptersSection">' +
-      '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
-        '<div>' +
-          '<h3 style="margin:0">Multi-Byte Hash Adopters</h3>' +
-          '<p class="text-muted" style="margin:4px 0 0;font-size:0.8em">Nodes advertising with 2+ byte hash paths across the retained history. ' +
-          '<strong>Confirmed</strong> = seen advertising with multi-byte hash. ' +
-          '<strong>Suspected</strong> = prefix appeared in a multi-byte path. ' +
-          '<strong>Unknown</strong> = no multi-byte evidence yet.</p>' +
-        '</div>' +
-        '<div style="display:flex;gap:4px;flex-wrap:wrap" id="mbCapFilters">' +
-          '<button class="' + mbBtnClass('all') + '" data-mb-filter="all">All (' + rows.length + ')</button>' +
-          '<button class="' + mbBtnClass('confirmed') + '" data-mb-filter="confirmed" style="--filter-color:var(--success, #22c55e)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Confirmed (' + counts.confirmed + ')</button>' +
-          '<button class="' + mbBtnClass('suspected') + '" data-mb-filter="suspected" style="--filter-color:var(--warning, #eab308)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Suspected (' + counts.suspected + ')</button>' +
-          '<button class="' + mbBtnClass('unknown') + '" data-mb-filter="unknown" style="--filter-color:var(--text-muted, #888)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown (' + counts.unknown + ')</button>' +
-        '</div>' +
-      '</div>' +
-      '<div id="mbAdoptersTableWrap">' + buildTableContent(rows, initialFilter, initialSort) + '</div>' +
-    '</div></div>';
-
-    // Use setTimeout for event delegation on the stable section container
-    setTimeout(function() {
-      var section = document.getElementById('mbAdoptersSection');
-      if (!section) return;
-      var currentFilter = initialFilter;
-      var currentSort = initialSort;
-      attachSortKeyboard(section, 'th[data-sort]');
-
-      section.addEventListener('click', function handler(e) {
-        var btn = e.target.closest('[data-mb-filter]');
-        if (btn) {
-          currentFilter = btn.dataset.mbFilter;
-          // Update active state on buttons (no DOM replacement needed)
-          var buttons = section.querySelectorAll('[data-mb-filter]');
-          buttons.forEach(function(b) { b.classList.toggle('active', b.dataset.mbFilter === currentFilter); });
-          // Replace only the table content, not the whole section
-          var wrap = section.querySelector('#mbAdoptersTableWrap');
-          if (wrap) wrap.innerHTML = buildTableContent(rows, currentFilter, currentSort);
-          setViewParam(HASHSTATS_MB_FILTER, currentFilter);
-          return;
-        }
-        // #226: a header click re-renders the table (the same path as a
-        // filter click) in the new order, so the sort survives the next
-        // filter click and the header shows it.
-        var th = e.target.closest('[data-sort]');
-        if (th) {
-          var col = th.dataset.sort;
-          if (col === HASHSTATS_MB_SORT.dflt || HASHSTATS_MB_SORT.allowed.indexOf(col) < 0) return;
-          currentSort = nextMbSort(currentSort, col);
-          var focused = document.activeElement === th;
-          var sortWrap = section.querySelector('#mbAdoptersTableWrap');
-          if (sortWrap) sortWrap.innerHTML = buildTableContent(rows, currentFilter, currentSort);
-          restoreSortFocus(section, 'th[data-sort="' + col + '"]', focused);
-          _writeViewParams([HASHSTATS_MB_SORT, HASHSTATS_MB_DIR], [currentSort.col, currentSort.dir]);
-        }
+    function syncControls(counts) {
+      section.querySelectorAll('[data-hash-filter]').forEach(function (btn) {
+        var key = btn.dataset.hashFilter, value = btn.dataset.value;
+        var on = state[key] === value;
+        btn.classList.toggle('active', on); btn.setAttribute('aria-pressed', String(on));
+        var n = btn.querySelector('.hash-node-count');
+        if (n) n.textContent = '(' + (counts[key][value] || 0).toLocaleString() + ')';
       });
-    }, 100);
-
-    return html;
-  }
-
-  // Legacy alias for tests — delegates to renderMultiByteAdopters with empty nodes
-  function renderMultiByteCapability(caps) {
-    if (!caps.length) return '';
-    // Convert caps to adopter-style rows for backward compat
-    var fakeNodes = caps.map(function(c) {
-      return { name: c.name, pubkey: c.pubkey, role: c.role, hashSize: c.maxHashSize, packets: 0, lastSeen: c.lastSeen };
+      var evText = state.ev === 'all' ? '' : ' with ' + state.ev + ' evidence';
+      section.querySelectorAll('[data-hash-size]').forEach(function (btn) {
+        var size = btn.dataset.hashSize, role = btn.dataset.hashRole;
+        var on = state.hs === size && state.role === role;
+        var n = counts.matrix[role][size];
+        btn.classList.toggle('active', on); btn.setAttribute('aria-pressed', String(on));
+        btn.textContent = n.toLocaleString();
+        btn.setAttribute('aria-label', hashNodeTitle(role) + ', ' + HASH_NODE_SIZE_LABEL[size] + ': ' + n + (n === 1 ? ' node' : ' nodes') + evText);
+      });
+      if (note) {
+        note.textContent = (state.ev === 'all' ? 'The counts include every evidence.' : 'The counts follow the evidence filter: only nodes' + evText + '.') +
+          ' Tap or click a count to list those nodes.';
+      }
+      section.querySelectorAll('[data-hash-sort]').forEach(function (th) {
+        var on = state.sort === th.dataset.hashSort;
+        th.classList.toggle('sort-active', on);
+        th.setAttribute('aria-sort', on ? (state.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+        var arrow = th.querySelector('.sort-arrow');
+        if (arrow) arrow.textContent = on ? (state.dir === 'asc' ? '↑' : '↓') : '⇅';
+      });
+    }
+    function setExpanded(on) {
+      if (on && !expanded) appendRows(more, shown.slice(HASH_NODE_PREVIEW));
+      if (!on && expanded) more.replaceChildren();
+      expanded = on;
+      more.hidden = !on;
+      showAll.setAttribute('aria-expanded', String(on));
+      showAll.textContent = on ? 'Show fewer' : 'Show all ' + shown.length.toLocaleString();
+      count.textContent = (on ? shown.length : Math.min(shown.length, HASH_NODE_PREVIEW)).toLocaleString() + ' of ' + shown.length.toLocaleString();
+    }
+    function updateRows() {
+      shown = sortHashNodes(filterHashNodes(rows, state), state.sort, state.dir);
+      preview.replaceChildren(); more.replaceChildren(); expanded = false;
+      appendRows(preview, shown.slice(0, HASH_NODE_PREVIEW));
+      showAll.hidden = shown.length <= HASH_NODE_PREVIEW;
+      empty.hidden = shown.length !== 0;
+      setExpanded(false);
+      syncControls(hashNodeCounts(rows, state));
+      section.dataset.viewHash = location.hash;
+    }
+    updateRows();
+    if (keep && keep.key === location.hash && keep.expanded && shown.length > HASH_NODE_PREVIEW) setExpanded(true);
+    if (keep && keep.key === location.hash && keep.focused && !showAll.hidden) showAll.focus({ preventScroll: true });
+    showAll.addEventListener('click', function () {
+      setExpanded(!expanded);
+      if (!expanded && showAll.scrollIntoView) showAll.scrollIntoView({ block: 'nearest' });
     });
-    return renderMultiByteAdopters(fakeNodes, caps);
+    attachSortKeyboard(section, 'th[data-hash-sort]');
+    section.addEventListener('click', function (e) {
+      var matrix = e.target.closest('[data-hash-size]');
+      if (matrix) {
+        state.hs = matrix.dataset.hashSize; state.role = matrix.dataset.hashRole;
+        _writeViewParams([HASH_NODE_SIZE, HASH_NODE_ROLE], [state.hs, state.role]);
+        updateRows(); return;
+      }
+      var filter = e.target.closest('[data-hash-filter]');
+      if (filter) {
+        var key = filter.dataset.hashFilter;
+        state[key] = filter.dataset.value;
+        setViewParam({ hs: HASH_NODE_SIZE, role: HASH_NODE_ROLE, ev: HASH_NODE_EVIDENCE }[key], state[key]);
+        updateRows(); return;
+      }
+      var th = e.target.closest('th[data-hash-sort]');
+      if (th) {
+        var next = nextHashNodeSort({ col: state.sort, dir: state.dir }, th.dataset.hashSort);
+        state.sort = next.col; state.dir = next.dir;
+        _writeViewParams([HASH_NODE_SORT, HASH_NODE_DIR], [state.sort, state.dir]);
+        updateRows();
+      }
+    });
   }
 
   async function renderCollisionTab(el, data, collisionData) {
@@ -2465,22 +2513,6 @@
     if (root.style.overflowAnchor === 'none') return;
     root.style.overflowAnchor = 'none';
     requestAnimationFrame(() => requestAnimationFrame(() => { root.style.overflowAnchor = ''; }));
-  }
-
-  // #1877: as the Collision Risk list below (#1587), the Hash Stats tab is
-  // drawn again on theme-refresh (once on most cold loads, on every theme
-  // or distance-unit change). What the "Still on 1-byte" list's "Show all"
-  // had before the redraw: the filter it listed, whether it was open and
-  // whether it had the keyboard focus. Null on another tab.
-  function oneByteListKeep(root) {
-    const btn = root.querySelector('#oneByteSection .one-byte-show-all');
-    if (!btn) return null;
-    const on = root.querySelector('#oneByteFilters [aria-pressed="true"]');
-    return {
-      filter: on ? on.dataset.obFilter : null,
-      expanded: btn.getAttribute('aria-expanded') === 'true',
-      focused: document.activeElement === btn,
-    };
   }
 
   // #1878: Foreign Traffic, Wardriving and Areas fold each list to its top
@@ -4357,15 +4389,17 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRfNFColumnChart = rfNFColumnChart;
     window._analyticsRenderRelayAirtimeDumbbell = renderRelayAirtimeDumbbell;
     window._analyticsRenderPayloadPie = renderPayloadPie;
-    window._analyticsRenderMultiByteCapability = renderMultiByteCapability;
-    window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;
     window._analyticsRenderHashSizes = renderHashSizes;
+    window._analyticsHashNodeView = {
+      filter: filterHashNodes, counts: hashNodeCounts, sort: sortHashNodes, nextSort: nextHashNodeSort,
+      repeaterSummary: hashRepeaterSummary, cellText: hashNodeCellText, columns: HASH_NODE_COLUMNS, sectionHtml: hashNodeSectionHtml,
+    };
+    window._analyticsHashNodeListKeep = hashNodeListKeep;
     window._analyticsHashStatCardsHtml = hashStatCardsHtml;
     window._analyticsRenderCollisionsFromServer = renderCollisionsFromServer;
     window._analyticsRenderHashMatrixFromServer = renderHashMatrixFromServer;
     window._analyticsCollisionScopeText = collisionScopeText;
     window._analyticsCollisionListKeep = collisionListKeep;
-    window._analyticsOneByteListKeep = oneByteListKeep;
     window._analyticsTopNListKeep = topNListKeep;
     window._analyticsPrefixPanelsKeep = prefixPanelsKeep;
     // #1878: the 60 s refresh timers stop unless their tab is shown.

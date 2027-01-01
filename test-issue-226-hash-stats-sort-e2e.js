@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 /**
- * E2E (#226): the Hash Stats multi-byte adopters table sorts by the clicked
- * column, in both directions, keeps the sort across a filter click and a
- * reload, and deep-links it as ?mbsort= and ?mbdir=.
+ * E2E (#226): the Hash Stats node table sorts by the clicked column, in both
+ * directions, keeps the sort across a filter click and a reload, keeps the
+ * filters across a header click, and deep-links it. Since #2052 the table is "Nodes by hash size" (?hssort=,
+ * ?hsdir=); it replaced the multi-byte adopters table (?mbsort=, ?mbdir=)
+ * this suite was written for.
  *
  * Before #226 each header read the cell to its left (the column map missed
  * Role), Last Seen compared "5m ago" text, the sort was ascending only, had
  * no indicator and was lost at the next filter click.
  *
- * The checks are on the table's own cells: each column must be in order
- * after its header is clicked. Last Seen is checked against the adopters'
- * timestamps from /api/analytics/hash-sizes, not against the "x ago" text.
+ * The checks are on the table's own cells, every row ("Show all" open): each
+ * column must be in order after its header is clicked. Last advert is
+ * checked against the nodes' timestamps from /api/analytics/hash-sizes, not
+ * against the "x ago" text.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-226-hash-stats-sort-e2e.js
  */
@@ -18,7 +21,8 @@
 const { chromium } = require('playwright');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
-const COLS = ['name', 'role', 'status', 'hashSize', 'packets', 'lastSeen'];
+const COLS = ['name', 'role', 'hashSize', 'evidence', 'kommune', 'postnummer', 'adverts', 'lastAdvert'];
+const TEXT_COLS = ['name', 'role', 'evidence', 'kommune'];
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -38,57 +42,68 @@ async function coldLoad(page, path) {
   await settle(page);
 }
 
-// The tab renders again on the first theme refresh; the card wires its click
-// handler 100 ms after each render.
+// The tab renders again on the first theme refresh.
 async function settle(page) {
   await page.waitForFunction(() => window.__themeRefreshed, null, { timeout: 8000 }).catch(() => {});
-  await page.waitForSelector('#mbAdoptersTable tbody tr', { timeout: 15000 });
-  await page.waitForTimeout(300);
+  await page.waitForSelector('#hashNodesTable tbody tr', { timeout: 15000 });
+}
+
+// Opens "Show all" (every sort or filter folds the list again).
+async function showAll(page) {
+  const btn = page.locator('#hashNodesShowAll');
+  if (await btn.isVisible() && (await btn.getAttribute('aria-expanded')) === 'false') {
+    await btn.click();
+    await page.waitForFunction(() => document.querySelector('#hashNodesShowAll').getAttribute('aria-expanded') === 'true');
+  }
 }
 
 // The table as the visitor sees it: per header its sort key, aria-sort and
-// text; per row its pubkey and cell texts.
+// text; per shown row its pubkey and cell texts (innerText: what is shown,
+// without the line a phone shows under the name).
 function readTable(page) {
   return page.evaluate(() => {
-    const t = document.getElementById('mbAdoptersTable');
+    const t = document.getElementById('hashNodesTable');
     if (!t) return null;
     const headers = Array.from(t.querySelectorAll('thead th')).map((th) => ({
-      col: th.dataset.sort, ariaSort: th.getAttribute('aria-sort'), text: th.textContent.trim(),
+      col: th.dataset.hashSort, ariaSort: th.getAttribute('aria-sort'), text: th.textContent.trim(),
     }));
-    const rows = Array.from(t.querySelectorAll('tbody tr')).map((tr) => ({
+    const rows = Array.from(t.querySelectorAll('tbody:not([hidden]) tr')).map((tr) => ({
       pubkey: decodeURIComponent((tr.dataset.value || '').replace('#/nodes/', '')),
-      cells: Array.from(tr.children).map((td) => td.textContent.trim()),
+      cells: Array.from(tr.children).map((td) => td.innerText.trim()),
     }));
     return { headers, rows };
   });
 }
 
-// The comparable value of a cell of a column; Last Seen comes from the API
-// timestamp of the row's node.
-function cellValue(col, row, idx, lastSeenByPk) {
+// The comparable value of a cell of a column (NaN when the cell shows no
+// value); Last advert comes from the API timestamp of the row's node.
+function cellValue(col, row, idx, lastAdvertByPk) {
   const text = row.cells[idx];
   switch (col) {
     case 'name': case 'role': return text.toLowerCase();
-    case 'status': return { confirmed: 0, suspected: 1, unknown: 2 }[text.toLowerCase().split(' ').pop()];
-    case 'hashSize': case 'packets': return parseInt(text, 10);
-    case 'lastSeen': {
-      const iso = lastSeenByPk[row.pubkey];
+    case 'evidence': return { confirmed: 0, suspected: 1, unknown: 2 }[text.toLowerCase().split(' ').pop()];
+    case 'kommune': return text === '—' ? NaN : text.toLowerCase();
+    case 'hashSize': case 'postnummer': case 'adverts': return parseInt(text.replace(/[,.\s]/g, ''), 10);
+    case 'lastAdvert': {
+      const iso = lastAdvertByPk[row.pubkey];
       return iso ? Date.parse(iso) : NaN;
     }
   }
   throw new Error('column ' + col);
 }
 
-function assertOrdered(table, col, dir, lastSeenByPk) {
+function assertOrdered(table, col, dir, lastAdvertByPk, collator) {
   const idx = table.headers.findIndex((h) => h.col === col);
   assert(idx >= 0, 'no header for ' + col);
-  const vals = table.rows.map((r) => cellValue(col, r, idx, lastSeenByPk));
-  const known = vals.filter((v) => !(typeof v === 'number' && isNaN(v)));
+  const missing = (v) => typeof v === 'number' && isNaN(v);
+  const vals = table.rows.map((r) => cellValue(col, r, idx, lastAdvertByPk));
+  const known = vals.filter((v) => !missing(v));
   // Rows without a value come last.
-  assert(vals.slice(0, known.length).every((v) => !(typeof v === 'number' && isNaN(v))), col + ': a missing value is not last');
+  assert(vals.slice(0, known.length).every((v) => !missing(v)), col + ': a missing value is not last');
+  const cmp = (a, b) => (typeof a === 'string' ? collator.compare(a, b) : a - b);
   for (let i = 1; i < known.length; i++) {
-    const ok = dir === 'asc' ? known[i - 1] <= known[i] : known[i - 1] >= known[i];
-    assert(ok, col + ' ' + dir + ' out of order at row ' + i + ': ' + JSON.stringify(known.slice(Math.max(0, i - 2), i + 2)));
+    const c = cmp(known[i - 1], known[i]);
+    assert(dir === 'asc' ? c <= 0 : c >= 0, col + ' ' + dir + ' out of order at row ' + i + ': ' + JSON.stringify(known.slice(Math.max(0, i - 2), i + 2)));
   }
   const marked = table.headers.filter((h) => h.ariaSort === 'ascending' || h.ariaSort === 'descending');
   assert(marked.length === 1 && marked[0].col === col, 'aria-sort on ' + JSON.stringify(marked.map((h) => h.col)));
@@ -97,7 +112,7 @@ function assertOrdered(table, col, dir, lastSeenByPk) {
 }
 
 async function clickHeader(page, col) {
-  await page.click('#mbAdoptersTable thead th[data-sort="' + col + '"]');
+  await page.click('#hashNodesTable thead th[data-hash-sort="' + col + '"]');
 }
 
 (async () => {
@@ -118,7 +133,7 @@ async function clickHeader(page, col) {
     process.exit(0);
   }
 
-  const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: 'en-US' });
   await ctx.addInitScript(() => {
     window.addEventListener('theme-refresh', () => { window.__themeRefreshed = true; }, { once: true });
   });
@@ -126,22 +141,26 @@ async function clickHeader(page, col) {
   page.setDefaultTimeout(15000);
   const pageErrors = [];
   page.on('pageerror', (e) => { pageErrors.push(e.message); console.error('[pageerror]', e.message); });
+  // The page's text order (analyticsCollator: the browser's languages, base sensitivity).
+  const collator = new Intl.Collator('en-US', { sensitivity: 'base' });
 
-  console.log('\n=== #226 Hash Stats adopters sort E2E against ' + BASE + ' ===');
+  console.log('\n=== #226 Hash Stats node table sort E2E against ' + BASE + ' ===');
 
   const api = await (await page.request.get(BASE + '/api/analytics/hash-sizes')).json();
-  const nodes = api.multiByteNodes || [];
-  const lastSeenByPk = Object.fromEntries(nodes.map((n) => [n.pubkey, n.lastSeen]));
+  const nodes = api.nodes || [];
+  const lastAdvertByPk = Object.fromEntries(nodes.map((n) => [n.pubkey, n.lastAdvert]));
   const serverOrder = nodes.map((n) => n.pubkey);
 
-  await step('precondition: the fixture has adopters whose Last Seen and names differ', async () => {
-    assert(nodes.length >= 3, nodes.length + ' adopters');
-    assert(new Set(nodes.map((n) => n.lastSeen)).size >= 3, 'Last Seen values are all equal');
+  await step('precondition: the fixture has more than 10 nodes whose Last advert, names and adverts differ', async () => {
+    assert(nodes.length > 10, nodes.length + ' nodes');
+    assert(new Set(nodes.map((n) => n.lastAdvert)).size >= 3, 'Last advert values are all equal');
     assert(new Set(nodes.map((n) => n.name)).size >= 3, 'names are all equal');
+    assert(new Set(nodes.map((n) => n.adverts)).size >= 3, 'adverts are all equal');
   });
 
   await step('a plain visit keeps the server order and marks no column', async () => {
     await coldLoad(page, '#/analytics?tab=hashsizes');
+    await showAll(page);
     const t = await readTable(page);
     assert(JSON.stringify(t.rows.map((r) => r.pubkey)) === JSON.stringify(serverOrder), 'not the server order');
     assert(t.headers.every((h) => h.ariaSort === 'none'), 'unexpected active aria-sort: ' + JSON.stringify(t.headers));
@@ -149,24 +168,28 @@ async function clickHeader(page, col) {
   });
 
   for (const col of COLS) {
-    await step('clicking ' + col + ' uses its type default, then toggles; the URL follows', async () => {
+    await step('clicking ' + col + ' uses its type default, then toggles; every row in order; the URL follows', async () => {
       await coldLoad(page, '#/analytics?tab=hashsizes');
-      const first = ['name', 'role', 'status'].includes(col) ? 'asc' : 'desc';
+      const first = TEXT_COLS.includes(col) ? 'asc' : 'desc';
       for (const dir of [first, first === 'asc' ? 'desc' : 'asc']) {
         await clickHeader(page, col);
-        assertOrdered(await readTable(page), col, dir, lastSeenByPk);
-        assert(await hash(page) === '#/analytics?tab=hashsizes&mbsort=' + col + (dir === 'desc' ? '&mbdir=desc' : ''), 'hash ' + await hash(page));
+        await showAll(page);
+        const t = await readTable(page);
+        assert(t.rows.length === nodes.length, t.rows.length + ' rows');
+        assertOrdered(t, col, dir, lastAdvertByPk, collator);
+        assert(await hash(page) === '#/analytics?tab=hashsizes&hssort=' + col + (dir === 'desc' ? '&hsdir=desc' : ''), 'hash ' + await hash(page));
       }
     });
   }
 
-  await step('Last Seen is not sorted by its "x ago" text', async () => {
+  await step('Last advert is not sorted by its "x ago" text', async () => {
     await coldLoad(page, '#/analytics?tab=hashsizes');
-    await clickHeader(page, 'lastSeen');
+    await clickHeader(page, 'lastAdvert');
+    await showAll(page);
     const t = await readTable(page);
-    const idx = t.headers.findIndex((h) => h.col === 'lastSeen');
+    const idx = t.headers.findIndex((h) => h.col === 'lastAdvert');
     const texts = t.rows.map((r) => r.cells[idx]);
-    const ts = t.rows.map((r) => Date.parse(lastSeenByPk[r.pubkey]));
+    const ts = t.rows.map((r) => Date.parse(lastAdvertByPk[r.pubkey]));
     assert(ts.every((v, i) => i === 0 || ts[i - 1] >= v), 'timestamps not descending');
     // The fixture spans more than one unit ("…m ago", "…h ago"), so text order would differ.
     const textSorted = texts.slice().sort();
@@ -175,53 +198,89 @@ async function clickHeader(page, col) {
 
   await step('a filter click keeps the sort; All brings back every row in the same order', async () => {
     await coldLoad(page, '#/analytics?tab=hashsizes');
-    await clickHeader(page, 'lastSeen');
-    await page.click('#mbCapFilters [data-mb-filter="confirmed"]');
+    await clickHeader(page, 'lastAdvert');
+    await page.click('#hashNodeFilters [data-hash-filter="ev"][data-value="confirmed"]');
+    await showAll(page);
     const t = await readTable(page);
     assert(t.rows.length > 0, 'no confirmed rows');
-    assertOrdered(t, 'lastSeen', 'desc', lastSeenByPk);
-    assert(await hashKeys(page) === 'mbdir=desc&mbf=confirmed&mbsort=lastSeen&tab=hashsizes', 'hash ' + await hash(page));
-    await page.click('#mbCapFilters [data-mb-filter="all"]');
+    assert(t.rows.length === nodes.filter((n) => n.evidence === 'confirmed').length, t.rows.length + ' confirmed rows');
+    assertOrdered(t, 'lastAdvert', 'desc', lastAdvertByPk, collator);
+    assert(await hashKeys(page) === 'ev=confirmed&hsdir=desc&hssort=lastAdvert&tab=hashsizes', 'hash ' + await hash(page));
+    await page.click('#hashNodeFilters [data-hash-filter="ev"][data-value="all"]');
+    await showAll(page);
     const all = await readTable(page);
     assert(all.rows.length === nodes.length, all.rows.length + ' rows under All');
-    assertOrdered(all, 'lastSeen', 'desc', lastSeenByPk);
-    assert(await hashKeys(page) === 'mbdir=desc&mbsort=lastSeen&tab=hashsizes', 'hash ' + await hash(page));
+    assertOrdered(all, 'lastAdvert', 'desc', lastAdvertByPk, collator);
+    assert(await hashKeys(page) === 'hsdir=desc&hssort=lastAdvert&tab=hashsizes', 'hash ' + await hash(page));
   });
 
   await step('reload keeps the sort and the filter', async () => {
-    await page.click('#mbCapFilters [data-mb-filter="confirmed"]');
+    await page.click('#hashNodeFilters [data-hash-filter="ev"][data-value="confirmed"]');
     await page.reload({ waitUntil: 'load' });
     await settle(page);
-    assertOrdered(await readTable(page), 'lastSeen', 'desc', lastSeenByPk);
-    const active = await page.evaluate(() => Array.from(document.querySelectorAll('#mbCapFilters [data-mb-filter].active')).map((b) => b.dataset.mbFilter));
+    await showAll(page);
+    assertOrdered(await readTable(page), 'lastAdvert', 'desc', lastAdvertByPk, collator);
+    const active = await page.evaluate(() => Array.from(document.querySelectorAll('#hashNodeFilters [data-hash-filter="ev"].active')).map((b) => b.dataset.value));
     assert(JSON.stringify(active) === '["confirmed"]', 'active filter ' + JSON.stringify(active));
   });
 
-  await step('cold load of #/analytics?tab=hashsizes&mbsort=name&mbdir=desc opens sorted, URL unchanged', async () => {
-    await coldLoad(page, '#/analytics?tab=hashsizes&mbsort=name&mbdir=desc');
-    assertOrdered(await readTable(page), 'name', 'desc', lastSeenByPk);
-    assert(await hash(page) === '#/analytics?tab=hashsizes&mbsort=name&mbdir=desc', 'hash ' + await hash(page));
+  // The other way round (on master the adopters table pinned it): a header
+  // click re-sorts the rows that are listed, it does not list them all again
+  // nor leave the URL saying one thing while the rows show another.
+  await step('a header click keeps all three filters: the rows, the pressed buttons and the URL', async () => {
+    const want = nodes.filter((n) => n.hashSize === 2 && n.role === 'repeater' && n.evidence === 'confirmed');
+    assert(want.length > 10 && want.length < nodes.length, 'the fixture must give a filter result of 11 to ' + (nodes.length - 1) + ' rows, got ' + want.length);
+    await coldLoad(page, '#/analytics?tab=hashsizes&hs=2&role=repeater&ev=confirmed');
+    for (const [col, dir] of [['adverts', 'desc'], ['adverts', 'asc'], ['name', 'asc']]) {
+      await clickHeader(page, col);
+      await showAll(page);
+      const t = await readTable(page);
+      assert(t.rows.length === want.length, col + ' ' + dir + ': ' + t.rows.length + ' rows listed, ' + want.length + ' match the filters');
+      assert(JSON.stringify(t.rows.map((r) => r.pubkey).sort()) === JSON.stringify(want.map((n) => n.pubkey).sort()), col + ' ' + dir + ': not the filtered nodes');
+      assertOrdered(t, col, dir, lastAdvertByPk, collator);
+      const pressed = await page.evaluate(() => Array.from(document.querySelectorAll('#hashNodeFilters [data-hash-filter].active')).map((b) => b.dataset.hashFilter + '=' + b.dataset.value).sort());
+      assert(JSON.stringify(pressed) === '["ev=confirmed","hs=2","role=repeater"]', col + ' ' + dir + ': pressed ' + JSON.stringify(pressed));
+      const keys = await hashKeys(page);
+      assert(keys.split('&').includes('hs=2') && keys.split('&').includes('role=repeater') && keys.split('&').includes('ev=confirmed'), col + ' ' + dir + ': URL lost a filter: ' + await hash(page));
+      assert(keys.split('&').includes('hssort=' + col), col + ' ' + dir + ': URL has no hssort=' + col + ': ' + await hash(page));
+    }
   });
 
-  await step('a hostile ?mbsort= keeps the server order, canonical URL, no page error', async () => {
+  await step('cold load of #/analytics?tab=hashsizes&hssort=name&hsdir=desc opens sorted, URL unchanged', async () => {
+    await coldLoad(page, '#/analytics?tab=hashsizes&hssort=name&hsdir=desc');
+    await showAll(page);
+    assertOrdered(await readTable(page), 'name', 'desc', lastAdvertByPk, collator);
+    assert(await hash(page) === '#/analytics?tab=hashsizes&hssort=name&hsdir=desc', 'hash ' + await hash(page));
+  });
+
+  await step('a hostile ?hssort= keeps the server order, canonical URL, no page error', async () => {
     const before = pageErrors.length;
-    await coldLoad(page, '#/analytics?tab=hashsizes&mbsort=' + encodeURIComponent('x"],[data-sort="name') + '&mbdir=desc');
+    await coldLoad(page, '#/analytics?tab=hashsizes&hssort=' + encodeURIComponent('x"],[data-hash-sort="name') + '&hsdir=desc');
+    await showAll(page);
     const t = await readTable(page);
     assert(JSON.stringify(t.rows.map((r) => r.pubkey)) === JSON.stringify(serverOrder), 'not the server order');
     assert(await hash(page) === '#/analytics?tab=hashsizes', 'hash not canonical: ' + await hash(page));
     assert(pageErrors.length === before, 'page errors: ' + pageErrors.slice(before).join(' | '));
   });
 
-  await step('switching to another tab drops mbsort= and mbdir=', async () => {
+  await step('an old ?mbsort= link opens in the server order, canonical URL', async () => {
     await coldLoad(page, '#/analytics?tab=hashsizes&mbsort=packets&mbdir=desc');
+    await showAll(page);
+    const t = await readTable(page);
+    assert(JSON.stringify(t.rows.map((r) => r.pubkey)) === JSON.stringify(serverOrder), 'not the server order');
+    assert(await hash(page) === '#/analytics?tab=hashsizes', 'hash not canonical: ' + await hash(page));
+  });
+
+  await step('switching to another tab drops hssort= and hsdir=', async () => {
+    await coldLoad(page, '#/analytics?tab=hashsizes&hssort=adverts&hsdir=desc');
     await page.click('#analyticsTabs [data-tab="topology"]');
     await page.waitForFunction(() => location.hash === '#/analytics?tab=topology', null, { timeout: 5000 })
       .catch(async () => { throw new Error('after the tab switch: ' + await hash(page)); });
   });
 
   if (process.env.SCREENSHOT) {
-    await coldLoad(page, '#/analytics?tab=hashsizes&mbsort=lastSeen&mbdir=desc');
-    const card = await page.$('#mbAdoptersSection');
+    await coldLoad(page, '#/analytics?tab=hashsizes&hssort=lastAdvert&hsdir=desc');
+    const card = await page.$('#hashNodesSection');
     if (card) await card.screenshot({ path: process.env.SCREENSHOT });
   }
 

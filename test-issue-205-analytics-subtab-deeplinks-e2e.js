@@ -11,7 +11,8 @@
  * - the default view keeps the URL it had before (#/analytics?tab=scopes),
  *   and switching to another tab drops the keys;
  * - Back/Forward to an entry in its default view shows that view (#208);
- * - Hash Stats' multi-byte adopters filter is deep-linked as ?mbf= (#208).
+ * - Hash Stats' multi-byte evidence filter is deep-linked as ?ev= (#208; the
+ *   adopters list's ?mbf= until #2052, whose old links open canonicalized).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-205-analytics-subtab-deeplinks-e2e.js
  */
@@ -251,57 +252,105 @@ async function coldLoad(page, path) {
     }
   });
 
-  // #208 item 6: Hash Stats' multi-byte adopters filter as mbf=.
-  const mbActive = (p) => p.evaluate(() => Array.from(document.querySelectorAll('#mbCapFilters [data-mb-filter].active')).map((b) => b.dataset.mbFilter));
-  async function expectMb(p, f) {
+  // #208 item 6: Hash Stats' multi-byte evidence filter, deep-linked. #2052
+  // moved it from the adopters list (mbf=) to Nodes by hash size (ev=).
+  const EV = '#hashNodeFilters [data-hash-filter="ev"]';
+  const evActive = (p) => p.evaluate((sel) => Array.from(document.querySelectorAll(sel + '.active')).map((b) => b.dataset.value), EV);
+  async function expectEv(p, f) {
     try {
-      await p.waitForFunction((want) => {
-        const a = Array.from(document.querySelectorAll('#mbCapFilters [data-mb-filter].active'));
-        return a.length === 1 && a[0].dataset.mbFilter === want;
-      }, f, { timeout: 15000 });
+      await p.waitForFunction(([sel, want]) => {
+        const a = Array.from(document.querySelectorAll(sel + '.active'));
+        return a.length === 1 && a[0].dataset.value === want && a[0].getAttribute('aria-pressed') === 'true';
+      }, [EV, f], { timeout: 15000 });
     } catch (_) {
-      throw new Error('filter ' + f + ' not active; active ' + JSON.stringify(await mbActive(p)) + ', hash ' + await hash(p));
+      throw new Error('filter ' + f + ' not active; active ' + JSON.stringify(await evActive(p)) + ', hash ' + await hash(p));
     }
   }
-  // The card wires its click handler 100 ms after it renders.
-  async function clickMb(p, f) {
-    await p.waitForTimeout(300);
-    await p.click('#mbCapFilters [data-mb-filter="' + f + '"]');
-    await expectMb(p, f);
+  async function clickEv(p, f) {
+    await p.click(EV + '[data-value="' + f + '"]');
+    await expectEv(p, f);
   }
 
-  await step('cold load #/analytics?tab=hashsizes&mbf=confirmed selects Confirmed, URL unchanged', async () => {
-    await coldLoad(page, '#/analytics?tab=hashsizes&mbf=confirmed');
-    await expectMb(page, 'confirmed');
-    assert(await page.locator('#mbAdoptersTable tbody tr').count() > 0, 'no confirmed adopters in the table (fixture?)');
-    assert(await hash(page) === '#/analytics?tab=hashsizes&mbf=confirmed', 'hash ' + await hash(page));
+  await step('cold load #/analytics?tab=hashsizes&ev=confirmed selects Confirmed, URL unchanged', async () => {
+    await coldLoad(page, '#/analytics?tab=hashsizes&ev=confirmed');
+    await expectEv(page, 'confirmed');
+    assert(await page.locator('#hashNodesTable tbody tr').count() > 0, 'no confirmed nodes in the table (fixture?)');
+    assert(await hash(page) === '#/analytics?tab=hashsizes&ev=confirmed', 'hash ' + await hash(page));
   });
 
-  await step('clicking a filter writes mbf=, reload keeps it, All drops it', async () => {
-    await clickMb(page, 'unknown');
-    await page.waitForFunction(() => location.hash === '#/analytics?tab=hashsizes&mbf=unknown', null, { timeout: 5000 })
+  await step('clicking a filter writes ev=, reload keeps it, All drops it', async () => {
+    await clickEv(page, 'unknown');
+    await page.waitForFunction(() => location.hash === '#/analytics?tab=hashsizes&ev=unknown', null, { timeout: 5000 })
       .catch(async () => { throw new Error('after Unknown: ' + await hash(page)); });
     await page.reload({ waitUntil: 'load' });
     await page.waitForFunction(() => window.__themeRefreshed, null, { timeout: 8000 }).catch(() => {});
-    await expectMb(page, 'unknown');
-    await clickMb(page, 'all');
+    await expectEv(page, 'unknown');
+    await clickEv(page, 'all');
     await page.waitForFunction(() => location.hash === '#/analytics?tab=hashsizes', null, { timeout: 5000 })
       .catch(async () => { throw new Error('after All: ' + await hash(page)); });
-    assert(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => /mb/i.test(k)).length === 0), 'filter stored in sessionStorage');
+    assert(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => /hash|ev/i.test(k)).length === 0), 'filter stored in sessionStorage');
   });
 
-  await step('switching from Hash Stats to another tab drops mbf=', async () => {
-    await clickMb(page, 'confirmed');
-    await page.waitForFunction(() => location.hash === '#/analytics?tab=hashsizes&mbf=confirmed', null, { timeout: 5000 });
+  await step('switching from Hash Stats to another tab drops ev=', async () => {
+    await clickEv(page, 'confirmed');
+    await page.waitForFunction(() => location.hash === '#/analytics?tab=hashsizes&ev=confirmed', null, { timeout: 5000 });
     await page.click('#analyticsTabs [data-tab="topology"]');
     await page.waitForFunction(() => location.hash === '#/analytics?tab=topology', null, { timeout: 5000 })
       .catch(async () => { throw new Error('after the tab switch: ' + await hash(page)); });
   });
 
-  await step('a hostile ?mbf= falls back to All without a page error', async () => {
+  await step('a hostile ?ev= falls back to All without a page error', async () => {
     const before = pageErrors.length;
-    await coldLoad(page, '#/analytics?tab=hashsizes&mbf=' + encodeURIComponent('x"],[data-mb-filter="unknown'));
-    await expectMb(page, 'all');
+    await coldLoad(page, '#/analytics?tab=hashsizes&ev=' + encodeURIComponent('x"],[data-hash-filter="unknown'));
+    await expectEv(page, 'all');
+    assert(await hash(page) === '#/analytics?tab=hashsizes', 'hash not canonical: ' + await hash(page));
+    assert(pageErrors.length === before, 'page errors: ' + pageErrors.slice(before).join(' | '));
+  });
+
+  // A deep-linked sort does not only land in the URL and on the header: the
+  // rows come out in that order (the unit test checks the headers only, its
+  // fake DOM builds no rows). Read in the page, with the page's own collator.
+  await step('?hssort=&hsdir= deep links list the rows in that order and mark that header only', async () => {
+    const apiNodes = (await (await page.request.get(BASE + '/api/analytics/hash-sizes')).json()).nodes || [];
+    const byAdverts = apiNodes.map((n) => n.adverts);
+    assert(apiNodes.length > 10 && new Set(byAdverts).size >= 3, 'the fixture needs more than 10 nodes with differing adverts');
+    assert(JSON.stringify(byAdverts) !== JSON.stringify(byAdverts.slice().sort((a, b) => a - b)) &&
+           JSON.stringify(byAdverts) !== JSON.stringify(byAdverts.slice().sort((a, b) => b - a)), 'the server order is already sorted by adverts; the check proves nothing');
+    for (const [col, dir] of [['adverts', 'desc'], ['adverts', 'asc'], ['name', 'asc'], ['name', 'desc']]) {
+      const url = '#/analytics?tab=hashsizes&hssort=' + col + (dir === 'desc' ? '&hsdir=desc' : '');
+      await coldLoad(page, url);
+      await page.waitForSelector('#hashNodesTable tbody tr');
+      const btn = page.locator('#hashNodesShowAll');
+      if (await btn.isVisible() && (await btn.getAttribute('aria-expanded')) === 'false') {
+        await btn.click();
+        await page.waitForFunction(() => document.querySelector('#hashNodesShowAll').getAttribute('aria-expanded') === 'true');
+      }
+      const got = await page.evaluate(([c, d]) => {
+        const t = document.getElementById('hashNodesTable');
+        const collator = new Intl.Collator(navigator.languages, { sensitivity: 'base' });
+        const marked = Array.from(t.querySelectorAll('thead th')).filter((th) => th.getAttribute('aria-sort') !== 'none').map((th) => th.dataset.hashSort + ':' + th.getAttribute('aria-sort'));
+        const vals = Array.from(t.querySelectorAll('tbody:not([hidden]) tr')).map((tr) => {
+          const cell = tr.querySelector('td.hash-node-col-' + c);
+          return c === 'name' ? cell.querySelector('strong').textContent : parseInt(cell.textContent.replace(/[,.\s]/g, ''), 10);
+        });
+        let outOfOrder = -1;
+        for (let i = 1; i < vals.length && outOfOrder < 0; i++) {
+          const cmp = c === 'name' ? collator.compare(vals[i - 1], vals[i]) : vals[i - 1] - vals[i];
+          if (d === 'asc' ? cmp > 0 : cmp < 0) outOfOrder = i;
+        }
+        return { marked, n: vals.length, outOfOrder, vals: vals.slice(0, 6) };
+      }, [col, dir]);
+      assert(JSON.stringify(got.marked) === JSON.stringify([col + ':' + (dir === 'asc' ? 'ascending' : 'descending')]), url + ': aria-sort ' + JSON.stringify(got.marked));
+      assert(got.n === apiNodes.length, url + ': ' + got.n + ' rows, ' + apiNodes.length + ' nodes');
+      assert(got.outOfOrder < 0, url + ': row ' + got.outOfOrder + ' is out of ' + dir + ' order: ' + JSON.stringify(got.vals));
+      assert(await hash(page) === url, url + ': URL became ' + await hash(page));
+    }
+  });
+
+  await step('an old ?mbf= link opens on All and drops the key without a page error', async () => {
+    const before = pageErrors.length;
+    await coldLoad(page, '#/analytics?tab=hashsizes&mbf=confirmed');
+    await expectEv(page, 'all');
     assert(await hash(page) === '#/analytics?tab=hashsizes', 'hash not canonical: ' + await hash(page));
     assert(pageErrors.length === before, 'page errors: ' + pageErrors.slice(before).join(' | '));
   });

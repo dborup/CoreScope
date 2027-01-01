@@ -12,7 +12,9 @@ const areas = { density: names.map((label,i)=>({label,total:i+1,active:i+1,degra
   bridgeNodes:names.map((name,i)=>({name,label:name,publicKey:String(i).repeat(64),edgeCount:i+1,otherAreaCount:i+1,otherAreas:[]})),
   positionGaps:names.map((label,i)=>({label,realFix:i+1,approximated:1})), estimatedNodes:[] };
 const hashes = { distribution:{1:0,2:4,3:0},total:4,hourly:[],topHops:[],
-  multiByteNodes:names.map((name,i)=>({name,pubkey:String(i).repeat(64),role:'repeater',hashSize:2,packets:i+1,lastSeen:`2026-01-0${i+1}T00:00:00Z`})),multiByteCapability:[] };
+  // #2052: Nodes by hash size (HashSizeNode rows) replaced the adopters table.
+  nodes:names.map((name,i)=>({pubkey:String(i).repeat(64),name,role:'repeater',hashSize:2,evidence:'confirmed',evidenceSource:'advert',adverts:i+1,lastAdvert:`2026-01-0${i+1}T00:00:00Z`,kommune:null,postnummer:null})),
+  multiByteNodes:[],oneByteNodes:[],multiByteCapability:[] };
 (async()=>{
   const browser = await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH || undefined});
   try {
@@ -25,7 +27,9 @@ const hashes = { distribution:{1:0,2:4,3:0},total:4,hourly:[],topHops:[],
       await page.locator(table+' tbody tr').first().waitFor();
       await page.waitForTimeout(500); // existing delayed Hash Stats handler/theme refresh
     }
-    const firstCells = table=>page.locator(table+' tbody tr').evaluateAll(rows=>rows.filter(r=>r.cells.length>1).map(r=>r.cells[0].textContent.trim()));
+    // innerText: the Node cell of #hashNodesTable also holds the line a phone
+    // shows under the name, hidden here.
+    const firstCells = table=>page.locator(table+' tbody tr').evaluateAll(rows=>rows.filter(r=>r.cells.length>1).map(r=>r.cells[0].innerText.trim()));
     async function exercise(table,attr,text,numeric) {
       const selector=table+' th['+attr+'="'+text+'"]';
       await page.locator(selector).focus();
@@ -82,16 +86,16 @@ const hashes = { distribution:{1:0,2:4,3:0},total:4,hourly:[],topHops:[],
     await exercise('#areasDensity table','data-sort-col','area','total');
     await exercise('#areasBridgeNodes table','data-sort-col','node','edgeCount');
     await exercise('#areasPositionGaps table','data-sort-col','area','realFix');
-    await load('hashsizes','#mbAdoptersTable');
-    await exercise('#mbAdoptersTable','data-sort','name','packets');
-    assert((await page.evaluate(()=>location.hash)).includes('mbdir=desc'));
+    await load('hashsizes','#hashNodesTable');
+    await exercise('#hashNodesTable','data-hash-sort','name','adverts');
+    assert((await page.evaluate(()=>location.hash)).includes('hsdir=desc'));
     await page.reload();
-    await page.locator('#mbAdoptersTable th[data-sort="packets"][aria-sort="descending"]').waitFor();
-    await page.goto(BASE+'/#/analytics?tab=hashsizes&mbsort=packets&mbdir=asc');
+    await page.locator('#hashNodesTable th[data-hash-sort="adverts"][aria-sort="descending"]').waitFor();
+    await page.goto(BASE+'/#/analytics?tab=hashsizes&hssort=adverts&hsdir=asc');
     await page.reload();
-    await page.locator('#mbAdoptersTable th[data-sort="packets"][aria-sort="ascending"]').waitFor();
-    assert.deepEqual(await firstCells('#mbAdoptersTable'),names);
-    await page.locator('#mbAdoptersTable th[data-sort="name"]').focus();
+    await page.locator('#hashNodesTable th[data-hash-sort="adverts"][aria-sort="ascending"]').waitFor();
+    assert.deepEqual(await firstCells('#hashNodesTable'),names);
+    await page.locator('#hashNodesTable th[data-hash-sort="name"]').focus();
     if (process.env.SCREENSHOT_PATH) await page.screenshot({path:process.env.SCREENSHOT_PATH,fullPage:true});
     console.log('PASS: five analytics tables, Danish collation, Enter/Space/Tab, focus, numeric defaults, persistence and explicit asc deep link');
   } finally { await browser.close(); }

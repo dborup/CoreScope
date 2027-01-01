@@ -248,8 +248,11 @@ function pageEnv() {
     const env = pageEnv();
     await env.mount('#/analytics?tab=hashsizes&window=1h');
     const html = env.content();
-    assert.ok(/unique repeaters across the retained history</.test(html), 'By Repeaters does not say it spans the retained history');
-    assert.ok(/2\+ byte hash paths across the retained history\./.test(html), 'Multi-Byte Hash Adopters does not say it spans the retained history');
+    assert.ok(/known hash size across the retained history</.test(html), 'By Repeaters does not say it spans the retained history');
+    // #2052: the node table that replaced the adopters list.
+    assert.ok(/One row per node with an advert in the retained history\./.test(html), 'Nodes by hash size does not say it spans the retained history');
+    assert.ok(/it, the evidence and <strong>Last advert<\/strong> span the retained history\./.test(html), 'Nodes by hash size does not say which columns span the retained history');
+    assert.ok(/<strong>Adverts<\/strong> counts the node's own adverts in the selected time window\./.test(html), 'Nodes by hash size does not say Adverts follows the window');
   });
 
   await test('the distance tab asks for distance?region=… and plain distance', async () => {

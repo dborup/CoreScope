@@ -247,7 +247,6 @@ function pageEnv(opts) {
     },
     activeScopesWindows: () => activeOf('data-win'),
     activeWardrivingWindows: () => activeOf('data-wdwin'),
-    activeMbFilters: () => activeOf('data-mb-filter'),
     clickSubtab: async (key) => {
       const bar = content().querySelector('#scopesSubtabs');
       assert.ok(bar, 'no #scopesSubtabs');
@@ -730,161 +729,104 @@ function pageEnv(opts) {
     assert.strictEqual(env.historyState() && env.historyState().other, 'kept', JSON.stringify(env.historyState()));
   });
 
-  // #208 item 6: the Hash Stats multi-byte adopters filter (All / Confirmed
-  // / Suspected / Unknown) is deep-linked as mbf=. URL only: it had no
-  // stored state before, so a plain visit still opens on All.
-  console.log('\n=== #208: Hash Stats multi-byte adopters filter (mbf=) ===');
+  // #2052: the old adopter/one-byte deep links are accepted, while the
+  // unified node table owns hash size, role, evidence and sort URL state.
+  console.log('\n=== #2052: Hash Stats node table deep links ===');
+  const HASH = '#/analytics?tab=hashsizes';
+  const selected = (html, key, value) => html.includes('data-hash-filter="' + key + '" data-value="' + value + '" aria-pressed="true"');
+  const query = (hash) => Object.fromEntries(new URLSearchParams(hash.split('?')[1] || ''));
 
-  // Each adopter's status as the card derives it: its capability row by
-  // pubkey, else unknown.
-  const capStatus = {};
-  REAL.hashData.multiByteCapability.forEach((c) => { capStatus[c.pubkey] = c.status; });
-  const ADOPTERS = REAL.hashData.multiByteNodes.map((n) => ({ name: n.name, status: capStatus[n.pubkey] || 'unknown' }));
-  await test('precondition: the fixture has multi-byte adopters', async () => {
-    assert.ok(ADOPTERS.length > 0, 'no multiByteNodes in the fixture');
+  await test('plain Hash Stats visit opens the unified table', async () => {
+    const env = pageEnv(); await env.mount(HASH);
+    assert.strictEqual(env.initError(), null);
+    assert.ok(env.content().includes('Nodes by hash size'));
+    assert.ok(!env.content().includes('Multi-Byte Hash Adopters'));
+    assert.ok(!env.content().includes('Still on 1-byte'));
+    assert.strictEqual(env.hash(), HASH);
   });
-
-  for (const f of ['all', 'confirmed', 'suspected', 'unknown']) {
-    await test('#/analytics?tab=hashsizes&mbf=' + f + ' selects ' + f + ' and filters the table', async () => {
-      const env = pageEnv();
-      await env.mount('#/analytics?tab=hashsizes&mbf=' + f);
-      assert.strictEqual(env.initError(), null, 'init() threw');
-      assert.deepStrictEqual(env.activeMbFilters(), [f], 'active filter button');
-      for (const a of ADOPTERS) {
-        const shown = f === 'all' || a.status === f;
-        assert.strictEqual(env.content().indexOf('<strong>' + a.name + '</strong>') >= 0, shown, a.name + ' (' + a.status + ')' + (shown ? ' missing' : ' shown'));
-      }
-      const none = !ADOPTERS.some((a) => f === 'all' || a.status === f);
-      assert.strictEqual(env.content().indexOf('No adopters match this filter.') >= 0, none, 'empty-filter message');
-      assert.strictEqual(env.hash(), f === 'all' ? '#/analytics?tab=hashsizes' : '#/analytics?tab=hashsizes&mbf=' + f, 'URL not canonical');
+  for (const hs of ['all', '0', '1', '2', '3']) {
+    await test('hs=' + hs + ' selects size filter', async () => {
+      const env = pageEnv(); await env.mount(HASH + '&hs=' + hs);
+      assert.strictEqual(env.initError(), null);
+      assert.ok(selected(env.content(), 'hs', hs));
+      assert.strictEqual(query(env.hash()).hs, hs === 'all' ? undefined : hs);
     });
   }
-
-  for (const value of ['', 'x"]', 'x"],[data-mb-filter="unknown', '__proto__', 'constructor', 'Confirmed', ' confirmed', '<img src=x onerror=alert(1)>']) {
-    await test('?mbf=' + JSON.stringify(value) + ' falls back to All, no exception', async () => {
-      const env = pageEnv();
-      await env.mount('#/analytics?tab=hashsizes&mbf=' + encodeURIComponent(value));
-      assert.strictEqual(env.initError(), null, 'init() threw');
-      assert.deepStrictEqual(env.activeMbFilters(), ['all']);
-      assert.strictEqual(env.hash(), '#/analytics?tab=hashsizes');
-      assert.ok(env.content().indexOf('onerror') < 0, 'URL value reached the markup');
+  for (const role of ['all', 'repeater', 'companion', 'room', 'sensor']) {
+    await test('role=' + role + ' selects role filter', async () => {
+      const env = pageEnv(); await env.mount(HASH + '&role=' + role);
+      assert.strictEqual(env.initError(), null);
+      assert.ok(selected(env.content(), 'role', role));
+      assert.strictEqual(query(env.hash()).role, role === 'all' ? undefined : role);
     });
   }
-
-  await test('#/analytics?tab=hashsizes is left as it is and opens on All', async () => {
-    const env = pageEnv();
-    await env.mount('#/analytics?tab=hashsizes');
-    assert.deepStrictEqual(env.activeMbFilters(), ['all']);
-    assert.deepStrictEqual(env.hashLog.filter((h) => h !== '#/analytics?tab=hashsizes'), [], 'URL rewritten');
-  });
-
-  await test('mbf= is URL only: nothing stored, a later plain visit opens on All', async () => {
-    const env = pageEnv();
-    await env.mount('#/analytics?tab=hashsizes&mbf=confirmed');
-    assert.deepStrictEqual(Object.keys(env.session), [], 'sessionStorage written: ' + JSON.stringify(env.session));
-    env.destroy();
-    await env.mount('#/analytics?tab=hashsizes');
-    assert.deepStrictEqual(env.activeMbFilters(), ['all']);
-  });
-
-  await test('switching from Hash Stats to another tab drops mbf=', async () => {
-    const env = pageEnv();
-    await env.mount('#/analytics?tab=hashsizes&mbf=confirmed&window=24h');
-    await env.clickTab('topology');
-    assert.strictEqual(env.hash(), '#/analytics?tab=topology&window=24h');
-  });
-
-  await test('renderMultiByteAdopters(nodes, caps, filter) marks the filter active; an unknown one is All', async () => {
-    const env = pageEnv();
-    const nodes = REAL.hashData.multiByteNodes, caps = REAL.hashData.multiByteCapability;
-    const active = (html) => (html.match(/<button class="tab-btn active" data-mb-filter="([^"]*)"/g) || []).map((m) => m.replace(/.*="([^"]*)"$/, '$1'));
-    assert.deepStrictEqual(active(env.renderMultiByteAdopters(nodes, caps, 'unknown')), ['unknown']);
-    assert.deepStrictEqual(active(env.renderMultiByteAdopters(nodes, caps, 'bogus')), ['all']);
-    assert.deepStrictEqual(active(env.renderMultiByteAdopters(nodes, caps)), ['all']);
-  });
-
-  // #226: the adopters table's sort is deep-linked as mbsort= (column) and
-  // mbdir= (asc|desc), URL only like mbf=. Without mbsort= the table keeps the
-  // server's order; an unknown value is the default, never markup.
-  console.log('\n=== #226: Hash Stats multi-byte adopters sort (mbsort=, mbdir=) ===');
-
-  // The adopter names in the order the table shows them.
-  const adopterOrder = (env) => {
-    const html = env.content();
-    const start = html.indexOf('id="mbAdoptersTable"');
-    const out = [];
-    const re = /<td><strong>([^<]*)<\/strong><\/td>/g;
-    re.lastIndex = start < 0 ? html.length : start;
-    let m;
-    while ((m = re.exec(html)) && m.index < html.indexOf('</table>', start)) out.push(m[1]);
-    return out;
-  };
-  const byPackets = REAL.hashData.multiByteNodes.slice().sort((a, b) => a.packets - b.packets).map((n) => n.name);
-  const byLastSeen = REAL.hashData.multiByteNodes.slice().sort((a, b) => Date.parse(a.lastSeen) - Date.parse(b.lastSeen)).map((n) => n.name);
-  const serverOrder = REAL.hashData.multiByteNodes.map((n) => n.name);
-
-  await test('precondition: the fixture adopters differ in Adverts and Last Seen, and the server order is not ascending by Adverts', async () => {
-    assert.ok(serverOrder.length >= 2, 'fewer than two adopters');
-    assert.notDeepStrictEqual(byPackets, serverOrder, 'server order already ascending by Adverts');
-  });
-
-  for (const [query, want] of [
-    ['mbsort=packets', byPackets],
-    ['mbsort=packets&mbdir=desc', byPackets.slice().reverse()],
-    ['mbsort=lastSeen', byLastSeen],
-    ['mbsort=lastSeen&mbdir=desc', byLastSeen.slice().reverse()],
+  for (const ev of ['all', 'confirmed', 'suspected', 'unknown']) {
+    await test('ev=' + ev + ' selects evidence filter', async () => {
+      const env = pageEnv(); await env.mount(HASH + '&ev=' + ev);
+      assert.strictEqual(env.initError(), null);
+      assert.ok(selected(env.content(), 'ev', ev));
+      assert.strictEqual(query(env.hash()).ev, ev === 'all' ? undefined : ev);
+    });
+  }
+  for (const col of ['name', 'role', 'hashSize', 'evidence', 'kommune', 'postnummer', 'adverts', 'lastAdvert']) {
+    for (const dir of ['asc', 'desc']) {
+      await test('hssort=' + col + '&hsdir=' + dir + ' is restored', async () => {
+        const env = pageEnv(); await env.mount(HASH + '&hssort=' + col + '&hsdir=' + dir);
+        assert.strictEqual(env.initError(), null);
+        // The restored sort shows on the header: this one column is marked
+        // with the direction, every other column is not sorted.
+        const headers = Array.from(env.content().matchAll(/<th[^>]*data-hash-sort="([^"]*)"[^>]*>/g), (m) => ({ col: m[1], tag: m[0] }));
+        assert.strictEqual(headers.length, 8, 'the eight columns have a header');
+        for (const h of headers) {
+          const aria = (/aria-sort="([^"]*)"/.exec(h.tag) || [])[1];
+          assert.strictEqual(aria, h.col === col ? (dir === 'asc' ? 'ascending' : 'descending') : 'none', 'aria-sort of ' + h.col);
+          assert.strictEqual(/sort-active/.test(h.tag), h.col === col, 'sort-active of ' + h.col);
+        }
+        assert.strictEqual(query(env.hash()).hssort, col);
+        assert.strictEqual(query(env.hash()).hsdir, dir === 'asc' ? undefined : 'desc');
+      });
+    }
+  }
+  for (const [key, value] of [
+    ['hs', '<img src=x onerror=alert(1)>'], ['hs', '4'], ['hs', '__proto__'],
+    ['role', 'admin'], ['role', 'Repeater'], ['role', '<svg>'],
+    ['ev', 'maybe'], ['ev', 'Confirmed'], ['hssort', 'packets'], ['hssort', '<img>'],
+    ['hsdir', 'down'], ['hsdir', '<svg>'],
   ]) {
-    await test('#/analytics?tab=hashsizes&' + query + ' sorts the table, URL unchanged', async () => {
-      const env = pageEnv();
-      await env.mount('#/analytics?tab=hashsizes&' + query);
-      assert.strictEqual(env.initError(), null, 'init() threw');
-      assert.deepStrictEqual(adopterOrder(env), want);
-      assert.strictEqual(env.hash(), '#/analytics?tab=hashsizes&' + query, 'URL not canonical');
+    await test('invalid ' + key + '=' + JSON.stringify(value) + ' is removed', async () => {
+      const env = pageEnv(); await env.mount(HASH + '&' + key + '=' + encodeURIComponent(value));
+      assert.strictEqual(env.initError(), null);
+      assert.strictEqual(query(env.hash())[key], undefined);
+      assert.ok(!env.content().includes('onerror'));
     });
   }
-
-  await test('mbsort= and mbf= together: filtered and sorted, both kept', async () => {
-    const env = pageEnv();
-    await env.mount('#/analytics?tab=hashsizes&mbf=confirmed&mbsort=packets&mbdir=desc');
-    assert.deepStrictEqual(env.activeMbFilters(), ['confirmed']);
-    assert.strictEqual(env.hash(), '#/analytics?tab=hashsizes&mbf=confirmed&mbsort=packets&mbdir=desc');
+  for (const old of ['mbf=confirmed', 'obf=suspected', 'mbsort=packets&mbdir=desc', 'mbf=%3Cimg%3E&obf=unknown']) {
+    await test('old Hash Stats link ' + old + ' is accepted and canonicalized', async () => {
+      const env = pageEnv(); await env.mount(HASH + '&' + old);
+      assert.strictEqual(env.initError(), null);
+      assert.strictEqual(env.hash(), HASH);
+    });
+  }
+  await test('size and role combine with DAGI and window params', async () => {
+    const env = pageEnv(); await env.mount(HASH + '&kommune=0751&postnr=8000&window=24h&hs=1&role=repeater');
+    assert.strictEqual(env.initError(), null);
+    const p = query(env.hash());
+    assert.strictEqual(p.kommune, '0751'); assert.strictEqual(p.postnr, '8000');
+    assert.strictEqual(p.window, '24h'); assert.strictEqual(p.hs, '1'); assert.strictEqual(p.role, 'repeater');
   });
-
-  for (const value of ['', 'Packets', 'x"]', 'x"],[data-sort="name', '__proto__', 'constructor', 'none', '<img src=x onerror=alert(1)>']) {
-    await test('?mbsort=' + JSON.stringify(value) + ' keeps the server order, canonical URL, no exception', async () => {
-      const env = pageEnv();
-      await env.mount('#/analytics?tab=hashsizes&mbsort=' + encodeURIComponent(value) + '&mbdir=desc');
-      assert.strictEqual(env.initError(), null, 'init() threw');
-      assert.deepStrictEqual(adopterOrder(env), serverOrder);
-      assert.strictEqual(env.hash(), '#/analytics?tab=hashsizes', 'URL not canonical');
-      assert.ok(env.content().indexOf('onerror') < 0, 'URL value reached the markup');
-    });
-  }
-
-  for (const value of ['', 'DESC', 'down', '__proto__', '<img src=x onerror=alert(1)>']) {
-    await test('?mbdir=' + JSON.stringify(value) + ' is ascending, dropped from the URL', async () => {
-      const env = pageEnv();
-      await env.mount('#/analytics?tab=hashsizes&mbsort=packets&mbdir=' + encodeURIComponent(value));
-      assert.deepStrictEqual(adopterOrder(env), byPackets);
-      assert.strictEqual(env.hash(), '#/analytics?tab=hashsizes&mbsort=packets');
-      assert.ok(env.content().indexOf('onerror') < 0, 'URL value reached the markup');
-    });
-  }
-
-  await test('mbsort=/mbdir= are URL only: nothing stored, a later plain visit keeps the server order', async () => {
-    const env = pageEnv();
-    await env.mount('#/analytics?tab=hashsizes&mbsort=packets&mbdir=desc');
-    assert.deepStrictEqual(Object.keys(env.session), [], 'sessionStorage written: ' + JSON.stringify(env.session));
-    env.destroy();
-    await env.mount('#/analytics?tab=hashsizes');
-    assert.deepStrictEqual(adopterOrder(env), serverOrder);
-  });
-
-  await test('switching from Hash Stats to another tab drops mbsort= and mbdir=', async () => {
-    const env = pageEnv();
-    await env.mount('#/analytics?tab=hashsizes&mbf=confirmed&mbsort=packets&mbdir=desc&window=24h');
+  await test('switching away drops all Hash Stats node state', async () => {
+    const env = pageEnv(); await env.mount(HASH + '&hs=1&role=repeater&ev=unknown&hssort=adverts&hsdir=desc&window=24h');
     await env.clickTab('topology');
     assert.strictEqual(env.hash(), '#/analytics?tab=topology&window=24h');
+  });
+  await test('old and new Hash Stats parameters combine safely', async () => {
+    const env = pageEnv(); await env.mount(HASH + '&mbf=confirmed&obf=unknown&hs=1&role=repeater');
+    assert.strictEqual(env.initError(), null);
+    assert.strictEqual(env.hash(), HASH + '&hs=1&role=repeater');
+  });
+  await test('Hash Stats URL state stays URL only', async () => {
+    const env = pageEnv(); await env.mount(HASH + '&hs=1&role=repeater&ev=unknown');
+    assert.deepStrictEqual(Object.keys(env.session), []);
   });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
