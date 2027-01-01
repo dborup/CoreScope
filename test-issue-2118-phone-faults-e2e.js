@@ -14,7 +14,8 @@
  *   5  Roles, dark: the empty part of a bar is the border colour, not white.
  *   6  New Nodes: an area badge does not break inside a word.
  *   7  Nodes: the four count pills are not 48 px tap targets.
- *   8  Packets, filters open: the time and sort selects show their text.
+ *   8  Packets, filters open: the time and sort selects show their text, and
+ *      the panel is at most one row taller than master's (see PANEL_MAX).
  *   9  Regions: the period select shows "Last 24 hours" in full.
  *  10  A page opened from a link: the heading has focus but no frame; after
  *      a key press the next page's heading shows the frame.
@@ -181,6 +182,19 @@ async function packetFilters(page) {
   }
 }
 
+// Master's open panel is 382 px at 375, 390 and 360 wide. One more row is
+// 54 px, so 436 is the most the wrapped selects may cost; a phone must still
+// show packets under the open panel.
+const PANEL_MAX = 436;
+
+async function filterPanelHeight(page) {
+  await packetFilters(page);
+  const h = await page.$eval('#pktFilters', (e) => Math.round(e.getBoundingClientRect().height));
+  assert.ok(h <= PANEL_MAX, `8: the open filter panel is ${h}px tall, at most ${PANEL_MAX}px`);
+  const rows = await page.$$eval('.filter-group-quick input', (els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+  assert.equal(new Set(rows).size, 1, '8: "Packet hash…" and "Node name…" must share a row');
+}
+
 async function regionsPeriod(page) {
   await page.goto(`${BASE}/#/regions`);
   const sel = 'select[aria-label="Region period"]';
@@ -229,6 +243,7 @@ async function run(browser, width, height, theme, checks) {
   const failures = [];
   try {
     failures.push(...await run(browser, 375, 560, 'light', [nodeScope, farTab, packetSheet, areaBadges, countPills, packetFilters, regionsPeriod, headingFrame]));
+    for (const [w, h] of [[375, 667], [390, 844], [360, 640]]) failures.push(...await run(browser, w, h, 'light', [filterPanelHeight]));
     failures.push(...await run(browser, 375, 560, 'dark', [packetSheet, rolesTrack]));
     failures.push(...await run(browser, 1280, 800, 'light', [nodeScope, farTab, packetSheet, countPills, headingFrame]));
     failures.push(...await run(browser, 1280, 800, 'dark', [packetSheet, rolesTrack]));

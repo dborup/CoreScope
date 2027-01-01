@@ -3535,8 +3535,20 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   .filter-bar.filters-expanded > .col-toggle-wrap { display: inline-block; }
   .filter-bar.filters-expanded input { width: 100%; }
   .filter-bar.filters-expanded select { width: 100%; }
-  /* #2118: .filter-bar too, or #1124's nowrap wins and squeezes the selects. */
-  .filter-group, .filter-bar .filter-group { flex-wrap: wrap; }
+  /* #2118: only the two groups that hold a select wrap, and .filter-bar is in
+     the selector or #1124's nowrap wins and squeezes the selects. The other
+     groups stay nowrap, so "Packet hash…" and "Node name…" share a row. Each
+     select takes what is left of its row, never less than its longest text
+     (Last 24 hours, Sort: Path ↑ (shortest)); the rest of the group fills the
+     row beside it instead of the select taking a row of its own. The rows
+     sit 2 px apart: the region menu below opens upward when it meets the
+     bottom nav, and at 320x700 it must not reach the quick picks (#620). */
+  .filter-bar .filter-group-toggles, .filter-bar .filter-group-sort { flex-wrap: wrap; row-gap: 2px; }
+  .filter-bar.filters-expanded .filter-group-toggles select { width: auto; flex: 1 1 130px; min-width: 130px; }
+  .filter-bar.filters-expanded .filter-group-sort select { width: auto; flex: 1 1 170px; min-width: 170px; }
+  /* The Channel select shares its row with "All Types" (which wraps already,
+     see .filter-group-dropdowns below) instead of taking a row of its own. */
+  .filter-bar.filters-expanded .filter-group-dropdowns select { width: auto; flex: 1 1 130px; min-width: 130px; }
   .filter-group + .filter-group { border-left: none; padding-left: 0; margin-left: 0; }
   .filter-bar .btn { min-height: 36px; }
   .node-filter-wrap { width: 100%; }
