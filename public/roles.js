@@ -1618,4 +1618,21 @@
       '<line x1="0" y1="' + zeroY + '" x2="' + w + '" y2="' + zeroY + '" stroke="var(--border)" stroke-width="0.5" stroke-dasharray="2"/>' +
       '<polyline points="' + pts + '" fill="none" stroke="var(--accent)" stroke-width="1.5"/></svg>';
   };
+
+  // #1881, #2112: only the newest request may draw. take() hands out a
+  // ticket for a new request; the ticket returns true while no newer one
+  // was taken, retire() was not called since, and `stillShown` (optional)
+  // says the page or tab is still open. Check it after every await, also in
+  // catch and finally, before anything is drawn, stored, shown as an error
+  // or a spinner is stopped. Made from analytics.js's _takeDrawTicket.
+  window.createDrawTickets = function () {
+    var newest = 0;
+    return {
+      take: function (stillShown) {
+        var t = ++newest;
+        return function () { return t === newest && (!stillShown || !!stillShown()); };
+      },
+      retire: function () { newest++; }
+    };
+  };
 })();
