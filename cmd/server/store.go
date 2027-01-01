@@ -1979,6 +1979,26 @@ func mergeByFirstSeen(existing, incoming []*StoreTx) []*StoreTx {
 	return mergeSortedRuns(existing, incoming, func(a, b *StoreTx) bool { return a.FirstSeen < b.FirstSeen })
 }
 
+// insertByFirstSeen adds tx to list, ordered by FirstSeen ASC, and returns
+// the list. The poller's rows are almost always newest: one comparison with
+// the last entry, then an append. An older row (an ingestor clock behind)
+// goes after every entry with a FirstSeen not after its own, found by
+// binary search, and the tail moves up one slot: O(log n) comparisons and
+// one memmove of the entries newer than tx. FirstSeen is compared as a
+// string, as the load's sort and mergeByFirstSeen compare it, so an equal
+// timestamp keeps arrival order and an empty one goes first.
+func insertByFirstSeen(list []*StoreTx, tx *StoreTx) []*StoreTx {
+	n := len(list)
+	if n == 0 || list[n-1].FirstSeen <= tx.FirstSeen {
+		return append(list, tx)
+	}
+	i := sort.Search(n, func(k int) bool { return list[k].FirstSeen > tx.FirstSeen })
+	list = append(list, nil)
+	copy(list[i+1:], list[i:n])
+	list[i] = tx
+	return list
+}
+
 // mergeSortedRuns is mergeByFirstSeen with the order as a parameter (tests
 // count comparisons through it).
 func mergeSortedRuns(existing, incoming []*StoreTx, less func(a, b *StoreTx) bool) []*StoreTx {
@@ -4106,7 +4126,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			s.byHash[r.hash] = tx
 			createdTxs[tx] = true
 			s.mergeRouteMaskOrQueue(tx, r.routeMask)
-			s.packets = append(s.packets, tx) // oldest-first; new items go to tail
+			// Oldest-first by first_seen: the tail, unless an ingestor
+			// clock behind the others wrote an older first_seen (#2050).
+			s.packets = insertByFirstSeen(s.packets, tx)
 			s.byTxID[r.txID] = tx
 			if r.txID > s.maxTxID {
 				s.maxTxID = r.txID

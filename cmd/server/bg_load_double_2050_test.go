@@ -25,7 +25,7 @@ const (
 // ones (30 h old, in the first background window) and a repeater whose
 // prefix "aa" the cold loader resolves uniquely. It returns the DB path and a
 // read-write connection for the test to write as the ingestor does.
-func bg2050Fixture(t *testing.T) (string, *sql.DB) {
+func bg2050Fixture(t testing.TB) (string, *sql.DB) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	rw, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
@@ -73,7 +73,7 @@ func bg2050Fixture(t *testing.T) (string, *sql.DB) {
 
 // bg2050Obs writes one observation as the ingestor does: resolved_path NULL,
 // the relay hop in path_json.
-func bg2050Obs(t *testing.T, rw *sql.DB, obsID, txID int, observer, ts string) {
+func bg2050Obs(t testing.TB, rw *sql.DB, obsID, txID int, observer, ts string) {
 	t.Helper()
 	if _, err := rw.Exec(`INSERT INTO observations (id, transmission_id, observer_id, observer_name, direction,
 		snr, rssi, score, path_json, timestamp, raw_hex, resolved_path) VALUES (?,?,?,?,'RX',-10,-80,5,'["aa"]',?,'',NULL)`,
