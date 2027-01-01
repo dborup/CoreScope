@@ -59,7 +59,7 @@ Nothing on the node changes. Your browser logs in through your companion, and lo
 
 ### Self-reported or verified
 
-A link made in one click is an owner by **admin login (self-reported)**. The site cannot check the login itself, so:
+The plain **Link over Bluetooth / USB** makes you an owner by **admin login (self-reported)**. (Where the operator has turned on one-click verification, **Link and verify over Bluetooth / USB** makes you a verified owner instead. See [Your owner account](owner-account.md#link-and-verify-over-bluetooth-or-usb).) The site cannot check the login itself, so:
 
 - the node's row on your account page has the badge **Admin login**, and other owners see you as **Admin login (self-reported)**;
 - the public "N verified owners" count leaves you out;

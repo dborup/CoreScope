@@ -158,7 +158,7 @@ A link made this way is an **owner by admin login (self-reported)**, not a verif
 - your node's row has the badge **Admin login** (other owners see **Admin login (self-reported)**), and the public "N verified owners" count leaves it out;
 - a verified owner who was there before you may object to it, like to any new co-owner;
 - when the node has the maximum number of owners, a new verified owner takes the place of the newest self-reported one;
-- to become a verified owner, use the steps by hand above: your self-reported link then becomes a verified one;
+- to become a verified owner, use the steps by hand above, or **Link and verify over Bluetooth or USB** where the operator has turned it on: your self-reported link then becomes a verified one;
 - it never stands in a verified owner's way: self-reported links do not count towards the node's new verified owners per day;
 - if you leave a node (or your link to it ends), you can link it again this way the next day, not at once. The steps by hand still work.
 
@@ -181,6 +181,22 @@ A node can have up to 5 owners (the operator may set another limit), for a club 
 - **No owner can remove another.** You can leave a node yourself at any time (open its row, tap **Leave this node** and tap again to confirm); only the site's administrator can remove someone else.
 - **Object.** If you were an owner before someone joined and do not know them, tap **Object** next to them within 30 days, choose a reason and, if you like, add a note. The note is only shown to the administrator, who decides: the co-owner is removed or kept, and you get a notice either way.
 - A node that already has the maximum number of owners takes no new one; a code for it is refused. A node can also gain at most 3 new owners in 24 hours.
+
+### A new node replaces an old one
+
+You got new hardware, so the new node has a new key. You can record that the new node takes over from the old one.
+
+1. Open the account page at `#/account?tab=links`. Open the row of the **new** node.
+2. Tap **Replaces an earlier key…**.
+3. Choose the old node in the list ("Which key did … replace?"). Only your other **verified** nodes are listed. Tap **Next**.
+4. Read the sentence on the page. Tap **Confirm**, or **Back** to change your choice.
+
+The new node's row then says "Replaces <old name> (until <date>). Only you see this." The old node's row says "Replaced by <new name>." Tap **Remove** to take the record away. A record whose new node has no row on the page is listed under **Other replacements you recorded**.
+
+- Both nodes must be linked to your account as verified. Otherwise the page says "This could not be saved. Both nodes must be linked to your account as verified."
+- A node can replace one node and be replaced by one. A record cannot close a loop.
+- Nobody else sees the record, and no numbers are merged.
+- An account keeps up to 50 records. The operator can change this with `accounts.maxSuccessions` (1 to 200, see [Configuration](configuration.md)).
 
 ### Station data for your nodes
 

@@ -76,7 +76,7 @@ Always shown:
 
 - **Timestamps**: **Relative** ("3m ago") or **Absolute**, in **Local time** or **UTC**. With Absolute, pick the **Format**: ISO, ISO + ms, or your browser's locale. A **Custom Format** field appears only if the operator allows it.
 - **Distances**: **Default (km)**, **Kilometers (km)** or **Miles (mi)**.
-- **Gesture Hints**: **Reset gesture hints** shows the first-visit swipe hints on a phone again.
+- **Gesture Hints**: **Reset gesture hints** shows the first-visit swipe hints on a touch screen again. The row-swipe tip appears only on the Packets list, on a screen 768 px wide or narrower. The edge-swipe tip appears only on a touch screen wider than 768 px, where a swipe from the left edge opens the menu. On a narrower screen the bottom bar's **More** opens the menu, and there is no tip.
 - **Channels**: **Show encrypted channels** also lists channels with no known key, as "Encrypted (0xAB)" with no name. Off by default.
 - **Path Display**: what to do with short (1-byte) path-hash hops, which often match several nodes. **Show**, **Mark uncertain hops** or **Hide**.
 - **Live Map**: how the Live page replays one packet when you follow it (speed, length, and how long it waits for late reports).
@@ -91,7 +91,7 @@ Shown only where the server offers the feature:
 - **Terrain Profile** and **Share previews**: see [below](#terrain-profile-display-tab).
 - **Antenna Sites**, **DHM Map Overlays**, **Ancient Monuments**, **Oblique Photos** and **Predicted reach**: your defaults for these map features.
 - **Danish Areas**: see [below](#danish-areas-display-tab).
-- **Live Moments**: whether the Live page shows [Moments](live.md) by default, and which kinds.
+- **Live Moments**: whether the Live page shows [Moments](moments.md) by default, and which kinds.
 
 ### Terrain Profile (Display tab)
 

@@ -54,6 +54,8 @@ Home also shows totals for the whole network: **Transmissions**, **Nodes**, **Ob
 
 ## Find your area
 
+Some words on this page are Danish. A **postnummer** is a Danish postcode. A **kommune** is a Danish municipality.
+
 On a site that has the Danish areas turned on, Home has a **Find your area** box. It is on the first screen too, above the question about how familiar you are with MeshCore, so you can look up your area before you answer. Type a four-digit postnummer (for example 8000) or the name of a kommune or a town (for example Roskilde) in **Postnummer or kommune**, and click **Find**.
 
 - A name is matched in your browser; nothing is sent until one area is found. Case does not matter, æ, ø and å can be typed as ae, oe and aa, and when that finds nothing, as o and a ("Kobenhavn", "Arhus"). A trailing "kommune" is ignored, and "kbh" and "copenhagen" mean København.
@@ -94,6 +96,7 @@ On a phone, the bottom bar has **Home**, **Packets**, **Live**, **Map** and **Ch
 | [Live](live.md) | Watch packets flow in real time with map animations |
 | [Analytics](analytics.md) | Charts and tables about the radio, the network, routes and areas |
 | [Channels](channels.md) | Read channel messages |
+| Tools | Small pages for one job each: new nodes, node changes, [MeshView Wire](#meshview-wire), what a message costs, Network Digest, path and trace tools, Ping Scores and [Badges](nodes.md#all-badges-tools--badges). Some show only when the operator has turned them on. |
 
 To change colours, timestamps, distance units and more in your browser, see [Customization](customization.md).
 
@@ -108,7 +111,10 @@ Open **Tools → MeshView Wire** (`#/wire`) to see new nodes, returns and
 role changes for repeaters, room servers and sensors. The operator can
 [turn Wire on](configuration.md#meshview-wire) with `wire.enabled`.
 Choose 24 hours or 7 days, the kinds of news and, where available, a
-municipality. **Big news only** shows returns after at least 30 days away.
+municipality. The filters are **Window**, **Kommune**, the kinds **New**, **Back**,
+**Role** and **Lifted**, and **Big news only**. They are in the address as
+`window=24h|7d`, `kommune=<four-digit code>`, `kinds=new,back,role,lifted` and
+`big=1`. **Big news only** shows returns after at least 30 days away.
 Copy the page address to share your filters. On a phone the filters sit
 behind **Filters**; the button shows how many differ from the defaults
 (**Filters · 2**), so a shortened list is never a surprise. Esc closes it.
