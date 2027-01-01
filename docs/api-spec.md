@@ -2072,8 +2072,10 @@ Which repeaters count:
   place alike**, answered `not_judged`. They are never counted, listed,
   named or placed, their position is never used, and a hidden node never
   joins two repeaters in the two-hop rule. So the answer for their prefix
-  is the same at every point: asking many points maps nothing. `near=` a
-  hidden or blacklisted key answers exactly like an unknown key.
+  is the same at every point: asking many points maps nothing. It does
+  show that a hidden repeater holds the prefix: `not_judged` with empty
+  holder lists comes only from a hidden holder. `near=` a hidden or
+  blacklisted key answers exactly like an unknown key.
 - A repeater the node list leaves out by `geo_filter` (outside the site's
   area) counts and blocks by distance like any other, but is never listed,
   named, placed or used for `nearest_same_km`, and is not a `near=` place.
@@ -2103,7 +2105,7 @@ Both endpoints take exactly one place and an optional reach:
 | Param    | Type   | Description |
 |----------|--------|-------------|
 | `prefix` | string | 2, 4 or 6 hex digits. |
-| `key`    | string | A 64-hex public key: one result each for its 1-, 2- and 3-byte prefix, with the key itself left out of its own holders. A hidden key is not left out: its answer is that of any key with the same prefixes, so it does not tell whether the key is hidden. |
+| `key`    | string | A 64-hex public key: one result each for its 1-, 2- and 3-byte prefix, with the key itself left out of its own holders. A hidden or blacklisted key is not left out: its prefixes are `not_judged` with empty holder lists, as for any prefix only a hidden repeater holds. So the answer, like `prefix=` with the key's first 6 hex digits, does show that a hidden repeater holds that 3-byte prefix, which for a full key nearly always means the key itself is hidden. |
 
 Unknown parameters are ignored.
 
