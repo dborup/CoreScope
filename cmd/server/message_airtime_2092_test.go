@@ -354,6 +354,27 @@ func TestMessageAirtime2092_FrameDoesNotDependOnOrder(t *testing.T) {
 	})
 }
 
+// A copy without its own frame in a transmission heard as FLOOD and as
+// TRANSPORT_FLOOD (route mask 3, stored TRANSPORT_FLOOD) may be the plain
+// FLOOD copy: it may have been sent without transport codes, so the frame
+// is 100 bytes, not 104 ("at least" is never too high). PR 2094 review F3.
+func TestMessageAirtime2092_HeaderlessCopyMayBePlainFlood(t *testing.T) {
+	tFlood := m92Copy{1, `["AA"]`, maFrame(0, 1, 1, 105)}
+	bareBB := m92Copy{2, `["BB"]`, ""}
+	want := m92Figure{2, 100, true}
+	t.Run("stored copy with its frame, one without", func(t *testing.T) {
+		m92HeaderlessAllWays(t, []m92Copy{tFlood, bareBB}, []m92Copy{tFlood, bareBB}, 3, want)
+	})
+	t.Run("no copy with its frame", func(t *testing.T) {
+		bareAA := tFlood
+		bareAA.raw = ""
+		m92HeaderlessAllWays(t, []m92Copy{tFlood, bareBB}, []m92Copy{bareAA, bareBB}, 3, want)
+	})
+	t.Run("transport flood only: the codes stay", func(t *testing.T) {
+		m92HeaderlessAllWays(t, []m92Copy{tFlood, bareBB}, []m92Copy{tFlood, bareBB}, 1, m92Figure{2, 104, true})
+	})
+}
+
 // The hash width: a direct copy sent with two-byte hashes does not decide
 // the width of a message whose flood copies carry one-byte hashes.
 func TestMessageAirtime2092_WidthDoesNotDependOnOrder(t *testing.T) {
