@@ -2290,8 +2290,9 @@
       }
 
       // #1221: ?observer=<id>, once: the link's area and the observer in view,
-      // its popup open.
-      if (linkObserverId) {
+      // its popup open. #2038: not while the observers failed and can be
+      // tried again; the link is used once a real answer has come.
+      if (linkObserverId && (linkObserver || !observersFailed)) {
         linkObserverId = null;
         if (linkObserver) focusLinkObserver(linkObserver, current);
         else console.warn('[map] Linked observer has no position on the map');

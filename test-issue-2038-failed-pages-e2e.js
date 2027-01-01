@@ -11,6 +11,13 @@
  *       so: the history and the overview that loaded are drawn (point 4).
  *   P4. Observers: a failed load says that once (not also "No MQTT sources
  *       reported yet" nor "Error loading observers") with "Try again".
+ *   P5. Map, #/map?observer=<id> with both observer requests failing: the
+ *       link's target is kept, and Try again with a real answer goes to it.
+ *       A real answer without the observer ends the link: a later reload
+ *       that holds it does not move the map.
+ *   P6. Observers failed, then a region is picked: the failure and Try again
+ *       stay, the pick asks for nothing, one press asks once and lists the
+ *       region.
  *
  * Runs at 1280x800 (mouse) and 375x560 (touch, real taps), from a cold start.
  * Run: BASE_URL=http://localhost:18101 node test-issue-2038-failed-pages-e2e.js
@@ -198,6 +205,133 @@ async function scenarioObservers(browser, vp) {
   await ctx.close();
 }
 
+// A region, by pill or, where the filter is a dropdown, by its checkbox.
+async function pickRegion(page, touch, host, code) {
+  const act = (loc) => (touch ? loc.tap() : loc.click());
+  const pill = page.locator(`${host} button[data-region="${code}"]`);
+  if (await pill.count() && await pill.first().isVisible()) return act(pill.first());
+  await act(page.locator(`${host} .region-dropdown-trigger`));
+  await act(page.locator(`${host} input[data-region="${code}"]`));
+}
+
+// P5: #/map?observer=<id> while both observer requests fail (the scoped one
+// and the unscoped one that looks for the link's observer): the target of the
+// link is kept, and Try again, once it gets a real answer, goes to it once.
+async function scenarioMapObserverLink(browser, vp) {
+  console.log(`\n── ${vp.name}: Map, ?observer= link, observers failing`);
+  const list = (await (await fetch(`${BASE}/api/observers`)).json()).observers || [];
+  const obs = list.find((o) => o && o.id && o.lat && o.lon);
+  const { ctx, page, touch, errors } = await open(browser, vp);
+  const st = await stub(page, ['/api/observers'], 'fail');
+  const view = () => page.evaluate(() => { const m = window.__mc_map; if (!m) return null; const c = m.getCenter(); return { lat: c.lat, lng: c.lng, zoom: m.getZoom() }; });
+  const atObserver = (v) => v && v.zoom === 14 && Math.abs(v.lat - obs.lat) < 0.01 && Math.abs(v.lng - obs.lon) < 0.01;
+  await step(`${vp.name} P5: both observer requests fail: the notice shows, the map is not at the observer yet`, async () => {
+    assert(obs, 'the fixture has no observer with a position (test setup)');
+    await page.goto(`${BASE}/#/map?observer=${encodeURIComponent(obs.id)}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#mapLoadFailed .retry-notice-btn', { timeout: 10000 });
+    assert(st.count >= 2, `${st.count} observer requests, want the scoped and the unscoped one (test setup)`);
+    assert(/observers/.test(await page.textContent('#mapLoadFailed')), 'the notice does not name the observers');
+    assert(!atObserver(await view()), 'the map went to the observer without its record: ' + JSON.stringify(await view()));
+  });
+  await step(`${vp.name} P5: Try again with a real answer goes to the link's observer`, async () => {
+    st.mode = 'ok';
+    await press(page, touch, '#mapLoadFailed .retry-notice-btn');
+    await page.waitForFunction(() => !document.querySelector('#mapLoadFailed'), null, { timeout: 8000 });
+    await page.waitForFunction((o) => {
+      const m = window.__mc_map; if (!m) return false; const c = m.getCenter();
+      return m.getZoom() === 14 && Math.abs(c.lat - o.lat) < 0.01 && Math.abs(c.lng - o.lon) < 0.01;
+    }, { lat: obs.lat, lon: obs.lon }, { timeout: 5000 }).catch(() => {});
+    assert(atObserver(await view()), `the map is at ${JSON.stringify(await view())}, not at the observer ${obs.lat},${obs.lon}`);
+  });
+  await step(`${vp.name}: no page errors`, async () => { assert(!errors.length, errors.join(' | ')); });
+  await ctx.close();
+}
+
+// P5: the link is used once, after the first real answer. A real answer that
+// does not hold the observer ends the link: a later reload that does hold it
+// does not take the map there.
+async function scenarioMapObserverLinkOnce(browser, vp) {
+  console.log(`\n── ${vp.name}: Map, ?observer= link, a real answer without the observer`);
+  const list = (await (await fetch(`${BASE}/api/observers`)).json()).observers || [];
+  const obs = list.find((o) => o && o.id && o.lat && o.lon);
+  const { ctx, page, errors } = await open(browser, vp);
+  const st = { omit: true, count: 0 };
+  await page.route((u) => new URL(u).pathname === '/api/observers', async (route) => {
+    st.count++;
+    if (!st.omit) return route.continue();
+    const res = await route.fetch();
+    const body = await res.json();
+    body.observers = (body.observers || []).filter((o) => String(o.id) !== String(obs.id));
+    return route.fulfill({ response: res, json: body });
+  });
+  const atObserver = () => page.evaluate((o) => {
+    const m = window.__mc_map; if (!m) return false; const c = m.getCenter();
+    return m.getZoom() === 14 && Math.abs(c.lat - o.lat) < 0.01 && Math.abs(c.lng - o.lon) < 0.01;
+  }, { lat: obs.lat, lon: obs.lon });
+  await step(`${vp.name} P5: after a real answer without the observer, a later reload with it does not move the map`, async () => {
+    assert(obs, 'the fixture has no observer with a position (test setup)');
+    await page.goto(`${BASE}/#/map?observer=${encodeURIComponent(obs.id)}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 10000 });
+    assert(!(await page.$('#mapLoadFailed')), 'a notice was drawn for a real answer');
+    assert(!(await atObserver()), 'the map went to an observer the answer did not hold');
+    st.omit = false;
+    const before = st.count;
+    // A later reload of the map's data (the last-heard filter), without the cache.
+    await page.evaluate(() => {
+      invalidateApiCache('/observers'); invalidateApiCache('/nodes');
+      const sel = document.getElementById('mcLastHeard');
+      sel.value = [...sel.options].map((o) => o.value).find((v) => v !== sel.value);
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    for (let i = 0; i < 250 && st.count === before; i++) await page.waitForTimeout(20);
+    assert(st.count > before, 'the reload asked for no observers (test setup)');
+    await page.waitForTimeout(800); // the link's move and popup (500 ms) would have come by now
+    assert(!(await atObserver()), 'a later reload took the map to the link\'s observer');
+  });
+  await step(`${vp.name}: no page errors`, async () => { assert(!errors.length, errors.join(' | ')); });
+  await ctx.close();
+}
+
+// P6: Observers failed; a region is picked. The failure and its Try again stay
+// (no "No observers found." without a request, and picking a region asks for
+// nothing); one press of Try again then asks once and lists that region.
+async function scenarioObserversRegion(browser, vp) {
+  console.log(`\n── ${vp.name}: Observers failed, then a region picked`);
+  const { ctx, page, touch, errors } = await open(browser, vp);
+  const st = await stub(page, ['/api/observers', '/api/mqtt/status'], 'fail');
+  let listAsked = 0;
+  page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/observers') listAsked++; });
+  await page.goto(`${BASE}/#/observers`, { waitUntil: 'domcontentloaded' });
+  await step(`${vp.name} P6: after a region is picked the failure and Try again stay`, async () => {
+    await page.waitForSelector('#obsContent .retry-notice-btn', { timeout: 8000 });
+    await page.waitForSelector('#obsRegionFilter [data-region="SJC"]', { state: 'attached' });
+    const before = listAsked;
+    await pickRegion(page, touch, '#obsRegionFilter', 'SJC');
+    await page.waitForFunction(() => window.RegionFilter && (window.RegionFilter.getSelected() || []).includes('SJC'));
+    await page.waitForTimeout(300); // a render the pick caused has happened by now
+    const text = await page.evaluate(() => document.getElementById('obsContent').innerText);
+    assert(!/No observers found/.test(text), 'the failure became an empty list: ' + text.slice(0, 120));
+    const b = await retryBox(page, '#obsContent');
+    assert(b && /could not be loaded/.test(b.notice) && b.text === 'Try again', 'notice gone: ' + JSON.stringify(b));
+    assert(listAsked === before, `${listAsked - before} requests for picking a region`);
+  });
+  await step(`${vp.name} P6: one press of Try again asks once and lists the region`, async () => {
+    st.mode = 'ok';
+    const before = listAsked;
+    await press(page, touch, '#obsContent .retry-notice-btn');
+    await page.waitForSelector('#obsTable tbody tr', { timeout: 8000 });
+    await page.waitForTimeout(300); // a second request would have been sent by now
+    assert(listAsked - before === 1, `${listAsked - before} requests for one press`);
+    // The IATA column is hidden on a phone: the rows' observers are looked up.
+    const iataOf = new Map(((await (await fetch(`${BASE}/api/observers`)).json()).observers || []).map((o) => [String(o.id), o.iata]));
+    const ids = await page.evaluate(() => [...document.querySelectorAll('#obsTable tbody tr[data-observer-id]')].map((tr) => tr.getAttribute('data-observer-id')));
+    const iatas = ids.map((id) => iataOf.get(id));
+    assert(ids.length && iatas.every((c) => c === 'SJC'), 'rows outside SJC: ' + JSON.stringify(iatas));
+  });
+  await step(`${vp.name}: no page errors`, async () => { assert(!errors.length, errors.join(' | ')); });
+  await ctx.close();
+}
+
 (async () => {
   let browser;
   try {
@@ -213,7 +347,7 @@ async function scenarioObservers(browser, vp) {
     { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true },
   ];
   try {
-    for (const vp of vps) { await scenarioPackets(browser, vp); await scenarioPerf(browser, vp); await scenarioObservers(browser, vp); }
+    for (const vp of vps) { await scenarioPackets(browser, vp); await scenarioPerf(browser, vp); await scenarioObservers(browser, vp); await scenarioMapObserverLink(browser, vp); await scenarioMapObserverLinkOnce(browser, vp); await scenarioObserversRegion(browser, vp); }
   } catch (e) { failures++; console.error('  FAIL: ' + e.message.split('\n')[0]); }
   finally { await browser.close(); }
   console.log(`\n${SELF}: ${passes} passed, ${failures} failed`);

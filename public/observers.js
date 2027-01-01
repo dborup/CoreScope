@@ -173,6 +173,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   let observers = [];
   let _fetchedAt = 0; // #1562: ms epoch when the current `observers` payload was received
   let _loadObserversReqId = 0; // #1563: monotonic id; resolutions older than the latest are discarded
+  let loadFailed = false; // #2038: the newest load failed; its notice stays until one succeeds
   let obsSkewMap = {}; // observerID → {offsetSec, samples}
   let obsAirtimeMap = {}; // #479 observerID → tx_airtime_pct_1h
   let obsRxAirtimeMap = {}; // #497 observerID → rx_airtime_pct_1h
@@ -366,6 +367,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     }
     _mqttPanelTeardown = null;
     observers = [];
+    loadFailed = false;
     _fetchedAt = 0;
     setMeasuredCount(null);
     positionFilter = null;
@@ -419,6 +421,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
           : Promise.resolve(window.MeshConfigReady).then(function () { return true; })
       ]);
       if (myId !== _loadObserversReqId) return; // stale resolve, newer in-flight
+      loadFailed = false;
       observers = data.observers || [];
       _fetchedAt = Date.now(); // #1562: stamp freshness for the header label
       obsAirtimeMap = {};
@@ -447,6 +450,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       }
     } catch (e) {
       if (myId !== _loadObserversReqId) return; // discard stale error too
+      loadFailed = true;
       setMeasuredCount(null);
       // #2038: plain words and "Try again" (not the error text); the next
       // failed refresh leaves an unpressed button where it is.
@@ -552,7 +556,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
 
   function render() {
     const el = document.getElementById('obsContent');
-    if (!el) return;
+    if (!el || loadFailed) return; // a failure stays one until a load succeeds (#2038)
 
     // #1644 — snapshot compare-selection BEFORE we rewrite tbody.innerHTML.
     // The 30s auto-refresh (and any WS-driven repaint) destroys every
