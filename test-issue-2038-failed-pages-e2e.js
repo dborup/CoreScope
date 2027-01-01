@@ -13,8 +13,10 @@
  *       reported yet" nor "Error loading observers") with "Try again".
  *   P5. Map, #/map?observer=<id> with both observer requests failing: the
  *       link's target is kept, and Try again with a real answer goes to it.
- *       A real answer without the observer ends the link: a later reload
- *       that holds it does not move the map.
+ *       A real answer without the observer ends the link (also the
+ *       unscoped one after a failed scoped one): a later reload that holds
+ *       it does not move the map. A visitor who moved the map after the
+ *       failure keeps it where they put it.
  *   P6. Observers failed, then a region is picked: the failure and Try again
  *       stay, the pick asks for nothing, one press asks once and lists the
  *       region.
@@ -276,13 +278,7 @@ async function scenarioMapObserverLinkOnce(browser, vp) {
     assert(!(await atObserver()), 'the map went to an observer the answer did not hold');
     st.omit = false;
     const before = st.count;
-    // A later reload of the map's data (the last-heard filter), without the cache.
-    await page.evaluate(() => {
-      invalidateApiCache('/observers'); invalidateApiCache('/nodes');
-      const sel = document.getElementById('mcLastHeard');
-      sel.value = [...sel.options].map((o) => o.value).find((v) => v !== sel.value);
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await reloadMapData(page);
     for (let i = 0; i < 250 && st.count === before; i++) await page.waitForTimeout(20);
     assert(st.count > before, 'the reload asked for no observers (test setup)');
     await page.waitForTimeout(800); // the link's move and popup (500 ms) would have come by now
@@ -290,6 +286,81 @@ async function scenarioMapObserverLinkOnce(browser, vp) {
   });
   await step(`${vp.name}: no page errors`, async () => { assert(!errors.length, errors.join(' | ')); });
   await ctx.close();
+}
+
+// A later reload of the map's data, as an ADVERT batch or a filter starts one
+// (here the last-heard filter), with the client cache dropped.
+const reloadMapData = (page) => page.evaluate(() => {
+  invalidateApiCache('/observers'); invalidateApiCache('/nodes');
+  const sel = document.getElementById('mcLastHeard');
+  sel.value = [...sel.options].map((o) => o.value).find((v) => v !== sel.value);
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+});
+
+// P5: the link waits for Try again only while nobody moves the map, and only
+// while both observer requests failed.
+async function scenarioMapObserverLinkWaits(browser, vp) {
+  console.log(`\n── ${vp.name}: Map, ?observer= link: who ends the wait`);
+  const list = (await (await fetch(`${BASE}/api/observers`)).json()).observers || [];
+  const obs = list.find((o) => o && o.id && o.lat && o.lon);
+  const atObserver = (page) => page.evaluate((o) => {
+    const m = window.__mc_map; if (!m) return false; const c = m.getCenter();
+    return m.getZoom() === 14 && Math.abs(c.lat - o.lat) < 0.01 && Math.abs(c.lng - o.lon) < 0.01;
+  }, { lat: obs.lat, lon: obs.lon });
+  // answers: one entry per request in order ('fail', 'omit' = without the
+  // observer); every later request gets the real list.
+  const openWith = async (answers) => {
+    const o = await open(browser, vp);
+    const st = { count: 0 };
+    await o.page.route((u) => new URL(u).pathname === '/api/observers', async (route) => {
+      const a = answers[st.count++];
+      if (a === 'fail') return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' });
+      if (a !== 'omit') return route.continue();
+      const res = await route.fetch();
+      const body = await res.json();
+      body.observers = (body.observers || []).filter((x) => String(x.id) !== String(obs.id));
+      return route.fulfill({ response: res, json: body });
+    });
+    await o.page.goto(`${BASE}/#/map?observer=${encodeURIComponent(obs.id)}`, { waitUntil: 'domcontentloaded' });
+    await o.page.waitForSelector('#mapLoadFailed .retry-notice-btn', { timeout: 10000 });
+    return { ...o, st };
+  };
+  const laterReload = async (page, st) => {
+    const before = st.count;
+    await reloadMapData(page);
+    for (let i = 0; i < 250 && st.count === before; i++) await page.waitForTimeout(20);
+    assert(st.count > before, 'the reload asked for no observers (test setup)');
+    await page.waitForTimeout(800); // the link's move and popup (500 ms) would have come by now
+  };
+  {
+    const { ctx, page, st, errors } = await openWith(['fail', 'fail']);
+    await step(`${vp.name} P5: a visitor who moved the map after the failure keeps it where they put it`, async () => {
+      assert(obs, 'the fixture has no observer with a position (test setup)');
+      const box = await page.locator('#leaflet-map').boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height * 0.6;
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x - 90, y - 30, { steps: 6 }); await page.mouse.up();
+      await page.waitForTimeout(400); // the drag's inertia ends
+      const moved = await page.evaluate(() => { const c = window.__mc_map.getCenter(); return { lat: c.lat, lng: c.lng, zoom: window.__mc_map.getZoom() }; });
+      await laterReload(page, st);
+      assert(!(await atObserver(page)), 'a later reload took the map from the visitor to the link\'s observer');
+      const now = await page.evaluate(() => { const c = window.__mc_map.getCenter(); return { lat: c.lat, lng: c.lng, zoom: window.__mc_map.getZoom() }; });
+      assert(Math.abs(now.lat - moved.lat) < 1e-6 && Math.abs(now.lng - moved.lng) < 1e-6 && now.zoom === moved.zoom,
+        `the map moved from ${JSON.stringify(moved)} to ${JSON.stringify(now)}`);
+    });
+    await step(`${vp.name}: no page errors`, async () => { assert(!errors.length, errors.join(' | ')); });
+    await ctx.close();
+  }
+  {
+    const { ctx, page, st, errors } = await openWith(['fail', 'omit']);
+    await step(`${vp.name} P5: the scoped request fails, the unscoped one answers without the observer: the link ends`, async () => {
+      assert(st.count >= 2, `${st.count} observer requests (test setup)`);
+      await laterReload(page, st);
+      assert(!(await atObserver(page)), 'a later reload went to the observer after a real answer without it');
+    });
+    await step(`${vp.name}: no page errors`, async () => { assert(!errors.length, errors.join(' | ')); });
+    await ctx.close();
+  }
 }
 
 // P6: Observers failed; a region is picked. The failure and its Try again stay
@@ -347,7 +418,7 @@ async function scenarioObserversRegion(browser, vp) {
     { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true },
   ];
   try {
-    for (const vp of vps) { await scenarioPackets(browser, vp); await scenarioPerf(browser, vp); await scenarioObservers(browser, vp); await scenarioMapObserverLink(browser, vp); await scenarioMapObserverLinkOnce(browser, vp); await scenarioObserversRegion(browser, vp); }
+    for (const vp of vps) { await scenarioPackets(browser, vp); await scenarioPerf(browser, vp); await scenarioObservers(browser, vp); await scenarioMapObserverLink(browser, vp); await scenarioMapObserverLinkOnce(browser, vp); await scenarioMapObserverLinkWaits(browser, vp); await scenarioObserversRegion(browser, vp); }
   } catch (e) { failures++; console.error('  FAIL: ' + e.message.split('\n')[0]); }
   finally { await browser.close(); }
   console.log(`\n${SELF}: ${passes} passed, ${failures} failed`);

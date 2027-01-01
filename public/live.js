@@ -4529,13 +4529,13 @@
         try { const v = JSON.parse(savedView); map.setView([v.lat, v.lng], v.zoom, { animate: false }); } catch {}
       }
     }
-    const viewMoved = trackViewMoves(map);
+    const viewChanged = trackViewMoves(map);
     map.on('moveend', () => {
       // Leaflet's remove() leaves invalidateSize's debounced moveend timer
       // armed, so this can run after destroy() has nulled the map.
       if (!map) return;
       // #2038: a resize alone (a phone turned on its side) moved nobody's map.
-      if (!viewMoved()) return;
+      if (!viewChanged()) return;
       // #883: the tour moves the map every step; the viewer's saved view
       // stays as it was before kiosk.
       if (kioskOn) return;

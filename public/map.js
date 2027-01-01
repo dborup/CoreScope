@@ -2148,7 +2148,8 @@
     const pick = arr => (arr || []).find(o => o && o.id != null && String(o.id).toLowerCase() === want && o.lat && o.lon) || null;
     let hit = pick(list);
     if (hit) return hit;
-    try { hit = pick((await api('/observers', { ttl: CLIENT_TTL.observers })).observers); } catch {}
+    // #2038: undefined when this request failed too (null: not there).
+    try { hit = pick((await api('/observers', { ttl: CLIENT_TTL.observers })).observers); } catch { return undefined; }
     return hit;
   }
 
@@ -2283,6 +2284,7 @@
       if (!current()) return stale();
       nodes = data.nodes || [];
       observers = (obsData && obsData.observers) || [];
+      const linkWaited = linkObserver === undefined; // kept by an earlier failure (#2038)
       if (linkObserverId && !linkObserver) {
         linkObserver = await findLinkObserver(linkObserverId, observers);
         if (!current()) return stale();
@@ -2333,12 +2335,14 @@
       }
 
       // #1221: ?observer=<id>, once: the link's area and the observer in view,
-      // its popup open. #2038: not while the observers failed and can be
-      // tried again; the link is used once a real answer has come.
-      if (linkObserverId && (linkObserver || !observersFailed)) {
+      // its popup open. #2038: while both observer requests failed the link
+      // waits for Try again, but only while nobody has moved the map; the
+      // first real answer ends it, and a visitor who moved meanwhile keeps
+      // the map where they put it.
+      if (linkObserverId && !(observersFailed && linkObserver === undefined && !userHasMoved)) {
         linkObserverId = null;
-        if (linkObserver) focusLinkObserver(linkObserver, current);
-        else console.warn('[map] Linked observer has no position on the map');
+        if (linkObserver && !(linkWaited && userHasMoved)) focusLinkObserver(linkObserver, current);
+        else if (!linkObserver) console.warn('[map] Linked observer has no position on the map');
       }
 
       // Check for pending path inspector route (cross-page navigation from Path Inspector).
