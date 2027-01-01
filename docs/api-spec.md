@@ -6251,8 +6251,9 @@ hashes of the last 1,024 messages heard live: a message's tally is built
 from its copies at its first live reception, then each reception adds its
 own copy, without a walk over all observations; when the transmission's
 route state (`route_type`, `route_mask`) has changed since, the tally is
-built again, so the figure can go down. Channels keeps the highest count it
-has seen; a copy without the fields hides the figure until the next fetch. The server does not know which channels a reader added with
+built again, so the figure can go down. Channels shows each reception's
+figure, lower too, and on a fetch the lower of its own and the response's;
+a copy without the fields hides the figure until the next fetch. The server does not know which channels a reader added with
 their own key (it cannot decrypt them, but it sends the fields for the
 encrypted GRP_TXT all the same): Channels ignores the fields on a message its
 own browser decrypted, so such a message shows no figure, live or after a

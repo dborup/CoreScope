@@ -17,7 +17,8 @@
  *   - live: through the socket handler init() registers (debouncedOnWS,
  *     called without the debounce), as the page's WebSocket delivers them: a
  *     new message starts with its first reception's count, a later reception
- *     raises it to the store's count (never lowers it), a reception without
+ *     sets it to the store's figure, lower too (#2092: the store corrects a
+ *     figure; "at least" never keeps one that is too high), a reception without
  *     the fields takes the figure away until the next load; receptions of a
  *     message already shown do not redraw the list.
  *
@@ -212,15 +213,19 @@ test('liveFields: from either level; none unless both are counts', () => {
   assert.strictEqual(MA.liveFields(null), null);
 });
 
-test('grow: up to the store\'s count, never down; without the fields, no figure', () => {
+test('grow: the store\'s figure after the reception, lower too (#2092); without the fields, no figure', () => {
   const MA = airtimeContext();
   const m = { relayHashCount: 10, minFrameBytes: 100 };
   assert.strictEqual(MA.grow(m, { relayHashCount: 10, minFrameBytes: 100 }), false);
   assert.strictEqual(m.relayHashCount, 10, 'the same count again is the same count, not twice');
-  assert.strictEqual(MA.grow(m, { relayHashCount: 7, minFrameBytes: 100 }), false);
-  assert.strictEqual(m.relayHashCount, 10);
   assert.strictEqual(MA.grow(m, { relayHashCount: 14, minFrameBytes: 100 }), true);
   assert.strictEqual(m.relayHashCount, 14);
+  // An older, higher figure the store has corrected: the page follows it.
+  assert.strictEqual(MA.grow(m, { relayHashCount: 7, minFrameBytes: 100 }), true);
+  assert.strictEqual(m.relayHashCount, 7);
+  assert.strictEqual(MA.grow(m, { relayHashCount: 7, minFrameBytes: 96 }), true);
+  assert.strictEqual(m.minFrameBytes, 96, 'a lower frame too');
+  assert.strictEqual(MA.grow(m, { relayHashCount: 14, minFrameBytes: 100 }), true);
   assert.strictEqual(MA.grow(m, null), true);
   assert.strictEqual(MA.figure(m), null);
   assert.strictEqual(MA.grow(m, null), false);
@@ -273,8 +278,9 @@ test('live: a new message starts with its first reception\'s count and grows wit
   assert.strictEqual(fay.relayHashCount, 12, 'the store\'s count after the last reception');
   assert.strictEqual(fay.repeats, 3);
   assert.strictEqual(p.html(), drawn, 'receptions of a message already shown do not redraw the list');
+  // #2092: a figure the store corrected down is shown as it is now.
   await p.hear([wsPacket('ff01', 'Fay: on air', 'O5', 11, 147)]);
-  assert.strictEqual(p.state().find((m) => m.packetHash === 'ff01').relayHashCount, 12, 'never lower');
+  assert.strictEqual(p.state().find((m) => m.packetHash === 'ff01').relayHashCount, 11, 'the store\'s figure, lower too');
 });
 
 test('live: a loaded message grows too; a reception without the fields takes the figure away', async () => {
@@ -289,15 +295,25 @@ test('live: a loaded message grows too; a reception without the fields takes the
   assert.ok(metaOf(p.html(), 'Gus').indexOf('airtime') < 0);
 });
 
-test('REST merge: a fresher live count is kept when an older response comes back', async () => {
+test('REST merge: the lower of the page\'s and the response\'s figure, in either order (#2092)', async () => {
   const p = await livePage(loaded());
   const merge = p.win._channelsMergeWsAppendedIntoRestForTest;
-  const current = [{ packetHash: 'aa01', relayHashCount: 150, minFrameBytes: 147, _fromWS: true }];
+  // An older, higher figure on the page (a live one, or one loaded before
+  // the server corrected it) does not survive a response with the lower one.
+  const current = [{ packetHash: 'aa01', relayHashCount: 150, minFrameBytes: 151, _fromWS: true }];
   const rest = [{ packetHash: 'aa01', relayHashCount: 128, minFrameBytes: 147 }];
   const out = merge(current, rest);
-  assert.strictEqual(out[0].relayHashCount, 150);
+  assert.strictEqual(out[0].relayHashCount, 128);
+  assert.strictEqual(out[0].minFrameBytes, 147);
+  // A response read before the page's lower figure does not raise it.
+  const out2 = merge([{ packetHash: 'aa01', relayHashCount: 100, minFrameBytes: 143 }], rest);
+  assert.strictEqual(out2[0].relayHashCount, 100);
+  assert.strictEqual(out2[0].minFrameBytes, 143);
   assert.strictEqual(rest[0].relayHashCount, 128, 'the response itself is not changed');
-  assert.strictEqual(merge([{ packetHash: 'aa01', relayHashCount: 100 }], rest)[0].relayHashCount, 128, 'a higher response count wins');
+  assert.strictEqual(rest[0].minFrameBytes, 147);
+  // A response without a figure has none, whatever the page had.
+  const none = merge([{ packetHash: 'aa01', relayHashCount: 3, minFrameBytes: 99 }], [{ packetHash: 'aa01' }]);
+  assert.strictEqual(none[0].relayHashCount, undefined);
 });
 
 test('revealDelta: how far the list scrolls to show the whole explanation (PR 2068 F2)', () => {

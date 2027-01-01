@@ -27,8 +27,8 @@
  *
  * Live, through the page's own WebSocket (played by the test with
  * routeWebSocket, the frames going into the page's real socket handler): a
- * new message starts with its first reception's count and grows with the
- * next; receptions of shown messages update them in place, so the list is
+ * new message starts with its first reception's count and takes the next
+ * one's, lower too (#2092); receptions of shown messages update them in place, so the list is
  * not drawn again, the scroll stays, an open explanation stays open with the
  * new figure and a drawn picture stays drawn; no request per message.
  *
@@ -413,10 +413,12 @@ function wsPacket(hash, body, obs, relays, frame) {
         assert(r.panel && r.expanded === 'true' && /at least 11 repeaters/.test(r.panelText), 'the explanation stays open with the new figure: ' + JSON.stringify(r));
         assert(/3× heard/.test(r.meta), r.meta);
         assert(/sent on by at least 25 repeaters/.test(r.picLine), r.picLine);
-        // A copy with a lower count does not lower it.
+        // #2092: a copy that carries a lower figure (the store corrected it)
+        // lowers it: "at least" never keeps a number that is too high.
+        const want9 = 'airtime at least ' + await expectSeconds(page, 9, 93);
         sendLive([wsPacket(H, 'Volna: copies coming in', 'obsLiveE', 9, 93)]);
         await page.waitForFunction((h) => /4× heard/.test(document.querySelector(`.ch-msg-content[data-msg-hash="${h}"] .ch-msg-meta`).textContent), H, { timeout: 5000 });
-        assert(await page.$eval(msgSel(H) + ' .ch-airtime-btn', (b) => b.textContent) === want11, 'never lower');
+        assert(await page.$eval(msgSel(H) + ' .ch-airtime-btn', (b) => b.textContent) === want9, 'the store\'s lower figure');
         assert(messageRequests.length === before, 'no request per message');
         assert(errors.length === 0, errors.join('; '));
       } finally { await ctx.close(); }
