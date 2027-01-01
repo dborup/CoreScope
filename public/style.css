@@ -9924,6 +9924,7 @@ p.scope-check-note { margin: 6px 0 0; }
 .owner-badge.owner-badge-self { color: var(--owner-self); }
 .owner-badge.owner-badge-self::before { border-color: var(--owner-self); }
 .owner-badge:hover, .owner-badge:focus-visible { text-decoration: underline; }
+.owner-badge.owner-badge-static:hover { text-decoration: none; }
 .owner-claim:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .owner-badge:focus-visible { outline: none; }
 .owner-badge:focus-visible::before { outline: 2px solid var(--owner-verified-line); outline-offset: 2px; }

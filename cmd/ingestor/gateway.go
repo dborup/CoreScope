@@ -786,12 +786,15 @@ func (s *Store) OwnsVerifiedLink(ctx context.Context, accountID, pubkey string) 
 // UpdateObserverDownlink stores an observer's reported downlink object and
 // the source it came through. Only live statuses call it. Its left_ms is
 // the budget now, so no result is compared with an earlier one until a
-// result moves it again (ApplyGatewayResult).
+// result moves it again (ApplyGatewayResult). downlink_seen_at moves with
+// downlink_at but is never cleared (ClearObserverDownlink leaves it): a
+// Scout's key stays blocked from signing in for its period after the
+// downlink is turned off (channelregistry/account scout.go).
 func (s *Store) UpdateObserverDownlink(id, source string, d *gateway.DownlinkStatus, at time.Time) error {
 	_, err := s.db.Exec(`UPDATE observers SET downlink_v = ?, downlink_state = ?, downlink_budget_ms = ?,
 		downlink_left_ms = ?, downlink_at = ?, downlink_source = ?, downlink_cli = ?, downlink_update = ?,
-		downlink_result_published_at = NULL WHERE id = ?`,
-		d.V, d.State, d.BudgetMs, d.LeftMs, at.Unix(), source, boolInt(d.CLI), boolInt(d.Update), id)
+		downlink_seen_at = ?, downlink_result_published_at = NULL WHERE id = ?`,
+		d.V, d.State, d.BudgetMs, d.LeftMs, at.Unix(), source, boolInt(d.CLI), boolInt(d.Update), at.Unix(), id)
 	return err
 }
 

@@ -107,6 +107,7 @@ type DB struct {
 	hasGatewayTelemetryFlag        schemaFlag    // the gateway_telemetry_* tables and columns (gateway) -- read via hasGatewayTelemetry()
 	hasGatewayCliFlag              schemaFlag    // observers.downlink_cli -- read via hasGatewayCli()
 	hasGatewayUpdateFlag           schemaFlag    // observers.downlink_update + gateway_log.started_at, outcome + idx_gateway_log_update -- read via hasGatewayUpdate()
+	hasGatewaySeenFlag             schemaFlag    // observers.downlink_seen_at (companion Scouts) -- read via hasGatewaySeen()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -288,6 +289,14 @@ func (db *DB) hasGatewayCli() bool { return db.hasGatewayCliFlag.get() }
 // operator's door answers not ready. Same contract as the other flags.
 func (db *DB) hasGatewayUpdate() bool { return db.hasGatewayUpdateFlag.get() }
 
+// hasGatewaySeen reports whether observers.downlink_seen_at exists: the
+// time of an observer's last status with the downlink object, which a
+// status without it never clears (channelregistry/account scout.go). A
+// database migrated before it gets it after the log table, so hasGateway
+// does not imply it; without it the Scout sign-in rule reads downlink_at.
+// Same contract as the other flags.
+func (db *DB) hasGatewaySeen() bool { return db.hasGatewaySeenFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -352,7 +361,7 @@ func (db *DB) healSchemaFlags() {
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
 		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag, &db.hasGatewayFlag,
-		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag,
+		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag, &db.hasGatewaySeenFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -410,8 +419,9 @@ func (db *DB) detectSchema() {
 	// database — a missing table is an empty pragma_table_info, not an
 	// error), the observer_metrics table (#1196),
 	// observers.last_neighbors_total (#633), observers.role_seen_at (#1247),
-	// and the gateway's four steps: the downlink schema, background
-	// telemetry, the CLI column and the update migration.
+	// and the gateway's five steps: the downlink schema, background
+	// telemetry, the CLI column, the update migration and the time of the
+	// last downlink status (companion Scouts).
 	const (
 		probeDeclaredRegions = 1 << iota
 		probeApprovedBy
@@ -422,6 +432,7 @@ func (db *DB) detectSchema() {
 		probeGatewayTelemetry
 		probeGatewayCli
 		probeGatewayUpdate
+		probeGatewaySeen
 	)
 	var found int
 	if db.conn.QueryRow(`SELECT
@@ -441,7 +452,8 @@ func (db *DB) detectSchema() {
 		+ (EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_update')
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'started_at')
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'outcome')
-			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256`).Scan(&found) == nil {
+			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_seen_at') * 512`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -481,6 +493,11 @@ func (db *DB) detectSchema() {
 		// rows' start time and outcome, and their partial index.
 		if found&probeGatewayUpdate != 0 {
 			db.hasGatewayUpdateFlag.forceTrue()
+		}
+		// Companion Scouts: the time of the last downlink status, kept
+		// after the state is cleared.
+		if found&probeGatewaySeen != 0 {
+			db.hasGatewaySeenFlag.forceTrue()
 		}
 	}
 
