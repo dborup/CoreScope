@@ -5902,16 +5902,21 @@ ${placeCard}`;
     return { since, until };
   }
 
+  // #2069 (PR#2070 review F3): only RF Health's own keys change. The rest
+  // of the URL stays, as in _updateAnalyticsUrl: the Danish area (and the
+  // region and window) the page is still filtered by, which a rebuild from
+  // scratch dropped while the filter stayed on.
   function rfHealthUpdateHash() {
-    const params = new URLSearchParams();
-    params.set('tab', 'rf-health');
-    if (_rfHealthState.range !== '24h') params.set('range', _rfHealthState.range);
-    if (_rfHealthState.selectedObserver) params.set('observer', _rfHealthState.selectedObserver);
-    if (_rfHealthState.range === 'custom') {
-      if (_rfHealthState.customFrom) params.set('from', _rfHealthState.customFrom);
-      if (_rfHealthState.customTo) params.set('to', _rfHealthState.customTo);
-    }
-    history.replaceState(null, '', '#/analytics?' + params.toString());
+    const s = _rfHealthState;
+    const custom = s.range === 'custom';
+    const cur = /^#\/analytics(\?|$)/.test(location.hash) ? location.hash : '#/analytics';
+    history.replaceState(null, '', URLState.updateHashParams({
+      tab: 'rf-health',
+      range: s.range !== '24h' ? s.range : '',
+      observer: s.selectedObserver || '',
+      from: custom ? s.customFrom || '' : '',
+      to: custom ? s.customTo || '' : '',
+    }, cur));
   }
 
   async function renderRFHealthTab(el) {

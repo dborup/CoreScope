@@ -267,7 +267,7 @@ test('an unknown or malformed code leaves the hash, every other pair as written 
   }
 });
 
-test('leaving kiosk restores the saved choice (or none), and a normal link saves again', () => {
+test('leaving kiosk restores the saved choice (or none), and a normal link saves nothing either (#2069)', () => {
   const t = loadDagi('#/', { param: 'kommune', code: '0860' });
   t.go('#/live?kiosk=1&tour=&kommune=0751');
   assert.strictEqual(t.go('#/live'), true, 'the selection changed back');
@@ -277,7 +277,8 @@ test('leaving kiosk restores the saved choice (or none), and a normal link saves
   u.go('#/live');
   assert.strictEqual(u.DF.getSelected(), null);
   u.go('#/map?kommune=0751');
-  assert.deepStrictEqual(u.writes, [['set', 'meshcore-dagi-filter', JSON.stringify({ param: 'kommune', code: '0751' })]]);
+  assert.strictEqual(u.DF.getSelected().code, '0751', 'the link filters its page');
+  assert.deepStrictEqual(u.writes, []);
 });
 
 // ── The controller ────────────────────────────────────────────────────────

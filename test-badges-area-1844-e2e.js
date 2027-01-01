@@ -194,7 +194,9 @@ async function step(name, fn) {
           await page.waitForSelector('.analytics-dagi-badges-link', { timeout: 20000 });
           assert.strictEqual(await page.locator('.analytics-dagi-badges-link').getAttribute('href'), '#/tools/badges?area=kommune:0630');
           const before = await dagiState(page);
-          assert.strictEqual(JSON.parse(before.stored).code, '0630', 'the Areas link set the site filter, as before');
+          // #2069: the Areas link filters its page and is not saved.
+          assert.strictEqual(before.selected && before.selected.code, '0630', 'the Areas link set the site filter');
+          assert.strictEqual(before.stored, null, 'the Areas link was saved');
           await tap('.analytics-dagi-badges-link');
           await page.waitForFunction(() => location.hash === '#/tools/badges?area=kommune:0630', null, { timeout: 5000 });
           await page.waitForSelector('.badges-card:not([hidden])', { timeout: 15000 });

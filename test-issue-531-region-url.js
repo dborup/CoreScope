@@ -6,9 +6,10 @@
  *     parameter: codes are trimmed, empty entries and repeats are dropped,
  *     and once regions are loaded unknown codes are dropped and the rest take
  *     the configured spelling (the server matches codes case-insensitively).
- *   - A link with codes overrides the saved selection and is saved like a
- *     click. No parameter, an empty one or only commas leave the saved
- *     selection as it is, the same as before.
+ *   - A link with codes overrides the saved selection on its page and, since
+ *     #2069, is not saved (test-issue-2069-link-area.js has that rule). No
+ *     parameter, an empty one or only commas leave the saved selection as
+ *     it is, the same as before.
  *   - Listeners hear a genuine change once; an unchanged selection notifies
  *     nobody.
  *   - On a fresh load the codes are checked when regions load. A link whose
@@ -96,13 +97,13 @@ const sync = (RF, hash) => { if (typeof RF.syncFromUrl !== 'function') throw new
 
 section('\n=== #531 RegionFilter.syncFromUrl: parsing and precedence ===');
 
-test('a link region overrides the saved selection and is saved', async () => {
+test('a link region overrides the saved selection on its page; #2069: it is not saved', async () => {
   const t = load({ stored: ['SFO'] });
   await t.RF.init(t.container);
   sync(t.RF, '#/nodes?region=SJC');
   assert.deepStrictEqual(Array.from(t.RF.getSelected()), ['SJC']);
   assert.strictEqual(t.RF.regionQueryString(), '&region=SJC');
-  assert.deepStrictEqual(saved(t.store), ['SJC']);
+  assert.deepStrictEqual(saved(t.store), ['SFO']);
 });
 
 test('no query, no region parameter: the saved selection stands', async () => {
@@ -164,16 +165,16 @@ test('regions loaded: unknown codes are dropped', async () => {
   await t.RF.init(t.container);
   sync(t.RF, '#/nodes?region=SJC,XXX');
   assert.deepStrictEqual(Array.from(t.RF.getSelected()), ['SJC']);
-  assert.deepStrictEqual(saved(t.store), ['SJC']);
+  assert.strictEqual(saved(t.store), null, '#2069: a link is not saved');
 });
 
-test('regions loaded: only unknown codes fall back to all regions, nothing saved', async () => {
+test('regions loaded: only unknown codes fall back to all regions; #2069: the saved selection stays', async () => {
   const t = load({ stored: ['SFO'] });
   await t.RF.init(t.container);
   sync(t.RF, '#/nodes?region=XXX');
   assert.strictEqual(t.RF.getSelected(), null);
   assert.strictEqual(t.RF.regionQueryString(), '');
-  assert.strictEqual(saved(t.store), null);
+  assert.deepStrictEqual(saved(t.store), ['SFO']);
 });
 
 test('regions loaded: codes match case-insensitively and take the configured spelling', async () => {
@@ -203,7 +204,7 @@ test('fresh load: unknown codes are dropped when regions load', async () => {
   sync(t.RF, '#/nodes?region=SJC,XXX');
   await t.RF.init(t.container);
   assert.deepStrictEqual(Array.from(t.RF.getSelected()), ['SJC']);
-  assert.deepStrictEqual(saved(t.store), ['SJC']);
+  assert.strictEqual(saved(t.store), null, '#2069: a link is not saved');
 });
 
 section('\n=== #531 RegionFilter.syncFromUrl: notifications ===');
@@ -296,14 +297,14 @@ test('a click in the control still notifies once', async () => {
 
 section('\n=== #531 ?region=All (the server\'s #770 sentinel) ===');
 
-test('?region=All in any case means all regions: the saved selection is cleared, listeners told once', async () => {
+test('?region=All in any case means all regions on its page (#2069: the saved selection stays), listeners told once', async () => {
   for (const v of ['All', 'ALL', 'all', '%20aLl%20', 'All,all']) {
     const t = load({ stored: ['SFO'] });
     await t.RF.init(t.container);
     assert.strictEqual(sync(t.RF, '#/nodes?region=' + v), true, v);
     assert.strictEqual(t.RF.getSelected(), null, v);
     assert.strictEqual(t.RF.regionQueryString(), '', v);
-    assert.strictEqual(saved(t.store), null, v);
+    assert.deepStrictEqual(saved(t.store), ['SFO'], v);
     assert.deepStrictEqual(t.calls, [null], v);
   }
 });
@@ -428,8 +429,10 @@ test('link, other entry, choice in the control, Back to the link: the choice sta
   assert.strictEqual(enter(t, '#/nodes?region=SJC'), true, 'the link applies on a new entry');
   const linkEntry = entryState(t);
   enter(t, '#/channels');
+  // #2069: the menu's plain link brings the saved SFO back.
+  assert.deepStrictEqual(Array.from(t.RF.getSelected()), ['SFO']);
   click(t.container, 'OAK');
-  click(t.container, 'SJC');
+  click(t.container, 'SFO');
   assert.deepStrictEqual(Array.from(t.RF.getSelected()), ['OAK']);
   assert.strictEqual(enter(t, '#/nodes?region=SJC', linkEntry), false, 'Back must not reapply SJC');
   assert.deepStrictEqual(Array.from(t.RF.getSelected()), ['OAK']);
@@ -446,8 +449,10 @@ test('the choice survives a reload of the tab (it is kept per tab)', async () =>
   enter(t, '#/nodes?region=SJC');
   const linkEntry = entryState(t);
   enter(t, '#/channels');
+  // #2069: the menu's plain link brings the saved SFO back.
+  assert.deepStrictEqual(Array.from(t.RF.getSelected()), ['SFO']);
   click(t.container, 'OAK');
-  click(t.container, 'SJC');
+  click(t.container, 'SFO');
   // Reload on #/channels, then Back to the link's entry.
   const r = load({ stored: saved(t.store), session: t.session });
   await r.RF.init(r.container);
@@ -507,8 +512,10 @@ test('storage blocked: Back still keeps a choice made in this page', async () =>
   enter(t, '#/nodes?region=SJC');
   const linkEntry = entryState(t);
   enter(t, '#/channels');
+  // #2069: the menu's plain link brings the saved SFO back.
+  assert.deepStrictEqual(Array.from(t.RF.getSelected()), ['SFO']);
   click(t.container, 'OAK');
-  click(t.container, 'SJC');
+  click(t.container, 'SFO');
   assert.strictEqual(enter(t, '#/nodes?region=SJC', linkEntry), false);
   assert.deepStrictEqual(Array.from(t.RF.getSelected()), ['OAK']);
 });

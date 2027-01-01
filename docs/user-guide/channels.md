@@ -121,7 +121,7 @@ The region filter limits the list and the messages to what observers in the chos
 
 If the operator defined region groups, quick-pick buttons under the filter select a whole group at once.
 
-Your choice is saved in this browser and shared with the other pages that have a region filter. On the Channels page it is also part of the page address: with some regions chosen, the address ends in `?region=` and their codes, for example `#/channels?region=SJC`. With every region chosen there is no `?region=`. A copied channel link therefore opens with the same regions, and opening it makes them your saved choice.
+Your choice is saved in this browser and shared with the other pages that have a region filter. On the Channels page it is also part of the page address: with some regions chosen, the address ends in `?region=` and their codes, for example `#/channels?region=SJC`. With every region chosen there is no `?region=`. A copied channel link therefore opens with the same regions. Opening a link with `?region=` shows its regions on the page it opens, also after a reload or Back, but does not save them: going on from the menu brings your own saved choice back. Only a choice in the filter is saved. After you make a choice, going Back to a page an earlier link opened keeps your choice.
 
 ## Shared channels
 
