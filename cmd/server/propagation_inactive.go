@@ -143,8 +143,9 @@ func propInactiveEligible(n *nodeInfo, now time.Time) bool {
 }
 
 // Only the six ingestion paths call this, before taking either store
-// lock or opening a cursor. Requests use the existing resolver. The
-// publication is atomic so neither lock has to wait on this read.
+// lock or opening a cursor. Requests use the existing resolver, apart from
+// tryRefreshPropInactive. The publication is atomic so neither lock has
+// to wait on this read.
 func (s *PacketStore) refreshPropInactive() {
 	ix := s.prop
 	if ix == nil || s.db == nil || s.db.conn == nil {
@@ -152,6 +153,24 @@ func (s *PacketStore) refreshPropInactive() {
 	}
 	ix.inactiveMu.Lock()
 	defer ix.inactiveMu.Unlock()
+	s.refreshPropInactiveLocked()
+}
+
+// tryRefreshPropInactive is refreshPropInactive for a request (the prefix
+// API while there is no usable snapshot): it never waits for a refresh
+// already running, and holds no store lock or cursor.
+func (s *PacketStore) tryRefreshPropInactive() {
+	ix := s.prop
+	if ix == nil || s.db == nil || s.db.conn == nil || !ix.inactiveMu.TryLock() {
+		return
+	}
+	defer ix.inactiveMu.Unlock()
+	s.refreshPropInactiveLocked()
+}
+
+// refreshPropInactiveLocked runs under ix.inactiveMu.
+func (s *PacketStore) refreshPropInactiveLocked() {
+	ix := s.prop
 	now := time.Now()
 	prev := ix.inactive.Load()
 	if now.Before(ix.inactiveRetryAt) || (prev != nil && now.Sub(prev.readAt) < nodeCacheTTL) {

@@ -2070,9 +2070,16 @@ Which repeaters count:
   endpoints answer `503 not_ready` rather than leave those repeaters out:
   before the first read succeeds after a start, and once the last good
   read is `retention.nodeDays` (default 7) days old or older because every
-  read since failed. Nothing is cached meanwhile; the next good read
-  answers at once. A database without `inactive_nodes` has an empty
-  archive and answers as usual. With `inactiveDays` 0 no archive is read.
+  read since failed or nothing was read. Nothing is cached meanwhile; the
+  next good read answers at once. The archive is read when packets are
+  ingested (at most every 30 s) and, while there is no usable read, by a
+  prefix request itself, at most once per retry delay (1 s, doubling up to
+  30 s): so a failed read at startup, or a site that ingested nothing for
+  `nodeDays`, answers again as soon as the archive can be read, without
+  waiting for a packet. A request with a usable read never reads the
+  archive, and none waits for a read already running (it answers `503`).
+  A database without `inactive_nodes` has an empty archive and answers
+  as usual. With `inactiveDays` 0 no archive is read.
 - The archive read is one statement over both tables, so it also keeps
   each node-list row as it was then. A key that read saw in the node list
   that is in neither list now moved to the archive after it, and the
@@ -2224,7 +2231,8 @@ travel again. Send the clean path.
 - Served from memory: an index over the node snapshot (rebuilt when the
   30 s node snapshot, the archived repeaters, the hidden set, the
   blacklists or the neighbour graph change) and one distance pass per new
-  place. No packet scan and no database query per request. The
+  place. No packet scan and no database query per request, except one
+  read of the archive while there is no usable read of it (above). The
   classification of a place is kept in an LRU of 1,024 places.
 - Another site's **browser** can read the answers only when the operator
   lists its origin in `corsAllowedOrigins` (empty by default). A server can

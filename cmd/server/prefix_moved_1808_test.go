@@ -13,6 +13,10 @@ package main
 //   - A key the read has no row for (a veto key a failed refresh added) is
 //     treated as hidden until the next good read, and so is a row whose
 //     name cannot be read: it cannot be shown not to be a hidden one.
+//   - The prefix route reads the archive itself only when it has no usable
+//     snapshot, so a failed read at startup or an idle site recovers on the
+//     next request, not on the next ingested packet; it never waits for a
+//     read already running.
 
 import (
 	"fmt"
@@ -488,5 +492,87 @@ func TestPrefixUnreadableNameHidden1808(t *testing.T) {
 		if counts != want {
 			t.Errorf("hidden by name %s: counts %+v, want %+v (never counted)", p, counts, want)
 		}
+	}
+}
+
+// The route reads the archive itself only when it has no usable snapshot:
+// a failed read at startup recovers on the next request once the retry
+// delay is over, and so does a site that ingested nothing for nodeDays. A
+// request with a usable snapshot reads nothing, however old it is, nor
+// does one with inactiveDays 0, and none waits for a read already running.
+func TestPrefixArchiveRouteRefresh1808(t *testing.T) {
+	retryNow := func(e *env1808) {
+		ix := e.srv.store.prop
+		ix.inactiveMu.Lock()
+		ix.inactiveRetryAt = time.Time{}
+		ix.inactiveMu.Unlock()
+	}
+	urls := prefixURLs1808(key1808("3A01", "1"))
+
+	// A failed read at startup, then no ingest at all.
+	e := newEnv1808(t, nil, archiveRows1808(), nil)
+	mustExec1808(t, e, "ALTER TABLE inactive_nodes RENAME TO inactive_nodes_gone")
+	e.srv.store.prop.inactive.Store(nil)
+	archiveRefresh1808(t, e)
+	wantNotReady1808(t, e, "failed read", urls)
+	retryNow(e)
+	wantNotReady1808(t, e, "still failing", urls) // the route's own read fails too
+	mustExec1808(t, e, "ALTER TABLE inactive_nodes_gone RENAME TO inactive_nodes")
+	retryNow(e)
+
+	// A read already running: 503 at once rather than wait for it.
+	ix := e.srv.store.prop
+	ix.inactiveMu.Lock()
+	done := make(chan int, 1)
+	go func() { done <- e.get(t, urls[0]).Code }()
+	waited := false
+	select {
+	case code := <-done:
+		if code != 503 {
+			t.Errorf("a read running: %d, want 503", code)
+		}
+	case <-time.After(5 * time.Second):
+		waited = true
+		t.Error("a request waited for a read already running")
+	}
+	ix.inactiveMu.Unlock()
+	if waited {
+		<-done
+	}
+	wantTaken1808(t, e, "readable again, no ingest", urls)
+
+	// An idle site: the last good read is nodeDays old, nothing failed.
+	e = newEnv1808(t, nil, archiveRows1808(), nil)
+	ix = e.srv.store.prop
+	old := *ix.inactive.Load()
+	old.readAt = time.Now().Add(-time.Duration(e.cfg.NodeDaysOrDefault()) * 24 * time.Hour)
+	ix.inactive.Store(&old)
+	wantTaken1808(t, e, "idle site", urls)
+	if p := ix.inactive.Load(); p == &old || time.Since(p.readAt) > time.Minute {
+		t.Error("idle site: the route did not read the archive")
+	}
+
+	// A usable snapshot, due for a refresh: an ordinary request reads nothing.
+	e = newEnv1808(t, nil, archiveRows1808(), nil)
+	ix = e.srv.store.prop
+	due := *ix.inactive.Load()
+	due.readAt = due.readAt.Add(-nodeCacheTTL - time.Minute)
+	ix.inactive.Store(&due)
+	wantTaken1808(t, e, "usable snapshot", urls)
+	if ix.inactive.Load() != &due {
+		t.Error("an ordinary request read the archive")
+	}
+
+	// inactiveDays 0 needs no archive, and the route never reads one.
+	cfg := &Config{Port: 3000, PrefixAPI: &PrefixAPIConfig{Enabled: true, DefaultReachKm: 50, InactiveDays: 0, MaxCount: 10}}
+	e = newEnv1808(t, cfg, archiveRows1808(), nil)
+	e.srv.store.prop.inactive.Store(nil)
+	for _, u := range urls {
+		if w := e.get(t, u); w.Code != 200 {
+			t.Errorf("inactiveDays 0: %s %d", u, w.Code)
+		}
+	}
+	if e.srv.store.prop.inactive.Load() != nil {
+		t.Error("inactiveDays 0: the route read the archive")
 	}
 }

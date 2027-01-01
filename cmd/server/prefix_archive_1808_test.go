@@ -131,8 +131,13 @@ func TestPrefixArchiveTooOld1808(t *testing.T) {
 	}
 	wantTaken1808(t, e, "one failed refresh", urls)
 
-	// The same snapshot, now as old as the usable limit (nodeDays).
+	// The same snapshot, now as old as the usable limit (nodeDays). The
+	// retry delay keeps the route from reading the archive again, so the
+	// warm index below is the one for this very pointer.
 	ix := e.srv.store.prop
+	ix.inactiveMu.Lock()
+	ix.inactiveRetryAt = time.Now().Add(time.Hour)
+	ix.inactiveMu.Unlock()
 	old := *ix.inactive.Load()
 	old.readAt = time.Now().Add(-time.Duration(e.cfg.NodeDaysOrDefault()) * 24 * time.Hour)
 	ix.inactive.Store(&old)
@@ -143,6 +148,9 @@ func TestPrefixArchiveTooOld1808(t *testing.T) {
 	e.srv.prefix.ixKey.inactive = &old
 	e.srv.prefix.mu.Unlock()
 	wantNotReady1808(t, e, "too old, warm index", urls)
+	if ix.inactive.Load() != &old {
+		t.Fatal("precondition: the snapshot changed within the retry delay")
+	}
 
 	mustExec1808(t, e, "ALTER TABLE inactive_nodes_gone RENAME TO inactive_nodes")
 	archiveRefresh1808(t, e)

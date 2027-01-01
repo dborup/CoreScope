@@ -303,8 +303,9 @@ func (p *prefixAPI) allow(w http.ResponseWriter, r *http.Request) bool {
 // node list, or with inactiveDays on no usable archive snapshot (a failed
 // read with none before it, or the last good one nodeDays old or older:
 // propInactiveUsable, checked here on every request and before the cache,
-// since the pointer stays while nothing refreshes). A legacy database
-// without inactive_nodes has an empty snapshot, which is usable.
+// since the pointer stays while nothing refreshes) even after reading the
+// archive again. A legacy database without inactive_nodes has an empty
+// snapshot, which is usable.
 func (s *Server) prefixIndexNow() (*prefixIndex, uint64, bool) {
 	p := s.prefix
 	if s.store == nil {
@@ -323,7 +324,18 @@ func (s *Server) prefixIndexNow() (*prefixIndex, uint64, bool) {
 		key.inactive = s.store.prop.inactive.Load()
 	}
 	if p.cfg.InactiveDays > 0 && !s.store.propInactiveUsable(key.inactive) {
-		return nil, 0, false
+		// No usable archive: read it now rather than wait for an ingested
+		// packet (a failed read at startup, or a site that ingested nothing
+		// for nodeDays). Only such a request reads, at most once per retry
+		// delay (the refresh's backoff, at most nodeCacheTTL), and never
+		// waits for a read already running.
+		if s.store.prop == nil {
+			return nil, 0, false
+		}
+		s.store.tryRefreshPropInactive()
+		if key.inactive = s.store.prop.inactive.Load(); !s.store.propInactiveUsable(key.inactive) {
+			return nil, 0, false
+		}
 	}
 	s.cfgMu.RLock()
 	key.geo = s.cfg.GeoFilter
