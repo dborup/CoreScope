@@ -296,10 +296,31 @@ test('applyCSS on an unfolded config still lets REQ win over REQUEST', () => {
   assert.strictEqual(ctx.window.TYPE_COLORS.REQ, '#0b5d1e');
 });
 
+test('applyCSS given only REQUEST colours Request', () => {
+  const { ctx, api } = loadCustomizer();
+  const written = {};
+  ctx.document.documentElement.style.setProperty = (k, v) => { written[k] = v; };
+  ctx.window.TYPE_COLORS = { REQ: '#000000' };
+  api.applyCSS({ typeColors: { REQUEST: '#0b5d1e' } }, {});
+  assert.strictEqual(written['--type-req'], '#0b5d1e');
+  assert.strictEqual(ctx.window.TYPE_COLORS.REQ, '#0b5d1e');
+});
+
 test('the load-time pass gives TYPE_COLORS.REQ the stored pick, not a stored REQUEST', () => {
   const ctx = makeSandbox();
   ctx.window.TYPE_COLORS = { REQ: '#000000' };
   ctx.localStorage.setItem('cs-theme-overrides', JSON.stringify({ typeColors: { REQ: '#0b5d1e', REQUEST: '#a855f7' } }));
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/payload-labels.js', 'utf8'), ctx, { filename: 'payload-labels.js' });
+  vm.runInContext(fs.readFileSync('public/my-nodes.js', 'utf8'), ctx, { filename: 'my-nodes.js' });
+  vm.runInContext(fs.readFileSync('public/customize-v2.js', 'utf8'), ctx, { filename: 'customize-v2.js' });
+  assert.strictEqual(ctx.window.TYPE_COLORS.REQ, '#0b5d1e');
+});
+
+test('the load-time pass with only REQUEST stored colours REQ', () => {
+  const ctx = makeSandbox();
+  ctx.window.TYPE_COLORS = { REQ: '#000000' };
+  ctx.localStorage.setItem('cs-theme-overrides', JSON.stringify({ typeColors: { REQUEST: '#0b5d1e' } }));
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync('public/payload-labels.js', 'utf8'), ctx, { filename: 'payload-labels.js' });
   vm.runInContext(fs.readFileSync('public/my-nodes.js', 'utf8'), ctx, { filename: 'my-nodes.js' });
