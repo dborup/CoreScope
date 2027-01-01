@@ -139,7 +139,8 @@ type NodeBadgeFirewallRules struct {
 	MaxHop     int `json:"maxHop"`
 	MinOffered int `json:"minOffered"`
 	MinExpect  int `json:"minExpect"`
-	// MinExpectKeep: a holder keeps the badge down to this expect (#1925).
+	// MinExpectKeep: a holder keeps the badge down to this expect (#1925);
+	// not after a restart or once its pass expired (#2093).
 	MinExpectKeep int `json:"minExpectKeep"`
 	MinNear       int `json:"minNear"`
 	MinScopedFar  int `json:"minScopedFar"`

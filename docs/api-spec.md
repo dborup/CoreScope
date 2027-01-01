@@ -4337,7 +4337,8 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   A holder of the last pass with the same variant and hop keeps the badge
   while expect is at least `minExpectKeep`; any other limit missed, a new
   far flood, an ambiguous hop or hiding ends it at once, and after a
-  restart the first pass asks `minExpect`. A limit counts as reached
+  restart, or after the last pass expired (below), the first pass asks
+  `minExpect`. A limit counts as reached
   within 1e-9 (the rounding of split offers). The answer comes from the
   last pass, so a neighbour hidden since then can still count until the
   next pass ends, about an hour. A pass is used for less than 75 minutes
@@ -4346,8 +4347,11 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   no newer pass has succeeded by then (a failed or not-ready pass is
   tried again an hour later), the answer has no `firewall` badge and no
   `firewallAt`, as before the first pass, until one succeeds; the share
-  card follows the same answer. The pass after that still treats the
-  older pass's holders as holders of the last pass (the keep limit).
+  card follows the same answer. The pass that succeeds after that asks
+  `minExpect` again, as after a restart: the older pass's holders no
+  longer have the badge, so the keep limit does not apply to them. On the
+  normal schedule the last pass is always fresh when the next one starts,
+  so the keep limit works as above.
   Placed repeaters only (its kommune is the area). Observed
   behaviour, not settings.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link

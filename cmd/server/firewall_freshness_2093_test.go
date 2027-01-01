@@ -212,11 +212,12 @@ func TestFirewallExpiryBothSurfaces2093(t *testing.T) {
 	}
 }
 
-// The scheduled pass itself, the issue's case: a pass while the resolver
-// is unavailable publishes nothing, the last snapshot expires by its own
-// builtAt, further failures change nothing, and the next pass that runs
-// (on the same clock) brings the holder back only when it still qualifies.
-func TestFirewallFailedPassExpires2093(t *testing.T) {
+// fwPassWorld2093 is a server whose scheduled pass (recomputeFirewall)
+// runs over m's transmissions: four placed repeaters a111..d444, the
+// transmissions a minute before w.now, eight days of history and the
+// startup load done.
+func fwPassWorld2093(t *testing.T, m *fwMesh) *world1002 {
+	t.Helper()
 	w := newWorld1002(t, cfg1002(), func(t *testing.T, db *DB, now time.Time) {
 		for _, c := range []string{"role TEXT", "lat REAL", "lon REAL"} {
 			mustExec(t, db, "ALTER TABLE inactive_nodes ADD COLUMN "+c)
@@ -225,8 +226,6 @@ func TestFirewallFailedPassExpires2093(t *testing.T) {
 			mustExec(t, db, "INSERT INTO nodes (public_key,name,role,lat,lon,last_seen,first_seen) VALUES (?,?,'repeater',56.1800,10.2000,?,?)", fwKey(id), id, now.Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339))
 		}
 	})
-	m := base(30, 5)
-	send(m, 10, 'U', 10, "a111 b222")
 	w.store.mu.Lock()
 	for i, tx := range m.txs {
 		ts := w.now.Add(time.Duration(i-60) * time.Second).Format(time.RFC3339)
@@ -243,6 +242,17 @@ func TestFirewallFailedPassExpires2093(t *testing.T) {
 	w.store.analyticsHistory = nodeAnalyticsHistory{known: true, from: w.now.Add(-8 * 24 * time.Hour), reason: "available_history"}
 	w.store.mu.Unlock()
 	w.store.signalStartupLoadDone()
+	return w
+}
+
+// The scheduled pass itself, the issue's case: a pass while the resolver
+// is unavailable publishes nothing, the last snapshot expires by its own
+// builtAt, further failures change nothing, and the next pass that runs
+// (on the same clock) brings the holder back only when it still qualifies.
+func TestFirewallFailedPassExpires2093(t *testing.T) {
+	m := base(30, 5)
+	send(m, 10, 'U', 10, "a111 b222")
+	w := fwPassWorld2093(t, m)
 	pk := fwKey("c333")
 	at := w.now
 	clock := fwClockOn(w.srv, at)
@@ -302,30 +312,84 @@ func TestFirewallFailedPassExpires2093(t *testing.T) {
 	}
 }
 
-// The keep limit (hysteresis) after an expired snapshot: the pass still
-// takes its holders as the pass before, as today, so a holder between
-// MinExpectKeep and MinExpect keeps the badge when the passes come back;
-// below MinExpectKeep it is gone. Only a restart (no pass before) asks
-// MinExpect again.
+// The keep limit (hysteresis) after an expired snapshot, on the real
+// scheduled pass (PR #2095 review F1/F2): once the snapshot has expired its
+// holders no longer have the badge anywhere, so the next good pass takes
+// no pass before and asks MinExpect, exactly as after a restart. On the
+// normal schedule (the snapshot still fresh when the pass starts) a
+// holder with expect between MinExpectKeep and MinExpect keeps it.
 func TestFirewallKeepAfterExpiry2093(t *testing.T) {
-	rules := defaultFirewallRules()
-	none := func(e float64) *firewallStats {
-		z := &fwStats{suppliers: []fwSupplier{{offered: e, taken: 5}}}
-		z.offU[0], z.fwdSMax[0] = 20, 30
-		return &firewallStats{byPK: map[string]*fwStats{fwKey("c333"): z}}
+	m := base(30, 9)
+	send(m, 1, 'S', 10, "a111 b222")  // B's share 9/10
+	send(m, 10, 'U', 10, "a111 b222") // expect 9
+	w := fwPassWorld2093(t, m)
+	pk := fwKey("c333")
+	at := w.now
+	clock := fwClockOn(w.srv, at)
+	rules, _ := w.srv.cfg.FirewallRules()
+	if rules.MinExpectKeep >= rules.MinExpect {
+		t.Fatalf("precondition: keep limit %d not under %d", rules.MinExpectKeep, rules.MinExpect)
 	}
-	expired := &firewallSnapshot{builtAt: fwNow, hours: 168, holders: map[string]firewallHolder{fwKey("c333"): {Variant: firewallNoUnscoped}}}
-	back := fwNow.Add(5 * time.Hour)
-	if firewallFresh(expired, back) {
-		t.Fatal("precondition: not expired")
+	// pass runs one scheduled pass at start after prev, and returns c333's
+	// holder in the new snapshot.
+	pass := func(prev *firewallSnapshot, start time.Time) (firewallHolder, bool) {
+		t.Helper()
+		w.srv.firewallSnap.Store(prev)
+		clock.set(start)
+		if try := w.srv.recomputeFirewall(); try != areaTrafficBuilt {
+			t.Fatalf("pass at %v: %v, want built", start.Sub(at), try)
+		}
+		snap := w.srv.firewallSnap.Load()
+		if snap == prev || !snap.builtAt.Equal(start) {
+			t.Fatalf("pass at %v published nothing new", start.Sub(at))
+		}
+		h, ok := snap.holders[pk]
+		return h, ok
 	}
-	if s := firewallNextSnapshot(expired, none(9), rules, back, 168); len(s.holders) != 1 || !s.holders[fwKey("c333")].Kept {
-		t.Errorf("expect 9 after an expired snapshot: %+v, want kept", s.holders)
+	holderAt := func(built time.Time) *firewallSnapshot {
+		return &firewallSnapshot{builtAt: built, hours: 168, holders: map[string]firewallHolder{pk: {Variant: firewallUpToHop, Hop: 2}}}
 	}
-	if s := firewallNextSnapshot(expired, none(7.5), rules, back, 168); len(s.holders) != 0 {
-		t.Errorf("expect 7.5 after an expired snapshot: %+v, want none", s.holders)
+	holder := func() *firewallSnapshot { return holderAt(at) }
+
+	// Control, the normal schedule: the pass an hour and a minute later
+	// keeps the holder, with expect between the two limits.
+	h, ok := pass(holder(), at.Add(firewallInterval+time.Minute))
+	if !ok || !h.Kept || !(h.Expect >= float64(rules.MinExpectKeep) && h.Expect < float64(rules.MinExpect)) {
+		t.Fatalf("fresh snapshot: holder %+v %v, want kept with expect in [%d, %d)", h, ok, rules.MinExpectKeep, rules.MinExpect)
 	}
-	if s := firewallNextSnapshot(nil, none(9), rules, back, 168); len(s.holders) != 0 {
-		t.Errorf("expect 9 after a restart: %+v, want none", s.holders)
+	// Just under the limit: still the pass before.
+	if h, ok := pass(holder(), at.Add(firewallMaxAge-time.Nanosecond)); !ok || !h.Kept {
+		t.Errorf("snapshot just under the limit: holder %+v %v, want kept", h, ok)
+	}
+	// Expired (at the limit, after one missed pass, after hours of
+	// failures): no pass before, as after a restart.
+	for _, d := range []time.Duration{firewallMaxAge, 2*firewallInterval + 2*time.Minute, 5 * time.Hour} {
+		if h, ok := pass(holder(), at.Add(d)); ok {
+			t.Errorf("snapshot %v old: holder %+v, want none (expect under %d)", d, h, rules.MinExpect)
+		}
+	}
+	// The same pass after a restart (no snapshot at all) agrees.
+	if h, ok := pass(nil, at.Add(5*time.Hour)); ok {
+		t.Errorf("after a restart: holder %+v, want none", h)
+	}
+	// A snapshot dated after the pass's start (a clock that jumped back
+	// without a monotonic reading) cannot be judged: no pass before.
+	start := at.Add(firewallInterval)
+	if h, ok := pass(holderAt(start.Add(time.Minute)), start); ok {
+		t.Errorf("snapshot from the future: holder %+v, want none", h)
+	}
+	// Control after a fresh snapshot built by the pass itself: the kept
+	// holder of the pass before is kept again an hour later.
+	w.srv.firewallSnap.Store(holder())
+	clock.set(at.Add(firewallInterval))
+	if w.srv.recomputeFirewall() != areaTrafficBuilt {
+		t.Fatal("pass not built")
+	}
+	clock.set(at.Add(2 * firewallInterval))
+	if w.srv.recomputeFirewall() != areaTrafficBuilt {
+		t.Fatal("next pass not built")
+	}
+	if h, ok := w.srv.firewallSnap.Load().holders[pk]; !ok || !h.Kept {
+		t.Errorf("the pass after a kept pass: holder %+v %v, want kept", h, ok)
 	}
 }

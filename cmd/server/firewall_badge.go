@@ -74,8 +74,9 @@ package main
 // and hop, keeps the badge while expect >= MinExpectKeep (8; as the hub
 // badge keeps its own), so a repeater near the limit does not come and go
 // from hour to hour. Only expect has a keep limit: hiding, an ambiguous hop
-// or a new far flood ends it at once, and the first pass after a restart
-// asks MinExpect. A limit on expect counts as reached within 1e-9
+// or a new far flood ends it at once, and the first pass after a restart,
+// or after a snapshot that expired (firewallMaxAge, #2093), asks
+// MinExpect. A limit on expect counts as reached within 1e-9
 // (atLeast), the rounding of offers split between neighbours (#1925 F7).
 // With fewer than 23 whole hours of the window held (the store's coverage,
 // firewallMinHours) no repeater holds it; the badge says those hours
@@ -86,8 +87,9 @@ package main
 // pass's start (#2093): when no later pass succeeded by then, both the
 // node badges API and the share card have no Firewall badge and no
 // firewallAt, as before the first pass, until one does. The next pass
-// still takes that snapshot's holders as the pass before (the keep
-// limit), as after any other pass: only a restart asks MinExpect again.
+// that succeeds takes no pass before (recomputeFirewall), as after a
+// restart: the expired snapshot's holders no longer have the badge, so
+// they need MinExpect again, not the keep limit.
 //
 // expect (fwExpect; PR #1897 reviews F1 and N1) is how many of the
 // unscoped offers would be expected among its forwards if it treated them
@@ -210,6 +212,7 @@ type firewallRules struct {
 	MinExpect  int // far unscoped forwards observers would have seen (fwExpect; both variants)
 	// MinExpectKeep: expect a holder of the pass before keeps the badge
 	// down to (#1925, like the hub badge's keep limits); at most MinExpect.
+	// Not after a restart or an expired snapshot (#2093).
 	MinExpectKeep int
 	MinNear       int // M: unscoped floods passed on below N
 	MinScopedFar  int // scoped floods passed on at N or later; also per supplying neighbour, to judge its share
@@ -1303,8 +1306,8 @@ func firewallSnapshotOf(st *firewallStats, rules firewallRules, builtAt time.Tim
 }
 
 // firewallNextSnapshot keeps the holders of a pass; prev (nil: none, as
-// after a restart) is the pass before, whose holders keep the badge down
-// to MinExpectKeep. A hidden or blacklisted repeater is no holder, so
+// after a restart or an expired snapshot, #2093) is the pass before,
+// whose holders keep the badge down to MinExpectKeep. A hidden or blacklisted repeater is no holder, so
 // hiding ends a badge at once and a repeater shown again needs MinExpect.
 // Under firewallMinHours hours held: no holder.
 func firewallNextSnapshot(prev *firewallSnapshot, st *firewallStats, rules firewallRules, builtAt time.Time, hours int) *firewallSnapshot {
@@ -1389,7 +1392,16 @@ func (s *Server) recomputeFirewall() (try areaTrafficTry) {
 	if hours < firewallMinHours {
 		log.Printf("[firewall] %d whole hours of the window held (coverage: %s), under %d: no Firewall badge this pass", hours, reason, firewallMinHours)
 	}
-	snap := firewallNextSnapshot(s.firewallSnap.Load(), st, rules, start, hours)
+	// The pass before is the last snapshot only while it is fresh at this
+	// pass's start (#2093): once it expired its holders had the badge on no
+	// surface, so the keep limit no longer applies and MinExpect is asked
+	// again, as after a restart. On the normal schedule it is at most a
+	// pass's length plus firewallInterval old here, well inside the limit.
+	prev := s.firewallSnap.Load()
+	if prev != nil && !firewallFresh(prev, start) {
+		prev = nil
+	}
+	snap := firewallNextSnapshot(prev, st, rules, start, hours)
 	s.firewallSnap.Store(snap)
 	log.Printf("[firewall] pass ok in %v (headers %v): %d transmissions, %d repeaters counted, %d hours held, %d holders (%d kept, %d edges saturated)",
 		time.Since(t0).Round(time.Millisecond), locked.Round(time.Millisecond), len(in.txs), len(st.byPK), hours, len(snap.holders), snap.kept(), st.saturated)
