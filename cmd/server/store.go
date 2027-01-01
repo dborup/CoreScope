@@ -10225,31 +10225,27 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string, window TimeWind
 // then layers in the multiByteCapability augmentation. Extracted so the
 // steady-state recomputer (issue #1240) produces the same shape as the
 // cached GetAnalyticsHashSizes call.
+//
+// #2097: multi-byte capability is a property of the node, so every request
+// carries the whole network's. Only the unscoped result (no region, no
+// area/DAGI scope, no window) computes it and publishes it to the shared
+// index (node detail, node list) and the ingestor's snapshot file. A scoped
+// request borrows it from the global result that is already there
+// (globalMultiByteCapability) and publishes nothing; its own lists stay
+// scoped.
 func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area string, window TimeWindow) map[string]interface{} {
 	result := s.computeAnalyticsHashSizes(region, area, window)
+	if region != "" || area != "" || !window.IsZero() {
+		result["multiByteCapability"] = s.globalMultiByteCapability()
+		return result
+	}
 	globalAdopterHS := make(map[string]int)
-	if region == "" {
-		if mbNodes, ok := result["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
-			}
-		}
-	} else {
-		// Pull the global multiByteNodes set without the region/area filter.
-		// Use a separate compute call (not the cached path) to avoid
-		// recursive locking on hashCache and to keep this side-effect free.
-		globalRes := s.computeAnalyticsHashSizes("", "", TimeWindow{})
-		if mbNodes, ok := globalRes["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
+	if mbNodes, ok := result["multiByteNodes"].([]map[string]interface{}); ok {
+		for _, n := range mbNodes {
+			pk, _ := n["pubkey"].(string)
+			hs, _ := n["hashSize"].(int)
+			if pk != "" && hs >= 2 {
+				globalAdopterHS[pk] = hs
 			}
 		}
 	}
@@ -10275,6 +10271,28 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 	s.publishMultibyteCapSnapshot(mbEntries)
 
 	return result
+}
+
+// globalMultiByteCapability is the whole network's multiByteCapability for
+// a scoped Hash Sizes request (#2097, #1049): the recomputer's snapshot's,
+// so a scoped request adds no pass of its own. Before the recomputer has a
+// snapshot (or without one), it is the unscoped result that
+// GetAnalyticsHashSizes serves and caches, which a scoped miss then shares
+// for the cache TTL; computing it publishes exactly what an unscoped request
+// would at that moment. The caller holds no lock: GetAnalyticsHashSizes
+// takes cacheMu only around its cache lookups, never across the compute.
+// The list is shared with the snapshot: callers must not modify it (the
+// hidden filter copies, visibleHashSizes).
+func (s *PacketStore) globalMultiByteCapability() []MultiByteCapEntry {
+	if rc := s.recomputer(&s.recompHashSizes); rc != nil {
+		if m, ok := rc.Load().(map[string]interface{}); ok {
+			if caps, ok := m["multiByteCapability"].([]MultiByteCapEntry); ok {
+				return caps
+			}
+		}
+	}
+	caps, _ := s.GetAnalyticsHashSizes("", "", TimeWindow{})["multiByteCapability"].([]MultiByteCapEntry)
+	return caps
 }
 
 func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window TimeWindow) map[string]interface{} {
