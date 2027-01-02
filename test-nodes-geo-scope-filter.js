@@ -179,6 +179,10 @@ function makeNodesEnv(fixture) {
   let pageMod = null;
   ctx.registerPage = (name, handlers) => { pageMod = handlers; };
 
+  // loadNodes() reads MyNodes.list() before it writes the list (#2109: the
+  // list is written once no await is left), so the sandbox needs the real
+  // module; without it the load threw and only a half-written list was seen.
+  loadInCtx(ctx, path.join(__dirname, 'public/my-nodes.js'));
   loadInCtx(ctx, path.join(__dirname, 'public/nodes.js'));
 
   return { ctx, pageMod: () => pageMod };
