@@ -40,6 +40,14 @@
     }, ms);
   }
 
+  // #2139: route-view.css gives the map a left margin of --mc-rt-panel-w,
+  // so the map takes the room beside the Route panel. setPanelWidth keeps it
+  // at the panel's width in px; null drops it (the CSS default is 320 px).
+  function setPanelWidth(px) {
+    if (px) document.body.style.setProperty('--mc-rt-panel-w', px + 'px');
+    else document.body.style.removeProperty('--mc-rt-panel-w');
+  }
+
   // Whole kilometres between two {lat, lon} points, or null; the distance
   // itself is the shared one (geo-distance.js, #1303 M4).
   function haversineKm(a, b) {
@@ -515,10 +523,12 @@
     sidebar.setAttribute('role', 'region');
     sidebar.setAttribute('aria-label', 'Route timeline');
     // Desktop: restore saved width from localStorage
+    setPanelWidth(null);
     try {
       var savedW = parseInt(localStorage.getItem('mc-rt-sidebar-width'), 10);
       if (savedW && savedW >= 200 && savedW <= 700) {
         sidebar.style.width = savedW + 'px';
+        setPanelWidth(savedW);
       }
     } catch (e) { console.warn('[route-view]', e); }
     // Mobile: collapsible bottom-sheet. Drag handle + compact summary in
@@ -608,18 +618,15 @@
         var newW = startW + (e.clientX - startX);
         newW = Math.max(220, Math.min(700, newW));
         sidebar.style.width = newW + 'px';
-        // Throttled invalidate so map keeps pace with the drag
-        if (!resizeHandle._raf) {
-          resizeHandle._raf = requestAnimationFrame(function () {
-            try { mapRef.invalidateSize(); } catch (_) {}
-            resizeHandle._raf = null;
-          });
-        }
+        // #2139: the map's box follows the panel; Leaflet hears of the new
+        // size once, on mouseup, not on every move.
+        setPanelWidth(newW);
       });
       document.addEventListener('mouseup', function () {
         if (!dragging) return;
         dragging = false;
         document.body.style.userSelect = '';
+        try { mapRef.invalidateSize(); } catch (e) { console.warn('[route-view]', e); }
         try { localStorage.setItem('mc-rt-sidebar-width', String(parseInt(sidebar.style.width, 10) || 320)); } catch (e) {}
       });
     }
@@ -1133,6 +1140,7 @@
         sidebar.remove();
         if (layer && layer.clearLayers) layer.clearLayers();
         document.body.classList.remove('mc-route-active');
+        setPanelWidth(null);
         // Setting hash fires hashchange which would also trigger teardown,
         // but that path already exited because mc-route-active is gone.
         location.hash = '#/map';
@@ -1186,6 +1194,7 @@
         if (layer && layer.clearLayers) layer.clearLayers();
         document.querySelectorAll('.mc-rt-sidebar').forEach(function (el) { el.remove(); });
         document.body.classList.remove('mc-route-active');
+        setPanelWidth(null);
         try { sessionStorage.removeItem('map-route-hops'); } catch (e) {}
         window.removeEventListener('hashchange', teardownIfNavigatedAway);
         // Polish review (carmack/munger): drop the resize listener + ResizeObserver
@@ -1208,7 +1217,7 @@
         // Leaflet cached its container width while sidebar was open; force a
         // re-measure so markers/tiles re-render at full width.
         if (mapRef && typeof mapRef.invalidateSize === 'function') {
-          // Wait a tick for CSS to recompute (left:320px → unset).
+          // Wait a tick for CSS to recompute (the #2139 margin → unset).
           mapTimeout(mapRef, function () { mapRef.invalidateSize(); }, 50);
         }
       }
