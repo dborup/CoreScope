@@ -8687,7 +8687,9 @@ func (s *PacketStore) getAllNodes() ([]nodeInfo, bool) {
 
 // The propagation index also needs keys whose metadata failed to scan.
 // Keep them out of the directory, but retain them as collision vetoes.
-func (s *PacketStore) readNodes(skippedKeys *[]nodeInfo) ([]nodeInfo, bool) {
+// unread gets each such row with what can still be read of it
+// (readUnreadNode; the prefix API, #1808).
+func (s *PacketStore) readNodes(unread *[]unreadNode) ([]nodeInfo, bool) {
 	// Schema probe: try richest → leanest. Logs a one-shot warning at each
 	// rung when we fall back to a thinner schema so operators see that a
 	// column is missing and the new tiebreak features are degraded. See
@@ -8729,18 +8731,26 @@ func (s *PacketStore) readNodes(skippedKeys *[]nodeInfo) ([]nodeInfo, bool) {
 		var advertCount sql.NullInt64
 		var firstSeen sql.NullString
 		var scanErr error
+		ncols := 5
 		if hasFirstSeen {
+			ncols = 8
 			scanErr = rows.Scan(&pk, &name, &role, &lat, &lon, &lastSeen, &advertCount, &firstSeen)
 		} else if hasAdvertCount {
+			ncols = 7
 			scanErr = rows.Scan(&pk, &name, &role, &lat, &lon, &lastSeen, &advertCount)
 		} else if hasLastSeen {
+			ncols = 6
 			scanErr = rows.Scan(&pk, &name, &role, &lat, &lon, &lastSeen)
 		} else {
 			scanErr = rows.Scan(&pk, &name, &role, &lat, &lon)
 		}
 		if scanErr != nil {
-			if skippedKeys != nil && pk != "" {
-				*skippedKeys = append(*skippedKeys, nodeInfo{PublicKey: pk})
+			if unread != nil && pk != "" {
+				seenCol := -1
+				if hasLastSeen {
+					seenCol = 5
+				}
+				*unread = append(*unread, readUnreadNode(rows, ncols, pk, 1, 2, seenCol))
 			}
 			skipped++
 			continue
@@ -8776,6 +8786,9 @@ type prefixMap struct {
 	m map[string][]nodeInfo
 	// Only populated when the scan discarded malformed metadata.
 	propRoster []nodeInfo
+	// unread: those rows with what could still be read of them (the
+	// prefix API, #1808); same condition.
+	unread []unreadNode
 	// nonRelay holds lowercase pubkeys of observer-known nodes that have
 	// advertised `repeat:off` in their MQTT /status message (issue #1290).
 	// Such nodes are pure listeners and must never be selected as a
@@ -8890,8 +8903,8 @@ func (s *PacketStore) getCachedNodesAndPMOK() ([]nodeInfo, *prefixMap, bool) {
 		gen := s.nodeCacheGen
 		staleNodes, stalePM := s.nodeCache, s.nodePM
 		s.cacheMu.Unlock()
-		var skippedKeys []nodeInfo
-		nodes, ok := s.readNodes(&skippedKeys)
+		var skipped []unreadNode
+		nodes, ok := s.readNodes(&skipped)
 		if !ok {
 			// A mid-scan failure (lock contention, I/O, interrupted read)
 			// must not replace a complete cached snapshot with a partial or
@@ -8912,8 +8925,14 @@ func (s *PacketStore) getCachedNodesAndPMOK() ([]nodeInfo, *prefixMap, bool) {
 			return nodeSnapshot{staleNodes, stalePM, true}, nil
 		}
 		pm := buildPrefixMap(nodes)
-		if len(skippedKeys) != 0 {
-			pm.propRoster = append(nodes[:len(nodes):len(nodes)], skippedKeys...)
+		if len(skipped) != 0 {
+			// The propagation code keeps seeing the key alone.
+			keys := make([]nodeInfo, len(skipped))
+			for i := range skipped {
+				keys[i] = nodeInfo{PublicKey: skipped[i].PublicKey}
+			}
+			pm.propRoster = append(nodes[:len(nodes):len(nodes)], keys...)
+			pm.unread = skipped
 		}
 		// Issue #1290: exclude observers that advertised `repeat:off` from
 		// the path-hop candidate set. Failure is non-fatal — we log via the

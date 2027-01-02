@@ -79,6 +79,7 @@ var serverKeys = []string{
 	"packetsSqlFallback",
 	"perfSlowMs",
 	"port",
+	"prefixApi",
 	"privacy",
 	"radio",
 	"regionGroups",

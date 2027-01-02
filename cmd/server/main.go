@@ -817,13 +817,13 @@ func main() {
 }
 
 // wrapHTTPHandler is the production middleware chain around the router:
-// gzip (when enabled), the load-status header (#1009) and, outermost, the
+// the Prefix API's unclean-path refusal (#1808), gzip (when enabled), the load-status header (#1009) and, outermost, the
 // access log (#1283), so it sees the status and the bytes on the wire. A nil
 // accessLog adds nothing.
 func wrapHTTPHandler(cfg *Config, store *PacketStore, router http.Handler, accessLog *accessLogger) http.Handler {
-	handler := router
+	handler := refuseUncleanPrefixPath(router)
 	if cfg.GZipEnabled() {
-		handler = gzipMiddlewareWithConfig(cfg.Compression, router)
+		handler = gzipMiddlewareWithConfig(cfg.Compression, handler)
 	}
 	// #1009: stamp X-CoreScope-Load-Status on every response so probes
 	// and dashboards can see when the chunked Load is still in flight.

@@ -495,6 +495,9 @@ type Config struct {
 	// #1335: resolved independently of exitNodeHint even though both
 	// features read the same hourly ring.
 	RepeaterRequestStats *RepeaterRequestStatsConfig `json:"-"`
+	// PrefixAPI is prefixApi (#1808), read by readPrefixAPIConfig; nil:
+	// the defaults (prefixAPIConfig).
+	PrefixAPI *PrefixAPIConfig `json:"-"`
 	// PacketsSQLFallback limits /api/packets' SQLite fallbacks (#1697).
 	PacketsSQLFallback *PacketsSQLFallbackConfig `json:"-"`
 
@@ -1439,6 +1442,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.ObserverScore = readObserverScoreConfig(keys, c.logf)
 	c.ExitNodeHint = readExitNodeHintConfig(keys, c.logf)
 	c.RepeaterRequestStats = readRepeaterRequestStatsConfig(keys, c.logf)
+	c.PrefixAPI = readPrefixAPIConfig(keys, c.logf)
 	c.PacketsSQLFallback = readPacketsSQLFallbackConfig(keys, c.logf)
 	c.AutomaticSenders = readAutomaticSendersConfig(keys, c.logf)
 	if c.Compression != nil {

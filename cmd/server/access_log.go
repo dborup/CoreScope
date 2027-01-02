@@ -24,7 +24,8 @@ package main
 // replaced with REDACTED, in the URI and the Referer alike, as are the
 // capability ids in the path of a route marked capability() (#1297, see
 // access_log_capability.go), and the userinfo (user:pass@) of an absolute
-// URL is dropped from both.
+// URL is dropped from both. A Prefix API path (#1808) keeps only its route,
+// without the query (redactPrefixPath).
 
 import (
 	"bufio"
@@ -472,12 +473,12 @@ func (l *accessLogger) line(e *accessLogEntry) accessLogLine {
 		IP:      maskClientIP(ip, l.set.v4Bits, l.set.v6Bits),
 		Method:  clipString(e.method, accessLogMaxShort),
 		Host:    clipString(e.host, accessLogMaxHost),
-		URI:     clipString(redactQuery(redactCapabilityPath(stripUserinfo(e.uri), l.set.capabilityPaths)), accessLogMaxURI),
+		URI:     clipString(redactQuery(redactCapabilityPath(redactPrefixPath(stripUserinfo(e.uri)), l.set.capabilityPaths)), accessLogMaxURI),
 		Status:  e.status,
 		Bytes:   e.bytes,
 		DurMS:   math.Round(float64(e.dur)/float64(time.Microsecond)) / 1000,
 		UA:      clipString(e.ua, accessLogMaxUA),
-		Referer: clipString(redactQuery(redactCapabilityPath(stripUserinfo(e.referer), l.set.capabilityPaths)), accessLogMaxReferer),
+		Referer: clipString(redactQuery(redactCapabilityPath(redactPrefixPath(stripUserinfo(e.referer)), l.set.capabilityPaths)), accessLogMaxReferer),
 		Proto:   clipString(e.proto, accessLogMaxShort),
 		WS:      e.ws,
 	}
@@ -546,6 +547,50 @@ func stripUserinfo(s string) string {
 		return s
 	}
 	return s[:auth] + s[auth+at+1:]
+}
+
+// prefixAPIPath is where the Prefix API's routes live (#1808).
+const prefixAPIPath = "/api/prefix"
+
+// redactPrefixPath keeps only the route of a Prefix API request (#1808) in
+// s, a request URI or a Referer URL, so neither a caller's point nor
+// anything pasted (a key, in the query or in a path segment) is stored next
+// to its address. A path that is or mentions /api/prefix, as sent, decoded
+// or cleaned the way the router cleans it (routedPath), becomes the route
+// the router sees when that is /api/prefix/suggest or /api/prefix/check,
+// and /api/prefix/REDACTED otherwise; the query and fragment are dropped.
+// Anything else is returned as is, without allocating.
+func redactPrefixPath(s string) string {
+	start, end := uriPath(s)
+	if start == end {
+		return s
+	}
+	raw, routed := s[start:end], routedPath(s[start:end])
+	decoded := raw
+	if strings.IndexByte(raw, '%') >= 0 {
+		if d, err := url.PathUnescape(raw); err == nil {
+			decoded = d
+		}
+	}
+	if !containsFold(decoded, prefixAPIPath) && !containsFold(routed, prefixAPIPath) {
+		return s
+	}
+	route := prefixAPIPath + "/" + accessLogRedacted
+	if strings.EqualFold(routed, prefixAPIPath+"/suggest") || strings.EqualFold(routed, prefixAPIPath+"/check") {
+		route = routed
+	}
+	return s[:start] + route
+}
+
+// containsFold reports whether s contains sub, case ignored, without
+// allocating.
+func containsFold(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if strings.EqualFold(s[i:i+len(sub)], sub) {
+			return true
+		}
+	}
+	return false
 }
 
 // redactQuery replaces the value of every secret query key in s (a request

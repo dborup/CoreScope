@@ -30,6 +30,7 @@
 - [GET /api/nodes/:pubkey/analytics](#get-apinodespubkeyanalytics)
 - [GET /api/nodes/:pubkey/reach](#get-apinodespubkeyreach)
 - [GET /api/reach-rank](#get-apireach-rank)
+- [GET /api/prefix/suggest and GET /api/prefix/check](#get-apiprefixsuggest-and-get-apiprefixcheck)
 - [GET /api/packets](#get-apipackets)
 - [GET /api/packets/timestamps](#get-apipacketstimestamps)
 - [GET /api/packets/:id](#get-apipacketsid)
@@ -2014,6 +2015,234 @@ No snapshot could be read (never an empty leaderboard).
 ```json
 { "error": "reach rank unavailable" }
 ```
+
+---
+
+## GET /api/prefix/suggest and GET /api/prefix/check
+
+The Prefix API (#1808): which repeater key prefix is free where a new
+repeater will stand. Other sites that help a user set up a repeater, and
+from a later release the Prefix Tool, ask it before a key is made, so the
+new repeater does not share a prefix with one next to it. Read-only:
+nothing is stored or reserved.
+
+**There is no field for a private key.** Send a place and, to check, a
+prefix or a **public** key. A `near`, `key`, `prefix` or `keep` value
+longer than 64 characters (a MeshCore private key is 128 hex digits) is
+refused with `private_key_refused`, and the access log writes only the
+route of an `/api/prefix/*` request (`/api/prefix/suggest`,
+`/api/prefix/check`, or `/api/prefix/REDACTED` for any other path under
+it), without the query string, so no point and nothing pasted is stored
+next to the caller's address.
+
+### The rule
+
+The Prefix Tool's place rule (`public/prefix-place.js`, #1789, #1807,
+#1959), in one place on the server:
+
+- A repeater is **in reach** when it is within `reach` km of the place
+  (great-circle distance), or, for `near=`, within two hops of that
+  repeater in the published neighbour graph (ambiguous edges never count),
+  or is that repeater itself.
+- A repeater with no known distance (it or the place has no position) that
+  is not heard is **not judged**: never near, never far, and its prefixes
+  are never called free.
+- A prefix is `taken` when a repeater in reach holds it, `not_judged` when
+  only one that is not judged does, else `free`.
+- First bytes `00` and `FF` are never suggested and never `free` (the
+  firmware keygen re-rolls them, #1473).
+- A suggestion is a free prefix. For 2 and 3 bytes its first byte is one
+  the fewest repeaters in reach or not judged hold: free when there is one
+  (`first_byte_free: true`). Packets with 1-byte hashes carry only the
+  first byte.
+- The size that counts is the sender's path hash size, not the holder's
+  setting (the firmware matches a hop with `isHashMatch(path,
+  pkt->getPathHashSize())`), so every repeater counts whatever hash size it
+  uses itself.
+
+Which repeaters count:
+
+- Every repeater (`role` `repeater`) of the node list, whatever the region
+  filter or the area scope: the radio does not care about either.
+- Archived repeaters (`inactive_nodes`) last seen within
+  `prefixApi.inactiveDays` (default 30) days. One silent for a week may be
+  switched off and come back. Without a usable read of the archive both
+  endpoints answer `503 not_ready` rather than leave those repeaters out:
+  before the first read succeeds after a start, and once the last good
+  read is `retention.nodeDays` (default 7) days old or older because every
+  read since failed or nothing was read. Nothing is cached meanwhile; the
+  next good read answers at once. The archive is read when packets are
+  ingested (at most every 30 s) and, while there is no usable read, by a
+  prefix request itself, at most once per retry delay (1 s, doubling up to
+  30 s): so a failed read at startup, or a site that ingested nothing for
+  `nodeDays`, answers again as soon as the archive can be read, without
+  waiting for a packet. A request with a usable read never reads the
+  archive, and none waits for a read already running (it answers `503`).
+  A database without `inactive_nodes` has an empty archive and answers
+  as usual. With `inactiveDays` 0 no archive is read.
+- The archive read is one statement over both tables, so it also keeps
+  each node-list row as it was then. A key that read saw in the node list
+  that is in neither list now moved to the archive after it, and the
+  ingestor moves a row as it is: until the next good read the key counts
+  as that row archived (within `inactiveDays`), named, placed and hidden
+  or not exactly as it was. An archive row of that key in that read is
+  older than the move (a node that came back keeps its old row) and is not
+  used. The same holds for a key the node list has not caught up with yet
+  (the node list is a 30 s snapshot of its own). A key that read has no
+  row for (one added while every read since failed) is handled like a
+  hidden repeater until the next good read: nothing is known of it.
+- A row that cannot be read as typed (a coordinate stored as text, for
+  example) is read again as stored and keeps its key, name and role. A
+  repeater then counts without a position: `not_judged`, listed with
+  `why` `no_position`, as a repeater with no position does; another role
+  does not count. When such a row's role is not text either (a number in
+  a column without a type), it blocks its prefixes like a repeater
+  without a position (`not_judged`) and is counted, but is never listed,
+  named or placed. A row that reads as typed has a role that is text, so
+  a number there (the schema's `TEXT` column stores one as text) is a
+  role other than `repeater` and does not count. When such a row's name
+  cannot be read (not text, or nothing of the row can be read again), it
+  is handled like a hidden repeater: whether it is hidden is not known.
+  A NULL coordinate is no position, as before.
+- **Hidden and blacklisted repeaters** (`nodeBlacklist`,
+  `observerBlacklist`, `hiddenNamePrefixes`) block their prefixes **at every
+  place alike**, answered `not_judged`. They are never counted, listed,
+  named or placed, their position is never used, and a hidden node never
+  joins two repeaters in the two-hop rule. So the answer for their prefix
+  is the same at every point: asking many points maps nothing. It does
+  show that a hidden repeater may hold the prefix: `not_judged` with empty
+  holder lists comes only from a hidden holder, a row whose role cannot be
+  read or whose name cannot be read, a key the last archive read has no
+  row for (above), or a reserved first byte (`00`/`FF`, with
+  `reserved: true`). `near=` a hidden or blacklisted key answers exactly
+  like an unknown key.
+- A repeater the node list leaves out by `geo_filter` (outside the site's
+  area) counts and blocks by distance like any other, but is never listed,
+  named, placed or used for `nearest_same_km`, and is not a `near=` place.
+
+### Query Parameters
+
+Both endpoints take exactly one place and an optional reach:
+
+| Param     | Type   | Default | Description |
+|-----------|--------|---------|-------------|
+| `at`      | string | —       | `<lat>,<lon>` in decimal degrees, rounded to 3 decimals (about 100 m) before any use, cache key or answer. `0,0` and out-of-range points are refused. |
+| `postnr`  | string | —       | A postnummer (4 digits): its DAGI label point, a point inside it. A street postcode uses its group's (the answer's `place.code` is the group key). |
+| `kommune` | string | —       | A kommunekode (4 digits, e.g. `0751`): its DAGI label point. |
+| `near`    | string | —       | A repeater's 64-hex public key: distance from its position as the node list has it (not rounded, as in the Prefix Tool), plus its heard neighbours within two hops. Only the echoed `place.lat`/`lon` is rounded to 3 decimals. |
+| `reach`   | number | 50      | Whole km, 1 to the site limit (`maxHopDist` × 111.32 km, rounded; `rule.reach_max_km`). Absent: `prefixApi.defaultReachKm`, never above the site limit. |
+
+`/api/prefix/suggest` also takes:
+
+| Param   | Type   | Default | Description |
+|---------|--------|---------|-------------|
+| `bytes` | number | 2       | Prefix size: 1, 2 or 3 bytes. |
+| `count` | number | 5       | Suggestions, 0 to `prefixApi.maxCount` (10). 0 gives the summary only. |
+| `keep`  | string | —       | A shown prefix (hex), returned first while it may stay: free, and for 2 and 3 bytes a first byte no more shared than the best there is. |
+
+`/api/prefix/check` takes exactly one of:
+
+| Param    | Type   | Description |
+|----------|--------|-------------|
+| `prefix` | string | 2, 4 or 6 hex digits. |
+| `key`    | string | A 64-hex public key: one result each for its 1-, 2- and 3-byte prefix, with the key itself left out of its own holders. A hidden or blacklisted key is not left out: its prefixes are `not_judged` with empty holder lists, as for any prefix only a hidden repeater holds. So the answer, like `prefix=` with the key's first 6 hex digits, does show that a hidden repeater holds that 3-byte prefix, which for a full key nearly always means the key itself is hidden. |
+
+Unknown parameters are ignored.
+
+### Response `200` — suggest
+
+```jsonc
+{
+  "v": 1,
+  "place": { "kind": "point", "lat": 55.719, "lon": 12.518 },
+    // kind: point | postnr | kommune | node; code (postnr, kommune) and name
+    // (postnr, kommune, node) when there is one; lat/lon rounded to 3
+    // decimals (near= measures from the unrounded position), null for a
+    // picked repeater without a position
+  "rule": { "reach_km": 50, "reach_max_km": 200, "neighbours": false, "inactive_days": 30 },
+    // neighbours: heard neighbours counted (near= with a published graph)
+  "counts": { "in_reach": 503, "outside": 1346, "not_judged": 151 },
+  "first_bytes": { "free_here": 35, "held_only_not_judged": 18, "free_network": 2, "usable": 254 },
+    // free_here: first bytes no repeater in reach or not judged holds;
+    // free_here + held_only_not_judged: free by distance and neighbours alone
+  "free": { "bytes": 2, "free": 64514, "usable": 65024 },
+  "suggestions": [
+    { "prefix": "C47F", "first_byte_free": true, "nearest_same_km": null },
+    { "prefix": "57CC", "first_byte_free": true, "nearest_same_km": 133.0,
+      "outside": [ { "public_key": "57cc…", "name": "…", "km": 133.0, "why": "outside" } ] }
+  ]   // random order, keep first; [] when none is free or count=0
+}
+```
+
+`Cache-Control: no-store` (the picks are random).
+
+### Response `200` — check
+
+```jsonc
+{
+  "v": 1, "place": { … }, "rule": { … }, "counts": { … },
+  "results": [
+    {
+      "bytes": 2, "prefix": "5A2E",
+      "status": "taken",          // free | taken | not_judged
+      "reserved": false,          // first byte 00/FF: never free (not_judged unless taken)
+      "first_byte_free": false,   // 1 byte: status is free
+      "nearest_same_km": 8.4,     // nearest listed holder at any distance; null for none
+      "in_reach":   [ { "public_key": "5a2e…", "name": "…", "km": 8.4, "why": "distance" } ],
+      "outside":    [ { "public_key": "5a2e…", "name": "…", "km": 68.3, "why": "outside" } ],  // ≤ 20, nearest first
+      "outside_total": 1,
+      "not_judged": []            // listed holders with no known distance; km null
+    }
+  ]
+}
+```
+
+A holder's `why` is `distance`, `neighbours`, `distance+neighbours`,
+`picked`, `outside` or `no_position`; `hops` (1 or 2) is present when it
+was heard. Lists are `[]`, never null. `Cache-Control: private, max-age=60`:
+the caller may keep an answer for a minute, a shared cache may not, so no
+proxy keeps naming a repeater after it is hidden.
+
+### Errors
+
+The body is `{ "error": string, "code": string }`; the message never echoes
+what was sent.
+
+| Status | `code` |
+|--------|--------|
+| 400 | `place_missing`, `place_ambiguous`, `bad_point`, `bad_place`, `bad_node`, `bad_reach`, `bad_bytes`, `bad_count`, `bad_prefix`, `private_key_refused`, `place_kind_unsupported` (postnr or kommune with DAGI off), `bad_path` (see below) |
+| 404 | `place_unknown` (no such postnr or kommune), `node_unknown` (no such repeater; hidden and blacklisted keys answer exactly the same), `disabled` (`prefixApi.enabled: false`) |
+| 429 | `rate_limited`, with `Retry-After` |
+| 503 | `not_ready`: the node list is not loaded yet, or, with `prefixApi.inactiveDays` above 0, there is no usable read of the archive of inactive nodes (see "Which repeaters count" above) |
+
+An unclean path that the router would clean to one under `/api/prefix`
+(`//api/prefix/check`, `/api/./prefix/…`, `/api/prefix/../prefix/…`) is
+answered `400 bad_path`, not redirected: the router's usual `301` repeats
+the query in `Location`, and the query may hold something that must not
+travel again. Send the clean path.
+
+### Limits, caching and cost
+
+- `prefixApi.perMinute` (60) per client address, IPv6 per /64, counted like
+  the other per-IP limits: behind a local proxy that is not in
+  `webSocket.trustedProxies` it is not enforced (one warning is logged).
+  `prefixApi.globalPerMinute` (1200) is one budget for all callers
+  together, so the CPU stays bounded even then.
+- Served from memory: an index over the node snapshot (rebuilt when the
+  30 s node snapshot, the archived repeaters, the hidden set, the
+  blacklists or the neighbour graph change) and one distance pass per new
+  place. No packet scan and no database query per request, except one
+  read of the archive while there is no usable read of it (above). The
+  classification of a place is kept in an LRU of 1,024 places.
+- Another site's **browser** can read the answers only when the operator
+  lists its origin in `corsAllowedOrigins` (empty by default). A server can
+  call it directly.
+
+### Stable contract
+
+Every answer carries `"v": 1`. Within v1 fields are only ever added:
+ignore fields you do not know. A breaking change gets new paths
+(`/api/prefix/v2/…`), with v1 kept for one release.
 
 ---
 
