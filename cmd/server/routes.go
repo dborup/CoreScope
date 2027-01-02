@@ -6120,6 +6120,14 @@ type visibleRoleCountsCache struct {
 	key    string
 	at     time.Time
 	counts map[string]int
+	now    func() time.Time // nil = time.Now; tests set it instead of sleeping
+}
+
+func (c *visibleRoleCountsCache) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 // get returns the counts for f's rule, recomputing (outside the lock) when
@@ -6128,15 +6136,20 @@ func (c *visibleRoleCountsCache) get(f nodeListPostFilters, db *DB) map[string]i
 	geo, _ := json.Marshal(f.geoFilter)
 	key := fmt.Sprintf("%v|%+v|%s", f.applyGeo && f.geoFilter != nil, currentVisibilityGen(f.cfg), geo)
 	c.mu.Lock()
-	if c.counts != nil && c.key == key && time.Since(c.at) < visibleRoleCountsTTL {
+	if c.counts != nil && c.key == key && c.clock().Sub(c.at) < visibleRoleCountsTTL {
 		out := copyCounts(c.counts)
 		c.mu.Unlock()
 		return out
 	}
 	c.mu.Unlock()
-	counts := db.GetVisibleRoleCounts(f.keepIdentity)
+	counts, ok := db.GetVisibleRoleCounts(f.keepIdentity)
+	if !ok {
+		// A failed read answers with the plain counts for this request only;
+		// the next request reads again.
+		return counts
+	}
 	c.mu.Lock()
-	c.key, c.at, c.counts = key, time.Now(), counts
+	c.key, c.at, c.counts = key, c.clock(), counts
 	out := copyCounts(counts)
 	c.mu.Unlock()
 	return out

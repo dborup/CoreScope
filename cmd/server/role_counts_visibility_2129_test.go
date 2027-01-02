@@ -148,6 +148,113 @@ func TestHandleNodes_RoleCountsFollowGeoFilter_2129(t *testing.T) {
 	}
 }
 
+// One rule replaced by another inside the 5 s window: the cache is filled
+// under the first rule, then the blacklist changes (still a blacklist, so the
+// cache stays in use). The next request must follow the new rule at once.
+func TestHandleNodes_RoleCountsFollowRuleChangeInsideTTL_2129(t *testing.T) {
+	cfg := &Config{Port: 3000}
+	cfg.SetNodeBlacklist([]string{fmt.Sprintf("%064x", 1)})
+	srv, router := newDagiServerSeeded(t, cfg, "memory", seedRoleCounts2129)
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	srv.visibleRoleCounts.now = func() time.Time { return t0 }
+	var first, second struct {
+		Counts map[string]int `json:"counts"`
+	}
+	dagiGetJSON(t, router, "/api/nodes?limit=200", &first)
+	srv.cfg.SetNodeBlacklist([]string{fmt.Sprintf("%064x", 1), fmt.Sprintf("%064x", 2)})
+	dagiGetJSON(t, router, "/api/nodes?limit=200", &second)
+	if first.Counts["repeaters"] != 9 || second.Counts["repeaters"] != 8 {
+		t.Fatalf("repeaters under the first rule %d (want 9), under the second inside the TTL %d (want 8)", first.Counts["repeaters"], second.Counts["repeaters"])
+	}
+}
+
+// The answer is kept for 5 s and not longer; the clock is injected.
+func TestVisibleRoleCounts_TTL_2129(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	seedRoleCounts2129(t, db)
+	f := nodeListPostFilters{cfg: &Config{Port: 3000, HiddenNamePrefixes: []string{"zz-"}}}
+	want := visible2129 + hiddenByKey2129
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	c := visibleRoleCountsCache{now: func() time.Time { return now }}
+	if got := c.get(f, db)["repeaters"]; got != want {
+		t.Fatalf("first answer %d, want %d", got, want)
+	}
+	if _, err := db.conn.Exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen) VALUES (?, 'Late', 'repeater', 56.1, 10.2, ?, '2026-01-01T00:00:00Z')`,
+		fmt.Sprintf("%064x", 99), now.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(visibleRoleCountsTTL - time.Second)
+	if got := c.get(f, db)["repeaters"]; got != want {
+		t.Fatalf("inside the TTL %d, want the kept answer %d", got, want)
+	}
+	now = now.Add(2 * time.Second)
+	if got := c.get(f, db)["repeaters"]; got != want+1 {
+		t.Fatalf("after the TTL %d, want %d", got, want+1)
+	}
+}
+
+// A failed read answers with the plain counts for that request only: it is
+// not kept, so the next request reads again.
+func TestVisibleRoleCounts_FailedReadNotCached_2129(t *testing.T) {
+	bad := setupTestDB(t)
+	seedRoleCounts2129(t, bad)
+	bad.Close()
+	good := setupTestDB(t)
+	defer good.Close()
+	seedRoleCounts2129(t, good)
+	f := nodeListPostFilters{cfg: &Config{Port: 3000, HiddenNamePrefixes: []string{"zz-"}}}
+	if _, ok := bad.GetVisibleRoleCounts(f.keepIdentity); ok {
+		t.Fatal("a closed database reported ok")
+	}
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	c := visibleRoleCountsCache{now: func() time.Time { return now }}
+	c.get(f, bad)
+	if got, want := c.get(f, good)["repeaters"], visible2129+hiddenByKey2129; got != want {
+		t.Fatalf("after a failed read, the next answer is %d, want %d (read again, not kept)", got, want)
+	}
+}
+
+// A foreign-flagged node (#730) outside the polygon stays in the list, so it
+// is counted; a domestic one outside is in neither.
+func TestHandleNodes_RoleCountsKeepForeignOutsideGeoFilter_2129(t *testing.T) {
+	cfg := &Config{Port: 3000}
+	latMin, latMax, lonMin, lonMax := 55.0, 57.0, 9.0, 11.0
+	cfg.GeoFilter = &GeoFilterConfig{LatMin: &latMin, LatMax: &latMax, LonMin: &lonMin, LonMax: &lonMax}
+	_, router := newDagiServerSeeded(t, cfg, "memory", func(t *testing.T, db *DB) {
+		seedRoleCounts2129(t, db)
+		if _, err := db.conn.Exec(`UPDATE nodes SET lat = 40.0, lon = -70.0, foreign_advert = 1 WHERE name = 'Vis0'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.conn.Exec(`UPDATE nodes SET lat = 40.0, lon = -70.0 WHERE name = 'Vis1'`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var resp struct {
+		Nodes []struct {
+			Name string `json:"name"`
+			Role string `json:"role"`
+		} `json:"nodes"`
+		Counts map[string]int `json:"counts"`
+	}
+	dagiGetJSON(t, router, "/api/nodes?limit=200", &resp)
+	listed, foreignListed := 0, false
+	for _, n := range resp.Nodes {
+		if n.Role == "repeater" {
+			listed++
+		}
+		if n.Name == "Vis0" {
+			foreignListed = true
+		}
+	}
+	if !foreignListed {
+		t.Fatal("the foreign node outside the polygon is not listed")
+	}
+	if resp.Counts["repeaters"] != listed {
+		t.Fatalf("counts[repeaters] = %d, list has %d", resp.Counts["repeaters"], listed)
+	}
+}
+
 // Perf (#2129): one streamed pass, no query per node. 2,000 nodes with
 // hiding on must stay well inside a request's budget.
 func BenchmarkRoleCounts_2129(b *testing.B) {
@@ -184,7 +291,7 @@ func BenchmarkRoleCounts_2129(b *testing.B) {
 	})
 	b.Run("after_GetVisibleRoleCounts", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			if c := db.GetVisibleRoleCounts(f.keepIdentity); c["repeaters"] != 1960 {
+			if c, _ := db.GetVisibleRoleCounts(f.keepIdentity); c["repeaters"] != 1960 {
 				b.Fatalf("repeaters = %d, want 1960", c["repeaters"])
 			}
 		}
