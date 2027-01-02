@@ -156,10 +156,9 @@
   // is the newest and its tab is still the open one. So a tab change, a
   // newer load (a window button, the 60 s refresh, theme-refresh) or
   // leaving the page (destroy) makes an older answer draw nothing.
-  var _drawTicket = 0;
+  var _drawTickets = window.createDrawTickets(); // roles.js (#2112)
   function _takeDrawTicket(tab) {
-    var t = ++_drawTicket;
-    return function () { return t === _drawTicket && _currentTab === tab; };
+    return _drawTickets.take(function () { return _currentTab === tab; });
   }
   var _wardrivingRefreshTimer = null;
   function _stopWardrivingRefresh() {
@@ -375,6 +374,21 @@
     const activeBtn = urlTabBtn || tabBtns.find(b => b.dataset.tab === 'overview');
     tabBtns.forEach(b => b.classList.remove('active'));
     if (activeBtn) activeBtn.classList.add('active');
+    // #2118: the phone tab bar scrolls sideways; centre a linked tab in it.
+    // The computer bar wraps and does not scroll, so nothing moves there.
+    // Neither the bar nor a tab is positioned: they share an offsetParent.
+    // Tabs shown late (below) change the bar's width, so each one calls this
+    // again, unless the visitor has touched the bar or chosen a tab since.
+    let tabBarTouched = false;
+    ['pointerdown', 'touchstart', 'wheel', 'keydown'].forEach(function (ev) {
+      analyticsTabs.addEventListener(ev, function () { tabBarTouched = true; }, { passive: true });
+    });
+    const centreChosenTab = () => {
+      if (tabBarTouched || !activeBtn || activeBtn.hidden || !activeBtn.isConnected) return;
+      if (analyticsTabs.scrollWidth <= analyticsTabs.clientWidth) return;
+      analyticsTabs.scrollLeft = activeBtn.offsetLeft - analyticsTabs.offsetLeft - (analyticsTabs.clientWidth - activeBtn.offsetWidth) / 2;
+    };
+    centreChosenTab();
     // #749 — restore time window from URL.
     const urlWindow = _ap.get('window');
     if (urlWindow) {
@@ -388,14 +402,14 @@
     // DAGI is on; its area is the DAGI control's selection (#740 M3c).
     if (window.DagiFilter) {
       const dagiBtn = tabBtns.find(b => b.dataset.tab === 'dagi-areas');
-      DagiFilter.enabled().then(function (on) { if (on && dagiBtn && dagiBtn.isConnected) dagiBtn.hidden = false; });
+      DagiFilter.enabled().then(function (on) { if (on && dagiBtn && dagiBtn.isConnected) { dagiBtn.hidden = false; centreChosenTab(); } });
     }
     // #1726: with request statistics off the Requests button goes once the
     // client config says so. A deep link still opens the tab, which says so.
     const requestsBtn = tabBtns.find(b => b.dataset.tab === 'requests');
     if (requestsBtn && window.MeshConfigReady) {
       window.MeshConfigReady.then(function () {
-        if (window.MC_REQUEST_STATS === false && requestsBtn.isConnected) requestsBtn.hidden = true;
+        if (window.MC_REQUEST_STATS === false && requestsBtn.isConnected) { requestsBtn.hidden = true; centreChosenTab(); }
       }, function () { /* stays shown: the server's default */ });
     }
     // #1114 M2: the Owners button shows once /api/account/config says owner
@@ -403,7 +417,7 @@
     const ownersBtn = tabBtns.find(b => b.dataset.tab === 'owners');
     if (ownersBtn) {
       api('/account/config', { ttl: 60000 }).then(function (c) {
-        if (c && c.enabled === true && ownersBtn.isConnected) ownersBtn.hidden = false;
+        if (c && c.enabled === true && ownersBtn.isConnected) { ownersBtn.hidden = false; centreChosenTab(); }
       }).catch(function () { /* stays hidden */ });
     }
     // #1645 M2: the Automatic senders button shows once /api/config/client
@@ -412,7 +426,7 @@
     const asBtn = tabBtns.find(b => b.dataset.tab === 'automatic-senders');
     if (asBtn) {
       Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
-        if (window.MC_AUTOMATIC_SENDERS === true && asBtn.isConnected) asBtn.hidden = false;
+        if (window.MC_AUTOMATIC_SENDERS === true && asBtn.isConnected) { asBtn.hidden = false; centreChosenTab(); }
       });
     }
     setAreaFilterVisibility(_currentTab);
@@ -4339,7 +4353,7 @@
     }
   }
 
-function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _drawTicket++; _leaveDistanceTab(); _cancelLoadRetry(); _dagiPending = false; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _mountGen++; if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; } if (window.DagiFilter) DagiFilter.release(document.getElementById('analyticsDagiFilter')); _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
+function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _drawTickets.retire(); _leaveDistanceTab(); _cancelLoadRetry(); _dagiPending = false; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _mountGen++; if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; } if (window.DagiFilter) DagiFilter.release(document.getElementById('analyticsDagiFilter')); _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
 
   // Expose for testing
   if (typeof window !== 'undefined') {
@@ -4396,6 +4410,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsBridgeRepeaterPubkeySet = bridgeRepeaterPubkeySet;
     window._analyticsNodeRoleBreakdownCounts = nodeRoleBreakdownCounts;
     window._analyticsRenderNodesTab = renderNodesTab;
+    window._analyticsRenderClockHealthTab = renderClockHealthTab;
   }
 
   // ─── Neighbor Graph Tab ─────────────────────────────────────────────────────
@@ -5888,6 +5903,26 @@ ${placeCard}`;
   // ===================== RF HEALTH =====================
 
   let _rfHealthState = { range: '24h', selectedObserver: null, customFrom: '', customTo: '' };
+  // #2109: a range button, Apply, a region change and the first load each
+  // take a draw ticket (#1881, _takeDrawTicket), so only the newest grid
+  // load draws, and only while RF Health is open. The detail panel draws
+  // only while its own request is the newest one and the grid load that
+  // drew its cell still holds the newest ticket: a newer range, another
+  // tab or leaving the page (destroy) makes an older panel draw nothing.
+  let _rfGridLive = () => false;
+  let _rfDetailReqId = 0;
+
+  // PR#2116 review F2: the detail panel back to its empty state. A newest
+  // grid load that draws without the chosen observer (not in its list, an
+  // empty list or a failure) calls it, so a panel whose own request was
+  // dropped never stays on "Loading detail…". It also retires any detail
+  // request still in flight. The choice itself (state and URL) is kept.
+  function rfDetailEmpty(container) {
+    if (!container) return;
+    ++_rfDetailReqId;
+    container.classList.add('rf-panel-empty');
+    container.innerHTML = '<span>Select an observer to view details</span>';
+  }
 
   function rfHealthTimeRangeToParams(range, customFrom, customTo) {
     const now = new Date();
@@ -5988,12 +6023,14 @@ ${placeCard}`;
   async function loadRFHealthData(el) {
     const grid = document.getElementById('rfHealthGrid');
     const detail = document.getElementById('rfHealthDetail');
+    const live = _rfGridLive = _takeDrawTicket('rf-health');
 
     try {
       // Compute window string for summary endpoint
       const windowMap = { '1h':'1h', '3h':'3h', '6h':'6h', '12h':'12h', '24h':'24h', '3d':'3d', '7d':'7d', '30d':'30d' };
       const window = windowMap[_rfHealthState.range] || '24h';
       const summaryData = await api('/observers/metrics/summary?window=' + window + (RegionFilter.regionQueryString() || ''));
+      if (!live()) return;
       const observers = summaryData.observers || [];
 
       // Filter to observers with sufficient sparkline data (≥2 non-null noise_floor values)
@@ -6004,6 +6041,7 @@ ${placeCard}`;
 
       if (!filteredObservers.length) {
         grid.innerHTML = '<div class="text-muted" style="padding:20px">No RF metrics data available yet. Metrics are collected from observer status messages every ~5 minutes.</div>';
+        rfDetailEmpty(detail);
         return;
       }
 
@@ -6065,15 +6103,18 @@ ${placeCard}`;
       }
 
       // Auto-expand selected observer from URL
-      if (_rfHealthState.selectedObserver) {
-        const selectedCell = grid.querySelector(`[data-observer="${_rfHealthState.selectedObserver}"]`);
-        if (selectedCell) {
-          selectedCell.classList.add('rf-cell-selected');
-          loadRFHealthDetail(_rfHealthState.selectedObserver, detail);
-        }
+      const selectedCell = _rfHealthState.selectedObserver &&
+        grid.querySelector(`[data-observer="${_rfHealthState.selectedObserver}"]`);
+      if (selectedCell) {
+        selectedCell.classList.add('rf-cell-selected');
+        loadRFHealthDetail(_rfHealthState.selectedObserver, detail);
+      } else {
+        rfDetailEmpty(detail);
       }
     } catch (e) {
+      if (!live()) return;
       grid.innerHTML = `<div class="text-muted" style="padding:20px">Failed to load RF health data: ${esc(e.message)}</div>`;
+      rfDetailEmpty(detail);
     }
   }
 
@@ -6118,6 +6159,9 @@ ${placeCard}`;
   }
 
   async function loadRFHealthDetail(observerId, container) {
+    const myId = ++_rfDetailReqId;
+    const gridLive = _rfGridLive;
+    const live = () => myId === _rfDetailReqId && gridLive();
     container.classList.remove('rf-panel-empty');
     container.innerHTML = '<div class="text-muted" style="padding:10px">Loading detail…</div>';
 
@@ -6129,6 +6173,7 @@ ${placeCard}`;
 
     try {
       const data = await api(`/observers/${observerId}/metrics?since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}&resolution=${resolution}`);
+      if (!live()) return;
       const metrics = data.metrics || [];
       const reboots = (data.reboots || []).map(r => new Date(r).getTime());
       const name = data.observer_name || observerId.substring(0, 8);
@@ -6178,8 +6223,7 @@ ${placeCard}`;
 
       // Close button
       container.querySelector('.rf-detail-close').addEventListener('click', () => {
-        container.classList.add('rf-panel-empty');
-        container.innerHTML = '<span>Select an observer to view details</span>';
+        rfDetailEmpty(container);
         _rfHealthState.selectedObserver = null;
         rfHealthUpdateHash();
         document.querySelectorAll('.rf-cell').forEach(c => c.classList.remove('rf-cell-selected'));
@@ -6222,6 +6266,7 @@ ${placeCard}`;
         }
       }
     } catch (e) {
+      if (!live()) return;
       container.innerHTML = `<div class="text-muted" style="padding:10px">Failed to load detail: ${esc(e.message)}</div>`;
     }
   }
@@ -6549,6 +6594,21 @@ ${placeCard}`;
     return svg;
   }
 
+  // #2129: the chips of Clock Health. Every severity the server sends has a
+  // chip (a chip exists only when it counts something, except the four that
+  // are always shown), so the chips add up to "All".
+  var CLOCK_CHIP_ORDER = ['ok', 'warning', 'critical', 'absurd', 'bimodal_clock', 'no_clock'];
+  var CLOCK_CHIP_ALWAYS = { ok: 1, warning: 1, critical: 1, absurd: 1, no_clock: 1 };
+  function clockHealthChips(rows) {
+    var counts = {};
+    (rows || []).forEach(function (n) { counts[n.severity] = (counts[n.severity] || 0) + 1; });
+    var chips = [{ key: 'all', label: 'All', count: (rows || []).length }];
+    CLOCK_CHIP_ORDER.forEach(function (k) {
+      if (counts[k] || CLOCK_CHIP_ALWAYS[k]) chips.push({ key: k, label: SKEW_SEVERITY_LABELS[k] || k, count: counts[k] || 0 });
+    });
+    return chips;
+  }
+
   // #690 — Clock Health fleet view (M3)
   async function renderClockHealthTab(el) {
     const live = _takeDrawTicket('clock-health');
@@ -6586,17 +6646,13 @@ ${placeCard}`;
           return sortDir === 'desc' ? -v : v;
         });
 
-        // Summary
-        var counts = { ok: 0, warning: 0, critical: 0, absurd: 0 };
-        data.forEach(function(n) { if (counts[n.severity] !== undefined) counts[n.severity]++; });
-
         // Filter buttons (also serve as summary — no separate stats pills needed)
-        var filterColors = { ok: 'var(--status-green)', warning: 'var(--status-yellow)', critical: 'var(--status-orange)', absurd: 'var(--status-purple)', no_clock: 'var(--text-muted)' };
-        var filters = ['all', 'ok', 'warning', 'critical', 'absurd', 'no_clock'];
-        var filterHtml = '<div style="margin-bottom:10px">' + filters.map(function(f) {
-          var dot = f !== 'all' ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + filterColors[f] + ';margin-right:4px;vertical-align:middle"></span>' : '';
+        var chips = clockHealthChips(data);
+        var filterHtml = '<div style="margin-bottom:10px">' + chips.map(function(c) {
+          var f = c.key;
+          var dot = f !== 'all' ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + SKEW_SEVERITY_COLORS[f] + ';margin-right:4px;vertical-align:middle"></span>' : '';
           return '<button class="clock-filter-btn' + (activeFilter === f ? ' active' : '') + '" data-filter="' + f + '">' +
-            dot + (f === 'all' ? 'All (' + data.length + ')' : (SKEW_SEVERITY_LABELS[f] || f) + ' (' + (counts[f] || 0) + ')') +
+            dot + c.label + ' (' + c.count + ')' +
             '</button>';
         }).join('') + '</div>';
 
@@ -7041,20 +7097,27 @@ ${placeCard}`;
         return;
       }
 
+      // #2112: a window button, the 60 s refresh and a re-render each take a
+      // draw ticket, so only the newest load draws, stores its window, shows
+      // its error or hides the spinner, and only while Scopes is open.
+      var live = _takeDrawTicket('scopes');
       var loadingEl = document.getElementById('scopes-loading');
       if (loadingEl) loadingEl.style.display = '';
       try {
         // Fix 4: use api() instead of raw fetch()
         var data = await api('/scope-stats?window=' + encodeURIComponent(w), { ttl: 30000 });
+        if (!live()) return;
         if (loadingEl) loadingEl.style.display = 'none';
         if (data.error) {
           var cardsEl2 = document.getElementById('scopes-cards');
           if (cardsEl2) cardsEl2.innerHTML = '<div class="text-center text-muted" style="padding:20px">' + esc(data.error) + '</div>';
           return;
         }
-        await updateData(data, w);
+        await updateData(data, w, live); // it checks live() after each await
+        if (!live()) return;
         statsLoadedWindow = w;
       } catch (err) {
+        if (!live()) return;
         if (loadingEl) loadingEl.style.display = 'none';
         var cardsEl3 = document.getElementById('scopes-cards');
         if (cardsEl3) cardsEl3.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:20px">Failed to load scope stats: ' + esc(String(err)) + '</div>';
@@ -7068,18 +7131,31 @@ ${placeCard}`;
     // across every region-code section below rather than re-fetched per
     // render.
     var regionAreaLabels = null;
-    async function loadRegionAreaLabels() {
-      if (regionAreaLabels) return regionAreaLabels;
-      regionAreaLabels = {};
-      try {
-        var areas = await api('/config/areas', { ttl: CLIENT_TTL.nodeDetail });
-        (areas || []).forEach(function(a) {
-          (a.regionScopes || []).forEach(function(rs) {
-            regionAreaLabels[rs.toLowerCase()] = a.label;
+    // PR#2119 review: the fetch itself is shared, so a newer load that
+    // starts while an older one waits for the area names waits for the same
+    // answer. It used to find the still-empty object and draw without the
+    // names, and the older load, the only one that waited, no longer draws.
+    var regionAreaLabelsLoad = null;
+    function loadRegionAreaLabels() {
+      if (!regionAreaLabelsLoad) regionAreaLabelsLoad = (async function () {
+        var labels = {};
+        try {
+          var areas = await api('/config/areas', { ttl: CLIENT_TTL.nodeDetail });
+          (areas || []).forEach(function(a) {
+            (a.regionScopes || []).forEach(function(rs) {
+              labels[rs.toLowerCase()] = a.label;
+            });
           });
-        });
-      } catch (e) { /* leave empty -- region codes render unlabeled */ }
-      return regionAreaLabels;
+        } catch (e) {
+          // Region codes render unlabeled this time; the next load asks
+          // again instead of keeping the failure for the tab's life
+          // (PR#2119 review G3). Loads already waiting get this answer.
+          regionAreaLabelsLoad = null;
+        }
+        regionAreaLabels = labels;
+        return labels;
+      })();
+      return regionAreaLabelsLoad;
     }
     // A configured hashRegions name is always "#"-prefixed (see
     // internal/regions.Normalize); AreaEntry.RegionScopes entries are
@@ -7094,8 +7170,10 @@ ${placeCard}`;
       return '<code>' + esc(rawRegionName) + '</code>' + (label ? ' <span class="text-muted">(' + esc(label) + ')</span>' : '');
     }
 
-    async function updateData(d, w) {
+    // live: load()'s draw ticket (#2112), checked after every await.
+    async function updateData(d, w, live) {
       await loadRegionAreaLabels();
+      if (!live()) return;
       var s = d.summary;
       // #1838: denominator = transport-carrying transmissions (route_type 0,3).
       // Unscoped now includes non-transport routes (1,2) which are inherently
@@ -7134,6 +7212,7 @@ ${placeCard}`;
       } catch (e) {
         allNodes = null;
       }
+      if (!live()) return;
       if (highlightsEl) {
         var hlConfigured = d.configuredRegions || 0;
         var hlUnused = (d.unusedRegions || []).length;
@@ -7184,6 +7263,7 @@ ${placeCard}`;
       } catch (e) {
         hopDepthData = null;
       }
+      if (!live()) return;
       if (hopDepthEl) {
         hopDepthEl.innerHTML = renderHopDepthSectionHtml(hopDepthData);
       }
@@ -9486,7 +9566,7 @@ ${placeCard}`;
             '<td style="text-align:right">' + r.nodeCount + '</td>' +
             '<td style="text-align:right">' + pct + '%</td>' +
             '<td style="min-width:140px">' +
-              '<div style="background:var(--color-surface-2,#eee);height:10px;border-radius:5px;overflow:hidden">' +
+              '<div style="background:var(--border);height:10px;border-radius:5px;overflow:hidden">' +
                 '<div style="background:var(--color-accent,#06c);width:' + barW + '%;height:100%"></div>' +
               '</div>' +
             '</td>' +

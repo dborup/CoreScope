@@ -83,10 +83,20 @@ type AccountLinkIssuedResponse struct {
 
 // AccountLinkStatusNode is one node's state: pending, linked, expired or
 // refused (Refusal says why: cap or rate).
+//
+// GrantsBefore, on a linked node that is a Scout, is how many approvals
+// for telemetry through it were given before (by no current owner), for
+// the notice that the Scout's radio time is already shared; omitted at 0
+// and while background telemetry is off. SharedPerHour is the Scout's own
+// value for others' share of its hourly requests, as it follows the Scout
+// to its new owner: set only when a value is stored whose value in force
+// differs from the default's.
 type AccountLinkStatusNode struct {
-	PubKey  string `json:"pubkey"`
-	Status  string `json:"status"`
-	Refusal string `json:"refusal,omitempty"`
+	PubKey        string `json:"pubkey"`
+	Status        string `json:"status"`
+	Refusal       string `json:"refusal,omitempty"`
+	GrantsBefore  int    `json:"grantsBefore,omitempty"`
+	SharedPerHour *int   `json:"sharedPerHour,omitempty"`
 }
 
 // AccountLinkStatusResponse is GET /api/account/links/requests/{id}: queued
@@ -503,6 +513,29 @@ func (s *Server) handleAccountLinkStatus(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusInternalServerError, "could not read the request status")
 			return
 		}
+		rows.Close()
+	}
+	// A node linked now that is a Scout with approvals from before its
+	// owners of today: how many, and its own share for others when it
+	// differs from the default, for the page's notice. The notice is
+	// optional: what cannot be read is left out, and the link still reads
+	// as done.
+	for i := range resp.Nodes {
+		if resp.Nodes[i].Status != "linked" {
+			continue
+		}
+		n, err := s.scoutGrantsBefore(r.Context(), resp.Nodes[i].PubKey)
+		if err != nil {
+			log.Printf("[accounts] link status %s: reading the Scout's grants failed, no notice: %v", capTag(id), err)
+		} else {
+			resp.Nodes[i].GrantsBefore = n
+		}
+		v, err := s.scoutShareNotice(r.Context(), resp.Nodes[i].PubKey)
+		if err != nil {
+			log.Printf("[accounts] link status %s: reading the Scout's share failed, no notice: %v", capTag(id), err)
+			continue
+		}
+		resp.Nodes[i].SharedPerHour = v
 	}
 	if len(resp.Nodes) > 0 {
 		resp.Status = account.StatusPending

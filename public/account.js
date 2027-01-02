@@ -1472,7 +1472,8 @@
     var v = view;
     // Back on the account after a sign-out or another step of this visit:
     // nothing of the earlier account page is kept (#1762).
-    if (!el.querySelector('[data-testid="account-signed-in"]')) { v.openRows = null; v.bodies = null; }
+    var arrived = !el.querySelector('[data-testid="account-signed-in"]');
+    if (arrived) { v.openRows = null; v.bodies = null; }
     if (!v.openRows) {
       // On arrival: the row the link names, and the one with a pending code.
       v.openRows = {};
@@ -1523,6 +1524,7 @@
         '</div>' +
         banner +
         '<div class="acct-links-host" id="acctLinksHost"></div>' +
+        '<div class="acct-scouts-host" id="acctScoutsHost"></div>' +
         '<section class="acct-section acct-section-mynodes" id="acct-follow" data-testid="account-follow">' + followHtml(acc) + '</section>' +
         '<div class="acct-settings" data-testid="account-settings">' + rowsHtml + '</div>' +
       '</section>';
@@ -1550,6 +1552,7 @@
     }
     wireAccount(el, max);
     renderLinks(el);
+    renderScouts(el, arrived);
     if (!v.scrolledToRow) {
       v.scrolledToRow = true;
       var row = tabRow(hashParam('tab')) && el.querySelector('#acct-row-' + tabRow(hashParam('tab')));
@@ -1836,6 +1839,16 @@
     });
   }
 
+  // renderScouts puts telemetry through the account's Scouts in its place
+  // (account-scouts.js): read afresh on arrival (fresh), else the section
+  // already read moves into the new page. #/account?scout=<key> opens
+  // that Scout's row.
+  function renderScouts(el, fresh) {
+    var host = el.querySelector('#acctScoutsHost');
+    if (!host || !root.AccountScouts) return;
+    root.AccountScouts.attach(host, { fresh: fresh, scout: hashParam('scout') });
+  }
+
   // renderLinks fills the owned nodes and notices (account-links.js).
   function renderLinks(el) {
     var host = el.querySelector('#acctLinksHost');
@@ -1887,6 +1900,8 @@
           if (!e) return;
           root.AccountLinks.redrawRows(e, linkDeps(v, e));
           redrawFollow(e);
+          // A Scout just linked has its own section row.
+          renderScouts(e, true);
         });
       },
       refresh: function (outcome) {

@@ -200,28 +200,37 @@ func (r *relayTokenResolver) key(token string) string {
 // transmission without observations falls back to its display path and
 // route. visit returns false to stop. Repeated identical non-display paths are
 // rescanned instead of deduplicated: the scanner itself does not allocate
-// (visit may), a per-transmission set would. Caller holds s.mu.
+// (visit may), a per-transmission set would. Caller holds s.mu, for
+// reading only: the walk reads a copy (copyRelayTx), and a display path
+// never parsed is parsed on the copy, so nothing is written to tx.
 func forEachObservedRelayHop(tx *StoreTx, visit func(token string) bool) {
-	if len(tx.Observations) == 0 {
-		if txHasObservedFloodPath(tx) {
-			visitHops(txGetParsedPath(tx), visit)
+	v := copyRelayTx(tx)
+	v.forEachObservedRelayHop(visit)
+}
+
+// forEachObservedRelayHop is forEachObservedRelayHop on a copied
+// transmission (relayTx): it reads no store state, so it needs no lock.
+func (v *relayTx) forEachObservedRelayHop(visit func(token string) bool) {
+	if len(v.obs) == 0 {
+		if v.hasObservedFloodPath() {
+			visitHops(v.parsedPath(), visit)
 		}
 		return
 	}
 	displayDone := false
-	for _, obs := range tx.Observations {
+	for _, obs := range v.obs {
 		if obs == nil {
 			continue
 		}
-		if !isFloodObservation(obs, tx) {
+		if !v.route.isFloodObservation(obs) {
 			continue
 		}
-		if obs.PathJSON == tx.PathJSON {
+		if obs.PathJSON == v.path {
 			if displayDone {
 				continue
 			}
 			displayDone = true
-			if !visitHops(txGetParsedPath(tx), visit) {
+			if !visitHops(v.parsedPath(), visit) {
 				return
 			}
 			continue

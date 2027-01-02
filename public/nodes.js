@@ -2176,9 +2176,26 @@
     if (window.DagiFilter) DagiFilter.release(document.getElementById('nodesDagiFilter'));
     nodes = [];
     selectedKey = null;
+    _loadNodesReqId++; // #2109: a load still in flight must not write into a left page
+    _nodesLeftOwed = false;
   }
 
   let _themeRefreshHandler = null;
+  // #2109: the newest loadNodes() call, as in observers.js
+  // (_loadObserversReqId). Every selection change (region, area, DAGI, tab,
+  // search, filters), the socket refresh and the mount start a new load, and
+  // destroy() bumps it, so only the newest call of this mount writes the
+  // list, its cache and key, counts, progress, error and loaded state. A
+  // newer load of the same selection pays no extra request: api() hands it
+  // the older call's in-flight or cached pages.
+  let _loadNodesReqId = 0;
+  // PR#2116 review F1: a full load (the mount, a region, area, DAGI, tab,
+  // search or filter change) ends with renderLeft(), which builds the tab
+  // bar, the filters and the table; a socket refresh only refills the rows.
+  // A full load that a refresh supersedes owes its renderLeft() to the load
+  // that takes its place: on a cold page it is the only one that builds the
+  // table, and after a tab click the only one that marks the new tab.
+  let _nodesLeftOwed = false;
 
   let _allNodes = null; // cached full node list
   // #740 M3a: the query _allNodes was fetched under (nodesQueryKey). The
@@ -2372,6 +2389,9 @@
 
   // opts.bust: fetch fresh pages even if the same request is in flight (#279).
   async function loadNodes(refreshOnly, opts) {
+    const myId = ++_loadNodesReqId;
+    const live = () => myId === _loadNodesReqId;
+    if (!refreshOnly) _nodesLeftOwed = true;
     try {
       // A list cached under another selection (a link opened in this tab) is
       // stale; one still current is kept.
@@ -2395,6 +2415,7 @@
         // #740 M3a: a DAGI code is sent only once /api/config/dagi has
         // checked it (an unknown one is dropped, never sent).
         if (window.DagiFilter) await DagiFilter.ready();
+        if (!live()) return;
         const dq = window.DagiFilter ? DagiFilter.queryString() : '';
         let dagiHidden = 0;
         let serverCounts = null;
@@ -2409,6 +2430,7 @@
         while (accumulated.length < SAFETY_CAP) {
           baseParams.set('offset', String(offset));
           const data = await api('/nodes?' + baseParams + dq, { ttl: CLIENT_TTL.nodeList, bust: !!(opts && opts.bust) });
+          if (!live()) return;
           // Read before the null check: a filter nobody matches answers
           // `nodes: null` with the count.
           if (offset === 0 && dq && data && data.dagi) dagiHidden = Number(data.dagi.unpositionedHidden) || 0;
@@ -2440,7 +2462,7 @@
         // filter the pills count the rows every page brought (one O(n) pass
         // per fetch, no extra request). Unscoped, the server counts stay.
         counts = (ap || dq) ? roleCountsOf(_allNodes) : (serverCounts || counts || {});
-        await skewPromise;
+        await skewPromise; // checked below, before anything is written
       }
 
       // window.MC_GEO_FILTER is set asynchronously by roles.js's
@@ -2452,6 +2474,7 @@
       // rejects (it has its own .catch), and awaiting an already-resolved
       // promise is a same-tick no-op, so this is free on every later call.
       if (window.MeshConfigReady) await window.MeshConfigReady;
+      if (!live()) return;
 
       // Client-side filtering
       let filtered = _allNodes;
@@ -2482,22 +2505,23 @@
       // exactly, including "no GPS / (0,0) always counts as domestic".
       if (geoScope === 'domestic') filtered = filtered.filter(n => nodePassesGeoFilter(n.lat, n.lon, window.MC_GEO_FILTER));
       else if (geoScope === 'foreign') filtered = filtered.filter(n => !nodePassesGeoFilter(n.lat, n.lon, window.MC_GEO_FILTER));
-      nodes = filtered;
-
-      nodes = nodes.filter(isListableNode);
+      // #2109: built here and written to `nodes` only once no await is left.
+      const list = filtered.filter(isListableNode);
 
       // Ensure claimed nodes are always present even if not in current page
       const myNodes = MyNodes.list();
-      const existingKeys = new Set(nodes.map(n => n.public_key));
+      const existingKeys = new Set(list.map(n => n.public_key));
       const missing = myNodes.filter(mn => !existingKeys.has(mn.pubkey));
       if (missing.length) {
         const fetched = await Promise.allSettled(
           missing.map(mn => api('/nodes/' + encodeURIComponent(mn.pubkey), { ttl: CLIENT_TTL.nodeDetail }))
         );
+        if (!live()) return;
         fetched.forEach(r => {
-          if (r.status === 'fulfilled' && r.value && r.value.public_key) nodes.push(r.value);
+          if (r.status === 'fulfilled' && r.value && r.value.public_key) list.push(r.value);
         });
       }
+      nodes = list;
 
       // Auto-sync claimed → favorites
       syncClaimedToFavorites();
@@ -2505,18 +2529,27 @@
       renderCounts();
       renderDagiNotice();
       updateExportBtn();
-      if (refreshOnly) {
-        renderRows();
-      } else {
+      if (_nodesLeftOwed || !document.getElementById('nodesBody')) {
         renderLeft();
+      } else {
+        renderRows();
       }
     } catch (e) {
+      if (!live()) return;
       console.error('Failed to load nodes:', e);
+      // The error line goes into the table, so a load that fails before any
+      // table was built (a cold page) builds it first (PR#2116 review F1).
+      // A failing full load also draws the pane it owes (PR#2116 review N1):
+      // the flag would otherwise outlive it, and the next socket refresh
+      // would rebuild the pane (focus, open menus) instead of the rows.
+      if (_nodesLeftOwed || !document.getElementById('nodesBody')) renderLeft();
       const tbody = document.getElementById('nodesBody');
       if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding:24px;color:var(--error,#ef4444)"><div role="alert" aria-live="polite">Failed to load nodes. Please try again.</div></td></tr>';
     } finally {
       // Always signal data-loaded — even on error — so E2E tests can proceed.
-      var nodesContainer = document.getElementById('nodesLeft') || document.getElementById('nodesBody');
+      // Only the newest load may say so (#2109): an older one that stopped
+      // early has nothing on screen to vouch for.
+      var nodesContainer = live() && (document.getElementById('nodesLeft') || document.getElementById('nodesBody'));
       if (nodesContainer) nodesContainer.setAttribute('data-loaded', 'true');
     }
   }
@@ -2572,6 +2605,7 @@
   function renderLeft() {
     const el = document.getElementById('nodesLeft');
     if (!el) return;
+    _nodesLeftOwed = false;
 
     el.innerHTML = `
       <div class="nodes-tabs-bar">

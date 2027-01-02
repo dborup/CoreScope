@@ -85,7 +85,8 @@ func TestHealSchemaFlagsLatchesNeighborsTotal633(t *testing.T) {
 		&db.hasDefaultScopeFlag, &db.hasConfiguredScopeFlag, &db.hasDefaultScopeConfirmedAtFlag,
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag, &db.hasClientDeclaredRegionsFlag,
 		&db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag, &db.hasObserverRoleFlag,
-		&db.hasGatewayFlag, &db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag, &db.hasGatewaySeenFlag} {
+		&db.hasGatewayFlag, &db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag, &db.hasGatewaySeenFlag,
+		&db.hasGatewayGrantsFlag, &db.hasGatewaySharedFlag} {
 		f.forceTrue()
 	}
 	done := make(chan struct{})

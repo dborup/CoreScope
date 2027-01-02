@@ -6,7 +6,8 @@ package main
 // rule about when a repeater was active, which #1925 does not build; the
 // docs say how activity is judged instead. TestIndependentStaleSupplier
 // (F5) states the documented behaviour: a neighbour hidden since the last
-// pass still counts until the next one, at most an hour.
+// pass still counts until the next one, about an hour, and never once
+// the snapshot is firewallMaxAge old (#2093).
 
 import (
 	"fmt"
@@ -204,7 +205,8 @@ func TestIndependentStaleSupplier(t *testing.T) {
 		t.Fatal("fresh pass counted hidden supplier")
 	}
 	// Documented (F5): the last pass's badge stands until the next pass,
-	// at most an hour, with no name of the hidden neighbour in it.
+	// about an hour (never past firewallMaxAge, #2093), with no name of
+	// the hidden neighbour in it.
 	if len(old) != 1 || old[0].Offered != 10 {
 		t.Errorf("before the next pass: %+v, want the last pass's badge (offered 10)", old)
 	}

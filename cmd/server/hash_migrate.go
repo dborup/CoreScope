@@ -429,7 +429,7 @@ func (s *PacketStore) finishHashMerge(m *hashMerge, metadata pathNodeSnapshot) i
 	// hops of its observed paths, so it must still hold its observations here:
 	// they were moved, not detached. A duplicate that was itself a survivor
 	// earlier in the batch holds the ones it took over too.
-	evictFromPathHopIndex(s.byPathHop, m.loserSet)
+	evictFromPathHopIndex(s.byPathHop, m.loserSet, s.sharedIndexSlices())
 	for _, l := range m.losers {
 		l.Observations = nil
 		l.ObservationCount = 0
@@ -510,7 +510,7 @@ func (s *PacketStore) removeTxsFromByNode(remove map[*StoreTx]bool, pks map[stri
 		if !hit {
 			return
 		}
-		kept := slices.DeleteFunc(list, func(t *StoreTx) bool { return remove[t] })
+		kept := deleteTxsFunc(list, s.sharedIndexSlices(), func(t *StoreTx) bool { return remove[t] })
 		if len(kept) == 0 {
 			delete(s.byNode, pk)
 			return
@@ -554,14 +554,19 @@ func (s *PacketStore) reorderAfterFirstSeenMoved(m *hashMerge) {
 	for pt := range types {
 		slices.SortStableFunc(s.byPayloadType[pt], byFirstSeen)
 	}
+	// While a relay pass reads copied lists, a list out of order is sorted
+	// in a copy (#2130).
+	cow := s.sharedIndexSlices()
 	if m.keys != nil && m.keys.usable() {
 		for pk := range pks {
-			slices.SortStableFunc(s.byNode[pk], byFirstSeen)
+			if list, ok := s.byNode[pk]; ok {
+				s.byNode[pk] = sortTxsStable(list, cow, byFirstSeen)
+			}
 		}
 		return
 	}
 	hashRekeySweeps.Add(1)
-	for _, list := range s.byNode {
-		slices.SortStableFunc(list, byFirstSeen)
+	for pk, list := range s.byNode {
+		s.byNode[pk] = sortTxsStable(list, cow, byFirstSeen)
 	}
 }

@@ -591,23 +591,32 @@ func (s *PacketStore) GetRelayAirtimeShareWithWindow(window TimeWindow) map[stri
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 
-	// #89: outside s.mu, and read before the rows so a refresh that lands
-	// in between errs toward "backfilling". While the route_mask backfill is
-	// not complete, some ADVERT rows are still classified by their legacy
-	// first-inserted route.
-	var backfill *RouteMaskBackfillStatus
-	if s.db != nil {
-		st := s.routeMaskBackfillStatus()
-		backfill = &st
-	}
-	result := s.computeRelayAirtimeShare(window)
-	if backfill != nil {
-		result["route_mask_backfill"] = *backfill
-	}
-
-	s.cacheMu.Lock()
-	putCachedResultLocked(s.rfCache, cacheKey, &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)})
-	s.cacheMu.Unlock()
-
-	return result
+	// #2120: readers who miss on one key share one computation.
+	v, _, _ := s.relayAirtimeSF.Do(cacheKey, func() (interface{}, error) {
+		s.cacheMu.Lock()
+		cached, ok := s.rfCache[cacheKey]
+		s.cacheMu.Unlock()
+		if ok && time.Now().Before(cached.expiresAt) {
+			return cached, nil // a computation that ended after our miss stored it
+		}
+		// #89: outside s.mu, and read before the rows so a refresh that
+		// lands in between errs toward "backfilling". While the route_mask
+		// backfill is not complete, some ADVERT rows are still classified by
+		// their legacy first-inserted route.
+		var backfill *RouteMaskBackfillStatus
+		if s.db != nil {
+			st := s.routeMaskBackfillStatus()
+			backfill = &st
+		}
+		result := s.computeRelayAirtimeShare(window)
+		if backfill != nil {
+			result["route_mask_backfill"] = *backfill
+		}
+		entry := &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
+		s.cacheMu.Lock()
+		putCachedResultLocked(s.rfCache, cacheKey, entry)
+		s.cacheMu.Unlock()
+		return entry, nil
+	})
+	return v.(*cachedResult).data
 }
