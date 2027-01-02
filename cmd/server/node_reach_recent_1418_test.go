@@ -289,9 +289,8 @@ func TestScanReachRows_RetryUsesNewSnapshot(t *testing.T) {
 }
 
 // A retry shorter than the first scan leaves no discarded row behind its
-// length: the shared array would keep that row's path alive. Since #2114 the
-// result is a fresh id-ordered copy, so the scan's array is not returned at
-// all; the retry still reuses and clears it.
+// length: a shared array would keep that row's path alive. Since #2114 the
+// result is a fresh id-ordered copy with no room past its rows.
 func TestScanReachRows_ShorterRetryKeepsNoOldRows(t *testing.T) {
 	defer func(orig int) { reachScanRowLimit = orig }(reachScanRowLimit)
 	reachScanRowLimit = 2
@@ -304,10 +303,8 @@ func TestScanReachRows_ShorterRetryKeepsNoOldRows(t *testing.T) {
 	if err != nil || len(c.queries) != 2 || len(rows) != 1 {
 		t.Fatalf("rows=%d scans=%d err=%v, want 1 row", len(rows), len(c.queries), err)
 	}
-	for i, r := range rows[len(rows):cap(rows)] {
-		if !reflect.ValueOf(r).IsZero() {
-			t.Errorf("array slot %d still holds a discarded row: %+v", len(rows)+i, r)
-		}
+	if cap(rows) != len(rows) {
+		t.Errorf("result array has room for %d discarded rows past its %d", cap(rows)-len(rows), len(rows))
 	}
 }
 

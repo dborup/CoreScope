@@ -281,14 +281,12 @@ type PacketStore struct {
 	// proved complete (verifyRetainedHistory, #509); zero = unknown. Guarded by mu.
 	retainedHistoryFrom time.Time
 
-	// reachDropped holds the observations the store dropped while the
-	// database may still hold them, reachMergeGen counts in-memory hash
-	// merges and reachEvictFloor is the highest floor an eviction recorded
-	// dropped observations from; Node › Reach needs them to select rows
-	// from memory (#2114, node_reach_memory.go).
-	reachDropped    reachDroppedSet
-	reachMergeGen   atomic.Uint64
-	reachEvictFloor atomic.Int64 // unix seconds; the highest floor an eviction recorded from
+	// reachMergeGen counts in-memory hash merges; reachMerged holds their
+	// transmissions whose database rows memory no longer names. Node › Reach
+	// needs both to select rows from memory (#2114, node_reach_memory.go).
+	// reachMerged is guarded by mu.
+	reachMergeGen atomic.Uint64
+	reachMerged   []reachMergedTx
 
 	// Response caches (separate mutex to avoid contention with store RWMutex)
 	cacheMu           sync.RWMutex
@@ -1361,12 +1359,9 @@ func (s *PacketStore) Load() error {
 			obsIDStr := om.observerID
 			obsPJ := nullStrVal(pathJSON)
 
-			// Dedup: skip if same observer + same path already loaded.
-			// The query reads each row once, so this is another row the
-			// database keeps (a NULL observer_idx): #2114.
+			// Dedup: skip if same observer + same path already loaded
 			dup, knownObserver := tx.lookupObservation(obsIDStr, obsPJ)
 			if dup {
-				s.noteReachDropped(oid, nullStrVal(obsTimestamp), obsPJ, 0)
 				continue
 			}
 
@@ -1688,8 +1683,6 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 
 			dup, knownObserver := tx.lookupObservation(obsIDStr, obsPJ)
 			if dup {
-				// Another row the database keeps (#2114, as in Load).
-				s.noteReachDropped(oid, nullStrVal(obsTimestamp), obsPJ, 0)
 				continue
 			}
 
@@ -4096,11 +4089,6 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			oid := *r.obsID
 			dup, knownObserver := tx.lookupObservation(r.strs.observerID, r.pathJSON)
 			if dup {
-				// A replay of a loaded row is in byObsID; any other is a
-				// row the database keeps and the store drops (#2114).
-				if _, loaded := s.byObsID[oid]; !loaded {
-					s.noteReachDropped(oid, r.obsTS, r.pathJSON, 0)
-				}
 				continue
 			}
 			// A chunk may already have loaded this transmission while the
@@ -4515,22 +4503,13 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 
 		tx := s.byTxID[r.txID]
 		if tx == nil {
-			// Not yet in store. One at or below the highest id the store
-			// has reached never will be (evicted, or older than the load):
-			// the database keeps the observation and the store drops it
-			// (#2114). A higher id arrives with its observations.
-			if r.txID <= s.maxTxID {
-				s.noteReachDropped(r.obsID, r.timestamp, r.pathJSON, 0)
-			}
-			continue
+			continue // transmission not yet in store
 		}
 		tx.mergeRouteMask(r.routeMask)
 
-		// Dedup by observer + path. A loaded row was skipped above, so
-		// this is another row the database keeps (#2114).
+		// Dedup by observer + path
 		dup, knownObserver := tx.lookupObservation(r.strs.observerID, r.pathJSON)
 		if dup {
-			s.noteReachDropped(r.obsID, r.timestamp, r.pathJSON, 0)
 			continue
 		}
 
@@ -6727,15 +6706,6 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 		evictedTxSet[tx] = true
 	}
 	evictedObsIDs := make(map[int]struct{}, cutoffIdx*2)
-	// #2114: an evicted observation newer than the oldest window the store
-	// may still answer stays in the database; Node › Reach must know it.
-	// After a memory-cap eviction that window starts at the new head.
-	newHead := ""
-	if cutoffIdx < len(s.packets) {
-		newHead = s.packets[cutoffIdx].FirstSeen
-	}
-	reachFloor := max(s.reachEvictionFloor(time.Now(), newHead), s.reachEvictFloor.Load())
-	s.reachEvictFloor.Store(reachFloor)
 	// Which observer IDs and payload types need filtering, and how many of
 	// their entries this pass evicts: the filters stop when they found them
 	// all (#2033).
@@ -6755,11 +6725,6 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 			delete(s.byObsID, obs.ID)
 			evictedObsIDs[obs.ID] = struct{}{}
 			evictedBytes += estimateStoreObsBytes(obs)
-			if t, ok := obs.ParsedTime(); !ok {
-				s.noteReachDropped(obs.ID, obs.Timestamp, obs.PathJSON, reachFloor)
-			} else if t.Unix() >= reachFloor {
-				s.noteReachDroppedAt(obs.ID, t.Unix(), obs.PathJSON, reachFloor)
-			}
 			if obs.ObserverID != "" {
 				affectedObservers[obs.ObserverID]++
 			}

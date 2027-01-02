@@ -890,24 +890,32 @@ func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinc
 	return sortedPathRows(rows), reachScanSelection{truncated: truncated, newestFirst: truncated}, nil
 }
 
-// scanReachRowsOnce runs one bounded scan. Rows carry their observation id:
-// scanReachRows hands them to attribution in id order, as the memory
-// selection does (#2114), so both add the SNRs in the same order.
-func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, sinceEpoch int64, v3, newestFirst bool, out []reachIDRow) ([]reachIDRow, bool, error) {
-	likes := make([]string, 0, len(tokens))
-	args := []interface{}{sinceEpoch}
-	// Sort tokens so the generated SQL text is byte-stable across requests
-	// with the same token set — preserves the driver's prepared-statement
-	// cache and keeps query plans reproducible (Independent r2 #3).
+// reachLikeClause is the scan's path test: one o.path_json LIKE '%"TOK"%' per
+// token, ORed, with its arguments. Tokens are sorted so the SQL text is
+// byte-stable across requests with the same token set, which preserves the
+// driver's prepared-statement cache and keeps query plans reproducible
+// (Independent r2 #3). The memory selection (#2114) reads with the same test.
+func reachLikeClause(tokens map[string]bool) (string, []interface{}) {
 	toks := make([]string, 0, len(tokens))
 	for tok := range tokens {
 		toks = append(toks, tok)
 	}
 	sort.Strings(toks)
+	likes := make([]string, 0, len(toks))
+	args := make([]interface{}, 0, len(toks))
 	for _, tok := range toks {
 		likes = append(likes, "o.path_json LIKE ?")
 		args = append(args, "%\""+tok+"\"%")
 	}
+	return strings.Join(likes, " OR "), args
+}
+
+// scanReachRowsOnce runs one bounded scan. Rows carry their observation id:
+// scanReachRows hands them to attribution in id order, as the memory
+// selection does (#2114), so both add the SNRs in the same order.
+func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, sinceEpoch int64, v3, newestFirst bool, out []reachIDRow) ([]reachIDRow, bool, error) {
+	like, likeArgs := reachLikeClause(tokens)
+	args := append([]interface{}{sinceEpoch}, likeArgs...)
 	observerID, observerJoin := "o.observer_id", ""
 	if v3 {
 		observerID, observerJoin = "obs.id", "LEFT JOIN observers obs ON obs.rowid = o.observer_idx"
@@ -918,7 +926,7 @@ func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, 
 	      FROM observations o
 	      JOIN transmissions t ON t.id = o.transmission_id
 	      ` + observerJoin + `
-	      WHERE ` + observationEpochSQLForSchema(v3) + ` >= ? AND (` + strings.Join(likes, " OR ") + `)`
+	      WHERE ` + observationEpochSQLForSchema(v3) + ` >= ? AND (` + like + `)`
 	if newestFirst {
 		// V3's integer timestamp index supports the reverse walk, with the
 		// INTEGER PRIMARY KEY (rowid) as the deterministic timestamp tie break.

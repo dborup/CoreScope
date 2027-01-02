@@ -319,14 +319,13 @@ func (f *nodeKeyFinder) keys(tx *StoreTx) []string {
 // from the path-hop index, which reads it; the index entries of loser itself
 // are removed there.
 func (s *PacketStore) moveObservations(winner, loser *StoreTx, m *hashMerge) {
-	// #2114: a Node › Reach scan that straddles this move may have read an
-	// observation on both sides or on neither; it sees the count move. A
-	// dropped one stays in the database until the ingestor merges the rows.
+	// #2114: a Node › Reach scan that straddles this move declines, and Reach
+	// reads both transmissions' database rows (see noteReachMergeLocked).
 	s.reachMergeGen.Add(1)
+	s.noteReachMergeLocked(winner, loser)
 	for _, o := range loser.Observations {
 		dup, knownObserver := winner.lookupObservation(o.ObserverID, o.PathJSON)
 		if dup {
-			s.noteReachDropped(o.ID, o.Timestamp, o.PathJSON, 0)
 			delete(s.byObsID, o.ID)
 			s.totalObs--
 			s.trackedBytes -= estimateStoreObsBytes(o)
