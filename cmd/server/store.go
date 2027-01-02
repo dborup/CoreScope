@@ -812,6 +812,9 @@ type PacketStore struct {
 	// Test-only hook called with "miss" and "count" as a subpathCache miss
 	// moves through shareSubpathCount. Nil in production.
 	subpathHook func(stage string)
+	// relayAirtimeSF shares one Relay Airtime Share computation among the
+	// readers who miss on its cache key (#2120).
+	relayAirtimeSF singleflight.Group
 
 	// Test-only hook fired at the very start of loadBackgroundChunks
 	// (after the #1809 invariant check). Nil in production. Used by

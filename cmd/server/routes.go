@@ -2962,7 +2962,10 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 		area := s.lenientScope(r.URL.Query()) // #740 M2: unknown codes dropped, like an unknown area
 		// #2043: served from the per-query cache. The rows are shared with
 		// every reader, so everything below builds new rows and lists.
-		cached := s.store.BulkHealth(lim, region, area)
+		cached, err := s.store.BulkHealthContext(r.Context(), lim, region, area)
+		if err != nil {
+			return // the client left while waiting for a walk (#2120)
+		}
 		// Who is shown follows each node's current nodes row, read now for
 		// every cached row in one query, as master read it per request: a
 		// node renamed to a hidden marker, blacklisted, or gone from nodes
