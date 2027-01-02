@@ -27,6 +27,7 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub();
+const { waitForAnimations } = require('./tests/wait-for-animations');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const NODE = '988396af0ff369c2178a8c2a303661bf26193257136ed4452b6eadd9547011e9';
@@ -218,6 +219,112 @@ async function headingFrame(page) {
   assert.notEqual(kb, 'none', '10: after a key press the next heading must show the focus frame');
 }
 
+// F1 (review): tabs that appear late (DAGI, Owners, Automatic senders) move
+// the chosen tab; it must end up in view, at the three common phone widths.
+const tabState = (page) => page.evaluate(() => {
+  const bar = document.getElementById('analyticsTabs');
+  const a = bar.querySelector('.tab-btn.active');
+  const b = a.getBoundingClientRect(), r = bar.getBoundingClientRect();
+  return { tab: a.dataset.tab, hidden: a.hidden, sl: Math.round(bar.scrollLeft), inView: !a.hidden && b.left >= r.left - 0.5 && b.right <= r.right + 0.5 };
+});
+async function stubLateTabs(page, delay) {
+  await page.route('**/api/config/client*', async (route) => {
+    const res = await route.fetch(); const json = await res.json();
+    json.automaticSenders = true;
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    await route.fulfill({ response: res, json });
+  });
+  await page.route('**/api/account/config*', (route) => route.fulfill({ json: { enabled: true } }));
+}
+async function lateTabs(page) {
+  await stubLateTabs(page, 0);
+  for (const tab of ['dagi-areas', 'automatic-senders', 'owners', 'prefix-tool']) {
+    await page.goto(`${BASE}/#/analytics?tab=${tab}`);
+    await page.locator(`#analyticsTabs .tab-btn.active[data-tab="${tab}"]`).waitFor({ state: 'attached' });
+    await page.waitForFunction((t) => !document.querySelector(`#analyticsTabs [data-tab="${t}"]`).hidden, tab);
+    await page.waitForTimeout(400);
+    const s = await tabState(page);
+    assert.ok(s.inView, `F1: linked tab "${tab}" is out of view (scrollLeft ${s.sl})`);
+  }
+}
+// The bar must not move under a visitor who scrolled it or chose a tab.
+async function lateTabsLeftAlone(page) {
+  await stubLateTabs(page, 1200);
+  await page.goto(`${BASE}/#/analytics?tab=power`);
+  await page.locator('#analyticsTabs .tab-btn.active[data-tab="power"]').waitFor();
+  const before = await tabState(page);
+  await page.evaluate(() => {
+    const bar = document.getElementById('analyticsTabs');
+    bar.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    bar.scrollLeft = 40;
+  });
+  await page.waitForFunction(() => !document.querySelector('#analyticsTabs [data-tab="automatic-senders"]').hidden, null, { timeout: 8000 });
+  await page.waitForTimeout(300);
+  assert.equal((await tabState(page)).sl, 40, `F1: the bar moved after the visitor scrolled it (was ${before.sl})`);
+}
+
+// F2 (review): a key press gives a quiet heading its frame; F6: one listener
+// for the route focus, none added per navigation.
+async function headingKey(page) {
+  await page.addInitScript(() => {
+    window.__blurRegs = 0;
+    const add = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (type) {
+      if (type === 'blur' && this.getAttribute && this.getAttribute('tabindex') === '-1') window.__blurRegs++;
+      return add.apply(this, arguments);
+    };
+  });
+  await page.goto(`${BASE}/#/analytics`);
+  await page.waitForFunction(() => /^H[1-3]$/.test(document.activeElement.tagName));
+  assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'none', 'F2: a linked page starts without a frame');
+  await page.keyboard.press('ArrowDown');
+  const after = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
+  assert.notEqual(after, 'none', 'F2: after a key press the focused heading shows the frame');
+  for (const h of ['#/nodes', '#/packets', '#/nodes', '#/packets']) {
+    await page.evaluate((x) => { location.hash = x; }, h);
+    await page.waitForTimeout(250);
+  }
+  assert.equal(await page.evaluate(() => window.__blurRegs), 0, 'F6: route focus adds a blur listener per navigation');
+}
+
+// F3 (review): Amber Text is a customizer entry, like Purple Text.
+async function amberCustom(page) {
+  await page.addInitScript(() => localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { statusAmberText: '#112233' } })));
+  await page.goto(`${BASE}/#/packets/${PACKET}`);
+  await page.locator('.detail-map-link').first().waitFor();
+  await page.waitForTimeout(500);
+  const c = await page.$eval('.detail-map-link', (e) => getComputedStyle(e).color);
+  assert.equal(c, 'rgb(17, 34, 51)', 'F3: a customised Amber Text does not reach View Path');
+  const src = await (await page.request.get(`${BASE}/customize-v2.js`)).text();
+  assert.match(src, /statusAmberText: 'Amber Text'/, 'F3: Amber Text has no label');
+}
+
+// F4 (review): at 320 px the sort select still shows its longest option.
+async function sortAt320(page) {
+  await page.goto(`${BASE}/#/packets`);
+  await page.locator('#pktFilters').waitFor({ state: 'attached' });
+  await page.locator('button:visible', { hasText: /^Filters/ }).first().tap();
+  await page.locator('#pktFilters.filters-expanded').waitFor();
+  const bad = await page.$eval('#fObsSort', (s) => {
+    const cs = getComputedStyle(s), cv = document.createElement('canvas').getContext('2d');
+    cv.font = cs.font;
+    const room = s.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 20;
+    return [...s.options].filter((o) => cv.measureText(o.text).width > room).map((o) => o.text);
+  });
+  assert.deepEqual(bad, [], 'F4: sort options cut off at 320 px: ' + bad.join(' | '));
+}
+
+// F5 (review): the wait for animations ends, with a message, when one never does.
+async function boundedWait(page) {
+  await page.setContent('<style>@keyframes zz{to{opacity:.5}} body{animation:zz 1s paused}</style><p>x</p>');
+  const t0 = Date.now();
+  const guard = new Promise((_, rej) => setTimeout(() => rej(new Error('F5: the wait is not bounded')), 8000));
+  await assert.rejects(() => Promise.race([waitForAnimations(page, 600), guard]), /animations still running after 600 ms: zz/);
+  assert.ok(Date.now() - t0 < 5000, 'F5: the wait is not bounded');
+  await page.setContent('<style>@keyframes zz{to{opacity:.5}} body{animation:zz 200ms}</style><p>x</p>');
+  await waitForAnimations(page, 3000);
+}
+
 // Each check gets its own page: a hash-only goto would keep the document,
 // and with it the last input (a tap) that decides the focus frame (10).
 async function run(browser, width, height, theme, checks) {
@@ -244,6 +351,9 @@ async function run(browser, width, height, theme, checks) {
   try {
     failures.push(...await run(browser, 375, 560, 'light', [nodeScope, farTab, packetSheet, areaBadges, countPills, packetFilters, regionsPeriod, headingFrame]));
     for (const [w, h] of [[375, 667], [390, 844], [360, 640]]) failures.push(...await run(browser, w, h, 'light', [filterPanelHeight]));
+    for (const [w, h] of [[360, 640], [375, 560], [390, 844]]) failures.push(...await run(browser, w, h, 'light', [lateTabs, lateTabsLeftAlone]));
+    failures.push(...await run(browser, 375, 560, 'light', [headingKey, amberCustom, boundedWait]));
+    failures.push(...await run(browser, 320, 700, 'light', [sortAt320]));
     failures.push(...await run(browser, 375, 560, 'dark', [packetSheet, rolesTrack]));
     failures.push(...await run(browser, 1280, 800, 'light', [nodeScope, farTab, packetSheet, countPills, headingFrame]));
     failures.push(...await run(browser, 1280, 800, 'dark', [packetSheet, rolesTrack]));

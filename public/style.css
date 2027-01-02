@@ -3545,7 +3545,7 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
      bottom nav, and at 320x700 it must not reach the quick picks (#620). */
   .filter-bar .filter-group-toggles, .filter-bar .filter-group-sort { flex-wrap: wrap; row-gap: 2px; }
   .filter-bar.filters-expanded .filter-group-toggles select { width: auto; flex: 1 1 130px; min-width: 130px; }
-  .filter-bar.filters-expanded .filter-group-sort select { width: auto; flex: 1 1 170px; min-width: 170px; }
+  .filter-bar.filters-expanded .filter-group-sort select { width: auto; flex: 1 1 200px; min-width: 200px; }
   /* The Channel select shares its row with "All Types" (which wraps already,
      see .filter-group-dropdowns below) instead of taking a row of its own. */
   .filter-bar.filters-expanded .filter-group-dropdowns select { width: auto; flex: 1 1 130px; min-width: 130px; }

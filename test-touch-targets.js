@@ -22,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 const { chromium, devices } = require('playwright');
+const { waitForAnimations } = require('./tests/wait-for-animations');
 
 const REPO = __dirname;
 // Every local stylesheet, in the order index.html links them, so the
@@ -229,8 +230,7 @@ async function run() {
     await page.evaluate(() => document.fonts && document.fonts.ready ? document.fonts.ready : null);
     // The gesture hint slides in (a transform animation): measured while it
     // runs, its button read 47.9999 px (#2118 made that race show up).
-    await page.evaluate(() => Promise.all(document.getAnimations()
-      .filter((a) => a.effect && a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished)));
+    await waitForAnimations(page, 5000);
   }
 
   let failures = 0;

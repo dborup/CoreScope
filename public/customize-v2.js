@@ -62,6 +62,8 @@
     obsApproxLine: '--obs-approx-line', obsApproxSpread: '--obs-approx-spread',
     // #2118 — purple text on a pale purple fill (the packet Replay button).
     statusPurpleText: '--status-purple-text',
+    // #2118 — amber text on a pale amber fill (the packet View Path / Trace buttons).
+    statusAmberText: '--status-amber-text',
     // #681 M6 — the terrain-profile chart. These live in the theme /
     // themeDark sections like every other colour, so light and dark are
     // edited separately and _resetAll strips them with the rest.
@@ -596,7 +598,7 @@
     obsScoreGood: 'Observer Score Good', obsScoreWarn: 'Observer Score Fair', obsScoreBad: 'Observer Score Poor',
     obsExitNode: 'Exit Node Badge', obsExitNodeHint: 'Exit Node Hint Badge',
     obsApproxLine: 'Estimated Observer Lines', obsApproxSpread: 'Estimated Observer Spread',
-    statusPurpleText: 'Purple Text',
+    statusPurpleText: 'Purple Text', statusAmberText: 'Amber Text',
     terrainFill: 'Terrain (DTM)', terrainClutter: 'Trees & Buildings (DSM)',
     losLine: 'Line of Sight', fresnel100: 'Fresnel Zone', fresnel60: 'Fresnel 60 %',
     profileBlocked: 'Obstruction',
@@ -655,6 +657,7 @@
     obsApproxLine: 'Map: the dashed lines from an estimated observer to the neighbours it was placed from (#1197)',
     obsApproxSpread: 'Map: the circle showing how far apart an estimated observer’s neighbours are (#1197)',
     statusPurpleText: 'Purple text on a pale purple fill: the packet detail’s Replay button (#2118)',
+    statusAmberText: 'Amber text on a pale amber fill: the packet detail’s View Path, View route on map and Trace buttons (#2118)',
     terrainFill: 'Path profile: the bare ground from the terrain model',
     terrainClutter: 'Path profile: what the surface model adds over the ground — canopy, rooftops',
     losLine: 'Path profile: the straight line between the two antennas, and the map line while picking',
@@ -801,7 +804,7 @@
   }
 
   var BASIC_KEYS = ['accent', 'navBg', 'navText', 'background', 'text', 'statusGreen', 'statusYellow', 'statusRed'];
-  var ADVANCED_KEYS = ['accentHover', 'navBg2', 'navTextMuted', 'navActiveBg', 'textMuted', 'border', 'surface1', 'surface2', 'cardBg', 'contentBg', 'detailBg', 'inputBg', 'rowStripe', 'rowHover', 'selectedBg', 'pathHashWarn', 'obsPositionNone', 'obsScoreGood', 'obsScoreWarn', 'obsScoreBad', 'obsExitNode', 'obsExitNodeHint', 'obsApproxLine', 'obsApproxSpread', 'statusPurpleText'];
+  var ADVANCED_KEYS = ['accentHover', 'navBg2', 'navTextMuted', 'navActiveBg', 'textMuted', 'border', 'surface1', 'surface2', 'cardBg', 'contentBg', 'detailBg', 'inputBg', 'rowStripe', 'rowHover', 'selectedBg', 'pathHashWarn', 'obsPositionNone', 'obsScoreGood', 'obsScoreWarn', 'obsScoreBad', 'obsExitNode', 'obsExitNodeHint', 'obsApproxLine', 'obsApproxSpread', 'statusPurpleText', 'statusAmberText'];
   var FONT_KEYS = ['font', 'mono'];
 
   // ── #681 M6 — terrain-profile defaults ──
