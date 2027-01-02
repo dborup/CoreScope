@@ -150,6 +150,7 @@ console.log('\n=== #1438 FINAL B: user override → --mc-role-{role} reflects us
   // user-only slice.
   const setup =
     'var root = document.documentElement.style;\n' +
+    'var bodyStyle = document.body.style;\n' +
     'var userOverrides = { nodeColors: { repeater: "#ff00ff" } };\n' +
     'var effectiveConfig = { nodeColors: { repeater: "#ff00ff", companion: "#56B4E9" } };\n' +
     blockA + '\n';
@@ -176,6 +177,7 @@ console.log('\n=== #1438 FINAL C: server-only key does NOT clobber --mc-role-* (
   // companion has NO user override; server config has its own legacy hex.
   const setup =
     'var root = document.documentElement.style;\n' +
+    'var bodyStyle = document.body.style;\n' +
     'var userOverrides = { nodeColors: { repeater: "#ff00ff" } };\n' +
     'var effectiveConfig = { nodeColors: { repeater: "#ff00ff", companion: "#2563eb" } };\n' +
     blockA + '\n';
