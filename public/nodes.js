@@ -2526,7 +2526,10 @@
       console.error('Failed to load nodes:', e);
       // The error line goes into the table, so a load that fails before any
       // table was built (a cold page) builds it first (PR#2116 review F1).
-      if (!document.getElementById('nodesBody')) renderLeft();
+      // A failing full load also draws the pane it owes (PR#2116 review N1):
+      // the flag would otherwise outlive it, and the next socket refresh
+      // would rebuild the pane (focus, open menus) instead of the rows.
+      if (_nodesLeftOwed || !document.getElementById('nodesBody')) renderLeft();
       const tbody = document.getElementById('nodesBody');
       if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding:24px;color:var(--error,#ef4444)"><div role="alert" aria-live="polite">Failed to load nodes. Please try again.</div></td></tr>';
     } finally {

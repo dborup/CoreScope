@@ -363,6 +363,10 @@ async function settle(env, byKey, holdSkew) { await flush(); answerSide(env, byK
     await settle(env);
     const lefts = env.writes.slice(before).filter((w) => w.indexOf('nodesLeft:') === 0);
     assert.strictEqual(lefts.length, 1, 'one draw, by the newest load: ' + lefts.length);
+    // The rows too (PR#2116 review N2): an older load that drew first would
+    // hand the newest one a renderRows() and leave the pane count at 1.
+    const rows = env.writes.slice(before).filter((w) => w.indexOf('nodesBody:') === 0);
+    assert.strictEqual(rows.length, 1, 'the rows are drawn once, by the newest load: ' + rows.length);
     assert.ok(env.shown().indexOf('Only-1') >= 0, 'the search result is drawn');
   });
 
@@ -418,6 +422,38 @@ async function settle(env, byKey, holdSkew) { await flush(); answerSide(env, byK
     env.advert(nodeList('Fresh', 1)[0].public_key);
     await settle(env);
     assert.strictEqual(env.writes.slice(after).filter((w) => w.indexOf('nodesLeft:') === 0).length, 0, 'an ordinary refresh does not rebuild the pane');
+  });
+
+  await test('12. a full load that fails draws the pane it owes, so the next refresh only fills the rows (PR#2116 review N1)', async () => {
+    const env = makeEnv();
+    env.init();
+    await settle(env);
+    env.listCalls()[0].resolve(page(nodeList('First', 2)));
+    await settle(env);
+    assert.ok(env.shown().indexOf('First-1') >= 0, 'the first list is drawn');
+    env.setRegion('SFO'); // a full load, with a table on screen
+    await settle(env);
+    const sfo = env.listCalls()[1];
+    assert.ok(sfo && /region=SFO/.test(sfo.path), 'the region change asks for SFO');
+    const before = env.writes.length;
+    sfo.reject(new Error('down 2116'));
+    await settle(env);
+    const failLefts = env.writes.slice(before).filter((w) => w.indexOf('nodesLeft:') === 0);
+    assert.strictEqual(failLefts.length, 1, 'the failing full load draws its pane once: ' + failLefts.length);
+    assert.ok(failLefts[0].indexOf('nodes-tabs-bar') >= 0, 'with its tab bar');
+    assert.ok(env.el('nodesBody').innerHTML.indexOf('Failed to load nodes') >= 0, 'and its error line in the table');
+    // An advert's refresh after the failure: it fetches (nothing cached) and
+    // must refill the rows only, so focus and open menus in the pane stay.
+    const mid = env.writes.length;
+    env.advert('cd'.repeat(32));
+    await settle(env);
+    const refresh = env.listCalls()[2];
+    assert.ok(refresh && /region=SFO/.test(refresh.path), 'the refresh asks for SFO');
+    refresh.resolve(page(nodeList('Back', 2)));
+    await settle(env);
+    const lefts = env.writes.slice(mid).filter((w) => w.indexOf('nodesLeft:') === 0);
+    assert.strictEqual(lefts.length, 0, 'the refresh after a failed load does not rebuild the pane: ' + lefts.length);
+    assert.ok(env.shown().indexOf('Back-1') >= 0, 'the refresh\'s rows are drawn');
   });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');

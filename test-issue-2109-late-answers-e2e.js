@@ -43,6 +43,9 @@
  *        (tabs, rows), or shows its error line when it fails;
  *     N6 (F1) a role tab clicked while a favourite's fetch is held, then an
  *        ADVERT's refresh supersedes the tab's load: the new tab is marked.
+ *     N7 (PR#2116 review N1) a region load that fails, then an ADVERT's
+ *        refresh: the failing load drew the pane it owed, so the refresh
+ *        refills the rows only; the pane and the focus in it stay.
  * Each case also counts the requests: one per choice, none extra.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-2109-late-answers-e2e.js
@@ -643,6 +646,48 @@ const LIST = '#nodesLeft';
         const roles = await page.evaluate(() => [...new Set(window._nodesGetAllNodes().filter((n) => document.querySelector('#nodesBody tr[data-key="' + n.public_key + '"]')).map((n) => n.role))]);
         assert(roles.length === 0 || (roles.length === 1 && roles[0] === 'repeater'), 'only repeaters listed: ' + roles.join());
         assert(favs.reqs.length === 2, 'the refresh joined the held favourite fetch: ' + favs.reqs.length);
+        assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+        await ctx.close();
+      });
+
+      // PR#2116 review N1. A full load that fails draws the pane it owes, so
+      // the ADVERT refresh after it refills the rows and leaves the pane (and
+      // the focus in it) alone, as on master.
+      await step(`${vp.name} N7: Nodes — a region load fails, then an ADVERT's refresh: the rows are refilled, the pane and its focus stay`, async () => {
+        const { ctx, page, errors, advert } = await newPage(vp, { ws: true });
+        const list = await hold(page, isNodeList);
+        await page.goto(`${BASE}/#/nodes`, { timeout: COLD_MS });
+        await (await list.nth(0)).pass();
+        await page.waitForSelector('#nodesBody tr', { timeout: COLD_MS });
+        await bootRefreshed(page);
+        await settle(page);
+        await press(page, '#nodesRegionFilter [data-region="SFO"]', T);
+        const sfo = await list.nth(1);
+        assert(sfo.url.searchParams.get('region') === 'SFO', 'the pill asks for SFO: ' + sfo.url.search);
+        await sfo.fail(500);
+        await sfo.done;
+        await waitText(page, '#nodesBody', 'Failed to load nodes');
+        await settle(page);
+        // The visitor goes on in the pane: the Last heard menu has the focus.
+        await page.evaluate(() => {
+          window.__pane2116 = { sel: document.getElementById('nodeLastHeard'), tabs: document.getElementById('nodeTabs') };
+          window.__pane2116.sel.focus();
+        });
+        await advert('cd'.repeat(32), 'Owed2116');
+        const refresh = await list.nth(2); // after the page's 5 s debounce
+        assert(refresh.url.searchParams.get('region') === 'SFO', 'the refresh asks for SFO: ' + refresh.url.search);
+        await refresh.pass(tagNames('BackTag'));
+        await waitText(page, LIST, 'BackTag');
+        await settle(page);
+        const st = await page.evaluate(() => ({
+          sel: window.__pane2116.sel === document.getElementById('nodeLastHeard'),
+          tabs: window.__pane2116.tabs === document.getElementById('nodeTabs'),
+          focus: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : '',
+        }));
+        assert(st.sel && st.tabs, 'the refresh rebuilt the pane (menu kept: ' + st.sel + ', tabs kept: ' + st.tabs + ')');
+        assert(st.focus === 'nodeLastHeard', 'the focus stays on the Last heard menu: ' + st.focus);
+        assert(await page.locator('#nodesBody tr').count() > 0, 'the rows are drawn');
+        assert(list.reqs.length === 3, 'no extra request: ' + list.reqs.length);
         assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
         await ctx.close();
       });
