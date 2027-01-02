@@ -315,3 +315,158 @@ func TestObserverCalibrationsTieOrder2143(t *testing.T) {
 		}
 	}
 }
+
+// An Invalidate during a recompute (the startup load grows the store after
+// the copy) is not lost: the data stays stale, the next Refresh recomputes
+// once, and the one after that finds it fresh.
+func TestClockSkewInvalidateDuringRecompute2143(t *testing.T) {
+	b, _ := skewStore2143(t)
+	s := b.s
+	e := s.clockSkew
+	calls := 0
+	e.afterCollect = func() {
+		calls++
+		if calls == 1 {
+			e.Invalidate()
+		}
+	}
+	defer func() { e.afterCollect = nil }()
+	e.Invalidate()
+	e.Refresh(s)
+	if e.fresh() {
+		t.Fatal("an Invalidate during the recompute was lost: the data is marked fresh")
+	}
+	e.Refresh(s)
+	if calls != 2 {
+		t.Fatalf("%d recomputes after the invalidated one, want 1", calls-1)
+	}
+	e.Refresh(s)
+	if calls != 2 {
+		t.Fatal("recomputed although the data is fresh")
+	}
+}
+
+// The fleet pass lowers indexReaders again, also when its walk panics, and
+// leaves the store lock free: otherwise every later eviction, re-sort and
+// merge would copy the lists it touches for good.
+func TestFleetClockSkewReleasesIndexReaders2143(t *testing.T) {
+	b, keys := skewStore2143(t)
+	s := b.s
+	s.computeFleetClockSkew()
+	if n := s.indexReaders.Load(); n != 0 {
+		t.Fatalf("indexReaders is %d after the fleet pass, want 0", n)
+	}
+	s.config = &Config{Areas: map[string]AreaEntry{"t": {}}}
+	s.areaNodeMu.Lock()
+	s.areaNodeCache["t"], s.areaNodeCacheTimes["t"] = map[string]bool{keys[0]: true}, time.Now().Add(time.Hour)
+	s.areaNodeMu.Unlock()
+	s.clockSkew.beforeFleetWalk = func() { panic("walk") }
+	defer func() { s.clockSkew.beforeFleetWalk = nil }()
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the walk did not panic")
+			}
+		}()
+		s.computeFleetClockSkewForArea("t")
+	}()
+	if n := s.indexReaders.Load(); n != 0 {
+		t.Fatalf("indexReaders is %d after a walk that panicked, want 0", n)
+	}
+	if !tryStoreLock(s) {
+		t.Fatal("the store lock is held after a walk that panicked")
+	}
+}
+
+// The engine collects its samples from the copy: a writer between the copy
+// and the collection rehashes an advert and appends observations an hour
+// later to others, and the engine's data is that of the copied state.
+// Fails when the collection reads a transmission's hash or observations
+// live.
+func TestClockSkewCollectsFromCopy2143(t *testing.T) {
+	b, _ := skewStore2143(t)
+	s := b.s
+	e := s.clockSkew
+	state := func() (skewData, map[string]float64, map[string]int) {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		return skewData{nodeSkew: e.nodeSkew, hashEvidence: e.hashEvidence}, e.observerOffsets, e.observerSamples
+	}
+	e.Invalidate()
+	e.Refresh(s)
+	wantData, wantOffsets, wantSamples := state()
+	if len(wantData.nodeSkew) == 0 {
+		t.Fatal("no per-transmission skew: the fixture has no samples")
+	}
+	wrote := false
+	e.afterCopy = func() {
+		if !s.mu.TryLock() {
+			t.Error("the store lock is held after the engine's copy")
+			return
+		}
+		defer s.mu.Unlock()
+		adverts := s.byPayloadType[PayloadADVERT]
+		for i := len(adverts) - 1; i >= 0; i-- {
+			if _, ok := e.nodeSkew[adverts[i].Hash]; ok {
+				s.useResolvedPathIndex = false
+				if n, _ := s.applyContentHashUpdates([]hashUpdate{{tx: adverts[i], oldHash: adverts[i].Hash, newHash: "rehashed-copy2143"}}, s.snapshotPathNodes()); n != 1 {
+					t.Errorf("rehashed %d transmissions, want 1", n)
+				}
+				s.useResolvedPathIndex = true
+				break
+			}
+		}
+		for _, tx := range adverts[:20] {
+			ts, _ := time.Parse(time.RFC3339, tx.FirstSeen)
+			b.nextObs++
+			tx.Observations = append(tx.Observations, &StoreObs{ID: b.nextObs, TransmissionID: tx.ID, ObserverID: "obs-copy",
+				Direction: "rx", PathJSON: "[]", Timestamp: ts.Add(time.Hour).UTC().Format(time.RFC3339)})
+		}
+		wrote = true
+	}
+	e.Invalidate()
+	e.Refresh(s)
+	e.afterCopy = nil
+	if !wrote {
+		t.Fatal("the writer did not run between the copy and the collection")
+	}
+	gotData, gotOffsets, gotSamples := state()
+	if !reflect.DeepEqual(gotData, wantData) || !reflect.DeepEqual(gotOffsets, wantOffsets) || !reflect.DeepEqual(gotSamples, wantSamples) {
+		t.Fatal("the engine's data is not the copied state's")
+	}
+	e.Invalidate()
+	e.Refresh(s)
+	if after, _, _ := state(); reflect.DeepEqual(after, wantData) {
+		t.Fatal("the writes did not change the engine's data: the test proves nothing")
+	}
+}
+
+// A copy that panics (here on a nil advert entry, which today's data never
+// holds) frees the store lock: the recomputers recover panics, and a read
+// lock left held would block the poller and every request for good.
+func TestClockSkewCopyPanicFreesStoreLock2143(t *testing.T) {
+	b, _ := skewStore2143(t)
+	s := b.s
+	s.mu.Lock()
+	s.byPayloadType[PayloadADVERT] = append(s.byPayloadType[PayloadADVERT], nil)
+	s.mu.Unlock()
+	for name, run := range map[string]func(){
+		"engine copy": func() { s.clockSkew.Invalidate(); s.computeObserverCalibrations() },
+		"fleet copy":  func() { s.clockSkew.computeInterval = time.Hour; s.captureFleetSkew(nil) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: no panic on a nil advert entry", name)
+				}
+			}()
+			run()
+		}()
+		if !tryStoreLock(s) {
+			t.Fatalf("%s: the store lock is held after the copy panicked", name)
+		}
+		if n := s.indexReaders.Load(); n != 0 {
+			t.Fatalf("%s: indexReaders is %d after the copy panicked", name, n)
+		}
+	}
+}

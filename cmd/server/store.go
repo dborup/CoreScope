@@ -250,6 +250,16 @@ func (tx *StoreTx) ParsedDecoded() map[string]interface{} {
 // hiddenBuildMu (#1023) is taken before mu (a rebuild copies index slices
 // under mu.RLock), never while mu is held.
 //
+// The clock-skew engine (clockSkew, #2143) has two locks of its own:
+//   - ClockSkewEngine.recomputeMu is taken before mu: Refresh holds it for
+//     a whole recompute and takes mu.RLock inside only to copy the adverts
+//     (copySkewAdverts). So Refresh must never be called with mu held;
+//     every caller refreshes before it takes mu.
+//   - ClockSkewEngine.mu is taken after mu (getNodeClockSkewLocked reads
+//     the engine's data under mu.RLock) and is a leaf: nothing waits for
+//     mu or recomputeMu while holding it. Refresh swaps its results in
+//     under it without mu.
+//
 // All other locks are acquired independently (no nesting).
 // When adding new lock acquisitions, respect this ordering.
 type PacketStore struct {

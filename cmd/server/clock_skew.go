@@ -204,9 +204,12 @@ type ClockSkewEngine struct {
 	// the data stale together wait for that one and reuse it (#2143).
 	recomputeMu sync.Mutex
 
-	// Test seams (#2143), nil in production: afterCollect runs once the
-	// advert samples are collected, before calibration; beforeFleetWalk
+	// Test seams (#2143), nil in production: afterCopy runs once the
+	// adverts are copied and the store lock is released, before the
+	// samples are collected from the copy; afterCollect once the
+	// samples are collected, before calibration; beforeFleetWalk
 	// when the fleet pass starts its per-node walk.
+	afterCopy       func()
 	afterCollect    func()
 	beforeFleetWalk func()
 }
@@ -269,9 +272,10 @@ func (e *ClockSkewEngine) Refresh(store *PacketStore) {
 	gen := e.gen
 	e.mu.RUnlock()
 
-	store.mu.RLock()
 	adverts := copySkewAdverts(store)
-	store.mu.RUnlock()
+	if e.afterCopy != nil {
+		e.afterCopy()
+	}
 
 	// Phase 1–3 on the copy.
 	samples := collectSamples(adverts)
@@ -318,9 +322,13 @@ type skewAdvert struct {
 	obs  []*StoreObs
 }
 
-// copySkewAdverts copies the adverts of byPayloadType. Caller holds
-// store.mu (at least RLock).
+// copySkewAdverts copies the adverts of byPayloadType under the store's
+// read lock; the caller must not hold it. The deferred unlock frees the
+// lock even if the copy panics (the recomputers recover panics, and a read
+// lock left held would block the poller and every request for good).
 func copySkewAdverts(store *PacketStore) []skewAdvert {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
 	adverts := store.byPayloadType[PayloadADVERT]
 	out := make([]skewAdvert, len(adverts))
 	for i, tx := range adverts {
@@ -930,29 +938,8 @@ func (s *PacketStore) computeFleetClockSkewForArea(area string) []*NodeClockSkew
 		nameMap[ni.PublicKey] = ni
 	}
 
-	type fleetAdvert struct{ hash, sender string }
-	type fleetList struct {
-		key  string
-		list []*StoreTx
-	}
-	s.mu.RLock()
-	adverts := make(map[*StoreTx]fleetAdvert, len(s.byPayloadType[PayloadADVERT]))
-	for _, tx := range s.byPayloadType[PayloadADVERT] {
-		if tx.PayloadType != nil && *tx.PayloadType == PayloadADVERT {
-			adverts[tx] = fleetAdvert{hash: tx.Hash, sender: txSenderPubkey(tx)}
-		}
-	}
-	lists := make([]fleetList, 0, len(s.byNode))
-	for pubkey, list := range s.byNode {
-		if areaNodes == nil || areaNodes[pubkey] {
-			lists = append(lists, fleetList{pubkey, list})
-		}
-	}
-	// Before RUnlock: a writer that took the lock between the two would
-	// read 0 and compact a list this pass has just copied.
-	s.indexReaders.Add(1)
-	s.mu.RUnlock()
-	defer s.indexReaders.Add(-1)
+	adverts, lists := s.captureFleetSkew(areaNodes)
+	defer s.indexReaders.Add(-1) // raised by captureFleetSkew
 
 	d := s.clockSkew.data()
 	if s.clockSkew.beforeFleetWalk != nil {
@@ -983,6 +970,42 @@ func (s *PacketStore) computeFleetClockSkewForArea(area string) []*NodeClockSkew
 		results = append(results, cs)
 	}
 	return results
+}
+
+// fleetAdvert is an advert's hash and sender, copied under the store lock.
+type fleetAdvert struct{ hash, sender string }
+
+// fleetList is a byNode list, copied as a slice header.
+type fleetList struct {
+	key  string
+	list []*StoreTx
+}
+
+// captureFleetSkew copies what the fleet walk reads under the store's read
+// lock (the caller must not hold it): an entry per advert and, for the
+// nodes of areaNodes (nil: all), byNode as slice headers. It raises
+// indexReaders before it returns, inside the lock, so that no writer
+// compacts a list it copied; the caller lowers it after the walk. The
+// deferred unlock frees the lock even if the copy panics.
+func (s *PacketStore) captureFleetSkew(areaNodes map[string]bool) (map[*StoreTx]fleetAdvert, []fleetList) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	adverts := make(map[*StoreTx]fleetAdvert, len(s.byPayloadType[PayloadADVERT]))
+	for _, tx := range s.byPayloadType[PayloadADVERT] {
+		if tx.PayloadType != nil && *tx.PayloadType == PayloadADVERT {
+			adverts[tx] = fleetAdvert{hash: tx.Hash, sender: txSenderPubkey(tx)}
+		}
+	}
+	lists := make([]fleetList, 0, len(s.byNode))
+	for pubkey, list := range s.byNode {
+		if areaNodes == nil || areaNodes[pubkey] {
+			lists = append(lists, fleetList{pubkey, list})
+		}
+	}
+	// Before the (deferred) RUnlock: a writer that took the lock between
+	// the two would read 0 and compact a list this pass has just copied.
+	s.indexReaders.Add(1)
+	return adverts, lists
 }
 
 // GetObserverCalibrations returns the current observer clock offsets,
