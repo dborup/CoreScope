@@ -434,6 +434,7 @@ run test-analytics-areas-tab.js
 run test-observer-neighbors-tool.js
 run test-new-nodes-tool.js
 run test-node-changes-tool.js
+run test-issue-2129-figures.js
 run test-network-digest-tool.js
 run test-wire.js
 run test-wire-sound.js
@@ -603,6 +604,8 @@ run test-issue-1496-reset-all-complete.js
 run test-issue-1563-aggregate-and-inflight.js
 run test-issue-1574-live-map-max-nodes.js
 run test-issue-1606-pagination.js
+run test-issue-2109-nodes-late-answers.js
+run test-issue-2112-draw-tickets.js
 run test-issue-1644-redesign.js
 run test-table-focus.js
 run test-issue-1594-sprite-symbols.js

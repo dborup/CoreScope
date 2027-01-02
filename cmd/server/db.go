@@ -894,6 +894,36 @@ func (db *DB) GetRoleCounts() map[string]int {
 	return counts
 }
 
+// GetVisibleRoleCounts is GetAllRoleCounts over the rows keep lets through
+// (#2129): one streamed pass over the nodes table, no query per node. keep
+// is the node list's own rule, so the pills count what the list shows.
+// ok is false when the read failed: counts is then GetAllRoleCounts (the
+// plain counts), and the caller must not keep it as the answer for the rule.
+func (db *DB) GetVisibleRoleCounts(keep func(pk, name string, lat, lon interface{}, foreign bool) bool) (counts map[string]int, ok bool) {
+	counts = map[string]int{"repeaters": 0, "rooms": 0, "companions": 0, "sensors": 0}
+	rows, err := db.conn.Query("SELECT public_key, name, role, lat, lon, foreign_advert FROM nodes WHERE role IN ('repeater','room','companion','sensor')")
+	if err != nil {
+		return db.GetAllRoleCounts(), false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pk string
+		var name, role sql.NullString
+		var lat, lon sql.NullFloat64
+		var foreign sql.NullInt64
+		if rows.Scan(&pk, &name, &role, &lat, &lon, &foreign) != nil {
+			continue
+		}
+		if keep(pk, name.String, nullFloat(lat), nullFloat(lon), foreign.Valid && foreign.Int64 != 0) {
+			counts[role.String+"s"]++
+		}
+	}
+	if rows.Err() != nil {
+		return db.GetAllRoleCounts(), false
+	}
+	return counts, true
+}
+
 // GetAllRoleCounts returns count per role (all nodes, no time filter — matching Node.js /api/nodes).
 func (db *DB) GetAllRoleCounts() map[string]int {
 	counts := map[string]int{}
@@ -5917,127 +5947,6 @@ type MetricsSummaryRow struct {
 	// Airtime share over the hour before now, whatever the window (#479).
 	TxAirtimePct1h *float64 `json:"tx_airtime_pct_1h"`
 	RxAirtimePct1h *float64 `json:"rx_airtime_pct_1h"`
-}
-
-// GetMetricsSummary returns a fleet summary of observer metrics within a time window.
-// Uses a CTE with ROW_NUMBER to get latest values in a single pass (no correlated subqueries).
-// Also returns sparkline data (noise_floor time series) per observer, and the
-// TX/RX airtime share over the hour before now.
-func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRow, error) {
-	// The ingestor creates observer_metrics; before it has, there are no
-	// metrics yet, not an error (#1196).
-	if !db.hasObserverMetrics() {
-		return nil, nil
-	}
-	query := `
-		WITH ranked AS (
-			SELECT observer_id, noise_floor, battery_mv,
-				ROW_NUMBER() OVER (PARTITION BY observer_id ORDER BY timestamp DESC) as rn
-			FROM observer_metrics
-			WHERE timestamp >= ?
-		)
-		SELECT m.observer_id, o.name, COALESCE(o.iata, '') as iata,
-			r.noise_floor as current_nf,
-			AVG(m.noise_floor) as avg_nf,
-			MAX(m.noise_floor) as max_nf,
-			r.battery_mv as current_batt,
-			COUNT(*) as sample_count
-		FROM observer_metrics m
-		LEFT JOIN observers o ON o.id = m.observer_id
-		LEFT JOIN ranked r ON r.observer_id = m.observer_id AND r.rn = 1
-		WHERE m.timestamp >= ?
-		GROUP BY m.observer_id
-		ORDER BY max_nf DESC
-	`
-	rows, err := db.conn.Query(query, since, since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []MetricsSummaryRow
-	for rows.Next() {
-		var s MetricsSummaryRow
-		if err := rows.Scan(&s.ObserverID, &s.ObserverName, &s.IATA, &s.CurrentNF, &s.AvgNF, &s.MaxNF, &s.CurrentBattMv, &s.SampleCount); err != nil {
-			return nil, err
-		}
-		result = append(result, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	// Fetch sparkline data (noise_floor series) for all observers in one query
-	if len(result) > 0 {
-		sparkQuery := `SELECT observer_id, noise_floor FROM observer_metrics
-			WHERE timestamp >= ? ORDER BY observer_id, timestamp ASC`
-		sparkRows, err := db.conn.Query(sparkQuery, since)
-		if err != nil {
-			return nil, err
-		}
-		defer sparkRows.Close()
-
-		sparkMap := make(map[string][]*float64)
-		for sparkRows.Next() {
-			var oid string
-			var nf *float64
-			if err := sparkRows.Scan(&oid, &nf); err != nil {
-				return nil, err
-			}
-			sparkMap[oid] = append(sparkMap[oid], nf)
-		}
-		if err := sparkRows.Err(); err != nil {
-			return nil, err
-		}
-
-		for i := range result {
-			if s, ok := sparkMap[result[i].ObserverID]; ok {
-				result[i].Sparkline = s
-			}
-		}
-
-		if err := db.fillAirtime1h(result, now); err != nil {
-			return nil, err
-		}
-	}
-
-	return result, nil
-}
-
-// fillAirtime1h sets the rolling 1 h TX/RX airtime share on each row from
-// the cumulative counters sampled in the hour before now, in one query.
-func (db *DB) fillAirtime1h(rows []MetricsSummaryRow, now time.Time) error {
-	since := now.Add(-airtimeWindow).Format(time.RFC3339)
-	q, err := db.conn.Query(`SELECT observer_id, timestamp, tx_air_secs, rx_air_secs
-		FROM observer_metrics WHERE timestamp >= ? ORDER BY observer_id, timestamp ASC`, since)
-	if err != nil {
-		return err
-	}
-	defer q.Close()
-
-	tx := make(map[string][]airtimePoint)
-	rx := make(map[string][]airtimePoint)
-	for q.Next() {
-		var oid, ts string
-		var txSecs, rxSecs *int
-		if err := q.Scan(&oid, &ts, &txSecs, &rxSecs); err != nil {
-			return err
-		}
-		at, err := time.Parse(time.RFC3339, ts)
-		if err != nil {
-			continue
-		}
-		tx[oid] = append(tx[oid], airtimePoint{At: at, Secs: txSecs})
-		rx[oid] = append(rx[oid], airtimePoint{At: at, Secs: rxSecs})
-	}
-	if err := q.Err(); err != nil {
-		return err
-	}
-	for i := range rows {
-		rows[i].TxAirtimePct1h = rollingAirtimePct(tx[rows[i].ObserverID], now)
-		rows[i].RxAirtimePct1h = rollingAirtimePct(rx[rows[i].ObserverID], now)
-	}
-	return nil
 }
 
 // (PruneOldMetrics / RemoveStaleObservers removed in #1283 — see note

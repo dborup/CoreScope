@@ -511,6 +511,10 @@
     return n === 1 ? 'mostly seen by one observer' : n === 2 ? 'seen by two observers' : '';
   }
 
+  /** #2115: a row's observer count; '—' when the answer carries none (no
+   *  observer it may show saw the repeater relay). */
+  function observerCountText(n) { return n == null ? '—' : fmtInt(n); }
+
   /** A share of 24 h as minutes per day (1 % is 14.4 minutes). */
   function airtimeMinutesText(pct) { return fmtDec(Number(pct) * 14.4, 1) + ' min/day'; }
 
@@ -585,7 +589,7 @@
       if (r.reportedTxAirtimePct != null) seen.appendChild(make(doc, 'span', 'analytics-dagi-airtime-reported', reportedText(r.reportedTxAirtimePct, r.reportedHours)));
       tr.appendChild(seen);
       var obs = make(doc, 'td', 'analytics-dagi-airtime-observers');
-      obs.appendChild(make(doc, 'span', 'analytics-dagi-airtime-obs', fmtInt(r.observers)));
+      obs.appendChild(make(doc, 'span', 'analytics-dagi-airtime-obs', observerCountText(r.observers)));
       var mark = observerMark(r.observers);
       if (mark) obs.appendChild(make(doc, 'span', 'analytics-dagi-airtime-mark', mark));
       tr.appendChild(obs);
@@ -1944,7 +1948,7 @@
     // (home-gap-card.js), so the card has no second gap definition, link
     // check, sort or view URL.
     gapHelpers: { inGap: inGap, sortOrder: sortOrder, gapLinkList: gapLinkList, gapViewHash: gapViewHash, plural: plural, LAYER_MANY: LAYER_MANY },
-    _test: { AIRTIME_TITLE: AIRTIME_TITLE, AIRTIME_NOTE: AIRTIME_NOTE, AIRTIME_TOP: AIRTIME_TOP, observerMark: observerMark, airtimeMinutesText: airtimeMinutesText, reportedText: reportedText,
+    _test: { AIRTIME_TITLE: AIRTIME_TITLE, AIRTIME_NOTE: AIRTIME_NOTE, AIRTIME_TOP: AIRTIME_TOP, observerMark: observerMark, observerCountText: observerCountText, airtimeMinutesText: airtimeMinutesText, reportedText: reportedText,
       BUSIEST_NOTE: BUSIEST_NOTE, BUSIEST_PENDING: BUSIEST_PENDING, popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT, PROMPT_NO_CONTROL: PROMPT_NO_CONTROL, pickable: pickable,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams, viewSwitchParams: viewSwitchParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,

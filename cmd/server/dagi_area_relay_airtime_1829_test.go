@@ -444,24 +444,6 @@ func TestDagiRelayAirtime1829Limits(t *testing.T) {
 	}
 }
 
-// A repeater seen relaying only by hidden observers is left out: listed
-// with no observer, it would hint that a hidden one is near it.
-func TestDagiRelayAirtime1829OnlyHiddenObserversLeftOut(t *testing.T) {
-	w := newWorld1002(t, cfg1829(), seed1829)
-	publish1829(w.store, map[string]RepeaterRelayInfo{
-		r1829A: {EstAirtimePct24h: 3},
-		r1829B: {EstAirtimePct24h: 1},
-		r1829C: {EstAirtimePct24h: 2},
-	}, map[string][]string{
-		r1829A: {strings.ToLower(o1829Black)},
-		r1829B: {strings.ToLower(o1829Black), strings.ToLower(o1829AarN)},
-	})
-	got := w.overview("kommune=0751").RelayAirtime.Repeaters
-	if len(got) != 1 || got[0].PublicKey != r1829B || got[0].Observers != 1 {
-		t.Errorf("listed %+v, want only B with one observer", got)
-	}
-}
-
 // No relay data at all: the kommune has the block with an empty list
 // ([] in JSON, not null); other layers have no block.
 func TestDagiRelayAirtime1829NoData(t *testing.T) {

@@ -664,6 +664,11 @@
   let _pruneInterval = null;
   let _feedTimestampInterval = null;
   let activeNodeDetailKey = null;
+  // #2112: each showNodeDetail() takes a ticket and closing the panel
+  // retires them, so only the newest call draws its "Paths Through" list or
+  // its error. The panel itself also checks activeNodeDetailKey: a stale
+  // call of the same node carries the same answer.
+  const _nodeDetailDraws = window.createDrawTickets();
 
   // === VCR State Machine ===
   const VCR = {
@@ -4115,6 +4120,7 @@
     const nodeDetailBackdrop = document.getElementById('nodeDetailBackdrop');
     function closeNodeDetail() {
       activeNodeDetailKey = null;
+      _nodeDetailDraws.retire();
       nodeDetailPanel.classList.add('hidden');
       nodeDetailBackdrop.classList.remove('active');
     }
@@ -4584,6 +4590,7 @@
   // scrolled pane up. Replacing the content keeps scrollTop otherwise.
   async function showNodeDetail(pubkey, refresh) {
     activeNodeDetailKey = pubkey;
+    const live = _nodeDetailDraws.take();
     const panel = document.getElementById('liveNodeDetail');
     const content = document.getElementById('nodeDetailContent');
     panel.classList.remove('hidden');
@@ -4597,7 +4604,10 @@
         api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null)
       ]);
       // Another node was opened (or the pane closed) while this one loaded.
-      if (activeNodeDetailKey !== pubkey) return;
+      // A newer call for the same node draws instead (PR#2119 review G4): an
+      // older one drawn after it would put "Loading paths…" back and then
+      // drop its own paths answer.
+      if (activeNodeDetailKey !== pubkey || !live()) return;
       const observerIdx = MyMeshObservers.index(observersResp);
       const n = data.node;
       const h = healthData || {};
@@ -4672,6 +4682,7 @@
 
       // Fetch paths asynchronously
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: 300 }).then(pathData => {
+        if (!live()) return;
         const pathEl = document.getElementById('liveNodePaths');
         if (!pathEl) return;
         if (!pathData || !pathData.paths || !pathData.paths.length) {
@@ -4715,10 +4726,12 @@
           document.getElementById('livePathsList').innerHTML = renderPathList(pathData.paths);
         });
       }).catch(() => {
+        if (!live()) return;
         const pathEl = document.getElementById('liveNodePaths');
         if (pathEl) pathEl.innerHTML = '';
       });
     } catch (e) {
+      if (!live()) return;
       content.innerHTML = `<div style="padding:20px;color:var(--text-muted);">Error: ${e.message}</div>`;
     }
   }
