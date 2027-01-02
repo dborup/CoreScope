@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -61,5 +62,29 @@ func TestTopologySummary2114_SameNumbersAsWholeAnswer(t *testing.T) {
 				t.Logf("%s: summary %d bytes, whole answer %d", q, len(sumRaw), len(fullRaw))
 			}
 		})
+	}
+}
+
+// TestTopologySummary2114_HiddenRuleLeavesTheFourValuesAlone pins why the
+// summary may be taken before or after the hidden-node rule: the rule
+// changes lists only (and the fixture proves it does change them), never
+// uniqueNodes, avgHops, maxHops or hopDistribution, so no fixture can make
+// the two orders differ for those four values. If the rule ever changes one
+// of them, this fails, and the handler's order (rule first, then summary,
+// routes.go) needs a test of its own with a fixture that differs.
+func TestTopologySummary2114_HiddenRuleLeavesTheFourValuesAlone(t *testing.T) {
+	cfg := &Config{Port: 3000, HiddenNamePrefixes: []string{"Node 1"}}
+	s, _ := reach2043Router(t, cfg)
+	srv := NewServer(s.db, cfg, NewHub())
+	srv.store = s
+	raw := s.GetAnalyticsTopologyWithWindow("", "", TimeWindow{})
+	filtered := srv.filterBlacklistedFromTopology(raw)
+	if reflect.DeepEqual(raw["topRepeaters"], filtered["topRepeaters"]) && reflect.DeepEqual(raw["perObserverReach"], filtered["perObserverReach"]) {
+		t.Fatal("the hidden rule hid nothing in this fixture: the check below would pass vacuously")
+	}
+	for _, k := range []string{"uniqueNodes", "avgHops", "maxHops", "hopDistribution"} {
+		if !reflect.DeepEqual(raw[k], filtered[k]) {
+			t.Fatalf("%s changed by the hidden rule: %v -> %v", k, raw[k], filtered[k])
+		}
 	}
 }
