@@ -27,6 +27,7 @@
   let wsHandler = null;
   let heatLayer = null;
   let routeViewOpen = false; // a route-style view hides the overlays (#929)
+  let viewCloseControl = null; // that view's close button (#2141)
   let approxOverlay = null; // #1197 M3: ObserverApproxOverlay lifecycle (one per map)
   let approxGroup = null;   // its shapes: a LayerGroup inside routeLayer
   let approxRowBox = null;   // the popup content holding its "Placed from" row
@@ -1092,6 +1093,37 @@
     if (heatLayer) map.addLayer(heatLayer);
   }
 
+  // #2141: the close button of the route, path and estimated-nodes views.
+  // One at a time; style.css (.mc-view-close) places it below the Map
+  // Controls gear, and the Map Controls panel is collapsed (as the route
+  // view always did) so it does not lie over the button. A click runs
+  // onClose, then drops the overlays and the button.
+  function addViewCloseControl(title, onClose) {
+    if (viewCloseControl) map.removeControl(viewCloseControl);
+    const ctl = L.control({ position: 'topright' });
+    ctl.onAdd = function () {
+      const div = L.DomUtil.create('div', 'leaflet-bar mc-view-close');
+      const a = L.DomUtil.create('a', '', div);
+      a.href = '#';
+      a.setAttribute('title', title);
+      a.setAttribute('aria-label', title);
+      a.setAttribute('style', 'font-size:18px;font-weight:bold;text-decoration:none;display:block;width:36px;height:36px;line-height:36px;text-align:center;background:var(--input-bg,#1e293b);color:var(--text,#e2e8f0);border-radius:4px');
+      a.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg>';
+      L.DomEvent.on(div, 'click', function (e) {
+        L.DomEvent.preventDefault(e);
+        routeLayer.clearLayers();
+        restoreRouteViewOverlays();
+        map.removeControl(ctl);
+        if (viewCloseControl === ctl) viewCloseControl = null;
+        onClose(map.getContainer());
+      });
+      return div;
+    };
+    ctl.addTo(map);
+    viewCloseControl = ctl;
+    setControlsCollapsed(true);
+  }
+
   // #673: nothing of the route survives the 1-byte filter. Clear the layer
   // and the sidebar, so a live toggle does not leave the previous route up.
   function clearRouteView() {
@@ -1141,24 +1173,16 @@
     routeLayer.clearLayers();
 
     // Add close route button
-    const closeBtn = L.control({ position: 'topright' });
-    closeBtn.onAdd = function () {
-      const div = L.DomUtil.create('div', 'leaflet-bar');
-      div.innerHTML = '<a href="#" title="Close route" style="font-size:18px;font-weight:bold;text-decoration:none;display:block;width:36px;height:36px;line-height:36px;text-align:center;background:var(--input-bg,#1e293b);color:var(--text,#e2e8f0);border-radius:4px" aria-label="Close route"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></a>';
-      L.DomEvent.on(div, 'click', function (e) {
-        L.DomEvent.preventDefault(e);
-        routeLayer.clearLayers();
-        restoreRouteViewOverlays();
-        map.removeControl(closeBtn);
-        var container = map.getContainer();
-        var legend = container.querySelector('.mc-route-legend');
-        if (legend) legend.remove();
-        var ctx = container.querySelector('.mc-route-context-label');
-        if (ctx) ctx.remove();
-      });
-      return div;
-    };
-    closeBtn.addTo(map);
+    addViewCloseControl('Close route', function (container) {
+      var legend = container.querySelector('.mc-route-legend');
+      if (legend) legend.remove();
+      var ctx = container.querySelector('.mc-route-context-label');
+      if (ctx) ctx.remove();
+      // #2141: with the Route panel open, close the whole route view the
+      // way its own close button does (panel, route mode, route link).
+      var panelClose = document.querySelector('.mc-rt-sidebar .mc-rt-close');
+      if (panelClose) panelClose.click();
+    });
 
     // Resolve hop short hashes to node positions with geographic disambiguation.
     // Unresolvable hops (no matching node) become {resolved:false} sentinels
@@ -1335,21 +1359,10 @@
     hideRouteViewOverlays();
     routeLayer.clearLayers();
 
-    const closeBtn = L.control({ position: 'topright' });
-    closeBtn.onAdd = function () {
-      const div = L.DomUtil.create('div', 'leaflet-bar');
-      div.innerHTML = '<a href="#" title="Close path" style="font-size:18px;font-weight:bold;text-decoration:none;display:block;width:36px;height:36px;line-height:36px;text-align:center;background:var(--input-bg,#1e293b);color:var(--text,#e2e8f0);border-radius:4px" aria-label="Close path"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></a>';
-      L.DomEvent.on(div, 'click', function (e) {
-        L.DomEvent.preventDefault(e);
-        routeLayer.clearLayers();
-        restoreRouteViewOverlays();
-        map.removeControl(closeBtn);
-        const label = map.getContainer().querySelector('.mc-gps-trail-label');
-        if (label) label.remove();
-      });
-      return div;
-    };
-    closeBtn.addTo(map);
+    addViewCloseControl('Close path', function (container) {
+      const label = container.querySelector('.mc-gps-trail-label');
+      if (label) label.remove();
+    });
 
     const valid = (points || []).filter(function (p) { return p && p.lat != null && p.lon != null; });
     if (valid.length === 0) return;
@@ -1438,21 +1451,10 @@
     hideRouteViewOverlays();
     routeLayer.clearLayers();
 
-    const closeBtn = L.control({ position: 'topright' });
-    closeBtn.onAdd = function () {
-      const div = L.DomUtil.create('div', 'leaflet-bar');
-      div.innerHTML = '<a href="#" title="Close view" style="font-size:18px;font-weight:bold;text-decoration:none;display:block;width:36px;height:36px;line-height:36px;text-align:center;background:var(--input-bg,#1e293b);color:var(--text,#e2e8f0);border-radius:4px" aria-label="Close view"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></a>';
-      L.DomEvent.on(div, 'click', function (e) {
-        L.DomEvent.preventDefault(e);
-        routeLayer.clearLayers();
-        restoreRouteViewOverlays();
-        map.removeControl(closeBtn);
-        const label = map.getContainer().querySelector('.mc-estimated-nodes-label');
-        if (label) label.remove();
-      });
-      return div;
-    };
-    closeBtn.addTo(map);
+    addViewCloseControl('Close view', function (container) {
+      const label = container.querySelector('.mc-estimated-nodes-label');
+      if (label) label.remove();
+    });
 
     const valid = (points || []).filter(function (p) { return p && p.lat != null && p.lon != null; });
     if (valid.length === 0) {
@@ -4505,6 +4507,7 @@
     routeLayer = null;
     if (heatLayer) { heatLayer = null; }
     routeViewOpen = false;
+    viewCloseControl = null;
     geoFilterLayer = null;
     selectedReferenceNode = null;
     neighborPubkeys = null;

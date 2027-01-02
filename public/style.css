@@ -4889,6 +4889,10 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .map-controls.collapsed {
   display: none;
 }
+/* #2141: the close button of the route, path and estimated-nodes views
+   (map.js addViewCloseControl) sits below the gear above (10px from the
+   top, 36px tall) instead of under it: 10 + 36 + 10 px. */
+.leaflet-top.leaflet-right .mc-view-close { margin-top: 56px; }
 .node-detail-map {
   height: 280px;
   min-height: 200px;

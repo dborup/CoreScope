@@ -43,7 +43,9 @@ const MIN_USE_REFS = {
   // checks below still forbid ●■▲◆★ in map.js. #1886 removed the hidden
   // Affinity Debug overlay with its two glyphs (its checkbox's
   // magnifying-glass and its unresolved-prefix question mark): 15.
-  'map.js': 15,
+  // #2141 made the three views' close buttons (three ph-x copies) one
+  // helper, addViewCloseControl: 13.
+  'map.js': 13,
   'area-map.html': 1,
   'analytics.js': 60,
   'packets.js': 8,

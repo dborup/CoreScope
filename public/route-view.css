@@ -5,9 +5,21 @@
    flex item (flex: 1 1 0%) it then shrinks to the room left beside the side
    pane, so the attribution and the side pane's handle stay in the window.
    route-view.js keeps --mc-rt-panel-w at the panel's width (saved or
-   dragged). A phone keeps its own layout (the 767 px block below). */
+   dragged). A phone keeps its own layout (the 767 px block below).
+   #2141: the panel never takes the map's last --mc-rt-map-min: at most
+   --mc-rt-panel-max wide, whatever width was saved or dragged, and the map's
+   margin follows. The saved width itself stays, for a wider window. 100% is
+   the window's width in both places (the fixed panel's viewport, the map's
+   #map-wrap row). */
 @media (min-width: 768px) {
-  body.mc-route-active #leaflet-map { margin-left: var(--mc-rt-panel-w, 320px) !important; }
+  body.mc-route-active {
+    --mc-rt-map-min: 280px;
+    --mc-rt-pane-w: 32px; /* the side pane, closed (style.css .map-side-pane) */
+    --mc-rt-panel-max: calc(100% - var(--mc-rt-pane-w) - var(--mc-rt-map-min));
+  }
+  body.mc-route-active:has(.map-side-pane.expanded) { --mc-rt-pane-w: 320px; }
+  body.mc-route-active .mc-rt-sidebar { max-width: var(--mc-rt-panel-max); }
+  body.mc-route-active #leaflet-map { margin-left: min(var(--mc-rt-panel-w, 320px), var(--mc-rt-panel-max)) !important; }
   /* Collapsed panel: 36 px wide (.mc-rt-sidebar.mc-rt-collapsed below). */
   body.mc-route-active:has(.mc-rt-sidebar.mc-rt-collapsed) #leaflet-map { margin-left: 36px !important; }
 }
@@ -668,7 +680,8 @@ body.mc-route-active .leaflet-overlay-pane svg path:not(.mc-rt-edge) { display: 
     right: 0;
     /* Sit ABOVE the bottom-nav (56px) + iOS safe-area inset */
     bottom: calc(56px + env(safe-area-inset-bottom, 0px));
-    width: 100%;
+    /* #2141: a width saved on a computer (inline style) is not used here. */
+    width: 100% !important;
     height: 60px;
     max-height: 60px;
     transition: height 240ms cubic-bezier(0.4, 0, 0.2, 1);

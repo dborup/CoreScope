@@ -10,9 +10,10 @@
  *   1. hideRouteViewOverlays / restoreRouteViewOverlays exist once each and
  *      handle all three overlay layers;
  *   2. drawPacketRoute, drawGPSTrail and drawEstimatedNodes call the hide
- *      helper once and the restore helper (their close button) once, and
- *      touch none of the three layers directly (the mutant: one inlined call
- *      site goes red);
+ *      helper once and add their close button once through the shared
+ *      addViewCloseControl (#2141), which calls the restore helper once; none
+ *      of them touches the three layers directly (the mutant: one inlined
+ *      call site goes red);
  *   3. toggleHeatmap only updates a layer on the map in place and keeps a
  *      new one off the map while a route view is open; the HeatGradient
  *      watcher rebuilds through it without its own detached flag;
@@ -57,11 +58,20 @@ test('one hide and one restore helper, covering markers, clusters and heat', () 
   assert(/routeViewOpen = true/.test(hide) && /routeViewOpen = false/.test(restore), 'the helpers own the route-view state');
 });
 
+test('the views\' close button restores through the helper only (#2141)', () => {
+  const b = body('addViewCloseControl');
+  assert.strictEqual(count(b, 'restoreRouteViewOverlays()'), 1, 'restore calls');
+  for (const l of LAYERS) {
+    assert(!new RegExp('map\\.(?:removeLayer|addLayer)\\(' + l + '\\)').test(b), 'addViewCloseControl touches ' + l + ' directly');
+  }
+});
+
 for (const fn of ['drawPacketRoute', 'drawGPSTrail', 'drawEstimatedNodes']) {
   test(fn + ' hides and restores through the helpers only', () => {
     const b = body(fn);
     assert.strictEqual(count(b, 'hideRouteViewOverlays()'), 1, 'hide calls');
-    assert.strictEqual(count(b, 'restoreRouteViewOverlays()'), 1, 'restore calls');
+    assert.strictEqual(count(b, 'addViewCloseControl('), 1, 'close button (restore) calls');
+    assert.strictEqual(count(b, 'restoreRouteViewOverlays()'), 0, 'restore inlined');
     for (const l of LAYERS) {
       assert(!new RegExp('map\\.(?:removeLayer|addLayer)\\(' + l + '\\)').test(b), fn + ' touches ' + l + ' directly');
     }
