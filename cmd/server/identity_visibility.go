@@ -27,6 +27,15 @@ func identityHidden(cfg *Config, pubkey string, names ...string) bool {
 	return false
 }
 
+// identityHiddenNow is identityHidden for a list served from a cached pass
+// (the digest's busiest list, the Areas lists, #2115): the names the pass
+// saw, or a current name from a bulk lookup (hiddenIdentityNames, by
+// lower-case key; nil: none hidden). So a rename to a hidden name is
+// answered at once, without a new pass.
+func identityHiddenNow(cfg *Config, current map[string][]string, pubkey string, names ...string) bool {
+	return identityHidden(cfg, pubkey, names...) || identityHidden(cfg, pubkey, current[strings.ToLower(pubkey)]...)
+}
+
 // hiddenPrefixesForClient is the /api/config/client hiddenNamePrefixes
 // list: the enforced prefixes, never nil, so the JSON is [] rather than null.
 func hiddenPrefixesForClient(cfg *Config) []string {
@@ -51,25 +60,35 @@ func hiddenPrefixesForClient(cfg *Config) []string {
 //   - observers: ids arrive raw from the MQTT topic in any case, so they are
 //     matched case-insensitively; the cheap prefix test runs first.
 func hiddenNamesSQL(n int, withInactive bool) string {
+	return hiddenNodeNamesSQL(n, withInactive) + `
+	UNION ALL
+	SELECT o.id, o.name, '' FROM observers o WHERE ` + hiddenPrefixMatchSQL("o.name", n, 2) + ` AND lower(o.id) IN (SELECT value FROM json_each(?1))`
+}
+
+// hiddenNodeNamesSQL is hiddenNamesSQL's node part: the names of the nodes
+// rows (and, withInactive, of the inactive_nodes rows) alone.
+func hiddenNodeNamesSQL(n int, withInactive bool) string {
 	match := func(col string) string { return hiddenPrefixMatchSQL(col, n, 2) }
 	// One pass over the keys: the nodes row and, when present, the
 	// inactive_nodes row are joined by primary key; the inactive name is only
 	// returned while the node has no named row.
-	nodes := `SELECT j.value, COALESCE(n.name, ''), '' FROM json_each(?1) j
+	if !withInactive {
+		return `SELECT j.value, COALESCE(n.name, ''), '' FROM json_each(?1) j
 	LEFT JOIN nodes n ON n.public_key = j.value
 	WHERE ` + match("n.name")
-	if withInactive {
-		nodes = `SELECT j.value, COALESCE(n.name, ''),
+	}
+	return `SELECT j.value, COALESCE(n.name, ''),
 	       CASE WHEN COALESCE(n.name, '') = '' THEN COALESCE(i.name, '') ELSE '' END
 	FROM json_each(?1) j
 	LEFT JOIN nodes n ON n.public_key = j.value
 	LEFT JOIN inactive_nodes i ON i.public_key = j.value
 	WHERE ` + match("n.name") + ` OR (COALESCE(n.name, '') = '' AND ` + match("i.name") + `)`
-	}
-	return nodes + `
-	UNION ALL
-	SELECT o.id, o.name, '' FROM observers o WHERE ` + match("o.name") + ` AND lower(o.id) IN (SELECT value FROM json_each(?1))`
 }
+
+// currentNodeNamesSQL is the lookup for rules that read a node's stored
+// name only (nodeListHidden, and the relay lists of the DAGI pass, #2115):
+// the nodes rows, no inactive or observer name.
+func currentNodeNamesSQL(n int, _ bool) string { return hiddenNodeNamesSQL(n, false) }
 
 // hiddenNamesPrefixFirstSQL is the same rule for a large set of candidates.
 // Reading names in a scan before testing membership avoids two indexed

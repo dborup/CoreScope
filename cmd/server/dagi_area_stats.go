@@ -30,6 +30,9 @@ package main
 // relay is never a busiest repeater. The snapshot records the blacklist and
 // hidden-prefix generations; a request that sees a change waits for a new
 // pass first, so a newly hidden identity is never served from a stale one.
+// #2115: a node renamed to a hidden name moves no generation; every list an
+// answer carries is checked against the current names when it is served
+// (dropHiddenNow, areaMembersHiddenNow), as the digest does, with no pass.
 //
 // #1042 M2 adds the national top 5 for the Network Digest: the same
 // ranking over every visible repeater, the ones in no area too.
@@ -64,6 +67,7 @@ package main
 // analytics.recomputeIntervalSeconds.dagiAreas.
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -923,6 +927,52 @@ func (st *dagiAreaStats) overview(l DagiLayer, key string) (DagiAreaOverviewResp
 	return resp, true
 }
 
+// dropHiddenNow leaves out of resp's repeater lists those hidden now
+// (#2115), as the digest does (addDigestSections): the pass ranked them
+// under the names and the blacklist of its start, so a rename to a hidden
+// name, or a blacklist entry, since is checked here with identityHiddenNow
+// over the node names the pass read its relays by (relayBy). One bulk
+// lookup over the listed keys, none without a hidden-name prefix; no pass.
+// The lists are resp's own copies; the rest keep their order and no list
+// is refilled from below.
+func (s *Server) dropHiddenNow(ctx context.Context, resp *DagiAreaOverviewResponse) error {
+	var keys []string
+	if len(s.cfg.EnforcedHiddenNamePrefixes()) > 0 {
+		for _, r := range resp.BusiestRepeaters {
+			keys = append(keys, r.PublicKey)
+		}
+		if ra := resp.RelayAirtime; ra != nil {
+			for _, r := range ra.Repeaters {
+				keys = append(keys, r.PublicKey)
+			}
+		}
+	}
+	var current map[string][]string
+	if len(keys) > 0 {
+		var err error
+		if current, err = s.lookupHiddenIdentityNamesWith(ctx, keys, currentNodeNamesSQL); err != nil {
+			return err
+		}
+	}
+	busiest := resp.BusiestRepeaters[:0]
+	for _, r := range resp.BusiestRepeaters {
+		if !identityHiddenNow(s.cfg, current, r.PublicKey, r.Name) {
+			busiest = append(busiest, r)
+		}
+	}
+	resp.BusiestRepeaters = busiest
+	if ra := resp.RelayAirtime; ra != nil {
+		kept := ra.Repeaters[:0]
+		for _, r := range ra.Repeaters {
+			if !identityHiddenNow(s.cfg, current, r.PublicKey, r.Name) {
+				kept = append(kept, r)
+			}
+		}
+		ra.Repeaters = kept
+	}
+	return nil
+}
+
 // dagiAreaClock is the pass's now (a test hook pins it).
 func (s *PacketStore) dagiAreaClock() time.Time {
 	if s.dagiAreaNow != nil {
@@ -1035,6 +1085,10 @@ func (s *Server) handleAnalyticsDagiArea(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		if resp, ok := st.overview(DagiLayer(l), key); ok {
+			if err := s.dropHiddenNow(r.Context(), &resp); err != nil {
+				writeError(w, http.StatusInternalServerError, "identity names unavailable")
+				return
+			}
 			if p := s.dagiPower(r.Context(), st); p != nil {
 				resp.Power = p.forSlot(st.table.slotOf[l][key], resp.Row.Repeaters)
 			}
