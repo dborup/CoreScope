@@ -654,6 +654,11 @@ type PacketStore struct {
 	momentsGraphHook  atomic.Pointer[func(*NeighborGraph)]
 	momentsRelayHook  atomic.Pointer[func(*repeaterRelaySnapshot)]
 	relayRecentWindow atomic.Int64
+	// indexReaders counts relay passes that read copied byPathHop/byNode
+	// slice headers after releasing s.mu (#2130, captureRelayStore); while
+	// it is not 0, writers replace those slices instead of compacting or
+	// sorting them in place (sharedIndexSlices).
+	indexReaders atomic.Int32
 
 	// Singleflight state for ensureNeighborGraph. These were package-globals
 	// in #1203 r0 — moved to per-store fields (PR #1208 review) so parallel
@@ -4705,7 +4710,7 @@ func (s *PacketStore) reindexTxPath(tx *StoreTx, oldPath string) {
 	if len(oldHops) > 0 {
 		saved, savedFlag := tx.parsedPath, tx.pathParsed
 		tx.parsedPath, tx.pathParsed = oldHops, true
-		removeTxFromPathHopIndex(s.byPathHop, tx)
+		removeTxFromPathHopIndex(s.byPathHop, tx, s.sharedIndexSlices())
 		tx.parsedPath, tx.pathParsed = saved, savedFlag
 	}
 	// pickBestObservation already parsed the new path into tx.parsedPath.
@@ -5769,7 +5774,8 @@ func relayMetrics(times []int64, now int64) (count1h, count24h int, lastRelayed 
 // removeTxFromPathHopIndex removes a transmission from the keys of its raw
 // path hops. Used when a transmission's best raw path changes; its resolved
 // keys stay. Eviction removes both in one batch (evictFromPathHopIndex).
-func removeTxFromPathHopIndex(idx map[string][]*StoreTx, tx *StoreTx) {
+// cow: write new slices, leave the old ones as they are (sharedIndexSlices).
+func removeTxFromPathHopIndex(idx map[string][]*StoreTx, tx *StoreTx, cow bool) {
 	hops := txGetParsedPath(tx)
 	if len(hops) == 0 {
 		return
@@ -5779,7 +5785,7 @@ func removeTxFromPathHopIndex(idx map[string][]*StoreTx, tx *StoreTx) {
 		key := strings.ToLower(hop)
 		if !seen[key] {
 			seen[key] = true
-			removeTxFromSlice(idx, key, tx)
+			removeTxFromSlice(idx, key, tx, cow)
 		}
 	}
 }
@@ -5866,9 +5872,11 @@ func (s *PacketStore) invalidateRelayStatsCache() {
 
 // removeTxFromSlice removes every occurrence of tx (by ID) from idx[key],
 // deleting the key if empty. slices.DeleteFunc zeroes the discarded tail, so
-// the backing array does not keep the removed transmission alive.
-func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx) {
-	list := slices.DeleteFunc(idx[key], func(t *StoreTx) bool { return t.ID == tx.ID })
+// the backing array does not keep the removed transmission alive. With cow
+// the old slice is left as it is and a new one holds the rest
+// (deleteTxsFunc).
+func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx, cow bool) {
+	list := deleteTxsFunc(idx[key], cow, func(t *StoreTx) bool { return t.ID == tx.ID })
 	if len(list) == 0 {
 		delete(idx, key)
 		return
@@ -5893,8 +5901,9 @@ func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx) {
 // lookup per key, plus a sweep of the candidate buckets only. A minute's
 // eviction batch touches few prefixes; a batch spanning every 1-byte
 // prefix sweeps everything, the same shape as compactDistIndex.
-// BenchmarkEvictPathHops_115 measures both.
-func evictFromPathHopIndex(idx map[string][]*StoreTx, evicted map[*StoreTx]bool) {
+// BenchmarkEvictPathHops_115 measures both. With cow a compacted bucket is
+// a new slice and the old one is left as it is (sharedIndexSlices).
+func evictFromPathHopIndex(idx map[string][]*StoreTx, evicted map[*StoreTx]bool, cow bool) {
 	if len(evicted) == 0 {
 		return
 	}
@@ -5924,7 +5933,7 @@ func evictFromPathHopIndex(idx map[string][]*StoreTx, evicted map[*StoreTx]bool)
 		if !hasEvictedHopPrefix(key, prefixes, lens) {
 			continue
 		}
-		kept := slices.DeleteFunc(list, func(tx *StoreTx) bool { return evicted[tx] })
+		kept := deleteTxsFunc(list, cow, func(tx *StoreTx) bool { return evicted[tx] })
 		if len(kept) == len(list) {
 			continue
 		}
@@ -6741,7 +6750,7 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 	s.removeTxsFromResolvedPubkeyIndex(evictedTxIDs)
 	// Remove from the path-hop index: raw AND resolved keys, all duplicates,
 	// in one pass per batch (#115). See evictFromPathHopIndex.
-	evictFromPathHopIndex(s.byPathHop, evictedTxSet)
+	evictFromPathHopIndex(s.byPathHop, evictedTxSet, s.sharedIndexSlices())
 	// ...and their record of indexed resolved keys (#158), so it stays
 	// bounded by the live transmissions.
 	for tx := range evictedTxSet {
@@ -6784,9 +6793,11 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 	// keys missed resolved relays: they were taken from a SQL prefetch of
 	// resolved_path, which the ingestor prunes on its own schedule and its
 	// upsert can rewrite after the server indexed the old value. A list
-	// without an evicted transmission is only read.
+	// without an evicted transmission is only read. While a relay pass reads
+	// copied lists, a compacted list is a new slice (#2130).
+	cow := s.sharedIndexSlices()
 	for nodeKey, list := range s.byNode {
-		filtered := slices.DeleteFunc(list, func(t *StoreTx) bool {
+		filtered := deleteTxsFunc(list, cow, func(t *StoreTx) bool {
 			if !evictedTxSet[t] {
 				return false
 			}
@@ -7992,6 +8003,45 @@ func (s *PacketStore) GetAnalyticsRFWithWindow(region, area string, window TimeW
 	return result
 }
 
+// rfTx is what computeAnalyticsRF reads of one transmission, copied under
+// s.mu (#2130): the hash migration rewrites Hash, FirstSeen and the payload
+// type, and pickBestObservation the display observation's SNR and RSSI.
+// Observations are only appended past the copied length, and the fields
+// the walk reads of one (Timestamp, SNR, RSSI) are set before it is
+// published. tx is kept for ParsedDecoded (DecodedJSON never changes).
+type rfTx struct {
+	tx           *StoreTx
+	Observations []*StoreObs
+	Hash         string
+	FirstSeen    string
+	SNR, RSSI    *float64 // the display observation's (legacy transmissions)
+	pt           int
+	hasPT        bool
+	rawLen       int
+}
+
+// copyRFTxs copies every transmission's RF inputs: O(transmissions) under
+// the read lock (a writer waits about 20 ms at 300,000 transmissions,
+// BenchmarkStoreLockHold2130/rf), the slice sized outside it as
+// copyFirewallTxs does. totalObs is the store's observation count.
+func (s *PacketStore) copyRFTxs() (out []rfTx, totalObs int) {
+	s.mu.RLock()
+	n := len(s.packets)
+	s.mu.RUnlock()
+	out = make([]rfTx, 0, n+n/16)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, tx := range s.packets {
+		c := rfTx{tx: tx, Observations: tx.Observations, Hash: tx.Hash, FirstSeen: tx.FirstSeen,
+			SNR: tx.SNR, RSSI: tx.RSSI, rawLen: len(tx.RawHex)}
+		if tx.PayloadType != nil {
+			c.pt, c.hasPT = *tx.PayloadType, true
+		}
+		out = append(out, c)
+	}
+	return out, s.totalObs
+}
+
 func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow) map[string]interface{} {
 	var areaNodes map[string]bool
 	if area != "" {
@@ -8004,22 +8054,38 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 	if region != "" {
 		regionObs = s.resolveRegionObservers(region)
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	// #2130: without a region (the recurring pass) the transmissions are
+	// copied under the read lock and walked outside it; with one, the walk
+	// over the region's observers holds the lock. Nothing after the walk
+	// reads the store.
+	var txs []rfTx
+	var nPackets, estCap int
+	if regionObs == nil {
+		txs, estCap = s.copyRFTxs()
+		nPackets = len(txs)
+	} else {
+		s.mu.RLock()
+		nPackets, estCap = len(s.packets), s.totalObs
+	}
+	regionLocked := regionObs != nil
+	defer func() {
+		if regionLocked {
+			s.mu.RUnlock()
+		}
+	}()
 
 	// Collect all observations matching the region
-	estCap := s.totalObs
 	if estCap > 2000000 {
 		estCap = 2000000
 	}
 	snrVals := make([]float64, 0, estCap/2)
 	rssiVals := make([]float64, 0, estCap/2)
-	packetSizes := make([]int, 0, len(s.packets))
-	seenSizeHashes := make(map[string]bool, len(s.packets))
-	seenTypeHashes := make(map[string]bool, len(s.packets))
+	packetSizes := make([]int, 0, nPackets)
+	seenSizeHashes := make(map[string]bool, nPackets)
+	seenTypeHashes := make(map[string]bool, nPackets)
 	typeBuckets := map[int]int{}
 	hourBuckets := map[string]int{}
-	seenHourHash := make(map[string]bool, len(s.packets)) // dedup packets-per-hour by hash+hour
+	seenHourHash := make(map[string]bool, nPackets) // dedup packets-per-hour by hash+hour
 	snrByType := map[string]*struct{ vals []float64 }{}
 	sigTime := map[string]*struct {
 		snrs  []float64
@@ -8027,7 +8093,7 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 	}{}
 	scatterAll := make([]struct{ snr, rssi float64 }, 0, estCap/4)
 	totalObs := 0
-	regionalHashes := make(map[string]bool, len(s.packets))
+	regionalHashes := make(map[string]bool, nPackets)
 	var minTimestamp, maxTimestamp string
 
 	if regionObs != nil {
@@ -8130,9 +8196,12 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 				}
 			}
 		}
+		regionLocked = false
+		s.mu.RUnlock()
 	} else {
 		// No region: iterate all transmissions and their observations
-		for _, tx := range s.packets {
+		for i := range txs {
+			tx := &txs[i]
 			// Window filter: skip transmissions outside the requested window.
 			// We use tx.FirstSeen as the bounding timestamp; per-obs window
 			// filter below handles cases where individual obs timestamps differ.
@@ -8140,7 +8209,7 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 				continue
 			}
 			if areaNodes != nil {
-				d := tx.ParsedDecoded()
+				d := tx.tx.ParsedDecoded()
 				pk, _ := d["public_key"].(string)
 				if pk == "" {
 					pk, _ = d["pubKey"].(string)
@@ -8152,23 +8221,23 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 			hash := tx.Hash
 			if hash != "" {
 				regionalHashes[hash] = true
-				if !seenSizeHashes[hash] && tx.RawHex != "" {
+				if !seenSizeHashes[hash] && tx.rawLen != 0 {
 					seenSizeHashes[hash] = true
-					packetSizes = append(packetSizes, len(tx.RawHex)/2)
+					packetSizes = append(packetSizes, tx.rawLen/2)
 				}
-				if !seenTypeHashes[hash] && tx.PayloadType != nil {
+				if !seenTypeHashes[hash] && tx.hasPT {
 					seenTypeHashes[hash] = true
-					typeBuckets[*tx.PayloadType]++
+					typeBuckets[tx.pt]++
 				}
 			}
 
 			// Pre-resolve type name once per transmission
 			typeName := "UNK"
-			if tx.PayloadType != nil {
-				if n, ok := ptNames[*tx.PayloadType]; ok {
+			if tx.hasPT {
+				if n, ok := ptNames[tx.pt]; ok {
 					typeName = n
 				} else {
-					typeName = fmt.Sprintf("UNK(%d)", *tx.PayloadType)
+					typeName = fmt.Sprintf("UNK(%d)", tx.pt)
 				}
 			}
 
