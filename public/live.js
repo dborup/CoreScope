@@ -4604,7 +4604,10 @@
         api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null)
       ]);
       // Another node was opened (or the pane closed) while this one loaded.
-      if (activeNodeDetailKey !== pubkey) return;
+      // A newer call for the same node draws instead (PR#2119 review G4): an
+      // older one drawn after it would put "Loading paths…" back and then
+      // drop its own paths answer.
+      if (activeNodeDetailKey !== pubkey || !live()) return;
       const observerIdx = MyMeshObservers.index(observersResp);
       const n = data.node;
       const h = healthData || {};

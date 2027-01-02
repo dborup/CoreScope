@@ -7117,7 +7117,12 @@ ${placeCard}`;
               labels[rs.toLowerCase()] = a.label;
             });
           });
-        } catch (e) { /* leave empty -- region codes render unlabeled */ }
+        } catch (e) {
+          // Region codes render unlabeled this time; the next load asks
+          // again instead of keeping the failure for the tab's life
+          // (PR#2119 review G3). Loads already waiting get this answer.
+          regionAreaLabelsLoad = null;
+        }
         regionAreaLabels = labels;
         return labels;
       })();

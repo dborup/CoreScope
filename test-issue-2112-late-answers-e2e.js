@@ -24,12 +24,16 @@
  *     S9 (PR#2119 review) 24h picked while 7d waits on the area names: 24h
  *        waits for the same answer and draws the region codes with their
  *        area names (it used to draw them without, and 7d no longer draws).
+ *     S10 (PR#2119 review G3) the area names fail: 24h draws the region
+ *        codes without them, and the next load (1h) asks again and draws
+ *        them (the failure used to be kept for the tab's life).
  *   Live, the node panel (a map marker), /api/nodes/<key>[/paths] held:
  *     L1 node A, then node B: A's "Paths Through" answer arrives last;
  *     L2 the same, A's paths request failing; and A's node request failing;
  *     L3 A -> B -> A: B's paths answer arrives last;
  *     L4 the panel closed while A's paths are in flight;
- *     L5 leaving for Packets and back, then node B.
+ *     L5 leaving for Packets and back, then node B (PR#2119 review G1:
+ *        every marker press waits until the map has stopped moving).
  *   Compare, two observers (/api/packets?observer=) held:
  *     C1 A changed while the first comparison is in flight;
  *     C2 the same, the first comparison failing;
@@ -212,13 +216,29 @@ async function pressAt(page, p, touch) {
   else await page.mouse.click(p.x, p.y);
 }
 // Presses a marker other than `away`; returns its centre.
+// PR#2119 review G1: a Live map that was just mounted again (leaving and
+// coming back) is still moving to its view, so a marker's centre can move
+// away between reading it and pressing it. Two equal samples of the
+// hittable markers, 250 ms apart, mean the map has stopped; at most 10 s.
+async function stillMarkers(page, away) {
+  const same = (a, b) => a.length === b.length &&
+    a.every((p, i) => Math.abs(p.x - b[i].x) < 1 && Math.abs(p.y - b[i].y) < 1);
+  let prev = await hittableMarkers(page, away);
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    await page.waitForTimeout(250);
+    const cur = await hittableMarkers(page, away);
+    if (cur.length && same(prev, cur)) return cur;
+    if (Date.now() > deadline) {
+      throw new Error('the Live map never stopped moving: ' + prev.length + ' then ' + cur.length +
+        ' hittable markers, first at ' + JSON.stringify(prev[0] || null) + ' then ' + JSON.stringify(cur[0] || null));
+    }
+    prev = cur;
+  }
+}
 async function pressMarker(page, touch, away) {
   await page.waitForSelector('#liveMap .live-node-marker');
-  let ms = [];
-  for (let i = 0; i < 20 && !ms.length; i++) {
-    ms = await hittableMarkers(page, away);
-    if (!ms.length) await page.waitForTimeout(250);
-  }
+  const ms = await stillMarkers(page, away);
   assert(ms.length, 'no live-node marker a pointer can hit');
   await pressAt(page, ms[0], touch);
   return ms[0];
@@ -563,6 +583,47 @@ const refEdit = (tag) => (json) => { json.reference = Object.assign({}, json.ref
         assert(seen.length === 0, "7d's answer was drawn under 24h");
         assert(areas.reqs.length === boot + 1, 'one area-names request for Scopes: ' + (areas.reqs.length - boot));
         assert(hop.reqs.length === 1, 'no hop-depth request for 7d: ' + hop.reqs.length);
+        assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+        await ctx.close();
+      });
+
+      await step(`${vp.name} S10: Scopes — the area names fail, then 1h: the next load asks for them again and draws them`, async () => {
+        const { ctx, page, errors } = await newPage(vp);
+        const stats = await hold(page, isStats), hop = await hold(page, isHop), areas = await hold(page, isAreas);
+        const withRegions = (w) => (json) => {
+          statsEdit(w)(json);
+          json.configuredRegions = 2; json.usedRegions = ['#fyn']; json.unusedRegions = ['#sj'];
+          return json;
+        };
+        const AREAS = [{ key: 'fyn', label: 'Funen2119', regionScopes: ['fyn'] }];
+        await page.goto(`${BASE}/#/analytics?tab=scopes`, { timeout: COLD_MS });
+        const s24 = await stats.nth(0);
+        await bootRefreshed(page);
+        await settle(page);
+        const boot = areas.reqs.length; // the area filter's own fetch
+        for (const r of areas.reqs) await r.pass();
+        assert(s24.url.searchParams.get('window') === '24h', 'the first load is 24h: ' + s24.url.search);
+        await s24.pass(withRegions('24h'));
+        const a1 = await areas.nth(boot); // Scopes' area names
+        await a1.fail(500);
+        await a1.done;
+        await (await hop.nth(0)).answer(hopBody('24h'));
+        await waitText(page, HOP, MARK['24h'] + ' samples');
+        await settle(page);
+        assert((await textOf(page, '#scopes-utilization')).indexOf('Funen2119') < 0, 'no area names after the failure');
+        await press(page, winBtn('1h'), T);
+        const s1 = await stats.nth(1);
+        assert(s1.url.searchParams.get('window') === '1h', 'the button asks for 1h: ' + s1.url.search);
+        await s1.pass(withRegions('1h'));
+        const a2 = await areas.maybe(boot + 1, 3000);
+        assert(a2, 'the next load did not ask for the area names again (' + (areas.reqs.length - boot) + ' request for Scopes)');
+        await a2.answer(AREAS);
+        await (await hop.nth(1)).answer(hopBody('1h'));
+        await waitText(page, HOP, MARK['1h'] + ' samples');
+        await settle(page);
+        assert((await textOf(page, '#scopes-utilization')).indexOf('Funen2119') >= 0,
+          'the region codes are drawn without their area names: ' + (await textOf(page, '#scopes-utilization')).replace(/\s+/g, ' ').slice(0, 120));
+        assert(areas.reqs.length === boot + 2, 'two area-names requests for Scopes: ' + (areas.reqs.length - boot));
         assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
         await ctx.close();
       });
