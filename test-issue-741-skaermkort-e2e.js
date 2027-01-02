@@ -77,6 +77,7 @@ const { chromium } = require('playwright');
 const zlib = require('zlib');
 const path = require('path');
 const { trackMapTraffic, waitForTileMapReady } = require('./tests/e2e-skaermkort-settle');
+const { within } = require('./tests/e2e-within');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13741';
 const SHOT_DIR = process.env.SCREENSHOT_DIR || '';
@@ -334,7 +335,15 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     await page.mouse.up();
     await page.waitForTimeout(700);
   }
-  async function zoomIn(page) { await page.click('.leaflet-control-zoom-in'); await page.waitForTimeout(900); }
+  // #2017: pan and zoomIn keep their fixed windows (700/900 ms) for the steps that
+  // assert that no request comes; a positive step passes observeMs = 0 and waits
+  // for the drawn map, but never longer than the 900 ms it used to wait
+  // (PR#2039 review: a state that comes later must still fail the assertion after it).
+  async function zoomIn(page, observeMs = 900) {
+    await page.click('.leaflet-control-zoom-in');
+    if (observeMs === 0) return within(900, left => waitForTileMapReady(page, { timeoutMs: left }));
+    await page.waitForTimeout(observeMs);
+  }
   // #967: the churn script below must move the map the same way on every
   // run, so it waits on what the map shows, not on the clock.
   // viewCovered: no zoom animation, and the whole map covered by
@@ -519,7 +528,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
         const labels = await page.$$eval('.leaflet-control-layers-base label[data-tile-id^="dataforsyningen-skaermkort"]', ls => ls.map(l => l.textContent.trim()));
         assert(labels.join('|') === 'Skærmkort|Skærmkort grå|Skærmkort dæmpet', 'labels: ' + labels.join('|'));
         await setTheme(page, 'dark');
-        await page.waitForTimeout(400);
+        await within(400, left => page.waitForFunction(() => !!document.querySelector('.leaflet-control-layers-base label[data-tile-id="dataforsyningen-skaermkort-graa-dark"]'), null, { timeout: left })); // #2017: within the old 400 ms; the assertion below reports it
         const dark = await offeredIds(page);
         // #859: grå is listed as its dark twin; the light-only Skærmkort and
         // dæmpet stay listed in the dark theme (never hidden).
@@ -693,7 +702,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     try {
       await gotoMap(page, '#/map', DK_VIEW, 0);
       for (const b of await page.$$('text=Got it')) { try { await b.tap(); } catch (_) {} }
-      await page.waitForTimeout(300);
+      await within(300, left => page.waitForSelector('text=Got it', { state: 'hidden', timeout: left })); // #2017: within the old 300 ms
       // The control is collapsed on a phone: tap it open, tap the style.
       await page.tap('.leaflet-control-layers-toggle');
       await page.waitForSelector('.leaflet-control-layers-expanded', { timeout: 5000 });
@@ -708,7 +717,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       for (const u of rec.wms) checkGetMap(u, 'dtk_skaermkort_daempet');
       // Close the control by tapping the map, as a user would.
       await page.tap('.leaflet-container', { position: { x: 300, y: 300 } });
-      await page.waitForTimeout(500);
+      await within(500, left => page.waitForSelector('.leaflet-control-layers-expanded', { state: 'detached', timeout: left })); // #2017: the control closed within the old 500 ms
       let s = await state(page);
       assert(s.wmsTiles > 0, 'no Skærmkort tile rendered');
       checkCredit(s, 'phone');
@@ -719,13 +728,14 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       await page.tap('.bottom-nav >> text=More');
       await page.waitForSelector('.bottom-nav-sheet-darkbtn', { state: 'visible', timeout: 5000 });
       await page.tap('.bottom-nav-sheet-darkbtn');
-      await page.waitForTimeout(900);
+      // #2017: dark and drawn within the old 900 ms; the assertion below reports it.
+      await within(900, left => page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark', null, { timeout: left }), left => waitForTileMapReady(page, { timeoutMs: left }));
       assert(await page.evaluate(() => document.documentElement.getAttribute('data-theme')) === 'dark', 'theme did not switch');
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(400);
+      await within(400, left => page.waitForSelector('.bottom-nav-sheet-darkbtn', { state: 'hidden', timeout: left })); // #2017: Escape closes the sheet within the old 400 ms, else the tap below does
       if (await page.locator('.bottom-nav-sheet-darkbtn').isVisible()) {
         await page.tap('.leaflet-container', { position: { x: 300, y: 250 } });
-        await page.waitForTimeout(400);
+        await within(400, left => page.waitForSelector('.bottom-nav-sheet-darkbtn', { state: 'hidden', timeout: left })); // #2017: within the old 400 ms
       }
       assert(await checkedId(page) === 'dataforsyningen-skaermkort-daempet', 'theme switch: ' + await checkedId(page));
       s = await state(page);
@@ -743,10 +753,10 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       // it saved (map-view), else its default centre, which is outside
       // Denmark (step 10 covers that).
       await page.tap('.leaflet-control-zoom-in');
-      await page.waitForTimeout(900);
+      await within(900, left => waitForTileMapReady(page, { timeoutMs: left })); // #2017: within the old 900 ms
       await page.tap('.bottom-nav a[href="#/packets"]');
       await page.waitForFunction(() => location.hash.indexOf('#/packets') === 0, null, { timeout: 5000 });
-      await page.waitForTimeout(800);
+      await within(800, left => page.waitForFunction(() => !document.getElementById('leaflet-map'), null, { timeout: left })); // #2017: the Map page is gone within the old 800 ms
       rec.wms.length = 0;
       await page.tap('.bottom-nav a[href="#/map"]');
       await settle(page, 0);
@@ -799,9 +809,9 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       await gotoMap(page, '#/map', { lat: 56.0, lon: 10.5, zoom: 5 });
       // #845: the light theme lists the three light Skærmkort styles.
       assert((await disabled()).join() === 'true,true,true', 'at zoom 5: ' + (await disabled()).join());
-      await zoomIn(page);
+      await zoomIn(page, 0);
       assert((await disabled()).join() === 'false,false,false', 'at zoom 6: ' + (await disabled()).join());
-      await selectBase(page, 'dataforsyningen-skaermkort');
+      await selectBase(page, 'dataforsyningen-skaermkort', 0);
       assert(rec.wms.length > 0, 'nothing loaded at zoom 6');
       for (const u of rec.wms) assert(checkGetMap(u, 'dtk_skaermkort').z === 6, 'not a zoom-6 tile: ' + u);
       checkCredit(await state(page), 'zoom 6');
@@ -811,7 +821,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       assert(out, 'zoom-out still enabled at the floor');
       await page.mouse.move(500, 360);
       await page.mouse.wheel(0, 600);
-      await page.waitForTimeout(900);
+      await page.waitForTimeout(900); // #2017: kept: asserts the map does NOT zoom below the floor
       const z = await page.evaluate(() => JSON.parse(localStorage.getItem('map-view') || '{}').zoom);
       assert(z === 6, 'zoomed below the floor: ' + z);
       for (const u of rec.wms) assert(checkGetMap(u, 'dtk_skaermkort').z >= 6, 'tile below zoom 6: ' + u);
@@ -824,7 +834,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     const { ctx, page, rec } = await newCtx({ tiles: { lightDefault: 'dataforsyningen-skaermkort', providers: { dataforsyningen: ON, datafordeler: DAF_ON } }, viewport: { width: 1920, height: 1080 } });
     try {
       await gotoMap(page, '#/map');
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(600); // #2017: kept: counts the requests of the first view (an upper bound)
       const first = rec.wms.length;
       const view = await page.$eval('.leaflet-container', el => ({ w: el.clientWidth, h: el.clientHeight }));
       const max512 = (Math.ceil(view.w / 512) + 1) * (Math.ceil(view.h / 512) + 1);
@@ -951,7 +961,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     const { ctx, page, rec } = await newCtx({ tiles: naturOn({ lightDefault: NATUR_ID }), viewport: { width: 1920, height: 1080 }, wmsDelayMs: NATUR_COLD_MS });
     try {
       await gotoMap(page, '#/map');
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // #2017: kept: counts the requests of the first view (an upper bound) against 1.0 s responses
       const first = rec.wms.length;
       const view = await page.$eval('.leaflet-container', el => ({ w: el.clientWidth, h: el.clientHeight }));
       assert(first > 0 && first <= 20, 'requests for one view: ' + first);
@@ -987,7 +997,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     try {
       await gotoMap(page, '#/map', DK_VIEW, 0);
       for (const b of await page.$$('text=Got it')) { try { await b.tap(); } catch (_) {} }
-      await page.waitForTimeout(300);
+      await within(300, left => page.waitForSelector('text=Got it', { state: 'hidden', timeout: left })); // #2017: within the old 300 ms
       await page.tap('.leaflet-control-layers-toggle');
       await page.waitForSelector('.leaflet-control-layers-expanded', { timeout: 5000 });
       const label = page.locator(`.leaflet-control-layers-base label[data-tile-id="${NATUR_ID}"]`);
@@ -1000,7 +1010,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       assert(rec.wms.length > 0, 'no GetMap request after the tap');
       for (const u of rec.wms) checkGetMap(u, NATUR_LAYER, NATUR_BASE);
       await page.tap('.leaflet-container', { position: { x: 300, y: 300 } });
-      await page.waitForTimeout(500);
+      await within(500, left => page.waitForSelector('.leaflet-control-layers-expanded', { state: 'detached', timeout: left })); // #2017: the control closed within the old 500 ms
       let s = await state(page, NATUR_BASE);
       assert(s.wmsTiles > 0, 'no Natur tile rendered');
       checkCredit(s, 'phone', NATUR_CREDIT);
@@ -1011,13 +1021,14 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       await page.tap('.bottom-nav >> text=More');
       await page.waitForSelector('.bottom-nav-sheet-darkbtn', { state: 'visible', timeout: 5000 });
       await page.tap('.bottom-nav-sheet-darkbtn');
-      await page.waitForTimeout(900);
+      // #2017: dark and drawn within the old 900 ms; the assertion below reports it.
+      await within(900, left => page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark', null, { timeout: left }), left => waitForTileMapReady(page, { timeoutMs: left }));
       assert(await page.evaluate(() => document.documentElement.getAttribute('data-theme')) === 'dark', 'theme did not switch');
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(400);
+      await within(400, left => page.waitForSelector('.bottom-nav-sheet-darkbtn', { state: 'hidden', timeout: left })); // #2017: Escape closes the sheet within the old 400 ms, else the tap below does
       if (await page.locator('.bottom-nav-sheet-darkbtn').isVisible()) {
         await page.tap('.leaflet-container', { position: { x: 300, y: 250 } });
-        await page.waitForTimeout(400);
+        await within(400, left => page.waitForSelector('.bottom-nav-sheet-darkbtn', { state: 'hidden', timeout: left })); // #2017: within the old 400 ms
       }
       assert(await checkedId(page) === NATUR_ID, 'theme switch: ' + await checkedId(page));
       s = await state(page, NATUR_BASE);
@@ -1032,7 +1043,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       // link into Live at a Danish view, then Map again through the bottom
       // nav: the pick, the tiles and the credit follow each time.
       await page.tap('.leaflet-control-zoom-in');
-      await page.waitForTimeout(900);
+      await within(900, left => waitForTileMapReady(page, { timeoutMs: left })); // #2017: within the old 900 ms
       const nav = [
         { name: 'Live (its own view, outside Denmark)', go: () => page.tap('.bottom-nav a[href="#/live"]'), hash: '#/live', inDk: false },
         { name: 'Map', go: () => page.tap('.bottom-nav a[href="#/map"]'), hash: '#/map', inDk: true },
@@ -1043,7 +1054,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
         rec.wms.length = 0;
         await n.go();
         await page.waitForFunction((h) => location.hash.indexOf(h) === 0, n.hash, { timeout: 5000 });
-        await settle(page, n.inDk ? 0 : 900);
+        await settle(page, n.inDk ? 0 : 900); // #2017: kept outside Denmark: asserts that nothing is requested
         assert(await checkedId(page) === NATUR_ID, n.name + ': ' + await checkedId(page));
         s = await state(page, NATUR_BASE);
         assert(s.filter === 'none', n.name + ': filter ' + s.filter);
