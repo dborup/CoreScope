@@ -71,30 +71,50 @@ function startFakeBroker() {
 // portFrom resolves with the first free port from `from` up (13700 by
 // default: other suites and agents use the lower ones). A free probe alone is
 // not a claim: two runs that probe at the same time both see the port free and
-// then collide when they bind. So the winner also takes an exclusive claim file
-// (O_EXCL) named after the port; it is removed at exit, and a claim whose
-// owner process is gone is taken over. E2E_PORT_FROM moves the default start.
+// then collide when they bind. So the winner also takes a claim file named
+// after the port, holding its pid; it is removed at exit, and a claim whose
+// owner process is gone (or that is empty, left by an older helper that was
+// killed) is taken over. E2E_PORT_FROM moves the default start (#2100):
+//  - A claim appears complete or not at all: the pid is written to a private
+//    scratch file, which is then hard-linked to the claim name (link fails if
+//    the name exists), so no reader ever sees an empty claim.
+//  - A stale claim has one winner: taking it over first needs an exclusive
+//    `<port>.take` file; whoever loses that walks on to the next port, and the
+//    winner re-reads the claim under the lock before removing it.
 const os = require('os');
 function claimDir() { return path.join(os.tmpdir(), 'corescope-e2e-ports'); }
+function linkExclusive(target) {
+  const scratch = target + '.' + process.pid + '.' + Math.random().toString(36).slice(2);
+  fs.writeFileSync(scratch, String(process.pid), { flag: 'wx' });
+  try { fs.linkSync(scratch, target); return true; }
+  catch (e) { if (e.code === 'EEXIST') return false; throw e; }
+  finally { try { fs.unlinkSync(scratch); } catch (e2) { /* already gone */ } }
+}
+function ownerAlive(text) {
+  const owner = parseInt(text, 10);
+  if (!(owner > 0)) return false;
+  try { process.kill(owner, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
 function claimPort(p) {
   fs.mkdirSync(claimDir(), { recursive: true });
   const file = path.join(claimDir(), String(p));
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      fs.writeFileSync(file, String(process.pid), { flag: 'wx' });
-      process.on('exit', () => { try { if (fs.readFileSync(file, 'utf8') === String(process.pid)) fs.unlinkSync(file); } catch (e) { /* gone */ } });
-      return true;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      let owner = 0;
-      try { owner = parseInt(fs.readFileSync(file, 'utf8'), 10); } catch (e2) { continue; }
-      let alive = owner > 0;
-      if (alive) { try { process.kill(owner, 0); } catch (e3) { alive = e3.code === 'EPERM'; } }
-      if (alive) return false;
-      try { fs.unlinkSync(file); } catch (e4) { /* someone else took it over */ }
-    }
-  }
-  return false;
+  const mine = () => {
+    process.on('exit', () => { try { if (fs.readFileSync(file, 'utf8') === String(process.pid)) fs.unlinkSync(file); } catch (e) { /* gone */ } });
+    return true;
+  };
+  if (linkExclusive(file)) return mine();
+  let seen;
+  try { seen = fs.readFileSync(file, 'utf8'); } catch (e) { return false; }
+  if (ownerAlive(seen)) return false;
+  const lock = file + '.take';
+  if (!linkExclusive(lock)) return false; // another process is taking it over
+  try {
+    let again;
+    try { again = fs.readFileSync(file, 'utf8'); } catch (e) { again = null; }
+    if (again !== null && again !== seen) return false; // changed hands meanwhile
+    if (again !== null) fs.unlinkSync(file);
+    return linkExclusive(file) && mine();
+  } finally { try { fs.unlinkSync(lock); } catch (e) { /* already gone */ } }
 }
 function portFrom(from) {
   const start = from || parseInt(process.env.E2E_PORT_FROM, 10) || 13700;
