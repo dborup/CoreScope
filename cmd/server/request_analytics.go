@@ -76,6 +76,9 @@ type RequestReceiverRow struct {
 	Senders   int               `json:"senders"`
 	TopSender *RequestTopSender `json:"topSender,omitempty"`
 	RequestPrefixNodes
+	// #2064: a guess from the routes, apart from the counts; nil below
+	// the floor or without evidence. Only in this table.
+	ProbableReceiver *RequestProbableReceiver `json:"probableReceiver,omitempty"`
 }
 
 type RequestTopSender struct {
@@ -161,7 +164,7 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, vis r
 	out.Receivers.Rows = make([]RequestReceiverRow, 0, len(top))
 	for _, dest := range top {
 		v := &p.totals[dest]
-		row := RequestReceiverRow{Prefix: hex.EncodeToString([]byte{byte(dest)}), Requests: v.requests, RequestRates: *v.rates(days), Senders: v.distinct(), RequestPrefixNodes: nodes(byte(dest))}
+		row := RequestReceiverRow{Prefix: hex.EncodeToString([]byte{byte(dest)}), Requests: v.requests, RequestRates: *v.rates(days), Senders: v.distinct(), RequestPrefixNodes: nodes(byte(dest)), ProbableReceiver: p.probableReceiver(byte(dest), vis)}
 		if len(v.top) > 0 {
 			first := v.top[0]
 			row.TopSender = &RequestTopSender{Prefix: hex.EncodeToString([]byte{first.src}), Requests: first.requests}

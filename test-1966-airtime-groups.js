@@ -279,13 +279,13 @@ test('model: short and counting', () => {
   eq(s.pairs, null);
   eq(s.adverts, null);
   eq(s.days, []);
-  eq(s.notes.short, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
+  eq(s.notes.short, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, the days and the hours of the day.');
   // #1975 F5: a long window on a server that holds less than a day
   const held = AG.model(answer({ state: 'short', coveredHours: 10, shortWindow: false, shortSpan: true, days: [] }));
-  eq(held.notes.short, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, and the days are not shown yet.');
+  eq(held.notes.short, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, the days and the hours of the day are not shown yet.');
   // #1975 P2: a longer time whose packets fall in under 24 hours: waiting
   // does not help, so no "so far"; an older server without shortSpan too.
-  const sparse = 'The packets in this time window fall in fewer than 24 different hours, so how often pairs ask, adverts beyond two a day, and the days are not shown.';
+  const sparse = 'The packets in this time window fall in fewer than 24 different hours, so how often pairs ask, adverts beyond two a day, the days and the hours of the day are not shown.';
   eq(AG.model(answer({ state: 'short', coveredHours: 3, shortWindow: false, shortSpan: false, days: [] })).notes.short, sparse);
   eq(AG.model(answer({ state: 'short', coveredHours: 3, shortWindow: false, days: [] })).notes.short, sparse);
   const c = AG.model(answer({ state: 'counting' }));
@@ -332,9 +332,11 @@ const blocks = (body) => body.children.map(c => {
 test('draw: the order of the sketch', () => {
   const { body, kept } = drawn(answer());
   eq(kept, true);
-  eq(blocks(body), ['air-an-span', 'air-g-tiles', 'A few pairs do much of the fetching', 'Adverts beyond two a day', 'Wardriving', 'Cannot be told',
+  // #1977: the figures first, the time span after them.
+  eq(blocks(body), ['air-g-tiles', 'air-an-span', 'A few pairs do much of the fetching', 'Adverts beyond two a day', 'Wardriving', 'Cannot be told',
     'Share of airtime per day', 'What you can do', 'How it is counted']);
-  eq(body.children[0].textContent, 'Time span: the time window above, last 7 days. Days are UTC days. The Region, Area and Danish area filters do not apply to this part.');
+  eq(body.find('air-an-span')[0].textContent, 'Time span: the time window above, last 7 days. Days are UTC days.');
+  assert.ok(body.find('air-an-how')[0].textContent.includes('The Region, Area and Danish area filters do not apply to this part.'), 'the filters note is in How it is counted');
   const tiles = body.find('air-g-tile');
   eq(tiles.map(t => t.dataset.group), ['fetch', 'adverts', 'readable']);
   eq(tiles[0].textContent, 'Fetching data and logging in26% of airtimerequests to nodes for status, telemetry and the like, their answers, and logins');
@@ -376,26 +378,29 @@ test('draw: the graph is hidden from screen readers; the table carries every fig
 
 test('draw: the Requests link only while the Requests tab exists; both links keep the time window', () => {
   const links = (b) => b.all().filter(n => n.tagName === 'A').map(n => [n.textContent, n.href]);
-  eq(links(drawn(answer()).body), [['Requests', '#/analytics?tab=requests'], ['Wardriving tab', '#/analytics?tab=wardriving']]);
-  eq(links(drawn(answer(), { requestsLink: false }).body), [['Wardriving tab', '#/analytics?tab=wardriving']]);
+  // #1977: the advice links to Tools › What does a message cost?, which has
+  // its own period, so it takes no window.
+  const cost = ['What does a message cost?', '#/tools/message-cost'];
+  eq(links(drawn(answer()).body), [['Requests', '#/analytics?tab=requests'], ['Wardriving tab', '#/analytics?tab=wardriving'], cost]);
+  eq(links(drawn(answer(), { requestsLink: false }).body), [['Wardriving tab', '#/analytics?tab=wardriving'], cost]);
   // #1975 P3: window= stays, so the select does not fall back to All data
-  eq(links(drawn(answer(), { windowValue: '7d' }).body), [['Requests', '#/analytics?tab=requests&window=7d'], ['Wardriving tab', '#/analytics?tab=wardriving&window=7d']]);
-  eq(links(drawn(answer({ state: 'short', coveredHours: 1, shortWindow: true }), { windowValue: '1h' }).body), [['Wardriving tab', '#/analytics?tab=wardriving&window=1h']]);
+  eq(links(drawn(answer(), { windowValue: '7d' }).body), [['Requests', '#/analytics?tab=requests&window=7d'], ['Wardriving tab', '#/analytics?tab=wardriving&window=7d'], cost]);
+  eq(links(drawn(answer({ state: 'short', coveredHours: 1, shortWindow: true }), { windowValue: '1h' }).body), [['Wardriving tab', '#/analytics?tab=wardriving&window=1h'], cost]);
   eq(AG.tabHref('wardriving', 'a&b'), '#/analytics?tab=wardriving&window=a%26b');
 });
 
 test('draw: short, counting, empty, no relay and off', () => {
   const s = drawn(answer({ coveredHours: 10, shortWindow: true, state: 'short' })).body;
-  eq(blocks(s), ['air-an-span', 'air-g-tiles', 'air-an-note', 'Wardriving', 'Cannot be told', 'What you can do', 'How it is counted']);
-  eq(s.find('air-g-short')[0].textContent, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, and the days.');
+  eq(blocks(s), ['air-g-tiles', 'air-an-span', 'air-an-note', 'Wardriving', 'Cannot be told', 'What you can do', 'How it is counted']);
+  eq(s.find('air-g-short')[0].textContent, 'This time window is shorter than a day. Pick 24 hours or more to see how often pairs ask, adverts beyond two a day, the days and the hours of the day.');
   const held = drawn(answer({ coveredHours: 10, shortWindow: false, shortSpan: true, state: 'short' })).body;
-  eq(held.find('air-g-short')[0].textContent, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, and the days are not shown yet.');
+  eq(held.find('air-g-short')[0].textContent, 'The server holds less than a day of packets in this time window so far, so how often pairs ask, adverts beyond two a day, the days and the hours of the day are not shown yet.');
   const sparse = drawn(answer({ coveredHours: 3, shortWindow: false, shortSpan: false, state: 'short' })).body;
-  eq(sparse.find('air-g-short')[0].textContent, 'The packets in this time window fall in fewer than 24 different hours, so how often pairs ask, adverts beyond two a day, and the days are not shown.');
+  eq(sparse.find('air-g-short')[0].textContent, 'The packets in this time window fall in fewer than 24 different hours, so how often pairs ask, adverts beyond two a day, the days and the hours of the day are not shown.');
   const c = drawn(answer({ state: 'counting' })).body;
   const note = c.find('air-g-counting')[0];
   eq(note.getAttribute('role'), 'status');
-  eq(c.children.indexOf(note), 1, 'right under the time span');
+  eq(c.children.indexOf(note), 0, 'first, above the figures it is about');
   const e = drawn({ rows: [], total_count: 0, total_score: 0, groups: answer().groups }).body;
   eq(e.find('air-an-empty')[0].textContent, 'No packets in this time window.');
   const n = drawn({ rows: [{}], total_count: 4, total_score: 0, groups: answer().groups }).body;
@@ -415,7 +420,7 @@ test('draw: How it is counted says what is measured, estimated and cannot be tol
     'GRP_TXT the server decrypted, except #wardriving, which is counted on its own. Bot answers are still in it.',
     'GRP_TXT in #wardriving, the channel the Wardriving tab counts. Other packets a wardriving app sends in other ways cannot be told apart.',
     'TXT_MSG, GRP_DATA, and GRP_TXT it could not decrypt.', 'PATH, which follows requests or messages',
-    'Hidden nodes are in no count of pairs or nodes; their airtime is counted.', 'packets no observer heard']) {
+    'Hidden nodes are in no count of nodes. Their pairs and airtime are counted like any other, as a pair is two first bytes of keys and names no one.', 'packets no observer heard']) {
     assert.ok(t.includes(w), 'missing: ' + w + '\n' + t);
   }
   eq(how.tagName, 'DETAILS');
@@ -459,8 +464,9 @@ test('render: the section comes first and shares one request with What uses the 
   eq(h.calls.what, 1, 'one request');
   assert.ok(part(h.el, 'groups').textContent.includes('A few pairs do much of the fetching'));
   assert.ok(h.el.textContent.includes('The first two parts show shares and averages'), 'the intro names both share parts');
-  // the tab passes the window on to the section's links (#1975 P3)
-  eq(part(h.el, 'groups').all().filter(n => n.tagName === 'A').map(n => n.href), ['#/analytics?tab=requests&window=7d', '#/analytics?tab=wardriving&window=7d']);
+  // the tab passes the window on to the section's links (#1975 P3); the
+  // message cost page (#1977) has its own period
+  eq(part(h.el, 'groups').all().filter(n => n.tagName === 'A').map(n => n.href), ['#/analytics?tab=requests&window=7d', '#/analytics?tab=wardriving&window=7d', '#/tools/message-cost']);
 });
 
 // The tab as on master: the same render without the module (analytics.js
@@ -471,7 +477,8 @@ async function masterTab(opts) {
   for (let i = 0; i < 3; i++) await tick();
   return m.el.textContent;
 }
-const MASTER_INTRO = 'The airtime under Who and Where is a lower bound: only what the observers hear is counted. The first part shows shares and averages, which can be too high or too low. It leaves out the sender\'s own transmission; the airtime a day under Who includes it, so do not compare the two. A high number is not a fault: a busy repeater serves others, and a busy kind of packet is often simply what people use the mesh for.';
+// #1977: the intro is one sentence; its warnings are in How it is counted.
+const MASTER_INTRO = 'What uses the airtime in the mesh, who asks for it, and which repeaters spend the most of it passing packets on for others.';
 
 // #1975 F6: with analytics.airtimeGroups.enabled false (no groups field)
 // the tab is as on master in every state.
@@ -541,7 +548,7 @@ test('the source: no HTML sinks, no hardcoded colour, no airtime formula, neutra
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(SRC), 'no HTML sinks');
   assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i.test(code(SRC)), 'no hardcoded colour');
   assert.ok(!/TimeOnAir|preamble|symbol/i.test(code(SRC)), 'no time-on-air formula');
-  assert.ok(!/\bbots?\b(?! answers)|automat|abuse|spam|offender|culprit|blame/i.test(code(SRC).replace(/bot answers are still in this figure|Bot answers are still in it/g, '')), 'neutral words; nothing called automation');
+  assert.ok(!/\bbots?\b(?! answers)|automat|abuse|spam|offender|culprit|blame/i.test(code(SRC).replace(/bot answers are still in this figure|Bot answers are still in it/g, '').replace(/AnalyticsAutomaticSenders/g, '')), 'neutral words; nothing called automation');
   assert.ok(/Asking often does not mean a program asks/.test(SRC));
 });
 

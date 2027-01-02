@@ -177,6 +177,10 @@ type Config struct {
 	// /api/analytics/node-badges). Missing means on; they also need DAGI.
 	NodeBadges *NodeBadgesConfig `json:"nodeBadges,omitempty"`
 
+	// ChannelPictures switches the #1986 channel pictures: GRP_DATA pictures
+	// listed in Channels, drawn on the reader's press. Missing means on.
+	ChannelPictures *ChannelPicturesConfig `json:"channelPictures,omitempty"`
+
 	// ScopeCheck configures the #1035 scope check; publicList switches the
 	// Scope Audit Location list (GET /api/scope-check) to API-key only.
 	ScopeCheck *ScopeCheckConfig `json:"scopeCheck,omitempty"`

@@ -227,6 +227,30 @@ const DYNAMIC_SURFACES = [
   ...filesUnder('tools', '.js'),
 ];
 
+// Loaders from code that the rule allows, each checked below: the URL is a
+// same-origin file under public/vendor/, the tag carries that file's sha384
+// as integrity, and the file holds no other loader.
+const DYNAMIC_ALLOWED = [
+  // #1986: the Channels picture decoder, loaded on the first press of
+  // "Show picture" only, so it cannot be a static tag in index.html.
+  { file: 'public/channel-picture.js', urlConst: 'VENDOR_FILE', integrityConst: 'VENDOR_INTEGRITY' },
+];
+
+function checkAllowedLoader(entry) {
+  const src = fs.readFileSync(path.join(ROOT, entry.file), 'utf8');
+  const url = (src.match(new RegExp('var ' + entry.urlConst + " = '([^']+)';")) || [])[1];
+  const sri = (src.match(new RegExp('var ' + entry.integrityConst + " = '([^']+)';")) || [])[1];
+  assert(url && sri, `${entry.file}: ${entry.urlConst} / ${entry.integrityConst} not found as string constants`);
+  assert(/^vendor\/[\w.\-/]+\.js$/.test(url) && !url.includes('..'), `${entry.file}: ${url} is not a same-origin file under public/vendor/`);
+  const abs = path.join(ROOT, 'public', url);
+  assert(fs.existsSync(abs), `${entry.file}: ${url} does not exist`);
+  assert.strictEqual(sri, sha384OfFile(abs), `${entry.file}: ${entry.integrityConst} is not the sha384 of ${url}`);
+  for (const use of ['.src = ' + entry.urlConst, '.integrity = ' + entry.integrityConst, ".crossOrigin = 'anonymous'"]) {
+    assert(src.includes(use), `${entry.file}: the injected tag does not set ${use}`);
+  }
+  assert.strictEqual(dynamicLoadersIn(entry.file, src).length, 1, `${entry.file}: more than one loader`);
+}
+
 function dynamicLoadersIn(file, src) {
   const out = [];
   let m;
@@ -404,7 +428,9 @@ test('the dynamic-loader check recognises script/stylesheet injection from code'
 });
 
 test('no script or stylesheet is injected from code, where the tag scanner cannot check it', () => {
-  const found = DYNAMIC_SURFACES.flatMap((file) =>
+  for (const entry of DYNAMIC_ALLOWED) checkAllowedLoader(entry);
+  const allowed = new Set(DYNAMIC_ALLOWED.map((e) => e.file));
+  const found = DYNAMIC_SURFACES.filter((file) => !allowed.has(file)).flatMap((file) =>
     dynamicLoadersIn(file, fs.readFileSync(path.join(ROOT, file), 'utf8')));
   assert.strictEqual(found.length, 0,
     'dynamic script/stylesheet loader(s) found; load the dependency with a static, pinned tag, or extend\n' +

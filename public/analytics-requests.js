@@ -5,14 +5,21 @@
  *
  * A request names its sender and its receiver by one byte each, so every
  * row is a prefix, never a proven node. Names come from the server only,
- * under the node page's rule; the client never resolves a prefix itself.
+ * under the server's naming rule (#1335); the client never resolves a prefix
+ * itself. Node pages show no request counts (#2063) and link here.
  * The wording stays neutral: asking often can be fine.
  *
  * Deep link: #/analytics?tab=requests&rtable=receivers&rsort=senders:asc.
  * rtable picks the table (senders by default), rsort its order (requests,
- * most first, by default). Values are only compared with ===. A value that
- * does not apply, such as a column a phone hides, falls back to the
- * default and is taken out of the URL.
+ * most first, by default). rprefix (#2063, two hex characters, receivers
+ * only) marks that prefix's row, as a node page links here instead of
+ * counting; a prefix that is not listed gets one line. Values are only
+ * compared with ===. A value that does not apply, such as a column a phone
+ * hides, falls back to the default and is taken out of the URL.
+ *
+ * Probable node (#2064, Asked the most only, never on a node page): the
+ * server's guess from the last repeater of direct routes, worded here as
+ * "probably X · n of m requests (p%)", "—" below the server's floor.
  *
  * The DOM is built with createElement + textContent; no server value goes
  * into markup.
@@ -21,7 +28,7 @@
   'use strict';
 
   var PATH = '/analytics/requests';
-  var URL_PARAMS = ['rtable', 'rsort'];
+  var URL_PARAMS = ['rtable', 'rsort', 'rprefix'];
   var TABLES = {
     senders: {
       label: 'Who asks the most',
@@ -46,6 +53,9 @@
         { key: 'top', label: 'Top sender' },
         { key: 'airtime', label: 'Airtime a day', sort: 'desc', num: true, wide: true },
         { key: 'nodes', label: 'Nodes with this prefix' },
+        // #2064: a guess from the routes, apart from the counted columns.
+        // Hidden at 640 px and below: the phone gets guessRow() instead.
+        { key: 'probable', label: 'Probable node', wide: true },
       ],
     },
   };
@@ -71,7 +81,8 @@
     var parsed = root.URLState && root.URLState.parseSort(params.rsort);
     var sort = { column: 'requests', direction: 'desc' };
     if (parsed && sortable(table, parsed.column, narrow)) sort = parsed;
-    return { table: table, sort: sort };
+    var prefix = table === 'receivers' && /^[0-9a-f]{2}$/i.test(params.rprefix || '') ? params.rprefix.toLowerCase() : '';
+    return { table: table, sort: sort, prefix: prefix || undefined };
   }
 
   // The hash parameters for a view; defaults are left out.
@@ -81,6 +92,7 @@
     return {
       rtable: view.table === 'receivers' ? 'receivers' : '',
       rsort: dflt || !root.URLState ? '' : root.URLState.serializeSort(s.column, s.direction),
+      rprefix: view.table === 'receivers' && view.prefix ? view.prefix : '',
     };
   }
 
@@ -148,6 +160,20 @@
     return { nodes: nodes, more: count - nodes.length, shared: v.ambiguous === true };
   }
 
+  // #2064: the row's probable receiver, a node or a group of two or three,
+  // and the share of the row's requests whose route points there. The
+  // server applies the rule and its floor; this only words it.
+  function probableEntry(p, total) {
+    if (!p) return null;
+    var nodes = list(p.nodes).map(nodeLink).filter(Boolean);
+    var n = num(p.requests);
+    // A group with an unusable entry is not shown in part.
+    if (!nodes.length || nodes.length !== list(p.nodes).length || !n || !total) return null;
+    var count = n.toLocaleString('en-US') + ' of ' + total.toLocaleString('en-US') +
+      (nodes.length === 1 ? ' requests' : '') + ' (' + percent(100 * n / total) + ')';
+    return { nodes: nodes, count: count, incomplete: p.incomplete === true };
+  }
+
   // receivers counts receiver prefixes, not proven nodes (N2).
   function nameScope(all, part, requests, total) {
     if (part >= all) return 'for all ' + plural(all, 'receiver prefix', 'receiver prefixes') + ' it asks';
@@ -174,6 +200,7 @@
         return {
           code: prefixText(p.prefix),
           count: num(p.requests).toLocaleString('en-US'),
+          requests: num(p.requests),
           nodes: n.nodes,
           more: n.more,
           shared: n.shared,
@@ -203,6 +230,7 @@
       nodes: n.nodes,
       more: n.more,
       shared: n.shared,
+      probable: canName ? probableEntry(r.probableReceiver, num(r.requests)) : null,
     };
   }
 
@@ -214,27 +242,44 @@
     return 'Only ' + num(d.coverageHours) + ' of the last ' + hours + ' hours are fully counted, so these daily numbers are probably too low, and names are left out.';
   }
 
+  // Names may be shown only when the whole period is counted (#1548).
+  function canName(d) {
+    d = d || {};
+    var hours = num(d.windowDays) * 24;
+    return hours > 0 && num(d.coverageHours) >= hours;
+  }
+
   // Pure: the whole tab from the API answer and the view.
   function buildModel(d, view) {
     d = d || {};
     var hours = num(d.windowDays) * 24;
-    var full = hours > 0 && num(d.coverageHours) >= hours;
     // incomplete withholds names only where it happened, on the server,
     // as the node page does per receiver; a partial period withholds all.
-    var canName = full;
+    var canNameAll = canName(d);
     var table = d[view.table] || {};
     var rows = sortRows(table.rows, view.sort).map(function (r) {
-      return view.table === 'senders' ? senderRow(r, canName) : receiverRow(r, canName);
+      return view.table === 'senders' ? senderRow(r, canNameAll) : receiverRow(r, canNameAll);
     });
     var total = num(table.total);
+    var prefix = view.table === 'receivers' && view.prefix ? view.prefix : '';
+    var hit = !!prefix && rows.some(function (r) { return r.prefix.toLowerCase() === prefix; });
+    var period = hours === 24 ? 'the last 24 hours' : 'the last ' + num(d.windowDays) + ' days';
+    var prefixNote = '';
+    if (prefix && !hit && rows.length) {
+      prefixNote = rows.length < total
+        ? 'Prefix ' + prefixText(prefix) + ' is not among the ' + rows.length + ' busiest receiver prefixes.'
+        : 'No requests to prefix ' + prefixText(prefix) + ' were counted in ' + period + '.';
+    }
     return {
-      period: hours === 24 ? 'the last 24 hours' : 'the last ' + num(d.windowDays) + ' days',
+      period: period,
       coverage: coverageNote(d),
       incomplete: d.incomplete === true ? 'Some requests or logins could not be counted pair by pair, so totals per sender may be too low and some names may be left out.' : '',
       count: rows.length < total
         ? 'The ' + rows.length + ' busiest of ' + plural(total, TABLES[view.table].noun.replace(/es$/, ''), TABLES[view.table].noun) + '. Sorting reorders these rows.'
         : plural(total, TABLES[view.table].noun.replace(/es$/, ''), TABLES[view.table].noun) + '.',
       rows: rows,
+      hit: hit,
+      prefixNote: prefixNote,
     };
   }
 
@@ -299,7 +344,8 @@
         row.most.forEach(function (p) {
           var li = h('li');
           li.appendChild(h('strong', 'req-an-code', p.code));
-          li.appendChild(document.createTextNode(' · ' + p.count + ' '));
+          // #2064: the count is the prefix's, not its node's.
+          li.appendChild(document.createTextNode(' · ' + plural(p.requests, 'request', 'requests') + (p.nodes.length || p.more > 0 ? ' to the prefix of ' : ' to the prefix, ')));
           nodeList(li, p.nodes, p.more, p.shared);
           if (p.name) {
             var span = h('span', 'req-an-pair');
@@ -343,8 +389,39 @@
         }
         break;
       case 'nodes': nodeList(td, row.nodes, row.more, row.shared); break;
+      case 'probable':
+        if (!row.probable) { td.appendChild(h('span', 'req-an-muted', '—')); break; }
+        // The lead word muted: a guess, apart from the counted columns.
+        td.appendChild(h('span', 'req-an-muted req-an-guess', 'probably '));
+        guessWords(td, row.probable);
+        break;
     }
     return td;
+  }
+
+  // The guess itself, as the column and the phone line both word it.
+  function guessWords(parent, probable) {
+    probable.nodes.forEach(function (n, i, all) {
+      if (i) parent.appendChild(document.createTextNode(i === all.length - 1 ? ' or ' : ', '));
+      parent.appendChild(link(n));
+    });
+    parent.appendChild(document.createTextNode(' · ' + probable.count));
+    if (probable.incomplete) parent.appendChild(h('span', 'req-an-sub', 'Some routes could not be kept, so this may be too low.'));
+  }
+
+  // PR 2066 F3: at 640 px and below the column is hidden and a row with a
+  // guess gets this line under it, across the whole table, so names have the
+  // full width. A row without a guess gets nothing. The stylesheet shows it
+  // on phones only; it stays right after its row whatever the sort.
+  function guessRow(row, columns) {
+    if (!row.probable) return null;
+    var tr = h('tr', 'req-an-guess-row');
+    var td = h('td');
+    td.colSpan = columns;
+    td.appendChild(h('span', 'req-an-muted req-an-guess', 'Probable node: '));
+    guessWords(td, row.probable);
+    tr.appendChild(td);
+    return tr;
   }
 
   function table(model, view, onSort) {
@@ -376,6 +453,10 @@
     model.rows.forEach(function (row) {
       var tr = tbody.insertRow();
       tr.dataset.prefix = row.prefix;
+      if (view.prefix && view.table === 'receivers' && row.prefix.toLowerCase() === view.prefix) {
+        tr.classList.add('req-an-hit');
+        tr.setAttribute('aria-current', 'true');
+      }
       spec.columns.forEach(function (c) {
         var td = view.table === 'senders' ? senderCell(c.key, row) : receiverCell(c.key, row);
         if (c.num) td.classList.add('req-an-num');
@@ -383,6 +464,13 @@
         td.dataset.col = c.key;
         tr.appendChild(td);
       });
+      // colSpan counts the columns a phone shows: a larger span would add
+      // empty columns to the fixed layout and squeeze the others.
+      var line = view.table === 'receivers' ? guessRow(row, spec.columns.filter(function (c) { return !c.wide; }).length) : null;
+      if (line) {
+        tr.classList.add('req-an-has-guess');
+        tbody.appendChild(line);
+      }
     });
     return t;
   }
@@ -436,7 +524,10 @@
       var period = buildModel(d, view).period;
       intro.appendChild(h('p', null, 'Nodes ask each other over the mesh for status, telemetry or neighbours. These tables count those requests in ' + period + ', from what the observers heard.'));
       intro.appendChild(h('p', null, 'A request carries only the first byte of each key, the prefix. A row is a prefix, not a proven node: several nodes can share one, and their requests are counted together. Asking often can be fine, for example for a status display.'));
-      intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It follows the node page\'s rule: the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them. A node page lists only its ten busiest senders, so a name can appear here that no node page shows.'));
+      // #2063: node pages show no senders any more, so no comparison with them.
+      intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It needs the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them.'));
+      // #2064: the explanation is text, not a tooltip, so a phone reads it too.
+      intro.appendChild(h('p', 'req-an-probable-note', 'Most requests cannot be tied to a node: they came by flood or were heard without their route. Probable node in Asked the most is a guess apart from the counts. On a direct route the last repeater is next to the receiver, and when only one, two or three nodes whose key starts with this row\'s prefix are its known neighbours, the requests through it point to them. The share is how many of the row\'s requests point there; it is not how sure the guess is. "—" means too few requests point to one node or group, or the period is not fully counted.'));
       intro.appendChild(h('p', null, 'A node hidden elsewhere on this site by its name is still named here, as text without a link: these tables show who spends airtime asking other people\'s nodes, and a new name does not change that. A node the operator has blocked is never named.'));
       wrap.appendChild(intro);
       wrap.appendChild(h('p', 'req-an-note req-an-scope-notice', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here. It always counts ' + period + '.'));
@@ -450,7 +541,7 @@
         b.dataset.table = k;
         b.addEventListener('click', function () {
           if (view.table === k) return;
-          setView({ table: k, sort: { column: 'requests', direction: 'desc' } });
+          setView({ table: k, sort: { column: 'requests', direction: 'desc' }, prefix: undefined });
         });
         buttons[k] = b;
         switcher.appendChild(b);
@@ -465,12 +556,13 @@
       wrap.appendChild(slot);
       el.appendChild(wrap);
 
-      function draw(focusSort) {
+      function draw(focusSort, first) {
         var model = buildModel(d, view);
         Object.keys(buttons).forEach(function (k) { buttons[k].setAttribute('aria-pressed', String(view.table === k)); });
         notes.textContent = '';
         if (model.coverage) notes.appendChild(h('p', 'req-an-note req-an-coverage', model.coverage));
         if (model.incomplete) notes.appendChild(h('p', 'req-an-note req-an-incomplete', model.incomplete));
+        if (model.prefixNote) notes.appendChild(h('p', 'req-an-note req-an-prefix-note', model.prefixNote));
         count.textContent = model.count;
         slot.textContent = '';
         if (!model.rows.length) {
@@ -482,6 +574,10 @@
         if (focusSort) {
           var again = slot.querySelector('button[data-sort="' + focusSort + '"]');
           if (again) again.focus();
+        } else if (first) {
+          // A link to a prefix's row opens with that row in view.
+          var hitRow = slot.querySelector('tr.req-an-hit');
+          if (hitRow && hitRow.scrollIntoView) hitRow.scrollIntoView({ block: 'center' });
         }
       }
       function setView(patch, focusSort) {
@@ -492,7 +588,7 @@
         }
         draw(focusSort);
       }
-      draw();
+      draw(null, true);
     }, function (err) {
       if (!live()) return;
       el.textContent = '';
@@ -506,7 +602,10 @@
     buildModel: buildModel, coverageNote: coverageNote, errorText: errorText,
     // #1805: Analytics › Airtime draws its ten busiest rows with these, so a
     // prefix, a name and a hidden node read the same on both tabs.
-    senderCell: senderCell, receiverCell: receiverCell,
+    senderCell: senderCell, receiverCell: receiverCell, guessRow: guessRow,
+    // #1977: Airtime's Who builds its rows from the airtime walk's counts
+    // with these, so a row reads as on this tab, under this tab's naming rule.
+    senderRow: senderRow, receiverRow: receiverRow, canName: canName,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);

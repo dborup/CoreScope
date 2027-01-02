@@ -48,6 +48,9 @@ const ALLOWED = {
   service: 'WMS', request: 'GetMap', version: '1.3.0', layers: 'dhm_terraen_skyggekort',
   styles: '', format: 'image/png', transparent: 'true', width: '256', height: '256', crs: 'EPSG:3857',
 };
+// Test hook: answer every tile after this many ms, to mimic a loaded runner (#2071).
+const TILE_DELAY_MS = Number(process.env.TILE_DELAY_MS || 0);
+const tileDelay = () => (TILE_DELAY_MS > 0 ? new Promise(r => setTimeout(r, TILE_DELAY_MS)) : null);
 const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
   'base64');
@@ -106,7 +109,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   // realTiles lets base-map tiles through for the optional screenshots only.
   async function newCtx({ dhm, theme = 'light', storage = {}, viewport = { width: 1280, height: 800 }, realTiles = false }) {
     const ctx = await browser.newContext({ viewport });
-    const rec = { terrain: [], consoleErrors: [], failed: [], all: [] };
+    const rec = { terrain: [], consoleErrors: [], failed: [], all: [], pendingImages: new Set() };
     await ctx.route(BASE + '/api/config/client', async (route) => {
       const response = await route.fetch();
       const config = await response.json();
@@ -118,11 +121,13 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await ctx.route(url => new URL(url).pathname === DHM_PATH, async (route) => {
       const u = new URL(route.request().url());
       rec.terrain.push(u);
+      await tileDelay();
       const bbox = u.searchParams.get('bbox') || '0,0,1,1';
       await route.fulfill({ status: 200, contentType: 'image/png', body: hillshadePNG(bbox) });
     });
     await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, async (route) => {
       if (route.request().resourceType() !== 'image' || realTiles) { await route.continue(); return; }
+      await tileDelay();
       await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
     });
     await ctx.addInitScript(({ theme: t, storage: st }) => {
@@ -137,8 +142,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const page = await ctx.newPage();
     page.on('console', m => { if (m.type() === 'error') rec.consoleErrors.push(m.text()); });
     page.on('pageerror', e => rec.consoleErrors.push(String(e)));
-    page.on('request', r => rec.all.push(r.url()));
-    page.on('requestfailed', r => rec.failed.push(r.url()));
+    page.on('request', r => { rec.all.push(r.url()); if (r.resourceType() === 'image') rec.pendingImages.add(r); });
+    page.on('requestfinished', r => rec.pendingImages.delete(r));
+    page.on('requestfailed', r => { rec.pendingImages.delete(r); rec.failed.push(r.url()); });
     page.on('response', r => { if (r.status() >= 400 && new URL(r.url()).pathname === DHM_PATH) rec.failed.push(r.url()); });
     return { ctx, page, rec };
   }
@@ -148,7 +154,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     { name: 'Live', hash: '#/live' },
   ];
 
-  async function gotoMap(page, hash, view) {
+  async function gotoMap(page, rec, hash, view) {
     // Every map page restores lat/lon/zoom from the hash (#1709).
     const sep = hash.includes('?') ? '&' : '?';
     const v = view || { lat: 56.15, lon: 10.2, zoom: 9 };
@@ -156,7 +162,26 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 10000 });
     await page.evaluate(() => window.MeshConfigReady).catch(() => {});
-    await page.waitForTimeout(700);
+    await waitForTilesSettled(page, rec);
+  }
+
+  // #2071: wait for the state, not a fixed time. Returns once every tile image
+  // of every layer has settled, no image request is in flight and no zoom
+  // animation runs, on three samples in a row (so an action that starts its
+  // work a frame later is not missed). Leaflet then has nothing left to cancel
+  // at the next zoom step or when an overlay is switched off, and the
+  // "no failed requests" assertions stay exactly as strict as before.
+  async function waitForTilesSettled(page, rec) {
+    const deadline = Date.now() + 20000;
+    let calm = 0;
+    while (calm < 3) {
+      if (Date.now() > deadline) throw new Error('tiles did not settle: ' + rec.pendingImages.size + ' image requests in flight');
+      const idle = rec.pendingImages.size === 0 && await page.evaluate(() =>
+        !document.querySelector('.leaflet-zoom-anim, .leaflet-pan-anim, .leaflet-dragging') &&
+        Array.from(document.querySelectorAll('img.leaflet-tile')).every(t => t.complete));
+      calm = idle ? calm + 1 : 0;
+      await page.waitForTimeout(50);
+    }
   }
 
   const terrainLabel = '.leaflet-control-layers-overlays label[data-overlay-id="dhm-terrain"]';
@@ -164,13 +189,13 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   async function terrainCheckbox(page) {
     return page.$(terrainLabel + ' input[type="checkbox"]');
   }
-  async function setTerrain(page, on) {
+  async function setTerrain(page, rec, on) {
     await page.evaluate(({ sel, on: want }) => {
       const input = document.querySelector(sel + ' input[type="checkbox"]');
       if (!input) throw new Error('no terrain checkbox');
       if (input.checked !== want) input.click();
     }, { sel: terrainLabel, on });
-    await page.waitForTimeout(800);
+    await waitForTilesSettled(page, rec);
   }
   async function state(page) {
     return page.evaluate(() => {
@@ -216,17 +241,25 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     }
   }
 
-  async function pan(page, dx, dy) {
+  async function pan(page, rec, dx, dy) {
     const box = await page.$eval('.leaflet-container', el => { const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
     await page.mouse.move(box.x, box.y);
     await page.mouse.down();
     await page.mouse.move(box.x + dx, box.y + dy, { steps: 8 });
     await page.mouse.up();
-    await page.waitForTimeout(700);
+    await waitForTilesSettled(page, rec);
   }
-  async function zoomIn(page) {
+  async function zoomIn(page, rec) {
+    // The base-map tiles carry their zoom in the URL: wait until the new level
+    // is being drawn, so "nothing in flight yet" is never mistaken for "done".
+    const maxZ = () => Array.from(document.querySelectorAll('img.leaflet-tile')).reduce((m, t) => {
+      const z = /\/(\d+)\/\d+\/\d+\.png/.exec(t.getAttribute('src') || '');
+      return z ? Math.max(m, Number(z[1])) : m;
+    }, -1);
+    const before = await page.evaluate(maxZ);
     await page.click('.leaflet-control-zoom-in');
-    await page.waitForTimeout(900);
+    await page.waitForFunction(({ fn, before: b }) => eval('(' + fn + ')')() > b, { fn: maxZ.toString(), before }, { timeout: 20000 });
+    await waitForTilesSettled(page, rec);
   }
 
   // 1 — not offered without an enabled dhm block
@@ -234,9 +267,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await step(`${p.name}: not offered when the server does not enable it (${dhm ? 'enabled:false' : 'no dhm block'})`, async () => {
       const { ctx, page, rec } = await newCtx({ dhm });
       try {
-        await gotoMap(page, p.hash);
+        await gotoMap(page, rec, p.hash);
         assert(!(await page.$(terrainLabel)), 'terrain overlay offered without dhm config');
-        await pan(page, 200, 0);
+        await pan(page, rec, 200, 0);
         assert(rec.terrain.length === 0, 'terrain requests without dhm config: ' + rec.terrain.length);
       } finally { await ctx.close(); }
     });
@@ -247,15 +280,15 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await step(`${p.name}: offered, off by default, no requests while off; toggle on/off`, async () => {
       const { ctx, page, rec } = await newCtx({ dhm: true });
       try {
-        await gotoMap(page, p.hash);
+        await gotoMap(page, rec, p.hash);
         assert(await terrainCheckbox(page), 'terrain overlay not offered');
         let s = await state(page);
         assert(s.checked === false && s.tiles === 0, 'not off by default: ' + JSON.stringify(s));
-        await pan(page, 250, 0);
-        await zoomIn(page);
+        await pan(page, rec, 250, 0);
+        await zoomIn(page, rec);
         assert(rec.terrain.length === 0, `terrain requests while off: ${rec.terrain.length}`);
 
-        await setTerrain(page, true);
+        await setTerrain(page, rec, true);
         s = await state(page);
         assert(s.checked === true, 'checkbox not checked');
         assert(rec.terrain.length > 0, 'no terrain requests after toggling on');
@@ -271,24 +304,24 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         checkShape(rec.terrain);
 
         const beforePan = rec.terrain.length;
-        await pan(page, -300, 0);
+        await pan(page, rec, -300, 0);
         const afterPan = rec.terrain.length;
-        await zoomIn(page);
+        await zoomIn(page, rec);
         const afterZoom = rec.terrain.length;
         console.log(`    ${p.name} terrain requests: initial ${beforePan}, +${afterPan - beforePan} on a 300px pan, +${afterZoom - afterPan} on one zoom step`);
         // A 1280x800 viewport is at most 6x5 tiles (+ Leaflet's 2-tile keepBuffer ring).
         assert(beforePan <= 80 && afterPan - beforePan <= 40 && afterZoom - afterPan <= 80, 'unexpectedly many terrain requests');
         checkShape(rec.terrain);
 
-        await setTerrain(page, false);
+        await setTerrain(page, rec, false);
         s = await state(page);
         assert(s.checked === false && s.tiles === 0, 'tiles left after toggling off: ' + JSON.stringify(s));
         assert(!s.attribution.includes('Klimadatastyrelsen'), 'attribution left after off');
         assert(!/[?&]terrain=/.test(s.hash), 'hash still carries terrain: ' + s.hash);
         assert(s.stored === '0', 'off not stored');
         const offCount = rec.terrain.length;
-        await pan(page, 300, 100);
-        await zoomIn(page);
+        await pan(page, rec, 300, 100);
+        await zoomIn(page, rec);
         assert(rec.terrain.length === offCount, 'terrain requests after toggling off');
         assert(rec.failed.length === 0, 'failed requests: ' + rec.failed.join(', '));
         if (process.env.DUMP_BBOXES) {
@@ -300,9 +333,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   // 4 — markers stay on top of the overlay (Map page has node markers)
   await step('Map: node markers render above the overlay and still take the click', async () => {
-    const { ctx, page } = await newCtx({ dhm: true, storage: { 'mc-terrain-dhm': '1' } });
+    const { ctx, page, rec } = await newCtx({ dhm: true, storage: { 'mc-terrain-dhm': '1' } });
     try {
-      await gotoMap(page, '#/map', { lat: 37.6, lon: -122.2, zoom: 9 });
+      await gotoMap(page, rec, '#/map', { lat: 37.6, lon: -122.2, zoom: 9 });
       // #1905: the markers come with the node list; map.js marks the
       // container data-loaded once that load has drawn them (renderMarkers).
       await page.waitForSelector('#leaflet-map[data-loaded="true"]', { state: 'attached', timeout: 20000 });
@@ -332,19 +365,19 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   // 5 — hash and stored-preference round-trip
   await step('?terrain=1 deep link turns it on and is remembered on the next page', async () => {
-    const { ctx, page } = await newCtx({ dhm: true });
+    const { ctx, page, rec } = await newCtx({ dhm: true });
     try {
-      await gotoMap(page, '#/map?terrain=1');
+      await gotoMap(page, rec, '#/map?terrain=1');
       let s = await state(page);
       assert(s.checked === true && s.stored === '1', 'deep link not applied: ' + JSON.stringify(s));
-      await gotoMap(page, '#/live');
+      await gotoMap(page, rec, '#/live');
       s = await state(page);
       assert(s.checked === true, 'stored choice not applied on Live');
       // Leaving a page tears its map down; that must not save "off".
       assert(s.stored === '1', 'teardown saved off');
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForSelector(terrainLabel, { state: 'attached', timeout: 20000 });
-      await page.waitForTimeout(700);
+      await waitForTilesSettled(page, rec);
       s = await state(page);
       assert(s.checked === true, 'not restored after reload');
     } finally { await ctx.close(); }
@@ -353,7 +386,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   await step('?terrain=0 wins over a stored "on"', async () => {
     const { ctx, page, rec } = await newCtx({ dhm: true, storage: { 'mc-terrain-dhm': '1' } });
     try {
-      await gotoMap(page, '#/live?terrain=0');
+      await gotoMap(page, rec, '#/live?terrain=0');
       const s = await state(page);
       assert(s.checked === false && s.stored === '0', JSON.stringify(s));
       assert(rec.terrain.length === 0, 'terrain requests although ?terrain=0');
@@ -365,11 +398,11 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await step(`${p.name}: outside Denmark — no terrain requests, no console errors`, async () => {
       const { ctx, page, rec } = await newCtx({ dhm: true, storage: { 'mc-terrain-dhm': '1' } });
       try {
-        await gotoMap(page, p.hash, { lat: 48.85, lon: 2.35, zoom: 10 });   // Paris
-        await pan(page, 300, 200);
-        await zoomIn(page);
-        await gotoMap(page, p.hash, { lat: 37.6, lon: -122.2, zoom: 9 });   // fixture area
-        await pan(page, -200, 0);
+        await gotoMap(page, rec, p.hash, { lat: 48.85, lon: 2.35, zoom: 10 });   // Paris
+        await pan(page, rec, 300, 200);
+        await zoomIn(page, rec);
+        await gotoMap(page, rec, p.hash, { lat: 37.6, lon: -122.2, zoom: 9 });   // fixture area
+        await pan(page, rec, -200, 0);
         const s = await state(page);
         assert(s.checked === true, 'overlay should still be on');
         assert(rec.terrain.length === 0, 'terrain requests outside Denmark: ' + rec.terrain.length);
@@ -384,8 +417,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   await step('no token in any request, the client config or the page', async () => {
     const { ctx, page, rec } = await newCtx({ dhm: true, storage: { 'mc-terrain-dhm': '1' } });
     try {
-      await gotoMap(page, '#/map');
-      await gotoMap(page, '#/live');
+      await gotoMap(page, rec, '#/map');
+      await gotoMap(page, rec, '#/live');
       const leaked = rec.all.filter(u => /[?&]token=/i.test(u));
       assert(leaked.length === 0, 'token parameter in browser requests: ' + leaked.join(', '));
       assert(rec.terrain.length > 0, 'no terrain traffic to check');
@@ -400,9 +433,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     for (const theme of ['light', 'dark']) {
       for (const p of PAGES) {
         await step(`screenshot ${p.name} ${theme} with the overlay on`, async () => {
-          const { ctx, page } = await newCtx({ dhm: true, theme, storage: { 'mc-terrain-dhm': '1' }, realTiles: true });
+          const { ctx, page, rec } = await newCtx({ dhm: true, theme, storage: { 'mc-terrain-dhm': '1' }, realTiles: true });
           try {
-            await gotoMap(page, p.hash, { lat: 56.0, lon: 10.0, zoom: 9 });
+            await gotoMap(page, rec, p.hash, { lat: 56.0, lon: 10.0, zoom: 9 });
             await page.waitForTimeout(1200);
             const file = path.join(SHOT_DIR, `680-${p.name.toLowerCase()}-${theme}.png`);
             await page.screenshot({ path: file });

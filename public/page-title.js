@@ -44,6 +44,7 @@
     // (test-page-title-563.js reads the registerPage calls).
     'antenna-claims-tool': 'Antenna Height Claims',
     'badges-tool': 'Badges',
+    'message-cost-tool': 'What does a message cost?',
     compare: 'Compare',
     'audio-lab': 'Audio Lab',
     privacy: 'Privacy',

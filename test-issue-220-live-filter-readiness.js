@@ -15,6 +15,8 @@ const src = fs.readFileSync(__dirname + '/public/live.js', 'utf8');
   let releaseConfig;
   const configCtx = {
     liveGeneration: 0, window: {}, buildLegendHtml: () => '', wireLiveControls() {},
+    // #1905: the header toggle and the panel corners are bound before the first await too.
+    initPanelPositions() {}, wireLiveCollapseToggles() {},
     fetch: () => new Promise(resolve => { releaseConfig = resolve; }),
     location: { hash: '#/live' }, continued: false,
     // #1055 M3: init reads the area rule from the hash before its first await.

@@ -11,8 +11,8 @@
 --      that asks often (48 a day or more).
 --   B   70 RESPONSE from 0x66 to 0x19: the same pair, the answers.
 --   C  100 REQ from 0x19 to 0xd2, one every 100 minutes (14.4 a day): 0xd2
---      is the first byte of the hidden node below, so this pair is in no
---      pair count; its airtime stays under fetching.
+--      is the first byte of the hidden node below; the pair counts like
+--      any other (#1977, PR#1990 review F1) and asks under 48 a day.
 --   D   28 flood ADVERT from node c71966e2e…01, one every 6 hours: four a
 --      UTC day, so two a day beyond two.
 --   E   35 flood ADVERT from node d21966e2e…02, one every 288 minutes (five

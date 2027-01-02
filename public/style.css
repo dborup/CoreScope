@@ -2733,6 +2733,109 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
  * onto the mesh, distinct from a real observed message. */
 .ch-bot-message { margin-top: -8px; }
 .ch-bot-message .ch-msg-bubble { border-style: dashed; font-style: italic; }
+/* #1986: a picture message (public/channel-picture.js). The buttons look
+ * like the outlined node chips (#1981): the element keeps its box, 44 px on
+ * a phone, and its ::before draws the smaller pill. The picture is drawn
+ * at a whole-number scale with pixelated sampling, at most 192 px. */
+.ch-msg-picture { display: inline-flex; flex-direction: column; gap: 4px; }
+.ch-pic { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ch-pic-btn {
+  --chip-inset: 0px;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ch-pic-btn::before {
+  content: "";
+  position: absolute;
+  inset: var(--chip-inset) 0;
+  z-index: -1;
+  box-sizing: border-box;
+  border: 1px solid var(--link-color);
+  border-radius: 999px;
+  transition: background-color .15s;
+}
+.ch-pic-btn .ph-icon { color: var(--link-color); }
+.ch-pic-btn:hover::before { background: color-mix(in srgb, var(--link-color) 12%, transparent); }
+.ch-pic-btn:active::before { background: color-mix(in srgb, var(--link-color) 24%, transparent); }
+.ch-pic-btn:focus-visible { outline: none; }
+.ch-pic-btn:focus-visible::before { outline: 2px solid var(--link-color); outline-offset: 2px; }
+.ch-pic-btn[hidden], .ch-pic-size[hidden], .ch-pic-note[hidden] { display: none; }
+.ch-pic-size, .ch-pic-note { font-size: 12px; color: var(--text-muted); }
+.ch-pic-damaged .ch-pic-note, .ch-pic-unsupported .ch-pic-note { color: var(--text); font-style: italic; }
+.ch-pic-orig { flex-basis: 100%; font-size: 12px; word-break: break-all; color: var(--text-muted); }
+.ch-pic-shown { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex-basis: 100%; }
+.ch-pic-canvas {
+  display: block;
+  max-width: 100%;
+  image-rendering: pixelated;
+  border: 1px solid var(--text-muted);
+  border-radius: 2px;
+}
+.ch-pic-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+/* #2057: what a picture costs on the air, and whether it was sent again. */
+.ch-pic-facts { flex-basis: 100%; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.ch-pic-facts a { color: var(--link-color); }
+.ch-meta-heard { white-space: nowrap; }
+/* #2067: "airtime at least 189 s" in the meta line and "What does it cost?"
+ * under a picture: buttons in the words of the line, a dotted underline
+ * says they explain. On touch a ::before 44 px tall is the target: the line
+ * keeps its height (a 44 px box would push its lines apart), and the links
+ * of the line are positioned too, so they stay on top of the overhang. */
+.ch-airtime-btn {
+  display: inline-block;
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ch-pic-airtime .ch-airtime-btn { color: var(--link-color); }
+.ch-airtime-btn[aria-expanded="true"] { text-decoration-style: solid; }
+.ch-airtime-btn:focus-visible { outline: 2px solid var(--link-color); outline-offset: 2px; border-radius: 2px; }
+@media (pointer: coarse) {
+  .ch-airtime-btn::before { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; height: 44px; transform: translateY(-50%); }
+  .ch-msg-meta .ch-analyze-link { position: relative; }
+}
+.ch-airtime-explain {
+  max-width: 36em;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.ch-airtime-explain p { margin: 0 0 6px; }
+.ch-airtime-explain p:last-child { margin-bottom: 0; }
+.ch-airtime-explain a { color: var(--link-color); }
+.ch-pic-lines { flex-basis: 100%; }
+/* .ch-pic-air ("· 150 bytes on the air") is left out on a phone: see the
+ * #2067 rule after the packets page's mobile block (that block must stay
+ * the first max-width: 480px block, test-issue-1415-packets-layout.js). */
+@media (max-width: 768px) {
+  .ch-pic-btn { --chip-inset: 6px; min-height: 44px; min-width: 44px; justify-content: center; }
+}
 .ch-encrypted-text { font-size: 11px; color: var(--text-muted); }
 .ch-msg-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
 .ch-path-hash-badge {
@@ -4017,17 +4120,13 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .node-load-error-detail { color: var(--text-muted); margin-bottom: 16px; overflow-wrap: anywhere; }
 .node-load-error-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .node-full-card h4 { margin: 0 0 10px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .5px; }
-/* #1335: neutral request statistics; no severity styling. */
+/* #1335, #2063: why the requests to a node cannot be counted, and a link to
+ * Analytics › Requests; no severity styling. */
 .node-requests { overflow-wrap: anywhere; font-size: 13px; }
 .node-requests-header { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; justify-content: space-between; }
-.node-requests-header a { color: var(--link-color); }
+.node-requests a { color: var(--link-color); }
 .node-requests p { margin: 8px 0; }
-.node-requests-headline strong { font-size: 16px; }
-.node-requests-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; }
-.node-requests h5 { font-size: inherit; margin: 14px 0 4px; }
-.node-requests-list, .node-requests-shared { list-style: none; padding: 0; margin: 0; }
-.node-requests-list > li { padding: 8px 0; border-top: 1px solid var(--border); }
-.node-requests-list a, .node-requests-shared a { color: var(--link-color); }
+.node-requests-shared { list-style: none; padding: 0; margin: 0; }
 .node-requests-help { margin-top: 8px; border-top: 1px solid var(--border); }
 .node-requests-help summary { padding: 8px 0; cursor: pointer; }
 .slide-over-content .node-requests { margin: 14px 0 0; }
@@ -4538,6 +4637,11 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
    * possible, badges + summary share a line. */
   .detail-title { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 15px; }
   .detail-srcdst { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
+}
+/* #2067: under a picture, the frame's bytes after its size do not fit on a
+ * phone's size line; the airtime line under it still says what it cost. */
+@media (max-width: 480px) {
+  .ch-pic-air { display: none; }
 }
 
 /* #1458 P0-B — raw-bytes disclosure styling (applies everywhere). */
@@ -9820,6 +9924,7 @@ p.scope-check-note { margin: 6px 0 0; }
 .owner-badge.owner-badge-self { color: var(--owner-self); }
 .owner-badge.owner-badge-self::before { border-color: var(--owner-self); }
 .owner-badge:hover, .owner-badge:focus-visible { text-decoration: underline; }
+.owner-badge.owner-badge-static:hover { text-decoration: none; }
 .owner-claim:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .owner-badge:focus-visible { outline: none; }
 .owner-badge:focus-visible::before { outline: 2px solid var(--owner-verified-line); outline-offset: 2px; }
@@ -10028,6 +10133,8 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mc-imp-legend { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; color: var(--text); }
 .mc-imp-legend li { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .mc-imp-legend svg { flex: none; overflow: visible; }
+/* #2081: says so when every link drawn is in one band (a country in view). */
+.mc-imp-oneband { margin: 4px 0 0; font-size: 12px; line-height: 1.35; color: var(--text-muted); }
 
 /* #1038 M2 growth */
 /* The Analytics Growth tab (public/analytics-growth.js). Lines, bars and
@@ -10235,8 +10342,22 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .req-an-list { list-style: none; margin: 0; padding: 0; }
 .req-an-list li + li { margin-top: 4px; }
 .req-an-pair { display: block; color: var(--text-muted); font-size: 12px; }
+/* #2063: the row a node page links to. */
+.req-an-table tr.req-an-hit td { background: var(--selected-bg); }
+.req-an-table tr.req-an-hit td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+/* #2064: the guess is italic with a dashed edge, so it does not read as a
+ * second list of nodes next to "Nodes with this prefix". On a phone the
+ * column is hidden (.req-an-wide) and the guess is a line of its own under
+ * its row (guessRow), across the whole table, so names do not break. */
+.req-an-table td[data-col="probable"], .req-an-guess-row td { font-style: italic; }
+.req-an-table td[data-col="probable"] { border-left: 2px dashed var(--border); }
+.req-an-table tr.req-an-guess-row { display: none; }
+.req-an-guess-row td { padding-top: 0; border-left: 3px dashed var(--border); overflow-wrap: break-word; }
+.req-an-table tr.req-an-hit + tr.req-an-guess-row td { background: var(--selected-bg); }
 @media (max-width: 640px) {
   .req-an-table .req-an-wide { display: none; }
+  .req-an-table tr.req-an-guess-row { display: table-row; }
+  .req-an-table tr.req-an-has-guess > td { border-bottom: 0; }
   .req-an-table th, .req-an-table td { padding: 6px 4px; }
   .req-an-table th[data-col="prefix"] { width: 76px; }
   .req-an-table th.req-an-num { width: 80px; }
@@ -10270,6 +10391,71 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-an-table thead .air-an-bar-col { width: 34%; }
 .air-an-table a { color: var(--link-color); }
 .air-an-muted, .air-an-tag { color: var(--text-muted); }
+/* #1977: Requests and answers, two figures per packet: by route. */
+.air-an-per { display: block; }
+.air-an-per-label { display: block; color: var(--text-muted); font-size: 11px; line-height: 1.2; margin-bottom: 4px; }
+
+/* #1977: Tools › What does a message cost? (message-cost.js). The header
+   and padding are the Tools pages' (.tools-landing, .tools-header). Dots
+   are one SVG pattern per card, coloured by the card: the widest scope
+   --warning, the local one --success, the rest --accent. */
+.mc-seg { display: flex; gap: 0; margin: 0 0 16px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.mc-seg-btn { flex: 1 1 0; min-height: 44px; padding: 6px 8px; border: 0; border-left: 1px solid var(--border); background: var(--card-bg); color: var(--text); font: inherit; font-size: 14px; line-height: 1.2; cursor: pointer; }
+.mc-seg-btn:first-child { border-left: 0; }
+.mc-seg-btn[aria-pressed="true"] { background: var(--accent-strong); color: var(--text-on-accent); font-weight: 600; }
+.mc-seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.mc-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 12px 0 0; }
+.mc-pick-label { font-size: 14px; color: var(--text-muted); }
+.mc-select { min-height: 44px; max-width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; font-size: 14px; }
+.mc-cards { display: flex; flex-direction: column; gap: 10px; }
+.mc-card { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card-bg); min-width: 0; }
+.mc-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.mc-card-name { min-width: 0; overflow-wrap: anywhere; }
+.mc-card-title { font-weight: 700; }
+.mc-card-role { color: var(--text-muted); font-size: 13px; }
+.mc-card-secs { flex: none; font-size: 26px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.mc-dots { display: block; width: 100%; max-width: 300px; height: auto; margin: 8px 0 4px; color: var(--accent); }
+.mc-dots circle { fill: currentColor; }
+.mc-dots-estimate circle { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.mc-wide .mc-dots { color: var(--warning); }
+.mc-local .mc-dots { color: var(--success); }
+.mc-card-line { margin: 2px 0 0; color: var(--text-muted); font-size: 13px; }
+.mc-tip { margin: 14px 0 0; padding: 10px 14px; border: 1px solid var(--border); border-left: 4px solid var(--success); border-radius: 8px; background: var(--card-bg); }
+.mc-tip p { margin: 0; }
+.mc-tip-main { font-weight: 700; }
+/* A scope name may be long: it wraps rather than widen the page (the PR 1991 review, F3). */
+.mc-name { overflow-wrap: anywhere; }
+.mc-tip-advice { color: var(--text-muted); margin-top: 4px !important; }
+.mc-h3 { margin: 22px 0 8px; font-size: 16px; }
+.mc-others { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.mc-other-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; }
+.mc-other-label { min-width: 0; overflow-wrap: anywhere; }
+.mc-other-secs { flex: none; font-variant-numeric: tabular-nums; text-align: right; }
+.mc-bar { height: 6px; margin-top: 4px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.mc-bar-fill { display: block; height: 100%; min-width: 4px; background: var(--accent); }
+.mc-picture-title { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.mc-picture-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.mc-other-note { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; }
+.mc-message { color: var(--text-muted); }
+.mc-foot { margin-top: 20px; color: var(--text-muted); font-size: 13px; }
+.mc-foot p { margin: 0 0 8px; }
+.mc-more { display: inline-flex; align-items: center; min-height: 44px; }
+/* Wide screens: the cards two by two in a wider page; the words under
+   them keep a readable line length. The phone layout above is unchanged. */
+@media (min-width: 900px) {
+  .tools-landing.mc-page { max-width: 1000px; }
+  .mc-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .mc-seg { max-width: 552px; }
+  .mc-tip, .mc-foot p { max-width: 680px; }
+}
+@media (max-width: 640px) {
+  .mc-seg { margin-bottom: 12px; }
+  .mc-cards { gap: 8px; }
+  .mc-card { padding: 8px 12px; }
+  .mc-card-secs { font-size: 22px; }
+  .mc-dots { margin: 6px 0 2px; }
+  .mc-card-line { font-size: 12px; }
+}
 .air-an-bars { display: flex; flex-direction: column; gap: 2px; margin: 3px 0 2px; background: var(--border); border-radius: 3px; }
 .air-an-bar { height: 10px; min-width: 1px; border-radius: 3px; background: var(--accent); }
 .air-an-bar-packets { height: 4px; background: var(--text-muted); }
@@ -10284,6 +10470,10 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-an-how p { margin: 0 0 6px; }
 .air-an-members { margin: 0 0 6px; padding-left: 18px; }
 @media (max-width: 640px) {
+  /* The PR 1990 review: the first figure ended 3 px above the bottom bar at
+     375x560; tighter gaps above it give it about 17 px. */
+  .air-an { gap: 8px; }
+  .air-an-intro p { margin-bottom: 0; }
   .air-an-part { padding: 10px 8px; }
   .air-an-table th, .air-an-table td { padding: 6px 4px; }
   .air-an-table thead .air-an-num { width: 72px; }
@@ -10320,6 +10510,15 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .air-g-readable { background: var(--air-readable); }
 .air-g-unknown { background: radial-gradient(circle, var(--air-unknown) 1.3px, transparent 1.7px) 0 0 / 4px 4px; box-shadow: inset 0 0 0 1px var(--air-unknown); }
 .air-g-rest { background: var(--air-rest); }
+/* #1977: the hours of the day, 24 stacked columns. */
+.air-g-hours { max-width: 760px; min-width: 0; }
+.air-g-hour-chart { display: flex; align-items: flex-end; gap: 2px; height: 120px; margin: 6px 0 2px; padding-bottom: 1px; border-bottom: 1px solid var(--border); }
+.air-g-hour { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+.air-g-hour-stack { width: 100%; display: flex; flex-direction: column-reverse; gap: 1px; min-height: 1px; border-radius: 2px 2px 0 0; overflow: hidden; }
+.air-g-hour-seg { flex: 0 1 0; min-height: 1px; width: 100%; }
+.air-g-hour-axis { display: flex; gap: 2px; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; margin: 0 0 6px; }
+.air-g-hour-axis span { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: visible; }
+.air-g-hour-scale { margin: 4px 0 0; }
 @media (max-width: 640px) {
   .air-g-day { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label hours" "bar bar"; gap: 2px 8px; }
   .air-g-tile-value { font-size: 20px; }
@@ -10441,6 +10640,30 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 a.node-badge:hover, a.node-badge:focus-visible { border-color: var(--accent); text-decoration: underline; }
 a.node-badge { min-height: 24px; }
 .node-badge-why { font-size: 12px; color: var(--text-muted); margin: 2px 0 0 2px; overflow-wrap: anywhere; }
+/* #2082: the first sentence as a tip on hover and keyboard focus, on a
+   computer only (a tap opens the whole text). It sits below its pill, never
+   over it. It is not in the wide node page's list, where the sentence
+   stands under each badge. */
+.node-badge-tip { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .node-badges-item, .node-badges-fold > summary, .node-badges-line > summary, .badges-row:hover { position: relative; }
+  .node-badge-tip {
+    position: absolute; left: 0; top: 100%; margin-top: 4px; z-index: var(--z-tooltip, 400);
+    width: max-content; max-width: min(320px, calc(100vw - 24px)); padding: 6px 8px; border-radius: 6px;
+    font-size: 12px; font-weight: 400; line-height: 1.4; white-space: normal; overflow-wrap: anywhere;
+    color: var(--text); background: var(--surface-1); border: 1px solid var(--border);
+    box-shadow: 0 2px 8px var(--shadow); pointer-events: none;
+  }
+  .node-badge:hover + .node-badge-tip,
+  a.node-badge:focus-visible + .node-badge-tip,
+  .badges-row:hover > .node-badge-tip,
+  summary:focus-visible > .node-badge:first-child + .node-badge-tip { display: block; }
+  /* On the Badges page, above its row when below would cover "Why?". */
+  .node-badge-tip.is-above { top: auto; bottom: 100%; margin: 0 0 4px; }
+  /* Not while the sentences are open (an opened fold or line, a card's Why?). */
+  details[open] > summary .node-badge-tip,
+  .badges-card:has(.badges-why[open]) .node-badge-tip { display: none !important; }
+}
 /* My Mesh: one line; the full list opens with a tap. When the second pill
    would be cut, one whole pill and "+N" (node-badges.js fitLine sets
    is-one). */

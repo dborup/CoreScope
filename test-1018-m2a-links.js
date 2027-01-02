@@ -158,7 +158,7 @@ test('a stored pending link is resumed only before its code runs out', () => {
 });
 
 test('issue errors', () => {
-  assert.match(L.issueError({ status: 404 }), /not a repeater or room server/);
+  assert.match(L.issueError({ status: 404 }), /not a repeater, room server or Scout/);
   assert.match(L.issueError({ status: 409, message: 'this node already has the maximum number of owners' }), /maximum/);
   assert.match(L.issueError({ status: 429 }), /Too many/);
   assert.match(L.issueError({}), /could not/);

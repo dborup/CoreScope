@@ -274,6 +274,7 @@ var publicParamRoutes = map[string]string{
 	"DELETE /api/account/links/{pubkey}":                           paramSession,
 	"POST /api/account/links/{pubkey}/visibility":                  paramSession,
 	"POST /api/account/objections/{id}/withdraw":                   paramSession,
+	"DELETE /api/account/successions/{id}":                         paramSession,
 	"POST /api/account/nodes/{pubkey}/station":                     paramSession,
 	"GET /api/account/nodes/{pubkey}/history":                      paramSession,
 	"POST /api/account/nodes/{pubkey}/photo":                       paramSession,

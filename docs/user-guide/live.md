@@ -83,6 +83,8 @@ Customize → Display → **Live Map** sets, for this browser: **Replay speed** 
 - **⭐ Favorites** — the feed shows only packets that involve a node you starred or a node in **My Mesh** (as sender, observer or hop). The map markers stay.
 - **Multibyte only** — show only multibyte (≥2-byte path-hash) packets and hide single-byte traffic. Single-byte path hashes collide heavily at scale, so their paths are unreliable; enable this for a cleaner, more trustworthy live picture. Off by default; the choice is remembered.
 - **Matrix** and **Rain** — visual effects (just for fun)
+- **Wire** — in the controls panel, next to **TV mode**. It opens [MeshView Wire](getting-started.md#meshview-wire), the news page. It is there only when the operator has turned Wire on.
+- **Danish area chip** — while a Danish area filters the page (from a link or your saved choice), a chip under the **MESH LIVE** bar names it, for example "Postnr: 2765 Smørum". Its ✕ (**Clear the Danish area filter**) clears it, and that choice is saved. An area that came only from a link is not saved: it is gone when you leave the page. See [Area Filter](area-filter.md#links-and-saved-choice).
 
 - **Moments** — short cards for a new node, a repeater back online, a record link or the busiest repeater, when the operator has turned them on. See [Live Moments](moments.md).
 

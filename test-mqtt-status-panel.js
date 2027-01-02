@@ -17,11 +17,9 @@ const vm = require('vm');
 const fs = require('fs');
 const assert = require('assert');
 
-let passed = 0, failed = 0;
-function test(name, fn) {
-  try { fn(); passed++; console.log(`  ✅ ${name}`); }
-  catch (e) { failed++; console.log(`  ❌ ${name}: ${e.message}`); }
-}
+const { createRunner } = require('./scripts/awaited-test-runner');
+const runner = createRunner();
+const test = runner.test;
 
 const src = fs.readFileSync(require('path').resolve(__dirname, 'public/mqtt-status-panel.js'), 'utf8');
 const ctx = {
@@ -153,9 +151,4 @@ test('mount fetches /api/mqtt/status and renders a row from the response', async
     `panel did not render after fetch; html=${container.innerHTML}`);
 });
 
-(async () => {
-  // Tiny sleep so the async test above resolves before the process exits.
-  await new Promise((r) => setTimeout(r, 100));
-  console.log(`\n${passed} passed, ${failed} failed`);
-  process.exit(failed === 0 ? 0 : 1);
-})();
+runner.finish().then((code) => process.exit(code));

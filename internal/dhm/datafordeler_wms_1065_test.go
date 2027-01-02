@@ -252,13 +252,15 @@ func TestDHM1065_RefusalsAreCategoriesWithoutTheKey(t *testing.T) {
 // A transport failure (net/http's *url.Error holds the whole URL, key
 // included) is reduced to "transport".
 func TestDHM1065_TransportFailureHidesTheKeyedURL(t *testing.T) {
-	daf := newUpstream(t, nil)
-	daf.srv.Close()
+	daf := newUpstream(t, dropConn)
 	logs := &logSink{}
 	c := newPlatformClient(t, newUpstream(t, nil), daf, bothKeys(), logs)
 	_, err := c.FetchHillshade(HillshadeTerrain, someTile())
 	if err == nil || err.Error() != "transport" {
 		t.Fatalf("err %v", err)
+	}
+	if n := daf.hits.Load(); n != 1 {
+		t.Fatalf("%d requests reached Datafordeleren, want 1", n)
 	}
 	c.LogFailure("hillshade tile", err)
 	if strings.Contains(logs.String(), "dafkey") {

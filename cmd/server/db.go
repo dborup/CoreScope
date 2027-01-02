@@ -107,6 +107,7 @@ type DB struct {
 	hasGatewayTelemetryFlag        schemaFlag    // the gateway_telemetry_* tables and columns (gateway) -- read via hasGatewayTelemetry()
 	hasGatewayCliFlag              schemaFlag    // observers.downlink_cli -- read via hasGatewayCli()
 	hasGatewayUpdateFlag           schemaFlag    // observers.downlink_update + gateway_log.started_at, outcome + idx_gateway_log_update -- read via hasGatewayUpdate()
+	hasGatewaySeenFlag             schemaFlag    // observers.downlink_seen_at (companion Scouts) -- read via hasGatewaySeen()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -128,6 +129,12 @@ type DB struct {
 	// channelsPinFallbacks counts GetChannels queries that fell back to the
 	// unpinned SQL because channelHashIndex was not usable; the first is logged.
 	channelsPinFallbacks atomic.Int64
+	// channelPictures (#1986) lists GRP_DATA pictures in Channels; nil when
+	// channelPictures.enabled is false (and in tests that do not set it).
+	// See channel_picture_index.go.
+	channelPictures *channelPictureIndex
+	// channelPicturesErrs counts failed picture index reads; the first is logged.
+	channelPicturesErrs atomic.Int64
 	// Test seams (#109), nil in production. channelsMissHook runs after a
 	// cache miss, before the query is built; channelsQueryHook runs right
 	// before the query executes, once per real query. kind is "channels"
@@ -282,6 +289,14 @@ func (db *DB) hasGatewayCli() bool { return db.hasGatewayCliFlag.get() }
 // operator's door answers not ready. Same contract as the other flags.
 func (db *DB) hasGatewayUpdate() bool { return db.hasGatewayUpdateFlag.get() }
 
+// hasGatewaySeen reports whether observers.downlink_seen_at exists: the
+// time of an observer's last status with the downlink object, which a
+// status without it never clears (channelregistry/account scout.go). A
+// database migrated before it gets it after the log table, so hasGateway
+// does not imply it; without it the Scout sign-in rule reads downlink_at.
+// Same contract as the other flags.
+func (db *DB) hasGatewaySeen() bool { return db.hasGatewaySeenFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -346,7 +361,7 @@ func (db *DB) healSchemaFlags() {
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
 		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag, &db.hasGatewayFlag,
-		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag,
+		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag, &db.hasGatewaySeenFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -404,8 +419,9 @@ func (db *DB) detectSchema() {
 	// database — a missing table is an empty pragma_table_info, not an
 	// error), the observer_metrics table (#1196),
 	// observers.last_neighbors_total (#633), observers.role_seen_at (#1247),
-	// and the gateway's four steps: the downlink schema, background
-	// telemetry, the CLI column and the update migration.
+	// and the gateway's five steps: the downlink schema, background
+	// telemetry, the CLI column, the update migration and the time of the
+	// last downlink status (companion Scouts).
 	const (
 		probeDeclaredRegions = 1 << iota
 		probeApprovedBy
@@ -416,6 +432,7 @@ func (db *DB) detectSchema() {
 		probeGatewayTelemetry
 		probeGatewayCli
 		probeGatewayUpdate
+		probeGatewaySeen
 	)
 	var found int
 	if db.conn.QueryRow(`SELECT
@@ -435,7 +452,8 @@ func (db *DB) detectSchema() {
 		+ (EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_update')
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'started_at')
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'outcome')
-			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256`).Scan(&found) == nil {
+			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_seen_at') * 512`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -475,6 +493,11 @@ func (db *DB) detectSchema() {
 		// rows' start time and outcome, and their partial index.
 		if found&probeGatewayUpdate != 0 {
 			db.hasGatewayUpdateFlag.forceTrue()
+		}
+		// Companion Scouts: the time of the last downlink status, kept
+		// after the state is cleared.
+		if found&probeGatewaySeen != 0 {
+			db.hasGatewaySeenFlag.forceTrue()
 		}
 	}
 
@@ -3798,7 +3821,7 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 	defer rows.Close()
 	it := db.channelsRows("channels", rows)
 
-	channels := make([]map[string]interface{}, 0)
+	var listRows []channelListRow
 	for it.Next() {
 		var chHash, lastActivity, oldest, sampleJSON sql.NullString
 		var msgCount int
@@ -3828,11 +3851,9 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 			}
 		}
 
-		channels = append(channels, map[string]interface{}{
-			"hash": channelName, "name": channelName,
-			"lastMessage": lastMessage, "lastSender": lastSender,
-			"messageCount": msgCount, "lastActivity": nullStr(lastActivity),
-			"oldestMessage": nullStr(oldest),
+		listRows = append(listRows, channelListRow{
+			name: channelName, lastMessage: lastMessage, lastSender: lastSender,
+			count: msgCount, lastActivity: nullStr(lastActivity), oldest: nullStr(oldest),
 		})
 	}
 	// A step that fails part-way ends the loop like the last row does; the
@@ -3840,8 +3861,122 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 	if err := it.Err(); err != nil {
 		return nil, err
 	}
+	if db.channelPictures != nil {
+		listRows = db.addChannelPictures(listRows, regionPlaceholder, args)
+	}
 
+	// Grown by append as on master: the cache tests rely on the same
+	// spare capacity (channels_cache_append_test.go).
+	channels := make([]map[string]interface{}, 0)
+	for _, r := range listRows {
+		channels = append(channels, map[string]interface{}{
+			"hash": r.name, "name": r.name,
+			"lastMessage": r.lastMessage, "lastSender": r.lastSender,
+			"messageCount": r.count, "lastActivity": r.lastActivity,
+			"oldestMessage": r.oldest,
+		})
+	}
 	return &channelListEntry{channels: channels}, nil
+}
+
+// channelListRow is one /api/channels entry of a readable channel while
+// the list is built. lastMessage, lastSender, lastActivity and oldest hold
+// a string or nil (JSON null), and name the value of nullStr: exactly the
+// values the list's map carries, so its JSON is unchanged (#1383).
+type channelListRow struct {
+	name                    interface{}
+	lastMessage, lastSender interface{}
+	count                   int
+	lastActivity, oldest    interface{}
+}
+
+// refreshChannelPictures brings the picture index up to date; false (the
+// first failure logged) means the caller lists text messages only.
+func (db *DB) refreshChannelPictures() bool {
+	if err := db.channelPictures.refresh(db.conn); err != nil {
+		if db.channelPicturesErrs.Add(1) == 1 {
+			log.Printf("[db] channel pictures: %v; listing text messages only", err)
+		}
+		return false
+	}
+	return true
+}
+
+// addChannelPictures (#1986) counts each channel's pictures into the
+// channel list: messageCount, lastActivity, oldestMessage and, when a
+// picture is the newest message, lastMessage ("im4:…") and lastSender. A
+// channel that has only pictures is added. With a region, only pictures
+// heard there count, as for text.
+func (db *DB) addChannelPictures(channels []channelListRow, regionPlaceholder string, regionArgs []interface{}) []channelListRow {
+	idx := db.channelPictures
+	if !db.refreshChannelPictures() {
+		return channels
+	}
+	var keep map[int64]bool
+	if regionPlaceholder != "" {
+		keep = map[int64]bool{}
+		q := `SELECT t.id FROM transmissions t
+			WHERE t.id IN (SELECT value FROM json_each(?` + strconv.Itoa(len(regionArgs)+1) + `))
+			AND ` + channelRegionSQL(db.isV3(), "t", regionPlaceholder)
+		args := append(regionArgs[:len(regionArgs):len(regionArgs)], idx.allIDs())
+		rows, err := db.conn.Query(q, args...)
+		if err != nil {
+			if db.channelPicturesErrs.Add(1) == 1 {
+				log.Printf("[db] channel pictures: %v; listing text messages only", err)
+			}
+			return channels
+		}
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				keep[id] = true
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return channels
+		}
+	}
+	sums := idx.summaries(keep)
+	if len(sums) == 0 {
+		return channels
+	}
+	str := func(v interface{}) string { s, _ := v.(string); return s }
+	pos := make(map[string]int, len(channels))
+	for i, c := range channels {
+		// A row stored before the ingestor's casing migration says "public";
+		// its pictures are indexed as "Public".
+		pos[normalizeChannelName(str(c.name))] = i
+	}
+	names := make([]string, 0, len(sums))
+	for ch := range sums {
+		names = append(names, ch)
+	}
+	sort.Strings(names) // a fixed order for channels with equal times
+	for _, ch := range names {
+		p := sums[ch]
+		i, ok := pos[ch]
+		if !ok {
+			channels = append(channels, channelListRow{
+				name: ch, lastMessage: p.lastText, lastSender: p.lastSender,
+				count: p.count, lastActivity: p.lastActivity, oldest: p.oldest,
+			})
+			continue
+		}
+		c := &channels[i]
+		c.count += p.count
+		if p.lastActivity > str(c.lastActivity) {
+			c.lastActivity, c.lastMessage, c.lastSender = p.lastActivity, p.lastText, p.lastSender
+		}
+		if old := str(c.oldest); old == "" || p.oldest < old {
+			c.oldest = p.oldest
+		}
+	}
+	sort.SliceStable(channels, func(a, b int) bool {
+		return str(channels[a].lastActivity) > str(channels[b].lastActivity)
+	})
+	return channels
 }
 
 // channelsMissFunc returns the channelsMissHook call for one lookup, or nil.
@@ -4031,15 +4166,27 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	if len(region) > 0 {
 		r = region[0]
 	}
-	return db.getVisibleChannelMessages(channelHash, limit, offset, r, nil)
+	return db.getVisibleChannelMessages(channelHash, limit, offset, r, nil, nil)
 }
+
+// channelMessagesWithPicturesFrom is a channel's messages as a table t of
+// ids: its text messages (channel_hash = the 1st parameter, read from the
+// covering partial index idx_tx_channel_hash alone, as the text-only query
+// reads them) and its pictures (a JSON array of ids, the 2nd parameter,
+// each looked up by rowid, so a row removed since the index read is left
+// out).
+const channelMessagesWithPicturesFrom = `(
+		SELECT id FROM transmissions WHERE channel_hash = ? AND payload_type = 5
+		UNION ALL
+		SELECT id FROM transmissions WHERE id IN (SELECT value FROM json_each(?))) t`
 
 // getVisibleChannelMessages is GetChannelMessages for
 // /api/channels/{hash}/messages (#1023 M2): the ping-bot reply does not
 // name a hidden relay. Its hop is shown by its raw path prefix, as the
 // Packets page shows a hop that did not resolve, and its key is not
-// looked up. A nil hidden names every relay.
-func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, regionParam string, hidden *hiddenPredicate) ([]jsonObject, int, error) {
+// looked up. A nil hidden names every relay. known is the hop test of a
+// message's airtime (#2067, visibleRelayHashes); nil knows no repeater.
+func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, regionParam string, hidden *hiddenPredicate, known relayHashKnown) ([]jsonObject, int, error) {
 	support := db.packetScopeSupport(context.Background())
 	if limit <= 0 {
 		limit = 100
@@ -4079,10 +4226,24 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		}
 	}
 
+	// #1986: a channel's pictures (GRP_DATA, which has no channel_hash)
+	// join its text messages by id, so the count, the page order, the
+	// offset and the region filter treat a picture as one message.
+	txFrom, txWhere := `transmissions t`, `t.channel_hash = ? AND t.payload_type = 5`
+	whereArgs := []interface{}{channelHash}
+	pictures := false
+	if db.channelPictures != nil && db.refreshChannelPictures() {
+		if ids, n := db.channelPictures.ids(channelHash); n > 0 {
+			txFrom, txWhere = channelMessagesWithPicturesFrom, `1`
+			whereArgs = append(whereArgs, ids)
+			pictures = true
+		}
+	}
+
 	// 1) Total count (after region filter, before pagination).
-	countSQL := `SELECT COUNT(*) FROM transmissions t
-		WHERE t.channel_hash = ? AND t.payload_type = 5` + regionFilter
-	countArgs := []interface{}{channelHash}
+	countSQL := `SELECT COUNT(*) FROM ` + txFrom + `
+		WHERE ` + txWhere + regionFilter
+	countArgs := append([]interface{}{}, whereArgs...)
 	countArgs = append(countArgs, regionArgs...)
 	var total int
 	if err := db.conn.QueryRow(countSQL, countArgs...).Scan(&total); err != nil {
@@ -4110,19 +4271,11 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 	//    contract matches the in-memory path's tail-of-msgOrder convention.
 	pageSQL := `SELECT t.id,
 		COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
-		FROM transmissions t
-		WHERE t.channel_hash = ? AND t.payload_type = 5
+		FROM ` + txFrom + `
+		WHERE ` + txWhere + regionFilter + `
 		ORDER BY latest_obs_epoch DESC, t.id DESC
 		LIMIT ? OFFSET ?`
-	if len(regionCodes) > 0 {
-		pageSQL = `SELECT t.id,
-			COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
-			FROM transmissions t
-			WHERE t.channel_hash = ? AND t.payload_type = 5` + regionFilter + `
-			ORDER BY latest_obs_epoch DESC, t.id DESC
-			LIMIT ? OFFSET ?`
-	}
-	pageArgs := []interface{}{channelHash}
+	pageArgs := append([]interface{}{}, whereArgs...)
 	pageArgs = append(pageArgs, regionArgs...)
 	pageArgs = append(pageArgs, limit, offset)
 
@@ -4166,7 +4319,7 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 	}
 	var obsSQL string
 	if db.isV3() {
-		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
+		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12), length(t.raw_hex),
 				obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
@@ -4174,7 +4327,7 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 			WHERE t.id IN (` + strings.Join(idPlaceholders, ",") + `)
 			ORDER BY o.id ASC`
 	} else {
-		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
+		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12), length(t.raw_hex),
 				o.observer_id, o.observer_name, o.snr, o.rssi, o.direction, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
@@ -4193,6 +4346,18 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		Repeats          int
 		LatestEpoch      int64 // max observation timestamp (unix seconds) — issue #1366
 		PathHashSizeMask uint8
+		// Observers (#2057) holds the distinct observers among the rows
+		// Repeats counts; an observation with no observer at all makes
+		// the count unknown (ObserverUnknown), and observerCount is left
+		// out.
+		Observers       map[string]struct{}
+		ObserverUnknown bool
+		// Hops (#2067) are the different hop hashes of every observation's
+		// path, with the observers that saw them; MinFrame is its frame
+		// without any path hash. Hops is nil when there is no figure (not
+		// flood, a frame that does not read).
+		Hops     *hopTally
+		MinFrame int
 	}
 	msgMap := make(map[int]*msg, len(pageIDs))
 
@@ -4226,9 +4391,9 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		var pktHash, dj, fs, rawHexHead, obsID, obsName, direction, pathJSON, resolvedPathJSON sql.NullString
 		var snr, rssi sql.NullFloat64
 		var obsTs sql.NullInt64
-		var routeType sql.NullInt64
+		var routeType, rawHexLen sql.NullInt64
 		var scopeName sql.NullString
-		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &obsID, &obsName, &snr, &rssi, &direction, &pathJSON, &obsTs, &routeType}
+		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &rawHexLen, &obsID, &obsName, &snr, &rssi, &direction, &pathJSON, &obsTs, &routeType}
 		if db.hasScopeName() {
 			scanArgs = append(scanArgs, &scopeName)
 		}
@@ -4268,9 +4433,26 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 			observerName = obsID.String
 		}
 
+		// #2057: the observer this row counts for, as the ping reply's
+		// breadth counts them (its key, else its name).
+		observerKey := ""
+		if obsID.Valid && obsID.String != "" {
+			observerKey = strings.ToLower(strings.TrimSpace(obsID.String))
+		} else {
+			observerKey = observerName
+		}
+
 		pathHashSizeMask := observedPathHashSizeMask(nullStrVal(pathJSON))
 		if existing, ok := msgMap[txID]; ok {
 			existing.Repeats++
+			if existing.Hops != nil { // #2067
+				existing.Hops.addPath(pathHops, observerTag(observerKey))
+			}
+			if observerKey == "" {
+				existing.ObserverUnknown = true
+			} else {
+				existing.Observers[observerKey] = struct{}{}
+			}
 			existing.PathHashSizeMask |= pathHashSizeMask
 			existing.Data["observedPathHashSizes"] = observedPathHashSizes(existing.PathHashSizeMask)
 			if obsTs.Valid && obsTs.Int64 > existing.LatestEpoch {
@@ -4313,6 +4495,19 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 				displayText = text[idx+2:]
 			}
 		}
+		// #1986: a picture's sender is the envelope's, and its text the one
+		// a picture sent as channel text carries ("im4:…").
+		isPicture := false
+		if pictures && decoded["type"] == "GRP_DATA" {
+			if p, ok := channelPictureFromJSON(dj.String); ok {
+				sender, displaySender, displayText = p.Sender, p.Sender, p.Text
+				isPicture = true
+			}
+		}
+		// #2057: a picture sent as channel text, while pictures are on.
+		if !isPicture && db.channelPictures != nil && channelPictureTextShape(displayText) {
+			isPicture = true
+		}
 		senderTs := decoded["sender_timestamp"]
 		// entryObserverPubkey: a 0-hop (direct) reception has no relay path,
 		// so entryPrefix is empty and annotateMessageAreas has nothing to
@@ -4347,6 +4542,26 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 			},
 			Repeats:          1,
 			PathHashSizeMask: pathHashSizeMask,
+			Observers:        make(map[string]struct{}, 4),
+		}
+		if observerKey == "" {
+			m.ObserverUnknown = true
+		} else {
+			m.Observers[observerKey] = struct{}{}
+		}
+		// #2067: the hop hashes and the frame without a path, for "airtime
+		// at least …".
+		if rawHexLen.Valid {
+			if n, w, ok := messageMinFrameBytes(rawHexHead.String, int(rawHexLen.Int64/2)); ok {
+				m.MinFrame = n
+				m.Hops = newHopTally(w)
+				m.Hops.addPath(pathHops, observerTag(observerKey))
+			}
+		}
+		// #2057: a picture's frame length, for "On the air: N bytes"; the
+		// page reads its airtime from /api/config/client frameAirtimeMs.
+		if isPicture && rawHexLen.Valid && rawHexLen.Int64 > 0 {
+			m.Data["airBytes"] = int(rawHexLen.Int64 / 2)
 		}
 		setChannelHashHex(m.Data, decoded[channelHashHexKey])
 		if obsTs.Valid {
@@ -4535,6 +4750,13 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 			continue
 		}
 		m.Data["repeats"] = m.Repeats
+		if !m.ObserverUnknown {
+			m.Data["observerCount"] = len(m.Observers) // #2057
+		}
+		if m.Hops != nil { // #2067
+			m.Data["relayHashCount"] = m.Hops.count(known)
+			m.Data["minFrameBytes"] = m.MinFrame
+		}
 		// Issue #1366: emit LatestSeen (max obs timestamp) as the rendered
 		// `timestamp` field. `first_seen` stays alongside for debug.
 		if m.LatestEpoch > 0 {
