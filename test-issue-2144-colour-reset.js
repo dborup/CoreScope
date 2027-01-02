@@ -43,6 +43,40 @@ SECTIONS.forEach((c) => {
     assert.strictEqual(h.ctx.window.SITE_CONFIG[c.section] && h.ctx.window.SITE_CONFIG[c.section][c.key], undefined, 'the effective config still holds it');
   });
 });
+test('the nav colour: the reset takes the gradient off the top nav', () => {
+  // The nav gradient is an inline style on .top-nav, not a variable.
+  const nav = { style: { background: '' } };
+  const h = loadCustomizer(withTypes((ctx) => {
+    ctx.document.querySelector = (sel) => (sel === '.top-nav' ? nav : null);
+  }));
+  h.api.init({});
+  h.api.setOverride('theme', 'navBg', '#123456');
+  assert.ok(/linear-gradient\(.*#123456/.test(nav.style.background), 'set-up: gradient after the pick, got ' + JSON.stringify(nav.style.background));
+  h.api.clearOverride('theme', 'navBg');
+  assert.strictEqual(nav.style.background, '', 'the gradient is still on the nav');
+});
+test('a node colour with a colour-blind preset: the reset takes the !important copy off <body>', () => {
+  // With a preset active the pick is also written on <body> (#1446); with
+  // no nodeColors in the config the branch that removes it does not run.
+  const h = loadCustomizer(withTypes((ctx) => { ctx.document.body.setAttribute('data-cb-preset', 'deuteranopia'); }));
+  const bodyStyle = h.ctx.document.body.style;
+  h.api.init({});
+  h.api.setOverride('nodeColors', 'room', '#123456');
+  assert.strictEqual(bodyStyle.getPropertyValue('--mc-role-room'), '#123456', 'set-up: the pick is on <body>');
+  h.api.clearOverride('nodeColors', 'room');
+  assert.strictEqual(bodyStyle.getPropertyValue('--mc-role-room'), '', '--mc-role-room is still on <body>');
+});
+test('a type colour: the reset redraws the badges with the built-in colour', () => {
+  let drawn = null;
+  const h = loadCustomizer(withTypes((ctx) => {
+    ctx.window.syncBadgeColors = () => { drawn = ctx.window.TYPE_COLORS.REQ; };
+  }));
+  h.api.init({});
+  h.api.setOverride('typeColors', 'REQ', '#123456');
+  assert.strictEqual(drawn, '#123456', 'set-up: badges drawn with the pick');
+  h.api.clearOverride('typeColors', 'REQ');
+  assert.strictEqual(drawn, BUILTIN.REQ, 'badges were not redrawn after the reset');
+});
 test('the Request colour: TYPE_COLORS.REQ (what badges and the field read) is the built-in colour again', () => {
   const h = loadCustomizer(withTypes());
   h.api.init({});
