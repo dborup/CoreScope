@@ -8,6 +8,10 @@
   // one of them must not create a list row again; replaced on every load.
   let hiddenChannelNames = new Set();
   let selectedHash = null;
+  // #2117: a channel opened from the list has its own history entry, so
+  // Back returns to the list (sheet-history.js). Another channel picked
+  // while one is shown replaces it: no step for each.
+  const chHistory = window.SheetHistory ? window.SheetHistory.create('channelView') : null;
   let messages = [];
   let wsHandler = null;
   let airtimeExplainer = null; // #2067: the airtime explanation (message-airtime.js)
@@ -446,7 +450,7 @@
         // still leaves messages untouched, as before.
         var hadPendingLoad = messageLoadPending !== 0 && messageLoadPending === messageRequestId;
         selectedHash = remapped.hash;
-        history.replaceState(null, '', channelsUrl(`#/channels/${encodeURIComponent(selectedHash)}`));
+        history.replaceState(history.state, '', channelsUrl(`#/channels/${encodeURIComponent(selectedHash)}`));
         renderChannelList();
         if (hadPendingLoad) selectChannel(selectedHash);
         return false;
@@ -454,7 +458,9 @@
     }
     selectedHash = null;
     messages = [];
-    history.replaceState(null, '', channelsUrl('#/channels'));
+    // On the channel's own entry (#2117) its end is a Back, not a second
+    // list entry.
+    if (!(chHistory && chHistory.close())) history.replaceState(history.state, '', channelsUrl('#/channels'));
     renderChannelList();
     const header = document.getElementById('chHeader');
     if (header) header.querySelector('.ch-header-text').textContent = 'Select a channel';
@@ -543,7 +549,7 @@
     const node = await lookupNode(name);
     selectedNode = name;
     var _chBase = _capturedHash ? '#/channels/' + encodeURIComponent(_capturedHash) : '#/channels';
-    history.replaceState(null, '', channelsUrl(_chBase, 'node=' + encodeURIComponent(name)));
+    history.replaceState(history.state, '', channelsUrl(_chBase, 'node=' + encodeURIComponent(name)));
 
     let panel = document.getElementById('chNodePanel');
     if (!panel) {
@@ -606,7 +612,7 @@
     if (panel) panel.classList.remove('open');
     selectedNode = null;
     var _chRestoreUrl = selectedHash ? '#/channels/' + encodeURIComponent(selectedHash) : '#/channels';
-    history.replaceState(null, '', channelsUrl(_chRestoreUrl));
+    history.replaceState(history.state, '', channelsUrl(_chRestoreUrl));
     if (_nodePanelTrigger && typeof _nodePanelTrigger.focus === 'function') {
       _nodePanelTrigger.focus();
       _nodePanelTrigger = null;
@@ -903,7 +909,7 @@
       if (selectedHash === channelHash) {
         selectedHash = null;
         messages = [];
-        history.replaceState(null, '', channelsUrl('#/channels'));
+        if (!(chHistory && chHistory.close())) history.replaceState(history.state, '', channelsUrl('#/channels'));
         var msgEl2 = document.getElementById('chMessages');
         if (msgEl2) msgEl2.innerHTML = '<div class="ch-empty">Choose a channel from the sidebar to view messages</div>';
         var header2 = document.getElementById('chHeader');
@@ -1698,17 +1704,10 @@
       var action = btn.dataset.action;
       if (action === 'ch-close-node') closeNodeDetail();
       if (action === 'ch-back') {
-        // Mobile slide-back: return to the channel list view.
-        selectedHash = null;
-        messages = [];
-        if (window.ChannelPicture) window.ChannelPicture.reset(); // #1986
-        history.replaceState(null, '', channelsUrl('#/channels'));
-        document.querySelector('.ch-layout')?.classList.remove('ch-detail-open');
-        var headerT = document.querySelector('#chHeader .ch-header-text');
-        if (headerT) headerT.textContent = 'Select a channel';
-        var msgEl = document.getElementById('chMessages');
-        if (msgEl) msgEl.innerHTML = '<div class="ch-empty">Choose a channel from the sidebar to view messages</div>';
-        renderChannelList();
+        // Mobile slide-back: return to the channel list view. On the
+        // channel's own entry that is a Back (#2117).
+        if (!(chHistory && chHistory.close())) history.replaceState(history.state, '', channelsUrl('#/channels'));
+        showChannelList();
       }
     });
 
@@ -1865,7 +1864,7 @@
         return;
       }
       const item = e.target.closest('.ch-item[data-hash], .ch-row[data-hash]');
-      if (item) selectChannel(item.dataset.hash);
+      if (item) openFromList(item.dataset.hash);
     });
 
     const msgEl = document.getElementById('chMessages');
@@ -2295,7 +2294,53 @@
 
   var timeAgoTimer = null;
 
+  // The list without a channel: the phone's list view, the computer's empty
+  // pane. The address is the caller's (the back arrow, Back #2117).
+  function showChannelList() {
+    selectedHash = null;
+    messages = [];
+    if (window.ChannelPicture) window.ChannelPicture.reset(); // #1986
+    document.querySelector('.ch-layout')?.classList.remove('ch-detail-open');
+    var headerT = document.querySelector('#chHeader .ch-header-text');
+    if (headerT) { headerT.textContent = 'Select a channel'; headerT.title = ''; }
+    var msgEl = document.getElementById('chMessages');
+    if (msgEl) msgEl.innerHTML = '<div class="ch-empty">Choose a channel from the sidebar to view messages</div>';
+    document.getElementById('chScrollBtn')?.classList.add('hidden');
+    renderChannelList();
+  }
+
+  // A tap on a channel in the list (#2117): with none shown it opens in an
+  // entry of its own, so Back returns to the list; with one shown (beside
+  // the list on a computer) it replaces that entry.
+  function openFromList(hash) {
+    if (!selectedHash && chHistory) chHistory.open(channelsUrl(`#/channels/${encodeURIComponent(hash)}`), history.state);
+    return selectChannel(hash);
+  }
+
+  // app.js asks this before it would mount the page again (#2117): Back to
+  // the list entry of a channel opened from it shows the list, Forward onto
+  // the channel's entry opens it again, both in place. false for anything
+  // else: the page is mounted again, as before.
+  function update(routeParam) {
+    const reached = chHistory ? chHistory.reached() : null;
+    if (reached === 'back') {
+      showChannelList();
+      // The list entry takes the region of now (it may have changed while
+      // the channel was open), as Packets' list entry takes its filters.
+      syncRegionInUrl();
+      // After the list: closeNodeDetail() writes the address without a channel.
+      if (selectedNode) closeNodeDetail();
+      return true;
+    }
+    if (reached === 'forward' && routeParam) {
+      selectChannel(routeParam);
+      return true;
+    }
+    return false;
+  }
+
   function destroy() {
+    if (chHistory) chHistory.reset(); // #2117
     if (window.ChannelPicture) window.ChannelPicture.reset(); // #1986
     if (airtimeExplainer) airtimeExplainer.destroy(); // #2067
     airtimeExplainer = null;
@@ -2720,7 +2765,7 @@
     params.delete('add');
     var q = params.toString();
     var path = String(location.hash || '').split('?')[0];
-    history.replaceState(null, '', q ? path + '?' + q : path);
+    history.replaceState(history.state, '', q ? path + '?' + q : path);
     var name = window.ChannelSuggestions.pickAdd(raw, window.ChannelSuggestions.split(__knownChannels).suggestions);
     if (name) addUserChannel(name, '');
   }
@@ -2988,7 +3033,7 @@
     // Clear unread badge on the channel we're about to view (#1029).
     var __selCh = channels.find(function (c) { return c.hash === hash; });
     if (__selCh && __selCh.unread) { __selCh.unread = 0; }
-    history.replaceState(null, '', channelsUrl(`#/channels/${encodeURIComponent(hash)}`));
+    history.replaceState(history.state, '', channelsUrl(`#/channels/${encodeURIComponent(hash)}`));
     // #1367: mobile slide-in — flip the layout into detail mode so CSS
     // can swap the visible pane. Desktop is a no-op (rule matches mobile).
     document.querySelector('.ch-layout')?.classList.add('ch-detail-open');
@@ -3422,5 +3467,5 @@
     return { channels: channels, messages: messages, selectedHash: selectedHash };
   };
   window._channelsShouldProcessWSMessageForRegion = shouldProcessWSMessageForRegion;
-  registerPage('channels', { init, destroy });
+  registerPage('channels', { init, destroy, update });
 })();

@@ -144,7 +144,8 @@ function extractFunctionSource(src, marker) {
 function extractUpdatePacketsUrl() {
   const src = fs.readFileSync(__dirname + '/public/packets.js', 'utf-8');
   // #147: updatePacketsUrl(detail) takes an optional detail argument; the
-  // tests below leave it undefined (the plain filter-change call).
+  // tests below leave it undefined (the plain filter-change call). #2117:
+  // so is ownEntry (a phone's sheet opened from the list).
   const body = extractFunctionSource(src, 'function updatePacketsUrl(');
   // updatePacketsUrl() delegates button visibility to updateClearFiltersVisibility()
   const vis = extractFunctionSource(src, 'function updateClearFiltersVisibility()');
@@ -154,9 +155,11 @@ function extractUpdatePacketsUrl() {
 // Since #121 the handler empties the closure selection Sets and rebuilds
 // both menus through the multi-select helpers in the same scope. Since #180
 // it also closes the packet detail (closeDetailPanel, selectedObservationId).
+// #2117: a phone's sheet on its own entry closes with a Back (sheetHistory,
+// none here: the handler then writes the list's address itself, as before).
 // Since #1232 M3 it also resets the "My packets" picker (minePicker).
 const MENU_PARAMS = ['selectedObservers', 'buildObserverMenu', 'updateObsTrigger',
-  'selectedTypes', 'buildTypeMenu', 'updateTypeTrigger', 'closeDetailPanel', 'selectedObservationId', 'minePicker'];
+  'selectedTypes', 'buildTypeMenu', 'updateTypeTrigger', 'closeDetailPanel', 'selectedObservationId', 'minePicker', 'sheetHistory'];
 function menuStubs(picker) {
   const s = { selectedObservers: new Set(['obs1']), selectedTypes: new Set(['4']), rebuilt: [], detailClosed: 0 };
   s.args = [s.selectedObservers, () => s.rebuilt.push('observerMenu'), () => s.rebuilt.push('observerTrigger'),
@@ -317,7 +320,7 @@ test('updatePacketsUrl shows clear button when time window != default', () => {
   const DEFAULT_TIME_WINDOW = 15;
   const fn = new Function(
     'filters', 'savedTimeWindowMin', 'DEFAULT_TIME_WINDOW',
-    'document', 'history', 'RegionFilter', 'buildPacketsQuery', 'location', 'detail',
+    'document', 'history', 'RegionFilter', 'buildPacketsQuery', 'location', 'detail', 'ownEntry',
     updateUrlBody
   );
   fn(filters, savedTimeWindowMin, DEFAULT_TIME_WINDOW,
@@ -331,7 +334,7 @@ test('updatePacketsUrl hides clear button when all filters default', () => {
   const filters = {};
   const fn = new Function(
     'filters', 'savedTimeWindowMin', 'DEFAULT_TIME_WINDOW',
-    'document', 'history', 'RegionFilter', 'buildPacketsQuery', 'location', 'detail',
+    'document', 'history', 'RegionFilter', 'buildPacketsQuery', 'location', 'detail', 'ownEntry',
     updateUrlBody
   );
   fn(filters, 15, 15, ctx.document, ctx.history, ctx.RegionFilter, () => '', ctx.location);
@@ -344,7 +347,7 @@ test('#1232 M3: updatePacketsUrl shows clear button when "My packets" is the onl
   const filters = { mine: 'a1'.repeat(32) };
   const fn = new Function(
     'filters', 'savedTimeWindowMin', 'DEFAULT_TIME_WINDOW',
-    'document', 'history', 'RegionFilter', 'buildPacketsQuery', 'location', 'detail',
+    'document', 'history', 'RegionFilter', 'buildPacketsQuery', 'location', 'detail', 'ownEntry',
     updateUrlBody
   );
   fn(filters, 15, 15, ctx.document, ctx.history, ctx.RegionFilter, () => '', ctx.location);

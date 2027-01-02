@@ -858,6 +858,16 @@
     return html;
   }
   let selectedId = null;
+  // #2117: on a phone (the bottom sheet, or the slide-over up to 1023 px) a
+  // packet opened from the list has its own history entry, so Back closes
+  // it and returns to the list as it was (sheet-history.js). _sheetQuiet:
+  // the sheet closes without going Back (another packet replaces it, Back
+  // already went, or the page moves on to another route).
+  const sheetHistory = window.SheetHistory ? window.SheetHistory.create('packetsSheet') : null;
+  let _sheetQuiet = false;
+  // Each Back or Forward followed in place: a packet Forward still fetches
+  // does not open after a later Back.
+  let _sheetMoves = 0;
   function _isColorByHash() { return localStorage.getItem('meshcore-color-packets-by-hash') !== 'false'; }
   function _currentTheme() { return document.documentElement.dataset.theme || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); }
   function _hashStripeStyle(hash) { return _isColorByHash() && hash && window.HashColor ? 'border-left:4px solid ' + HashColor.hashToHsl(hash, _currentTheme()) + ';' : ''; }
@@ -1171,7 +1181,9 @@
   // caller changes the selection or closes the detail (Clear Filters,
   // #180); without it the current subpath, ?obs= and the row mark are
   // kept (filter changes, cold load).
-  function updatePacketsUrl(detail) {
+  // ownEntry (#2117): the detail opens from the list as a phone's sheet, in
+  // a new entry after the list's (SheetHistory.open) instead of in place.
+  function updatePacketsUrl(detail, ownEntry) {
     var cur = String(location.hash || '');
     // The packets list route: #/packets, #/packets/…, #/packets?…, or no
     // route at all (the router's default page).
@@ -1201,7 +1213,8 @@
     // its modal opened on there (#180). A selection sets or clears the row
     // mark (#1735).
     var state = detail ? withRowObs(history.state, subpath && detail.obs ? detail.rowObs : null) : history.state;
-    history.replaceState(state, '', '#/packets' + subpath + query);
+    if (ownEntry && sheetHistory) sheetHistory.open('#/packets' + subpath + query, state);
+    else history.replaceState(state, '', '#/packets' + subpath + query);
     updateClearFiltersVisibility();
   }
 
@@ -1767,8 +1780,86 @@
     if (e.key === 'Escape') {
       // #217: an open +N path popover takes this Escape; the detail panel stays.
       if (_pathPopover && _pathPopover.isOpen()) { _pathPopover.close(); return; }
+      // #2117: the phone's sheet on its own entry closes with a Back.
+      const sheet = document.getElementById('mobileDetailSheet');
+      if (sheet && sheet.classList.contains('open') && sheetHistory && sheetHistory.owns()) { closeMobileSheet(); return; }
       closeDetailPanel();
     }
+  }
+
+  // A packet the address names (a link or a reload, and Forward onto a
+  // sheet's own entry, #2117) opens in that entry: no new one. ?obs= picks
+  // its observation (obsFromRow: the entry opened it from a list row,
+  // #1735); expand opens its group in the list, as a link does. move: the
+  // Forward this open follows, if any (#2117).
+  async function openLinkedPacket(h, obsTarget, obsFromRow, gen, expand, move) {
+    const keep = { keepEntry: true };
+    try {
+      const data = await api(`/packets/${h}`);
+      if (gen !== initGeneration || !data?.packet || (move != null && move !== _sheetMoves)) return;
+      // Find the matching observation by its unique id
+      const obs = obsTarget && data.observations ? data.observations.find(o => String(o.id) === String(obsTarget)) : null;
+      if (obs) {
+        if (expand) expandedHashes.add(h);
+        const obsPacket = {...data.packet, observer_id: obs.observer_id, observer_name: obs.observer_name, snr: obs.snr, rssi: obs.rssi, path_json: obs.path_json, resolved_path: obs.resolved_path, direction: obs.direction, timestamp: obs.timestamp, first_seen: obs.timestamp};
+        clearParsedCache(obsPacket);
+        selectPacket(obs.id, h, {packet: obsPacket, observations: data.observations}, obs.id, obsFromRow, keep);
+      } else {
+        selectPacket(data.packet.id, h, data, undefined, undefined, keep);
+      }
+    } catch {}
+  }
+
+  // The sheet is open: the phone's bottom sheet or the slide-over.
+  function sheetShown() {
+    const sheet = document.getElementById('mobileDetailSheet');
+    return !!(sheet && sheet.classList.contains('open')) || !!(window.SlideOver && window.SlideOver.isOpen());
+  }
+
+  // Runs fn with the sheet closing quietly: no Back for it (#2117).
+  // 'teardown': the page is going, so not even the list's address.
+  function quietly(fn, mode) {
+    _sheetQuiet = mode || true;
+    try { fn(); } finally { _sheetQuiet = false; }
+  }
+
+  // The phone's bottom sheet closed by the reader (its close button or
+  // handle, Escape). On the sheet's own entry that is Back (#2117), and
+  // update() closes the rest on the list entry; otherwise it only closes,
+  // as before.
+  function closeMobileSheet() {
+    const sheet = document.getElementById('mobileDetailSheet');
+    if (sheet) sheet.classList.remove('open');
+    if (sheetHistory) sheetHistory.close();
+  }
+
+  // #2117: Back reached the list entry of the sheet opened from it. The
+  // sheet closes in place: the rows, the filters and the place in the list
+  // stay, nothing is fetched. The list entry takes the filters of now.
+  function closeSheetInPlace() {
+    quietly(function () { if (window.SlideOver && window.SlideOver.isOpen()) window.SlideOver.close(); });
+    closeDetailPanel();
+    selectedObservationId = null;
+    updatePacketsUrl({ subpath: '', obs: null });
+  }
+
+  // app.js asks this before it would mount the page again (#2117): Back to
+  // the list entry of the sheet opened from it closes the sheet, Forward
+  // onto the sheet's entry opens it again, both in place. false for
+  // anything else: the page is mounted again, as before.
+  function update(routeParam) {
+    const reached = sheetHistory ? sheetHistory.reached() : null;
+    if (reached) _sheetMoves++;
+    if (reached === 'back') {
+      closeSheetInPlace();
+      return true;
+    }
+    if (reached === 'forward' && routeParam && !routeParam.startsWith('id/') && routeParam.length <= 16) {
+      const obs = getHashParams().get('obs');
+      openLinkedPacket(routeParam, obs, obs != null && rowObsOf(history.state) === obs, initGeneration, false, _sheetMoves);
+      return true;
+    }
+    return false;
   }
 
   function removeAllByopOverlays() {
@@ -1963,25 +2054,7 @@
       directPacketHash = null;
       directObsId = null;
       directObsFromRow = false;
-      try {
-        const data = await api(`/packets/${h}`);
-        if (gen === initGeneration && data?.packet) {
-          if (obsTarget && data.observations) {
-            // Find the matching observation by its unique id
-            const obs = data.observations.find(o => String(o.id) === String(obsTarget));
-            if (obs) {
-              expandedHashes.add(h);
-              const obsPacket = {...data.packet, observer_id: obs.observer_id, observer_name: obs.observer_name, snr: obs.snr, rssi: obs.rssi, path_json: obs.path_json, resolved_path: obs.resolved_path, direction: obs.direction, timestamp: obs.timestamp, first_seen: obs.timestamp};
-              clearParsedCache(obsPacket);
-              selectPacket(obs.id, h, {packet: obsPacket, observations: data.observations}, obs.id, obsFromRow);
-            } else {
-              selectPacket(data.packet.id, h, data);
-            }
-          } else {
-            selectPacket(data.packet.id, h, data);
-          }
-        }
-      } catch {}
+      await openLinkedPacket(h, obsTarget, obsFromRow, gen, true);
     }
 
     if (gen !== initGeneration) return; // the directPacketHash lookup awaited
@@ -2993,10 +3066,13 @@
       // subpath sets filters.hash again on load, so after Clear the URL is
       // the list and the detail it named is closed.
       selectedObservationId = null;
+      // A phone's sheet on its own entry closes with a Back (#2117):
+      // update() then writes the cleared list's address on the list entry.
+      const wentBack = !!(sheetHistory && sheetHistory.close());
       closeDetailPanel();
 
       // Update URL and reload
-      updatePacketsUrl({ subpath: '', obs: null });
+      if (!wentBack) updatePacketsUrl({ subpath: '', obs: null });
       loadPackets();
     });
     // Show clear button if page loaded with active filters (e.g. from URL params)
@@ -5043,11 +5119,15 @@
   let observationPicked = false;
 
   // fromRow: obsRowId is the observation the list row shows, not a pick.
-  async function selectPacket(id, hash, prefetchedData, obsRowId, fromRow) {
+  // opts.keepEntry (#2117): opened by a link, a reload or Forward, in the
+  // entry that names it already. Otherwise a tap on the list opens a phone's
+  // sheet (bottom sheet or slide-over) in an entry of its own, so Back
+  // closes it; the computer's pane beside the list keeps replacing the
+  // list's entry, as does a packet that replaces one already shown.
+  async function selectPacket(id, hash, prefetchedData, obsRowId, fromRow, opts) {
     selectedId = id;
     selectedObservationId = obsRowId || null;
     observationPicked = !!obsRowId && !fromRow;
-    updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId, rowObs: fromRow ? selectedObservationId : null });
     const isMobileNow = window.innerWidth <= 640;
     // #1168 review note: this branch is intentionally narrower than nodes.js /
     // observers.js. On packets, ≤640 falls through to the legacy mobile bottom
@@ -5060,6 +5140,8 @@
     // side-anchored slide-over. Do NOT "fix" the inconsistency without
     // discussing with the issue author.
     const useSlideOver = !isMobileNow && window.SlideOver && window.SlideOver.shouldUse();
+    const ownEntry = !(opts && opts.keepEntry) && (isMobileNow || !!useSlideOver) && !sheetShown();
+    updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId, rowObs: fromRow ? selectedObservationId : null }, ownEntry);
     // #1662: before the redraw below, which replaces the focused row.
     const opener = useSlideOver ? _openerFocus(document.getElementById('pktBody'), id, hash) : null;
     renderTableRows();
@@ -5067,7 +5149,7 @@
     if (useSlideOver) {
       // #1056 AC#4: narrow viewports (641–1023) — open detail in slide-over
       // overlay rather than the side panel.
-      panel = window.SlideOver.open({
+      const openSlideOver = () => window.SlideOver.open({
         title: hash ? ('Packet ' + String(hash).slice(0, 12)) : 'Packet detail',
         // After close, the rows are re-rendered (see onClose). Use a resolver
         // to look up the originating row in the post-render DOM by data-hash
@@ -5083,10 +5165,18 @@
         onClose: function () {
           selectedId = null;
           selectedObservationId = null;
+          if (_sheetQuiet === 'teardown') return;
+          // #2117: the reader closed it (its close button, a swipe down,
+          // Escape, the backdrop) on its own entry: Back, and update()
+          // finishes on the list entry.
+          if (!_sheetQuiet && sheetHistory && sheetHistory.close()) return;
           updatePacketsUrl({ subpath: '', obs: null });
           renderTableRows();
         }
       });
+      // A packet that replaces the one shown closes it without a Back.
+      if (window.SlideOver.isOpen()) quietly(() => { panel = openSlideOver(); });
+      else panel = openSlideOver();
       panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
     } else if (isMobileNow) {
       // Use mobile bottom sheet
@@ -5097,12 +5187,8 @@
         sheet.className = 'mobile-detail-sheet';
         sheet.innerHTML = '<div class="mobile-sheet-handle"></div><button class="mobile-sheet-close" id="mobileSheetClose" aria-label="Close"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button><div class="mobile-sheet-content"></div>';
         document.body.appendChild(sheet);
-        sheet.querySelector('#mobileSheetClose').addEventListener('click', () => {
-          sheet.classList.remove('open');
-        });
-        sheet.querySelector('.mobile-sheet-handle').addEventListener('click', () => {
-          sheet.classList.remove('open');
-        });
+        sheet.querySelector('#mobileSheetClose').addEventListener('click', closeMobileSheet);
+        sheet.querySelector('.mobile-sheet-handle').addEventListener('click', closeMobileSheet);
       }
       panel = sheet.querySelector('.mobile-sheet-content');
       panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
@@ -5604,7 +5690,10 @@
           //   - #mobileDetailSheet (small-mobile bottom sheet)
           if (window.innerWidth <= 767) {
             try { closeDetailPanel(); } catch (_) {}
-            try { if (window.SlideOver && window.SlideOver.close) window.SlideOver.close(); } catch (_) {}
+            // The route view is a new entry, not a Back, and the packet's
+            // entry keeps its address, so Back from the map returns to it
+            // (#2117), as with the bottom sheet.
+            try { if (window.SlideOver && window.SlideOver.close) quietly(() => window.SlideOver.close(), 'teardown'); } catch (_) {}
             try {
               const sheet = document.getElementById('mobileDetailSheet');
               if (sheet) sheet.classList.remove('open');
@@ -6474,8 +6563,18 @@
       window.removeEventListener('resize', _placePathPopover);
       if (_rowHeightRaf) { cancelAnimationFrame(_rowHeightRaf); _rowHeightRaf = null; }
       if (_topRowRaf) { cancelAnimationFrame(_topRowRaf); _topRowRaf = null; }
+      // #2117: no sheet outlives the page: it is mounted again by the
+      // customizer's redraw, or by Back to a list entry it does not follow
+      // in place (after a reload), and the list opens without it.
+      if (sheetHistory) sheetHistory.reset();
+      quietly(function () {
+        if (window.SlideOver && window.SlideOver.isOpen()) window.SlideOver.close();
+        const sheet = document.getElementById('mobileDetailSheet');
+        if (sheet) sheet.classList.remove('open');
+      }, 'teardown');
       return destroy();
-    }
+    },
+    update: update,
   });
 
   // Standalone packet detail page: #/packet/123 or #/packet/HASH
