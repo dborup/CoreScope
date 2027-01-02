@@ -27,9 +27,21 @@
  *     popup);
  *  6. leaving the route (Close, and a nav to plain #/map, and on to Live)
  *     puts the map back at full width and leaves no panel width behind;
- *  7. 375x560 (touch), usual and saved width: the phone layout is unchanged
- *     (map full width from x=0 with no margin, the bottom sheet under it);
- *  8. no page errors.
+ *  7. 375x560 (touch) and 767x1000, usual and saved width: the phone layout
+ *     is unchanged (map full width from x=0 with no margin, the bottom sheet
+ *     under it);
+ *  8. (PR 2140 review, findings 1 and 2) 1280x800: after the reader moved
+ *     the map, collapsing, expanding, dragging the panel and opening the
+ *     side pane leave the reader's view alone (the route markers keep their
+ *     x inside the map and the zoom stays, as PR 2138 asks for collapse); a
+ *     window resize still fits the route again, as on master;
+ *  9. (findings 3 and 6) 1280x800: a drag with a 500 ms pause in it: no
+ *     Leaflet resize and no fit before mouseup; after mouseup one resize,
+ *     within 100 ms of it (the observer waits 200 ms, so this one is the
+ *     mouseup's own), and Leaflet's size is the box's;
+ * 10. (finding 4) 1280x800: closing the route during a drag ends the drag:
+ *     later moves and the mouseup set no panel width and save nothing;
+ * 11. no page errors.
  *
  * Read-only: nothing is written to the server.
  *
@@ -307,14 +319,14 @@ const GEOM = () => {
   });
 
   // ── 7. Phone unchanged ──────────────────────────────────────────────────
-  for (const sidebarWidth of [null, 480]) {
-    await step(`7: 375x560 (touch), ${sidebarWidth ? 'saved width ' + sidebarWidth : 'usual'}: the phone layout is unchanged`, async () => {
-      const { ctx, page, errors } = await newPage({ width: 375, height: 560 }, { sidebarWidth });
+  for (const vp of [{ width: 375, height: 560 }, { width: 767, height: 1000 }]) for (const sidebarWidth of [null, 480]) {
+    await step(`7: ${vp.width}x${vp.height}${vp.width < 600 ? ' (touch)' : ''}, ${sidebarWidth ? 'saved width ' + sidebarWidth : 'usual'}: the phone layout is unchanged`, async () => {
+      const { ctx, page, errors } = await newPage(vp, { sidebarWidth });
       try {
         await openRoute(page);
         const g = await geom(page);
         assert(g.marginLeft === '0px', 'map margin on a phone is ' + g.marginLeft);
-        assert(near(g.map.left, 0) && near(g.map.width, 375), 'map spans ' + g.map.left + '..' + g.map.right);
+        assert(near(g.map.left, 0) && near(g.map.width, vp.width), 'map spans ' + g.map.left + '..' + g.map.right);
         assert(near(g.map.top, 52), 'map top is ' + g.map.top);
         assert(near(g.map.bottom, g.sb.top), 'map ends at ' + g.map.bottom + ', the sheet starts at ' + g.sb.top);
         assert(near(g.sb.left, 0), 'sheet starts at ' + g.sb.left);
@@ -323,6 +335,153 @@ const GEOM = () => {
       } finally { await ctx.close(); }
     });
   }
+
+  // ── 8. A map the reader moved is left alone ─────────────────────────────
+  // The route markers' x inside the map (and their y) and the zoom, the same
+  // measure as PR 2138's collapse case.
+  const routeView = (page) => page.evaluate(() => {
+    const m = document.getElementById('leaflet-map').getBoundingClientRect();
+    const xs = [], ys = [];
+    document.querySelectorAll('.mc-rt-marker-icon').forEach((e) => {
+      const b = e.getBoundingClientRect();
+      if (b.width) { xs.push(b.left + b.width / 2 - m.left); ys.push(b.top + b.height / 2 - m.top); }
+    });
+    return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys), n: xs.length, zoom: window.__mc_map.getZoom(), mapLeft: m.left, mapWidth: m.width };
+  });
+  // The reader drags the map with the real mouse, low in the free part.
+  async function readerDrag(page) {
+    const m = await page.evaluate(() => { const b = document.getElementById('leaflet-map').getBoundingClientRect(); return { x: b.left + 80, y: b.bottom - 90 }; });
+    await page.mouse.move(m.x, m.y);
+    await page.mouse.down();
+    await page.mouse.move(m.x + 60, m.y - 40, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+  }
+  function assertLeftAlone(a, b, what) {
+    const same = Math.abs(a.minX - b.minX) <= 1.5 && Math.abs(a.maxX - b.maxX) <= 1.5 && Math.abs(a.minY - b.minY) <= 1.5 && Math.abs(a.maxY - b.maxY) <= 1.5;
+    assert(a.n >= 2 && b.n === a.n, what + ': route markers ' + a.n + ' -> ' + b.n);
+    assert(same && a.zoom === b.zoom, what + ': the reader\'s view changed: x in the map ' +
+      Math.round(a.minX) + '..' + Math.round(a.maxX) + ' -> ' + Math.round(b.minX) + '..' + Math.round(b.maxX) + ', zoom ' + a.zoom + ' -> ' + b.zoom);
+  }
+  async function dragHandle(page, dx, opts) {
+    const h = await page.evaluate(() => {
+      const b = document.querySelector('.mc-rt-resize-handle').getBoundingClientRect();
+      return { x: b.left + b.width / 2, y: b.top + b.height / 3 };
+    });
+    await page.mouse.move(h.x, h.y);
+    await page.mouse.down();
+    await page.mouse.move(h.x + dx / 2, h.y, { steps: 6 });
+    if (opts && opts.pause) await page.waitForTimeout(opts.pause);
+    if (opts && opts.beforeRest) await opts.beforeRest();
+    await page.mouse.move(h.x + dx, h.y, { steps: 6 });
+    if (opts && opts.beforeUp) await opts.beforeUp();
+    await page.mouse.up();
+  }
+  const ACTIONS = [
+    { name: 'collapsing the panel', run: (page) => page.click('.mc-rt-collapse-btn', { timeout: 5000 }) },
+    { name: 'expanding the panel', before: (page) => page.click('.mc-rt-collapse-btn', { timeout: 5000 }), run: (page) => page.click('.mc-rt-collapse-btn', { timeout: 5000 }) },
+    { name: 'dragging the panel 160 px wider', run: (page) => dragHandle(page, 160) },
+    { name: 'opening the side pane', run: (page) => page.click('#mapPaneToggle', { timeout: 5000 }) },
+  ];
+  for (const a of ACTIONS) {
+    await step(`8: 1280x800: after the reader moved the map, ${a.name} leaves the reader's view alone`, async () => {
+      const { ctx, page, errors } = await newPage({ width: 1280, height: 800 });
+      try {
+        await openRoute(page);
+        if (a.before) { await a.before(page); await page.waitForTimeout(1000); }
+        const fitted = await routeView(page);
+        await readerDrag(page);
+        const moved = await routeView(page);
+        assert(Math.abs(moved.minX - fitted.minX) > 20, 'the reader\'s drag did not move the map');
+        await a.run(page);
+        await page.waitForTimeout(1200);
+        const after = await routeView(page);
+        assert(Math.abs(after.mapWidth - moved.mapWidth) > 100, 'the map did not change size: ' + moved.mapWidth + ' -> ' + after.mapWidth);
+        assertLeftAlone(moved, after, a.name);
+        const g = await geom(page);
+        assert(g.leaflet && near(g.leaflet.x, g.client.x), 'Leaflet width ' + (g.leaflet && g.leaflet.x) + ' is not the box ' + g.client.x);
+        assert(!errors.length, 'page errors: ' + errors.join(' | '));
+      } finally { await ctx.close(); }
+    });
+  }
+  await step('8: 1280x800: after the reader moved the map, a window resize fits the route again (as on master)', async () => {
+    const { ctx, page, errors } = await newPage({ width: 1280, height: 800 });
+    try {
+      await openRoute(page);
+      await readerDrag(page);
+      const moved = await routeView(page);
+      await page.setViewportSize({ width: 1180, height: 800 });
+      await page.waitForTimeout(1200);
+      const after = await routeView(page);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.waitForTimeout(1200);
+      const back = await routeView(page);
+      const freshCtx = await newPage({ width: 1280, height: 800 });
+      let fresh;
+      try { await openRoute(freshCtx.page); fresh = await routeView(freshCtx.page); } finally { await freshCtx.ctx.close(); }
+      assert(Math.abs(after.minX - moved.minX) > 20 || Math.abs(after.maxX - moved.maxX) > 20, 'the window resize left the moved map as it was');
+      assert(Math.abs(back.minX - fresh.minX) <= 2 && Math.abs(back.maxX - fresh.maxX) <= 2 && back.zoom === fresh.zoom,
+        'back at 1280 the route is not fitted as on a fresh open: ' + Math.round(back.minX) + '..' + Math.round(back.maxX) + ' vs ' + Math.round(fresh.minX) + '..' + Math.round(fresh.maxX));
+      assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    } finally { await ctx.close(); }
+  });
+
+  // ── 9. Nothing acts during a drag, even with a pause ────────────────────
+  await step('9: 1280x800: a drag with a 500 ms pause: no Leaflet resize and no fit before mouseup, one resize from the mouseup itself', async () => {
+    const { ctx, page, errors } = await newPage({ width: 1280, height: 800 });
+    try {
+      await openRoute(page);
+      await page.evaluate(() => {
+        const w = window.__e2e2139b = { resizes: [], fits: 0, up: null };
+        const map = window.__mc_map;
+        map.on('resize', () => { w.resizes.push(performance.now()); });
+        for (const k of ['fitBounds', 'setView']) {
+          const orig = map[k];
+          map[k] = function () { w.fits++; return orig.apply(this, arguments); };
+        }
+        document.addEventListener('mouseup', () => { w.up = performance.now(); }, true);
+      });
+      let mid = null;
+      await dragHandle(page, 160, {
+        pause: 500,
+        beforeUp: async () => { mid = await page.evaluate(() => ({ resizes: window.__e2e2139b.resizes.length, fits: window.__e2e2139b.fits })); },
+      });
+      await page.waitForTimeout(800);
+      const w = await page.evaluate(() => window.__e2e2139b);
+      const g = await geom(page);
+      assert(mid.resizes === 0, 'Leaflet was told about the size ' + mid.resizes + ' times before mouseup');
+      assert(mid.fits === 0, 'the route was fitted ' + mid.fits + ' times before mouseup');
+      assert(w.resizes.length === 1, 'Leaflet resize events after the drag: ' + w.resizes.length + ' (want 1)');
+      const lag = w.resizes[0] - w.up;
+      assert(lag >= 0 && lag < 100, 'the resize came ' + Math.round(lag) + ' ms after mouseup, not from the mouseup itself');
+      assert(g.leaflet && near(g.leaflet.x, g.client.x), 'Leaflet width ' + (g.leaflet && g.leaflet.x) + ' is not the box ' + g.client.x);
+      assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    } finally { await ctx.close(); }
+  });
+
+  // ── 10. Closing the route ends a drag ───────────────────────────────────
+  await step('10: 1280x800: closing the route during a drag ends it, later moves and the mouseup set and save nothing', async () => {
+    const { ctx, page, errors } = await newPage({ width: 1280, height: 800 });
+    try {
+      await openRoute(page);
+      await dragHandle(page, 200, {
+        beforeRest: async () => {
+          await page.evaluate(() => { location.hash = '#/map'; });
+          await page.waitForFunction(() => !document.body.classList.contains('mc-route-active'), null, { timeout: 5000 });
+        },
+      });
+      await page.waitForTimeout(500);
+      const s = await page.evaluate(() => ({
+        v: document.body.style.getPropertyValue('--mc-rt-panel-w'), saved: localStorage.getItem('mc-rt-sidebar-width'),
+        sel: document.body.style.userSelect, active: document.body.classList.contains('mc-route-active'),
+      }));
+      assert(!s.active, 'route mode came back');
+      assert(!s.v, 'panel width set on the body after the route closed: ' + s.v);
+      assert(s.saved === null, 'a width was saved after the route closed: ' + s.saved);
+      assert(!s.sel, 'text selection is still off: user-select ' + s.sel);
+      assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    } finally { await ctx.close(); }
+  });
 
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);

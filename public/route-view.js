@@ -654,7 +654,9 @@
     // width, so fit it again, unless the reader has moved the map since:
     // then the map is left alone. sidebar._refit is set by render().
     function panelMoved() {
-      if (mapRef.invalidateSize) mapRef.invalidateSize();
+      // #2139: the map's box really changes with the panel. A map the
+      // reader moved keeps its place inside the box (pan: false).
+      if (mapRef.invalidateSize) mapRef.invalidateSize({ pan: false });
       if (sidebar._refit && !readerMovedMap(mapRef)) sidebar._refit();
     }
     // Wire desktop collapse button (per-session, not persisted)
@@ -690,30 +692,51 @@
     var resizeHandle = sidebar.querySelector('.mc-rt-resize-handle');
     if (resizeHandle) {
       var startX = 0, startW = 0, dragging = false;
-      resizeHandle.addEventListener('mousedown', function (e) {
-        if (window.innerWidth <= 767) return; // mobile: no resize
-        dragging = true;
-        startX = e.clientX;
-        startW = sidebar.getBoundingClientRect().width;
-        document.body.style.userSelect = 'none';
-        e.preventDefault();
-      });
-      document.addEventListener('mousemove', function (e) {
-        if (!dragging) return;
+      // sidebar._dragging tells render()'s ResizeObserver to stand aside
+      // while the panel is dragged: the mouseup tells Leaflet itself.
+      var endDrag = function () {
+        dragging = false;
+        sidebar._dragging = false;
+        document.body.style.userSelect = '';
+      };
+      // #2139: a drag ends with the panel. Once the route view has closed
+      // (the panel left the page), the next move or mouseup ends it and
+      // drops these listeners; nothing is set or saved any more.
+      var panelGone = function () {
+        if (sidebar.isConnected) return false;
+        if (dragging) endDrag();
+        document.removeEventListener('mousemove', onDragMove);
+        document.removeEventListener('mouseup', onDragEnd);
+        return true;
+      };
+      var onDragMove = function (e) {
+        if (panelGone() || !dragging) return;
         var newW = startW + (e.clientX - startX);
         newW = Math.max(220, Math.min(700, newW));
         sidebar.style.width = newW + 'px';
         // #2139: the map's box follows the panel; Leaflet hears of the new
         // size once, on mouseup, not on every move.
         setPanelWidth(newW);
-      });
-      document.addEventListener('mouseup', function () {
-        if (!dragging) return;
-        dragging = false;
-        document.body.style.userSelect = '';
-        try { mapRef.invalidateSize(); } catch (e) { console.warn('[route-view]', e); }
+      };
+      var onDragEnd = function () {
+        if (panelGone() || !dragging) return;
+        endDrag();
+        // Leaflet hears of the new size once, here; the route is fitted
+        // again unless the reader has moved the map (panelMoved).
+        try { panelMoved(); } catch (e) { console.warn('[route-view]', e); }
         try { localStorage.setItem('mc-rt-sidebar-width', String(parseInt(sidebar.style.width, 10) || 320)); } catch (e) {}
+      };
+      resizeHandle.addEventListener('mousedown', function (e) {
+        if (window.innerWidth <= 767) return; // mobile: no resize
+        dragging = true;
+        sidebar._dragging = true;
+        startX = e.clientX;
+        startW = sidebar.getBoundingClientRect().width;
+        document.body.style.userSelect = 'none';
+        e.preventDefault();
       });
+      document.addEventListener('mousemove', onDragMove);
+      document.addEventListener('mouseup', onDragEnd);
     }
     // Wire mobile expand/collapse
     var handle = sidebar.querySelector('.mc-rt-mobile-handle');
@@ -1685,11 +1708,27 @@
         }
       } catch (e) { console.warn('[route-view] ResizeObserver cleanup:', e); }
 
-      var _resizeRefitTimer = null;
-      function onResize() {
+      // #2139: the map's box now really changes with the Route panel
+      // (collapse, expand, drag) and the side pane, and each change reaches
+      // the observer below. Such a change fits the route again only while
+      // the reader has not moved the map (PR 2138's readerMovedMap; a moved
+      // map keeps its place, pan: false), and never during a drag of the
+      // panel (its mouseup tells Leaflet). A window resize fits the route
+      // again, as before.
+      var _resizeRefitTimer = null, _windowResized = false;
+      function scheduleResizeFit() {
         if (_resizeRefitTimer) clearTimeout(_resizeRefitTimer);
-        _resizeRefitTimer = mapTimeout(mapRef, refit, 200);
+        _resizeRefitTimer = mapTimeout(mapRef, function () {
+          _resizeRefitTimer = null;
+          var fromWindow = _windowResized;
+          _windowResized = false;
+          if (sidebar._dragging) return;
+          if (!fromWindow && readerMovedMap(mapRef)) { mapRef.invalidateSize({ pan: false }); return; }
+          refit();
+        }, 200);
       }
+      function onResize() { _windowResized = true; scheduleResizeFit(); }
+      function onBoxResize() { if (!sidebar._dragging) scheduleResizeFit(); }
       window.__mc_routeResizeRefit = onResize;
       window.addEventListener('resize', onResize);
 
@@ -1699,7 +1738,7 @@
       try {
         var mapEl = mapRef && mapRef.getContainer ? mapRef.getContainer() : null;
         if (mapEl && typeof ResizeObserver === 'function') {
-          var ro = new ResizeObserver(function () { onResize(); });
+          var ro = new ResizeObserver(function () { onBoxResize(); });
           ro.observe(mapEl);
           window.__mc_routeResizeObserver = ro;
         }

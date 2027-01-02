@@ -3546,8 +3546,10 @@
       // #1648 M4: Phosphor sprite glyph for pane toggle (was ▶/◀). // EMOJI-OK: comment
       toggle.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' +
         (pane.classList.contains('expanded') ? 'ph-caret-right' : 'ph-caret-left') + '"/></svg>';
-      // Invalidate map size after transition.
-      mapTimeout(function () { map.invalidateSize(); }, 220);
+      // Invalidate map size after transition. #2139: under a route-style
+      // view the map keeps its place (a view the reader has not moved is
+      // fitted again by route-view.js).
+      mapTimeout(function () { map.invalidateSize({ pan: !routeViewOpen }); }, 220);
     });
 
     if (btn && input) {
