@@ -11,7 +11,7 @@
  *   3  Packet actions (View Path, View route on map, Trace, Replay) reach
  *      4.5:1 in light and dark.
  *   4  Packet sheet: a long hop name without spaces stays inside the sheet.
- *   5  Roles, dark: the empty part of a bar is the border colour, not white.
+ *   5  Roles, dark: the empty part of a bar is the .roles-bar track colour (PR 2138), not white.
  *   6  New Nodes: an area badge does not break inside a word.
  *   7  Nodes: the four count pills are not 48 px tap targets.
  *   8  Packets, filters open: the time and sort selects show their text, and
@@ -146,13 +146,13 @@ async function rolesTrack(page) {
   const m = await page.evaluate(() => {
     const track = document.querySelector('tr[data-role] td:nth-child(4) > div');
     const probe = document.createElement('div');
-    probe.style.background = 'var(--border)';
+    probe.style.background = 'color-mix(in srgb, var(--text) 15%, var(--surface-0))';
     document.body.appendChild(probe);
-    const border = getComputedStyle(probe).backgroundColor;
+    const expected = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    return { track: getComputedStyle(track).backgroundColor, border };
+    return { track: getComputedStyle(track).backgroundColor, expected };
   });
-  assert.equal(m.track, m.border, '5: the empty part of a Roles bar is not the theme border colour');
+  assert.equal(m.track, m.expected, '5: the empty part of a Roles bar is not the .roles-bar track colour');
 }
 
 async function areaBadges(page) {

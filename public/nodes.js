@@ -1231,9 +1231,11 @@
         <button class="btn-secondary nodes-export-btn" id="nodesExportBtn" disabled
           title="Download the visible nodes as a MeshCore companion config">Export JSON</button>
       </div>
-      <div id="nodesRegionFilter" class="region-filter-container"></div>
-      <div id="nodesAreaFilter" style="display:none"></div>
-      <div id="nodesDagiFilter" class="dagi-filter-container" style="display:none"></div>
+      <div class="nodes-filter-row">
+        <div id="nodesRegionFilter" class="region-filter-container"></div>
+        <div id="nodesAreaFilter" style="display:none"></div>
+        <div id="nodesDagiFilter" class="dagi-filter-container" style="display:none"></div>
+      </div>
       <div id="nodesDagiNotice" class="dagi-notice" role="status" hidden></div>
       <div class="split-layout">
         <div class="panel-left" id="nodesLeft" aria-live="polite" aria-relevant="additions removals"></div>

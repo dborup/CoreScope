@@ -9553,19 +9553,19 @@ ${placeCard}`;
         var pct = total > 0 ? ((r.nodeCount / total) * 100).toFixed(1) : '0.0';
         var barW = Math.round((r.nodeCount / maxCount) * 100);
         var sevCells =
-          '<span title="OK (skew &lt; 5min)" style="color:var(--color-success,#0a0)">' + (r.okCount || 0) + '</span> / ' +
-          '<span title="Warning (5min – 1h)" style="color:var(--color-warning,#e80)">' + (r.warningCount || 0) + '</span> / ' +
-          '<span title="Critical (1h – 30d)" style="color:var(--color-error,#c00)">' + (r.criticalCount || 0) + '</span> / ' +
-          '<span title="Absurd (&gt; 30d)" style="color:#a0a">' + (r.absurdCount || 0) + '</span> / ' +
-          '<span title="No clock (&gt; 365d)" style="color:var(--text-muted)">' + (r.noClockCount || 0) + '</span>';
+          '<span class="roles-sev--ok" title="OK (skew &lt; 5min)">' + (r.okCount || 0) + '</span> / ' +
+          '<span class="roles-sev--warning" title="Warning (5min – 1h)">' + (r.warningCount || 0) + '</span> / ' +
+          '<span class="roles-sev--critical" title="Critical (1h – 30d)">' + (r.criticalCount || 0) + '</span> / ' +
+          '<span class="roles-sev--absurd" title="Absurd (&gt; 30d)">' + (r.absurdCount || 0) + '</span> / ' +
+          '<span class="roles-sev--no-clock" title="No clock (&gt; 365d)">' + (r.noClockCount || 0) + '</span>';
         return '' +
           '<tr data-role="' + esc(r.role) + '">' +
             '<td>' + _rolesEmoji(r.role) + ' <strong>' + esc(r.role) + '</strong></td>' +
             '<td style="text-align:right">' + r.nodeCount + '</td>' +
             '<td style="text-align:right">' + pct + '%</td>' +
             '<td style="min-width:140px">' +
-              '<div style="background:var(--border);height:10px;border-radius:5px;overflow:hidden">' +
-                '<div style="background:var(--color-accent,#06c);width:' + barW + '%;height:100%"></div>' +
+              '<div class="roles-bar">' +
+                '<div class="roles-bar-fill" style="width:' + barW + '%"></div>' +
               '</div>' +
             '</td>' +
             '<td style="text-align:right">' + (r.withSkew || 0) + '</td>' +
