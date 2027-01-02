@@ -43,6 +43,11 @@ const (
 	// companions.
 	RefusalTaken = "taken" // the companion belongs to another account
 	RefusalMine  = "mine"  // the companion is on this account already
+	// RefusalScout: the key is a Scout's, or was within ScoutSignInBlockDays
+	// (scout.go). Only a text key: it is never stored, as the column's CHECK
+	// predates it. The server answers it before a code; a code whose key
+	// became a Scout's since expires, as a blacklisted key's does.
+	RefusalScout = "scout"
 )
 
 // AddIDPrefix is the domain prefix of an add-companion challenge (#1170:
@@ -127,6 +132,9 @@ func IdentityRefusalText(refusal string) string {
 		return "this companion is on your account already"
 	case RefusalCap:
 		return "your account has the maximum number of companions. Remove one first"
+	case RefusalScout:
+		return "this companion runs as a Scout, or did in the last " + strconv.Itoa(ScoutSignInBlockDays) +
+			" days. A Scout's key cannot sign in, so it cannot be added. Link the Scout as a node instead"
 	}
 	return ""
 }

@@ -264,13 +264,15 @@ func TestOrtho1065_FailuresHideTheKey(t *testing.T) {
 		})
 	}
 	t.Run("transport", func(t *testing.T) {
-		u := newUpstream(t, nil)
+		u := newUpstream(t, dropConn)
 		logs := &logSink{}
 		c := newKeyClient(t, u, logs, "", testAPIKey)
-		u.srv.Close()
 		_, err := c.FetchOrthoAdmitted(context.Background(), nil, someTile())
 		if FailureReason(err) != "transport" {
 			t.Fatalf("err %v, want transport", err)
+		}
+		if n := u.hits.Load(); n != 1 {
+			t.Fatalf("%d requests reached the server, want 1", n)
 		}
 		c.LogFailure("ortho tile", err)
 		for _, s := range []string{err.Error(), logs.String()} {
