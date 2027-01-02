@@ -226,12 +226,12 @@ async function ngStaleState(browser, label, ctxOpts, phone) {
       await h.arrived;
       h.release('fail');
       await h.done;
-      await page.waitForFunction(() => /Failed to load neighbor graph/.test(document.getElementById('analyticsContent').textContent));
+      await page.waitForFunction(() => /neighbor graph could not be loaded/.test(document.getElementById('analyticsContent').textContent));
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
       // The graph is asked for again and drawn; with the old state kept, the
       // theme-refresh restarted it against the missing canvas and the error
       // line stayed.
-      await page.waitForFunction(() => !!document.querySelector('#ngStats *') && !/Failed to load neighbor graph/.test(document.getElementById('analyticsContent').textContent), null, { timeout: 8000 });
+      await page.waitForFunction(() => !!document.querySelector('#ngStats *') && !/neighbor graph could not be loaded/.test(document.getElementById('analyticsContent').textContent), null, { timeout: 8000 });
       assert.deepEqual(errors, []);
     });
   } finally { await ctx.close(); }

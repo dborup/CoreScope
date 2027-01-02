@@ -903,8 +903,9 @@
   // view was shown 26 px south and the viewer's first pan saved that,
   // drifting 26 px on every visit; and a height-only window resize while
   // on Live left the saved view 60 px (half of 120 px) behind the shown
-  // one. A width change was saved by trackResize's debounced moveend, so
-  // only height changes hit this. A 0x0 box (hidden by CSS) is skipped:
+  // one. trackResize's debounced moveend of a width change is not saved
+  // either: a resize alone moves nobody's map (trackViewMoves, #2038). A
+  // 0x0 box (hidden by CSS) is skipped:
   // leaflet.heat cannot draw a 0-wide canvas, and the observer refits
   // when the box returns.
   let _fittingMap = false;
@@ -2751,6 +2752,9 @@
   // Async initialization and search callbacks belong to one Live mount.
   // Invalidate them on exit, including when the user immediately returns.
   let liveGeneration = 0;
+  // #2038: how long init() waits for /api/config/map before it draws the map.
+  const MAP_CONFIG_WAIT_MS = 250;
+  let applyingLateCfg = false; // a late /api/config/map is setting the first view
   // #1903: the newest loadNodes() call; an older one that answers later
   // (a filter changed while it loaded) draws nothing.
   let loadNodesSeq = 0;
@@ -3205,11 +3209,18 @@
     // Fetch configurable map defaults (#115)
     let mapCenter = [37.45, -122.0];
     let mapZoom = 9;
-    try {
-      const mapCfg = await (await fetch('/api/config/map')).json();
-      if (Array.isArray(mapCfg.center) && mapCfg.center.length === 2) mapCenter = mapCfg.center;
-      if (typeof mapCfg.zoom === 'number') mapZoom = mapCfg.zoom;
-    } catch { }
+    // #2038: the replay bar, the panel button and everything after the map
+    // are drawn at once; they do not wait for a slow /api/config/map. A prompt
+    // answer sets the first view as before; one that takes longer than
+    // MAP_CONFIG_WAIT_MS is applied when it comes, to a map nobody has moved.
+    const readMapCfg = (cfg) => !cfg ? null : {
+      center: Array.isArray(cfg.center) && cfg.center.length === 2 ? cfg.center : null,
+      zoom: typeof cfg.zoom === 'number' ? cfg.zoom : null,
+    };
+    const mapCfgPromise = fetch('/api/config/map').then(r => r.json()).then(readMapCfg).catch(() => null);
+    const earlyCfg = await Promise.race([mapCfgPromise, new Promise(r => setTimeout(() => r(null), MAP_CONFIG_WAIT_MS))]);
+    if (earlyCfg && earlyCfg.center) mapCenter = earlyCfg.center;
+    if (earlyCfg && earlyCfg.zoom != null) mapZoom = earlyCfg.zoom;
 
     if (generation !== liveGeneration) return;
 
@@ -3222,6 +3233,10 @@
       mapCenter = [initVp.lat, initVp.lon];
       mapZoom = initVp.zoom;
     }
+    // A late config answer (#2038) may only set the view when no link and no
+    // saved view chose it. Kiosk never restores the saved view (#883), so
+    // there a saved view does not stop the late answer.
+    const viewIsDefault = !initVp && (kioskOn || !localStorage.getItem('live-map-view'));
 
     map = L.map('liveMap', {
       zoomControl: false,
@@ -3231,6 +3246,29 @@
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
     observeMapContainer();
+    if (viewIsDefault && !earlyCfg) {
+      let viewMoved = false; // anything but the late answer moved the map
+      map.on('movestart', () => { if (!applyingLateCfg && !_fittingMap) viewMoved = true; });
+      // A gesture is under way before the map reports a move: a held mouse
+      // button or finger (no movement yet), a held arrow key, the wheel before
+      // its zoom starts, a pinch. The late answer must not take the map out of
+      // the visitor's hands, so any of these counts as "moved".
+      const gestureEl = map.getContainer();
+      // A press on a control drawn over the map (a button, a link, a form
+      // field, a Leaflet control) is not a gesture on the map.
+      const notMapGesture = 'button, a, input, select, textarea, .leaflet-control';
+      ['pointerdown', 'mousedown', 'touchstart', 'wheel', 'keydown'].forEach(ev =>
+        gestureEl.addEventListener(ev, (e) => {
+          if (e.target && e.target.closest && e.target.closest(notMapGesture)) return;
+          viewMoved = true;
+        }, { capture: true, passive: true }));
+      mapCfgPromise.then(c => {
+        if (!c || generation !== liveGeneration || !map || outlineFitted || viewMoved || (!c.center && c.zoom == null)) return;
+        applyingLateCfg = true;
+        try { map.setView(c.center || map.getCenter(), c.zoom != null ? c.zoom : map.getZoom(), { animate: false }); }
+        finally { applyingLateCfg = false; }
+      });
+    }
     // #1273, #1280: on a short landscape screen the feed and the VCR bar
     // (data-map-yield) give way to a map popup they would cover, until the
     // popup closes; on a taller one nothing gives way, and the bar pads the
@@ -4497,15 +4535,18 @@
         try { const v = JSON.parse(savedView); map.setView([v.lat, v.lng], v.zoom, { animate: false }); } catch {}
       }
     }
+    const viewChanged = trackViewMoves(map);
     map.on('moveend', () => {
       // Leaflet's remove() leaves invalidateSize's debounced moveend timer
       // armed, so this can run after destroy() has nulled the map.
       if (!map) return;
+      // #2038: a resize alone (a phone turned on its side) moved nobody's map.
+      if (!viewChanged()) return;
       // #883: the tour moves the map every step; the viewer's saved view
       // stays as it was before kiosk.
       if (kioskOn) return;
       // #1160: a container resize moved the centre, not the viewer.
-      if (_fittingMap) return;
+      if (_fittingMap || applyingLateCfg) return;
       const c = map.getCenter();
       localStorage.setItem('live-map-view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
     });

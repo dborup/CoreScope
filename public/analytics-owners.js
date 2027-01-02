@@ -1262,7 +1262,10 @@
     }, function () {
       if (!live()) return;
       el.textContent = '';
-      el.appendChild(h('div', 'text-center text-muted own-an-error', 'Could not load the owner analytics.'));
+      var box = h('div', 'text-center text-muted own-an-error', 'Could not load the owner analytics.');
+      el.appendChild(box);
+      // #2038: a failed load can be tried again.
+      if (root.RetryNotice) root.RetryNotice.showIn(box, el, 'Could not load the owner analytics.', function () { return render(el, fetchJSON, current, deps); });
     });
   }
 

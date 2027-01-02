@@ -58,6 +58,10 @@
     MIRRORS.forEach(function (m) {
       const mirror = slot.querySelector('.' + m.cls);
       const real = mirror && m.real();
+      // #2038: a mirror of a button that is not there yet is not drawn, so a
+      // button on screen always works (Packets draws the real ones after its
+      // first answer).
+      if (mirror) mirror.hidden = !real;
       if (!real) return;
       while (mirror.firstChild) mirror.removeChild(mirror.firstChild);
       Array.prototype.forEach.call(real.childNodes, function (n) { mirror.appendChild(n.cloneNode(true)); });
@@ -93,6 +97,7 @@
         if (real) real.click();
       });
       pause.className = 'nav-btn mpa-btn-icon mpa-pause-mirror';
+      pause.hidden = true; // shown by followReal() once the real button exists (#2038)
       slot.appendChild(pause);
       // Mirror filter toggle as a labeled "Filters ▾" pill (matches inline style)
       const filt = makeBtn('Filters ▾', 'Toggle filters', function () {
@@ -100,6 +105,7 @@
         if (real) real.click();
       });
       filt.className = 'nav-btn filter-toggle-btn-mirror mpa-btn-pill mpa-filters-mirror';
+      filt.hidden = true; // shown by followReal() once the real button exists (#2038)
       slot.appendChild(filt);
       followReal();
     }

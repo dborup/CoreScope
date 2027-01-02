@@ -502,14 +502,21 @@
       if (MeshAudio && MeshAudio.setVoice) MeshAudio.setVoice(this.value);
     });
 
-    // Load buckets
+    loadBuckets(app, false);
+  }
+
+  // The click handlers sit on the sidebar, which stays; they are added once.
+  async function loadBuckets(app, bust) {
+    const sidebar = document.getElementById('alabSidebar');
+    if (!sidebar) return;
     try {
-      const data = await api('/audio-lab/buckets');
-      const sidebar = document.getElementById('alabSidebar');
+      const data = await api('/audio-lab/buckets', { bust });
+      if (!sidebar.isConnected) return;
       if (!data.buckets || Object.keys(data.buckets).length === 0) {
         sidebar.innerHTML = '<div style="color:var(--text-muted);font-size:13px;padding:8px">No packets in memory yet</div>';
         return;
       }
+      const tookFocus = window.RetryNotice && window.RetryNotice.took(sidebar);
 
       let html = '';
       for (const [type, pkts] of Object.entries(data.buckets)) {
@@ -527,8 +534,10 @@
 
       // Store buckets for selection
       sidebar._buckets = data.buckets;
+      if (tookFocus) { sidebar.tabIndex = -1; sidebar.focus({ preventScroll: true }); }
 
-      // Click handlers
+      if (sidebar._clickBound) return;
+      sidebar._clickBound = true;
       sidebar.addEventListener('click', function (e) {
         const typeHdr = e.target.closest('.alab-type-hdr');
         if (typeHdr) {
@@ -547,7 +556,8 @@
         }
       });
     } catch (err) {
-      document.getElementById('alabSidebar').innerHTML = `<div style="color:var(--text-muted);padding:8px">Error loading packets: ${err.message}</div>`;
+      // #2038: plain words and "Try again", not the error text.
+      window.RetryNotice.show(sidebar, 'The packets could not be loaded.', function () { loadBuckets(app, true); });
     }
   }
 

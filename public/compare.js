@@ -179,6 +179,7 @@ if (typeof window !== 'undefined') {
   var refHours = 24;
   var refResult = null;   // last successful ObserverComparisonResponse
   var refError = null;    // last error message, or null
+  var refFailed = false;  // refError is a failed load (#2038): drawn with "Try again"
   var refLoading = false;
   var refSortColumn = 'name';
   var refSortDir = 'asc';
@@ -350,18 +351,21 @@ if (typeof window !== 'undefined') {
     return !!(selA && selB && selA !== selB);
   }
 
-  async function loadObservers() {
+  async function loadObservers(opts) {
     try {
-      var data = await api('/observers', { ttl: CLIENT_TTL.observers });
+      var data = await api('/observers', { ttl: CLIENT_TTL.observers, bust: !!(opts && opts.bust === true) });
       observers = (data.observers || []).sort(function (a, b) {
         return (a.name || a.id).localeCompare(b.name || b.id);
       });
       refObserverId = resolveRememberedReference(refUrlId, safeLocalStorageGet(REF_OBSERVER_LS_KEY), observers);
+      var ctl = document.getElementById('compareControls');
+      var tookFocus = ctl && window.RetryNotice && window.RetryNotice.took(ctl);
       renderModeToggle();
       renderActiveControls();
+      if (tookFocus) { ctl.tabIndex = -1; ctl.focus({ preventScroll: true }); }
     } catch (e) {
-      document.getElementById('compareControls').innerHTML =
-        '<div class="text-muted compare-error" style="padding:20px">Error loading observers: ' + escapeHtml(e.message) + '</div>';
+      // #2038: plain words and "Try again", not the error text.
+      window.RetryNotice.show(document.getElementById('compareControls'), 'The observers could not be loaded.', function () { loadObservers({ bust: true }); });
     }
   }
 
@@ -473,7 +477,8 @@ if (typeof window !== 'undefined') {
     return new Date(Date.now() - hours * 3600000).toISOString();
   }
 
-  async function runComparison() {
+  async function runComparison(opts) {
+    var bust = !!(opts && opts.bust === true);
     if (!selA || !selB || selA === selB) return;
     var content = document.getElementById('compareContent');
     if (!content) return;
@@ -493,10 +498,11 @@ if (typeof window !== 'undefined') {
     try {
       var sinceWindow = sinceISO(pairHours);
       var results = await Promise.all([
-        api('/packets?observer=' + encodeURIComponent(selA) + '&limit=' + MAX_PACKETS + '&since=' + encodeURIComponent(sinceWindow)),
-        api('/packets?observer=' + encodeURIComponent(selB) + '&limit=' + MAX_PACKETS + '&since=' + encodeURIComponent(sinceWindow))
+        api('/packets?observer=' + encodeURIComponent(selA) + '&limit=' + MAX_PACKETS + '&since=' + encodeURIComponent(sinceWindow), { bust: bust }),
+        api('/packets?observer=' + encodeURIComponent(selB) + '&limit=' + MAX_PACKETS + '&since=' + encodeURIComponent(sinceWindow), { bust: bust })
       ]);
       if (!live()) return;
+      var tookFocus = window.RetryNotice && window.RetryNotice.took(content);
 
       packetsA = results[0].packets || [];
       packetsB = results[1].packets || [];
@@ -518,9 +524,10 @@ if (typeof window !== 'undefined') {
 
       currentView = 'summary';
       renderComparison();
+      if (tookFocus) { content.tabIndex = -1; content.focus({ preventScroll: true }); }
     } catch (e) {
       if (!live()) return;
-      content.innerHTML = '<div class="text-muted compare-error" style="padding:40px">Error: ' + escapeHtml(e.message) + '</div>';
+      window.RetryNotice.show(content, 'The packets could not be compared.', function () { runComparison({ bust: true }); });
     }
   }
 
@@ -838,7 +845,7 @@ if (typeof window !== 'undefined') {
     return { ids: ids.slice(0, REF_MAX_OBSERVERS), truncated: ids.length > REF_MAX_OBSERVERS, total: ids.length };
   }
 
-  async function runReferenceComparison() {
+  async function runReferenceComparison(opts) {
     var live = compareDraws.take();
     if (!refObserverId) { refResult = null; refError = null; renderRefContent(); return; }
     updateRefUrl();
@@ -851,6 +858,7 @@ if (typeof window !== 'undefined') {
       // refLoading in its finally, and renderRefContent() shows the spinner
       // before the error.
       refLoading = false;
+      refFailed = false;
       renderRefContent();
       return;
     }
@@ -869,21 +877,33 @@ if (typeof window !== 'undefined') {
         '/analytics/observer-comparison?ref=' + encodeURIComponent(refObserverId) +
         '&hours=' + encodeURIComponent(refHours) +
         '&observers=' + others.ids.map(encodeURIComponent).join(','),
-        { ttl: CLIENT_TTL.observerComparison || 20000 }
+        { ttl: CLIENT_TTL.observerComparison || 20000, bust: !!(opts && opts.bust === true) }
       );
       if (!live()) return; // superseded by a newer request
       refResult = resp;
       refResult._truncated = others.truncated;
       refResult._eligibleTotal = others.total;
       refError = null;
+      refFailed = false;
     } catch (e) {
       if (!live()) return;
       refResult = null;
-      refError = (e.body && e.body.error) || e.message;
+      // #2038: only a refused request (400/422) shows the server's own
+      // words; anything else (a 500 with a JSON error too) is a failed load
+      // with "Try again", as in the Path Inspector.
+      var refused = (e.status === 400 || e.status === 422) && e.body && e.body.error;
+      refError = refused ? String(e.body.error) : 'The comparison could not be loaded.';
+      refFailed = !refused;
     } finally {
       if (live()) refLoading = false;
     }
+    var refContent = document.getElementById('compareContent');
+    // #2038: a failed load leaves the flag for the next notice; anything else
+    // (the result, or the server's words for a refused request) reads it, so
+    // none is left on #compareContent.
+    var tookFocus = !(refError && refFailed) && refContent && window.RetryNotice && window.RetryNotice.took(refContent);
     renderRefContent();
+    if (tookFocus) { refContent.tabIndex = -1; refContent.focus({ preventScroll: true }); }
   }
 
   // #122 — toggle/change the active sort column; same column reverses
@@ -917,8 +937,12 @@ if (typeof window !== 'undefined') {
       content.innerHTML = '<div class="text-center text-muted" style="padding:40px">Comparing observers\u2026</div>';
       return;
     }
+    if (refError && refFailed) {
+      window.RetryNotice.show(content, refError, function () { runReferenceComparison({ bust: true }); });
+      return;
+    }
     if (refError) {
-      content.innerHTML = '<div class="text-muted compare-error" style="padding:40px">Error: ' + escapeHtml(refError) + '</div>';
+      content.innerHTML = '<div class="text-muted compare-error" style="padding:40px">' + escapeHtml(refError) + '</div>';
       return;
     }
     if (!refResult) {

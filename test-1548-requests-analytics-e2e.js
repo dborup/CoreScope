@@ -235,7 +235,9 @@ const flat = s => s.replace(/\s+/g, ' ');
       await check(`a ${status} says so after one request, without a warm-up banner`, async (page, calls) => {
         await page.goto(BASE + '/#/analytics?tab=requests');
         await page.waitForSelector('.req-an-error');
-        assert.equal(await page.locator('.req-an-error').innerText(), words);
+        // #2038: a failure that can be tried again carries the shared "Try again"; "switched off" is final.
+        assert.equal(await page.locator('.req-an-error').innerText(), status === 404 ? words : words + '\n\nTry again');
+        assert.equal(await page.locator('.req-an-error .retry-notice-btn').count(), status === 404 ? 0 : 1);
         await page.waitForTimeout(2500);
         assert.equal(calls.length, 1, 'requests: ' + calls.join(', '));
         assert.equal(await page.locator('#cs-warmup-banner-1659:visible').count(), 0, 'warm-up banner shown');

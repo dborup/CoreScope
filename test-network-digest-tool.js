@@ -51,7 +51,7 @@ function createSandbox(digestFixture) {
   }
 
   const sandbox = {
-    window: {},
+    window: { RetryNotice: { show: function (host, text, onRetry) { host.innerHTML = '[retry-notice] ' + text; host.__retry = onRetry; return {}; }, landed: function () { return false; } } },
     document: {
       getElementById: (id) => fakeEl(id),
       querySelectorAll: () => [],
@@ -144,6 +144,7 @@ function createM3Sandbox(digestFixture, opts) {
     __apiCalls: apiCalls, __docStore: docStore, __dom: dom, __history: hist,
   };
   sandbox.window = sandbox;
+  sandbox.RetryNotice = { show: function (host, text, onRetry) { host.innerHTML = '[retry-notice] ' + text; host.__retry = onRetry; return {}; }, landed: function () { return false; } };
   sandbox.self = sandbox;
   sandbox.globalThis = sandbox;
   if (opts.dagi) sandbox.DagiFilter = opts.dagi;
@@ -499,7 +500,10 @@ function section(box, kind) {
     await waitForLoad();
     const status = sb.__docStore['network-digest-status'];
     const content = sb.__docStore['network-digest-content'];
-    assert.ok(status.textContent.includes('Failed to load'), `expected an error message, got: ${status.textContent}`);
+    // #2038: plain words and Try again, not the raw error.
+    assert.ok(content.innerHTML.includes('could not be loaded'), `expected a failure line, got: ${content.innerHTML}`);
+    assert.ok(!/boom|Failed to load/.test(content.innerHTML + status.textContent), 'no raw error');
+    assert.strictEqual(typeof content.__retry, 'function', 'Try again must be offered');
     assert.ok(!content.innerHTML.includes('Loading'), 'should not still show the loading placeholder after failure');
   });
 
@@ -648,7 +652,7 @@ function section(box, kind) {
     assert.ok(sb.__dom['network-digest-sections'].textContent.includes('Earlier Area'), 'seed check: the first answer is drawn');
     sb.__docStore['network-digest-window-tabs']._listeners.click({ target: { closest: () => ({ dataset: { window: '30d' } }) } });
     await waitForLoad();
-    assert.ok(sb.__docStore['network-digest-status'].textContent.includes('Failed to load'), sb.__docStore['network-digest-status'].textContent);
+    assert.ok(sb.__docStore['network-digest-content'].innerHTML.includes('could not be loaded'), sb.__docStore['network-digest-content'].innerHTML);
     assert.strictEqual(sb.__dom['network-digest-sections'].textContent, '', 'the previous sections stay under the error');
     assert.strictEqual(sb.__dom['network-digest-scope'].textContent, '', 'the previous scope line stays under the error');
   });

@@ -341,9 +341,15 @@ function queuedApi() {
     const api = queuedApi();
     const ctx = analyticsCtx(api, clock);
     const el = fakeEl();
+    // #2038: the failure is the shared notice (plain words, no raw error), drawn
+    // while the Distance tab is the open one.
+    ctx.window.RetryNotice = { show: (host, text) => { host.innerHTML = '[notice] ' + text; return {}; }, landed() {}, moveFocus() {}, took: () => false };
+    ctx.document.getElementById = (id) => (id === 'analyticsContent' ? el : null);
+    ctx.window._analyticsSetCurrentTab('distance');
     api.push().reject(new Error('API 500: /analytics/distance'));
     await ctx.window._analyticsRenderDistanceTab(el);
-    assert.ok(/Failed to load distance analytics: API 500/.test(el.innerHTML));
+    assert.strictEqual(el.innerHTML, '[notice] The distance analytics could not be loaded.');
+    assert.ok(!/API 500/.test(el.innerHTML));
     assert.strictEqual(clock.pending().length, 0);
   });
 

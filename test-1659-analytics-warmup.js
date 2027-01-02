@@ -172,6 +172,8 @@ function pageEnv(warmMs, latencyMs, opts) {
       addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
       removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter((f) => f !== fn); },
       dispatchEvent() {},
+      // #2038: a load that gave up draws the shared notice; here it only writes its words.
+      RetryNotice: { show(host, text) { host.innerHTML = '<div class="retry-notice">' + text + '</div>'; return {}; }, landed() { return false; }, moveFocus() {}, took() { return false; } },
     },
     document: {
       readyState: 'complete', body: { appendChild() {} }, head: { appendChild() {} },
@@ -409,7 +411,7 @@ const OWN_TABS = {
     let sawLoading = false;
     for (let t = 0; t < 60; t++) {
       await env.clock.advance(1000);
-      assert.ok(!/Failed to load/.test(content.innerHTML), 'error shown at ' + env.clock.now() + ' ms: ' + content.innerHTML);
+      assert.ok(!/analytics could not be loaded/.test(content.innerHTML), 'error shown at ' + env.clock.now() + ' ms: ' + content.innerHTML);
       if (env.clock.now() < 45000 && /still loading/i.test(content.innerHTML)) sawLoading = true;
     }
     assert.ok(sawLoading, 'no "still loading" state while the server warmed up');
@@ -424,7 +426,7 @@ const OWN_TABS = {
     let errorAt = null;
     for (let t = 0; t < 200 && errorAt === null; t++) {
       await env.clock.advance(1000);
-      if (/Failed to load/.test(content.innerHTML)) errorAt = env.clock.now();
+      if (/analytics could not be loaded/.test(content.innerHTML)) errorAt = env.clock.now();
     }
     assert.ok(errorAt !== null, 'no error after 200 s of 503s: the retry loop is unbounded');
     assert.ok(errorAt >= 90000, 'gave up after ' + errorAt + ' ms, before the 90 s floor (server force-open is 60 s)');
@@ -484,7 +486,7 @@ const OWN_TABS = {
     await env.clock.advance(1000);
     env.regionChanged('CPH');                   // region CPH: the data at 4 s
     await env.clock.advance(2500);
-    assert.ok(!/Failed to load/.test(content.innerHTML), 'the superseded load showed its error: ' + content.innerHTML.slice(0, 200));
+    assert.ok(!/analytics could not be loaded/.test(content.innerHTML), 'the superseded load showed its error: ' + content.innerHTML.slice(0, 200));
     await env.clock.advance(1000);
     assert.ok(/8,765|8765/.test(content.innerHTML), 'not the CPH data: ' + content.innerHTML.slice(0, 200));
   });
@@ -561,7 +563,7 @@ const OWN_TABS = {
       env.page.init(env.el('app'));
       const content = env.el('analyticsContent');
       await env.clock.advance(1000);
-      assert.ok(/Failed to load/.test(content.innerHTML), 'no error after 1 s: ' + content.innerHTML.slice(0, 200));
+      assert.ok(/analytics could not be loaded/.test(content.innerHTML), 'no error after 1 s: ' + content.innerHTML.slice(0, 200));
       assert.ok(!/still loading/i.test(content.innerHTML), 'a ' + status + ' is shown as "still loading"');
       const fetches = env.analyticsFetches();
       await env.clock.advance(130000);
@@ -618,7 +620,7 @@ const OWN_TABS = {
       await env.clock.advance(40000);
       const late = unexpectedRejections.splice(before);
       assert.strictEqual(late.length, 0, 'rendering threw: ' + late.map((e) => e && e.message).join('; '));
-      assert.ok(!/still loading|Failed to load/i.test(content.innerHTML), 'not rendered after the warm-up: ' + content.innerHTML.slice(0, 200));
+      assert.ok(!/still loading|could not be loaded/i.test(content.innerHTML), 'not rendered after the warm-up: ' + content.innerHTML.slice(0, 200));
       assert.ok(marker.test(content.innerHTML), 'not the ' + tab + ' tab: ' + content.innerHTML.slice(0, 200));
       if (tab !== 'overview') assert.ok(!/Total Transmissions/.test(content.innerHTML), 'the overview was rendered instead of ' + tab);
     });
@@ -655,12 +657,12 @@ const OWN_TABS = {
     env.page.init(env.el('app'));
     const content = env.el('analyticsContent');
     await env.clock.advance(4000);
-    assert.ok(/Failed to load/.test(content.innerHTML), 'no error from the first load: ' + content.innerHTML.slice(0, 200));
+    assert.ok(/analytics could not be loaded/.test(content.innerHTML), 'no error from the first load: ' + content.innerHTML.slice(0, 200));
     env.regionChanged('CPH');               // a new load; its answers come at 9 s
     await env.clock.advance(2000);
     env.clickTab('rf');
     await env.clock.advance(100);
-    assert.ok(!/Failed to load/.test(content.innerHTML), 'the old error is shown during the new load: ' + content.innerHTML.slice(0, 200));
+    assert.ok(!/analytics could not be loaded/.test(content.innerHTML), 'the old error is shown during the new load: ' + content.innerHTML.slice(0, 200));
     assert.ok(/Loading analytics/.test(content.innerHTML), 'no loading state during the new load: ' + content.innerHTML.slice(0, 200));
     await env.clock.advance(3000);
     assert.ok(/SNR Distribution/.test(content.innerHTML), 'the new load did not render the rf tab: ' + content.innerHTML.slice(0, 200));

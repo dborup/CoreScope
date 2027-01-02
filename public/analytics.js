@@ -136,10 +136,33 @@
   var LOAD_TABS = new Set(['overview', 'rf', 'topology', 'channels', 'hashsizes', 'collisions']);
   var LOADING_HTML = '<div class="text-center text-muted" style="padding:40px">Loading analytics…</div>';
   var _loadStatusHtml = LOADING_HTML;
+  var _loadFailed = false; // #2038: the shared load gave up; its tabs say so and offer "Try again"
   function _showLoadStatus(html) {
     _loadStatusHtml = html;
     var el = LOAD_TABS.has(_currentTab) && document.getElementById('analyticsContent');
     if (el) el.innerHTML = html;
+  }
+  // #2038: a tab that failed to load says so in plain words and can be tried
+  // again. It is drawn only while its tab is the open one and the page is
+  // mounted: an answer that fails after a tab change draws nothing. `host`
+  // (default: the whole tab) is where the notice goes.
+  function _tabFailed(tab, text, host) {
+    var el = host || document.getElementById('analyticsContent');
+    if (!el || el.isConnected === false || _currentTab !== tab || !window.RetryNotice) return false;
+    window.RetryNotice.show(el, text, function () {
+      window.RetryNotice.moveFocus(el, document.getElementById('analyticsContent'));
+      _retryTab(tab);
+    });
+    return true;
+  }
+  // "Try again": drops the cached analytics answers and draws the tab anew.
+  function _retryTab(tab) {
+    if (_currentTab !== tab) return;
+    invalidateApiCache('/analytics');
+    invalidateApiCache('/nodes');
+    invalidateApiCache('/scope-stats');
+    if (LOAD_TABS.has(tab)) resetAnalyticsLoad();
+    renderTab(tab);
   }
   function _cancelLoadRetry() {
     _loadGen++;
@@ -149,6 +172,7 @@
     _cancelLoadRetry();
     _analyticsData = { deferred: true };
     _loadStatusHtml = LOADING_HTML;
+    _loadFailed = false;
   }
   // #1881: every tab draws into the one #analyticsContent. A load of
   // Foreign Traffic, Wardriving, Areas or Roles takes a draw ticket when it
@@ -773,6 +797,7 @@
     if (_dagiPending) return;
     const gen = _loadGen;
     _analyticsData = {}; // Pending: later tab clicks share this batch.
+    _loadFailed = false;
     try {
       const rqs = RegionFilter.regionQueryString(); // "&region=..." or ""
       const aqs = _nodeScopeQs();                   // "&area=...&kommune=..." or ""
@@ -812,7 +837,8 @@
         }, ms);
         return;
       }
-      _showLoadStatus(`<div class="text-muted" role="alert" aria-live="polite" style="padding:40px">Failed to load: ${esc(e && e.message)}</div>`);
+      _loadFailed = true;
+      if (LOAD_TABS.has(_currentTab)) _tabFailed(_currentTab, 'The analytics could not be loaded.');
     }
   }
 
@@ -871,7 +897,8 @@
     const d = _analyticsData;
     if (_dagiPending) { el.innerHTML = LOADING_HTML; return; }
     if (LOAD_TABS.has(tab) && !d.rfData) {
-      el.innerHTML = _loadStatusHtml;
+      if (_loadFailed) _tabFailed(tab, 'The analytics could not be loaded.');
+      else el.innerHTML = _loadStatusHtml;
       if (d.deferred) loadAnalytics();
       return;
     }
@@ -927,6 +954,8 @@
     // test-issue-1872-analytics-scroll-box.js).
     assignAnalyticsTableIds(el, tab);
     wrapAnalyticsTables(el);
+    // #2038: the keyboard was on "Try again", which has just gone.
+    if (window.RetryNotice) window.RetryNotice.landed(el);
     // A tab may start a cached fetch that it does not await (Scopes draws its
     // stats tables a few ms after the render, with their own box in the
     // markup): they get their ids and resizing one frame later, as before
@@ -3262,7 +3291,7 @@
       applyCollisionFilter();
     } catch (e) {
       if (!live()) return;
-      el.innerHTML = `<div class="text-muted">Error loading subpath data: ${e.message}</div>`;
+      _tabFailed('subpaths', 'The subpath data could not be loaded.', el);
     }
   }
 
@@ -3286,7 +3315,7 @@
       const data = await api('/analytics/subpath-detail?hops=' + encodeURIComponent(hopsStr), { ttl: CLIENT_TTL.analyticsRF });
       renderSubpathDetail(panel, data);
     } catch (e) {
-      panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
+      panel.innerHTML = '<div class="text-muted">The subpath detail could not be loaded.</div>';
     }
   }
 
@@ -3589,7 +3618,7 @@
         </div>`;
     } catch (e) {
       if (!live()) return;
-      el.innerHTML = `<div style="padding:40px;text-align:center;color:#ff6b6b">Failed to load node analytics: ${esc(e.message)}</div>`;
+      _tabFailed('nodes', 'The node analytics could not be loaded.', el);
     }
   }
 
@@ -3812,7 +3841,7 @@
       paint();
     } catch (e) {
       if (!live()) return;
-      el.innerHTML = `<div style="padding:40px;text-align:center;color:var(--status-red)">Failed to load your repeaters: ${esc(e.message)}</div>`;
+      _tabFailed('my-repeaters', 'Your repeaters could not be loaded.', el);
     }
   }
   // === MY REPEATERS BLOCK END (test harness slices the renderer block to here) ===
@@ -4242,7 +4271,7 @@
       draw();
     } catch (e) {
       if (!live()) return;
-      el.innerHTML = `<div style="padding:40px;text-align:center;color:var(--status-red)">Failed to load repeater metrics: ${esc(e.message)}</div>`;
+      _tabFailed('repeater-metrics', 'The repeater metrics could not be loaded.', el);
     }
   }
   // === REPEATER METRICS BLOCK END (test harness slices the renderer block to here) ===
@@ -4349,7 +4378,7 @@
       });
     } catch (e) {
       if (gen !== _distanceGen) return;
-      el.innerHTML = `<div style="padding:40px;text-align:center;color:#ff6b6b">Failed to load distance analytics: ${esc(e.message)}</div>`;
+      _tabFailed('distance', 'The distance analytics could not be loaded.', el);
     }
   }
 
@@ -4475,7 +4504,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       // restarted by theme-refresh against a canvas that is not there (#1918).
       if (_ngState && _ngState.animId) cancelAnimationFrame(_ngState.animId);
       _ngState = null;
-      el.innerHTML = `<div class="analytics-card"><p class="text-muted">Failed to load neighbor graph: ${esc(e.message)}</p></div>`;
+      _tabFailed('neighbor-graph', 'The neighbor graph could not be loaded.', el);
       return;
     }
     if (!live()) return;
@@ -5005,7 +5034,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       ]);
     } catch (e) {
       if (myGen !== _prefixToolGen || _currentTab !== 'prefix-tool') return;
-      el.innerHTML = `<div class="text-muted" role="alert" style="padding:40px">Failed to load: ${esc(e.message)}</div>`;
+      _tabFailed('prefix-tool', 'The node list could not be loaded.', el);
       return;
     }
     // A newer render (filter change, tab switch) owns the panel now.
@@ -6111,7 +6140,9 @@ ${placeCard}`;
       }
     } catch (e) {
       if (!live()) return;
-      grid.innerHTML = `<div class="text-muted" style="padding:20px">Failed to load RF health data: ${esc(e.message)}</div>`;
+      // #2038: the failure line with Try again goes into the grid, so the range
+      // buttons stay; PR#2116 review F2: the detail panel goes back to its empty state.
+      _tabFailed('rf-health', 'The RF health data could not be loaded.', grid);
       rfDetailEmpty(detail);
     }
   }
@@ -6613,7 +6644,10 @@ ${placeCard}`;
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading clock health data…</div>';
     try {
       const aqs = _nodeScopeQs();
-      var data = await (await fetch('/api/nodes/clock-skew' + (aqs ? '?' + aqs.slice(1) : ''))).json();
+      var clockResp = await fetch('/api/nodes/clock-skew' + (aqs ? '?' + aqs.slice(1) : ''));
+      // #2038: a failed answer is a failed load, not "no clock skew data".
+      if (!clockResp.ok) throw new Error('clock skew HTTP ' + clockResp.status);
+      var data = await clockResp.json();
       if (!live()) return;
       if (!Array.isArray(data) || !data.length) {
         el.innerHTML = '<div class="text-center text-muted" style="padding:40px">No clock skew data available. Nodes need recent adverts for clock analysis.</div>';
@@ -6712,7 +6746,7 @@ ${placeCard}`;
       render();
     } catch (err) {
       if (!live()) return;
-      el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load clock health data: ' + esc(String(err)) + '</div>';
+      _tabFailed('clock-health', 'The clock health data could not be loaded.', el);
     }
   }
 
@@ -7118,7 +7152,7 @@ ${placeCard}`;
         if (!live()) return;
         if (loadingEl) loadingEl.style.display = 'none';
         var cardsEl3 = document.getElementById('scopes-cards');
-        if (cardsEl3) cardsEl3.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:20px">Failed to load scope stats: ' + esc(String(err)) + '</div>';
+        if (cardsEl3) _tabFailed('scopes', 'The scope statistics could not be loaded.', cardsEl3);
       }
     }
 
@@ -8185,7 +8219,7 @@ ${placeCard}`;
         wireTopNToggle('foreignTrafficRelays', FT_TOGGLE, function(exp) { return relaysHtml(relays, exp); }, null, keep && keep.foreignTrafficRelays);
       } catch (e) {
         if (!live()) return;
-        el.innerHTML = '<p class="text-muted">Failed to load repeater relay stats.</p>';
+        _tabFailed('foreign-traffic', 'The repeater relay stats could not be loaded.', el);
       }
     }
 
@@ -8903,7 +8937,7 @@ ${placeCard}`;
     // window button starts folded.
     async function load(w, keepLists) {
       var live = _takeDrawTicket('wardriving');
-      var body, keep = null, drilldowns = [];
+      var body, keep = null, drilldowns = [], wdFailed = false;
       try {
         var d = await api('/analytics/wardriving?window=' + encodeURIComponent(w), { ttl: 30000 });
         var entryData = await resolveEntryPoints(d.entryPoints || []);
@@ -8942,7 +8976,8 @@ ${placeCard}`;
           '<div id="wardrivingGPSShares">' + gpsSharesHtml(d.gpsShares) + '</div>' +
           (d.discovery ? discoverySectionHtml(d.discovery, isOpen) : '');
       } catch (err) {
-        body = '<div class="text-center" style="color:var(--status-red);padding:20px">Failed to load wardriving stats: ' + esc(String(err)) + '</div>';
+        wdFailed = true;
+        body = '<div id="wardrivingFailed"></div>';
       }
       if (!live()) return;
 
@@ -8960,7 +8995,8 @@ ${placeCard}`;
         body;
       attachWindowButtons();
       attachSenderDrilldown();
-      if (d) {
+      if (wdFailed) _tabFailed('wardriving', 'The wardriving stats could not be loaded.', document.getElementById('wardrivingFailed'));
+      if (d && !wdFailed) {
         var kept = function(id) { return keep && keep[id]; };
         restoreDrilldowns(drilldowns);
         wireTopNToggle('wardrivingSenders', WD_TOGGLE, function(exp) { return sendersHtml(d.topSenders, d.totalMessages, exp); }, null, kept('wardrivingSenders'));
@@ -9289,7 +9325,7 @@ ${placeCard}`;
       if (estimatesEnabled) gapsSection.attach();
     } catch (e) {
       if (!live()) return;
-      el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:20px">Failed to load area analytics: ' + esc(String(e)) + '</div>';
+      _tabFailed('areas', 'The area analytics could not be loaded.', el);
     }
   }
 
@@ -9323,7 +9359,7 @@ ${placeCard}`;
       _aiRestore(focusPanel, bust ? null : prev);
     } catch (err) {
       if (!live()) return;
-      el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load advert intervals: ' + esc(String(err.message || err)) + '</div>';
+      _tabFailed('advert-intervals', 'The advert intervals could not be loaded.', el);
     }
   }
 
@@ -9594,7 +9630,7 @@ ${placeCard}`;
         '</table></div>';
     } catch (err) {
       if (!live()) return;
-      el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load roles: ' + esc(String(err.message || err)) + '</div>';
+      _tabFailed('roles', 'The roles could not be loaded.', el);
     }
   }
 

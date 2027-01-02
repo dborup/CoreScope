@@ -14,7 +14,7 @@ const src = fs.readFileSync(__dirname + '/public/live.js', 'utf8');
 
   let releaseConfig;
   const configCtx = {
-    liveGeneration: 0, window: {}, buildLegendHtml: () => '', wireLiveControls() {},
+    liveGeneration: 0, window: {}, buildLegendHtml: () => '', wireLiveControls() {}, setTimeout: () => 0, MAP_CONFIG_WAIT_MS: 250,
     // #1905: the header toggle and the panel corners are bound before the first await too.
     initPanelPositions() {}, wireLiveCollapseToggles() {},
     fetch: () => new Promise(resolve => { releaseConfig = resolve; }),

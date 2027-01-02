@@ -1416,13 +1416,20 @@ for (const card of perfCards().filter(c => /\$\{escapeHtml\(/.test(c.num))) {
 // =========================================================================
 console.log('\n=== #393 N6 perf.js load-error sink ===');
 
-test('#393 N6 perf.js error paragraph: err.message is escaped', () => {
-  const html = evalTemplate(
-    'public/perf.js',
-    /el\.innerHTML = `(<p style="color:var\(--status-red\)">Error: \$\{[^}]*err\.message[^}]*\}<\/p>)`;/,
-    { err: { message: PERF_PAYLOAD } }
-  );
-  assertNoXss(html, '#393 N6 perf.js err.message');
+test('#393 N6 perf.js error path: err.message is never written into the page (#2038: plain words and Try again)', () => {
+  // The sink was closed, not escaped: a failed load draws the shared notice
+  // with fixed text, so a hostile /api/perf body cannot reach the page.
+  const src = require('fs').readFileSync(require('path').join(__dirname, 'public/perf.js'), 'utf8');
+  const catchBody = src.slice(src.indexOf('} catch (err) {', src.indexOf('async function refresh(')));
+  const errorPath = catchBody.slice(0, catchBody.indexOf('\n  }\n'));
+  assert.ok(!/err\.message/.test(errorPath), 'the error path of refresh() still reads err.message');
+  // The notice is drawn by showPerfFailed(el, refresh), which is handed no error.
+  assert.ok(/showPerfFailed\(el, refresh\)/.test(errorPath), 'the error path no longer draws the shared notice');
+  const fnStart = src.indexOf('function showPerfFailed(el, refresh) {');
+  assert.ok(fnStart > 0, 'showPerfFailed(el, refresh) not found');
+  const fnBody = src.slice(fnStart, src.indexOf('\n  }\n', fnStart));
+  assert.ok(!/err/.test(fnBody.replace('showPerfFailed', '')), 'showPerfFailed reads an error');
+  assert.ok(/RetryNotice\.show\(el, 'The performance data could not be loaded\.'/.test(fnBody), 'showPerfFailed no longer draws the shared notice');
 });
 
 // =========================================================================

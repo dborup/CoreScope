@@ -121,7 +121,7 @@
     else if (active === next && next.disabled && !prev.disabled) prev.focus();
   }
 
-  async function fetchPage() {
+  async function fetchPage(opts) {
     var myGen = ++loadGen;
     var offset = (state.page - 1) * PAGE_SIZE;
     var qs = 'offset=' + offset + '&limit=' + PAGE_SIZE + (state.q ? '&q=' + encodeURIComponent(state.q) : '');
@@ -129,11 +129,15 @@
     if (table) table.setAttribute('aria-busy', 'true');
     var d;
     try {
-      d = await api('/reach-rank?' + qs, { ttl: 30000 });
+      d = await api('/reach-rank?' + qs, { ttl: 30000, bust: !!(opts && opts.bust) });
     } catch (e) {
       if (myGen !== loadGen) return;
       if (table) table.removeAttribute('aria-busy');
-      setError('Failed to load the leaderboard: ' + e.message);
+      var box = el('rrError');
+      if (box) {
+        box.hidden = false;
+        window.RetryNotice.show(box, 'The leaderboard could not be loaded.', function () { fetchPage({ bust: true }); });
+      }
       el('rrRows').innerHTML = messageRow('Leaderboard unavailable.');
       el('rrStatus').textContent = '';
       setPager(state.page > 1, false);
@@ -141,7 +145,9 @@
     }
     if (myGen !== loadGen) return; // a newer search/page (or destroy) won
     table.removeAttribute('aria-busy');
+    var keyboardWasOnRetry = window.RetryNotice && window.RetryNotice.took(el('rrError'));
     setError('');
+    if (keyboardWasOnRetry) { table.tabIndex = -1; table.focus({ preventScroll: true }); }
     // A page past the end (e.g. a stale ?page= link) snaps back to the last one.
     var count = d.q ? d.matched : d.total;
     var lastPage = Math.max(1, Math.ceil(count / PAGE_SIZE));
