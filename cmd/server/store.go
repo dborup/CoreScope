@@ -8000,6 +8000,45 @@ func (s *PacketStore) GetAnalyticsRFWithWindow(region, area string, window TimeW
 	return result
 }
 
+// rfTx is what computeAnalyticsRF reads of one transmission, copied under
+// s.mu (#2130): the hash migration rewrites Hash, FirstSeen and the payload
+// type, and pickBestObservation the display observation's SNR and RSSI.
+// Observations are only appended past the copied length, and the fields
+// the walk reads of one (Timestamp, SNR, RSSI) are set before it is
+// published. tx is kept for ParsedDecoded (DecodedJSON never changes).
+type rfTx struct {
+	tx           *StoreTx
+	Observations []*StoreObs
+	Hash         string
+	FirstSeen    string
+	SNR, RSSI    *float64 // the display observation's (legacy transmissions)
+	pt           int
+	hasPT        bool
+	rawLen       int
+}
+
+// copyRFTxs copies every transmission's RF inputs: O(transmissions) under
+// the read lock (a writer waits about 20 ms at 300,000 transmissions,
+// BenchmarkStoreLockHold2130/rf), the slice sized outside it as
+// copyFirewallTxs does. totalObs is the store's observation count.
+func (s *PacketStore) copyRFTxs() (out []rfTx, totalObs int) {
+	s.mu.RLock()
+	n := len(s.packets)
+	s.mu.RUnlock()
+	out = make([]rfTx, 0, n+n/16)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, tx := range s.packets {
+		c := rfTx{tx: tx, Observations: tx.Observations, Hash: tx.Hash, FirstSeen: tx.FirstSeen,
+			SNR: tx.SNR, RSSI: tx.RSSI, rawLen: len(tx.RawHex)}
+		if tx.PayloadType != nil {
+			c.pt, c.hasPT = *tx.PayloadType, true
+		}
+		out = append(out, c)
+	}
+	return out, s.totalObs
+}
+
 func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow) map[string]interface{} {
 	var areaNodes map[string]bool
 	if area != "" {
@@ -8012,22 +8051,38 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 	if region != "" {
 		regionObs = s.resolveRegionObservers(region)
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	// #2130: without a region (the recurring pass) the transmissions are
+	// copied under the read lock and walked outside it; with one, the walk
+	// over the region's observers holds the lock. Nothing after the walk
+	// reads the store.
+	var txs []rfTx
+	var nPackets, estCap int
+	if regionObs == nil {
+		txs, estCap = s.copyRFTxs()
+		nPackets = len(txs)
+	} else {
+		s.mu.RLock()
+		nPackets, estCap = len(s.packets), s.totalObs
+	}
+	regionLocked := regionObs != nil
+	defer func() {
+		if regionLocked {
+			s.mu.RUnlock()
+		}
+	}()
 
 	// Collect all observations matching the region
-	estCap := s.totalObs
 	if estCap > 2000000 {
 		estCap = 2000000
 	}
 	snrVals := make([]float64, 0, estCap/2)
 	rssiVals := make([]float64, 0, estCap/2)
-	packetSizes := make([]int, 0, len(s.packets))
-	seenSizeHashes := make(map[string]bool, len(s.packets))
-	seenTypeHashes := make(map[string]bool, len(s.packets))
+	packetSizes := make([]int, 0, nPackets)
+	seenSizeHashes := make(map[string]bool, nPackets)
+	seenTypeHashes := make(map[string]bool, nPackets)
 	typeBuckets := map[int]int{}
 	hourBuckets := map[string]int{}
-	seenHourHash := make(map[string]bool, len(s.packets)) // dedup packets-per-hour by hash+hour
+	seenHourHash := make(map[string]bool, nPackets) // dedup packets-per-hour by hash+hour
 	snrByType := map[string]*struct{ vals []float64 }{}
 	sigTime := map[string]*struct {
 		snrs  []float64
@@ -8035,7 +8090,7 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 	}{}
 	scatterAll := make([]struct{ snr, rssi float64 }, 0, estCap/4)
 	totalObs := 0
-	regionalHashes := make(map[string]bool, len(s.packets))
+	regionalHashes := make(map[string]bool, nPackets)
 	var minTimestamp, maxTimestamp string
 
 	if regionObs != nil {
@@ -8138,9 +8193,12 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 				}
 			}
 		}
+		regionLocked = false
+		s.mu.RUnlock()
 	} else {
 		// No region: iterate all transmissions and their observations
-		for _, tx := range s.packets {
+		for i := range txs {
+			tx := &txs[i]
 			// Window filter: skip transmissions outside the requested window.
 			// We use tx.FirstSeen as the bounding timestamp; per-obs window
 			// filter below handles cases where individual obs timestamps differ.
@@ -8148,7 +8206,7 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 				continue
 			}
 			if areaNodes != nil {
-				d := tx.ParsedDecoded()
+				d := tx.tx.ParsedDecoded()
 				pk, _ := d["public_key"].(string)
 				if pk == "" {
 					pk, _ = d["pubKey"].(string)
@@ -8160,23 +8218,23 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 			hash := tx.Hash
 			if hash != "" {
 				regionalHashes[hash] = true
-				if !seenSizeHashes[hash] && tx.RawHex != "" {
+				if !seenSizeHashes[hash] && tx.rawLen != 0 {
 					seenSizeHashes[hash] = true
-					packetSizes = append(packetSizes, len(tx.RawHex)/2)
+					packetSizes = append(packetSizes, tx.rawLen/2)
 				}
-				if !seenTypeHashes[hash] && tx.PayloadType != nil {
+				if !seenTypeHashes[hash] && tx.hasPT {
 					seenTypeHashes[hash] = true
-					typeBuckets[*tx.PayloadType]++
+					typeBuckets[tx.pt]++
 				}
 			}
 
 			// Pre-resolve type name once per transmission
 			typeName := "UNK"
-			if tx.PayloadType != nil {
-				if n, ok := ptNames[*tx.PayloadType]; ok {
+			if tx.hasPT {
+				if n, ok := ptNames[tx.pt]; ok {
 					typeName = n
 				} else {
-					typeName = fmt.Sprintf("UNK(%d)", *tx.PayloadType)
+					typeName = fmt.Sprintf("UNK(%d)", tx.pt)
 				}
 			}
 
