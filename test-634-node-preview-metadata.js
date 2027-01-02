@@ -48,11 +48,18 @@ test('slide-over body: repeater shows Last Relayed, Traffic share, Hash Prefix; 
   const c = w._nodesRenderSlideOverBody({ public_key: KEY, name: 'C', role: 'companion', traffic_share_score: 0.5 });
   assert.ok(!c.includes('Last Relayed') && !c.includes('Traffic share') && c.includes('Hash Prefix'), c);
 });
+// #2134: the explanation is a button touch and the keyboard can open (the
+// Total Packets one), not a title only a mouse can read.
+test('slide-over body: Traffic share explains itself in a help button, not a title', () => {
+  const h = w._nodesRenderSlideOverBody(rep);
+  assert.ok(/<dt><button type="button" class="sort-help node-packet-count-help" aria-label="Traffic share help" aria-describedby="slideNodeTrafficShareHelp">Traffic share <span aria-hidden="true">ⓘ<\/span><span class="sort-help-tip" id="slideNodeTrafficShareHelp" role="tooltip">Fraction of all non-advert mesh traffic/.test(h), h);
+  assert.ok(!/<dt title=/.test(h), h);
+});
 test('side preview <dl class="detail-meta"> renders Traffic share and Hash Prefix once each', () => {
   const src = require('fs').readFileSync(__dirname + '/public/nodes.js', 'utf8');
   const a = src.indexOf('<dl class="detail-meta">');
   const dl = src.slice(a, src.indexOf('</dl>', a));
-  assert.strictEqual((dl.match(/renderTrafficShare\(n, false\)/g) || []).length, 1);
+  assert.strictEqual((dl.match(/renderTrafficShare\(n, false[,)]/g) || []).length, 1);
   assert.strictEqual((dl.match(/renderHashPrefix\(n, false\)/g) || []).length, 1);
 });
 process.exit(failed ? 1 : 0);

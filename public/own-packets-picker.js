@@ -87,6 +87,9 @@
    *              'names'. The page syncs its hash and re-filters.
    *   onPicked   () -> void after a user pick (Live reveals the option row)
    *   onOpen     () -> void when the list opens
+   *   keepFocusOnEnter  true: a pick made with Enter leaves the keyboard
+   *              focus in the field, the list closed (#2134, the Prefix
+   *              Tool); a mouse pick or a tap still lets go of it
    *   OwnPackets the matcher module (tests); window.OwnPackets otherwise
    */
   function mount(opts) {
@@ -224,11 +227,18 @@
       activeIdx = -1;
     }
 
-    // Blur first: updateUI leaves a focused input's text alone.
-    function pickKey(key, name) {
+    // Blur first: updateUI leaves a focused input's text alone. byEnter
+    // with keepFocusOnEnter: the focus comes back once the name is written,
+    // without opening the list again (#2134).
+    var refocusing = false;
+    function pickKey(key, name, byEnter) {
       hideList();
       input.blur();
       set(key, name);
+      if (byEnter && opts.keepFocusOnEnter && isAlive()) {
+        refocusing = true;
+        try { input.focus({ preventScroll: true }); } finally { refocusing = false; }
+      }
       if (opts.onPicked) opts.onPicked();
     }
 
@@ -300,7 +310,7 @@
       }).catch(function () { done([]); });
     }
 
-    input.addEventListener('focus', function () { input.select(); suggest(''); });
+    input.addEventListener('focus', function () { if (refocusing) return; input.select(); suggest(''); });
     input.addEventListener('input', function () {
       // The listed options belong to the old text: Enter must not pick them.
       searchSeq++;
@@ -318,9 +328,9 @@
       if (e.key === 'Enter') {
         e.preventDefault();
         var q = input.value.trim();
-        if (activeIdx >= 0 && list[activeIdx]) pickKey(list[activeIdx].dataset.key, list[activeIdx].dataset.name);
-        else if (O.isPubkey(q)) pickKey(q.toLowerCase(), '');
-        else if (list.length === 1) pickKey(list[0].dataset.key, list[0].dataset.name);
+        if (activeIdx >= 0 && list[activeIdx]) pickKey(list[activeIdx].dataset.key, list[activeIdx].dataset.name, true);
+        else if (O.isPubkey(q)) pickKey(q.toLowerCase(), '', true);
+        else if (list.length === 1) pickKey(list[0].dataset.key, list[0].dataset.name, true);
         return;
       }
       if (e.key === 'Escape') { hideList(); input.blur(); return; }
