@@ -17,7 +17,9 @@ import (
 // (TestReachMemory_ScanHoldsLockPerChunk logs the writer's wait for s.mu).
 // REACH2114_DAYS keeps that many days in the database and 7 in memory, at
 // 42,000 transmissions a day before the edge (the issue site's rate), which
-// the late set's build walks (review 3, F2; memory-cold builds it each time).
+// the late set's build walks (review 3, F2). no-late-set is a request that
+// finds no usable late set and answers by the scan; late-build is one build
+// of the set, which the refresher does off the request path (review 4, F4).
 // Their ids are negative, below the traffic's, as the ingestor numbers them.
 //
 //	REACH2114_TX=100000 REACH2114_DAYS=30 go test -run '^$' -bench BenchmarkReach2114 -benchtime 5x
@@ -86,13 +88,28 @@ func BenchmarkReach2114(b *testing.B) {
 			}
 			b.ReportMetric(float64(tc.t.rows), "rows")
 		})
-		b.Run("memory-cold/"+tc.name, func(b *testing.B) {
+		b.Run("no-late-set/"+tc.name, func(b *testing.B) {
+			late := srv.reachLate.v.Swap(nil)
+			defer srv.reachLate.v.Store(late)
 			for i := 0; i < b.N; i++ {
-				srv.reachLate.v = reachLateSet{}
-				if _, _, ok := srv.reachRowsFromMemory(ctx, tc.t.toks, since); !ok {
-					b.Fatal("memory declined")
+				if _, _, err := srv.scanReachRows(ctx, tc.t.toks, since); err != nil {
+					b.Fatal(err)
 				}
 			}
 		})
 	}
+	b.Run("decline-without-late-set", func(b *testing.B) {
+		late := srv.reachLate.v.Swap(nil)
+		defer srv.reachLate.v.Store(late)
+		for i := 0; i < b.N; i++ {
+			if _, _, ok := srv.reachRowsFromMemory(ctx, ts[0].toks, since); ok {
+				b.Fatal("memory answered without a late set")
+			}
+		}
+	})
+	b.Run("late-build", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			reach2114Late(b, srv)
+		}
+	})
 }

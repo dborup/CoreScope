@@ -72,7 +72,25 @@ func reach2114Server(t testing.TB, path string, pcfg *PacketStoreConfig, cfg *Co
 	if cfg == nil {
 		cfg = &Config{}
 	}
-	return &Server{store: store, db: db, cfg: cfg, perfStats: NewPerfStats()}
+	srv := &Server{store: store, db: db, cfg: cfg, perfStats: NewPerfStats()}
+	reach2114Late(t, srv)
+	return srv
+}
+
+// reach2114Late builds the late set for the store's edge now, as the
+// refresher does (no set when memory is not eligible).
+func reach2114Late(t testing.TB, srv *Server) {
+	t.Helper()
+	var edge time.Time
+	var ok bool
+	srv.store.withRLock(func() { edge, ok = srv.store.reachEdgeLocked() })
+	if !ok || !srv.reachMemoryEligible() {
+		srv.reachLate.v.Store(nil)
+		return
+	}
+	if err := srv.buildReachLate(context.Background(), edge, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // reach2114Targets returns every node with reliable tokens.
@@ -394,16 +412,29 @@ func TestReachMemoryMatchesDatabase_Synthetic(t *testing.T) {
 		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
 			defer func(orig int) { reachScanRowLimit = orig }(reachScanRowLimit)
 			reachScanRowLimit = limit
-			served := 0
+			served, overCap := 0, 0
 			for _, pk := range keys {
 				for _, w := range reach2114Windows {
-					if ok, _ := reach2114Compare(t, srv, pk[:8]+" "+w.String(), targets[pk], now.Add(-w).Unix()); !ok {
-						t.Fatalf("%s %s: unlimited retention covers every window, memory declined", pk[:8], w)
+					since := now.Add(-w).Unix()
+					if ok, _ := reach2114Compare(t, srv, pk[:8]+" "+w.String(), targets[pk], since); ok {
+						served++
+						continue
 					}
-					served++
+					// Unlimited retention covers every window: memory declines
+					// only above the cap, where the scan answers (review 4, F5).
+					reachMemoryOff.Store(true)
+					_, dbSel, err := srv.scanReachRows(context.Background(), targets[pk], since)
+					reachMemoryOff.Store(false)
+					if err != nil || !dbSel.truncated {
+						t.Fatalf("%s %s: memory declined a window the scan does not truncate (err %v)", pk[:8], w, err)
+					}
+					overCap++
 				}
 			}
-			t.Logf("%d windows identical", served)
+			t.Logf("%d windows identical, %d over the cap answered by the scan", served, overCap)
+			if served == 0 || (limit < 100 && overCap == 0) {
+				t.Fatalf("served %d, over the cap %d: the sweep proves nothing", served, overCap)
+			}
 		})
 	}
 }
@@ -602,8 +633,9 @@ func TestReachMemory_DeclinesWhenNotProvable(t *testing.T) {
 		}
 	})
 	t.Run("too many late receptions", func(t *testing.T) {
-		defer func(orig int) { reachLateMax, srv.reachLate.v = orig, reachLateSet{} }(reachLateMax)
-		reachLateMax, srv.reachLate.v = 0, reachLateSet{}
+		defer func(orig int) { reachLateMax = orig; reach2114Late(t, srv) }(reachLateMax)
+		reachLateMax = 0
+		reach2114Late(t, srv)
 		if _, _, ok := srv.reachRowsFromMemory(ctx, toks, now.Add(-time.Hour).Unix()); ok {
 			t.Fatal("memory answered over the late-reception cap")
 		}
@@ -618,6 +650,10 @@ func TestReachMemory_DeclinesWhenNotProvable(t *testing.T) {
 		if _, _, ok := srv.reachRowsFromMemory(ctx, toks, since); ok {
 			t.Fatal("memory answered a window the edge passed")
 		}
+		if _, _, ok := srv.reachRowsFromMemory(ctx, toks, since+1); ok {
+			t.Fatal("memory answered with the late set of the old edge")
+		}
+		reach2114Late(t, srv) // the refresher's next pass
 		if _, _, ok := srv.reachRowsFromMemory(ctx, toks, since+1); !ok {
 			t.Fatal("a window at the edge should be answered")
 		}
@@ -869,6 +905,7 @@ func TestReachMemory_MemoryCapEviction(t *testing.T) {
 	head, _ := parseObsTimestamp(store.packets[0].FirstSeen)
 	edge := store.analyticsHistory.evictedFrom
 	store.mu.Unlock()
+	reach2114Late(t, srv) // the refresher's pass after the eviction
 
 	// A late reception of the transmission that set the edge (edge =
 	// its first_seen + 1 ns), written after the load (review 3, R5b).
@@ -883,7 +920,7 @@ func TestReachMemory_MemoryCapEviction(t *testing.T) {
 	// be rebuilt. A loaded last reception, exactly at since, of a transmission
 	// first seen between the two bounds, with the edge on its second: the new
 	// set reads it (review 3, R6).
-	oldBound := srv.reachLate.v.boundAt.UTC().Format("2006-01-02T15:04:05")
+	oldBound := srv.reachLate.v.Load().boundAt.UTC().Format("2006-01-02T15:04:05")
 	store.withLock(func() { store.evictHeadLocked(len(store.packets) / 2) })
 	var lateTS int64
 	var latePath string
@@ -894,7 +931,12 @@ func TestReachMemory_MemoryCapEviction(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.withLock(func() { store.analyticsHistory.evictedFrom = time.Unix(lateTS, 0) })
-	if ok, n := reach2114Compare(t, srv, "late at since", reach2114TargetFor(t, srv, latePath), lateTS); !ok || n == 0 {
+	lateToks := reach2114TargetFor(t, srv, latePath)
+	if _, _, ok := srv.reachRowsFromMemory(context.Background(), lateToks, lateTS); ok {
+		t.Fatal("memory answered with a late set whose bound the edge passed")
+	}
+	reach2114Late(t, srv) // the refresher's pass after the eviction
+	if ok, n := reach2114Compare(t, srv, "late at since", lateToks, lateTS); !ok || n == 0 {
 		t.Fatalf("late reception at since: served=%v rows=%d", ok, n)
 	}
 	head, _ = parseObsTimestamp(store.packets[0].FirstSeen)
@@ -953,7 +995,7 @@ func TestReachMemory_RowsAfterTheLoad(t *testing.T) {
 		want++
 	}
 	for i, step := range []func(){
-		func() { insert(1, heldTx, 3); srv.reachLate.v = reachLateSet{} },
+		func() { insert(1, heldTx, 3); reach2114Late(t, srv) },
 		func() {
 			reach2114Tx(t, w, maxTx+1, "unpolled", at, at.Unix())
 			insert(2, evictedTx, 3)
@@ -961,7 +1003,7 @@ func TestReachMemory_RowsAfterTheLoad(t *testing.T) {
 			insert(4, heldTx, 4)
 			srv.store.IngestNewObservations(maxObs, 100) // the held ones only
 		},
-		func() { srv.reachLate.v = reachLateSet{} },
+		func() { reach2114Late(t, srv) },
 		func() { insert(5, heldTx, nil); insert(6, heldTx, nil); srv.store.IngestNewObservations(maxObs+4, 100) },
 		func() {
 			reach2114Tx(t, w, maxTx+2, "polled", at, at.Unix())
@@ -977,6 +1019,304 @@ func TestReachMemory_RowsAfterTheLoad(t *testing.T) {
 		step()
 		if ok, n := reach2114Compare(t, srv, fmt.Sprint("step ", i), toks, since); !ok || n != want {
 			t.Fatalf("step %d: served=%v rows %d, want %d", i, ok, n, want)
+		}
+	}
+}
+
+// reach2114FreshLate gives srv a late set newer than every row written so
+// far, as the refresher can have built just before a request.
+func reach2114FreshLate(t testing.TB, srv *Server) {
+	t.Helper()
+	reach2114Late(t, srv)
+}
+
+// reach2114LateFor builds and publishes a late set for edge.
+func reach2114LateFor(t testing.TB, srv *Server, edge time.Time) {
+	t.Helper()
+	if err := srv.buildReachLate(context.Background(), edge, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// reach2114HeldTxNoMatch returns a held transmission first seen after
+// `after` whose rows neither match toks nor are empty.
+func reach2114HeldTxNoMatch(t testing.TB, w *sql.DB, toks map[string]bool, after time.Time) int {
+	t.Helper()
+	like, likeArgs := reachLikeClause(toks)
+	var id int
+	if err := w.QueryRow(`SELECT t.id FROM transmissions t WHERE t.first_seen > ? AND NOT EXISTS (SELECT 1 FROM observations o
+		WHERE o.transmission_id = t.id AND (o.path_json IS NULL OR o.path_json = '' OR `+like+`)) ORDER BY t.id LIMIT 1`,
+		append([]interface{}{after.Format(time.RFC3339)}, likeArgs...)...).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// reach2114MustServe compares and requires a memory answer.
+func reach2114MustServe(t *testing.T, srv *Server, label string, toks map[string]bool, since int64) int {
+	t.Helper()
+	ok, n := reach2114Compare(t, srv, label, toks, since)
+	if !ok {
+		t.Fatalf("%s: memory declined", label)
+	}
+	return n
+}
+
+// TestReachMemory_RowsPolledDuringTheScan (review 4, F1): the poller
+// ingests rows while a selection scans, after the pointer copy: a new
+// transmission (never scanned) and a new row of a held transmission whose
+// other rows do not match (its chunk already scanned). The late set is
+// newer than both rows, so only the floors of the unpolled ranges can name
+// them: they must be the ones from before the scan.
+func TestReachMemory_RowsPolledDuringTheScan(t *testing.T) {
+	path, now := reach2114Synthetic(t, 400, 6, 31)
+	srv := reach2114Server(t, path, nil, nil)
+	w := reach2114Writer(t, path)
+	maxTx, maxObs := reach2114Max(w)
+	pj := reach2114Path(t, w)
+	toks := reach2114TargetFor(t, srv, pj)
+	held := reach2114HeldTxNoMatch(t, w, toks, now.Add(-40*time.Hour))
+	since := now.Add(-48 * time.Hour).Unix()
+	want := reach2114MustServe(t, srv, "before", toks, since)
+	at := now.Add(-time.Minute)
+	defer func() { reachMemScanHook = nil }()
+	for i, step := range []struct {
+		write func()
+		poll  func()
+	}{
+		{func() { // a new transmission, polled during the scan (a whole tick)
+			reach2114Tx(t, w, maxTx+1, "duringscan", at, at.Unix())
+			reach2114Obs(t, w, maxObs+1, maxTx+1, 3, 2.5, pj, at.Unix())
+		}, func() { srv.store.IngestNewFromDB(maxTx, 100); srv.store.IngestNewObservations(maxObs, 100) }},
+		{func() { // a new row of a held transmission, polled during the scan
+			reach2114Obs(t, w, maxObs+2, held, 3, 3.5, pj, at.Unix())
+		}, func() { srv.store.IngestNewFromDB(maxTx+1, 100); srv.store.IngestNewObservations(maxObs+1, 100) }},
+	} {
+		step.write()
+		want++
+		t.Run(fmt.Sprint("step ", i), func(t *testing.T) {
+			reach2114FreshLate(t, srv)
+			poll := step.poll
+			reachMemScanHook = func() { reachMemScanHook = nil; poll() }
+			if n := reach2114MustServe(t, srv, fmt.Sprint("step ", i), toks, since); n != want {
+				t.Fatalf("step %d: %d rows, want %d", i, n, want)
+			}
+		})
+	}
+}
+
+// TestReachMemory_ObservationPollerBehind (review 4, F2): IngestNewFromDB
+// raises the store's highest observation id past a row of a held
+// transmission that IngestNewObservations has not read yet (the first half
+// of a poller tick, or a backlog of more than 500 rows a tick).
+func TestReachMemory_ObservationPollerBehind(t *testing.T) {
+	path, now := reach2114Synthetic(t, 400, 6, 33)
+	srv := reach2114Server(t, path, nil, nil)
+	w := reach2114Writer(t, path)
+	maxTx, maxObs := reach2114Max(w)
+	pj := reach2114Path(t, w)
+	toks := reach2114TargetFor(t, srv, pj)
+	held := reach2114HeldTxNoMatch(t, w, toks, now.Add(-40*time.Hour))
+	since := now.Add(-48 * time.Hour).Unix()
+	want := reach2114MustServe(t, srv, "before", toks, since)
+	at := now.Add(-time.Minute)
+	reach2114Obs(t, w, maxObs+1, held, 3, 2.5, pj, at.Unix())      // a reception of a held transmission
+	reach2114Tx(t, w, maxTx+1, "pollerbehind", at, at.Unix())      // then a new transmission
+	reach2114Obs(t, w, maxObs+2, maxTx+1, 4, 1.5, "[]", at.Unix()) // with a row that does not match
+	srv.store.IngestNewFromDB(maxTx, 100)
+	if srv.store.maxObsID != maxObs+2 {
+		t.Fatalf("the store's highest observation id is %d, want %d", srv.store.maxObsID, maxObs+2)
+	}
+	reach2114FreshLate(t, srv)
+	if n := reach2114MustServe(t, srv, "poller behind", toks, since); n != want+1 {
+		t.Fatalf("poller behind: %d rows, want %d", n, want+1)
+	}
+	srv.store.IngestNewObservations(maxObs, 100)
+	if n := reach2114MustServe(t, srv, "after the tick", toks, since); n != want+1 {
+		t.Fatalf("after the tick: %d rows, want %d", n, want+1)
+	}
+}
+
+// TestReachMemory_LateSetOfALaterEdge (review 4, F3): a late set built for
+// a later edge than the store's holds no observation before that edge, so
+// a window starting between the two edges must not use it.
+func TestReachMemory_LateSetOfALaterEdge(t *testing.T) {
+	path, now := reach2114Synthetic(t, 500, 6, 34)
+	srv := reach2114Server(t, path, &PacketStoreConfig{RetentionHours: 48}, nil)
+	srv.store.withLock(func() { srv.store.EvictStale() })
+	w := reach2114Writer(t, path)
+	_, maxObs := reach2114Max(w)
+	pj := reach2114Path(t, w)
+	toks := reach2114TargetFor(t, srv, pj)
+	var evicted int
+	if err := w.QueryRow(`SELECT id FROM transmissions WHERE first_seen < ? ORDER BY id LIMIT 1`, now.Add(-60*time.Hour).Format(time.RFC3339)).Scan(&evicted); err != nil {
+		t.Fatal(err)
+	}
+	var edge time.Time
+	srv.store.withRLock(func() { edge, _ = srv.store.reachEdgeLocked() })
+	since := edge.Unix() + 1
+	// A reception of an evicted transmission at since, and a polled row of a
+	// held transmission, so the store's ids pass it: only the late set names it.
+	reach2114Obs(t, w, maxObs+1, evicted, 3, 2.5, pj, since)
+	held := reach2114HeldTxNoMatch(t, w, toks, now.Add(-40*time.Hour))
+	reach2114Obs(t, w, maxObs+2, held, 4, 1.5, "[]", now.Add(-time.Minute).Unix())
+	srv.store.IngestNewObservations(maxObs, 100)
+	reach2114LateFor(t, srv, edge.Add(10*time.Minute)) // built after an eviction tick another request saw
+	if ok, n := reach2114Compare(t, srv, "late set of a later edge", toks, since); ok && n == 0 {
+		t.Fatal("served without rows")
+	}
+	reach2114LateFor(t, srv, edge)
+	reach2114MustServe(t, srv, "late set of the edge", toks, since)
+}
+
+// TestReachMemory_RequestNeverBuildsLateSet (review 4, F4): a request only
+// reads the late set. Without a usable one it declines before the store
+// scan, so the database scan answers at its own cost, and it wakes the
+// refresher. A site with one Reach request every ten minutes finds a set
+// the refresher kept usable, with retention eviction moving the edge.
+func TestReachMemory_RequestNeverBuildsLateSet(t *testing.T) {
+	path, now := reach2114Synthetic(t, 400, 6, 41)
+	srv := reach2114Server(t, path, &PacketStoreConfig{RetentionHours: 48}, nil)
+	srv.store.withLock(func() { srv.store.EvictStale() })
+	reach2114Late(t, srv)
+	w := reach2114Writer(t, path)
+	toks := reach2114TargetFor(t, srv, reach2114Path(t, w))
+	since := now.Add(-47 * time.Hour).Unix()
+	ctx := context.Background()
+	defer func() { reachMemScanHook = nil }()
+
+	t.Run("no usable set: the scan answers, nothing is built", func(t *testing.T) {
+		late := srv.reachLate.v.Swap(nil)
+		defer srv.reachLate.v.Store(late)
+		scanned, builds := false, srv.reachLate.builds.Load()
+		reachMemScanHook = func() { scanned = true }
+		if _, _, ok := srv.reachRowsFromMemory(ctx, toks, since); ok {
+			t.Fatal("memory answered without a late set")
+		}
+		reachMemScanHook = nil
+		if scanned || srv.reachLate.builds.Load() != builds {
+			t.Fatalf("the request scanned the store (%v) or built the late set (%d builds)", scanned, srv.reachLate.builds.Load()-builds)
+		}
+		select {
+		case <-srv.reachLate.kick:
+		default:
+			t.Fatal("the refresher was not woken")
+		}
+		scans := reachDBScans.Load()
+		if _, _, err := srv.scanReachRows(ctx, toks, since); err != nil || reachDBScans.Load() != scans+1 {
+			t.Fatalf("the database scan did not answer (err %v)", err)
+		}
+	})
+
+	t.Run("one request every ten minutes", func(t *testing.T) {
+		var edge0 time.Time
+		srv.store.withRLock(func() { edge0, _ = srv.store.reachEdgeLocked() })
+		t0 := time.Now()
+		reach2114MustServe(t, srv, "first request", toks, since)
+		builds := srv.reachLate.builds.Load()
+		// Ten minutes of refresher ticks, no request; retention eviction
+		// moves the edge with the clock.
+		for step := reachLateTick; step <= 10*time.Minute; step += reachLateTick {
+			srv.store.withLock(func() { srv.store.analyticsHistory.evictedFrom = edge0.Add(step) })
+			srv.refreshReachLate(ctx, t0.Add(step))
+		}
+		background := srv.reachLate.builds.Load() - builds
+		if background < 1 || background > 3 {
+			t.Fatalf("%d background builds in ten minutes, want about two", background)
+		}
+		before := srv.reachLate.builds.Load()
+		reach2114MustServe(t, srv, "ten minutes later", toks, since)
+		if srv.reachLate.builds.Load() != before {
+			t.Fatal("the request built the late set")
+		}
+		// An hour without a covered request: the refresher stops building.
+		srv.reachLate.asked.Store(t0.Add(10 * time.Minute).UnixNano())
+		idle := t0.Add(10*time.Minute + reachLateIdle + time.Minute)
+		srv.store.withLock(func() { srv.store.analyticsHistory.evictedFrom = edge0.Add(time.Hour) })
+		if srv.refreshReachLate(ctx, idle) {
+			t.Fatal("the refresher built a set nobody asked for within an hour")
+		}
+	})
+
+	t.Run("the refresher loop answers a wake-up", func(t *testing.T) {
+		since := now.Add(-46 * time.Hour).Unix() // the edge moved an hour above
+		srv.reachLate.v.Store(nil)
+		stop := make(chan struct{})
+		defer close(stop)
+		if !srv.startReachLateRefresher(stop) {
+			t.Fatal("refresher not started")
+		}
+		if _, _, ok := srv.reachRowsFromMemory(ctx, toks, since); ok {
+			t.Fatal("memory answered without a late set")
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for srv.reachLate.v.Load() == nil && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		reach2114MustServe(t, srv, "after the refresher's pass", toks, since)
+	})
+}
+
+// TestReachMemory_FoldedTransmission (review 4): the server rehashed a held
+// transmission in memory while the database keeps its older hash; the
+// ingestor then writes the same content as a new transmission under the new
+// hash. The poller folds its first row into the held transmission, and its
+// later rows are read by transmission id, which the store does not map: the
+// merge list must name it.
+func TestReachMemory_FoldedTransmission(t *testing.T) {
+	path, now := reach2114Synthetic(t, 400, 6, 51)
+	srv := reach2114Server(t, path, nil, nil)
+	w := reach2114Writer(t, path)
+	maxTx, maxObs := reach2114Max(w)
+	pj := reach2114Path(t, w)
+	toks := reach2114TargetFor(t, srv, pj)
+	held := reach2114HeldTxNoMatch(t, w, toks, now.Add(-40*time.Hour))
+	since := now.Add(-48 * time.Hour).Unix()
+	want := reach2114MustServe(t, srv, "before", toks, since)
+	st := srv.store
+	st.withLock(func() { // the in-memory rehash; the database row keeps its hash
+		tx := st.byTxID[held]
+		delete(st.byHash, tx.Hash)
+		tx.Hash = "rehashed"
+		st.byHash[tx.Hash] = tx
+	})
+	at := now.Add(-time.Minute)
+	reach2114Tx(t, w, maxTx+1, "rehashed", at, at.Unix())
+	reach2114Obs(t, w, maxObs+1, maxTx+1, 5, 1.5, "[]", at.Unix()) // does not match
+	st.IngestNewFromDB(maxTx, 100)
+	if st.byTxID[maxTx+1] != nil {
+		t.Fatal("the poller should fold the new transmission into the held one")
+	}
+	reach2114Obs(t, w, maxObs+2, maxTx+1, 6, 2.5, pj, at.Unix()+5) // matches
+	// Traffic goes on: a new transmission and a row of a held one.
+	reach2114Tx(t, w, maxTx+2, "later", at, at.Unix()+6)
+	reach2114Obs(t, w, maxObs+3, maxTx+2, 7, 3.5, "[]", at.Unix()+6)
+	reach2114Obs(t, w, maxObs+4, held, 7, 4.5, "[]", at.Unix()+7)
+	st.IngestNewFromDB(maxTx+1, 100)
+	st.IngestNewObservations(maxObs, 100)
+	if st.maxTxID != maxTx+2 || st.maxObsID != maxObs+4 || st.byObsID[maxObs+2] != nil {
+		t.Fatal("the store should hold the later rows and skip the folded transmission's")
+	}
+	reach2114FreshLate(t, srv)
+	if n := reach2114MustServe(t, srv, "after the fold", toks, since); n != want+1 {
+		t.Fatalf("after the fold: %d rows, want %d", n, want+1)
+	}
+}
+
+// TestAdvanceReachPolled: a poll extends the cursor only when it starts at
+// or below it, so every row up to the cursor has been read.
+func TestAdvanceReachPolled(t *testing.T) {
+	for _, c := range []struct{ cursor, since, next, want int }{
+		{10, 10, 15, 15}, // contiguous
+		{10, 8, 15, 15},  // an overlapping poll
+		{10, 12, 15, 10}, // a gap: rows 11 and 12 were not read
+		{10, 10, 10, 10}, // nothing read
+		{10, 4, 7, 10},   // behind the cursor
+	} {
+		got := c.cursor
+		advanceReachPolled(&got, c.since, c.next)
+		if got != c.want {
+			t.Errorf("cursor %d, poll (%d, %d]: got %d, want %d", c.cursor, c.since, c.next, got, c.want)
 		}
 	}
 }

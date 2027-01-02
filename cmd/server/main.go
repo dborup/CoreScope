@@ -504,6 +504,14 @@ func main() {
 	}
 	defer close(stopAreaTraffic)
 
+	// #2114: Node › Reach's late receptions, refreshed off the request path
+	// while memory can answer Reach and someone asked within the hour.
+	stopReachLate := make(chan struct{})
+	if srv.startReachLateRefresher(stopReachLate) {
+		log.Printf("[reach] late-set refresher enabled (tick=%s)", reachLateTick)
+	}
+	defer close(stopReachLate)
+
 	// #1817: the Firewall badge's pass, once an hour (no loop with DAGI,
 	// the badges or nodeBadges.firewall off).
 	stopFirewall := make(chan struct{})

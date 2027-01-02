@@ -285,6 +285,12 @@ type PacketStore struct {
 	// database rows memory no longer names. Node › Reach needs them to select
 	// rows from memory (#2114, node_reach_memory.go). Guarded by mu.
 	reachMerged []reachMergedTx
+	// reachTxPolled and reachObsPolled: every transmission and observation
+	// up to them has been read, by the startup load (its poll cursors) and
+	// then by the pollers, contiguously (#2114 review 4, F1/F2). Unlike
+	// maxTxID/maxObsID, nothing at or below them can still arrive.
+	// Guarded by mu.
+	reachTxPolled, reachObsPolled int
 
 	// Response caches (separate mutex to avoid contention with store RWMutex)
 	cacheMu           sync.RWMutex
@@ -4044,6 +4050,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 		tx := s.byHash[r.hash]
 		if tx != nil {
 			tx.mergeRouteMask(r.routeMask)
+			if tx.ID != r.txID {
+				s.noteReachFoldLocked(r.txID, r.firstSeen)
+			}
 		}
 		if tx == nil {
 			tx = &StoreTx{
@@ -4340,6 +4349,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	// Count only transmissions newly admitted by this live ingest, not
 	// startup loads, overlapping polls or observation-only updates (#1374).
 	atomic.AddInt64(&s.insertCount, int64(len(createdTxs)))
+	advanceReachPolled(&s.reachTxPolled, sinceID, newMaxID)
 
 	return result, newMaxID
 }
@@ -4480,6 +4490,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	advanceReachPolled(&s.reachObsPolled, sinceObsID, newMaxObsID)
 
 	updatedTxs := make(map[int]*StoreTx)
 	broadcastMaps := make([]map[string]interface{}, 0, len(obsRows))
