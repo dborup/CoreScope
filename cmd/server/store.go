@@ -654,6 +654,11 @@ type PacketStore struct {
 	momentsGraphHook  atomic.Pointer[func(*NeighborGraph)]
 	momentsRelayHook  atomic.Pointer[func(*repeaterRelaySnapshot)]
 	relayRecentWindow atomic.Int64
+	// indexReaders counts relay passes that read copied byPathHop/byNode
+	// slice headers after releasing s.mu (#2130, captureRelayStore); while
+	// it is not 0, writers replace those slices instead of compacting or
+	// sorting them in place (sharedIndexSlices).
+	indexReaders atomic.Int32
 
 	// Singleflight state for ensureNeighborGraph. These were package-globals
 	// in #1203 r0 — moved to per-store fields (PR #1208 review) so parallel
@@ -4702,7 +4707,7 @@ func (s *PacketStore) reindexTxPath(tx *StoreTx, oldPath string) {
 	if len(oldHops) > 0 {
 		saved, savedFlag := tx.parsedPath, tx.pathParsed
 		tx.parsedPath, tx.pathParsed = oldHops, true
-		removeTxFromPathHopIndex(s.byPathHop, tx)
+		removeTxFromPathHopIndex(s.byPathHop, tx, s.sharedIndexSlices())
 		tx.parsedPath, tx.pathParsed = saved, savedFlag
 	}
 	// pickBestObservation already parsed the new path into tx.parsedPath.
@@ -5766,7 +5771,8 @@ func relayMetrics(times []int64, now int64) (count1h, count24h int, lastRelayed 
 // removeTxFromPathHopIndex removes a transmission from the keys of its raw
 // path hops. Used when a transmission's best raw path changes; its resolved
 // keys stay. Eviction removes both in one batch (evictFromPathHopIndex).
-func removeTxFromPathHopIndex(idx map[string][]*StoreTx, tx *StoreTx) {
+// cow: write new slices, leave the old ones as they are (sharedIndexSlices).
+func removeTxFromPathHopIndex(idx map[string][]*StoreTx, tx *StoreTx, cow bool) {
 	hops := txGetParsedPath(tx)
 	if len(hops) == 0 {
 		return
@@ -5776,7 +5782,7 @@ func removeTxFromPathHopIndex(idx map[string][]*StoreTx, tx *StoreTx) {
 		key := strings.ToLower(hop)
 		if !seen[key] {
 			seen[key] = true
-			removeTxFromSlice(idx, key, tx)
+			removeTxFromSlice(idx, key, tx, cow)
 		}
 	}
 }
@@ -5863,9 +5869,11 @@ func (s *PacketStore) invalidateRelayStatsCache() {
 
 // removeTxFromSlice removes every occurrence of tx (by ID) from idx[key],
 // deleting the key if empty. slices.DeleteFunc zeroes the discarded tail, so
-// the backing array does not keep the removed transmission alive.
-func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx) {
-	list := slices.DeleteFunc(idx[key], func(t *StoreTx) bool { return t.ID == tx.ID })
+// the backing array does not keep the removed transmission alive. With cow
+// the old slice is left as it is and a new one holds the rest
+// (deleteTxsFunc).
+func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx, cow bool) {
+	list := deleteTxsFunc(idx[key], cow, func(t *StoreTx) bool { return t.ID == tx.ID })
 	if len(list) == 0 {
 		delete(idx, key)
 		return
@@ -5890,8 +5898,9 @@ func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx) {
 // lookup per key, plus a sweep of the candidate buckets only. A minute's
 // eviction batch touches few prefixes; a batch spanning every 1-byte
 // prefix sweeps everything, the same shape as compactDistIndex.
-// BenchmarkEvictPathHops_115 measures both.
-func evictFromPathHopIndex(idx map[string][]*StoreTx, evicted map[*StoreTx]bool) {
+// BenchmarkEvictPathHops_115 measures both. With cow a compacted bucket is
+// a new slice and the old one is left as it is (sharedIndexSlices).
+func evictFromPathHopIndex(idx map[string][]*StoreTx, evicted map[*StoreTx]bool, cow bool) {
 	if len(evicted) == 0 {
 		return
 	}
@@ -5921,7 +5930,7 @@ func evictFromPathHopIndex(idx map[string][]*StoreTx, evicted map[*StoreTx]bool)
 		if !hasEvictedHopPrefix(key, prefixes, lens) {
 			continue
 		}
-		kept := slices.DeleteFunc(list, func(tx *StoreTx) bool { return evicted[tx] })
+		kept := deleteTxsFunc(list, cow, func(tx *StoreTx) bool { return evicted[tx] })
 		if len(kept) == len(list) {
 			continue
 		}
@@ -6738,7 +6747,7 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 	s.removeTxsFromResolvedPubkeyIndex(evictedTxIDs)
 	// Remove from the path-hop index: raw AND resolved keys, all duplicates,
 	// in one pass per batch (#115). See evictFromPathHopIndex.
-	evictFromPathHopIndex(s.byPathHop, evictedTxSet)
+	evictFromPathHopIndex(s.byPathHop, evictedTxSet, s.sharedIndexSlices())
 	// ...and their record of indexed resolved keys (#158), so it stays
 	// bounded by the live transmissions.
 	for tx := range evictedTxSet {
@@ -6781,9 +6790,11 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 	// keys missed resolved relays: they were taken from a SQL prefetch of
 	// resolved_path, which the ingestor prunes on its own schedule and its
 	// upsert can rewrite after the server indexed the old value. A list
-	// without an evicted transmission is only read.
+	// without an evicted transmission is only read. While a relay pass reads
+	// copied lists, a compacted list is a new slice (#2130).
+	cow := s.sharedIndexSlices()
 	for nodeKey, list := range s.byNode {
-		filtered := slices.DeleteFunc(list, func(t *StoreTx) bool {
+		filtered := deleteTxsFunc(list, cow, func(t *StoreTx) bool {
 			if !evictedTxSet[t] {
 				return false
 			}

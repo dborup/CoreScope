@@ -189,17 +189,20 @@ func isSelfAdvert(origin, key string) bool {
 }
 
 func newRelayEntry(tx *StoreTx, fromPrefix bool, toa *relayToA) relayEntry {
-	pt, rt := -1, -1
-	if tx.PayloadType != nil {
-		pt = *tx.PayloadType
+	v := copyRelayTx(tx)
+	return v.relayEntry(fromPrefix, toa)
+}
+
+// relayEntry is newRelayEntry on a copied transmission: no lock needed.
+func (v *relayTx) relayEntry(fromPrefix bool, toa *relayToA) relayEntry {
+	rt := -1
+	if v.route.hasRouteType {
+		rt = v.route.routeType
 	}
-	if tx.RouteType != nil {
-		rt = *tx.RouteType
-	}
-	e := relayEntry{ts: tx.FirstSeen, pt: pt, rt: rt, scope: tx.ScopeName, fromPrefix: fromPrefix,
-		airtime: toa.of(len(tx.RawHex) / 2)}
-	if pt == payloadTypeAdvert {
-		e.origin = strings.ToLower(advertSenderKey(tx.ParsedDecoded()))
+	e := relayEntry{ts: v.first, pt: int(v.pt), rt: rt, scope: v.scope, fromPrefix: fromPrefix,
+		airtime: toa.of(int(v.rawLen) / 2)}
+	if v.pt == payloadTypeAdvert {
+		e.origin = strings.ToLower(advertSenderKey(v.tx.ParsedDecoded()))
 	}
 	return e
 }
@@ -267,8 +270,9 @@ func (s *PacketStore) collectRelayEntriesLocked(key string, snapshots ...pathNod
 // relay key ("" for none), so a prefix the observer shares with another
 // relay credits nobody. Both relay passes use this rule: the per-node pass
 // through forEachOwnRelayReport, the bulk pass while it walks each
-// candidate's observations. Caller holds s.mu.
-func ownRelayReportKey(tx *StoreTx, obs *StoreObs, keyOf func(token string) string) string {
+// candidate's observations. route is the transmission's route state
+// (snapshotTxRoute, copied under s.mu).
+func ownRelayReportKey(route txRoute, obs *StoreObs, keyOf func(token string) string) string {
 	if obs == nil || !isTxDirection(obs.Direction) || obs.ObserverID == "" {
 		return ""
 	}
@@ -278,7 +282,7 @@ func ownRelayReportKey(tx *StoreTx, obs *StoreObs, keyOf func(token string) stri
 	}
 	key := keyOf(last)
 	// The route check last: it is the dearest.
-	if key == "" || !strings.EqualFold(obs.ObserverID, key) || !isFloodObservation(obs, tx) {
+	if key == "" || !strings.EqualFold(obs.ObserverID, key) || !route.isFloodObservation(obs) {
 		return ""
 	}
 	return key
@@ -316,7 +320,7 @@ func forEachOwnRelayReport(byObserver map[string][]*StoreObs, byTxID map[int]*St
 			if o == nil || !isTxDirection(o.Direction) {
 				continue
 			}
-			if tx := byTxID[o.TransmissionID]; tx != nil && ownRelayReportKey(tx, o, keyOf) != "" {
+			if tx := byTxID[o.TransmissionID]; tx != nil && ownRelayReportKey(snapshotTxRoute(tx), o, keyOf) != "" {
 				visit(tx)
 			}
 		}

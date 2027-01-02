@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -98,10 +99,11 @@ func relayScopesForRead(info RepeaterRelayInfo, set *regions.ScopeSupport) Repea
 	return info
 }
 
-// computeRepeaterRelayInfoMap walks the relay candidate indexes under a single
-// RLock, pre-parses every FirstSeen timestamp and relay identity once (not
-// once-per-pubkey-bucket), and emits one RepeaterRelayInfo per hop key and per
-// confirmed relay key. Only aggregation runs after the lock is released.
+// computeRepeaterRelayInfoMap copies the relay candidate indexes under one
+// short read lock (#2130, captureRelayStore), then, without any lock,
+// pre-parses every FirstSeen timestamp and relay identity once (not
+// once-per-pubkey-bucket), and emits one RepeaterRelayInfo per hop key and
+// per confirmed relay key.
 //
 // Time-complexity invariant: O(unique candidate tx + observation-path hops +
 // total candidate-bucket entries): each tx's identity-safe keys and timestamp
@@ -111,12 +113,30 @@ func relayScopesForRead(info RepeaterRelayInfo, set *regions.ScopeSupport) Repea
 // the walk over each candidate's observations already found. A unique raw
 // prefix belongs to only one full key,
 // avoiding collided-prefix fanout. Memory: O(unique tx + keys + distinct hop
-// tokens), bounded by store eviction.
+// tokens), bounded by store eviction. Under the lock: O(transmissions +
+// index keys), one header copied per transmission (#2130).
 func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[string]RepeaterRelayInfo {
 	return s.computeRepeaterRelaySnapshot(windowHours).info
 }
 
 func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeaterRelaySnapshot {
+	snapshot, ok := s.relaySnapshotPass(windowHours, false)
+	if !ok {
+		// An index names a transmission the copy lacks (the store's
+		// own writers keep every indexed one there): its state was not
+		// copied, so count the old way, under the lock, to keep the numbers.
+		log.Printf("[relay] an indexed transmission was not in the pass's copy of the store; relay pass ran under the store lock")
+		snapshot, _ = s.relaySnapshotPass(windowHours, true)
+	}
+	return snapshot
+}
+
+// relaySnapshotPass is one bulk relay pass. Unless locked, it holds s.mu
+// only while captureRelayStore copies the store, and reports false, with
+// no result, when an index names a transmission the copy lacks. locked
+// holds the read lock until the candidate walk is done and copies such a
+// transmission when it meets it, as the pass did before #2130.
+func (s *PacketStore) relaySnapshotPass(windowHours float64, locked bool) (*repeaterRelaySnapshot, bool) {
 	// The same floor/time describes every entry in this result.
 	now := time.Now().UTC()
 	// #881 moments busy window (0 unless moments are on).
@@ -127,10 +147,17 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 	support := s.db.scopeSupportSnapshot(context.Background())
 	// One preset for every packet's time-on-air (#697); config only, no lock.
 	toa := &relayToA{preset: s.resolveLoRaPreset()}
-	// Everything that reads store data happens under the read lock: ingest
-	// appends to and eviction compacts byPathHop/byNode slices in place, so a
-	// copied slice header is not a stable snapshot, and StoreTx observations
-	// are mutable. The unlocked phase reads only values owned by this call.
+	// The copy's buffers are sized outside the lock, as copyFirewallTxs does.
+	s.mu.RLock()
+	nTx, nLists := max(len(s.byTxID), len(s.packets)), len(s.byPathHop)+len(s.byNode)
+	s.mu.RUnlock()
+	captured := make([]relayTx, 0, nTx+nTx/16)
+	lists := make([]relayIndexList, 0, nLists+nLists/16)
+
+	// Everything the pass reads of the store is copied here, under the read
+	// lock: see repeater_relay_capture.go for why the copy is one store
+	// state even after the lock is released. Unless locked, the index
+	// slices it copied stay unchanged while indexReaders > 0.
 	s.mu.RLock()
 	snapshot := &repeaterRelaySnapshot{
 		generatedAt:   now,
@@ -138,6 +165,21 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 		coverageStart: s.retainedHistoryCoverageStartLocked(now),
 		loading:       !s.loaded || (!s.backgroundLoadDone.Load() && !s.backgroundLoadFailed.Load()),
 	}
+	captured, lists, nPathHop := s.captureRelayStore(captured, lists)
+	release := s.mu.RUnlock
+	if !locked {
+		s.indexReaders.Add(1)
+		release = func() { s.indexReaders.Add(-1) }
+		s.mu.RUnlock()
+	}
+	released := false
+	defer func() {
+		if !released {
+			release()
+		}
+	}()
+	c := buildRelayStoreCopy(captured, lists, nPathHop)
+	captured, lists = nil, nil
 	pm := metadata.pm
 
 	// Per transmission: its relay entry values and the identity-safe relay
@@ -151,7 +193,6 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 		pairStart, pairEnd int32
 	}
 	resolve := newRelayTokenResolver(pm)
-	index := make(map[int]int, 1<<14)
 	txs := make([]bulkRelayTx, 0, 1<<14)
 	confirmed := make(map[string]struct{})
 	observers := newRelayObserverIndex()
@@ -162,51 +203,76 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 	// it (ownRelayReportKey), as indexes into txs. Only observers that
 	// report themselves have entries.
 	ownReports := make(map[string][]int32)
-	add := func(list []*StoreTx) {
+	// copyOf is tx's copy, unless it is added already (deduplicated by ID,
+	// as before #2130) or was not copied (ok false: only when not locked).
+	copyOf := func(tx *StoreTx) (v *relayTx, ok bool) {
+		i, found := c.byID[tx.ID]
+		if _, added := relayPassIndex(i); found && added {
+			return nil, true
+		}
+		if !found || c.txs[i].tx != tx {
+			if !locked {
+				return nil, false
+			}
+			i = int32(len(c.txs))
+			c.txs = append(c.txs, copyRelayTx(tx))
+		}
+		return &c.txs[i], true
+	}
+	add := func(list []*StoreTx) bool {
 		for _, tx := range list {
 			if tx == nil {
 				continue
 			}
-			if _, ok := index[tx.ID]; ok {
+			v, ok := copyOf(tx)
+			if !ok {
+				return false
+			}
+			if v == nil {
 				continue
 			}
 			// Filled in place: a pointer to a local would move every
 			// transmission's record to the heap.
-			index[tx.ID] = len(txs)
-			txs = append(txs, bulkRelayTx{entry: newRelayEntry(tx, false, toa)})
+			c.byID[tx.ID] = relayPassRef(len(txs))
+			txs = append(txs, bulkRelayTx{entry: v.relayEntry(false, toa)})
 			b := &txs[len(txs)-1]
 			b.entry.parsed = true
-			b.entry.t, b.entry.valid = parseRelayTS(tx.FirstSeen)
+			b.entry.t, b.entry.valid = parseRelayTS(v.first)
 			collect.keys = &b.keys
-			if b.entry.valid && inRelayAirtimeWindow(now, b.entry.t) && len(tx.Observations) > 0 {
-				b.pairStart, b.pairEnd = observers.addTx(tx, collect)
+			if b.entry.valid && inRelayAirtimeWindow(now, b.entry.t) && len(v.obs) > 0 {
+				b.pairStart, b.pairEnd = observers.addTx(v, collect)
 			} else {
-				forEachObservedRelayHop(tx, visitKey)
+				v.forEachObservedRelayHop(visitKey)
 			}
 			collect.keys = nil
-			for _, o := range tx.Observations {
+			for _, o := range v.obs {
 				if o == nil || !isTxDirection(o.Direction) {
 					continue
 				}
-				if key := ownRelayReportKey(tx, o, resolve.key); key != "" {
+				if key := ownRelayReportKey(v.route, o, resolve.key); key != "" {
 					ownReports[key] = append(ownReports[key], int32(len(txs)-1))
 				}
 			}
 		}
+		return true
 	}
-	for _, list := range s.byPathHop {
-		add(list)
+	for _, list := range c.pathHop {
+		if !add(list) {
+			return nil, false
+		}
 	}
 	// byNode candidates only matter for keys a raw hop can confirm: known
 	// relay prefixes/keys or exact 64-hex identities.
-	for k, list := range s.byNode {
+	for k, list := range c.byNode {
 		if len(k) == 64 || (pm != nil && len(pm.m[k]) > 0) {
-			add(list)
+			if !add(list) {
+				return nil, false
+			}
 		}
 	}
 
-	keys := make(map[string]struct{}, len(s.byPathHop)+len(confirmed))
-	for key := range s.byPathHop {
+	keys := make(map[string]struct{}, len(c.pathHop)+len(confirmed))
+	for key := range c.pathHop {
 		keys[key] = struct{}{}
 		// Unique raw-only prefixes need a full-key result too.
 		if resolved := resolve.key(key); resolved != "" {
@@ -220,9 +286,9 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 	}
 
 	// Per key: indexes into txs of its deduplicated, confirmed candidates.
-	// A candidate missing from index cannot confirm key (every candidate list
-	// was indexed above under the same lock); it is skipped, never mapped to
-	// another transmission.
+	// A candidate that was not added cannot confirm key (every candidate
+	// list was added above, from the same copy); it is skipped, never mapped
+	// to another transmission.
 	type relayRef struct {
 		tx         int
 		fromPrefix bool
@@ -253,8 +319,8 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 		start := len(refs)
 		m := newRelayKeyMatcher(key, pm)
 		if m.possible() {
-			forEachRelayCandidate(s.byPathHop, s.byNode, m, func(tx *StoreTx, fromPrefix bool) {
-				if i, ok := index[tx.ID]; ok {
+			forEachRelayCandidate(c.pathHop, c.byNode, m, func(tx *StoreTx, fromPrefix bool) {
+				if i, added := relayPassIndex(c.byID[tx.ID]); added {
 					credit(i, fromPrefix)
 				}
 			})
@@ -267,11 +333,13 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 		}
 		perKey = append(perKey, keyRefs{key: key, start: start, end: len(refs)})
 	}
-	s.mu.RUnlock()
+	// Nothing below reads the store or the copied index slices.
+	released = true
+	release()
+	c = nil
 	for i := range txs {
 		txs[i].entry.scope = support.Label(txs[i].entry.scope)
 	}
-
 	out := make(map[string]RepeaterRelayInfo, len(perKey))
 	seenBy := make(map[string][]string)
 	count := newRelayObserverCounter(observers)
@@ -304,7 +372,7 @@ func (s *PacketStore) computeRepeaterRelaySnapshot(windowHours float64) *repeate
 	}
 	snapshot.info = out
 	snapshot.relayObservers = seenBy
-	return snapshot
+	return snapshot, true
 }
 
 // GetRepeaterUsefulnessScoreMap returns a cached pubkey → 0..1 score
