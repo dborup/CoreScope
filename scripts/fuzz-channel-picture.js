@@ -46,6 +46,7 @@ const SEEDS = [
 // layers, text up to the code-point limit. Each is timed 5 times.
 const CRAFTED = [
   ["figures-1024", "im4:eLyy>k3fK&/CAA"],
+  ["cover-fills-1024", "im4:AAq(HDZL|L=VMt_~AAA"], // 256x256, every figure a rectangle over the whole picture
   ["figures-1025", "im4:eLyy>k3fh=/CAA"],
   ["groups-2^20", "im4:eLc_T}F(Yndg2;l{Jsx>6$P9/]T}F(Yndg2;vYvZYA@QAAMAoIAAGAUEAADAKCC\"BAFBBtBAFBBtBAFBBtBAFBBtBAFBBtBAFBAAA"],
   ["groups-2^10", "im4:eLc_T}F(Yndg2;l{Jsx>#ZOiAAYA@QAAMAoIAAGAUEAADAKCC\"BAAA"],

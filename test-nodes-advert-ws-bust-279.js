@@ -299,31 +299,33 @@ async function test(name, fn) {
 
   // The bust must apply to *every* page, not just the first. With a >500-node
   // deployment the refresh walks the pagination loop a second time, and a
-  // bust that only covered `offset=0` would let the refresh's page 2 join the
-  // superseded load's page 2 and inherit its pre-advert content.
+  // bust that only covered `offset=0` would let the refresh's page 2 join an
+  // older load's page 2 and inherit its pre-advert content. #2109: a load
+  // that a newer one supersedes stops at its next await, so the older page
+  // 2 here is the first load's, parked before the advert arrives.
   await test('the bust applies to every page of a multi-page list, not just offset=0', async () => {
     const h = makeHarness();
     h.init();
     await flush();
     assert.strictEqual(h.fetchesAtOffset(0).length, 1, 'the initial load asked for page 1');
 
+    // The first load gets a full page, so it walks on to page 2 and parks
+    // that request before the advert.
+    h.fetchesAtOffset(0)[0].answer({ nodes: fullPage(), counts: {}, total: 1000 });
+    await flush();
+    assert.strictEqual(h.fetchesAtOffset(PAGE_SIZE).length, 1,
+      'the first load asked for page 2 (got ' + h.fetchesAtOffset(PAGE_SIZE).length + ')');
+
     h.wsHandler([advertFor(KEY_B)]);
     await flush();
     const page1 = h.fetchesAtOffset(0);
     assert.strictEqual(page1.length, 2, 'the refresh busted page 1 (got ' + page1.length + ')');
 
-    // The superseded load gets a full page first, so it walks on to page 2
-    // and parks that request before the refresh reaches the same offset.
-    page1[0].answer({ nodes: fullPage(), counts: {}, total: 1000 });
-    await flush();
-    assert.strictEqual(h.fetchesAtOffset(PAGE_SIZE).length, 1,
-      'the superseded load asked for page 2 (got ' + h.fetchesAtOffset(PAGE_SIZE).length + ')');
-
     page1[1].answer({ nodes: fullPage(), counts: {}, total: 1000 });
     await flush();
     const page2 = h.fetchesAtOffset(PAGE_SIZE);
     assert.strictEqual(page2.length, 2,
-      'the refresh must bust page 2 as well instead of joining the superseded load\'s page 2 (got ' +
+      'the refresh must bust page 2 as well instead of joining the first load\'s page 2 (got ' +
       page2.length + ')');
 
     // Pre-advert page 2 lands first; the refresh's own page 2 lands last and

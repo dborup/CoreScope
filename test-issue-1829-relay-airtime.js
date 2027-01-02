@@ -216,6 +216,28 @@ test('an empty list says so; no block (another layer, an older server) draws not
   assert.strictEqual(v.section(), undefined);
 });
 
+// #2115: every repeater the node answers give at least the limit is listed;
+// one no observer the page may show saw relaying comes without a count
+// (observers absent, never 0), and the row shows a dash, not "0".
+test('#2115: a row without an observer count shows a dash and no mark', async () => {
+  const t = world().mod._test;
+  assert.strictEqual(t.observerCountText(undefined), '—');
+  assert.strictEqual(t.observerCountText(null), '—');
+  assert.strictEqual(t.observerCountText(3), '3');
+  assert.strictEqual(t.observerCountText(1234), '1,234');
+  const w = world({ overview: { relayAirtime: { minPct: 0.5, windowHours: 24, repeaters: [
+    { publicKey: pk(1), name: 'Relay B', seenAirtimePct: 1.1, observers: 2 },
+    { publicKey: pk(2), name: 'Relay Q', seenAirtimePct: 0.9 },
+  ] } } });
+  await w.render();
+  const rows = w.rows();
+  assert.strictEqual(rows.length, 2);
+  assert.strictEqual(rows[0].find('analytics-dagi-airtime-obs')[0].textContent, '2');
+  assert.strictEqual(rows[1].find('analytics-dagi-airtime-obs')[0].textContent, '—');
+  assert.strictEqual(rows[1].find('analytics-dagi-airtime-mark').length, 0, 'no observer mark without a count');
+  assert.strictEqual(rows[1].find('analytics-dagi-airtime-pct')[0].textContent, '≥0.9%', 'the at-least figure as for any row');
+});
+
 test('names and keys from the network stay text', async () => {
   const w = world({ overview: { relayAirtime: { minPct: 0.5, windowHours: 24, repeaters: [
     { publicKey: 'x"><script>', name: '<img src=x onerror=alert(1)>', seenAirtimePct: 2, observers: 3 },

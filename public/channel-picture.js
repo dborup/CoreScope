@@ -511,7 +511,8 @@
    * covers them, and they leave the background counted. One case is
    * checked (coversPicture): a rectangle that, with its stroke, reaches
    * every edge of the picture hides everything drawn before it, the
-   * background included.
+   * background included. Only the last such fill counts, so the grid is
+   * filled once, from it (#2120).
    */
   function v4Colours(M, doc) {
     var w = doc.width, h = doc.height;
@@ -550,15 +551,14 @@
     // The background is painted first, as one fillRect, when there is one.
     var start = 0, bg = 'transparent';
     if (doc.background != null && ops.length && ops[0].op === 'fillRect') { bg = ops[0].colour.toLowerCase(); start = 1; }
+    for (var f = ops.length - 1; f >= start; f--) {
+      if (ops[f].op === 'fill' && coversPicture(ops[f], ops[f + 1], w, h)) { bg = ops[f].colour.toLowerCase(); start = f; break; }
+    }
     var grid = new Array(w * h);
     for (var i = 0; i < grid.length; i++) grid[i] = bg;
     var seen = new Set();
     for (var k = start; k < ops.length; k++) {
       var op = ops[k];
-      if (op.op === 'fill' && coversPicture(op, ops[k + 1], w, h)) {
-        seen.clear();
-        for (var c = 0; c < grid.length; c++) grid[c] = op.colour.toLowerCase();
-      }
       if (op.op !== 'image') { seen.add(op.colour.toLowerCase()); continue; }
       var src = op.src;
       if (!src || !src.rgba) continue;
@@ -742,21 +742,28 @@
     el.setAttribute('aria-busy', 'true');
     opening.add(key);
     var started = epoch;
+    var notShown = function (err) {
+      if (root.console && console.debug) console.debug('[channel-picture] not shown:', err && err.name, err && err.message);
+      if (err && err.decoderUnavailable) setLoadNote(el, true);
+      else showDamaged(el);
+    };
+    var done = function () {
+      pending.delete(el);
+      if (started === epoch) opening.delete(key);
+      el.removeAttribute('aria-busy');
+    };
     var p = decode(entry.info, el.ownerDocument).then(function (pic) {
       if (started !== epoch || !el.isConnected || el.querySelector('.ch-pic-shown')) return;
-      var box = draw(el, entry, pic);
+      var box;
+      // A draw that fails after decoding (no 2D context, for one) shows
+      // Damaged picture and does not leave the block busy (#2120).
+      try { box = draw(el, entry, pic); } catch (err) { notShown(err); return; }
       remember(key, box);
       if (focus) box.querySelector('[data-ch-pic-hide]').focus();
     }, function (err) {
       if (started !== epoch || !el.isConnected) return;
-      if (root.console && console.debug) console.debug('[channel-picture] not shown:', err && err.name, err && err.message);
-      if (err && err.decoderUnavailable) setLoadNote(el, true);
-      else showDamaged(el);
-    }).then(function () {
-      pending.delete(el);
-      if (started === epoch) opening.delete(key);
-      el.removeAttribute('aria-busy');
-    });
+      notShown(err);
+    }).then(done, done);
     pending.set(el, p);
     return p;
   }
