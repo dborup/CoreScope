@@ -319,6 +319,9 @@ func (f *nodeKeyFinder) keys(tx *StoreTx) []string {
 // from the path-hop index, which reads it; the index entries of loser itself
 // are removed there.
 func (s *PacketStore) moveObservations(winner, loser *StoreTx, m *hashMerge) {
+	// #2114: Node › Reach reads both transmissions' database rows (see
+	// noteReachMergeLocked).
+	s.noteReachMergeLocked(winner, loser)
 	for _, o := range loser.Observations {
 		dup, knownObserver := winner.lookupObservation(o.ObserverID, o.PathJSON)
 		if dup {

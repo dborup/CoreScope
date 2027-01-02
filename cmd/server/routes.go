@@ -46,6 +46,9 @@ type Server struct {
 	// observer_daily.go).
 	observerDaily observerDailyCache
 
+	// reachLate holds Node › Reach's late receptions (#2114, node_reach_memory.go).
+	reachLate reachLateCache
+
 	db        *DB
 	cfg       *Config
 	hub       *Hub

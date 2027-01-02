@@ -29,6 +29,9 @@ func (s *PacketStore) capturePollCursors() error {
 	}
 	cursors.at = time.Now()
 	s.pollStart.Store(&cursors)
+	s.mu.Lock()
+	s.reachTxPolled, s.reachObsPolled = cursors.transmissionID, cursors.observationID
+	s.mu.Unlock()
 	return nil
 }
 
