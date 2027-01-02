@@ -290,6 +290,17 @@ test('colours: a rectangle that reaches every edge with its stroke hides what is
   assert.strictEqual(CP.v4Colours(M, doc([pathOf(true, [pt(0, 0), pt(15, 15), pt(15, 0), pt(0, 15)])], 0)), 3, 'crossed path');
 });
 
+test('colours: of several covering rectangles only the last one and what follows it count (#2120)', () => {
+  const sb = pictureContext({ decoder: true });
+  const CP = sb.ChannelPicture, M = sb.MCOImgMeshMonitor;
+  const full = (fill, stroke) => ({ kind: 'rect', first: pt(0, 0), second: pt(15, 15), third: pt(15, 0), style: style(fill, stroke) });
+  const line = (c) => ({ kind: 'line', start: pt(0, 0), end: pt(15, 15), style: style(null, c) });
+  const px = (n, rgba) => { const a = new Uint8ClampedArray(n * n * 4); for (let i = 0; i < n * n; i++) a.set(rgba, i * 4); return a; };
+  const raster = { kind: 'raster', x: 0, y: 0, width: 16, height: 16, rgba: px(16, [255, 0, 0, 255]) };
+  assert.strictEqual(CP.v4Colours(M, doc([full(1, 1), line(2), full(1, 1)], 0)), 1, 'what lies between two covers is hidden');
+  assert.strictEqual(CP.v4Colours(M, doc([line(2), full(1, 1), raster, full(2, 2), line(0)], 0)), 2, 'the last cover and the line after it');
+});
+
 // ---- what it costs ------------------------------------------------------
 
 test('airtimeText: about one decimal of a second, whole seconds from 10 s', () => {

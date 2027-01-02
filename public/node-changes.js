@@ -15,6 +15,7 @@
   var enabledTypes = null; // Set of changeType keys currently checked; null until first computed
   var knownRoles = []; // distinct role keys present in allRows, computed once per load()
   var enabledRoles = null; // Set of role keys currently checked; null until first computed (defaults to "all checked")
+  var ROW_LIMIT = 200; // rows asked of the server (#2129: the status line says when the answer is that full)
   var sortState = { col: 'detectedAt', dir: 'desc' };
 
   // #1751: the shared escapeHtml of app.js, which also drops a name's
@@ -159,7 +160,7 @@
     var statusEl = document.getElementById('node-changes-status');
     var wrap = document.getElementById('node-changes-table-wrap');
     if (wrap) wrap.innerHTML = '<p class="text-muted">Loading…</p>';
-    api('/analytics/node-changes?limit=200')
+    api('/analytics/node-changes?limit=' + ROW_LIMIT)
       .then(function (data) {
         allRows = (data && Array.isArray(data.nodeChanges)) ? data.nodeChanges : [];
         knownTypes = Array.from(new Set(allRows.map(function (r) { return r.changeType; }))).sort();
@@ -266,7 +267,9 @@
     var typeNarrowed = !!enabledTypes && enabledTypes.size < knownTypes.length;
     var roleNarrowed = !!enabledRoles && enabledRoles.size < knownRoles.length;
     if (statusEl) {
-      statusEl.textContent = filtered.length.toLocaleString() + ' of ' + allRows.length.toLocaleString() + ' change' + (allRows.length === 1 ? '' : 's') +
+      var since = typeof window.listCapSince === 'function' ? window.listCapSince(allRows, ROW_LIMIT, 'detectedAt') : null;
+      statusEl.textContent = filtered.length.toLocaleString() + ' of ' + (since ? 'the newest ' : '') + allRows.length.toLocaleString() + ' change' + (allRows.length === 1 ? '' : 's') +
+        (since ? ', since ' + since : '') +
         ((filterText || typeNarrowed || roleNarrowed || originFilter !== 'all') ? ' (filtered)' : '');
     }
 

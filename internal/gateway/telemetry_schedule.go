@@ -69,3 +69,12 @@ const LogKindTelemetry = "telemetry"
 const SQLTelemetrySpendByObserver = `SELECT
 	(SELECT COUNT(*) FROM gateway_log WHERE observer = ? AND published_at >= ? AND kind = ?) +
 	(SELECT COUNT(*) FROM gateway_telemetry_floods WHERE observer = ? AND at >= ?)`
+
+// SQLTelemetrySharedSpendByObserver counts the part of
+// SQLTelemetrySpendByObserver marked shared: requests for a row whose
+// account did not own the observer when they went out, and their answers
+// by flood. The same args and indexes; the mark is read on the rows the
+// index finds (at most the observer's hour).
+const SQLTelemetrySharedSpendByObserver = `SELECT
+	(SELECT COUNT(*) FROM gateway_log WHERE observer = ? AND published_at >= ? AND kind = ? AND shared = 1) +
+	(SELECT COUNT(*) FROM gateway_telemetry_floods WHERE observer = ? AND at >= ? AND shared = 1)`

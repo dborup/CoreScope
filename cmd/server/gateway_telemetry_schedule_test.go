@@ -35,6 +35,9 @@ func atDefaults(now int64, l GatewayTelemetryObserverRepeaters) GatewayTelemetry
 		l.Repeaters[i].LastTryAt, l.Repeaters[i].NextAt = i64(now-60), i64(now-60+3600)
 	}
 	l.Schedule = defaultSchedule
+	if l.Airtime == nil {
+		l.Airtime = &GatewayScoutAirtime{} // none sent through it, no share
+	}
 	return l
 }
 
@@ -344,7 +347,7 @@ func TestGatewayTelemetryObserver_LastHour(t *testing.T) {
 		}
 	}
 	w, got := e.scoutList(gwTestObserver)
-	if w.Code != http.StatusOK || got.LastHour != 3 || !strings.HasSuffix(w.Body.String(), `,"lastHour":3}`+"\n") {
+	if w.Code != http.StatusOK || got.LastHour != 3 || !strings.HasSuffix(w.Body.String(), `,"lastHour":3,`+noAirtimeJSON+`}`+"\n") { // rows with no airtime: 0
 		t.Fatalf("%d lastHour %d: %s", w.Code, got.LastHour, w.Body)
 	}
 	// With nothing to show, the load still shows: it is the observer's.

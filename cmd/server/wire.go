@@ -7,8 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,7 +177,7 @@ func (c *wireCache) get(ctx context.Context, now time.Time, build func(context.C
 		// One cancelled reader must not abandon the other readers' build.
 		buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		snap, err := build(buildCtx, now)
+		snap, err := buildRecovered(buildCtx, now, build)
 		c.mu.Lock()
 		c.snap, c.err, c.at = snap, err, now
 		c.mu.Unlock()
@@ -186,6 +189,21 @@ func (c *wireCache) get(ctx context.Context, now time.Time, build func(context.C
 	case res := <-result:
 		return res.Val.(wireSnapshot), res.Err
 	}
+}
+
+// buildRecovered runs build and turns a panic in it into an error. The
+// build runs in singleflight's DoChan, which raises a panic again in a
+// goroutine of its own, where no request's recovery can catch it: it would
+// end the process (#2120). As an error it is answered and cached like a
+// failed read.
+func buildRecovered(ctx context.Context, now time.Time, build func(context.Context, time.Time) (wireSnapshot, error)) (snap wireSnapshot, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[wire] build panicked: %v\n%s", r, debug.Stack())
+			snap, err = wireSnapshot{}, fmt.Errorf("wire build panicked: %v", r)
+		}
+	}()
+	return build(ctx, now)
 }
 
 // The wider date prefilter keeps SQLite and RFC3339 timestamps (including

@@ -365,6 +365,65 @@ func ensureGatewayTelemetrySchema(rw *sql.DB, logf Logger) error {
 		ON gateway_telemetry_neighbours (prefix)`); err != nil {
 		return fmt.Errorf("gateway telemetry schema: %w", err)
 	}
+	if err := ensureGatewayScoutGrantsSchema(rw); err != nil {
+		return err
+	}
+	return ensureGatewayScoutSharingSchema(rw, logf)
+}
+
+// ensureGatewayScoutGrantsSchema makes gateway_scout_grants: a Scout's
+// answer for one repeater whose owner asked for telemetry through it, one
+// row per (Scout, repeater) pair. observer is the Scout in upper case and
+// target the repeater in lower case, as gateway_telemetry_nodes keeps
+// them. state is requested (asked, not decided), approved, declined or
+// stopped (approved, then stopped). requested_at is when it was last
+// asked, decided_at the last decision and approved_at the first approval
+// (all Unix s; approved_at stays through a later stop or decline, for the
+// public filter). decided_by is the account that decided, for the record
+// only: it is never shown, has no foreign key, and deleting the account
+// empties it while the grant stays. The ingestor writes it; the server
+// reads it behind a probe flag.
+func ensureGatewayScoutGrantsSchema(rw *sql.DB) error {
+	if _, err := rw.Exec(`CREATE TABLE IF NOT EXISTS gateway_scout_grants (
+			observer TEXT NOT NULL CHECK (observer = upper(observer)),
+			target TEXT NOT NULL CHECK (target = lower(target)),
+			state TEXT NOT NULL CHECK (state IN ('requested', 'approved', 'declined', 'stopped')),
+			requested_at INTEGER NOT NULL,
+			decided_at INTEGER,
+			approved_at INTEGER,
+			decided_by TEXT,
+			PRIMARY KEY (observer, target)
+		)`); err != nil {
+		return fmt.Errorf("gateway scout grants schema: %w", err)
+	}
+	return nil
+}
+
+// ensureGatewayScoutSharingSchema adds others' share of a Scout's hourly
+// budget: the marks on what a row of an account that did not own the
+// Scout used (gateway_log.shared and gateway_telemetry_floods.shared, 1 or
+// NULL, as site_admin is), a partial index on the approved pairs' target
+// (the Scouts an automatic switch may take), then gateway_scout_settings,
+// a Scout owner's own value (NULL for gateway.telemetry.sharedPerHour; no
+// account, so nothing to clear when one is deleted). The server's probe
+// looks for the table and the marks, the table last.
+func ensureGatewayScoutSharingSchema(rw *sql.DB, logf Logger) error {
+	if err := addColumnIfMissing(rw, "gateway_log", "shared", "INTEGER", logf); err != nil {
+		return fmt.Errorf("gateway scout sharing schema: %w", err)
+	}
+	if err := addColumnIfMissing(rw, "gateway_telemetry_floods", "shared", "INTEGER", logf); err != nil {
+		return fmt.Errorf("gateway scout sharing schema: %w", err)
+	}
+	if _, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_gateway_scout_grants_approved ON gateway_scout_grants (target) WHERE state = 'approved'`); err != nil {
+		return fmt.Errorf("gateway scout sharing schema: %w", err)
+	}
+	if _, err := rw.Exec(`CREATE TABLE IF NOT EXISTS gateway_scout_settings (
+			observer TEXT NOT NULL PRIMARY KEY CHECK (observer = upper(observer)),
+			shared_per_hour INTEGER CHECK (shared_per_hour IS NULL OR shared_per_hour >= 0),
+			updated_at INTEGER NOT NULL
+		)`); err != nil {
+		return fmt.Errorf("gateway scout sharing schema: %w", err)
+	}
 	return nil
 }
 

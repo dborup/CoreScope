@@ -62,6 +62,7 @@ const ctx = {
 vm.createContext(ctx);
 
 vm.runInContext(fs.readFileSync('public/payload-labels.js', 'utf8'), ctx);
+vm.runInContext(fs.readFileSync('public/roles.js', 'utf8'), ctx); // createDrawTickets (#2112)
 const src = fs.readFileSync('public/live.js', 'utf8');
 vm.runInContext(src, ctx);
 

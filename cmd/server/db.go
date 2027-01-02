@@ -108,6 +108,8 @@ type DB struct {
 	hasGatewayCliFlag              schemaFlag    // observers.downlink_cli -- read via hasGatewayCli()
 	hasGatewayUpdateFlag           schemaFlag    // observers.downlink_update + gateway_log.started_at, outcome + idx_gateway_log_update -- read via hasGatewayUpdate()
 	hasGatewaySeenFlag             schemaFlag    // observers.downlink_seen_at (companion Scouts) -- read via hasGatewaySeen()
+	hasGatewayGrantsFlag           schemaFlag    // gateway_scout_grants (telemetry through another owner's Scout) -- read via hasGatewayGrants()
+	hasGatewaySharedFlag           schemaFlag    // gateway_scout_settings + the shared marks (others' share of a Scout) -- read via hasGatewayShared()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -297,6 +299,22 @@ func (db *DB) hasGatewayUpdate() bool { return db.hasGatewayUpdateFlag.get() }
 // Same contract as the other flags.
 func (db *DB) hasGatewaySeen() bool { return db.hasGatewaySeenFlag.get() }
 
+// hasGatewayGrants reports whether gateway_scout_grants exists: a Scout's
+// answers to the owners who asked for telemetry through it, with the
+// first approval (approved_at) the public filter reads. The ingestor makes
+// it after the telemetry tables, so hasGatewayTelemetry does not imply
+// it; without it no pair exists, nothing is filtered and nothing was
+// given before. Same contract as the other flags.
+func (db *DB) hasGatewayGrants() bool { return db.hasGatewayGrantsFlag.get() }
+
+// hasGatewayShared reports whether gateway_scout_settings exists, with the
+// shared marks on gateway_log and gateway_telemetry_floods: each Scout's
+// own value for others' share of its hourly budget, and what others used.
+// The ingestor adds them after the grants (the table last), so
+// hasGatewayGrants does not imply them; without them every Scout has the
+// default. Same contract as the other flags.
+func (db *DB) hasGatewayShared() bool { return db.hasGatewaySharedFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -362,6 +380,7 @@ func (db *DB) healSchemaFlags() {
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
 		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag, &db.hasGatewayFlag,
 		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag, &db.hasGatewayUpdateFlag, &db.hasGatewaySeenFlag,
+		&db.hasGatewayGrantsFlag, &db.hasGatewaySharedFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -419,9 +438,10 @@ func (db *DB) detectSchema() {
 	// database — a missing table is an empty pragma_table_info, not an
 	// error), the observer_metrics table (#1196),
 	// observers.last_neighbors_total (#633), observers.role_seen_at (#1247),
-	// and the gateway's five steps: the downlink schema, background
-	// telemetry, the CLI column, the update migration and the time of the
-	// last downlink status (companion Scouts).
+	// and the gateway's six steps: the downlink schema, background
+	// telemetry, the CLI column, the update migration, the time of the
+	// last downlink status (companion Scouts), the Scouts' grants and
+	// others' share of a Scout.
 	const (
 		probeDeclaredRegions = 1 << iota
 		probeApprovedBy
@@ -433,6 +453,8 @@ func (db *DB) detectSchema() {
 		probeGatewayCli
 		probeGatewayUpdate
 		probeGatewaySeen
+		probeGatewayGrants
+		probeGatewayShared
 	)
 	var found int
 	if db.conn.QueryRow(`SELECT
@@ -453,7 +475,11 @@ func (db *DB) detectSchema() {
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'started_at')
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'outcome')
 			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256
-		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_seen_at') * 512`).Scan(&found) == nil {
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_seen_at') * 512
+		+ EXISTS(SELECT 1 FROM pragma_table_info('gateway_scout_grants') WHERE name = 'approved_at') * 1024
+		+ (EXISTS(SELECT 1 FROM pragma_table_info('gateway_scout_settings') WHERE name = 'shared_per_hour')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'shared')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_telemetry_floods') WHERE name = 'shared')) * 2048`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -498,6 +524,15 @@ func (db *DB) detectSchema() {
 		// after the state is cleared.
 		if found&probeGatewaySeen != 0 {
 			db.hasGatewaySeenFlag.forceTrue()
+		}
+		// The Scouts' grants: the table, made whole in one statement.
+		if found&probeGatewayGrants != 0 {
+			db.hasGatewayGrantsFlag.forceTrue()
+		}
+		// Others' share of a Scout: the settings table (made last) and
+		// the two shared marks.
+		if found&probeGatewayShared != 0 {
+			db.hasGatewaySharedFlag.forceTrue()
 		}
 	}
 
@@ -892,6 +927,36 @@ func (db *DB) GetRoleCounts() map[string]int {
 		counts[role+"s"] = c
 	}
 	return counts
+}
+
+// GetVisibleRoleCounts is GetAllRoleCounts over the rows keep lets through
+// (#2129): one streamed pass over the nodes table, no query per node. keep
+// is the node list's own rule, so the pills count what the list shows.
+// ok is false when the read failed: counts is then GetAllRoleCounts (the
+// plain counts), and the caller must not keep it as the answer for the rule.
+func (db *DB) GetVisibleRoleCounts(keep func(pk, name string, lat, lon interface{}, foreign bool) bool) (counts map[string]int, ok bool) {
+	counts = map[string]int{"repeaters": 0, "rooms": 0, "companions": 0, "sensors": 0}
+	rows, err := db.conn.Query("SELECT public_key, name, role, lat, lon, foreign_advert FROM nodes WHERE role IN ('repeater','room','companion','sensor')")
+	if err != nil {
+		return db.GetAllRoleCounts(), false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pk string
+		var name, role sql.NullString
+		var lat, lon sql.NullFloat64
+		var foreign sql.NullInt64
+		if rows.Scan(&pk, &name, &role, &lat, &lon, &foreign) != nil {
+			continue
+		}
+		if keep(pk, name.String, nullFloat(lat), nullFloat(lon), foreign.Valid && foreign.Int64 != 0) {
+			counts[role.String+"s"]++
+		}
+	}
+	if rows.Err() != nil {
+		return db.GetAllRoleCounts(), false
+	}
+	return counts, true
 }
 
 // GetAllRoleCounts returns count per role (all nodes, no time filter — matching Node.js /api/nodes).
@@ -5917,127 +5982,6 @@ type MetricsSummaryRow struct {
 	// Airtime share over the hour before now, whatever the window (#479).
 	TxAirtimePct1h *float64 `json:"tx_airtime_pct_1h"`
 	RxAirtimePct1h *float64 `json:"rx_airtime_pct_1h"`
-}
-
-// GetMetricsSummary returns a fleet summary of observer metrics within a time window.
-// Uses a CTE with ROW_NUMBER to get latest values in a single pass (no correlated subqueries).
-// Also returns sparkline data (noise_floor time series) per observer, and the
-// TX/RX airtime share over the hour before now.
-func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRow, error) {
-	// The ingestor creates observer_metrics; before it has, there are no
-	// metrics yet, not an error (#1196).
-	if !db.hasObserverMetrics() {
-		return nil, nil
-	}
-	query := `
-		WITH ranked AS (
-			SELECT observer_id, noise_floor, battery_mv,
-				ROW_NUMBER() OVER (PARTITION BY observer_id ORDER BY timestamp DESC) as rn
-			FROM observer_metrics
-			WHERE timestamp >= ?
-		)
-		SELECT m.observer_id, o.name, COALESCE(o.iata, '') as iata,
-			r.noise_floor as current_nf,
-			AVG(m.noise_floor) as avg_nf,
-			MAX(m.noise_floor) as max_nf,
-			r.battery_mv as current_batt,
-			COUNT(*) as sample_count
-		FROM observer_metrics m
-		LEFT JOIN observers o ON o.id = m.observer_id
-		LEFT JOIN ranked r ON r.observer_id = m.observer_id AND r.rn = 1
-		WHERE m.timestamp >= ?
-		GROUP BY m.observer_id
-		ORDER BY max_nf DESC
-	`
-	rows, err := db.conn.Query(query, since, since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []MetricsSummaryRow
-	for rows.Next() {
-		var s MetricsSummaryRow
-		if err := rows.Scan(&s.ObserverID, &s.ObserverName, &s.IATA, &s.CurrentNF, &s.AvgNF, &s.MaxNF, &s.CurrentBattMv, &s.SampleCount); err != nil {
-			return nil, err
-		}
-		result = append(result, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	// Fetch sparkline data (noise_floor series) for all observers in one query
-	if len(result) > 0 {
-		sparkQuery := `SELECT observer_id, noise_floor FROM observer_metrics
-			WHERE timestamp >= ? ORDER BY observer_id, timestamp ASC`
-		sparkRows, err := db.conn.Query(sparkQuery, since)
-		if err != nil {
-			return nil, err
-		}
-		defer sparkRows.Close()
-
-		sparkMap := make(map[string][]*float64)
-		for sparkRows.Next() {
-			var oid string
-			var nf *float64
-			if err := sparkRows.Scan(&oid, &nf); err != nil {
-				return nil, err
-			}
-			sparkMap[oid] = append(sparkMap[oid], nf)
-		}
-		if err := sparkRows.Err(); err != nil {
-			return nil, err
-		}
-
-		for i := range result {
-			if s, ok := sparkMap[result[i].ObserverID]; ok {
-				result[i].Sparkline = s
-			}
-		}
-
-		if err := db.fillAirtime1h(result, now); err != nil {
-			return nil, err
-		}
-	}
-
-	return result, nil
-}
-
-// fillAirtime1h sets the rolling 1 h TX/RX airtime share on each row from
-// the cumulative counters sampled in the hour before now, in one query.
-func (db *DB) fillAirtime1h(rows []MetricsSummaryRow, now time.Time) error {
-	since := now.Add(-airtimeWindow).Format(time.RFC3339)
-	q, err := db.conn.Query(`SELECT observer_id, timestamp, tx_air_secs, rx_air_secs
-		FROM observer_metrics WHERE timestamp >= ? ORDER BY observer_id, timestamp ASC`, since)
-	if err != nil {
-		return err
-	}
-	defer q.Close()
-
-	tx := make(map[string][]airtimePoint)
-	rx := make(map[string][]airtimePoint)
-	for q.Next() {
-		var oid, ts string
-		var txSecs, rxSecs *int
-		if err := q.Scan(&oid, &ts, &txSecs, &rxSecs); err != nil {
-			return err
-		}
-		at, err := time.Parse(time.RFC3339, ts)
-		if err != nil {
-			continue
-		}
-		tx[oid] = append(tx[oid], airtimePoint{At: at, Secs: txSecs})
-		rx[oid] = append(rx[oid], airtimePoint{At: at, Secs: rxSecs})
-	}
-	if err := q.Err(); err != nil {
-		return err
-	}
-	for i := range rows {
-		rows[i].TxAirtimePct1h = rollingAirtimePct(tx[rows[i].ObserverID], now)
-		rows[i].RxAirtimePct1h = rollingAirtimePct(rx[rows[i].ObserverID], now)
-	}
-	return nil
 }
 
 // (PruneOldMetrics / RemoveStaleObservers removed in #1283 — see note

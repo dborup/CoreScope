@@ -4220,7 +4220,7 @@ func TestPathHopIndexIncrementalUpdate(t *testing.T) {
 	}
 
 	// Remove tx1
-	removeTxFromPathHopIndex(idx, tx1)
+	removeTxFromPathHopIndex(idx, tx1, false)
 
 	if len(idx["ab"]) != 1 {
 		t.Errorf("expected 1 entry for 'ab' after removal, got %d", len(idx["ab"]))

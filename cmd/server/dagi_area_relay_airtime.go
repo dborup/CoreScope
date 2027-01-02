@@ -19,8 +19,11 @@ package main
 //     nobody (confirmedRelayKey).
 //   - observers is how many visible observers saw it relay: the relay
 //     pass's relayObservers (relay_observers.go), the observers whose own
-//     flood path named it in the same 24 h, less hidden identities. A
-//     repeater no visible observer saw relay is not listed.
+//     flood path named it in the same 24 h, less hidden identities. #2115:
+//     one rule with the node answers, which give the same figure: every
+//     visible repeater with at least the limit is listed, and a repeater no
+//     visible observer saw relay carries no count (absent, never 0), so a
+//     row says no more about observers than the node answers do.
 //   - reportedTxAirtimePct is, for a repeater that is itself a listed
 //     observer, the transmit share its own airtime counter reports
 //     (observer_metrics.tx_air_secs, airtimeShare): everything it sends,
@@ -60,8 +63,7 @@ type DagiAreaRelayAirtime struct {
 	// end there. Absent before the first relay pass.
 	WindowTo string `json:"windowTo,omitempty"`
 	// Repeaters is every visible repeater in the kommune with at least
-	// MinPct and a visible observer, most seen airtime first, then name and
-	// key. Never null.
+	// MinPct, most seen airtime first, then name and key. Never null.
 	Repeaters []DagiAreaRelayAirtimeRepeater `json:"repeaters"`
 }
 
@@ -71,8 +73,9 @@ type DagiAreaRelayAirtimeRepeater struct {
 	Name      string `json:"name"`
 	// SeenAirtimePct is the repeater's est_airtime_pct_24h: a lower bound.
 	SeenAirtimePct float64 `json:"seenAirtimePct"`
-	// Observers is how many visible observers saw it relay.
-	Observers int `json:"observers"`
+	// Observers is how many visible observers saw it relay; absent when
+	// none did (#2115).
+	Observers int `json:"observers,omitempty"`
 	// ReportedTxAirtimePct is the transmit share the repeater reports as an
 	// observer, over ReportedHours (the last 24 h, or since its last
 	// restart; at least 30 minutes); both absent when it is no listed
@@ -145,11 +148,6 @@ func (b *dagiAreaBuilder) fillRelayAirtime(relay *repeaterRelaySnapshot, reporte
 			if observerVisible(id) {
 				r.Observers++
 			}
-		}
-		// Seen only by hidden observers: listed with none, it would hint
-		// that a hidden observer is near it.
-		if r.Observers == 0 {
-			continue
 		}
 		if rep, ok := reported[pk]; ok && b.listed[an] {
 			pct, hours := rep.pct, rep.hours
@@ -251,8 +249,8 @@ func (db *DB) reportedTxAirtime(ids []string, now time.Time) (map[string]reporte
 		if !ok {
 			continue
 		}
-		if pct, span := airtimeShare(p, now); pct != nil {
-			out[k] = reportedAirtime{pct: *pct, hours: math.Round(span.Hours()*100) / 100}
+		if pct, stretch := airtimeShare(p, now); pct != nil {
+			out[k] = reportedAirtime{pct: *pct, hours: math.Round(stretch.Span().Hours()*100) / 100}
 		}
 	}
 	return out, nil

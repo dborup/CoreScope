@@ -20,7 +20,8 @@ func TestGatewaySchemaAddsTheUpdateOutcome(t *testing.T) {
 			t.Fatalf("gateway_log.%s missing (%v)", col, err)
 		}
 	}
-	// They come after started_at, outcome last.
+	// They come after started_at, outcome last of them (a later step's
+	// columns may follow).
 	rows, err := db.Query(`SELECT name FROM pragma_table_info('gateway_log') ORDER BY cid`)
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +35,13 @@ func TestGatewaySchemaAddsTheUpdateOutcome(t *testing.T) {
 		}
 		names = append(names, n)
 	}
-	if n := len(names); n < 5 || names[n-1] != "outcome" || names[n-5] != "started_at" {
+	o := -1
+	for i, n := range names {
+		if n == "outcome" {
+			o = i
+		}
+	}
+	if o < 4 || names[o-4] != "started_at" {
 		t.Fatalf("columns %v", names)
 	}
 }
