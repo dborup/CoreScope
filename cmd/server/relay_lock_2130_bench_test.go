@@ -65,6 +65,24 @@ func BenchmarkStoreLockHoldOthers2130(b *testing.B) {
 	})
 }
 
+// BenchmarkStoreLockHoldTopology2143 measures topology (whole store and a
+// 48 h window) and the subpath snapshot behind Route Patterns:
+//
+//	LOCK2130_TX=440000 LOCK2130_OBS=16 \
+//	  go test -run '^$' -bench 'BenchmarkStoreLockHoldTopology2143' -benchtime 3x
+func BenchmarkStoreLockHoldTopology2143(b *testing.B) {
+	runLockHoldPasses(b, []lockHoldPass{
+		{"topology", func(s *PacketStore) { s.computeAnalyticsTopology("", "", TimeWindow{}) }},
+		{"topology-48h", func(s *PacketStore) {
+			s.computeAnalyticsTopology("", "", TimeWindow{Since: time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)})
+		}},
+		{"subpaths", func(s *PacketStore) {
+			_, pm := s.getCachedNodesAndPM()
+			s.snapshotSubpathPaths(nil, pm)
+		}},
+	})
+}
+
 type lockHoldPass struct {
 	name string
 	run  func(s *PacketStore)
