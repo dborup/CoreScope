@@ -2320,6 +2320,9 @@ body.scroll-locked { overflow: hidden; }
 .field-table td {
   padding: 5px 8px; border-bottom: 1px solid var(--border);
 }
+/* #2134 — in the tablet's slide-over the table scrolls sideways in its own
+   box; the panel hides what is wider than itself (Description was cut). */
+.slide-over-content .field-table-scroll { overflow-x: auto; }
 .field-table .section-row td {
   background: var(--section-bg, #eef2ff); font-weight: 700; font-size: 11px;
   text-transform: uppercase; letter-spacing: .5px; color: var(--text);
@@ -6301,6 +6304,12 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
      "Select a node" placeholder only took height from the list. */
   .nodes-page .split-layout .panel-right.empty { display: none; }
 }
+/* #2134 — up to 1023px (SlideOver's BP in packets.js) a node
+   opens in the slide-over on top, so the empty pane's 320px only took width
+   from the list. Wider (a computer, a tablet turned to landscape) it is back. */
+@media (max-width: 1023px) {
+  .nodes-page .split-layout .panel-right.empty { display: none; }
+}
 
 /* #839 — Nodes in phone landscape (640x360, 568x320): the stacked top bar
    and region chips fill #app above the bottom nav and left the list's own
@@ -9315,6 +9324,12 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-nopick .analytics-dagi-map-canvas .leaflet-interactive { cursor: default; }
 .analytics-dagi-row[aria-current="true"] .analytics-dagi-pick { color: var(--text); font-weight: var(--fw-medium); }
 .analytics-dagi-pick { min-height: 32px; padding: 0; border: 0; background: none; color: var(--link-color); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+/* #2134 — in the table (above the phone's list) a kommune name breaks only
+   between words: "anywhere" let the column shrink to "Alberts|lund" at 820px.
+   The wrap scrolls the wider table sideways. */
+@media (min-width: 601px) {
+  .analytics-dagi-pick { overflow-wrap: break-word; }
+}
 .analytics-dagi-gap { display: inline-block; margin: 1px 4px 1px 0; padding: 0 6px; border: 1px solid var(--warning); border-radius: 10px; font-size: 11px; color: var(--text); white-space: nowrap; }
 .analytics-dagi-density-note { margin: 6px 0 0; font-size: 12px; }
 /* #1002 (owner, 2026-12-02): postnumre have no density, so no density column. */

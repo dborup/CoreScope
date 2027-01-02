@@ -5127,10 +5127,28 @@
       const content = document.createElement('div');
       panel.appendChild(content);
       await renderDetail(content, data, selectedObservationId);
-      if (!isMobileNow && !useSlideOver) initPanelResize();
+      if (!isMobileNow && !useSlideOver) {
+        initPanelResize();
+        focusDetailHeading(content);
+      }
     } catch (e) {
       panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
     }
+  }
+
+  // #2134: the computer's pane beside the list. The list drawn again for the
+  // selection took the focus with the row, so it would fall to <body> and
+  // the detail's controls would come after every row. The focus the redraw
+  // dropped goes to the detail's heading, without a scroll. Someone who has
+  // gone on meanwhile keeps their place. The slide-over and the phone's
+  // sheet keep their own focus.
+  function focusDetailHeading(content) {
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const heading = content.isConnected && content.querySelector('.detail-title');
+    if (!heading) return;
+    heading.setAttribute('tabindex', '-1');
+    heading.focus({ preventScroll: true });
   }
 
   // Message block at the top of the packet detail: the decrypted text with
@@ -5889,10 +5907,11 @@
       rows += `<tr class="anomaly-row" style="background:var(--warning, #f0ad4e); color:#000; font-weight:600;"><td colspan="2"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly</td><td colspan="2">${escapeHtml(decoded.anomaly)}</td></tr>`;
     }
 
-    return `<table class="field-table">
+    // #2134: its own box, so the slide-over can scroll it sideways.
+    return `<div class="field-table-scroll"><table class="field-table">
       <thead><tr><th scope="col">Offset</th><th scope="col">Field</th><th scope="col">Value</th><th scope="col">Description</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table>`;
+    </table></div>`;
   }
 
   // #1876: the `count` hops of `size` bytes at byte `off` of `buf`, in

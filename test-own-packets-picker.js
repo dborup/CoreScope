@@ -227,6 +227,52 @@ test('a full key + Enter picks that key', () => {
   m.els.input.dispatch('keydown', { key: 'Enter' });
   assert.strictEqual(m.picker.node().public_key, STRANGER);
 });
+// #2134: the Prefix Tool's place field keeps the keyboard focus after a
+// pick with the keyboard; a pick with the mouse or a tap still lets go
+// (no on-screen keyboard left open), and pages without the option as before.
+test('keepFocusOnEnter: Enter picks and the focus stays in the field, the list closed', () => {
+  const env = loadPicker();
+  const m = mountPicker(env, { opts: { keepFocusOnEnter: true } });
+  m.els.input.focus();
+  m.runTimers();
+  assert.strictEqual(m.els.dropdown.querySelectorAll('.opt').length, 1);
+  m.els.input.dispatch('keydown', { key: 'ArrowDown' });
+  m.els.input.dispatch('keydown', { key: 'Enter' });
+  assert.strictEqual(m.picker.node().public_key, ME);
+  assert.strictEqual(env.doc.activeElement, m.els.input);
+  assert.strictEqual(m.els.input.value, 'Mia Pocket');
+  m.runTimers();
+  // The focus coming back does not open the list again.
+  assert.strictEqual(m.els.dropdown.querySelectorAll('.opt').length, 0);
+  assert.ok(m.els.dropdown.classList.contains('hidden'));
+  assert.strictEqual(m.els.input.getAttribute('aria-expanded'), 'false');
+});
+test('keepFocusOnEnter: a full key + Enter keeps the focus too', () => {
+  const env = loadPicker();
+  const m = mountPicker(env, { opts: { keepFocusOnEnter: true } });
+  m.els.input.focus();
+  m.els.input.value = STRANGER;
+  m.els.input.dispatch('keydown', { key: 'Enter' });
+  assert.strictEqual(m.picker.node().public_key, STRANGER);
+  assert.strictEqual(env.doc.activeElement, m.els.input);
+});
+test('keepFocusOnEnter: a mouse pick still lets go of the field', () => {
+  const env = loadPicker();
+  const m = mountPicker(env, { opts: { keepFocusOnEnter: true } });
+  m.els.input.focus();
+  m.els.dropdown.querySelectorAll('.opt')[0].dispatch('mousedown');
+  assert.strictEqual(m.picker.node().public_key, ME);
+  assert.strictEqual(env.doc.activeElement, null);
+});
+test('without keepFocusOnEnter an Enter pick lets go of the field as before', () => {
+  const env = loadPicker();
+  const m = mountPicker(env);
+  m.els.input.focus();
+  m.els.input.dispatch('keydown', { key: 'ArrowDown' });
+  m.els.input.dispatch('keydown', { key: 'Enter' });
+  assert.strictEqual(m.picker.node().public_key, ME);
+  assert.strictEqual(env.doc.activeElement, null);
+});
 test('the option and × change the state and call onChange', () => {
   const env = loadPicker();
   const m = mountPicker(env, { opts: { initial: { key: ME, possible: false } } });

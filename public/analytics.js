@@ -5749,6 +5749,8 @@ ${placeCard}`;
           els: { wrap: document.getElementById('ptPlaceWrap'), input: placeInput, dropdown: document.getElementById('ptPlaceDropdown') },
           classes: { option: 'node-filter-option', active: 'node-filter-active', group: 'mine-filter-group', key: 'mine-filter-key' },
           idPrefix: 'ptPlaceOpt-',
+          // #2134: after ↓ and Enter the keyboard stays in the field.
+          keepFocusOnEnter: true,
           fetchJson: (url) => {
             const m = /^\/api\/nodes\/search\?q=(.*)$/.exec(url);
             if (!m) return Promise.resolve(null);

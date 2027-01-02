@@ -413,7 +413,8 @@
 
   // #634 (upstream 2315): one Traffic share renderer for the full table
   // (table=true, keeps the row id) and the dl-based previews (table=false).
-  function renderTrafficShare(n, table) {
+  // helpId: the id of its explanation, one per view (#2134).
+  function renderTrafficShare(n, table, helpId) {
     if (n.role !== 'repeater' && n.role !== 'room') return '';
     if (n.traffic_share_score == null && n.usefulness_score == null) return '';
     // #1456: prefer the new traffic_share_score field; fall back
@@ -436,11 +437,11 @@
     const barWidth = Math.max(2, Math.round(s * 100));
     const tooltip = "Fraction of all non-advert mesh traffic in the analyzer's memory that transited through this repeater as a relay hop. High = lots of packets pass through; low = quieter (may still be structurally important — see Bridge score). One of 4 planned scoring axes (#672); others pending.";
     const attrs = (table ? 'id="row-usefulness-score" ' : '') + `data-usefulness-score="${s.toFixed(4)}" data-traffic-share-score="${s.toFixed(4)}"`;
-    const labelHtml = `Traffic share <span style="color:var(--text-muted);cursor:help" aria-label="help">ⓘ</span>`;
+    const labelHtml = renderHelpLabel(helpId, 'Traffic share', tooltip);
     const valueHtml = `<span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary,#333);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${barWidth}%;height:100%;background:${color}"></span></span><span style="color:${color};font-weight:600">${pct}%</span> <span style="color:var(--text-muted);font-size:11px;margin-left:4px">${label}</span>`;
     return table
-      ? `<tr ${attrs}><td title="${tooltip}">${labelHtml}</td><td>${valueHtml}</td></tr>`
-      : `<dt title="${tooltip}">${labelHtml}</dt><dd ${attrs}>${valueHtml}</dd>`;
+      ? `<tr ${attrs}><td>${labelHtml}</td><td>${valueHtml}</td></tr>`
+      : `<dt>${labelHtml}</dt><dd ${attrs}>${valueHtml}</dd>`;
   }
 
   function renderHashPrefix(n, table) {
@@ -564,7 +565,7 @@
         '<dt>Public key</dt><dd class="mono" style="word-break:break-all">' + escapeHtml(n.public_key || '—') + '</dd>' +
         '<dt>Last heard</dt><dd>' + (lastHeard ? timeAgo(lastHeard) : '—') + '</dd>' +
         relayed +
-        renderTrafficShare(n, false) +
+        renderTrafficShare(n, false, 'slideNodeTrafficShareHelp') +
         renderHashPrefix(n, false) +
         '<dt>Adverts</dt><dd>' + (n.advert_count != null ? n.advert_count : '—') + '</dd>' +
       '</dl>' +
@@ -1452,7 +1453,15 @@
   }
 
   function renderPacketCountLabel(id, opts) {
-    return `<button type="button" class="sort-help node-packet-count-help" aria-label="Total Packets help" aria-describedby="${id}">Total Packets <span aria-hidden="true">ⓘ</span><span class="sort-help-tip" id="${id}" role="tooltip">${escapeHtml(packetCountHelpText(opts))}</span></button>`;
+    return renderHelpLabel(id, 'Total Packets', packetCountHelpText(opts));
+  }
+
+  // A label with its ⓘ explanation as a button: hover, a tap and the
+  // keyboard (focus) show the text; Escape hides it (setupPacketCountHelp).
+  // Total Packets (#382), Traffic share and Bridge score (#2134). label and
+  // text are constants.
+  function renderHelpLabel(id, label, text) {
+    return `<button type="button" class="sort-help node-packet-count-help" aria-label="${label} help" aria-describedby="${id}">${label} <span aria-hidden="true">ⓘ</span><span class="sort-help-tip" id="${id}" role="tooltip">${escapeHtml(text)}</span></button>`;
   }
 
   function setupPacketCountHelp(app) {
@@ -1665,7 +1674,7 @@
           <tr><td>Status</td><td><span title="${si.statusTooltip}">${statusLabel}</span> <span style="font-size:11px;color:var(--text-muted);margin-left:4px">${statusExplanation}</span></td></tr>
           <tr><td>Last Heard (advert)</td><td>${renderNodeTimestampHtml(lastHeard)}</td></tr>
           ${(n.role === 'repeater' || n.role === 'room') ? `<tr><td title="Confirmed observed flood-path relay hops; ambiguous hashes and intended direct routes are excluded.">Last Relayed</td><td>${renderRelayActivity(n)}</td></tr>` : ''}
-          ${renderTrafficShare(n, true)}
+          ${renderTrafficShare(n, true, 'fullNodeTrafficShareHelp')}
           ${(n.role === 'repeater' || n.role === 'room') && n.bridge_score != null ? (() => {
             // Bridge axis (issue #672 axis 2 of 4): normalized betweenness
             // centrality from the neighbor-edges graph. Distinct from the
@@ -1682,7 +1691,7 @@
             else { blabel = 'No bridge role'; bcolor = 'var(--text-muted)'; }
             const bbarWidth = Math.max(2, Math.round(b * 100));
             const btooltip = "Normalized betweenness centrality (0..1). How often this node sits on the shortest path between other pairs of nodes in the affinity graph. 1.0 = the most structurally critical node on the mesh. High Bridge + low Traffic share = a quiet but irreplaceable chokepoint.";
-            return `<tr id="row-bridge-score" data-bridge-score="${b.toFixed(4)}"><td title="${btooltip}">Bridge score <span style="color:var(--text-muted);cursor:help" aria-label="help">ⓘ</span></td><td><span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary,#333);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${bbarWidth}%;height:100%;background:${bcolor}"></span></span><span style="color:${bcolor};font-weight:600">${bpct}%</span> <span style="color:var(--text-muted);font-size:11px;margin-left:4px">${blabel}</span></td></tr>`;
+            return `<tr id="row-bridge-score" data-bridge-score="${b.toFixed(4)}"><td>${renderHelpLabel('fullNodeBridgeScoreHelp', 'Bridge score', btooltip)}</td><td><span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary,#333);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${bbarWidth}%;height:100%;background:${bcolor}"></span></span><span style="color:${bcolor};font-weight:600">${bpct}%</span> <span style="color:var(--text-muted);font-size:11px;margin-left:4px">${blabel}</span></td></tr>`;
           })() : ''}
           ${'default_scope' in n ? (() => {
             // #1865 follow-up: default_scope_confirmed_at non-null means this
@@ -3076,7 +3085,7 @@
           <dl class="detail-meta">
             <dt>Last Heard (advert)</dt><dd>${renderNodeTimestampHtml(lastHeard)}</dd>
             ${(n.role === 'repeater' || n.role === 'room') ? `<dt>Last Relayed</dt><dd>${renderRelayActivity(n)}</dd>` : ''}
-            ${renderTrafficShare(n, false)}
+            ${renderTrafficShare(n, false, 'nodeTrafficShareHelp')}
             <dt>First Seen</dt><dd>${renderNodeTimestampHtml(n.first_seen)}</dd>
             <dt>${renderPacketCountLabel('nodePacketCountHelp', { fallback: !(stats.totalTransmissions || stats.totalPackets), showSeen: false })}</dt><dd>${totalPackets}</dd>
             <dt>Packets Today</dt><dd>${stats.packetsToday || 0}</dd>
