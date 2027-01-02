@@ -147,7 +147,8 @@ func buildRelayStoreCopy(txs []relayTx, lists []relayIndexList, nPathHop int) *r
 }
 
 // sharedIndexSlices reports whether an unlocked reader holds copied
-// byPathHop/byNode slice headers (captureRelayStore): a writer must then
+// byPathHop/byNode slice headers (captureRelayStore, and the fleet clock
+// skew's byNode copy in computeFleetClockSkewForArea): a writer must then
 // not compact or sort those slices in place. Caller holds s.mu for writing,
 // which orders it after the reader's increment (made under the read lock);
 // the reader's decrement follows its last read, so a writer that reads 0
