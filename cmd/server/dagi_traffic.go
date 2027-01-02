@@ -871,6 +871,7 @@ func (s *Server) startAreaTrafficRecomputer(interval time.Duration, stop <-chan 
 	if s.store != nil {
 		loaded = s.store.StartupLoadDone()
 	}
+	recordEvery(&s.trafficEvery, interval) // #2111: the Links and Key relay badges' schedule
 	go runAreaTrafficLoop(s.recomputeAreaTraffic, interval, areaTrafficRetry, loaded, stop)
 	return true
 }

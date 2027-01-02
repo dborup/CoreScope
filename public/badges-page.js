@@ -369,7 +369,7 @@
     // #1948: a filter on a kind that is still being counted says so, not "no match".
     var p = NB.pending();
     var kindPending = p && v.st.kind !== 'all' && p.kinds.indexOf(v.st.kind) >= 0;
-    v.none.textContent = kindPending ? NB.pendingNote({ kinds: [v.st.kind], starting: false }, waited(), 'kind') : 'No repeater matches.';
+    v.none.textContent = kindPending ? NB.pendingNote(NB.pendingFor(p, v.st.kind), waited(), 'kind') : 'No repeater matches.';
     v.live.textContent = shown + ' of ' + v.cards.length + ' repeater' + (v.cards.length === 1 ? '' : 's') + ' shown.';
   }
 

@@ -43,6 +43,9 @@
  *
  * #1948: status, pendingNote and pending say which kinds the server has not
  * counted yet (from the answer's timestamps), so no page calls it "nobody".
+ * #2111: and which it could not count recently (the answer's expired: the
+ * last count is too old to show), so no page shows an old list or calls it
+ * "nobody" either.
  *
  * The pure functions (index, label, sentence, href, compact, period) are
  * exported for test-node-badges.js, which runs this file in
@@ -96,24 +99,36 @@
   /* ── what the server has not counted yet (#1948) ─────────────────── */
 
   /** Which kinds the answer says are not counted yet, from its own
-   *  timestamps and rules (no field of its own): links needs
-   *  trafficBuiltAt, depends linksBuiltAt, hub areasAt, busiest areasAt
-   *  and trafficBuiltAt, firewall firewallAt and only when the answer's
-   *  rules carry the firewall pass (off: never pending). starting: no
-   *  traffic count yet and not one badge in the answer, the first count
-   *  after a restart. Anything else gives no pending kind. */
+   *  timestamps and rules: links needs trafficBuiltAt, depends
+   *  linksBuiltAt, hub areasAt, busiest areasAt and trafficBuiltAt,
+   *  firewall firewallAt and only when the answer's rules carry the
+   *  firewall pass (off: never pending). expired (#2111): the kinds the
+   *  answer's expired names, whose last count is too old to show; they are
+   *  pending too (the server leaves out their badges and the stamp of the
+   *  pass that failed). starting: no traffic count yet, not one badge in
+   *  the answer and nothing expired, the first count after a restart.
+   *  Anything else gives no pending kind. */
   function countStatus(resp) {
-    var none = { kinds: [], starting: false };
+    var none = { kinds: [], starting: false, expired: [] };
     if (!resp || typeof resp !== 'object' || Array.isArray(resp)) return none;
     var traffic = !!resp.trafficBuiltAt, links = !!resp.linksBuiltAt, areas = !!resp.areasAt;
+    var sent = Array.isArray(resp.expired) ? resp.expired : [];
+    var expired = KINDS.filter(function (k) { return sent.indexOf(k) >= 0; });
     var missing = {
       links: !traffic, depends: !links, hub: !areas, busiest: !areas || !traffic,
       firewall: !!(resp.rules && resp.rules.firewall) && !resp.firewallAt
     };
-    var kinds = KINDS.filter(function (k) { return missing[k]; });
+    var kinds = KINDS.filter(function (k) { return missing[k] || expired.indexOf(k) >= 0; });
     var nodes = Array.isArray(resp.nodes) ? resp.nodes : [];
     var any = nodes.some(function (e) { return e && Array.isArray(e.badges) && e.badges.length; });
-    return { kinds: kinds, starting: !traffic && !any && kinds.length > 0 };
+    return { kinds: kinds, starting: !traffic && !any && !expired.length && kinds.length > 0, expired: expired };
+  }
+
+  /** st narrowed to one kind, with its expired state (#2111): the Badges
+   *  page's line for a filter on that kind. Never starting. */
+  function pendingFor(st, kind) {
+    var gone = st && Array.isArray(st.expired) && st.expired.indexOf(kind) >= 0;
+    return { kinds: [kind], starting: false, expired: gone ? [kind] : [] };
   }
 
   function joinNames(kinds) {
@@ -125,7 +140,9 @@
    *  waitedMs: how long this page has seen it pending; from LONG_MS on
    *  it promises no time. mode: 'empty' (no badge of the other kinds is
    *  held), 'kind' (a filter on the pending kind(s)), else the badges
-   *  that are ready are shown. */
+   *  that are ready are shown. The expired kinds (#2111) are named first:
+   *  the server could not count them recently; no time is promised for
+   *  them. */
   function pendingNote(st, waitedMs, mode) {
     var kinds = st && Array.isArray(st.kinds) ? st.kinds : [];
     if (!kinds.length) return '';
@@ -134,10 +151,20 @@
       return long ? 'The server is still counting. This is taking longer than usual; the badges appear here when it is done.'
         : 'The server has just started and is still counting. The badges come back in a few minutes.';
     }
-    var tail = mode === 'empty' ? 'No repeater holds a badge of the other kinds right now.'
-      : mode === 'kind' ? (kinds.length === 1 ? 'Its badges appear here when it is done.' : 'Their badges appear here when it is done.')
+    var sent = Array.isArray(st.expired) ? st.expired : [];
+    var gone = kinds.filter(function (k) { return sent.indexOf(k) >= 0; });
+    var counting = kinds.filter(function (k) { return sent.indexOf(k) < 0; });
+    var text = gone.length ? 'The server could not count ' + joinNames(gone) + ' recently. ' : '';
+    if (counting.length) {
+      text += joinNames(counting) + (counting.length === 1 ? ' is' : ' are') + ' still being counted. ' + (long ? 'This is taking longer than usual. ' : '');
+    }
+    var their = kinds.length === 1 ? 'Its' : 'Their';
+    // With every kind named there is no other kind to speak of.
+    var own = mode === 'kind' || (mode === 'empty' && kinds.length >= KINDS.length);
+    var tail = own ? their + (counting.length ? ' badges appear here when it is done.' : ' badges come back when a count succeeds.')
+      : mode === 'empty' ? 'No repeater holds a badge of the other kinds right now.'
         : 'The badges that are ready are shown.';
-    return joinNames(kinds) + (kinds.length === 1 ? ' is' : ' are') + ' still being counted. ' + (long ? 'This is taking longer than usual. ' : '') + tail;
+    return text + tail;
   }
 
   /** The badge's short label. */
@@ -580,7 +607,7 @@
   root.NodeBadges = {
     API: API, LINE_MAX: LINE_MAX, KEEP_MS: KEEP_MS, RETRY_MS: RETRY_MS, KINDS: KINDS, NAMES: NAMES,
     index: index, label: label, lead: lead, tipEl: tipEl, wireTip: wireTip, sentence: sentence, short: short, href: href, noUnscoped: noUnscoped, compact: compact, period: period, rule: rule, labelsFit: labelsFit,
-    listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, icon: icon, load: load, retry: retry, state: state, rules: rules, pending: pendingStatus, status: countStatus, pendingNote: pendingNote, PENDING_KEEP_MS: PENDING_KEEP_MS, LONG_MS: LONG_MS,
+    listEl: listEl, foldEl: foldEl, lineEl: lineEl, whyEl: whyEl, kindIcon: kindIcon, icon: icon, load: load, retry: retry, state: state, rules: rules, pending: pendingStatus, status: countStatus, pendingNote: pendingNote, pendingFor: pendingFor, PENDING_KEEP_MS: PENDING_KEEP_MS, LONG_MS: LONG_MS,
     peek: peek, fill: fill, reset: reset, setClock: setClock
   };
 })(typeof window !== 'undefined' ? window : this);

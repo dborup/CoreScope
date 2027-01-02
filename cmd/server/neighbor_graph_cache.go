@@ -60,6 +60,9 @@ func (s *Server) startNeighborGraphRecomputer(interval time.Duration, stop <-cha
 		interval = neighborGraphCacheInterval
 	}
 	every := neighborGraphRebuildEvery(interval)
+	// #2111: the graph is rebuilt every `every` ticks, the Depend on it
+	// badge's schedule.
+	recordEvery(&s.graphEvery, time.Duration(every)*interval)
 	var loaded <-chan struct{}
 	if s.store != nil {
 		loaded = s.store.StartupLoadDone()

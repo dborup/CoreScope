@@ -4246,10 +4246,11 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
 
 ```jsonc
 {
-  "linksBuiltAt": "2026-12-25T05:00:03Z",   // the graph behind depends; absent before it is built
-  "trafficBuiltAt": "2026-12-25T05:00:00Z", // the traffic walk behind links; absent before it ran
-  "areasAt": "2026-12-25T05:01:00Z",        // the DAGI pass behind busiest and hub
+  "linksBuiltAt": "2026-12-25T05:00:03Z",   // the graph behind depends; absent before it is built, and once expired (below)
+  "trafficBuiltAt": "2026-12-25T05:00:00Z", // the traffic walk behind links and busiest; absent before it ran, and once expired
+  "areasAt": "2026-12-25T05:01:00Z",        // the DAGI pass behind busiest and hub; absent once expired
   "firewallAt": "2026-12-25T05:00:10Z",     // the pass behind firewall; absent before it, with it off, and once it started 75 min ago or more with no newer pass
+  "expired": ["links", "busiest"],          // #2111: the kinds whose pass has not succeeded within its limit (below); absent when none
   "rules": { "linkMinPackets": 100, "minCutOff": 3, "kommuneMinActive": 3, "kommuneMinPassedOn": 50,
              "leadPercent": 10, "leadPasses": 2, "hubMinScore": 0.05, "hubLead": 1.5,
              "hubKeepScore": 0.04, "hubKeepLead": 1.3,
@@ -4356,6 +4357,26 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   behaviour, not settings.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link
   `#/analytics?tab=dagi-areas&<param>=<code>`.
+- **Age limit (#2111).** Each pass keeps its last result when it fails.
+  A result is used for less than its pass's interval plus 15 minutes
+  from its time stamp: the traffic walk (`trafficBuiltAt`, every
+  15 minutes), the neighbour graph (`linksBuiltAt`, rebuilt every
+  5 minutes, or `neighborGraph.cacheRecomputeIntervalSeconds` rounded up
+  to a whole rebuild), the DAGI pass (`areasAt`, the analytics recompute
+  interval) and the Firewall pass (`firewallAt`, 75 minutes as above).
+  The ages are measured on the server's monotonic clock, so a step of
+  its wall clock moves none. An older result, or one dated after the server's clock,
+  counts as none: the kinds resting on it have no badge, the pass's
+  field is absent and `expired` names the kinds, until a pass succeeds.
+  `links` rests on the traffic walk, `depends` on the graph, `hub` on
+  the DAGI pass (the bridge scores it reads are not judged on their
+  own: a hung bridge pass alone is not seen), `busiest` on the DAGI pass and the
+  traffic walk (it ranks on the walk's counts), `firewall` on its own
+  pass. The other kinds keep their badges. The share card follows the
+  same answer: it leaves out the labels and is drawn again. With
+  `analytics.pauseWhenIdle` on, a DAGI pass that skipped its refresh
+  because nobody asked for it is not judged until the pass the next
+  request wakes has run; only if that pass fails does the limit apply.
 
 ## GET /api/analytics/automatic-senders
 

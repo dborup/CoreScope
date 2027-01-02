@@ -3,7 +3,7 @@ package main
 // #2093 — a Firewall snapshot older than firewallMaxAge counts as no
 // snapshot, on the node badges API and on the share card alike, so a run
 // of failed or not-ready passes can no longer keep an old badge up. The
-// clock is firewallNow (a controlled clock, never a sleep).
+// clock is badgeNow (a controlled clock, never a sleep).
 
 import (
 	"strings"
@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// fwClock2093 is a controlled clock for Server.firewallNow; safe to read
+// fwClock2093 is a controlled clock for Server.badgeNow; safe to read
 // from the request path while the test sets it.
 type fwClock2093 struct{ ns atomic.Int64 }
 
@@ -22,15 +22,15 @@ func (c *fwClock2093) set(at time.Time) { c.ns.Store(at.UnixNano()) }
 func fwClockOn(s *Server, at time.Time) *fwClock2093 {
 	c := &fwClock2093{}
 	c.set(at)
-	s.firewallNow = c.now
+	s.badgeNow = c.now
 	return c
 }
 
 // The limit: an hour between passes plus a grace for the two passes
 // around it, with room to spare over the measured pass.
 func TestFirewallMaxAge2093(t *testing.T) {
-	if firewallMaxAge != firewallInterval+firewallGrace || firewallGrace != 15*time.Minute {
-		t.Fatalf("max age %v (grace %v), want the interval plus 15 minutes", firewallMaxAge, firewallGrace)
+	if firewallMaxAge != firewallInterval+badgeGrace || badgeGrace != 15*time.Minute {
+		t.Fatalf("max age %v (grace %v), want the interval plus 15 minutes", firewallMaxAge, badgeGrace)
 	}
 	// A normal schedule: the snapshot built at the start of pass k is
 	// replaced when pass k+1 ends, pass k's length plus the interval plus
@@ -71,7 +71,7 @@ func TestFirewallMaxAge2093(t *testing.T) {
 	}
 }
 
-// firewallKey, the one place both surfaces take the snapshot from: an
+// badgeKey, the one place both surfaces take the snapshot from: an
 // expired one is left out of the key; a clock that comes back (after a
 // jump backwards) serves it again while it is within the limit.
 func TestFirewallKeyFreshness2093(t *testing.T) {
@@ -82,7 +82,7 @@ func TestFirewallKeyFreshness2093(t *testing.T) {
 	srv.firewallSnap.Store(snap)
 	key := func() *firewallSnapshot {
 		k := &nodeBadgesCache{}
-		srv.firewallKey(k)
+		srv.badgeKey(k)
 		if !k.fwOn {
 			t.Fatal("firewall off")
 		}

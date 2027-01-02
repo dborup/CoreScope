@@ -24,13 +24,14 @@ func (s *Server) cardBadges(pk string) ([]string, bool) {
 	if key.dagi == nil || key.dagi.idx != idx {
 		return nil, true
 	}
-	s.firewallKey(key)
+	s.badgeKey(key)
 	l := key.links
 	if l != nil && (l.dagi != key.dagi || l.gen != key.gen || l.keyEpoch != key.epoch || l.graph != s.neighborGraph.Load() || l.traffic != s.areaTrafficSnap.Load()) {
 		return nil, true
 	}
 	answer := s.badgeAnswer(key, hidden)
-	pending := l == nil || l.traffic == nil || st.passedOn == nil || key.scores == nil || (key.fwOn && key.fw == nil)
+	// #2111: an expired pass is pending too, as before its first result.
+	pending := l == nil || l.traffic == nil || st.passedOn == nil || key.scores == nil || (key.fwOn && key.fw == nil) || key.expired != 0
 	return answer.labels[strings.ToLower(pk)], pending
 }
 

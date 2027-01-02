@@ -192,6 +192,7 @@ type dagiAreaStats struct {
 	table       *dagiAreaSlots
 	rows        []dagiAreaCounts // by slot
 	generatedAt time.Time
+	startedAt   time.Time // generatedAt with the monotonic reading UTC() drops: the badges' age (#2111)
 	windowFrom  time.Time // max(now-24h, oldest loaded)
 	windowTo    time.Time
 	partial     bool
@@ -772,7 +773,7 @@ func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagi
 		return nil
 	}
 	cfg := s.config
-	st := &dagiAreaStats{idx: m.idx, table: dagiAreaSlotsFor(m.idx), generatedAt: now.UTC(), windowTo: now.UTC(),
+	st := &dagiAreaStats{idx: m.idx, table: dagiAreaSlotsFor(m.idx), generatedAt: now.UTC(), startedAt: now, windowTo: now.UTC(),
 		blacklistGen: cfg.BlacklistGeneration(), prefixGen: cfg.HiddenNamePrefixesGeneration()}
 	nodes, _ := s.getCachedNodesAndPM()
 	snap := s.dagiSnapshot()

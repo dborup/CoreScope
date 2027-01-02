@@ -208,6 +208,9 @@ type areaLinksSnapshot struct {
 	layers [dagiLayerCount]areaLinksLayer // region, landsdel, kommune
 	// cutGraph is the cut structure over edges (#1036 M2, dagi_cuts.go).
 	cutGraph *areaCutGraph
+	// graphAt is when graph was built, the builtAt the answers say: the
+	// Depend on it badge's age (#2111).
+	graphAt time.Time
 }
 
 type areaLinksLayer struct {
@@ -363,6 +366,7 @@ func buildAreaLinks(in areaLinkInput, opt areaLinkOpts) *areaLinksSnapshot {
 	if builtAt.IsZero() {
 		builtAt = time.Now()
 	}
+	snap.graphAt = builtAt
 	base := AreaLinksResponse{
 		BuiltAt: builtAt.UTC().Format(time.RFC3339),
 		Hours:   in.hours,
