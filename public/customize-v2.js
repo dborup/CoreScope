@@ -1838,6 +1838,13 @@
       removeProperty: function (n) { style.removeProperty(n); }
     };
   }
+  // A live preview (a colour or slider drag) writes to <html> before any
+  // pick is stored; recorded here, the next run takes it off again when
+  // the pick is reset or never made (#2144 review F5).
+  function _previewVar(name, value) {
+    document.documentElement.style.setProperty(name, value);
+    _lastWritten.root[name] = true;
+  }
   function _dropStaleVars(style, last, now) {
     Object.keys(last).forEach(function (n) { if (!now[n]) style.removeProperty(n); });
   }
@@ -5881,14 +5888,14 @@
         inp.addEventListener('input', function () {
           // Optimistic CSS update (Decision #12)
           var cssVar = HEAT_COLOR_KEYS.indexOf(key) !== -1 ? _heatUserVar(key) : THEME_CSS_MAP[key];
-          if (cssVar) document.documentElement.style.setProperty(cssVar, picked());
+          if (cssVar) _previewVar(cssVar, picked());
           // Mirror to logo brand vars so the wordmark recolors live too.
-          if (key === 'accent') document.documentElement.style.setProperty('--logo-accent', inp.value);
-          if (key === 'accentHover') document.documentElement.style.setProperty('--logo-accent-hi', inp.value);
+          if (key === 'accent') _previewVar('--logo-accent', inp.value);
+          if (key === 'accentHover') _previewVar('--logo-accent-hi', inp.value);
           // #1488 — marker stroke color also gets a live CSS-var write
           // so the operator sees outlines repaint on drag.
           if (section === 'markerStroke' && key === 'color') {
-            document.documentElement.style.setProperty('--mc-marker-stroke-color', inp.value);
+            _previewVar('--mc-marker-stroke-color', inp.value);
           }
           // Update hex display
           var hex = inp.parentElement.querySelector('.cust-hex');
@@ -5983,11 +5990,11 @@
           var lbl = document.getElementById('cv2MarkerStrokeO');
           if (lbl) lbl.textContent = Math.round(raw) + '%';
           // Optimistic CSS write so the markers repaint on drag.
-          document.documentElement.style.setProperty('--mc-marker-stroke-opacity', String(raw / 100));
+          _previewVar('--mc-marker-stroke-opacity', String(raw / 100));
         } else {
           var lblW = document.getElementById('cv2MarkerStrokeW');
           if (lblW) lblW.textContent = String(raw);
-          document.documentElement.style.setProperty('--mc-marker-stroke-width', String(raw));
+          _previewVar('--mc-marker-stroke-width', String(raw));
         }
       });
       inp.addEventListener('change', function () {

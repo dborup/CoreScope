@@ -49,7 +49,10 @@ function readRequestColour(page) {
   });
 }
 
-async function waitForRequestColour(page, hex, what) {
+// cssVar: what --type-req must be; the colour itself by default, '' when no
+// config names a Request colour (the theme answer failed, #2144).
+async function waitForRequestColour(page, hex, what, cssVar) {
+  const want = cssVar === undefined ? hex : cssVar;
   let rgb = hexToRgb(hex);
   try {
     rgb = await page.evaluate((h) => {
@@ -60,15 +63,15 @@ async function waitForRequestColour(page, hex, what) {
       probe.remove();
       return bg;
     }, hex);
-    await page.waitForFunction(({ hex, rgb }) => {
+    await page.waitForFunction(({ hex, rgb, want }) => {
       const badge = document.querySelector('.badge-req');
       const v = getComputedStyle(document.documentElement).getPropertyValue('--type-req').trim().toLowerCase();
-      return badge && getComputedStyle(badge).backgroundColor === rgb && v === hex &&
+      return badge && getComputedStyle(badge).backgroundColor === rgb && v === want &&
         String((window.TYPE_COLORS && window.TYPE_COLORS.REQ) || '').toLowerCase() === hex;
-    }, { hex, rgb }, { timeout: 5000 });
+    }, { hex, rgb, want }, { timeout: 5000 });
   } catch (_) {
     const got = await readRequestColour(page);
-    throw new Error(what + ': want ' + hex + ' (' + rgb + '), got badge=' + got.badge + ' --type-req=' + got.cssVar + ' TYPE_COLORS.REQ=' + got.map);
+    throw new Error(what + ': want ' + hex + ' (' + rgb + ', --type-req=' + JSON.stringify(want) + '), got badge=' + got.badge + ' --type-req=' + got.cssVar + ' TYPE_COLORS.REQ=' + got.map);
   }
 }
 
@@ -165,6 +168,71 @@ async function loadPackets(page) {
         await waitForRequestColour(page, serverReq, 'after Reset All and a reload');
       });
       await ctx.close();
+
+      // #2144: the theme answer fails (503), so nothing in the config puts a
+      // colour back; each reset dot must bring the built-in colour back on
+      // the open page: the Request badge, the nav gradient, and a colour
+      // previewed but never stored.
+      const ctx503 = await browser.newContext({ viewport: vp });
+      await ctx503.route('**/api/config/theme*', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{}' }));
+      await ctx503.addInitScript((m) => {
+        if (!sessionStorage.getItem('e2e-2144-init')) {
+          localStorage.removeItem('cs-theme-overrides');
+          localStorage.setItem('meshcore-theme', m);
+          sessionStorage.setItem('e2e-2144-init', '1');
+        }
+      }, mode);
+      const p503 = await ctx503.newPage();
+      p503.setDefaultTimeout(8000);
+      p503.on('pageerror', (e) => console.error('[pageerror]', e.message));
+      let builtinReq = null;
+
+      await step(tag + ' theme 503: the Request dot puts the built-in colour back on the badge', async () => {
+        await loadPackets(p503);
+        builtinReq = await p503.evaluate(() => String(window.TYPE_COLORS.REQ).toLowerCase());
+        assert(builtinReq !== PICK, 'the built-in colour equals the pick');
+        await waitForRequestColour(p503, builtinReq, 'before the pick', '');
+        await openPanel(p503, 'nodes');
+        await p503.$eval('input[data-cv2-field="typeColors.REQ"]', (el, v) => {
+          el.value = v;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, PICK);
+        await waitForRequestColour(p503, PICK, 'after the pick');
+        await p503.click('.cv2-override-dot[data-reset-s="typeColors"][data-reset-k="REQ"]');
+        await waitForRequestColour(p503, builtinReq, 'after the reset dot', '');
+      });
+
+      await step(tag + ' theme 503: the nav colour dot takes the gradient off the nav', async () => {
+        await openPanel(p503, 'theme');
+        await p503.$eval('input[data-cv2-field$=".navBg"]', (el, v) => {
+          el.value = v;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, PICK);
+        await p503.waitForFunction((rgb) => document.querySelector('.top-nav').style.background.indexOf(rgb) !== -1,
+          hexToRgb(PICK), { timeout: 5000 });
+        await p503.click('.cv2-override-dot[data-reset-k="navBg"]');
+        await p503.waitForFunction(() => document.querySelector('.top-nav').style.background === '', null, { timeout: 5000 })
+          .catch(async () => { throw new Error('nav background after the reset: ' + await p503.evaluate(() => document.querySelector('.top-nav').style.background)); });
+      });
+
+      await step(tag + ' theme 503: a previewed colour reset before it is stored leaves the page', async () => {
+        const field = await p503.$eval('input[data-cv2-field$=".accent"]', (el, v) => {
+          el.value = v;
+          el.dispatchEvent(new Event('input', { bubbles: true })); // preview only, no change event
+          return el.getAttribute('data-cv2-field');
+        }, PICK);
+        const before = await p503.evaluate(() => document.documentElement.style.getPropertyValue('--accent'));
+        assert(before === PICK, 'set-up: the preview writes --accent, got ' + before);
+        const after = await p503.evaluate((f) => {
+          const parts = f.split('.');
+          window._customizerV2.clearOverride(parts[0], parts[1]);
+          return document.documentElement.style.getPropertyValue('--accent');
+        }, field);
+        assert(after === '', '--accent after the reset: ' + after);
+      });
+      await ctx503.close();
     }
   }
 
