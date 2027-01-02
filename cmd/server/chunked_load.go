@@ -798,7 +798,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 			// Same relay-hop indexing as Load and live ingest (see
 			// indexObservationRelayHops). relayPM is passed in from
 			// LoadChunked (fetched before any chunk cursor opened).
-			s.indexObservationRelayHops(tx, decodePersistedRelayPath(nullStrVal(resolvedPathStr)), obsPJ, obsIDStr, relayPM, hopsSeen, coldLoadAmbiguousHopsSkipped)
+			s.indexObservationRelayHops(tx, obs, decodePersistedRelayPath(nullStrVal(resolvedPathStr)), obsPJ, obsIDStr, relayPM, hopsSeen, coldLoadAmbiguousHopsSkipped)
 
 			tx.mergeObservedPathHashSize(obsPJ)
 			s.trackedBytes += tx.addObservation(obs, knownObserver)

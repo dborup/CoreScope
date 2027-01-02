@@ -123,19 +123,20 @@ func presetJSON(p lora.Preset) presetResponse {
 }
 
 // distinctRelayCount returns the number of distinct repeater pubkeys that
-// forwarded `tx`, unioned across ALL observations of that transmission_id.
+// forwarded `tx`, unioned across its observations: len(relayHashes(tx)),
+// without building the slice.
 //
 // Source: the resolved-pubkey reverse index — populated by
 // indexResolvedPathHops / addToResolvedPubkeyIndex from every observation's
 // resolved_path. Each entry is one distinct pubkey hash for THIS tx (the
-// indexer dedups (hash, txID) pairs before appending).
+// indexer dedups (hash, txID) pairs before appending). When the message was
+// also heard by flood, the hashes only its non-flood copies named are left
+// out (#2106, relay_count_route.go): a direct path names hops still to go.
 //
 // Caller MUST hold s.mu at least RLock.
 func (s *PacketStore) distinctRelayCount(tx *StoreTx) int {
-	if tx == nil || !s.useResolvedPathIndex {
-		return 0
-	}
-	return len(s.resolvedPubkeyReverse[tx.ID])
+	n, _ := s.relayFigure(tx)
+	return n
 }
 
 // AirtimeForTransmissions sums LoRa Time-on-Air × distinct-resolved-repeater

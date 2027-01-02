@@ -4407,7 +4407,9 @@ still finds it.
   sender's messages, the LoRa time on air of its frame (`analytics.loraPreset`)
   multiplied by the number of different repeaters named in the resolved
   paths of the copies the observers heard: the score of Relay Airtime Share
-  and the Airtime tab, by the same function. The sender's own transmission
+  and the Airtime tab, by the same function. When a message was heard both
+  by flood and by direct, only its flood copies' repeaters count (#2106): a
+  direct path names the hops still to go. The sender's own transmission
   is not counted (`airtimeMs` is that one). Like the Airtime tab's shares it
   can be too high or too low: a copy no observer heard is missing, a hop
   prefix that fits several repeaters counts only when the neighbour graph

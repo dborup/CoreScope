@@ -363,6 +363,7 @@ func hopTooFar(a, b trafficPos) bool {
 // Only recent packets need reverse-index slice headers. Like observations,
 // these are safe after unlock: the index appends past the copied length,
 // replaces a slice or deletes its entry, never mutates existing elements.
+// relayHashes returns either such a slice or a fresh copy of one (#2106).
 func (s *PacketStore) copyAreaTrafficTxs(from time.Time) (out []trafficTx, recent int, relays [][]uint64) {
 	bound := from.Add(-time.Second).UTC().Format(time.RFC3339)
 	s.mu.RLock()
@@ -393,7 +394,7 @@ func (s *PacketStore) copyAreaTrafficTxs(from time.Time) (out []trafficTx, recen
 		}
 		var hashes []uint64
 		if indexed && i >= cut {
-			hashes = s.resolvedPubkeyReverse[tx.ID]
+			hashes = s.relayHashes(tx) // the flood copies' when heard by flood (#2106)
 		}
 		if len(tx.Observations) == 0 && len(hashes) == 0 {
 			continue

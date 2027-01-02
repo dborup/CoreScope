@@ -20,7 +20,7 @@ package main
 //     binary search for the window start: "heard" counts a transmission
 //     once per area with at least one observation by a visible observer in
 //     it (an observer's position is its node's), "relayed" once per area
-//     with at least one resolved relay hop (resolvedPubkeyReverse) on a
+//     with at least one resolved relay hop (relayHashes, #2106) on a
 //     visible node in it.
 //
 // Privacy (#1002 research §7.2): a node the node list hides (nodeListHidden:
@@ -569,7 +569,7 @@ func (b *dagiAreaBuilder) hour(t time.Time) int {
 }
 
 // addTx counts one transmission of the window. relayHashes are its
-// resolved relay hops (resolvedPubkeyReverse). Must hold the store's read
+// resolved relay hops (relayHashes, #2106). Must hold the store's read
 // lock (it reads tx and its observations).
 func (b *dagiAreaBuilder) addTx(tx *StoreTx, relayHashes []uint64) {
 	ts, err := parseAnyRFC3339(tx.FirstSeen)
@@ -812,7 +812,7 @@ func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagi
 	for _, tx := range s.packets[i:] {
 		var relays []uint64
 		if s.useResolvedPathIndex {
-			relays = s.resolvedPubkeyReverse[tx.ID]
+			relays = s.relayHashes(tx) // the flood copies' when heard by flood (#2106)
 		}
 		b.addTx(tx, relays)
 	}

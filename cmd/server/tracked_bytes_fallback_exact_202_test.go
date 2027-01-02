@@ -122,7 +122,7 @@ func TestIndexObservationRelayHops_FallbackChargesOncePerRelay_202(t *testing.T)
 	hopsSeen := map[string]bool{}
 	index := func(pathJSON string) int64 {
 		before := s.trackedBytes
-		s.indexObservationRelayHops(tx, persistedRelayPath{}, pathJSON, "", pm, hopsSeen, nil)
+		s.indexObservationRelayHops(tx, nil, persistedRelayPath{}, pathJSON, "", pm, hopsSeen, nil)
 		return s.trackedBytes - before
 	}
 
@@ -151,7 +151,7 @@ func TestIndexObservationRelayHops_FallbackChargesOncePerRelay_202(t *testing.T)
 	}
 	s.addToByNode(other, acct113PK(held))
 	before := s.trackedBytes
-	s.indexObservationRelayHops(other, persistedRelayPath{}, path(held), "", pm, hopsSeen, nil)
+	s.indexObservationRelayHops(other, nil, persistedRelayPath{}, path(held), "", pm, hopsSeen, nil)
 	if d := s.trackedBytes - before; d != 0 || len(s.fallbackByNode[other]) != 0 {
 		t.Errorf("a relay already indexed charged %d and recorded %d, want 0 and 0", d, len(s.fallbackByNode[other]))
 	}

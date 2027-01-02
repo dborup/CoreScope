@@ -335,6 +335,7 @@ func (s *PacketStore) removeTxsFromResolvedPubkeyIndex(txIDs map[int]struct{}) {
 			affected[h] = struct{}{}
 		}
 		delete(s.resolvedPubkeyReverse, txID)
+		delete(s.nonFloodRelays, txID) // #2106: a subset of the reverse record
 	}
 	for h := range affected {
 		list := s.resolvedPubkeyIndex[h]

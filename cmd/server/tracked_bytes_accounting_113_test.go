@@ -20,6 +20,7 @@ import (
 //	trackedBytes == Σ over live tx of ( tx.chargedBytes
 //	                                   + resolvedRelayBytes(len(pathHopResolved[tx]))
 //	                                   + fallbackRelayBytes(len(fallbackByNode[tx]))
+//	                                   + nonFloodRelayCharge(tx.ID)
 //	                                   + obsIndexBytes(tx)
 //	                                   + Σ estimateStoreObsBytes(obs) )
 //
@@ -27,13 +28,14 @@ import (
 // charge is stale. Master charged a tx before pickBestObservation gave it a
 // path and never charged resolved relay hops, then re-estimated at eviction.
 
-// acct113Sum is what trackedBytes must equal: the charges of the live store.
+// acct113Sum is what trackedBytes must equal: the charges of the live store
+// (txChargedBytes, the same sum eviction credits).
 func acct113Sum(s *PacketStore) (sum int64, stale int) {
 	for _, tx := range s.packets {
 		if int64(tx.chargedBytes) != estimateStoreTxBytes(tx) {
 			stale++
 		}
-		sum += int64(tx.chargedBytes) + resolvedRelayBytes(len(s.pathHopResolved[tx])) + fallbackRelayBytes(len(s.fallbackByNode[tx])) + obsIndexBytes(tx)
+		sum += s.txChargedBytes(tx)
 		for _, o := range tx.Observations {
 			sum += estimateStoreObsBytes(o)
 		}

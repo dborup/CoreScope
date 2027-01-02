@@ -203,7 +203,7 @@ func TestAutomaticSendersOffIs404LikeUnknownPath1645(t *testing.T) {
 		t.Fatal("off must build nothing")
 	}
 	var a *automaticSenders
-	a.observe(asTx("x", 1, 40, ""), &StoreObs{}, 0) // a nil hook is a no-op
+	a.observe(asTx("x", 1, 40, ""), &StoreObs{}, asRelayFig{}) // a nil hook is a no-op
 	a.start(nil, nil)
 	a.close()
 	srv, r := asServer(t, cfg, nil, nil)
@@ -362,7 +362,7 @@ func TestAutomaticSendersLifecycle1645(t *testing.T) {
 	tx := asTx("live0", 0x7f, 99, "")
 	o := &StoreObs{ID: 1000, Timestamp: start.Add(90 * time.Minute).Format(time.RFC3339), PathJSON: `["68CE"]`}
 	tx.Observations = []*StoreObs{o}
-	a.observe(tx, o, 0)
+	a.observe(tx, o, asRelayFig{})
 	if a.enqueued.Load() != 0 || !a.snap.Load().warmingUp {
 		t.Fatal("the hook must do nothing during the startup load")
 	}
@@ -371,7 +371,7 @@ func TestAutomaticSendersLifecycle1645(t *testing.T) {
 	if s := a.snap.Load(); len(s.entries) != 1 || !s.entries[0].Running {
 		t.Fatalf("rebuild: %+v", s.entries)
 	}
-	a.observe(tx, o, 0)
+	a.observe(tx, o, asRelayFig{})
 	if a.enqueued.Load() != 1 {
 		t.Fatal("the hook must queue once armed")
 	}
@@ -390,7 +390,7 @@ func TestAutomaticSendersQueueFullDropsAndFlags1645(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		o := &StoreObs{ID: i + 1, Timestamp: asT0.Format(time.RFC3339)}
 		tx.Observations = append(tx.Observations, o)
-		a.observe(tx, o, 0)
+		a.observe(tx, o, asRelayFig{})
 	}
 	if len(a.queue) != 2 || a.dropped.Load() != 1 {
 		t.Fatalf("queue %d dropped %d", len(a.queue), a.dropped.Load())
