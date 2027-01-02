@@ -894,6 +894,34 @@ func (db *DB) GetRoleCounts() map[string]int {
 	return counts
 }
 
+// GetVisibleRoleCounts is GetAllRoleCounts over the rows keep lets through
+// (#2129): one streamed pass over the nodes table, no query per node. keep
+// is the node list's own rule, so the pills count what the list shows.
+func (db *DB) GetVisibleRoleCounts(keep func(pk, name string, lat, lon interface{}, foreign bool) bool) map[string]int {
+	counts := map[string]int{"repeaters": 0, "rooms": 0, "companions": 0, "sensors": 0}
+	rows, err := db.conn.Query("SELECT public_key, name, role, lat, lon, foreign_advert FROM nodes WHERE role IN ('repeater','room','companion','sensor')")
+	if err != nil {
+		return db.GetAllRoleCounts()
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pk string
+		var name, role sql.NullString
+		var lat, lon sql.NullFloat64
+		var foreign sql.NullInt64
+		if rows.Scan(&pk, &name, &role, &lat, &lon, &foreign) != nil {
+			continue
+		}
+		if keep(pk, name.String, nullFloat(lat), nullFloat(lon), foreign.Valid && foreign.Int64 != 0) {
+			counts[role.String+"s"]++
+		}
+	}
+	if rows.Err() != nil {
+		return db.GetAllRoleCounts()
+	}
+	return counts
+}
+
 // GetAllRoleCounts returns count per role (all nodes, no time filter — matching Node.js /api/nodes).
 func (db *DB) GetAllRoleCounts() map[string]int {
 	counts := map[string]int{}

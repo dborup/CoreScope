@@ -4396,6 +4396,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsBridgeRepeaterPubkeySet = bridgeRepeaterPubkeySet;
     window._analyticsNodeRoleBreakdownCounts = nodeRoleBreakdownCounts;
     window._analyticsRenderNodesTab = renderNodesTab;
+    window._analyticsRenderClockHealthTab = renderClockHealthTab;
   }
 
   // ─── Neighbor Graph Tab ─────────────────────────────────────────────────────
@@ -6547,6 +6548,21 @@ ${placeCard}`;
     return svg;
   }
 
+  // #2129: the chips of Clock Health. Every severity the server sends has a
+  // chip (a chip exists only when it counts something, except the four that
+  // are always shown), so the chips add up to "All".
+  var CLOCK_CHIP_ORDER = ['ok', 'warning', 'critical', 'absurd', 'bimodal_clock', 'no_clock'];
+  var CLOCK_CHIP_ALWAYS = { ok: 1, warning: 1, critical: 1, absurd: 1, no_clock: 1 };
+  function clockHealthChips(rows) {
+    var counts = {};
+    (rows || []).forEach(function (n) { counts[n.severity] = (counts[n.severity] || 0) + 1; });
+    var chips = [{ key: 'all', label: 'All', count: (rows || []).length }];
+    CLOCK_CHIP_ORDER.forEach(function (k) {
+      if (counts[k] || CLOCK_CHIP_ALWAYS[k]) chips.push({ key: k, label: SKEW_SEVERITY_LABELS[k] || k, count: counts[k] || 0 });
+    });
+    return chips;
+  }
+
   // #690 — Clock Health fleet view (M3)
   async function renderClockHealthTab(el) {
     const live = _takeDrawTicket('clock-health');
@@ -6584,17 +6600,13 @@ ${placeCard}`;
           return sortDir === 'desc' ? -v : v;
         });
 
-        // Summary
-        var counts = { ok: 0, warning: 0, critical: 0, absurd: 0 };
-        data.forEach(function(n) { if (counts[n.severity] !== undefined) counts[n.severity]++; });
-
         // Filter buttons (also serve as summary — no separate stats pills needed)
-        var filterColors = { ok: 'var(--status-green)', warning: 'var(--status-yellow)', critical: 'var(--status-orange)', absurd: 'var(--status-purple)', no_clock: 'var(--text-muted)' };
-        var filters = ['all', 'ok', 'warning', 'critical', 'absurd', 'no_clock'];
-        var filterHtml = '<div style="margin-bottom:10px">' + filters.map(function(f) {
-          var dot = f !== 'all' ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + filterColors[f] + ';margin-right:4px;vertical-align:middle"></span>' : '';
+        var chips = clockHealthChips(data);
+        var filterHtml = '<div style="margin-bottom:10px">' + chips.map(function(c) {
+          var f = c.key;
+          var dot = f !== 'all' ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + SKEW_SEVERITY_COLORS[f] + ';margin-right:4px;vertical-align:middle"></span>' : '';
           return '<button class="clock-filter-btn' + (activeFilter === f ? ' active' : '') + '" data-filter="' + f + '">' +
-            dot + (f === 'all' ? 'All (' + data.length + ')' : (SKEW_SEVERITY_LABELS[f] || f) + ' (' + (counts[f] || 0) + ')') +
+            dot + c.label + ' (' + c.count + ')' +
             '</button>';
         }).join('') + '</div>';
 
