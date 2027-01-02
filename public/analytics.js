@@ -156,10 +156,9 @@
   // is the newest and its tab is still the open one. So a tab change, a
   // newer load (a window button, the 60 s refresh, theme-refresh) or
   // leaving the page (destroy) makes an older answer draw nothing.
-  var _drawTicket = 0;
+  var _drawTickets = window.createDrawTickets(); // roles.js (#2112)
   function _takeDrawTicket(tab) {
-    var t = ++_drawTicket;
-    return function () { return t === _drawTicket && _currentTab === tab; };
+    return _drawTickets.take(function () { return _currentTab === tab; });
   }
   var _wardrivingRefreshTimer = null;
   function _stopWardrivingRefresh() {
@@ -4339,7 +4338,7 @@
     }
   }
 
-function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _drawTicket++; _leaveDistanceTab(); _cancelLoadRetry(); _dagiPending = false; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _mountGen++; if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; } if (window.DagiFilter) DagiFilter.release(document.getElementById('analyticsDagiFilter')); _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
+function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _drawTickets.retire(); _leaveDistanceTab(); _cancelLoadRetry(); _dagiPending = false; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _mountGen++; if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; } if (window.DagiFilter) DagiFilter.release(document.getElementById('analyticsDagiFilter')); _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
 
   // Expose for testing
   if (typeof window !== 'undefined') {
@@ -7069,20 +7068,27 @@ ${placeCard}`;
         return;
       }
 
+      // #2112: a window button, the 60 s refresh and a re-render each take a
+      // draw ticket, so only the newest load draws, stores its window, shows
+      // its error or hides the spinner, and only while Scopes is open.
+      var live = _takeDrawTicket('scopes');
       var loadingEl = document.getElementById('scopes-loading');
       if (loadingEl) loadingEl.style.display = '';
       try {
         // Fix 4: use api() instead of raw fetch()
         var data = await api('/scope-stats?window=' + encodeURIComponent(w), { ttl: 30000 });
+        if (!live()) return;
         if (loadingEl) loadingEl.style.display = 'none';
         if (data.error) {
           var cardsEl2 = document.getElementById('scopes-cards');
           if (cardsEl2) cardsEl2.innerHTML = '<div class="text-center text-muted" style="padding:20px">' + esc(data.error) + '</div>';
           return;
         }
-        await updateData(data, w);
+        await updateData(data, w, live); // it checks live() after each await
+        if (!live()) return;
         statsLoadedWindow = w;
       } catch (err) {
+        if (!live()) return;
         if (loadingEl) loadingEl.style.display = 'none';
         var cardsEl3 = document.getElementById('scopes-cards');
         if (cardsEl3) cardsEl3.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:20px">Failed to load scope stats: ' + esc(String(err)) + '</div>';
@@ -7096,18 +7102,31 @@ ${placeCard}`;
     // across every region-code section below rather than re-fetched per
     // render.
     var regionAreaLabels = null;
-    async function loadRegionAreaLabels() {
-      if (regionAreaLabels) return regionAreaLabels;
-      regionAreaLabels = {};
-      try {
-        var areas = await api('/config/areas', { ttl: CLIENT_TTL.nodeDetail });
-        (areas || []).forEach(function(a) {
-          (a.regionScopes || []).forEach(function(rs) {
-            regionAreaLabels[rs.toLowerCase()] = a.label;
+    // PR#2119 review: the fetch itself is shared, so a newer load that
+    // starts while an older one waits for the area names waits for the same
+    // answer. It used to find the still-empty object and draw without the
+    // names, and the older load, the only one that waited, no longer draws.
+    var regionAreaLabelsLoad = null;
+    function loadRegionAreaLabels() {
+      if (!regionAreaLabelsLoad) regionAreaLabelsLoad = (async function () {
+        var labels = {};
+        try {
+          var areas = await api('/config/areas', { ttl: CLIENT_TTL.nodeDetail });
+          (areas || []).forEach(function(a) {
+            (a.regionScopes || []).forEach(function(rs) {
+              labels[rs.toLowerCase()] = a.label;
+            });
           });
-        });
-      } catch (e) { /* leave empty -- region codes render unlabeled */ }
-      return regionAreaLabels;
+        } catch (e) {
+          // Region codes render unlabeled this time; the next load asks
+          // again instead of keeping the failure for the tab's life
+          // (PR#2119 review G3). Loads already waiting get this answer.
+          regionAreaLabelsLoad = null;
+        }
+        regionAreaLabels = labels;
+        return labels;
+      })();
+      return regionAreaLabelsLoad;
     }
     // A configured hashRegions name is always "#"-prefixed (see
     // internal/regions.Normalize); AreaEntry.RegionScopes entries are
@@ -7122,8 +7141,10 @@ ${placeCard}`;
       return '<code>' + esc(rawRegionName) + '</code>' + (label ? ' <span class="text-muted">(' + esc(label) + ')</span>' : '');
     }
 
-    async function updateData(d, w) {
+    // live: load()'s draw ticket (#2112), checked after every await.
+    async function updateData(d, w, live) {
       await loadRegionAreaLabels();
+      if (!live()) return;
       var s = d.summary;
       // #1838: denominator = transport-carrying transmissions (route_type 0,3).
       // Unscoped now includes non-transport routes (1,2) which are inherently
@@ -7162,6 +7183,7 @@ ${placeCard}`;
       } catch (e) {
         allNodes = null;
       }
+      if (!live()) return;
       if (highlightsEl) {
         var hlConfigured = d.configuredRegions || 0;
         var hlUnused = (d.unusedRegions || []).length;
@@ -7212,6 +7234,7 @@ ${placeCard}`;
       } catch (e) {
         hopDepthData = null;
       }
+      if (!live()) return;
       if (hopDepthEl) {
         hopDepthEl.innerHTML = renderHopDepthSectionHtml(hopDepthData);
       }
