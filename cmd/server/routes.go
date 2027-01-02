@@ -197,13 +197,9 @@ type Server struct {
 	wardrivingStatsCache    map[string]*WardrivingStatsResponse
 	wardrivingStatsCachedAt map[string]time.Time
 
-	// Cached /api/analytics/hop-depth response — per-window, recomputed at
-	// most once every 30s (same reasoning as scopeStatsCache: this walks
-	// every resolved relay path in the window, expensive enough to be
-	// worth a short TTL cache rather than recomputing on every page view).
-	hopDepthMu       sync.Mutex
-	hopDepthCache    map[string]*HopDepthAnalyticsResponse
-	hopDepthCachedAt map[string]time.Time
+	// /api/analytics/hop-depth passes and caches (#2113), created on first use.
+	hopDepthMu  sync.Mutex
+	hopDepthSvc *hopDepthService
 
 	// Router reference for OpenAPI spec generation
 	router *mux.Router
@@ -5674,13 +5670,12 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-// handleHopDepthAnalytics serves GetHopDepthAnalytics (see its doc comment)
-// for the Scopes tab's scoped-vs-unscoped containment comparison and the
-// Foreign Traffic tab's per-repeater unscoped hop-depth enrichment. Same
-// per-window 30s-cache shape as handleScopeStats.
+// handleHopDepthAnalytics serves the Scopes tab's scoped-vs-unscoped
+// containment comparison and the Foreign Traffic tab's per-repeater unscoped
+// hop-depth enrichment (see hop_depth.go, #2113). 24h and 7d come from
+// their latest pass; its generatedAt and X-Analytics-Snapshot(-Age-Seconds)
+// say how old it is.
 func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request) {
-	const hopDepthTTL = 30 * time.Second
-
 	window := r.URL.Query().Get("window")
 	if window == "" {
 		window = "24h"
@@ -5689,33 +5684,29 @@ func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "window must be 1h, 24h, or 7d")
 		return
 	}
-
-	s.hopDepthMu.Lock()
-	if s.hopDepthCache != nil {
-		if cached, ok := s.hopDepthCache[window]; ok && time.Since(s.hopDepthCachedAt[window]) < hopDepthTTL {
-			s.hopDepthMu.Unlock()
-			// #1023 M3: the cache holds every repeater; filter a copy.
-			writeJSON(w, visibleHopDepth(s.hiddenIdentities(), cached))
-			return
-		}
+	idx := hopDepth24h
+	switch window {
+	case "1h":
+		idx = hopDepth1h
+	case "7d":
+		idx = hopDepth7d
 	}
-	s.hopDepthMu.Unlock()
-
-	resp, err := s.db.GetHopDepthAnalytics(window)
+	svc := s.hopDepth()
+	resp, at, err := svc.answer(r.Context(), idx)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-
-	s.hopDepthMu.Lock()
-	if s.hopDepthCache == nil {
-		s.hopDepthCache = make(map[string]*HopDepthAnalyticsResponse)
-		s.hopDepthCachedAt = make(map[string]time.Time)
+	if idx != hopDepth1h {
+		age := svc.now().Sub(at)
+		state := "current"
+		if age >= hopDepthMaxAge {
+			state = "stale" // a new pass is running (none after shutdown began)
+		}
+		w.Header().Set(analyticsSnapshotHeader, state)
+		w.Header().Set(analyticsSnapshotAgeHeader, strconv.FormatInt(int64(age/time.Second), 10))
 	}
-	s.hopDepthCache[window] = resp
-	s.hopDepthCachedAt[window] = time.Now()
-	s.hopDepthMu.Unlock()
-
+	// #1023 M3: the cached answer holds every repeater; filter a copy.
 	writeJSON(w, visibleHopDepth(s.hiddenIdentities(), resp))
 }
 

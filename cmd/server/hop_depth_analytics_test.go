@@ -80,9 +80,9 @@ func TestGetHopDepthAnalytics(t *testing.T) {
 	conn.Exec(`INSERT INTO transmissions (id, hash, first_seen, route_type, payload_type) VALUES (6, 'h6', ?, 1, 5)`, recent)
 	conn.Exec(`INSERT INTO observations (id, transmission_id, resolved_path) VALUES (6, 6, ?)`, `["`+origin+`"]`)
 
-	resp, err := db.GetHopDepthAnalytics("24h")
+	resp, err := hopDepthWindowFor(db, "24h")
 	if err != nil {
-		t.Fatalf("GetHopDepthAnalytics: %v", err)
+		t.Fatalf("hopDepthWindowFor: %v", err)
 	}
 
 	if resp.Window != "24h" {
@@ -150,9 +150,9 @@ func TestGetHopDepthAnalytics_EmptyWindow(t *testing.T) {
 	conn.Exec(`CREATE TABLE transmissions (id INTEGER PRIMARY KEY, hash TEXT, first_seen TEXT, route_type INTEGER, payload_type INTEGER)`)
 	conn.Exec(`CREATE TABLE observations (id INTEGER PRIMARY KEY, transmission_id INTEGER, resolved_path TEXT)`)
 
-	resp, err := db.GetHopDepthAnalytics("1h")
+	resp, err := hopDepthWindowFor(db, "1h")
 	if err != nil {
-		t.Fatalf("GetHopDepthAnalytics: %v", err)
+		t.Fatalf("hopDepthWindowFor: %v", err)
 	}
 	if len(resp.ScopedHopDepth) != 0 || len(resp.UnscopedHopDepth) != 0 || len(resp.UnscopedByRepeater) != 0 || len(resp.TimeSeries) != 0 {
 		t.Errorf("expected all-empty response on an empty DB, got %+v", resp)
@@ -196,9 +196,9 @@ func TestGetHopDepthAnalytics_TimeSeries(t *testing.T) {
 	conn.Exec(`INSERT INTO transmissions (id, hash, first_seen, route_type, payload_type) VALUES (2, 'h2', ?, 1, 5)`, recentBucket.Format(time.RFC3339))
 	conn.Exec(`INSERT INTO observations (id, transmission_id, resolved_path) VALUES (2, 2, ?)`, `["`+repeaterA+`"]`)
 
-	resp, err := db.GetHopDepthAnalytics("24h")
+	resp, err := hopDepthWindowFor(db, "24h")
 	if err != nil {
-		t.Fatalf("GetHopDepthAnalytics: %v", err)
+		t.Fatalf("hopDepthWindowFor: %v", err)
 	}
 	if len(resp.TimeSeries) != 2 {
 		t.Fatalf("TimeSeries = %+v, want exactly 2 buckets", resp.TimeSeries)
@@ -229,6 +229,7 @@ func TestHandleHopDepthAnalytics_InvalidWindow(t *testing.T) {
 	cfg := &Config{Port: 3000}
 	hub := NewHub()
 	srv := NewServer(db, cfg, hub)
+	t.Cleanup(srv.stopHopDepth)
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 
@@ -245,6 +246,7 @@ func TestHandleHopDepthAnalytics_DefaultWindow(t *testing.T) {
 	cfg := &Config{Port: 3000}
 	hub := NewHub()
 	srv := NewServer(db, cfg, hub)
+	t.Cleanup(srv.stopHopDepth)
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 

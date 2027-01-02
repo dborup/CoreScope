@@ -250,6 +250,35 @@ function fakeEl() {
     assert.ok(trendIdx < statsIdx, 'the time-series trend heading should appear before the stat cards');
   });
 
+  console.log('\n=== analytics.js: how old the hop-depth figure is (#2113) ===');
+
+  await testAsync('hopDepthUpdatedAt: HH:MM today, with the date on another day, nothing without generatedAt', async () => {
+    const ctx = makeAnalyticsSandbox([]);
+    ctx.localStorage.setItem('meshcore-timestamp-timezone', 'utc');
+    const at = ctx.window._analyticsHopDepthUpdatedAt;
+    const now = new Date('2027-01-02T12:00:00Z');
+    assert.strictEqual(at({ generatedAt: '2027-01-02T09:05:00Z' }, now), '09:05');
+    assert.strictEqual(at({ generatedAt: '2027-01-01T23:40:00Z' }, now), '01-01 23:40');
+    assert.strictEqual(at({ window: '1h' }, now), '', '1h carries no generatedAt');
+    assert.strictEqual(at({ generatedAt: 'not a time' }, now), '');
+    assert.strictEqual(at(null, now), '');
+  });
+
+  await testAsync('the Hop Depth section says when a 24h/7d answer was counted, and nothing for 1h', async () => {
+    const ctx = makeAnalyticsSandbox([]);
+    const base = { scopedHopDepth: [{ hops: 0, count: 10 }], unscopedHopDepth: [{ hops: 1, count: 4 }] };
+    const gen = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const html = ctx.window._analyticsRenderHopDepthSectionHtml(Object.assign({ window: '24h', generatedAt: gen }, base));
+    const shown = ctx.window._analyticsHopDepthUpdatedAt({ generatedAt: gen });
+    assert.ok(shown.length > 0, 'a time is shown');
+    const want = 'Updated ' + shown + '.';
+    assert.ok(html.includes(want), 'should say ' + want);
+    const empty = ctx.window._analyticsRenderHopDepthSectionHtml({ window: '7d', generatedAt: gen, scopedHopDepth: [], unscopedHopDepth: [] });
+    assert.ok(empty.includes('No relay-hop data in this window.') && empty.includes(want), 'the empty answer says it too');
+    const hour = ctx.window._analyticsRenderHopDepthSectionHtml(Object.assign({ window: '1h' }, base));
+    assert.ok(!hour.includes('Updated'), '1h is counted on the request: no time');
+  });
+
   console.log('\n=== analytics.js: hopDepthTimeSeriesChartHtml ===');
 
   await testAsync('fewer than 2 points renders the insufficient-data message, not a broken chart', async () => {
@@ -348,6 +377,26 @@ function fakeEl() {
     assert.ok(rowSection.includes('>1<'), 'min hops cell should show 1');
     assert.ok(rowSection.includes('>2.5<'), 'median hops cell should show 2.5');
     assert.ok(rowSection.includes('>6<'), 'max hops cell should show 6');
+  });
+
+  await testAsync('the relay table says when its hop columns were counted, and nothing without generatedAt', async () => {
+    const nodes = [{ public_key: 'pkA', name: 'RepeaterA', role: 'repeater', unscoped_relay_count_24h: 10, relay_count_24h: 20 }];
+    const answer = {
+      window: '24h', scopedHopDepth: [], unscopedHopDepth: [],
+      unscopedByRepeater: [{ publicKey: 'pkA', name: 'RepeaterA', count: 10, minHops: 1, medianHops: 2, maxHops: 3 }],
+    };
+    const gen = new Date(Date.now() - 60 * 1000).toISOString();
+    const ctx = makeAnalyticsSandbox(nodes, { hopDepthResponse: Object.assign({ generatedAt: gen }, answer) });
+    const el = fakeEl();
+    await ctx.window._analyticsRenderForeignTrafficTab(el);
+    const want = 'Min, Median and Max Hops updated ' + ctx.window._analyticsHopDepthUpdatedAt({ generatedAt: gen }) + '.';
+    assert.ok(el.innerHTML.includes(want), 'should say ' + want);
+    assert.ok(el.innerHTML.indexOf(want) < el.innerHTML.indexOf('Min Hops</th>'), 'the line sits above the table');
+
+    const ctx2 = makeAnalyticsSandbox(nodes, { hopDepthResponse: answer });
+    const el2 = fakeEl();
+    await ctx2.window._analyticsRenderForeignTrafficTab(el2);
+    assert.ok(el2.innerHTML.includes('RepeaterA') && !el2.innerHTML.includes('Hops updated'), 'no time without generatedAt');
   });
 
   await testAsync('a repeater with no hop-depth entry shows placeholders instead of throwing', async () => {

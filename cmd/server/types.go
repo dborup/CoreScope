@@ -1189,6 +1189,10 @@ type HopDepthAnalyticsResponse struct {
 	UnscopedHopDepth   []HopDepthBucket           `json:"unscopedHopDepth"`
 	UnscopedByRepeater []RepeaterUnscopedHopDepth `json:"unscopedByRepeater"`
 	TimeSeries         []HopDepthTimePoint        `json:"timeSeries"`
+	// GeneratedAt: when the 24h/7d pass behind this answer started (RFC 3339,
+	// UTC), so the page can say how old the figure is (#2113). Omitted for
+	// 1h, which is computed on the request.
+	GeneratedAt string `json:"generatedAt,omitempty"`
 }
 
 // HopDepthTimePoint is one time bucket's scoped/unscoped median hop depth

@@ -697,6 +697,8 @@ func main() {
 		if stopAnalyticsRecomp != nil {
 			stopAnalyticsRecomp()
 		}
+		// A hop-depth pass in flight (#2113) reads SQLite too: cancel it.
+		srv.stopHopDepth()
 		// 1d. Stop the region index warmer (#618) for the same reason: it
 		// cancels a scan in flight and returns once the goroutine has.
 		stopRegionIndex()
