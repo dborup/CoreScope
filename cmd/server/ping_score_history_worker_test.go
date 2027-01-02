@@ -110,14 +110,32 @@ type errorCall struct {
 }
 
 type errorRecorderSpy struct {
-	mu    sync.Mutex
-	calls []errorCall
+	mu     sync.Mutex
+	calls  []errorCall
+	notify chan struct{} // optional; buffered non-blocking signal after each record
 }
 
 func (e *errorRecorderSpy) record(code string, err error) {
 	e.mu.Lock()
 	e.calls = append(e.calls, errorCall{code: code, err: err})
 	e.mu.Unlock()
+	if e.notify != nil {
+		select {
+		case e.notify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// waitForErrorCalls drains n notify signals from an errorRecorderSpy
+// created with a buffered notify channel. runOneCycle calls setStatus
+// BEFORE reportError on a failed cycle, so a status signal alone does not
+// prove the error is recorded yet (#2137); this does.
+func waitForErrorCalls(t *testing.T, notify chan struct{}, n int, what string) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		waitFor(t, notify, what)
+	}
 }
 
 func (e *errorRecorderSpy) all() []errorCall {
@@ -396,13 +414,14 @@ func TestWorkerCore_QuickSnapshotPublishedBeforeFirstCycle(t *testing.T) {
 // published for it, and the worker still proceeds to its first Cycle.
 func TestWorkerCore_QuickSnapshotFailure_NonFatalWorkerProceeds(t *testing.T) {
 	cycler := &fakeCycler{quickErr: errors.New("quick boom"), cycleResults: []cycleResult{{snap: snap("cycle1")}}}
-	pub, status, errs := &publishRecorderSpy{}, &statusRecorderSpy{}, &errorRecorderSpy{}
+	pub, status, errs := &publishRecorderSpy{}, &statusRecorderSpy{}, &errorRecorderSpy{notify: make(chan struct{}, 64)}
 	ctx, cancel := context.WithCancel(context.Background())
 	ft := &fakeTicker{ch: make(chan time.Time, 1)}
 	constructed := make(chan struct{}, 1)
 
 	done := startWorkerCore(ctx, cycler, false, newTickerSignaling(ft, constructed), pub, status, errs, new(string))
 	waitFor(t, constructed, "ticker construction")
+	waitForErrorCalls(t, errs.notify, 1, "quick_snapshot_failed error report")
 
 	if !errs.hasCode("quick_snapshot_failed") {
 		t.Errorf("errs = %+v, want a quick_snapshot_failed entry", errs.all())
@@ -581,7 +600,7 @@ func TestWorkerCore_CycleFailure_PreservesLastGoodStatusAndSnapshot(t *testing.T
 	}
 	pub := &publishRecorderSpy{}
 	status := &statusRecorderSpy{notify: make(chan struct{}, 64)}
-	errs := &errorRecorderSpy{}
+	errs := &errorRecorderSpy{notify: make(chan struct{}, 64)}
 	ctx, cancel := context.WithCancel(context.Background())
 	ft := &fakeTicker{ch: make(chan time.Time, 1)}
 	constructed := make(chan struct{}, 1)
@@ -597,6 +616,7 @@ func TestWorkerCore_CycleFailure_PreservesLastGoodStatusAndSnapshot(t *testing.T
 
 	ft.ch <- time.Now()
 	waitForStatusCalls(t, status.notify, 1, "cycle 2 (failure) status")
+	waitForErrorCalls(t, errs.notify, 1, "cycle 2 (failure) error report") // setStatus runs before reportError
 
 	if calls := pub.all(); len(calls) != 1 {
 		t.Fatalf("publish calls = %+v, want still exactly [A] (no new publish on failure)", calls)
@@ -619,13 +639,14 @@ func TestWorkerCore_CycleFailure_PreservesLastGoodStatusAndSnapshot(t *testing.T
 // a panic and never a silent no-op.
 func TestWorkerCore_CycleNilNil_TreatedAsFailureNotPanic(t *testing.T) {
 	cycler := &fakeCycler{cycleResults: []cycleResult{{}}} // zero-value cycleResult: nil snap, nil err
-	pub, status, errs := &publishRecorderSpy{}, &statusRecorderSpy{}, &errorRecorderSpy{}
+	pub, status, errs := &publishRecorderSpy{}, &statusRecorderSpy{}, &errorRecorderSpy{notify: make(chan struct{}, 64)}
 	ctx, cancel := context.WithCancel(context.Background())
 	ft := &fakeTicker{ch: make(chan time.Time, 1)}
 	constructed := make(chan struct{}, 1)
 
 	done := startWorkerCore(ctx, cycler, false, newTickerSignaling(ft, constructed), pub, status, errs, new(string))
 	waitFor(t, constructed, "ticker construction")
+	waitForErrorCalls(t, errs.notify, 1, "cycle_failed error report")
 
 	if calls := pub.all(); len(calls) != 0 {
 		t.Fatalf("publish calls = %+v, want none", calls)
