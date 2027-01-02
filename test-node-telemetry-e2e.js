@@ -83,7 +83,8 @@
  *      the view's own two. 375x560 (real taps from a cold start) and
  *      1280x800;
  *  12. the route picker: the block asks GET
- *      /api/gateway/routes/{pk} once and offers its routes, the direct one
+ *      /api/gateway/routes/{pk}?for=telemetry once (Remote access its own
+ *      call once) and offers its routes, the direct one
  *      through the observer picked above first, with a line saying who
  *      hears whom; a route through a repeater in between posts its hop
  *      ({target, on, observer, hop}), and then the state, the section's
@@ -454,7 +455,8 @@ function publicView(st) {
       }
       if (p === '/api/gateway/observers') return o.gatewayClosed ? json(r, 404, { error: 'not found' }) : json(r, 200, gwObservers());
       if (p.startsWith('/api/gateway/routes/')) {
-        rec.routeGets.push(p);
+        // Remote access's call, and the telemetry block's ?for=telemetry.
+        rec.routeGets.push(p + u.search);
         const rt = o.routes;
         if (!rt || p !== '/api/gateway/routes/' + FIX) return json(r, 404, { error: 'not found' });
         if (rt.status) return json(r, rt.status, rt.body || { error: 'x' });
@@ -1022,9 +1024,9 @@ function publicView(st) {
   // owner's block says paused, why and what to do, right under the state,
   // lists no next requests, and still offers Turn off; the public line says
   // how often and no next request (the server sends none while paused).
-  const PAUSED_OBSERVER = 'Paused: MeshView sends only through an observer on a node your account owns, and your account no longer owns this one, ' +
-    'so MeshView does not ask this repeater for now. It starts again by itself once you link that observer again. ' +
-    'To use another, turn it off and turn it on through one of your own observers.';
+  const PAUSED_OBSERVER = 'Paused: your account does not own this observer, and no approval from a verified owner of it counts for this repeater now, ' +
+    'so MeshView does not ask it. It starts again by itself once you link the observer again, or once a verified owner of it approves this ' +
+    'repeater; an approval given earlier counts again when someone links the Scout. You can ask its owners only while the Scout has a verified owner.';
   await step('an owner who no longer owns the Scout, telemetry on: paused and why, no next requests, and Turn off', async () => {
     const nowS = Math.floor(Date.now() / 1000);
     const sched = { turnMinutes: 60, sensorsHours: 3, dailyHours: 24, backoffAfter: 3, backoffHours: 6, observerPerHour: 20, spacingSeconds: 3, tickSeconds: 30,
@@ -1041,6 +1043,9 @@ function publicView(st) {
       await page.waitForSelector('[data-testid="node-telemetry-paused"]', { timeout: 15000 });
       const paused = await page.textContent('[data-testid="node-telemetry-paused"]');
       assert(paused === PAUSED_OBSERVER, 'paused ' + paused);
+      // Paused, it sends nothing: the state line says what is set, not "On".
+      const st = await page.textContent('[data-testid="node-telemetry-state"]');
+      assert(/^Set to every hour through [^.]+\./.test(st) && !/^On|first request|no answer/i.test(st), 'state ' + st);
       assert(await page.$('[data-testid="node-telemetry-state"] + [data-testid="node-telemetry-paused"]'), 'not right under the state line');
       assert(!(await page.$('[data-testid="node-telemetry-next"]')), 'next requests listed while paused');
       // A paused row sends nothing, so it offers no switch of route.
@@ -1120,7 +1125,7 @@ function publicView(st) {
         return e && now.querySelector('[data-testid="node-telemetry-toggle"]') && document.querySelectorAll('[data-testid="node-telemetry-toggle"]').length === 1 && [e.textContent, e.getAttribute('data-kind')];
       }, [oldBlock, block], { timeout: 10000 });
       const [text, kind] = await said.jsonValue();
-      assert(text === 'Background telemetry goes only through an observer on a node your account owns. Pick one of your own observers.' && kind === 'error', text + ' / ' + kind);
+      assert(text === 'MeshView cannot send through that observer for you now. Pick one of your own observers, or another Scout.' && kind === 'error', text + ' / ' + kind);
       assert(rec.obsReads === 2 && rec.posts.length === 1, rec.obsReads + ' observers reads, ' + rec.posts.length + ' posts');
       const remote = await page.$$eval('[data-testid="node-remote-observer"] option', (os) => os.map((x) => x.value.toUpperCase()));
       assert(!remote.some((v) => v.indexOf(rec.lost) === 0), 'the lost Scout is still offered above: ' + JSON.stringify(remote));
@@ -1895,7 +1900,8 @@ function publicView(st) {
         await openNode(page);
         await waitBlock(page);
         await page.waitForSelector(route, { timeout: 10000 });
-        assert(JSON.stringify(rec.routeGets) === JSON.stringify(['/api/gateway/routes/' + FIX]), 'routes asked ' + JSON.stringify(rec.routeGets));
+        assert(JSON.stringify(rec.routeGets.slice().sort()) === JSON.stringify(['/api/gateway/routes/' + FIX, '/api/gateway/routes/' + FIX + '?for=telemetry']),
+          'routes asked (once by Remote access, once in the telemetry mode) ' + JSON.stringify(rec.routeGets));
         const opts = await optionsOf(page);
         assert(JSON.stringify(opts) === JSON.stringify([
           [OBS_NEAR + '|', 'Hill observer (CPH) · directly', true],
@@ -1937,7 +1943,7 @@ function publicView(st) {
         assert(off.on === false && Object.keys(off).length === 2, 'off body ' + JSON.stringify(off));
         // Back off: the picker again, the route picked still picked, with no new routes call.
         const again = await optionsOf(page);
-        assert(again.filter((o) => o[2]).map((o) => o[0]).join() === HOP_KEY && rec.routeGets.length === 1, 'after off ' + JSON.stringify(again) + ' ' + rec.routeGets.length);
+        assert(again.filter((o) => o[2]).map((o) => o[0]).join() === HOP_KEY && rec.routeGets.length === 2, 'after off ' + JSON.stringify(again) + ' ' + rec.routeGets.length);
         // On again through it, then the hop's link opens its node page.
         await press(page, '[data-testid="node-telemetry-toggle"]', mobile);
         await waitOn(page, rec);
@@ -2016,7 +2022,7 @@ function publicView(st) {
     try {
       await openNode(page);
       await waitBlock(page);
-      assert(rec.routeGets.length === 1 && !(await page.$(route)), 'picker ' + rec.routeGets.length);
+      assert(rec.routeGets.length === 2 && !(await page.$(route)), 'picker ' + rec.routeGets.length);
       assert((await page.textContent(block)).includes('through the observer picked above'), 'intro');
       await page.click('[data-testid="node-telemetry-toggle"]');
       await waitOn(page, rec);
@@ -2077,7 +2083,7 @@ function publicView(st) {
         await hit(page, autoLabel);
         await statusIs(page, 'It switches route by itself now.');
         assert(JSON.stringify(rec.posts[2]) === JSON.stringify({ target: FIX, autoSwitch: true }), 'on alone ' + JSON.stringify(rec.posts[2]));
-        assert(await page.$eval(auto, (x) => x.checked) && rec.routeGets.length === 1, 'after ' + rec.routeGets.length);
+        assert(await page.$eval(auto, (x) => x.checked) && rec.routeGets.length === 2, 'after ' + rec.routeGets.length);
         await bigEnough(page);
         await shot(page, 'telemetry-auto-on-' + L.name.replace(/\W+/g, '-'));
         assert(!errors.length, 'page errors: ' + errors.join('; '));
