@@ -3,6 +3,8 @@
 
 // On the account page, for each Scout the account owns (a verified link to
 // an observer's node): what other owners' repeaters may do through it.
+// While the site has sharing off, only the Scouts with repeaters on them,
+// and no section when none has any.
 //   - requests that wait, with Approve and Decline;
 //   - approved, declined and stopped repeaters, with Stop or Approve;
 //   - the Scout's share for others: "Others' repeaters may use up to N of
@@ -60,7 +62,9 @@
   // gets a row. Each row: {key, label, own (its value or null), inForce,
   // grantsBefore, waiting, decided}, waiting the requested repeaters and
   // decided the rest, each {target, label, state, givenBefore, use}. The
-  // rows keep the settings' order (by key), then the grants' own.
+  // rows keep the settings' order (by key), then the grants' own. While
+  // sharing is off only the Scouts with repeaters on them keep a row, so
+  // with none there is no section.
   function model(settings, grants) {
     var s = settings && typeof settings === 'object' ? settings : {};
     var limit = whole(s.observerPerHour, 0) ? s.observerPerHour : 0;
@@ -95,7 +99,15 @@
         (p.state === 'requested' ? r.waiting : r.decided).push(item);
       });
     });
-    return { limit: limit, def: def, sharing: s.sharing !== false, scouts: rows };
+    var sharing = s.sharing !== false;
+    if (!sharing) rows = rows.filter(function (r) { return r.waiting.length || r.decided.length; });
+    return { limit: limit, def: def, sharing: sharing, scouts: rows };
+  }
+
+  // introLine: the section's opening, only while other owners can ask.
+  function introLine(sharing) {
+    return sharing === false ? '' : 'Other owners can ask for background telemetry for their repeaters through a Scout you own. ' +
+      'Nothing goes through it for them until you approve, and you can stop it at any time.';
   }
 
   // sharingLine: said on the section while the site runs no other owner's
@@ -350,8 +362,12 @@
     if (!m || !m.scouts.length) { sec.hidden = true; return; }
     sec.hidden = false;
     sec.appendChild(el('h2', 'acct-h2', 'Telemetry through your Scouts'));
-    sec.appendChild(el('p', 'acct-note', 'Other owners can ask for background telemetry for their repeaters through a Scout you own. ' +
-      'Nothing goes through it for them until you approve, and you can stop it at any time.'));
+    var intro = introLine(m.sharing);
+    if (intro) {
+      var ip = el('p', 'acct-note', intro);
+      ip.setAttribute('data-testid', 'account-scouts-intro');
+      sec.appendChild(ip);
+    }
     var off = sharingLine(m.sharing);
     if (off) {
       var op = el('p', 'acct-note acct-scout-sharing-off', off);
@@ -578,6 +594,7 @@
     summaryOf: summaryOf,
     beforeLine: beforeLine,
     sharingLine: sharingLine,
+    introLine: introLine,
     refusalText: refusalText,
     scoutKey: scoutKey,
     scoutAddress: scoutAddress,

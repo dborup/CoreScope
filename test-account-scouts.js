@@ -73,6 +73,15 @@ console.log('-- the model --');
     [false, true, true, true], 'sharing off only when the server says false (a server from before says nothing)');
   eq([AS.sharingLine(false), AS.sharingLine(true)], ['Sharing is off on this site, so MeshView does not run other owners’ repeaters through ' +
     'your Scouts, approved ones included. Your answers and the share are kept, and count if the site turns it on.', ''], 'the line while sharing is off');
+  const off = plain(AS.model(Object.assign({}, settings, { sharing: false }), grants));
+  eq(off.scouts.map((s) => s.key), [A.toUpperCase(), C.toUpperCase()], 'sharing off: only the Scouts with repeaters on them');
+  eq(plain(AS.model({ sharing: false, observerPerHour: 20, defaultSharedPerHour: 10, scouts: [{ observer: A, name: 'Hill', sharedPerHour: 5 }] },
+    { scouts: [] })).scouts, [], 'sharing off and no Scout with repeaters: no rows, so no section');
+  eq(plain(AS.model({ sharing: false, scouts: [{ observer: A }] }, { scouts: [{ observer: A, grants: [{ target: R1, state: 'odd' }] }] })).scouts, [],
+    'sharing off: a Scout whose only grant is not sane has none');
+  eq(plain(AS.model(Object.assign({}, settings, { sharing: true }), grants)).scouts.length, 3, 'sharing on: every Scout');
+  eq([AS.introLine(true), AS.introLine(false)], ['Other owners can ask for background telemetry for their repeaters through a Scout you own. ' +
+    'Nothing goes through it for them until you approve, and you can stop it at any time.', ''], 'the section’s opening only while others can ask');
   eq(plain(AS.model({ defaultSharedPerHour: 30, observerPerHour: 20, scouts: [{ observer: A, name: 'x', sharedPerHour: null }] }, { scouts: [] })).scouts[0].inForce,
     20, 'a default over the limit is capped at it');
 }

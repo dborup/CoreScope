@@ -2497,7 +2497,9 @@ every other command through another's Scout stays refused with `observer_not_own
   account owns, the waiting requests with Approve and Decline, the approved, declined and stopped
   repeaters with Stop or Approve, the share for others with the default beside it, and each
   repeater's use of the Scout over the last 24 hours: requests and airtime by kind, and the last
-  one. `#/account?scout=<key>` opens the Scout's row.
+  one. `#/account?scout=<key>` opens the Scout's row. While `telemetry.sharedScouts` is off, the
+  account page lists only the Scouts with repeaters on them, without saying that others can ask, and
+  has no section when none has any.
 - **Airtime in public.** The Scout's own page shows MeshView's airtime through it over the last 24
   hours. Where the Scout reports its own transmit airtime, the page also shows MeshView's share of
   it over the same stretch, the part since the Scout last restarted, with the stretch's length; with
