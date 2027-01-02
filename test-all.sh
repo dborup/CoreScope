@@ -433,6 +433,7 @@ run test-analytics-areas-tab.js
 run test-observer-neighbors-tool.js
 run test-new-nodes-tool.js
 run test-node-changes-tool.js
+run test-issue-2129-figures.js
 run test-network-digest-tool.js
 run test-wire.js
 run test-wire-sound.js
@@ -602,6 +603,8 @@ run test-issue-1496-reset-all-complete.js
 run test-issue-1563-aggregate-and-inflight.js
 run test-issue-1574-live-map-max-nodes.js
 run test-issue-1606-pagination.js
+run test-issue-2109-nodes-late-answers.js
+run test-issue-2112-draw-tickets.js
 run test-issue-1644-redesign.js
 run test-table-focus.js
 run test-issue-1594-sprite-symbols.js
@@ -707,6 +710,8 @@ run test-admin-console-contrast.js
 run test-admin-console-tabs.js
 # the account page's view of the console's reports per node
 run test-account-adminkeys.js
+# the account page's telemetry through the account's Scouts
+run test-account-scouts.js
 run test-telemetry-admin.js
 # The operator's Scout updates section (updates through MeshView).
 run test-gateway-update-admin.js

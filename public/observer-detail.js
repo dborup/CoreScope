@@ -277,8 +277,9 @@ window.ObserverDetailNaiveBanner = {
   }
 
   // The Telemetry section, the Scout's list with the limits on one
-  // observer (NodeTelemetry.scoutSection, built with createElement), or
-  // nothing when there is no repeater to show or the list was not asked.
+  // observer and MeshView's airtime through it (NodeTelemetry.scoutSection,
+  // built with createElement), or nothing when there is neither a
+  // repeater nor airtime to show, or the list was not asked.
   function fillScoutRegion(answer) {
     const region = document.getElementById('obsTelemetryRegion');
     const NT = window.NodeTelemetry;

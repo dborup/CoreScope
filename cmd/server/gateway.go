@@ -492,10 +492,16 @@ func (g *gatewayService) siteAdmin(aid, via string) bool {
 
 // gatewayScouts is the observers an account may send through: those on
 // nodes it owns (own, keys in lower case, ownedNodes), or, for a site
-// admin, every one (all). own is read either way, for own_scouts.
+// admin, every one (all). own is read either way, for own_scouts. shared,
+// set only in the routes call's telemetry mode (the repeater's own owner,
+// all false), is its access to other owners' Scouts for background
+// telemetry (scoutTelemetryAccess): that call then also offers a route
+// through one it is granted or may ask, marked so (access). Ping, Guest
+// status and the console never see it.
 type gatewayScouts struct {
-	all bool
-	own map[string]bool
+	all    bool
+	own    map[string]bool
+	shared func(observer string) (string, error)
 }
 
 func (s gatewayScouts) has(id string) bool { return s.all || s.own[strings.ToLower(id)] }

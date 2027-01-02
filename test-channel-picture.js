@@ -464,6 +464,20 @@ test('reset: forgets what was opened, also while a decode is still running', asy
   assert.ok(!b.querySelector('.ch-pic-shown'), 'the late decode drew nothing');
 });
 
+test('show: a draw that fails after decoding shows Damaged picture and leaves the block not busy (#2120)', async () => {
+  const sb = picContext(); const CP = sb.ChannelPicture; const doc = fakePicDoc();
+  const make = doc.createElement;
+  doc.createElement = (tag) => { const n = make(tag); if (tag === 'canvas') n.getContext = () => null; return n; }; // no 2D context
+  CP.beginRender();
+  CP.blockHtml(CP.detect(IM4_TEXT), 'k5', 'Ann');
+  const el = picBlock(doc, 'k5');
+  await CP.show(el, false); // resolves, not rejects
+  assert.ok(!el.hasAttribute('aria-busy'), 'no longer busy');
+  assert.ok(el.className.includes('ch-pic-damaged'), 'marked damaged');
+  assert.ok(!el.querySelector('.ch-pic-shown'), 'no picture box');
+  assert.strictEqual(await CP.show(el, false), undefined, 'a later press is a new press that settles');
+});
+
 test('blockHtml: two messages with one key stay two blocks, each pressed alone', () => {
   const sb = picContext(); const CP = sb.ChannelPicture;
   CP.beginRender();
@@ -510,6 +524,30 @@ test('fuzz (quick): 3,000 mutated and random texts through detect and the decode
     worst = Math.max(worst, Number(process.hrtime.bigint() - t0) / 1e6);
   }
   assert.ok(worst < 100, 'worst ' + worst + ' ms');
+});
+
+// A 16-byte im4 picture at the largest size (256x256) whose 1,024 figures
+// (the figure limit) are rectangles that each cover the whole picture, and
+// the same picture with 2 of them. Also in scripts/fuzz-channel-picture.js.
+const COVER_FILLS_1024 = 'im4:AAq(HDZL|L=VMt_~AAA';
+const COVER_FILLS_2 = 'im4:AAq(HDZL|L=VLAAA';
+
+test('colours of the largest picture made of covering rectangles: the work of one, not of 1,024 (#2120)', () => {
+  const { ChannelPicture: CP, MCOImgMeshMonitor: M } = context({ decoder: true });
+  const docOf = (t) => M.decodeV4Text(t, { maxFigures: 1024, maxGroupDepth: 8, maxPathPoints: 4096, maxRasterLayers: 8, maxRasterPixels: 65536, maxTextCodePoints: 512 }).document;
+  const big = docOf(COVER_FILLS_1024), small = docOf(COVER_FILLS_2);
+  assert.strictEqual(big.width * big.height, 65536);
+  assert.strictEqual(big.figures.length, 1024);
+  assert.ok(CP.detect(COVER_FILLS_1024).bytes <= 167, 'fits in a message');
+  const median = (d) => {
+    const t = [];
+    for (let i = 0; i < 7; i++) { const t0 = process.hrtime.bigint(); assert.strictEqual(CP.v4Colours(M, d), 1); t.push(Number(process.hrtime.bigint() - t0) / 1e6); }
+    return t.sort((a, b) => a - b)[3];
+  };
+  median(big); median(small); // warm up
+  const a = median(big), b = median(small);
+  // Filling the grid once per cover made the ratio about 300; once in all, about 1.
+  assert.ok(a <= 5 * b + 1, '1,024 covers took ' + a.toFixed(2) + ' ms, 2 covers ' + b.toFixed(2) + ' ms');
 });
 
 (async () => {

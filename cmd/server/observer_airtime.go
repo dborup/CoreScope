@@ -45,10 +45,23 @@ func rollingAirtimePct(pts []airtimePoint, now time.Time) *float64 {
 	return pct
 }
 
+// airtimeStretch is the samples a share covers: the first sample after the
+// last reset (From) to the newest (To), and the transmit airtime the
+// counter gained between them (TxSecs).
+type airtimeStretch struct {
+	From, To time.Time
+	TxSecs   int
+}
+
+// Span is the stretch's length.
+func (s airtimeStretch) Span() time.Duration { return s.To.Sub(s.From) }
+
 // airtimeShare is rollingAirtimePct with the stretch the share covers (the
-// samples after the last reset); Areas (DAGI) passes it 24 h of samples
-// for a repeater-observer's own figure (#1829 M2).
-func airtimeShare(pts []airtimePoint, now time.Time) (*float64, time.Duration) {
+// samples after the last reset); the zero stretch with nil. Areas (DAGI)
+// passes it 24 h of samples for a repeater-observer's own figure, and the
+// Scout's page for MeshView's part of a Scout's airtime over the same
+// stretch.
+func airtimeShare(pts []airtimePoint, now time.Time) (*float64, airtimeStretch) {
 	var start, last *airtimePoint
 	for i := range pts {
 		p := &pts[i]
@@ -61,16 +74,17 @@ func airtimeShare(pts []airtimePoint, now time.Time) (*float64, time.Duration) {
 		last = p
 	}
 	if start == nil || now.Sub(last.At) > airtimeMaxAge {
-		return nil, 0
+		return nil, airtimeStretch{}
 	}
-	span := last.At.Sub(start.At)
+	st := airtimeStretch{From: start.At, To: last.At, TxSecs: *last.Secs - *start.Secs}
+	span := st.Span()
 	if span < airtimeMinSpan {
-		return nil, 0
+		return nil, airtimeStretch{}
 	}
-	pct := float64(*last.Secs-*start.Secs) / span.Seconds() * 100
+	pct := float64(st.TxSecs) / span.Seconds() * 100
 	pct = math.Min(math.Max(pct, 0), 100)
 	pct = math.Round(pct*100) / 100
-	return &pct, span
+	return &pct, st
 }
 
 // DutyCycleWarnPctOrDefault returns the configured duty-cycle warning

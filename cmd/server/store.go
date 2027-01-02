@@ -817,6 +817,9 @@ type PacketStore struct {
 	// Test-only hook called with "miss" and "count" as a subpathCache miss
 	// moves through shareSubpathCount. Nil in production.
 	subpathHook func(stage string)
+	// relayAirtimeSF shares one Relay Airtime Share computation among the
+	// readers who miss on its cache key (#2120).
+	relayAirtimeSF singleflight.Group
 
 	// Test-only hook fired at the very start of loadBackgroundChunks
 	// (after the #1809 invariant check). Nil in production. Used by
@@ -10294,33 +10297,24 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string, window TimeWind
 // then layers in the multiByteCapability augmentation. Extracted so the
 // steady-state recomputer (issue #1240) produces the same shape as the
 // cached GetAnalyticsHashSizes call.
+//
+// #2097: multi-byte capability is a property of the node, so every request
+// carries the whole network's. Only the unscoped result (no region, no
+// area/DAGI scope, no window) computes it and publishes it to the shared
+// index (node detail, node list) and the ingestor's snapshot file. A scoped
+// request borrows it from the global result that is already there
+// (globalMultiByteCapability), confirms its own adopters in it on a copy
+// (confirmAdopters) and publishes nothing; its own lists stay scoped.
 func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area string, window TimeWindow) map[string]interface{} {
 	result := s.computeAnalyticsHashSizes(region, area, window)
-	globalAdopterHS := make(map[string]int)
-	if region == "" {
-		if mbNodes, ok := result["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
-			}
-		}
-	} else {
-		// Pull the global multiByteNodes set without the region/area filter.
-		// Use a separate compute call (not the cached path) to avoid
-		// recursive locking on hashCache and to keep this side-effect free.
-		globalRes := s.computeAnalyticsHashSizes("", "", TimeWindow{})
-		if mbNodes, ok := globalRes["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
-			}
-		}
+	adopters := multiByteAdopters(result)
+	if region != "" || area != "" || !window.IsZero() {
+		result["multiByteCapability"] = confirmAdopters(s.globalMultiByteCapability(), adopters)
+		return result
+	}
+	globalAdopterHS := make(map[string]int, len(adopters))
+	for pk, a := range adopters {
+		globalAdopterHS[pk] = a.hashSize
 	}
 	mbEntries := s.computeMultiByteCapability(globalAdopterHS)
 	result["multiByteCapability"] = mbEntries
@@ -10344,6 +10338,96 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 	s.publishMultibyteCapSnapshot(mbEntries)
 
 	return result
+}
+
+// globalMultiByteCapability is the whole network's multiByteCapability for
+// a scoped Hash Sizes request (#2097, #1049): the unscoped result that
+// GetAnalyticsHashSizes serves. Normally that is the recomputer's snapshot,
+// so a scoped request adds no pass of its own. Before the recomputer has a
+// snapshot (or without one), it is the unscoped result GetAnalyticsHashSizes
+// computes and caches, which a scoped miss then shares for the cache TTL;
+// computing it publishes exactly what an unscoped request would at that
+// moment. The caller holds no lock: GetAnalyticsHashSizes takes cacheMu only
+// around its cache lookups, never across the compute. The list is shared
+// with the snapshot: callers must not modify it (confirmAdopters and the
+// hidden filter, visibleHashSizes, copy).
+func (s *PacketStore) globalMultiByteCapability() []MultiByteCapEntry {
+	caps, _ := s.GetAnalyticsHashSizes("", "", TimeWindow{})["multiByteCapability"].([]MultiByteCapEntry)
+	return caps
+}
+
+// mbAdopter is a multiByteNodes row of a Hash Sizes result.
+type mbAdopter struct {
+	hashSize             int
+	name, role, lastSeen string
+}
+
+// multiByteAdopters is the multiByteNodes rows of a Hash Sizes result whose
+// hash size is advert evidence of multi-byte capability (advertConfirms),
+// by pubkey.
+func multiByteAdopters(result map[string]interface{}) map[string]mbAdopter {
+	rows, _ := result["multiByteNodes"].([]map[string]interface{})
+	out := make(map[string]mbAdopter, len(rows))
+	for _, n := range rows {
+		pk, _ := n["pubkey"].(string)
+		hs, _ := n["hashSize"].(int)
+		if pk == "" || !advertConfirms(hs) {
+			continue
+		}
+		a := mbAdopter{hashSize: hs}
+		a.name, _ = n["name"].(string)
+		a.role, _ = n["role"].(string)
+		a.lastSeen, _ = n["lastSeen"].(string)
+		out[pk] = a
+	}
+	return out
+}
+
+// confirmAdopters is caps with a scoped answer's own adopters confirmed by
+// the advert rule of computeMultiByteCapability (review F1 of #2097): a node
+// the answer lists in multiByteNodes is confirmed in its multiByteCapability
+// too, also when its advert is newer than the global pass caps comes from.
+// A node caps does not hold yet (its node row is newer than that pass) is
+// added, with its name, role and newest advert from the row. caps is shared
+// and never modified: it is copied once, on the first change, and only the
+// copy is re-sorted. O(len(caps) + adopters), no scan.
+func confirmAdopters(caps []MultiByteCapEntry, adopters map[string]mbAdopter) []MultiByteCapEntry {
+	if len(adopters) == 0 {
+		return caps
+	}
+	out := caps
+	copied := false
+	cow := func() {
+		if !copied {
+			out = append(make([]MultiByteCapEntry, 0, len(caps)+len(adopters)), caps...)
+			copied = true
+		}
+	}
+	held := make(map[string]bool, len(adopters))
+	for i := range caps {
+		a, ok := adopters[caps[i].PublicKey]
+		if !ok {
+			continue
+		}
+		held[caps[i].PublicKey] = true
+		if caps[i].Status != "confirmed" {
+			cow()
+			out[i].confirmByAdvert(a.hashSize)
+		}
+	}
+	for pk, a := range adopters {
+		if held[pk] {
+			continue
+		}
+		cow()
+		e := MultiByteCapEntry{PublicKey: pk, Name: a.name, Role: a.role, LastSeen: a.lastSeen}
+		e.confirmByAdvert(a.hashSize)
+		out = append(out, e)
+	}
+	if copied {
+		sortMultiByteCapability(out)
+	}
+	return out
 }
 
 func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window TimeWindow) map[string]interface{} {
@@ -10389,6 +10473,9 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		name, role, lastSeen string
 		packets              int // adverts over the retained history
 		oneBytePackets       int // 1-byte declaring adverts in the window (#1788)
+		// The advert name holds (#2098): its time and store ID.
+		nameAt string
+		nameID int
 	}
 	byNode := map[string]*advertNode{}
 	uniqueHops := map[string]map[string]interface{}{}
@@ -10464,20 +10551,20 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		// keyed by pubKey so same-name nodes don't merge).
 		if advertParsed {
 			pk := advertPK
-			name := advertName
-			if name == "" {
-				if len(pk) >= 8 {
-					name = pk[:8]
-				} else {
-					name = pk
-				}
-			}
 			n := byNode[pk]
 			if n == nil {
-				n = &advertNode{name: name, role: nodeRoleByPK[pk]} // role empty if unknown
+				n = &advertNode{role: nodeRoleByPK[pk]} // role empty if unknown
 				byNode[pk] = n
 			}
 			n.packets++
+			// #2098: the newest non-empty name by the advert's time, not
+			// the first the loop meets (ingest can be out of order, #1807).
+			// Equal times: the higher store ID, the order the hidden-identity
+			// snapshot takes as newest. Without any, the key's first 8.
+			if advertName != "" && (n.name == "" || tx.FirstSeen > n.nameAt ||
+				(tx.FirstSeen == n.nameAt && tx.ID > n.nameID)) {
+				n.name, n.nameAt, n.nameID = advertName, tx.FirstSeen, tx.ID
+			}
 			// The newest advert by time (#1807): ingest can be out of
 			// order, so the last one in the store need not be the newest.
 			if tx.FirstSeen > n.lastSeen {
@@ -10584,6 +10671,12 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 	oneByteNodes := make([]OneByteNode, 0)
 	distributionByRepeaters := map[string]int{"1": 0, "2": 0, "3": 0}
 	for pk, n := range byNode {
+		if n.name == "" { // no advert with a name
+			n.name = pk
+			if len(pk) >= 8 {
+				n.name = pk[:8]
+			}
+		}
 		// #804: when a region filter is active, prefer the repeater's HOME
 		// region over the observer that happened to relay it. Falls back to
 		// the (already-applied) observer-region filter when the node's home
@@ -11332,6 +11425,32 @@ type MultiByteCapEntry struct {
 	LastSeen    string `json:"lastSeen"`
 }
 
+// advertConfirms reports whether a node's own advert with hash size hs
+// confirms multi-byte capability: hs >= 2. An advert carries the full public
+// key, so no prefix collision can blur it.
+func advertConfirms(hs int) bool { return hs >= 2 }
+
+// confirmByAdvert marks e confirmed by its own adverts, whose largest hash
+// size is hs (see advertConfirms).
+func (e *MultiByteCapEntry) confirmByAdvert(hs int) {
+	e.Status = "confirmed"
+	e.Evidence = "advert"
+	e.MaxHashSize = hs
+}
+
+// sortMultiByteCapability orders entries confirmed first, then suspected,
+// then unknown; within each group by name.
+func sortMultiByteCapability(entries []MultiByteCapEntry) {
+	statusOrder := map[string]int{"confirmed": 0, "suspected": 1, "unknown": 2}
+	sort.Slice(entries, func(i, j int) bool {
+		oi, oj := statusOrder[entries[i].Status], statusOrder[entries[j].Status]
+		if oi != oj {
+			return oi < oj
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+}
+
 // computeMultiByteCapability determines multi-byte capability for each
 // node (repeaters, companions, rooms, sensors) using two methods:
 //
@@ -11371,7 +11490,7 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 				maxHS = sz
 			}
 		}
-		if maxHS >= 2 {
+		if advertConfirms(maxHS) {
 			confirmed[pk] = maxHS
 		}
 	}
@@ -11471,15 +11590,11 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		}
 
 		if maxHS, ok := confirmed[pk]; ok {
-			entry.Status = "confirmed"
-			entry.Evidence = "advert"
-			entry.MaxHashSize = maxHS
-		} else if maxHS, ok := adopterHashSizes[pk]; ok && maxHS >= 2 {
+			entry.confirmByAdvert(maxHS)
+		} else if maxHS, ok := adopterHashSizes[pk]; ok && advertConfirms(maxHS) {
 			// Adopter data (from computeAnalyticsHashSizes) shows hash_size >= 2
 			// from advert analysis — this is advert-based evidence, so confirmed.
-			entry.Status = "confirmed"
-			entry.Evidence = "advert"
-			entry.MaxHashSize = maxHS
+			entry.confirmByAdvert(maxHS)
 		} else if maxHS, ok := suspected[pk]; ok {
 			entry.Status = "suspected"
 			entry.Evidence = "path"
@@ -11500,16 +11615,7 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		result = append(result, entry)
 	}
 
-	// Sort: confirmed first, then suspected, then unknown; within each group by name
-	statusOrder := map[string]int{"confirmed": 0, "suspected": 1, "unknown": 2}
-	sort.Slice(result, func(i, j int) bool {
-		oi, oj := statusOrder[result[i].Status], statusOrder[result[j].Status]
-		if oi != oj {
-			return oi < oj
-		}
-		return strings.ToLower(result[i].Name) < strings.ToLower(result[j].Name)
-	})
-
+	sortMultiByteCapability(result)
 	return result
 }
 

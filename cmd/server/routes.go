@@ -105,6 +105,10 @@ type Server struct {
 	cfgMu        sync.RWMutex
 	foreignNodes *geofilter.ForeignCache // guarded by cfgMu
 
+	// #2129: the role pills' counts under the list's identity rule. One
+	// entry, keyed by what the rule depends on, so it needs no eviction cap.
+	visibleRoleCounts visibleRoleCountsCache
+
 	// Serializes concurrent PUT /api/config/geo-filter disk writes so requests
 	// can't race on the .tmp file or interleave disk/memory updates.
 	saveMu sync.Mutex
@@ -128,6 +132,9 @@ type Server struct {
 	hubHolders     map[string]hubHolder // the hub per kommune code, at most one each
 	// #1817: the last Firewall badge pass (firewall_badge.go); nil before it.
 	firewallSnap atomic.Pointer[firewallSnapshot]
+	// firewallNow is the Firewall pass's and its freshness check's clock
+	// (#2093); nil: time.Now. A test hook.
+	firewallNow func() time.Time
 
 	// #2073 node-detail advert route breakdown, per pubkey
 	// (node_advert_routes_cache.go).
@@ -756,6 +763,12 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/console-handover", s.handleConsoleHandover).Methods("POST")
 	// Background telemetry: 404 unless gateway.telemetry is on too.
 	r.HandleFunc("/api/gateway/telemetry", s.handleGatewayTelemetrySet).Methods("POST")
+	// A Scout owner's answers to the owners who asked for telemetry
+	// through it: the list, and each decision.
+	r.HandleFunc("/api/gateway/scout-grants", s.handleGatewayScoutGrants).Methods("GET")
+	r.HandleFunc("/api/gateway/scout-grants", s.handleGatewayScoutGrantDecide).Methods("POST")
+	r.HandleFunc("/api/gateway/scout-settings", s.handleGatewayScoutSettings).Methods("GET")
+	r.HandleFunc("/api/gateway/scout-settings", s.handleGatewayScoutSettingSet).Methods("POST")
 	// The Scout's list: before the {pubkey} routes; a
 	// 64-hex key is never "observer", and each route refuses anything else.
 	r.HandleFunc("/api/gateway/telemetry/observer/{key}", s.handleGatewayTelemetryObserver).Methods("GET")
@@ -2336,21 +2349,31 @@ func (f nodeListPostFilters) relayInfoFor(pk string) RepeaterRelayInfo {
 	return f.relayMap[strings.ToLower(pk)]
 }
 
+// keepIdentity is the part of keep that does not depend on the request's
+// area or relay filters: geo_filter (#730) and the identity rule. The role
+// pills (#2129) count by it, so they cannot drift from the list.
+func (f nodeListPostFilters) keepIdentity(pk, name string, lat, lon interface{}, foreign bool) bool {
+	// Foreign-flagged nodes (#730) are kept even when their GPS lies
+	// outside the geofilter polygon: operators need to SEE bridged or
+	// leaked nodes, not have them filtered away.
+	if f.geoFilter != nil && f.applyGeo && !foreign && !NodePassesGeoFilter(lat, lon, f.geoFilter) {
+		return false
+	}
+	return !nodeListHidden(f.cfg, pk, name)
+}
+
+// identityActive reports whether keepIdentity can drop a row.
+func (f nodeListPostFilters) identityActive() bool {
+	return (f.geoFilter != nil && f.applyGeo) || len(f.cfg.NodeBlacklist) > 0 || len(f.cfg.HiddenNamePrefixes) > 0
+}
+
 // keep reports whether one DB row survives every post-filter. handleNodes
 // applies it row by row so it knows the DB row a page ends at (#1057).
 func (f nodeListPostFilters) keep(node jsonObject) bool {
-	if f.geoFilter != nil && f.applyGeo {
-		// Foreign-flagged nodes (#730) are kept even when their GPS lies
-		// outside the geofilter polygon — that's the whole point of the
-		// flag: operators need to SEE bridged/leaked nodes, not have them
-		// filtered away.
-		isForeign, _ := node["foreign"].(bool)
-		if !isForeign && !NodePassesGeoFilter(node["lat"], node["lon"], f.geoFilter) {
-			return false
-		}
-	}
 	pk, _ := node["public_key"].(string)
-	if name, _ := node["name"].(string); nodeListHidden(f.cfg, pk, name) {
+	name, _ := node["name"].(string)
+	foreign, _ := node["foreign"].(bool)
+	if !f.keepIdentity(pk, name, node["lat"], node["lon"], foreign) {
 		return false
 	}
 	if !f.scope.passes(pk) {
@@ -2524,6 +2547,12 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		// termination — it relies on page-length — so this is display-only
 		// and safe to leave approximate.
 		total = len(nodes)
+	}
+
+	// #2129: the pills count by the list's identity rule. Only when that
+	// rule can drop a row; otherwise the four COUNTs above stand.
+	if filters.identityActive() {
+		counts = s.visibleRoleCounts.get(filters, s.db)
 	}
 
 	if s.store != nil {
@@ -2959,7 +2988,10 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 		area := s.lenientScope(r.URL.Query()) // #740 M2: unknown codes dropped, like an unknown area
 		// #2043: served from the per-query cache. The rows are shared with
 		// every reader, so everything below builds new rows and lists.
-		cached := s.store.BulkHealth(lim, region, area)
+		cached, err := s.store.BulkHealthContext(r.Context(), lim, region, area)
+		if err != nil {
+			return // the client left while waiting for a walk (#2120)
+		}
 		// Who is shown follows each node's current nodes row, read now for
 		// every cached row in one query, as master read it per request: a
 		// node renamed to a hidden marker, blacklisted, or gone from nodes
@@ -6087,4 +6119,58 @@ func (s *Server) handlePutConfigGeoFilter(w http.ResponseWriter, r *http.Request
 	} else {
 		writeJSON(w, map[string]interface{}{"polygon": nil, "bufferKm": 0})
 	}
+}
+
+// visibleRoleCountsTTL bounds how stale the pills may be: one pass over the
+// nodes table costs ~2 ms at 2,000 nodes, and the node list is fetched in
+// several pages.
+const visibleRoleCountsTTL = 5 * time.Second
+
+// visibleRoleCountsCache holds the last GetVisibleRoleCounts answer (#2129).
+type visibleRoleCountsCache struct {
+	mu     sync.Mutex
+	key    string
+	at     time.Time
+	counts map[string]int
+	now    func() time.Time // nil = time.Now; tests set it instead of sleeping
+}
+
+func (c *visibleRoleCountsCache) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// get returns the counts for f's rule, recomputing (outside the lock) when
+// the rule changed or the entry is older than the TTL. The caller gets a copy.
+func (c *visibleRoleCountsCache) get(f nodeListPostFilters, db *DB) map[string]int {
+	geo, _ := json.Marshal(f.geoFilter)
+	key := fmt.Sprintf("%v|%+v|%s", f.applyGeo && f.geoFilter != nil, currentVisibilityGen(f.cfg), geo)
+	c.mu.Lock()
+	if c.counts != nil && c.key == key && c.clock().Sub(c.at) < visibleRoleCountsTTL {
+		out := copyCounts(c.counts)
+		c.mu.Unlock()
+		return out
+	}
+	c.mu.Unlock()
+	counts, ok := db.GetVisibleRoleCounts(f.keepIdentity)
+	if !ok {
+		// A failed read answers with the plain counts for this request only;
+		// the next request reads again.
+		return counts
+	}
+	c.mu.Lock()
+	c.key, c.at, c.counts = key, c.clock(), counts
+	out := copyCounts(counts)
+	c.mu.Unlock()
+	return out
+}
+
+func copyCounts(m map[string]int) map[string]int {
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }

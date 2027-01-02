@@ -181,7 +181,7 @@ const kinds = (posts) => posts.map((p) => {
     }, o.theme || 'light');
     // The page's own re-render after it loads: a tap waits for it (settled).
     await recordReRenders(ctx);
-    const rec = { posts: [], postAt: [], emits: [], sockets: [], gwReads: 0, ids: 0, routeGets: 0, hopsGets: 0, telReads: 0 };
+    const rec = { posts: [], postAt: [], emits: [], sockets: [], gwReads: 0, ids: 0, routeGets: 0, routeModes: [], hopsGets: 0, telReads: 0 };
     if (o.theme) {
       await ctx.addInitScript((t) => {
         try { if (!sessionStorage.getItem('e2e-theme')) { sessionStorage.setItem('e2e-theme', '1'); localStorage.setItem('meshcore-theme', t); } } catch (_) {}
@@ -244,6 +244,8 @@ const kinds = (posts) => posts.map((p) => {
       }
       if (p.startsWith('/api/gateway/routes/')) {
         rec.routeGets++;
+        // The section's call, and the telemetry block's ?for=telemetry.
+        rec.routeModes.push(new URL(req.url()).searchParams.get('for') || '');
         return o.routes && p === '/api/gateway/routes/' + B_HEX ? json(r, 200, { target: B_HEX, routes: o.routes }) : json(r, 404, { error: 'not mocked' });
       }
       if (p.startsWith('/api/gateway/telemetry')) rec.telReads++;
@@ -801,7 +803,7 @@ const kinds = (posts) => posts.map((p) => {
     const sel = '[data-testid="node-remote-observer"]';
     const linkRoute = (page) => page.evaluate(() => new URLSearchParams(location.hash.split('?')[1] || '').get('route'));
     const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, direct: [DIRECT[1]], routes: ROUTES });
-    await step('the picker offers a route through a repeater in between, with who hears whom; the routes are asked once', async () => {
+    await step('the picker offers a route through a repeater in between, with who hears whom; the routes are asked once each', async () => {
       await openNode(page, '?section=node-remote');
       await page.waitForSelector('[data-testid="node-remote-ping"]', { timeout: 20000 });
       const opts = await page.$$eval(sel + ' option', (os) => os.map((x) => [x.value, x.textContent, x.selected]));
@@ -812,7 +814,8 @@ const kinds = (posts) => posts.map((p) => {
       ]), 'options ' + JSON.stringify(opts));
       const detail = () => page.textContent('[data-testid="node-remote-route-detail"]');
       assert(await detail() === 'Hill observer (CPH) hears this repeater directly at SNR 7.5 dB.', 'direct detail ' + await detail());
-      assert(rec.routeGets === 1, rec.routeGets + ' routes reads (the section and the telemetry block share one)');
+      assert(JSON.stringify(rec.routeModes.slice().sort()) === JSON.stringify(['', 'telemetry']),
+        JSON.stringify(rec.routeModes) + ' routes reads (the section once, the telemetry block once in its telemetry mode)');
       assert(await linkRoute(page) === null, 'nothing in the link before a pick');
       await page.selectOption(sel, VIA);
       const d = await detail();
