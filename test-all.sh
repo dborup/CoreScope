@@ -633,6 +633,7 @@ run test-slideover-1056-rowsel-strict.js
 run test-map-clustering.js
 run test-panel-corner.js
 run test-customizer-v2.js
+run test-issue-2144-colour-reset.js
 
 # Repaired orphans (#189)
 run test-channel-colors.js

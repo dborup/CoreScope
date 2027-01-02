@@ -1431,6 +1431,9 @@
       for (var pk in parsed) {
         if (_own(parsed, pk) && VALID_SECTIONS.indexOf(pk) === -1) delete parsed[pk];
       }
+      // #2144: REQUEST and REQ are one preference, so the rest of the
+      // customizer (a reset, a redundant pick, the dot) sees one key.
+      if (_own(parsed, 'typeColors')) parsed.typeColors = canonicalTypeColors(parsed.typeColors);
       if (_own(parsed, 'exitNodeHint')) _copyExitHint(parsed, parsed.exitNodeHint);
       // Include favorites and claimed nodes from their own localStorage keys
       try {
@@ -1823,13 +1826,34 @@
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   }
 
+  /* #2144 — applyCSS only ever SETS what the effective config holds, so a
+   * colour that has just gone from it (a reset with no server answer to put
+   * a value back) stayed on <html> until the next reload. Each run records
+   * the inline variables it writes, and takes off the ones the last run
+   * wrote and this one did not. */
+  var _lastWritten = { root: {}, body: {} }, _navGradient = false;
+  function _recordingStyle(style, into) {
+    return {
+      setProperty: function (n, v, prio) { into[n] = true; style.setProperty(n, v, prio); },
+      removeProperty: function (n) { style.removeProperty(n); }
+    };
+  }
+  function _dropStaleVars(style, last, now) {
+    Object.keys(last).forEach(function (n) { if (!now[n]) style.removeProperty(n); });
+  }
+  // The type colours the page is built with (roles.js, which loads first),
+  // before any pick of the reader's is written over them.
+  var TYPE_COLORS_BUILTIN = window.TYPE_COLORS ? Object.assign({}, window.TYPE_COLORS) : {};
+
   function applyCSS(effectiveConfig, userOverrides) {
     var dark = isDarkMode();
     var themeSection = dark
       ? Object.assign({}, effectiveConfig.theme || {}, effectiveConfig.themeDark || {})
       : (effectiveConfig.theme || {});
 
-    var root = document.documentElement.style;
+    var written = { root: {}, body: {} };
+    var root = _recordingStyle(document.documentElement.style, written.root);
+    var bodyStyle = document.body && document.body.style ? _recordingStyle(document.body.style, written.body) : null;
 
     // Apply theme color/font CSS variables
     for (var key in THEME_CSS_MAP) {
@@ -1894,8 +1918,8 @@
           // shadowed by the preset's body-scoped CSS rule (root cause of
           // #1444). When no preset is active, the body write is harmless
           // and still wins inheritance.
-          if (presetActive && document.body && document.body.style) {
-            document.body.style.setProperty('--mc-role-' + role, nc[role], 'important');
+          if (presetActive && bodyStyle) {
+            bodyStyle.setProperty('--mc-role-' + role, nc[role], 'important');
           }
         } else if (!presetActive) {
           // #1446 — no preset is active; server config is the legitimate
@@ -1927,13 +1951,20 @@
     // #2055: folded here too, for a caller that passes a config
     // computeEffective did not build.
     var tc = canonicalTypeColors(effectiveConfig.typeColors);
+    var tcRestored = false;
     if (tc) {
       for (var type in tc) {
         root.setProperty('--type-' + type.toLowerCase(), tc[type]);
         if (window.TYPE_COLORS && type in window.TYPE_COLORS) window.TYPE_COLORS[type] = tc[type];
       }
-      if (window.syncBadgeColors) window.syncBadgeColors();
     }
+    // #2144 — a type with no colour in effect is the built-in one again.
+    if (window.TYPE_COLORS) {
+      Object.keys(TYPE_COLORS_BUILTIN).forEach(function (t) {
+        if (!(tc && _own(tc, t)) && window.TYPE_COLORS[t] !== TYPE_COLORS_BUILTIN[t]) { window.TYPE_COLORS[t] = TYPE_COLORS_BUILTIN[t]; tcRestored = true; }
+      });
+    }
+    if ((tc || tcRestored) && window.syncBadgeColors) window.syncBadgeColors();
 
     // Timestamps → sync to SITE_CONFIG
     if (effectiveConfig.timestamps) {
@@ -1979,13 +2010,21 @@
       localStorage.removeItem('meshcore-distance-unit');
     }
 
-    // Nav gradient
+    // Nav gradient (taken off again when the colour goes, #2144)
+    var nav = document.querySelector('.top-nav');
     if (themeSection.navBg) {
-      var nav = document.querySelector('.top-nav');
       if (nav) {
         nav.style.background = 'linear-gradient(135deg, ' + themeSection.navBg + ' 0%, ' + (themeSection.navBg2 || themeSection.navBg) + ' 50%, ' + themeSection.navBg + ' 100%)';
+        _navGradient = true;
       }
+    } else if (nav && _navGradient) {
+      nav.style.background = '';
+      _navGradient = false;
     }
+
+    _dropStaleVars(document.documentElement.style, _lastWritten.root, written.root);
+    if (document.body && document.body.style) _dropStaleVars(document.body.style, _lastWritten.body, written.body);
+    _lastWritten = written;
 
     // Branding
     var br = effectiveConfig.branding;
