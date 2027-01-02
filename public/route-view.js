@@ -32,6 +32,48 @@
     watchedMaps.add(mapRef);
     mapRef.once('unload', function () { removedMaps.add(mapRef); });
   }
+  // #2134 (7): on a computer the Route panel lies beside or over the map,
+  // and the map element can reach past the edge of its box (route-view.css
+  // shifts it by the panel's width while flex still sizes it to the full
+  // row). routeFitPadding is the fitBounds padding that keeps the route in
+  // the part of the map that can be seen: inside the clip box and clear of
+  // the panel. All rects are {left, top, right, bottom} in page pixels; a
+  // panel that is hidden or does not overlap the map adds nothing.
+  function routeFitPadding(mapRect, clipRect, panelRect, base) {
+    var left = Math.max(mapRect.left, clipRect.left);
+    var right = Math.min(mapRect.right, clipRect.right);
+    var top = Math.max(mapRect.top, clipRect.top);
+    var bottom = Math.min(mapRect.bottom, clipRect.bottom);
+    if (panelRect && panelRect.right > panelRect.left && panelRect.bottom > top && panelRect.top < bottom) {
+      // A panel docked on the left: the free part starts at its right edge.
+      if (panelRect.left <= left + 1 && panelRect.right > left) left = Math.min(panelRect.right, right);
+    }
+    // Too little room left over: fall back to the plain padding.
+    if (right - left < 2 * base + 40 || bottom - top < 2 * base + 40) return { padding: [base, base] };
+    return {
+      paddingTopLeft: [Math.round(left - mapRect.left + base), Math.round(top - mapRect.top + base)],
+      paddingBottomRight: [Math.round(mapRect.right - right + base), Math.round(mapRect.bottom - bottom + base)],
+    };
+  }
+  // desktopFitOptions reads the rects for routeFitPadding: the map, the
+  // box that clips it (its parent, inside the window) and the Route panel.
+  function desktopFitOptions(mapRef, maxZoom) {
+    var base = 40, opts = { padding: [base, base] };
+    try {
+      var el = mapRef.getContainer();
+      var m = el.getBoundingClientRect();
+      var par = el.parentNode && el.parentNode.getBoundingClientRect ? el.parentNode.getBoundingClientRect() : m;
+      var clip = {
+        left: Math.max(par.left, 0), top: Math.max(par.top, 0),
+        right: Math.min(par.right, window.innerWidth), bottom: Math.min(par.bottom, window.innerHeight),
+      };
+      var sb = document.querySelector('.mc-rt-sidebar');
+      var sr = sb ? sb.getBoundingClientRect() : null;
+      opts = routeFitPadding(m, clip, sr && sr.width ? sr : null, base);
+    } catch (e) { console.warn('[route-view]', e); }
+    opts.maxZoom = maxZoom;
+    return opts;
+  }
   // mapTimeout is setTimeout for callbacks that touch mapRef: inert once the
   // map has been removed.
   function mapTimeout(mapRef, fn, ms) {
@@ -641,7 +683,7 @@
               mapRef.setView([fitPts[0].lat, fitPts[0].lon], 11, { animate: false });
             } else if (fitPts.length >= 2) {
               var isMob = window.innerWidth <= 767;
-              mapRef.fitBounds(L.latLngBounds(fitPts.map(function(p){return [p.lat, p.lon]})), isMob ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 130], maxZoom: 14 } : { padding: [40, 40], maxZoom: 14 });
+              mapRef.fitBounds(L.latLngBounds(fitPts.map(function(p){return [p.lat, p.lon]})), isMob ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 130], maxZoom: 14 } : desktopFitOptions(mapRef, 14));
             }
           } catch (e) { console.warn('[route-view]', e); }
         }, 280);
@@ -841,7 +883,7 @@
             var isMob2 = window.innerWidth <= 767;
             mapRef.fitBounds(L.latLngBounds(coordsForFit), isMob2
               ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 190], maxZoom: 13 }
-              : { padding: [40, 40], maxZoom: 13 });
+              : desktopFitOptions(mapRef, 13));
           }
         } catch (e) { console.warn('[route-view]', e); }
       }
@@ -1066,7 +1108,7 @@
             var isMob3 = window.innerWidth <= 767;
             mapRef.fitBounds(bounds, isMob3
               ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 190], maxZoom: 14 }
-              : { padding: [40, 40], maxZoom: 14 });
+              : desktopFitOptions(mapRef, 14));
           }
         } catch (e) { console.warn('[route-view]', e); }
       }
@@ -1563,7 +1605,7 @@
         } else if (bounds && bounds.isValid()) {
           mapRef.fitBounds(bounds, isMob
             ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 190], maxZoom: 14 }
-            : { padding: [40, 40], maxZoom: 14 });
+            : desktopFitOptions(mapRef, 14));
         }
       } catch (e) { console.warn('[route-view]', e); }
     }
@@ -1618,5 +1660,5 @@
     document.querySelectorAll('.mc-rt-sidebar').forEach(function (el) { el.remove(); });
   }
 
-  window.MeshRouteView = { render: render, clear: clear, relayHopCount: relayHopCount, routeMetaText: routeMetaText };
+  window.MeshRouteView = { render: render, clear: clear, relayHopCount: relayHopCount, routeMetaText: routeMetaText, routeFitPadding: routeFitPadding };
 })();

@@ -2917,6 +2917,13 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 /* === Nodes Page === */
 .nodes-page { display: flex; flex-direction: column; height: 100%; }
 .nodes-page .split-layout { flex: 1; min-height: 0; }
+/* #2134 (8): region, area and DAGI filters share one row on a computer,
+ * the same row as .analytics-filters. At 768 px and below the wrapper
+ * steps aside (display: contents), so each filter keeps its own row. */
+.nodes-filter-row { display: contents; }
+@media (min-width: 769px) {
+  .nodes-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
+}
 .nodes-topbar {
   padding: 12px 16px; display: flex; align-items: center; gap: 16px;
   border-bottom: 1px solid var(--border); background: var(--card-bg); flex-shrink: 0;
@@ -6437,6 +6444,18 @@ th.sort-active { color: var(--accent, #60a5fa); }
 .skew-badge--no_clock { background: var(--skew-badge-no-clock-bg); color: #fff; }
 .skew-badge--bimodal_clock { background: var(--status-amber-light); color: var(--status-amber-text); border: 1px solid var(--status-amber); }
 
+/* #2134 (11): Analytics > Roles. The severity counts are text, so each
+ * status colour is mixed toward --text until it reads on the card in both
+ * themes (AA, 4.5:1 or more); the customizer's status colours still steer
+ * them. The bar is the brand --accent on a track mixed from --surface-0,
+ * the page surface it sits on, so it shows in both themes. */
+.roles-sev--ok { color: color-mix(in srgb, var(--status-green) 50%, var(--text)); }
+.roles-sev--warning { color: color-mix(in srgb, var(--status-yellow) 50%, var(--text)); }
+.roles-sev--critical { color: color-mix(in srgb, var(--status-red) 75%, var(--text)); }
+.roles-sev--absurd { color: color-mix(in srgb, var(--status-purple) 75%, var(--text)); }
+.roles-sev--no-clock { color: var(--text-muted); }
+.roles-bar { background: color-mix(in srgb, var(--text) 15%, var(--surface-0)); height: 10px; border-radius: 5px; overflow: hidden; }
+.roles-bar-fill { background: var(--accent); height: 100%; }
 .skew-detail-section { padding: 10px 16px; margin-bottom: 8px; }
 .skew-sparkline-wrap { margin-top: 6px; }
 .skew-sparkline-wrap svg { display: block; }
@@ -7835,6 +7854,9 @@ body.embed .warmup-pills { display: none !important; }
   .regions-controls { align-items: stretch; }
   .regions-controls label { flex: 1 1 140px; }
   .regions-controls select { min-width: 0; flex: 1; }
+  /* #2134 (10): the page scrolls here, so no line may be squeezed below its
+   * text: a squeezed status paragraph ran over the Snapshot line. */
+  .regions-page > :not(.regions-leaflet) { flex-shrink: 0; }
 }
 
 /* #614 — "new version available" notice (version-notice.js) */
