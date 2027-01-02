@@ -1378,6 +1378,63 @@ test('no HTML from data and no hardcoded colour in the new code', () => {
   assert.ok(!/#[0-9a-f]{3,8}\s*[;,)!]|rgba?\(|hsla?\(/i.test(block), 'colours only from CSS variables');
 });
 
+// ---- #2099: a steady sender on two channels names both ----
+// A sender listed only for its rhythm whose messages are gone has run groups
+// on #pulse (11) and #tick (12): the row counts 23 and must name both. The
+// first repeater belongs to one channel only, so it is shown for one channel.
+function goneSender(name, ids) {
+  return sender({ name, messages: 0, airtimeMs: 0, relayAirtimeMs: 0, channels: [], lastSeen: '', samplePackets: [], steadyEntryIds: ids });
+}
+function channelCellOf(entries, senders, key) {
+  return renderReply(Object.assign({}, REPLY, { entries, senders })).then(st => {
+    const tr = rowByKey(st.el, key);
+    const td = tr.byClass('as-channel')[0];
+    return { td, text: td.textContent, tr, st, hop: td.byClass('as-hop') };
+  });
+}
+const gTwo = [
+  entry({ id: ID(61), groupId: ID(61), channelHash: '12', channelName: '#pulse', firstHop: '49321F', messages: 11, lastSeen: T(90), stoppedAt: T(91) }),
+  entry({ id: ID(62), groupId: ID(62), channelHash: '34', channelName: '#tick', firstHop: 'AB12', messages: 12, lastSeen: T(80), stoppedAt: T(81) }),
+];
+test('#2099: two channels: both named, no first repeater, messages as counted', async () => {
+  const r = await channelCellOf(gTwo, [goneSender('Twin', [ID(61), ID(62)])], 'n|Twin');
+  eq(r.td.byTag('bdi').map(b => b.textContent), ['#pulse', '#tick'], 'both channels, newest first');
+  assert.ok(!/first repeater|49321F|AB12/.test(r.text), r.text);
+  eq(r.hop.length, 0, 'no first-repeater line');
+  eq(r.tr.byClass('as-msgs')[0].textContent.startsWith('23'), true);
+  eq(r.td.byTag('button').length, 0, 'no +N more for two');
+});
+test('#2099: three channels: two named and +1 more, which opens the row', async () => {
+  const es = gTwo.concat(entry({ id: ID(63), groupId: ID(63), channelHash: '56', channelName: '#beat', firstHop: 'CD34', lastSeen: T(70), stoppedAt: T(71) }));
+  const r = await channelCellOf(es, [goneSender('Trio', [ID(61), ID(62), ID(63)])], 'n|Trio');
+  eq(r.td.byTag('bdi').map(b => b.textContent), ['#pulse', '#tick']);
+  const b = r.td.byTag('button');
+  eq(b.length, 1);
+  eq(b[0].textContent, '+1 more');
+  eq(b[0].getAttribute('aria-label'), '+1 more channel: Show details of ⁨Trio⁩');
+  assert.ok(!/first repeater/.test(r.text), r.text);
+});
+test('#2099: two groups on one channel look as one group: its name and the newest first repeater', async () => {
+  const es = [
+    entry({ id: ID(61), groupId: ID(61), channelHash: '12', channelName: '#pulse', firstHop: '49321F', lastSeen: T(90), stoppedAt: T(91) }),
+    entry({ id: ID(62), groupId: ID(62), channelHash: '12', channelName: '#pulse', firstHop: 'AB12', lastSeen: T(80), stoppedAt: T(81) }),
+  ];
+  const r = await channelCellOf(es, [goneSender('Same', [ID(61), ID(62)])], 'n|Same');
+  eq(r.td.byTag('bdi').map(b => b.textContent), ['#pulse']);
+  eq(r.text, '#pulsefirst repeater 49321F');
+});
+test('#2099: one group is unchanged', async () => {
+  const r = await channelCellOf(gTwo.slice(0, 1), [goneSender('Solo', [ID(61)])], 'n|Solo');
+  eq(r.text, '#pulsefirst repeater 49321F');
+});
+test('#2099: the detail of a two-channel row shows each group with its channel and first repeater', async () => {
+  const st = await renderReply(Object.assign({}, REPLY, { entries: gTwo, senders: [goneSender('Twin', [ID(61), ID(62)])] }), '#/analytics?tab=automatic-senders&bot=Twin');
+  const det = st.el.byClass('as-detail')[0];
+  assert.ok(det, 'the detail is open');
+  const t = det.textContent;
+  assert.ok(/#pulse/.test(t) && /#tick/.test(t) && /49321F/.test(t) && /AB12/.test(t), t);
+});
+
 Promise.all(pending).then(async () => {
   for (const [name, fn] of serial) {
     try { await fn(); passed++; console.log('  ✓ ' + name); } catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
