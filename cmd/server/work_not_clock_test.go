@@ -25,26 +25,63 @@ import (
 // measured in the same run, and one that cannot says so in its comment.
 
 // workPerCall is the allocations and the bytes allocated by one call of f:
-// the lowest of calls measured calls after a warm-up call. The lowest, not
-// the mean: a call can allocate more than the code needs (a sync.Pool the
-// collector emptied, or, under -race, one that drops a put at random, makes
-// the next json.Encoder grow its buffer again; a background goroutine
-// allocates), but no call can allocate less. A fault that allocates on
-// every call raises the lowest one too. Like testing.AllocsPerRun it runs
-// on one P.
+// the lowest of the rounds measured, each one call after a warm-up call.
+// The lowest, not the mean: a call can allocate more than the code needs (a
+// sync.Pool the collector emptied, or, under -race, one that drops a put at
+// random, makes the next json.Encoder grow its buffer again), and so can
+// anything else in the process, because the counters are the process's:
+// a goroutine an earlier test left running allocates while f runs. Neither
+// can make a round allocate less than f needs, so the lowest round is f's
+// own cost as long as one round is clean. A fault that allocates on every
+// call raises the lowest round too.
+//
+// One round is not enough, and neither is a fixed handful: a burst of
+// another goroutine's allocations can land in every one of them, the more
+// surely the longer f runs (a goroutine gets a time slice of up to 10 ms
+// when f is preempted). So it measures at least calls rounds and then goes
+// on until the lowest allocation count and the lowest byte count have each
+// been seen in workStableRounds rounds, or workMaxRounds(calls) rounds have
+// been measured. Before every round it yields, so that a goroutine that is
+// already runnable runs its burst before the round, not in it. Like
+// testing.AllocsPerRun it runs on one P.
 func workPerCall(calls int, f func()) (allocs, bytes float64) {
 	f()
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	allocs, bytes = math.Inf(1), math.Inf(1)
+	allocHits, byteHits := 0, 0
 	var before, after runtime.MemStats
-	for i := 0; i < calls; i++ {
+	for i := 0; i < workMaxRounds(calls); i++ {
+		if i >= calls && allocHits >= workStableRounds && byteHits >= workStableRounds {
+			break
+		}
+		runtime.Gosched()
 		runtime.ReadMemStats(&before)
 		f()
 		runtime.ReadMemStats(&after)
-		allocs = math.Min(allocs, float64(after.Mallocs-before.Mallocs))
-		bytes = math.Min(bytes, float64(after.TotalAlloc-before.TotalAlloc))
+		a, b := float64(after.Mallocs-before.Mallocs), float64(after.TotalAlloc-before.TotalAlloc)
+		allocs, allocHits = lowest(allocs, a, allocHits)
+		bytes, byteHits = lowest(bytes, b, byteHits)
 	}
 	return allocs, bytes
+}
+
+// workStableRounds is how many rounds must show the lowest count before
+// workPerCall believes it.
+const workStableRounds = 3
+
+// workMaxRounds is the most rounds workPerCall measures for calls: enough
+// that a process that never goes quiet still ends the test.
+func workMaxRounds(calls int) int { return max(10*calls, 30) }
+
+// lowest is the lower of best and v, with how many rounds have shown it.
+func lowest(best, v float64, hits int) (float64, int) {
+	switch {
+	case v < best:
+		return v, 1
+	case v == best:
+		return best, hits + 1
+	}
+	return best, hits
 }
 
 // requireLinearWork fails when a measure (allocations or bytes per call)
@@ -158,10 +195,13 @@ func TestWorkNotClockHelpers(t *testing.T) {
 			}
 		}
 	}
-	ca1, cb1 := workPerCall(5, copyPerRow(500))
-	ca4, cb4 := workPerCall(5, copyPerRow(2000))
-	oa1, ob1 := workPerCall(5, onePerRow(500))
-	oa4, ob4 := workPerCall(5, onePerRow(2000))
+	// The inputs are small so that a round is far shorter than the 10 ms
+	// after which a goroutine another test left running can preempt it and
+	// allocate inside it: a clean round is then always there to be found.
+	ca1, cb1 := workPerCall(5, copyPerRow(60))
+	ca4, cb4 := workPerCall(5, copyPerRow(240))
+	oa1, ob1 := workPerCall(5, onePerRow(60))
+	oa4, ob4 := workPerCall(5, onePerRow(240))
 	if !(ca4/ca1 < 4.5 && ca4/ca1 > 3.5 && oa4/oa1 < 4.5 && oa4/oa1 > 3.5) {
 		t.Errorf("allocation counts of both bodies are linear: %v->%v and %v->%v", ca1, ca4, oa1, oa4)
 	}

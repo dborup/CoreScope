@@ -647,12 +647,15 @@ func TestNetworkDigestScopeCostWithinBudget(t *testing.T) {
 	if limit := 40 * max(ref, time.Microsecond); best > limit {
 		t.Errorf("digest scope work took %v, over 40x the %v of plain map reads of the same %d keys", best, ref, len(keys))
 	}
-	if a := testing.AllocsPerRun(20, func() {
+	// The lowest of several rounds, not the mean of AllocsPerRun: a burst
+	// of another goroutine's allocations in the process would count as the
+	// lookups' own, and a lookup that allocates does so in every round.
+	if a, b := workPerCall(5, func() {
 		for _, pk := range keys {
 			_ = inDigestScope(members, pk)
 		}
-	}); a != 0 {
-		t.Errorf("%d scope lookups allocate %v times", len(keys), a)
+	}); a != 0 || b != 0 {
+		t.Errorf("%d scope lookups allocate %v times, %v bytes", len(keys), a, b)
 	}
 }
 
