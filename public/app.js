@@ -1702,10 +1702,11 @@ window.addEventListener('keydown', function (e) {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   routeFocusByKeyboard = true;
   // A key press while the heading is focused: the keyboard user gets the frame.
-  if (document.activeElement) document.activeElement.classList.remove('route-focus-quiet');
+  if (document.activeElement && document.activeElement.removeAttribute) document.activeElement.removeAttribute('data-route-focus-quiet');
 }, true);
 // One listener for every route focus, not one per navigation.
-window.addEventListener('focusout', function (e) { if (e.target.classList) e.target.classList.remove('route-focus-quiet'); }, true);
+// An attribute, not a class: pages compare a heading's className (#2004).
+window.addEventListener('focusout', function (e) { if (e.target.removeAttribute) e.target.removeAttribute('data-route-focus-quiet'); }, true);
 window.addEventListener('pointerdown', function () { routeFocusByKeyboard = false; }, true);
 
 function closeNav() {
@@ -1924,7 +1925,7 @@ function navigate() {
       var heading = app.querySelector('[data-route-focus]') || app.querySelector('h1, h2, h3, [role="heading"]');
       var target = heading || app;
       target.setAttribute('tabindex', '-1');
-      target.classList.toggle('route-focus-quiet', !routeFocusByKeyboard);
+      target.toggleAttribute('data-route-focus-quiet', !routeFocusByKeyboard);
       target.focus({ preventScroll: true });
     });
   } else {

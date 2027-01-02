@@ -16,6 +16,8 @@
  *   7  Nodes: the four count pills are not 48 px tap targets.
  *   8  Packets, filters open: the time and sort selects show their text, and
  *      the panel is at most one row taller than master's (see PANEL_MAX).
+ *      From 601 px (touch, still under the 640 px phone layout) the bar is
+ *      laid out as on master.
  *   9  Regions: the period select shows "Last 24 hours" in full.
  *  10  A page opened from a link: the heading has focus but no frame; after
  *      a key press the next page's heading shows the frame.
@@ -196,6 +198,27 @@ async function filterPanelHeight(page) {
   assert.equal(new Set(rows).size, 1, '8: "Packet hash…" and "Node name…" must share a row');
 }
 
+// 8, 601-640 px: the fix is for phones; here the bar keeps master's rules.
+// The filter expression group wraps (Saved sits below the input), the
+// select groups do not wrap and the selects do not grow.
+async function filterBarAsBefore(page) {
+  await page.goto(`${BASE}/#/packets`);
+  await page.locator('#pktFilters').waitFor({ state: 'attached' });
+  await page.locator('#filterToggleBtn').tap();
+  await page.locator('#pktFilters.filters-expanded').waitFor();
+  const st = await page.evaluate(() => {
+    const cs = (sel) => getComputedStyle(document.querySelector(sel));
+    return {
+      expr: cs('.pkt-filter-expr').flexWrap,
+      toggles: cs('.filter-group-toggles').flexWrap,
+      sort: cs('.filter-group-sort').flexWrap,
+      grow: ['#fTimeWindow', '#fObsSort', '#fChannel'].map((id) => cs(id).flexGrow),
+    };
+  });
+  assert.deepEqual(st, { expr: 'wrap', toggles: 'nowrap', sort: 'nowrap', grow: ['0', '0', '0'] },
+    '8: from 601 px the filter bar must be laid out as before');
+}
+
 async function regionsPeriod(page) {
   await page.goto(`${BASE}/#/regions`);
   const sel = 'select[aria-label="Region period"]';
@@ -354,6 +377,7 @@ async function run(browser, width, height, theme, checks) {
     for (const [w, h] of [[360, 640], [375, 560], [390, 844]]) failures.push(...await run(browser, w, h, 'light', [lateTabs, lateTabsLeftAlone]));
     failures.push(...await run(browser, 375, 560, 'light', [headingKey, amberCustom, boundedWait]));
     failures.push(...await run(browser, 320, 700, 'light', [sortAt320]));
+    for (const w of [601, 640]) failures.push(...await run(browser, w, 560, 'light', [filterBarAsBefore]));
     failures.push(...await run(browser, 375, 560, 'dark', [packetSheet, rolesTrack]));
     failures.push(...await run(browser, 1280, 800, 'light', [nodeScope, farTab, packetSheet, countPills, headingFrame]));
     failures.push(...await run(browser, 1280, 800, 'dark', [packetSheet, rolesTrack]));
