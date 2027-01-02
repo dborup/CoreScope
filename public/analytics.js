@@ -4393,6 +4393,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderHopDepthSectionHtml = renderHopDepthSectionHtml;
     window._analyticsHopDepthTimeSeriesChartHtml = hopDepthTimeSeriesChartHtml;
     window._analyticsHopDepthLookupByPubkey = hopDepthLookupByPubkey;
+    window._analyticsHopDepthUpdatedAt = hopDepthUpdatedAt;
     window._analyticsBridgeRepeaterPubkeySet = bridgeRepeaterPubkeySet;
     window._analyticsNodeRoleBreakdownCounts = nodeRoleBreakdownCounts;
     window._analyticsRenderNodesTab = renderNodesTab;
@@ -7769,6 +7770,8 @@ ${placeCard}`;
     if (!hopData || (!hopData.scopedHopDepth && !hopData.unscopedHopDepth)) {
       return '';
     }
+    var updatedAt = hopDepthUpdatedAt(hopData);
+    var updated = updatedAt ? ' <span class="hop-depth-updated">Updated ' + esc(updatedAt) + '.</span>' : '';
     var scoped = hopData.scopedHopDepth || [];
     var unscoped = hopData.unscopedHopDepth || [];
     var scopedStats = hopDepthBucketStats(scoped);
@@ -7776,7 +7779,7 @@ ${placeCard}`;
     var unscopedP95 = hopDepthPercentile(unscoped, 0.95);
     if (!scopedStats.total && !unscopedStats.total) {
       return '<h4 style="margin:0 0 4px">Flood Containment: Scoped vs Unscoped Hop Depth</h4>' +
-        '<p class="text-muted" style="font-size:0.85em">No relay-hop data in this window.</p>';
+        '<p class="text-muted" style="font-size:0.85em">No relay-hop data in this window.' + updated + '</p>';
     }
 
     var maxHops = 0;
@@ -7812,7 +7815,7 @@ ${placeCard}`;
 
     return '<h4 style="margin:0 0 4px">Flood Containment: Scoped vs Unscoped Hop Depth</h4>' +
       '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">' +
-        'How many relay hops packets travel before reaching a repeater, split by whether they carried a region scope (TRANSPORT_FLOOD/TRANSPORT_DIRECT) or not (plain FLOOD). If scoping is containing traffic as intended, Scoped should cluster at fewer hops than Unscoped &mdash; a similar or higher scoped median means scope boundaries aren&rsquo;t actually limiting propagation.' +
+        'How many relay hops packets travel before reaching a repeater, split by whether they carried a region scope (TRANSPORT_FLOOD/TRANSPORT_DIRECT) or not (plain FLOOD). If scoping is containing traffic as intended, Scoped should cluster at fewer hops than Unscoped &mdash; a similar or higher scoped median means scope boundaries aren&rsquo;t actually limiting propagation.' + updated +
       '</p>' +
       '<h4 style="margin:12px 0 4px">Median Hop Depth Over Time</h4>' +
       '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">Is containment trending better or worse within this window, rather than just where it stands right now. A gap in a line means no traffic of that kind in that bucket, not a median of zero.</p>' +
@@ -7834,6 +7837,21 @@ ${placeCard}`;
         '<span><span style="display:inline-block;width:8px;height:8px;background:var(--text-muted);margin-right:3px"></span>Unscoped</span>' +
       '</div>' +
       rows;
+  }
+
+  // When the 24h/7d hop-depth answer was counted (its generatedAt, #2113),
+  // as HH:MM in the viewer's timestamp settings, with the date when that is
+  // not today (an answer kept over a quiet night); '' without one (1h, which
+  // is counted on the request).
+  function hopDepthUpdatedAt(hopData, now) {
+    var at = hopData && hopData.generatedAt ? new Date(hopData.generatedAt) : null;
+    if (!at || !isFinite(at.getTime())) return '';
+    now = now || new Date();
+    var utc = getTimestampTimezone() === 'utc';
+    var sameDay = utc
+      ? at.toISOString().slice(0, 10) === now.toISOString().slice(0, 10)
+      : at.toDateString() === now.toDateString();
+    return formatChartAxisLabel(at, sameDay);
   }
 
   // publicKey -> RepeaterUnscopedHopDepth lookup from
@@ -7978,6 +7996,8 @@ ${placeCard}`;
     // traffic that already traveled far, unscoped, before reaching it — the
     // stronger signal of an actual containment problem.
     var hopDepthByPubkey = {};
+    // When those hop columns were counted (hopDepthUpdatedAt), '' if unknown.
+    var hopDepthUpdated = '';
     // publicKey -> true for confirmed bridge repeaters (2+ regions), populated
     // by load() from /api/scope-stats. See bridgeRepeaterPubkeySet's doc comment.
     var bridgePubkeys = {};
@@ -8004,7 +8024,12 @@ ${placeCard}`;
           '<td>' + (hd ? hd.maxHops : '—') + '</td>' +
           '</tr>';
       }).join('');
-      return '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
+      // The relay counts are live; the hop columns come from the 24h
+      // hop-depth answer, which can be up to half an hour older (#2113).
+      var hopsUpdated = hopDepthUpdated
+        ? '<p class="text-muted hop-depth-updated" style="margin:0 0 8px;font-size:0.85em">Min, Median and Max Hops updated ' + esc(hopDepthUpdated) + '.</p>'
+        : '';
+      return hopsUpdated + '<div class="analytics-table-scroll"><table class="data-table analytics-table">' +
         '<thead><tr><th>Repeater</th><th>Role</th><th>Unscoped Relays (24h)</th><th>Total Relays (24h)</th><th>% Unscoped</th>' +
           '<th title="0-based hop index within the packet\'s resolved relay path at this repeater — how far the packet had already traveled before this hop.">Min Hops</th>' +
           '<th>Median Hops</th><th>Max Hops</th></tr></thead>' +
@@ -8079,6 +8104,7 @@ ${placeCard}`;
 
         const hopData = await hopDepthPromise;
         hopDepthByPubkey = hopDepthLookupByPubkey(hopData && hopData.unscopedByRepeater);
+        hopDepthUpdated = hopDepthUpdatedAt(hopData);
         const bridgeStats = await bridgeStatsPromise;
         bridgePubkeys = bridgeRepeaterPubkeySet(bridgeStats && bridgeStats.bridgeRepeaters);
         if (!live()) return;

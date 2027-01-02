@@ -5641,7 +5641,8 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 // handleHopDepthAnalytics serves the Scopes tab's scoped-vs-unscoped
 // containment comparison and the Foreign Traffic tab's per-repeater unscoped
 // hop-depth enrichment (see hop_depth.go, #2113). 24h and 7d come from
-// their latest pass; X-Analytics-Snapshot(-Age-Seconds) say how old it is.
+// their latest pass; its generatedAt and X-Analytics-Snapshot(-Age-Seconds)
+// say how old it is.
 func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request) {
 	window := r.URL.Query().Get("window")
 	if window == "" {
@@ -5668,7 +5669,7 @@ func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request)
 		age := svc.now().Sub(at)
 		state := "current"
 		if age >= hopDepthMaxAge {
-			state = "stale" // a new pass is running
+			state = "stale" // a new pass is running (none after shutdown began)
 		}
 		w.Header().Set(analyticsSnapshotHeader, state)
 		w.Header().Set(analyticsSnapshotAgeHeader, strconv.FormatInt(int64(age/time.Second), 10))

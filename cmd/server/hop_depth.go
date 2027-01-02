@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"time"
@@ -478,7 +479,7 @@ func (s *Server) hopDepth() *hopDepthService {
 }
 
 // stopHopDepth cancels the passes in flight, waits for them, and refuses new
-// ones.
+// ones. The answers already made are still served (see answer).
 func (s *Server) stopHopDepth() {
 	svc := s.hopDepth()
 	svc.mu.Lock()
@@ -507,9 +508,11 @@ func (svc *hopDepthService) startPassLocked(w int) chan struct{} {
 	st.running = done
 	started := svc.now()
 	go func() {
-		resp, err := svc.compute(svc.ctx, w)
+		resp, err := svc.computePass(w)
 		if err != nil {
 			log.Printf("[hop-depth] %s pass failed: %v", hopDepthWindows[w].name, err)
+		} else {
+			resp.GeneratedAt = started.UTC().Format(time.RFC3339)
 		}
 		svc.mu.Lock()
 		st.lastErr = err
@@ -523,18 +526,31 @@ func (svc *hopDepthService) startPassLocked(w int) chan struct{} {
 	return done
 }
 
+// computePass runs one background pass of window w. A panic in it becomes
+// the pass's error, as a failed pass: the earlier answer stays and the
+// waiters are released. Unrecovered, it would end the whole server, where on
+// master the same panic ended one request.
+func (svc *hopDepthService) computePass(w int) (resp *HopDepthAnalyticsResponse, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("[hop-depth] %s pass panicked: %v\n%s", hopDepthWindows[w].name, p, debug.Stack())
+			resp, err = nil, fmt.Errorf("hop depth %s pass panicked", hopDepthWindows[w].name)
+		}
+	}()
+	return svc.compute(svc.ctx, w)
+}
+
 // answer returns window w's latest answer and when its pass started.
 //   - 1h: computed on the request unless the cached one is under 30 s old.
 //   - 24h/7d: the latest pass at once; one hopDepthMaxAge old also starts
 //     the next pass in the background. Only with no pass yet does the
 //     request wait (for a pass shared by every request that waits).
+//
+// After stop (shutdown), the latest answer is still served while the HTTP
+// server drains, at any age; only new passes are refused.
 func (svc *hopDepthService) answer(ctx context.Context, w int) (*HopDepthAnalyticsResponse, time.Time, error) {
 	svc.mu.Lock()
 	st := &svc.win[w]
-	if svc.stopped {
-		svc.mu.Unlock()
-		return nil, time.Time{}, errHopDepthStopped
-	}
 	if w == hopDepth1h {
 		if st.resp != nil && svc.now().Sub(st.at) < hopDepth1hTTL {
 			resp, at := st.resp, st.at
@@ -554,11 +570,15 @@ func (svc *hopDepthService) answer(ctx context.Context, w int) (*HopDepthAnalyti
 	}
 	if st.resp != nil {
 		resp, at := st.resp, st.at
-		if svc.now().Sub(at) >= hopDepthMaxAge {
+		if !svc.stopped && svc.now().Sub(at) >= hopDepthMaxAge {
 			svc.startPassLocked(w)
 		}
 		svc.mu.Unlock()
 		return resp, at, nil
+	}
+	if svc.stopped {
+		svc.mu.Unlock()
+		return nil, time.Time{}, errHopDepthStopped
 	}
 	done := svc.startPassLocked(w)
 	svc.mu.Unlock()
