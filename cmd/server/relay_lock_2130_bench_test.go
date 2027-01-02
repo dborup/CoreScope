@@ -65,6 +65,31 @@ func BenchmarkStoreLockHoldOthers2130(b *testing.B) {
 	})
 }
 
+// BenchmarkStoreLockHoldEviction2143 is one minute's eviction (the 44
+// oldest transmissions: 440,000 per seven days) under the write lock, as
+// the eviction ticker runs it, with and without a relay pass reading copied
+// index lists (copy-on-write):
+//
+//	LOCK2130_TX=440000 LOCK2130_OBS=16 \
+//	  go test -run '^$' -bench 'BenchmarkStoreLockHoldEviction2143' -benchtime 3x
+func BenchmarkStoreLockHoldEviction2143(b *testing.B) {
+	evict := func(shared bool) func(s *PacketStore) {
+		return func(s *PacketStore) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if shared {
+				s.indexReaders.Add(1)
+				defer s.indexReaders.Add(-1)
+			}
+			s.evictHeadLocked(44)
+		}
+	}
+	runLockHoldPasses(b, []lockHoldPass{
+		{"in-place", evict(false)},
+		{"copy-on-write", evict(true)},
+	})
+}
+
 type lockHoldPass struct {
 	name string
 	run  func(s *PacketStore)
