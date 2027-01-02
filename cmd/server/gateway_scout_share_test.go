@@ -356,6 +356,55 @@ func TestGatewayScoutSettingsRead(t *testing.T) {
 	}
 }
 
+// sharing says whether the site runs others' repeaters through Scouts
+// (gateway.telemetry.sharedScouts): the section says so while it is off,
+// and decisions are still taken then.
+func TestGatewayScoutSettingsRead_Sharing(t *testing.T) {
+	e, _ := newScoutShareEnv(t)
+	w := e.req("GET", "/api/gateway/scout-settings", "", withCookie(e.tok))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sharing":true`) {
+		t.Fatalf("on by default: %d %s", w.Code, w.Body.String())
+	}
+	off := false
+	e.g.cfg.Telemetry.SharedScouts = &off
+	if code, got := e.settingsAs(e.tok, ""); code != http.StatusOK || got.Sharing || len(got.Scouts) != 1 {
+		t.Fatalf("sharing off: %d %+v", code, got)
+	}
+	w = e.req("GET", "/api/gateway/scout-settings", "", withCookie(e.tok))
+	if !strings.Contains(w.Body.String(), `"sharing":false`) {
+		t.Fatalf("sharing off, the body: %s", w.Body.String())
+	}
+}
+
+// A Scout whose observers row is gone (the observer list dropped it) but
+// that holds grants still shows its own value, 0 included, with no name; a
+// node the account owns that is no Scout (no observers row, no grants) is
+// not listed, even with a stored value.
+func TestGatewayScoutSettingsRead_ScoutWithoutObserversRow(t *testing.T) {
+	e, pk := newScoutShareEnv(t)
+	rep := pk789("5")
+	e.addNode(rep, "Rep 5", "repeater", false)
+	e.linkFixture(lnkID(31), accAID, rep, account.TierVerified, e.now)
+	e.seedShare(strings.ToUpper(rep), 3)
+	e.seedGrant(pk, gateway.GrantApproved, 100, 100, accAID)
+	e.seedShare(gwTestObserver, 0)
+	if _, err := e.srv.db.conn.Exec(`DELETE FROM observers WHERE id IN (?, lower(?))`, gwTestObserver, gwTestObserver); err != nil {
+		t.Fatal(err)
+	}
+	code, got := e.settingsAs(e.tok, "")
+	if code != http.StatusOK || len(got.Scouts) != 1 || got.Scouts[0].Observer != gwTestObserver || got.Scouts[0].Name != "" ||
+		got.Scouts[0].SharedPerHour == nil || *got.Scouts[0].SharedPerHour != 0 || got.Scouts[0].InForce != 0 {
+		t.Fatalf("a Scout without its observers row: %d %+v", code, got.Scouts)
+	}
+	// With no grants either it is no Scout of the list.
+	if _, err := e.srv.db.conn.Exec(`DELETE FROM gateway_scout_grants`); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := e.settingsAs(e.tok, ""); len(got.Scouts) != 0 {
+		t.Fatalf("no observers row, no grants: %+v", got.Scouts)
+	}
+}
+
 // POST /api/gateway/scout-settings: any verified owner of the Scout may
 // set 0 up to the hourly limit, or null for the default; it is checked,
 // then queued for the ingestor. Over the limit, a wrong account, a bad

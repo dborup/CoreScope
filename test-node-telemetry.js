@@ -704,13 +704,15 @@ eq(['awaiting_approval', 'not_approved', 'scout_closed', 'sharing_off', 'shared_
 // observer_not_owned is true for a Scout with no verified owner now (an
 // approval from before counts again once someone links it) and for one
 // nobody was asked through (the account's own before): it promises neither
-// an approval nor that one was asked, and says how to ask.
+// an approval nor that one was asked, nor that asking works (a Scout with
+// no verified owner refuses it).
 {
   const t = NT.pauseText('observer_not_owned');
   assert(/^Paused: your account does not own this observer, and no approval from a verified owner of it counts for this repeater now/.test(t) &&
     /once you link the observer again, or once a verified owner of it approves this repeater/.test(t) &&
-    /an approval given earlier counts again when someone links the Scout/.test(t) && /To ask its owners, use Ask the Scout’s owner\.$/.test(t) &&
-    !/has approved|has not approved|no owner of it has/.test(t), 'observer_not_owned: true with an approval from before and with no request');
+    /an approval given earlier counts again when someone links the Scout/.test(t) &&
+    /You can ask its owners only while the Scout has a verified owner\.$/.test(t) &&
+    !/has approved|has not approved|no owner of it has|use Ask/.test(t), 'observer_not_owned: true with an approval from before and with no request');
 }
 assert(/declined telemetry for this repeater/.test(NT.pauseText('not_approved')) && /stopped telemetry for this repeater/.test(NT.pauseText('scout_closed')) &&
   /none of its requests/.test(NT.pauseText('shared_limit')) && /asked the Scout’s owner/.test(NT.pauseText('awaiting_approval')), 'each line says why');
@@ -721,9 +723,36 @@ eq(['sharing_off', 'not_approved', 'scout_closed', 'request_limit', 'observer_no
   'The Scout’s owner declined this repeater within the last 30 days. Pick another route.',
   'The Scout’s owner stopped telemetry for this repeater within the last 30 days. Pick another route.',
   'Your account already waits for Scouts’ owners to answer for 20 repeaters, the most at once. Wait for an answer, or pick another route.',
-  'No verified owner holds that Scout now, so MeshView cannot send through it. Pick one of your own observers, or another Scout.',
-], 'the refusals of a pick through another owner’s Scout');
+  'MeshView cannot send through that observer for you now. Pick one of your own observers, or another Scout.',
+], 'the refusals of a pick through another owner’s Scout; observer_not_owned is also what an observer the account does not own gets before the grants exist');
 eq(NT.ASKED, 'Asked. MeshView asks this repeater through that Scout once its owner approves.', 'a pick taken as a request');
+
+// The owner's state line while on: while the rule holds the row still
+// (paused) nothing goes out, so it says what is set, not "On", and no
+// first request or no-answer sentence; the facts (the last answer, the
+// last error) stay.
+{
+  const hops = [{ prefix: '4949', pubkey: 'A1'.repeat(32), name: 'Mid' }];
+  const base = { enabled: true, intervalMinutes: 60, observer: 'C5'.repeat(32) };
+  const line = (st) => NT.stateLines(Object.assign({}, base, st), 'Other Scout', 'setperm K 1', ago).join(' ');
+  eq([line({}), line({ via: { hops } }), line({ lastTryAt: 100 }), line({ lastOkAt: 100, lastTryAt: 20000 }), line({ backedOff: true, lastOkAt: 100, lastTryAt: 200, intervalMinutes: 360 })], [
+    'On, every hour, through Other Scout. The first request goes out within a minute.',
+    'On, every hour, through Other Scout via Mid. The first request goes out within a minute.',
+    'On, every hour, through Other Scout. No answer yet. If none comes, check that the repeater gave MeshView’s key read access (setperm K 1).',
+    'On, every hour, through Other Scout. Last answer AGO(100). The requests since got no answer: check that the repeater still gives MeshView’s key read access (setperm K 1).',
+    'On, every 6 hours, through Other Scout. Its last requests got no answer, so MeshView asks only every 6 hours until it answers again. Last answer AGO(100). ' +
+      'The requests since got no answer: check that the repeater still gives MeshView’s key read access (setperm K 1).',
+  ], 'on and running: as before');
+  eq(['awaiting_approval', 'shared_limit', 'not_approved', 'observer_not_owned'].map((p) => line({ paused: p })),
+    Array(4).fill('Set to every hour through Other Scout.'), 'paused with nothing sent yet: what is set, no first request');
+  eq([line({ paused: 'awaiting_approval', via: { hops } }), line({ paused: 'shared_limit', lastOkAt: 100, lastTryAt: 20000, backedOff: true }),
+    line({ paused: 'not_approved', lastTryAt: 100 }), line({ paused: 'scout_closed', lastOkAt: 100, lastError: 'busy' })], [
+    'Set to every hour through Other Scout via Mid.',
+    'Set to every hour through Other Scout. Last answer AGO(100).',
+    'Set to every hour through Other Scout.',
+    'Set to every hour through Other Scout. Last answer AGO(100). The last try did not go out: ' + NT.lastErrorText('busy') + '.',
+  ], 'paused: no "On", no no-answer or backed-off sentence; the last answer and the last error stay');
+}
 
 // MeshView's airtime through an observer, on its page.
 eq([0, 440, 800, 1250, 9949, 9960, 12400, 59600, 125000, 120000, -5, null, 'x'].map((v) => NT.airtimeText(v)),

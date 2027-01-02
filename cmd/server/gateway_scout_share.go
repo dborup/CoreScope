@@ -177,11 +177,14 @@ type GatewayScoutSettingRequest struct {
 
 // GatewayScoutSettingsResponse is GET /api/gateway/scout-settings: the
 // operator's default (in force: at most the hourly limit), the Scout's
-// hourly limit, the Scouts the account owns (never null) and a queued
-// setting's result (?request=<id>).
+// hourly limit, whether the site runs others' repeaters through Scouts
+// (gateway.telemetry.sharedScouts; decisions are taken either way), the
+// Scouts the account owns (never null) and a queued setting's result
+// (?request=<id>).
 type GatewayScoutSettingsResponse struct {
 	DefaultSharedPerHour int                            `json:"defaultSharedPerHour"`
 	ObserverPerHour      int                            `json:"observerPerHour"`
+	Sharing              bool                           `json:"sharing"`
 	Scouts               []GatewayScoutSetting          `json:"scouts"`
 	Request              *GatewayTelemetryRequestStatus `json:"request,omitempty"`
 }
@@ -215,7 +218,8 @@ func (s *Server) handleGatewayScoutSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	read := s.scoutRead()
-	resp := GatewayScoutSettingsResponse{DefaultSharedPerHour: read.Limits.SharedLimit(-1), ObserverPerHour: read.Limits.ObserverPerHour}
+	resp := GatewayScoutSettingsResponse{DefaultSharedPerHour: read.Limits.SharedLimit(-1), ObserverPerHour: read.Limits.ObserverPerHour,
+		Sharing: read.Sharing}
 	var err error
 	if resp.Scouts, err = s.db.GatewayScoutSettings(r.Context(), sess.claims.AccountID, gwScoutSettingsMax); err != nil {
 		log.Printf("[gateway] reading a Scout owner's settings failed: %v", err)
@@ -338,14 +342,18 @@ func (s *Server) scoutShareNotice(ctx context.Context, pk string) (*int, error) 
 
 // sqlScoutSettings reads the Scouts account ?1 owns (an active verified
 // link, by idx_links_account) with their names (their observers row, by
-// the key in either case) and their own values (the settings' primary
-// key), the Scouts by key.
+// the key in either case; empty without one) and their own values (the
+// settings' primary key), the Scouts by key. A Scout is a linked node with
+// an observers row, or with grants (the grants' primary key): one whose
+// row the observer list dropped keeps its value, 0 included. The settings
+// table comes after the grants, so both exist here.
 const sqlScoutSettings = `SELECT upper(l.pubkey),
 		COALESCE((SELECT o.name FROM observers o WHERE o.id IN (upper(l.pubkey), l.pubkey) ORDER BY o.last_seen DESC LIMIT 1), ''),
 		(SELECT st.shared_per_hour FROM gateway_scout_settings st WHERE st.observer = upper(l.pubkey))
 	FROM account_node_links l
 	WHERE l.account_id = ?1 AND l.status = 'active' AND l.tier = 'verified'
-		AND EXISTS (SELECT 1 FROM observers o WHERE o.id IN (upper(l.pubkey), l.pubkey))
+		AND (EXISTS (SELECT 1 FROM observers o WHERE o.id IN (upper(l.pubkey), l.pubkey))
+			OR EXISTS (SELECT 1 FROM gateway_scout_grants g WHERE g.observer = upper(l.pubkey)))
 	ORDER BY upper(l.pubkey)
 	LIMIT ?2`
 
@@ -383,8 +391,9 @@ func (db *DB) approvedScouts(ctx context.Context, target string) ([]string, erro
 	return out, rows.Err()
 }
 
-// GatewayScoutSettings reads the Scouts (nodes with an observers row)
-// account aid owns, with their own values, at most limit. Never nil.
+// GatewayScoutSettings reads the Scouts (nodes with an observers row, or
+// with grants once the settings exist) account aid owns, with their own
+// values, at most limit. Never nil.
 func (db *DB) GatewayScoutSettings(ctx context.Context, aid string, limit int) ([]GatewayScoutSetting, error) {
 	out := []GatewayScoutSetting{}
 	q := sqlScoutSettingsDefault

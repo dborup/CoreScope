@@ -153,7 +153,9 @@
     not_enabled: 'It was not on.',
     bad_request: 'CoreScope could not read the request.',
     gateway_closed: 'This site no longer lets your account turn background telemetry on.',
-    observer_not_owned: 'No verified owner holds that Scout now, so MeshView cannot send through it. Pick one of your own observers, or another Scout.',
+    // Also what an observer the account does not own gets before the
+    // ingestor's migration of the grants, whoever owns it.
+    observer_not_owned: 'MeshView cannot send through that observer for you now. Pick one of your own observers, or another Scout.',
     hop_invalid: 'That route through a repeater in between is not offered for this repeater now. Pick another, or reload the page.',
     sharing_off: 'This site does not let repeaters use another owner’s Scout. Pick one of your own observers.',
     not_approved: 'The Scout’s owner declined this repeater within the last 30 days. Pick another route.',
@@ -186,10 +188,11 @@
       'Pick another route, or wait for an answer.',
     // True for a Scout with no verified owner now (an approval from before
     // counts again once someone links it) and for one nobody was asked
-    // through (a Scout the account owned before).
+    // through (a Scout the account owned before). It does not promise
+    // that asking works: a Scout with no verified owner refuses it.
     observer_not_owned: 'Paused: your account does not own this observer, and no approval from a verified owner of it counts for this repeater now, ' +
       'so MeshView does not ask it. It starts again by itself once you link the observer again, or once a verified owner of it approves this ' +
-      'repeater; an approval given earlier counts again when someone links the Scout. To ask its owners, use Ask the Scout’s owner.',
+      'repeater; an approval given earlier counts again when someone links the Scout. You can ask its owners only while the Scout has a verified owner.',
   };
 
   // The paused line for reason, '' for none.
@@ -952,6 +955,32 @@
     return fw && typeof MS.oldFirmwareText === 'function' ? MS.oldFirmwareText(fw.version) : '';
   }
 
+  // stateLines: the owner's state line while telemetry is on, in
+  // sentences: how often and through which observer (name, with the
+  // repeaters in between), the last answer, why none came, the last error.
+  // While the rule holds the row still (state.paused) nothing goes out, so
+  // it says what is set, not "On", and neither that a first request comes
+  // nor that requests got no answer: the paused line below says why.
+  // grant: the command that gives MeshView's key read access. ago(secs).
+  function stateLines(state, name, grant, ago) {
+    var minutes = Number(state.intervalMinutes) || 60;
+    var paused = !!state.paused;
+    var backedOff = state.backedOff === true && !paused;
+    var hops = hopsOf(state.via && state.via.hops) || [];
+    var lines = [(paused ? 'Set to every ' + every(minutes) + ' through ' : 'On, every ' + every(minutes) + ', through ') + name +
+      (hops.length ? ' via ' + hopsLabel(hops) : '') + '.'];
+    if (backedOff) lines.push('Its last requests got no answer, so MeshView asks only every ' + every(minutes) + ' until it answers again.');
+    if (state.lastOkAt) {
+      lines.push('Last answer ' + ago(state.lastOkAt) + '.');
+      // Two requests or more since the last answer went unanswered.
+      if (!paused && (backedOff || Number(state.lastTryAt) - Number(state.lastOkAt) > minutes * 90)) lines.push(noAnswerText(grant, true));
+    } else if (!paused) {
+      lines.push(state.lastTryAt ? noAnswerText(grant, false) : 'The first request goes out within a minute.');
+    }
+    if (state.lastError) lines.push('The last try did not go out: ' + lastErrorText(state.lastError) + '.');
+    return lines;
+  }
+
   // Why no answer came, to the owner: the grant. Firmware before 1.14 is
   // said only under the firmware line, where the version is known.
   // since: it answered before, and the requests since
@@ -1501,21 +1530,10 @@
         }
         return;
       }
-      var backedOff = state.backedOff === true;
-      var hops = hopsOf(state.via && state.via.hops) || [];
       // The gateway's list names only Scouts offered now; the owner's
       // answer names the one asked through (via.name) when it is not.
       var viaName = state.via && typeof state.via.name === 'string' ? state.via.name : '';
-      var lines = ['On, every ' + every(minutes) + ', through ' + (ctx.observerName(state.observer) || viaName || String(state.observer || '').slice(0, 8)) +
-        (hops.length ? ' via ' + hopsLabel(hops) : '') + '.'];
-      if (backedOff) lines.push('Its last requests got no answer, so MeshView asks only every ' + every(minutes) + ' until it answers again.');
-      if (state.lastOkAt) {
-        lines.push('Last answer ' + ago(state.lastOkAt) + '.');
-        // Two requests or more since the last answer went unanswered.
-        if (backedOff || Number(state.lastTryAt) - Number(state.lastOkAt) > minutes * 90) lines.push(noAnswerText(grant, true));
-      } else if (state.lastTryAt) lines.push(noAnswerText(grant, false));
-      else lines.push('The first request goes out within a minute.');
-      if (state.lastError) lines.push('The last try did not go out: ' + lastErrorText(state.lastError) + '.');
+      var lines = stateLines(state, ctx.observerName(state.observer) || viaName || String(state.observer || '').slice(0, 8), grant, ago);
       var p = el('p', 'nr-hint', lines.join(' '));
       p.setAttribute('data-testid', 'node-telemetry-state');
       host.appendChild(p);
@@ -2173,6 +2191,7 @@
     refusalText: refusalText,
     reasonText: reasonText,
     lastErrorText: lastErrorText,
+    stateLines: stateLines,
     errFlagsText: errFlagsText,
     restartTimes: restartTimes,
     POLL_TRIES: POLL_TRIES,

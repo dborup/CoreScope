@@ -16,8 +16,10 @@
 // Server contract (cmd/server/gateway_scout_grants.go,
 // cmd/server/gateway_scout_share.go):
 //   GET  /api/gateway/scout-settings → {defaultSharedPerHour,
-//        observerPerHour, scouts: [{observer, name, sharedPerHour (null:
-//        the default), inForce}]}: every Scout the account owns
+//        observerPerHour, sharing (false: the site runs no other owner's
+//        repeater through a Scout now), scouts: [{observer, name,
+//        sharedPerHour (null: the default), inForce}]}: every Scout the
+//        account owns
 //   GET  /api/gateway/scout-grants → {scouts: [{observer, name,
 //        grantsBefore, grants: [{target, name, state, requestedAt,
 //        decidedAt, givenBefore, use}]}]}: the Scouts with grants; use is
@@ -93,7 +95,15 @@
         (p.state === 'requested' ? r.waiting : r.decided).push(item);
       });
     });
-    return { limit: limit, def: def, scouts: rows };
+    return { limit: limit, def: def, sharing: s.sharing !== false, scouts: rows };
+  }
+
+  // sharingLine: said on the section while the site runs no other owner's
+  // repeater through a Scout (sharing false); '' otherwise. Decisions and
+  // the share are still taken then.
+  function sharingLine(sharing) {
+    return sharing === false ? 'Sharing is off on this site for now, so MeshView does not run other owners’ repeaters through your Scouts, ' +
+      'approved ones included. Your answers and the share are kept for when the site turns it on again.' : '';
   }
 
   // useOf keeps a use answer's sane parts, or null.
@@ -152,7 +162,9 @@
   function stateText(item) {
     switch (item.state) {
       case 'requested': return 'Asks to use this Scout';
-      case 'approved': return item.givenBefore ? 'Approved before you owned this Scout' : 'Approved';
+      // givenBefore: decided by no current verified owner (a co-owner too
+      // reads it so).
+      case 'approved': return item.givenBefore ? 'Approved by a former owner of this Scout' : 'Approved';
       case 'declined': return 'Declined';
       case 'stopped': return 'Stopped';
     }
@@ -168,12 +180,16 @@
     }
     return [];
   }
+  // An approval promises no turn: the site may have sharing off, the
+  // repeater's owner may have moved it to another route, or the pair was
+  // stopped or carried over and its owner picked no route through it.
   var ACTION_WORDS = {
-    approve: { label: 'Approve', pending: 'Approving…', done: 'Approved. MeshView asks it through this Scout from its next turn.' },
+    approve: { label: 'Approve', pending: 'Approving…', done: 'Approved. MeshView may ask it through this Scout while its owner has this route picked.' },
     decline: { label: 'Decline', pending: 'Declining…', done: 'Declined. Its owner sees that you declined.' },
     stop: { label: 'Stop', pending: 'Stopping…', done: 'Stopped. MeshView no longer asks it through this Scout.' },
   };
-  var APPROVED_AT_ZERO = 'Approved. It stands still while others’ repeaters may use none of this Scout’s requests; it starts once you raise the share above 0.';
+  var APPROVED_AT_ZERO = 'Approved. It stands still while others’ repeaters may use none of this Scout’s requests; once you raise the share above 0, ' +
+    'MeshView may ask it through this Scout while its owner has this route picked.';
 
   // doneText: what an action says once applied. An approval while the
   // share for others is 0 (inForce) stands still.
@@ -192,11 +208,12 @@
     };
   }
 
-  // beforeLine: the approvals given before the account owned the Scout.
+  // beforeLine: the approvals no current verified owner of the Scout
+  // gave (grantsBefore).
   function beforeLine(n) {
     if (!whole(n, 1)) return '';
-    return plural(n, 'approval was', 'approvals were') + ' given before you owned this Scout. They stand until you stop them, ' +
-      'and the approved repeaters use its radio from now on.';
+    return plural(n, 'approval was', 'approvals were') + ' given by ' + (n === 1 ? 'a former owner' : 'former owners') +
+      ' of this Scout. They stand until you stop them.';
   }
 
   var REASONS = {
@@ -335,6 +352,12 @@
     sec.appendChild(el('h2', 'acct-h2', 'Telemetry through your Scouts'));
     sec.appendChild(el('p', 'acct-note', 'Other owners can ask for background telemetry for their repeaters through a Scout you own. ' +
       'Nothing goes through it for them until you approve, and you can stop it at any time.'));
+    var off = sharingLine(m.sharing);
+    if (off) {
+      var op = el('p', 'acct-note acct-scout-sharing-off', off);
+      op.setAttribute('data-testid', 'account-scouts-sharing-off');
+      sec.appendChild(op);
+    }
     m.scouts.forEach(function (r) { sec.appendChild(scoutRow(r, m)); });
     if (!view.scrolled && view.want) {
       view.scrolled = true;
@@ -554,6 +577,7 @@
     actionsFor: actionsFor,
     summaryOf: summaryOf,
     beforeLine: beforeLine,
+    sharingLine: sharingLine,
     refusalText: refusalText,
     scoutKey: scoutKey,
     scoutAddress: scoutAddress,

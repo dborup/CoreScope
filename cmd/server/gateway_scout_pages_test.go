@@ -21,7 +21,7 @@ import (
 // accessEnv is the routes env with the grants and the shared marks, and a
 // second account (otherTok) that owns the repeater rep and the Scout mine.
 // The repeater is heard directly by three Scouts offering downlink: the
-// bench Scout (gwTestObserver, the first account's: a verified owner),
+// test Scout (gwTestObserver, the first account's: a verified owner),
 // bare (no verified owner) and mine.
 type accessEnv struct {
 	*routesEnv

@@ -68,7 +68,11 @@ console.log('-- the model --');
   eq(m.scouts[0].decided[0].use.kinds.map((k) => k.kind), ['request', 'path'], 'an unknown kind of use is left out');
   eq(m.scouts[0].grantsBefore, 1, 'approvals given before');
   eq(m.scouts[2].decided.map((x) => x.state), ['stopped'], 'a Scout only the grants name');
-  eq(plain(AS.model(null, null)), { limit: 0, def: 0, scouts: [] }, 'no answers: no rows');
+  eq(plain(AS.model(null, null)), { limit: 0, def: 0, sharing: true, scouts: [] }, 'no answers: no rows');
+  eq([AS.model({ sharing: false }, null).sharing, AS.model({ sharing: true }, null).sharing, AS.model({}, null).sharing, AS.model({ sharing: 'no' }, null).sharing],
+    [false, true, true, true], 'sharing off only when the server says false (a server from before says nothing)');
+  eq([AS.sharingLine(false), AS.sharingLine(true)], ['Sharing is off on this site for now, so MeshView does not run other owners’ repeaters through ' +
+    'your Scouts, approved ones included. Your answers and the share are kept for when the site turns it on again.', ''], 'the line while sharing is off');
   eq(plain(AS.model({ defaultSharedPerHour: 30, observerPerHour: 20, scouts: [{ observer: A, name: 'x', sharedPerHour: null }] }, { scouts: [] })).scouts[0].inForce,
     20, 'a default over the limit is capped at it');
 }
@@ -89,10 +93,11 @@ eq(AS.useLines(use, ago), ['12 requests through this Scout in the last 24 h, 4.3
 eq(AS.useLines({ count: 1, airtimeMs: 0, lastAt: 0, kinds: [] }, ago), ['1 request through this Scout in the last 24 h, 0 s of airtime.'], 'one, no kinds, no time');
 eq([AS.stateText({ state: 'requested' }), AS.stateText({ state: 'approved' }), AS.stateText({ state: 'approved', givenBefore: true }),
   AS.stateText({ state: 'declined' }), AS.stateText({ state: 'stopped' })],
-  ['Asks to use this Scout', 'Approved', 'Approved before you owned this Scout', 'Declined', 'Stopped'], 'the states');
+  ['Asks to use this Scout', 'Approved', 'Approved by a former owner of this Scout', 'Declined', 'Stopped'],
+  'the states; given before is by no current owner, so a co-owner reads it as a former owner’s');
 eq(AS.beforeLine(0), '', 'none given before: no line');
-eq(AS.beforeLine(1), '1 approval was given before you owned this Scout. They stand until you stop them, and the approved repeaters use its radio from now on.', 'one given before');
-assert(/^3 approvals were given before/.test(AS.beforeLine(3)), 'three given before');
+eq([AS.beforeLine(1), AS.beforeLine(3)], ['1 approval was given by a former owner of this Scout. They stand until you stop them.',
+  '3 approvals were given by former owners of this Scout. They stand until you stop them.'], 'given before: by former owners, with no promise they run');
 
 console.log('-- what each state offers --');
 eq([AS.actionsFor('requested'), AS.actionsFor('approved'), AS.actionsFor('declined'), AS.actionsFor('stopped'), AS.actionsFor('x')],
@@ -127,14 +132,14 @@ eq([AS.scoutKey(A), AS.scoutKey('x'), AS.scoutKey(null)], [A.toUpperCase(), '', 
 
 console.log('-- what an action says once applied --');
 eq([AS.doneText('approve', 10), AS.doneText('approve', 25), AS.doneText('decline', 0), AS.doneText('stop', 0), AS.doneText('odd', 10)], [
-  'Approved. MeshView asks it through this Scout from its next turn.',
-  'Approved. MeshView asks it through this Scout from its next turn.',
+  'Approved. MeshView may ask it through this Scout while its owner has this route picked.',
+  'Approved. MeshView may ask it through this Scout while its owner has this route picked.',
   'Declined. Its owner sees that you declined.',
   'Stopped. MeshView no longer asks it through this Scout.',
   '',
-], 'with a share above 0 an approval runs from the next turn; decline and stop are the same at any share');
-eq(AS.doneText('approve', 0), 'Approved. It stands still while others’ repeaters may use none of this Scout’s requests; it starts once you raise the share above 0.',
-  'at a share of 0 an approval stands still, and says how it starts');
+], 'an approval promises no turn (sharing off, the row on another route, a stopped pair); decline and stop are the same at any share');
+eq(AS.doneText('approve', 0), 'Approved. It stands still while others’ repeaters may use none of this Scout’s requests; once you raise the share above 0, ' +
+  'MeshView may ask it through this Scout while its owner has this route picked.', 'at a share of 0 an approval stands still, and says what it waits for');
 
 console.log('-- the deep link --');
 eq(AS.scoutAddress('#/account', A.toUpperCase()), '#/account?scout=' + A.toUpperCase(), 'a row opened: its key in the address');

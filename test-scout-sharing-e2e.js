@@ -33,6 +33,10 @@
  *   7. B sets the share to 15 (above the default) and to 0, and A sees
  *      the share's pause line at 0; an approval at 0 says it stands
  *      still; then B uses the default again.
+ *   8. With sharing off on the site B's section says so, and an approval
+ *      no current owner gave reads as a former owner's.
+ * While a row stands still A's state line says what is set ("Set to
+ * every hour through …"), never "On" or that a first request comes.
  * Then, at 375x560 light and 1280x800 dark: a row on a Scout the account
  * owned before (no request) and an approved row whose Scout has no
  * verified owner now both read the same paused line, and Ask stays on for
@@ -133,16 +137,18 @@ function stateOf(w, target) {
 // B's lists: the Scout's value, and its grants (a request only while a row
 // points at it), with the use per repeater over 24 h for an approved one.
 function settingsOf(w) {
-  return { defaultSharedPerHour: 10, observerPerHour: 20,
+  return { defaultSharedPerHour: 10, observerPerHour: 20, sharing: w.sharing !== false,
     scouts: [{ observer: SCOUT_B, name: SCOUT_NAME, sharedPerHour: w.share, inForce: w.share == null ? 10 : w.share }] };
 }
 function grantsOf(w) {
   const grants = Object.keys(w.pairs).filter((t) => w.pairs[t] !== 'requested' || (w.rows[t].on && w.rows[t].observer === SCOUT_B)).map((t) => ({
-    target: t, name: w.names[t], state: w.pairs[t], requestedAt: nowS() - 3600, decidedAt: w.pairs[t] === 'requested' ? null : nowS() - 60, givenBefore: false,
+    target: t, name: w.names[t], state: w.pairs[t], requestedAt: nowS() - 3600, decidedAt: w.pairs[t] === 'requested' ? null : nowS() - 60,
+    givenBefore: w.pairs[t] === 'approved' && !!(w.before && w.before[t]),
     use: w.pairs[t] === 'approved' ? { count: 3, airtimeMs: 1250, lastAt: nowS() - 600,
       kinds: [{ kind: 'request', count: 2, airtimeMs: 900 }, { kind: 'path', count: 1, airtimeMs: 350 }] } : null,
   }));
-  return { scouts: grants.length ? [{ observer: SCOUT_B, name: SCOUT_NAME, grantsBefore: 0, grants }] : [] };
+  const before = grants.filter((g) => g.givenBefore).length;
+  return { scouts: grants.length ? [{ observer: SCOUT_B, name: SCOUT_NAME, grantsBefore: before, grants }] : [] };
 }
 
 function accountBody(who, links) {
@@ -350,7 +356,18 @@ function accountBody(who, links) {
     await o.page.waitForSelector(block + ' [data-testid="node-telemetry-toggle"]');
   }
   async function blockStatus(page, re) {
-    await page.waitForFunction((s) => new RegExp(s).test(document.querySelector('[data-testid="node-telemetry-status"]').textContent), re.source, { timeout: 15000 });
+    // The block draws its status line again after a post: a moment without
+    // one is waited through, not thrown.
+    await page.waitForFunction((s) => {
+      const e = document.querySelector('[data-testid="node-telemetry-status"]');
+      return !!e && new RegExp(s).test(e.textContent);
+    }, re.source, { timeout: 15000 });
+  }
+  // While the rule holds the row still the state line says what is set,
+  // not "On", and no first request or no-answer sentence.
+  async function pausedStateLine(page) {
+    const st = await page.textContent(block + ' [data-testid="node-telemetry-state"]');
+    assert(st.startsWith('Set to every hour through ' + SCOUT_NAME + '.') && !/^On|first request|no answer/i.test(st), 'state ' + st);
   }
   async function pausedText(page) {
     const e = await page.$('[data-testid="node-telemetry-paused"]');
@@ -416,6 +433,7 @@ function accountBody(who, links) {
         assert(last.on === true && last.observer === SCOUT_B && last.target === R1 && !last.hop, 'post ' + JSON.stringify(last));
         await A.page.waitForSelector(block + ' [data-testid="node-telemetry-paused"]');
         assert(/^Waiting:/.test(await pausedText(A.page)), 'pause ' + await pausedText(A.page));
+        await pausedStateLine(A.page);
         await noSideways(A.page);
         assert(!A.errors.length, 'page errors ' + A.errors.join('; '));
       });
@@ -432,7 +450,7 @@ function accountBody(who, links) {
         assert(inView, 'the deep link does not scroll to the Scout');
         if (B.mobile) await tallEnough(B.page, scoutRow);
         await shot(B.page, 'scout-share-request-' + combo.tag, scoutRow);
-        await decide(B, R1, 'approve', /^Approved\./);
+        await decide(B, R1, 'approve', /^Approved\. MeshView may ask it through this Scout while its owner has this route picked\.$/);
         const st = await B.page.getAttribute(await repRow(B.page, R1), 'data-state');
         assert(st === 'approved', 'state ' + st);
         assert(await B.page.$((await repRow(B.page, R1)) + ' [data-testid="account-scout-stop"]'), 'no Stop');
@@ -514,10 +532,12 @@ function accountBody(who, links) {
         await openNode(A, R1);
         await A.page.waitForSelector(block + ' [data-testid="node-telemetry-paused"]');
         assert(/none of its requests/.test(await pausedText(A.page)), 'pause ' + await pausedText(A.page));
+        await pausedStateLine(A.page);
         // An approval at 0 says that it stands still.
         await openAccount(B);
         await decide(B, R2, 'stop', /^Stopped\./);
-        await decide(B, R2, 'approve', /^Approved\. It stands still while others’ repeaters may use none of this Scout’s requests; it starts once you raise the share above 0\.$/);
+        await decide(B, R2, 'approve', new RegExp('^Approved\\. It stands still while others’ repeaters may use none of this Scout’s requests; once you raise the share ' +
+          'above 0, MeshView may ask it through this Scout while its owner has this route picked\\.$'));
         await B.tap(scoutRow + ' [data-testid="account-scout-share-default"]');
         await scoutStatus(B.page, /^Saved: it uses the site’s default/);
         assert(w.settings[w.settings.length - 1].sharedPerHour === null, 'default posted ' + JSON.stringify(w.settings));
@@ -525,6 +545,29 @@ function accountBody(who, links) {
         await noSideways(B.page);
         await shot(B.page, 'scout-share-default-' + combo.tag, scoutRow);
         assert(!A.errors.length && !B.errors.length, 'page errors ' + A.errors.concat(B.errors).join('; '));
+      });
+
+      await step(combo.tag + ': with sharing off on the site B reads it on the section; an approval no current owner gave reads as a former owner’s', async () => {
+        w.sharing = false;
+        w.before = { [R1]: true };
+        await openAccount(B);
+        const off = await B.page.textContent('[data-testid="account-scouts-sharing-off"]');
+        assert(off === 'Sharing is off on this site for now, so MeshView does not run other owners’ repeaters through your Scouts, approved ones ' +
+          'included. Your answers and the share are kept for when the site turns it on again.', 'sharing off ' + off);
+        const first = await B.page.evaluate(([o, r]) => !!(document.querySelector(o).compareDocumentPosition(document.querySelector(r)) & Node.DOCUMENT_POSITION_FOLLOWING),
+          ['[data-testid="account-scouts-sharing-off"]', scoutRow]);
+        assert(first, 'the line does not come before the Scouts');
+        const rs = await B.page.textContent((await repRow(B.page, R1)) + ' [data-testid="account-scout-repeater-state"]');
+        assert(rs === 'Approved by a former owner of this Scout', 'state ' + rs);
+        const bl = await B.page.textContent(scoutRow + ' [data-testid="account-scout-before"]');
+        assert(bl === '1 approval was given by a former owner of this Scout. They stand until you stop them.', 'before ' + bl);
+        await noSideways(B.page);
+        await shot(B.page, 'scout-share-sharing-off-' + combo.tag, '[data-testid="account-scouts"]');
+        w.sharing = true;
+        w.before = null;
+        await openAccount(B);
+        assert(!(await B.page.$('[data-testid="account-scouts-sharing-off"]')), 'the line stays with sharing on');
+        assert(!B.errors.length, 'page errors ' + B.errors.join('; '));
       });
     } finally {
       await A.ctx.close();
@@ -539,7 +582,7 @@ function accountBody(who, links) {
   // row is on. Then an owner with no Scout of their own is offered Ask.
   const PAUSED_NOT_OWNED = 'Paused: your account does not own this observer, and no approval from a verified owner of it counts for this repeater now, ' +
     'so MeshView does not ask it. It starts again by itself once you link the observer again, or once a verified owner of it approves this ' +
-    'repeater; an approval given earlier counts again when someone links the Scout. To ask its owners, use Ask the Scout’s owner.';
+    'repeater; an approval given earlier counts again when someone links the Scout. You can ask its owners only while the Scout has a verified owner.';
   for (const o of [{ viewport: { width: 375, height: 560 }, theme: 'light' }, { viewport: { width: 1280, height: 800 }, theme: 'dark' }]) {
     const tag = (o.viewport.width < 600 ? 'phone-' : 'desk-') + o.theme;
     const w = newWorld();
@@ -552,6 +595,7 @@ function accountBody(who, links) {
         await openNode(A, R2);
         await A.page.waitForSelector(block + ' [data-testid="node-telemetry-paused"]');
         assert(await pausedText(A.page) === PAUSED_NOT_OWNED, 'pause ' + await pausedText(A.page));
+        await pausedStateLine(A.page);
         assert(await A.page.$eval(route, (e) => e.value) === SCOUT_B + '|', 'the route it is on is not picked');
         assert(await A.page.textContent(change) === 'Ask the Scout’s owner' && !(await A.page.$eval(change, (e) => e.disabled)), 'Ask is not on');
         const note = await A.page.textContent(block + ' [data-testid="node-telemetry-ask-note"]');
@@ -578,7 +622,7 @@ function accountBody(who, links) {
         assert(await pausedText(A.page) === PAUSED_NOT_OWNED, 'pause ' + await pausedText(A.page));
         assert(!(await A.page.$eval(change, (e) => e.disabled)), 'Ask is not on');
         await A.tap(change);
-        await blockStatus(A.page, /^No verified owner holds that Scout now/);
+        await blockStatus(A.page, /^MeshView cannot send through that observer for you now\. Pick one of your own observers, or another Scout\.$/);
         w.ownerless = false;
         assert(!A.errors.length, 'page errors ' + A.errors.join('; '));
       });
