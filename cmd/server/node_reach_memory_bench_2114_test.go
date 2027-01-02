@@ -2,35 +2,52 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"sort"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 )
 
-// BenchmarkReach2114 times the Reach row selection for a 7-day window, from
+// BenchmarkReach2114 times the Reach row selection for a window, from
 // the database scan (what master does) and from memory (#2114), on a
 // synthetic store: REACH2114_TX transmissions (default 60000) with up to 31
-// observations each, spread over 80 hours. It reports the rows found and,
-// with a concurrent writer, the longest wait of that writer for s.mu.
+// observations each, spread over 80 hours. It reports the rows found
+// (TestReachMemory_ScanHoldsLockPerChunk logs the writer's wait for s.mu).
+// REACH2114_DAYS keeps that many days in the database and 7 in memory, at
+// 42,000 transmissions a day before the edge (the issue site's rate), which
+// the late set's build walks (review 3, F2; memory-cold builds it each time).
+// Their ids are negative, below the traffic's, as the ingestor numbers them.
 //
-//	REACH2114_TX=100000 go test -run '^$' -bench BenchmarkReach2114 -benchtime 5x
+//	REACH2114_TX=100000 REACH2114_DAYS=30 go test -run '^$' -bench BenchmarkReach2114 -benchtime 5x
 func BenchmarkReach2114(b *testing.B) {
 	nTx := 60000
 	if v, err := strconv.Atoi(os.Getenv("REACH2114_TX")); err == nil && v > 0 {
 		nTx = v
 	}
 	t0 := time.Now()
-	path, now := reach2114SyntheticObs(b, nTx, 31, 9)
+	path, now := reach2114Synthetic(b, nTx, 31, 9)
+	var pcfg *PacketStoreConfig
+	if days, _ := strconv.Atoi(os.Getenv("REACH2114_DAYS")); days > 7 {
+		pcfg = &PacketStoreConfig{RetentionHours: 168}
+		for _, q := range []string{fmt.Sprintf(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < %d)
+			INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen)
+			SELECT -i, '0100', 'old'||i, strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ', %[2]d-i*86400/42000, 'unixepoch'), 1, 1, 1, '{}', %[2]d-i*86400/42000 FROM n`,
+			(days-7)*42000, now.Unix()-168*3600-60), `INSERT INTO observations (id, transmission_id, observer_idx, direction, snr, rssi, path_json, timestamp)
+			SELECT id, id, 1, 'rx', 1.0, -90, '[]', last_seen FROM transmissions WHERE id < 0`} {
+			if _, err := reach2114Writer(b, path).Exec(q); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
 	built := time.Since(t0)
-	srv := reach2114Server(b, path, nil, nil)
+	srv := reach2114Server(b, path, pcfg, nil)
 	var nObs int
 	srv.db.conn.QueryRow(`SELECT COUNT(*) FROM observations`).Scan(&nObs)
 	b.Logf("store: %d transmissions, %d observations (DB built in %v)", len(srv.store.packets), nObs, built.Round(time.Second))
 
-	since := now.Add(-7 * 24 * time.Hour).Unix()
+	since := time.Now().Add(-79 * time.Hour).Unix() // all the traffic, inside the proven edge
 	ctx := context.Background()
 	// Rank the nodes by matching rows: the busiest one and the median one.
 	type target struct {
@@ -69,38 +86,13 @@ func BenchmarkReach2114(b *testing.B) {
 			}
 			b.ReportMetric(float64(tc.t.rows), "rows")
 		})
-		// The same with a writer taking s.mu every 100 µs: how long it
-		// waits is how long one chunk holds the read lock.
-		b.Run("memory+writer/"+tc.name, func(b *testing.B) {
-			stop := make(chan struct{})
-			var wg sync.WaitGroup
-			var maxWait time.Duration
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for {
-					select {
-					case <-stop:
-						return
-					default:
-					}
-					w0 := time.Now()
-					srv.store.mu.Lock()
-					d := time.Since(w0)
-					srv.store.mu.Unlock()
-					maxWait = max(maxWait, d)
-					time.Sleep(100 * time.Microsecond)
-				}
-			}()
+		b.Run("memory-cold/"+tc.name, func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
+				srv.reachLate.v = reachLateSet{}
 				if _, _, ok := srv.reachRowsFromMemory(ctx, tc.t.toks, since); !ok {
 					b.Fatal("memory declined")
 				}
 			}
-			close(stop)
-			wg.Wait()
-			b.ReportMetric(float64(tc.t.rows), "rows")
-			b.ReportMetric(float64(maxWait.Microseconds()), "max-writer-wait-µs")
 		})
 	}
 }

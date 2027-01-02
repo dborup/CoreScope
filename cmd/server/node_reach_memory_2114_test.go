@@ -68,6 +68,7 @@ func reach2114Server(t testing.TB, path string, pcfg *PacketStoreConfig, cfg *Co
 	if err := store.RunStartupLoad(500); err != nil {
 		t.Fatal(err)
 	}
+	store.hashMigrationComplete.Store(true) // main.go runs it after the load
 	if cfg == nil {
 		cfg = &Config{}
 	}
@@ -143,18 +144,41 @@ func reach2114Writer(t testing.TB, path string) *sql.DB {
 	return w
 }
 
-// reach2114TargetFor returns a target whose token is a hop of path_json.
-func reach2114TargetFor(t testing.TB, srv *Server, pathJSON string) map[string]bool {
-	t.Helper()
-	toks := reach2114TargetOf(t, srv, pathJSON)
-	if toks == nil {
-		t.Fatalf("no target has a hop of %s", pathJSON)
-	}
-	return toks
+// reach2114Max returns the highest transmission and observation ids.
+func reach2114Max(w *sql.DB) (tx, obs int) {
+	w.QueryRow(`SELECT MAX(id) FROM transmissions`).Scan(&tx)
+	w.QueryRow(`SELECT MAX(id) FROM observations`).Scan(&obs)
+	return tx, obs
 }
 
-// reach2114TargetOf is reach2114TargetFor, nil when no target has a hop.
-func reach2114TargetOf(t testing.TB, srv *Server, pathJSON string) map[string]bool {
+// reach2114Path returns the path of the first observation that has one.
+func reach2114Path(t testing.TB, w *sql.DB) (pj string) {
+	t.Helper()
+	if err := w.QueryRow(`SELECT path_json FROM observations WHERE path_json != '[]' ORDER BY id LIMIT 1`).Scan(&pj); err != nil {
+		t.Fatal(err)
+	}
+	return pj
+}
+
+// reach2114Tx and reach2114Obs write one row as the ingestor does.
+func reach2114Tx(t testing.TB, w *sql.DB, id int, hash string, first time.Time, lastSeen int64) {
+	t.Helper()
+	if _, err := w.Exec(`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen) VALUES (?,'0100',?,?,1,1,1,'{}',?)`,
+		id, hash, first.UTC().Format(time.RFC3339), lastSeen); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func reach2114Obs(t testing.TB, w *sql.DB, id, tx int, observer interface{}, snr float64, path string, ts int64) {
+	t.Helper()
+	if _, err := w.Exec(`INSERT INTO observations (id, transmission_id, observer_idx, direction, snr, rssi, path_json, timestamp) VALUES (?,?,?,'rx',?,-80,?,?)`,
+		id, tx, observer, snr, path, ts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// reach2114TargetFor returns a target whose token is a hop of path_json.
+func reach2114TargetFor(t testing.TB, srv *Server, pathJSON string) map[string]bool {
 	t.Helper()
 	var hops []string
 	json.Unmarshal([]byte(pathJSON), &hops)
@@ -166,6 +190,7 @@ func reach2114TargetOf(t testing.TB, srv *Server, pathJSON string) map[string]bo
 			}
 		}
 	}
+	t.Fatalf("no target has a hop of %s", pathJSON)
 	return nil
 }
 
@@ -223,15 +248,9 @@ func TestReachMemoryMatchesDatabase_Fixture(t *testing.T) {
 // either case, SNRs that are not multiples of 0.25, TX reports, adverts
 // whose from_pubkey is upper case, late receptions (up to 40 h after
 // first_seen), clock skew, and pairs of rows without an observer on the same
-// path (the database keeps both, the store one).
-func reach2114Synthetic(t testing.TB, nTx int, seed uint64) (path string, now time.Time) {
-	t.Helper()
-	return reach2114SyntheticObs(t, nTx, 6, seed)
-}
-
-// reach2114SyntheticObs is reach2114Synthetic with up to maxObs
-// observations per transmission.
-func reach2114SyntheticObs(t testing.TB, nTx, maxObs int, seed uint64) (path string, now time.Time) {
+// path (the database keeps both, the store one). Up to maxObs observations
+// per transmission.
+func reach2114Synthetic(t testing.TB, nTx, maxObs int, seed uint64) (path string, now time.Time) {
 	t.Helper()
 	path = rpm2CopyFile(t, filepath.Join("..", "..", "test-fixtures", reach2114Fixture))
 	conn, err := sql.Open("sqlite", path)
@@ -367,7 +386,7 @@ var reach2114Windows = []time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour,
 // of the nodes, every window, with and without the cap. The rows without an
 // observer that the store keeps once come back twice, as the scan has them.
 func TestReachMemoryMatchesDatabase_Synthetic(t *testing.T) {
-	path, now := reach2114Synthetic(t, 400, 1)
+	path, now := reach2114Synthetic(t, 400, 6, 1)
 	srv := reach2114Server(t, path, nil, nil)
 	targets := reach2114Targets(t, srv)
 	keys := reach2114Sample(targets, 6)
@@ -391,11 +410,10 @@ func TestReachMemoryMatchesDatabase_Synthetic(t *testing.T) {
 
 // TestReachMemory_RetentionEvictionAndLateRows: 48 h of memory. Windows
 // inside it are answered from memory, including late receptions of evicted
-// transmissions and a reception the poller skipped because its transmission
-// was evicted (both found by the query for transmissions first seen before
-// the edge); windows beyond it go to the database.
+// transmissions (the late set; TestReachMemory_RowsAfterTheLoad adds one the
+// poller skipped); windows beyond it go to the database.
 func TestReachMemory_RetentionEvictionAndLateRows(t *testing.T) {
-	path, now := reach2114Synthetic(t, 500, 2)
+	path, now := reach2114Synthetic(t, 500, 6, 2)
 	srv := reach2114Server(t, path, &PacketStoreConfig{RetentionHours: 48}, nil)
 	store := srv.store
 	store.mu.Lock()
@@ -403,30 +421,6 @@ func TestReachMemory_RetentionEvictionAndLateRows(t *testing.T) {
 	store.mu.Unlock()
 	if evicted == 0 {
 		t.Fatal("the test needs evicted transmissions")
-	}
-
-	// A new reception of an evicted transmission: the poller skips it.
-	var evictedTx int
-	var evictedPath string
-	if err := srv.db.conn.QueryRow(`SELECT t.id, o.path_json FROM transmissions t JOIN observations o ON o.transmission_id = t.id
-		WHERE t.first_seen < ? AND o.path_json != '[]' ORDER BY t.id LIMIT 1`, now.Add(-50*time.Hour).Format(time.RFC3339)).Scan(&evictedTx, &evictedPath); err != nil {
-		t.Fatal(err)
-	}
-	if store.byTxID[evictedTx] != nil {
-		t.Fatalf("tx %d should be evicted", evictedTx)
-	}
-	var maxObs int
-	srv.db.conn.QueryRow(`SELECT MAX(id) FROM observations`).Scan(&maxObs)
-	w := reach2114Writer(t, path)
-	if _, err := w.Exec(`INSERT INTO observations (id, transmission_id, observer_idx, direction, snr, rssi, path_json, timestamp) VALUES (?,?,NULL,'rx',1.1,-80,?,?)`,
-		maxObs+1, evictedTx, evictedPath, now.Add(-time.Minute).Unix()); err != nil {
-		t.Fatal(err)
-	}
-	store.IngestNewObservations(maxObs, 100)
-	lateToks := reach2114TargetFor(t, srv, evictedPath)
-	mem, _, ok := srv.reachRowsFromMemory(context.Background(), lateToks, now.Add(-time.Hour).Unix())
-	if !ok || len(mem) == 0 {
-		t.Fatalf("the late reception's window: served=%v rows=%d", ok, len(mem))
 	}
 
 	targets := reach2114Targets(t, srv)
@@ -446,106 +440,7 @@ func TestReachMemory_RetentionEvictionAndLateRows(t *testing.T) {
 			}
 		}
 	}
-	reach2114Compare(t, srv, "late reception", lateToks, now.Add(-time.Hour).Unix())
 	t.Logf("inside 48 h: %d identical from memory; beyond: %d from the database", servedInside, declinedBeyond)
-}
-
-// TestReachMemory_PollerDuplicates: rows the database keeps twice and the
-// store once, arriving through both poller paths after the load (review
-// F3): observer-less receptions of a held transmission
-// (IngestNewObservations) and a new transmission with two of them
-// (IngestNewFromDB).
-func TestReachMemory_PollerDuplicates(t *testing.T) {
-	path, now := reach2114Synthetic(t, 400, 14)
-	srv := reach2114Server(t, path, nil, nil)
-	w := reach2114Writer(t, path)
-	var maxTx, maxObs int
-	w.QueryRow(`SELECT MAX(id) FROM transmissions`).Scan(&maxTx)
-	w.QueryRow(`SELECT MAX(id) FROM observations`).Scan(&maxObs)
-	var txID int
-	var pj string
-	if err := w.QueryRow(`SELECT transmission_id, path_json FROM observations WHERE path_json != '[]' AND timestamp > ? ORDER BY id LIMIT 1`,
-		now.Add(-20*time.Hour).Unix()).Scan(&txID, &pj); err != nil {
-		t.Fatal(err)
-	}
-	toks := reach2114TargetFor(t, srv, pj)
-	since := now.Add(-24 * time.Hour).Unix()
-	_, before := reach2114Compare(t, srv, "before", toks, since)
-	ts := now.Add(-time.Minute).Unix()
-	insObs := func(id, tx int, snr float64) {
-		t.Helper()
-		if _, err := w.Exec(`INSERT INTO observations (id, transmission_id, observer_idx, direction, snr, rssi, path_json, timestamp) VALUES (?,?,NULL,'rx',?,-80,?,?)`, id, tx, snr, pj, ts); err != nil {
-			t.Fatal(err)
-		}
-	}
-	insObs(maxObs+1, txID, 2.5)
-	insObs(maxObs+2, txID, 3.5)
-	w.Exec(`UPDATE transmissions SET last_seen = ? WHERE id = ?`, ts, txID)
-	srv.store.IngestNewObservations(maxObs, 100)
-	if _, err := w.Exec(`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen) VALUES (?,?,?,?,1,1,1,'{}',?)`,
-		maxTx+1, "0100", "rvnew0001", now.Add(-time.Minute).Format(time.RFC3339), ts); err != nil {
-		t.Fatal(err)
-	}
-	insObs(maxObs+3, maxTx+1, 4.5)
-	insObs(maxObs+4, maxTx+1, 5.5)
-	// A transmission whose kept observer-less row is older than the window
-	// and whose duplicate, heard again, is in it.
-	old := now.Add(-30 * time.Hour)
-	if _, err := w.Exec(`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen) VALUES (?,?,?,?,1,1,1,'{}',?)`,
-		maxTx+2, "0100", "rvnew0002", old.Format(time.RFC3339), old.Unix()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Exec(`INSERT INTO observations (id, transmission_id, observer_idx, direction, snr, rssi, path_json, timestamp) VALUES (?,?,NULL,'rx',6.5,-80,?,?)`, maxObs+5, maxTx+2, pj, old.Unix()); err != nil {
-		t.Fatal(err)
-	}
-	srv.store.IngestNewFromDB(maxTx, 100)
-	insObs(maxObs+6, maxTx+2, 7.5)
-	w.Exec(`UPDATE transmissions SET last_seen = ? WHERE id = ?`, ts, maxTx+2)
-	srv.store.IngestNewObservations(maxObs+5, 100)
-
-	ok, after := reach2114Compare(t, srv, "after", toks, since)
-	if !ok || after != before+5 {
-		t.Fatalf("served=%v rows %d → %d, want the 5 new rows in the window", ok, before, after)
-	}
-}
-
-// TestReachMemory_WindowAtNewestObservation: a window that starts exactly
-// at a transmission's newest observation (review F3).
-func TestReachMemory_WindowAtNewestObservation(t *testing.T) {
-	path, _ := reach2114Synthetic(t, 400, 15)
-	srv := reach2114Server(t, path, nil, nil)
-	rows, err := srv.db.conn.Query(`SELECT o.path_json, o.timestamp FROM observations o
-		WHERE o.path_json != '[]' AND o.timestamp = (SELECT MAX(timestamp) FROM observations o2 WHERE o2.transmission_id = o.transmission_id)
-		ORDER BY o.id LIMIT 70`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type edge struct {
-		pj string
-		ts int64
-	}
-	var edges []edge
-	for rows.Next() {
-		var e edge
-		rows.Scan(&e.pj, &e.ts)
-		edges = append(edges, e)
-	}
-	rows.Close()
-	checked := 0
-	for _, e := range edges {
-		toks := reach2114TargetOf(t, srv, e.pj)
-		if toks == nil {
-			continue // only ambiguous hops
-		}
-		if ok, n := reach2114Compare(t, srv, "edge", toks, e.ts); !ok || n == 0 {
-			t.Fatalf("since=%d: served=%v rows=%d, want the newest observation", e.ts, ok, n)
-		}
-		checked++
-	}
-	if checked < 20 {
-		t.Fatalf("only %d windows checked", checked)
-	}
-	t.Logf("%d windows at a newest observation identical", checked)
 }
 
 // TestReachMemory_HashMerges: an in-memory hash merge drops a duplicate the
@@ -553,15 +448,10 @@ func TestReachMemory_WindowAtNewestObservation(t *testing.T) {
 // merges it; and an ingestor merge moves rows to a transmission the store
 // does not know holds them. Both stay identical.
 func TestReachMemory_HashMerges(t *testing.T) {
-	path, now := reach2114Synthetic(t, 200, 16)
+	path, now := reach2114Synthetic(t, 200, 6, 16)
 	w := reach2114Writer(t, path)
-	var maxTx, maxObs int
-	w.QueryRow(`SELECT MAX(id) FROM transmissions`).Scan(&maxTx)
-	w.QueryRow(`SELECT MAX(id) FROM observations`).Scan(&maxObs)
-	var pj string
-	if err := w.QueryRow(`SELECT path_json FROM observations WHERE path_json != '[]' ORDER BY id LIMIT 1`).Scan(&pj); err != nil {
-		t.Fatal(err)
-	}
+	maxTx, maxObs := reach2114Max(w)
+	pj := reach2114Path(t, w)
 	// Two pairs (winner, loser), the winner an hour older than the window,
 	// the loser's row in it. Pair 0 is merged by the ingestor: the winner's
 	// row has another path and the loser's row (another observer) moves to
@@ -572,19 +462,13 @@ func TestReachMemory_HashMerges(t *testing.T) {
 		observer int
 		path     string
 	}
-	pairs := [][2]row{{{1, "[]"}, {2, pj}}, {{1, pj}, {1, pj}}}
+	pairs := [][2]row{{{1, "[]"}, {2, pj}}, {{1, pj}, {1, pj}}, {{3, pj}, {3, pj}}}
 	for k, pair := range pairs {
 		for j, r := range pair {
 			id := maxTx + 1 + 2*k + j
 			at := ts - 3600*int64(1-j)
-			if _, err := w.Exec(`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen) VALUES (?,?,?,?,1,1,1,'{}',?)`,
-				id, "0100", fmt.Sprintf("merge%d%d", k, j), time.Unix(at, 0).UTC().Format(time.RFC3339), at); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := w.Exec(`INSERT INTO observations (id, transmission_id, observer_idx, direction, snr, rssi, path_json, timestamp) VALUES (?,?,?,'rx',?,-80,?,?)`,
-				maxObs+1+2*k+j, id, r.observer, 1.5+float64(j), r.path, at); err != nil {
-				t.Fatal(err)
-			}
+			reach2114Tx(t, w, id, fmt.Sprintf("merge%d%d", k, j), time.Unix(at, 0), at)
+			reach2114Obs(t, w, maxObs+1+2*k+j, id, r.observer, 1.5+float64(j), r.path, at)
 		}
 	}
 	srv := reach2114Server(t, path, nil, nil)
@@ -592,13 +476,16 @@ func TestReachMemory_HashMerges(t *testing.T) {
 	since := ts - 60
 	_, before := reach2114Compare(t, srv, "before", toks, since)
 
-	// In memory: the second pair merges; the loser's row is a duplicate.
+	// In memory: the second and third pairs merge, one after the other; each
+	// loser's row is a duplicate, and the first stays named (review 3, R4).
 	store := srv.store
-	store.withLock(func() {
-		l := store.byTxID[maxTx+4]
-		store.applyContentHashUpdates([]hashUpdate{{tx: l, oldHash: l.Hash, newHash: store.byTxID[maxTx+3].Hash}})
-	})
-	if store.byTxID[maxTx+4] != nil || len(store.reachMerged) != 1 {
+	for _, winner := range []int{maxTx + 3, maxTx + 5} {
+		store.withLock(func() {
+			l := store.byTxID[winner+1]
+			store.applyContentHashUpdates([]hashUpdate{{tx: l, oldHash: l.Hash, newHash: store.byTxID[winner].Hash}})
+		})
+	}
+	if store.byTxID[maxTx+4] != nil || store.byTxID[maxTx+6] != nil || len(store.reachMerged) != 2 {
 		t.Fatal("the in-memory merge did not happen")
 	}
 	if ok, n := reach2114Compare(t, srv, "memory merge", toks, since); !ok || n != before {
@@ -627,37 +514,18 @@ func TestReachMemory_HashMerges(t *testing.T) {
 // query for transmissions older than the edge does not find it, so the merge
 // must name it.
 func TestReachMemory_MergeWinnerTookEarlierFirstSeen(t *testing.T) {
-	path, now := reach2114Synthetic(t, 400, 18)
+	path, now := reach2114Synthetic(t, 400, 6, 18)
 	w := reach2114Writer(t, path)
-	var maxTx, maxObs int
-	w.QueryRow(`SELECT MAX(id) FROM transmissions`).Scan(&maxTx)
-	w.QueryRow(`SELECT MAX(id) FROM observations`).Scan(&maxObs)
-	var pj string
-	if err := w.QueryRow(`SELECT path_json FROM observations WHERE path_json != '[]' ORDER BY id LIMIT 1`).Scan(&pj); err != nil {
-		t.Fatal(err)
-	}
+	maxTx, maxObs := reach2114Max(w)
+	pj := reach2114Path(t, w)
 	winnerAt := now.Add(-47 * time.Hour)
 	loserAt := now.Add(-49 * time.Hour)
 	late := now.Add(-time.Hour)
-	for _, q := range []struct {
-		sql  string
-		args []interface{}
-	}{
-		{`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen) VALUES (?,?,?,?,1,1,1,'{}',?)`,
-			[]interface{}{maxTx + 1, "0100", "mergewin", winnerAt.Format(time.RFC3339), winnerAt.Unix()}},
-		{`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen) VALUES (?,?,?,?,1,1,1,'{}',?)`,
-			[]interface{}{maxTx + 2, "0100", "mergelose", loserAt.Format(time.RFC3339), late.Unix()}},
-		{`INSERT INTO observations (id, transmission_id, observer_idx, direction, snr, rssi, path_json, timestamp) VALUES (?,?,1,'rx',1.5,-80,?,?)`,
-			[]interface{}{maxObs + 1, maxTx + 1, pj, winnerAt.Unix()}},
-		{`INSERT INTO observations (id, transmission_id, observer_idx, direction, snr, rssi, path_json, timestamp) VALUES (?,?,2,'rx',2.5,-80,'[]',?)`,
-			[]interface{}{maxObs + 2, maxTx + 2, loserAt.Unix()}},
-		{`INSERT INTO observations (id, transmission_id, observer_idx, direction, snr, rssi, path_json, timestamp) VALUES (?,?,2,'rx',3.5,-80,?,?)`,
-			[]interface{}{maxObs + 3, maxTx + 2, pj, late.Unix()}},
-	} {
-		if _, err := w.Exec(q.sql, q.args...); err != nil {
-			t.Fatal(err)
-		}
-	}
+	reach2114Tx(t, w, maxTx+1, "mergewin", winnerAt, winnerAt.Unix())
+	reach2114Tx(t, w, maxTx+2, "mergelose", loserAt, late.Unix())
+	reach2114Obs(t, w, maxObs+1, maxTx+1, 1, 1.5, pj, winnerAt.Unix())
+	reach2114Obs(t, w, maxObs+2, maxTx+2, 2, 2.5, "[]", loserAt.Unix())
+	reach2114Obs(t, w, maxObs+3, maxTx+2, 2, 3.5, pj, late.Unix())
 	srv := reach2114Server(t, path, &PacketStoreConfig{RetentionHours: 48}, nil)
 	store := srv.store
 	if store.byTxID[maxTx+1] == nil || store.byTxID[maxTx+2] == nil {
@@ -687,7 +555,7 @@ func TestReachMemory_MergeWinnerTookEarlierFirstSeen(t *testing.T) {
 // fills a path the store read empty (review F2). Memory reads that
 // transmission's rows from the database and stays identical.
 func TestReachMemory_EmptyPathBackfilled(t *testing.T) {
-	path, now := reach2114Synthetic(t, 400, 11)
+	path, now := reach2114Synthetic(t, 400, 6, 11)
 	w := reach2114Writer(t, path)
 	var oid int
 	var pj string
@@ -715,7 +583,7 @@ func TestReachMemory_EmptyPathBackfilled(t *testing.T) {
 // without proven coverage, a window before the edge and a schema without
 // last_seen all leave the answer to the database.
 func TestReachMemory_DeclinesWhenNotProvable(t *testing.T) {
-	path, now := reach2114Synthetic(t, 300, 3)
+	path, now := reach2114Synthetic(t, 300, 6, 3)
 	srv := reach2114Server(t, path, nil, nil)
 	var toks map[string]bool
 	for _, toks = range reach2114Targets(t, srv) {
@@ -726,11 +594,18 @@ func TestReachMemory_DeclinesWhenNotProvable(t *testing.T) {
 	if _, _, ok := srv.reachRowsFromMemory(ctx, toks, since); !ok {
 		t.Fatal("baseline: memory should answer")
 	}
-	t.Run("hash merge during scan", func(t *testing.T) {
-		reachMemScanHook = func() { srv.store.reachMergeGen.Add(1) }
-		defer func() { reachMemScanHook = nil }()
+	t.Run("hash migration running", func(t *testing.T) {
+		srv.store.hashMigrationComplete.Store(false)
+		defer srv.store.hashMigrationComplete.Store(true)
 		if _, _, ok := srv.reachRowsFromMemory(ctx, toks, since); ok {
-			t.Fatal("memory answered across a merge")
+			t.Fatal("memory answered while the migration can still merge")
+		}
+	})
+	t.Run("too many late receptions", func(t *testing.T) {
+		defer func(orig int) { reachLateMax, srv.reachLate.v = orig, reachLateSet{} }(reachLateMax)
+		reachLateMax, srv.reachLate.v = 0, reachLateSet{}
+		if _, _, ok := srv.reachRowsFromMemory(ctx, toks, now.Add(-time.Hour).Unix()); ok {
+			t.Fatal("memory answered over the late-reception cap")
 		}
 	})
 	t.Run("eviction during scan moves the edge past since", func(t *testing.T) {
@@ -764,37 +639,45 @@ func TestReachMemory_DeclinesWhenNotProvable(t *testing.T) {
 	})
 }
 
-// TestReachMemory_ReadQueryPlan: the read goes through the indexes
-// production has: transmissions by first_seen and observations by
-// (transmission_id, timestamp), never a scan of either table.
+// TestReachMemory_ReadQueryPlan: the read and the late receptions go
+// through the indexes production has: observations by (transmission_id,
+// timestamp) and by timestamp, never a scan of either table.
 func TestReachMemory_ReadQueryPlan(t *testing.T) {
-	path, _ := reach2114Synthetic(t, 50, 17)
+	path, _ := reach2114Synthetic(t, 50, 6, 17)
 	srv := reach2114Server(t, path, nil, nil)
 	like, likeArgs := reachLikeClause(map[string]bool{"AB": true})
-	args := append([]interface{}{"[1,2]", "[]", "2026-01-01T00:00:00", 0, 0}, likeArgs...)
-	rs, err := srv.db.conn.Query(`EXPLAIN QUERY PLAN `+reachTxRowsSQL(like), args...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rs.Close()
-	var plan []string
-	for rs.Next() {
-		var id, parent, notused int
-		var detail string
-		if err := rs.Scan(&id, &parent, &notused, &detail); err != nil {
+	for _, q := range []struct {
+		sql  string
+		args []interface{}
+		want []string
+	}{
+		{reachTxRowsSQL(like), append([]interface{}{"[1,2]", "[]", 0, 0, 0}, likeArgs...), []string{"idx_observations_tx_ts"}},
+		{reachLateSQL, []interface{}{"2026-01-01T00:00:00", 0, 10}, []string{"idx_observations_timestamp"}},
+	} {
+		rs, err := srv.db.conn.Query(`EXPLAIN QUERY PLAN `+q.sql, q.args...)
+		if err != nil {
 			t.Fatal(err)
 		}
-		plan = append(plan, detail)
-	}
-	joined := strings.Join(plan, "\n")
-	for _, want := range []string{"idx_transmissions_first_seen", "idx_observations_tx_ts"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("plan does not use %s:\n%s", want, joined)
+		var plan []string
+		for rs.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rs.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
 		}
-	}
-	for _, line := range plan {
-		if f := strings.Fields(line); len(f) >= 2 && f[0] == "SCAN" && slices.Contains([]string{"o", "t", "observations", "transmissions"}, f[1]) {
-			t.Errorf("plan scans a table: %q\n%s", line, joined)
+		rs.Close()
+		joined := strings.Join(plan, "\n")
+		for _, want := range q.want {
+			if !strings.Contains(joined, want) {
+				t.Errorf("plan does not use %s:\n%s", want, joined)
+			}
+		}
+		for _, line := range plan {
+			if f := strings.Fields(line); len(f) >= 2 && f[0] == "SCAN" && slices.Contains([]string{"o", "t", "observations", "transmissions"}, f[1]) {
+				t.Errorf("plan scans a table: %q\n%s", line, joined)
+			}
 		}
 	}
 }
@@ -851,7 +734,7 @@ func TestPathLikeAny_MatchesSQLiteLike(t *testing.T) {
 // window scan: the Go endpoint test that goes through the memory path
 // (review F5).
 func TestNodeReach_EndpointFromMemoryIdentical(t *testing.T) {
-	path, _ := reach2114Synthetic(t, 600, 4)
+	path, _ := reach2114Synthetic(t, 600, 6, 4)
 	probe := reach2114Server(t, path, nil, nil)
 	keys := reach2114Sample(reach2114Targets(t, probe), 1)
 	// Hide one identity by blacklist and one by name, both among the
@@ -926,7 +809,7 @@ func reach2114Canonical(t *testing.T, body string) string {
 // of reachMemChunkTxs transmissions, so the wait does not grow with the
 // store. Logged for the PR; the bound is loose for loaded machines.
 func TestReachMemory_ScanHoldsLockPerChunk(t *testing.T) {
-	path, now := reach2114Synthetic(t, 2000, 5)
+	path, now := reach2114Synthetic(t, 2000, 6, 5)
 	srv := reach2114Server(t, path, nil, nil)
 	var toks map[string]bool
 	for _, toks = range reach2114Targets(t, srv) {
@@ -976,14 +859,45 @@ func TestReachMemory_ScanHoldsLockPerChunk(t *testing.T) {
 // with the evicted transmissions' later receptions found by the query for
 // transmissions first seen before the edge. Both are identical to the scan.
 func TestReachMemory_MemoryCapEviction(t *testing.T) {
-	path, now := reach2114Synthetic(t, 500, 6)
+	path, now := reach2114Synthetic(t, 1000, 6, 6)
 	srv := reach2114Server(t, path, nil, nil)
 	store := srv.store
 	store.mu.Lock()
 	store.maxMemoryMB = 1 // the eviction below is a memory-cap eviction
+	edgeTx := store.packets[len(store.packets)/2-1]
 	store.evictHeadLocked(len(store.packets) / 2)
 	head, _ := parseObsTimestamp(store.packets[0].FirstSeen)
+	edge := store.analyticsHistory.evictedFrom
 	store.mu.Unlock()
+
+	// A late reception of the transmission that set the edge (edge =
+	// its first_seen + 1 ns), written after the load (review 3, R5b).
+	w := reach2114Writer(t, path)
+	_, maxObs := reach2114Max(w)
+	edgePath := reach2114Path(t, w)
+	reach2114Obs(t, w, maxObs+1, edgeTx.ID, 3, 1.1, edgePath, now.Add(-time.Minute).Unix())
+	if ok, n := reach2114Compare(t, srv, "edge transmission", reach2114TargetFor(t, srv, edgePath), edge.Unix()+1); !ok || n == 0 {
+		t.Fatalf("edge transmission's late reception: served=%v rows=%d", ok, n)
+	}
+	// A second eviction moves the edge past the late set's bound, which must
+	// be rebuilt. A loaded last reception, exactly at since, of a transmission
+	// first seen between the two bounds, with the edge on its second: the new
+	// set reads it (review 3, R6).
+	oldBound := srv.reachLate.v.boundAt.UTC().Format("2006-01-02T15:04:05")
+	store.withLock(func() { store.evictHeadLocked(len(store.packets) / 2) })
+	var lateTS int64
+	var latePath string
+	if err := w.QueryRow(`SELECT o.timestamp, o.path_json FROM observations o JOIN transmissions t ON t.id = o.transmission_id
+		WHERE o.id <= ? AND t.first_seen >= ? AND t.first_seen < ? AND o.timestamp > ? AND o.path_json != '[]'
+		AND NOT EXISTS (SELECT 1 FROM observations o2 WHERE o2.transmission_id = t.id AND o2.timestamp > o.timestamp) ORDER BY o.timestamp LIMIT 1`,
+		maxObs, oldBound, store.packets[0].FirstSeen, store.analyticsHistory.evictedFrom.Unix()+1).Scan(&lateTS, &latePath); err != nil {
+		t.Fatal(err)
+	}
+	store.withLock(func() { store.analyticsHistory.evictedFrom = time.Unix(lateTS, 0) })
+	if ok, n := reach2114Compare(t, srv, "late at since", reach2114TargetFor(t, srv, latePath), lateTS); !ok || n == 0 {
+		t.Fatalf("late reception at since: served=%v rows=%d", ok, n)
+	}
+	head, _ = parseObsTimestamp(store.packets[0].FirstSeen)
 	above, below := 0, 0
 	targets := reach2114Targets(t, srv)
 	for _, pk := range reach2114Sample(targets, 6) {
@@ -1002,4 +916,67 @@ func TestReachMemory_MemoryCapEviction(t *testing.T) {
 		}
 	}
 	t.Logf("above the head: %d from memory; below: %d from the database", above, below)
+}
+
+// TestReachMemory_RowsAfterTheLoad: rows the ingestor wrote after the load.
+// Unpolled (review 3, F1), each named only by the lower of the store's and
+// the late set's highest observation id, or by the transmission id: a
+// reception of a held transmission that names it nowhere else, with a late
+// set newer than it; a late reception of an evicted transmission, with the
+// store newer than the late set; a new transmission whose row the
+// observation poller passed. Polled (review F3): rows the database keeps
+// twice and the store once, through both pollers, one of them the in-window
+// duplicate of a kept row older than the window.
+func TestReachMemory_RowsAfterTheLoad(t *testing.T) {
+	path, now := reach2114Synthetic(t, 400, 6, 21)
+	srv := reach2114Server(t, path, &PacketStoreConfig{RetentionHours: 48}, nil)
+	srv.store.withLock(func() { srv.store.EvictStale() })
+	w := reach2114Writer(t, path)
+	maxTx, maxObs := reach2114Max(w)
+	pj := reach2114Path(t, w)
+	toks := reach2114TargetFor(t, srv, pj)
+	like, likeArgs := reachLikeClause(toks)
+	var heldTx, evictedTx int
+	if err := w.QueryRow(`SELECT t.id FROM transmissions t WHERE t.first_seen > ? AND NOT EXISTS (SELECT 1 FROM observations o
+		WHERE o.transmission_id = t.id AND (o.path_json IS NULL OR o.path_json = '' OR `+like+`)) LIMIT 1`,
+		append([]interface{}{now.Add(-40 * time.Hour).Format(time.RFC3339)}, likeArgs...)...).Scan(&heldTx); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.QueryRow(`SELECT id FROM transmissions WHERE first_seen < ? LIMIT 1`, now.Add(-50*time.Hour).Format(time.RFC3339)).Scan(&evictedTx); err != nil {
+		t.Fatal(err)
+	}
+	since := now.Add(-time.Hour).Unix()
+	_, want := reach2114Compare(t, srv, "before", toks, since)
+	at, old := now.Add(-10*time.Minute), now.Add(-30*time.Hour)
+	insert := func(id, tx int, observer interface{}) {
+		reach2114Obs(t, w, maxObs+id, tx, observer, 1.5, pj, at.Unix()+int64(id))
+		want++
+	}
+	for i, step := range []func(){
+		func() { insert(1, heldTx, 3); srv.reachLate.v = reachLateSet{} },
+		func() {
+			reach2114Tx(t, w, maxTx+1, "unpolled", at, at.Unix())
+			insert(2, evictedTx, 3)
+			insert(3, maxTx+1, 3)
+			insert(4, heldTx, 4)
+			srv.store.IngestNewObservations(maxObs, 100) // the held ones only
+		},
+		func() { srv.reachLate.v = reachLateSet{} },
+		func() { insert(5, heldTx, nil); insert(6, heldTx, nil); srv.store.IngestNewObservations(maxObs+4, 100) },
+		func() {
+			reach2114Tx(t, w, maxTx+2, "polled", at, at.Unix())
+			insert(7, maxTx+2, nil)
+			insert(8, maxTx+2, nil)
+			reach2114Tx(t, w, maxTx+3, "oldkept", old, old.Unix())
+			reach2114Obs(t, w, maxObs+9, maxTx+3, nil, 6.5, pj, old.Unix())
+			srv.store.IngestNewFromDB(maxTx, 100)
+			insert(10, maxTx+3, nil)
+			srv.store.IngestNewObservations(maxObs+9, 100)
+		},
+	} {
+		step()
+		if ok, n := reach2114Compare(t, srv, fmt.Sprint("step ", i), toks, since); !ok || n != want {
+			t.Fatalf("step %d: served=%v rows %d, want %d", i, ok, n, want)
+		}
+	}
 }

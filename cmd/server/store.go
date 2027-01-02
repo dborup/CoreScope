@@ -281,12 +281,10 @@ type PacketStore struct {
 	// proved complete (verifyRetainedHistory, #509); zero = unknown. Guarded by mu.
 	retainedHistoryFrom time.Time
 
-	// reachMergeGen counts in-memory hash merges; reachMerged holds their
-	// transmissions whose database rows memory no longer names. Node › Reach
-	// needs both to select rows from memory (#2114, node_reach_memory.go).
-	// reachMerged is guarded by mu.
-	reachMergeGen atomic.Uint64
-	reachMerged   []reachMergedTx
+	// reachMerged holds the transmissions of in-memory hash merges, whose
+	// database rows memory no longer names. Node › Reach needs them to select
+	// rows from memory (#2114, node_reach_memory.go). Guarded by mu.
+	reachMerged []reachMergedTx
 
 	// Response caches (separate mutex to avoid contention with store RWMutex)
 	cacheMu           sync.RWMutex
