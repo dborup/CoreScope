@@ -1,6 +1,16 @@
 /* route-view.css — minimal route view layout + styling. */
 
-body.mc-route-active #leaflet-map { left: 320px !important; width: calc(100% - 320px) !important; }
+/* #2139: on a computer or tablet the map makes room for the Route panel
+   (position: fixed, so out of #map-wrap's flex row) with a left margin; as a
+   flex item (flex: 1 1 0%) it then shrinks to the room left beside the side
+   pane, so the attribution and the side pane's handle stay in the window.
+   route-view.js keeps --mc-rt-panel-w at the panel's width (saved or
+   dragged). A phone keeps its own layout (the 767 px block below). */
+@media (min-width: 768px) {
+  body.mc-route-active #leaflet-map { margin-left: var(--mc-rt-panel-w, 320px) !important; }
+  /* Collapsed panel: 36 px wide (.mc-rt-sidebar.mc-rt-collapsed below). */
+  body.mc-route-active:has(.mc-rt-sidebar.mc-rt-collapsed) #leaflet-map { margin-left: 36px !important; }
+}
 
 /* Auto-collapse Map Controls panel when route view opens. The toggle button
    (.map-controls-toggle) stays visible — clicking it expands the panel.
@@ -608,12 +618,6 @@ body.mc-route-active .leaflet-overlay-pane svg path:not(.mc-rt-edge) { display: 
   top: 50%;
   right: -14px;
   transform: translateY(-50%);
-}
-
-/* When sidebar is collapsed, expand map to fill */
-body.mc-route-active:has(.mc-rt-sidebar.mc-rt-collapsed) #leaflet-map {
-  left: 36px !important;
-  width: calc(100% - 36px) !important;
 }
 
 @media (max-width: 767px) {
