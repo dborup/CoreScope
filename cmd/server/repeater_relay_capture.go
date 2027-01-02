@@ -33,7 +33,7 @@ import "slices"
 // requires.
 
 // relayTx is one transmission's relay-relevant state copied under s.mu
-// (relayTxOf, copyRelayTx): 136 bytes.
+// (copyRelayTx): 136 bytes.
 type relayTx struct {
 	tx     *StoreTx // ID and ParsedDecoded only, both fixed once published
 	obs    []*StoreObs
@@ -47,17 +47,11 @@ type relayTx struct {
 	hopsOK bool
 }
 
-// relayTxOf copies tx's relay state; the caller holds s.mu. Its display
-// path parse is txGetParsedPath's, as the per-node relay pass always read.
-func relayTxOf(tx *StoreTx) relayTx {
-	v := copyRelayTx(tx)
-	v.hops, v.hopsOK = txGetParsedPath(tx), true
-	return v
-}
-
-// copyRelayTx is relayTxOf without parsing a path that was never parsed:
-// the bulk pass copies every transmission under the lock and parses such a
-// path (rare: the store parses every display path it sets) after it.
+// copyRelayTx copies tx's relay state; the caller holds s.mu, for reading
+// only. It writes nothing to tx: a display path that was never parsed (rare:
+// the store parses every display path it sets) is parsed on the copy when
+// the walk needs it (parsedPath), as txGetParsedPath would have parsed it,
+// so two readers of one transmission never write its cache at once.
 func copyRelayTx(tx *StoreTx) relayTx {
 	v := relayTx{tx: tx, obs: tx.Observations, path: tx.PathJSON, route: snapshotTxRoute(tx),
 		first: tx.FirstSeen, scope: tx.ScopeName, pt: -1, rawLen: int32(len(tx.RawHex))}

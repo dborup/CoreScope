@@ -200,9 +200,11 @@ func (r *relayTokenResolver) key(token string) string {
 // transmission without observations falls back to its display path and
 // route. visit returns false to stop. Repeated identical non-display paths are
 // rescanned instead of deduplicated: the scanner itself does not allocate
-// (visit may), a per-transmission set would. Caller holds s.mu.
+// (visit may), a per-transmission set would. Caller holds s.mu, for
+// reading only: the walk reads a copy (copyRelayTx), and a display path
+// never parsed is parsed on the copy, so nothing is written to tx.
 func forEachObservedRelayHop(tx *StoreTx, visit func(token string) bool) {
-	v := relayTxOf(tx)
+	v := copyRelayTx(tx)
 	v.forEachObservedRelayHop(visit)
 }
 
