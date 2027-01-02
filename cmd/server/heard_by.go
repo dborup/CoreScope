@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"sort"
 	"strings"
 
@@ -95,10 +96,30 @@ func snapshotTxRoute(tx *StoreTx) txRoute {
 	return r
 }
 
+// txRouteFromColumns is the route state of a transmission row read from
+// SQL: route_type and route_mask (NULL while the #89 backfill has not
+// reached the row, or in a database without the column), masked as
+// mergeRouteMask masks the store's copy.
+func txRouteFromColumns(routeType, routeMask sql.NullInt64) txRoute {
+	r := txRoute{routeType: int(routeType.Int64), hasRouteType: routeType.Valid}
+	if routeMask.Valid {
+		r.routeMask, r.routeMaskKnown = uint8(routeMask.Int64&packetpath.RouteMaskAll), true
+	}
+	return r
+}
+
 // observationRouteType is observationRouteType on the copied route state.
 func (r txRoute) observationRouteType(o *StoreObs) (int, bool) {
-	if o.wireRoute != 0 {
-		return int(o.wireRoute) - 1, true
+	return r.wireRouteType(o.wireRoute)
+}
+
+// wireRouteType is observationRouteType for an observation whose own frame
+// header gave wire (wireRouteFromRawHex, 0 without a frame): the reader of
+// rows that are not in the store (the channel message list) classifies by
+// the same rule.
+func (r txRoute) wireRouteType(wire uint8) (int, bool) {
+	if wire != 0 {
+		return int(wire) - 1, true
 	}
 	if r.routeMaskKnown && r.routeMask&uint8(packetpath.RouteMaskFlood) != 0 && r.routeMask&uint8(packetpath.RouteMaskDirect) != 0 {
 		return 0, false
@@ -116,8 +137,12 @@ func isFloodObservation(o *StoreObs, tx *StoreTx) bool {
 // isFloodObservation is isFloodObservation on the copied route state.
 func (r txRoute) isFloodObservation(o *StoreObs) bool {
 	rt, ok := r.observationRouteType(o)
-	return ok && (rt == RouteFlood || rt == RouteTransportFlood)
+	return ok && isFloodRouteType(rt)
 }
+
+// isFloodRouteType reports whether route type rt is a flood route (FLOOD or
+// TRANSPORT_FLOOD).
+func isFloodRouteType(rt int) bool { return rt == RouteFlood || rt == RouteTransportFlood }
 
 // pathLastHop returns the last hop and hop count of a path_json array. ok is
 // false for a missing or unparseable path, which is never read as zero hop.

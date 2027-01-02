@@ -22,8 +22,8 @@ import (
 // two (relay_hash_count, min_frame_bytes). The page shows (relayHashCount
 // + 1, the sender) × the time on air of minFrameBytes.
 
-// maFrame is a GRP_TXT frame of n bytes: header (flood or transport flood),
-// path byte, hops (each size bytes) and filler.
+// maFrame is a GRP_TXT frame of n bytes: header (route 0–3, transport codes
+// on routes 0 and 3), path byte, hops (each size bytes) and filler.
 func maFrame(route, size, hops, n int) string {
 	var b strings.Builder
 	b.WriteString([]string{"14", "15", "16", "17"}[route])
@@ -42,36 +42,41 @@ func maHex(v byte) string {
 	return string([]byte{digits[v>>4], digits[v&15]})
 }
 
-func TestMessageAirtime2067_MinFrameBytes(t *testing.T) {
+// #2092: the frame without path and transport codes, the part every copy
+// of a message shares whatever its route: the stored frame is only the
+// first copy's, which may be direct.
+func TestMessageAirtime2067_BareFrameBytes(t *testing.T) {
 	for _, c := range []struct {
 		name              string
 		route, size, hops int
-		frame, want, w    int
+		frame, want       int
 		ok                bool
 	}{
-		{"flood, 2 one-byte hops", 1, 1, 2, 153, 151, 1, true},
-		{"flood, heard from the sender", 1, 1, 0, 60, 60, 1, true},
-		{"transport flood, 3 two-byte hops", 0, 2, 3, 120, 114, 2, true},
-		{"three-byte hops", 1, 3, 4, 100, 88, 3, true},
-		{"direct: the path is the route still to go", 2, 1, 2, 100, 0, 0, false},
-		{"transport direct", 3, 1, 2, 100, 0, 0, false},
-		{"reserved hash size", 1, 4, 1, 100, 0, 0, false},
-		{"path longer than the frame", 1, 1, 40, 30, 0, 0, false},
+		{"flood, 2 one-byte hops", 1, 1, 2, 153, 151, true},
+		{"flood, heard from the sender", 1, 1, 0, 60, 60, true},
+		{"transport flood, 3 two-byte hops", 0, 2, 3, 120, 110, true},
+		{"three-byte hops", 1, 3, 4, 100, 88, true},
+		{"direct: the same payload as its flood copies", 2, 1, 2, 100, 98, true},
+		{"transport direct", 3, 1, 2, 100, 94, true},
+		{"reserved hash size", 1, 4, 1, 100, 0, false},
+		{"path longer than the frame", 1, 1, 40, 30, 0, false},
 		// The transport header's 4 code bytes count in the bound: with 2 hops
 		// the frame needs 6 + 2 bytes. 7 is truncated, 8 is just whole (PR 2068 F5).
-		{"truncated transport flood", 0, 1, 2, 7, 0, 0, false},
-		{"transport flood, header, codes, path byte and hops only", 0, 1, 2, 8, 6, 1, true},
+		{"truncated transport flood", 0, 1, 2, 7, 0, false},
+		{"transport flood, header, codes, path byte and hops only", 0, 1, 2, 8, 2, true},
+		{"longer than any radio sends", 1, 1, 2, 300, 0, false},
+		{"longest bare frame", 0, 1, 2, 261, 255, true},
 	} {
 		raw := maFrame(c.route, c.size, c.hops, c.frame)
-		got, w, ok := messageMinFrameBytes(raw[:min(12, len(raw))], c.frame)
-		if ok != c.ok || got != c.want || w != c.w {
-			t.Errorf("%s: messageMinFrameBytes = %d, width %d, %v; want %d, %d, %v", c.name, got, w, ok, c.want, c.w, c.ok)
+		got, ok := messageBareFrameBytes(raw[:min(12, len(raw))], c.frame)
+		if ok != c.ok || got != c.want {
+			t.Errorf("%s: messageBareFrameBytes = %d, %v; want %d, %v", c.name, got, ok, c.want, c.ok)
 		}
 	}
-	if _, _, ok := messageMinFrameBytes("1", 10); ok {
+	if _, ok := messageBareFrameBytes("1", 10); ok {
 		t.Error("a frame without a path byte reads")
 	}
-	if _, _, ok := messageMinFrameBytes("15zz", 10); ok {
+	if _, ok := messageBareFrameBytes("15zz", 10); ok {
 		t.Error("a path byte that is not hex reads")
 	}
 }
@@ -220,7 +225,7 @@ func TestMessageAirtime2067_NoNodeListCountsSharedHashesOnly(t *testing.T) {
 // One observer's copy stored twice is still one copy: its unknown hash
 // does not count.
 func TestMessageAirtime2067_SameObserverTwiceIsOneCopy(t *testing.T) {
-	tl := newHopTally(1)
+	tl := newHopTally(txRoute{})
 	a := observerTag("obs-a")
 	tl.addPath([]string{"DD", "AA"}, a)
 	tl.addPath([]string{"dd"}, a)
@@ -239,7 +244,7 @@ func TestMessageAirtime2067_SameObserverTwiceIsOneCopy(t *testing.T) {
 // A tally keeps at most hopTallyMaxHashes hashes: past that the count stops
 // growing (lower, never higher) and the memory stays bounded.
 func TestMessageAirtime2067_TallyIsBounded(t *testing.T) {
-	tl := newHopTally(3)
+	tl := newHopTally(txRoute{})
 	for i := 0; i < hopTallyMaxHashes+50; i++ {
 		tl.addPath([]string{fmt.Sprintf("%06x", i)}, observerTag("a"))
 		tl.addPath([]string{fmt.Sprintf("%06x", i)}, observerTag("b"))
@@ -321,7 +326,7 @@ func TestMessageAirtime2067_LiveAfterLoadCountsEarlierCopies(t *testing.T) {
 func TestMessageAirtime2067_LiveTalliesBounded(t *testing.T) {
 	var l liveHopTallies
 	for i := 1; i <= liveHopTalliesMax+10; i++ {
-		l.put(i, newHopTally(1))
+		l.put(i, newHopTally(txRoute{}))
 	}
 	if len(l.byTx) != liveHopTalliesMax || l.get(1) != nil || l.get(10) != nil || l.get(11) == nil || l.get(liveHopTalliesMax+10) == nil {
 		t.Fatalf("tallies %d; want %d, the 10 oldest gone", len(l.byTx), liveHopTalliesMax)

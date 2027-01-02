@@ -2,14 +2,15 @@
  * #2067: what one channel message cost on the air, "at least".
  *
  * The server sends, for a message sent by flood (cmd/server/message_airtime.go):
- *   relayHashCount  the different hop hashes in the paths of all its copies,
+ *   relayHashCount  the different hop hashes in the paths of its flood copies,
  *                   resolved or not: two different hashes of one width are two
  *                   different repeaters (a hash one observer saw that matches
  *                   no known repeater is left out: it may be a corrupted byte);
  *   minFrameBytes   its frame without any path hash, the shortest any of its
  *                   sendings has.
  * A live reception carries relay_hash_count (the store's count after it) and
- * min_frame_bytes. The figure is (relayHashCount + 1, the sender's own
+ * min_frame_bytes. Only copies received by flood count (#2092): a direct
+ * copy's path is the route still to go. The figure is (relayHashCount + 1, the sender's own
  * sending) × the time on air of minFrameBytes from /api/config/client
  * frameAirtimeMs (roles.js puts it in window.MC_FRAME_AIRTIME_MS), the site's
  * one radio setting.
@@ -115,10 +116,12 @@
   }
 
   /**
-   * Another reception of msg: its figure grows to the store's count. A
-   * reception without the fields may bring repeaters that cannot be counted,
-   * so the figure goes until the next load rather than stay too low.
-   * Returns whether msg changed.
+   * Another reception of msg: its figure becomes the store's figure after
+   * it, lower too: the store corrects a figure when it learns more about a
+   * copy's route (#2092), and "at least" must never keep a number that is
+   * too high. A reception without the fields may bring repeaters that cannot
+   * be counted, so the figure goes until the next load rather than stay too
+   * low. Returns whether msg changed.
    */
   function grow(msg, live) {
     if (!live) {
@@ -127,8 +130,8 @@
       msg.minFrameBytes = undefined;
       return true;
     }
-    var c = isCount(msg.relayHashCount) ? Math.max(msg.relayHashCount, live.relayHashCount) : live.relayHashCount;
-    var f = isCount(msg.minFrameBytes) && msg.minFrameBytes > 0 ? msg.minFrameBytes : live.minFrameBytes;
+    var c = live.relayHashCount;
+    var f = live.minFrameBytes;
     if (c === msg.relayHashCount && f === msg.minFrameBytes) return false;
     msg.relayHashCount = c;
     msg.minFrameBytes = f;
