@@ -660,6 +660,10 @@ type PacketStore struct {
 	// sorting them in place (sharedIndexSlices).
 	indexReaders atomic.Int32
 
+	// Test seams (#2143), nil in production: called once the topology
+	// pass and the subpath snapshot have copied what they read.
+	afterTopologyCopy, afterSubpathCopy func()
+
 	// Singleflight state for ensureNeighborGraph. These were package-globals
 	// in #1203 r0 — moved to per-store fields (PR #1208 review) so parallel
 	// tests with independent *PacketStore values don't share rebuild state
@@ -9358,15 +9362,11 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 			uniqueNodes = stats.TotalNodes
 		}
 	}
+	// #2143: under the read lock, only the window and region filter and a
+	// copy of what the passes below read (topology_subpath_copy.go); hop
+	// resolution and counting run after it is released.
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	// Materialize the filtered tx slice ONCE — both the context-build pass
-	// and the main aggregation pass need the same window+region predicate.
-	// Two scans of s.packets re-running identical predicates is wasteful at
-	// the 30k+ packet hot-path scale (#1199 item 2). One filter, two passes
-	// over the result.
-	filteredTxs := make([]*StoreTx, 0, len(s.packets))
+	txs := make([]topoTx, 0, len(s.packets)) // 128 B each
 	for _, tx := range s.packets {
 		if !window.Includes(tx.FirstSeen) {
 			continue
@@ -9383,7 +9383,11 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 				continue
 			}
 		}
-		filteredTxs = append(filteredTxs, tx)
+		txs = append(txs, copyTopoTx(tx))
+	}
+	s.mu.RUnlock()
+	if s.afterTopologyCopy != nil {
+		s.afterTopologyCopy()
 	}
 
 	// Pre-pass: build the full hop-disambiguation context from all in-window
@@ -9397,8 +9401,9 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 	var contextPubkeys []string
 	{
 		seen := make(map[string]struct{}, 64)
-		for _, tx := range filteredTxs {
-			for _, pk := range buildHopContextPubkeys(tx, pm) {
+		for i := range txs {
+			v := &txs[i]
+			for _, pk := range hopContextPubkeys(v.sender, v.observer, v.path.parsedHops(), pm) {
 				if _, ok := seen[pk]; ok {
 					continue
 				}
@@ -9427,9 +9432,10 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 	observerMap := map[string]string{} // observer_id → observer_name
 	perObserver := map[string]map[string]*struct{ minDist, maxDist, count int }{}
 
-	for _, tx := range filteredTxs {
+	for i := range txs {
+		v := &txs[i]
 		// Firmware path limits and TRACE completed hops (#1033).
-		hops := hopStatsPath(tx)
+		hops := hopStatsHops(v.path.parsedHops(), v.trace, v.rawHex)
 		if len(hops) == 0 {
 			continue
 		}
@@ -9454,8 +9460,8 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		n := len(hops)
 		hopCounts[n]++
 		allHopsList = append(allHopsList, n)
-		if tx.SNR != nil {
-			hopSnr[n] = append(hopSnr[n], *tx.SNR)
+		if v.hasSNR {
+			hopSnr[n] = append(hopSnr[n], v.snr)
 		}
 		for _, h := range hops {
 			// Area filter: only count hops belonging to nodes in the area.
@@ -9483,9 +9489,9 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 			pairFreq[a+"|"+b]++
 		}
 
-		obsID := tx.ObserverID
+		obsID := v.observer
 		if obsID != "" {
-			observerMap[obsID] = tx.ObserverName
+			observerMap[obsID] = v.obsName
 		}
 		if _, ok := perObserver[obsID]; !ok {
 			perObserver[obsID] = map[string]*struct{ minDist, maxDist, count int }{}
@@ -12375,31 +12381,57 @@ type subpathPath struct {
 // transmission with a path of 2+ hops (with an observer in regionObs when
 // regionObs is non-nil), and the hop-disambiguation context aggregated over
 // all packets (#1197). Enumerating, resolving and ranking run on the copy
-// after the lock is released (#413).
+// after the lock is released (#413); so do parsing the paths and building
+// the context (#2143).
 func (s *PacketStore) snapshotSubpathPaths(regionObs map[string]bool, pm *prefixMap) ([]subpathPath, []string) {
+	// #2143: the read lock is held only to copy each transmission's path,
+	// first_seen, sender and observer (topology_subpath_copy.go); the
+	// paths and the hop context are built after it is released.
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	paths := make([]subpathPath, 0, len(s.packets))
-	for _, tx := range s.packets {
-		hops := txGetParsedPath(tx)
-		if len(hops) < 2 {
-			continue
-		}
+	txs := make([]subpathTx, len(s.packets))
+	for i, tx := range s.packets {
+		in := true
 		if regionObs != nil {
-			match := false
+			in = false
 			for _, obs := range tx.Observations {
 				if regionObs[obs.ObserverID] {
-					match = true
+					in = true
 					break
 				}
 			}
-			if !match {
-				continue
+		}
+		txs[i] = subpathTx{path: copyTxPath(tx), firstSeen: tx.FirstSeen, observer: tx.ObserverID, inRegion: in}
+		if pm != nil { // the sender serves only the hop context
+			txs[i].sender = txSenderPubkey(tx)
+		}
+	}
+	s.mu.RUnlock()
+	if s.afterSubpathCopy != nil {
+		s.afterSubpathCopy()
+	}
+
+	paths := make([]subpathPath, 0, len(txs))
+	var contextPubkeys []string
+	seen := make(map[string]struct{}, 32)
+	for i := range txs {
+		v := &txs[i]
+		hops := v.path.parsedHops()
+		if v.inRegion && len(hops) >= 2 {
+			paths = append(paths, subpathPath{hops: hops, firstSeen: v.firstSeen})
+		}
+		// The hop context of every transmission, as
+		// buildAggregateHopContextPubkeys(s.packets, pm) builds it.
+		if pm == nil {
+			continue
+		}
+		for _, pk := range hopContextPubkeys(v.sender, v.observer, hops, pm) {
+			if _, ok := seen[pk]; !ok {
+				seen[pk] = struct{}{}
+				contextPubkeys = append(contextPubkeys, pk)
 			}
 		}
-		paths = append(paths, subpathPath{hops: hops, firstSeen: tx.FirstSeen})
 	}
-	return paths, buildAggregateHopContextPubkeys(s.packets, pm)
+	return paths, contextPubkeys
 }
 
 // rawSubpathCount is one distinct raw subpath key and its occurrences.

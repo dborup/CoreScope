@@ -29,12 +29,18 @@ const maxPathHashCount = 63
 // TRACE path byte is read in place from raw_hex without allocating.
 // The returned slice shares tx's cached path; callers must not modify it.
 func hopStatsPath(tx *StoreTx) []string {
-	hops := txGetParsedPath(tx)
+	return hopStatsHops(txGetParsedPath(tx), tx.PayloadType != nil && *tx.PayloadType == PayloadTRACE, tx.RawHex)
+}
+
+// hopStatsHops is hopStatsPath over values copied from a transmission: its
+// display path's hops, whether it is a TRACE, and its raw_hex (read only
+// for a TRACE). The topology pass calls it after releasing s.mu (#2143).
+func hopStatsHops(hops []string, trace bool, rawHex string) []string {
 	if len(hops) == 0 {
 		return nil
 	}
-	if tx.PayloadType != nil && *tx.PayloadType == PayloadTRACE {
-		_, pathByte, ok := packetpath.PathByte(tx.RawHex)
+	if trace {
+		_, pathByte, ok := packetpath.PathByte(rawHex)
 		if !ok || !isValidPathLen(pathByte) {
 			return nil
 		}
