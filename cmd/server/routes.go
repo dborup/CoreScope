@@ -3765,6 +3765,11 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 		// form) cuts its nodes to what the page draws, after the hidden
 		// nodes left them. Both return copies.
 		data = s.filterBlacklistedFromTopology(data) // nothing hidden: data itself
+		// #2114: ?view=summary, Overview's four values of the same answer.
+		if r.URL.Query().Get("view") == "summary" {
+			writeJSON(w, topologySummaryOf(data))
+			return
+		}
 		writeJSON(w, topologyReachView(data, r.URL.Query().Get("reach") == "shown"))
 		return
 	}

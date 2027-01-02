@@ -76,17 +76,31 @@ function parseTabSelector(sel) {
   }
 }
 
-function pageEnv() {
+function pageEnv(opts) {
+  opts = opts || {};
   const fetchLog = [];
   let region = '', area = '';
+  const changeHandlers = [];
   const respond = (body) => ({
     ok: true, status: 200, headers: { get: () => null },
     json: async () => JSON.parse(JSON.stringify(body)),
   });
+  // #2114: holds and failures the tests place on a request, by URL.
+  const holds = [], fails = [];
   const fetchImpl = async (url) => {
     fetchLog.push(url);
+    const hold = holds.find((h) => !h.used && h.re.test(url));
+    if (hold) { hold.used = true; await hold.gate; }
+    const fail = fails.find((f) => f.times > 0 && f.re.test(url));
+    if (fail) { fail.times--; return { ok: false, status: 500, headers: { get: () => null }, json: async () => ({ error: 'boom' }) }; }
     const m = /\/api\/analytics\/(rf|topology|channels|hash-sizes|hash-collisions)(\?|$)/.exec(url);
     const key = m && { rf: 'rfData', topology: 'topoData', channels: 'chanData', 'hash-sizes': 'hashData', 'hash-collisions': 'collisionData' }[m[1]];
+    // #2114: ?view=summary carries only the four values Overview draws
+    // (opts.wholeSummary answers it with the whole topology instead).
+    if (key === 'topoData' && /[?&]view=summary/.test(url) && !opts.wholeSummary) {
+      const t = REAL.topoData;
+      return respond({ uniqueNodes: t.uniqueNodes, avgHops: t.avgHops, maxHops: t.maxHops, hopDistribution: t.hopDistribution });
+    }
     if (key) return respond(REAL[key]);
     // The neighbor-graph tab only needs its request observed; failing it keeps
     // the canvas renderer, which the fake DOM cannot host, out of the run.
@@ -154,7 +168,7 @@ function pageEnv() {
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     timeAgo: () => 'x ago', initTabBar() {}, makeColumnsResizable() {},
     onWS() {}, offWS() {}, connectWS() {}, invalidateApiCache() {}, IATA_COORDS_GEO: {},
-    RegionFilter: { init() {}, onChange() {}, regionQueryString: () => region },
+    RegionFilter: { init() {}, onChange(fn) { changeHandlers.push(fn); return fn; }, offChange() {}, regionQueryString: () => region },
     AreaFilter: { init() {}, onChange() {}, areaQueryString: () => area },
   };
   vm.createContext(ctx);
@@ -169,6 +183,14 @@ function pageEnv() {
 
   return {
     fetchLog,
+    // The next request matching re waits until the returned function is called.
+    hold: (re) => { let release; const h = { re, used: false, gate: new Promise((r) => { release = r; }) }; holds.push(h); return async () => { release(); await flush(); }; },
+    // The next `times` requests matching re answer 500.
+    fail: (re, times) => { fails.push({ re, times: times || 1 }); },
+    // A region filter change, as the Region picker makes it.
+    changeRegion: async (r) => { region = r ? '&region=' + r : ''; for (const fn of changeHandlers) fn(); await flush(); },
+    // The time window picker, as a reader changes it.
+    setWindow: async (v) => { const tw = el('analyticsTimeWindow'); tw.value = v; tw.dispatch('change', {}); await flush(); },
     setFilters: (r, a) => { region = r ? '&region=' + r : ''; area = a ? '&area=' + a : ''; },
     async mount(hash) {
       ctx.location.hash = hash;
@@ -228,22 +250,168 @@ function pageEnv() {
     await env.mount('#/analytics?window=7d');
     for (const want of [
       '/api/analytics/hash-sizes?region=SJC&area=north&window=7d',
-      '/api/analytics/hash-collisions?region=SJC&area=north',
       '/api/analytics/rf?region=SJC&area=north&window=7d',
-      '/api/analytics/topology?region=SJC&area=north&window=7d&reach=shown',
+      '/api/analytics/topology?region=SJC&area=north&window=7d&view=summary',
       '/api/analytics/channels?region=SJC&window=7d',
       '/api/analytics/relay-airtime-share?region=SJC&area=north&window=7d',
+    ]) assert.ok(env.fetchLog.includes(want), 'missing ' + want + ' in ' + env.fetchLog.join(', '));
+    // #2114: the heavy parts keep their query strings when their tab opens.
+    await env.clickTab('topology');
+    await env.clickTab('collisions');
+    for (const want of [
+      '/api/analytics/topology?region=SJC&area=north&window=7d&reach=shown',
+      '/api/analytics/hash-collisions?region=SJC&area=north',
     ]) assert.ok(env.fetchLog.includes(want), 'missing ' + want + ' in ' + env.fetchLog.join(', '));
   });
 
   await test('the shared loads without filters have no query string', async () => {
     const env = pageEnv();
     await env.mount('#/analytics');
-    for (const ep of ['hash-sizes', 'hash-collisions', 'rf', 'channels', 'relay-airtime-share']) {
+    for (const ep of ['hash-sizes', 'rf', 'channels', 'relay-airtime-share']) {
       assert.ok(env.fetchLog.includes('/api/analytics/' + ep), 'missing plain /api/analytics/' + ep);
     }
+    // #2114: Overview asks for topology's summary only.
+    assert.ok(env.fetchLog.includes('/api/analytics/topology?view=summary'), 'missing /api/analytics/topology?view=summary');
+    await env.clickTab('topology');
+    await env.clickTab('collisions');
+    assert.ok(env.fetchLog.includes('/api/analytics/hash-collisions'), 'missing plain /api/analytics/hash-collisions');
     // #2043: topology carries only the page's short form of the reach rings.
     assert.ok(env.fetchLog.includes('/api/analytics/topology?reach=shown'), 'missing /api/analytics/topology?reach=shown');
+  });
+
+  console.log('\n=== #2114: heavy parts load with their tab ===');
+  const heavyLog = (env) => env.fetchLog.filter((u) => /\/api\/analytics\/(hash-collisions|topology\?reach=shown)/.test(u));
+
+  await test('a first visit to Overview fetches neither whole topology nor hash collisions', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics');
+    assert.ok(/Total Transmissions/.test(env.content()), 'Overview did not render');
+    assert.deepStrictEqual(heavyLog(env), [], 'heavy parts fetched on Overview');
+  });
+
+  await test('Overview from the summary is the same page as from the whole topology', async () => {
+    const a = pageEnv(), b = pageEnv({ wholeSummary: true });
+    await a.mount('#/analytics');
+    await b.mount('#/analytics');
+    assert.ok(/Total Transmissions/.test(a.content()), 'Overview did not render');
+    assert.strictEqual(a.content(), b.content());
+  });
+
+  await test('opening Topology fetches the whole topology once, and it renders', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics');
+    await env.clickTab('topology');
+    assert.ok(MARKERS.topology.test(env.content()), 'Topology did not render');
+    await env.clickTab('overview');
+    await env.clickTab('topology');
+    assert.ok(MARKERS.topology.test(env.content()), 'Topology did not render again');
+    assert.deepStrictEqual(heavyLog(env), ['/api/analytics/topology?reach=shown']);
+  });
+
+  await test('a link to Topology or Hash Collisions fetches its part with the batch, once', async () => {
+    const t = pageEnv();
+    await t.mount('#/analytics?tab=topology');
+    assert.ok(MARKERS.topology.test(t.content()), 'Topology did not render');
+    assert.deepStrictEqual(heavyLog(t), ['/api/analytics/topology?reach=shown']);
+    assert.ok(!t.fetchLog.some((u) => /view=summary/.test(u)), 'a summary was fetched beside the whole topology');
+    const c = pageEnv();
+    await c.mount('#/analytics?tab=collisions');
+    assert.ok(/ollision/.test(c.content()), 'Hash Collisions did not render');
+    assert.deepStrictEqual(heavyLog(c), ['/api/analytics/hash-collisions']);
+  });
+
+  await test('a filter change drops the heavy parts: the open tab asks again with the new filter', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics?tab=collisions');
+    env.setFilters('SJC');
+    env.invalidateApiCache('/analytics');
+    await env.mount('#/analytics?tab=collisions');
+    assert.ok(env.fetchLog.includes('/api/analytics/hash-collisions?region=SJC'), env.fetchLog.join(', '));
+  });
+
+  // A held request keeps its tab's "Loading" line; a drawn tab has its marker.
+  const drawn = (env, tab) => MARKERS[tab] ? MARKERS[tab].test(env.content()) : /ollision/.test(env.content());
+  const TOPO_WHOLE = /\/api\/analytics\/topology\?[^#]*reach=shown/;
+
+  await test('a late whole-topology answer after a window change draws nothing; the new window asks and draws', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics');
+    const releaseStale = env.hold(TOPO_WHOLE);
+    await env.clickTab('topology');
+    assert.ok(!drawn(env, 'topology'), 'Topology drew before its answer');
+    const releaseFresh = env.hold(TOPO_WHOLE);
+    await env.setWindow('7d');
+    assert.ok(env.fetchLog.includes('/api/analytics/topology?window=7d&reach=shown'), 'no new request for the new window: ' + env.fetchLog.join(', '));
+    await releaseStale();
+    assert.ok(!drawn(env, 'topology'), 'the answer of the old window drew');
+    await releaseFresh();
+    assert.ok(drawn(env, 'topology'), 'the answer of the new window did not draw');
+    assert.strictEqual(env.fetchLog.filter((u) => TOPO_WHOLE.test(u)).length, 2, 'whole topology requests: ' + env.fetchLog.join(', '));
+  });
+
+  await test('a late hash-collisions answer after a region change draws nothing; the new region asks and draws', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics');
+    const releaseStale = env.hold(/hash-collisions/);
+    await env.clickTab('collisions');
+    const releaseFresh = env.hold(/hash-collisions\?region=SJC/);
+    await env.changeRegion('SJC');
+    assert.ok(env.fetchLog.includes('/api/analytics/hash-collisions?region=SJC'), 'no new request for the region: ' + env.fetchLog.join(', '));
+    await releaseStale();
+    assert.ok(!drawn(env, 'collisions'), 'the answer of the old region drew');
+    await releaseFresh();
+    assert.ok(drawn(env, 'collisions'), 'the answer of the new region did not draw');
+  });
+
+  await test('an error on a heavy part shows on its tab, and the next opening asks again and draws', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics');
+    env.fail(/hash-collisions/, 1);
+    await env.clickTab('collisions');
+    assert.ok(/Failed to load/.test(env.content()), 'no error line: ' + env.content().slice(0, 120));
+    await env.clickTab('overview');
+    await env.clickTab('collisions');
+    assert.strictEqual(env.fetchLog.filter((u) => /hash-collisions/.test(u)).length, 2, 'the reopening did not ask again');
+    assert.ok(drawn(env, 'collisions'), 'Hash Collisions did not draw after the reopening');
+    assert.ok(!/Failed to load/.test(env.content()), 'the error stayed');
+    const t = pageEnv();
+    await t.mount('#/analytics');
+    t.fail(TOPO_WHOLE, 1);
+    await t.clickTab('topology');
+    assert.ok(/Failed to load/.test(t.content()), 'no error line on Topology');
+    await t.clickTab('overview');
+    await t.clickTab('topology');
+    assert.ok(drawn(t, 'topology'), 'Topology did not draw after the reopening');
+  });
+
+  await test('an error that lands after the reader left the tab draws no error line over the open one', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics');
+    env.fail(/hash-collisions/, 1);
+    const release = env.hold(/hash-collisions/);
+    await env.clickTab('collisions');
+    await env.clickTab('overview');
+    await release();
+    assert.ok(/Total Transmissions/.test(env.content()), 'Overview was replaced: ' + env.content().slice(0, 120));
+    assert.ok(!/Failed to load/.test(env.content()), 'an error line over Overview');
+  });
+
+  await test('leaving the tab while its part loads: the answer draws nothing over the open tab and is kept for the next opening', async () => {
+    for (const [tab, away, re] of [['topology', 'overview', TOPO_WHOLE], ['collisions', 'rf', /hash-collisions/], ['topology', 'collisions', TOPO_WHOLE]]) {
+      const env = pageEnv();
+      await env.mount('#/analytics');
+      const release = env.hold(re);
+      await env.clickTab(tab);
+      await env.clickTab(away);
+      const open = env.content();
+      assert.ok(open.length > 200, away + ' did not draw: ' + open.slice(0, 80));
+      await release();
+      assert.strictEqual(env.content(), open, tab + ' drew over ' + away);
+      const asked = env.fetchLog.filter((u) => re.test(u)).length;
+      await env.clickTab(tab);
+      assert.ok(drawn(env, tab), tab + ' did not draw on reopening');
+      assert.strictEqual(env.fetchLog.filter((u) => re.test(u)).length, asked, tab + ' asked again for a part it had');
+    }
   });
 
   await test('Hash Stats says which numbers the window does not change', async () => {

@@ -138,13 +138,14 @@ function analyticsEnvironment() {
     assert.match(env.app.innerHTML, /current failure/);
   });
   await test('Analytics unregisters both filters, remains inactive after destroy, and remounts once', async () => {
-    const env = analyticsEnvironment(); await env.page.init(env.app); assert.equal(env.requests.length, 6);
+    // #2114: Overview's batch is five requests (topology summary, no hash collisions).
+    const env = analyticsEnvironment(); await env.page.init(env.app); assert.equal(env.requests.length, 5);
     assert.equal(env.RegionFilter.listeners.size, 1); assert.equal(env.AreaFilter.listeners.size, 1);
     env.page.destroy();
     assert.equal(env.RegionFilter.listeners.size, 0); assert.equal(env.AreaFilter.listeners.size, 0);
-    env.RegionFilter.fire(); env.AreaFilter.fire(); assert.equal(env.requests.length, 6);
+    env.RegionFilter.fire(); env.AreaFilter.fire(); assert.equal(env.requests.length, 5);
     await env.page.init(env.app); env.RegionFilter.fire();
-    assert.equal(env.requests.length, 18, 'one mount and one filter change, not leaked callbacks');
+    assert.equal(env.requests.length, 15, 'one mount and one filter change, not leaked callbacks');
     env.page.destroy();
   });
   await test('a self-loading deep-linked tab defers the shared batch and is not restarted by its answers', async () => {
@@ -163,18 +164,19 @@ function analyticsEnvironment() {
     assert.deepEqual(paths(), ['/analytics/hash-sizes', '/analytics/hash-sizes?area=A'], 'filter change refreshes only the independent tab');
 
     click('overview');
-    assert.equal(env.requests.length, 8, 'first shared tab starts one six-request batch');
+    assert.equal(env.requests.length, 7, 'first shared tab starts one five-request batch (#2114)');
     const firstBatch = env.requests.slice(2);
-    const sharedEndpoints = ['hash-sizes', 'rf', 'topology', 'channels', 'hash-collisions', 'relay-airtime-share'];
-    // #2043: topology asks for the page's short form of the reach rings.
+    const sharedEndpoints = ['hash-sizes', 'rf', 'topology', 'channels', 'relay-airtime-share'];
+    // #2114: Overview asks for topology's summary; Topology's whole answer
+    // and the hash collisions wait for their tab.
     const batchPaths = area => sharedEndpoints.map(endpoint => '/analytics/' + endpoint +
-      (endpoint === 'channels' ? '' : '?area=' + area) + (endpoint === 'topology' ? '&reach=shown' : ''));
+      (endpoint === 'channels' ? '' : '?area=' + area) + (endpoint === 'topology' ? '&view=summary' : ''));
     assert.deepEqual(firstBatch.map(request => request.path), batchPaths('A'), 'the deferred batch uses the current filter');
     click('rf');
-    assert.equal(env.requests.length, 8, 'another shared tab joins the in-flight batch');
+    assert.equal(env.requests.length, 7, 'another shared tab joins the in-flight batch');
 
     click('prefix-tool');
-    assert.equal(env.requests.length, 9, 'the independent tab starts its own request again');
+    assert.equal(env.requests.length, 8, 'the independent tab starts its own request again');
     const content = env.el('analyticsContent');
     const prefixHtml = content.innerHTML;
     const bulk = JSON.parse(fs.readFileSync('test-fixtures/analytics-tabs-172.json', 'utf8'));
@@ -187,26 +189,26 @@ function analyticsEnvironment() {
       await flush();
     };
     await resolveBatch(firstBatch);
-    assert.equal(env.requests.length, 9, 'a bulk success must not start the independent tab again');
+    assert.equal(env.requests.length, 8, 'a bulk success must not start the independent tab again');
     assert.equal(content.innerHTML, prefixHtml, 'a bulk success must not redraw the independent tab');
     click('overview');
-    assert.equal(env.requests.length, 9, 'the shared tab reuses the loaded batch');
+    assert.equal(env.requests.length, 8, 'the shared tab reuses the loaded batch');
     assert.match(content.innerHTML, /Total Transmissions/);
 
     click('prefix-tool');
-    assert.equal(env.requests.length, 10);
+    assert.equal(env.requests.length, 9);
     env.AreaFilter.areaQueryString = () => '&area=B';
     env.AreaFilter.fire();
-    assert.equal(env.requests.length, 11, 'changing the filter discards the old batch but does not eagerly reload it');
+    assert.equal(env.requests.length, 10, 'changing the filter discards the old batch but does not eagerly reload it');
     click('overview');
-    assert.equal(env.requests.length, 17);
-    const secondBatch = env.requests.slice(11);
+    assert.equal(env.requests.length, 15);
+    const secondBatch = env.requests.slice(10);
     assert.deepEqual(secondBatch.map(request => request.path), batchPaths('B'));
     env.page.destroy();
     content.innerHTML = 'New page';
     await resolveBatch(secondBatch);
     assert.equal(content.innerHTML, 'New page', 'a bulk success after destroy must not render');
-    assert.equal(env.requests.length, 17);
+    assert.equal(env.requests.length, 15);
   });
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exitCode = 1;

@@ -62,8 +62,10 @@ const HIDDEN = 7;
 // The tabs that honour Area (and so DAGI), each with the request paths that
 // must carry the selection. Channels is honoured by the shared load's other
 // endpoints but not on its own, by design (the Area rule, analytics.js).
+// #2114: Overview no longer asks for the hash collisions; the Hash
+// Collisions tab does, with the selection.
 const HONOURING = {
-  overview: ['/api/analytics/hash-sizes', '/api/analytics/hash-collisions', '/api/analytics/rf', '/api/analytics/topology', '/api/analytics/relay-airtime-share'],
+  overview: ['/api/analytics/hash-sizes', '/api/analytics/rf', '/api/analytics/topology', '/api/analytics/relay-airtime-share'],
   rf: ['/api/analytics/rf'],
   topology: ['/api/analytics/topology'],
   hashsizes: ['/api/analytics/hash-sizes'],
@@ -418,16 +420,20 @@ const reqs = (env, path) => env.fetchLog.filter((u) => pathOf(u) === path);
         // Hash Stats has its own time-window tests.
         for (const params of actual) params.delete('window');
       } else if (!p.endsWith('/hash-collisions')) expected.window = '7d';
-      if (p.endsWith('/topology')) expected.reach = 'shown'; // #2043: the page's short form
+      if (p.endsWith('/topology')) expected.view = 'summary'; // #2114: Overview's four values
       assert.deepStrictEqual(actual.map((params) => Object.fromEntries(params)), [expected], p);
     }
+    // #2114: Topology reuses the batch and adds its whole answer, with the
+    // same selection (#2043: the page's short form of the reach rings).
     await env.clickTab('topology');
-    assert.strictEqual(sharedRequests().length, shared.length, 'Topology did not reuse the batch');
+    assert.strictEqual(sharedRequests().length, shared.length + 1, 'Topology did not reuse the batch');
+    assert.deepStrictEqual(reqs(env, '/api/analytics/topology').map((u) => Object.fromEntries(qOf(u)))[1],
+      { region: 'CPH', area: 'north', kommune: '0860', window: '7d', reach: 'shown' });
 
     await env.clickTab('clock-health');
     env.dagi().syncFromUrl('#/analytics?tab=clock-health&kommune=0751');
     await env.setWindow('1h');
-    assert.strictEqual(sharedRequests().length, shared.length, 'filter changes started the shared load on Clock Health');
+    assert.strictEqual(sharedRequests().length, shared.length + 1, 'filter changes started the shared load on Clock Health');
     await env.clickTab('rf');
     assert.deepStrictEqual(reqs(env, '/api/analytics/rf').map((u) => Object.fromEntries(qOf(u))), [
       { region: 'CPH', area: 'north', kommune: '0860', window: '7d' },

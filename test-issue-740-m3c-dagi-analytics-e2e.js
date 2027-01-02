@@ -43,7 +43,9 @@ const SHOTS = process.env.DAGI_SHOTS_DIR || '';
 // the selection (the unit test public/analytics.js twin is
 // test-issue-740-m3c-dagi-analytics.js).
 const HONOURING = {
-  overview: ['/api/analytics/hash-sizes', '/api/analytics/hash-collisions', '/api/analytics/rf', '/api/analytics/topology'],
+  // #2114: Overview no longer asks for the hash collisions (the Hash
+  // Collisions tab does) and asks for Topology's summary only.
+  overview: ['/api/analytics/hash-sizes', '/api/analytics/rf', '/api/analytics/topology'],
   rf: ['/api/analytics/rf'],
   topology: ['/api/analytics/topology'],
   hashsizes: ['/api/analytics/hash-sizes'],
@@ -140,13 +142,29 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       await page.click('.tab-btn[data-tab="overview"]');
       await page.locator('#analyticsContent').getByText('Total Transmissions', { exact: true }).waitFor();
       const batch = sharedRequests();
-      assert(batch.length === 6 && new Set(batch.map(pathOf)).size === 6, 'expected one shared batch: ' + batch.join(' '));
+      // #2114: five requests; Topology's is the summary, the hash collisions are not in it.
+      assert(batch.length === 5 && new Set(batch.map(pathOf)).size === 5, 'expected one shared batch: ' + batch.join(' '));
+      assert(!batch.some((u) => pathOf(u).endsWith('/hash-collisions')), 'Overview asked for the hash collisions: ' + batch.join(' '));
       for (const url of batch) {
         const path = pathOf(url);
         const search = new URL(url).searchParams;
         assert(search.get('kommune') === (path.endsWith('/channels') ? null : '0860'), url);
-        if (!path.endsWith('/hash-sizes')) assert(search.get('window') === (path.endsWith('/hash-collisions') ? null : '7d'), url);
+        if (!path.endsWith('/hash-sizes')) assert(search.get('window') === '7d', url);
       }
+      const topo = batch.filter((u) => pathOf(u).endsWith('/topology'));
+      assert(topo.length === 1 && new URL(topo[0]).searchParams.get('view') === 'summary', 'Overview topology: ' + topo.join(' '));
+
+      // The heavy parts come when their tab opens, with the same selection.
+      await page.click('.tab-btn[data-tab="topology"]');
+      await page.locator('#analyticsContent').getByText('Per-Observer Reachability').waitFor();
+      const whole = of(reqs, '/api/analytics/topology').filter((u) => new URL(u).searchParams.get('view') !== 'summary');
+      assert(whole.length === 1, 'Topology whole answer requests: ' + whole.join(' '));
+      const ws = new URL(whole[0]).searchParams;
+      assert(ws.get('kommune') === '0860' && ws.get('window') === '7d' && ws.get('reach') === 'shown', whole[0]);
+      await page.click('.tab-btn[data-tab="collisions"]');
+      await page.waitForFunction(() => performance.getEntriesByType('resource').some((e) => /\/api\/analytics\/hash-collisions/.test(e.name)));
+      const coll = of(reqs, '/api/analytics/hash-collisions');
+      assert(coll.length === 1 && new URL(coll[0]).searchParams.get('kommune') === '0860' && new URL(coll[0]).searchParams.get('window') === null, 'collisions: ' + coll.join(' '));
       assert((await notice(page)) === countText(hidden), 'notice: ' + await notice(page));
       assert(!bad.length, 'error answers: ' + bad.join(' '));
     } finally { await ctx.close(); }
