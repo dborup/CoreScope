@@ -76,7 +76,8 @@ function parseTabSelector(sel) {
   }
 }
 
-function pageEnv() {
+function pageEnv(opts) {
+  opts = opts || {};
   const fetchLog = [];
   let region = '', area = '';
   const respond = (body) => ({
@@ -87,6 +88,12 @@ function pageEnv() {
     fetchLog.push(url);
     const m = /\/api\/analytics\/(rf|topology|channels|hash-sizes|hash-collisions)(\?|$)/.exec(url);
     const key = m && { rf: 'rfData', topology: 'topoData', channels: 'chanData', 'hash-sizes': 'hashData', 'hash-collisions': 'collisionData' }[m[1]];
+    // #2114: ?view=summary carries only the four values Overview draws
+    // (opts.wholeSummary answers it with the whole topology instead).
+    if (key === 'topoData' && /[?&]view=summary/.test(url) && !opts.wholeSummary) {
+      const t = REAL.topoData;
+      return respond({ uniqueNodes: t.uniqueNodes, avgHops: t.avgHops, maxHops: t.maxHops, hopDistribution: t.hopDistribution });
+    }
     if (key) return respond(REAL[key]);
     // The neighbor-graph tab only needs its request observed; failing it keeps
     // the canvas renderer, which the fake DOM cannot host, out of the run.
@@ -228,22 +235,83 @@ function pageEnv() {
     await env.mount('#/analytics?window=7d');
     for (const want of [
       '/api/analytics/hash-sizes?region=SJC&area=north&window=7d',
-      '/api/analytics/hash-collisions?region=SJC&area=north',
       '/api/analytics/rf?region=SJC&area=north&window=7d',
-      '/api/analytics/topology?region=SJC&area=north&window=7d&reach=shown',
+      '/api/analytics/topology?region=SJC&area=north&window=7d&view=summary',
       '/api/analytics/channels?region=SJC&window=7d',
       '/api/analytics/relay-airtime-share?region=SJC&area=north&window=7d',
+    ]) assert.ok(env.fetchLog.includes(want), 'missing ' + want + ' in ' + env.fetchLog.join(', '));
+    // #2114: the heavy parts keep their query strings when their tab opens.
+    await env.clickTab('topology');
+    await env.clickTab('collisions');
+    for (const want of [
+      '/api/analytics/topology?region=SJC&area=north&window=7d&reach=shown',
+      '/api/analytics/hash-collisions?region=SJC&area=north',
     ]) assert.ok(env.fetchLog.includes(want), 'missing ' + want + ' in ' + env.fetchLog.join(', '));
   });
 
   await test('the shared loads without filters have no query string', async () => {
     const env = pageEnv();
     await env.mount('#/analytics');
-    for (const ep of ['hash-sizes', 'hash-collisions', 'rf', 'channels', 'relay-airtime-share']) {
+    for (const ep of ['hash-sizes', 'rf', 'channels', 'relay-airtime-share']) {
       assert.ok(env.fetchLog.includes('/api/analytics/' + ep), 'missing plain /api/analytics/' + ep);
     }
+    // #2114: Overview asks for topology's summary only.
+    assert.ok(env.fetchLog.includes('/api/analytics/topology?view=summary'), 'missing /api/analytics/topology?view=summary');
+    await env.clickTab('topology');
+    await env.clickTab('collisions');
+    assert.ok(env.fetchLog.includes('/api/analytics/hash-collisions'), 'missing plain /api/analytics/hash-collisions');
     // #2043: topology carries only the page's short form of the reach rings.
     assert.ok(env.fetchLog.includes('/api/analytics/topology?reach=shown'), 'missing /api/analytics/topology?reach=shown');
+  });
+
+  console.log('\n=== #2114: heavy parts load with their tab ===');
+  const heavyLog = (env) => env.fetchLog.filter((u) => /\/api\/analytics\/(hash-collisions|topology\?reach=shown)/.test(u));
+
+  await test('a first visit to Overview fetches neither whole topology nor hash collisions', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics');
+    assert.ok(/Total Transmissions/.test(env.content()), 'Overview did not render');
+    assert.deepStrictEqual(heavyLog(env), [], 'heavy parts fetched on Overview');
+  });
+
+  await test('Overview from the summary is the same page as from the whole topology', async () => {
+    const a = pageEnv(), b = pageEnv({ wholeSummary: true });
+    await a.mount('#/analytics');
+    await b.mount('#/analytics');
+    assert.ok(/Total Transmissions/.test(a.content()), 'Overview did not render');
+    assert.strictEqual(a.content(), b.content());
+  });
+
+  await test('opening Topology fetches the whole topology once, and it renders', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics');
+    await env.clickTab('topology');
+    assert.ok(MARKERS.topology.test(env.content()), 'Topology did not render');
+    await env.clickTab('overview');
+    await env.clickTab('topology');
+    assert.ok(MARKERS.topology.test(env.content()), 'Topology did not render again');
+    assert.deepStrictEqual(heavyLog(env), ['/api/analytics/topology?reach=shown']);
+  });
+
+  await test('a link to Topology or Hash Collisions fetches its part with the batch, once', async () => {
+    const t = pageEnv();
+    await t.mount('#/analytics?tab=topology');
+    assert.ok(MARKERS.topology.test(t.content()), 'Topology did not render');
+    assert.deepStrictEqual(heavyLog(t), ['/api/analytics/topology?reach=shown']);
+    assert.ok(!t.fetchLog.some((u) => /view=summary/.test(u)), 'a summary was fetched beside the whole topology');
+    const c = pageEnv();
+    await c.mount('#/analytics?tab=collisions');
+    assert.ok(/ollision/.test(c.content()), 'Hash Collisions did not render');
+    assert.deepStrictEqual(heavyLog(c), ['/api/analytics/hash-collisions']);
+  });
+
+  await test('a filter change drops the heavy parts: the open tab asks again with the new filter', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics?tab=collisions');
+    env.setFilters('SJC');
+    env.invalidateApiCache('/analytics');
+    await env.mount('#/analytics?tab=collisions');
+    assert.ok(env.fetchLog.includes('/api/analytics/hash-collisions?region=SJC'), env.fetchLog.join(', '));
   });
 
   await test('Hash Stats says which numbers the window does not change', async () => {

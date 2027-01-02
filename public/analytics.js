@@ -755,35 +755,89 @@
     return withQuery('/analytics/relay-airtime-share', RegionFilter.regionQueryString() + _nodeScopeQs() + _windowQs());
   }
 
+  // The filters' query fragments of the shared batch.
+  function _analyticsQueries() {
+    const rqs = RegionFilter.regionQueryString(); // "&region=..." or ""
+    const aqs = _nodeScopeQs();                   // "&area=...&kommune=..." or ""
+    // Time window picker (#842) — append &window=… when set.
+    const tws = _windowQs();
+    return {
+      // Hash collisions describe node identities across the retained history.
+      baseQ: rqs + aqs,
+      // RF, topology and hash-size packet counts use the selected window.
+      windowedQ: rqs + aqs + tws,
+      // channels: region + window (no area per original PR intent)
+      chanQ: rqs + tws,
+    };
+  }
+
+  // #2114: the heavy parts of the batch, fetched when their tab is opened
+  // (or with the batch when the page opens on that tab). Topology's whole
+  // answer (Overview draws four of its values, ?view=summary) and the hash
+  // collisions (only the Hash Collisions tab draws them).
+  var HEAVY_PARTS = {
+    topology: {
+      have: function (d) { return !!d.topoFull; },
+      path: function (q) { return withQuery('/analytics/topology', q.windowedQ + '&reach=shown'); },
+      keep: function (d, v) { d.topoData = v; d.topoFull = true; },
+    },
+    collisions: {
+      have: function (d) { return !!d.collisionData; },
+      path: function (q) { return withQuery('/analytics/hash-collisions', q.baseQ); },
+      keep: function (d, v) { d.collisionData = v; },
+    },
+  };
+
+  // _loadHeavyPart fetches tab's heavy part into the current batch, once
+  // per batch. True when it is there and tab is still the open tab of the
+  // same load; false after a newer load, a tab change or an error (which it
+  // shows while tab is open).
+  async function _loadHeavyPart(tab, el) {
+    const part = HEAVY_PARTS[tab];
+    const d = _analyticsData;
+    if (!part || part.have(d)) return true;
+    const gen = _loadGen;
+    if (!d.heavy) d.heavy = {};
+    if (!d.heavy[tab]) d.heavy[tab] = api(part.path(_analyticsQueries()), { ttl: CLIENT_TTL.analyticsRF });
+    el.innerHTML = LOADING_HTML;
+    try {
+      const v = await d.heavy[tab];
+      if (gen !== _loadGen || d !== _analyticsData) return false;
+      part.keep(d, v);
+      return _currentTab === tab;
+    } catch (e) {
+      delete d.heavy[tab]; // the next opening asks again
+      if (gen === _loadGen && _currentTab === tab) {
+        el.innerHTML = `<div class="text-muted" role="alert" aria-live="polite" style="padding:40px">Failed to load: ${esc(e && e.message)}</div>`;
+      }
+      return false;
+    }
+  }
+
   async function loadAnalytics(startedAt = Date.now()) {
     if (_dagiPending) return;
     const gen = _loadGen;
     _analyticsData = {}; // Pending: later tab clicks share this batch.
     try {
-      const rqs = RegionFilter.regionQueryString(); // "&region=..." or ""
-      const aqs = _nodeScopeQs();                   // "&area=...&kommune=..." or ""
-      // Time window picker (#842) — append &window=… when set.
-      const tws = _windowQs();
-      // Hash collisions describe node identities across the retained history.
-      const baseQ = rqs + aqs;
-      // RF, topology and hash-size packet counts use the selected window.
-      const windowedQ = rqs + aqs + tws;
-      // channels: region + window (no area per original PR intent)
-      const chanQ = rqs + tws;
+      const q = _analyticsQueries();
       // This load retries 503s itself (retry503:false), see _loadGen.
       const opts = { ttl: CLIENT_TTL.analyticsRF, retry503: false };
+      // #2114: the open tab's heavy part comes with the batch.
+      const topoFull = _currentTab === 'topology';
+      const withCollisions = _currentTab === 'collisions';
       const [hashData, rfData, topoData, chanData, collisionData, airtimeData] = await Promise.all([
-        api(withQuery('/analytics/hash-sizes', windowedQ), opts),
-        api(withQuery('/analytics/rf', windowedQ), opts),
+        api(withQuery('/analytics/hash-sizes', q.windowedQ), opts),
+        api(withQuery('/analytics/rf', q.windowedQ), opts),
         // #2043: reach=shown cuts each reach ring to the nodes the page
         // draws; nodeCount keeps the ring's size. The default is whole.
-        api(withQuery('/analytics/topology', windowedQ + '&reach=shown'), opts),
-        api(withQuery('/analytics/channels', chanQ), opts),
-        api(withQuery('/analytics/hash-collisions', baseQ), opts),
+        topoFull ? api(HEAVY_PARTS.topology.path(q), opts)
+          : api(withQuery('/analytics/topology', q.windowedQ + '&view=summary'), opts),
+        api(withQuery('/analytics/channels', q.chanQ), opts),
+        withCollisions ? api(HEAVY_PARTS.collisions.path(q), opts) : null,
         api(_relayAirtimePath(), { ttl: CLIENT_TTL.analyticsRF }).catch(() => ({ rows: [] })),
       ]);
       if (gen !== _loadGen) return;
-      _analyticsData = { hashData, rfData, topoData, chanData, collisionData, airtimeData };
+      _analyticsData = { hashData, rfData, topoData, topoFull, chanData, collisionData, airtimeData };
       if (LOAD_TABS.has(_currentTab)) renderTab(_currentTab);
     } catch (e) {
       if (gen !== _loadGen) return;
@@ -864,10 +918,10 @@
     switch (tab) {
       case 'overview': renderOverview(el, d); break;
       case 'rf': renderRF(el, d.rfData); break;
-      case 'topology': renderTopology(el, d.topoData); break;
+      case 'topology': if (await _loadHeavyPart('topology', el)) renderTopology(el, _analyticsData.topoData); break;
       case 'channels': renderChannels(el, d.chanData); break;
       case 'hashsizes': renderHashSizes(el, d.hashData); break;
-      case 'collisions': await renderCollisionTab(el, d.hashData, d.collisionData); break;
+      case 'collisions': if (await _loadHeavyPart('collisions', el)) await renderCollisionTab(el, d.hashData, _analyticsData.collisionData); break;
       case 'subpaths': await renderSubpaths(el); break;
       case 'nodes': await renderNodesTab(el); break;
       case 'my-repeaters': await renderMyRepeatersTab(el); break;
