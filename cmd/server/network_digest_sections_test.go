@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"net/url"
 	"reflect"
 	"strings"
@@ -641,25 +642,34 @@ func TestDigestPlacerPosition(t *testing.T) {
 	}
 }
 
-// digestBestOf is the fastest of runs calls of f after a warm-up one.
-func digestBestOf(t testing.TB, runs int, f func() error) time.Duration {
+// digestRounds is rounds rounds, after a warm-up one, of one timed call of
+// each f, in turn: out[r][i] is f i's time in round r. The fs of a round run
+// back to back, so a burst of load lands on the round, not on one f, and the
+// ratio between them inside a round holds. A bound that must hold in only
+// one round fails for a regression (every round is slower) and not for load
+// (some round is quiet).
+func digestRounds(t testing.TB, rounds int, fs ...func() error) [][]time.Duration {
 	t.Helper()
-	best := time.Duration(1<<63 - 1)
-	for i := 0; i <= runs; i++ {
-		start := time.Now()
-		if err := f(); err != nil {
-			t.Fatal(err)
+	out := make([][]time.Duration, 0, rounds)
+	for r := 0; r <= rounds; r++ {
+		row := make([]time.Duration, len(fs))
+		for i, f := range fs {
+			start := time.Now()
+			if err := f(); err != nil {
+				t.Fatal(err)
+			}
+			row[i] = time.Since(start)
 		}
-		if d := time.Since(start); i > 0 && d < best {
-			best = d
+		if r > 0 {
+			out = append(out, row)
 		}
 	}
-	return best
+	return out
 }
 
 // The sections at the plan's scale (3K nodes, a third quiet; 2K inactive
 // rows with the 500 cap hit; 300 observers, half gone; the published pass):
-// a whole digest stays under 20 ms without -race, and in any build the
+// a whole digest stays under an allocation ceiling, and in any build the
 // sections cost no more than the M1 counts of the same request (two
 // 500-row reads) times digestSectionsPerfRatio plus 2 ms. The ratio is the
 // CI-safe bound under -race, where both sides slow down alike.
@@ -683,18 +693,10 @@ func TestNetworkDigestSectionsPerf(t *testing.T) {
 	if national.BusiestRepeaters == nil || scoped.BusiestRepeaters == nil {
 		t.Fatal("no busiest list")
 	}
-	// The absolute budget is for a plain build: under -race the SQLite reads
-	// run ~25x slower (national ~260 ms on a dev machine), so the loop is
-	// skipped there and the ratio below is the guard.
+	// The absolute bounds are on allocations and bytes (#2027): the clock
+	// moves with the machine's load, the work of a request does not.
 	for _, q := range []string{"", "?landsdel=" + dagiLandsdelOestjylland, "?kommune=0751"} {
-		if raceBuild {
-			break
-		}
-		d := digestBest(t, router, q, 8)
-		t.Logf("whole digest %q: %v", q, d)
-		if budget := 20 * time.Millisecond; d > budget {
-			t.Errorf("digest %q took %v, budget %v", q, d, budget)
-		}
+		requireDigestWork(t, router, q)
 	}
 	for _, q := range []string{"", "landsdel=" + dagiLandsdelOestjylland} {
 		v, _ := url.ParseQuery(q)
@@ -708,20 +710,52 @@ func TestNetworkDigestSectionsPerf(t *testing.T) {
 		}
 		now := time.Now().UTC()
 		since := now.Add(-7 * 24 * time.Hour)
-		counts := digestBestOf(t, 8, func() error { _, err := srv.computeNetworkDigest(since, "all", members); return err })
-		sections := digestBestOf(t, 8, func() error { return srv.addDigestSections(context.Background(), &NetworkDigest{}, now, since, sc) })
-		t.Logf("%q: M1 counts %v, M2 sections %v (race %v)", q, counts, sections, raceBuild)
-		if limit := time.Duration(float64(counts)*digestSectionsPerfRatio) + 2*time.Millisecond; sections > limit {
-			t.Errorf("%q: sections %v, over %v (counts %v)", q, sections, limit, counts)
+		rounds := digestRounds(t, digestSectionsPerfRounds,
+			func() error { _, err := srv.computeNetworkDigest(since, "all", members); return err },
+			func() error { return srv.addDigestSections(context.Background(), &NetworkDigest{}, now, since, sc) },
+			func() error {
+				if _, _, _, err := srv.fetchNewNodes(newNodesSQLFetchCap); err != nil {
+					return err
+				}
+				_, _, _, err := srv.fetchNodeChanges(nodeChangesSQLFetchCap)
+				return err
+			})
+		// Each bound must hold in one round. The counts are those two reads
+		// and a pass over their rows (measured 1.0x, plain and -race), so a
+		// delay in computeNetworkDigest, which the national, the scoped and
+		// the sections comparisons all share, shows against the reads.
+		// Relative: under -race, where the reads take ~200 ms, only a delay of
+		// tens of milliseconds is over the bound.
+		okCounts, okSections := false, false
+		lo, hi := math.MaxFloat64, 0.0
+		for _, r := range rounds {
+			counts, sections, reads := r[0], r[1], r[2]
+			okCounts = okCounts || counts <= reads*3/2+2*time.Millisecond
+			okSections = okSections || sections <= time.Duration(float64(counts)*digestSectionsPerfRatio)+2*time.Millisecond
+			ratio := float64(sections) / float64(counts)
+			lo, hi = math.Min(lo, ratio), math.Max(hi, ratio)
+		}
+		last := rounds[len(rounds)-1]
+		t.Logf("%q: sections/counts %.2f to %.2f over %d rounds (last: counts %v, sections %v, the two reads %v; race %v)", q, lo, hi, len(rounds), last[0], last[1], last[2], raceBuild)
+		if !okCounts {
+			t.Errorf("%q: the counts were over 1.5x their two reads in every one of %d rounds (last: %v against %v)", q, len(rounds), last[0], last[2])
+		}
+		if !okSections {
+			t.Errorf("%q: the sections were over %.1fx the counts in every one of %d rounds (last: %v against %v)", q, digestSectionsPerfRatio, len(rounds), last[1], last[0])
 		}
 	}
 }
 
-// digestSectionsPerfRatio: see TestNetworkDigestSectionsPerf. Measured on a
-// dev machine: sections/counts 0.53 plain (2.4 / 4.5 ms) and 0.46 under
-// -race (81 / 177 ms), so 1.0 leaves about twice that; a per-node query or a
-// nodes × inactive-rows loop is far over it.
-const digestSectionsPerfRatio = 1.0
+// digestSectionsPerfRatio: see TestNetworkDigestSectionsPerf. Measured on
+// an arm64 dev machine: sections/counts 0.53 plain (2.4 / 4.5 ms) and 0.46
+// under -race (81 / 177 ms); on linux/amd64 (24 CPUs) 0.74 to 1.03 per round
+// under load. The bound holds in one round of digestSectionsPerfRounds, so a
+// round hit by load does not fail it; a per-node query or a nodes x
+// inactive-rows loop is tens of times over it in every round.
+const (
+	digestSectionsPerfRatio  = 1.0
+	digestSectionsPerfRounds = 4
+)
 
 // memberKey, the rule the membership sets and the inactive rows' placement
 // share: no key outside the layer, and no postnummer outside every kommune

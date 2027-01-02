@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/meshcore-analyzer/scopeguide"
@@ -502,12 +501,21 @@ func TestScopeCheckNoInterfaceMaps(t *testing.T) {
 }
 
 // The work per request is one node row, one DAGI point lookup and M1's
-// Recommend+Compare: well under a millisecond, nothing proportional to the
-// number of nodes or packets.
+// Recommend+Compare: nothing proportional to the number of nodes or packets.
+// Asserted on work, not on a fixed time (#2027):
+//   - allocations and bytes per call (13 and 0.83 KB measured, 15 under
+//     -race): a per-call walk over a node or packet set that allocates, or
+//     a copy of one, goes far past the ceilings;
+//   - the call against its own parts, nodeScopeVerdict and
+//     nodeScopeCheckSource, timed in the same run: the call is nothing but
+//     the two, so a delay added in buildNodeScopeCheck itself is far over
+//     the bound.
+//
+// Not caught: a delay inside nodeScopeVerdict (the DAGI lookup, Recommend or
+// Compare) or work that allocates nothing and is proportional to a set the
+// call never sees: a fixed time for a call this short is what #2027 removed,
+// and there is no second measure of the verdict's own cost to compare with.
 func TestScopeCheckComputeBudget(t *testing.T) {
-	if raceBuild {
-		t.Skip("timing is not meaningful under -race")
-	}
 	g, err := scopeguide.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -518,17 +526,35 @@ func TestScopeCheckComputeBudget(t *testing.T) {
 	}
 	row := nodeScopeRow{Role: "repeater", Lat: 55.6761, Lon: 12.5683, HasPosition: true,
 		DefaultScope: "dk", ListKnown: true, List: "*,#dk,#dk-kbh,#dk-sjl,#dk-kb"}
-	buildNodeScopeCheck(g, idx, scKbhKPK, row, meshguideScopesURL) // warm
-	const n = 5000
-	start := time.Now()
-	for i := 0; i < n; i++ {
-		buildNodeScopeCheck(g, idx, scKbhKPK, row, meshguideScopesURL)
+	call := func() { buildNodeScopeCheck(g, idx, scKbhKPK, row, meshguideScopesURL) }
+	allocs, bytes := workPerCall(200, call)
+	t.Logf("buildNodeScopeCheck: %.1f allocations, %.0f bytes per call", allocs, bytes)
+	if allocs > 20 {
+		t.Errorf("buildNodeScopeCheck makes %v allocations per call, ceiling 20 (13 plain, 15 -race)", allocs)
 	}
-	per := time.Since(start) / n
-	t.Logf("buildNodeScopeCheck: %v per call (%d calls)", per, n)
-	if per > time.Millisecond {
-		t.Fatalf("buildNodeScopeCheck %v per call, budget 1ms", per)
+	if ceiling := 1000.0; bytes > ceiling {
+		t.Errorf("buildNodeScopeCheck allocates %.0f bytes per call, ceiling %.0f", bytes, ceiling)
 	}
+
+	const batch = 200
+	var verdict NodeScopeCheck
+	var source NodeScopeCheckSource
+	whole := bestOf(15, func() {
+		for i := 0; i < batch; i++ {
+			call()
+		}
+	})
+	parts := bestOf(15, func() {
+		for i := 0; i < batch; i++ {
+			verdict = nodeScopeVerdict(g, idx, scKbhKPK, row)
+			source = nodeScopeCheckSource(g, meshguideScopesURL)
+		}
+	})
+	t.Logf("buildNodeScopeCheck %v per call, its parts %v", whole/batch, parts/batch)
+	if limit := 3 * parts; whole > limit {
+		t.Errorf("buildNodeScopeCheck took %v per call, over 3x the %v of nodeScopeVerdict and nodeScopeCheckSource", whole/batch, parts/batch)
+	}
+	_, _ = verdict, source
 }
 
 func BenchmarkNodeScopeCheck(b *testing.B) {
