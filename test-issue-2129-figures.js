@@ -35,6 +35,8 @@ function analyticsSandbox(rows) {
     URLSearchParams, encodeURIComponent, Intl, Date, Math, JSON, Map, Set, Promise,
   };
   sb.self = sb; sb.globalThis = sb;
+  // roles.js's createDrawTickets (#2112): one request per case, always the newest.
+  sb.window.createDrawTickets = () => ({ take: () => () => true, retire() {} });
   sb.window.SKEW_SEVERITY_COLORS = { ok: 'g', warning: 'y', critical: 'o', absurd: 'p', bimodal_clock: 'a', no_clock: 'm' };
   sb.SKEW_SEVERITY_COLORS = sb.window.SKEW_SEVERITY_COLORS;
   sb.SKEW_SEVERITY_LABELS = sb.window.SKEW_SEVERITY_LABELS = { ok: 'OK', warning: 'Warning', critical: 'Critical', absurd: 'Absurd', bimodal_clock: 'Bimodal', no_clock: 'No Clock' };
