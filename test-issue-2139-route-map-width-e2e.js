@@ -152,7 +152,9 @@ const GEOM = () => {
         try {
           await openRoute(page);
           const g = await geom(page);
-          assert(near(g.sb.width, sidebarWidth || 320), 'panel is ' + g.sb.width + ' px wide');
+          // #2141: the panel leaves the map 280 px beside the 32 px side pane.
+          const want = Math.min(sidebarWidth || 320, vp.width - 32 - 280);
+          assert(near(g.sb.width, want), 'panel is ' + g.sb.width + ' px wide (want ' + want + ')');
           assertRoom(g, g.sb.right, label);
           assert(!errors.length, 'page errors: ' + errors.join(' | '));
         } finally { await ctx.close(); }

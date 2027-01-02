@@ -604,10 +604,11 @@
     // Wire desktop resize handle (drag, persist to localStorage)
     var resizeHandle = sidebar.querySelector('.mc-rt-resize-handle');
     if (resizeHandle) {
-      var startX = 0, startW = 0, dragging = false;
+      var startX = 0, startW = 0, dragging = false, moved = false;
       resizeHandle.addEventListener('mousedown', function (e) {
         if (window.innerWidth <= 767) return; // mobile: no resize
         dragging = true;
+        moved = false;
         startX = e.clientX;
         startW = sidebar.getBoundingClientRect().width;
         document.body.style.userSelect = 'none';
@@ -618,6 +619,11 @@
         var newW = startW + (e.clientX - startX);
         newW = Math.max(220, Math.min(700, newW));
         sidebar.style.width = newW + 'px';
+        // #2141: route-view.css caps the panel so the map keeps its room;
+        // a drag past the cap stops at the width shown.
+        var shown = Math.round(sidebar.getBoundingClientRect().width);
+        if (shown < newW) { newW = shown; sidebar.style.width = newW + 'px'; }
+        moved = true;
         // #2139: the map's box follows the panel; Leaflet hears of the new
         // size once, on mouseup, not on every move.
         setPanelWidth(newW);
@@ -626,6 +632,9 @@
         if (!dragging) return;
         dragging = false;
         document.body.style.userSelect = '';
+        // #2141: only a drag saves a width; a press that does not move
+        // keeps the saved one (it may be wider than this window allows).
+        if (!moved) return;
         try { mapRef.invalidateSize(); } catch (e) { console.warn('[route-view]', e); }
         try { localStorage.setItem('mc-rt-sidebar-width', String(parseInt(sidebar.style.width, 10) || 320)); } catch (e) {}
       });
