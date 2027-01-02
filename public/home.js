@@ -1372,11 +1372,16 @@
       const s = await api('/stats', { ttl: CLIENT_TTL.nodeSearch });
       const el = document.getElementById('homeStats');
       if (!el) return;
+      // #2129: each figure says what it counts. Packets are distinct
+      // transmissions over the kept time; receptions are observations, so
+      // one packet heard by 25 observers counts 25 times (as MeshView Wire's
+      // status line says). Thousands separators for both.
+      const fmt = v => v == null ? '\u2014' : Number(v).toLocaleString('en-US');
       el.innerHTML = `
-        <div class="home-stat"><div class="val">${s.totalTransmissions ?? s.totalPackets ?? '—'}</div><div class="lbl">Transmissions</div></div>
-        <div class="home-stat"><div class="val">${s.totalNodes ?? '—'}</div><div class="lbl">Nodes</div></div>
-        <div class="home-stat"><div class="val">${s.totalObservers ?? '—'}</div><div class="lbl">Observers</div></div>
-        <div class="home-stat"><div class="val">${s.packetsLast24h ?? '—'}</div><div class="lbl">Last 24h</div></div>
+        <div class="home-stat" title="Distinct packets kept, whatever the number of observers that heard them"><div class="val">${fmt(s.totalTransmissions ?? s.totalPackets)}</div><div class="lbl">Packets stored</div></div>
+        <div class="home-stat"><div class="val">${s.totalNodes ?? '\u2014'}</div><div class="lbl">Nodes</div></div>
+        <div class="home-stat"><div class="val">${s.totalObservers ?? '\u2014'}</div><div class="lbl">Observers</div></div>
+        <div class="home-stat" title="Receptions in the last 24 hours: one packet heard by 25 observers counts 25 times"><div class="val">${fmt(s.packetsLast24h)}</div><div class="lbl">Receptions 24h</div></div>
       `;
     } catch {}
   }
@@ -1598,5 +1603,6 @@
   window._homeEscapeHtmlForTest = escapeHtml;
   window._homeAreaElForTest = areaEl;
   window._homeShowObserversForTest = showObservers;
+  window._homeLoadStatsForTest = loadStats;
   registerPage('home', { init, destroy });
 })();

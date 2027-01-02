@@ -154,6 +154,10 @@ func (s *PacketStore) computeAnalyticsRoles() RoleAnalyticsResponse {
 	nodes, _ := s.getCachedNodesAndPM()
 	roles := make(map[string]string, len(nodes))
 	for _, n := range nodes {
+		// #2129: a node the node list leaves out is not counted here.
+		if s.config != nil && nodeListHidden(s.config, n.PublicKey, n.Name) {
+			continue
+		}
 		roles[n.PublicKey] = n.Role
 	}
 	skewMap := make(map[string]*NodeClockSkew)
