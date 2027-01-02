@@ -17,9 +17,14 @@
  *   - live: through the socket handler init() registers (debouncedOnWS,
  *     called without the debounce), as the page's WebSocket delivers them: a
  *     new message starts with its first reception's count, a later reception
- *     raises it to the store's count (never lowers it), a reception without
+ *     sets it to the store's figure, lower too (#2092: the store corrects a
+ *     figure; "at least" never keeps one that is too high), a reception without
  *     the fields takes the figure away until the next load; receptions of a
- *     message already shown do not redraw the list.
+ *     message already shown do not redraw the list;
+ *   - a fetch: through the page's own refresh and channel load, with the
+ *     server's answer played by the test: the response's figure and frame,
+ *     the server's one consistent answer, whatever the page had (#2092
+ *     review F1); a live reception sets it after that.
  *
  * Run: node test-2067-message-airtime.js
  */
@@ -68,6 +73,9 @@ async function livePage(messages) {
     getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0, width: 0, height: 0 }),
   });
   let socket = null, page = null;
+  // The answer to /channels/{hash}/messages: a test sets it (a value, or a
+  // function returning a value or a promise) to play the server.
+  let messagesAnswer = { messages: [] };
   const win = {
     addEventListener: noop, removeEventListener: noop, matchMedia: () => ({ matches: false, addListener: noop, addEventListener: noop }),
     MC_CHANNEL_PICTURES: true, MC_FRAME_AIRTIME_MS: TABLE,
@@ -84,7 +92,11 @@ async function livePage(messages) {
     ChannelDecrypt: { getStoredKeys: () => ({}), getLabels: () => ({}), getLabel: () => null },
     getHashParams: () => new URLSearchParams(), localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
     RegionFilter: { init: noop, onChange: () => noop, offChange: noop, getRegionParam: () => '', getSelected: () => null },
-    api: (p) => Promise.resolve(p.indexOf('/observers') === 0 ? { observers: [] } : { channels: [], messages: [] }),
+    api: (p) => {
+      if (p.indexOf('/observers') === 0) return Promise.resolve({ observers: [] });
+      if (/^\/channels\/[^?]+\/messages/.test(p)) return Promise.resolve(typeof messagesAnswer === 'function' ? messagesAnswer(p) : messagesAnswer);
+      return Promise.resolve({ channels: [], messages: [] });
+    },
     CLIENT_TTL: { observers: 120000, channels: 15000, channelMessages: 10000, nodeDetail: 10000 },
     invalidateApiCache: noop, onWS: noop, offWS: noop, debounce: (fn) => fn,
     debouncedOnWS: (fn) => { socket = fn; return fn; },
@@ -108,6 +120,13 @@ async function livePage(messages) {
     html: () => el('chMessages').innerHTML,
     hear: async (msgs) => { socket(msgs); await settle(); await settle(); },
     state: () => win._channelsGetStateForTest().messages,
+    answer: (a) => { messagesAnswer = a; },
+    // The page's own refresh, as a region switch runs it (no cache).
+    fetch: async (msgs) => {
+      messagesAnswer = { messages: msgs };
+      await win._channelsRefreshMessagesForTest({ regionSwitch: true, forceNoCache: true });
+      await settle();
+    },
   };
 }
 
@@ -212,15 +231,19 @@ test('liveFields: from either level; none unless both are counts', () => {
   assert.strictEqual(MA.liveFields(null), null);
 });
 
-test('grow: up to the store\'s count, never down; without the fields, no figure', () => {
+test('grow: the store\'s figure after the reception, lower too (#2092); without the fields, no figure', () => {
   const MA = airtimeContext();
   const m = { relayHashCount: 10, minFrameBytes: 100 };
   assert.strictEqual(MA.grow(m, { relayHashCount: 10, minFrameBytes: 100 }), false);
   assert.strictEqual(m.relayHashCount, 10, 'the same count again is the same count, not twice');
-  assert.strictEqual(MA.grow(m, { relayHashCount: 7, minFrameBytes: 100 }), false);
-  assert.strictEqual(m.relayHashCount, 10);
   assert.strictEqual(MA.grow(m, { relayHashCount: 14, minFrameBytes: 100 }), true);
   assert.strictEqual(m.relayHashCount, 14);
+  // An older, higher figure the store has corrected: the page follows it.
+  assert.strictEqual(MA.grow(m, { relayHashCount: 7, minFrameBytes: 100 }), true);
+  assert.strictEqual(m.relayHashCount, 7);
+  assert.strictEqual(MA.grow(m, { relayHashCount: 7, minFrameBytes: 96 }), true);
+  assert.strictEqual(m.minFrameBytes, 96, 'a lower frame too');
+  assert.strictEqual(MA.grow(m, { relayHashCount: 14, minFrameBytes: 100 }), true);
   assert.strictEqual(MA.grow(m, null), true);
   assert.strictEqual(MA.figure(m), null);
   assert.strictEqual(MA.grow(m, null), false);
@@ -273,8 +296,9 @@ test('live: a new message starts with its first reception\'s count and grows wit
   assert.strictEqual(fay.relayHashCount, 12, 'the store\'s count after the last reception');
   assert.strictEqual(fay.repeats, 3);
   assert.strictEqual(p.html(), drawn, 'receptions of a message already shown do not redraw the list');
+  // #2092: a figure the store corrected down is shown as it is now.
   await p.hear([wsPacket('ff01', 'Fay: on air', 'O5', 11, 147)]);
-  assert.strictEqual(p.state().find((m) => m.packetHash === 'ff01').relayHashCount, 12, 'never lower');
+  assert.strictEqual(p.state().find((m) => m.packetHash === 'ff01').relayHashCount, 11, 'the store\'s figure, lower too');
 });
 
 test('live: a loaded message grows too; a reception without the fields takes the figure away', async () => {
@@ -289,15 +313,77 @@ test('live: a loaded message grows too; a reception without the fields takes the
   assert.ok(metaOf(p.html(), 'Gus').indexOf('airtime') < 0);
 });
 
-test('REST merge: a fresher live count is kept when an older response comes back', async () => {
-  const p = await livePage(loaded());
+// A row of /api/channels/{hash}/messages for Ann's message, with or without
+// the figure.
+function annRow(relays, frame) {
+  const row = Object.assign({}, loaded()[0]);
+  delete row.relayHashCount; delete row.minFrameBytes;
+  if (relays !== undefined) { row.relayHashCount = relays; row.minFrameBytes = frame; }
+  return row;
+}
+const annFigure = (p) => {
+  const m = p.state().find((x) => x.packetHash === 'aa01');
+  return [m.relayHashCount, m.minFrameBytes];
+};
+
+test('fetch: takes the response\'s figure and frame, the server\'s one answer; a live reception sets it after (#2092 review F1)', async () => {
+  // A flood-only message throughout: the page was loaded with 2, then its
+  // copies were missed (phone asleep, socket down).
+  const start = loaded();
+  start[0].relayHashCount = 2;
+  const p = await livePage(start);
+  const rows = (relays, frame) => [annRow(relays, frame)].concat(loaded().slice(1));
+  await p.fetch(rows(6, 147));
+  assert.deepStrictEqual(annFigure(p), [6, 147], 'a fetch after missed copies gives the server\'s 6');
+  assert.ok(metaOf(p.html(), 'Ann').indexOf('airtime at least 10 s') > 0, metaOf(p.html(), 'Ann'));
+  await p.fetch(rows(6, 147));
+  assert.deepStrictEqual(annFigure(p), [6, 147], 'a second fetch: still 6');
+  await p.hear([wsPacket('aa01', 'Ann: hello', 'O2', 7, 147)]);
+  assert.deepStrictEqual(annFigure(p), [7, 147], 'a live reception: 7');
+  await p.fetch(rows(5, 147));
+  assert.deepStrictEqual(annFigure(p), [5, 147], 'a fetch read before that reception: its 5, for now');
+  await p.fetch(rows(7, 147));
+  assert.deepStrictEqual(annFigure(p), [7, 147], 'the next fetch: 7, never stuck low');
+  // The frame comes from the response too, lower or higher, also when only
+  // the frame changes.
+  await p.fetch(rows(7, 143));
+  assert.deepStrictEqual(annFigure(p), [7, 143], 'a lower frame');
+  await p.fetch(rows(7, 151));
+  assert.deepStrictEqual(annFigure(p), [7, 151], 'a higher frame');
+  // A response without a figure has none, whatever the page had.
+  await p.fetch(rows());
+  assert.deepStrictEqual(annFigure(p), [undefined, undefined], 'no figure in the response: none on the page');
+  assert.ok(metaOf(p.html(), 'Ann').indexOf('airtime') < 0, metaOf(p.html(), 'Ann'));
+  // The merge does not change the response.
   const merge = p.win._channelsMergeWsAppendedIntoRestForTest;
-  const current = [{ packetHash: 'aa01', relayHashCount: 150, minFrameBytes: 147, _fromWS: true }];
-  const rest = [{ packetHash: 'aa01', relayHashCount: 128, minFrameBytes: 147 }];
-  const out = merge(current, rest);
-  assert.strictEqual(out[0].relayHashCount, 150);
-  assert.strictEqual(rest[0].relayHashCount, 128, 'the response itself is not changed');
-  assert.strictEqual(merge([{ packetHash: 'aa01', relayHashCount: 100 }], rest)[0].relayHashCount, 128, 'a higher response count wins');
+  const rest = [annRow(9, 147)];
+  const out = merge([{ packetHash: 'aa01', relayHashCount: 150, minFrameBytes: 151, _fromWS: true }], rest);
+  assert.deepStrictEqual([out[0].relayHashCount, out[0].minFrameBytes], [9, 147]);
+  assert.deepStrictEqual([rest[0].relayHashCount, rest[0].minFrameBytes], [9, 147], 'the response itself is not changed');
+});
+
+test('fetch: a message heard live while the channel loads takes the response\'s figure; one the response lacks keeps its own (#2092 review F1)', async () => {
+  const halRow = (relays) => ({ sender: 'Hal', text: 'mid-load', packetHash: 'ac01', repeats: 1, observers: ['O1'], hops: 1,
+    timestamp: '2026-12-31T12:05:00Z', relayHashCount: relays, minFrameBytes: 147 });
+  for (const [label, restRows, want] of [
+    ['the response has it, higher', [halRow(9)], 9],
+    ['the response has it, lower', [halRow(3)], 3],
+    ['the response was read before it', [], 4],
+  ]) {
+    const p = await livePage([]);
+    let resolve = null;
+    p.answer(() => new Promise((r) => { resolve = r; }));
+    const loading = p.win._channelsSelectChannelForTest('#dk');
+    for (let i = 0; i < 5 && !resolve; i++) await new Promise((r) => setImmediate(r));
+    assert.ok(resolve, label + ': the channel is loading');
+    await p.hear([wsPacket('ac01', 'Hal: mid-load', 'O2', 4, 147)]);
+    assert.strictEqual(p.state().find((m) => m.packetHash === 'ac01').relayHashCount, 4, label + ': appended live while loading');
+    resolve({ messages: loaded().concat(restRows) });
+    await loading;
+    const hal = p.state().filter((m) => m.packetHash === 'ac01');
+    assert.strictEqual(hal.length, 1, label + ': once');
+    assert.strictEqual(hal[0].relayHashCount, want, label);
+  }
 });
 
 test('revealDelta: how far the list scrolls to show the whole explanation (PR 2068 F2)', () => {

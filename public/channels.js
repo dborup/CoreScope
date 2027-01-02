@@ -204,11 +204,9 @@
     if (!Array.isArray(currentMsgs)) currentMsgs = [];
     var currentEvidenceByHash = new Map();
     var currentSenderByHash = new Map();
-    var currentRelaysByHash = new Map(); // #2067
     for (var c = 0; c < currentMsgs.length; c++) {
       var current = currentMsgs[c];
       if (!current || !current.packetHash) continue;
-      if (typeof current.relayHashCount === 'number') currentRelaysByHash.set(current.packetHash, current.relayHashCount);
       currentEvidenceByHash.set(
         current.packetHash,
         unionObservedPathHashSizes(currentEvidenceByHash.get(current.packetHash), current));
@@ -240,13 +238,9 @@
           observedPathHashSizes: unionObservedPathHashSizes(currentEvidenceByHash.get(h), restEvidenceByHash.get(h)),
           senderPathHashSize: currentSenderByHash.get(h),
         } : null);
-      // #2067: a live reception may have counted more repeaters than this
-      // response (read before it): the airtime never goes down.
-      var liveRelays = h ? currentRelaysByHash.get(h) : undefined;
-      if (liveRelays !== undefined && typeof mergedRest[i].relayHashCount === 'number' && liveRelays > mergedRest[i].relayHashCount) {
-        if (mergedRest[i] === restMsgs[i]) mergedRest[i] = Object.assign({}, restMsgs[i]);
-        mergedRest[i].relayHashCount = liveRelays;
-      }
+      // #2067, #2092: the airtime figure (relayHashCount, minFrameBytes) is
+      // the response's as it stands, the server's one consistent answer,
+      // also when it has none; a live reception sets it after (grow).
     }
     var now = Date.now();
     var survivors = [];
@@ -2090,7 +2084,7 @@
             // #2057: heard again: a picture's "Sent more than once" reads it.
             if (picFacts && picFacts.lastHeard) existing.lastHeard = picFacts.lastHeard;
             existing.observedPathHashSizes = unionObservedPathHashSizes(existing, observedPathHashSizes);
-            // #2067: the airtime grows to the store's count.
+            // #2067: the airtime becomes the store's figure after this reception.
             if (window.MessageAirtime) window.MessageAirtime.grow(existing, airLive);
             // #1498 round-1 finding #2: a WS-arriving observer update on a
             // REST-loaded message must be stamped so the next REST tick
@@ -3176,7 +3170,7 @@
       var mergedMessages = mergeWsAppendedIntoRest(messages, newMsgs);
       var _getEvidenceSignature = function (arr) {
         return arr.map(function (m) {
-          return String((m && m.packetHash) || '') + ':' + normalizeObservedPathHashSizes(m).join(',') + ':' + String(m && m.relayHashCount); // #2067
+          return String((m && m.packetHash) || '') + ':' + normalizeObservedPathHashSizes(m).join(',') + ':' + String(m && m.relayHashCount) + ':' + String(m && m.minFrameBytes); // #2067
         }).join('|');
       };
       if (mergedMessages.length === messages.length &&
