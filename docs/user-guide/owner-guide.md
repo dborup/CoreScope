@@ -461,7 +461,7 @@ If you own a Scout, your account page (`#/account`) lists, at each Scout you own
 - **Decided:** the repeaters you or another owner approved, declined or stopped, with **Stop** or **Approve**. Each shows how often the site asked it through your Scout in the last 24 hours, the airtime that took and when the last one was.
 - **Others may use:** how many of the Scout's requests an hour (20 unless the operator changed it) others' repeaters may use together. The site's default is shown beside it (10 unless the operator changed it). You can set anything from 0 up to the whole hour, or **Use the default**. Your own repeaters always go first. At 0 others' repeaters stand still, and the approvals stay for when you raise it again.
 
-While the operator has sharing off, the section says so: others' repeaters stand still, and your answers and the share are kept, and count if the operator turns it on.
+While the operator has sharing off, the section lists only the Scouts that have repeaters on them, and there is no section if none has any. Where it shows, it says that sharing is off: others' repeaters stand still, and your answers and the share are kept, and count if the operator turns it on.
 
 Approvals belong to the Scout, not to your account. An approval also belongs to the repeater, not to the person who asked, so it still counts if the repeater later gets another owner, until you stop it. If you link a Scout that was approved for repeaters before, the link says how many, and they show as *approved by a former owner of this Scout*: stop any you do not want. The Scout's own page shows everyone how much airtime the site used through it in the last 24 hours.
 
