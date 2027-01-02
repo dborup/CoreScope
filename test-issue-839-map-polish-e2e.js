@@ -32,6 +32,8 @@
 'use strict';
 const { chromium } = require('playwright');
 const zlib = require('zlib');
+const { trackMapTraffic, waitForTileMapReady, keepFixedWaits } = require('./tests/e2e-skaermkort-settle');
+const { within } = require('./tests/e2e-within');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13839';
 const TOKEN = 'e2e-839-dummy-token';
@@ -148,12 +150,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       } catch (_) {}
     }, { theme, storage });
     const page = await ctx.newPage();
+    trackMapTraffic(page);
     page.on('pageerror', e => rec.errors.push(String(e)));
     await page.goto(`${BASE}/${JELLING}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 10000 });
     await page.evaluate(() => window.MeshConfigReady).catch(() => {});
-    await page.waitForTimeout(900);
+    // #2017: drawn within the old 900 ms (a map that is later still fails the steps after it).
+    await within(900, left => waitForTileMapReady(page, { timeoutMs: left }));
     return { ctx, page, rec };
   }
   async function selectBase(page, id) {
@@ -162,7 +166,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       if (!input) throw new Error('no base layer ' + tid);
       input.click();
     }, id);
-    await page.waitForTimeout(900);
+    await within(900, left => waitForTileMapReady(page, { timeoutMs: left })); // #2017: within the old 900 ms
   }
   const credit = (page) => page.$eval('.leaflet-control-attribution', el => el.textContent);
 
@@ -170,7 +174,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const { ctx, page, rec } = await newCtx({ failNatur: 2 });
     try {
       await selectBase(page, 'dataforsyningen-natur-friluft');
-      // The retry is 3–5 s after the error.
+      // The retry is 3–5 s after the error. Kept fixed: the product retry delay and the at-most-two-fetches check are under test (#2017).
       await page.waitForTimeout(6500);
       assert(rec.failed.length === 2, 'expected two failed first answers, got ' + rec.failed.length);
       for (const u of rec.failed) assert(rec.natur.get(u) === 2, 'a failed tile was fetched ' + rec.natur.get(u) + ' times: ' + u);
@@ -202,6 +206,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await route.fulfill({ status: 200, contentType: 'image/png', body: OTHER_256 });
       });
       await selectBase(page, 'dataforsyningen-natur-friluft');
+      // Kept fixed: a third fetch of a tile must not come, so the time has to pass (#2017).
       await page.waitForTimeout(12000);
       assert(rec.natur.size >= 4, 'only ' + rec.natur.size + ' Natur tiles asked for');
       const counts = Array.from(rec.natur.values());
@@ -243,7 +248,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         if (theme === 'dark') {
           await page.click('.leaflet-control-layers-toggle').catch(() => {});
           await page.click('.leaflet-control-layers-base label[data-tile-id="dataforsyningen-skaermkort-graa-dark"]');
-          await page.waitForTimeout(900);
+          // #2017 (PR#2039 review F4): the previous dark base map (osm-dark) has
+          // the same filter, so the filter alone is true before the click has
+          // had any effect. Wait for the clicked entry to be the checked one and
+          // for the map to be drawn, and keep the old 900 ms as a floor (a
+          // deferred un-invert after the switch must still show).
+          keepFixedWaits(page);
+          await within(900, left => page.waitForSelector('.leaflet-control-layers-base label[data-tile-id="dataforsyningen-skaermkort-graa-dark"] input:checked', { timeout: left }),
+            left => waitForTileMapReady(page, { timeoutMs: left, floorMs: 900 }));
           const filter = await page.$eval('.leaflet-tile-pane', el => getComputedStyle(el).filter);
           assert(filter === INVERT, 'the dark Skærmkort grå entry is not inverted: ' + filter);
         }

@@ -44,6 +44,7 @@
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
+const { within } = require('./tests/e2e-within');
 const { openReachAdvanced } = require('./tests/reach-advanced');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 
@@ -190,6 +191,22 @@ function rasterFor(c, radiusKm) {
     return { ctx, page, rec };
   }
 
+  /* settle: two animation frames, then until the element's box stops moving
+   * (a scroll or a re-render has landed), instead of a fixed wait (#2017). */
+  async function settle(page, sel) {
+    await page.waitForFunction((q) => new Promise((resolve) => {
+      const e = q && document.querySelector(q);
+      let last = null, same = 0;
+      const tick = () => {
+        const r = e ? e.getBoundingClientRect() : null;
+        const k = r ? [r.top, r.left, r.width, r.height].join() : 'none';
+        same = k === last ? same + 1 : 0; last = k;
+        if (same >= 2) resolve(true); else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }), sel || null, { timeout: 15000 });
+  }
+
   async function waitPanel(page) {
     await page.waitForSelector('[data-testid="reach-panel"]:not([hidden])', { timeout: 20000 });
     await page.waitForFunction(() => {
@@ -197,7 +214,7 @@ function rasterFor(c, radiusKm) {
       const nir = document.querySelector('[data-testid="reach-nir"]');
       return c && c.width > 0 && nir && !nir.hidden && !document.querySelector('[data-testid="reach-panel"].is-busy');
     }, null, { timeout: 15000 });
-    await page.waitForTimeout(150);
+    await settle(page, 'canvas.reach-layer');
     // #1833: the environment loss, its Reset and the budget are under Advanced.
     await openReachAdvanced(page);
   }
@@ -231,7 +248,7 @@ function rasterFor(c, radiusKm) {
       s.value = String(val);
       s.dispatchEvent(new Event('input', { bubbles: true }));
     }, v);
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(800); // #2017: kept, past the request debounce: the caller asserts no request was made
   }
 
   function pct(s) { return Number(String(s).replace(/[^0-9]/g, '')); }
@@ -251,7 +268,9 @@ function rasterFor(c, radiusKm) {
       await page.goto(`${BASE}/#/map?lat=${node.lat}&lon=${node.lon}&zoom=16`, { waitUntil: 'domcontentloaded' });
     }
     await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
-    await page.waitForTimeout(600);
+    // #2017: the marker is drawn within the old 600 ms; the lookup below reports it.
+    await within(600, left => page.waitForFunction(() => Array.from(document.querySelectorAll('#leaflet-map .leaflet-marker-icon')).some(e => e.getBoundingClientRect().width > 0), null, { timeout: left }));
+    await settle(page, '#leaflet-map .leaflet-marker-icon');
     // The node's marker: the one nearest the map's centre, which is the node.
     const mk = await page.evaluate(() => {
       const m = document.querySelector('#leaflet-map').getBoundingClientRect();
@@ -278,7 +297,7 @@ function rasterFor(c, radiusKm) {
   /* tapEnvSliderStart taps the environment loss slider's left end (0 dB). */
   async function tapEnvSliderStart(page) {
     await page.evaluate(() => document.querySelector('[data-testid="reach-env"]').scrollIntoView({ block: 'center' }));
-    await page.waitForTimeout(300);
+    await settle(page, '[data-testid="reach-env"]');
     const sl = await page.evaluate(() => {
       const e = document.querySelector('[data-testid="reach-env"]');
       const r = e.getBoundingClientRect();
@@ -287,7 +306,7 @@ function rasterFor(c, radiusKm) {
     });
     assert(sl.onTop && sl.h >= 32, 'the slider is covered or small: ' + JSON.stringify(sl));
     await page.touchscreen.tap(sl.x, sl.y);
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(800); // #2017: kept, past the request debounce: the caller asserts no request was made
   }
 
   async function shot(page, name, el) {
@@ -333,7 +352,7 @@ function rasterFor(c, radiusKm) {
         await shot(page, `962-budget-${theme}-0db.jpg`, 'fieldset:has([data-testid="reach-env"])');
 
         await page.click('[data-testid="reach-env-reset"]');
-        await page.waitForTimeout(800);
+        await page.waitForTimeout(800); // #2017: kept, a reset must not start a request; asserted right after
         s = await panelState(page);
         assert(s.env === '25' && s.budget === 'Maximum path loss 133 dB' && s.resetDisabled, 'after reset ' + JSON.stringify(s));
         assert(JSON.stringify(s.chips) === JSON.stringify(AT_133) && JSON.stringify(s.shares) === JSON.stringify(at25), 'not back at 133 dB ' + JSON.stringify(s));
@@ -374,7 +393,7 @@ function rasterFor(c, radiusKm) {
         let s = await panelState(page);
         assert(s.budget === 'Maximum path loss 133 dB' && JSON.stringify(s.chips) === JSON.stringify(AT_133), 'phone default ' + JSON.stringify(s));
         await page.evaluate(() => document.querySelector('[data-testid="reach-env"]').scrollIntoView({ block: 'center' }));
-        await page.waitForTimeout(300);
+        await settle(page, '[data-testid="reach-env"]');
         await shot(page, `962-phone-${theme}-375x560-25db.jpg`);
 
         // A tap at the slider's left end puts it at 0 dB.
@@ -386,7 +405,7 @@ function rasterFor(c, radiusKm) {
         await shot(page, `962-phone-${theme}-375x560-0db.jpg`);
 
         await tapWhenSettled(page, '[data-testid="reach-env-reset"]');
-        await page.waitForTimeout(800);
+        await page.waitForTimeout(800); // #2017: kept, a reset must not start a request; asserted right after
         s = await panelState(page);
         assert(s.env === '25' && s.budget === 'Maximum path loss 133 dB' && JSON.stringify(s.chips) === JSON.stringify(AT_133) && !/renv=/.test(s.hash),
           'phone after reset ' + JSON.stringify(s));
@@ -428,10 +447,22 @@ function rasterFor(c, radiusKm) {
     }, REACH_INPUT);
   }
 
-  async function setReachField(page, v) {
+  /* setReachField waits for the state the write must reach: the stored
+   * value, the field's value and, when given, the open panel's slider (#2017),
+   * but no longer than the 700 ms it used to wait: a write that lands later
+   * still fails the assertion after it (PR#2039 review). */
+  async function setReachField(page, v, want) {
     await page.fill(REACH_INPUT, String(v));
     await page.dispatchEvent(REACH_INPUT, 'change');
-    await page.waitForTimeout(700); // the customizer's debounced write, then theme-refresh
+    await within(700, left => page.waitForFunction(({ sel, w }) => {
+      const i = document.querySelector(sel);
+      let stored = null;
+      try { stored = (JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').reach || {}).environmentLossDb; } catch (_) {}
+      if (stored === undefined) stored = null;
+      if (!i || i.value !== w.value || stored !== w.stored) return false;
+      if (w.env != null) { const e = document.querySelector('[data-testid="reach-env"]'); if (!e || e.value !== w.env) return false; }
+      return true;
+    }, { sel: REACH_INPUT, w: want }, { timeout: left }));
   }
 
   function resetLabel(page) {
@@ -453,24 +484,24 @@ function rasterFor(c, radiusKm) {
 
         // 40 dB moves the open panel at once, with no request and no renv.
         const cov = rec.coverage.length;
-        await setReachField(page, 40);
+        await setReachField(page, 40, { value: '40', stored: 40, env: '40' });
         c = await customizerReach(page);
         assert(JSON.stringify(c.stored) === '{"environmentLossDb":40}', 'stored ' + JSON.stringify(c.stored));
         let s = await panelState(page);
         assert(s.env === '40' && s.budget === 'Maximum path loss 118 dB' && s.resetDisabled && !/renv=/.test(s.hash), 'live ' + JSON.stringify(s));
         assert(/your default, 40 dB/.test(await resetLabel(page)), 'reset label ' + await resetLabel(page));
         // A bad value is put back, never stored.
-        await setReachField(page, 70);
+        await setReachField(page, 70, { value: '40', stored: 40 });
         c = await customizerReach(page);
         assert(c.value === '40' && JSON.stringify(c.stored) === '{"environmentLossDb":40}', 'a bad value stuck ' + JSON.stringify(c));
         // N1 on #976: the field leaves the range to BOUNDS.env, so a wider
         // bound takes 100 (the field once capped input at two digits).
         await page.evaluate(() => { window.PredictedReach.BOUNDS.env = [0, 120, 1]; });
-        await setReachField(page, 100);
+        await setReachField(page, 100, { value: '100', stored: 100 });
         c = await customizerReach(page);
         assert(JSON.stringify(c.stored) === '{"environmentLossDb":100}', 'the field capped 100 ' + JSON.stringify(c));
         await page.evaluate(() => { window.PredictedReach.BOUNDS.env = [0, 60, 1]; });
-        await setReachField(page, 40);
+        await setReachField(page, 40, { value: '40', stored: 40 });
         c = await customizerReach(page);
         assert(JSON.stringify(c.stored) === '{"environmentLossDb":40}', 'back to 40 ' + JSON.stringify(c));
         assert(rec.coverage.length === cov, 'the viewer default asked the server again');
@@ -485,17 +516,17 @@ function rasterFor(c, radiusKm) {
         s = await panelState(page);
         assert(s.env === '10' && s.budget === 'Maximum path loss 148 dB' && !s.resetDisabled, 'renv ' + JSON.stringify(s));
         await page.click('[data-testid="reach-env-reset"]');
-        await page.waitForTimeout(800);
+        await within(800, left => page.waitForFunction(() => document.querySelector('[data-testid="reach-env"]').value === '40' && document.querySelector('[data-testid="reach-env-reset"]').disabled && !/renv=/.test(location.hash) && /118 dB/.test(document.querySelector('[data-testid="reach-budget"]').textContent), null, { timeout: left })); // #2017: within the old 800 ms; the assertion below reports it
         s = await panelState(page);
         assert(s.env === '40' && s.budget === 'Maximum path loss 118 dB' && s.resetDisabled && !/renv=/.test(s.hash), 'reset ' + JSON.stringify(s));
         await page.click('[data-testid="reach-nir-all"]');
-        await page.waitForTimeout(200);
+        await settle(page, '[data-testid="reach-panel"]');
         await shot(page, `968-desktop-${theme}-viewer-40db.jpg`);
         await shot(page, `968-panel-${theme}-viewer-40db.jpg`, '[data-testid="reach-panel"]');
 
         // Emptying the field: the operator's value again, nothing stored.
         await openDisplayTab(page);
-        await setReachField(page, '');
+        await setReachField(page, '', { value: '', stored: null, env: '25' });
         c = await customizerReach(page);
         s = await panelState(page);
         assert(c.stored === null && s.env === '25' && s.budget === 'Maximum path loss 133 dB', 'cleared ' + JSON.stringify([c, s]));
@@ -527,7 +558,7 @@ function rasterFor(c, radiusKm) {
       await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
       await openDisplayTab(page, true);
       await page.locator(REACH_INPUT).scrollIntoViewIfNeeded();
-      await page.waitForTimeout(300);
+      await settle(page, REACH_INPUT);
       let c = await customizerReach(page);
       assert(c.title && c.input && c.value === '' && c.h >= 32, 'phone section ' + JSON.stringify(c));
       await tapWhenSettled(page, REACH_INPUT, { minHeight: 32 });
@@ -535,13 +566,16 @@ function rasterFor(c, radiusKm) {
       await page.keyboard.press('Enter');
       // Leaving the field commits it, as on a phone keyboard's "done".
       await page.evaluate((sel) => document.querySelector(sel).blur(), REACH_INPUT);
-      await page.waitForTimeout(700);
+      await within(700, left => page.waitForFunction((sel) => {
+        let st; try { st = (JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').reach || {}).environmentLossDb; } catch (_) {}
+        return st === 40 && document.querySelector(sel).value === '40';
+      }, REACH_INPUT, { timeout: left })); // #2017: within the old 700 ms; the assertion below reports it
       c = await customizerReach(page);
       assert(JSON.stringify(c.stored) === '{"environmentLossDb":40}' && c.value === '40', 'phone stored ' + JSON.stringify(c));
       // The customizer re-renders its panel on every write (scrolling it to
       // the top); bring the field back for the picture.
       await page.locator(REACH_INPUT).scrollIntoViewIfNeeded();
-      await page.waitForTimeout(200);
+      await settle(page, REACH_INPUT);
       await shot(page, '968-phone-dark-375x560-customizer.jpg');
       const sideways1 = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert(sideways1 <= 0, 'horizontal scroll in the customizer ' + sideways1 + ' px');
@@ -552,14 +586,14 @@ function rasterFor(c, radiusKm) {
       let s = await panelState(page);
       assert(s.env === '40' && s.budget === 'Maximum path loss 118 dB' && s.resetDisabled && !/renv=/.test(s.hash), 'phone default ' + JSON.stringify(s));
       await page.evaluate(() => document.querySelector('[data-testid="reach-env"]').scrollIntoView({ block: 'center' }));
-      await page.waitForTimeout(300);
+      await settle(page, '[data-testid="reach-env"]');
       await shot(page, '968-phone-dark-375x560-viewer-40db.jpg');
       const cov = rec.coverage.length;
       await tapEnvSliderStart(page);
       s = await panelState(page);
       assert(s.env === '0' && /[?&]renv=0(&|$)/.test(s.hash), 'phone at 0 ' + JSON.stringify(s));
       await tapWhenSettled(page, '[data-testid="reach-env-reset"]');
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // #2017: kept, a reset must not start a request; asserted right after
       s = await panelState(page);
       assert(s.env === '40' && s.budget === 'Maximum path loss 118 dB' && !/renv=/.test(s.hash), 'phone reset ' + JSON.stringify(s));
       assert(rec.coverage.length === cov, 'a budget change asked the server');

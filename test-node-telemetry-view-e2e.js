@@ -94,6 +94,7 @@ const { chromium } = require('playwright');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const path = require('path');
 const { tapWhenSettled } = require('./tests/e2e-tap');
+const { within } = require('./tests/e2e-within');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(BASE).hostname)) throw new Error('local server only');
@@ -140,6 +141,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await page.waitForFunction((k) => window.__ntv.drawn >= k, n, { timeout: 20000 });
   }
   // After an answer is drawn, a moment for any request that should not come.
+  // #2017: kept as a fixed wait on purpose: a state wait would pass before a late request.
   const settle = (page) => page.waitForTimeout(300);
   const series = (rec) => rec.gets.filter((g) => g.includes('/series'));
   const hashParams = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
@@ -288,12 +290,12 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await step('a resize redraws the plots at their new width without a request', async () => {
       const before = rec.gets.length;
       await page.setViewportSize({ width: 900, height: 800 });
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(600); // #2017: kept: a negative check follows (a resize asks for nothing)
       const m = await page.$$eval('[data-testid="node-telemetry-plot"]', (els) => els.map((s) => [Number(s.getAttribute('width')), Math.round(s.parentNode.clientWidth)]));
       assert(m.every(([w, cw]) => Math.abs(w - cw) <= 8), 'widths: ' + JSON.stringify(m));
       assert(rec.gets.length === before, 'no request');
       await page.setViewportSize({ width: 1280, height: 800 });
-      await page.waitForTimeout(600);
+      await page.waitForFunction(() => { const els = Array.from(document.querySelectorAll('[data-testid="node-telemetry-plot"]')); return els.length > 0 && els.every((s) => Math.abs(Number(s.getAttribute('width')) - Math.round(s.parentNode.clientWidth)) <= 8); }, null, { timeout: 15000 }); // #2017: redrawn at the restored width
     });
     await ctx.close();
   }
@@ -307,7 +309,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await waitDrawn(page, 1);
     const note = await page.textContent('[data-testid="node-telemetry-period"]');
     rec.release();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(800); // #2017: kept: asserts that the late answer does NOT replace the page
     assert(await page.textContent('[data-testid="node-telemetry-period"]') === note, 'the note changed');
     assert(await drawn(page) === 1, 'drawn again: ' + await drawn(page));
     assert(await page.getAttribute(rangeBtn('24h'), 'aria-pressed') === 'true', '24 h still pressed');
@@ -428,7 +430,17 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
   // much lower depends on the platform's font (at 375 px the last card is
   // 291 px tall on Linux, 310 px on macOS), so the end is told apart and
   // not given a looser bound.
-  async function scrolledTo(page, topic) {
+  async function scrolledTo(page, topic, ms) {
+    // #2017: wait until the topic is in place, but no longer than the fixed wait this replaced
+    // (ms): a scroll that lands later still fails the assertion below (PR#2039 review).
+    await within(ms, left => page.waitForFunction((t) => {
+      const e = document.querySelector('[data-topic="' + t + '"]');
+      if (!e) return false;
+      const r = e.getBoundingClientRect(), nav = document.querySelector('.bottom-nav');
+      const navTop = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect().top : innerHeight;
+      const atEnd = scrollY >= document.scrollingElement.scrollHeight - innerHeight - 1;
+      return r.top >= 0 && (r.top <= 140 || (atEnd && r.bottom <= navTop));
+    }, topic, { timeout: left }));
     const at = await page.$eval('[data-topic="' + topic + '"]', (e) => {
       const r = e.getBoundingClientRect(), nav = document.querySelector('.bottom-nav');
       const navTop = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect().top : innerHeight;
@@ -440,14 +452,13 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await step(w + ' px: topic=' + topic + ' scrolls to its topic; a tile scrolls without a request', async () => {
       const { ctx, page, rec } = await newCtx({ viewport: { width: w, height: h } });
       await open(page, '?topic=' + topic);
-      await page.waitForTimeout(300);
-      await scrolledTo(page, topic);
+      await scrolledTo(page, topic, 300);
       assert(await page.evaluate(() => scrollY) > 0, 'scrolled');
       await page.evaluate(() => scrollTo(0, 0));
       const before = rec.gets.length;
       await page.click('[data-testid="node-telemetry-tile"][data-tile="uptime"]');
-      await page.waitForTimeout(400);
-      await scrolledTo(page, 'load');
+      await page.waitForTimeout(400); // #2017: kept: a negative check follows (a tile asks for nothing)
+      await scrolledTo(page, 'load', 400);
       assert((await hashParams(page)).topic === 'load', 'topic in the address');
       assert(await page.evaluate(() => location.hash.startsWith('#/nodes/')), 'still the view');
       assert(rec.gets.length === before, 'no request');
@@ -475,7 +486,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     const { ctx, page, rec } = await newCtx({ viewport: { width: 1280, height: 800 }, off: true });
     await page.goto(VIEW, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => { const m = document.querySelector('[data-testid="node-telemetry-view-msg"]'); return m && !m.hidden; });
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(500); // #2017: kept: a negative check follows (telemetry off: no request)
     assert(await page.textContent('[data-testid="node-telemetry-view-msg"]') === 'Background telemetry is off on this site.', 'message');
     assert(rec.gets.length === 0, 'requests: ' + JSON.stringify(rec.gets));
     // No empty frame, and nothing left that could ask for readings.
@@ -545,7 +556,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
       // One marker for all: Tab to the next graph shows its latest in
       // every graph; Escape shows the values at rest again.
       await page.keyboard.press('Tab');
-      await page.waitForTimeout(100);
+      await within(100, left => page.waitForFunction(() => { const a = document.activeElement && document.activeElement.closest('[data-graph]'); return !!a && a.getAttribute('data-graph') === 'queue'; }, null, { timeout: left })); // #2017: within the old 100 ms; the assertion below reports it
       assert(await page.evaluate(() => document.activeElement.closest('[data-graph]').getAttribute('data-graph')) === 'queue', 'Tab: the next graph');
       assert(await page.textContent('[data-graph="airtime"] .ntv-when') === latest, 'its focus moves the marker to the latest');
       await page.keyboard.press('Escape');
@@ -601,7 +612,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await noSideways(page);
     before = rec.gets.length;
     await tapWhenSettled(page, '[data-testid="node-telemetry-tile"][data-tile="noise"]');
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(500); // #2017: kept: a negative check follows (a tile asks for nothing)
     const top = await page.$eval('[data-topic="radio"]', (e) => e.getBoundingClientRect().top);
     assert(top >= 0 && top <= 140 && (await hashParams(page)).topic === 'radio' && rec.gets.length === before, 'tile: radio at ' + top);
     await tapWhenSettled(page, '[data-testid="node-telemetry-back"]');
@@ -701,7 +712,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
       const live = await strokes(page, 'ntv-s-flood');
       assert(live.length === 3 && live.every((s) => s === PICK_RGB), 'flood lines while picking: ' + live);
       await page.dispatchEvent(field, 'change');
-      await page.waitForTimeout(700); // the debounced write
+      await page.waitForTimeout(700); // the debounced write (#2017: kept: no observable state tells that it has run)
       const flood = await strokes(page, 'ntv-s-flood');
       assert(flood.length === 3 && flood.every((s) => s === PICK_RGB), 'flood lines: ' + flood);
       const key = await page.$eval('[data-graph="recvsent"] .ntv-key.ntv-s-flood', (e) => getComputedStyle(e).borderTopColor);
@@ -758,7 +769,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     const { ctx, page, rec } = await newCtx({ viewport: { width: 1280, height: 800 }, holdConfig: true });
     await page.goto(VIEW, { waitUntil: 'domcontentloaded' });
     await openThemeTab(page);
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(300); // #2017: kept: asserts the group is NOT shown yet
     assert(await page.locator('.cust-telemetry-colors').count() === 0, 'shown before the config said so');
     rec.releaseConfig();
     await page.waitForSelector('.cust-panel[data-panel="theme"].active .cust-telemetry-colors', { timeout: 10000 });
@@ -1110,7 +1121,13 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await open(page);
     const tapOn = async (graph, f) => {
       await page.$eval('[data-graph="' + graph + '"] [data-testid="node-telemetry-plot"]', (e) => e.scrollIntoView({ block: 'center' }));
-      await page.waitForTimeout(300);
+      await page.waitForFunction((sel) => { // #2017: the scroll has stopped
+        const e = document.querySelector(sel);
+        if (!e) return false;
+        const r = e.getBoundingClientRect(), k = [r.x, r.y, scrollY].join();
+        const st = window.__e2eNtvStill = window.__e2eNtvStill && window.__e2eNtvStill.k === k ? window.__e2eNtvStill : { k, since: performance.now() };
+        return performance.now() - st.since >= 150;
+      }, '[data-graph="' + graph + '"] [data-testid="node-telemetry-plot"]', { timeout: 15000 });
       const b = await plotBox(page, graph);
       await page.touchscreen.tap(atFrac(b, f), b.y + b.height / 2);
     };
@@ -1126,7 +1143,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     const m = await markers(page);
     assert(m.every((g) => g.hair === 'visible') && Math.abs(await whenSecs(page, m[4].when) - (Number(hp.end) - 12 * HOUR)) < 60, 'the marker at the moment tapped: ' + m[4].when);
     r = reqs(rec);
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(600); // #2017: kept: a negative check follows (24 h: no request)
     await tapOn('battery', 0.3);
     await settle(page);
     const m2 = await markers(page);

@@ -42,6 +42,7 @@ const { chromium } = require('playwright');
 // so a request a timer makes late in any step must still be made while the
 // page is open (PR #1870 review).
 const { trackMapTraffic, waitForTileMapReady, keepFixedWaits } = require('./tests/e2e-skaermkort-settle');
+const { within } = require('./tests/e2e-within');
 const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
@@ -360,7 +361,7 @@ const allRequests = [];
         // A theme flip while Aerial is on keeps it uninverted.
         await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
         await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-        await page.waitForTimeout(300);
+        await page.waitForTimeout(300); // #2017: kept: asserts the filter STAYS none after the flip; a state wait would pass before a late invert
         assert((await state(page)).filter === 'none', 'filter after a theme flip: ' + (await state(page)).filter);
       } finally { await ctx.close(); }
     });
@@ -434,7 +435,8 @@ const allRequests = [];
       try {
         await gotoMap(page, '#/map', VIEWS.oresund);
         await page.click('#mapControlsToggle').catch(() => {});
-        await page.waitForTimeout(400);
+        // #2017: the drawn map, with the old 400 ms as floor (keepFixedWaits) and as limit: a map drawn later fails the counts below.
+        await within(400, left => waitForTileMapReady(page, { timeoutMs: left, floorMs: 400 }));
         const s = await state(page);
         assert(s.orthoTiles > 0 && s.imageryTiles > 0, theme + ': ortho ' + s.orthoTiles + ', Esri ' + s.imageryTiles);
         assert(s.zEsri < s.zOrtho && s.zOrtho < s.zTerrain, theme + ': panes Esri ' + s.zEsri + ' < ortho ' + s.zOrtho + ' < terrain ' + s.zTerrain);
@@ -494,7 +496,7 @@ const allRequests = [];
       assert(busyOrtho > 0 && busy.length - busyOrtho > 0, 'busy tiles: ortho ' + busyOrtho + ', hillshade ' + (busy.length - busyOrtho));
       const before = await placeholders(page);
       assert(before > 0, 'no blank tile before the retries');
-      await page.waitForTimeout(5500);
+      await page.waitForTimeout(5500); // #2017: kept: the product retry delay (>= 3 s, <= 5.6 s) and the no-storm count are under test
       const after = await placeholders(page);
       const first = new Map();
       for (const e of log) if (e.n === 1) first.set(e.path, e.t);
@@ -526,9 +528,9 @@ const allRequests = [];
       await page.mouse.move(b.x, b.y);
       await page.mouse.down();
       await page.mouse.move(b.x + 560, b.y, { steps: 20 });
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(400); // #2017: kept: the drag is held still so Leaflet adds no inertia (input timing, not a wait for state)
       await page.mouse.up();
-      await page.waitForTimeout(5500);
+      await page.waitForTimeout(5500); // #2017: kept: product retry delay; a tile that left the view must NOT be retried
       const busyPaths = new Set(log.filter(e => e.busy).map(e => e.path));
       const inView = await page.evaluate((paths) => {
         const box = document.querySelector('.leaflet-container').getBoundingClientRect();

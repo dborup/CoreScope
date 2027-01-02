@@ -63,6 +63,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { within } = require('./tests/e2e-within');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -129,7 +130,7 @@ async function open(browser, opts) {
     await page.waitForFunction(() => window._liveWSHandler && window._liveWSHandler() && window._liveGetMap && window._liveGetMap(), null, { timeout: 20000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 5000 });
     await page.evaluate(() => window.MeshConfigReady);
-    await page.waitForTimeout(300); // initSeasonal runs after the config promise
+    await page.waitForTimeout(300); // initSeasonal runs after the config promise; kept fixed: the default case asserts nothing appears (#2017)
   };
   // spy records onPacket calls of the current controller: the long hop's
   // km (0 for none; onPacket gets the paths and looks for it itself) and
@@ -153,6 +154,14 @@ async function open(browser, opts) {
     };
   });
   return h;
+}
+
+// untilState waits (#2017) until the page's state() answer satisfies pred
+// (the source of a function of that answer), instead of a fixed pause, but no
+// longer than that pause (ms): a state that comes later still fails the
+// assertion that follows, which reads and checks the state (PR#2039 review).
+async function untilState(page, pred, ms) {
+  await within(ms, left => page.waitForFunction(([st, pr]) => (0, eval)('(' + pr + ')')((0, eval)('(' + st + ')')()), [state.toString(), pred.toString()], { timeout: left }));
 }
 
 function state() {
@@ -313,7 +322,7 @@ async function checkFollows(page, tr, r) {
     batch.push(packet([far.hops[0], 'f0e1d2', far.hops[1]])); // the middle hop is no fixture node
     await d.send(batch);
     await d.page.waitForFunction(() => window.__seasonalCalls.length >= 32, null, { timeout: 5000 });
-    await d.page.waitForTimeout(400);
+    await d.page.waitForTimeout(400); // kept fixed: no flight must start for short hops (#2017)
     const calls = await d.page.evaluate(() => window.__seasonalCalls);
     assert(calls.slice(0, 30).every((c) => c.km > 0 && c.km < 100), 'short hops measured: ' + JSON.stringify(calls.slice(0, 3)));
     assert(calls[30].km === 0, 'no hop at all: ' + JSON.stringify(calls[30]));
@@ -340,14 +349,14 @@ async function checkFollows(page, tr, r) {
     assert(pane.z < pane.tipZ && pane.z < pane.popZ, 'under the tooltip and popup panes: ' + JSON.stringify(pane));
     assert(pane.inPane && pane.svg, 'the sprite in the pane: ' + JSON.stringify(pane));
     await d.send(packet(r.hops.slice().reverse()));
-    await d.page.waitForTimeout(150);
+    await d.page.waitForTimeout(150); // kept fixed: no second sleigh must appear (#2017)
     assert((await d.page.evaluate(state)).santas === 1, 'one sleigh at a time');
     const tr = await endTrack(d.page);
     const total = await checkFollows(d.page, tr, r);
     console.log('    ' + r.nodes.length + ' nodes, long hop ' + r.km.toFixed(0) + ' km, flight ' + total.toFixed(0) + ' ms, ' + tr.pts.length + ' frames');
     await d.page.evaluate(() => { window.__santaRaf = 0; });
     await d.send(packet(r.hops));
-    await d.page.waitForTimeout(1000);
+    await d.page.waitForTimeout(1000); // kept fixed: no second flight within the gap (#2017)
     assert((await d.page.evaluate(state)).santas === 0, 'the 10 min gap: no second flight');
     assert(await d.page.evaluate(() => window.__santaRaf) === 0, 'idle after landing: no rAF from live-seasonal.js');
   });
@@ -397,12 +406,12 @@ async function checkFollows(page, tr, r) {
     const r = await pickRoute(d.page);
     await flyRoute(d, r);
     await d.page.evaluate(() => { document.getElementById('liveSeasonalToggle').click(); window.__santaRaf = 0; });
-    await d.page.waitForTimeout(400);
+    await d.page.waitForTimeout(400); // kept fixed: rAF must stay at 0 after off (#2017)
     const s = await d.page.evaluate(state);
     assert(!s.controller && s.santas === 0 && !s.checked && !s.canvas, 'all gone: ' + JSON.stringify(s));
     assert(await d.page.evaluate(() => window.__santaRaf) === 0, 'no rAF from the sleigh after off');
     await d.send(packet(r.hops));
-    await d.page.waitForTimeout(400);
+    await d.page.waitForTimeout(400); // kept fixed: nothing must fly while off (#2017)
     assert((await d.page.evaluate(state)).santas === 0, 'a long hop flies nothing while off');
     assert(await d.page.evaluate(() => localStorage.getItem('live-seasonal-off')) === 'true', 'saved');
     await d.page.reload({ waitUntil: 'domcontentloaded' });
@@ -412,7 +421,7 @@ async function checkFollows(page, tr, r) {
     const rr = await d.page.evaluate(state);
     assert(!rr.controller && !rr.checked && rr.label && !rr.disabled, 'reload starts off: ' + JSON.stringify(rr));
     await d.send(packet((await pickRoute(d.page)).hops));
-    await d.page.waitForTimeout(400);
+    await d.page.waitForTimeout(400); // kept fixed: nothing must fly (#2017)
     assert((await d.page.evaluate(state)).santas === 0, 'no sleigh after the reload');
     await d.page.evaluate(() => { document.getElementById('liveSeasonalToggle').click(); });
     await d.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 3000 });
@@ -422,7 +431,7 @@ async function checkFollows(page, tr, r) {
   await step('leaving Live with a sleigh in flight removes it and the controller', async () => {
     await flyRoute(d, await pickRoute(d.page));
     await d.page.evaluate(() => { location.hash = '#/packets'; });
-    await d.page.waitForTimeout(800);
+    await within(800, left => d.page.waitForFunction(() => !(window._liveSeasonal && window._liveSeasonal()) && !document.querySelectorAll('.live-santa').length, null, { timeout: left })); // #2017: gone within the old 800 ms; the assertion below reports it
     const s = await d.page.evaluate(() => ({ s: !!(window._liveSeasonal && window._liveSeasonal()), santa: document.querySelectorAll('.live-santa').length }));
     assert(!s.s && !s.santa, JSON.stringify(s));
     assert(d.errors.length === 0, 'page errors: ' + d.errors.join(' || '));
@@ -431,7 +440,7 @@ async function checkFollows(page, tr, r) {
 
   async function longHopFliesNothing(h) {
     await h.send(packet((await pickRoute(h.page)).hops));
-    await h.page.waitForTimeout(700);
+    await h.page.waitForTimeout(700); // kept fixed: nothing must appear (#2017)
     return h.page.evaluate(state);
   }
 
@@ -477,8 +486,9 @@ async function checkFollows(page, tr, r) {
     assert(first.km >= 40 && first.km < 100, 'a hop the default threshold ignores flew: ' + JSON.stringify(first));
     await h.page.waitForFunction(() => document.querySelectorAll('.live-santa').length === 0, null, { timeout: 10000 });
     await h.send(packet(r.hops));
-    await h.page.waitForTimeout(700);
+    await h.page.waitForTimeout(700); // kept fixed: no second flight inside the gap (#2017)
     assert((await h.page.evaluate(state)).santas === 0, 'inside the 30 s gap: no second flight yet');
+    // kept fixed: the product's 30 s gap is under test (#2017)
     await h.page.waitForTimeout(Math.max(0, 30500 - (Date.now() - t0)));
     await flyRoute(h, r);
     const dt = Date.now() - t0;
@@ -501,7 +511,7 @@ async function checkFollows(page, tr, r) {
     assert(s.checked && !s.disabled && !/reduced/i.test(s.title), 'back on when the preference goes: ' + JSON.stringify(s));
     await flyRoute(h, await pickRoute(h.page));
     await h.page.emulateMedia({ reducedMotion: 'reduce' });
-    await h.page.waitForTimeout(300);
+    await untilState(h.page, (x) => x.disabled && !x.checked && !x.controller && !x.santas, 300);
     s = await h.page.evaluate(state);
     assert(s.disabled && !s.checked && !s.controller && !s.santas, 'off again, the sleigh in flight gone: ' + JSON.stringify(s));
     assert(await h.page.evaluate(() => localStorage.getItem('live-seasonal-off')) === null, 'the saved choice is untouched');
@@ -532,7 +542,7 @@ async function checkFollows(page, tr, r) {
   // rafIn: rAF calls from live-seasonal.js during ms.
   async function rafIn(h, ms) {
     const a = await h.page.evaluate(() => window.__santaRaf);
-    await h.page.waitForTimeout(ms);
+    await h.page.waitForTimeout(ms); // kept fixed: a measuring window (#2017)
     return (await h.page.evaluate(() => window.__santaRaf)) - a;
   }
   // shortPackets: n packets on a short route (no long hop: Santa stays home).
@@ -571,12 +581,12 @@ async function checkFollows(page, tr, r) {
     await waitSnow(h);
     assert((await h.page.evaluate(snowState)).mode === 'constant');
     await h.page.waitForFunction(() => window._liveSnow().count() >= 10, null, { timeout: 5000 });
-    await h.page.waitForTimeout(3000);
+    await h.page.waitForTimeout(3000); // kept fixed: it must keep snowing over time (#2017)
     const s = await h.page.evaluate(snowState);
     assert(s.running && s.count > 0, 'still snowing: ' + JSON.stringify(s));
     assert(await rafIn(h, 500) > 5, 'the loop runs');
     await shortPackets(h, 50);
-    await h.page.waitForTimeout(400);
+    await h.page.waitForTimeout(400); // kept fixed: the cap must hold, a late burst has to show (#2017)
     const n = await h.page.evaluate(() => { const c = []; for (let i = 0; i < 5; i++) c.push(window._liveSnow().count()); return Math.max.apply(null, c); });
     assert(n <= 40, 'the cap: ' + n);
     await h.ctx.close();
@@ -712,7 +722,7 @@ async function checkFollows(page, tr, r) {
     t = await read();
     assert(t.every((x) => x.checked && !x.disabled && !/reduced/i.test(x.title)), 'both back: ' + JSON.stringify(t));
     await h.page.emulateMedia({ reducedMotion: 'reduce' });
-    await h.page.waitForTimeout(300);
+    await untilState(h.page, (x) => !x.snow && !x.canvas && !x.controller, 300);
     s = await h.page.evaluate(state);
     assert(!s.snow && !s.canvas && !s.controller, 'off again: ' + JSON.stringify(s));
     assert(await h.page.evaluate(() => localStorage.getItem('live-seasonal-snow-off')) === null, 'the saved choice is untouched');
@@ -731,7 +741,7 @@ async function checkFollows(page, tr, r) {
     let z = await size();
     assert(z.cw === z.mw && z.ch === z.mh, 'canvas = map: ' + JSON.stringify(z));
     await h.page.setViewportSize({ width: 560, height: 375 });
-    await h.page.waitForTimeout(500);
+    await within(500, left => h.page.waitForFunction(() => { const c = document.getElementById('liveSeasonalCanvas'), m = window._liveGetMap().getContainer(); return c.width === m.clientWidth && c.height === m.clientHeight && m.clientWidth <= 560; }, null, { timeout: left })); // #2017: within the old 500 ms
     z = await size();
     assert(z.cw === z.mw && z.ch === z.mh, 'after a resize: ' + JSON.stringify(z));
     assert(h.errors.length === 0, 'page errors: ' + h.errors.join(' || '));
