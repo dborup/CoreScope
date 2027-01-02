@@ -95,7 +95,7 @@ sections named carry the detail.
 | Q7 | **2-byte path hashes on every packet with no hops.** Repeaters before firmware 1.14.0 cannot answer (§14, §15). |
 | Q8 | **More from the repeaters.** The status every hour, the sensors every 3 hours, and the firmware version, the neighbours and the clock once a day. The background round never logs in (§1, §7, §16). |
 | Q9 | **The telemetry view.** Readings are kept for years, in a series table, a readings table and a daily summary. A period API serves them, a Telemetry view and five tiles on the node page show them, the node page names the Scout, and the Scout's own page lists its repeaters (§16). |
-| Q10 | **A Scout is closed to other accounts.** An account's commands go only through an observer whose node that account has an active verified link to: pings, guest status, logins and CLI, and the background telemetry it turns on too, unless the Scout's owners approved the repeater (Q11). Telemetry turned on through an observer the account no longer owns is paused, not dropped: nothing is sent for it, the owner's page says so, and it goes on once the account links that node again. Turning it off still works. The automatic switch moves it only to an observer the account owns, or to a Scout whose owners approved the repeater (Q11; §9, §16). The pages offer only those observers: the observer list, the routes and the hops call carry only the account's own, and the telemetry block also the Scouts its owners approved or may be asked (Q11; §9, §16). **One exception, the site admin** (`gateway.siteAdminAccounts`): its Ping and Guest status (`REQ`, `ANON_REQ`, `PATH`) may go to any repeater, through any observer that offers downlink, on the main listener only, never CLI and never through the console. The same limits hold, the audit log marks each such send, and the pages offer it every observer for Ping and Guest status, those not its own marked `siteAdmin`; its background telemetry still goes only through its own (§9). |
+| Q10 | **A Scout is closed to other accounts.** An account's commands go only through an observer whose node that account has an active verified link to: pings, guest status, logins and CLI, and the background telemetry it turns on too, unless the Scout's owners approved the repeater (Q11). Telemetry turned on through an observer the account no longer owns is paused, not dropped: nothing is sent for it, the owner's page says so, and it goes on once the account links that node again. Turning it off still works. The automatic switch moves it only to an observer the account owns, or to a Scout whose owners approved the repeater (Q11; §9, §16). The pages offer only those observers: the observer list, the routes and the hops call carry only the account's own, except the routes call's telemetry mode, which the telemetry block alone uses: it also carries the Scouts whose owners approved the repeater or may be asked, marked `access`, and no site admin's routes (Q11; §9, §16). **One exception, the site admin** (`gateway.siteAdminAccounts`): its Ping and Guest status (`REQ`, `ANON_REQ`, `PATH`) may go to any repeater, through any observer that offers downlink, on the main listener only, never CLI and never through the console. The same limits hold, the audit log marks each such send, and the pages offer it every observer for Ping and Guest status, those not its own marked `siteAdmin`; its background telemetry still goes only through its own, or a Scout whose owners approved the repeater (Q11; §9). |
 | Q11 | **Telemetry through another owner's Scout** (decisions of 2027-01-01). A repeater's verified owner may pick a Scout another account owns for the repeater's background telemetry. The pick waits as a request until a verified owner of the Scout approves it, and any of the Scout's owners may decline it or stop it again. Only telemetry's own read requests go through: pings, guest status, logins and CLI through another owner's Scout stay refused, approved or not. Others' repeaters share no more of the Scout's hourly budget than the operator's default or the Scout owners' own value, which may be anything up to all of it, and the Scout owners' own repeaters go first. The site admin's exception gives no telemetry through another's Scout (§9, §13 T25 and T26, §16). |
 
 **Changes from v4: Scout** (2026-12-15). Scout is MeshView's own build of the observer firmware.
@@ -999,7 +999,7 @@ has the rules of its section; every write needs the listener's write check (abov
 |---|---|---|---|
 | `POST /api/gateway/tx` | main, console | a signed-in account, or the console session, with a verified link to the target; on main, a site admin for any repeater too (Q10) | Queues a packet (above) |
 | `GET /api/gateway/observers` | main, console | a signed-in account, or the console session | The observers that offer downlink (above) |
-| `GET /api/gateway/routes/{pubkey}` | main, console | a signed-in account, or the console session, with a verified link to the node; on main, a site admin too (Q10) | The routes to the node through observers that offer downlink, direct or through one repeater in between (§16) |
+| `GET /api/gateway/routes/{pubkey}` | main, console | a signed-in account, or the console session, with a verified link to the node; on main, a site admin too (Q10) | The routes to the node through observers that offer downlink, direct or through one repeater in between; `?for=telemetry` adds other owners' Scouts for the telemetry block (§16) |
 | `GET /api/gateway/hops/{pubkey}` | main, console | a signed-in account, or the console session, with a verified link to the node; on main, a site admin too (Q10) | What a picker of the owner's own route needs: the observers, the repeaters and the evidence between them (§16) |
 | `POST /api/account/console-handover` | main | a signed-in account, by a top-level navigation from the main app | The hand-over to the console (§10) |
 | `GET /api/account/nodes/{pubkey}/admin-keys` | main | a signed-in account with a verified link to the node | The account's reported admin keys and last access list (§11) |
@@ -1960,7 +1960,8 @@ each viewer's display, and the console loads none of the main app's files (§10)
 T17 to T21 are the threats of Scout's default and its update message (§3, §5, §8). Their answers
 rest on the Scout firmware as built, host-tested and not yet tried on a device, and on CoreScope
 rules that are decided or proposed and not built (§9). Each row says which of its answers are not
-built. T22 to T24 are background telemetry's, as built (§16).
+built. T22 to T24 are background telemetry's, as built, and T25 and T26 its use of another
+owner's Scout (§16).
 
 | # | Threat | Answer |
 |---|---|---|
@@ -2292,7 +2293,11 @@ own route, below).
   on the main listener (who may ask for any repeater; a route through an observer not on a node it
   owns is marked `siteAdmin: true`), that offers downlink now (the rules
   of `POST /api/gateway/tx`) and either heard the node's own transmissions (`hops` empty: direct)
-  or heard M's. Routes through other observers are left out before the 40 are counted. `hops` is the
+  or heard M's. Routes through other observers are left out before the 40 are counted. With
+  `?for=telemetry`, for the repeater's own verified owner and never with the site admin's list, it
+  also offers other owners' Scouts that hear the node, each with `access` `granted` or `ask`; the
+  account's own routes carry `access` `own`, count first toward the cap and are never pushed out by
+  others'. Other owners' Scouts carry no `leftMs` and no `cli` (Q11). `hops` is the
   repeaters in between in order from the observer, a list for any number of them and never null;
   the routes call puts one in it at most, and none at `gateway.maxHops` 0. Each is
   `{prefix, pubkey, name, evidence, snr, evidenceAt}`: `prefix` the first 2 bytes of M's key as the
@@ -2485,18 +2490,20 @@ every other command through another's Scout stays refused with `observer_not_own
   (`shared_limit`) and the approvals stay; new requests are still taken.
 - **The pages.** The node page's Background telemetry block offers the account's own Scouts, the
   Scouts whose owners approved the repeater, and "Ask the Scout's owner" for another Scout that
-  offers downlink now; before asking while telemetry runs, it says that the repeater stands still
-  until the Scout's owners answer. Ping and Guest status offer only the account's own observers,
-  and the site admin its list as §9 says. The account page lists, at each Scout the account owns,
-  the waiting requests with Approve and Decline, the approved, declined and stopped repeaters with
-  Stop or Approve, the share for others with the default beside it, and each repeater's use of the
-  Scout over the last 24 hours: requests and airtime by kind, and the last one.
-  `#/account?scout=<key>` opens the Scout's row.
+  offers downlink now, hears the repeater, is shown by the public pages and has not declined or
+  stopped it within 30 days; before asking while telemetry runs, it says that the repeater stands
+  still until the Scout's owners answer. Ping and Guest status offer only the account's own
+  observers, and the site admin its list as §9 says. The account page lists, at each Scout the
+  account owns, the waiting requests with Approve and Decline, the approved, declined and stopped
+  repeaters with Stop or Approve, the share for others with the default beside it, and each
+  repeater's use of the Scout over the last 24 hours: requests and airtime by kind, and the last
+  one. `#/account?scout=<key>` opens the Scout's row.
 - **Airtime in public.** The Scout's own page shows MeshView's airtime through it over the last 24
   hours. Where the Scout reports its own transmit airtime, the page also shows MeshView's share of
-  it over the same stretch, the part since the Scout last restarted, with the stretch's length;
-  with under 30 minutes of it, or a newest sample older than 15 minutes, it says the share is
-  unknown.
+  it over the same stretch, the part since the Scout last restarted, with the stretch's length; with
+  under 30 minutes of it, or a newest sample older than 15 minutes, it says the share is unknown; it
+  also says so when the Scout reports no transmit airtime of its own, or none in the stretch. The
+  section shows when the Scout has a listed repeater or MeshView used airtime through it.
 
 **The automatic switch.** Off by default; the owner turns it on per repeater.
 - **The owner's choice.** `autoSwitch` goes with each `on` (missing reads as off) and is ignored with
