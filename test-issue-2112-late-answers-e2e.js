@@ -381,7 +381,7 @@ const refEdit = (tag) => (json) => { json.reference = Object.assign({}, json.ref
         await press(page, winBtn('24h'), T);
         await answerScopes(stats, hop, 1, 0, '24h');
         await waitText(page, HOP, MARK['24h'] + ' samples');
-        const w = await watch(page, CARDS, ['Failed to load scope stats']);
+        const w = await watch(page, CARDS, ['Failed to load scope stats', 'scope statistics could not be loaded']); // #2038 words
         await s7.fail(500);
         await s7.done; await settle(page);
         const seen = await w.stop();
@@ -794,12 +794,15 @@ const refEdit = (tag) => (json) => { json.reference = Object.assign({}, json.ref
         await pk.nth(3);
         await answerPair(pk, 2, 4);
         await waitText(page, CONTENT, '4 only here');
-        const w = await watch(page, CONTENT, ['Error']);
+        // #2038: a failure is a Retry notice in its own words; 'Error' stays
+        // for a raw error line.
+        const w = await watch(page, CONTENT, ['Error', 'could not be compared']);
         await pk.reqs[0].fail(500);
         await pk.reqs[1].answer(packetsBody('b', 0));
         await pk.reqs[1].done; await settle(page);
         const seen = await w.stop();
-        assert(seen.length === 0, 'the old failure drew an error over the new comparison');
+        assert(seen.length === 0, 'the old failure drew an error over the new comparison: ' + seen.join(', '));
+        assert((await textOf(page, CONTENT)).indexOf('4 only here') >= 0, 'the new comparison stays drawn');
         await ctx.close();
       });
 
@@ -900,7 +903,7 @@ const refEdit = (tag) => (json) => { json.reference = Object.assign({}, json.ref
           assert(r6.url.searchParams.get('hours') === '6', 'the picker asks for 6 h: ' + r6.url.search);
           await r6.pass(refEdit('RefTag6'));
           await waitText(page, CONTENT, 'RefTag6');
-          const w = await watch(page, CONTENT, ['RefTag24', 'Error']);
+          const w = await watch(page, CONTENT, ['RefTag24', 'Error', 'comparison could not be loaded']); // #2038 words
           if (how === 'answer') await r24.pass(refEdit('RefTag24')); else await r24.fail(500);
           await r24.done; await settle(page);
           const seen = await w.stop();

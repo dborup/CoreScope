@@ -265,7 +265,7 @@ const LIST = '#nodesLeft';
         await press(page, rangeBtn('24h'), T);
         await (await sum.nth(1)).answer(summary('W24h'));
         await waitText(page, GRID, 'W24h-obs');
-        const w = await watch(page, GRID, ['Failed to load']);
+        const w = await watch(page, GRID, ['Failed to load', 'RF health data could not be loaded']); // #2038 words
         await r30.fail(500);
         await r30.done; await settle(page);
         const seen = await w.stop();
