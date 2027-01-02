@@ -152,7 +152,8 @@ function makeEnv(opts) {
   return {
     ctx, els, el, calls, held, writes,
     // Every write so far to the list, its rows and the counts.
-    wrote: (tag) => writes.some((w) => /^(nodesLeft|nodesBody|nodeCounts):/.test(w) && w.indexOf(tag) >= 0),
+    // (nodesLoadFailure: the failure slot at the top of the pane, #2023.)
+    wrote: (tag) => writes.some((w) => /^(nodesLeft|nodesBody|nodeCounts|nodesLoadFailure):/.test(w) && w.indexOf(tag) >= 0),
     init() { pageMod.init(el('page')); },
     destroy() { pageMod.destroy(); },
     setRegion(r) { region = r; if (regionHandler) regionHandler(); },
@@ -164,7 +165,7 @@ function makeEnv(opts) {
     },
     // The list requests (/nodes?...) made so far.
     listCalls: () => calls.filter((c) => /^\/nodes\?/.test(c.path)),
-    shown: () => el('nodesLeft').innerHTML + el('nodesBody').innerHTML,
+    shown: () => el('nodesLeft').innerHTML + el('nodesLoadFailure').innerHTML + el('nodesBody').innerHTML,
     cached: () => (ctx.window._nodesGetAllNodes() || []).map((n) => n.name),
     loaded: () => (el('nodesLeft').getAttribute('data-loaded') || el('nodesBody').getAttribute('data-loaded')),
   };
@@ -470,23 +471,66 @@ async function settle(env, byKey, holdSkew) { await flush(); answerSide(env, byK
     await settle(env);
     env.listCalls()[0].reject(new Error('down 2023'));
     await settle(env);
+    // With no list the line sits in the slot at the top of the pane (a phone
+    // shows it at once), and the table stays empty.
+    const slot = () => env.el('nodesLoadFailure');
     const body = () => env.el('nodesBody').innerHTML;
-    assert.ok(body().indexOf('Failed to load nodes') >= 0 && body().indexOf('nodesRetryBtn') >= 0, 'the failure line with Try again: ' + body());
+    const failing = () => !slot().hidden && slot().innerHTML.indexOf('Failed to load nodes') >= 0 && slot().innerHTML.indexOf('nodesRetryBtn') >= 0;
+    assert.ok(failing(), 'the failure line with Try again in the slot: ' + slot().innerHTML);
+    assert.ok(body().indexOf('No nodes found') < 0, 'no "No nodes found" under it: ' + body());
     // app.js sends one theme-refresh 300 ms after a cold load; the handler
     // redraws the rows, and with no list it drew "No nodes found" over the line.
     env.fire('theme-refresh');
     await settle(env);
     assert.ok(body().indexOf('No nodes found') < 0, 'the theme-refresh drew "No nodes found" over the failure: ' + body());
-    assert.ok(body().indexOf('Failed to load nodes') >= 0 && body().indexOf('nodesRetryBtn') >= 0, 'the failure line and Try again stay: ' + body());
+    assert.ok(failing(), 'the failure line and Try again stay: ' + slot().innerHTML);
     // Once a load works, the rows are drawn again, and a theme-refresh keeps them.
     env.advert('ef'.repeat(32));
     await settle(env);
     env.listCalls()[1].resolve(page(nodeList('Back', 2)));
     await settle(env);
     assert.ok(env.shown().indexOf('Back-1') >= 0, 'the list is drawn after the server is back');
+    assert.ok(!failing(), 'the failure line is gone: ' + slot().innerHTML);
     env.fire('theme-refresh');
     await settle(env);
-    assert.ok(env.shown().indexOf('Back-1') >= 0 && body().indexOf('Failed to load nodes') < 0, 'a later theme-refresh draws the rows: ' + body());
+    assert.ok(env.shown().indexOf('Back-1') >= 0 && env.shown().indexOf('Failed to load nodes') < 0, 'a later theme-refresh draws the rows: ' + env.shown());
+  });
+
+  await test('14. a load that works after a failure clears it, also with an empty list: "No nodes found", no failure line (#2023)', async () => {
+    const env = makeEnv();
+    env.init();
+    await settle(env);
+    env.listCalls()[0].reject(new Error('down 2023'));
+    await settle(env);
+    assert.ok(env.shown().indexOf('Failed to load nodes') >= 0, 'the failure line first');
+    env.advert('ef'.repeat(32));
+    await settle(env);
+    env.listCalls()[1].resolve(page([]));
+    await settle(env);
+    const body = env.el('nodesBody').innerHTML;
+    assert.ok(body.indexOf('No nodes found') >= 0, 'an empty answer says "No nodes found": ' + body);
+    assert.ok(env.shown().indexOf('Failed to load nodes') < 0, 'and no failure line stays: ' + env.shown());
+    env.fire('theme-refresh');
+    await settle(env);
+    assert.ok(env.shown().indexOf('Failed to load nodes') < 0, 'not after a redraw either: ' + env.shown());
+  });
+
+  await test('15. a failed refresh over a drawn list never hides that list for good: the next redraw draws it again (#2023)', async () => {
+    const env = makeEnv();
+    env.init();
+    await settle(env);
+    env.listCalls()[0].resolve(page(nodeList('Kept', 2)));
+    await settle(env);
+    assert.ok(env.shown().indexOf('Kept-1') >= 0, 'the list is drawn');
+    env.advert('ef'.repeat(32)); // not in the list: a refresh that fetches
+    await settle(env);
+    env.listCalls()[1].reject(new Error('down 2023'));
+    await settle(env);
+    assert.ok(env.el('nodesBody').innerHTML.indexOf('Failed to load nodes') >= 0, 'the failed refresh shows its line in the table, as before');
+    env.fire('theme-refresh');
+    await settle(env);
+    assert.ok(env.el('nodesBody').innerHTML.indexOf('Kept-1') >= 0, 'the redraw draws the list that did load: ' + env.el('nodesBody').innerHTML);
+    assert.ok(env.shown().indexOf('Failed to load nodes') < 0, 'and the failure line is not kept over it: ' + env.shown());
   });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');

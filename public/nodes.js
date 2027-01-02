@@ -2166,6 +2166,7 @@
     _loadNodesReqId++; // #2109: a load still in flight must not write into a left page
     _nodesLeftOwed = false;
     _nodesLoadFailed = false;
+    _nodesRetrying = false;
   }
 
   let _themeRefreshHandler = null;
@@ -2188,6 +2189,10 @@
   // theme-refresh app.js sends after a cold load, a sort) then draws the
   // failure line with Try again, not "No nodes found".
   let _nodesLoadFailed = false;
+  // #2023: "Try again" started a load that has not ended yet. Every redraw of
+  // the failure line (a theme-refresh, a sort) keeps its button disabled, so
+  // one tap stays one request.
+  let _nodesRetrying = false;
 
   let _allNodes = null; // cached full node list
   // #740 M3a: the query _allNodes was fetched under (nodesQueryKey). The
@@ -2381,27 +2386,54 @@
 
   // opts.bust: fetch fresh pages even if the same request is in flight (#279).
   // opts.retried: "Try again" asked for this load (#2023); a failure then gives it the focus.
-  // #2023: the failure line goes into the table. A failed load draws the
-  // pane first when it has none (PR#2116 review F1), so the left-pane branch
-  // is only a fallback. Either way "Try again" loads the list once more.
+  // #2023: where the failure line goes. A failed load draws the pane first
+  // when it has none (PR#2116 review F1).
+  // - No list drawn: the slot at the top of the pane, above the tabs and
+  //   filters, so a phone shows the line and "Try again" at once and not
+  //   under the bottom nav; the table stays empty.
+  // - A failed refresh over a drawn list: the line takes the rows' place, as
+  //   before; the next redraw draws that list again (renderRows()).
+  // - No pane at all: the whole left pane (a fallback).
+  // Either way "Try again" loads the list once more.
   function renderLoadFailure(focusRetry) {
+    const style = 'padding:24px;color:var(--error,#ef4444)';
     const block = '<div role="alert" aria-live="polite">Failed to load nodes. Please try again.</div>'
       + '<button type="button" class="btn-secondary" id="nodesRetryBtn">Try again</button>';
     const tbody = document.getElementById('nodesBody');
-    if (tbody) {
-      tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding:24px;color:var(--error,#ef4444)">' + block + '</td></tr>';
+    const slot = document.getElementById('nodesLoadFailure');
+    if (tbody && nodes.length) {
+      clearLoadFailureSlot();
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="' + style + '">' + block + '</td></tr>';
+    } else if (slot) {
+      if (tbody) tbody.innerHTML = '';
+      slot.innerHTML = block;
+      slot.hidden = false;
     } else {
       const left = document.getElementById('nodesLeft');
       if (!left) return;
-      left.innerHTML = '<div class="text-center" style="padding:24px;color:var(--error,#ef4444)">' + block + '</div>';
+      left.innerHTML = '<div class="text-center" style="' + style + '">' + block + '</div>';
     }
     const btn = document.getElementById('nodesRetryBtn');
     if (!btn) return;
+    if (_nodesRetrying) btn.disabled = true; // a redraw while the retry is in flight
     btn.addEventListener('click', function () {
+      if (btn.disabled) return;
       btn.disabled = true; // one request per tap; the answer draws a new line or the list (as Packets does)
+      _nodesRetrying = true;
       loadNodes(false, { retried: true, bust: true });
     });
     if (focusRetry) btn.focus();
+  }
+
+  function clearLoadFailureSlot() {
+    const slot = document.getElementById('nodesLoadFailure');
+    if (slot && !slot.hidden) { slot.hidden = true; slot.innerHTML = ''; }
+  }
+
+  // The keyboard is on "Try again": a redraw of the failure line gives the
+  // focus to the new button (#2023).
+  function retryHasFocus() {
+    return !!document.activeElement && document.activeElement.id === 'nodesRetryBtn';
   }
 
   async function loadNodes(refreshOnly, opts) {
@@ -2539,6 +2571,7 @@
       }
       nodes = list;
       _nodesLoadFailed = false;
+      _nodesRetrying = false;
 
       // Auto-sync claimed → favorites
       syncClaimedToFavorites();
@@ -2558,14 +2591,19 @@
       if (!live()) return;
       console.error('Failed to load nodes:', e);
       _nodesLoadFailed = true;
+      _nodesRetrying = false;
+      // Read before renderLeft() replaces the button: a background refresh
+      // that fails again keeps the keyboard on "Try again" (#2023).
+      const hadFocus = retryHasFocus();
       // The error line goes into the table, so a load that fails before any
       // table was built (a cold page) builds it first (PR#2116 review F1).
       // A failing full load also draws the pane it owes (PR#2116 review N1):
       // the flag would otherwise outlive it, and the next socket refresh
       // would rebuild the pane (focus, open menus) instead of the rows.
       if (_nodesLeftOwed || !document.getElementById('nodesBody')) renderLeft();
-      // #2023: the failure line carries "Try again"; after a retry it takes the focus.
-      renderLoadFailure(!!(opts && opts.retried));
+      // #2023: the failure line carries "Try again"; after a retry, or when
+      // the keyboard was on it, it takes the focus.
+      renderLoadFailure(!!(opts && opts.retried) || hadFocus);
     } finally {
       // Always signal data-loaded — even on error — so E2E tests can proceed.
       // Only the newest load may say so (#2109): an older one that stopped
@@ -2629,6 +2667,7 @@
     _nodesLeftOwed = false;
 
     el.innerHTML = `
+      <div id="nodesLoadFailure" class="text-center" style="padding:16px 12px;color:var(--error,#ef4444)" hidden></div>
       <div class="nodes-tabs-bar">
         <div class="nodes-tabs" id="nodeTabs">
           ${TABS.map(t => `<button class="node-tab ${activeTab === t.key ? 'active' : ''}" data-tab="${t.key}">${t.label}</button>`).join('')}
@@ -2791,10 +2830,10 @@
     const tbody = document.getElementById('nodesBody');
     if (!tbody) return;
     if (_nodesLoadFailed && !nodes.length) {
-      const hadFocus = !!document.activeElement && document.activeElement.id === 'nodesRetryBtn';
-      renderLoadFailure(hadFocus);
+      renderLoadFailure(retryHasFocus());
       return;
     }
+    clearLoadFailureSlot();
 
     // #1616, #1658: the redraw replaces every row, and whatever had the
     // keyboard focus in one with it (a theme refresh, a WS update, the

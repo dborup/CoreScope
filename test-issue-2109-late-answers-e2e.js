@@ -587,7 +587,8 @@ const LIST = '#nodesLeft';
           if (refreshFails) {
             await refresh.fail(500);
             await refresh.done;
-            await waitText(page, '#nodesBody', 'Failed to load nodes');
+            // #2023: with no list the line sits at the top of the pane.
+            await waitText(page, '#nodesLoadFailure', 'Failed to load nodes');
             await first.pass(tagNames('OldTag')); // the superseded first load
             await first.done;
           } else {
@@ -602,8 +603,8 @@ const LIST = '#nodesLeft';
           assert(await page.locator('#nodeTabs .node-tab.active[data-tab="all"]').count() === 1, 'the role tabs are built, "All" marked');
           const rows = await page.locator('#nodesBody tr').count();
           if (refreshFails) {
-            assert((await textOf(page, '#nodesBody')).indexOf('Failed to load nodes') >= 0, 'the error line stays');
-            assert(rows === 1, 'only the error row: ' + rows);
+            assert((await textOf(page, '#nodesLoadFailure')).indexOf('Failed to load nodes') >= 0, 'the error line stays');
+            assert(rows === 0, 'no rows under the error line: ' + rows);
           } else {
             assert(rows > 10, 'the rows are drawn: ' + rows);
             assert(await page.locator('#nodesBody tr:visible').count() > 0, 'a row is visible');
