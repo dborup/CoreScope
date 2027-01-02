@@ -208,6 +208,52 @@ async function readyPage(page, pg, vp) {
         } finally { await ctx.close(); }
       });
     }
+    // Review of PR 2051 (round 2): Live sets layout variables on <html> (its
+    // rail, the VCR bar, the credit height) and a reader stars a node before
+    // the held answer comes. Neither is drawn by the theme, so a quiet answer
+    // costs Nodes nothing: the row the reader starred is the same element and
+    // theme-changed has been sent once, for the boot theme.
+    const LIVE_TO_NODES = async (answer) => {
+      const { ctx, page, errors } = await newPage(browser, vp, answer);
+      try {
+        await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('.live-page');
+        await page.waitForFunction(() => window.__ev.includes('theme-refresh'));
+        await page.evaluate(() => { location.hash = '#/nodes'; });
+        await page.waitForSelector('#nodesTable tbody tr[data-key] .fav-star');
+        const key = await page.locator('#nodesTable tbody tr[data-key]').first().getAttribute('data-key');
+        const star = page.locator('#nodesTable tbody tr[data-key="' + key + '"] .fav-star');
+        if (vp.phone) await tapWhenSettled(page, '#nodesTable tbody tr[data-key="' + key + '"] .fav-star', { minHeight: 20 }); else await star.click();
+        await page.waitForFunction((k) => document.querySelector('#nodesTable tbody tr[data-key="' + k + '"] .fav-star.on') !== null, key);
+        await page.evaluate((k) => { window.__row = document.querySelector('#nodesTable tbody tr[data-key="' + k + '"]'); }, key);
+        const before = await page.evaluate(() => window.__ev.length);
+        await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone);
+        await waitThemeSettled(page);
+        return { page, errors, before, key, ctx };
+      } catch (e) { await ctx.close(); throw e; }
+    };
+    await step(`Live to Nodes @${vp.label}: a quiet answer after a star keeps the row and sends one theme-changed`, async () => {
+      const r = await LIVE_TO_NODES({});
+      try {
+        const got = await r.page.evaluate(() => ({ ev: window.__ev.slice(), same: window.__row.isConnected, on: window.__row.querySelector('.fav-star.on') !== null }));
+        assert.deepStrictEqual(got.ev.slice(r.before), [], 'events after the answer: ' + got.ev.slice(r.before).join(','));
+        assert.strictEqual(got.ev.filter((n) => n === 'theme-changed').length, 1, 'theme-changed: ' + got.ev.join(','));
+        assert.ok(got.same, 'the starred row was replaced');
+        assert.ok(got.on, 'the star is gone');
+        assert.deepStrictEqual(r.errors, []);
+      } finally { await r.ctx.close(); }
+    });
+    await step(`Live to Nodes @${vp.label}: a real accent change still redraws the list`, async () => {
+      const answer = await themeAnswer(BASE, (t) => { t.theme.accent = '#ff00aa'; return t; });
+      const r = await LIVE_TO_NODES(answer);
+      try {
+        await r.page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase() === '#ff00aa');
+        const got = await r.page.evaluate(() => window.__ev.slice(0));
+        assert.ok(got.slice(r.before).includes('theme-changed'), 'no theme-changed after the answer: ' + got.join(','));
+        await r.page.waitForFunction(() => !window.__row.isConnected);
+        assert.deepStrictEqual(r.errors, []);
+      } finally { await r.ctx.close(); }
+    });
     await step(`Home @${vp.label}: only the Home text differs: Home shows it, Analytics gets no refresh`, async () => {
       const answer = { home: { heroTitle: 'Hero 2044' } };
       const home = await newPage(browser, vp, answer);

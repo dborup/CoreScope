@@ -1803,59 +1803,67 @@
   /* #2044 — did the pipeline's run change anything a listener draws?
    *
    * Listeners of theme-changed (and of the theme-refresh it brings) read:
-   *   - resolved CSS variables (colours, heat, scope, telemetry, marker
-   *     stroke, node and type colours): compared by their resolved value, so
-   *     a server that sets a colour the stylesheet already has is no change;
+   *   - the CSS variables the customizer itself writes, compared by what they
+   *     resolve to, so a server that sets a colour the stylesheet already has
+   *     is no change, and a variable taken off counts (it resolves to the
+   *     stylesheet's value again). The names come from the code that writes
+   *     them (_writtenVarNames), never from what happens to sit on <html>:
+   *     a page's own layout variables (--live-*, --vcr-*, --kiosk-*) move with
+   *     the page and draw nothing of the theme;
    *   - the dark flag and the colour-blind preset (Home's logo, theme-watch);
    *   - window.ROLE_COLORS / TYPE_COLORS (charts, badges);
    *   - the branding the pipeline applies to the page (site name, logo,
    *     favicon, home link) and the timestamp settings as the page reads them;
    *   - every other section of the effective config (kiosk, skraafoto,
-   *     moments, terrain, myMesh, ...): read as data by the page that owns it.
-   * Not compared: `home`, which only Home reads (home-config-changed).
+   *     moments, terrain, myMesh, distanceUnit, ...): read as data by the page
+   *     that owns it. A section added later is compared until it is listed
+   *     in DRAWN_NOT_COMPARED with the reason.
+   * Not compared:
+   *   - `home`: only Home reads it (home-config-changed);
+   *   - `favorites`, `myNodes`, `savedFilters`: the reader's own lists, kept
+   *     in their own stores (readOverrides only gathers them for the export)
+   *     and read by their pages from there, never from SITE_CONFIG; a star
+   *     or a saved filter is no theme change. They stay in storage and in
+   *     the export. Nothing listens for them after an import or Reset All,
+   *     so those two announce themselves (_announceNext).
    * The first run always counts. */
   var _drawnSig = null, _drawnVars = null;
-  var DRAWN_NOT_COMPARED = ['theme', 'themeDark', 'home', 'branding', 'timestamps', 'nodeColors', 'typeColors', 'markerStroke'];
+  var DRAWN_NOT_COMPARED = ['theme', 'themeDark', 'home', 'branding', 'timestamps', 'nodeColors', 'typeColors', 'markerStroke',
+    'favorites', 'myNodes', 'savedFilters'];
+  var CORE_ROLES = ['repeater', 'companion', 'room', 'sensor', 'observer'];
   function _normVar(v) { return String(v || '').trim().toLowerCase(); }
-  function _inlineVarNames(el) {
-    var names = [], st = el && el.style;
-    if (!st) return names;
-    for (var i = 0; i < st.length; i++) if (st[i].indexOf('--') === 0) names.push(st[i]);
-    return names;
+  function _canonType(t) { return t === 'REQUEST' ? 'REQ' : t; }
+  /** Every CSS variable applyCSS, the heat/scope/telemetry writers and
+   *  roles.js (syncRoleTextColors) can put on <html> or <body>. */
+  function _writtenVarNames(effectiveConfig) {
+    var seen = {}, out = [];
+    function add(n) { if (!seen[n]) { seen[n] = true; out.push(n); } }
+    Object.keys(THEME_CSS_MAP).forEach(function (k) { add(THEME_CSS_MAP[k]); });
+    HEAT_COLOR_KEYS.forEach(function (k) { add(_heatUserVar(k)); });
+    ['--logo-accent', '--logo-accent-hi', '--content-bg', '--card-bg',
+      '--mc-marker-stroke-color', '--mc-marker-stroke-width', '--mc-marker-stroke-opacity'].forEach(add);
+    var roles = CORE_ROLES.concat(Object.keys((effectiveConfig && effectiveConfig.nodeColors) || {}));
+    roles.forEach(function (r) { add('--node-' + r); add('--mc-role-' + r); add('--mc-role-' + r + '-text'); });
+    var types = Object.keys(window.TYPE_COLORS || {}).concat(Object.keys((effectiveConfig && effectiveConfig.typeColors) || {}));
+    types.forEach(function (t) { add('--type-' + _canonType(t).toLowerCase()); });
+    return out;
   }
-  /** Resolved value of each inline custom property of <html> and <body>,
-   *  keyed "html:--x" / "body:--x". A property that is new since the last run
-   *  has no earlier value on record: its stylesheet value is read with the
-   *  inline one taken off for a moment (one style pass for all of them). */
-  function _resolvedVars() {
-    var els = { html: document.documentElement, body: document.body };
-    var cs = { html: getComputedStyle(els.html), body: els.body ? getComputedStyle(els.body) : null };
-    var names = { html: _inlineVarNames(els.html), body: _inlineVarNames(els.body) };
-    var held = [];
-    if (_drawnVars) {
-      Object.keys(els).forEach(function (w) {
-        names[w].forEach(function (n) {
-          var k = w + ':' + n;
-          if (!(k in _drawnVars)) held.push({ w: w, n: n, k: k, v: els[w].style.getPropertyValue(n), p: els[w].style.getPropertyPriority(n) });
-        });
-      });
-      held.forEach(function (h) { els[h.w].style.removeProperty(h.n); });
-      held.forEach(function (h) { _drawnVars[h.k] = _normVar(cs[h.w].getPropertyValue(h.n)); });
-      held.forEach(function (h) { els[h.w].style.setProperty(h.n, h.v, h.p); });
-    }
-    var now = {};
+  /** Resolved value of each written variable on <html> and <body>, keyed
+   *  "html:--x" / "body:--x". */
+  function _resolvedVars(names) {
+    var els = { html: document.documentElement, body: document.body }, now = {};
     Object.keys(els).forEach(function (w) {
-      names[w].forEach(function (n) { now[w + ':' + n] = _normVar(cs[w].getPropertyValue(n)); });
+      if (!els[w]) return;
+      var cs = getComputedStyle(els[w]);
+      names.forEach(function (n) { var v = _normVar(cs.getPropertyValue(n)); if (v) now[w + ':' + n] = v; });
     });
-    if (_drawnVars) {
-      // A property taken off since the last run falls back to the stylesheet's.
-      Object.keys(_drawnVars).forEach(function (k) {
-        if (k in now) return;
-        var w = k.slice(0, k.indexOf(':')), n = k.slice(k.indexOf(':') + 1);
-        if (cs[w]) now[k] = _normVar(cs[w].getPropertyValue(n));
-      });
-    }
     return now;
+  }
+  function _sameVars(a, b) {
+    var k;
+    for (k in a) if (a[k] !== b[k]) return false;
+    for (k in b) if (!(k in a)) return false;
+    return true;
   }
   function _drawnSignature(effectiveConfig) {
     var rest = {};
@@ -1879,16 +1887,16 @@
     ]);
   }
   function _drawnChanged(effectiveConfig) {
-    var vars = _resolvedVars();
+    var vars = _resolvedVars(_writtenVarNames(effectiveConfig));
     var sig = _drawnSignature(effectiveConfig);
-    var changed = _drawnSig === null || sig !== _drawnSig;
-    if (!changed && _drawnVars) {
-      for (var k in vars) if (_drawnVars[k] !== vars[k]) { changed = true; break; }
-    }
+    var changed = _drawnSig === null || sig !== _drawnSig || !_sameVars(_drawnVars, vars);
     _drawnSig = sig;
     _drawnVars = vars;
     return changed;
   }
+  /** The next pipeline run sends theme-changed whatever it finds (an import
+   *  or Reset All: a reader's own lists may have changed with nothing else). */
+  function _announceNext() { _drawnSig = null; }
 
   function applyCSS(effectiveConfig, userOverrides) {
     var dark = isDarkMode();
@@ -2295,6 +2303,7 @@
 
   function _writeImport(data, losses) {
     _cancelPendingOverrides();
+    _announceNext();
     writeOverrides(data);
     var message = 'Imported.';
     if (losses.length) message += ' ' + losses.length + (losses.length === 1 ? ' saved filter' : ' saved filters') + ' replaced.';
@@ -6394,6 +6403,7 @@
   // document, body) could be missing.
   function _resetAll() {
     _cancelPendingOverrides();
+    _announceNext();
     // 1. localStorage — customizer-owned keys ONLY. Theme / favorites /
     //    gesture hints / channel selection state are explicitly preserved
     //    (see issue #1496 "Out of scope").
@@ -6437,7 +6447,7 @@
     //    !important so they trump :root.  Strip per role + text role.
     try {
       if (typeof document !== 'undefined' && document.body && document.body.style) {
-        ['repeater', 'companion', 'room', 'sensor', 'observer'].forEach(function (role) {
+        CORE_ROLES.forEach(function (role) {
           document.body.style.removeProperty('--mc-role-' + role);
           document.body.style.removeProperty('--mc-role-' + role + '-text');
         });
@@ -6451,7 +6461,7 @@
     try {
       if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style) {
         var rs = document.documentElement.style;
-        ['repeater', 'companion', 'room', 'sensor', 'observer'].forEach(function (role) {
+        CORE_ROLES.forEach(function (role) {
           rs.removeProperty('--mc-role-' + role);
           rs.removeProperty('--mc-role-' + role + '-text');
           rs.removeProperty('--node-' + role);
