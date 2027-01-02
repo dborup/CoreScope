@@ -8,6 +8,9 @@
  *     centre, and at 820 px wide hops lay off the screen. Checked at
  *     1280x800, 1600x900, 1180x820, 820x1180 and with the panel widened to
  *     480 px (over the map); at 375x560 (bottom sheet) nothing changes.
+ *     Collapsing or expanding the Route panel fits the route again; if the
+ *     reader has dragged or zoomed the map since the last fit, the map is left
+ *     alone. Isolating one path and going back to all paths fit the same way.
  *  8. Nodes, computer: "All Regions", "Area: All" and "Denmark: All" share one
  *     row at 1280x800 and 1600x900; at 768x900 and 375x560 each keeps its own
  *     row. The region list (6 codes, so the dropdown) and the area list are
@@ -33,6 +36,8 @@ const { chromium } = require('playwright');
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 // A 22-hop route in test-fixtures/e2e-fixture.db with 14 hops on the map.
 const ROUTE_HASH = process.env.ROUTE_HASH || '57224a4a01c9c682';
+// A packet seen by several observers on 8 different paths (path picker).
+const MULTI_HASH = process.env.MULTI_HASH || 'd2ee3614dfc0ac80';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -124,6 +129,92 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const dcx = (Math.min(...xs) + Math.max(...xs)) / 2 - g.iw / 2;
       assert(Math.abs(dcx) <= 20, 'route centre moved ' + Math.round(dcx) + ' px on a phone');
       assert(g.pts.every((p) => p.x >= 0 && p.x <= g.iw), 'a marker lies off the phone screen');
+      assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    } finally { await ctx.close(); }
+  });
+
+
+  // Where the route sits now: the hop markers' box against the free part of
+  // the map (right of the Route panel, inside the window).
+  async function routeBox(page, sel) {
+    return page.evaluate((sel) => {
+      const m = document.getElementById('leaflet-map').getBoundingClientRect();
+      const sb = document.querySelector('.mc-rt-sidebar').getBoundingClientRect();
+      const rs = [...document.querySelectorAll(sel)].map((e) => e.getBoundingClientRect()).filter((r) => r.width);
+      const xs = rs.map((r) => r.left + r.width / 2), ys = rs.map((r) => r.top + r.height / 2);
+      const fl = Math.max(m.left, sb.right, 0), fr = Math.min(m.right, innerWidth);
+      return { mapLeft: m.left, n: xs.length, minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys), fl, fr, top: Math.max(m.top, 0), bottom: Math.min(m.bottom, innerHeight) };
+    }, sel);
+  }
+  function assertCentred(b, what) {
+    assert(b.n >= 2, what + ': fewer than two markers');
+    assert(b.minX >= b.fl && b.maxX <= b.fr && b.minY >= b.top && b.maxY <= b.bottom,
+      what + ': markers ' + Math.round(b.minX) + '..' + Math.round(b.maxX) + ' outside the free part ' + Math.round(b.fl) + '..' + Math.round(b.fr));
+    const d = (b.minX + b.maxX) / 2 - (b.fl + b.fr) / 2;
+    assert(Math.abs(d) <= 10, what + ': route centre is ' + Math.round(d) + ' px off the free part\'s centre');
+  }
+  async function openRoute(page, hash) {
+    await page.goto(BASE + '/#/map?packet=' + hash);
+    await page.waitForSelector('.mc-rt-marker-icon', { timeout: 20000 });
+    await page.waitForTimeout(1500);
+  }
+  const vp1280 = { width: 1280, height: 800 };
+  await step('7: 1280x800: collapsing and expanding the Route panel fits the route to the free part again', async () => {
+    const { ctx, page, errors } = await newPage(vp1280);
+    try {
+      await openRoute(page, ROUTE_HASH);
+      assertCentred(await routeBox(page, '.mc-rt-marker-icon'), 'open');
+      await page.click('.mc-rt-collapse-btn');
+      await page.waitForTimeout(1000);
+      const c = await routeBox(page, '.mc-rt-marker-icon');
+      assert(c.fl < 100, 'panel did not collapse: free part starts at ' + Math.round(c.fl));
+      assertCentred(c, 'collapsed');
+      await page.click('.mc-rt-collapsed-label');
+      await page.waitForTimeout(1000);
+      assertCentred(await routeBox(page, '.mc-rt-marker-icon'), 'expanded again');
+      assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    } finally { await ctx.close(); }
+  });
+  for (const how of ['drag', 'zoom button']) {
+    await step(`7: 1280x800: after the reader ${how === 'drag' ? 'dragged' : 'zoomed'} the map, collapsing the panel leaves the map alone`, async () => {
+      const { ctx, page, errors } = await newPage(vp1280);
+      try {
+        await openRoute(page, ROUTE_HASH);
+        const before = await routeBox(page, '.mc-rt-marker-icon');
+        if (how === 'drag') {
+          await page.mouse.move(1150, 400); await page.mouse.down();
+          await page.mouse.move(1100, 430, { steps: 6 }); await page.mouse.up();
+        } else {
+          await page.click('.leaflet-control-zoom-out');
+        }
+        await page.waitForTimeout(800);
+        const moved = await routeBox(page, '.mc-rt-marker-icon');
+        assert(Math.abs(moved.minX - before.minX) > 20 || Math.abs(moved.maxX - before.maxX) > 20 || Math.abs(moved.minY - before.minY) > 20,
+          'the reader\'s ' + how + ' did not move the map');
+        await page.click('.mc-rt-collapse-btn');
+        await page.waitForTimeout(1000);
+        const after = await routeBox(page, '.mc-rt-marker-icon');
+        // The map element itself slides left with the panel; compare the
+        // markers' place inside the map.
+        const dL = after.mapLeft - moved.mapLeft;
+        assert(dL < -100, 'the map element did not slide left with the panel: ' + Math.round(dL));
+        assert(Math.abs(after.minX - dL - moved.minX) <= 1 && Math.abs(after.maxX - dL - moved.maxX) <= 1 && Math.abs(after.minY - moved.minY) <= 1 && Math.abs(after.maxY - moved.maxY) <= 1,
+          'the view changed on collapse: x in the map ' + Math.round(moved.minX - moved.mapLeft) + '..' + Math.round(moved.maxX - moved.mapLeft) + ' -> ' + Math.round(after.minX - after.mapLeft) + '..' + Math.round(after.maxX - after.mapLeft));
+        assert(!errors.length, 'page errors: ' + errors.join(' | '));
+      } finally { await ctx.close(); }
+    });
+  }
+  await step('7: 1280x800: isolating one path, and going back to all paths, fit the route to the free part', async () => {
+    const { ctx, page, errors } = await newPage(vp1280);
+    try {
+      await openRoute(page, MULTI_HASH);
+      assert(await page.locator('.mc-rt-path-row').count() >= 2, 'the multi-path packet shows no path picker');
+      await page.click('.mc-rt-path-row:nth-child(2)');
+      await page.waitForTimeout(1200);
+      assertCentred(await routeBox(page, '.mc-rt-iso-marker'), 'one path isolated');
+      await page.click('.mc-rt-path-clear');
+      await page.waitForTimeout(1200);
+      assertCentred(await routeBox(page, '.mc-rt-marker-icon'), 'all paths again');
       assert(!errors.length, 'page errors: ' + errors.join(' | '));
     } finally { await ctx.close(); }
   });

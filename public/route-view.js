@@ -55,10 +55,45 @@
       paddingBottomRight: [Math.round(mapRect.right - right + base), Math.round(mapRect.bottom - bottom + base)],
     };
   }
+  // #2134 (7): has the reader moved or zoomed the map since the route was
+  // last fitted? Leaflet fires dragstart and boxzoomstart only for the
+  // reader, but zoomstart and moveend also for our own fitBounds, so the
+  // zoom inputs are read from the container instead: wheel, double click,
+  // the +/- buttons, a two-finger touch and the zoom keys. Every desktop fit
+  // goes through desktopFitOptions, which starts a new "since the last fit".
+  var readerMoves = new WeakMap();
+  function readerMovedMap(mapRef) {
+    var st = readerMoves.get(mapRef);
+    return !!(st && st.moved);
+  }
+  function watchReaderMoves(mapRef) {
+    if (readerMoves.has(mapRef)) return;
+    var st = { moved: false };
+    readerMoves.set(mapRef, st);
+    var set = function () { st.moved = true; };
+    try {
+      mapRef.on('dragstart boxzoomstart', set);
+      var el = mapRef.getContainer();
+      el.addEventListener('wheel', set, { passive: true });
+      el.addEventListener('dblclick', set);
+      el.addEventListener('pointerdown', function (e) {
+        if (e.target && e.target.closest && e.target.closest('.leaflet-control-zoom')) set();
+      });
+      el.addEventListener('touchstart', function (e) { if (e.touches && e.touches.length > 1) set(); }, { passive: true });
+      el.addEventListener('keydown', function (e) {
+        if (/^(\+|-|=|_|Add|Subtract)$/.test(e.key)) set();
+      });
+    } catch (e) { console.warn('[route-view]', e); }
+  }
+  function noteRouteFit(mapRef) {
+    var st = readerMoves.get(mapRef);
+    if (st) st.moved = false;
+  }
   // desktopFitOptions reads the rects for routeFitPadding: the map, the
   // box that clips it (its parent, inside the window) and the Route panel.
   function desktopFitOptions(mapRef, maxZoom) {
     var base = 40, opts = { padding: [base, base] };
+    noteRouteFit(mapRef);
     try {
       var el = mapRef.getContainer();
       var m = el.getBoundingClientRect();
@@ -604,6 +639,14 @@
         '<div class="mc-rt-mobile-chevron" aria-hidden="true">⌃</div>' +
       '</div>' +
       headerHtml + bodyHtml;
+    // #2134 (7): the panel was collapsed or expanded and its width change has
+    // settled. The route was fitted to the free part of the map for the old
+    // width, so fit it again, unless the reader has moved the map since:
+    // then the map is left alone. sidebar._refit is set by render().
+    function panelMoved() {
+      if (mapRef.invalidateSize) mapRef.invalidateSize();
+      if (sidebar._refit && !readerMovedMap(mapRef)) sidebar._refit();
+    }
     // Wire desktop collapse button (per-session, not persisted)
     var collapseBtn = sidebar.querySelector('.mc-rt-collapse-btn');
     if (collapseBtn) {
@@ -616,7 +659,7 @@
         // caret-left when expanded). Replaces prior ▶/◀ Misc-Symbols chars. // EMOJI-OK: comment
         collapseBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' +
           (collapsed ? 'ph-caret-right' : 'ph-caret-left') + '"/></svg>';
-        mapTimeout(mapRef, function () { if (mapRef.invalidateSize) mapRef.invalidateSize(); }, 280);
+        mapTimeout(mapRef, function () { panelMoved(); }, 280);
       });
     }
     // Collapsed-state click-to-expand on the vertical "ROUTE" label
@@ -629,7 +672,7 @@
             collapseBtn.setAttribute('aria-label', 'Collapse route panel');
             collapseBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-left"/></svg>';
           }
-          mapTimeout(mapRef, function () { if (mapRef.invalidateSize) mapRef.invalidateSize(); }, 280);
+          mapTimeout(mapRef, function () { panelMoved(); }, 280);
         }
       });
     }
@@ -1609,6 +1652,8 @@
         }
       } catch (e) { console.warn('[route-view]', e); }
     }
+    watchReaderMoves(mapRef);
+    sidebar._refit = refit;
     if (fitPts.length > 0) {
       // Polish review (carmack/doshi/tufte): the previous 5-staggered-timer
       // (0/300/800/1600/2800ms) + naked window.resize listener leaked one
@@ -1660,5 +1705,5 @@
     document.querySelectorAll('.mc-rt-sidebar').forEach(function (el) { el.remove(); });
   }
 
-  window.MeshRouteView = { render: render, clear: clear, relayHopCount: relayHopCount, routeMetaText: routeMetaText, routeFitPadding: routeFitPadding };
+  window.MeshRouteView = { render: render, clear: clear, relayHopCount: relayHopCount, routeMetaText: routeMetaText, routeFitPadding: routeFitPadding, readerMovedMap: readerMovedMap };
 })();
