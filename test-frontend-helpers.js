@@ -9295,6 +9295,72 @@ console.log('\n=== live.js: node-filter URL update preserves lat/lon/zoom (#1709
   });
 }
 
+// ===== app.js: trackViewMoves (#2023) =====
+console.log('\n=== app.js: trackViewMoves (#2023) ===');
+{
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  // A map whose centre is kept in pixels at zoom 0; project() scales it.
+  function fakeMap(x, y, z) {
+    const m = { c: { x, y }, z };
+    const pt = (px, py) => ({ x: px, y: py, distanceTo: (o) => Math.hypot(px - o.x, py - o.y) });
+    m.on = {};
+    return Object.assign(m, {
+      once: (ev, fn) => { m.on[ev] = fn; },
+      getCenter: () => ({ x: m.c.x, y: m.c.y }),
+      getZoom: () => m.z,
+      project: (c, zz) => pt(c.x * 2 ** zz, c.y * 2 ** zz),
+    });
+  }
+
+  test('trackViewMoves: a moveend with the same view (a resize) is not a move', () => {
+    const m = fakeMap(100, 100, 3);
+    const moved = ctx.trackViewMoves(m);
+    assert.strictEqual(moved(), false);
+    m.c = { x: 100 + 1.4 / 8, y: 100 - 1 / 8 }; // 1.4 and 1 px at zoom 3: a resize's rounding
+    assert.strictEqual(moved(), false);
+  });
+
+  test('trackViewMoves: two pixels or a zoom change is a move, each compared with the last moveend', () => {
+    const m = fakeMap(100, 100, 3);
+    const moved = ctx.trackViewMoves(m);
+    m.c = { x: 100 + 2 / 8, y: 100 };
+    assert.strictEqual(moved(), true, 'two pixels');
+    assert.strictEqual(moved(), false, 'the same view again');
+    m.z = 4;
+    assert.strictEqual(moved(), true, 'zoom changed');
+    m.c = { x: m.c.x + 1.5 / 16, y: m.c.y };
+    assert.strictEqual(moved(), false, '1.5 px since the last moveend');
+  });
+
+  test('trackViewMoves: the first centre is the requested one, the map sits on whole pixels (up to half a pixel off): a 3 px drag is a move, a resize is not', () => {
+    // After setView, getCenter() still returns the requested centre while the
+    // map sits on a whole pixel. Measured from it, a drag of 3 px loses up to
+    // half a pixel on each axis and must still reach the two-pixel threshold;
+    // a resize adds up to one pixel on each axis and must stay below it. (A
+    // diagonal drag of 2 and 1 px, the smallest Leaflet starts, can fall
+    // short by this offset: it is not stored, the visitor's place is kept by
+    // movestart. A reviewer measured this in a browser; #2023.)
+    const drag = fakeMap(100, 100, 3);
+    const movedByDrag = ctx.trackViewMoves(drag);
+    drag.c = { x: 100 + 2.5 / 8, y: 100 + 0.5 / 8 };
+    assert.strictEqual(movedByDrag(), true, 'a 3 px drag, half a pixel off on each axis');
+    const resize = fakeMap(100, 100, 3);
+    const movedByResize = ctx.trackViewMoves(resize);
+    resize.c = { x: 100 + 1 / 8, y: 100 - 1 / 8 };
+    assert.strictEqual(movedByResize(), false, 'a resize: one pixel on each axis');
+  });
+
+  test('trackViewMoves: after the map is removed a moveend is no move and the map is not read', () => {
+    const m = fakeMap(100, 100, 3);
+    const moved = ctx.trackViewMoves(m);
+    m.on.unload();
+    m.getCenter = () => { throw new Error('read a removed map'); };
+    assert.strictEqual(moved(), false);
+  });
+}
+
 // ===== analytics.js: Wardriving "Coverage by Observer" IATA badge (#381 review round 2, finding 5) =====
 console.log('\n=== analytics.js: Wardriving observer table IATA badge ===');
 {
