@@ -552,15 +552,15 @@ function accountBody(who, links) {
         w.before = { [R1]: true };
         await openAccount(B);
         const off = await B.page.textContent('[data-testid="account-scouts-sharing-off"]');
-        assert(off === 'Sharing is off on this site for now, so MeshView does not run other owners’ repeaters through your Scouts, approved ones ' +
-          'included. Your answers and the share are kept for when the site turns it on again.', 'sharing off ' + off);
+        assert(off === 'Sharing is off on this site, so MeshView does not run other owners’ repeaters through your Scouts, approved ones ' +
+          'included. Your answers and the share are kept, and count if the site turns it on.', 'sharing off ' + off);
         const first = await B.page.evaluate(([o, r]) => !!(document.querySelector(o).compareDocumentPosition(document.querySelector(r)) & Node.DOCUMENT_POSITION_FOLLOWING),
           ['[data-testid="account-scouts-sharing-off"]', scoutRow]);
         assert(first, 'the line does not come before the Scouts');
         const rs = await B.page.textContent((await repRow(B.page, R1)) + ' [data-testid="account-scout-repeater-state"]');
         assert(rs === 'Approved by a former owner of this Scout', 'state ' + rs);
         const bl = await B.page.textContent(scoutRow + ' [data-testid="account-scout-before"]');
-        assert(bl === '1 approval was given by a former owner of this Scout. They stand until you stop them.', 'before ' + bl);
+        assert(bl === '1 approval was given by a former owner of this Scout. It stands until you stop it.', 'before ' + bl);
         await noSideways(B.page);
         await shot(B.page, 'scout-share-sharing-off-' + combo.tag, '[data-testid="account-scouts"]');
         w.sharing = true;

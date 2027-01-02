@@ -102,8 +102,8 @@
   // repeater through a Scout (sharing false); '' otherwise. Decisions and
   // the share are still taken then.
   function sharingLine(sharing) {
-    return sharing === false ? 'Sharing is off on this site for now, so MeshView does not run other owners’ repeaters through your Scouts, ' +
-      'approved ones included. Your answers and the share are kept for when the site turns it on again.' : '';
+    return sharing === false ? 'Sharing is off on this site, so MeshView does not run other owners’ repeaters through your Scouts, ' +
+      'approved ones included. Your answers and the share are kept, and count if the site turns it on.' : '';
   }
 
   // useOf keeps a use answer's sane parts, or null.
@@ -213,7 +213,7 @@
   function beforeLine(n) {
     if (!whole(n, 1)) return '';
     return plural(n, 'approval was', 'approvals were') + ' given by ' + (n === 1 ? 'a former owner' : 'former owners') +
-      ' of this Scout. They stand until you stop them.';
+      ' of this Scout. ' + (n === 1 ? 'It stands until you stop it.' : 'They stand until you stop them.');
   }
 
   var REASONS = {

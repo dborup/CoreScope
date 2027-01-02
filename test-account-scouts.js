@@ -71,8 +71,8 @@ console.log('-- the model --');
   eq(plain(AS.model(null, null)), { limit: 0, def: 0, sharing: true, scouts: [] }, 'no answers: no rows');
   eq([AS.model({ sharing: false }, null).sharing, AS.model({ sharing: true }, null).sharing, AS.model({}, null).sharing, AS.model({ sharing: 'no' }, null).sharing],
     [false, true, true, true], 'sharing off only when the server says false (a server from before says nothing)');
-  eq([AS.sharingLine(false), AS.sharingLine(true)], ['Sharing is off on this site for now, so MeshView does not run other owners’ repeaters through ' +
-    'your Scouts, approved ones included. Your answers and the share are kept for when the site turns it on again.', ''], 'the line while sharing is off');
+  eq([AS.sharingLine(false), AS.sharingLine(true)], ['Sharing is off on this site, so MeshView does not run other owners’ repeaters through ' +
+    'your Scouts, approved ones included. Your answers and the share are kept, and count if the site turns it on.', ''], 'the line while sharing is off');
   eq(plain(AS.model({ defaultSharedPerHour: 30, observerPerHour: 20, scouts: [{ observer: A, name: 'x', sharedPerHour: null }] }, { scouts: [] })).scouts[0].inForce,
     20, 'a default over the limit is capped at it');
 }
@@ -96,7 +96,7 @@ eq([AS.stateText({ state: 'requested' }), AS.stateText({ state: 'approved' }), A
   ['Asks to use this Scout', 'Approved', 'Approved by a former owner of this Scout', 'Declined', 'Stopped'],
   'the states; given before is by no current owner, so a co-owner reads it as a former owner’s');
 eq(AS.beforeLine(0), '', 'none given before: no line');
-eq([AS.beforeLine(1), AS.beforeLine(3)], ['1 approval was given by a former owner of this Scout. They stand until you stop them.',
+eq([AS.beforeLine(1), AS.beforeLine(3)], ['1 approval was given by a former owner of this Scout. It stands until you stop it.',
   '3 approvals were given by former owners of this Scout. They stand until you stop them.'], 'given before: by former owners, with no promise they run');
 
 console.log('-- what each state offers --');
