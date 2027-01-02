@@ -418,6 +418,7 @@ const reqs = (env, path) => env.fetchLog.filter((u) => pathOf(u) === path);
         // Hash Stats has its own time-window tests.
         for (const params of actual) params.delete('window');
       } else if (!p.endsWith('/hash-collisions')) expected.window = '7d';
+      if (p.endsWith('/topology')) expected.reach = 'shown'; // #2043: the page's short form
       assert.deepStrictEqual(actual.map((params) => Object.fromEntries(params)), [expected], p);
     }
     await env.clickTab('topology');
@@ -503,7 +504,7 @@ const reqs = (env, path) => env.fetchLog.filter((u) => pathOf(u) === path);
     assert.ok(/[?&]tab=topology(&|$)/.test(env.hash()) && /[?&]kommune=0751(&|$)/.test(env.hash()), env.hash());
     await env.setWindow('7d');
     assert.ok(/[?&]window=7d(&|$)/.test(env.hash()) && /[?&]kommune=0751(&|$)/.test(env.hash()), env.hash());
-    assert.ok(env.fetchLog.includes('/api/analytics/topology?kommune=0751&window=7d'), env.fetchLog.join(', '));
+    assert.ok(env.fetchLog.includes('/api/analytics/topology?kommune=0751&window=7d&reach=shown'), env.fetchLog.join(', '));
   });
 
   console.log('\n=== 6. the caches tell selections apart ===');

@@ -169,12 +169,15 @@ type AccountSessionResponse struct {
 	ExpiresAt      int64  `json:"expiresAt"`
 }
 
-// AccountNode is one entry of the synced My nodes list.
+// AccountNode is one entry of the synced My nodes list. Scout marks a
+// companion whose key is a Scout now (scoutNowAmong): the link page offers
+// it like a repeater.
 type AccountNode struct {
 	PubKey  string `json:"pubkey"`
 	Name    string `json:"name"`
 	Role    string `json:"role,omitempty"`
 	AddedAt int64  `json:"addedAt"`
+	Scout   bool   `json:"scout,omitempty"`
 }
 
 // AccountLimits are the limits the page shows and enforces early.
@@ -187,6 +190,7 @@ type AccountLimits struct {
 	MaxIdentities    int `json:"maxIdentities"`         // #1129: companions per account
 	MaxPasskeys      int `json:"maxPasskeys,omitempty"` // #1170: absent while passkeys are off
 	MaxFavorites     int `json:"maxFavorites"`          // #342 M2: favorites kept on the account
+	MaxSuccessions   int `json:"maxSuccessions"`        // #1340: "my new node replaces my old one" records
 }
 
 // AccountResponse is GET /api/account, for the account itself only. It has
@@ -212,6 +216,10 @@ type AccountResponse struct {
 	Links         []AccountLink   `json:"links"`
 	Notices       []AccountNotice `json:"notices"`
 	UnreadNotices int             `json:"unreadNotices"`
+	// Successions (#1340): the account's own "O was replaced by N"
+	// records, and the nodes it may name as O (its verified links).
+	Successions          []AccountSuccession     `json:"successions"`
+	SuccessionCandidates []AccountSuccessionNode `json:"successionCandidates"`
 	// Passkeys (#1170 M1), oldest first; absent while passkeys are off.
 	Passkeys []AccountPasskey `json:"passkeys,omitempty"`
 	// GatewayClosed: the gateway is on, but gateway.allowCompanions closes
@@ -731,6 +739,12 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, budget, ok, err := s.companionForLogin(r.Context(), pk)
+	if err == nil && ok {
+		// A Scout's key never signs in (account/scout.go): the same 404.
+		var blocked bool
+		blocked, err = s.scoutSignInBlocked(r.Context(), pk, a.now().UnixMilli())
+		ok = !blocked
+	}
 	if err != nil {
 		log.Printf("[accounts] companion lookup failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read the node")
@@ -950,6 +964,15 @@ func (s *Server) handleAccountSession(w http.ResponseWriter, r *http.Request) {
 		refused()
 		return
 	}
+	// A key that became a Scout's since the code (account/scout.go).
+	if blocked, err := s.scoutSignInBlocked(r.Context(), pk, nowMs); err != nil {
+		log.Printf("[accounts] redeem %s Scout lookup failed: %v", capTag(body.RequestID), err)
+		writeError(w, http.StatusInternalServerError, "could not read the sign-in")
+		return
+	} else if blocked {
+		refused()
+		return
+	}
 	claims, err := account.NewClaims(aid, iid, gen.Int64, provenAt.Int64, nowMs, a.limits)
 	if err != nil {
 		refused()
@@ -1063,7 +1086,8 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 // readAccount is two indexed reads: the account's companions (#1129, at most
 // maxIdentities rows) with their names, and the account's list (at most
 // maxMyNodes rows, by primary key) joined to the nodes it names; then the
-// passkeys, the display-name opt-in (#1186) and the links. Hidden
+// passkeys, the display-name opt-in (#1186), the successions (#1340) and
+// the links. Hidden
 // nodes (#743) are left out of the list, never written; one batched name
 // lookup for the whole list.
 func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountResponse, error) {
@@ -1076,7 +1100,7 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 		Limits: AccountLimits{MaxMyNodes: a.limits.MaxMyNodes, MaxOwnersPerNode: a.limits.MaxOwnersPerNode,
 			MaxNodesPerCode: a.limits.MaxNodesPerCode, MaxLinkedNodes: a.limits.MaxLinkedNodes,
 			ObjectionDays: int(a.limits.ObjectionWindow / (24 * time.Hour)), MaxIdentities: a.limits.MaxIdentities,
-			MaxFavorites: a.limits.MaxFavorites},
+			MaxFavorites: a.limits.MaxFavorites, MaxSuccessions: a.limits.MaxSuccessions},
 	}
 	ids, err := s.readIdentities(ctx, sess)
 	if err != nil {
@@ -1117,6 +1141,9 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 			resp.MyNodes = append(resp.MyNodes, n)
 		}
 	}
+	if err := s.markScoutCompanions(ctx, resp.MyNodes); err != nil {
+		return resp, err
+	}
 	if err := s.readAccountPasskeys(ctx, sess.claims.AccountID, &resp); err != nil {
 		return resp, err
 	}
@@ -1126,7 +1153,32 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 	if err := s.readAccountFavorites(ctx, sess.claims.AccountID, &resp); err != nil {
 		return resp, err
 	}
+	if err := s.readSuccessions(ctx, sess.claims.AccountID, &resp); err != nil {
+		return resp, err
+	}
 	return resp, s.readLinks(ctx, sess, &resp)
+}
+
+// markScoutCompanions sets Scout on the companions of list whose key is a
+// Scout now: one read for the whole list, none without a companion.
+func (s *Server) markScoutCompanions(ctx context.Context, list []AccountNode) error {
+	var keys []string
+	for _, n := range list {
+		if strings.EqualFold(n.Role, "companion") {
+			keys = append(keys, n.PubKey)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	scouts, err := s.scoutNowAmong(ctx, keys)
+	if err != nil {
+		return err
+	}
+	for i := range list {
+		list[i].Scout = strings.EqualFold(list[i].Role, "companion") && scouts[strings.ToLower(list[i].PubKey)]
+	}
+	return nil
 }
 
 // readShowNamePublic is the account's opt-in to show its display name on
@@ -1252,7 +1304,7 @@ func (a *accountService) revocationCap() int { return 2 * a.limits.MaxQueuedRequ
 // held over the queue file checks so two at once cannot both queue;
 // revocations are rare.
 func (a *accountService) queueRevocation(w http.ResponseWriter, cmd account.Command) (string, bool) {
-	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10) + "|" + cmd.PubKey + "|" + cmd.IdentityID + "|" + cmd.CredentialID
+	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10) + "|" + cmd.PubKey + "|" + cmd.IdentityID + "|" + cmd.CredentialID + "|" + cmd.SuccessionID
 	a.claimMu.Lock()
 	defer a.claimMu.Unlock()
 	if id, ok := a.revocations[key]; ok {

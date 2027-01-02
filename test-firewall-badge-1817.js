@@ -1,7 +1,7 @@
 /* #1817 — the Firewall badge, client side: public/node-badges.js and
  * public/badges-page.js run in vm.createContext (the real files). Both
  * texts with their numbers ("only up to hop N", "no unscoped flood seen;
- * neighbours passed on N"), the label "Keeps far floods out", the
+ * neighbours passed on N"), the label "Firewall" (#2082: one name everywhere), the
  * filter name "Firewall", the rule from the answer's rules (none with the
  * pass off), the wording ("seen passing on", never "has a filter"), the
  * Badges page's order (not an award), counts and area filter, the node
@@ -52,15 +52,19 @@ t('the kind, its filter name and its icon', () => {
   assert.ok(sprite.includes('id="ph-funnel"'), 'the icon is in the sprite');
 });
 
-t('one label for both texts', () => {
-  assert.strictEqual(B.label(up), 'Keeps far floods out');
-  assert.strictEqual(B.label(none), 'Keeps far floods out');
+t('one label for both texts, the filter\'s name (#2082)', () => {
+  assert.strictEqual(B.label(up), 'Firewall');
+  assert.strictEqual(B.label(none), 'Firewall');
+  assert.strictEqual(B.label(up), B.NAMES.firewall);
 });
 
 t('the first text: only up to hop N, with the numbers', () => {
   assert.strictEqual(B.short(up), 'Only up to hop 3');
-  assert.strictEqual(B.sentence(up), 'Seen passing on unscoped floods only up to hop 3 in the last 7 days: 1,760 near ones, and none of 4,906 from further out that neighbours passed on near it. It still passed on 667 scoped floods from that far. This is observed behaviour, not its settings.');
-  assert.match(B.sentence(Object.assign({}, up, { hours: 36 })), /only up to hop 3 in the last 36 hours:/);
+  // #2082: the first sentence says in plain words what was seen.
+  assert.strictEqual(B.lead(up), 'Passes on messages without a region only from nearby (up to 3 hops)');
+  assert.strictEqual(B.lead(Object.assign({}, up, { hop: 1 })), 'Passes on messages without a region only from nearby (up to 1 hop)');
+  assert.strictEqual(B.sentence(up), 'Passes on messages without a region only from nearby (up to 3 hops). Seen in the last 7 days: 1,760 near ones, and none of 4,906 from further out that neighbours passed on near it. It still passed on 667 messages with a region from that far. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.');
+  assert.match(B.sentence(Object.assign({}, up, { hours: 36 })), /Seen in the last 36 hours:/);
   // #1925: the gap lets a repeater with one near unscoped flood hold it.
   assert.match(B.sentence(Object.assign({}, up, { near: 1 })), /: 1 near one, and none of 4,906 /);
   assert.match(B.sentence(Object.assign({}, up, { near: 2 })), /: 2 near ones, and none/);
@@ -68,7 +72,8 @@ t('the first text: only up to hop N, with the numbers', () => {
 
 t('the second text: no unscoped flood seen; neighbours passed on N', () => {
   assert.strictEqual(B.short(none), 'No unscoped flood seen; neighbours passed on 4,906');
-  assert.strictEqual(B.sentence(none), 'Seen passing on no unscoped flood in the last 7 days, though neighbours passed on 4,906 near it. It passed on 667 scoped floods. This is observed behaviour, not its settings.');
+  assert.strictEqual(B.lead(none), 'No messages without a region seen passed on');
+  assert.strictEqual(B.sentence(none), 'No messages without a region seen passed on. In the last 7 days neighbours passed on 4,906 near it, and it passed on 667 messages with a region. Whatever the reason (a setting, the terrain, reception), it is not a prize and not a fault.');
   assert.strictEqual(B.noUnscoped(none), true);
   assert.strictEqual(B.noUnscoped(up), false);
 });
@@ -94,14 +99,17 @@ t('the rule comes from the answer\'s rules; none with the pass off', () => {
 });
 
 t('wording: "seen passing on", never "has a filter", no praise', () => {
-  const texts = [B.label(up), B.short(up), B.short(none), B.sentence(up), B.sentence(none), B.rule('firewall', RULES, null)].join('\n');
+  const texts = [B.short(up), B.short(none), B.sentence(up), B.sentence(none), B.rule('firewall', RULES, null)].join('\n');
   assert.doesNotMatch(texts, /has a filter|filtering|firewall|secure|protect|best|great/i);
   // PR #1897 F2: no claim of a deliberate setting, and "offered" (an
   // inference) is not stated as fact.
   assert.doesNotMatch(texts, /owner|choice|offered/i);
   assert.match(B.rule('firewall', RULES, null), /Whatever the reason \(a setting, the terrain, reception\), it is not a prize and not a fault\.$/);
-  assert.match(B.sentence(up), /^Seen passing on/);
-  assert.match(B.sentence(none), /^Seen passing on/);
+  // #2082: the sentence still says the reason may be a setting, the
+  // terrain or reception, and that it is neither a prize nor a fault.
+  assert.match(B.sentence(up), /\(a setting, the terrain, reception\), it is not a prize and not a fault\.$/);
+  assert.match(B.sentence(none), /\(a setting, the terrain, reception\), it is not a prize and not a fault\.$/);
+  assert.doesNotMatch(B.lead(up) + B.lead(none), /unscoped|flood/i, 'plain words');
 });
 
 t('the node page and My Mesh draw it as text, linked to its kommune', () => {
@@ -111,11 +119,11 @@ t('the node page and My Mesh draw it as text, linked to its kommune', () => {
   const pill = list.find('node-badge')[0];
   assert.strictEqual(pill.getAttribute('data-kind'), 'firewall');
   assert.strictEqual(pill.getAttribute('href'), '#/analytics?tab=dagi-areas&kommune=0461');
-  assert.strictEqual(list.find('node-badge-label')[0].textContent, 'Keeps far floods out');
+  assert.strictEqual(list.find('node-badge-label')[0].textContent, 'Firewall');
   assert.strictEqual(list.find('node-badge-why')[0].textContent, B.sentence(hostile));
   assert.ok(!list.all().some((e) => e.tagName === 'IMG'), 'no markup from a name');
   const line = B.lineEl(doc, [{ kind: 'depends', area: ODENSE, cutOff: 4 }, none]);
-  assert.deepStrictEqual(line.find('node-badge-label').map((e) => e.textContent), ['4 repeaters depend on it', 'Keeps far floods out']);
+  assert.deepStrictEqual(line.find('node-badge-label').map((e) => e.textContent), ['4 repeaters depend on it', 'Firewall']);
   assert.ok(line.find('node-badge-why').some((e) => e.textContent === B.sentence(none)), 'its sentence one tap away');
 });
 
@@ -147,7 +155,7 @@ t('the counts and the area filter follow its kommune', () => {
 t('its row: the label in bold, the text\'s number below', () => {
   const card = P.merge(B.index(answer), nodes).find((c) => c.name === 'Charlie');
   const li = P.cardEl(makeDoc(), card);
-  assert.strictEqual(li.find('badges-row-label')[0].textContent, 'Keeps far floods out');
+  assert.strictEqual(li.find('badges-row-label')[0].textContent, 'Firewall');
   assert.strictEqual(li.find('badges-row-num')[0].textContent, 'No unscoped flood seen; neighbours passed on 4,906');
 });
 
@@ -159,7 +167,7 @@ t('the filter shows only when the answer has the pass\'s rules', () => {
 
 t('the user guide names the badge, its two texts and its filter', () => {
   const guide = fs.readFileSync(path.join(__dirname, 'docs/user-guide/nodes.md'), 'utf8');
-  const line = guide.split('\n').find((l) => l.startsWith('- **Keeps far floods out**'));
+  const line = guide.split('\n').find((l) => l.startsWith('- **Firewall**'));
   assert.ok(line, 'a bullet for the badge');
   assert.match(line, /"Only up to hop 3"/);
   assert.match(line, /no unscoped flood seen/i);
@@ -170,6 +178,34 @@ t('the user guide names the badge, its two texts and its filter', () => {
   assert.doesNotMatch(line, /would have been seen|does not get it/);
   assert.doesNotMatch(guide, /\*\*Firewall\*\* does not count either: it is the owner/);
   assert.match(guide, /\*\*Depend on it\*\* and \*\*Firewall\*\* show one kind/);
+  // #2082: one name, no second one.
+  assert.doesNotMatch(guide, /Keeps far floods out|far floods/);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, 'docs/user-guide/configuration.md'), 'utf8'), /Keeps far floods out|far floods/);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, 'config.example.json'), 'utf8'), /Keeps far floods out/);
+  // The Tools page's card for the Badges page used the old description.
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, 'public/app.js'), 'utf8'), /far floods/i);
+});
+
+t('a tip beside each pill of a fold or line says the first sentence, as text; none in the list (#2082)', () => {
+  const doc = makeDoc();
+  const hostile = Object.assign({}, up, { area: Object.assign({}, ODENSE, { name: '<img src=x onerror=alert(1)>' }) });
+  const five = [{ kind: 'links', area: ODENSE, other: { name: 'X' }, share: 0.5, packets: 120, hours: 168 }, { kind: 'hub', area: hostile.area, score: 0.2 },
+    { kind: 'busiest', area: ODENSE, passedOn: 70 }, { kind: 'depends', area: ODENSE, cutOff: 4 }, hostile];
+  // The wide node page's list shows the sentence under each badge: no tip.
+  assert.strictEqual(B.listEl(doc, five).find('node-badge-tip').length, 0, 'no tip in the list');
+  // My Mesh's line draws two pills and "+N"; the fold draws all five.
+  [[B.foldEl(doc, five), 5], [B.lineEl(doc, five), 2]].forEach(([root, n]) => {
+    const tips = root.find('node-badge-tip');
+    assert.strictEqual(tips.length, n, 'a tip per drawn pill');
+    tips.forEach((tip, i) => {
+      assert.strictEqual(tip.getAttribute('role'), 'tooltip');
+      assert.strictEqual(tip.getAttribute('aria-hidden'), 'true', 'the whole text is one tap away; no double reading');
+      assert.strictEqual(tip.textContent, B.lead(five[i]));
+    });
+    assert.ok(!root.all().some((e) => e.tagName === 'IMG'), 'no markup from a name');
+  });
+  // The lead is the sentence's first part for every kind.
+  five.forEach((b) => assert.ok(B.sentence(b).startsWith(B.lead(b) + '.'), b.kind));
 });
 
 console.log(passed + ' passed, ' + failed + ' failed');

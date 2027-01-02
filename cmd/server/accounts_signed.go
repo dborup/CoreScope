@@ -306,6 +306,15 @@ func (s *Server) handleAccountSignedLogin(w http.ResponseWriter, r *http.Request
 		refused()
 		return
 	}
+	// A Scout's key never signs in (account/scout.go): the same 401.
+	if blocked, err := s.scoutSignInBlocked(r.Context(), pk, nowMs); err != nil {
+		log.Printf("[accounts] companion sign-in Scout lookup failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read the account")
+		return
+	} else if blocked {
+		refused()
+		return
+	}
 	var iid, aid string
 	var gen, lastLogin int64
 	var idLastLogin sql.NullInt64

@@ -134,10 +134,12 @@
     return { wide: wide, region: region, local: local };
   }
 
-  // "about ten", "about 25": how many times one costs the other, rounded
-  // to a whole number up to 10, to 5 up to 100, then to 10.
+  // "about ten", "about 12": how many times one costs the other, rounded
+  // to a whole number up to 100, then to 10 (at most 5% off). The reader
+  // divides the two cards' seconds, so the words stay within half a unit of
+  // that below 100 (#2081: 12.1 times read as "about ten" with fives).
   function timesText(r) {
-    var n = r < 10.5 ? Math.round(r) : r < 100 ? Math.round(r / 5) * 5 : Math.round(r / 10) * 10;
+    var n = r < 99.5 ? Math.round(r) : Math.round(r / 10) * 10;
     return 'about ' + (n <= 10 ? words(n) : count(n));
   }
 
@@ -228,7 +230,9 @@
     return {
       cards: cards, summary: summary, missing: missing, choices: choices,
       chosen: last ? (last.kind === 'other' ? 'other' : last.name) : '',
-      chosenScope: last || p.wide || none,
+      // The scopes a picture is priced for: the widest, no scope and the
+      // local one under Compare with (#2060).
+      pictureScopes: [p.wide, none, last && last !== p.wide ? last : null].filter(Boolean),
       advice: 'Use the smallest scope that reaches the people you write to.',
     };
   }
@@ -263,7 +267,9 @@
       if (!costs.fetchFlood) out.missing = 'Too few requests sent to the whole mesh to tell: a figure is shown from ' + count(costs.minMessages) + ' in the period.';
     }
     // The picture: for the scope a channel message would have.
-    out.others = othersModel(costs, est, c.chosenScope || null);
+    var oth = othersModel(costs, est, c.pictureScopes || []);
+    out.others = oth.rows;
+    out.picture = oth.picture;
     return out;
   }
 
@@ -274,8 +280,9 @@
   }
 
   // "Other things you send": the measured medians, the estimate for a
-  // known route, and a picture sent as channel data, calculated.
-  function othersModel(costs, est, scope) {
+  // known route, and a picture sent as channel data, calculated for each
+  // of the scopes given (#2060). One scale for every bar.
+  function othersModel(costs, est, scopes) {
     var rows = [];
     var caps = capsOf(costs);
     var add = function (label, cost) { if (cost) rows.push({ label: label, seconds: median(cost.airtimeNs) / 1e9, text: seconds(median(cost.airtimeNs) / 1e9) + (airtimeCapped(cost, caps) ? ' or more' : '') }); };
@@ -283,20 +290,31 @@
     add('Private message, route not known', costs.private);
     add('Fetch data, sent to the whole mesh', costs.fetchFlood);
     if (est) rows.push({ label: 'Fetch data, known route', seconds: est.seconds, text: est.secondsText + ' (estimate)' });
-    var pic = costs.channelData;
-    if (pic && num(pic.minNs) && scope && median(scope.repeaters) > 0) {
-      var n = median(scope.repeaters);
-      var lo = num(pic.minNs) * n / 1e9, hi = num(pic.maxNs) * n / 1e9;
-      rows.push({
-        label: 'A picture (IM3 or IM4) as channel data, ' + (scope.kind === 'none' ? 'without a scope' : 'to ' + scopeTitle(scope)),
-        seconds: hi,
-        text: 'about ' + rangeText(lo, hi) + ' (calculated)',
-        note: count(pic.minBytes) + '–' + count(pic.maxBytes) + ' bytes, about ' + rangeText(num(pic.minNs) / 1e9, num(pic.maxNs) / 1e9) + ' for each repeater, times the ' + count(n) + ' repeaters a message there typically passes. Calculated, not measured.',
+    var pic = costs.channelData, picture = null;
+    if (pic && num(pic.minNs)) {
+      var prows = scopes.filter(function (s) { return median(s.repeaters) > 0; }).map(function (s) {
+        var n = median(s.repeaters);
+        var lo = num(pic.minNs) * n / 1e9, hi = num(pic.maxNs) * n / 1e9;
+        var to = s.kind === 'none' ? 'without a scope' : 'to ' + scopeTitle(s);
+        return {
+          label: to + ', ' + count(n) + (n >= capsOf(costs).repeaters ? ' or more' : '') + (n === 1 ? ' repeater' : ' repeaters'),
+          scope: scopeTitle(s), seconds: hi,
+          text: 'about ' + rangeText(lo, hi),
+          repeaters: n,
+        };
       });
+      if (prows.length) {
+        picture = {
+          title: 'A picture (IM3 or IM4) as channel data',
+          rows: prows,
+          note: count(pic.minBytes) + '–' + count(pic.maxBytes) + ' bytes, about ' + rangeText(num(pic.minNs) / 1e9, num(pic.maxNs) / 1e9) +
+            ' for each repeater, times the number of repeaters a message to that scope typically passes. Calculated, not measured.',
+        };
+      }
     }
-    var top = rows.reduce(function (m, r) { return Math.max(m, r.seconds); }, 0);
-    rows.forEach(function (r) { r.frac = top > 0 ? r.seconds / top : 0; });
-    return rows;
+    var top = rows.concat(picture ? picture.rows : []).reduce(function (m, r) { return Math.max(m, r.seconds); }, 0);
+    rows.concat(picture ? picture.rows : []).forEach(function (r) { r.frac = top > 0 ? r.seconds / top : 0; });
+    return { rows: rows, picture: picture };
   }
 
   // "Measured 23–29 December", from the days the answer holds, as the
@@ -393,25 +411,50 @@
     return box;
   }
 
-  function drawOthers(body, rows) {
-    if (!rows.length) return;
+  function bar(frac) {
+    var b = el('div', 'mc-bar');
+    b.setAttribute('aria-hidden', 'true');
+    var fill = el('span', 'mc-bar-fill');
+    fill.style.width = Math.max(2, Math.round(frac * 100)) + '%';
+    b.appendChild(fill);
+    return b;
+  }
+
+  function drawOthers(body, rows, picture) {
+    if (!rows.length && !picture) return;
     body.appendChild(el('h3', 'mc-h3', 'Other things you send'));
     var ul = el('ul', 'mc-others');
+    var line = function (parent, label, text) {
+      var top = el('div', 'mc-other-top');
+      top.appendChild(el('bdi', 'mc-other-label', label));
+      top.appendChild(el('strong', 'mc-other-secs', text));
+      parent.appendChild(top);
+    };
     rows.forEach(function (r) {
       var li = el('li', 'mc-other');
-      var top = el('div', 'mc-other-top');
-      top.appendChild(el('span', 'mc-other-label', r.label));
-      top.appendChild(el('strong', 'mc-other-secs', r.text));
-      li.appendChild(top);
-      var bar = el('div', 'mc-bar');
-      bar.setAttribute('aria-hidden', 'true');
-      var fill = el('span', 'mc-bar-fill');
-      fill.style.width = Math.max(2, Math.round(r.frac * 100)) + '%';
-      bar.appendChild(fill);
-      li.appendChild(bar);
-      if (r.note) li.appendChild(el('p', 'mc-other-note', r.note));
+      line(li, r.label, r.text);
+      li.appendChild(bar(r.frac));
       ul.appendChild(li);
     });
+    if (picture) {
+      var g = el('li', 'mc-other mc-picture');
+      g.dataset.picture = 'true';
+      var h = el('p', 'mc-picture-title', picture.title);
+      h.id = 'mc-picture-title';
+      g.appendChild(h);
+      var sub = el('ul', 'mc-picture-rows');
+      sub.setAttribute('aria-labelledby', 'mc-picture-title');
+      picture.rows.forEach(function (r) {
+        var li = el('li', 'mc-picture-row');
+        li.dataset.scope = r.scope;
+        line(li, r.label, r.text);
+        li.appendChild(bar(r.frac));
+        sub.appendChild(li);
+      });
+      g.appendChild(sub);
+      g.appendChild(el('p', 'mc-other-note', picture.note));
+      ul.appendChild(g);
+    }
     body.appendChild(ul);
   }
 
@@ -455,7 +498,7 @@
       if (m.advice) tip.appendChild(el('p', 'mc-tip-advice', m.advice));
       body.appendChild(tip);
     }
-    drawOthers(body, m.others || []);
+    drawOthers(body, m.others || [], m.picture);
     var foot = el('div', 'mc-foot');
     foot.appendChild(el('p', null, 'One dot is one repeater we saw pass it on; there may be more. Scopes far from our observers look smaller than they are. The seconds are added up over all the repeaters, so the mesh is not silent for that long in any one place. ' + periodText(st.data)));
     foot.appendChild(el('p', null, 'Typically is the median: half of the messages cost more, half less; the middle half lies between the two numbers in brackets. A scope is shown from ' + count(((st.data.groups || {}).costs || {}).minMessages || 50) + ' readable messages in the period. Channel messages in #wardriving are left out of the message counts, so a scope used mostly by wardriving can be missing from the list. Why one scope reaches more repeaters than another is not shown by these figures.'));

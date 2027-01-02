@@ -147,7 +147,13 @@ async function step(name, fn) {
           json.node.area_relay_24h = { relayed: 4882, passedOn: json.node.public_key.toLowerCase() === B ? 812 : 0 };
           await route.fulfill({ response, json });
         });
-        const totals = () => page.locator('#node-stats .node-area-relay').textContent({ timeout: 3000 });
+        // #2072: the long paragraph under Last Relayed is gone; the short line stays.
+        const noParagraph = async () => {
+          assert.strictEqual(await page.locator('.node-area-relay').count(), 0, 'the old paragraph element is back');
+          const row = await page.locator('td:has-text("Last Relayed") + td').textContent({ timeout: 3000 });
+          assert.ok(!/Relayed [\d,]+ packets?|Another repeater|passing on|Key relay|We only see routes/.test(row), 'the old paragraph text is back: ' + row);
+          assert.match(row, /, excluding adverts\)/);
+        };
         const slot = '.node-full-card [data-node-badges]:not([hidden])';
         const tap = (sel) => (size.touch ? tapWhenSettled(page, sel, { minHeight: 24 }) : page.click(sel));
         // The sentences: visible on a wide screen, one tap away on a phone.
@@ -191,7 +197,7 @@ async function step(name, fn) {
           const wB = await whys();
           assert.match(wB[0], /shortest routes go through this repeater than through any other in Aalborg \(bridge score 12\.3%\)/);
           assert.match(wB[1], /^Other repeaters passed on 812 packets from this one in the last 24 hours\..*Aalborg/);
-          assert.match(await totals(), /Relayed 4,882 packets.*passing on 812.*Key relay/);
+          await noParagraph();
           assert.ok(await noSideways(page));
           await shot(page, 'node-page-hub-busiest-' + size.name + '-' + theme);
 
@@ -200,7 +206,7 @@ async function step(name, fn) {
           await page.waitForFunction((k) => !!document.querySelector('[data-node="' + k + '"] [data-node-badges], [data-node="' + k.toUpperCase() + '"] [data-node-badges]'), C, { timeout: 15000 });
           assert.strictEqual(await page.$$eval(slot, (s) => s.length), 0, 'no badge block for C');
 
-          assert.match(await totals(), /passing on 0.*Key relay.*observer/);
+          await noParagraph();
           assert.ok(await noSideways(page));
 
           // D: long landsdel names wrap; the Areas link opens the tab.

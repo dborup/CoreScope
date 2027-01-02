@@ -647,9 +647,9 @@
     // with RF Health and Scopes, so a tab switch keeps the shown tab's own.
     // #1038 M3 — areas: the per-area table's level or area.
     'growth': ['role', 'range', 'scope', 'foreign', 'areas'],
-    // #1548 — the Requests tab's table and its order
-    // (public/analytics-requests.js URL_PARAMS).
-    'requests': ['rtable', 'rsort'],
+    // #1548 — the Requests tab's table and its order; #2063 — the receiver
+    // prefix a node page links to (public/analytics-requests.js URL_PARAMS).
+    'requests': ['rtable', 'rsort', 'rprefix'],
     // #1645 M2 — the Automatic senders tab's selected run and filter;
     // #1804 M2 — its list (view) and the sender row it opens (bot)
     // (public/analytics-automatic-senders.js URL_PARAMS).
@@ -775,7 +775,9 @@
       const [hashData, rfData, topoData, chanData, collisionData, airtimeData] = await Promise.all([
         api(withQuery('/analytics/hash-sizes', windowedQ), opts),
         api(withQuery('/analytics/rf', windowedQ), opts),
-        api(withQuery('/analytics/topology', windowedQ), opts),
+        // #2043: reach=shown cuts each reach ring to the nodes the page
+        // draws; nodeCount keeps the ring's size. The default is whole.
+        api(withQuery('/analytics/topology', windowedQ + '&reach=shown'), opts),
         api(withQuery('/analytics/channels', chanQ), opts),
         api(withQuery('/analytics/hash-collisions', baseQ), opts),
         api(_relayAirtimePath(), { ttl: CLIENT_TTL.analyticsRF }).catch(() => ({ rows: [] })),
@@ -1481,16 +1483,20 @@
     if (!data || !data.rings.length) return '<div class="text-muted">No path data for this observer</div>';
     let html = `<div class="reach-rings">`;
     data.rings.forEach(ring => {
+      // #2043: with reach=shown the server sends a ring's first 8 nodes and
+      // its size as nodeCount; an answer without nodeCount is whole.
+      const total = ring.nodeCount != null ? ring.nodeCount : ring.nodes.length;
       const nodeLinks = ring.nodes.slice(0, 8).map(n => {
         const label = n.name ? `<a href="#/nodes/${encodeURIComponent(n.pubkey)}" class="analytics-link">${esc(n.name)}</a>` : `<span class="mono">${n.hop}</span>`;
         const detail = n.distRange ? ` <span class="text-muted">(${n.distRange})</span>` : '';
         return label + detail;
       }).join(', ');
-      const extra = ring.nodes.length > 8 ? ` <span class="text-muted">+${ring.nodes.length - 8} more</span>` : '';
+      const shown = Math.min(ring.nodes.length, 8);
+      const extra = total > shown ? ` <span class="text-muted">+${total - shown} more</span>` : '';
       html += `<div class="reach-ring">
         <div class="reach-hop">${ring.hops} hop${ring.hops > 1 ? 's' : ''}</div>
         <div class="reach-nodes">${nodeLinks}${extra}</div>
-        <div class="reach-count">${ring.nodes.length} node${ring.nodes.length > 1 ? 's' : ''}</div>
+        <div class="reach-count">${total} node${total > 1 ? 's' : ''}</div>
       </div>`;
     });
     return html + '</div>';
@@ -4356,6 +4362,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderChannelTimeline = renderChannelTimeline;
     window._analyticsRfNFColumnChart = rfNFColumnChart;
     window._analyticsRenderRelayAirtimeDumbbell = renderRelayAirtimeDumbbell;
+    window._analyticsRenderPerObserverReach = renderPerObserverReach;
     window._analyticsRenderPayloadPie = renderPayloadPie;
     window._analyticsRenderMultiByteCapability = renderMultiByteCapability;
     window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;
@@ -5895,16 +5902,21 @@ ${placeCard}`;
     return { since, until };
   }
 
+  // #2069 (PR#2070 review F3): only RF Health's own keys change. The rest
+  // of the URL stays, as in _updateAnalyticsUrl: the Danish area (and the
+  // region and window) the page is still filtered by, which a rebuild from
+  // scratch dropped while the filter stayed on.
   function rfHealthUpdateHash() {
-    const params = new URLSearchParams();
-    params.set('tab', 'rf-health');
-    if (_rfHealthState.range !== '24h') params.set('range', _rfHealthState.range);
-    if (_rfHealthState.selectedObserver) params.set('observer', _rfHealthState.selectedObserver);
-    if (_rfHealthState.range === 'custom') {
-      if (_rfHealthState.customFrom) params.set('from', _rfHealthState.customFrom);
-      if (_rfHealthState.customTo) params.set('to', _rfHealthState.customTo);
-    }
-    history.replaceState(null, '', '#/analytics?' + params.toString());
+    const s = _rfHealthState;
+    const custom = s.range === 'custom';
+    const cur = /^#\/analytics(\?|$)/.test(location.hash) ? location.hash : '#/analytics';
+    history.replaceState(null, '', URLState.updateHashParams({
+      tab: 'rf-health',
+      range: s.range !== '24h' ? s.range : '',
+      observer: s.selectedObserver || '',
+      from: custom ? s.customFrom || '' : '',
+      to: custom ? s.customTo || '' : '',
+    }, cur));
   }
 
   async function renderRFHealthTab(el) {
