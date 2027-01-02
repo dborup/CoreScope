@@ -31,9 +31,13 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/meshcore-analyzer/lora"
 )
 
 const (
@@ -179,6 +183,71 @@ func readChannelPictureVaruint(b []byte) (value uint64, n int, ok bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// channelPictureTextMax is the longest picture text the page reads
+// (public/channel-picture.js LIMITS.maxText).
+const channelPictureTextMax = 512
+
+// channelPictureTextShape reports whether text has the shape the page reads
+// as a picture (public/channel-picture.js detect: "im", a revision of at most
+// two digits, ":", and only Base91 characters, at least as many as the
+// reference detectors ask for). #2057: a message with that shape carries
+// airBytes. The page's own check stays the one that decides what is drawn;
+// this one only keeps the field off ordinary messages.
+func channelPictureTextShape(text string) bool {
+	if len(text) > channelPictureTextMax || !strings.HasPrefix(text, "im") {
+		return false
+	}
+	colon := strings.IndexByte(text, ':')
+	if colon < 2 || colon > 4 {
+		return false
+	}
+	rev := text[2:colon]
+	for i := 0; i < len(rev); i++ {
+		if rev[i] < '0' || rev[i] > '9' {
+			return false
+		}
+	}
+	body := text[colon+1:]
+	min := 3 // another revision: 2 payload bytes
+	switch rev {
+	case "":
+		min = 8 // "im:" without a revision: real ones are long
+	case "3":
+		min = 6
+	case "4":
+		min = 5
+	}
+	if len(body) < min {
+		return false
+	}
+	for i := 0; i < len(body); i++ {
+		if strings.IndexByte(base91Alphabet, body[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// channelFrameMaxBytes is the longest frame a radio sends, the firmware's
+// MAX_TRANS_UNIT (src/MeshCore.h).
+const channelFrameMaxBytes = 255
+
+// frameAirtimeClientConfig is /api/config/client frameAirtimeMs (#2057):
+// lora.TimeOnAir of a frame of 0..channelFrameMaxBytes bytes under
+// analytics.loraPreset, in whole milliseconds. The page has no airtime
+// formula of its own: it reads a picture's from this table, and (#2067)
+// every channel message's "airtime at least", so it is there whether
+// channelPictures is on or off. The preset is read without its warning, as
+// the link margin reads it: that is logged where the airtime metric uses it.
+func (c *Config) frameAirtimeClientConfig() []int64 {
+	preset := resolveLoRaPresetConfig(c, nil)
+	out := make([]int64, channelFrameMaxBytes+1)
+	for n := range out {
+		out[n] = int64(math.Round(float64(lora.TimeOnAir(n, preset)) / float64(time.Millisecond)))
+	}
+	return out
 }
 
 // knownChannelCasing and normalizeChannelName mirror the ingestor's

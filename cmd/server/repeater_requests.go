@@ -96,6 +96,9 @@ type requestSnapshot struct {
 	// nodes a ruling out can concern (requestFirstSeen).
 	hopFacts  map[uint32]requestHopFact
 	firstSeen map[string]int64
+	// #2064: per receiver byte, the last hops that point to one to three
+	// nodes; visibility is applied per request (probableReceivers).
+	guesses *[256][]requestGuessRoute
 }
 
 // Request counters outlive packet-store evictions. Use the #509 verified
@@ -237,6 +240,7 @@ func (s *Server) requestSnapshot() (*requestSnapshot, error) {
 		// The published graph only (nil before its first build): never wait
 		// for a build here.
 		p.hopFacts = requestHopFacts(p.totals, pm, s.neighborGraph.Load())
+		p.guesses = requestGuessRoutes(p.totals, p.hopFacts)
 		p.requestFirstSeen(nodes)
 		for _, keys := range p.peers {
 			slices.Sort(keys)

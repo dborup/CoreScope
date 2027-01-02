@@ -9,8 +9,9 @@
  *
  *   1. Fresh load of #/<view>?region=SJC on Packets, Nodes, Live (its early
  *      node fetch), Channels and Analytics: the first region-dependent
- *      request carries SJC, the control shows SJC, SJC is saved, and the view
- *      makes the same API requests as a load with SJC already saved.
+ *      request carries SJC, the control shows SJC, the saved SFO stays
+ *      (#2069: a link is not saved), and the view makes the same API
+ *      requests as a load with SJC already saved.
  *   2. SPA navigation into each of those views with ?region=SJC: the same, one
  *      region-dependent request (no second load), same count as the baseline
  *      (#556: each step waits for API bodies and the quiet interval; the
@@ -32,7 +33,8 @@
  *      parameters kept), so a stale link value cannot override the choice on
  *      Back or on reload; picking All removes it. #556: a choice made on a
  *      later entry also stands on Back/Forward to the link's entry and on
- *      reload there; a deep link in a new tab still wins.
+ *      reload there; a deep link in a new tab still wins. #2069: the menu's
+ *      plain #/channels after a link shows the saved SFO again.
  *   8. ?region=All in any case means all regions: one unfiltered request.
  *
  * Mutants: drop the RegionFilter.syncFromUrl() call in app.js's navigate()
@@ -218,7 +220,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       const first = await firstRequest(page, 0, v.api);
       eq(regionOf(first), 'SJC', 'first ' + v.api + ' region');
       eq(await shown(page, v.control), ['SJC'], 'control');
-      eq(await saved(page), ['SJC'], 'saved selection');
+      eq(await saved(page), ['SFO'], 'saved selection (#2069: a link is not saved)');
       await apiIdle(page, COUNT_WINDOW);
       eq(apiCounts(page, 0), want, 'API calls vs a load with SJC saved');
       eq(page.__errors, [], 'page errors');
@@ -278,7 +280,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     await apiIdle(page, COUNT_WINDOW);
     const reqs = since(page, 0, /\/api\/nodes\?/);
     eq(regionOf(reqs[reqs.length - 1]), null, 'last /api/nodes region');
-    eq(await saved(page), null, 'saved selection');
+    eq(await saved(page), ['SFO'], 'saved selection (#2069: a link is not saved)');
     await page.context().close();
   });
 
@@ -294,11 +296,11 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     await shown(page, 'nodesRegionFilter');
     await apiIdle(page, COUNT_WINDOW);
     eq(since(page, m, /\/api\/nodes\?/).map(regionOf), ['SJC'], '/api/nodes regions');
-    eq(await saved(page), ['SJC'], 'saved selection');
+    eq(await saved(page), ['SFO'], 'saved selection (#2069: a link is not saved)');
     await page.context().close();
   });
 
-  await test('Packets uses the shared handling: "SJC,XXX" from Nodes is saved and written back as SJC', async () => {
+  await test('Packets uses the shared handling: "SJC,XXX" from Nodes is written back as SJC (#2069: not saved)', async () => {
     const page = await openPage(['SFO']);
     await page.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
     await firstRequest(page, 0, /\/api\/nodes\?/);
@@ -309,7 +311,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     eq(regionOf(await firstRequest(page, m, /\/api\/packets\?/)), 'SJC', 'first /api/packets region');
     eq(await shown(page, 'packetsRegionFilter'), ['SJC'], 'control');
     await apiIdle(page, COUNT_WINDOW);
-    eq(await saved(page), ['SJC'], 'saved selection');
+    eq(await saved(page), ['SFO'], 'saved selection (#2069: a link is not saved)');
     const hash = await page.evaluate(() => location.hash);
     eq(new URLSearchParams(hash.split('?')[1] || '').get('region'), 'SJC', 'region in the packets URL ' + hash);
     await page.context().close();
@@ -483,9 +485,10 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     eq(await shown(page, 'nodesRegionFilter'), ['SJC'], 'control from the link');
     await apiIdle(page);
     await goHash(page, '#/channels');
-    eq(await shown(page, 'chRegionFilter'), ['SJC'], 'channels control');
+    // #2069: the plain #/channels after the link shows the saved SFO.
+    eq(await shown(page, 'chRegionFilter'), ['SFO'], 'channels control');
     await apiIdle(page);
-    await switchRegion(page, 'chRegionFilter', 'SJC', 'OAK');
+    await switchRegion(page, 'chRegionFilter', 'SFO', 'OAK');
     // #1033: the Channels URL carries the selection, so a copied link or a
     // reload keeps it.
     eq(await page.evaluate(() => location.hash), '#/channels?region=OAK', 'channels hash follows the selection');
@@ -520,7 +523,8 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     eq(await shown(page, 'nodesRegionFilter'), ['SJC'], 'control from the link');
     await apiIdle(page);
     await goHash(page, '#/channels');
-    eq(await shown(page, 'chRegionFilter'), ['SJC'], 'channels control');
+    // #2069: the plain #/channels after the link shows the saved SFO.
+    eq(await shown(page, 'chRegionFilter'), ['SFO'], 'channels control');
     await apiIdle(page);
     const sel = '#chRegionFilter [data-region-group="0"]';
     await page.waitForSelector(sel, { state: 'attached', timeout: 15000 });
@@ -570,7 +574,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       eq(await shown(page, view(v).control), 'ALL', 'control');
       await apiIdle(page, COUNT_WINDOW);
       eq(since(page, 0, view(v).api).map(regionOf), [null], view(v).api + ' regions');
-      eq(await saved(page), null, 'saved selection');
+      eq(await saved(page), ['SFO'], 'saved selection (#2069: a link is not saved)');
       await page.context().close();
     });
   }

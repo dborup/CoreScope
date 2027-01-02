@@ -38,6 +38,8 @@ run test-packet-filter.js
 run test-channel-data-names.js
 run test-channel-picture.js
 run test-channels-picture-1986.js
+run test-channel-picture-details-2057.js
+run test-2067-message-airtime.js
 run test-node-relays.js
 run test-link-margin.js
 run test-observer-score-check.js
@@ -107,8 +109,8 @@ run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
-run test-1769-request-receiver.js
 run test-1548-requests-analytics.js
+run test-2064-probable-receiver.js
 run test-1805-airtime-tab.js
 run test-issue-1968-share-words.js
 run test-1765-request-name-share.js
@@ -175,6 +177,7 @@ run test-issue-560-role-breakdown.js
 run test-analytics-table-ids-unique.js
 run test-issue-1872-analytics-scroll-box.js
 run test-analytics-relay-airtime-dumbbell.js
+run test-2043-topology-reach.js
 run test-analytics-1849.js
 run test-live-vcr-mode-contrast.js
 run test-observers-headings.js
@@ -249,8 +252,12 @@ run test-1018-companion-link.js
 run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
 run test-1617-account-rows.js
+# #1340: an owner records that a new node replaces an old one
+run test-1340-account-successions.js
 run test-1762-account-page.js
 run test-1129-companions.js
+run test-companion-scout-account.js
+run test-companion-scout-pages.js
 run test-1170-passkeys.js
 run test-1170-account-a11y.js
 run test-1114-m3-owners-admin.js
@@ -467,6 +474,7 @@ run test-scope-member-filter.js
 run test-1055-live-dagi.js
 run test-1055-m3-area-rule.js
 run test-dagi-filter.js
+run test-issue-2069-link-area.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
 run test-issue-1326-kommune-search.js

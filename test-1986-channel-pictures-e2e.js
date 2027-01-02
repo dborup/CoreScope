@@ -14,6 +14,9 @@
  * Unsupported picture format keep the original text one press away; a
  * picture from the live feed is one message, once; a shown picture stays
  * shown when the list is drawn again; channelPictures off keeps the text.
+ * Live packets are sent into the page's own WebSocket, so the page's whole
+ * way from the socket to the list is tested (#2058: a test hook used to hide
+ * that the socket handler skipped the picture step).
  *
  * Review of PR 1995: quick presses while a slow decoder loads give one
  * picture and one Hide button; a decoder that fails to load says so, is not
@@ -68,6 +71,10 @@ async function openChannel(browser, viewport, opts) {
       await route.fulfill({ response: res, json: body });
     }));
   }
+  // The page's WebSocket, played by the test: nothing else arrives on it.
+  const sockets = [];
+  await ctx.routeWebSocket(/.*/, (ws) => { sockets.push(ws); });
+  const sendLive = (msgs) => { for (const m of msgs) sockets[sockets.length - 1].send(JSON.stringify(m)); };
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.message)));
@@ -78,7 +85,7 @@ async function openChannel(browser, viewport, opts) {
     const s = window._channelsGetStateForTest && window._channelsGetStateForTest();
     return s && s.messages.some((m) => m.packetHash === h);
   }, HASH_IM4, { timeout: 20000 });
-  return { ctx, page, errors, decoderRequests };
+  return { ctx, page, errors, decoderRequests, sendLive };
 }
 
 (async () => {
@@ -102,7 +109,7 @@ async function openChannel(browser, viewport, opts) {
         }), [HASH_IM4, HASH_IM3, HASH_TEXT, HASH_DAMAGED, HASH_IM5, HASH_OLD]);
         assert(r.every(Boolean), 'a picture block is missing: ' + JSON.stringify(r));
         assert(r[0].show && r[1].show && r[2].show && r[3].show, 'Show picture on im4/im3, both ways: ' + JSON.stringify(r));
-        assert(/27 bytes · im4/.test(r[0].text) && /22 bytes · im3/.test(r[1].text), JSON.stringify(r));
+        assert(/27 bytes \(IM4\)/.test(r[0].text) && /22 bytes \(IM3\)/.test(r[1].text), JSON.stringify(r));
         assert(/Unsupported picture format/.test(r[4].text) && /Unsupported picture format/.test(r[5].text), JSON.stringify(r));
         assert(await page.locator('#chMessages canvas, #chMessages img').count() === 0, 'something drawn before a press');
         assert(decoderRequests.length === 0, 'decoder loaded before a press: ' + decoderRequests);
@@ -120,7 +127,7 @@ async function openChannel(browser, viewport, opts) {
     });
 
     await step(`${tag}: Show picture draws it sharp, at most 192 px, named for screen readers; Hide takes it away`, async () => {
-      const { ctx, page, errors, decoderRequests } = await openChannel(browser, vp);
+      const { ctx, page, errors, decoderRequests, sendLive } = await openChannel(browser, vp);
       try {
         const el = page.locator(block(HASH_IM4));
         await el.scrollIntoViewIfNeeded();
@@ -140,13 +147,14 @@ async function openChannel(browser, viewport, opts) {
         assert(c.w <= 192 && c.h <= 192 && c.w >= 150, 'size ' + c.w + 'x' + c.h);
         assert(c.w <= vp.width, 'fits the screen');
         assert(c.rendering === 'pixelated', 'image-rendering ' + c.rendering);
-        assert(c.role === 'img' && c.label === 'Picture from Pixel Tester, 27 bytes', c.label);
+        assert(c.role === 'img' && c.label === 'Picture from Pixel Tester, 16 × 16 pixels, 4 colours, 27 bytes', c.label);
         assert(c.border === '1px', 'border ' + c.border);
         // The test picture: a red frame around a white field.
         assert(c.corner[0] > 200 && c.corner[1] < 80 && c.corner[3] === 255, 'red frame ' + c.corner);
         assert(c.centre[0] > 200 && c.centre[1] > 200 && c.centre[2] > 200, 'white field ' + c.centre);
         assert(/Hide/.test(c.focus), 'focus on Hide: ' + c.focus);
-        assert(/27 bytes/.test(c.size), c.size);
+        // #2067: the frame's bytes may follow (" · N bytes on the air").
+        assert(/^Hide16 × 16 pixels · 4 colours · 27 bytes \(IM4\)( · \d+ bytes on the air)?$/.test(c.size), c.size);
         assert(decoderRequests.length === 1, 'one decoder request: ' + decoderRequests);
         assert(new URL(decoderRequests[0]).origin === new URL(BASE).origin, 'from this server: ' + decoderRequests[0]);
         assert(/\/vendor\/mcoimg-meshmonitor-46a0d4b\//.test(decoderRequests[0]), decoderRequests[0]);
@@ -154,7 +162,7 @@ async function openChannel(browser, viewport, opts) {
         // The same picture sent as channel text shows the same way.
         await page.locator(block(HASH_TEXT) + ' [data-ch-pic-show]').click();
         await page.waitForSelector(block(HASH_TEXT) + ' canvas', { timeout: 5000 });
-        assert(await page.$eval(block(HASH_TEXT) + ' canvas', (cv) => cv.getAttribute('aria-label')) === 'Picture from Text Tester, 27 bytes');
+        assert(await page.$eval(block(HASH_TEXT) + ' canvas', (cv) => cv.getAttribute('aria-label')) === 'Picture from Text Tester, 16 × 16 pixels, 4 colours, 27 bytes');
         await page.locator(block(HASH_IM3) + ' [data-ch-pic-show]').click();
         await page.waitForSelector(block(HASH_IM3) + ' canvas', { timeout: 5000 });
         assert(decoderRequests.length === 1, 'the decoder is loaded once');
@@ -166,10 +174,11 @@ async function openChannel(browser, viewport, opts) {
           return window.ChannelPicture._stats.decodes;
         }, [HASH_IM4, HASH_TEXT, HASH_IM3]);
         await page.evaluate(() => window._channelsRenderMessagesForTest());
-        await page.evaluate((ch) => window._channelsHandleWSBatchForTest([{ type: 'packet', data: {
+        sendLive([{ type: 'packet', data: {
           id: 1986903, hash: '1986e2e000000004', observer_id: 'obsA', observer_name: 'obsA', snr: 5,
-          decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { type: 'CHAN', channel: ch, decryptionStatus: 'decrypted', sender: 'Live Tester', text: 'Live Tester: a new message' }, path: { hops: [] } },
-        } }]), CH);
+          decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { type: 'CHAN', channel: CH, decryptionStatus: 'decrypted', sender: 'Live Tester', text: 'Live Tester: a new message' }, path: { hops: [] } },
+        } }]);
+        await page.waitForFunction(() => /a new message/.test(document.getElementById('chMessages').textContent), null, { timeout: 5000 });
         await page.waitForSelector(block(HASH_IM4) + ' canvas', { timeout: 5000 });
         const after = await page.evaluate((hs) => ({
           marks: hs.map((h) => { const c = document.querySelectorAll(`[data-ch-pic="${h}"] canvas`); return c.length === 1 ? c[0].__keep1995 : 'canvases: ' + c.length; }),
@@ -319,7 +328,7 @@ async function openChannel(browser, viewport, opts) {
     });
 
     await step(`${tag}: a channel data picture from the live feed is one message, once`, async () => {
-      const { ctx, page, errors } = await openChannel(browser, vp);
+      const { ctx, page, errors, sendLive } = await openChannel(browser, vp);
       try {
         const before = await page.evaluate((ch) => {
           const s = window._channelsGetStateForTest();
@@ -332,8 +341,9 @@ async function openChannel(browser, viewport, opts) {
             decryptionStatus: 'decrypted', dataType: 288, dataLen: IM4_BLOB.length / 2, decryptedBlob: IM4_BLOB }, path: { hops: [] } },
         } });
         // Heard by two observers: two packets with the same hash.
-        await page.evaluate((ms) => window._channelsHandleWSBatchForTest(ms), [packet('obsA'), packet('obsB')]);
+        sendLive([packet('obsA'), packet('obsB')]);
         await page.waitForSelector(block('1986e2e000000002'), { timeout: 5000 });
+        await page.waitForFunction(() => window._channelsGetStateForTest().messages.some((m) => m.packetHash === '1986e2e000000002' && m.repeats === 2), null, { timeout: 5000 });
         const after = await page.evaluate((ch) => {
           const s = window._channelsGetStateForTest();
           const c = s.channels.find((x) => x.hash === ch);
@@ -350,7 +360,7 @@ async function openChannel(browser, viewport, opts) {
     });
 
     await step(`${tag}: channelPictures off: picture texts stay text and the decoder never loads`, async () => {
-      const { ctx, page, errors, decoderRequests } = await openChannel(browser, vp, { off: true });
+      const { ctx, page, errors, decoderRequests, sendLive } = await openChannel(browser, vp, { off: true });
       try {
         // Only the page is switched off here (the server side, which then lists
         // no channel data picture, is TestChannelPictures1986_OffListsAsBefore).
@@ -358,9 +368,12 @@ async function openChannel(browser, viewport, opts) {
         await page.waitForFunction(() => /im4:/.test(document.getElementById('chMessages').textContent), null, { timeout: 5000 });
         assert(await page.locator('[data-ch-pic]').count() === 0, 'no picture block');
         // A live channel data picture is not turned into a message.
-        await page.evaluate(([ch, blob]) => window._channelsHandleWSBatchForTest([{ type: 'packet', data: { hash: '1986e2e000000003',
-          decoded: { header: { payloadTypeName: 'GRP_DATA' }, payload: { type: 'GRP_DATA', channel: ch, decryptionStatus: 'decrypted', dataType: 288, dataLen: blob.length / 2, decryptedBlob: blob } } } }]), [CH, IM4_BLOB]);
-        await page.waitForTimeout(300);
+        // The text sent after it has arrived, so the picture has been handled.
+        sendLive([{ type: 'packet', data: { hash: '1986e2e000000003',
+          decoded: { header: { payloadTypeName: 'GRP_DATA' }, payload: { type: 'GRP_DATA', channel: CH, decryptionStatus: 'decrypted', dataType: 288, dataLen: IM4_BLOB.length / 2, decryptedBlob: IM4_BLOB } } } },
+        { type: 'packet', data: { hash: '1986e2e000000005',
+          decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { type: 'CHAN', channel: CH, decryptionStatus: 'decrypted', sender: 'Live Tester', text: 'Live Tester: sent after the picture' } } } }]);
+        await page.waitForFunction(() => window._channelsGetStateForTest().messages.some((m) => m.packetHash === '1986e2e000000005'), null, { timeout: 5000 });
         assert(await page.evaluate(() => window._channelsGetStateForTest().messages.every((m) => m.packetHash !== '1986e2e000000003')));
         assert(decoderRequests.length === 0, 'decoder loaded while off');
         assert(errors.length === 0, errors.join('; '));

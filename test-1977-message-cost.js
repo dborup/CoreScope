@@ -154,7 +154,7 @@ test('channel: the summary is worked out from the figures, with the advice', () 
   const m = MC.model(answer(), view());
   eq(summary(m), 'One message to #dk costs as much airtime as about ten to #dk-horsens.');
   assert.strictEqual(m.advice, 'Use the smallest scope that reaches the people you write to.');
-  eq(['about one', 'about two', 'about ten', 'about 15', 'about 95', 'about 120'].join(), [0.6, 2.4, 10.4, 13, 96, 123].map(MC.timesText).join());
+  eq(['about one', 'about two', 'about ten', 'about 13', 'about 96', 'about 120'].join(), [0.6, 2.4, 10.4, 13, 96, 123].map(MC.timesText).join());
   const close = MC.model(answer({ scopes: [Object.assign({ kind: 'named', name: '#a' }, cost(60, [5, 9, 9], 10)), Object.assign({ kind: 'named', name: '#b' }, cost(60, [5, 8, 9], 8))] }), view());
   eq(summary(close), 'One message to #a costs about as much airtime as one to #b.');
 });
@@ -199,25 +199,71 @@ test('fetch: to the whole mesh measured, along a known route an estimate', () =>
 });
 
 // ---- 5. Other things you send ----
-test('other things: measured, the estimate, and the picture calculated for the chosen scope', () => {
-  let m = MC.model(answer(), view());
+test('other things: measured, and the estimate', () => {
+  const m = MC.model(answer(), view());
   eq(m.others.map((r) => [r.label, r.text]), [
     ['Advert that spreads', '50 s'],
     ['Private message, route not known', '37 s'],
     ['Fetch data, sent to the whole mesh', '35 s'],
     ['Fetch data, known route', 'about 2.0 s (estimate)'],
-    ['A picture (IM3 or IM4) as channel data, to #dk-horsens', 'about 8.5–9.2 s (calculated)'],
   ]);
-  assert.strictEqual(m.others[4].note, '144–161 bytes, about 0.94–1.0 s for each repeater, times the 9 repeaters a message there typically passes. Calculated, not measured.');
-  assert.strictEqual(m.others[0].frac, 1);
-  m = MC.model(answer(), view('channel', '#dk-mj'));
-  assert.ok(m.others[4].label.endsWith('to #dk-mj'), m.others[4].label);
-  assert.strictEqual(m.others[4].text, 'about 62–67 s (calculated)');
-  // Advert and Fetch data show the picture for the scope a channel message
-  // would have.
-  m = MC.model(answer(), view('advert'));
-  assert.ok(m.others[4].label.endsWith('to #dk-horsens'));
   eq(MC.rangeText(2, 2), '2.0 s');
+});
+
+// #2060: a picture is priced for the widest scope, no scope and the local
+// scope under Compare with, each with its own repeaters.
+test('#2060 picture: a row for the widest, no scope and the local scope, each with its own repeaters', () => {
+  let m = MC.model(answer(), view());
+  eq(m.picture.title, 'A picture (IM3 or IM4) as channel data');
+  eq(m.picture.rows.map((r) => [r.scope, r.label, r.text]), [
+    ['#dk', 'to #dk, 123 repeaters', 'about 115\u2013126 s'],
+    ['No scope', 'without a scope, 64 repeaters', 'about 60\u201365 s'],
+    ['#dk-horsens', 'to #dk-horsens, 9 repeaters', 'about 8.5\u20139.2 s'],
+  ]);
+  // The calculation: bytes' airtime range times that scope's repeaters.
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, a + ' vs ' + b);
+  near(m.picture.rows[0].seconds, 1.021 * 123);
+  near(m.picture.rows[1].seconds, 1.021 * 64);
+  near(m.picture.rows[2].seconds, 1.021 * 9);
+  // The text under the rows fits every row, with no repeaters of one scope.
+  assert.strictEqual(m.picture.note, '144\u2013161 bytes, about 0.94\u20131.0 s for each repeater, times the number of repeaters a message to that scope typically passes. Calculated, not measured.');
+  assert.ok(!/\b(9|123|64) repeaters/.test(m.picture.note));
+  assert.strictEqual((m.picture.note.match(/Calculated, not measured/g) || []).length, 1);
+  // One scale: the widest scope's picture is the longest bar, the others are
+  // in proportion.
+  const all = m.others.concat(m.picture.rows);
+  assert.strictEqual(Math.max.apply(null, all.map((r) => r.frac)), 1);
+  assert.strictEqual(m.picture.rows[0].frac, 1);
+  near(m.picture.rows[2].frac, 9 / 123);
+  assert.ok(m.others.every((r) => r.frac < 1));
+  // Only the local row follows Compare with.
+  m = MC.model(answer(), view('channel', '#dk-mj'));
+  eq(m.picture.rows.map((r) => r.scope), ['#dk', 'No scope', '#dk-mj']);
+  near(m.picture.rows[0].seconds, 1.021 * 123);
+  near(m.picture.rows[1].seconds, 1.021 * 64);
+  near(m.picture.rows[2].seconds, 1.021 * 66);
+  eq(m.picture.rows[2].text, 'about 62\u201367 s');
+  // Advert and Fetch data show the same rows.
+  eq(MC.model(answer(), view('advert')).picture.rows.map((r) => r.scope), ['#dk', 'No scope', '#dk-horsens']);
+  // Other scopes picked: its own repeaters.
+  m = MC.model(answer(), view('channel', 'other'));
+  eq(m.picture.rows.map((r) => [r.scope, r.repeaters]), [['#dk', 123], ['No scope', 64], ['Other scopes', 5]]);
+});
+
+test('#2060 picture: a scope left out as its card is; one scope alone is one row', () => {
+  const only = answer({ scopes: [named('#w', 120, [100, 120, 140], 90)] });
+  eq(MC.model(only, view()).picture.rows.map((r) => r.scope), ['#w']);
+  const noNone = MC.model(answer({ scopes: [named('#w', 120, [100, 120, 140], 90), named('#w-a', 60, [5, 9, 9], 8)] }), view());
+  eq(noNone.picture.rows.map((r) => r.scope), ['#w', '#w-a']);
+  const noCosts = MC.model(answer({ channelData: undefined }), view());
+  assert.strictEqual(noCosts.picture, null);
+});
+
+test('#2060 picture: in seconds at any size, as the message cards above it, so the two can be compared', () => {
+  eq(MC.rangeText(232, 249), '232\u2013249 s');
+  const m = MC.model(answer(), view());
+  eq(m.picture.rows[0].text, 'about 115\u2013126 s');
+  assert.ok(m.picture.rows.every((r) => / s$/.test(r.text)));
 });
 
 // ---- 6. the dots ----
@@ -225,6 +271,20 @@ function render(d, hash) {
   const app = new El('div');
   return MC.init(app, { fetchJSON: () => Promise.resolve(d), hash: hash || '' }).then(() => app);
 }
+
+test('#2060 picture: drawn once, a row and a bar per scope; Compare with changes the local row only', async () => {
+  const app = await render(answer(), '');
+  const group = app.find('mc-picture');
+  eq(group.length, 1);
+  eq(app.find('mc-picture-title').map((e) => e.textContent), ['A picture (IM3 or IM4) as channel data']);
+  const rows = app.find('mc-picture-row');
+  eq(rows.map((r) => r.find('mc-other-label')[0].textContent), ['to #dk, 123 repeaters', 'without a scope, 64 repeaters', 'to #dk-horsens, 9 repeaters']);
+  eq(rows.map((r) => r.find('mc-bar').length), [1, 1, 1]);
+  eq(app.find('mc-other-note').map((e) => e.textContent.indexOf('Calculated, not measured.') >= 0).length, 1);
+  assert.ok(!app.find('mc-other-label').some((e) => /^A picture/.test(e.textContent)), 'the heading is not repeated per row');
+  const d2 = await render(answer(), '#/tools/message-cost?scope=%23dk-mj');
+  eq(d2.find('mc-picture-row').map((r) => r.find('mc-other-label')[0].textContent), ['to #dk, 123 repeaters', 'without a scope, 64 repeaters', 'to #dk-mj, 66 repeaters']);
+});
 
 test('dots: one picture per card with a label; at most 200 drawn', async () => {
   const big = answer();
@@ -372,7 +432,7 @@ test('region: none unless it lies clearly between (1.5 times the local one, two 
     Object.assign({ kind: 'named', name: '#c-town' }, cost(300, [7, 9, 11], 8.4)),
   ] }), view());
   eq(m.cards.map((c) => [c.key, c.role]), [['#c', 'the widest scope here'], ['none', 'as far as repeaters allow'], ['#c-town', 'a local area']]);
-  eq(summary(m), 'One message to #c costs as much airtime as about ten to #c-town.');
+  eq(summary(m), 'One message to #c costs as much airtime as about 12 to #c-town.');
 });
 
 // ---- 10. the period and the days chart without stray days ----
@@ -460,7 +520,7 @@ test('F1: a scope whose messages pass no repeater we saw: said so, no ratio', as
   eq(app.find('mc-card-line')[1].textContent, 'our observers saw no repeater pass it on, from 60 messages');
   eq(app.find('mc-card')[1].find('mc-dots').length, 0, 'no dots for no repeater');
   // The picture is not calculated for no repeater.
-  assert.ok(!m.others.some((r) => /picture/.test(r.label)), JSON.stringify(m.others));
+  eq(m.picture.rows.map((r) => r.scope), ['#w']);
   // Picked: Other scopes at no repeater, the same sentence.
   const o = MC.model(answer({ scopes: [named('#w', 120, [100, 120, 140], 90), named('#w-a', 60, [5, 9, 9], 8), Object.assign({ kind: 'other' }, exact(70, [0, 0, 0], 0))] }), view('channel', 'other'));
   eq(summary(o), 'Our observers saw no repeater pass on a typical message to Other scopes, so it is not compared with #w.');
@@ -586,6 +646,37 @@ test('Fetch data: the card counts requests and answers', async () => {
   eq((await render(none, '#/tools/message-cost?send=fetch')).find('mc-card-line')[0].textContent, 'our observers saw no repeater pass it on, from 661 requests and answers');
   // A channel message card still says messages.
   eq((await render(d)).find('mc-card-line')[0].textContent.endsWith('messages'), true);
+});
+
+// #2081 point 3: the words agree with the two numbers above them. For every
+// ratio from 1.0 to 60 the factor the summary says is within half a unit of
+// the ratio of the medians, and within one of the ratio of the two seconds
+// the cards show. The walk of v0.2.15 saw 102 s and 8.4 s (12.1 times)
+// read as "about ten".
+test('#2081: the summary\'s factor agrees with the cards for ratios 1.0 to 60', () => {
+  const WORD = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+  const said = (text) => {
+    if (/costs about as much airtime as one to/.test(text)) return 1;
+    if (/costs about one and a half times the airtime of one to/.test(text)) return 1.5;
+    const m = /costs as much airtime as about ([a-z]+|[\d,]+) to/.exec(text);
+    assert.ok(m, 'no factor in: ' + text);
+    return WORD[m[1]] != null ? WORD[m[1]] : Number(m[1].replace(/,/g, ''));
+  };
+  const shown = (card) => Number(/^([\d.,]+) s$/.exec(card.secondsText)[1].replace(/,/g, ''));
+  const check = (wideSecs, localSecs) => {
+    const m = MC.model(answer({ scopes: [named('#a', 100, [20, 30, 40], wideSecs), named('#a-b', 80, [5, 9, 9], localSecs)] }), view('channel', '#a-b'));
+    const text = summary(m);
+    const r = wideSecs / localSecs;
+    const n = said(text);
+    const cards = { wide: m.cards.find((c) => c.key === '#a'), local: m.cards.find((c) => c.key === '#a-b') };
+    const onCards = shown(cards.wide) / shown(cards.local);
+    assert.ok(Math.abs(n - r) <= 0.5 + 1e-9, `ratio ${r.toFixed(3)}: "${text}" says ${n}`);
+    assert.ok(Math.abs(n - onCards) <= 1, `cards ${cards.wide.secondsText} and ${cards.local.secondsText} (${onCards.toFixed(2)} times): "${text}" says ${n}`);
+  };
+  for (let t = 100; t <= 6000; t += 5) check(t / 10, 10); // 1.0 to 60 times, in steps of 0.05
+  check(101.5, 8.4); // the walk's #dk and #dk-horsens
+  eq(summary(MC.model(answer({ scopes: [named('#dk', 4372, [29, 137, 186], 101.5), named('#dk-horsens', 548, [7, 9, 11], 8.4)] }), view('channel', '#dk-horsens'))),
+    'One message to #dk costs as much airtime as about 12 to #dk-horsens.');
 });
 
 (async () => {

@@ -4,7 +4,7 @@
 #   bash scripts/prepare-e2e-fixture.sh <db> [age-minutes]
 #
 # Steps, in CI's order: freshen every timestamp to now
-# (tools/freshen-fixture.sh), seed the #1486 / #1791 and #1986 packets, migrate the
+# (tools/freshen-fixture.sh), seed the #1486 / #1791, #1986, #2057 and #2067 packets, migrate the
 # schema (corescope-migrate; CORESCOPE_MIGRATE_BIN, default
 # ./corescope-migrate), then the seeds that need the migrated schema.
 #
@@ -32,6 +32,8 @@ bash "$ROOT/tools/freshen-fixture.sh" "$DB"
 sqlite3 "$DB" < "$ROOT/test-fixtures/seed-1486-1791-packets.sql"
 sqlite3 "$DB" < "$ROOT/test-fixtures/seed-1986-channel-data.sql"
 sqlite3 "$DB" < "$ROOT/test-fixtures/seed-1986-channel-pictures.sql"
+sqlite3 "$DB" < "$ROOT/test-fixtures/seed-2057-picture-details.sql"
+sqlite3 "$DB" < "$ROOT/test-fixtures/seed-2067-message-airtime.sql"
 # Server ASSERTs the schema is migrated and refuses to start otherwise
 # (#1287); in prod the ingestor migrates, CI starts only the server.
 "$MIGRATE" -db "$DB"

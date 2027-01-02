@@ -300,7 +300,9 @@ async function main() {
         return rows.length > 0 && Array.from(rows).every(r => r.textContent.indexOf(n) >= 0);
       }, A.name, { timeout: 10000 });
       await tap(page, 'tr[data-value="' + A.pk + '"]');
-      await page.waitForFunction(pk => location.hash === '#/nodes/' + pk && document.getElementById('copyUrlBtn'), A.pk, { timeout: 10000 });
+      // #2069: a node page opened from the list carries the list's params (here
+      // ?search=), so its Back returns to that list; Copy URL still gives the node only.
+      await page.waitForFunction(pk => location.hash.split('?')[0] === '#/nodes/' + pk && document.getElementById('copyUrlBtn'), A.pk, { timeout: 10000 });
       await tap(page, '#copyUrlBtn');
       await page.waitForFunction(() => window.__copied.length > 0, null, { timeout: 5000 });
       copied = await page.evaluate(() => window.__copied[window.__copied.length - 1]);

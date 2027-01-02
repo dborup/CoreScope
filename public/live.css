@@ -143,6 +143,54 @@
 }
 .live-header:has(.live-member-loading:not([hidden])) .prop-badge--live { top: calc(100% + 40px); }
 .live-header:has(.live-controls.is-expanded) .prop-badge--live { display: none; }
+/* #2069: the Danish area in force, hung under the header first, with the
+   control's clear (44 px on touch, in the pointer: coarse block below the
+   kiosk scale rules). The member notice and the badge move
+   down under it while it shows. Hidden while the controls panel (with the
+   control itself) is open; kiosk hides it with the header. */
+.live-header { --live-area-chip-h: 34px; }
+.live-area-chip {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  box-sizing: border-box;
+  height: var(--live-area-chip-h);
+  padding: 0 0 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  box-shadow: 0 4px 12px var(--shadow);
+  pointer-events: auto; /* fullscreen makes the header click-through */
+}
+.live-area-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-area-chip-clear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.live-area-chip-clear:hover { background: var(--hover-bg); color: var(--text); }
+.live-area-chip-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.live-area-chip[hidden],
+.live-header:has(.live-controls.is-expanded) .live-area-chip { display: none; }
+.live-header:has(.live-area-chip:not([hidden])) .live-member-loading { top: calc(100% + 12px + var(--live-area-chip-h)); }
+.live-header:has(.live-area-chip:not([hidden])) .prop-badge--live { top: calc(100% + 12px + var(--live-area-chip-h)); }
+.live-header:has(.live-area-chip:not([hidden])):has(.live-member-loading:not([hidden])) .prop-badge--live { top: calc(100% + 46px + var(--live-area-chip-h)); }
 
 .live-header-body {
   display: flex;
@@ -777,6 +825,13 @@ body.kiosk {
 @media (min-width: 1200px) and (min-height: 800px) { body.kiosk { --kiosk-scale: 1.25; } }
 @media (min-width: 1600px) and (min-height: 1000px) { body.kiosk { --kiosk-scale: 1.5; } }
 @media (min-width: 2400px) and (min-height: 1350px) { body.kiosk { --kiosk-scale: 2; } }
+/* #2069: the Live area chip's clear is 44 px on touch (the chip's rules are
+   near the top of this file; this block sits here, after the top-level
+   .live-controls rules, as no @media may come before them, #1532). */
+@media (pointer: coarse) {
+  .live-header { --live-area-chip-h: 46px; }
+  .live-area-chip-clear { width: 44px; }
+}
 body.kiosk .live-page { --vcr-bar-height: 0px; }
 /* The credit is never hidden, faded or collapsed (OSM, CARTO terms): inside
    the safe inset at the bottom-right corner, its type scaled for distance. */
