@@ -9334,6 +9334,24 @@ console.log('\n=== app.js: trackViewMoves (#2023) ===');
     assert.strictEqual(moved(), false, '1.5 px since the last moveend');
   });
 
+  test('trackViewMoves: the first centre is the requested one, the map sits on whole pixels (up to half a pixel off): a 3 px drag is a move, a resize is not', () => {
+    // After setView, getCenter() still returns the requested centre while the
+    // map sits on a whole pixel. Measured from it, a drag of 3 px loses up to
+    // half a pixel on each axis and must still reach the two-pixel threshold;
+    // a resize adds up to one pixel on each axis and must stay below it. (A
+    // diagonal drag of 2 and 1 px, the smallest Leaflet starts, can fall
+    // short by this offset: it is not stored, the visitor's place is kept by
+    // movestart. A reviewer measured this in a browser; #2023.)
+    const drag = fakeMap(100, 100, 3);
+    const movedByDrag = ctx.trackViewMoves(drag);
+    drag.c = { x: 100 + 2.5 / 8, y: 100 + 0.5 / 8 };
+    assert.strictEqual(movedByDrag(), true, 'a 3 px drag, half a pixel off on each axis');
+    const resize = fakeMap(100, 100, 3);
+    const movedByResize = ctx.trackViewMoves(resize);
+    resize.c = { x: 100 + 1 / 8, y: 100 - 1 / 8 };
+    assert.strictEqual(movedByResize(), false, 'a resize: one pixel on each axis');
+  });
+
   test('trackViewMoves: after the map is removed a moveend is no move and the map is not read', () => {
     const m = fakeMap(100, 100, 3);
     const moved = ctx.trackViewMoves(m);
