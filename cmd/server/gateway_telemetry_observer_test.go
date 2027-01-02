@@ -74,7 +74,11 @@ func scoutPubkeys(l GatewayTelemetryObserverRepeaters) []string {
 // emptyScoutBody is the answer for an unknown key, and for one with nothing
 // to show and no request through it in the last hour: never null, never
 // a count of repeaters.
-const emptyScoutBody = `{"repeaters":[],"schedule":` + defaultScheduleJSON + `,"lastHour":0}` + "\n"
+const emptyScoutBody = `{"repeaters":[],"schedule":` + defaultScheduleJSON + `,"lastHour":0,` + noAirtimeJSON + `}` + "\n"
+
+// noAirtimeJSON is MeshView's airtime through an observer it sent nothing
+// through in the last 24 h, with no airtime of its own to compare.
+const noAirtimeJSON = `"airtime":{"dayMs":0,"share":null}`
 
 // Only the repeaters opted in through this observer, by name, each with its
 // key, its name and its last answer (null before the first); nothing of
@@ -189,7 +193,7 @@ func TestGatewayTelemetryObserver_LeavesOutWithoutACount(t *testing.T) {
 			w, got := e.scoutList(gwTestObserver)
 			last := now - 60
 			want := `{"repeaters":[{"pubkey":"` + valley + `","name":"Valley","lastOkAt":` + jsonInt(last) + `,"hops":[],"intervalMinutes":60,"backedOff":false,"lastTryAt":` +
-				jsonInt(now-60) + `,"nextAt":` + jsonInt(now+3540) + `}],"schedule":` + defaultScheduleJSON + `,"lastHour":0}` + "\n"
+				jsonInt(now-60) + `,"nextAt":` + jsonInt(now+3540) + `}],"schedule":` + defaultScheduleJSON + `,"lastHour":0,` + noAirtimeJSON + `}` + "\n"
 			if w.Code != http.StatusOK || w.Body.String() != want || len(got.Repeaters) != 1 {
 				t.Fatalf("after: %d %s", w.Code, w.Body)
 			}
@@ -400,19 +404,29 @@ func TestGatewayTelemetryObserver_QueryPlan(t *testing.T) {
 		e.seedReading(pk, now-60, "voltage", 1, 3.7)
 		keys = append(keys, pk)
 	}
+	q := sqlGatewayTelemetryObserverRepeaters(gateway.ScoutRead{Grants: true, Settings: true})
 	for _, table := range []string{"gateway_telemetry_readings", "gateway_telemetry_daily", "gateway_telemetry_series"} {
-		if strings.Contains(sqlGatewayTelemetryObserverRepeaters, table) {
+		if strings.Contains(q, table) {
 			t.Fatalf("the statement names %s", table)
 		}
 	}
-	plan := explainPlan(t, e.srv.db.conn, sqlGatewayTelemetryObserverRepeaters, gwTestObserver)
+	plan := explainPlan(t, e.srv.db.conn, q, gwTestObserver)
 	all := strings.Join(plan, "\n")
 	t.Logf("EXPLAIN QUERY PLAN:\n%s", all)
 	// Every step is one of these: a scan of the opt-in rows (t, one row per
 	// opted-in repeater; observer has no index), the hide and the name each
-	// by primary key, and the sort. Nothing else is read, so no readings.
+	// by primary key, the sort, and the shared rule's inputs and the
+	// grants' filter each by a key (the links' two indexes, the pair's and
+	// the Scout's settings' primary keys). Nothing else is read, so no
+	// readings.
 	allowed := []string{"SCAN t", "CORRELATED SCALAR SUBQUERY", "SEARCH gateway_telemetry_hidden USING COVERING INDEX sqlite_autoindex_gateway_telemetry_hidden_1 (pubkey=?)",
-		"SEARCH n USING INDEX sqlite_autoindex_nodes_1 (public_key=?)", "USE TEMP B-TREE FOR ORDER BY"}
+		"SEARCH n USING INDEX sqlite_autoindex_nodes_1 (public_key=?)", "USE TEMP B-TREE FOR ORDER BY",
+		"SEARCH l USING INDEX idx_links_one_active (account_id=? AND pubkey=?)",
+		"SEARCH account_node_links USING INDEX idx_links_node_active (pubkey=?)",
+		"SEARCH gateway_scout_grants USING INDEX sqlite_autoindex_gateway_scout_grants_1 (observer=? AND target=?)",
+		"SEARCH g USING INDEX sqlite_autoindex_gateway_scout_grants_1 (observer=? AND target=?)",
+		"SEARCH g USING COVERING INDEX sqlite_autoindex_gateway_scout_grants_1 (observer=? AND target=?)",
+		"SEARCH gateway_scout_settings USING INDEX sqlite_autoindex_gateway_scout_settings_1 (observer=?)"}
 	seen := map[string]bool{}
 	for _, line := range plan {
 		ok := false

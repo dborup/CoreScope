@@ -489,6 +489,8 @@ func insertMyNode(ctx context.Context, tx *sql.Tx, aid string, n account.MyNode,
 // account_identities (#1129), which only the cascade removes: the
 // ingestor's one write connection always opens with foreign_keys(ON)
 // (openStoreWith), and an explicit delete could never be told apart from it.
+// The Scout grants the accounts decided stand; only their decided_by is
+// emptied.
 func deleteAccounts(ctx context.Context, tx *sql.Tx, nowMs int64, where string, args ...interface{}) error {
 	sel := `SELECT account_id FROM accounts WHERE ` + where
 	if err := deleteAccountLinks(ctx, tx, sel, nowMs, args...); err != nil {
@@ -507,6 +509,11 @@ func deleteAccounts(ctx context.Context, tx *sql.Tx, nowMs int64, where string, 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+t+` WHERE account_id IN (`+sel+`)`, args...); err != nil {
 			return err
 		}
+	}
+	// A Scout's grants stand without the account that decided them: only
+	// the record of who did goes (decided_by has no foreign key).
+	if _, err := tx.ExecContext(ctx, `UPDATE gateway_scout_grants SET decided_by = NULL WHERE decided_by IN (`+sel+`)`, args...); err != nil {
+		return err
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE `+where, args...)
 	return err

@@ -165,7 +165,8 @@ func TestTelemetryVisibilityRequestValidate(t *testing.T) {
 
 func TestTelemetryLimits(t *testing.T) {
 	var nilCfg *Config
-	want := TelemetryLimits{InstancePerHour: 200, ObserverPerHour: 20, BackoffAfter: 3, BackoffInterval: 6 * time.Hour, SwitchInterval: 24 * time.Hour}
+	want := TelemetryLimits{InstancePerHour: 200, ObserverPerHour: 20, BackoffAfter: 3, BackoffInterval: 6 * time.Hour, SwitchInterval: 24 * time.Hour,
+		SharedPerHour: 10}
 	if got := nilCfg.TelemetryLimits(); got != want {
 		t.Fatalf("nil config %+v", got)
 	}
@@ -177,9 +178,10 @@ func TestTelemetryLimits(t *testing.T) {
 		want TelemetryLimits
 	}{
 		{TelemetryConfig{InstancePerHour: 50, ObserverPerHour: 5, BackoffAfter: 1, BackoffHours: 24, SwitchHours: 1},
-			TelemetryLimits{InstancePerHour: 50, ObserverPerHour: 5, BackoffAfter: 1, BackoffInterval: 24 * time.Hour, SwitchInterval: time.Hour}},
+			TelemetryLimits{InstancePerHour: 50, ObserverPerHour: 5, BackoffAfter: 1, BackoffInterval: 24 * time.Hour, SwitchInterval: time.Hour, SharedPerHour: 10}},
 		{TelemetryConfig{InstancePerHour: 10000, ObserverPerHour: 600, BackoffAfter: 100, BackoffHours: 168, SwitchHours: 168},
-			TelemetryLimits{InstancePerHour: 10000, ObserverPerHour: 600, BackoffAfter: 100, BackoffInterval: 168 * time.Hour, SwitchInterval: 168 * time.Hour}},
+			TelemetryLimits{InstancePerHour: 10000, ObserverPerHour: 600, BackoffAfter: 100, BackoffInterval: 168 * time.Hour, SwitchInterval: 168 * time.Hour,
+				SharedPerHour: 10}},
 		{TelemetryConfig{InstancePerHour: 10001, ObserverPerHour: 601, BackoffAfter: 101, BackoffHours: 169, SwitchHours: 169}, want},
 		{TelemetryConfig{InstancePerHour: -1, ObserverPerHour: -1, BackoffAfter: -1, BackoffHours: -1, SwitchHours: -1}, want},
 	} {

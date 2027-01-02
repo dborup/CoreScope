@@ -763,6 +763,12 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/console-handover", s.handleConsoleHandover).Methods("POST")
 	// Background telemetry: 404 unless gateway.telemetry is on too.
 	r.HandleFunc("/api/gateway/telemetry", s.handleGatewayTelemetrySet).Methods("POST")
+	// A Scout owner's answers to the owners who asked for telemetry
+	// through it: the list, and each decision.
+	r.HandleFunc("/api/gateway/scout-grants", s.handleGatewayScoutGrants).Methods("GET")
+	r.HandleFunc("/api/gateway/scout-grants", s.handleGatewayScoutGrantDecide).Methods("POST")
+	r.HandleFunc("/api/gateway/scout-settings", s.handleGatewayScoutSettings).Methods("GET")
+	r.HandleFunc("/api/gateway/scout-settings", s.handleGatewayScoutSettingSet).Methods("POST")
 	// The Scout's list: before the {pubkey} routes; a
 	// 64-hex key is never "observer", and each route refuses anything else.
 	r.HandleFunc("/api/gateway/telemetry/observer/{key}", s.handleGatewayTelemetryObserver).Methods("GET")

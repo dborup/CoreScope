@@ -9,7 +9,10 @@ package main
 // Who is listed is the node page's rule (telemetryShownPublicly) from the
 // other side, done in bulk: a repeater opted in now through this observer
 // (gateway_telemetry_nodes.observer), not hidden by the admin
-// (sqlTelemetryAdminHiddenOf) and not identityHidden. An opted-out repeater
+// (sqlTelemetryAdminHiddenOf), not identityHidden, and allowed through the
+// observer at some time: a row waiting on a request to another owner's
+// Scout, or declined with no approval before, is not listed
+// (gateway.SQLGrantHidesRow). An opted-out repeater
 // has no opt-in row, so it is not listed: the Scout no longer asks it,
 // though its readings stay public on its own page. Nothing is said
 // about the repeaters left out, by name or by number; only the
@@ -55,11 +58,14 @@ const gwScoutListMax = 200
 // the telemetry requests sent through the observer in the last hour, as
 // the runner's budget counts them against ObserverPerHour: all of them,
 // the repeaters the list leaves out included, since a Scout's airtime is
-// public.
+// public. Airtime is MeshView's transmissions through the observer over
+// the last 24 h and their share of its own airtime (GatewayScoutAirtime),
+// null before the gateway's tables.
 type GatewayTelemetryObserverRepeaters struct {
 	Repeaters []GatewayTelemetryObserverRepeater `json:"repeaters"`
 	Schedule  GatewayTelemetrySchedule           `json:"schedule"`
 	LastHour  int                                `json:"lastHour"`
+	Airtime   *GatewayScoutAirtime               `json:"airtime"`
 }
 
 // GatewayTelemetryObserverRepeater is one of them: its key (lower-case hex,
@@ -95,6 +101,7 @@ type scoutRow struct {
 	awaiting int
 	misses   int
 	lastTry  *int64
+	access   gateway.ScoutAccess // the shared rule's, Closed left out
 }
 
 // sqlGatewayTelemetryObserverRepeaters reads the repeaters opted in through
@@ -104,13 +111,26 @@ type scoutRow struct {
 // when that answer's request went through this observer (last_ok_observer,
 // stored as the row's observer is), so a time on the list means the
 // repeater heard this observer, directly or through a hop.
-var sqlGatewayTelemetryObserverRepeaters = `SELECT t.pubkey, COALESCE(n.name, ''),
+//
+// Each row carries the shared rule's inputs (gateway.ScoutRead.SQLCols,
+// keyed lookups per row), for whether the runner asks it. Once the grants
+// are migrated (hasGatewayGrants) the public filter of the Scouts' grants
+// (gateway.SQLGrantHidesRow) leaves out a row never allowed through its
+// Scout.
+func sqlGatewayTelemetryObserverRepeaters(read gateway.ScoutRead) string {
+	q := `SELECT t.pubkey, COALESCE(n.name, ''),
 		CASE WHEN t.last_ok_observer = t.observer THEN t.last_ok_at END, t.hop,
-		t.awaiting, t.misses, t.last_try_at, t.account_id
+		t.awaiting, t.misses, t.last_try_at, t.account_id,
+		` + read.SQLCols("t.account_id", "t.observer", "t.pubkey") + `
 	FROM gateway_telemetry_nodes t
 	LEFT JOIN nodes n ON n.public_key = t.pubkey
-	WHERE t.observer = ?1 AND NOT ` + sqlTelemetryAdminHiddenOf("t.pubkey") + `
+	WHERE t.observer = ?1 AND NOT ` + sqlTelemetryAdminHiddenOf("t.pubkey")
+	if read.Grants {
+		q += ` AND NOT ` + gateway.SQLGrantHidesRow("t")
+	}
+	return q + `
 	ORDER BY COALESCE(n.name, '') COLLATE NOCASE, t.pubkey`
+}
 
 // handleGatewayTelemetryObserver serves GET
 // /api/gateway/telemetry/observer/{key}.
@@ -143,10 +163,14 @@ func (s *Server) telemetryScoutList(ctx context.Context, key string) (GatewayTel
 	svc := s.gatewayTelemetrySvc()
 	out := GatewayTelemetryObserverRepeaters{Repeaters: []GatewayTelemetryObserverRepeater{}, Schedule: svc.schedule()}
 	var err error
-	if out.LastHour, err = s.db.GatewayTelemetrySpend(ctx, key, svc.gw.now().Add(-time.Hour).Unix()); err != nil {
+	now := svc.gw.now()
+	if out.LastHour, err = s.db.GatewayTelemetrySpend(ctx, key, now.Add(-time.Hour).Unix()); err != nil {
 		return out, err
 	}
-	rows, err := s.db.GatewayTelemetryObserverRepeaters(ctx, key)
+	if out.Airtime, err = s.db.scoutAirtime(ctx, key, now); err != nil {
+		return out, err
+	}
+	rows, err := s.db.GatewayTelemetryObserverRepeaters(ctx, key, s.scoutRead())
 	if err != nil || len(rows) == 0 {
 		return out, err
 	}
@@ -159,7 +183,7 @@ func (s *Server) telemetryScoutList(ctx context.Context, key string) (GatewayTel
 		return out, err
 	}
 	named := map[string]GatewayTelemetryHop{} // by prefix: a few at most
-	asked := map[string]bool{}                // by account: a few at most
+	closed := map[string]bool{}               // by account: a few at most
 	for _, r := range rows {
 		if identityHidden(s.cfg, r.Pubkey, names[strings.ToLower(r.Pubkey)]...) {
 			continue
@@ -167,16 +191,16 @@ func (s *Server) telemetryScoutList(ctx context.Context, key string) (GatewayTel
 		st := GatewayTelemetryNodeState{Awaiting: r.awaiting, Misses: r.misses, LastTryAt: r.lastTry}
 		r.IntervalMinutes, r.BackedOff = svc.every(st)
 		r.LastTryAt = r.lastTry
-		a, ok := asked[r.account]
+		c, ok := closed[r.account]
 		if !ok {
-			paused, err := s.telemetryPaused(ctx, r.account, key)
-			if err != nil {
+			if c, err = s.gatewayClosedTo(ctx, svc.gw, r.account); err != nil {
 				return out, err
 			}
-			a = paused == ""
-			asked[r.account] = a
+			closed[r.account] = c
 		}
-		if a { // the runner asks it: else no next turn
+		// The runner asks it by the shared rule (as telemetryPaused): else
+		// no next turn, as for a stop, and a share of 0 alike.
+		if runs, _ := r.access.Runs(); runs && !c {
 			next, _ := svc.nextTurn(st)
 			r.NextAt = positiveInt64Ptr(next)
 		}
@@ -222,11 +246,11 @@ func (db *DB) GatewayTelemetrySpend(ctx context.Context, key string, since int64
 // name; none before the ingestor's migration. The rows are the opt-ins
 // through one observer, so they are as many as the repeaters it is asked
 // for.
-func (db *DB) GatewayTelemetryObserverRepeaters(ctx context.Context, key string) ([]scoutRow, error) {
+func (db *DB) GatewayTelemetryObserverRepeaters(ctx context.Context, key string, read gateway.ScoutRead) ([]scoutRow, error) {
 	if !db.hasGatewayTelemetry() {
 		return nil, nil
 	}
-	rows, err := db.conn.QueryContext(ctx, sqlGatewayTelemetryObserverRepeaters, key)
+	rows, err := db.conn.QueryContext(ctx, sqlGatewayTelemetryObserverRepeaters(read), key)
 	if err != nil {
 		return nil, err
 	}
@@ -236,9 +260,14 @@ func (db *DB) GatewayTelemetryObserverRepeaters(ctx context.Context, key string)
 		var r scoutRow
 		var lastOK, lastTry sql.NullInt64
 		var hop sql.NullString
-		if err := rows.Scan(&r.Pubkey, &r.Name, &lastOK, &hop, &r.awaiting, &r.misses, &lastTry, &r.account); err != nil {
+		var owns, scoutOwned bool
+		var grant string
+		var stored int
+		if err := rows.Scan(&r.Pubkey, &r.Name, &lastOK, &hop, &r.awaiting, &r.misses, &lastTry, &r.account,
+			&owns, &scoutOwned, &grant, &stored); err != nil {
 			return nil, err
 		}
+		r.access = read.Finish(owns, scoutOwned, grant, stored)
 		r.LastOkAt, r.hop, r.lastTry = nullInt64Ptr(lastOK), hop.String, nullInt64Ptr(lastTry)
 		out = append(out, r)
 	}

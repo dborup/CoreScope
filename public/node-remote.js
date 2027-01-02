@@ -993,15 +993,20 @@
         return routed(res);
       });
       // The routes through a repeater in between, asked once the gateway
-      // answered: a failed or refused read leaves the direct ones. The
-      // telemetry block gets the same answer. Then the section is drawn.
+      // answered: a failed or refused read leaves the direct ones. Alongside,
+      // the owner's telemetry block asks its own (?for=telemetry: the
+      // account's Scouts and other owners' it may use); a site admin's
+      // has none. Then the section is drawn.
       function routed(res, note, telNote) {
-        var routesAsked = getJSON('/api/gateway/routes/' + encodeURIComponent(pubkey.toLowerCase())).catch(function () { return { status: 0, body: null }; });
+        var path = '/api/gateway/routes/' + encodeURIComponent(pubkey.toLowerCase());
+        var failed = function () { return { status: 0, body: null }; };
+        var routesAsked = getJSON(path).catch(failed);
+        var telAsked = siteAdmin ? null : getJSON(path + '?for=telemetry').catch(failed);
         return routesAsked.then(function (rr) {
           if (!alive()) return;
           var routes = rr && rr.status === 200 && rr.body && Array.isArray(rr.body.routes) ? rr.body.routes : [];
           if (note || telNote) unmount();
-          drawn(res, cryptoOk, routes, routesAsked, telNote);
+          drawn(res, cryptoOk, routes, telAsked, telNote);
           if (note && note.text && typeof view.say === 'function') view.say(note.text, note.kind);
         });
       }
@@ -1029,7 +1034,7 @@
           return routed(res, note || { text: '' }, telNote);
         }).catch(function () { /* the section stays as it was */ }).then(function () { view.reloading = false; });
       }
-      function drawn(res, cryptoOk, routes, routesAsked, telNote) {
+      function drawn(res, cryptoOk, routes, telAsked, telNote) {
         var cands = MS.candidates(res.body.observers, opts.directObservers, routes);
         var noOwn = MS.noOwnScout(res.body);
         if (!cryptoOk) {
@@ -1047,7 +1052,7 @@
         // site admin is offered as such carry Ping and Guest status only.
         // node-telemetry.js leaves them out of its routes and hops too.
         var ownObs = MS.ownOnly(res.body.observers);
-        if (!siteAdmin) mountTelemetry(view, MS.candidates(ownObs, opts.directObservers, routes), false, undefined, routesAsked,
+        if (!siteAdmin) mountTelemetry(view, MS.candidates(ownObs, opts.directObservers, routes), false, undefined, telAsked,
           MS.noOwnScout({ observers: ownObs, own_scouts: res.body.own_scouts }) !== '', telNote);
         show();
       }

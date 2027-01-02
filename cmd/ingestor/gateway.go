@@ -260,7 +260,9 @@ func (g *gatewayRunner) reserve(ctx context.Context, data []byte, kind string) (
 	if pub == nil || !g.cfg.HasSource(req.Source) {
 		return refuse(reasonNoSource)
 	}
-	if reason := g.checkDurable(ctx, req, info, variantHashes(tx), now, kind); reason != "" {
+	reason, shared := g.checkDurable(ctx, req, info, variantHashes(tx), now, kind)
+	entry.Shared = shared
+	if reason != "" {
 		return refuse(reason)
 	}
 
@@ -352,10 +354,13 @@ func (g *gatewayRunner) accountClosed(ctx context.Context, aid string) bool {
 // and the limits. hashes are the packet's content hashes under every type
 // it could be replayed as (variantHashes). A browser's command counts
 // against the account and the instance; telemetry against its own budget.
-func (g *gatewayRunner) checkDurable(ctx context.Context, req gateway.Request, info gateway.Info, hashes []string, now time.Time, kind string) string {
+// shared is true for a telemetry request the shared rule lets through an
+// observer the account does not own (another owner's approved Scout): it
+// counts in that Scout's share for others, and its log row is marked.
+func (g *gatewayRunner) checkDurable(ctx context.Context, req gateway.Request, info gateway.Info, hashes []string, now time.Time, kind string) (reason string, shared bool) {
 	// So may the account's access (gateway.allowCompanions).
 	if g.accountClosed(ctx, req.AccountID) {
-		return reasonGatewayClosed
+		return reasonGatewayClosed, false
 	}
 	cli := info.PayloadType == gateway.PayloadTxtMsg
 	// A site admin's Ping and Guest status, marked so by the server, may go
@@ -367,78 +372,106 @@ func (g *gatewayRunner) checkDurable(ctx context.Context, req gateway.Request, i
 	if !admin {
 		// The link may have ended between the server's check and this one.
 		if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, req.Target); err != nil || !owns {
-			return reasonNotOwner
+			return reasonNotOwner, false
 		}
 		// Every command goes only through an observer whose node the
-		// account owns, telemetry's own too, and that link may have ended
-		// as well (§9).
-		if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
-			return gateway.ReasonObserverNotOwned
+		// account owns, and that link may have ended as well (§9). Only
+		// telemetry's own requests may also go through another owner's
+		// Scout, by the shared rule (its verified owners approved the
+		// repeater, sharing on, the share not 0), read again here: a stop
+		// between the round's load and this send is refused with its
+		// reason, no try (waitsForNextTick).
+		owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer))
+		if err != nil {
+			return gateway.ReasonObserverNotOwned, false
+		}
+		if !owns {
+			if kind != logKindTelemetry {
+				return gateway.ReasonObserverNotOwned, false
+			}
+			a, err := g.scoutRead().Access(ctx, g.store.db, req.AccountID, req.Observer, req.Target)
+			if err != nil {
+				return gateway.ReasonObserverNotOwned, false
+			}
+			if runs, why := a.Runs(); !runs {
+				return why, false
+			}
+			shared = true
 		}
 	}
 	if g.blacklisted != nil && g.blacklisted(req.Observer) {
-		return reasonObserver
+		return reasonObserver, shared
 	}
 	st, err := g.store.ObserverDownlink(ctx, req.Observer)
 	if err != nil || st.State != gateway.StateOn || st.V != gateway.ContractVersion || st.Source != req.Source ||
 		now.Sub(time.Unix(st.At, 0)) > g.limits.ObserverFresh {
-		return reasonObserver
+		return reasonObserver, shared
 	}
 	// Its slot must let the reply (a TXT_MSG) through, as its status says.
 	if cli && !st.CLI {
-		return gateway.ReasonObserverNoCli
+		return gateway.ReasonObserverNoCli, shared
 	}
 	if seen, err := g.store.GatewayPacketSeen(ctx, hashes); err != nil || seen {
-		return reasonSeen
+		return reasonSeen, shared
 	}
 	hourAgo := now.Add(-time.Hour).Unix()
 	if kind == logKindTelemetry {
-		if ok, err := g.telemetryAllowed(ctx, req.Observer, now); err != nil || !ok {
-			return reasonTelemetryLimit
+		if ok, err := g.telemetryAllowed(ctx, req.Observer, now, shared); err != nil || !ok {
+			return reasonTelemetryLimit, shared
 		}
 	} else {
 		n, err := g.store.CountGatewaySent(ctx, "account_id", req.AccountID, hourAgo)
 		if err != nil || n >= g.limits.AccountPerHour {
-			return reasonAccountLimit
+			return reasonAccountLimit, shared
 		}
 	}
 	if cli {
 		n, err := g.store.CountGatewayCli(ctx, req.AccountID, hourAgo)
 		if err != nil || n >= g.limits.CliPerHour {
-			return reasonCliLimit
+			return reasonCliLimit, shared
 		}
 	}
 	if info.Flood {
 		n, err := g.store.CountGatewayFloods(ctx, req.AccountID, req.Target, now.Add(-g.limits.FloodLoginEvery).Unix())
 		if err != nil || n > 0 {
-			return reasonFloodLimit
+			return reasonFloodLimit, shared
 		}
 	}
 	if kind != logKindTelemetry {
 		n, err := g.store.CountGatewaySent(ctx, "", "", hourAgo)
 		if err != nil || n >= g.limits.InstancePerHour {
-			return reasonInstanceCap
+			return reasonInstanceCap, shared
 		}
 	}
 	last, err := g.store.LastGatewayPublish(ctx, req.Observer)
 	if err != nil || (last > 0 && now.Sub(time.Unix(last, 0)) < g.limits.ObserverSpacing) {
-		return reasonObserverBusy
+		return reasonObserverBusy, shared
 	}
-	return ""
+	return "", shared
 }
 
 // telemetryAllowed reports whether background telemetry may send one more
 // command through observer: its own budget for the instance and for the
-// observer, over the last hour, answers by flood included.
-func (g *gatewayRunner) telemetryAllowed(ctx context.Context, observer string, now time.Time) (bool, error) {
-	l := g.cfg.TelemetryLimits()
+// observer, over the last hour, answers by flood included; for a shared
+// request (a row of another account) the Scout's share for others too.
+func (g *gatewayRunner) telemetryAllowed(ctx context.Context, observer string, now time.Time, shared bool) (bool, error) {
+	read := g.scoutRead()
+	l := read.Limits
 	since := now.Add(-time.Hour).Unix()
 	n, err := g.store.CountTelemetrySpend(ctx, "", since)
 	if err != nil || n >= l.InstancePerHour {
 		return false, err
 	}
 	n, err = g.store.CountTelemetrySpend(ctx, observer, since)
-	return err == nil && n < l.ObserverPerHour, err
+	if err != nil || n >= l.ObserverPerHour || !shared {
+		return err == nil && n < l.ObserverPerHour, err
+	}
+	stored, err := read.StoredShare(ctx, g.store.db, observer)
+	if err != nil {
+		return false, err
+	}
+	n, err = g.store.CountTelemetrySharedSpend(ctx, observer, since)
+	return err == nil && n < l.SharedLimit(stored), err
 }
 
 // variantHashes is the packet's content hash under every payload type it
@@ -645,6 +678,10 @@ type gatewayLogEntry struct {
 	Kind        string // "" for a browser's command, logKindTelemetry, gateway.LogKindUpdate
 	Via         string // gateway.ViaConsole, or "" for the main app's listener
 	SiteAdmin   bool   // the server's mark (site_admin 1, else NULL); a refused row keeps it
+	// Shared marks a telemetry request for a row whose account did not own
+	// the observer's node when it went out (shared 1, else NULL): others'
+	// share of a Scout's budget counts these (checkDurable).
+	Shared bool
 	// FirmwareBefore is the build a Scout reported when its update was
 	// published (an update row only; "" stores NULL).
 	FirmwareBefore string
@@ -673,11 +710,11 @@ func nullInt64(v int64) interface{} {
 func (s *Store) InsertGatewayLog(ctx context.Context, e gatewayLogEntry) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO gateway_log (id, seq, created_at, account_id, observer, target,
 		source, route, payload_type, len, packet_hash, sender_key, status, reason, exp, published_at, kind, via, site_admin,
-		firmware_before)
-		VALUES (?, `+nextSeq+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		firmware_before, shared)
+		VALUES (?, `+nextSeq+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.CreatedAt, e.AccountID, e.Observer, e.Target, e.Source, e.Route, e.PayloadType, e.Len,
 		e.PacketHash, nullString(e.SenderKey), e.Status, nullString(e.Reason), nullInt64(e.Exp), nullInt64(e.PublishedAt),
-		nullString(e.Kind), nullString(e.Via), nullTrue(e.SiteAdmin), nullString(e.FirmwareBefore))
+		nullString(e.Kind), nullString(e.Via), nullTrue(e.SiteAdmin), nullString(e.FirmwareBefore), nullTrue(e.Shared))
 	return err
 }
 
@@ -904,6 +941,16 @@ func (s *Store) CountTelemetrySpend(ctx context.Context, observer string, since 
 		err = s.db.QueryRowContext(ctx, gateway.SQLTelemetrySpendByObserver,
 			observer, since, logKindTelemetry, observer, since).Scan(&n)
 	}
+	return n, err
+}
+
+// CountTelemetrySharedSpend counts the part of CountTelemetrySpend through
+// observer marked shared: what rows of accounts that did not own it used,
+// for the Scout's share for others.
+func (s *Store) CountTelemetrySharedSpend(ctx context.Context, observer string, since int64) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, gateway.SQLTelemetrySharedSpendByObserver,
+		observer, since, logKindTelemetry, observer, since).Scan(&n)
 	return n, err
 }
 
