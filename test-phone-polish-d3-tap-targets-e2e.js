@@ -122,6 +122,10 @@ function audit(page, sels) {
         const near = nearPx;
         const neighbours = [...document.querySelectorAll(TAPPABLE)].filter((o) => {
           if (o === el || o.contains(el) || el.contains(o) || !o.getClientRects().length) return false;
+          // A link inside a closed <details> still reports a box (Chromium
+          // keeps one for the skipped content, at a spot that can lie on top of
+          // a visible control) but is not rendered and takes no tap: not a neighbour (#2020).
+          if (!o.checkVisibility()) return false;
           const q = o.getBoundingClientRect();
           return q.bottom > r.top - near && q.top < r.bottom + near && q.right > r.left - near && q.left < r.right + near
             && q.top >= 0 && q.bottom <= innerHeight;

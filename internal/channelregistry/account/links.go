@@ -9,12 +9,15 @@ package account
 // puts it in each node's name and sends an advert from each; the ingestor
 // proves a node when a new, signature-valid advert of that node, newer than
 // the last one applied for it (#1050), carries the code in the on-air part
-// of its name. Only a repeater or room advert links (a companion is an
-// identity, not a node to own; owner decision 2026-11-29 question 15 adds
-// rooms). The CLI commands that set the name and send the advert are
-// `set name` (firmware src/helpers/CommonCLI.cpp:523-530, refusing the
-// characters isValidName lists at :22-28) and `advert`, a flood advert
-// (:195-198).
+// of its name. A repeater or room advert links (owner decision 2026-11-29
+// question 15 adds rooms), and a companion's advert when the companion is a
+// Scout (scout.go, owner decision 2026-12-31); a plain companion is an
+// identity, not a node to own. The CLI commands that set the name and send
+// the advert are `set name` (firmware src/helpers/CommonCLI.cpp:523-530,
+// refusing the characters isValidName lists at :22-28) and `advert`, a
+// flood advert (:195-198). A companion Scout sends its flood advert from
+// its app connection (examples/companion_radio/MyMesh.cpp,
+// CMD_SEND_SELF_ADVERT with 1); the proof does not read the route type.
 //
 // Co-owners (owner decision 2026-11-29, replacing decision 5): a node has
 // at most MaxOwnersPerNode active links of either tier. A new proof adds an
@@ -188,10 +191,10 @@ func IsAdminOp(op string) bool { return op == OpAdminLinkRemove || op == OpAdmin
 // SkipsWriteBudget reports whether op is never charged to a write window:
 // the revocations and leaving a node. A stolen session must not be able to
 // keep an owner from ending it, nor lock an owner in by spending the
-// budget. Marking notices read is charged like any other write: uncharged,
+// budget, nor keep an owner from removing a succession (#1340). Marking notices read is charged like any other write: uncharged,
 // one account could fill the queue with it.
 func SkipsWriteBudget(op string) bool {
-	return IsRevocation(op) || op == OpLeave || op == OpIdentityRemove || op == OpPasskeyRemove
+	return IsRevocation(op) || op == OpLeave || op == OpIdentityRemove || op == OpPasskeyRemove || op == OpSuccessionRemove
 }
 
 // AccountOps lists every op a signed-in account can send.
@@ -199,7 +202,7 @@ func AccountOps() []string {
 	return []string{OpLogin, OpMyNodesSet, OpMyNodeAdd, OpMyNodeRemove, OpProfileSet, OpSignOutAll, OpDelete, OpRedeem,
 		OpLink, OpLinkAdminLogin, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw, OpStationSet,
 		OpIdentityAdd, OpIdentityAddSigned, OpIdentityRemove, OpIdentityLabel, OpPasskeyAdd, OpPasskeyRemove, OpPasskeyUsed, OpSignInTouch,
-		OpAdminKeyReport, OpAccessListReport}
+		OpAdminKeyReport, OpAccessListReport, OpSuccessionAdd, OpSuccessionRemove}
 }
 
 // ValidObjectionReason accepts the fixed reasons.

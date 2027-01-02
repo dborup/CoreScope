@@ -285,6 +285,38 @@
     history.replaceState(null, '', '#/nodes' + subpath + buildNodesQuery(activeTab, search));
   }
 
+  // #2069: the list's own URL with no node open: its tab, search, sort and
+  // Danish area. Closing the pane writes it, so the URL keeps naming the
+  // list that stays on screen (a reload or a copied URL keeps the area).
+  function listHash() {
+    return '#/nodes' + buildNodesQuery(activeTab, search);
+  }
+
+  // #2069: the full node page opened from the list (a phone's row tap, the
+  // pane's Details and "Open full detail"). It carries the list's params as
+  // the pane URL does, so the node page's Back can return to that list.
+  function nodePageHash(pubkey) {
+    return '#/nodes/' + encodeURIComponent(pubkey) + buildNodesQuery(activeTab, search);
+  }
+
+  // #2069: the list a node page goes back to: #/nodes with only the list's
+  // params from the page's own URL (nodePageHash), as written. A node page
+  // opened from elsewhere (the search box, My Mesh, a shared #/nodes/<key>)
+  // has none and goes back to plain #/nodes, as before. The page's own
+  // params (section=, adverts=, neighbors=, node=) stay behind.
+  var LIST_PARAMS = ['tab', 'search', 'sort'];
+  function listHashFrom(hash) {
+    var h = String(hash || '');
+    var q = h.indexOf('?');
+    var keep = LIST_PARAMS.concat(window.DagiFilter ? DagiFilter.PARAMS : []);
+    var parts = q < 0 ? [] : h.slice(q + 1).split('&').filter(function (p) {
+      var k = p.split('=')[0];
+      try { k = decodeURIComponent(k); } catch (e) { return false; }
+      return keep.indexOf(k) >= 0;
+    });
+    return '#/nodes' + (parts.length ? '?' + parts.join('&') : '');
+  }
+
   // #1033 E: the side pane's URL. #/nodes/<key> always opens the full node
   // page; the pane a row click opens is the list's own URL with
   // node=<key>, so a link to #/nodes/<key> is never the current hash on the
@@ -536,24 +568,12 @@
         renderHashPrefix(n, false) +
         '<dt>Adverts</dt><dd>' + (n.advert_count != null ? n.advert_count : '—') + '</dd>' +
       '</dl>' +
-      '<p style="margin-top:14px"><a class="btn-primary" href="#/nodes/' + encodeURIComponent(n.public_key || '') + '">Open full detail →</a></p>';
+      '<p style="margin-top:14px"><a class="btn-primary" href="' + escapeHtml(nodePageHash(n.public_key || '')) + '">Open full detail →</a></p>';
   }
 
   // #634 (upstream 2296): the link opens one sample packet of the observed path.
   function renderExamplePacketLink(hash) {
     return '<a href="#/packets/' + encodeURIComponent(hash) + '" class="ch-analyze-link">View example packet →</a>';
-  }
-
-  // #1824: Areas publishes both counts from one 24-hour traffic walk.
-  // Every passed-on packet is included in the relayed total. #1852: the
-  // numbers are measurements and stay with the badges off; only the
-  // sentence about the "Key relay" badge goes then.
-  function renderAreaRelay(n) {
-    const a = n.area_relay_24h;
-    if (n.role !== 'repeater' || !a || !Number.isSafeInteger(a.relayed) || !Number.isSafeInteger(a.passedOn)) return '';
-    const packets = a.relayed === 1 ? 'packet' : 'packets';
-    const badge = window.MC_NODE_BADGES === false ? '' : ' The “Key relay” badge counts only these packets and excludes one-byte paths.';
-    return `<p class="node-area-relay" style="color:var(--text-muted);font-size:13px;margin:6px 0">Relayed ${a.relayed.toLocaleString('en-US')} ${packets} in the last 24 hours, including adverts. Another repeater was seen passing on ${a.passedOn.toLocaleString('en-US')}.${badge} We only see routes that reach an observer, so the real number can be higher.</p>`;
   }
 
   function renderRelayActivity(n) {
@@ -1096,7 +1116,7 @@
     // A slide-over left open over this page (browser Back) takes the first press.
     if (e.key === 'Escape' && !e.defaultPrevented) {
       document.removeEventListener('keydown', _nodesEsc);
-      location.hash = '#/nodes';
+      location.hash = listHashFrom(location.hash);
     }
   }
 
@@ -1120,7 +1140,7 @@
     panel.classList.add('empty');
     panel.innerHTML = '<span>Select a node to view details</span>';
     selectedKey = null;
-    history.replaceState(null, '', '#/nodes');
+    history.replaceState(null, '', listHash());
     renderRows();
   }
 
@@ -1142,7 +1162,8 @@
     if (!routeParam && isPhoneLayout()) {
       const paneNode = getHashParams().get('node');
       if (paneNode) {
-        history.replaceState(null, '', '#/nodes/' + encodeURIComponent(paneNode));
+        // #2069: the pane URL's list params (its area) come along.
+        history.replaceState(null, '', '#/nodes/' + encodeURIComponent(paneNode) + listHashFrom(location.hash).slice('#/nodes'.length));
         routeParam = paneNode;
       }
     }
@@ -1167,7 +1188,7 @@
           <div class="text-center text-muted" style="padding:40px">Loading…</div>
         </div>
       </div>`;
-      document.getElementById('nodeBackBtn').addEventListener('click', () => { location.hash = '#/nodes'; });
+      document.getElementById('nodeBackBtn').addEventListener('click', () => { location.hash = listHashFrom(location.hash); });
       // Wired once here: loadFullNode re-renders the body (theme-refresh) and
       // would stack listeners.
       document.getElementById('nodeFullBody').addEventListener('click', onFullBodyClick);
@@ -1412,7 +1433,7 @@
         '<div class="node-replacement-slot"></div>' +
         '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">' +
           observerLink +
-          '<a href="#/nodes" class="btn-primary" style="text-decoration:none;padding:6px 14px">← Back to Nodes</a>' +
+          '<a href="' + escapeHtml(listHashFrom(location.hash)) + '" class="btn-primary" style="text-decoration:none;padding:6px 14px">← Back to Nodes</a>' +
         '</div>' +
       '</div>';
     return { title: name || key.slice(0, 12) + '…', html };
@@ -1643,7 +1664,7 @@
         <table class="node-stats-table" id="node-stats">
           <tr><td>Status</td><td><span title="${si.statusTooltip}">${statusLabel}</span> <span style="font-size:11px;color:var(--text-muted);margin-left:4px">${statusExplanation}</span></td></tr>
           <tr><td>Last Heard (advert)</td><td>${renderNodeTimestampHtml(lastHeard)}</td></tr>
-          ${(n.role === 'repeater' || n.role === 'room') ? `<tr><td title="Confirmed observed flood-path relay hops; ambiguous hashes and intended direct routes are excluded.">Last Relayed</td><td>${renderRelayActivity(n)}${renderAreaRelay(n)}</td></tr>` : ''}
+          ${(n.role === 'repeater' || n.role === 'room') ? `<tr><td title="Confirmed observed flood-path relay hops; ambiguous hashes and intended direct routes are excluded.">Last Relayed</td><td>${renderRelayActivity(n)}</td></tr>` : ''}
           ${renderTrafficShare(n, true)}
           ${(n.role === 'repeater' || n.role === 'room') && n.bridge_score != null ? (() => {
             // Bridge axis (issue #672 axis 2 of 4): normalized betweenness
@@ -1691,7 +1712,8 @@
           ${renderHashPrefix(n, true)}
         </table>
 
-        ${(n.role === 'repeater' || n.role === 'room') ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
+        ${(window.OwnerBadge ? window.OwnerBadge.ownable(n) : (n.role === 'repeater' || n.role === 'room')) ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div>' : ''}
+        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card" id="node-antenna" hidden></div>' : ''}
         ${n.role === 'repeater' ? '<div class="node-full-card" id="node-telemetry" hidden></div><div class="node-full-card" id="node-remote" hidden></div>' : ''}
         <div class="node-full-card" id="node-scout-update" hidden></div>
 
@@ -2100,7 +2122,7 @@
           '<div class="mono node-load-error-key">' + safePubkey + '</div>' +
           '<div class="node-load-error-detail">' + detail + '</div>' +
           '<div class="node-load-error-actions">' +
-            '<a href="#/nodes" class="btn-primary" style="text-decoration:none;padding:6px 14px">← Back to Nodes</a>' +
+            '<a href="' + escapeHtml(listHashFrom(location.hash)) + '" class="btn-primary" style="text-decoration:none;padding:6px 14px">← Back to Nodes</a>' +
             '<button id="nodeRetryBtn" class="btn-primary" style="padding:6px 14px">Try again</button>' +
           '</div>' +
         '</div>';
@@ -2694,7 +2716,7 @@
         panel.classList.add('empty');
         panel.innerHTML = '<span>Select a node to view details</span>';
         selectedKey = null;
-        history.replaceState(null, '', '#/nodes');
+        history.replaceState(null, '', listHash());
         renderRows();
       }
     });
@@ -2812,9 +2834,10 @@
    * is already the target).
    */
   function navigateToNode(pubkey) {
+    var target = nodePageHash(pubkey); // before destroy()
     destroy();
     var appEl = document.getElementById('app');
-    history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
+    history.replaceState(null, '', target);
     init(appEl, pubkey);
   }
 
@@ -2910,7 +2933,7 @@
   async function selectNode(pubkey, previousRequests) {
     // On mobile, navigate to full-screen node view
     if (isPhoneLayout()) {
-      location.hash = '#/nodes/' + encodeURIComponent(pubkey);
+      location.hash = nodePageHash(pubkey);
       return;
     }
     // Every selection starts a new detail view: pending responses from earlier
@@ -2934,7 +2957,7 @@
         // node's full page. It must not end that page's view or its URL.
         onClose: function () {
           selectedKey = null;
-          if (hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', '#/nodes');
+          if (hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', listHash());
           renderRows();
         }
       });
@@ -3078,7 +3101,7 @@
           <h4>Overview</h4>
           <dl class="detail-meta">
             <dt>Last Heard (advert)</dt><dd>${renderNodeTimestampHtml(lastHeard)}</dd>
-            ${(n.role === 'repeater' || n.role === 'room') ? `<dt>Last Relayed</dt><dd>${renderRelayActivity(n)}${renderAreaRelay(n)}</dd>` : ''}
+            ${(n.role === 'repeater' || n.role === 'room') ? `<dt>Last Relayed</dt><dd>${renderRelayActivity(n)}</dd>` : ''}
             ${renderTrafficShare(n, false)}
             <dt>First Seen</dt><dd>${renderNodeTimestampHtml(n.first_seen)}</dd>
             <dt>${renderPacketCountLabel('nodePacketCountHelp', { fallback: !(stats.totalTransmissions || stats.totalPackets), showSeen: false })}</dt><dd>${totalPackets}</dd>
@@ -3179,8 +3202,7 @@
 
     mountNodeActions(panel.querySelector('.node-detail-actions'), n);
     if (data.telemetry === true) {
-      const tb = showTelemetryButton(panel.querySelector('.node-detail-role'), n.public_key);
-      if (tb) tb.style.marginLeft = '4px';
+      showTelemetryButton(panel.querySelector('.node-detail-role'), n.public_key);
     }
     bindCopyUrl(panel.querySelector('#panelCopyUrlBtn'), n);
 
@@ -3321,6 +3343,9 @@
   window._nodesIsAdvertMessage = isAdvertMessage;
   window._nodesHashNamesNode = hashNamesNode;
   window._nodesPaneHash = paneHash;
+  window._nodesListHash = listHash;
+  window._nodesNodePageHash = nodePageHash;
+  window._nodesListHashFrom = listHashFrom;
   window._nodesRedrawSlideOverBody = redrawSlideOverBody;
   window._nodesHoldFocus = holdFocus;
   window._nodesBadgesWereOpen = badgesWereOpen;
@@ -3328,7 +3353,6 @@
   window._nodesReopenCandidateLists = reopenCandidateLists;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
   window._nodesRenderNodePlace = renderNodePlace;
-  window._nodesRenderAreaRelay = renderAreaRelay;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };

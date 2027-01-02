@@ -54,13 +54,30 @@ function world(opts) {
     calls.push(url);
     return new Promise((resolve, reject) => pending.push({ url, resolve, reject }));
   };
-  const w = loadPublic('analytics-dagi-areas.js', { document: doc, AbortController, window: opts.badgesOff ? { MC_NODE_BADGES: false } : {} });
+  // roles.js mountConfigAction in miniature: the config is settled (badges
+  // on, or off with badgesOff) unless opts.lateConfig holds it until
+  // world.configArrives(); a late config sets MC_NODE_BADGES then.
+  const win = {};
+  let settled = !opts.lateConfig, arrive;
+  const ready = new Promise((r) => { arrive = r; });
+  if (settled) win.MC_NODE_BADGES = !opts.badgesOff;
+  win.mountConfigAction = function (row, testid, build) {
+    function append() {
+      if (row.children.some((c) => c.getAttribute('data-testid') === testid)) return null;
+      const a = build();
+      if (a) row.appendChild(a);
+      return a || null;
+    }
+    return settled ? Promise.resolve(append()) : ready.then(append);
+  };
+  const w = loadPublic('analytics-dagi-areas.js', { document: doc, AbortController, window: win });
   const box = doc.createElement('div');
   world.readyDone = false;
   return {
     mod: w.AnalyticsDagiAreas, doc, box, calls, cmpCalls, pending, dagi,
     render() { return this.mod.render(box, { doc, dagi, fetch }); },
     ready() { world.readyDone = true; readyResolve(); },
+    configArrives(badgesOn) { win.MC_NODE_BADGES = badgesOn; settled = true; arrive(); },
     reply(i, body, status) {
       const p = pending[i];
       p.resolve({ ok: !status || status < 400, status: status || 200, json: () => Promise.resolve(body) });
@@ -240,6 +257,30 @@ test('#1844: the card links to the badges of exactly this area (Tools › Badges
   off.reply(0, answer());
   await offDone;
   assert.strictEqual(off.find('analytics-dagi-badges-link').length, 0);
+});
+
+test('#1951: the badges link waits for the client config: never drawn while it is late, never with badges off', async () => {
+  for (const on of [true, false]) {
+    const w = world({ lateConfig: true });
+    const done = w.render();
+    await settle();
+    w.reply(0, answer());
+    await done;
+    await settle();
+    assert.strictEqual(w.find('analytics-dagi-badges-link').length, 0, 'drawn before the config has arrived');
+    w.configArrives(on);
+    await settle();
+    assert.strictEqual(w.find('analytics-dagi-badges-link').length, on ? 1 : 0, 'config says badges ' + (on ? 'on' : 'off'));
+  }
+  // A config that settled without the key (could not be read): no link.
+  const unknown = world({ lateConfig: true });
+  const uDone = unknown.render();
+  await settle();
+  unknown.reply(0, answer());
+  await uDone;
+  unknown.configArrives(undefined);
+  await settle();
+  assert.strictEqual(unknown.find('analytics-dagi-badges-link').length, 0);
 });
 
 test('no busiest repeaters: says so', async () => {

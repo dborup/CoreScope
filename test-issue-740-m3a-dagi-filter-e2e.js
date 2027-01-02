@@ -26,8 +26,9 @@
  *  6. Timing: the first open (the panel and the Kommune tab's ~100 rows)
  *     and one search (the other ~620 rows) plus the pick, at 4x CPU
  *     throttling, within the budget.
- *  7. Reload: the pick survives a reload with no param (localStorage), and a
- *     link param overrides it.
+ *  7. Reload: a link's area is not kept on a page without the param (#2069);
+ *     a pick in the control survives a reload with no param (localStorage),
+ *     and a link param overrides it.
  *  8. Warm tab: a loaded #/nodes, then #/map, then #/nodes?kommune=0860 (and
  *     the same for ?region=) sends one request with the param and filters the
  *     list; the router applies a link after destroy(), so the cached list
@@ -278,10 +279,20 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await ctx.close();
   });
 
-  await step('reload: the pick is kept without a param, and a link param overrides it', async () => {
+  await step('reload: a link is not kept (#2069), the pick is kept without a param, and a link param overrides it', async () => {
     const { ctx, page } = await cold({ width: 1440, height: 900 }, false);
     await page.goto(BASE + '/#/nodes?dkregion=1084', { waitUntil: 'domcontentloaded' });
     await listLoaded(page);
+    await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+    await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+    await listLoaded(page);
+    await page.waitForSelector('.dagi-trigger', { state: 'visible' });
+    assert((await trigger(page)) === 'Denmark: All', 'the link\'s area was kept: ' + await trigger(page));
+    await page.click('.dagi-trigger');
+    await page.keyboard.type('hovedstaden');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => location.hash === '#/nodes?dkregion=1084');
     await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
     await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
     await listLoaded(page);

@@ -602,6 +602,73 @@ const flat = s => s.replace(/\s+/g, ' ');
       assert.equal((await hashParams(page)).window, '24h');
     });
 
+    // #2081 point 2: a named sender listed only for its steady rhythm, whose
+    // messages are no longer stored (the server's sender count is 0), said
+    // "Posts every 5 min" beside "Messages 0" and "Channels —" while its run
+    // held 10 messages (seen on real data in the v0.2.15 walk). Its row now
+    // says what a row without a sender name says: the messages of its runs
+    // ("in 2 runs" for two) and the run's channel and first repeater.
+    const gone = Object.assign({}, base, {
+      replyRule,
+      totals: sample.totals,
+      entries: [
+        entry({ id: ID(21), groupId: ID(21), channelHash: '12', channelName: '#pulse', firstHop: '49321F', periodSec: 299, messages: 10, since: T(160), lastSeen: T(159), stoppedAt: T(158),
+          senders: [{ name: 'Pulse Sender', messages: 3 }], samplePackets: [] }),
+        entry({ id: ID(31), groupId: ID(30), channelHash: '34', channelName: '#tick', firstHop: 'AB12', periodSec: 600, messages: 11, since: T(150), lastSeen: T(149), stoppedAt: T(148), senders: [{ name: 'Tick Sender', messages: 2 }] }),
+        entry({ id: ID(32), groupId: ID(30), channelHash: '34', channelName: '#tick', firstHop: 'AB12', periodSec: 600, messages: 12, since: T(140), lastSeen: T(139), stoppedAt: T(138), senders: [{ name: 'Tick Sender', messages: 2 }] }),
+        entry({ id: ID(41), groupId: ID(40), channelHash: 'EE', firstHop: 'F9EA5E', periodSec: 3540, messages: 11, since: T(130), lastSeen: T(129), stoppedAt: T(128) }),
+        entry({ id: ID(42), groupId: ID(40), channelHash: 'EE', firstHop: 'F9EA5E', periodSec: 3540, messages: 12, since: T(120), lastSeen: T(119), stoppedAt: T(118) }),
+        entry({ id: ID(51), groupId: ID(50), channelHash: '56', channelName: '#beat', firstHop: 'CD34', periodSec: 900, messages: 60, since: T(110), lastSeen: T(60), stoppedAt: T(59), senders: [{ name: 'Beat Sender', messages: 60 }] }),
+        entry({ id: ID(52), groupId: ID(50), channelHash: '56', channelName: '#beat', firstHop: 'CD34', periodSec: 900, messages: 60, since: T(50), lastSeen: T(2), running: true, senders: [{ name: 'Beat Sender', messages: 60 }] }),
+      ],
+      senders: [
+        sender({ name: 'HarbourBot', messages: 504, answers: answers({ askers: 16 }) }),
+        sender({ name: 'Pulse Sender', messages: 0, airtimeMs: 0, relayAirtimeMs: 0, channels: [], perDay: DAYS.map(date => ({ date, listed: 0, all: 100 })), perHour: hours(0).map(() => 0),
+          lastSeen: '', samplePackets: [], steadyEntryIds: [ID(21)] }),
+        sender({ name: 'Tick Sender', messages: 0, airtimeMs: 0, relayAirtimeMs: 0, channels: [], lastSeen: '', samplePackets: [], steadyEntryIds: [ID(31), ID(32)] }),
+        // Messages still stored: its own count, as before.
+        sender({ name: 'Beat Sender', messages: 40, channels: [{ hash: '56', name: '#beat', messages: 40, shareOfChannel: 0.3 }], steadyEntryIds: [ID(51), ID(52)] }),
+      ],
+    });
+    for (const [width, height, theme] of [[1280, 800, 'light'], [1280, 800, 'dark'], [375, 560, 'light'], [375, 560, 'dark']]) {
+      await check(`${width}x${height} ${theme} #2081: a steady sender whose messages are gone counts its runs, as a row without a sender name`, async (page) => {
+        await openAnalytics(page);
+        await page.waitForSelector('#analyticsTabs [data-tab="automatic-senders"]:not([hidden])');
+        await tap(page, '#analyticsTabs [data-tab="automatic-senders"]');
+        await page.waitForSelector('tr.as-row[data-key="n|Pulse Sender"]');
+        const cells = key => page.locator(`tr.as-row[data-key="${key}"]`).evaluate(tr => ({
+          what: tr.querySelector('.as-what').textContent.replace(/\s+/g, ' ').trim(),
+          messages: [...tr.querySelector('.as-msgs').childNodes].map(n => n.textContent.trim()).filter(Boolean),
+          channel: tr.querySelector('.as-channel').textContent.replace(/\s+/g, ' ').trim(),
+        }));
+        const pulse = await cells('n|Pulse Sender');
+        const tick = await cells('n|Tick Sender');
+        const noName = await cells('g|g|' + ID(40));
+        assert.match(pulse.what, /Posts every 5 min/);
+        assert.deepEqual(pulse.messages, ['10'], 'one run of 10 messages');
+        assert.equal(pulse.channel, '#pulsefirst repeater 49321F', 'the run\'s channel, then its first repeater on a line of its own');
+        // Two runs: the words of the row without a sender name, the same counts.
+        assert.deepEqual(noName.messages, ['23', 'in 2 runs']);
+        assert.deepEqual(tick.messages, noName.messages);
+        assert.equal(tick.channel, '#tickfirst repeater AB12');
+        // A sender that answers commands, and a steady one whose messages are
+        // still stored, keep their own count and channels.
+        assert.deepEqual((await cells('n|HarbourBot')).messages, ['504']);
+        const beat = await cells('n|Beat Sender');
+        assert.deepEqual(beat.messages, ['40']);
+        assert.match(beat.channel, /^#beat/);
+        assert.match(beat.channel, /30 % of the channel/);
+        // The detail keeps the count of the period, beside its (empty) charts.
+        await tap(page, '.as-toggle[data-key="n|Pulse Sender"]');
+        await page.waitForSelector('.as-detail[data-key="n|Pulse Sender"]');
+        const facts = await page.locator('.as-detail[data-key="n|Pulse Sender"]').innerText();
+        assert.match(facts, /\b0 messages\b/, 'the detail says 0 messages stored');
+        assert.doesNotMatch(facts, /\b10 messages (in|since)\b/, 'not the runs\' count for the period');
+        assert.match(facts, /10 messages/, 'the run still says its 10 messages');
+        await noSidewaysScroll(page);
+      }, { width, height, theme, answer: gone });
+    }
+
     await check('500 rows draw under 50 ms; a refresh rebuilds only the row that changed', async (page, st) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders');
       await page.waitForSelector('.as-table');

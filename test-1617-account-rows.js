@@ -397,11 +397,11 @@ console.log('\n=== #1617 compact rows for Nodes you own (account-links.js) ===\n
       assert.strictEqual(btn().getAttribute('aria-controls'), panel().id);
       assert.strictEqual(btn().getAttribute('aria-expanded'), 'false');
       assert.ok(panel().hidden);
-      assert.match(panel().textContent, /Prove that you control a repeater or room server/);
+      assert.match(panel().textContent, /Prove that you control a repeater, room server or Scout/);
       assert.ok(panel().contains(p.host.querySelector('[data-testid="account-link-flow"]')));
       assert.ok(btn().querySelector('svg use').getAttribute('href').endsWith('#ph-link'));
     });
-    test('a tap opens it; the picker gets one code from inside it, and it stays open across a redraw', async () => {
+    test('a tap opens it; the picker gets one code from inside it, and it stays open across a redraw', () => {
       btn().click();
       assert.strictEqual(btn().getAttribute('aria-expanded'), 'true');
       assert.ok(!panel().hidden);

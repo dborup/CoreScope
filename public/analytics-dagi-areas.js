@@ -633,12 +633,14 @@
   /** #1834: the repeaters with a badge in the area (Tools › Badges).
    *  #1844: exactly this area, by the entry's param and code (never its
    *  name); null for a layer that never holds a badge (postnummer: the
-   *  link could only lead to an empty page), without a code, or with the
-   *  badges off in the client config. */
+   *  link could only lead to an empty page), without a code, or unless the
+   *  client config says the badges are on (#1951: not yet known is not on;
+   *  mountConfigLinks calls this once the config has settled). */
   function badgesLink(doc, entry) {
-    if (!entry || BADGE_PARAMS.indexOf(entry.param) < 0 || entry.code == null || entry.code === '' || window.MC_NODE_BADGES === false) return null;
+    if (!entry || BADGE_PARAMS.indexOf(entry.param) < 0 || entry.code == null || entry.code === '' || window.MC_NODE_BADGES !== true) return null;
     var a = make(doc, 'a', 'analytics-dagi-badges-link', 'Badges in this area →');
     a.href = '#/tools/badges?area=' + entry.param + ':' + encodeURIComponent(String(entry.code));
+    a.setAttribute('data-testid', 'analytics-dagi-badges-link');
     return a;
   }
 
@@ -653,12 +655,13 @@
     return a;
   }
 
-  /** #1943: the Wire link goes into the drawn card's head once the client
-   *  config has settled: in this task when it already has, else when it
-   *  arrives (the head of a card that has left the page gets nothing).
-   *  mountConfigAction (roles.js) adds it at most once. */
-  function mountWireLink(doc, head, entry) {
+  /** #1943, #1951: the badges and Wire links go into the drawn card's head
+   *  once the client config has settled: in this task when it already has,
+   *  else when it arrives (the head of a card that has left the page gets
+   *  nothing). mountConfigAction (roles.js) adds each at most once. */
+  function mountConfigLinks(doc, head, entry) {
     if (!head || typeof window.mountConfigAction !== 'function') return;
+    window.mountConfigAction(head, 'analytics-dagi-badges-link', function () { return badgesLink(doc, entry); }).catch(function () {});
     window.mountConfigAction(head, 'analytics-dagi-wire-link', function () { return wireLink(doc, entry); }).catch(function () {});
   }
 
@@ -825,8 +828,6 @@
     head.appendChild(make(doc, 'div', 'analytics-dagi-meta text-muted', areaMeta(entry, resp)));
     var digest = digestLink(doc, entry);
     if (digest) head.appendChild(digest);
-    var badges = badgesLink(doc, entry);
-    if (badges) head.appendChild(badges);
     card.appendChild(head);
     if (parts) parts.head = head;
     card.appendChild(buildCards(doc, resp, parts));
@@ -1850,7 +1851,7 @@
             var parts = { buttons: {}, panel: null, grid: null, airtime: view.airtime };
             var card = buildOverview(doc, entry, resp, parts);
             frag.appendChild(card);
-            show(frag, function () { mountWireLink(doc, parts.head, entry); });
+            show(frag, function () { mountConfigLinks(doc, parts.head, entry); });
             if (airFocus && prevAir && view.airtime.toggle) {
               try { view.airtime.toggle.focus({ preventScroll: true }); } catch (e) { /* old browser */ }
             }

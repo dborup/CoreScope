@@ -59,7 +59,7 @@ Each message shows the sender's name (with a coloured letter avatar), the text, 
 | **N observers** | How many observers heard it, when more than one did. A message loaded from history starts with at most one observer. Each other observer that hears it again live, while the channel is open, is added to the count. |
 | **N hops** | How many repeaters relayed it before an observer heard it. |
 | **SNR** | The signal-to-noise ratio of the reception, in dB. |
-| **scope: …** | The region scope the message was sent with. **scope: unknown** means it carried a scope, but CoreScope could not tell which one (no configured region matched it for certain). |
+| **scope: …** | The region scope the message was sent with. **scope: unknown** means it carried a scope, but CoreScope has no supported name for it. A name needs at least three stored packets that carry it, or a node that reports it as its own or configured scope. A name that only one or two packets carry is not shown. |
 | **no scope** | The message was flooded without a scope. Hover for what that means and how to set a default scope in the companion app. |
 | **area: …** | Only on sites whose operator configured `areas`. For a relayed message it is the area of the first repeater that relayed it, which is roughly where the sender was; it is only shown when that repeater is known for certain and has a position. For a message heard directly (0 hops) it is the area of the observer that heard it, when that observer has a position. |
 | **View packet →** | Opens the packet on the [Packets](packets.md) page. |
@@ -70,6 +70,22 @@ Hover over a sender's name or avatar to see its role and when it was last seen. 
 New messages arrive live. When you have scrolled up, a **↓ New messages** button appears instead of jumping you to the bottom.
 
 CoreScope answers pings. A message whose whole text is `ping` or `/ping` (any letter case, optionally after an `@name ` mention) gets an extra reply from **CoreScopeBot** under it, on every channel. That reply is only shown in CoreScope, never sent to the mesh, as its label "Not sent to the mesh — CoreScope-only reply" says. It links to the path of the original message and to the **Ping Scores** page.
+
+### Pictures
+
+MeshCore Open can send a small picture to a channel, as a message or as channel data. CoreScope shows both the same way: a message with the sender, the time and a **Show picture** button, with the picture's size in bytes and its format (`im3` or `im4`). Nothing is drawn until you press the button; the first press loads the picture decoder from this site. **Hide** takes the picture away again. Screen readers read who sent it, its size and any words in the picture.
+
+A picture in an older format (`im:`) or a newer one CoreScope cannot draw shows **Unsupported picture format**, and one that cannot be decoded shows **Damaged picture**. Both have **Show original text**, the text the message carried. Press **Hide original text** to fold it again. If the picture decoder itself does not load (a network problem), the message says so and **Show picture** tries again. A channel lists at most its newest 2,000 pictures sent as channel data; older ones are not listed or counted (pictures sent as channel text are not limited). Pictures are shown only on channels the server can read, and the operator can switch them off (see [Configuration](configuration.md#channel-pictures)); then such a message shows its text. On the [Packets](packets.md) page a picture sent as channel data has the type **Picture**.
+
+### What a message cost
+
+Under each message the meta line says what it cost on the air, for example **airtime at least 8.0 s** (one decimal under 10 s, whole seconds above). Under a picture the line says it in full, for example **Airtime: at least 200 s in all, sent on by at least 136 repeaters · What does it cost?**, or **Airtime: at least 0.9 s, no repeater seen sending it on** when no repeater was seen. The size line above it gives the frame's bytes, "· 150 bytes on the air", where it fits (not on a phone). Press either one for a short explanation under the message, with a link to [What does a message cost?](analytics.md#what-does-a-message-cost-tools); **Escape** closes it.
+
+The figure counts the sender's own sending and each repeater the observers saw send the message on, once each, times the time on air of the message's shortest frame (with no repeater's hash in its path) under the radio settings of this site (`analytics.loraPreset`). The repeaters are the different hop hashes in the paths of all the copies the observers heard: a repeater adds its hash when it passes a message on, so two different hashes of one length are always two different repeaters. Repeaters that share a short hash count once. A hash that only one observer saw and that matches no repeater shown on this site is left out, as it may be a byte changed on the way. So the figure is **at least**: repeaters no observer heard are not counted, and the real figure is the same or higher. The seconds are added up over all the sendings, so the mesh is not busy that long in any one place.
+
+[What does a message cost?](analytics.md#what-does-a-message-cost-tools) counts differently: the repeaters the server recognised in the paths, times the frame as an observer stored it, without the sender. On the project's test data the figure here is a median 1.16 times that page's count for the same message (1.03 to 1.92 times), and a message in which that page recognises no repeater still shows the sender's sending here.
+
+A new message's figure grows while its copies arrive, without the list jumping or an open explanation closing. Messages sent along a known route show no figure. Nor do messages on a channel you added with your own key: your browser reads them, the server cannot, so they show no figure when they arrive and none after you reload.
 
 ### Links to a channel
 
@@ -105,7 +121,7 @@ The region filter limits the list and the messages to what observers in the chos
 
 If the operator defined region groups, quick-pick buttons under the filter select a whole group at once.
 
-Your choice is saved in this browser and shared with the other pages that have a region filter. On the Channels page it is also part of the page address: with some regions chosen, the address ends in `?region=` and their codes, for example `#/channels?region=SJC`. With every region chosen there is no `?region=`. A copied channel link therefore opens with the same regions, and opening it makes them your saved choice.
+Your choice is saved in this browser and shared with the other pages that have a region filter. On the Channels page it is also part of the page address: with some regions chosen, the address ends in `?region=` and their codes, for example `#/channels?region=SJC`. With every region chosen there is no `?region=`. A copied channel link therefore opens with the same regions. Opening a link with `?region=` shows its regions on the page it opens, also after a reload or Back, but does not save them: going on from the menu brings your own saved choice back. Only a choice in the filter is saved. After you make a choice, going Back to a page an earlier link opened keeps your choice.
 
 ## Shared channels
 

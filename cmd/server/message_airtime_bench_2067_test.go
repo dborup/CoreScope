@@ -1,0 +1,121 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// maBenchKey is repeater n of the benchmarks: its first two bytes, the hop
+// hash of a two-byte path, differ for n < 150.
+func maBenchKey(n int) string { return fmt.Sprintf("%04x%060d", (n*397+11)%65536, n) }
+
+// maBenchPath is copy k of message i: 6 two-byte hops out of 150 repeaters.
+func maBenchPath(i, k int) []string {
+	hops := make([]string, 6)
+	for h := range hops {
+		hops[h] = strings.ToUpper(maBenchKey((i*7 + k*3 + h*11) % 150)[:4])
+	}
+	return hops
+}
+
+// #2067: the message list read Channels asks for (200 messages) on a busy
+// channel: each message heard 40 times by 8 observers, every observation a
+// path of 6 two-byte hops out of 150 repeaters (8,000 observation rows),
+// the hop test over those 150 repeaters. Run on master (its call without the
+// hop test) and on this branch:
+//
+//	go test -run '^$' -bench BenchmarkChannelMessages2067 -benchmem -count 6 .
+func BenchmarkChannelMessages2067(b *testing.B) {
+	db := pinTestDB(b, true, false)
+	for _, col := range []string{"snr REAL", "rssi REAL", "direction TEXT", "resolved_path TEXT"} {
+		if _, err := db.conn.Exec(`ALTER TABLE observations ADD COLUMN ` + col); err != nil {
+			b.Fatal(err)
+		}
+	}
+	db.hasResolvedPathFlag.forceTrue()
+	for i := 1; i <= 8; i++ {
+		if _, err := db.conn.Exec(`INSERT INTO observers (id, name, iata) VALUES (?, ?, 'CPH')`, fmt.Sprintf("obs%d", i), fmt.Sprintf("O%d", i)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	nodes := make([]nodeInfo, 150)
+	for n := range nodes {
+		nodes[n] = nodeInfo{PublicKey: maBenchKey(n), Name: fmt.Sprint("R", n), Role: "repeater"}
+	}
+	known := visibleRelayHashes(buildPrefixMap(nodes), nil)
+	frame := "1546" + strings.Repeat("ab", 120) // flood, 6 two-byte hops, 122 bytes
+	for i := 0; i < 200; i++ {
+		at := picChBase.Add(time.Duration(i) * time.Minute)
+		res, err := db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, channel_hash)
+			VALUES (?, ?, ?, 1, 5, ?, 'Public')`, frame, fmt.Sprintf("bench%04d", i), at.Format(time.RFC3339),
+			chanTextDecodedJSON("Public", "Ann", fmt.Sprintf("message %d", i)))
+		if err != nil {
+			b.Fatal(err)
+		}
+		id, _ := res.LastInsertId()
+		for k := 0; k < 40; k++ {
+			hops, keys := maBenchPath(i, k), make([]string, 6)
+			for h := range hops {
+				keys[h] = `"` + maBenchKey((i*7+k*3+h*11)%150) + `"`
+				hops[h] = `"` + hops[h] + `"`
+			}
+			if _, err := db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp, snr, resolved_path) VALUES (?, ?, ?, ?, 5, ?)`,
+				id, k%8+1, "["+strings.Join(hops, ",")+"]", at.Unix()+int64(k), "["+strings.Join(keys, ",")+"]"); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	msgs, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil, known)
+	if err != nil || len(msgs) != 200 {
+		b.Fatalf("got %d messages, %v", len(msgs), err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, err := db.getVisibleChannelMessages("Public", 200, 0, "", nil, known); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// #2067: the live figure of one busy message (200 copies by 40 observers,
+// 6 two-byte hops each) per reception: "add" is a reception of a message
+// whose tally the store holds (the usual case), "build" one whose tally it
+// builds from all its copies (its first live reception after a start, or
+// after its tally went).
+//
+//	go test -run '^$' -bench BenchmarkLiveRelayFields2067 -benchmem -count 6 .
+func BenchmarkLiveRelayFields2067(b *testing.B) {
+	nodes := make([]nodeInfo, 150)
+	for n := range nodes {
+		nodes[n] = nodeInfo{PublicKey: maBenchKey(n), Name: fmt.Sprint("R", n), Role: "repeater"}
+	}
+	pm := buildPrefixMap(nodes)
+	grp := PayloadGRP_TXT
+	tx := &StoreTx{ID: 1, RawHex: "1546" + strings.Repeat("ab", 120), PayloadType: &grp}
+	for k := 0; k < 200; k++ {
+		tx.Observations = append(tx.Observations, &StoreObs{ID: k + 1, ObserverID: fmt.Sprint("obs", k%40), PathJSON: `["` + strings.Join(maBenchPath(1, k), `","`) + `"]`})
+	}
+	s := &PacketStore{}
+	for _, c := range []struct {
+		name  string
+		reset bool
+	}{{"add", false}, {"build", true}} {
+		b.Run(c.name, func(b *testing.B) {
+			s.hopTallies = liveHopTallies{}
+			if _, ok := s.liveRelayFields(tx, tx.Observations[0], pm); !ok {
+				b.Fatal("no count")
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if c.reset {
+					s.hopTallies = liveHopTallies{}
+				}
+				s.liveRelayFields(tx, tx.Observations[i%200], pm)
+			}
+		})
+	}
+}
