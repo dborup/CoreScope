@@ -23,7 +23,7 @@ import (
 type relayObsPair struct{ key, obs int32 }
 
 // relayObserverIndex holds one relay pass's pairs. Not safe for concurrent
-// use; the pass fills it under the store's read lock.
+// use; the pass fills it from its copy of the store (relayTx).
 type relayObserverIndex struct {
 	byID  map[string]int32 // observer ID as stored → index
 	ids   []string         // index → lower-case observer ID
@@ -96,12 +96,13 @@ func (r *relayObserverIndex) observer(id string) int32 {
 // observer once per key it named: a display-path observation each, though
 // the display path is resolved once. keys builds the transmission's keys
 // (the same ones forEachObservedRelayHop would). Returns the transmission's
-// range of pairs. tx must have observations; the caller holds s.mu.
-func (r *relayObserverIndex) addTx(tx *StoreTx, keys *relayKeyCollector) (start, end int32) {
+// range of pairs. tx must have observations; it is a copy (relayTx), so
+// no lock is needed.
+func (r *relayObserverIndex) addTx(tx *relayTx, keys *relayKeyCollector) (start, end int32) {
 	start = int32(len(r.pairs))
 	displayDone := false
-	for _, obs := range tx.Observations {
-		if obs == nil || !isFloodObservation(obs, tx) {
+	for _, obs := range tx.obs {
+		if obs == nil || !tx.route.isFloodObservation(obs) {
 			continue
 		}
 		oi := int32(-1)
@@ -109,11 +110,11 @@ func (r *relayObserverIndex) addTx(tx *StoreTx, keys *relayKeyCollector) (start,
 			oi = r.observer(obs.ObserverID)
 		}
 		from := len(r.pairs)
-		if obs.PathJSON == tx.PathJSON {
+		if obs.PathJSON == tx.path {
 			if !displayDone {
 				displayDone = true
 				r.disp = r.disp[:0]
-				for _, token := range txGetParsedPath(tx) {
+				for _, token := range tx.parsedPath() {
 					if ki := keys.index(token); ki >= 0 {
 						r.disp = append(r.disp, ki)
 					}

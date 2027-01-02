@@ -109,7 +109,8 @@ type NodeBadgesResponse struct {
 	// before it.
 	AreasAt string `json:"areasAt,omitempty"`
 	// FirewallAt is when the pass behind firewall ran (#1817); absent
-	// before it and with it off.
+	// before it, with it off, and once that pass started firewallMaxAge
+	// (75 minutes) ago or more with no newer one (#2093).
 	FirewallAt string         `json:"firewallAt,omitempty"`
 	Rules      NodeBadgeRules `json:"rules"`
 	// Nodes are the repeaters with at least one badge, by pubkey.
@@ -138,7 +139,8 @@ type NodeBadgeFirewallRules struct {
 	MaxHop     int `json:"maxHop"`
 	MinOffered int `json:"minOffered"`
 	MinExpect  int `json:"minExpect"`
-	// MinExpectKeep: a holder keeps the badge down to this expect (#1925).
+	// MinExpectKeep: a holder keeps the badge down to this expect (#1925);
+	// not after a restart or once its pass expired (#2093).
 	MinExpectKeep int `json:"minExpectKeep"`
 	MinNear       int `json:"minNear"`
 	MinScopedFar  int `json:"minScopedFar"`
@@ -722,12 +724,17 @@ func (s *Server) nodeBadgesJSON() []byte {
 }
 
 // firewallKey sets key's firewall inputs (#1817): whether the pass is on
-// and, if so, its last snapshot. The page and the share card both key by
-// them, so neither replaces the other's answer.
+// and, if so, its last snapshot while it is fresh (firewallFresh, #2093;
+// an expired one is none, as before the first pass). The page and the
+// share card both key by them, so neither replaces the other's answer,
+// and a warm answer built from a snapshot that has since expired no
+// longer matches the key.
 func (s *Server) firewallKey(key *nodeBadgesCache) {
 	_, key.fwOn = s.cfg.FirewallRules()
 	if key.fwOn {
-		key.fw = s.firewallSnap.Load()
+		if snap := s.firewallSnap.Load(); snap != nil && firewallFresh(snap, s.firewallClock()) {
+			key.fw = snap
+		}
 	}
 }
 

@@ -408,7 +408,7 @@ func TestDagiAreaNodesPerf1230(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		t0 := time.Now()
 		for k := range dagiAreaKinds {
-			if _, ok := st.areaNodes(bigL, bigKey, k, ""); !ok {
+			if _, ok := st.areaNodes(bigL, bigKey, k, "", nil); !ok {
 				t.Fatal("no slot")
 			}
 		}

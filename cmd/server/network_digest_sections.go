@@ -504,7 +504,7 @@ func (s *Server) addDigestSections(ctx context.Context, d *NetworkDigest, now, s
 	if b := d.BusiestRepeaters; b != nil {
 		visible := b.Repeaters[:0] // digestBusiest copied the published list
 		for _, r := range b.Repeaters {
-			if !identityHidden(s.cfg, r.PublicKey, r.Name) && !identityHidden(s.cfg, r.PublicKey, hiddenNames[strings.ToLower(r.PublicKey)]...) {
+			if !identityHiddenNow(s.cfg, hiddenNames, r.PublicKey, r.Name) {
 				visible = append(visible, r)
 			}
 		}

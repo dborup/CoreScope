@@ -276,6 +276,7 @@ function loadLive(opts) {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/payload-labels.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/drag-manager.js'), 'utf8'), ctx, { filename: 'drag-manager.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/roles.js'), 'utf8'), ctx, { filename: 'roles.js' }); // createDrawTickets (#2112)
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/live.js'), 'utf8'), ctx, { filename: 'live.js', timeout: 3000 });
   const add = (id) => {
     const p = dragPanel(id);

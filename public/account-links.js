@@ -12,7 +12,7 @@
 // Server contract (cmd/server/accounts_links.go):
 //   POST   /api/account/links {pubkeys}            → 202 {requestId, code, expiresAt, nodes:[{pubkey, name, role, nameBudgetBytes, suggestedName}]}
 //                                                     404 unknown/hidden/not a repeater, room or companion Scout · 409 at the cap / already an owner · 429
-//   GET    /api/account/links/requests/{id}        → {status: queued|pending|error, error, expiresAt, nodes:[{pubkey, status: pending|linked|expired|refused, refusal}]}
+//   GET    /api/account/links/requests/{id}        → {status: queued|pending|error, error, expiresAt, nodes:[{pubkey, status: pending|linked|expired|refused, refusal, grantsBefore, sharedPerHour}]}
 //   DELETE /api/account/links/{pubkey}             → 202 {requestId} (leave; never budget-blocked)
 //   POST   /api/account/links/{pubkey}/visibility  {showPublic, consent} → 202 {requestId}
 //                                                     consent 1 = the owner-list label (#1114); 400 for consent with showPublic false
@@ -989,6 +989,8 @@
     // moves to "You own" at once (deps.onLinked).
     var seen = {};
     ((deps.account && deps.account.links) || []).forEach(function (l) { seen[String(l.pubkey).toLowerCase()] = true; });
+    var noticed = {}; // the Scouts whose carried-over sharing is said
+
     p.nodes.forEach(function (n) {
       var li = el('li', 'acct-link-row');
       li.setAttribute('data-testid', 'account-link-row');
@@ -1045,6 +1047,16 @@
         ch.setAttribute('data-kind', c.kind);
         var k = String(n.pubkey).toLowerCase();
         if (n.status === 'linked' && !seen[k]) { seen[k] = true; linked = true; }
+        var note = scoutNotice(n);
+        if (note && !noticed[k]) {
+          noticed[k] = true;
+          var p = el('p', 'acct-note acct-link-scout-note', note.text + ' ');
+          p.setAttribute('data-testid', 'account-link-scout-note');
+          var a = el('a', null, 'See it under Telemetry through your Scouts');
+          a.href = note.href;
+          p.appendChild(a);
+          ch.parentNode.appendChild(p);
+        }
       });
       if (linked && deps.onLinked) deps.onLinked();
       if (batchDone(st)) {
@@ -1052,6 +1064,26 @@
         status(line, 'Every node is decided. Remember to give each node its old name back, then send an advert.', 'success');
       }
     });
+  }
+
+  // scoutNotice: on a node linked now that is a Scout whose earlier owners
+  // shared its radio, what it carries over, in words, and the link to its
+  // row under Telemetry through your Scouts: {text, href}, or null when
+  // there is nothing to say. grantsBefore counts the approvals its owners
+  // before gave (absent at 0); sharedPerHour is its own share for others,
+  // present only when it differs from the site's default.
+  function scoutNotice(n) {
+    if (!n || n.status !== 'linked' || typeof n.pubkey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(n.pubkey)) return null;
+    var before = typeof n.grantsBefore === 'number' && n.grantsBefore >= 1 && n.grantsBefore % 1 === 0 ? n.grantsBefore : 0;
+    var share = typeof n.sharedPerHour === 'number' && n.sharedPerHour >= 0 && n.sharedPerHour % 1 === 0 ? n.sharedPerHour : null;
+    if (!before && share == null) return null;
+    var parts = [];
+    if (before) {
+      parts.push('This Scout’s owners before you approved ' + before + ' repeater' + (before === 1 ? '' : 's') +
+        ' of others for background telemetry through it. The approvals stand until you stop them.');
+    }
+    if (share != null) parts.push('Its share for others’ repeaters stays as they set it: up to ' + share + ' requests an hour.');
+    return { text: parts.join(' '), href: '#/account?scout=' + n.pubkey.toUpperCase() };
   }
 
   // inRow (#1762): the section sits in the page's Notices row, whose
@@ -1198,6 +1230,7 @@
     editStationHref: editStationHref,
     stationEditable: stationEditable,
     noticeText: noticeText,
+    scoutNotice: scoutNotice,
     objectionValid: objectionValid,
     pendingUsable: pendingUsable,
     PENDING_KEY: PENDING_KEY

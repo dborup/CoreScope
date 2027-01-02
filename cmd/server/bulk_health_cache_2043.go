@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -93,6 +94,14 @@ func newBulkHealthCache(now func() time.Time) *bulkHealthCache {
 // cache) and leaves the cache as if the walk had failed. The returned rows
 // are shared: callers must not modify them or what they point to.
 func (c *bulkHealthCache) get(key bulkHealthKey, ttl time.Duration, compute func() ([]BulkHealthEntry, bool)) []BulkHealthEntry {
+	rows, _ := c.getContext(context.Background(), key, ttl, compute)
+	return rows
+}
+
+// getContext is get for one request: a reader whose ctx ends while it waits
+// for another reader's walk or for a free walk turn stops waiting and gets
+// ctx's error (#2120). A walk that already runs is not cancelled.
+func (c *bulkHealthCache) getContext(ctx context.Context, key bulkHealthKey, ttl time.Duration, compute func() ([]BulkHealthEntry, bool)) ([]BulkHealthEntry, error) {
 	for {
 		c.mu.Lock()
 		sl := c.slots[key]
@@ -104,49 +113,64 @@ func (c *bulkHealthCache) get(key bulkHealthKey, ttl time.Duration, compute func
 				}
 				rows := sl.rows
 				c.mu.Unlock()
-				return rows
+				return rows, nil
 			}
 		}
 		// A miss: no answer yet, or one too old to serve.
 		if sl != nil && sl.flight != nil {
 			flight := sl.flight
 			c.mu.Unlock()
-			<-flight
-			continue // use its answer, or walk if it failed
+			select {
+			case <-flight:
+				continue // use its answer, or walk if it failed
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
 		if sl == nil {
 			if !c.makeRoomLocked() {
 				c.mu.Unlock()
-				return c.walkUncached(compute) // every slot is computing
+				return c.walkUncached(ctx, compute) // every slot is computing
 			}
 			sl = &bulkHealthSlot{}
 			c.slots[key] = sl
 		}
 		sl.flight = make(chan struct{})
 		c.mu.Unlock()
-		return c.walkInto(key, sl, compute)
+		return c.walkInto(ctx, key, sl, compute)
 	}
 }
 
 // walkInto runs compute for key's slot once a walk turn is free and stores
-// its answer. The deferred finish also runs when compute panics.
-func (c *bulkHealthCache) walkInto(key bulkHealthKey, sl *bulkHealthSlot, compute func() ([]BulkHealthEntry, bool)) (rows []BulkHealthEntry) {
-	c.turns <- struct{}{}
+// its answer. The deferred finish also runs when compute panics. A reader
+// whose ctx ends before a turn is free ends the walk as a failed one, so
+// the readers waiting on it walk themselves.
+func (c *bulkHealthCache) walkInto(ctx context.Context, key bulkHealthKey, sl *bulkHealthSlot, compute func() ([]BulkHealthEntry, bool)) (rows []BulkHealthEntry, err error) {
+	select {
+	case c.turns <- struct{}{}:
+	case <-ctx.Done():
+		c.finish(key, sl, nil, false)
+		return nil, ctx.Err()
+	}
 	ok := false
 	defer func() {
 		<-c.turns
 		c.finish(key, sl, rows, ok)
 	}()
 	rows, ok = compute()
-	return rows
+	return rows, nil
 }
 
 // walkUncached runs compute in a walk turn without caching its answer.
-func (c *bulkHealthCache) walkUncached(compute func() ([]BulkHealthEntry, bool)) []BulkHealthEntry {
-	c.turns <- struct{}{}
+func (c *bulkHealthCache) walkUncached(ctx context.Context, compute func() ([]BulkHealthEntry, bool)) ([]BulkHealthEntry, error) {
+	select {
+	case c.turns <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	defer func() { <-c.turns }()
 	rows, _ := compute()
-	return rows
+	return rows, nil
 }
 
 // startRefreshLocked starts one background walk of key's stale answer
@@ -259,23 +283,63 @@ func (c *bulkHealthCache) evictOldestLocked(keep *bulkHealthSlot) bool {
 // bulkHealthKeyFor is the cache key of a query. An area answer holds the
 // area's whole filtered set and ignores limit, so its key has none; an area
 // that resolves to no node set is answered as the unfiltered query and
-// shares its key (#2049 review F3).
-func (s *PacketStore) bulkHealthKeyFor(limit int, region, area string) bulkHealthKey {
+// shares its key (#2049 review F3). The region is the code list the walk
+// filters by, so spellings that select the same codes ("", ",", " all ",
+// "sjc" and "SJC") share one key; the limit is the walk's
+// (bulkHealthWalkLimit), so a handful of keys covers every limit (#2120).
+func (s *PacketStore) bulkHealthKeyFor(limit, maxLimit int, region, area string) bulkHealthKey {
+	codes := normalizeRegionCodes(region) // a fresh slice; the filter is a set, so order and repeats do not matter
+	slices.Sort(codes)
+	region = strings.Join(slices.Compact(codes), ",")
 	if area != "" && s.resolveAreaNodes(area) != nil {
 		return bulkHealthKey{region: region, area: area}
 	}
-	return bulkHealthKey{limit: limit, region: region}
+	return bulkHealthKey{limit: bulkHealthWalkLimit(limit, maxLimit), region: region}
+}
+
+// bulkHealthWalkLimit is the limit a walk for limit uses: the next of 50,
+// 100 and 200, then the next multiple of 200, at most maxLimit (when set)
+// and never under limit. A region or unfiltered answer is the first rows
+// of the most recently seen nodes, so the first limit rows of the walk's
+// answer are limit's answer.
+func bulkHealthWalkLimit(limit, maxLimit int) int {
+	step := 50
+	for step < limit && step < 200 {
+		step *= 2
+	}
+	if step < limit {
+		step = (limit + 199) / 200 * 200
+	}
+	if maxLimit > 0 && step > maxLimit {
+		step = maxLimit
+	}
+	return max(step, limit)
 }
 
 // BulkHealth is GetBulkHealth served from the per-query cache (#2043).
 // A store not built by NewPacketStore has no cache and walks every time.
 func (s *PacketStore) BulkHealth(limit int, region, area string) []BulkHealthEntry {
+	rows, _ := s.BulkHealthContext(context.Background(), limit, region, area)
+	return rows
+}
+
+// BulkHealthContext is BulkHealth for one request: it stops waiting for a
+// walk turn, or for another reader's walk, once ctx ends (#2120).
+func (s *PacketStore) BulkHealthContext(ctx context.Context, limit int, region, area string) ([]BulkHealthEntry, error) {
 	if s.bulkHealth == nil {
-		return s.GetBulkHealth(limit, region, area)
+		return s.GetBulkHealth(limit, region, area), nil
 	}
-	key := s.bulkHealthKeyFor(limit, region, area)
-	return s.bulkHealth.get(key, s.rfCacheTTL,
-		func() ([]BulkHealthEntry, bool) { return s.computeBulkHealth(limit, region, key.area) })
+	maxLimit := 0
+	if s.config != nil && s.config.ListLimits != nil {
+		maxLimit = s.config.ListLimits.BulkHealthMax
+	}
+	key := s.bulkHealthKeyFor(limit, maxLimit, region, area)
+	rows, err := s.bulkHealth.getContext(ctx, key, s.rfCacheTTL,
+		func() ([]BulkHealthEntry, bool) { return s.computeBulkHealth(key.limit, key.region, key.area) })
+	if key.area == "" && len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows, err
 }
 
 // bulkHealthLiveNodes reads the current nodes row (name, role, position)

@@ -136,9 +136,10 @@ func (s *Server) telemetrySwitchPass(ctx context.Context) (int, error) {
 
 // telemetrySwitchFor is the switch for row: to the first route
 // gatewayRoutes offers that is not the row's and goes through an observer
-// whose node the account owns, after the checks the owner's own opt-in has
-// (the gateway open to the account, a verified owner, a repeater). ok is
-// false when there is none.
+// whose node the account owns, or another owner's Scout the shared rule
+// lets the row run through (switchScouts), after the checks the owner's
+// own opt-in has (the gateway open to the account, a verified owner, a
+// repeater). ok is false when there is none.
 func (s *Server) telemetrySwitchFor(ctx context.Context, g *gatewayService, row telemetrySwitchRow, now time.Time) (gateway.TelemetryRequest, bool, error) {
 	var none gateway.TelemetryRequest
 	if closed, err := s.gatewayClosedTo(ctx, g, row.account); err != nil || closed {
@@ -151,13 +152,14 @@ func (s *Server) telemetrySwitchFor(ctx context.Context, g *gatewayService, row 
 	if repeater, err := a.isRepeater(ctx, row.target); err != nil || !repeater {
 		return none, false, err
 	}
-	// Only to an observer whose node the account owns: a Scout is closed
-	// to other accounts (§9).
-	owned, err := a.ownedNodes(ctx, row.account)
+	// Only to an observer whose node the account owns, or a Scout whose
+	// owners approved the repeater: a Scout is closed to other accounts
+	// otherwise (§9), and a switch never asks.
+	scouts, err := s.switchScouts(ctx, row, now)
 	if err != nil {
 		return none, false, err
 	}
-	routes, err := s.gatewayRoutes(ctx, g, row.target, gatewayScouts{own: owned}, now)
+	routes, err := s.gatewayRoutes(ctx, g, row.target, gatewayScouts{own: scouts}, now)
 	if err != nil {
 		return none, false, err
 	}

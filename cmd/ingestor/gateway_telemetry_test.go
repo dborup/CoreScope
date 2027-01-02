@@ -1473,7 +1473,7 @@ func TestTelemetryBudgetRaceWaits(t *testing.T) {
 			t.Fatal(err)
 		}
 		budget, err := r.tr.newBudget(ctx, r.clock)
-		if err != nil || !budget.allows(gwObserver) {
+		if err != nil || !budget.allows(&telemetryNode{observer: gwObserver}) {
 			t.Fatalf("budget %v", err)
 		}
 		for i := 0; i < 2; i++ {
@@ -1489,7 +1489,7 @@ func TestTelemetryBudgetRaceWaits(t *testing.T) {
 		if lastTry, _, _, pathAt, lastErr := r.node(); lastTry != nil || pathAt != nil || lastErr != nil {
 			t.Fatalf("path %v: counted as a try: %v %v %v", path, lastTry, pathAt, lastErr)
 		}
-		if budget.allows(gwObserver) {
+		if budget.allows(&telemetryNode{observer: gwObserver}) {
 			t.Fatalf("path %v: the tick's budget was not read again", path)
 		}
 	}

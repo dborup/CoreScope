@@ -654,6 +654,11 @@ type PacketStore struct {
 	momentsGraphHook  atomic.Pointer[func(*NeighborGraph)]
 	momentsRelayHook  atomic.Pointer[func(*repeaterRelaySnapshot)]
 	relayRecentWindow atomic.Int64
+	// indexReaders counts relay passes that read copied byPathHop/byNode
+	// slice headers after releasing s.mu (#2130, captureRelayStore); while
+	// it is not 0, writers replace those slices instead of compacting or
+	// sorting them in place (sharedIndexSlices).
+	indexReaders atomic.Int32
 
 	// Singleflight state for ensureNeighborGraph. These were package-globals
 	// in #1203 r0 — moved to per-store fields (PR #1208 review) so parallel
@@ -812,6 +817,9 @@ type PacketStore struct {
 	// Test-only hook called with "miss" and "count" as a subpathCache miss
 	// moves through shareSubpathCount. Nil in production.
 	subpathHook func(stage string)
+	// relayAirtimeSF shares one Relay Airtime Share computation among the
+	// readers who miss on its cache key (#2120).
+	relayAirtimeSF singleflight.Group
 
 	// Test-only hook fired at the very start of loadBackgroundChunks
 	// (after the #1809 invariant check). Nil in production. Used by
@@ -4702,7 +4710,7 @@ func (s *PacketStore) reindexTxPath(tx *StoreTx, oldPath string) {
 	if len(oldHops) > 0 {
 		saved, savedFlag := tx.parsedPath, tx.pathParsed
 		tx.parsedPath, tx.pathParsed = oldHops, true
-		removeTxFromPathHopIndex(s.byPathHop, tx)
+		removeTxFromPathHopIndex(s.byPathHop, tx, s.sharedIndexSlices())
 		tx.parsedPath, tx.pathParsed = saved, savedFlag
 	}
 	// pickBestObservation already parsed the new path into tx.parsedPath.
@@ -5766,7 +5774,8 @@ func relayMetrics(times []int64, now int64) (count1h, count24h int, lastRelayed 
 // removeTxFromPathHopIndex removes a transmission from the keys of its raw
 // path hops. Used when a transmission's best raw path changes; its resolved
 // keys stay. Eviction removes both in one batch (evictFromPathHopIndex).
-func removeTxFromPathHopIndex(idx map[string][]*StoreTx, tx *StoreTx) {
+// cow: write new slices, leave the old ones as they are (sharedIndexSlices).
+func removeTxFromPathHopIndex(idx map[string][]*StoreTx, tx *StoreTx, cow bool) {
 	hops := txGetParsedPath(tx)
 	if len(hops) == 0 {
 		return
@@ -5776,7 +5785,7 @@ func removeTxFromPathHopIndex(idx map[string][]*StoreTx, tx *StoreTx) {
 		key := strings.ToLower(hop)
 		if !seen[key] {
 			seen[key] = true
-			removeTxFromSlice(idx, key, tx)
+			removeTxFromSlice(idx, key, tx, cow)
 		}
 	}
 }
@@ -5863,9 +5872,11 @@ func (s *PacketStore) invalidateRelayStatsCache() {
 
 // removeTxFromSlice removes every occurrence of tx (by ID) from idx[key],
 // deleting the key if empty. slices.DeleteFunc zeroes the discarded tail, so
-// the backing array does not keep the removed transmission alive.
-func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx) {
-	list := slices.DeleteFunc(idx[key], func(t *StoreTx) bool { return t.ID == tx.ID })
+// the backing array does not keep the removed transmission alive. With cow
+// the old slice is left as it is and a new one holds the rest
+// (deleteTxsFunc).
+func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx, cow bool) {
+	list := deleteTxsFunc(idx[key], cow, func(t *StoreTx) bool { return t.ID == tx.ID })
 	if len(list) == 0 {
 		delete(idx, key)
 		return
@@ -5890,8 +5901,9 @@ func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx) {
 // lookup per key, plus a sweep of the candidate buckets only. A minute's
 // eviction batch touches few prefixes; a batch spanning every 1-byte
 // prefix sweeps everything, the same shape as compactDistIndex.
-// BenchmarkEvictPathHops_115 measures both.
-func evictFromPathHopIndex(idx map[string][]*StoreTx, evicted map[*StoreTx]bool) {
+// BenchmarkEvictPathHops_115 measures both. With cow a compacted bucket is
+// a new slice and the old one is left as it is (sharedIndexSlices).
+func evictFromPathHopIndex(idx map[string][]*StoreTx, evicted map[*StoreTx]bool, cow bool) {
 	if len(evicted) == 0 {
 		return
 	}
@@ -5921,7 +5933,7 @@ func evictFromPathHopIndex(idx map[string][]*StoreTx, evicted map[*StoreTx]bool)
 		if !hasEvictedHopPrefix(key, prefixes, lens) {
 			continue
 		}
-		kept := slices.DeleteFunc(list, func(tx *StoreTx) bool { return evicted[tx] })
+		kept := deleteTxsFunc(list, cow, func(tx *StoreTx) bool { return evicted[tx] })
 		if len(kept) == len(list) {
 			continue
 		}
@@ -6738,7 +6750,7 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 	s.removeTxsFromResolvedPubkeyIndex(evictedTxIDs)
 	// Remove from the path-hop index: raw AND resolved keys, all duplicates,
 	// in one pass per batch (#115). See evictFromPathHopIndex.
-	evictFromPathHopIndex(s.byPathHop, evictedTxSet)
+	evictFromPathHopIndex(s.byPathHop, evictedTxSet, s.sharedIndexSlices())
 	// ...and their record of indexed resolved keys (#158), so it stays
 	// bounded by the live transmissions.
 	for tx := range evictedTxSet {
@@ -6781,9 +6793,11 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 	// keys missed resolved relays: they were taken from a SQL prefetch of
 	// resolved_path, which the ingestor prunes on its own schedule and its
 	// upsert can rewrite after the server indexed the old value. A list
-	// without an evicted transmission is only read.
+	// without an evicted transmission is only read. While a relay pass reads
+	// copied lists, a compacted list is a new slice (#2130).
+	cow := s.sharedIndexSlices()
 	for nodeKey, list := range s.byNode {
-		filtered := slices.DeleteFunc(list, func(t *StoreTx) bool {
+		filtered := deleteTxsFunc(list, cow, func(t *StoreTx) bool {
 			if !evictedTxSet[t] {
 				return false
 			}
@@ -7989,6 +8003,45 @@ func (s *PacketStore) GetAnalyticsRFWithWindow(region, area string, window TimeW
 	return result
 }
 
+// rfTx is what computeAnalyticsRF reads of one transmission, copied under
+// s.mu (#2130): the hash migration rewrites Hash, FirstSeen and the payload
+// type, and pickBestObservation the display observation's SNR and RSSI.
+// Observations are only appended past the copied length, and the fields
+// the walk reads of one (Timestamp, SNR, RSSI) are set before it is
+// published. tx is kept for ParsedDecoded (DecodedJSON never changes).
+type rfTx struct {
+	tx           *StoreTx
+	Observations []*StoreObs
+	Hash         string
+	FirstSeen    string
+	SNR, RSSI    *float64 // the display observation's (legacy transmissions)
+	pt           int
+	hasPT        bool
+	rawLen       int
+}
+
+// copyRFTxs copies every transmission's RF inputs: O(transmissions) under
+// the read lock (a writer waits about 20 ms at 300,000 transmissions,
+// BenchmarkStoreLockHold2130/rf), the slice sized outside it as
+// copyFirewallTxs does. totalObs is the store's observation count.
+func (s *PacketStore) copyRFTxs() (out []rfTx, totalObs int) {
+	s.mu.RLock()
+	n := len(s.packets)
+	s.mu.RUnlock()
+	out = make([]rfTx, 0, n+n/16)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, tx := range s.packets {
+		c := rfTx{tx: tx, Observations: tx.Observations, Hash: tx.Hash, FirstSeen: tx.FirstSeen,
+			SNR: tx.SNR, RSSI: tx.RSSI, rawLen: len(tx.RawHex)}
+		if tx.PayloadType != nil {
+			c.pt, c.hasPT = *tx.PayloadType, true
+		}
+		out = append(out, c)
+	}
+	return out, s.totalObs
+}
+
 func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow) map[string]interface{} {
 	var areaNodes map[string]bool
 	if area != "" {
@@ -8001,22 +8054,38 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 	if region != "" {
 		regionObs = s.resolveRegionObservers(region)
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	// #2130: without a region (the recurring pass) the transmissions are
+	// copied under the read lock and walked outside it; with one, the walk
+	// over the region's observers holds the lock. Nothing after the walk
+	// reads the store.
+	var txs []rfTx
+	var nPackets, estCap int
+	if regionObs == nil {
+		txs, estCap = s.copyRFTxs()
+		nPackets = len(txs)
+	} else {
+		s.mu.RLock()
+		nPackets, estCap = len(s.packets), s.totalObs
+	}
+	regionLocked := regionObs != nil
+	defer func() {
+		if regionLocked {
+			s.mu.RUnlock()
+		}
+	}()
 
 	// Collect all observations matching the region
-	estCap := s.totalObs
 	if estCap > 2000000 {
 		estCap = 2000000
 	}
 	snrVals := make([]float64, 0, estCap/2)
 	rssiVals := make([]float64, 0, estCap/2)
-	packetSizes := make([]int, 0, len(s.packets))
-	seenSizeHashes := make(map[string]bool, len(s.packets))
-	seenTypeHashes := make(map[string]bool, len(s.packets))
+	packetSizes := make([]int, 0, nPackets)
+	seenSizeHashes := make(map[string]bool, nPackets)
+	seenTypeHashes := make(map[string]bool, nPackets)
 	typeBuckets := map[int]int{}
 	hourBuckets := map[string]int{}
-	seenHourHash := make(map[string]bool, len(s.packets)) // dedup packets-per-hour by hash+hour
+	seenHourHash := make(map[string]bool, nPackets) // dedup packets-per-hour by hash+hour
 	snrByType := map[string]*struct{ vals []float64 }{}
 	sigTime := map[string]*struct {
 		snrs  []float64
@@ -8024,7 +8093,7 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 	}{}
 	scatterAll := make([]struct{ snr, rssi float64 }, 0, estCap/4)
 	totalObs := 0
-	regionalHashes := make(map[string]bool, len(s.packets))
+	regionalHashes := make(map[string]bool, nPackets)
 	var minTimestamp, maxTimestamp string
 
 	if regionObs != nil {
@@ -8127,9 +8196,12 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 				}
 			}
 		}
+		regionLocked = false
+		s.mu.RUnlock()
 	} else {
 		// No region: iterate all transmissions and their observations
-		for _, tx := range s.packets {
+		for i := range txs {
+			tx := &txs[i]
 			// Window filter: skip transmissions outside the requested window.
 			// We use tx.FirstSeen as the bounding timestamp; per-obs window
 			// filter below handles cases where individual obs timestamps differ.
@@ -8137,7 +8209,7 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 				continue
 			}
 			if areaNodes != nil {
-				d := tx.ParsedDecoded()
+				d := tx.tx.ParsedDecoded()
 				pk, _ := d["public_key"].(string)
 				if pk == "" {
 					pk, _ = d["pubKey"].(string)
@@ -8149,23 +8221,23 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 			hash := tx.Hash
 			if hash != "" {
 				regionalHashes[hash] = true
-				if !seenSizeHashes[hash] && tx.RawHex != "" {
+				if !seenSizeHashes[hash] && tx.rawLen != 0 {
 					seenSizeHashes[hash] = true
-					packetSizes = append(packetSizes, len(tx.RawHex)/2)
+					packetSizes = append(packetSizes, tx.rawLen/2)
 				}
-				if !seenTypeHashes[hash] && tx.PayloadType != nil {
+				if !seenTypeHashes[hash] && tx.hasPT {
 					seenTypeHashes[hash] = true
-					typeBuckets[*tx.PayloadType]++
+					typeBuckets[tx.pt]++
 				}
 			}
 
 			// Pre-resolve type name once per transmission
 			typeName := "UNK"
-			if tx.PayloadType != nil {
-				if n, ok := ptNames[*tx.PayloadType]; ok {
+			if tx.hasPT {
+				if n, ok := ptNames[tx.pt]; ok {
 					typeName = n
 				} else {
-					typeName = fmt.Sprintf("UNK(%d)", *tx.PayloadType)
+					typeName = fmt.Sprintf("UNK(%d)", tx.pt)
 				}
 			}
 
@@ -10225,33 +10297,24 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string, window TimeWind
 // then layers in the multiByteCapability augmentation. Extracted so the
 // steady-state recomputer (issue #1240) produces the same shape as the
 // cached GetAnalyticsHashSizes call.
+//
+// #2097: multi-byte capability is a property of the node, so every request
+// carries the whole network's. Only the unscoped result (no region, no
+// area/DAGI scope, no window) computes it and publishes it to the shared
+// index (node detail, node list) and the ingestor's snapshot file. A scoped
+// request borrows it from the global result that is already there
+// (globalMultiByteCapability), confirms its own adopters in it on a copy
+// (confirmAdopters) and publishes nothing; its own lists stay scoped.
 func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area string, window TimeWindow) map[string]interface{} {
 	result := s.computeAnalyticsHashSizes(region, area, window)
-	globalAdopterHS := make(map[string]int)
-	if region == "" {
-		if mbNodes, ok := result["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
-			}
-		}
-	} else {
-		// Pull the global multiByteNodes set without the region/area filter.
-		// Use a separate compute call (not the cached path) to avoid
-		// recursive locking on hashCache and to keep this side-effect free.
-		globalRes := s.computeAnalyticsHashSizes("", "", TimeWindow{})
-		if mbNodes, ok := globalRes["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
-			}
-		}
+	adopters := multiByteAdopters(result)
+	if region != "" || area != "" || !window.IsZero() {
+		result["multiByteCapability"] = confirmAdopters(s.globalMultiByteCapability(), adopters)
+		return result
+	}
+	globalAdopterHS := make(map[string]int, len(adopters))
+	for pk, a := range adopters {
+		globalAdopterHS[pk] = a.hashSize
 	}
 	mbEntries := s.computeMultiByteCapability(globalAdopterHS)
 	result["multiByteCapability"] = mbEntries
@@ -10275,6 +10338,96 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 	s.publishMultibyteCapSnapshot(mbEntries)
 
 	return result
+}
+
+// globalMultiByteCapability is the whole network's multiByteCapability for
+// a scoped Hash Sizes request (#2097, #1049): the unscoped result that
+// GetAnalyticsHashSizes serves. Normally that is the recomputer's snapshot,
+// so a scoped request adds no pass of its own. Before the recomputer has a
+// snapshot (or without one), it is the unscoped result GetAnalyticsHashSizes
+// computes and caches, which a scoped miss then shares for the cache TTL;
+// computing it publishes exactly what an unscoped request would at that
+// moment. The caller holds no lock: GetAnalyticsHashSizes takes cacheMu only
+// around its cache lookups, never across the compute. The list is shared
+// with the snapshot: callers must not modify it (confirmAdopters and the
+// hidden filter, visibleHashSizes, copy).
+func (s *PacketStore) globalMultiByteCapability() []MultiByteCapEntry {
+	caps, _ := s.GetAnalyticsHashSizes("", "", TimeWindow{})["multiByteCapability"].([]MultiByteCapEntry)
+	return caps
+}
+
+// mbAdopter is a multiByteNodes row of a Hash Sizes result.
+type mbAdopter struct {
+	hashSize             int
+	name, role, lastSeen string
+}
+
+// multiByteAdopters is the multiByteNodes rows of a Hash Sizes result whose
+// hash size is advert evidence of multi-byte capability (advertConfirms),
+// by pubkey.
+func multiByteAdopters(result map[string]interface{}) map[string]mbAdopter {
+	rows, _ := result["multiByteNodes"].([]map[string]interface{})
+	out := make(map[string]mbAdopter, len(rows))
+	for _, n := range rows {
+		pk, _ := n["pubkey"].(string)
+		hs, _ := n["hashSize"].(int)
+		if pk == "" || !advertConfirms(hs) {
+			continue
+		}
+		a := mbAdopter{hashSize: hs}
+		a.name, _ = n["name"].(string)
+		a.role, _ = n["role"].(string)
+		a.lastSeen, _ = n["lastSeen"].(string)
+		out[pk] = a
+	}
+	return out
+}
+
+// confirmAdopters is caps with a scoped answer's own adopters confirmed by
+// the advert rule of computeMultiByteCapability (review F1 of #2097): a node
+// the answer lists in multiByteNodes is confirmed in its multiByteCapability
+// too, also when its advert is newer than the global pass caps comes from.
+// A node caps does not hold yet (its node row is newer than that pass) is
+// added, with its name, role and newest advert from the row. caps is shared
+// and never modified: it is copied once, on the first change, and only the
+// copy is re-sorted. O(len(caps) + adopters), no scan.
+func confirmAdopters(caps []MultiByteCapEntry, adopters map[string]mbAdopter) []MultiByteCapEntry {
+	if len(adopters) == 0 {
+		return caps
+	}
+	out := caps
+	copied := false
+	cow := func() {
+		if !copied {
+			out = append(make([]MultiByteCapEntry, 0, len(caps)+len(adopters)), caps...)
+			copied = true
+		}
+	}
+	held := make(map[string]bool, len(adopters))
+	for i := range caps {
+		a, ok := adopters[caps[i].PublicKey]
+		if !ok {
+			continue
+		}
+		held[caps[i].PublicKey] = true
+		if caps[i].Status != "confirmed" {
+			cow()
+			out[i].confirmByAdvert(a.hashSize)
+		}
+	}
+	for pk, a := range adopters {
+		if held[pk] {
+			continue
+		}
+		cow()
+		e := MultiByteCapEntry{PublicKey: pk, Name: a.name, Role: a.role, LastSeen: a.lastSeen}
+		e.confirmByAdvert(a.hashSize)
+		out = append(out, e)
+	}
+	if copied {
+		sortMultiByteCapability(out)
+	}
+	return out
 }
 
 func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window TimeWindow) map[string]interface{} {
@@ -10320,6 +10473,9 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		name, role, lastSeen string
 		packets              int // adverts over the retained history
 		oneBytePackets       int // 1-byte declaring adverts in the window (#1788)
+		// The advert name holds (#2098): its time and store ID.
+		nameAt string
+		nameID int
 	}
 	byNode := map[string]*advertNode{}
 	uniqueHops := map[string]map[string]interface{}{}
@@ -10395,20 +10551,20 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		// keyed by pubKey so same-name nodes don't merge).
 		if advertParsed {
 			pk := advertPK
-			name := advertName
-			if name == "" {
-				if len(pk) >= 8 {
-					name = pk[:8]
-				} else {
-					name = pk
-				}
-			}
 			n := byNode[pk]
 			if n == nil {
-				n = &advertNode{name: name, role: nodeRoleByPK[pk]} // role empty if unknown
+				n = &advertNode{role: nodeRoleByPK[pk]} // role empty if unknown
 				byNode[pk] = n
 			}
 			n.packets++
+			// #2098: the newest non-empty name by the advert's time, not
+			// the first the loop meets (ingest can be out of order, #1807).
+			// Equal times: the higher store ID, the order the hidden-identity
+			// snapshot takes as newest. Without any, the key's first 8.
+			if advertName != "" && (n.name == "" || tx.FirstSeen > n.nameAt ||
+				(tx.FirstSeen == n.nameAt && tx.ID > n.nameID)) {
+				n.name, n.nameAt, n.nameID = advertName, tx.FirstSeen, tx.ID
+			}
 			// The newest advert by time (#1807): ingest can be out of
 			// order, so the last one in the store need not be the newest.
 			if tx.FirstSeen > n.lastSeen {
@@ -10515,6 +10671,12 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 	oneByteNodes := make([]OneByteNode, 0)
 	distributionByRepeaters := map[string]int{"1": 0, "2": 0, "3": 0}
 	for pk, n := range byNode {
+		if n.name == "" { // no advert with a name
+			n.name = pk
+			if len(pk) >= 8 {
+				n.name = pk[:8]
+			}
+		}
 		// #804: when a region filter is active, prefer the repeater's HOME
 		// region over the observer that happened to relay it. Falls back to
 		// the (already-applied) observer-region filter when the node's home
@@ -11263,6 +11425,32 @@ type MultiByteCapEntry struct {
 	LastSeen    string `json:"lastSeen"`
 }
 
+// advertConfirms reports whether a node's own advert with hash size hs
+// confirms multi-byte capability: hs >= 2. An advert carries the full public
+// key, so no prefix collision can blur it.
+func advertConfirms(hs int) bool { return hs >= 2 }
+
+// confirmByAdvert marks e confirmed by its own adverts, whose largest hash
+// size is hs (see advertConfirms).
+func (e *MultiByteCapEntry) confirmByAdvert(hs int) {
+	e.Status = "confirmed"
+	e.Evidence = "advert"
+	e.MaxHashSize = hs
+}
+
+// sortMultiByteCapability orders entries confirmed first, then suspected,
+// then unknown; within each group by name.
+func sortMultiByteCapability(entries []MultiByteCapEntry) {
+	statusOrder := map[string]int{"confirmed": 0, "suspected": 1, "unknown": 2}
+	sort.Slice(entries, func(i, j int) bool {
+		oi, oj := statusOrder[entries[i].Status], statusOrder[entries[j].Status]
+		if oi != oj {
+			return oi < oj
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+}
+
 // computeMultiByteCapability determines multi-byte capability for each
 // node (repeaters, companions, rooms, sensors) using two methods:
 //
@@ -11302,7 +11490,7 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 				maxHS = sz
 			}
 		}
-		if maxHS >= 2 {
+		if advertConfirms(maxHS) {
 			confirmed[pk] = maxHS
 		}
 	}
@@ -11402,15 +11590,11 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		}
 
 		if maxHS, ok := confirmed[pk]; ok {
-			entry.Status = "confirmed"
-			entry.Evidence = "advert"
-			entry.MaxHashSize = maxHS
-		} else if maxHS, ok := adopterHashSizes[pk]; ok && maxHS >= 2 {
+			entry.confirmByAdvert(maxHS)
+		} else if maxHS, ok := adopterHashSizes[pk]; ok && advertConfirms(maxHS) {
 			// Adopter data (from computeAnalyticsHashSizes) shows hash_size >= 2
 			// from advert analysis — this is advert-based evidence, so confirmed.
-			entry.Status = "confirmed"
-			entry.Evidence = "advert"
-			entry.MaxHashSize = maxHS
+			entry.confirmByAdvert(maxHS)
 		} else if maxHS, ok := suspected[pk]; ok {
 			entry.Status = "suspected"
 			entry.Evidence = "path"
@@ -11431,16 +11615,7 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		result = append(result, entry)
 	}
 
-	// Sort: confirmed first, then suspected, then unknown; within each group by name
-	statusOrder := map[string]int{"confirmed": 0, "suspected": 1, "unknown": 2}
-	sort.Slice(result, func(i, j int) bool {
-		oi, oj := statusOrder[result[i].Status], statusOrder[result[j].Status]
-		if oi != oj {
-			return oi < oj
-		}
-		return strings.ToLower(result[i].Name) < strings.ToLower(result[j].Name)
-	})
-
+	sortMultiByteCapability(result)
 	return result
 }
 
