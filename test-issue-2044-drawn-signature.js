@@ -109,16 +109,27 @@ test('init always says the customizer is ready, announced or not', () => {
 // F3 (review of PR 2051). These three change what a page reads without moving
 // any inline CSS variable, so only the signature can see them.
 test('a type or role colour a page reads (window.TYPE_COLORS / ROLE_COLORS) is announced', () => {
-  ['TYPE_COLORS', 'ROLE_COLORS'].forEach((name) => {
-    const h = loadCustomizer({ setup: (ctx) => { ctx.window[name] = { A: '#111111' }; } });
-    h.api.init({});
-    h.events.length = 0;
-    h.api.init({});
-    assert.strictEqual(count(h.events, 'theme-changed'), 0, name + ' unchanged: ' + h.events.join(','));
-    h.ctx.window[name].A = '#222222';
-    h.api.init({});
-    assert.strictEqual(count(h.events, 'theme-changed'), 1, name + ' changed');
-  });
+  // TYPE_COLORS: set through the config, as a page gets it. applyCSS owns
+  // the map (#2144 puts a built-in colour back when the config drops it),
+  // so a hand edit between two runs would be undone before it is read.
+  const ht = loadCustomizer({ setup: (ctx) => { ctx.window.TYPE_COLORS = { A: '#111111' }; } });
+  ht.api.init({ typeColors: { A: '#111111' } });
+  ht.events.length = 0;
+  ht.api.init({ typeColors: { A: '#111111' } });
+  assert.strictEqual(count(ht.events, 'theme-changed'), 0, 'TYPE_COLORS unchanged: ' + ht.events.join(','));
+  ht.api.init({ typeColors: { A: '#222222' } });
+  assert.strictEqual(ht.ctx.window.TYPE_COLORS.A, '#222222', 'set-up: the config moved TYPE_COLORS');
+  assert.strictEqual(count(ht.events, 'theme-changed'), 1, 'TYPE_COLORS changed');
+  // ROLE_COLORS: the customizer never writes it (#1412), roles.js does, so
+  // a change made outside the pipeline is what a page can miss.
+  const hr = loadCustomizer({ setup: (ctx) => { ctx.window.ROLE_COLORS = { A: '#111111' }; } });
+  hr.api.init({});
+  hr.events.length = 0;
+  hr.api.init({});
+  assert.strictEqual(count(hr.events, 'theme-changed'), 0, 'ROLE_COLORS unchanged: ' + hr.events.join(','));
+  hr.ctx.window.ROLE_COLORS.A = '#222222';
+  hr.api.init({});
+  assert.strictEqual(count(hr.events, 'theme-changed'), 1, 'ROLE_COLORS changed');
 });
 test('a timestamp setting a page reads is announced, each of the four', () => {
   [['getTimestampMode', 'ago', 'absolute'], ['getTimestampTimezone', 'local', 'utc'],
@@ -211,6 +222,17 @@ test('a variable the customizer takes off counts, for every kind it writes', () 
     h.api.init({});
     assert.strictEqual(count(h.events, 'theme-changed'), 1, n + ' removed: ' + h.events.join(','));
   });
+});
+test('a heat colour picked again is announced: it lives only in --heat-user-N', () => {
+  // applyCSS takes --heat-N off and writes a user heat pick only to
+  // --heat-user-N, and the theme section is not compared as data.
+  const h = quiet();
+  h.api.setOverride('theme', 'heat1', '#111111');
+  assert.strictEqual(h.rootStyle.getPropertyValue('--heat-user-1'), '#111111', 'set-up: the pick is in its user slot');
+  h.events.length = 0;
+  h.api.setOverride('theme', 'heat1', '#222222');
+  assert.strictEqual(h.rootStyle.getPropertyValue('--heat-user-1'), '#222222', 'set-up: the second pick');
+  assert.strictEqual(count(h.events, 'theme-changed'), 1, h.events.join(','));
 });
 test('a star, a My Mesh node or a saved filter added in between is not announced', () => {
   const h = quiet({ setup: (ctx) => {
