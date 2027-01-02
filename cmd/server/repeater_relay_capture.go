@@ -157,7 +157,9 @@ func buildRelayStoreCopy(txs []relayTx, lists []relayIndexList, nPathHop int) *r
 // not compact or sort those slices in place. Caller holds s.mu for writing,
 // which orders it after the reader's increment (made under the read lock);
 // the reader's decrement follows its last read, so a writer that reads 0
-// writes after every read.
+// writes after every read. The writers do not always copy instead:
+// eviction compacts these lists under the write lock every minute and
+// would then allocate a new slice for each list it touches.
 func (s *PacketStore) sharedIndexSlices() bool {
 	return s.indexReaders.Load() > 0
 }

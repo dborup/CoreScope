@@ -264,3 +264,364 @@ func TestRelaySnapshotConcurrentWrites2130(t *testing.T) {
 	}
 	t.Logf("%d of %d rounds wrote while a pass read its copy; passes per reader %v", sharedWrites, rounds, passes)
 }
+
+// heldIndex is what a relay pass copies of one index under the lock
+// (captureRelayStore): the slice headers, and for the test a clone of their
+// elements as they were.
+type heldIndex struct{ held, want map[string][]*StoreTx }
+
+func holdIndex(idx map[string][]*StoreTx) heldIndex {
+	h := heldIndex{held: make(map[string][]*StoreTx, len(idx)), want: make(map[string][]*StoreTx, len(idx))}
+	for k, l := range idx {
+		h.held[k], h.want[k] = l, slices.Clone(l)
+	}
+	return h
+}
+
+// unchanged fails the test if a writer changed an element of a held slice.
+func (h heldIndex) unchanged(t *testing.T, writer string) {
+	t.Helper()
+	for k, l := range h.held {
+		if !slices.Equal(l, h.want[k]) {
+			t.Fatalf("%s changed the copied list %q in place while a pass read it", writer, k)
+		}
+	}
+}
+
+// indexIDs is idx as transmission IDs, to compare the writer's result
+// between two stores built alike.
+func indexIDs(idx map[string][]*StoreTx) map[string][]int {
+	out := make(map[string][]int, len(idx))
+	for k, l := range idx {
+		for _, tx := range l {
+			out[k] = append(out[k], tx.ID)
+		}
+	}
+	return out
+}
+
+// #2130: while a pass reads copied byPathHop headers (indexReaders 1),
+// reindexTxPath moves a transmission out of its old hop buckets into a new
+// slice and leaves the copied ones as they were. With the counter at 0 it
+// works in place; both give the same index.
+func TestReindexTxPathCopyOnWrite2130(t *testing.T) {
+	var result [2]map[string][]int
+	for readers := int32(0); readers <= 1; readers++ {
+		b := lock2130StoreBuilder(t, 400, 4)
+		s := b.s
+		s.mu.Lock()
+		h := holdIndex(s.byPathHop)
+		s.indexReaders.Store(readers)
+		moved := 0
+		for i, tx := range s.packets {
+			p := b.pool[(i*6+5)%lock2130PathPool] // five hops: longer than most display paths
+			b.nextObs++
+			tx.Observations = append(tx.Observations, &StoreObs{ID: b.nextObs, TransmissionID: tx.ID, ObserverID: "obs-late", Direction: "rx", PathJSON: p.json, Timestamp: tx.FirstSeen})
+			old := tx.PathJSON
+			pickBestObservation(tx)
+			if tx.PathJSON != old {
+				s.reindexTxPath(tx, old)
+				moved++
+			}
+		}
+		if moved == 0 {
+			t.Fatal("no display path moved: the test did not reindex")
+		}
+		if readers > 0 {
+			h.unchanged(t, "reindexTxPath")
+		}
+		s.indexReaders.Store(0)
+		result[readers] = indexIDs(s.byPathHop)
+		s.mu.Unlock()
+	}
+	if !reflect.DeepEqual(result[0], result[1]) {
+		t.Fatal("reindexing with copy-on-write left a different byPathHop than in place")
+	}
+}
+
+// mergeInto runs the content-hash migration's real writer
+// (applyContentHashUpdates) so that loser collides with winner's hash. The
+// fixture indexes byNode without the resolved-pubkey records the merge's key
+// finder reads, so it would miss the loser's relay keys; with the index flag
+// off the merge looks at every byNode list, as it removes them all on a real
+// store. Caller holds s.mu for writing.
+func mergeInto(t *testing.T, s *PacketStore, winner, loser *StoreTx) {
+	t.Helper()
+	s.useResolvedPathIndex = false
+	defer func() { s.useResolvedPathIndex = true }()
+	if _, merged := s.applyContentHashUpdates([]hashUpdate{{tx: loser, oldHash: loser.Hash, newHash: winner.Hash}}, s.snapshotPathNodes()); merged != 1 {
+		t.Fatalf("merged %d transmissions, want 1", merged)
+	}
+}
+
+// #2130: while a pass reads copied byNode headers, the hash migration
+// removes a merged-away transmission from byNode (removeTxsFromByNode) in
+// new slices. Here the duplicate is first seen later than the survivor, so
+// no list is re-sorted.
+func TestHashMergeRemovesFromByNodeCopyOnWrite2130(t *testing.T) {
+	var result [2]map[string][]int
+	for readers := int32(0); readers <= 1; readers++ {
+		b := lock2130StoreBuilder(t, 400, 4)
+		s := b.s
+		s.mu.Lock()
+		winner := s.packets[len(s.packets)/2]
+		loser := b.addTx(time.Now().Add(-5*time.Minute), 3)
+		h := holdIndex(s.byNode)
+		s.indexReaders.Store(readers)
+		mergeInto(t, s, winner, loser)
+		if readers > 0 {
+			h.unchanged(t, "removeTxsFromByNode")
+		}
+		s.indexReaders.Store(0)
+		for k, l := range s.byNode {
+			if slices.Contains(l, loser) {
+				t.Fatalf("byNode %q still holds the merged-away transmission", k)
+			}
+		}
+		result[readers] = indexIDs(s.byNode)
+		s.mu.Unlock()
+	}
+	if !reflect.DeepEqual(result[0], result[1]) {
+		t.Fatal("the merge with copy-on-write left a different byNode than in place")
+	}
+}
+
+// #2130: while a pass reads copied byNode headers, the hash migration
+// re-sorts a survivor's byNode lists (reorderAfterFirstSeenMoved) in
+// copies. The duplicate has one observation and was first seen three hours
+// before the survivor, so the survivor moves back in time and its lists,
+// most of which do not hold the duplicate, are out of order.
+func TestHashMergeResortsByNodeCopyOnWrite2130(t *testing.T) {
+	byFirst := func(x, y *StoreTx) int { return strings.Compare(x.FirstSeen, y.FirstSeen) }
+	var result [2]map[string][]int
+	for readers := int32(0); readers <= 1; readers++ {
+		b := lock2130StoreBuilder(t, 400, 4)
+		s := b.s
+		s.mu.Lock()
+		at := time.Now().Add(-30 * time.Minute)
+		winner := b.addTx(at, 8)
+		loser := b.addTx(at.Add(-3*time.Hour), 1)
+		h := holdIndex(s.byNode)
+		s.indexReaders.Store(readers)
+		mergeInto(t, s, winner, loser)
+		if winner.FirstSeen != loser.FirstSeen {
+			t.Fatal("the survivor did not take the duplicate's first_seen: nothing to re-sort")
+		}
+		if readers > 0 {
+			h.unchanged(t, "the byNode re-sort")
+		}
+		s.indexReaders.Store(0)
+		resorted := 0
+		for k, l := range s.byNode {
+			if !slices.IsSortedFunc(l, byFirst) {
+				t.Fatalf("byNode %q is not in first_seen order after the merge", k)
+			}
+			if slices.Contains(l, winner) && !slices.IsSortedFunc(h.want[k], byFirst) {
+				resorted++
+			}
+		}
+		if resorted == 0 {
+			t.Fatal("no list of the survivor was out of order: the test did not re-sort")
+		}
+		result[readers] = indexIDs(s.byNode)
+		s.mu.Unlock()
+	}
+	if !reflect.DeepEqual(result[0], result[1]) {
+		t.Fatal("the merge with copy-on-write left a different byNode than in place")
+	}
+}
+
+// #2130: relay passes and RF passes run without pause while one writer, in
+// rounds that start while a pass reads its copy, adds transmissions, appends
+// observations that move display paths, runs the content-hash migration
+// (two collisions, one of them moving a survivor's first_seen back, and one
+// plain rehash) and evicts. Every relay result must equal the per-node
+// answer of one store state between the rounds read before and after the
+// pass. After each round every indexed transmission is one the pass copies,
+// so no pass falls back to the locked count. Run with -race.
+func TestRelaySnapshotHashMigrationDuringPass2130(t *testing.T) {
+	const rounds = 30
+	b := lock2130StoreBuilder(t, 1500, 8)
+	s := b.s
+	sample := append([]string{}, b.keys[:40]...)
+	for _, k := range b.keys[100:105] {
+		sample = append(sample, k[:4]) // raw prefix keys
+	}
+	metadata := s.snapshotPathNodes()
+	var oracleMu sync.Mutex
+	var oracle []map[string]RepeaterRelayInfo
+	round := 0
+	publishLocked := func() {
+		now := time.Now().UTC()
+		want := make(map[string]RepeaterRelayInfo, len(sample))
+		for _, k := range sample {
+			want[k] = computeRelayInfoFromEntriesAt(s.collectRelayEntriesLocked(k, metadata), 24, now)
+		}
+		oracleMu.Lock()
+		oracle = append(oracle, want)
+		oracleMu.Unlock()
+	}
+	s.mu.Lock()
+	publishLocked()
+	s.mu.Unlock()
+	readRound := func() int {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return round
+	}
+	matches := func(got map[string]RepeaterRelayInfo, from, to int) bool {
+		oracleMu.Lock()
+		defer oracleMu.Unlock()
+		for r := from; r <= to; r++ {
+			same := true
+			for _, k := range sample {
+				g, ok := got[k]
+				w := oracle[r][k]
+				if !ok && w.LastRelayed == "" && w.RelayCount24h == 0 && g.RelayCount1h == 0 {
+					continue // the bulk pass emits no entry for a key nothing relayed
+				}
+				if !reflect.DeepEqual(g, w) {
+					same = false
+					break
+				}
+			}
+			if same {
+				return true
+			}
+		}
+		return false
+	}
+	// indexedAreCopied reports an indexed transmission that is not in
+	// s.packets (the pass copies s.packets): it would send passes to the
+	// locked fallback. Caller holds s.mu.
+	indexedAreCopied := func() string {
+		live := make(map[*StoreTx]bool, len(s.packets))
+		for _, tx := range s.packets {
+			live[tx] = true
+		}
+		for _, idx := range []map[string][]*StoreTx{s.byPathHop, s.byNode} {
+			for k, l := range idx {
+				for _, tx := range l {
+					if !live[tx] {
+						return k
+					}
+				}
+			}
+		}
+		return ""
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	failures := make(chan string, 4)
+	for r := 0; r < 2; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				from := readRound()
+				got := s.computeRepeaterRelayInfoMap(24)
+				if to := readRound(); !matches(got, from, to) {
+					failures <- "relay info matches no store state between rounds"
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			s.computeAnalyticsRF("", "", TimeWindow{})
+		}
+	}()
+
+	long := 5 // pool paths with five hops
+	sharedRounds, merges := 0, 0
+	for i := 0; i < rounds; i++ {
+		deadline := time.Now().Add(5 * time.Second)
+		for s.indexReaders.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Microsecond)
+		}
+		s.mu.Lock()
+		if s.sharedIndexSlices() {
+			sharedRounds++
+		}
+		now := time.Now()
+		for j := 0; j < 10; j++ {
+			b.addTx(now.Add(-30*time.Minute), 8)
+		}
+		n := len(s.packets)
+		for j := 0; j < 5; j++ {
+			tx := s.packets[(n/3+i*7+j)%n]
+			p := b.pool[long%lock2130PathPool]
+			long += 6
+			for _, rl := range p.relays {
+				s.addToByNode(tx, b.keys[rl])
+			}
+			b.nextObs++
+			tx.Observations = append(tx.Observations, &StoreObs{ID: b.nextObs, TransmissionID: tx.ID, ObserverID: "obs-late", Direction: "rx", PathJSON: p.json, Timestamp: tx.FirstSeen})
+			old := tx.PathJSON
+			pickBestObservation(tx)
+			if tx.PathJSON != old {
+				s.reindexTxPath(tx, old)
+			}
+		}
+		// Two collisions, in which the lower ID survives as in the real
+		// merge. The second duplicate is new and first seen three hours
+		// before its survivor, so the survivor's first_seen moves back and
+		// its byNode lists are re-sorted.
+		var ups []hashUpdate
+		a, l := s.packets[(n/2+i*13)%n], s.packets[(n/2+i*13+37)%n]
+		if l.ID < a.ID {
+			a, l = l, a
+		}
+		if a != l && a.Hash != l.Hash {
+			ups = append(ups, hashUpdate{tx: l, oldHash: l.Hash, newHash: a.Hash})
+		}
+		w := s.packets[n-10]
+		d := b.addTx(now.Add(-3*time.Hour-30*time.Minute), 1)
+		ups = append(ups, hashUpdate{tx: d, oldHash: d.Hash, newHash: w.Hash})
+		c := s.packets[(n/4+i*17)%n]
+		ups = append(ups, hashUpdate{tx: c, oldHash: c.Hash, newHash: c.Hash + "r"})
+		// See mergeInto for why the index flag is off around the merge.
+		s.useResolvedPathIndex = false
+		_, m := s.applyContentHashUpdates(ups, metadata)
+		s.useResolvedPathIndex = true
+		merges += m
+		s.retentionHours = (time.Duration(166-i)*time.Hour + 55*time.Minute).Hours()
+		s.EvictStale()
+		if k := indexedAreCopied(); k != "" {
+			t.Errorf("round %d: index %q names a transmission the pass does not copy", i, k)
+		}
+		round++
+		publishLocked()
+		s.mu.Unlock()
+	}
+	close(stop)
+	wg.Wait()
+	close(failures)
+	for f := range failures {
+		t.Fatal(f)
+	}
+	if got := s.computeRepeaterRelayInfoMap(24); !matches(got, round, round) {
+		t.Fatal("final relay info differs from the per-node pass")
+	}
+	if n := s.indexReaders.Load(); n != 0 {
+		t.Fatalf("indexReaders = %d after the passes", n)
+	}
+	if sharedRounds == 0 || merges == 0 {
+		t.Fatalf("%d rounds wrote while a pass read its copy, %d merges: the test exercised nothing", sharedRounds, merges)
+	}
+	t.Logf("%d of %d rounds wrote while a pass read its copy; %d merges", sharedRounds, rounds, merges)
+}

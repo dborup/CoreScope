@@ -168,6 +168,8 @@ func (s *PacketStore) relaySnapshotPass(windowHours float64, locked bool) (*repe
 	captured, lists, nPathHop := s.captureRelayStore(captured, lists)
 	release := s.mu.RUnlock
 	if !locked {
+		// Before RUnlock: a writer that took the lock between the two
+		// would read 0 and compact a slice this pass has just copied.
 		s.indexReaders.Add(1)
 		release = func() { s.indexReaders.Add(-1) }
 		s.mu.RUnlock()
