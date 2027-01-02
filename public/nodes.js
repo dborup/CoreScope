@@ -2165,6 +2165,7 @@
     selectedKey = null;
     _loadNodesReqId++; // #2109: a load still in flight must not write into a left page
     _nodesLeftOwed = false;
+    _nodesLoadFailed = false;
   }
 
   let _themeRefreshHandler = null;
@@ -2183,6 +2184,10 @@
   // that takes its place: on a cold page it is the only one that builds the
   // table, and after a tab click the only one that marks the new tab.
   let _nodesLeftOwed = false;
+  // #2023: the newest load failed and no list is drawn. renderRows() (the
+  // theme-refresh app.js sends after a cold load, a sort) then draws the
+  // failure line with Try again, not "No nodes found".
+  let _nodesLoadFailed = false;
 
   let _allNodes = null; // cached full node list
   // #740 M3a: the query _allNodes was fetched under (nodesQueryKey). The
@@ -2376,9 +2381,9 @@
 
   // opts.bust: fetch fresh pages even if the same request is in flight (#279).
   // opts.retried: "Try again" asked for this load (#2023); a failure then gives it the focus.
-  // #2023: the failure line goes into the table when there is one; a first
-  // load that failed has none yet (renderLeft() draws it), so it goes into
-  // the left pane. Either way "Try again" loads the list once more.
+  // #2023: the failure line goes into the table. A failed load draws the
+  // pane first when it has none (PR#2116 review F1), so the left-pane branch
+  // is only a fallback. Either way "Try again" loads the list once more.
   function renderLoadFailure(focusRetry) {
     const block = '<div role="alert" aria-live="polite">Failed to load nodes. Please try again.</div>'
       + '<button type="button" class="btn-secondary" id="nodesRetryBtn">Try again</button>';
@@ -2533,6 +2538,7 @@
         });
       }
       nodes = list;
+      _nodesLoadFailed = false;
 
       // Auto-sync claimed → favorites
       syncClaimedToFavorites();
@@ -2551,6 +2557,7 @@
     } catch (e) {
       if (!live()) return;
       console.error('Failed to load nodes:', e);
+      _nodesLoadFailed = true;
       // The error line goes into the table, so a load that fails before any
       // table was built (a cold page) builds it first (PR#2116 review F1).
       // A failing full load also draws the pane it owes (PR#2116 review N1):
@@ -2783,6 +2790,11 @@
   function renderRows() {
     const tbody = document.getElementById('nodesBody');
     if (!tbody) return;
+    if (_nodesLoadFailed && !nodes.length) {
+      const hadFocus = !!document.activeElement && document.activeElement.id === 'nodesRetryBtn';
+      renderLoadFailure(hadFocus);
+      return;
+    }
 
     // #1616, #1658: the redraw replaces every row, and whatever had the
     // keyboard focus in one with it (a theme refresh, a WS update, the

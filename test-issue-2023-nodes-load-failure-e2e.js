@@ -6,7 +6,10 @@
  * blank: no message, no way to retry but a reload.
  *
  *   A. /api/nodes answers 500: #nodesLeft carries the failure line (role=alert)
- *      and a "Try again" button; no table, no stale rows.
+ *      and a "Try again" button; no stale rows. Since #2116 a failed load
+ *      builds the pane, so the line sits in its table.
+ *   A2. The theme-refresh app.js sends after a cold load redraws the rows: the
+ *      failure line and "Try again" stay, not "No nodes found".
  *   B. "Try again" (a real click, a real tap) while the server still fails: the
  *      line stays and the button has the focus again.
  *   C. "Try again" once the server answers: the list is drawn, the line is gone.
@@ -44,6 +47,10 @@ async function scenario(browser, vp) {
     sessionStorage.setItem('t2023-seeded', '1');
     localStorage.clear();
   });
+  await page.addInitScript(() => {
+    window.__t2023Refreshes = 0;
+    window.addEventListener('theme-refresh', () => { window.__t2023Refreshes++; });
+  });
   let failing = true, asked = 0, gate = null;
   await page.route((u) => new URL(u).pathname === '/api/nodes', async (route) => {
     asked++;
@@ -75,6 +82,14 @@ async function scenario(browser, vp) {
     assert(s.alert && /failed to load nodes/i.test(s.alert), 'no failure line: ' + JSON.stringify(s));
     assert(s.retry, 'no Try again button: ' + JSON.stringify(s));
     assert(s.rows === 0, 'rows on screen: ' + s.rows);
+  });
+
+  await step(`${vp.name} A2: the failure line and Try again outlast the startup theme-refresh`, async () => {
+    await page.waitForFunction(() => window.__t2023Refreshes > 0, null, { timeout: 5000 });
+    await page.waitForTimeout(100);
+    const s = await state();
+    assert(s.alert && /failed to load nodes/i.test(s.alert), 'the theme-refresh removed the failure line: ' + JSON.stringify(s));
+    assert(s.retry, 'the theme-refresh removed Try again: ' + JSON.stringify(s));
   });
 
   await step(`${vp.name} B: Try again while the server still fails keeps the line and the focus`, async () => {

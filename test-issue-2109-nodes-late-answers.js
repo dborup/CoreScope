@@ -83,8 +83,14 @@ function makeEnv(opts) {
   // A held DagiFilter.ready() / MeshConfigReady when the case asks for one.
   const held = {};
   const deferred = (name) => { let r; const p = new Promise((res) => { r = res; }); held[name] = r; return p; };
+  // window listeners (theme-refresh, #2023), so a case can send the event.
+  const winListeners = {};
   const ctx = {
-    window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+    window: {
+      addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+      removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter((f) => f !== fn); },
+      dispatchEvent() {},
+    },
     document: {
       readyState: 'complete', getElementById: el, querySelectorAll: () => [], querySelector: () => null,
       addEventListener() {}, removeEventListener() {}, createElement: () => el('x' + Math.random()),
@@ -150,6 +156,8 @@ function makeEnv(opts) {
     init() { pageMod.init(el('page')); },
     destroy() { pageMod.destroy(); },
     setRegion(r) { region = r; if (regionHandler) regionHandler(); },
+    // A window event as app.js sends it (theme-refresh: no detail on a cold load).
+    fire(type, ev) { (winListeners[type] || []).slice().forEach((fn) => fn(ev || {})); },
     // One ADVERT over the socket, as the page's debounced handler gets it.
     advert(pubKey) {
       wsFn([{ type: 'packet', data: { packet: { payload_type: 4 }, decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { pubKey, name: 'Adv' } } } }]);
@@ -454,6 +462,31 @@ async function settle(env, byKey, holdSkew) { await flush(); answerSide(env, byK
     const lefts = env.writes.slice(mid).filter((w) => w.indexOf('nodesLeft:') === 0);
     assert.strictEqual(lefts.length, 0, 'the refresh after a failed load does not rebuild the pane: ' + lefts.length);
     assert.ok(env.shown().indexOf('Back-1') >= 0, 'the refresh\'s rows are drawn');
+  });
+
+  await test('13. a failed first load keeps its failure line and Try again through the startup theme-refresh (#2023)', async () => {
+    const env = makeEnv();
+    env.init();
+    await settle(env);
+    env.listCalls()[0].reject(new Error('down 2023'));
+    await settle(env);
+    const body = () => env.el('nodesBody').innerHTML;
+    assert.ok(body().indexOf('Failed to load nodes') >= 0 && body().indexOf('nodesRetryBtn') >= 0, 'the failure line with Try again: ' + body());
+    // app.js sends one theme-refresh 300 ms after a cold load; the handler
+    // redraws the rows, and with no list it drew "No nodes found" over the line.
+    env.fire('theme-refresh');
+    await settle(env);
+    assert.ok(body().indexOf('No nodes found') < 0, 'the theme-refresh drew "No nodes found" over the failure: ' + body());
+    assert.ok(body().indexOf('Failed to load nodes') >= 0 && body().indexOf('nodesRetryBtn') >= 0, 'the failure line and Try again stay: ' + body());
+    // Once a load works, the rows are drawn again, and a theme-refresh keeps them.
+    env.advert('ef'.repeat(32));
+    await settle(env);
+    env.listCalls()[1].resolve(page(nodeList('Back', 2)));
+    await settle(env);
+    assert.ok(env.shown().indexOf('Back-1') >= 0, 'the list is drawn after the server is back');
+    env.fire('theme-refresh');
+    await settle(env);
+    assert.ok(env.shown().indexOf('Back-1') >= 0 && body().indexOf('Failed to load nodes') < 0, 'a later theme-refresh draws the rows: ' + body());
   });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
