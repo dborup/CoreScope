@@ -1818,6 +1818,27 @@
       if (!confirm('Remove channel "' + confirmName + '"?\n\nThis will permanently remove the key from this browser and clear cached messages. You will need to re-enter the key to decrypt this channel again.')) return;
       removeUserChannelKey(channelHash);
     }
+    // #2023: Try again after a failed list load. One request per tap: the
+    // button is disabled (same words) until the answer; the focus follows
+    // the button when the load fails again.
+    var loadFailureEl = document.getElementById('chLoadFailure');
+    if (loadFailureEl) loadFailureEl.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-ch-retry]');
+      if (!btn || btn.disabled) return;
+      // The keyboard was on the button (the same test as RetryNotice).
+      var hadFocus = document.activeElement === btn;
+      btn.disabled = true;
+      loadChannels(false, { bust: true }).then(function () {
+        // Only while the focus is free: a visitor who moved it keeps it.
+        var again = loadFailureEl.querySelector('[data-ch-retry]');
+        var active = document.activeElement;
+        var free = !active || active === document.body || loadFailureEl.contains(active);
+        if (again && free) again.focus();
+        // The load worked and the button is gone: the focus goes to the list
+        // instead of falling to the document (#2023, as Map and Observers).
+        else if (!again && hadFocus && free) { chListEl.tabIndex = -1; chListEl.focus({ preventScroll: true }); }
+      });
+    });
     // Keyboard: Enter/Space/ArrowDown on a row trigger opens the menu.
     chListEl.addEventListener('keydown', function (e) {
       var trig = e.target.closest && e.target.closest('[data-row-menu]');
@@ -1856,21 +1877,6 @@
     });
     chListEl.addEventListener('scroll', function () { closeRowMenu(false); });
     window.addEventListener('resize', _chRowMenuResize = function () { closeRowMenu(false); });
-    // #2023: Try again after a failed list load. One request per tap: the
-    // button is disabled (same words) until the answer; the focus follows
-    // the button when the load fails again.
-    var loadFailureEl = document.getElementById('chLoadFailure');
-    if (loadFailureEl) loadFailureEl.addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-ch-retry]');
-      if (!btn || btn.disabled) return;
-      btn.disabled = true;
-      loadChannels(false, { bust: true }).then(function () {
-        // Only while the focus is free: a visitor who moved it keeps it.
-        var again = loadFailureEl.querySelector('[data-ch-retry]');
-        var active = document.activeElement;
-        if (again && (!active || active === document.body || loadFailureEl.contains(active))) again.focus();
-      });
-    });
     chListEl.addEventListener('click', (e) => {
       // #354: the overflow trigger opens/closes the menu without selecting the row.
       const menuTrig = e.target.closest('[data-row-menu]');

@@ -214,6 +214,23 @@ async function scenarioRegionAfterRetry(browser, vp) {
   await ctx.close();
 }
 
+// J: the keyboard was on Try again and the load works: the focus lands on the
+// list, not on the document.
+async function scenarioFocus(browser, vp) {
+  console.log(`\n── ${vp.name}: focus after a successful Try again`);
+  const { ctx, page, t } = await open(browser, vp);
+  await step(`${vp.name} J: a keyboard press on Try again that works leaves the focus on the list`, async () => {
+    await page.waitForSelector('#chLoadFailure [data-ch-retry]');
+    t.failing = false;
+    await page.focus('#chLoadFailure [data-ch-retry]');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('#chLoadFailure [data-ch-retry]') && document.querySelectorAll('#chList .ch-item, #chList .ch-row').length > 0);
+    const a = await page.evaluate(() => { const e = document.activeElement; return e ? (e.id || e.tagName) : null; });
+    assert(a === 'chList', 'the focus is on ' + a);
+  });
+  await ctx.close();
+}
+
 async function scenarioOwn(browser, vp) {
   console.log(`\n── ${vp.name}: an own channel in this browser`);
   const { ctx, page, sockets, t, state, press } = await open(browser, vp, KEYS);
@@ -271,6 +288,7 @@ async function scenarioOwn(browser, vp) {
   try {
     await scenario(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
     await scenario(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
+    await scenarioFocus(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
     await scenarioOwn(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
     await scenarioOwn(browser, { name: '375x560 touch', viewport: { width: 375, height: 560 }, hasTouch: true });
     await scenarioRegionAfterRetry(browser, { name: '1280x800', viewport: { width: 1280, height: 800 } });
