@@ -1464,7 +1464,11 @@
     return `<button type="button" class="sort-help node-packet-count-help" aria-label="${label} help" aria-describedby="${id}">${label} <span aria-hidden="true">ⓘ</span><span class="sort-help-tip" id="${id}" role="tooltip">${escapeHtml(text)}</span></button>`;
   }
 
-  function setupPacketCountHelp(app) {
+  // The boxes a help button can sit in. The slide-over hangs on <body>, not in
+  // #app, so the listeners below are on the document (#2134 review N1).
+  const HELP_BOX = '#nodesRight, #nodeFullBody, .slide-over-content';
+
+  function setupPacketCountHelp(_app) {
     let activeHelp = null;
     let frame = 0;
 
@@ -1473,7 +1477,7 @@
       const tip = activeHelp.querySelector('.sort-help-tip');
       if (!tip.offsetHeight) return;
       const trigger = activeHelp.getBoundingClientRect();
-      const container = activeHelp.closest('#nodesRight, #nodeFullBody');
+      const container = activeHelp.closest(HELP_BOX);
       if (!container) return;
       const bounds = container.getBoundingClientRect();
       const top = Math.max(0, bounds.top);
@@ -1494,7 +1498,7 @@
 
     function open(event) {
       const help = event.target.closest('.node-packet-count-help');
-      if (!help || help.contains(event.relatedTarget)) return;
+      if (!help || !help.closest(HELP_BOX) || help.contains(event.relatedTarget)) return;
       activeHelp = help;
       help.classList.remove('help-dismissed');
       if (event.type === 'pointerover') help.classList.toggle('help-touch', event.pointerType === 'touch');
@@ -1514,16 +1518,16 @@
       event.stopImmediatePropagation();
     }
 
-    app.addEventListener('pointerover', open);
-    app.addEventListener('focusin', open);
-    app.addEventListener('scroll', schedule, true);
+    document.addEventListener('pointerover', open);
+    document.addEventListener('focusin', open);
+    document.addEventListener('scroll', schedule, true);
     window.addEventListener('resize', schedule);
     // Capture also dismisses hover-only help before the page's Escape shortcuts.
     document.addEventListener('keydown', dismiss, true);
     return () => {
-      app.removeEventListener('pointerover', open);
-      app.removeEventListener('focusin', open);
-      app.removeEventListener('scroll', schedule, true);
+      document.removeEventListener('pointerover', open);
+      document.removeEventListener('focusin', open);
+      document.removeEventListener('scroll', schedule, true);
       window.removeEventListener('resize', schedule);
       document.removeEventListener('keydown', dismiss, true);
       cancelAnimationFrame(frame);

@@ -238,7 +238,12 @@ async function main() {
     if (!b) return null;
     const tip = b.querySelector('.sort-help-tip');
     const r = tip.getBoundingClientRect();
-    return { shown: tip.offsetHeight > 0, text: tip.textContent, onScreen: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, title: !!b.closest('[title]') };
+    // The box that scrolls the button's view: the tip must lie inside it, not
+    // only inside the window (#2134 review N1: the slide-over cut its top).
+    const box = b.closest('.slide-over-content, #nodesRight, #nodeFullBody');
+    const c = box ? box.getBoundingClientRect() : null;
+    const inBox = !c || (r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5 && r.left >= c.left - 0.5 && r.right <= c.right + 0.5);
+    return { shown: tip.offsetHeight > 0, text: tip.textContent, onScreen: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, inBox, title: !!b.closest('[title]') };
   }, label);
 
   async function tabTo(page, label, max = 80) {
@@ -302,19 +307,22 @@ async function main() {
     });
   }
 
-  await step('820x1180 touch slide-over: a tap on Traffic share ⓘ shows its explanation', async () => {
-    const { ctx, page } = await newPage(browser, 820, 1180, true);
-    try {
-      await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('#nodesBody tr[data-key]');
-      await page.evaluate(k => { window.location.hash = '#/nodes?node=' + k; }, rep.public_key);
-      await page.waitForSelector('.slide-over-content button.node-packet-count-help[aria-label="Traffic share help"]');
-      await page.locator('.slide-over-content button[aria-label="Traffic share help"]').tap();
-      await settle(page);
-      const s = await help(page, 'Traffic share');
-      assert(s.shown && /non-advert mesh traffic/.test(s.text) && s.onScreen, JSON.stringify(s));
-    } finally { await ctx.close(); }
-  });
+  for (const [w, h] of [[820, 1180], [641, 700], [1023, 500]]) {
+    await step(`${w}x${h} touch slide-over: a tap on Traffic share ⓘ shows its explanation, whole inside the slide-over's box`, async () => {
+      const { ctx, page } = await newPage(browser, w, h, true);
+      try {
+        await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('#nodesBody tr[data-key]');
+        await page.evaluate(k => { window.location.hash = '#/nodes?node=' + k; }, rep.public_key);
+        await page.waitForSelector('.slide-over-content button.node-packet-count-help[aria-label="Traffic share help"]');
+        await page.locator('.slide-over-content button[aria-label="Traffic share help"]').tap();
+        await settle(page);
+        const s = await help(page, 'Traffic share');
+        assert(s.shown && /non-advert mesh traffic/.test(s.text) && s.onScreen, JSON.stringify(s));
+        assert(s.inBox, 'the explanation is cut by the slide-over: ' + JSON.stringify(s));
+      } finally { await ctx.close(); }
+    });
+  }
 
   console.log('\n#2134 point 4: the packet field table');
 
@@ -447,6 +455,29 @@ async function main() {
       await settle(page);
       p = await pane(page);
       assert(p.shown && p.paneW >= 300, 'the pane is not back in landscape: ' + JSON.stringify(p));
+    } finally { await ctx.close(); }
+  });
+
+  // The edge is SlideOver's BP: 1023 still uses the slide-over, 1024 the pane
+  // (#2134 review N3).
+  await step('1023 px: the empty pane is hidden and a node opens in the slide-over; 1024 px: the pane is shown', async () => {
+    let { ctx, page } = await newPage(browser, 1023, 768, true);
+    try {
+      await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#nodesBody tr[data-key]');
+      await settle(page);
+      const p = await pane(page);
+      assert(p.empty && !p.shown, '1023: the empty pane is shown: ' + JSON.stringify(p));
+      await page.locator('#nodesBody tr[data-key]').nth(1).tap();
+      await page.waitForSelector('.slide-over-panel[data-state="open"]');
+    } finally { await ctx.close(); }
+    ({ ctx, page } = await newPage(browser, 1024, 768, false));
+    try {
+      await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#nodesBody tr[data-key]');
+      await settle(page);
+      const p = await pane(page);
+      assert(p.empty && p.shown && p.paneW >= 300, '1024: ' + JSON.stringify(p));
     } finally { await ctx.close(); }
   });
 

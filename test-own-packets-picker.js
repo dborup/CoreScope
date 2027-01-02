@@ -60,7 +60,7 @@ function makeDom() {
     dispatch(t, ev) { (this.listeners[t] || []).forEach((fn) => fn(Object.assign({ type: t, preventDefault() {} }, ev || {}))); }
     focus() { doc.activeElement = this; this.dispatch('focus'); }
     blur() { if (doc.activeElement === this) doc.activeElement = null; this.dispatch('blur'); }
-    select() {}
+    select() { this.selects = (this.selects || 0) + 1; }
     querySelectorAll(sel) {
       const cls = sel.replace(/^\./, '');
       const out = [];
@@ -237,11 +237,15 @@ test('keepFocusOnEnter: Enter picks and the focus stays in the field, the list c
   m.runTimers();
   assert.strictEqual(m.els.dropdown.querySelectorAll('.opt').length, 1);
   m.els.input.dispatch('keydown', { key: 'ArrowDown' });
+  const selects = m.els.input.selects;
   m.els.input.dispatch('keydown', { key: 'Enter' });
   assert.strictEqual(m.picker.node().public_key, ME);
   assert.strictEqual(env.doc.activeElement, m.els.input);
   assert.strictEqual(m.els.input.value, 'Mia Pocket');
   m.runTimers();
+  // #2134 review N2: the refocus does not select the name (typing would
+  // replace it); no list opens (asserted below).
+  assert.strictEqual(m.els.input.selects, selects, 'the refocus selected the text');
   // The focus coming back does not open the list again.
   assert.strictEqual(m.els.dropdown.querySelectorAll('.opt').length, 0);
   assert.ok(m.els.dropdown.classList.contains('hidden'));
