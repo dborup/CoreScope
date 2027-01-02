@@ -32,6 +32,83 @@
     watchedMaps.add(mapRef);
     mapRef.once('unload', function () { removedMaps.add(mapRef); });
   }
+  // #2134 (7): on a computer the Route panel lies beside or over the map,
+  // and the map element can reach past the edge of its box (route-view.css
+  // shifts it by the panel's width while flex still sizes it to the full
+  // row). routeFitPadding is the fitBounds padding that keeps the route in
+  // the part of the map that can be seen: inside the clip box and clear of
+  // the panel. All rects are {left, top, right, bottom} in page pixels; a
+  // panel that is hidden or does not overlap the map adds nothing.
+  function routeFitPadding(mapRect, clipRect, panelRect, base) {
+    var left = Math.max(mapRect.left, clipRect.left);
+    var right = Math.min(mapRect.right, clipRect.right);
+    var top = Math.max(mapRect.top, clipRect.top);
+    var bottom = Math.min(mapRect.bottom, clipRect.bottom);
+    if (panelRect && panelRect.right > panelRect.left && panelRect.bottom > top && panelRect.top < bottom) {
+      // A panel docked on the left: the free part starts at its right edge.
+      if (panelRect.left <= left + 1 && panelRect.right > left) left = Math.min(panelRect.right, right);
+    }
+    // Too little room left over: fall back to the plain padding.
+    if (right - left < 2 * base + 40 || bottom - top < 2 * base + 40) return { padding: [base, base] };
+    return {
+      paddingTopLeft: [Math.round(left - mapRect.left + base), Math.round(top - mapRect.top + base)],
+      paddingBottomRight: [Math.round(mapRect.right - right + base), Math.round(mapRect.bottom - bottom + base)],
+    };
+  }
+  // #2134 (7): has the reader moved or zoomed the map since the route was
+  // last fitted? Leaflet fires dragstart and boxzoomstart only for the
+  // reader, but zoomstart and moveend also for our own fitBounds, so the
+  // zoom inputs are read from the container instead: wheel, double click,
+  // the +/- buttons, a two-finger touch and the zoom keys. Every desktop fit
+  // goes through desktopFitOptions, which starts a new "since the last fit".
+  var readerMoves = new WeakMap();
+  function readerMovedMap(mapRef) {
+    var st = readerMoves.get(mapRef);
+    return !!(st && st.moved);
+  }
+  function watchReaderMoves(mapRef) {
+    if (readerMoves.has(mapRef)) return;
+    var st = { moved: false };
+    readerMoves.set(mapRef, st);
+    var set = function () { st.moved = true; };
+    try {
+      mapRef.on('dragstart boxzoomstart', set);
+      var el = mapRef.getContainer();
+      el.addEventListener('wheel', set, { passive: true });
+      el.addEventListener('dblclick', set);
+      el.addEventListener('pointerdown', function (e) {
+        if (e.target && e.target.closest && e.target.closest('.leaflet-control-zoom')) set();
+      });
+      el.addEventListener('touchstart', function (e) { if (e.touches && e.touches.length > 1) set(); }, { passive: true });
+      el.addEventListener('keydown', function (e) {
+        if (/^(\+|-|=|_|Add|Subtract)$/.test(e.key)) set();
+      });
+    } catch (e) { console.warn('[route-view]', e); }
+  }
+  function noteRouteFit(mapRef) {
+    var st = readerMoves.get(mapRef);
+    if (st) st.moved = false;
+  }
+  // desktopFitOptions reads the rects for routeFitPadding: the map, the
+  // box that clips it (its parent, inside the window) and the Route panel.
+  function desktopFitOptions(mapRef, maxZoom) {
+    var base = 40, opts = { padding: [base, base] };
+    noteRouteFit(mapRef);
+    try {
+      var el = mapRef.getContainer();
+      var m = el.getBoundingClientRect();
+      var par = el.parentNode && el.parentNode.getBoundingClientRect ? el.parentNode.getBoundingClientRect() : m;
+      var clip = {
+        left: Math.max(par.left, 0), top: Math.max(par.top, 0),
+        right: Math.min(par.right, window.innerWidth), bottom: Math.min(par.bottom, window.innerHeight),
+      };
+      var sb = document.querySelector('.mc-rt-sidebar');
+      var sr = sb ? sb.getBoundingClientRect() : null;
+      opts = routeFitPadding(m, clip, sr && sr.width ? sr : null, base);
+    } catch (e) { console.warn('[route-view]', e); }
+    opts.maxZoom = maxZoom;
+    return opts;
+  }
   // mapTimeout is setTimeout for callbacks that touch mapRef: inert once the
   // map has been removed.
   function mapTimeout(mapRef, fn, ms) {
@@ -572,6 +649,14 @@
         '<div class="mc-rt-mobile-chevron" aria-hidden="true">⌃</div>' +
       '</div>' +
       headerHtml + bodyHtml;
+    // #2134 (7): the panel was collapsed or expanded and its width change has
+    // settled. The route was fitted to the free part of the map for the old
+    // width, so fit it again, unless the reader has moved the map since:
+    // then the map is left alone. sidebar._refit is set by render().
+    function panelMoved() {
+      if (mapRef.invalidateSize) mapRef.invalidateSize();
+      if (sidebar._refit && !readerMovedMap(mapRef)) sidebar._refit();
+    }
     // Wire desktop collapse button (per-session, not persisted)
     var collapseBtn = sidebar.querySelector('.mc-rt-collapse-btn');
     if (collapseBtn) {
@@ -584,7 +669,7 @@
         // caret-left when expanded). Replaces prior ▶/◀ Misc-Symbols chars. // EMOJI-OK: comment
         collapseBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' +
           (collapsed ? 'ph-caret-right' : 'ph-caret-left') + '"/></svg>';
-        mapTimeout(mapRef, function () { if (mapRef.invalidateSize) mapRef.invalidateSize(); }, 280);
+        mapTimeout(mapRef, function () { panelMoved(); }, 280);
       });
     }
     // Collapsed-state click-to-expand on the vertical "ROUTE" label
@@ -597,7 +682,7 @@
             collapseBtn.setAttribute('aria-label', 'Collapse route panel');
             collapseBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-left"/></svg>';
           }
-          mapTimeout(mapRef, function () { if (mapRef.invalidateSize) mapRef.invalidateSize(); }, 280);
+          mapTimeout(mapRef, function () { panelMoved(); }, 280);
         }
       });
     }
@@ -648,7 +733,7 @@
               mapRef.setView([fitPts[0].lat, fitPts[0].lon], 11, { animate: false });
             } else if (fitPts.length >= 2) {
               var isMob = window.innerWidth <= 767;
-              mapRef.fitBounds(L.latLngBounds(fitPts.map(function(p){return [p.lat, p.lon]})), isMob ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 130], maxZoom: 14 } : { padding: [40, 40], maxZoom: 14 });
+              mapRef.fitBounds(L.latLngBounds(fitPts.map(function(p){return [p.lat, p.lon]})), isMob ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 130], maxZoom: 14 } : desktopFitOptions(mapRef, 14));
             }
           } catch (e) { console.warn('[route-view]', e); }
         }, 280);
@@ -848,7 +933,7 @@
             var isMob2 = window.innerWidth <= 767;
             mapRef.fitBounds(L.latLngBounds(coordsForFit), isMob2
               ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 190], maxZoom: 13 }
-              : { padding: [40, 40], maxZoom: 13 });
+              : desktopFitOptions(mapRef, 13));
           }
         } catch (e) { console.warn('[route-view]', e); }
       }
@@ -1073,7 +1158,7 @@
             var isMob3 = window.innerWidth <= 767;
             mapRef.fitBounds(bounds, isMob3
               ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 190], maxZoom: 14 }
-              : { padding: [40, 40], maxZoom: 14 });
+              : desktopFitOptions(mapRef, 14));
           }
         } catch (e) { console.warn('[route-view]', e); }
       }
@@ -1572,10 +1657,12 @@
         } else if (bounds && bounds.isValid()) {
           mapRef.fitBounds(bounds, isMob
             ? { paddingTopLeft: [30, 70], paddingBottomRight: [30, 190], maxZoom: 14 }
-            : { padding: [40, 40], maxZoom: 14 });
+            : desktopFitOptions(mapRef, 14));
         }
       } catch (e) { console.warn('[route-view]', e); }
     }
+    watchReaderMoves(mapRef);
+    sidebar._refit = refit;
     if (fitPts.length > 0) {
       // Polish review (carmack/doshi/tufte): the previous 5-staggered-timer
       // (0/300/800/1600/2800ms) + naked window.resize listener leaked one
@@ -1627,5 +1714,5 @@
     document.querySelectorAll('.mc-rt-sidebar').forEach(function (el) { el.remove(); });
   }
 
-  window.MeshRouteView = { render: render, clear: clear, relayHopCount: relayHopCount, routeMetaText: routeMetaText };
+  window.MeshRouteView = { render: render, clear: clear, relayHopCount: relayHopCount, routeMetaText: routeMetaText, routeFitPadding: routeFitPadding, readerMovedMap: readerMovedMap };
 })();
