@@ -1895,6 +1895,54 @@ async function test(name, fn) {
     assert.ok(/#sfo/.test(h.elements.chList.innerHTML), 'the newer list stays rendered');
   });
 
+  await test('#2023: a list that failed to load says so and offers Try again, not "No channels found"', async () => {
+    const h = makeHarness();
+    h.respondChannels = () => Promise.reject(new Error('offline'));
+    await h.init();
+    const line = h.elements.chLoadFailure.innerHTML;
+    const html = h.elements.chList.innerHTML;
+    assert.ok(/Failed to load channels/.test(line), 'failure line missing: ' + line.slice(0, 200));
+    assert.ok(/data-ch-retry/.test(line), 'Try again button missing: ' + line.slice(0, 200));
+    assert.strictEqual(h.elements.chLoadFailure.hidden, false, 'the failure line is shown');
+    assert.ok(!/data-ch-retry|Failed to load channels/.test(html), 'the failure line is not inside the listbox');
+    assert.ok(!/No channels found/.test(html), 'a failed load must not read as an empty list');
+  });
+
+  await test('#2023: a later successful load replaces the failure line with the list', async () => {
+    const h = makeHarness();
+    h.respondChannels = () => Promise.reject(new Error('offline'));
+    await h.init();
+    h.respondChannels = () => Promise.resolve({ channels: [serverChannel('#sfo')] });
+    await h.w._channelsLoadChannelsForTest(false);
+    const html = h.elements.chList.innerHTML;
+    assert.ok(/#sfo/.test(html), 'list missing');
+    assert.ok(!/Failed to load channels|data-ch-retry/.test(html + h.elements.chLoadFailure.innerHTML), 'failure line still shown');
+    assert.strictEqual(h.elements.chLoadFailure.hidden, true, 'the failure line is hidden again');
+  });
+
+  await test('#2023: a silent load that fails redraws a shown failure line, so Try again works again', async () => {
+    const h = makeHarness();
+    h.respondChannels = () => Promise.reject(new Error('offline'));
+    await h.init();
+    // Try again was pressed and waits (its button is disabled); a region
+    // pick then starts a silent load, the newest, and it fails too.
+    h.elements.chLoadFailure.innerHTML = '<button disabled data-ch-retry>Try again</button>';
+    await h.w._channelsLoadChannelsForTest(true);
+    const line = h.elements.chLoadFailure.innerHTML;
+    assert.ok(/Failed to load channels/.test(line) && /data-ch-retry/.test(line), 'line not redrawn: ' + line);
+    assert.ok(!/disabled/.test(line), 'Try again still disabled: ' + line);
+  });
+
+  await test('#2023: a silent load that fails shows no failure line when none was shown', async () => {
+    const h = makeHarness();
+    h.respondChannels = () => Promise.resolve({ channels: [serverChannel('#sfo')] });
+    await h.init();
+    h.respondChannels = () => Promise.reject(new Error('offline'));
+    await h.w._channelsLoadChannelsForTest(true);
+    assert.ok(!/data-ch-retry/.test(h.elements.chLoadFailure.innerHTML), 'a silent failure drew a failure line');
+    assert.ok(/#sfo/.test(h.elements.chList.innerHTML), 'the list that loaded stays');
+  });
+
   await test('#154: a dropped call resolves only after the newest list rendered (init deep link opens with the right row)', async () => {
     const h = makeHarness();
     const parked = parkChannelRequests(h);

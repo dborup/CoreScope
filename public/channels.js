@@ -279,6 +279,22 @@
   // clocks, so comparing them depends on clock skew.
   var wsActivitySeq = 0;
 
+  // #2023: the last /api/channels load failed. The empty list then says so
+  // and offers Try again, instead of reading "No channels found".
+  var channelsLoadFailed = false;
+  // The line and its button sit beside the list, not in it: #chList is a
+  // listbox and holds options only. Rendering the list never touches the
+  // line, so a live row or an own channel is drawn beside it, and a button
+  // waiting for its answer is not replaced; only a load's end redraws it.
+  function renderLoadFailure() {
+    var box = document.getElementById('chLoadFailure');
+    if (!box) return;
+    if (!channelsLoadFailed) { box.innerHTML = ''; box.hidden = true; return; }
+    box.innerHTML = '<div role="alert">Failed to load channels</div>'
+      + '<button type="button" class="ch-retry-btn" data-ch-retry>Try again</button>';
+    box.hidden = false;
+  }
+
   // user:* rows exist only in this browser (mergeUserChannels() creates them
   // from stored keys with a placeholder preview), so their activity always
   // comes from the previous list.
@@ -1201,6 +1217,7 @@
                   aria-label="Add channel" title="Add a channel — generate, paste a key, or monitor a hashtag">+ Add</button>
         </div>
         <div id="chAddStatus" class="ch-add-status" style="display:none"></div>
+        <div class="ch-load-failure" id="chLoadFailure" hidden></div>
         <div class="ch-channel-list" id="chList" role="listbox" aria-label="Channels">
           <div class="ch-loading">Loading channels…</div>
         </div>
@@ -1801,6 +1818,27 @@
       if (!confirm('Remove channel "' + confirmName + '"?\n\nThis will permanently remove the key from this browser and clear cached messages. You will need to re-enter the key to decrypt this channel again.')) return;
       removeUserChannelKey(channelHash);
     }
+    // #2023: Try again after a failed list load. One request per tap: the
+    // button is disabled (same words) until the answer; the focus follows
+    // the button when the load fails again.
+    var loadFailureEl = document.getElementById('chLoadFailure');
+    if (loadFailureEl) loadFailureEl.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-ch-retry]');
+      if (!btn || btn.disabled) return;
+      // The keyboard was on the button (the same test as RetryNotice).
+      var hadFocus = document.activeElement === btn;
+      btn.disabled = true;
+      loadChannels(false, { bust: true }).then(function () {
+        // Only while the focus is free: a visitor who moved it keeps it.
+        var again = loadFailureEl.querySelector('[data-ch-retry]');
+        var active = document.activeElement;
+        var free = !active || active === document.body || loadFailureEl.contains(active);
+        if (again && free) again.focus();
+        // The load worked and the button is gone: the focus goes to the list
+        // instead of falling to the document (#2023, as Map and Observers).
+        else if (!again && hadFocus && free) { chListEl.tabIndex = -1; chListEl.focus({ preventScroll: true }); }
+      });
+    });
     // Keyboard: Enter/Space/ArrowDown on a row trigger opens the menu.
     chListEl.addEventListener('keydown', function (e) {
       var trig = e.target.closest && e.target.closest('[data-row-menu]');
@@ -2329,6 +2367,7 @@
       _chSidebarDragHandlers = null;
     }
     channels = [];
+    channelsLoadFailed = false; // a new visit starts without the last visit's failure (#2023)
     messages = [];
     selectedHash = null;
     selectedNode = null;
@@ -2394,14 +2433,21 @@
       if (typeof ChannelDecrypt !== 'undefined' && ChannelDecrypt) mergeUserChannels();
       channels = mergeClientChannelState(channels, prevChannels, seqAtRequestStart);
       channels.sort((a, b) => (b.lastActivityMs || 0) - (a.lastActivityMs || 0));
+      channelsLoadFailed = false;
+      renderLoadFailure();
       renderChannelList();
       reconcileSelectionAfterChannelRefresh();
     } catch (e) {
       if (requestId !== channelsRequestId) return latestChannelsLoad;
       if (!silent) {
-        const el = document.getElementById('chList');
-        if (el) el.innerHTML = `<div class="ch-empty">Failed to load channels</div>`;
+        channelsLoadFailed = true;
+        renderChannelList();
       }
+      // The newest request ended, a silent one too (a region picked while
+      // Try again waited): a notice that is shown gets a working button. A
+      // button that already works is left as it is (focus, no new alert).
+      var shownRetry = document.querySelector('#chLoadFailure [data-ch-retry]');
+      if (channelsLoadFailed && !(shownRetry && !shownRetry.disabled)) renderLoadFailure();
     }
   }
 
@@ -2881,7 +2927,7 @@
     const el = document.getElementById('chList');
     if (!el) return;
     if (channels.length === 0) {
-      el.innerHTML = '<div class="ch-empty">No channels found</div>';
+      el.innerHTML = channelsLoadFailed ? '' : '<div class="ch-empty">No channels found</div>';
       // #1326 M4: suggestions also show when the list is empty.
       const emptyBlock = buildSuggestedBlock();
       if (emptyBlock) { el.appendChild(emptyBlock); bindKnownChannelsHandlers(); }
@@ -2925,7 +2971,7 @@
     sections.push(
       `<div class="ch-section ch-section-network" data-section="network">
         <div class="ch-section-header">Network</div>
-        ${network.length ? network.map(renderChannelRow).join('') : '<div class="ch-section-empty">No public channels reported by the server.</div>'}
+        ${network.length ? network.map(renderChannelRow).join('') : channelsLoadFailed ? '<div class="ch-section-empty">Public channels could not be loaded.</div>' : '<div class="ch-section-empty">No public channels reported by the server.</div>'}
       </div>`
     );
     sections.push(
