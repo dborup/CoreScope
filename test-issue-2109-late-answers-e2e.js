@@ -430,7 +430,8 @@ const LIST = '#nodesLeft';
       const R9 = [
         { name: '7d lists only B', answer: (r) => r.answer({ duty_cycle_warn_pct: 10, observers: summary('Seven').observers.filter((o) => o.observer_id === OBS2) }), gridText: 'Seven-two' },
         { name: '7d lists nobody', answer: (r) => r.answer({ duty_cycle_warn_pct: 10, observers: [] }), gridText: 'No RF metrics' },
-        { name: '7d fails', answer: (r) => r.fail(500), gridText: 'Failed to load RF health data' },
+        // #2038: the failure is a Retry notice in the grid, in its own words.
+        { name: '7d fails', answer: (r) => r.fail(500), gridText: 'RF health data could not be loaded', keepsRange: true },
         { name: '7d lists A again', answer: (r) => r.answer(summary('Seven')), gridText: 'Seven-obs', reopens: true },
       ];
       for (const v of R9) {
@@ -466,6 +467,10 @@ const LIST = '#nodesLeft';
           assert(seen.length === 0, '24h\'s panel was drawn under 7d');
           const text = await textOf(page, DETAIL);
           assert(text.indexOf('Loading detail') < 0, 'the panel still says "Loading detail…"');
+          if (v.keepsRange) {
+            // The notice replaces the grid, not the tab: the window can still be changed.
+            assert(await page.locator(rangeBtn('7d')).count() === 1, 'the range buttons are gone after the failure');
+          }
           if (!v.reopens) {
             assert(text.indexOf('Select an observer to view details') >= 0, 'the panel is back to its empty state: ' + text.slice(0, 80));
             assert(det.reqs.length === 1, 'no new detail request: ' + det.reqs.length);
