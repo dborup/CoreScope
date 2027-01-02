@@ -1318,6 +1318,7 @@
   // server's map.dhm config itself stays server-only (#681 M6): this is a
   // viewer section, never `dhm`. Without the registry no value is accepted.
   var _lastDHM = null;
+  var _lastHome = null;
 
   function _dhmOverlays() {
     var D = window.MC_DHMOverlays;
@@ -1806,6 +1807,104 @@
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   }
 
+  /* #2044 — did the pipeline's run change anything a listener draws?
+   *
+   * Listeners of theme-changed (and of the theme-refresh it brings) read:
+   *   - the CSS variables the customizer itself writes, compared by what they
+   *     resolve to, so a server that sets a colour the stylesheet already has
+   *     is no change, and a variable taken off counts (it resolves to the
+   *     stylesheet's value again). The names come from the code that writes
+   *     them (_writtenVarNames), never from what happens to sit on <html>:
+   *     a page's own layout variables (--live-*, --vcr-*, --kiosk-*) move with
+   *     the page and draw nothing of the theme;
+   *   - the dark flag and the colour-blind preset (Home's logo, theme-watch);
+   *   - window.ROLE_COLORS / TYPE_COLORS (charts, badges);
+   *   - the branding the pipeline applies to the page (site name, logo,
+   *     favicon, home link) and the timestamp settings as the page reads them;
+   *   - every other section of the effective config (kiosk, skraafoto,
+   *     moments, terrain, myMesh, distanceUnit, ...): read as data by the page
+   *     that owns it. A section added later is compared until it is listed
+   *     in DRAWN_NOT_COMPARED with the reason.
+   * Not compared:
+   *   - `home`: only Home reads it (home-config-changed);
+   *   - `favorites`, `myNodes`, `savedFilters`: the reader's own lists, kept
+   *     in their own stores (readOverrides only gathers them for the export)
+   *     and read by their pages from there, never from SITE_CONFIG; a star
+   *     or a saved filter is no theme change. They stay in storage and in
+   *     the export. Nothing listens for them after an import or Reset All,
+   *     so those two announce themselves (_announceNext).
+   * The first run always counts. */
+  var _drawnSig = null, _drawnVars = null;
+  var DRAWN_NOT_COMPARED = ['theme', 'themeDark', 'home', 'branding', 'timestamps', 'nodeColors', 'typeColors', 'markerStroke',
+    'favorites', 'myNodes', 'savedFilters'];
+  var CORE_ROLES = ['repeater', 'companion', 'room', 'sensor', 'observer'];
+  function _normVar(v) { return String(v || '').trim().toLowerCase(); }
+  function _canonType(t) { return t === 'REQUEST' ? 'REQ' : t; }
+  /** Every CSS variable applyCSS, the heat/scope/telemetry writers and
+   *  roles.js (syncRoleTextColors) can put on <html> or <body>. */
+  function _writtenVarNames(effectiveConfig) {
+    var seen = {}, out = [];
+    function add(n) { if (!seen[n]) { seen[n] = true; out.push(n); } }
+    Object.keys(THEME_CSS_MAP).forEach(function (k) { add(THEME_CSS_MAP[k]); });
+    HEAT_COLOR_KEYS.forEach(function (k) { add(_heatUserVar(k)); });
+    ['--logo-accent', '--logo-accent-hi', '--content-bg', '--card-bg',
+      '--mc-marker-stroke-color', '--mc-marker-stroke-width', '--mc-marker-stroke-opacity'].forEach(add);
+    var roles = CORE_ROLES.concat(Object.keys((effectiveConfig && effectiveConfig.nodeColors) || {}));
+    roles.forEach(function (r) { add('--node-' + r); add('--mc-role-' + r); add('--mc-role-' + r + '-text'); });
+    var types = Object.keys(window.TYPE_COLORS || {}).concat(Object.keys((effectiveConfig && effectiveConfig.typeColors) || {}));
+    types.forEach(function (t) { add('--type-' + _canonType(t).toLowerCase()); });
+    return out;
+  }
+  /** Resolved value of each written variable on <html> and <body>, keyed
+   *  "html:--x" / "body:--x". */
+  function _resolvedVars(names) {
+    var els = { html: document.documentElement, body: document.body }, now = {};
+    Object.keys(els).forEach(function (w) {
+      if (!els[w]) return;
+      var cs = getComputedStyle(els[w]);
+      names.forEach(function (n) { var v = _normVar(cs.getPropertyValue(n)); if (v) now[w + ':' + n] = v; });
+    });
+    return now;
+  }
+  function _sameVars(a, b) {
+    var k;
+    for (k in a) if (a[k] !== b[k]) return false;
+    for (k in b) if (!(k in a)) return false;
+    return true;
+  }
+  function _drawnSignature(effectiveConfig) {
+    var rest = {};
+    Object.keys(effectiveConfig || {}).forEach(function (k) {
+      if (DRAWN_NOT_COMPARED.indexOf(k) >= 0) return;
+      var v = effectiveConfig[k];
+      if (v == null || (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0)) return;
+      rest[k] = v;
+    });
+    var br = Object.assign({}, effectiveConfig && effectiveConfig.branding);
+    br.siteName = br.siteName || 'CoreScope';
+    delete br.tagline; // no page draws it
+    function call(f) { try { return typeof window[f] === 'function' ? window[f]() : null; } catch (_e) { return null; } }
+    return JSON.stringify([
+      document.documentElement.getAttribute('data-theme'),
+      document.body && document.body.getAttribute('data-cb-preset'),
+      window.TYPE_COLORS || null, window.ROLE_COLORS || null,
+      br,
+      [call('getTimestampMode'), call('getTimestampTimezone'), call('getTimestampFormatPreset'), call('getTimestampCustomFormat')],
+      rest
+    ]);
+  }
+  function _drawnChanged(effectiveConfig) {
+    var vars = _resolvedVars(_writtenVarNames(effectiveConfig));
+    var sig = _drawnSignature(effectiveConfig);
+    var changed = _drawnSig === null || sig !== _drawnSig || !_sameVars(_drawnVars, vars);
+    _drawnSig = sig;
+    _drawnVars = vars;
+    return changed;
+  }
+  /** The next pipeline run sends theme-changed whatever it finds (an import
+   *  or Reset All: a reader's own lists may have changed with nothing else). */
+  function _announceNext() { _drawnSig = null; }
+
   function applyCSS(effectiveConfig, userOverrides) {
     var dark = isDarkMode();
     var themeSection = dark
@@ -2050,8 +2149,24 @@
     }
     _lastDHM = dhmNow;
 
-    // Dispatch theme-changed event (bare, no payload — matches existing behavior)
-    window.dispatchEvent(new CustomEvent('theme-changed'));
+    /* #2044 — the Home text (hero, checklist, footer links) is read by Home
+     * alone, which patches it in place: it has its own event, so a change
+     * there costs no other page a redraw. */
+    var homeNow = JSON.stringify(effectiveConfig.home || null);
+    if (_lastHome !== null && _lastHome !== homeNow) {
+      try {
+        window.dispatchEvent(new CustomEvent('home-config-changed'));
+      } catch (_e) { /* no CustomEvent: the next Home reads it anyway */ }
+    }
+    _lastHome = homeNow;
+
+    // Dispatch theme-changed (bare, no payload) only when something drawn
+    // moved: every page redraws on it (theme-refresh, 300 ms later), and a
+    // server whose settings change nothing on screen (#2044) must not cost
+    // the reader a second redraw, a lost tap and closed parts.
+    var drawn = true;
+    try { drawn = _drawnChanged(effectiveConfig); } catch (_e) { /* cannot tell: tell the pages */ }
+    if (drawn) window.dispatchEvent(new CustomEvent('theme-changed'));
   }
 
   /** Run the full pipeline: read → merge → atomic assign → applyCSS */
@@ -2195,6 +2310,7 @@
 
   function _writeImport(data, losses) {
     _cancelPendingOverrides();
+    _announceNext();
     writeOverrides(data);
     var message = 'Imported.';
     if (losses.length) message += ' ' + losses.length + (losses.length === 1 ? ' saved filter' : ' saved filters') + ' replaced.';
@@ -6294,6 +6410,7 @@
   // document, body) could be missing.
   function _resetAll() {
     _cancelPendingOverrides();
+    _announceNext();
     // 1. localStorage — customizer-owned keys ONLY. Theme / favorites /
     //    gesture hints / channel selection state are explicitly preserved
     //    (see issue #1496 "Out of scope").
@@ -6337,7 +6454,7 @@
     //    !important so they trump :root.  Strip per role + text role.
     try {
       if (typeof document !== 'undefined' && document.body && document.body.style) {
-        ['repeater', 'companion', 'room', 'sensor', 'observer'].forEach(function (role) {
+        CORE_ROLES.forEach(function (role) {
           document.body.style.removeProperty('--mc-role-' + role);
           document.body.style.removeProperty('--mc-role-' + role + '-text');
         });
@@ -6351,7 +6468,7 @@
     try {
       if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style) {
         var rs = document.documentElement.style;
-        ['repeater', 'companion', 'room', 'sensor', 'observer'].forEach(function (role) {
+        CORE_ROLES.forEach(function (role) {
           rs.removeProperty('--mc-role-' + role);
           rs.removeProperty('--mc-role-' + role + '-text');
           rs.removeProperty('--node-' + role);
@@ -6443,6 +6560,9 @@
       _cleanPhantomOverrides();
       _runPipeline();
       _initDone = true;
+      // The pipeline's theme-changed is not sent when the server's settings
+      // change nothing drawn (#2044): this one always comes.
+      try { window.dispatchEvent(new CustomEvent('customizer-init-done')); } catch (_e) { /* no CustomEvent */ }
       // The panel may have opened before both configs arrived.
       var hint = _panelEl && _panelEl.querySelector('[data-cv2-exit-hint-section]');
       if (hint) {

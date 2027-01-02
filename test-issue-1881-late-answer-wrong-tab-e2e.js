@@ -35,6 +35,7 @@
 
 const assert = require('assert/strict');
 const { chromium } = require('playwright');
+const { waitThemeSettled } = require('./tests/e2e-theme-settled');
 require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -197,8 +198,8 @@ async function tabChecks(browser, label, ctxOpts) {
   try {
     await page.goto(BASE + '/#/analytics?tab=wardriving', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(DRAWN.wardriving);
-    // The cold start's own theme-refresh redraws the tab; the steps start after it.
-    await page.waitForFunction(() => window.__themeRefreshes >= 1);
+    // The cold start's last theme-refresh redraws the tab; the steps start after it (#2044).
+    await waitThemeSettled(page);
 
     await step(label + ': #1881 Foreign Traffic left for Wardriving: a failed late answer shows no error line there', async () => {
       await leaveWhileLoading(page, phone, arm, { key: 'nodes', from: 'foreign-traffic', to: 'wardriving', mode: 'fail', focusSel: WD_FOCUS });
@@ -263,7 +264,7 @@ async function windowChecks(browser, label, ctxOpts) {
   try {
     await page.goto(BASE + '/#/analytics?tab=wardriving', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(DRAWN.wardriving);
-    await page.waitForFunction(() => window.__themeRefreshes >= 1);
+    await waitThemeSettled(page);
     assert.equal(await active(), '24h', 'set-up: 24h is the default window');
 
     await step(label + ': #1881 Wardriving: the 60 s refresh of 24h answering after a pick of 7d draws nothing', async () => {

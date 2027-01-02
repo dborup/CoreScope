@@ -24,14 +24,24 @@ const assert = require('assert');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
 
+// Like CSSStyleDeclaration for what the customizer reads: length, style[i]
+// (the names set, in order), get/set/removeProperty and getPropertyPriority.
 function makeStyle() {
   const props = {};
-  return {
+  const style = {
     _props: props,
     setProperty(name, value) { props[name] = String(value); },
     removeProperty(name) { delete props[name]; },
     getPropertyValue(name) { return props[name] || ''; },
+    getPropertyPriority() { return ''; },
   };
+  return new Proxy(style, {
+    get(t, k) {
+      if (k === 'length') return Object.keys(props).length;
+      if (typeof k === 'string' && /^\d+$/.test(k)) return Object.keys(props)[Number(k)];
+      return t[k];
+    },
+  });
 }
 
 function run(ctx, file) {
@@ -92,7 +102,7 @@ function loadCustomizer(opts) {
     MutationObserver: class { observe() {} },
     HashChangeEvent: class {},
     CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
-    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    getComputedStyle: (el) => ({ getPropertyValue: (n) => (el && el.style && el.style.getPropertyValue(n)) || '' }),
   };
   ctx.window.localStorage = localStorage;
   ctx.window.CustomEvent = ctx.CustomEvent;

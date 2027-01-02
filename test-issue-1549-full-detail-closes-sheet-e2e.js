@@ -13,6 +13,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { waitThemeSettled } = require('./tests/e2e-theme-settled');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const COLD_MS = 30000;
@@ -62,7 +63,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     // each step starts from the bare list.
     await page.evaluate(() => window.SlideOver && window.SlideOver.close());
     // Every cold load sends one theme-refresh (#1390): let it pass first.
-    await page.waitForFunction(() => window.__themeRefreshes >= 1, null, { timeout: 5000 }).catch(() => {});
+    await waitThemeSettled(page);
     await page.waitForTimeout(400);
     await page.tap('#nodesBody tr[data-key]');
     await page.waitForSelector(LINK);

@@ -1945,6 +1945,10 @@ window.addEventListener('theme-changed', () => {
     window.dispatchEvent(new CustomEvent('theme-refresh', { detail: { changedAt } }));
   }, 300);
 });
+// True while a theme-refresh waits on its 300 ms timer: the page has been told
+// of a change and has not yet redrawn for it. Suites wait on it to see the
+// last refresh of a cold load (tests/e2e-theme-settled.js, #2044).
+window.themeRefreshPending = () => _themeRefreshTimer !== null;
 window.addEventListener('timestamp-mode-changed', () => {
   window.dispatchEvent(new CustomEvent('theme-refresh'));
 });
