@@ -494,6 +494,8 @@
   --status-amber: #f59e0b;
   --status-amber-light: #fef3c7;
   --status-amber-text: #92400e;
+  /* #2118: purple text on a pale purple fill (the packet Replay button). */
+  --status-purple-text: var(--palette-purple-700);
   /* #1719 — `--skew-badge-no-clock-bg` carries the muted "no clock data"
      badge background (was --text-muted which renders #d1d5db in dark
      theme → #fff text = 1.47:1, BLOCKER × 137 on clock-health). Pinned
@@ -771,6 +773,7 @@
     --status-amber: #f59e0b;
     --status-amber-light: #422006;
     --status-amber-text: #fcd34d;
+    --status-purple-text: #c084fc;
     --path-inspector-speculative: #f59e0b;
     /* #1715 — dark-theme role swatch overrides. Light values (palette-700)
      * fail 4.5:1 on the dark analytics card-bg #1a1a2e (e.g. #dc2626 →
@@ -926,6 +929,7 @@
   --status-amber: #f59e0b;
   --status-amber-light: #422006;
   --status-amber-text: #fcd34d;
+  --status-purple-text: #c084fc;
   --status-info: #60a5fa;
   /* #1715 — dark-theme role swatch overrides (mirrors the media-query
    * block above). Palette-400/500 shades clear WCAG AA on #1a1a2e. */
@@ -1003,6 +1007,9 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .data-table tbody tr:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
+/* #2118: the router focuses a page's heading for screen readers; no frame
+   unless the keyboard was used last (app.js sets the attribute). */
+[tabindex][data-route-focus-quiet]:focus-visible { outline: none; }
 
 /* === Touch Targets === */
 /* House preference: 48x48 CSS px minimum for the controls below (#2052),
@@ -1650,6 +1657,9 @@ img.brand-logo {
  * down to nothing readable. Wrap instead, same override pattern as
  * col-details. */
 .data-table td.col-scope-list { white-space: normal; word-break: break-word; max-width: 320px; }
+/* #2118: a New Nodes area badge breaks between words, never inside one.
+ * Not the observer pages: their badge holds a scope list with no spaces. */
+#new-nodes-table td.col-scope-list .badge-region { word-break: normal; overflow-wrap: normal; }
 /* #1415: pin the expand-chevron column narrow at every viewport.
  * Chevron glyph is ~16px wide; legacy column auto-sized to 50-180px and shoved every
  * downstream data column right. 32px is enough for the ▶/▼ + 8px padding. */
@@ -1794,6 +1804,9 @@ img.brand-logo {
     margin: 0 !important;
     padding: 0 !important;
     font-size: 13px;
+    /* #2118: a long hop name without spaces wraps inside the sheet. */
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   /* #4: sheet structure — kill handle, sticky header inside sheet, clear
@@ -3536,6 +3549,8 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   .nodes-tabs-bar { flex-direction: column; }
   .nodes-counts { flex-wrap: wrap; }
   .node-count-pill { font-size: 11px; padding: 2px 8px; }
+  /* #2118: a long Configured scope has no spaces; wrap it, not the page. */
+  #row-configured-scope code { overflow-wrap: anywhere; }
 
   /* Traces */
   .trace-summary { flex-direction: column; }
@@ -3605,6 +3620,23 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 
   /* Page header */
   .page-header { flex-direction: column; align-items: flex-start; gap: 8px; }
+}
+
+@media (max-width: 600px) {
+  /* #2118, phone only: from 601 px the bar is as before. Only the two groups that hold a select wrap, and .filter-bar is in
+     the selector or #1124's nowrap wins and squeezes the selects. The other
+     groups stay nowrap, so "Packet hash…" and "Node name…" share a row. Each
+     select takes what is left of its row, never less than its longest text
+     (Last 24 hours, Sort: Path ↑ (shortest)); the rest of the group fills the
+     row beside it instead of the select taking a row of its own. The rows
+     sit 2 px apart: the region menu below opens upward when it meets the
+     bottom nav, and at 320x700 it must not reach the quick picks (#620). */
+  .filter-bar .filter-group-toggles, .filter-bar .filter-group-sort { flex-wrap: wrap; row-gap: 2px; }
+  .filter-bar.filters-expanded .filter-group-toggles select { width: auto; flex: 1 1 130px; min-width: 130px; }
+  .filter-bar.filters-expanded .filter-group-sort select { width: auto; flex: 1 1 200px; min-width: 200px; }
+  /* The Channel select shares its row with "All Types" (which wraps already,
+     see .filter-group-dropdowns below) instead of taking a row of its own. */
+  .filter-bar.filters-expanded .filter-group-dropdowns select { width: auto; flex: 1 1 130px; min-width: 130px; }
 }
 
 /* === Grouped Packet Rows === */
@@ -4370,7 +4402,7 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   padding: 5px 12px;
   background: rgba(168, 85, 247, 0.15);
   border: 1px solid rgba(168, 85, 247, 0.3);
-  color: #c084fc;
+  color: var(--status-purple-text);
   font-size: 0.78rem;
   font-weight: 600;
   border-radius: 6px;
@@ -4467,7 +4499,7 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   padding: 5px 12px;
   background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.25);
-  color: #fbbf24;
+  color: var(--status-amber-text);
   border-radius: 6px;
   font-size: 0.78rem;
   font-weight: 600;
@@ -6224,7 +6256,6 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   .region-quick-pick,
   .region-dropdown-trigger,
   .multi-select-trigger,
-  .node-count-pill,
   .analytics-time-range button,
   .detail-back-btn,
   .filter-toggle-btn,
@@ -7833,7 +7864,7 @@ body.embed .warmup-pills { display: none !important; }
 @media (max-width: 600px) {
   .regions-page { padding: 10px; overflow-y: auto; }
   .regions-controls { align-items: stretch; }
-  .regions-controls label { flex: 1 1 140px; }
+  .regions-controls label { flex: 1 1 200px; } /* #2118: room for "Last 24 hours" */
   .regions-controls select { min-width: 0; flex: 1; }
 }
 

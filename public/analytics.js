@@ -374,6 +374,21 @@
     const activeBtn = urlTabBtn || tabBtns.find(b => b.dataset.tab === 'overview');
     tabBtns.forEach(b => b.classList.remove('active'));
     if (activeBtn) activeBtn.classList.add('active');
+    // #2118: the phone tab bar scrolls sideways; centre a linked tab in it.
+    // The computer bar wraps and does not scroll, so nothing moves there.
+    // Neither the bar nor a tab is positioned: they share an offsetParent.
+    // Tabs shown late (below) change the bar's width, so each one calls this
+    // again, unless the visitor has touched the bar or chosen a tab since.
+    let tabBarTouched = false;
+    ['pointerdown', 'touchstart', 'wheel', 'keydown'].forEach(function (ev) {
+      analyticsTabs.addEventListener(ev, function () { tabBarTouched = true; }, { passive: true });
+    });
+    const centreChosenTab = () => {
+      if (tabBarTouched || !activeBtn || activeBtn.hidden || !activeBtn.isConnected) return;
+      if (analyticsTabs.scrollWidth <= analyticsTabs.clientWidth) return;
+      analyticsTabs.scrollLeft = activeBtn.offsetLeft - analyticsTabs.offsetLeft - (analyticsTabs.clientWidth - activeBtn.offsetWidth) / 2;
+    };
+    centreChosenTab();
     // #749 — restore time window from URL.
     const urlWindow = _ap.get('window');
     if (urlWindow) {
@@ -387,14 +402,14 @@
     // DAGI is on; its area is the DAGI control's selection (#740 M3c).
     if (window.DagiFilter) {
       const dagiBtn = tabBtns.find(b => b.dataset.tab === 'dagi-areas');
-      DagiFilter.enabled().then(function (on) { if (on && dagiBtn && dagiBtn.isConnected) dagiBtn.hidden = false; });
+      DagiFilter.enabled().then(function (on) { if (on && dagiBtn && dagiBtn.isConnected) { dagiBtn.hidden = false; centreChosenTab(); } });
     }
     // #1726: with request statistics off the Requests button goes once the
     // client config says so. A deep link still opens the tab, which says so.
     const requestsBtn = tabBtns.find(b => b.dataset.tab === 'requests');
     if (requestsBtn && window.MeshConfigReady) {
       window.MeshConfigReady.then(function () {
-        if (window.MC_REQUEST_STATS === false && requestsBtn.isConnected) requestsBtn.hidden = true;
+        if (window.MC_REQUEST_STATS === false && requestsBtn.isConnected) { requestsBtn.hidden = true; centreChosenTab(); }
       }, function () { /* stays shown: the server's default */ });
     }
     // #1114 M2: the Owners button shows once /api/account/config says owner
@@ -402,7 +417,7 @@
     const ownersBtn = tabBtns.find(b => b.dataset.tab === 'owners');
     if (ownersBtn) {
       api('/account/config', { ttl: 60000 }).then(function (c) {
-        if (c && c.enabled === true && ownersBtn.isConnected) ownersBtn.hidden = false;
+        if (c && c.enabled === true && ownersBtn.isConnected) { ownersBtn.hidden = false; centreChosenTab(); }
       }).catch(function () { /* stays hidden */ });
     }
     // #1645 M2: the Automatic senders button shows once /api/config/client
@@ -411,7 +426,7 @@
     const asBtn = tabBtns.find(b => b.dataset.tab === 'automatic-senders');
     if (asBtn) {
       Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
-        if (window.MC_AUTOMATIC_SENDERS === true && asBtn.isConnected) asBtn.hidden = false;
+        if (window.MC_AUTOMATIC_SENDERS === true && asBtn.isConnected) { asBtn.hidden = false; centreChosenTab(); }
       });
     }
     setAreaFilterVisibility(_currentTab);
@@ -9549,7 +9564,7 @@ ${placeCard}`;
             '<td style="text-align:right">' + r.nodeCount + '</td>' +
             '<td style="text-align:right">' + pct + '%</td>' +
             '<td style="min-width:140px">' +
-              '<div style="background:var(--color-surface-2,#eee);height:10px;border-radius:5px;overflow:hidden">' +
+              '<div style="background:var(--border);height:10px;border-radius:5px;overflow:hidden">' +
                 '<div style="background:var(--color-accent,#06c);width:' + barW + '%;height:100%"></div>' +
               '</div>' +
             '</td>' +

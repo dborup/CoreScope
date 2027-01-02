@@ -22,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 const { chromium, devices } = require('playwright');
+const { waitForAnimations } = require('./tests/wait-for-animations');
 
 const REPO = __dirname;
 // Every local stylesheet, in the order index.html links them, so the
@@ -49,6 +50,8 @@ const DEFAULT_MIN = 48;
 //                     back button is .ch-back, listed below
 //   .feed-show-btn, .legend-toggle-btn  live.css hides both at <=640px
 //                     (display:none !important), the width this harness has
+//   .node-count-pill  a count, not a control: nothing happens on a tap, so it
+//                     keeps its pill size (#2118)
 const BUTTON_SELECTORS = [
   ['.btn',                   'button', 'btn'],
   ['.btn-icon',              'button', 'btn-icon'],
@@ -84,7 +87,6 @@ const BUTTON_SELECTORS = [
   ['.region-pill',           'button', 'region-pill'],
   ['.region-dropdown-trigger','button', 'region-dropdown-trigger'],
   ['.multi-select-trigger',  'button', 'multi-select-trigger'],
-  ['.node-count-pill',       'span',   'node-count-pill'],
   ['.analytics-time-range button', 'button', '', '<div class="analytics-time-range">{}</div>'],
   ['.leaflet-control-zoom a','a',      '', '<div class="leaflet-bar leaflet-control leaflet-control-zoom">{}</div>'],
   ['.live-leaflet-toggle a', 'a',      '', '<div class="leaflet-bar leaflet-control live-leaflet-toggle">{}</div>'],
@@ -226,6 +228,9 @@ async function run() {
   await page.setContent(html, { waitUntil: 'load' });
   if (page.evaluate) {
     await page.evaluate(() => document.fonts && document.fonts.ready ? document.fonts.ready : null);
+    // The gesture hint slides in (a transform animation): measured while it
+    // runs, its button read 47.9999 px (#2118 made that race show up).
+    await waitForAnimations(page, 5000);
   }
 
   let failures = 0;
