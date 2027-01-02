@@ -5886,6 +5886,26 @@ ${placeCard}`;
   // ===================== RF HEALTH =====================
 
   let _rfHealthState = { range: '24h', selectedObserver: null, customFrom: '', customTo: '' };
+  // #2109: a range button, Apply, a region change and the first load each
+  // take a draw ticket (#1881, _takeDrawTicket), so only the newest grid
+  // load draws, and only while RF Health is open. The detail panel draws
+  // only while its own request is the newest one and the grid load that
+  // drew its cell still holds the newest ticket: a newer range, another
+  // tab or leaving the page (destroy) makes an older panel draw nothing.
+  let _rfGridLive = () => false;
+  let _rfDetailReqId = 0;
+
+  // PR#2116 review F2: the detail panel back to its empty state. A newest
+  // grid load that draws without the chosen observer (not in its list, an
+  // empty list or a failure) calls it, so a panel whose own request was
+  // dropped never stays on "Loading detail…". It also retires any detail
+  // request still in flight. The choice itself (state and URL) is kept.
+  function rfDetailEmpty(container) {
+    if (!container) return;
+    ++_rfDetailReqId;
+    container.classList.add('rf-panel-empty');
+    container.innerHTML = '<span>Select an observer to view details</span>';
+  }
 
   function rfHealthTimeRangeToParams(range, customFrom, customTo) {
     const now = new Date();
@@ -5986,12 +6006,14 @@ ${placeCard}`;
   async function loadRFHealthData(el) {
     const grid = document.getElementById('rfHealthGrid');
     const detail = document.getElementById('rfHealthDetail');
+    const live = _rfGridLive = _takeDrawTicket('rf-health');
 
     try {
       // Compute window string for summary endpoint
       const windowMap = { '1h':'1h', '3h':'3h', '6h':'6h', '12h':'12h', '24h':'24h', '3d':'3d', '7d':'7d', '30d':'30d' };
       const window = windowMap[_rfHealthState.range] || '24h';
       const summaryData = await api('/observers/metrics/summary?window=' + window + (RegionFilter.regionQueryString() || ''));
+      if (!live()) return;
       const observers = summaryData.observers || [];
 
       // Filter to observers with sufficient sparkline data (≥2 non-null noise_floor values)
@@ -6002,6 +6024,7 @@ ${placeCard}`;
 
       if (!filteredObservers.length) {
         grid.innerHTML = '<div class="text-muted" style="padding:20px">No RF metrics data available yet. Metrics are collected from observer status messages every ~5 minutes.</div>';
+        rfDetailEmpty(detail);
         return;
       }
 
@@ -6063,15 +6086,18 @@ ${placeCard}`;
       }
 
       // Auto-expand selected observer from URL
-      if (_rfHealthState.selectedObserver) {
-        const selectedCell = grid.querySelector(`[data-observer="${_rfHealthState.selectedObserver}"]`);
-        if (selectedCell) {
-          selectedCell.classList.add('rf-cell-selected');
-          loadRFHealthDetail(_rfHealthState.selectedObserver, detail);
-        }
+      const selectedCell = _rfHealthState.selectedObserver &&
+        grid.querySelector(`[data-observer="${_rfHealthState.selectedObserver}"]`);
+      if (selectedCell) {
+        selectedCell.classList.add('rf-cell-selected');
+        loadRFHealthDetail(_rfHealthState.selectedObserver, detail);
+      } else {
+        rfDetailEmpty(detail);
       }
     } catch (e) {
+      if (!live()) return;
       grid.innerHTML = `<div class="text-muted" style="padding:20px">Failed to load RF health data: ${esc(e.message)}</div>`;
+      rfDetailEmpty(detail);
     }
   }
 
@@ -6116,6 +6142,9 @@ ${placeCard}`;
   }
 
   async function loadRFHealthDetail(observerId, container) {
+    const myId = ++_rfDetailReqId;
+    const gridLive = _rfGridLive;
+    const live = () => myId === _rfDetailReqId && gridLive();
     container.classList.remove('rf-panel-empty');
     container.innerHTML = '<div class="text-muted" style="padding:10px">Loading detail…</div>';
 
@@ -6127,6 +6156,7 @@ ${placeCard}`;
 
     try {
       const data = await api(`/observers/${observerId}/metrics?since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}&resolution=${resolution}`);
+      if (!live()) return;
       const metrics = data.metrics || [];
       const reboots = (data.reboots || []).map(r => new Date(r).getTime());
       const name = data.observer_name || observerId.substring(0, 8);
@@ -6176,8 +6206,7 @@ ${placeCard}`;
 
       // Close button
       container.querySelector('.rf-detail-close').addEventListener('click', () => {
-        container.classList.add('rf-panel-empty');
-        container.innerHTML = '<span>Select an observer to view details</span>';
+        rfDetailEmpty(container);
         _rfHealthState.selectedObserver = null;
         rfHealthUpdateHash();
         document.querySelectorAll('.rf-cell').forEach(c => c.classList.remove('rf-cell-selected'));
@@ -6220,6 +6249,7 @@ ${placeCard}`;
         }
       }
     } catch (e) {
+      if (!live()) return;
       container.innerHTML = `<div class="text-muted" style="padding:10px">Failed to load detail: ${esc(e.message)}</div>`;
     }
   }
