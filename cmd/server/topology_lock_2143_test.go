@@ -316,3 +316,31 @@ func TestTopologySubpathsHiddenAfterCopy2143(t *testing.T) {
 		})
 	}
 }
+
+// A copy that panics (here on a nil transmission, which a store never
+// holds) frees the store lock: the recomputers recover panics, and a read
+// lock left held would block the poller and every request for good.
+func TestTopologySubpathCopyPanicFreesStoreLock2143(t *testing.T) {
+	b := topoStore2143(t)
+	s := b.s
+	s.mu.Lock()
+	s.packets = append(s.packets, nil)
+	s.mu.Unlock()
+	_, pm := s.getCachedNodesAndPM()
+	for name, run := range map[string]func(){
+		"topology": func() { s.computeAnalyticsTopology("", "", TimeWindow{}) },
+		"subpaths": func() { s.snapshotSubpathPaths(nil, pm) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: no panic on a nil transmission", name)
+				}
+			}()
+			run()
+		}()
+		if !storeLockFree2143(s) {
+			t.Fatalf("%s: the store lock is held after the copy panicked", name)
+		}
+	}
+}

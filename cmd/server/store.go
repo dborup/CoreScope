@@ -9363,29 +9363,9 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		}
 	}
 	// #2143: under the read lock, only the window and region filter and a
-	// copy of what the passes below read (topology_subpath_copy.go); hop
-	// resolution and counting run after it is released.
-	s.mu.RLock()
-	txs := make([]topoTx, 0, len(s.packets)) // 128 B each
-	for _, tx := range s.packets {
-		if !window.Includes(tx.FirstSeen) {
-			continue
-		}
-		if regionObs != nil {
-			match := false
-			for _, obs := range tx.Observations {
-				if regionObs[obs.ObserverID] {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
-		}
-		txs = append(txs, copyTopoTx(tx))
-	}
-	s.mu.RUnlock()
+	// copy of what the passes below read (copyTopologyTxs); hop resolution
+	// and counting run after it is released.
+	txs := s.copyTopologyTxs(regionObs, window)
 	if s.afterTopologyCopy != nil {
 		s.afterTopologyCopy()
 	}
@@ -12385,27 +12365,9 @@ type subpathPath struct {
 // the context (#2143).
 func (s *PacketStore) snapshotSubpathPaths(regionObs map[string]bool, pm *prefixMap) ([]subpathPath, []string) {
 	// #2143: the read lock is held only to copy each transmission's path,
-	// first_seen, sender and observer (topology_subpath_copy.go); the
-	// paths and the hop context are built after it is released.
-	s.mu.RLock()
-	txs := make([]subpathTx, len(s.packets))
-	for i, tx := range s.packets {
-		in := true
-		if regionObs != nil {
-			in = false
-			for _, obs := range tx.Observations {
-				if regionObs[obs.ObserverID] {
-					in = true
-					break
-				}
-			}
-		}
-		txs[i] = subpathTx{path: copyTxPath(tx), firstSeen: tx.FirstSeen, observer: tx.ObserverID, inRegion: in}
-		if pm != nil { // the sender serves only the hop context
-			txs[i].sender = txSenderPubkey(tx)
-		}
-	}
-	s.mu.RUnlock()
+	// first_seen, sender and observer (copySubpathTxs); the paths and the
+	// hop context are built after it is released.
+	txs := s.copySubpathTxs(regionObs, pm != nil)
 	if s.afterSubpathCopy != nil {
 		s.afterSubpathCopy()
 	}

@@ -77,3 +77,61 @@ type subpathTx struct {
 	observer  string
 	inRegion  bool
 }
+
+// copyTopologyTxs copies, under the store's read lock (the caller must not
+// hold it), the transmissions of the window whose observers include one of
+// regionObs (nil: any). The deferred unlock frees the lock even if the copy
+// panics: the recomputers recover panics, and a read lock left held would
+// block the poller and every request for good.
+func (s *PacketStore) copyTopologyTxs(regionObs map[string]bool, window TimeWindow) []topoTx {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	txs := make([]topoTx, 0, len(s.packets)) // 128 B each
+	for _, tx := range s.packets {
+		if !window.Includes(tx.FirstSeen) {
+			continue
+		}
+		if regionObs != nil {
+			match := false
+			for _, obs := range tx.Observations {
+				if regionObs[obs.ObserverID] {
+					match = true
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+		}
+		txs = append(txs, copyTopoTx(tx))
+	}
+	return txs
+}
+
+// copySubpathTxs copies every transmission for the subpath snapshot under
+// the store's read lock (the caller must not hold it), marking those with
+// an observer in regionObs (nil: all). The sender is copied only when the
+// hop context is built (withSender). The unlock is deferred, as in
+// copyTopologyTxs.
+func (s *PacketStore) copySubpathTxs(regionObs map[string]bool, withSender bool) []subpathTx {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	txs := make([]subpathTx, len(s.packets))
+	for i, tx := range s.packets {
+		in := true
+		if regionObs != nil {
+			in = false
+			for _, obs := range tx.Observations {
+				if regionObs[obs.ObserverID] {
+					in = true
+					break
+				}
+			}
+		}
+		txs[i] = subpathTx{path: copyTxPath(tx), firstSeen: tx.FirstSeen, observer: tx.ObserverID, inRegion: in}
+		if withSender {
+			txs[i].sender = txSenderPubkey(tx)
+		}
+	}
+	return txs
+}
