@@ -120,6 +120,14 @@ async function scenarioPerf(browser, vp) {
   console.log(`\n── ${vp.name}: Performance`);
   const { ctx, page, touch, errors } = await open(browser, vp);
   const st = await stub(page, ['/api/perf'], 'fail');
+  // The WebSocket history needs two one-minute samples, which a server that
+  // has just started does not have: answer with three, so this suite does not
+  // depend on how long the server has been up.
+  await page.route((u) => new URL(u).pathname === '/api/perf/ws-clients', (route) => {
+    const now = Date.now();
+    const samples = [2, 1, 0].map((i) => ({ t: new Date(now - i * 60000).toISOString(), clients: 1, peak: 1 }));
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ intervalSec: 60, range: '24h', samples, persistence: { enabled: true, healthy: true } }) });
+  });
   await page.goto(`${BASE}/#/perf`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#perfContent .retry-notice-btn, #perfContent .retry-notice', { timeout: 8000 }).catch(() => {});
   await step(`${vp.name} P3: a failed answer says so in plain words, with a 44 px Try again`, async () => {
@@ -345,8 +353,14 @@ async function scenarioMapObserverLinkWaits(browser, vp) {
       await laterReload(page, st);
       assert(!(await atObserver(page)), 'a later reload took the map from the visitor to the link\'s observer');
       const now = await page.evaluate(() => { const c = window.__mc_map.getCenter(); return { lat: c.lat, lng: c.lng, zoom: window.__mc_map.getZoom() }; });
-      assert(Math.abs(now.lat - moved.lat) < 1e-6 && Math.abs(now.lng - moved.lng) < 1e-6 && now.zoom === moved.zoom,
-        `the map moved from ${JSON.stringify(moved)} to ${JSON.stringify(now)}`);
+      // The place is compared in pixels at the current zoom: a reload may
+      // snap the map to a whole pixel (up to half a pixel), never more.
+      const px = await page.evaluate((m) => {
+        const map = window.__mc_map, z = map.getZoom(), c = map.getCenter();
+        return map.project(c, z).distanceTo(map.project(L.latLng(m.lat, m.lng), z));
+      }, moved);
+      assert(now.zoom === moved.zoom && px <= 0.5,
+        `the map moved ${px.toFixed(3)} px from ${JSON.stringify(moved)} to ${JSON.stringify(now)}`);
     });
     await step(`${vp.name}: no page errors`, async () => { assert(!errors.length, errors.join(' | ')); });
     await ctx.close();
