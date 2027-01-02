@@ -1765,8 +1765,32 @@
     }
   }
 
+  // #2055: type colour keys with an older name (#1799 renamed REQUEST to
+  // REQ). The server sends the Request colour under both keys, and a config
+  // stored before the rename can hold REQUEST.
+  var TYPE_COLOR_LEGACY_KEYS = { REQUEST: 'REQ' };
+
+  // canonicalTypeColors returns one layer of type colours (the server's or
+  // the visitor's) with every legacy key folded into its current name. The
+  // current name wins when the layer has both, whatever their order. Folding
+  // each layer before the visitor's is merged over the server's lets the
+  // visitor's pick win. The input is not changed.
+  function canonicalTypeColors(tc) {
+    if (!tc || typeof tc !== 'object') return tc;
+    var out = {};
+    for (var k in tc) {
+      if (_own(tc, k) && !_own(TYPE_COLOR_LEGACY_KEYS, k)) out[k] = tc[k];
+    }
+    for (var legacy in TYPE_COLOR_LEGACY_KEYS) {
+      var canon = TYPE_COLOR_LEGACY_KEYS[legacy];
+      if (_own(tc, legacy) && !_own(out, canon)) out[canon] = tc[legacy];
+    }
+    return out;
+  }
+
   function computeEffective(serverConfig, userOverrides) {
     var effective = JSON.parse(JSON.stringify(serverConfig || {}));
+    if (effective.typeColors) effective.typeColors = canonicalTypeColors(effective.typeColors);
     // Defense-in-depth: if server returned home:null, use built-in defaults
     if (!effective.home || typeof effective.home !== 'object') {
       effective.home = JSON.parse(JSON.stringify(DEFAULT_HOME));
@@ -1778,7 +1802,7 @@
       if (uv != null && typeof uv === 'object' && !Array.isArray(uv)) {
         // Object section — shallow merge
         if (!effective[key] || typeof effective[key] !== 'object') effective[key] = {};
-        var val = userOverrides[key];
+        var val = key === 'typeColors' ? canonicalTypeColors(uv) : uv;
         for (var sk in val) {
           if (_own(val, sk)) {
             if (Array.isArray(val[sk])) {
@@ -1907,15 +1931,13 @@
     if (typeof window.syncRoleTextColors === 'function') window.syncRoleTextColors();
 
     // Type colors → CSS vars + global objects
-    var tc = effectiveConfig.typeColors;
+    // #2055: folded here too, for a caller that passes a config
+    // computeEffective did not build.
+    var tc = canonicalTypeColors(effectiveConfig.typeColors);
     if (tc) {
       for (var type in tc) {
-        // #1799 r1 item 6: legacy stored configs use 'REQUEST'; canonical
-        // key is 'REQ'. Migrate at read time so operator color choices
-        // survive the rename.
-        var canon = (type === 'REQUEST') ? 'REQ' : type;
-        root.setProperty('--type-' + canon.toLowerCase(), tc[type]);
-        if (window.TYPE_COLORS && canon in window.TYPE_COLORS) window.TYPE_COLORS[canon] = tc[type];
+        root.setProperty('--type-' + type.toLowerCase(), tc[type]);
+        if (window.TYPE_COLORS && type in window.TYPE_COLORS) window.TYPE_COLORS[type] = tc[type];
       }
       if (window.syncBadgeColors) window.syncBadgeColors();
     }
@@ -6226,10 +6248,9 @@
       }
     }
     if (earlyOverrides.typeColors && window.TYPE_COLORS) {
-      for (var type in earlyOverrides.typeColors) {
-        // #1799 r1 item 6: REQUEST → REQ migration (see comment above).
-        var canon = (type === 'REQUEST') ? 'REQ' : type;
-        if (canon in window.TYPE_COLORS) window.TYPE_COLORS[canon] = earlyOverrides.typeColors[type];
+      var earlyTypeColors = canonicalTypeColors(earlyOverrides.typeColors); // #2055
+      for (var type in earlyTypeColors) {
+        if (type in window.TYPE_COLORS) window.TYPE_COLORS[type] = earlyTypeColors[type];
       }
       if (window.syncBadgeColors) window.syncBadgeColors();
     }
