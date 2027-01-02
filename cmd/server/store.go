@@ -510,6 +510,9 @@ type PacketStore struct {
 	// byPayloadType filters read (#2033, deleteFirstN): what a pass costs
 	// there. Written under s.mu.Lock; read by tests.
 	evictListReads int
+	// evictNodeReads counts the byNode entries eviction reads (#2143):
+	// what its byNode step costs. Written under s.mu.Lock; read by tests.
+	evictNodeReads int
 
 	// Cached GetNodeHashSizeInfo result — recomputed at most once every 15s
 	hashSizeInfoMu    sync.Mutex
@@ -6785,31 +6788,8 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 		}
 	}
 
-	// Remove from byNode and nodeTxIDs: one sweep of the actual memberships
-	// per batch, as for byPathHop (#621, upstream PR 2327). Rebuilding the
-	// keys missed resolved relays: they were taken from a SQL prefetch of
-	// resolved_path, which the ingestor prunes on its own schedule and its
-	// upsert can rewrite after the server indexed the old value. A list
-	// without an evicted transmission is only read. While a relay pass reads
-	// copied lists, a compacted list is a new slice (#2130).
-	cow := s.sharedIndexSlices()
-	for nodeKey, list := range s.byNode {
-		filtered := deleteTxsFunc(list, cow, func(t *StoreTx) bool {
-			if !evictedTxSet[t] {
-				return false
-			}
-			s.unlistNodeTx(nodeKey, t)
-			return true
-		})
-		if len(filtered) == len(list) {
-			continue
-		}
-		if len(filtered) == 0 {
-			delete(s.byNode, nodeKey)
-		} else {
-			s.byNode[nodeKey] = filtered
-		}
-	}
+	// Remove from byNode and nodeTxIDs (#2143: see evictFromByNodeLocked).
+	s.evictFromByNodeLocked(evicting, evictedTxSet)
 
 	// Remove from distance indexes — filter out records referencing evicted txs
 	s.compactDistIndex(evictedTxSet)
@@ -6844,6 +6824,74 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 	return evictCount
 }
 
+// evictFromByNodeLocked removes the evicted transmissions from byNode and
+// nodeTxIDs. Caller holds s.mu for writing.
+//
+// The memberships come from the index itself, not rebuilt keys: those were
+// taken from a SQL prefetch of resolved_path, which the ingestor prunes on
+// its own schedule and its upsert can rewrite after the server indexed the
+// old value, so they missed resolved relays (#621, upstream PR 2327).
+// nodeTxIDs holds exactly the transmissions of each byNode list
+// (indexByNodeKey and unlistNodeTx keep the two together), so it says how
+// many evicted transmissions a list holds without reading the list: nodes ×
+// evicted set lookups. Each list that holds some is then read from its
+// head, where a pass's oldest transmissions are, until all of them are
+// found (deleteFirstNCounted). A per-minute pass used to read every entry
+// of every list instead, about 18 million on seven days of a busy network,
+// for 0.2 s of write lock (#2143). A batch for which the lookups would cost
+// more than that sweep (memory-cap eviction of up to a quarter of the
+// store) keeps the sweep. While a relay pass reads copied lists, a
+// compacted list is a new slice (#2130).
+func (s *PacketStore) evictFromByNodeLocked(evicting []*StoreTx, evicted map[*StoreTx]bool) {
+	cow := s.sharedIndexSlices()
+	entries := 0
+	for _, list := range s.byNode {
+		entries += len(list)
+	}
+	set := func(nodeKey string, filtered []*StoreTx) {
+		if len(filtered) == 0 {
+			delete(s.byNode, nodeKey)
+		} else {
+			s.byNode[nodeKey] = filtered
+		}
+	}
+	if len(evicting)*len(s.byNode) >= entries {
+		for nodeKey, list := range s.byNode {
+			filtered := deleteTxsFunc(list, cow, func(t *StoreTx) bool {
+				s.evictNodeReads++
+				if !evicted[t] {
+					return false
+				}
+				s.unlistNodeTx(nodeKey, t)
+				return true
+			})
+			if len(filtered) != len(list) {
+				set(nodeKey, filtered)
+			}
+		}
+		return
+	}
+	for nodeKey, list := range s.byNode {
+		ids := s.nodeTxIDs[nodeKey]
+		n := 0
+		for _, tx := range evicting {
+			if ids.has(tx) {
+				n++
+			}
+		}
+		if n == 0 {
+			continue
+		}
+		set(nodeKey, deleteFirstNCounted(list, n, cow, &s.evictNodeReads, func(t *StoreTx) bool {
+			if !evicted[t] {
+				return false
+			}
+			s.unlistNodeTx(nodeKey, t)
+			return true
+		}))
+	}
+}
+
 // deleteFirstN removes from list, in place and keeping the order, the
 // entries del reports, reading entries only until it found n of them (#2033).
 // The lists eviction filters are in arrival order, so a pass's entries are
@@ -6852,18 +6900,39 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 // reading on, and a list holding fewer than n is read to its end. The
 // vacated tail is cleared (#621). Caller holds s.mu for writing.
 func deleteFirstN[T any](s *PacketStore, list []T, n int, del func(T) bool) []T {
+	return deleteFirstNCounted(list, n, false, &s.evictListReads, del)
+}
+
+// deleteFirstNCounted is deleteFirstN that adds the entries it read to
+// *reads, and with cow leaves list untouched and returns a new slice when
+// it removes an entry (an unlocked pass may be reading list, #2130).
+func deleteFirstNCounted[T any](list []T, n int, cow bool, reads *int, del func(T) bool) []T {
+	var out []T // with cow: the kept entries read so far, once one was removed
 	w, i, found := 0, 0, 0
 	for ; i < len(list) && found < n; i++ {
-		s.evictListReads++
+		*reads++
 		if del(list[i]) {
+			if cow && found == 0 {
+				out = make([]T, i, len(list)-1)
+				copy(out, list[:i])
+			}
 			found++
 			continue
 		}
-		list[w] = list[i]
+		if cow {
+			if found > 0 {
+				out = append(out, list[i])
+			}
+		} else {
+			list[w] = list[i]
+		}
 		w++
 	}
 	if w == i {
 		return list
+	}
+	if cow {
+		return append(out, list[i:]...)
 	}
 	kept := w + copy(list[w:], list[i:])
 	clear(list[kept:])
