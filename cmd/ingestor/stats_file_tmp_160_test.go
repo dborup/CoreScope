@@ -27,6 +27,14 @@ func (b *syncLogBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
+// String returns everything logged so far. A goroutine left over from an
+// earlier test can still log while a later test reads the capture (#2137).
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // linesWith returns the logged lines that contain sub.
 func (b *syncLogBuffer) linesWith(sub string) []string {
 	b.mu.Lock()
