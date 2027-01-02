@@ -62,9 +62,9 @@ import (
 // day). A pair asks often at askOftenPerDay REQs a day or more over those
 // hours / 24 days; under 24 such hours the answer is short.
 //
-// Nothing depends on the order of s.packets, which live ingest appends in
-// ID order while first_seen is the observer's time: adverts are counted per
-// (node, UTC day), and the first and last packet are a minimum and maximum.
+// Nothing depends on the order of s.packets (kept by first_seen, #2050):
+// adverts are counted per (node, UTC day), and the first and last packet are
+// a minimum and maximum.
 //
 // Cost: no map in the per-packet path but one lookup per spreading advert
 // (its node's running number). Per scored packet: a type switch, its UTC
