@@ -224,6 +224,110 @@ test('top-level scalars are directly replaced', () => {
   assert.strictEqual(result.heatmapOpacity, 0.8);
 });
 
+// #2055: Request is REQ, with the older name REQUEST (#1799). The server
+// sends both keys; the visitor's pick is stored under REQ.
+console.log('\n#2055 Request colour under two names:');
+const SERVER_TC_2055 = { ADVERT: '#22c55e', REQ: '#a855f7', REQUEST: '#a855f7' };
+
+test('the pick under REQ wins over the server\'s REQ and REQUEST', () => {
+  const { api } = loadCustomizer();
+  const eff = api.computeEffective({ typeColors: SERVER_TC_2055 }, { typeColors: { REQ: '#0b5d1e' } });
+  assert.strictEqual(eff.typeColors.REQ, '#0b5d1e');
+  assert.strictEqual(eff.typeColors.REQUEST, undefined, 'the legacy key is folded into REQ');
+  assert.strictEqual(eff.typeColors.ADVERT, '#22c55e');
+});
+
+test('a server that sends only REQUEST still colours REQ', () => {
+  const { api } = loadCustomizer();
+  const eff = api.computeEffective({ typeColors: { REQUEST: '#123456' } }, {});
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(eff.typeColors)), { REQ: '#123456' });
+});
+
+test('a server that sends only REQ keeps it', () => {
+  const { api } = loadCustomizer();
+  const eff = api.computeEffective({ typeColors: { REQ: '#123456' } }, {});
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(eff.typeColors)), { REQ: '#123456' });
+});
+
+test('a stored pick under the old name REQUEST still wins over the server', () => {
+  const { api } = loadCustomizer();
+  const eff = api.computeEffective({ typeColors: SERVER_TC_2055 }, { typeColors: { REQUEST: '#0b5d1e' } });
+  assert.strictEqual(eff.typeColors.REQ, '#0b5d1e');
+});
+
+test('within one layer REQ wins over REQUEST, whatever the key order', () => {
+  const { api } = loadCustomizer();
+  const a = api.computeEffective({ typeColors: { REQUEST: '#111111', REQ: '#222222' } }, {});
+  const b = api.computeEffective({ typeColors: { REQ: '#222222', REQUEST: '#111111' } }, {});
+  assert.strictEqual(a.typeColors.REQ, '#222222');
+  assert.strictEqual(b.typeColors.REQ, '#222222');
+  const c = api.computeEffective({ typeColors: SERVER_TC_2055 }, { typeColors: { REQ: '#0b5d1e', REQUEST: '#333333' } });
+  assert.strictEqual(c.typeColors.REQ, '#0b5d1e');
+});
+
+test('folding does not change the server config or the stored overrides', () => {
+  const { api } = loadCustomizer();
+  const server = { typeColors: Object.assign({}, SERVER_TC_2055) };
+  const user = { typeColors: { REQUEST: '#0b5d1e' } };
+  api.computeEffective(server, user);
+  assert.deepStrictEqual(server.typeColors, SERVER_TC_2055);
+  assert.deepStrictEqual(user.typeColors, { REQUEST: '#0b5d1e' });
+});
+
+test('applyCSS gives --type-req and TYPE_COLORS.REQ the pick', () => {
+  const { ctx, api } = loadCustomizer();
+  const written = {};
+  ctx.document.documentElement.style.setProperty = (k, v) => { written[k] = v; };
+  ctx.window.TYPE_COLORS = { ADVERT: '#000000', REQ: '#000000' };
+  const user = { typeColors: { REQ: '#0b5d1e' } };
+  api.applyCSS(api.computeEffective({ typeColors: SERVER_TC_2055 }, user), user);
+  assert.strictEqual(written['--type-req'], '#0b5d1e');
+  assert.strictEqual(ctx.window.TYPE_COLORS.REQ, '#0b5d1e');
+  assert.strictEqual(ctx.window.TYPE_COLORS.REQUEST, undefined);
+});
+
+test('applyCSS on an unfolded config still lets REQ win over REQUEST', () => {
+  const { ctx, api } = loadCustomizer();
+  const written = {};
+  ctx.document.documentElement.style.setProperty = (k, v) => { written[k] = v; };
+  ctx.window.TYPE_COLORS = { REQ: '#000000' };
+  api.applyCSS({ typeColors: { REQ: '#0b5d1e', REQUEST: '#a855f7' } }, {});
+  assert.strictEqual(written['--type-req'], '#0b5d1e');
+  assert.strictEqual(ctx.window.TYPE_COLORS.REQ, '#0b5d1e');
+});
+
+test('applyCSS given only REQUEST colours Request', () => {
+  const { ctx, api } = loadCustomizer();
+  const written = {};
+  ctx.document.documentElement.style.setProperty = (k, v) => { written[k] = v; };
+  ctx.window.TYPE_COLORS = { REQ: '#000000' };
+  api.applyCSS({ typeColors: { REQUEST: '#0b5d1e' } }, {});
+  assert.strictEqual(written['--type-req'], '#0b5d1e');
+  assert.strictEqual(ctx.window.TYPE_COLORS.REQ, '#0b5d1e');
+});
+
+test('the load-time pass gives TYPE_COLORS.REQ the stored pick, not a stored REQUEST', () => {
+  const ctx = makeSandbox();
+  ctx.window.TYPE_COLORS = { REQ: '#000000' };
+  ctx.localStorage.setItem('cs-theme-overrides', JSON.stringify({ typeColors: { REQ: '#0b5d1e', REQUEST: '#a855f7' } }));
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/payload-labels.js', 'utf8'), ctx, { filename: 'payload-labels.js' });
+  vm.runInContext(fs.readFileSync('public/my-nodes.js', 'utf8'), ctx, { filename: 'my-nodes.js' });
+  vm.runInContext(fs.readFileSync('public/customize-v2.js', 'utf8'), ctx, { filename: 'customize-v2.js' });
+  assert.strictEqual(ctx.window.TYPE_COLORS.REQ, '#0b5d1e');
+});
+
+test('the load-time pass with only REQUEST stored colours REQ', () => {
+  const ctx = makeSandbox();
+  ctx.window.TYPE_COLORS = { REQ: '#000000' };
+  ctx.localStorage.setItem('cs-theme-overrides', JSON.stringify({ typeColors: { REQUEST: '#0b5d1e' } }));
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/payload-labels.js', 'utf8'), ctx, { filename: 'payload-labels.js' });
+  vm.runInContext(fs.readFileSync('public/my-nodes.js', 'utf8'), ctx, { filename: 'my-nodes.js' });
+  vm.runInContext(fs.readFileSync('public/customize-v2.js', 'utf8'), ctx, { filename: 'customize-v2.js' });
+  assert.strictEqual(ctx.window.TYPE_COLORS.REQ, '#0b5d1e');
+});
+
 // ── validateShape ──
 console.log('\nvalidateShape:');
 test('accepts valid delta objects', () => {
