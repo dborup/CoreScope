@@ -14,7 +14,8 @@ import (
 // store's lock while a recurring pass runs, on the lock2130Store fixture.
 // Default size: 300,000 transmissions with 37 observations each (11.1M
 // observations, several GB of memory); LOCK2130_TX and LOCK2130_OBS
-// override it. Run one pass at a time:
+// override it, and LOCK2130_NODES, LOCK2130_PATHS_PER_TX and
+// LOCK2130_ADVERT_CLOCK=1 shape it (lock2130EnvOpts). Run one pass at a time:
 //
 //	go test -run '^$' -bench 'BenchmarkStoreLockHold2130/relay' -benchtime 3x
 var (
@@ -34,7 +35,8 @@ func lock2130BenchFixture(b *testing.B) (*PacketStore, []string) {
 			nObs = v
 		}
 		t0 := time.Now()
-		lock2130BenchStore, lock2130BenchKeys = lock2130Store(b, nTx, nObs)
+		fb := lock2130StoreBuilderWith(b, nTx, nObs, lock2130EnvOpts())
+		lock2130BenchStore, lock2130BenchKeys = fb.s, fb.keys
 		b.Logf("fixture: %d transmissions, %d observations, built in %v", len(lock2130BenchStore.packets), lock2130BenchStore.totalObs, time.Since(t0).Round(time.Second))
 	})
 	return lock2130BenchStore, lock2130BenchKeys
@@ -62,6 +64,21 @@ func BenchmarkStoreLockHoldOthers2130(b *testing.B) {
 		{"neighbor-graph", func(s *PacketStore) { BuildFromStore(s) }},
 		{"firewall-copy", func(s *PacketStore) { s.copyFirewallTxs() }},
 		{"area-traffic-copy", func(s *PacketStore) { s.copyAreaTrafficTxs(time.Now().Add(-24 * time.Hour)) }},
+	})
+}
+
+// BenchmarkStoreLockHoldClockSkew2143 measures the clock-skew passes, each
+// with a recompute (as every five-minute pass and most node pages do: the
+// engine keeps its data for 30 s). Needs LOCK2130_ADVERT_CLOCK=1, or the
+// adverts carry no clock and there is nothing to calibrate:
+//
+//	LOCK2130_TX=440000 LOCK2130_OBS=16 LOCK2130_NODES=2500 LOCK2130_ADVERT_CLOCK=1 \
+//	  go test -run '^$' -bench 'BenchmarkStoreLockHoldClockSkew2143' -benchtime 3x
+func BenchmarkStoreLockHoldClockSkew2143(b *testing.B) {
+	runLockHoldPasses(b, []lockHoldPass{
+		{"fleet", func(s *PacketStore) { s.clockSkew.Invalidate(); s.computeFleetClockSkew() }},
+		{"observers", func(s *PacketStore) { s.clockSkew.Invalidate(); s.computeObserverCalibrations() }},
+		{"node", func(s *PacketStore) { s.clockSkew.Invalidate(); s.GetNodeClockSkew(lock2130BenchKeys[0]) }},
 	})
 }
 

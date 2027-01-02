@@ -13,10 +13,10 @@ import (
 type SkewSeverity string
 
 const (
-	SkewOK       SkewSeverity = "ok"       // < 5 min
-	SkewWarning  SkewSeverity = "warning"  // 5 min – 1 hour
-	SkewCritical SkewSeverity = "critical" // 1 hour – 30 days
-	SkewAbsurd   SkewSeverity = "absurd"   // > 30 days
+	SkewOK           SkewSeverity = "ok"            // < 5 min
+	SkewWarning      SkewSeverity = "warning"       // 5 min – 1 hour
+	SkewCritical     SkewSeverity = "critical"      // 1 hour – 30 days
+	SkewAbsurd       SkewSeverity = "absurd"        // > 30 days
 	SkewNoClock      SkewSeverity = "no_clock"      // > 365 days — uninitialized RTC
 	SkewBimodalClock SkewSeverity = "bimodal_clock" // mixed good+bad recent samples (flaky RTC)
 )
@@ -105,41 +105,41 @@ func classifySkew(absSkewSec float64) SkewSeverity {
 
 // skewSample is a single raw skew measurement from one advert observation.
 type skewSample struct {
-	advertTS    int64  // node's advert Unix timestamp
-	observedTS  int64  // observation Unix timestamp
-	observerID  string // which observer saw this
-	hash        string // transmission hash (for multi-observer grouping)
+	advertTS   int64  // node's advert Unix timestamp
+	observedTS int64  // observation Unix timestamp
+	observerID string // which observer saw this
+	hash       string // transmission hash (for multi-observer grouping)
 }
 
 // ObserverCalibration holds the computed clock offset for an observer.
 type ObserverCalibration struct {
 	ObserverID string  `json:"observerID"`
-	OffsetSec  float64 `json:"offsetSec"`  // positive = observer clock ahead
-	Samples    int     `json:"samples"`    // number of multi-observer packets used
+	OffsetSec  float64 `json:"offsetSec"` // positive = observer clock ahead
+	Samples    int     `json:"samples"`   // number of multi-observer packets used
 }
 
 // NodeClockSkew is the API response for a single node's clock skew data.
 type NodeClockSkew struct {
-	Pubkey          string       `json:"pubkey"`
-	MeanSkewSec     float64      `json:"meanSkewSec"`     // corrected mean skew (positive = node ahead)
-	MedianSkewSec   float64      `json:"medianSkewSec"`   // corrected median skew
-	LastSkewSec     float64      `json:"lastSkewSec"`     // most recent corrected skew
-	RecentMedianSkewSec float64  `json:"recentMedianSkewSec"` // median across most-recent samples (drives severity, see #789)
-	DriftPerDaySec  float64      `json:"driftPerDaySec"`  // linear drift rate (sec/day)
-	Severity        SkewSeverity `json:"severity"`
-	SampleCount     int          `json:"sampleCount"`
-	Calibrated      bool         `json:"calibrated"`      // true if observer calibration was applied
-	LastAdvertTS    int64        `json:"lastAdvertTS"`     // most recent advert timestamp
-	LastObservedTS  int64        `json:"lastObservedTS"`   // most recent observation timestamp
-	Samples         []SkewSample `json:"samples,omitempty"` // time-series for sparklines
-	GoodFraction        float64  `json:"goodFraction"`        // fraction of recent samples with |skew| <= 1h
-	RecentBadSampleCount int     `json:"recentBadSampleCount"` // count of recent samples with |skew| > 1h
-	RecentBadSamples     []BadSample `json:"recentBadSamples,omitempty"` // #1094: per-bad-sample evidence (hash + bad advertTS)
-	RecentSampleCount    int     `json:"recentSampleCount"`    // total recent samples in window
-	RecentHashEvidence  []HashEvidence      `json:"recentHashEvidence,omitempty"`
-	CalibrationSummary  *CalibrationSummary `json:"calibrationSummary,omitempty"`
-	NodeName        string       `json:"nodeName,omitempty"` // populated in fleet responses
-	NodeRole        string       `json:"nodeRole,omitempty"` // populated in fleet responses
+	Pubkey               string              `json:"pubkey"`
+	MeanSkewSec          float64             `json:"meanSkewSec"`         // corrected mean skew (positive = node ahead)
+	MedianSkewSec        float64             `json:"medianSkewSec"`       // corrected median skew
+	LastSkewSec          float64             `json:"lastSkewSec"`         // most recent corrected skew
+	RecentMedianSkewSec  float64             `json:"recentMedianSkewSec"` // median across most-recent samples (drives severity, see #789)
+	DriftPerDaySec       float64             `json:"driftPerDaySec"`      // linear drift rate (sec/day)
+	Severity             SkewSeverity        `json:"severity"`
+	SampleCount          int                 `json:"sampleCount"`
+	Calibrated           bool                `json:"calibrated"`                 // true if observer calibration was applied
+	LastAdvertTS         int64               `json:"lastAdvertTS"`               // most recent advert timestamp
+	LastObservedTS       int64               `json:"lastObservedTS"`             // most recent observation timestamp
+	Samples              []SkewSample        `json:"samples,omitempty"`          // time-series for sparklines
+	GoodFraction         float64             `json:"goodFraction"`               // fraction of recent samples with |skew| <= 1h
+	RecentBadSampleCount int                 `json:"recentBadSampleCount"`       // count of recent samples with |skew| > 1h
+	RecentBadSamples     []BadSample         `json:"recentBadSamples,omitempty"` // #1094: per-bad-sample evidence (hash + bad advertTS)
+	RecentSampleCount    int                 `json:"recentSampleCount"`          // total recent samples in window
+	RecentHashEvidence   []HashEvidence      `json:"recentHashEvidence,omitempty"`
+	CalibrationSummary   *CalibrationSummary `json:"calibrationSummary,omitempty"`
+	NodeName             string              `json:"nodeName,omitempty"` // populated in fleet responses
+	NodeRole             string              `json:"nodeRole,omitempty"` // populated in fleet responses
 }
 
 // SkewSample is a single (timestamp, skew) point for sparkline rendering.
@@ -159,26 +159,26 @@ type BadSample struct {
 
 // HashEvidenceObserver is one observer's contribution to a per-hash evidence entry.
 type HashEvidenceObserver struct {
-	ObserverID      string  `json:"observerID"`
-	ObserverName    string  `json:"observerName"`
-	RawSkewSec      float64 `json:"rawSkewSec"`
-	CorrectedSkewSec float64 `json:"correctedSkewSec"`
+	ObserverID        string  `json:"observerID"`
+	ObserverName      string  `json:"observerName"`
+	RawSkewSec        float64 `json:"rawSkewSec"`
+	CorrectedSkewSec  float64 `json:"correctedSkewSec"`
 	ObserverOffsetSec float64 `json:"observerOffsetSec"`
-	Calibrated      bool    `json:"calibrated"`
+	Calibrated        bool    `json:"calibrated"`
 }
 
 // HashEvidence is per-hash clock skew evidence showing individual observer contributions.
 type HashEvidence struct {
-	Hash                  string                 `json:"hash"`
-	Observers             []HashEvidenceObserver `json:"observers"`
-	MedianCorrectedSkewSec float64              `json:"medianCorrectedSkewSec"`
-	Timestamp             int64                  `json:"timestamp"`
+	Hash                   string                 `json:"hash"`
+	Observers              []HashEvidenceObserver `json:"observers"`
+	MedianCorrectedSkewSec float64                `json:"medianCorrectedSkewSec"`
+	Timestamp              int64                  `json:"timestamp"`
 }
 
 // CalibrationSummary counts how many samples were corrected via observer calibration.
 type CalibrationSummary struct {
-	TotalSamples       int `json:"totalSamples"`
-	CalibratedSamples  int `json:"calibratedSamples"`
+	TotalSamples        int `json:"totalSamples"`
+	CalibratedSamples   int `json:"calibratedSamples"`
 	UncalibratedSamples int `json:"uncalibratedSamples"`
 }
 
@@ -191,31 +191,45 @@ type txSkewResult = map[string]*NodeClockSkew
 
 // ClockSkewEngine computes and caches clock skew data for nodes and observers.
 type ClockSkewEngine struct {
-	mu               sync.RWMutex
-	observerOffsets  map[string]float64 // observerID → calibrated offset (seconds)
-	observerSamples  map[string]int     // observerID → number of multi-observer packets used
-	nodeSkew         txSkewResult
-	hashEvidence     map[string][]hashEvidenceEntry // hash → per-observer raw/corrected data
-	lastComputed     time.Time
-	computeInterval  time.Duration
+	mu              sync.RWMutex
+	observerOffsets map[string]float64 // observerID → calibrated offset (seconds)
+	observerSamples map[string]int     // observerID → number of multi-observer packets used
+	nodeSkew        txSkewResult
+	hashEvidence    map[string][]hashEvidenceEntry // hash → per-observer raw/corrected data
+	lastComputed    time.Time
+	computeInterval time.Duration
+	gen             uint64 // bumped by Invalidate (under mu)
+
+	// recomputeMu lets one Refresh recompute at a time: callers that find
+	// the data stale together wait for that one and reuse it (#2143).
+	recomputeMu sync.Mutex
+
+	// Test seams (#2143), nil in production: afterCopy runs once the
+	// adverts are copied and the store lock is released, before the
+	// samples are collected from the copy; afterCollect once the
+	// samples are collected, before calibration; beforeFleetWalk
+	// when the fleet pass starts its per-node walk.
+	afterCopy       func()
+	afterCollect    func()
+	beforeFleetWalk func()
 }
 
 // hashEvidenceEntry stores raw evidence per observer per hash, cached during Recompute.
 type hashEvidenceEntry struct {
-	observerID  string
-	rawSkew     float64
-	corrected   float64
-	offset      float64
-	calibrated  bool
-	observedTS  int64
+	observerID string
+	rawSkew    float64
+	corrected  float64
+	offset     float64
+	calibrated bool
+	observedTS int64
 }
 
 func NewClockSkewEngine() *ClockSkewEngine {
 	return &ClockSkewEngine{
-		observerOffsets:  make(map[string]float64),
+		observerOffsets: make(map[string]float64),
 		observerSamples: make(map[string]int),
-		nodeSkew:       make(txSkewResult),
-		hashEvidence:   make(map[string][]hashEvidenceEntry),
+		nodeSkew:        make(txSkewResult),
+		hashEvidence:    make(map[string][]hashEvidenceEntry),
 		computeInterval: 30 * time.Second,
 	}
 }
@@ -225,31 +239,53 @@ func NewClockSkewEngine() *ClockSkewEngine {
 func (e *ClockSkewEngine) Invalidate() {
 	e.mu.Lock()
 	e.lastComputed = time.Time{}
+	e.gen++
 	e.mu.Unlock()
 }
 
-// Recompute recalculates all clock skew data from the packet store.
-// Called periodically or on demand. Holds store RLock externally.
-// Uses read-copy-update: heavy computation runs outside the write lock,
-// then results are swapped in under a brief lock.
-func (e *ClockSkewEngine) Recompute(store *PacketStore) {
-	// Fast path: check under read lock if recompute is needed.
+// fresh reports whether the data is younger than computeInterval.
+func (e *ClockSkewEngine) fresh() bool {
 	e.mu.RLock()
-	fresh := time.Since(e.lastComputed) < e.computeInterval
-	e.mu.RUnlock()
-	if fresh {
+	defer e.mu.RUnlock()
+	return time.Since(e.lastComputed) < e.computeInterval
+}
+
+// Refresh recalculates the clock-skew data from the packet store when it
+// is older than computeInterval. The caller must NOT hold store.mu: the
+// store's read lock is held only while the adverts are copied
+// (copySkewAdverts, O(adverts)); parsing the observation times,
+// calibrating the observers and the per-transmission skew run after it is
+// released (#2143: they held it for about a second on seven days of a busy
+// network, and the poller's write lock with every request behind it
+// waited). Callers that find the data stale at once share one recompute.
+// The results are swapped in under the engine's lock.
+func (e *ClockSkewEngine) Refresh(store *PacketStore) {
+	if e.fresh() {
 		return
 	}
+	e.recomputeMu.Lock()
+	defer e.recomputeMu.Unlock()
+	if e.fresh() {
+		return // another caller recomputed while this one waited
+	}
+	e.mu.RLock()
+	gen := e.gen
+	e.mu.RUnlock()
 
-	// Phase 1: Collect skew samples from ADVERT packets (store RLock held by caller).
-	samples := collectSamples(store)
+	adverts := copySkewAdverts(store)
+	if e.afterCopy != nil {
+		e.afterCopy()
+	}
 
-	// Phase 2–3: Compute outside the write lock.
+	// Phase 1–3 on the copy.
+	samples := collectSamples(adverts)
+	if e.afterCollect != nil {
+		e.afterCollect()
+	}
 	var newOffsets map[string]float64
 	var newSamples map[string]int
 	var newNodeSkew txSkewResult
 	var newHashEvidence map[string][]hashEvidenceEntry
-
 	if len(samples) > 0 {
 		newOffsets, newSamples = calibrateObservers(samples)
 		newNodeSkew, newHashEvidence = computeNodeSkew(samples, newOffsets)
@@ -260,32 +296,57 @@ func (e *ClockSkewEngine) Recompute(store *PacketStore) {
 		newHashEvidence = make(map[string][]hashEvidenceEntry)
 	}
 
-	// Swap results under brief write lock.
 	e.mu.Lock()
-	// Re-check: another goroutine may have computed while we were working.
-	if time.Since(e.lastComputed) < e.computeInterval {
-		e.mu.Unlock()
-		return
-	}
 	e.observerOffsets = newOffsets
 	e.observerSamples = newSamples
 	e.nodeSkew = newNodeSkew
 	e.hashEvidence = newHashEvidence
-	e.lastComputed = time.Now()
+	if e.gen == gen {
+		// Invalidated meanwhile (the startup load grew the store after the
+		// copy): the next call recomputes.
+		e.lastComputed = time.Now()
+	}
 	e.mu.Unlock()
 }
 
-// collectSamples extracts skew samples from ADVERT packets in the store.
-// Must be called with store.mu held (at least RLock).
-func collectSamples(store *PacketStore) []skewSample {
+// skewAdvert is what the samples are collected from, copied under the
+// store's read lock. The hash is copied because the content-hash migration
+// rewrites it. The observation slice header is safe to read after the lock
+// is released: observations are only appended past its length or the slice
+// is replaced, and an observation's Timestamp and ObserverID never change
+// once it is stored. tx is kept for ParsedDecoded only (DecodedJSON never
+// changes; the parse is a sync.Once).
+type skewAdvert struct {
+	tx   *StoreTx
+	hash string
+	obs  []*StoreObs
+}
+
+// copySkewAdverts copies the adverts of byPayloadType under the store's
+// read lock; the caller must not hold it. The deferred unlock frees the
+// lock even if the copy panics (the recomputers recover panics, and a read
+// lock left held would block the poller and every request for good).
+func copySkewAdverts(store *PacketStore) []skewAdvert {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
 	adverts := store.byPayloadType[PayloadADVERT]
+	out := make([]skewAdvert, len(adverts))
+	for i, tx := range adverts {
+		out[i] = skewAdvert{tx: tx, hash: tx.Hash, obs: tx.Observations}
+	}
+	return out
+}
+
+// collectSamples extracts skew samples from the copied adverts; it needs
+// no lock.
+func collectSamples(adverts []skewAdvert) []skewSample {
 	if len(adverts) == 0 {
 		return nil
 	}
 
 	samples := make([]skewSample, 0, len(adverts)*2)
-	for _, tx := range adverts {
-		decoded := tx.ParsedDecoded()
+	for _, a := range adverts {
+		decoded := a.tx.ParsedDecoded()
 		if decoded == nil {
 			continue
 		}
@@ -299,7 +360,7 @@ func collectSamples(store *PacketStore) []skewSample {
 			continue
 		}
 
-		for _, obs := range tx.Observations {
+		for _, obs := range a.obs {
 			obsTS := parseISO(obs.Timestamp)
 			if obsTS <= 0 {
 				continue
@@ -308,7 +369,7 @@ func collectSamples(store *PacketStore) []skewSample {
 				advertTS:   advertTS,
 				observedTS: obsTS,
 				observerID: obs.ObserverID,
-				hash:       tx.Hash,
+				hash:       a.hash,
 			})
 		}
 	}
@@ -488,6 +549,7 @@ func computeNodeSkew(samples []skewSample, obsOffsets map[string]float64) (txSke
 
 // GetNodeClockSkew returns the clock skew data for a specific node (acquires RLock).
 func (s *PacketStore) GetNodeClockSkew(pubkey string) *NodeClockSkew {
+	s.clockSkew.Refresh(s)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.getNodeClockSkewLocked(pubkey)
@@ -520,26 +582,17 @@ func txOriginatedBy(tx *StoreTx, pubkey string) bool {
 	return strings.EqualFold(pk, pubkey)
 }
 
-// getNodeClockSkewLocked returns clock skew for a node.
-// Must be called with s.mu held (at least RLock).
+// getNodeClockSkewLocked returns clock skew for a node from the engine's
+// current data. Must be called with s.mu held (at least RLock); the caller
+// runs s.clockSkew.Refresh before taking it (Refresh takes s.mu itself).
 func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
-	s.clockSkew.Recompute(s)
-
 	txs := s.byNode[pubkey]
 	if len(txs) == 0 {
 		return nil
 	}
-
-	s.clockSkew.mu.RLock()
-	defer s.clockSkew.mu.RUnlock()
-
-	var allSkews []float64
-	var lastSkew float64
-	var lastObsTS, lastAdvTS int64
-	var totalSamples int
-	var anyCal bool
-	var tsSkews []tsSkewPair
-
+	// The node's own adverts, in byNode order.
+	var own []*StoreTx
+	var hashes []string
 	for _, tx := range txs {
 		if tx.PayloadType == nil || *tx.PayloadType != PayloadADVERT {
 			continue
@@ -550,7 +603,49 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 			// txOriginatedBy.
 			continue
 		}
-		cs, ok := s.clockSkew.nodeSkew[tx.Hash]
+		own = append(own, tx)
+		hashes = append(hashes, tx.Hash)
+	}
+
+	d := s.clockSkew.data()
+	cs := d.node(pubkey, hashes)
+	if cs == nil {
+		return nil
+	}
+	cs.RecentHashEvidence, cs.CalibrationSummary = d.recentHashEvidence(own)
+	return cs
+}
+
+// skewData is the engine's computed data. Refresh replaces these maps
+// whole and nothing writes them in place, so a reader keeps them after
+// releasing e.mu (#2143): the fleet walk must not hold e.mu, or a Refresh
+// swap queued behind it would stall a node page that waits for e.mu while
+// holding the store's read lock, and the poller behind that.
+type skewData struct {
+	nodeSkew     txSkewResult
+	hashEvidence map[string][]hashEvidenceEntry
+}
+
+// data returns the engine's current data.
+func (e *ClockSkewEngine) data() skewData {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return skewData{nodeSkew: e.nodeSkew, hashEvidence: e.hashEvidence}
+}
+
+// node is a node's clock skew from the per-transmission skew of its own
+// adverts (hashes, in byNode order), without the per-hash evidence. It
+// needs no lock (#2143: the fleet pass calls it on a copy).
+func (d skewData) node(pubkey string, hashes []string) *NodeClockSkew {
+	var allSkews []float64
+	var lastSkew float64
+	var lastObsTS, lastAdvTS int64
+	var totalSamples int
+	var anyCal bool
+	var tsSkews []tsSkewPair
+
+	for _, hash := range hashes {
+		cs, ok := d.nodeSkew[hash]
 		if !ok {
 			continue
 		}
@@ -564,7 +659,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 			lastSkew = cs.LastSkewSec
 			lastAdvTS = cs.LastAdvertTS
 		}
-		tsSkews = append(tsSkews, tsSkewPair{ts: cs.LastObservedTS, skew: cs.MedianSkewSec, hash: tx.Hash, advertTS: cs.LastAdvertTS})
+		tsSkews = append(tsSkews, tsSkewPair{ts: cs.LastObservedTS, skew: cs.MedianSkewSec, hash: hash, advertTS: cs.LastAdvertTS})
 	}
 
 	if len(allSkews) == 0 {
@@ -702,6 +797,31 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 		samples[i] = SkewSample{Timestamp: p.ts, SkewSec: round(p.skew, 1)}
 	}
 
+	return &NodeClockSkew{
+		Pubkey:               pubkey,
+		MeanSkewSec:          round(meanSkew, 1),
+		MedianSkewSec:        round(medSkew, 1),
+		LastSkewSec:          round(lastSkew, 1),
+		RecentMedianSkewSec:  round(recentSkew, 1),
+		DriftPerDaySec:       round(drift, 2),
+		Severity:             severity,
+		SampleCount:          totalSamples,
+		Calibrated:           anyCal,
+		LastAdvertTS:         lastAdvTS,
+		LastObservedTS:       lastObsTS,
+		Samples:              samples,
+		GoodFraction:         round(goodFraction, 2),
+		RecentBadSampleCount: recentBadCount,
+		RecentBadSamples:     recentBadSamples,
+		RecentSampleCount:    recentSampleCount,
+	}
+}
+
+// recentHashEvidence is the per-hash evidence of a node's own adverts (own,
+// in byNode order): the most recent 10 hashes with at least one observer,
+// and the calibration summary over them. Observer names come from the
+// adverts' observations, so the caller holds the store's lock.
+func (d skewData) recentHashEvidence(own []*StoreTx) ([]HashEvidence, *CalibrationSummary) {
 	// Build per-hash evidence (most recent 10 hashes with ≥1 observer).
 	// Observer name lookup from store observations.
 	obsNameMap := make(map[string]string)
@@ -710,16 +830,8 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 		ts   int64
 	}
 	var evidenceHashes []hashMeta
-	for _, tx := range txs {
-		if tx.PayloadType == nil || *tx.PayloadType != PayloadADVERT {
-			continue
-		}
-		if !txOriginatedBy(tx, pubkey) {
-			// Keep evidence consistent with the self-only skew stream
-			// above — don't show relayed adverts as this node's evidence.
-			continue
-		}
-		ev, ok := s.clockSkew.hashEvidence[tx.Hash]
+	for _, tx := range own {
+		ev, ok := d.hashEvidence[tx.Hash]
 		if !ok || len(ev) == 0 {
 			continue
 		}
@@ -739,7 +851,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 	var recentEvidence []HashEvidence
 	var calSummary CalibrationSummary
 	for _, eh := range evidenceHashes {
-		entries := s.clockSkew.hashEvidence[eh.hash]
+		entries := d.hashEvidence[eh.hash]
 		var observers []HashEvidenceObserver
 		var corrSkews []float64
 		for _, e := range entries {
@@ -748,12 +860,12 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 				name = e.observerID
 			}
 			observers = append(observers, HashEvidenceObserver{
-				ObserverID:       e.observerID,
-				ObserverName:     name,
-				RawSkewSec:       e.rawSkew,
-				CorrectedSkewSec: e.corrected,
+				ObserverID:        e.observerID,
+				ObserverName:      name,
+				RawSkewSec:        e.rawSkew,
+				CorrectedSkewSec:  e.corrected,
 				ObserverOffsetSec: e.offset,
-				Calibrated:       e.calibrated,
+				Calibrated:        e.calibrated,
 			})
 			corrSkews = append(corrSkews, e.corrected)
 			calSummary.TotalSamples++
@@ -771,26 +883,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 		})
 	}
 
-	return &NodeClockSkew{
-		Pubkey:               pubkey,
-		MeanSkewSec:          round(meanSkew, 1),
-		MedianSkewSec:        round(medSkew, 1),
-		LastSkewSec:          round(lastSkew, 1),
-		RecentMedianSkewSec:  round(recentSkew, 1),
-		DriftPerDaySec:       round(drift, 2),
-		Severity:             severity,
-		SampleCount:          totalSamples,
-		Calibrated:           anyCal,
-		LastAdvertTS:         lastAdvTS,
-		LastObservedTS:       lastObsTS,
-		Samples:              samples,
-		GoodFraction:         round(goodFraction, 2),
-		RecentBadSampleCount: recentBadCount,
-		RecentBadSamples:     recentBadSamples,
-		RecentSampleCount:    recentSampleCount,
-		RecentHashEvidence:   recentEvidence,
-		CalibrationSummary:   &calSummary,
-	}
+	return recentEvidence, &calSummary
 }
 
 // GetFleetClockSkew returns clock skew data for all nodes, optionally
@@ -821,42 +914,98 @@ func (s *PacketStore) computeFleetClockSkew() []*NodeClockSkew {
 
 // computeFleetClockSkewForArea is the underlying compute. Must NOT be
 // called with s.mu held.
+//
+// #2143: the store's read lock is held only to copy what the walk reads:
+// one entry per advert (its hash and sender, which the content-hash
+// migration can change) and byNode as slice headers, shared with writers
+// through indexReaders so that they replace a list instead of compacting or
+// sorting it in place (see repeater_relay_capture.go). The walk over every
+// node's list then runs without the lock, in byNode order, and answers for
+// the store state of the copy. A byNode entry that is not an advert of
+// byPayloadType is skipped: its hash has no sample either (the samples come
+// from byPayloadType), so the answer is the per-node pass's.
 func (s *PacketStore) computeFleetClockSkewForArea(area string) []*NodeClockSkew {
 	var areaNodes map[string]bool
 	if area != "" {
 		areaNodes = s.resolveAreaNodes(area)
 	}
 
-	// Refresh node metadata before taking the store lock.
+	// Refresh node metadata and the skew data before taking the store lock.
 	allNodes, _ := s.getCachedNodesAndPM()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.clockSkew.Refresh(s)
 	nameMap := make(map[string]nodeInfo, len(allNodes))
 	for _, ni := range allNodes {
 		nameMap[ni.PublicKey] = ni
 	}
 
+	adverts, lists := s.captureFleetSkew(areaNodes)
+	defer s.indexReaders.Add(-1) // raised by captureFleetSkew
+
+	d := s.clockSkew.data()
+	if s.clockSkew.beforeFleetWalk != nil {
+		s.clockSkew.beforeFleetWalk()
+	}
 	var results = []*NodeClockSkew{}
-	for pubkey := range s.byNode {
-		if areaNodes != nil && !areaNodes[pubkey] {
-			continue
+	var hashes []string
+	for _, l := range lists {
+		hashes = hashes[:0]
+		for _, tx := range l.list {
+			// Self-originated adverts only, as txOriginatedBy.
+			if a, ok := adverts[tx]; ok && a.sender != "" && strings.EqualFold(a.sender, l.key) {
+				hashes = append(hashes, a.hash)
+			}
 		}
-		cs := s.getNodeClockSkewLocked(pubkey)
+		cs := d.node(l.key, hashes)
 		if cs == nil {
 			continue
 		}
 		// Enrich with node name/role.
-		if ni, ok := nameMap[pubkey]; ok {
+		if ni, ok := nameMap[l.key]; ok {
 			cs.NodeName = ni.Name
 			cs.NodeRole = ni.Role
 		}
-		// Omit samples and evidence in fleet response (too much data).
+		// Omit samples in the fleet response (too much data); the per-hash
+		// evidence is not built for it.
 		cs.Samples = nil
-		cs.RecentHashEvidence = nil
-		cs.CalibrationSummary = nil
 		results = append(results, cs)
 	}
 	return results
+}
+
+// fleetAdvert is an advert's hash and sender, copied under the store lock.
+type fleetAdvert struct{ hash, sender string }
+
+// fleetList is a byNode list, copied as a slice header.
+type fleetList struct {
+	key  string
+	list []*StoreTx
+}
+
+// captureFleetSkew copies what the fleet walk reads under the store's read
+// lock (the caller must not hold it): an entry per advert and, for the
+// nodes of areaNodes (nil: all), byNode as slice headers. It raises
+// indexReaders before it returns, inside the lock, so that no writer
+// compacts a list it copied; the caller lowers it after the walk. The
+// deferred unlock frees the lock even if the copy panics.
+func (s *PacketStore) captureFleetSkew(areaNodes map[string]bool) (map[*StoreTx]fleetAdvert, []fleetList) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	adverts := make(map[*StoreTx]fleetAdvert, len(s.byPayloadType[PayloadADVERT]))
+	for _, tx := range s.byPayloadType[PayloadADVERT] {
+		if tx.PayloadType != nil && *tx.PayloadType == PayloadADVERT {
+			adverts[tx] = fleetAdvert{hash: tx.Hash, sender: txSenderPubkey(tx)}
+		}
+	}
+	lists := make([]fleetList, 0, len(s.byNode))
+	for pubkey, list := range s.byNode {
+		if areaNodes == nil || areaNodes[pubkey] {
+			lists = append(lists, fleetList{pubkey, list})
+		}
+	}
+	// Before the (deferred) RUnlock: a writer that took the lock between
+	// the two would read 0 and compact a list this pass has just copied.
+	s.indexReaders.Add(1)
+	return adverts, lists
 }
 
 // GetObserverCalibrations returns the current observer clock offsets,
@@ -877,27 +1026,30 @@ func (s *PacketStore) GetObserverCalibrations() []ObserverCalibration {
 }
 
 // computeObserverCalibrations is the underlying compute used by the
-// recomputer and on-request fallback. Must NOT be called with s.mu held.
+// recomputer and on-request fallback. Must NOT be called with s.mu held; it
+// reads only the engine's data (#2143). Sorted by absolute offset
+// descending, ties by observer id (the order used to follow map iteration).
 func (s *PacketStore) computeObserverCalibrations() []ObserverCalibration {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	e := s.clockSkew
+	e.Refresh(s)
 
-	s.clockSkew.Recompute(s)
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 
-	s.clockSkew.mu.RLock()
-	defer s.clockSkew.mu.RUnlock()
-
-	result := make([]ObserverCalibration, 0, len(s.clockSkew.observerOffsets))
-	for obsID, offset := range s.clockSkew.observerOffsets {
+	result := make([]ObserverCalibration, 0, len(e.observerOffsets))
+	for obsID, offset := range e.observerOffsets {
 		result = append(result, ObserverCalibration{
 			ObserverID: obsID,
 			OffsetSec:  round(offset, 1),
-			Samples:    s.clockSkew.observerSamples[obsID],
+			Samples:    e.observerSamples[obsID],
 		})
 	}
-	// Sort by absolute offset descending.
 	sort.Slice(result, func(i, j int) bool {
-		return math.Abs(result[i].OffsetSec) > math.Abs(result[j].OffsetSec)
+		ai, aj := math.Abs(result[i].OffsetSec), math.Abs(result[j].OffsetSec)
+		if ai != aj {
+			return ai > aj
+		}
+		return result[i].ObserverID < result[j].ObserverID
 	})
 	return result
 }

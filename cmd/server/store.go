@@ -250,6 +250,16 @@ func (tx *StoreTx) ParsedDecoded() map[string]interface{} {
 // hiddenBuildMu (#1023) is taken before mu (a rebuild copies index slices
 // under mu.RLock), never while mu is held.
 //
+// The clock-skew engine (clockSkew, #2143) has two locks of its own:
+//   - ClockSkewEngine.recomputeMu is taken before mu: Refresh holds it for
+//     a whole recompute and takes mu.RLock inside only to copy the adverts
+//     (copySkewAdverts). So Refresh must never be called with mu held;
+//     every caller refreshes before it takes mu.
+//   - ClockSkewEngine.mu is taken after mu (getNodeClockSkewLocked reads
+//     the engine's data under mu.RLock) and is a leaf: nothing waits for
+//     mu or recomputeMu while holding it. Refresh swaps its results in
+//     under it without mu.
+//
 // All other locks are acquired independently (no nesting).
 // When adding new lock acquisitions, respect this ordering.
 type PacketStore struct {
@@ -654,10 +664,10 @@ type PacketStore struct {
 	momentsGraphHook  atomic.Pointer[func(*NeighborGraph)]
 	momentsRelayHook  atomic.Pointer[func(*repeaterRelaySnapshot)]
 	relayRecentWindow atomic.Int64
-	// indexReaders counts relay passes that read copied byPathHop/byNode
-	// slice headers after releasing s.mu (#2130, captureRelayStore); while
-	// it is not 0, writers replace those slices instead of compacting or
-	// sorting them in place (sharedIndexSlices).
+	// indexReaders counts passes that read copied byPathHop/byNode slice
+	// headers after releasing s.mu (#2130 captureRelayStore, #2143 the
+	// fleet clock skew); while it is not 0, writers replace those slices
+	// instead of compacting or sorting them in place (sharedIndexSlices).
 	indexReaders atomic.Int32
 
 	// Singleflight state for ensureNeighborGraph. These were package-globals
@@ -11987,6 +11997,9 @@ func (s *PacketStore) getNodeAnalyticsAt(pubkey string, days int, now time.Time)
 	fromISO := now.Add(-time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
 	toISO := now.Format(time.RFC3339)
 
+	// The clock-skew data is refreshed before the store lock is taken:
+	// Refresh takes it itself, and only to copy (#2143).
+	s.clockSkew.Refresh(s)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -12005,7 +12018,7 @@ func (s *PacketStore) getNodeAnalyticsAt(pubkey string, days int, now time.Time)
 	activityTimeline, snrTrend, packetTypeBreakdown, observerCoverage, hopDistribution, peerInteractions, uptimeHeatmap := acc.finalizeDisplayArrays(coverage)
 	computedStats := acc.finalizeComputedStats(days, coverage)
 
-	// Compute clock skew (already under RLock).
+	// Clock skew from the data refreshed above (under RLock).
 	clockSkew := s.getNodeClockSkewLocked(pubkey)
 
 	return &NodeAnalyticsResponse{
