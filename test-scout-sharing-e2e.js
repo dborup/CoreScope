@@ -33,8 +33,9 @@
  *   7. B sets the share to 15 (above the default) and to 0, and A sees
  *      the share's pause line at 0; an approval at 0 says it stands
  *      still; then B uses the default again.
- *   8. With sharing off on the site B's section says so, and an approval
- *      no current owner gave reads as a former owner's.
+ *   8. With sharing off on the site B's section says so, without its
+ *      opening, and an approval no current owner gave reads as a former
+ *      owner's; with no repeater on the Scout there is no section.
  * While a row stands still A's state line says what is set ("Set to
  * every hour through …"), never "On" or that a first request comes.
  * Then, at 375x560 light and 1280x800 dark: a row on a Scout the account
@@ -561,12 +562,32 @@ function accountBody(who, links) {
         assert(rs === 'Approved by a former owner of this Scout', 'state ' + rs);
         const bl = await B.page.textContent(scoutRow + ' [data-testid="account-scout-before"]');
         assert(bl === '1 approval was given by a former owner of this Scout. It stands until you stop it.', 'before ' + bl);
+        const introOff = await B.page.evaluate(() => document.querySelector('[data-testid="account-scouts"]').textContent.indexOf('Other owners can ask') >= 0);
+        assert(!introOff, 'the opening ("Other owners can ask …") stays while sharing is off');
         await noSideways(B.page);
         await shot(B.page, 'scout-share-sharing-off-' + combo.tag, '[data-testid="account-scouts"]');
+        // With sharing off and no repeater on the Scout there is no section.
+        const pairs = w.pairs;
+        w.pairs = {};
+        await B.page.goto('about:blank');
+        await Promise.all([
+          B.page.waitForResponse((res) => res.url().includes('/api/gateway/scout-settings')),
+          B.page.waitForResponse((res) => res.url().includes('/api/gateway/scout-grants')),
+          B.page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' }),
+        ]);
+        await B.page.waitForTimeout(500);
+        const none = await B.page.evaluate(() => {
+          const s = document.querySelector('[data-testid="account-scouts"]');
+          return s ? { hidden: s.hidden, rows: s.querySelectorAll('[data-testid="account-scout"]').length } : null;
+        });
+        assert(none && none.hidden === true && none.rows === 0, 'sharing off, no repeaters: the section shows ' + JSON.stringify(none));
+        w.pairs = pairs;
         w.sharing = true;
         w.before = null;
         await openAccount(B);
         assert(!(await B.page.$('[data-testid="account-scouts-sharing-off"]')), 'the line stays with sharing on');
+        const introOn = await B.page.textContent('[data-testid="account-scouts-intro"]');
+        assert(/^Other owners can ask for background telemetry/.test(introOn), 'the opening with sharing on: ' + introOn);
         assert(!B.errors.length, 'page errors ' + B.errors.join('; '));
       });
     } finally {
