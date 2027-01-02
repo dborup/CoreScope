@@ -30,6 +30,7 @@ function makeSandbox() {
     Map, Set, Date, Promise,
     escapeHtml: (s) => s,
     api: () => Promise.resolve({ observers: [] }),
+    fetch: () => new Promise(() => {}), // roles.js asks for the client config
     CLIENT_TTL: { observers: 0 },
     registerPage: () => {},
     timeAgo: () => '',
@@ -42,6 +43,7 @@ function makeSandbox() {
 
 const ctx = makeSandbox();
 const sandbox = vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(__dirname + '/public/roles.js', 'utf8'), sandbox); // createDrawTickets (#2112)
 const compareSrc = fs.readFileSync(__dirname + '/public/compare.js', 'utf8');
 vm.runInContext(compareSrc, sandbox);
 

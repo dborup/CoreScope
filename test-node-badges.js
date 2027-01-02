@@ -495,6 +495,20 @@ const depends = { kind: 'depends', area: area('landsdel', 'landsdel', '218548', 
     assert.strictEqual(B.pendingNote(st(['hub', 'firewall'], false), long, 'kind'), 'Main hub and Firewall are still being counted. This is taking longer than usual. Their badges appear here when it is done.');
   });
 
+  await t('#2093 an expired Firewall pass: the answer of the server says "still being counted", never "just started"', () => {
+    // The server's answer once the last Firewall pass is 75 minutes old
+    // with no newer one: every other timestamp, other badges, the firewall
+    // rules and no firewallAt. The server tries the pass again, so the
+    // line says it is still being counted, and after a long wait that it
+    // takes longer than usual; never "nobody" and never a restart.
+    const expired = answer(Object.assign(without('firewallAt'), { nodes: [{ pubkey: 'a'.repeat(64), badges: [{ kind: 'hub', area: { name: 'Odense' } }] }] }));
+    const s = B.status(expired);
+    assert.strictEqual(s.starting, false);
+    same(s.kinds, ['firewall']);
+    assert.strictEqual(B.pendingNote(s, 0), 'Firewall is still being counted. The badges that are ready are shown.');
+    assert.strictEqual(B.pendingNote(s, B.LONG_MS), 'Firewall is still being counted. This is taking longer than usual. The badges that are ready are shown.');
+  });
+
   await t('#1948 the answer: pending is read from the last good answer, and asked again after a minute', async () => {
     let n = 0;
     const answers = [answer({ linksBuiltAt: T, areasAt: T }), answer(ALLAT)];

@@ -183,7 +183,11 @@ if (typeof window !== 'undefined') {
   var refLoading = false;
   var refSortColumn = 'name';
   var refSortDir = 'asc';
-  var refRequestToken = 0; // stale-response guard: only the latest request may render
+  // #2112 (was refRequestToken): both modes draw into #compareContent, so
+  // every comparison of either mode takes a ticket, and a mode switch, a new
+  // mount and leaving the page retire them. Only the newest request draws,
+  // stores its result, shows its error or stops the spinner.
+  var compareDraws = window.createDrawTickets();
 
   function safeLocalStorageGet(key) {
     try { return localStorage.getItem(key); } catch (_) { return null; }
@@ -216,7 +220,7 @@ if (typeof window !== 'undefined') {
     refLoading = false;
     refSortColumn = 'name';
     refSortDir = 'asc';
-    refRequestToken++;
+    compareDraws.retire();
 
     app.innerHTML = '<div class="compare-page">' +
       '<div class="page-header">' +
@@ -292,7 +296,7 @@ if (typeof window !== 'undefined') {
     refResult = null;
     refError = null;
     refLoading = false;
-    refRequestToken++; // any in-flight reference-comparison response is now stale
+    compareDraws.retire(); // any in-flight comparison is now stale
   }
 
   // #122 -- switch between the two-observer and reference-to-many modes
@@ -304,7 +308,7 @@ if (typeof window !== 'undefined') {
     if (next !== 'pair' && next !== 'ref') return;
     if (next === mode) return;
     mode = next;
-    refRequestToken++; // abandon any in-flight reference request from the old mode
+    compareDraws.retire(); // abandon any in-flight comparison of the old mode
     var updates = mode === 'ref' ? { mode: 'ref', a: '', b: '' } : { mode: '', ref: '', hours: '' };
     var newHash = window.URLState
       ? URLState.updateHashParams(updates, location.hash)
@@ -330,6 +334,13 @@ if (typeof window !== 'undefined') {
     } else {
       renderControls();
       if (isComparisonReady()) runComparison();
+      else {
+        // PR#2119 review: the switch retired the reference request, whose
+        // spinner or table would otherwise stay under "Two observers". Empty,
+        // as init() leaves it until two observers are picked.
+        var content = document.getElementById('compareContent');
+        if (content) content.innerHTML = '';
+      }
     }
   }
 
@@ -471,6 +482,7 @@ if (typeof window !== 'undefined') {
     if (!selA || !selB || selA === selB) return;
     var content = document.getElementById('compareContent');
     if (!content) return;
+    var live = compareDraws.take();
 
     content.innerHTML = '<div class="text-center text-muted" style="padding:40px">Fetching packets\u2026</div>';
 
@@ -489,6 +501,7 @@ if (typeof window !== 'undefined') {
         api('/packets?observer=' + encodeURIComponent(selA) + '&limit=' + MAX_PACKETS + '&since=' + encodeURIComponent(sinceWindow), { bust: bust }),
         api('/packets?observer=' + encodeURIComponent(selB) + '&limit=' + MAX_PACKETS + '&since=' + encodeURIComponent(sinceWindow), { bust: bust })
       ]);
+      if (!live()) return;
       var tookFocus = window.RetryNotice && window.RetryNotice.took(content);
 
       packetsA = results[0].packets || [];
@@ -513,6 +526,7 @@ if (typeof window !== 'undefined') {
       renderComparison();
       if (tookFocus) { content.tabIndex = -1; content.focus({ preventScroll: true }); }
     } catch (e) {
+      if (!live()) return;
       window.RetryNotice.show(content, 'The packets could not be compared.', function () { runComparison({ bust: true }); });
     }
   }
@@ -803,7 +817,8 @@ if (typeof window !== 'undefined') {
       refObserverId = ddRef.value || null;
       if (refObserverId) safeLocalStorageSet(REF_OBSERVER_LS_KEY, refObserverId);
       renderBreadcrumbs();
-      if (refObserverId) runReferenceComparison(); else renderRefContent();
+      // No reference: it draws the prompt and retires an older request.
+      runReferenceComparison();
     });
     ddHours.addEventListener('change', function () {
       var h = parseInt(ddHours.value, 10);
@@ -831,6 +846,7 @@ if (typeof window !== 'undefined') {
   }
 
   async function runReferenceComparison(opts) {
+    var live = compareDraws.take();
     if (!refObserverId) { refResult = null; refError = null; renderRefContent(); return; }
     updateRefUrl();
 
@@ -838,6 +854,10 @@ if (typeof window !== 'undefined') {
     if (others.ids.length === 0) {
       refResult = null;
       refError = 'No other observers are available to compare against this reference.';
+      // PR#2119 review: an older request this call retired no longer clears
+      // refLoading in its finally, and renderRefContent() shows the spinner
+      // before the error.
+      refLoading = false;
       refFailed = false;
       renderRefContent();
       return;
@@ -849,10 +869,9 @@ if (typeof window !== 'undefined') {
 
     // #122 — stale-response guard: a slower, older request (e.g. the
     // previous window) must never overwrite a newer one's result. Every
-    // call that can change what should be displayed (mode switch, window
-    // change, reference change, unmount) bumps refRequestToken; only the
-    // response matching the token captured here is applied.
-    var myToken = refRequestToken;
+    // call that can change what should be displayed (window change,
+    // reference change: a new call's ticket; mode switch, unmount: retire)
+    // makes `live` false; only the newest response is applied (#2112).
     try {
       var resp = await api(
         '/analytics/observer-comparison?ref=' + encodeURIComponent(refObserverId) +
@@ -860,14 +879,14 @@ if (typeof window !== 'undefined') {
         '&observers=' + others.ids.map(encodeURIComponent).join(','),
         { ttl: CLIENT_TTL.observerComparison || 20000, bust: !!(opts && opts.bust === true) }
       );
-      if (myToken !== refRequestToken) return; // superseded by a newer request
+      if (!live()) return; // superseded by a newer request
       refResult = resp;
       refResult._truncated = others.truncated;
       refResult._eligibleTotal = others.total;
       refError = null;
       refFailed = false;
     } catch (e) {
-      if (myToken !== refRequestToken) return;
+      if (!live()) return;
       refResult = null;
       // #2038: only a refused request (400/422) shows the server's own
       // words; anything else (a 500 with a JSON error too) is a failed load
@@ -876,7 +895,7 @@ if (typeof window !== 'undefined') {
       refError = refused ? String(e.body.error) : 'The comparison could not be loaded.';
       refFailed = !refused;
     } finally {
-      if (myToken === refRequestToken) refLoading = false;
+      if (live()) refLoading = false;
     }
     var refContent = document.getElementById('compareContent');
     // #2038: a failed load leaves the flag for the next notice; anything else

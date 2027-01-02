@@ -4249,7 +4249,7 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   "linksBuiltAt": "2026-12-25T05:00:03Z",   // the graph behind depends; absent before it is built
   "trafficBuiltAt": "2026-12-25T05:00:00Z", // the traffic walk behind links; absent before it ran
   "areasAt": "2026-12-25T05:01:00Z",        // the DAGI pass behind busiest and hub
-  "firewallAt": "2026-12-25T05:00:10Z",     // the pass behind firewall; absent before it and with it off
+  "firewallAt": "2026-12-25T05:00:10Z",     // the pass behind firewall; absent before it, with it off, and once it started 75 min ago or more with no newer pass
   "rules": { "linkMinPackets": 100, "minCutOff": 3, "kommuneMinActive": 3, "kommuneMinPassedOn": 50,
              "leadPercent": 10, "leadPasses": 2, "hubMinScore": 0.05, "hubLead": 1.5,
              "hubKeepScore": 0.04, "hubKeepLead": 1.3,
@@ -4337,10 +4337,22 @@ last 7 days. Hidden and blacklisted repeaters never get a badge.
   A holder of the last pass with the same variant and hop keeps the badge
   while expect is at least `minExpectKeep`; any other limit missed, a new
   far flood, an ambiguous hop or hiding ends it at once, and after a
-  restart the first pass asks `minExpect`. A limit counts as reached
+  restart, or after the last pass expired (below), the first pass asks
+  `minExpect`. A limit counts as reached
   within 1e-9 (the rounding of split offers). The answer comes from the
-  last pass, so a neighbour hidden since then can still count for up to
-  an hour. Placed repeaters only (its kommune is the area). Observed
+  last pass, so a neighbour hidden since then can still count until the
+  next pass ends, about an hour. A pass is used for less than 75 minutes
+  from its start: the hour between passes plus 15 minutes for the run
+  time of the pass before and the pass after (a pass takes seconds). When
+  no newer pass has succeeded by then (a failed or not-ready pass is
+  tried again an hour later), the answer has no `firewall` badge and no
+  `firewallAt`, as before the first pass, until one succeeds; the share
+  card follows the same answer. The pass that succeeds after that asks
+  `minExpect` again, as after a restart: the older pass's holders no
+  longer have the badge, so the keep limit does not apply to them. On the
+  normal schedule the last pass is always fresh when the next one starts,
+  so the keep limit works as above.
+  Placed repeaters only (its kommune is the area). Observed
   behaviour, not settings.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link
   `#/analytics?tab=dagi-areas&<param>=<code>`.

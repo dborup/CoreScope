@@ -1532,7 +1532,10 @@ function loadComparePage() {
   app.querySelector = (sel) => (sel === '.compare-page' ? children.comparePage : null);
   const loc = { hash: '#/compare' };
   const ctx = {
-    window: {}, location: loc, CLIENT_TTL: {}, escapeHtml, URLSearchParams,
+    // roles.js's createDrawTickets (#2112): this sandbox checks init's
+    // wiring only, no comparison ever answers.
+    window: { createDrawTickets: () => ({ take: () => () => true, retire() {} }) },
+    location: loc, CLIENT_TTL: {}, escapeHtml, URLSearchParams,
     document: { getElementById: (id) => children[id] || null },
     api: () => new Promise(() => {}), // observers never load: init's wiring only
     registerPage: (name, page) => { ctx.page = page; },

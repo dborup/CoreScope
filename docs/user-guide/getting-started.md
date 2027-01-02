@@ -50,7 +50,7 @@ Click a desktop card, or choose **Full health →** on an open card, to open the
 
 ### Network stats
 
-Home also shows totals for the whole network: **Transmissions**, **Nodes**, **Observers** and **Last 24h**.
+Home also shows totals for the whole network: **Packets stored**, **Nodes**, **Observers** and **Receptions 24h**.
 
 ## Find your area
 

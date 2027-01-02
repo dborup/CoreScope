@@ -10,6 +10,7 @@
   var filterText = '';
   var originFilter = 'all'; // 'all' | 'domestic' | 'foreign' -- nodes.foreign_advert (#730)
   var knownRoles = []; // distinct role keys present in allRows, computed once per load()
+  var ROW_LIMIT = 200; // rows asked of the server (#2129: the status line says when the answer is that full)
   var enabledRoles = null; // Set of role keys currently checked; null until first computed (defaults to "all checked")
   var sortState = { col: 'firstSeen', dir: 'desc' };
 
@@ -127,7 +128,7 @@
     var mount = container;
     if (statusEl) statusEl.textContent = '';
     if (wrap) wrap.innerHTML = '<p class="text-muted">Loading…</p>';
-    api('/analytics/new-nodes?limit=200', { bust: !!(opts && opts.bust) })
+    api('/analytics/new-nodes?limit=' + ROW_LIMIT, { bust: !!(opts && opts.bust) })
       .then(function (data) {
         if (!container || container !== mount) return;
         allRows = (data && Array.isArray(data.newNodes)) ? data.newNodes : [];
@@ -206,7 +207,9 @@
 
     var roleNarrowed = !!enabledRoles && enabledRoles.size < knownRoles.length;
     if (statusEl) {
-      statusEl.textContent = filtered.length.toLocaleString() + ' of ' + allRows.length.toLocaleString() + ' new node' + (allRows.length === 1 ? '' : 's') +
+      var since = typeof window.listCapSince === 'function' ? window.listCapSince(allRows, ROW_LIMIT, 'firstSeen') : null;
+      statusEl.textContent = filtered.length.toLocaleString() + ' of ' + (since ? 'the newest ' : '') + allRows.length.toLocaleString() + ' new node' + (allRows.length === 1 ? '' : 's') +
+        (since ? ', since ' + since : '') +
         ((filterText || originFilter !== 'all' || roleNarrowed) ? ' (filtered)' : '');
     }
 
